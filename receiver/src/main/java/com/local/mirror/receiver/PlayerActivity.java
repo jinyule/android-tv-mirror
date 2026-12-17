@@ -206,6 +206,17 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         }
     }
 
+    /**
+     * 销毁时清掉本实例挂在主线程上的所有定时任务（屏保检查、提示检查、叠加层刷新、隐藏 toast）。
+     * 否则屏保盖住期间系统单独销毁了这个已停止的实例、又重建出新播放页时，旧实例的屏保检查还会跑，
+     * 它自己的 started 是 false，会把新播放页正在显示的会话按 tv_exit 断开（Fable 第三次复检 R1）。
+     */
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
     /** 以 BYE reason=tv_exit 断开当前投屏并关掉播放页。 */
     private void exitPlayer() {
         MirrorHub.disconnectCurrent(Protocol.BYE_TV_EXIT);

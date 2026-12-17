@@ -12,8 +12,10 @@ import java.util.Map;
  * - 电视正在投另一台手机（id 不同或缺失）：60 秒内被批准过的接受；60 秒内被拒绝过的回 denied；
  *   否则回 need_confirm，并在电视上提示（最后一次请求 5 秒后自动消失）；
  * - 缺 id 的设备（如 testsender）一律按"不同设备"处理；它的批准/拒绝按来源 IP 记。
- * - 提示显示期间只认第一个请求者（别的设备再来只回 need_confirm，不换提示）；设备名去掉控制字符、截到 30 字；
- *   同一来源 IP 30 秒内只能为一个设备弹提示（防止局域网里的设备不停换 id 刷屏）。
+ * - 提示显示期间只认第一个请求者，别的设备再来回 busy，不换提示；设备名去掉控制字符、截到 30 字。
+ *   同一来源 IP 30 秒内只能为一个设备弹提示（防止局域网里的设备不停换 id 刷屏），被限频的请求也回 busy。
+ *   need_confirm 只回给电视上正显示着它的提示的那台设备（Fable 第三次复检 R2），手机据此决定是"请在电视上确认"
+ *   还是"电视正在处理另一台手机的请求"；busy 的手机继续重试，提示结束后它的下一次请求弹自己的提示。
  * - id 不是认证（DESIGN 第 4 节）：明文传输，知道它的设备可以冒用。
  */
 final class TakeoverPolicy {
@@ -42,7 +44,8 @@ final class TakeoverPolicy {
      * @param id        新连接 HELLO 里的 id（可为空串）
      * @param remoteIp  来源 IP（缺 id 时用来区分设备）
      * @param currentId 当前会话的 id；null 表示电视空闲
-     * @return null = 接受；否则是 HELLO_ACK 的 reason（{@link Protocol#REASON_NEED_CONFIRM} / {@link Protocol#REASON_DENIED}）
+     * @return null = 接受；否则是 HELLO_ACK 的 reason（{@link Protocol#REASON_NEED_CONFIRM} /
+     *         {@link Protocol#REASON_BUSY} / {@link Protocol#REASON_DENIED}）
      */
     synchronized String decide(String id, String name, String remoteIp, String currentId, long nowUs) {
         expire(nowUs);
@@ -58,15 +61,16 @@ final class TakeoverPolicy {
             return null;
         }
         if (promptVisible(nowUs)) {
-            // 提示显示期间只认第一个请求者：它的重试刷新时间，别的设备不换提示
-            if (key.equals(promptKey)) promptLastRequestUs = nowUs;
+            // 提示显示期间只认第一个请求者：它的重试刷新时间；别的设备不换提示，回 busy
+            if (!key.equals(promptKey)) return Protocol.REASON_BUSY;
+            promptLastRequestUs = nowUs;
             return Protocol.REASON_NEED_CONFIRM;
         }
         String lastKey = ipPromptKey.get(remoteIp);
         Long lastAt = ipPromptAt.get(remoteIp);
         if (lastKey != null && !lastKey.equals(key) && lastAt != null && nowUs - lastAt < IP_PROMPT_INTERVAL_US) {
-            // 同一 IP 30 秒内换了设备来请求：不弹新提示
-            return Protocol.REASON_NEED_CONFIRM;
+            // 同一 IP 30 秒内换了设备来请求：不弹新提示，回 busy
+            return Protocol.REASON_BUSY;
         }
         if (!key.equals(lastKey)) {
             ipPromptKey.put(remoteIp, key);
@@ -154,7 +158,7 @@ final class TakeoverPolicy {
         ipPromptKey.clear();
         ipPromptAt.clear();
         promptKey = null;
-        promptName = null;
+        promptName = "";
         promptLastRequestUs = 0;
     }
 

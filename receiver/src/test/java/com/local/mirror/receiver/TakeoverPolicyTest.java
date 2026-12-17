@@ -110,8 +110,8 @@ public class TakeoverPolicyTest {
         TakeoverPolicy p = new TakeoverPolicy();
         assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("X1", "x", "1.1.1.9", "A", 0));
         assertTrue(p.promptVisible(0));
-        // 提示过期后，同一 IP 换一个新 id 再来：仍回 need_confirm，但 30 秒内不再弹新提示
-        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("X2", "x", "1.1.1.9", "A", 10 * S));
+        // 提示过期后，同一 IP 换一个新 id 再来：30 秒内不弹新提示，回 busy（R2：手机不能以为电视上有它的提示）
+        assertEquals(Protocol.REASON_BUSY, p.decide("X2", "x", "1.1.1.9", "A", 10 * S));
         assertFalse("同一 IP 30 秒内不能换 id 刷新提示", p.promptVisible(10 * S));
         // 同一设备（同 id）继续请求可以重新弹
         assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("X1", "x", "1.1.1.9", "A", 12 * S));
@@ -131,10 +131,42 @@ public class TakeoverPolicyTest {
         TakeoverPolicy p = new TakeoverPolicy();
         p.decide("B", "手机B", "1.1.1.2", "A", 0);
         // 另一台设备冒用同样的名字来抢
-        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("C", "手机B", "1.1.1.3", "A", 1 * S));
+        assertEquals(Protocol.REASON_BUSY, p.decide("C", "手机B", "1.1.1.3", "A", 1 * S));
         assertTrue(p.approve(2 * S));
         assertNull("批准的是第一个请求者", p.decide("B", "手机B", "1.1.1.2", "A", 3 * S));
         assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("C", "手机B", "1.1.1.3", "A", 3 * S));
+    }
+
+    /** R2：提示显示的是别的设备时回 busy；提示的主人继续回 need_confirm；提示结束后 busy 的设备再来弹自己的提示。 */
+    @Test
+    public void otherDeviceGetsBusyWhilePromptShowsSomeoneElse() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("B", "手机B", "1.1.1.2", "A", 0));
+        assertEquals(Protocol.REASON_BUSY, p.decide("C", "手机C", "1.1.1.3", "A", 1 * S));
+        assertEquals("busy 不换提示", "手机B", p.promptName());
+        assertEquals("提示的主人重试仍是 need_confirm",
+                Protocol.REASON_NEED_CONFIRM, p.decide("B", "手机B", "1.1.1.2", "A", 2 * S));
+        assertEquals(Protocol.REASON_BUSY, p.decide("C", "手机C", "1.1.1.3", "A", 3 * S));
+        // B 停止请求，5 秒后提示消失；C 的下一次请求弹自己的提示
+        assertFalse(p.promptVisible(8 * S));
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("C", "手机C", "1.1.1.3", "A", 8 * S));
+        assertTrue(p.promptVisible(8 * S));
+        assertEquals("手机C", p.promptName());
+        // 拒绝优先于 busy：被拒的设备在别人的提示期间仍回 denied
+        assertTrue(p.deny(9 * S));
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("B", "手机B", "1.1.1.2", "A", 10 * S));
+        assertEquals(Protocol.REASON_DENIED, p.decide("C", "手机C", "1.1.1.3", "A", 11 * S));
+    }
+
+    /** 风格 3：reset 之后 promptName 也不能是 null（界面直接拿来拼字符串）。 */
+    @Test
+    public void resetKeepsPromptNameNonNull() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide("B", "手机B", "1.1.1.2", "A", 0);
+        p.reset();
+        assertNotNull(p.promptName());
+        assertFalse(p.promptVisible(0));
+        assertEquals("reset 后限频也清掉", Protocol.REASON_NEED_CONFIRM, p.decide("X", "x", "1.1.1.2", "A", 1 * S));
     }
 
     @Test

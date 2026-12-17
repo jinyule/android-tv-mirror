@@ -87,7 +87,7 @@ $TS --host 192.168.1.11 --file build/teststreams/port_486x1080_30fps.h264 --idle
 | `--audio-ppm N` | 音频按 (1 + N/10⁶) 的速率生成，模拟发送端时钟比电视快/慢，用来测采样级漂移校正 |
 
 电视能力按 DESIGN 的三级回退读取：`maxFps.<mode>` → `maxFps` → 30（`maxSize` 同理，默认 1920x1080）。
-电视回 `HELLO_ACK accepted=0 reason=need_confirm`（正在投另一台手机）时，像手机一样每秒重试，最多 120 秒；`denied` 直接退出。
+电视回 `HELLO_ACK accepted=0 reason=need_confirm`（正在投另一台手机）或 `reason=busy`（电视正为另一台手机显示确认提示）时，像手机一样每秒重试，最多 120 秒；`denied` 直接退出。
 
 收到电视的 `VIEW` 请求（遥控器左右键）时打印并原样回发确认；HELLO 里带 `fit=contain`。
 

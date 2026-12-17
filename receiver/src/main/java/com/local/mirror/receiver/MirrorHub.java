@@ -43,6 +43,8 @@ final class MirrorHub {
 
     /** 替换旧会话时最多等它的管线停多久。 */
     static final long REPLACE_WAIT_MS = 2000;
+    /** 换手机时旧连接已断开、新手机却没能连上：显示在等待页的"上次断开"里。 */
+    static final String END_SWITCH_FAILED = "切换到另一台手机时连接中断，请在手机上重新投屏";
     /** 新连接等待"待接管"槽位最多多久（略长于 {@link #REPLACE_WAIT_MS}）。 */
     static final long ADMIT_WAIT_MS = 3000;
 
@@ -181,7 +183,7 @@ final class MirrorHub {
                 }
                 oldEndedSilently = !started && old != null && current == null;
             }
-            if (oldEndedSilently) notifyEnded(old, "新连接没能启动");
+            if (oldEndedSilently) notifyEnded(old, END_SWITCH_FAILED);
         }
         if (!started) return;
         main.post(new Runnable() {

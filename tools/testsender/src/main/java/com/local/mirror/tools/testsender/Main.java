@@ -287,7 +287,7 @@ public final class Main {
         describe(f1);
         if (f2 != null) describe(f2);
 
-        // 电视正在投另一台手机时回 need_confirm：像手机一样每秒重试，最多 120 秒（DESIGN 第 4 节）
+        // 电视正在投另一台手机时回 need_confirm（提示正显示别的手机时回 busy）：像手机一样每秒重试，最多 120 秒（DESIGN 第 4 节）
         long waitUntil = System.currentTimeMillis() + 120000;
         KeyValues ak;
         while (true) {
@@ -295,8 +295,10 @@ public final class Main {
             if (ak.getInt("accepted", 0) == 1) break;
             String reason = ak.get("reason", "");
             socket.close();
-            if (Protocol.REASON_NEED_CONFIRM.equals(reason) && System.currentTimeMillis() < waitUntil) {
-                log("电视正在投另一台手机，请在电视上按确认键允许切换；1 秒后重试");
+            boolean busy = Protocol.REASON_BUSY.equals(reason);
+            if ((busy || Protocol.REASON_NEED_CONFIRM.equals(reason)) && System.currentTimeMillis() < waitUntil) {
+                log(busy ? "电视正在处理另一台手机的请求，请稍后；1 秒后重试"
+                        : "电视正在投另一台手机，请在电视上按确认键允许切换；1 秒后重试");
                 Thread.sleep(1000);
                 continue;
             }
