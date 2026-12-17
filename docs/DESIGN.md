@@ -9,7 +9,8 @@
 - 把安卓手机上**任何应用的任何画面**（以及系统声音）实时投到电视上。
 - 两种模式，可随时切换：
   - `low_latency`（演示、游戏）：尽快显示，宁可丢帧也不积压。
-  - `quality`（看剧）：码率更高，接收端缓冲 200–500ms，音画严格同步，画面平稳。
+  - `quality`（看剧）：码率更高，音画严格同步，画面平稳。视频层管线下是把视频延后到和音频（约 220ms）对齐；
+    MediaCodec 兜底路径下是按 `playoutDelay` 200–500ms 自适应缓冲（见第 7 节）。
 - 不做：iPhone/AirPlay、DLNA 推送、反向控制（以后再说）。
 - 已知做不到（系统限制，不要尝试绕过）：FLAG_SECURE 窗口和 DRM 视频投出去是黑屏；
   禁止被采集声音的应用没有声音；Android 14+ 每次开始投屏都要用户点一次同意。
@@ -102,9 +103,9 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 
 | type | 名称 | 方向 | flags | ptsUs | 负载 |
 |---|---|---|---|---|---|
-| 0x01 | HELLO | S→R | 0 | 0 | KV：`proto=1` `name` `model` `sdk` `mode` |
+| 0x01 | HELLO | S→R | 0 | 0 | KV：`proto=1` `name` `model` `sdk` `mode` `fit` |
 | 0x02 | HELLO_ACK | R→S | 0 | 0 | KV：`proto=1` `name` `screen=1920x1080` `decoders=avc,hevc` `maxBitrate`（bps，建议上限）`maxFps` `maxSize`（如 `1920x1080`）以及**分模式能力** `maxFps.low_latency` `maxSize.low_latency` `maxFps.quality` `maxSize.quality` `accepted=1\|0` `reason`。S 必须按**当前模式**的 `maxFps.<mode>`/`maxSize.<mode>` 限制编码参数；没有分模式字段时用 `maxFps`/`maxSize`；都没有时按 30fps、1920×1080 处理。本机视频层管线：两种模式都是 60fps/1920x1080（实际分辨率由手机端用户选择，不超过此上限）；退回 MediaCodec 时两种模式都是 30fps/1920x1080 |
-| 0x03 | CAPS | R→S | 0 | 0 | KV：字段同 HELLO_ACK 中的能力字段（`maxFps*` `maxSize*` `maxBitrate`）。R 的播放管线变化（如视频层出错退回 MediaCodec）时发送，S 收到后按新能力重建编码器（发新的 VIDEO_FORMAT + CODEC_CONFIG + 关键帧） |
+| 0x03 | CAPS | R→S | 0 | 0 | KV：字段同 HELLO_ACK 中的能力字段（`maxFps*` `maxSize*` `maxBitrate`）。R 的播放管线变化（如视频层出错退回 MediaCodec）时发送，S 收到后按新能力重建编码器（发新的 VIDEO_FORMAT + CODEC_CONFIG + 关键帧）。语义是**整体替换**能力字段，只有没给 `maxBitrate` 时沿用旧值 |
 | 0x10 | VIDEO_FORMAT | S→R | 0 | 0 | KV：`codec=avc\|hevc` `width` `height` `fps` `bitrate` `rotation`。分辨率/编码器变化（如旋转）时必须先发它，再发新的 CODEC_CONFIG |
 | 0x11 | VIDEO_DATA | S→R | 0x01=KEY_FRAME，0x02=CODEC_CONFIG | 采集时间 | Annex-B 码流（MediaCodec 输出原样）。CODEC_CONFIG 帧携带 SPS/PPS（hevc 含 VPS） |
 | 0x20 | AUDIO_FORMAT | S→R | 0 | 0 | KV：`encoding=pcm_s16le` `rate=48000` `channels=2` |
@@ -150,7 +151,7 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
   电视链路有效吞吐约 44Mbps，总码率（含音频约 1.5Mbps）不要超过 `HELLO_ACK.maxBitrate`。
 - 声音：AudioPlaybackCapture（需 RECORD_AUDIO 运行时权限），PCM s16le 48k 立体声，10ms 一块。
 - **拥塞控制（必须）**：用 `已发送字节 - RECV_REPORT.bytes` 估算在途字节数；
-  `low_latency` 下在途超过约 150ms 的码率量，或超过 500ms 没收到 RECV_REPORT，就停止发送非关键帧，
+  `low_latency` 下在途超过约 150ms 的码率量，或超过 500ms 没收到 RECV_REPORT，就停止发送视频帧（关键帧也停），
   直到积压消化后从新关键帧（主动请求同步帧）恢复，并下调码率；网络恢复后逐步回升。
   `quality` 下允许更大的在途量（约 1s），优先下调码率而不是丢帧。音频不丢，除非积压超过 1s。
 - 发送在独立线程上进行，编码输出不能被网络阻塞（用有界队列，满了按上面的规则丢弃）。
@@ -170,9 +171,11 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 - 音频：默认不再按 10ms 整块丢弃或补静音（会听到杂音）。目标缓冲与视频延迟对齐，漂移用逐样本的微调纠正（丢或插单个采样点，或做短交叉淡化）；
   只有积压超过约 500ms 才整段丢弃。
   实测（WP-R 第五轮）：这台电视的音频目标延迟低于约 200ms 会让 AudioFlinger 欠载，所以 low_latency 取 200ms、quality 取 220ms，并按欠载自适应（每档 +20ms，最多 +100ms）。
-  音画对齐靠把视频层送帧延后（vo_pace）：quality 完全对齐，实测 ±15ms；low_latency 只把视频延后到"音频比画面晚不超过 60ms"为止，这是协调者定的默认值，
-  实测 +57~86ms，低于 ITU-R BT.1359 的可察觉阈值（音频晚 125ms），用这点偏差换更低的画面延迟。
-- 自动退回 MediaCodec 的触发条件：播放器报错、`/proc/msp` 读不到、追帧连续失败、mediaserver 调用卡住。退回后本会话不再切回，并发 CAPS（两种模式都是 30/1920x1080）。
+  音画对齐靠把视频层送帧延后（vo_pace）：quality 完全对齐，实测 ±15ms；low_latency 只把视频延后到"音频比画面晚约 60ms"为止（目标 60ms，容差约 ±25ms，积分控制带 ±10ms 死区），这是协调者定的默认值，
+  实测 +50~86ms，低于 ITU-R BT.1359 的可察觉阈值（音频晚 125ms），用这点偏差换更低的画面延迟。
+- 自动退回 MediaCodec 的触发条件：播放器报错、`/proc/msp` 读不到、追帧连续失败（20 秒内第 3 次追帧）、mediaserver 调用卡住（含播放器创建后 5 秒仍未就绪）、
+  网络还在收帧但写给播放器的数据 2–3 秒没有进展（播放器不报错地停读）。这些检查不能依赖可能被卡住的播放器线程。
+  退回只对电视端的**这一条连接**有效，并发 CAPS（两种模式都是 30/1920x1080）；手机断线重连后是新连接，电视会重新尝试视频层管线。
 - MediaCodec 兜底路径：SurfaceView + MediaCodec 硬件解码（`OMX.hisi.video.decoder`），解码器输入不能被网络读线程阻塞。
   - `low_latency`：解码出来立刻显示；积压多于 2 帧时只显示最新一帧。
   - `quality`：按 `pts - offset + playoutDelay` 计算显示时刻，用 `releaseOutputBuffer(index, renderTimeNs)`（API 21 可用）定时显示；
@@ -181,6 +184,11 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 - 画面等比居中显示（竖屏两侧黑边）。
 - 遥控器：左/右键循环切换画面填充方式（发 `VIEW` 请求，收到 S 确认后在屏幕上提示 1–2 秒：完整显示/放大铺满/拉伸铺满）；确认键/菜单键切换模式（发 `MODE` 请求），信息键或上键切换统计叠加层（分辨率、fps、码率、延迟、丢帧），返回键断开并回到等待页。
 - 不要碰系统已有的投屏组件，也不要占用它们的端口（TCP 1026/1258/4321/6000/20001/21095–21212/44590/56051，UDP 1900/5353）。
+- **27183 端口的防护**（Fable 检视 M1，2026-12-17）：
+  - 消息长度按类型设上限：握手阶段 4KB；控制类消息 64KB；`AUDIO_DATA` 256KB；只有 `VIDEO_DATA` 可以到 16MiB。先确认上限，再分配缓冲。
+  - 握手中的连接最多 4 个，超出直接关；握手总时长 5 秒，按绝对截止时间算，不是单次 read 超时。
+  - 握手线程和读线程遇到 `OutOfMemoryError` 或 `RuntimeException`，只关这一条连接，不能让进程崩溃。
+  - 本地 HTTP 的路径带每会话随机串，不匹配回 404；请求头累计超过 8KB 就断开。
 
 ## 8. 验收方式
 
