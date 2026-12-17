@@ -60,10 +60,11 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
             "attribute vec4 aPosition;\n"
                     + "attribute vec4 aTexCoord;\n"
                     + "uniform mat4 uTexMatrix;\n"
+                    + "uniform vec4 uCrop;\n" // 裁剪区域 (u0, v0, 宽, 高)，完整画面为 (0, 0, 1, 1)
                     + "varying vec2 vTex;\n"
                     + "void main() {\n"
                     + "  gl_Position = aPosition;\n"
-                    + "  vTex = (uTexMatrix * aTexCoord).xy;\n"
+                    + "  vTex = (uTexMatrix * vec4(uCrop.xy + aTexCoord.xy * uCrop.zw, 0.0, 1.0)).xy;\n"
                     + "}\n";
     private static final String FRAGMENT_SHADER =
             "#extension GL_OES_EGL_image_external : require\n"
@@ -73,6 +74,47 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
                     + "void main() {\n"
                     + "  gl_FragColor = texture2D(sTex, vTex);\n"
                     + "}\n";
+    /**
+     * 黑边检测的亮度剖面：输出一行像素，每个像素是完整画面一列（uAxis=0）或一行（uAxis=1）上
+     * {@value #PROFILE_SAMPLES} 个采样点的最大亮度（R）和最小亮度（G）。
+     * 采样跳过两端各 {@value #PROFILE_EDGE_SKIP}：横屏时状态栏（"Wi-Fi"、电量）和侧边导航栏是横跨/竖贯
+     * 黑边的细条，不跳过的话这些列（行）会被当成内容，黑边就裁不干净。
+     */
+    private static final int PROFILE_SAMPLES = 128;
+    private static final String PROFILE_EDGE_SKIP = "0.07";
+    private static final String PROFILE_VERTEX_SHADER =
+            "attribute vec4 aPosition;\n"
+                    + "varying float vPos;\n"
+                    + "void main() {\n"
+                    + "  gl_Position = aPosition;\n"
+                    + "  vPos = (aPosition.x + 1.0) * 0.5;\n"
+                    + "}\n";
+    private static final String PROFILE_FRAGMENT_SHADER =
+            "#extension GL_OES_EGL_image_external : require\n"
+                    + "precision highp float;\n"
+                    + "varying float vPos;\n"
+                    + "uniform samplerExternalOES sTex;\n"
+                    + "uniform mat4 uTexMatrix;\n"
+                    + "uniform float uAxis;\n"
+                    + "void main() {\n"
+                    + "  float mx = 0.0;\n"
+                    + "  float mn = 1.0;\n"
+                    + "  for (int i = 0; i < " + PROFILE_SAMPLES + "; i++) {\n"
+                    + "    float s = " + PROFILE_EDGE_SKIP + " + (float(i) + 0.5) / " + PROFILE_SAMPLES
+                    + ".0 * (1.0 - 2.0 * " + PROFILE_EDGE_SKIP + ");\n"
+                    + "    vec2 uv = uAxis < 0.5 ? vec2(vPos, s) : vec2(s, vPos);\n"
+                    + "    vec3 c = texture2D(sTex, (uTexMatrix * vec4(uv, 0.0, 1.0)).xy).rgb;\n"
+                    + "    float y = dot(c, vec3(0.299, 0.587, 0.114));\n"
+                    + "    mx = max(mx, y);\n"
+                    + "    mn = min(mn, y);\n"
+                    + "  }\n"
+                    + "  gl_FragColor = vec4(mx, mn, 0.0, 1.0);\n"
+                    + "}\n";
+    /** 检测间隔：60fps 下每 400ms 一次，一次只画两行剖面、读回几 KB。 */
+    private static final long DETECT_INTERVAL_NS = 400_000_000L;
+    /** 剖面最长 2048 像素（2800 宽的屏上误差约 1.4 像素）。 */
+    private static final int PROFILE_MAX_LEN = 2048;
+
     /** 全屏四边形：x, y, s, t（三角形带）。 */
     private static final float[] QUAD = {
             -1f, -1f, 0f, 0f,
@@ -97,7 +139,26 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
     private int aPosition;
     private int aTexCoord;
     private int uTexMatrix;
+    private int uCrop;
     private final float[] texMatrix = new float[16];
+    // 黑边检测
+    private int profileProgram;
+    private int pPosition;
+    private int pTexMatrix;
+    private int pAxis;
+    private int profileTex;
+    private int profileFbo;
+    private int profileFboWidth;
+    private ByteBuffer profileBuf;
+    private final BlackBarDetector detector = new BlackBarDetector();
+    private volatile boolean autoCrop = true;
+    private volatile float[] desiredCrop = BlackBarDetector.FULL;
+    private volatile Runnable cropListener;
+    private long lastDetectNs;
+    /** 当前编码器使用的裁剪（已内缩 1 像素，避免采到黑边的插值）和 VirtualDisplay 尺寸。 */
+    private float[] drawCrop = {0f, 0f, 1f, 1f};
+    private int srcWidth;
+    private int srcHeight;
     private FloatBuffer quad;
 
     // 以下只在节拍线程上访问
@@ -153,13 +214,30 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
      * 这时 VirtualDisplay 的帧照样取走丢弃，避免它的缓冲队列堵住。
      */
     void setOutput(Surface encoderSurface, int width, int height, int fps) {
+        setOutput(encoderSurface, width, height, fps, BlackBarDetector.FULL, width, height);
+    }
+
+    /**
+     * @param crop       编码哪一块（{u0, v0, u1, v1}，完整画面为 {0,0,1,1}）
+     * @param srcW, srcH VirtualDisplay 的尺寸（裁剪时会比编码尺寸大，保证裁出来的区域不用放大）
+     */
+    void setOutput(Surface encoderSurface, int width, int height, int fps, float[] crop, int srcW, int srcH) {
         runSync(() -> {
             releaseWindow();
             outWidth = width;
             outHeight = height;
             intervalNs = 1_000_000_000L / Math.max(1, fps);
             toleranceNs = Math.min(2_000_000L, intervalNs / 12);
-            if (width > 0 && height > 0) surfaceTexture.setDefaultBufferSize(width, height);
+            if (srcW > 0 && srcH > 0) {
+                srcWidth = srcW;
+                srcHeight = srcH;
+                surfaceTexture.setDefaultBufferSize(srcW, srcH);
+                // 被裁的边往里缩 1 个源像素：线性插值不会把黑边的颜色带进来
+                float du = 1f / srcW, dv = 1f / srcH;
+                drawCrop = new float[] {
+                        crop[0] > 0 ? crop[0] + du : 0f, crop[1] > 0 ? crop[1] + dv : 0f,
+                        crop[2] < 1 ? crop[2] - du : 1f, crop[3] < 1 ? crop[3] - dv : 1f};
+            }
             if (encoderSurface != null) {
                 window = EGL14.eglCreateWindowSurface(display, config, encoderSurface, new int[] {EGL14.EGL_NONE}, 0);
                 checkEgl("eglCreateWindowSurface");
@@ -171,6 +249,46 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
                 makeCurrent(pbuffer);
             }
         });
+    }
+
+    /** 检测到黑边变化、需要按新裁剪重建编码器时回调（在节拍线程上，不能阻塞）。 */
+    void setCropListener(Runnable r) {
+        cropListener = r;
+    }
+
+    /** 当前希望使用的裁剪区域（编码线程重建时读取）。 */
+    float[] desiredCrop() {
+        return desiredCrop;
+    }
+
+    /** 界面开关"自动裁掉黑边"。关闭时立即回到完整画面。 */
+    void setAutoCrop(boolean on) {
+        autoCrop = on;
+        if (handler == null) return;
+        handler.post(() -> {
+            if (!on) {
+                detector.reset();
+                setDesiredCrop(BlackBarDetector.FULL, "关闭自动裁黑边");
+            }
+        });
+    }
+
+    /** 旋转等源尺寸变化：回到完整画面，重新检测（编码器会因为源尺寸变化而重建，这里不再通知）。 */
+    void resetCrop() {
+        if (handler == null) return;
+        handler.post(() -> {
+            detector.reset();
+            desiredCrop = BlackBarDetector.FULL;
+            lastDetectNs = System.nanoTime(); // 给旋转后的画面一点时间稳定
+        });
+    }
+
+    private void setDesiredCrop(float[] c, String why) {
+        if (BlackBarDetector.close(c, desiredCrop)) return;
+        Log.i(TAG, why + "：裁剪 " + BlackBarDetector.text(desiredCrop) + " → " + BlackBarDetector.text(c));
+        desiredCrop = c;
+        Runnable l = cropListener;
+        if (l != null) l.run();
     }
 
     /** 统计：实际画出的帧数、其中重复帧数。 */
@@ -186,6 +304,9 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
             if (surfaceTexture != null) surfaceTexture.release();
             if (inputSurface != null) inputSurface.release();
             if (program != 0) GLES20.glDeleteProgram(program);
+            if (profileProgram != 0) GLES20.glDeleteProgram(profileProgram);
+            if (profileFbo != 0) GLES20.glDeleteFramebuffers(1, new int[] {profileFbo}, 0);
+            if (profileTex != 0) GLES20.glDeleteTextures(1, new int[] {profileTex}, 0);
             if (texId != 0) GLES20.glDeleteTextures(1, new int[] {texId}, 0);
             if (display != EGL14.EGL_NO_DISPLAY) {
                 EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
@@ -220,6 +341,83 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
         newFrame = true;
         haveFrame = true;
         tick();
+        if (autoCrop && window != EGL14.EGL_NO_SURFACE && arrivedNs - lastDetectNs >= DETECT_INTERVAL_NS) {
+            lastDetectNs = arrivedNs;
+            try {
+                detectBlackBars(arrivedNs);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "黑边检测失败: " + e);
+            }
+        }
+    }
+
+    /**
+     * 把完整画面画成两条亮度剖面（列、行）读回，交给 {@link BlackBarDetector}。
+     * 每次只画 W+H 个像素（每像素 128 次采样），读回几 KB，60fps 下每 400ms 一次，开销可以忽略。
+     */
+    private void detectBlackBars(long now) {
+        if (srcWidth <= 0 || srcHeight <= 0) return;
+        int w = Math.min(srcWidth, PROFILE_MAX_LEN);
+        int h = Math.min(srcHeight, PROFILE_MAX_LEN);
+        int len = Math.max(w, h);
+        if (profileFbo == 0 || profileFboWidth < len) createProfileFbo(len);
+        surfaceTexture.getTransformMatrix(texMatrix);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, profileFbo);
+        GLES20.glUseProgram(profileProgram);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId);
+        GLES20.glUniformMatrix4fv(pTexMatrix, 1, false, texMatrix, 0);
+        quad.position(0);
+        GLES20.glVertexAttribPointer(pPosition, 2, GLES20.GL_FLOAT, false, 16, quad);
+        GLES20.glEnableVertexAttribArray(pPosition);
+        GLES20.glViewport(0, 0, w, 1);
+        GLES20.glUniform1f(pAxis, 0f);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        GLES20.glViewport(0, 1, h, 1);
+        GLES20.glUniform1f(pAxis, 1f);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        profileBuf.clear();
+        GLES20.glReadPixels(0, 0, profileFboWidth, 2, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, profileBuf);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        int[] colMax = new int[w], colMin = new int[w], rowMax = new int[h], rowMin = new int[h];
+        for (int i = 0; i < w; i++) {
+            colMax[i] = profileBuf.get(i * 4) & 0xff;
+            colMin[i] = profileBuf.get(i * 4 + 1) & 0xff;
+        }
+        int row1 = profileFboWidth * 4;
+        for (int i = 0; i < h; i++) {
+            rowMax[i] = profileBuf.get(row1 + i * 4) & 0xff;
+            rowMin[i] = profileBuf.get(row1 + i * 4 + 1) & 0xff;
+        }
+        float[] detected = BlackBarDetector.analyze(colMax, colMin, w, rowMax, rowMin, h);
+        if (detector.update(detected, now)) setDesiredCrop(detector.current(), "黑边变化");
+    }
+
+    private void createProfileFbo(int len) {
+        if (profileFbo != 0) {
+            GLES20.glDeleteFramebuffers(1, new int[] {profileFbo}, 0);
+            GLES20.glDeleteTextures(1, new int[] {profileTex}, 0);
+        }
+        int[] ids = new int[1];
+        GLES20.glGenTextures(1, ids, 0);
+        profileTex = ids[0];
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, profileTex);
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, len, 2, 0, GLES20.GL_RGBA,
+                GLES20.GL_UNSIGNED_BYTE, null);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST);
+        GLES20.glGenFramebuffers(1, ids, 0);
+        profileFbo = ids[0];
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, profileFbo);
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D,
+                profileTex, 0);
+        int status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        if (status != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+            throw new IllegalStateException("剖面 FBO 不完整: 0x" + Integer.toHexString(status));
+        }
+        profileFboWidth = len;
+        profileBuf = ByteBuffer.allocateDirect(len * 2 * 4).order(ByteOrder.nativeOrder());
     }
 
     private void tick() {
@@ -285,6 +483,7 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId);
         GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, texMatrix, 0);
+        GLES20.glUniform4f(uCrop, drawCrop[0], drawCrop[1], drawCrop[2] - drawCrop[0], drawCrop[3] - drawCrop[1]);
         quad.position(0);
         GLES20.glVertexAttribPointer(aPosition, 2, GLES20.GL_FLOAT, false, 16, quad);
         GLES20.glEnableVertexAttribArray(aPosition);
@@ -359,17 +558,22 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
         surfaceTexture.setOnFrameAvailableListener(this, handler);
         inputSurface = new Surface(surfaceTexture);
 
-        program = buildProgram();
+        program = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER);
         aPosition = GLES20.glGetAttribLocation(program, "aPosition");
         aTexCoord = GLES20.glGetAttribLocation(program, "aTexCoord");
         uTexMatrix = GLES20.glGetUniformLocation(program, "uTexMatrix");
+        uCrop = GLES20.glGetUniformLocation(program, "uCrop");
+        profileProgram = buildProgram(PROFILE_VERTEX_SHADER, PROFILE_FRAGMENT_SHADER);
+        pPosition = GLES20.glGetAttribLocation(profileProgram, "aPosition");
+        pTexMatrix = GLES20.glGetUniformLocation(profileProgram, "uTexMatrix");
+        pAxis = GLES20.glGetUniformLocation(profileProgram, "uAxis");
         quad = ByteBuffer.allocateDirect(QUAD.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
         quad.put(QUAD).position(0);
     }
 
-    private int buildProgram() {
-        int vs = compile(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER);
-        int fs = compile(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER);
+    private int buildProgram(String vertex, String fragment) {
+        int vs = compile(GLES20.GL_VERTEX_SHADER, vertex);
+        int fs = compile(GLES20.GL_FRAGMENT_SHADER, fragment);
         int p = GLES20.glCreateProgram();
         GLES20.glAttachShader(p, vs);
         GLES20.glAttachShader(p, fs);

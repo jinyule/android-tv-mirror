@@ -52,9 +52,9 @@ final class CongestionController {
 
     private final Actions actions;
     private String mode;
-    private final long capBps;
-    private final int lowLatencyDefaultBps;
-    private final int qualityDefaultBps;
+    private long capBps;
+    private int lowLatencyDefaultBps;
+    private int qualityDefaultBps;
     private final boolean audioOn;
     private int bitrate;
 
@@ -112,8 +112,7 @@ final class CongestionController {
         this.lowLatencyDefaultBps = lowLatencyDefaultBps;
         this.qualityDefaultBps = qualityDefaultBps;
         this.audioOn = audioOn;
-        long cap = maxBitrate > 0 ? maxBitrate - (audioOn ? AUDIO_BPS : 0) : Long.MAX_VALUE;
-        this.capBps = Math.max(MIN_BPS, cap);
+        this.capBps = videoCap(maxBitrate, audioOn);
         this.sentBytes = initialSentBytes;
         this.ackedBytes = 0;
         this.startUs = nowUs;
@@ -126,6 +125,26 @@ final class CongestionController {
     synchronized void setMode(String newMode, long nowUs) {
         if (newMode.equals(mode)) return;
         mode = newMode;
+        int target = modeMaxBps();
+        if (congested || netDelayUs / 1000 > recoverMs()) target = Math.min(target, bitrate);
+        setBitrate(target);
+        calmSinceUs = -1;
+        lastIncreaseUs = nowUs;
+    }
+
+    private static long videoCap(long maxBitrate, boolean audioOn) {
+        long cap = maxBitrate > 0 ? maxBitrate - (audioOn ? AUDIO_BPS : 0) : Long.MAX_VALUE;
+        return Math.max(MIN_BPS, cap);
+    }
+
+    /**
+     * 电视端能力变化（CAPS）：更新总码率上限和两种模式的默认码率，当前码率改为新的模式上限
+     * （拥塞中或积压未消退时不往上调）。
+     */
+    synchronized void setCaps(long maxBitrate, int lowLatencyDefaultBps, int qualityDefaultBps, long nowUs) {
+        this.capBps = videoCap(maxBitrate, audioOn);
+        this.lowLatencyDefaultBps = lowLatencyDefaultBps;
+        this.qualityDefaultBps = qualityDefaultBps;
         int target = modeMaxBps();
         if (congested || netDelayUs / 1000 > recoverMs()) target = Math.min(target, bitrate);
         setBitrate(target);

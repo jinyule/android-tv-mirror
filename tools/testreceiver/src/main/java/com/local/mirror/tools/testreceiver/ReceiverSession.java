@@ -63,6 +63,7 @@ final class ReceiverSession implements Runnable {
     private KeyValues lastSenderStats;
     private String currentFormat = "-";
     private long keyRequestSentUs = -1;
+    private long viewRequestSentUs = -1;
     private long modeRequestSentUs = -1;
     private String senderMode = "?";
 
@@ -103,6 +104,7 @@ final class ReceiverSession implements Runnable {
             KeyValues ack = new KeyValues().put("proto", Protocol.VERSION).put("name", opt.name)
                     .put("screen", "1920x1080").put("decoders", "avc,hevc").put("maxBitrate", opt.maxBitrate)
                     .put("maxFps", opt.maxFps).put("maxSize", opt.maxSize);
+            for (java.util.Map.Entry<String, String> e : opt.caps.entrySet()) ack.put(e.getKey(), e.getValue());
             if (opt.rejectReason != null) {
                 ack.put("accepted", 0).put("reason", opt.rejectReason);
                 writer.write(Message.kv(Protocol.HELLO_ACK, ack));
@@ -112,6 +114,7 @@ final class ReceiverSession implements Runnable {
             }
             ack.put("accepted", 1);
             writer.write(Message.kv(Protocol.HELLO_ACK, ack));
+            log("HELLO_ACK " + ack);
             senderMode = hello.kv().get("mode", "?");
             scheduleTimers();
             readLoop(reader);
@@ -164,6 +167,12 @@ final class ReceiverSession implements Runnable {
         if (opt.sendMode != null) {
             timer.schedule(() -> requestMode(opt.sendMode), (long) (opt.sendModeAfter * 1000), TimeUnit.MILLISECONDS);
         }
+        if (opt.sendCaps != null) {
+            timer.schedule(() -> sendCaps(opt.sendCaps), (long) (opt.sendCapsAfter * 1000), TimeUnit.MILLISECONDS);
+        }
+        if (opt.sendView != null) {
+            timer.schedule(() -> requestView(opt.sendView), (long) (opt.sendViewAfter * 1000), TimeUnit.MILLISECONDS);
+        }
         if (opt.keyframeRequestAfter >= 0) {
             timer.schedule(this::requestKeyFrame, (long) (opt.keyframeRequestAfter * 1000), TimeUnit.MILLISECONDS);
         }
@@ -202,6 +211,14 @@ final class ReceiverSession implements Runnable {
                     }
                     break;
                 }
+                case Protocol.VIEW:
+                    synchronized (this) {
+                        String extra = viewRequestSentUs > 0
+                                ? "（请求后 " + (now - viewRequestSentUs) / 1000 + "ms）" : "（发送端主动修改）";
+                        viewRequestSentUs = -1;
+                        log("发送端确认画面填充: " + m.kv().get("fit", "?") + extra);
+                    }
+                    break;
                 case Protocol.STATS:
                     synchronized (this) {
                         lastSenderStats = m.kv();
@@ -361,6 +378,22 @@ final class ReceiverSession implements Runnable {
         }
         log("发送 KEYFRAME_REQUEST");
         safeWrite(Message.empty(Protocol.KEYFRAME_REQUEST));
+    }
+
+    /** 发 CAPS："k=v,k=v"，字段整体替换能力（DESIGN 第 5 节）。 */
+    void sendCaps(String kvText) {
+        KeyValues kv = new KeyValues();
+        for (java.util.Map.Entry<String, String> e : Options.parseKv(kvText).entrySet()) kv.put(e.getKey(), e.getValue());
+        log("发送 CAPS: " + kv);
+        safeWrite(Message.kv(Protocol.CAPS, kv));
+    }
+
+    void requestView(String fit) {
+        synchronized (this) {
+            viewRequestSentUs = Protocol.nowUs();
+        }
+        log("发送 VIEW 请求: " + fit);
+        safeWrite(Message.kv(Protocol.VIEW, new KeyValues().put("fit", fit)));
     }
 
     void requestMode(String mode) {

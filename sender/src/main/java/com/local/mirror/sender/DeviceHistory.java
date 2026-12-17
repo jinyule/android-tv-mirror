@@ -3,6 +3,8 @@ package com.local.mirror.sender;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.local.mirror.proto.Protocol;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -68,6 +70,41 @@ final class DeviceHistory {
 
     static void saveMode(Context ctx, String mode) {
         prefs(ctx).edit().putString("mode", mode).apply();
+    }
+
+    /** 画面填充方式（Protocol.FIT_*），默认 contain。 */
+    static String loadFit(Context ctx) {
+        return normalizeFit(prefs(ctx).getString("fit", Protocol.FIT_CONTAIN));
+    }
+
+    static void saveFit(Context ctx, String fit) {
+        prefs(ctx).edit().putString("fit", normalizeFit(fit)).apply();
+    }
+
+    static String normalizeFit(String fit) {
+        return Protocol.FIT_COVER.equals(fit) || Protocol.FIT_STRETCH.equals(fit) ? fit : Protocol.FIT_CONTAIN;
+    }
+
+    static boolean isFit(String fit) {
+        return Protocol.FIT_CONTAIN.equals(fit) || Protocol.FIT_COVER.equals(fit) || Protocol.FIT_STRETCH.equals(fit);
+    }
+
+    /** 界面上的"清晰度"：1080（默认）或 720。 */
+    static int loadResolution(Context ctx) {
+        return prefs(ctx).getInt("res", 1080) == 720 ? 720 : 1080;
+    }
+
+    static void saveResolution(Context ctx, int res) {
+        prefs(ctx).edit().putInt("res", res == 720 ? 720 : 1080).apply();
+    }
+
+    /** 界面开关"自动裁掉黑边"，默认开启。 */
+    static boolean loadAutoCrop(Context ctx) {
+        return prefs(ctx).getBoolean("autoCrop", true);
+    }
+
+    static void saveAutoCrop(Context ctx, boolean on) {
+        prefs(ctx).edit().putBoolean("autoCrop", on).apply();
     }
 
     private static SharedPreferences prefs(Context ctx) {

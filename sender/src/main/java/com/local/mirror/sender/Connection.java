@@ -36,6 +36,12 @@ final class Connection {
 
         void onModeRequest(Connection c, String mode);
 
+        /** 电视端请求改画面填充方式（VIEW）。 */
+        void onViewRequest(Connection c, String fit);
+
+        /** 电视端能力变化（CAPS）。 */
+        void onCaps(Connection c, KeyValues caps);
+
         void onRemoteBye(Connection c, String reason);
 
         void onLost(Connection c, Exception e);
@@ -115,7 +121,8 @@ final class Connection {
     }
 
     /** 连接并完成握手，成功后读写线程已启动。 */
-    static Connection open(String host, int port, KeyValues hello, String mode, boolean audioOn,
+    /** @param res 用户选的清晰度（1080/720），和电视能力一起决定默认码率 */
+    static Connection open(String host, int port, KeyValues hello, String mode, int res, boolean audioOn,
                            CongestionController.Actions actions, Listener listener) throws IOException {
         Socket s = new Socket();
         try {
@@ -137,12 +144,9 @@ final class Connection {
                 throw new RejectedException("协议版本不一致: " + kv.get("proto", "?"));
             }
             long maxBitrate = kv.getLong("maxBitrate", 0);
-            // 默认码率按电视端的编码上限换算（和 VideoPipeline.setLimits 用同一套缺省值）
-            int fps = Math.max(1, Math.min(VideoPipeline.MAX_FPS, kv.getInt("maxFps", VideoPipeline.DEFAULT_FPS)));
-            int[] box = MirrorSession.parseSize(kv.get("maxSize", ""));
-            CongestionController cc = new CongestionController(actions, mode, maxBitrate,
-                    CongestionController.defaultVideoBps(true, fps, box[0], box[1]),
-                    CongestionController.defaultVideoBps(false, fps, box[0], box[1]),
+            // 默认码率按各模式的编码上限（maxFps.<mode>/maxSize.<mode>）换算
+            int[] bps = Caps.defaultBitrates(kv, res);
+            CongestionController cc = new CongestionController(actions, mode, maxBitrate, bps[0], bps[1],
                     audioOn, w.bytesWritten(), Protocol.nowUs());
             Connection c = new Connection(host, port, s, r, w, kv, cc, listener);
             c.start();
@@ -200,6 +204,11 @@ final class Connection {
 
     void sendMode(String mode) {
         final Message m = Message.kv(Protocol.MODE, new KeyValues().put("mode", mode));
+        enqueueControl(() -> m);
+    }
+
+    void sendView(String fit) {
+        final Message m = Message.kv(Protocol.VIEW, new KeyValues().put("fit", fit));
         enqueueControl(() -> m);
     }
 
@@ -369,6 +378,12 @@ final class Connection {
                         break;
                     case Protocol.MODE:
                         listener.onModeRequest(this, m.kv().get("mode", ""));
+                        break;
+                    case Protocol.VIEW:
+                        listener.onViewRequest(this, m.kv().get("fit", ""));
+                        break;
+                    case Protocol.CAPS:
+                        listener.onCaps(this, m.kv());
                         break;
                     case Protocol.BYE:
                         synchronized (lock) {

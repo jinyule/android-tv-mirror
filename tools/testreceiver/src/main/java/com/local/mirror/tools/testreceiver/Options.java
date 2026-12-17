@@ -21,6 +21,13 @@ final class Options {
     double throttleFrom;
     double throttleTo;
 
+    /** 额外放进 HELLO_ACK 的能力字段（--caps），如 maxFps.low_latency=60。 */
+    final java.util.LinkedHashMap<String, String> caps = new java.util.LinkedHashMap<>();
+    /** 运行中定时发的 CAPS（--send-caps）。 */
+    String sendCaps;
+    double sendCapsAfter = 10;
+    String sendView;
+    double sendViewAfter = 5;
     String sendMode;
     double sendModeAfter = 5;
     double keyframeRequestAfter = -1;
@@ -44,6 +51,12 @@ final class Options {
                 "  --throttle-mbps N            限速读取（模拟慢链路）",
                 "  --throttle-from S            连接后第 S 秒开始限速（默认 0）",
                 "  --throttle-to S              连接后第 S 秒解除限速（默认一直限速）",
+                "  --caps K=V[,K=V...]          HELLO_ACK 里追加/覆盖能力字段，如分模式能力：",
+                "                               maxFps.low_latency=60,maxSize.low_latency=1280x720,maxFps.quality=60,maxSize.quality=1920x1080",
+                "  --send-caps K=V[,K=V...]     连接后若干秒发 CAPS（字段整体替换能力），如 maxFps=30,maxSize=1920x1080",
+                "  --send-caps-after S          发 CAPS 的时间（默认 10 秒）",
+                "  --send-view contain|cover|stretch  连接后若干秒发 VIEW 请求（画面填充方式）",
+                "  --send-view-after S          发 VIEW 请求的时间（默认 5 秒）",
                 "  --send-mode low_latency|quality  连接后若干秒发 MODE 请求",
                 "  --send-mode-after S          发 MODE 请求的时间（默认 5 秒）",
                 "  --keyframe-request-after S   连接后第 S 秒发 KEYFRAME_REQUEST",
@@ -51,7 +64,28 @@ final class Options {
                 "  --duration S                 运行 S 秒后退出",
                 "  --quiet                      不打印每条控制消息",
                 "运行中可在标准输入键入: t <Mbps>（限速，0=解除）、k（请求关键帧）、",
-                "  m low_latency|quality（模式请求）、d（粗暴断开）、b（发 BYE）、q（退出）"));
+                "  m low_latency|quality（模式请求）、v contain|cover|stretch（VIEW 请求）、",
+                "  c K=V[,K=V...]（发 CAPS）、d（粗暴断开）、b（发 BYE）、q（退出）"));
+    }
+
+    /** 解析 "k=v,k=v"。 */
+    static java.util.LinkedHashMap<String, String> parseKv(String s) {
+        java.util.LinkedHashMap<String, String> m = new java.util.LinkedHashMap<>();
+        for (String part : s.split(",")) {
+            part = part.trim();
+            if (part.isEmpty()) continue;
+            int eq = part.indexOf('=');
+            if (eq <= 0) throw new IllegalArgumentException("能力字段格式应为 K=V: " + part);
+            m.put(part.substring(0, eq).trim(), part.substring(eq + 1).trim());
+        }
+        return m;
+    }
+
+    static String checkFit(String f) {
+        if (!f.equals(Protocol.FIT_CONTAIN) && !f.equals(Protocol.FIT_COVER) && !f.equals(Protocol.FIT_STRETCH)) {
+            throw new IllegalArgumentException("未知画面填充方式: " + f);
+        }
+        return f;
     }
 
     static Options parse(String[] args) {
@@ -79,6 +113,11 @@ final class Options {
                     break;
                 }
                 case "--send-mode-after": o.sendModeAfter = Double.parseDouble(args[++i]); break;
+                case "--caps": o.caps.putAll(parseKv(args[++i])); break;
+                case "--send-caps": parseKv(o.sendCaps = args[++i]); break;
+                case "--send-caps-after": o.sendCapsAfter = Double.parseDouble(args[++i]); break;
+                case "--send-view": o.sendView = checkFit(args[++i]); break;
+                case "--send-view-after": o.sendViewAfter = Double.parseDouble(args[++i]); break;
                 case "--keyframe-request-after": o.keyframeRequestAfter = Double.parseDouble(args[++i]); break;
                 case "--disconnect-after": o.disconnectAfter = Double.parseDouble(args[++i]); break;
                 case "--duration": o.duration = Double.parseDouble(args[++i]); break;

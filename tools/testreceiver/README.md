@@ -24,12 +24,15 @@ tools/testreceiver/build/install/testreceiver/bin/testreceiver --out /tmp/recv
 |---|---|
 | `--throttle-mbps N` `--throttle-from S` `--throttle-to S` | 在每个连接的第 S 秒起限速读取（令牌桶），模拟慢链路，验证拥塞控制 |
 | `--send-mode low_latency\|quality` `--send-mode-after S` | 第 S 秒发 MODE 请求，打印手机确认耗时 |
+| `--caps K=V,...` | HELLO_ACK 追加/覆盖能力字段，如分模式能力 `maxFps.low_latency=60,maxSize.low_latency=1280x720,maxFps.quality=60,maxSize.quality=1920x1080` |
+| `--send-caps K=V,...` `--send-caps-after S` | 第 S 秒（默认 10）发 CAPS（整体替换能力），如 `maxFps=30,maxSize=1920x1080` 验证降到 30fps |
+| `--send-view contain\|cover\|stretch` `--send-view-after S` | 第 S 秒（默认 5）发 VIEW 请求，打印手机确认耗时；手机主动改填充方式时也会打印 |
 | `--keyframe-request-after S` | 第 S 秒发 KEYFRAME_REQUEST，打印关键帧到达耗时 |
 | `--disconnect-after S` | 第一个连接第 S 秒粗暴断开（不发 BYE），验证手机自动重连 |
 | `--reject REASON` | 回 `accepted=0` |
 | `--duration S` | 运行 S 秒后发 BYE 退出 |
 
-运行中也可以在标准输入键入：`t <Mbps>`（限速，0 解除）、`k`、`m <模式>`、`d`（粗暴断开）、`b`（发 BYE）、`q`。
+运行中也可以在标准输入键入：`t <Mbps>`（限速，0 解除）、`k`、`m <模式>`、`v <填充方式>`（VIEW 请求）、`c K=V,...`（发 CAPS）、`d`（粗暴断开）、`b`（发 BYE）、`q`。
 
 ## 常用检查
 

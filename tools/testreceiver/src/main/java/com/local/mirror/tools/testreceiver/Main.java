@@ -124,6 +124,12 @@ public final class Main {
                         case "m":
                             if (s != null && parts.length > 1) s.requestMode(parts[1]);
                             break;
+                        case "v":
+                            if (s != null && parts.length > 1) s.requestView(parts[1]);
+                            break;
+                        case "c":
+                            if (s != null && parts.length > 1) s.sendCaps(parts[1]);
+                            break;
                         case "d":
                             if (s != null) s.abortConnection();
                             break;

@@ -19,6 +19,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -36,7 +37,8 @@ import java.util.List;
  *
  * <p>便于 adb 自动化：{@code am start -n com.local.mirror.sender/.MainActivity --es host 192.168.6.238
  * --es mode low_latency --ez autostart true}；投屏中再次带 {@code --es mode quality} 启动即切换模式，
- * 带 {@code --ez stop true} 即停止。
+ * 带 {@code --ez stop true} 即停止，带 {@code --es res 720|1080} 选清晰度，带 {@code --es fit contain|cover|stretch} 选画面填充，带 {@code --ez autocrop false|true}
+ * 切换"自动裁掉黑边"（都和界面选项同步、持久保存）。
  */
 public class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 1;
@@ -47,6 +49,13 @@ public class MainActivity extends Activity {
     private RadioGroup modeGroup;
     private RadioButton lowLatencyButton;
     private RadioButton qualityButton;
+    private CheckBox autoCropBox;
+    private RadioButton fitContainButton;
+    private RadioButton fitCoverButton;
+    private RadioButton fitStretchButton;
+    private boolean updatingFit;
+    private RadioButton res1080Button;
+    private RadioButton res720Button;
     private EditText addressInput;
     private Button startStopButton;
     private Button discoverButton;
@@ -152,6 +161,52 @@ public class MainActivity extends Activity {
         });
         root.addView(modeGroup);
 
+        root.addView(label("清晰度", 16, true));
+        RadioGroup resGroup = new RadioGroup(this);
+        resGroup.setOrientation(RadioGroup.HORIZONTAL);
+        res1080Button = new RadioButton(this);
+        res1080Button.setText("1080p");
+        res1080Button.setId(View.generateViewId());
+        res720Button = new RadioButton(this);
+        res720Button.setText("720p（更省电，手机更凉）");
+        res720Button.setId(View.generateViewId());
+        resGroup.addView(res1080Button);
+        resGroup.addView(res720Button);
+        (DeviceHistory.loadResolution(this) == 720 ? res720Button : res1080Button).setChecked(true);
+        resGroup.setOnCheckedChangeListener((g, id) -> {
+            int res = res720Button.isChecked() ? 720 : 1080;
+            DeviceHistory.saveResolution(this, res);
+            MirrorService.setResolution(res);
+        });
+        root.addView(resGroup);
+
+        root.addView(label("画面填充（横屏内容不是 16:9 时）", 16, true));
+        RadioGroup fitGroup = new RadioGroup(this);
+        fitGroup.setOrientation(RadioGroup.HORIZONTAL);
+        fitContainButton = radio("完整显示");
+        fitCoverButton = radio("放大铺满");
+        fitStretchButton = radio("拉伸铺满");
+        fitGroup.addView(fitContainButton);
+        fitGroup.addView(fitCoverButton);
+        fitGroup.addView(fitStretchButton);
+        fitButton(DeviceHistory.loadFit(this)).setChecked(true);
+        fitGroup.setOnCheckedChangeListener((g, id) -> {
+            if (updatingFit) return;
+            String f = selectedFit();
+            DeviceHistory.saveFit(this, f);
+            MirrorService.setFit(f);
+        });
+        root.addView(fitGroup);
+
+        autoCropBox = new CheckBox(this);
+        autoCropBox.setText("自动裁掉黑边（横屏看视频时让画面铺满电视）");
+        autoCropBox.setChecked(DeviceHistory.loadAutoCrop(this));
+        autoCropBox.setOnCheckedChangeListener((b, on) -> {
+            DeviceHistory.saveAutoCrop(this, on);
+            MirrorService.setAutoCrop(on);
+        });
+        root.addView(autoCropBox);
+
         root.addView(label("电视地址", 16, true));
         addressInput = new EditText(this);
         addressInput.setHint("例如 192.168.1.11 或 192.168.1.11:27183");
@@ -250,6 +305,25 @@ public class MainActivity extends Activity {
         }, "镜投-发现").start();
     }
 
+    private RadioButton radio(String text) {
+        RadioButton b = new RadioButton(this);
+        b.setText(text);
+        b.setId(View.generateViewId());
+        return b;
+    }
+
+    private RadioButton fitButton(String fit) {
+        if (Protocol.FIT_COVER.equals(fit)) return fitCoverButton;
+        if (Protocol.FIT_STRETCH.equals(fit)) return fitStretchButton;
+        return fitContainButton;
+    }
+
+    private String selectedFit() {
+        if (fitCoverButton.isChecked()) return Protocol.FIT_COVER;
+        if (fitStretchButton.isChecked()) return Protocol.FIT_STRETCH;
+        return Protocol.FIT_CONTAIN;
+    }
+
     private String selectedMode() {
         return qualityButton.isChecked() ? Protocol.MODE_QUALITY : Protocol.MODE_LOW_LATENCY;
     }
@@ -273,6 +347,13 @@ public class MainActivity extends Activity {
                 updatingMode = false;
                 DeviceHistory.saveMode(this, m);
             }
+            String f = s.fit();
+            if (!f.equals(selectedFit())) {
+                // 电视端（遥控器左右键）改了画面填充方式，同步界面
+                updatingFit = true;
+                fitButton(f).setChecked(true);
+                updatingFit = false;
+            }
         } else {
             String reason = MirrorService.lastEndReason();
             statusView.setText(reason == null ? "未投屏" : "未投屏（上次：" + reason + "）");
@@ -295,6 +376,23 @@ public class MainActivity extends Activity {
             updatingMode = false;
             DeviceHistory.saveMode(this, mode);
             MirrorService.setMode(mode);
+        }
+        String fit = intent.getStringExtra("fit");
+        if (DeviceHistory.isFit(fit)) {
+            // adb 测试用：--es fit contain|cover|stretch（与界面选项同步）
+            fitButton(fit).setChecked(true);
+            intent.removeExtra("fit");
+        }
+        String res = intent.getStringExtra("res");
+        if ("720".equals(res) || "1080".equals(res)) {
+            // adb 测试用：--es res 720|1080（与界面选项同步）
+            ("720".equals(res) ? res720Button : res1080Button).setChecked(true);
+            intent.removeExtra("res");
+        }
+        if (intent.hasExtra("autocrop")) {
+            // adb 测试用：--ez autocrop true|false（与界面开关同步）
+            autoCropBox.setChecked(intent.getBooleanExtra("autocrop", true));
+            intent.removeExtra("autocrop");
         }
         String host = intent.getStringExtra("host");
         if (host != null) addressInput.setText(host);

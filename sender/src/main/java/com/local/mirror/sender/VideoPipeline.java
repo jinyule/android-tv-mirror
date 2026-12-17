@@ -75,6 +75,14 @@ final class VideoPipeline implements Runnable {
     private volatile int targetFps = DEFAULT_FPS;
     private volatile int boxLong = DEFAULT_BOX_LONG;
     private volatile int boxShort = DEFAULT_BOX_SHORT;
+    /** 自动裁黑边开关（界面"自动裁掉黑边"），以及当前编码用的裁剪区域 {u0, v0, u1, v1}。 */
+    private volatile boolean autoCrop = true;
+    private volatile float[] activeCrop = BlackBarDetector.FULL;
+    private volatile FramePacer pacerRef;
+    /** 画面填充方式（Protocol.FIT_*），只对横屏内容生效。 */
+    private volatile String fit = Protocol.FIT_CONTAIN;
+    /** 当前编码器的布局（编码线程写，其他线程只读比较）。 */
+    private volatile Layout currentLayout;
     /** 当前模式要求的最长关键帧间隔（us）。 */
     private volatile long keyFrameIntervalUs = 2_000_000L;
     private Thread thread;
@@ -149,6 +157,114 @@ final class VideoPipeline implements Runnable {
         }
     }
 
+    /** 界面开关"自动裁掉黑边"：关闭时立即回到完整画面（节拍器通知后重建编码器）。 */
+    void setAutoCrop(boolean on) {
+        if (autoCrop == on) return;
+        autoCrop = on;
+        Log.i(TAG, "自动裁黑边：" + (on ? "开" : "关"));
+        FramePacer p = pacerRef;
+        if (p != null) p.setAutoCrop(on);
+    }
+
+    /** 画面填充方式：只有输出布局真的变了（横屏且不是 16:9）才重建编码器。 */
+    void setFit(String f) {
+        if (!Protocol.FIT_COVER.equals(f) && !Protocol.FIT_STRETCH.equals(f)) f = Protocol.FIT_CONTAIN;
+        if (f.equals(fit)) return;
+        fit = f;
+        Layout cur = currentLayout;
+        if (cur == null) return;
+        Layout next = layout(cur.srcW, cur.srcH, cur.barCrop, f, boxLong, boxShort);
+        if (!next.sameOutput(cur)) {
+            Log.i(TAG, "画面填充改为 " + f + "，输出 " + cur.encW + "x" + cur.encH + " → " + next.encW + "x" + next.encH + "，重建编码器");
+            reconfigure = true;
+        } else {
+            Log.i(TAG, "画面填充改为 " + f + "，当前内容不受影响（竖屏或已是 16:9）");
+        }
+    }
+
+    /** 一次编码器配置的几何布局。 */
+    static final class Layout {
+        final int srcW, srcH;
+        /** 裁黑边的结果 {u0, v0, u1, v1}。 */
+        final float[] barCrop;
+        /** 实际送进编码器的纹理区域（裁黑边 + cover 再裁）。 */
+        final float[] texCrop;
+        final int encW, encH, vdW, vdH;
+
+        Layout(int srcW, int srcH, float[] barCrop, float[] texCrop, int encW, int encH, int vdW, int vdH) {
+            this.srcW = srcW;
+            this.srcH = srcH;
+            this.barCrop = barCrop;
+            this.texCrop = texCrop;
+            this.encW = encW;
+            this.encH = encH;
+            this.vdW = vdW;
+            this.vdH = vdH;
+        }
+
+        boolean sameOutput(Layout o) {
+            return o != null && encW == o.encW && encH == o.encH && vdW == o.vdW && vdH == o.vdH
+                    && BlackBarDetector.close(texCrop, o.texCrop);
+        }
+    }
+
+    /**
+     * 计算布局（DESIGN 第 6 节）：先裁黑边，再按 fit 处理横屏内容。
+     * <ul>
+     *   <li>contain：内容区等比放进框（16 对齐），宽高比不是 16:9 时电视上留黑边；</li>
+     *   <li>cover：居中裁成 16:9（宽了裁左右，高了裁上下）再放进框；</li>
+     *   <li>stretch：内容区不裁，编码成 16:9（非等比）。</li>
+     * </ul>
+     * 竖屏内容（宽 ≤ 高）始终 contain。VirtualDisplay 保持手机屏宽高比，大到送进编码器的区域不需要放大。
+     */
+    static Layout layout(int sw, int sh, float[] barCrop, String fit, int boxLong, int boxShort) {
+        double cw = sw * (barCrop[2] - barCrop[0]);
+        double ch = sh * (barCrop[3] - barCrop[1]);
+        float[] tex = barCrop;
+        double tw = cw, th = ch; // 送进编码器的纹理区域（手机物理像素）
+        double ow = cw, oh = ch; // 输出的宽高比基准
+        boolean landscape = cw > ch;
+        double target = 16.0 / 9.0;
+        if (landscape && Math.abs(cw / ch / target - 1) <= 0.01) {
+            // 已经接近 16:9（检测误差 1% 以内）：输出按精确 16:9，正好填满电视
+            ow = ch * target;
+        } else if (landscape) {
+            if (Protocol.FIT_COVER.equals(fit)) {
+                float u0 = barCrop[0], v0 = barCrop[1], u1 = barCrop[2], v1 = barCrop[3];
+                if (cw / ch > target) {
+                    double keep = ch * target / sw; // 保留的宽度（占画面比例）
+                    double mid = (u0 + u1) / 2.0;
+                    u0 = (float) (mid - keep / 2);
+                    u1 = (float) (mid + keep / 2);
+                    tw = ch * target;
+                } else {
+                    double keep = cw / target / sh;
+                    double mid = (v0 + v1) / 2.0;
+                    v0 = (float) (mid - keep / 2);
+                    v1 = (float) (mid + keep / 2);
+                    th = cw / target;
+                }
+                tex = new float[] {u0, v0, u1, v1};
+                ow = tw;
+                oh = th;
+            } else if (Protocol.FIT_STRETCH.equals(fit)) {
+                // 输出按 16:9，取内容区较大的那一维作基准（不额外放大）
+                if (cw / ch > target) {
+                    ow = cw;
+                    oh = cw / target;
+                } else {
+                    oh = ch;
+                    ow = ch * target;
+                }
+            }
+        }
+        int[] size = fitToBox((int) Math.round(ow), (int) Math.round(oh), boxLong, boxShort);
+        double vdScale = Math.min(1.0, Math.max(size[0] / tw, size[1] / th));
+        int vdW = Math.max(16, (int) Math.ceil(sw * vdScale - 0.01));
+        int vdH = Math.max(16, (int) Math.ceil(sh * vdScale - 0.01));
+        return new Layout(sw, sh, barCrop, tex, size[0], size[1], vdW, vdH);
+    }
+
     /** low_latency 1s，quality 2s。 */
     void setKeyFrameInterval(long us) {
         keyFrameIntervalUs = us;
@@ -176,7 +292,8 @@ final class VideoPipeline implements Runnable {
     }
 
     String sizeText() {
-        return encWidth > 0 ? encWidth + "x" + encHeight : "-";
+        if (encWidth <= 0) return "-";
+        return encWidth + "x" + encHeight + (BlackBarDetector.isFull(activeCrop) ? "" : "（已裁黑边）");
     }
 
     // ---------------- 尺寸 ----------------
@@ -201,6 +318,8 @@ final class VideoPipeline implements Runnable {
         if (stopped) return;
         if (readDisplay()) {
             Log.i(TAG, why + "，屏幕变为 " + srcWidth + "x" + srcHeight + " 旋转 " + rotationDeg + "°，重建编码器");
+            FramePacer p = pacerRef;
+            if (p != null) p.resetCrop();
             reconfigure = true;
         }
     }
@@ -208,6 +327,8 @@ final class VideoPipeline implements Runnable {
     /** 等比缩放到 boxLong×boxShort 框内（横竖屏同一个框，默认 1920×1080），宽高向下取 16 的倍数，不放大。 */
     static int[] fitToBox(int w, int h, int boxLong, int boxShort) {
         double scale = Math.min(1.0, Math.min((double) boxLong / w, (double) boxShort / h));
+        // 16:9 内容正好填满框（1920x1080、1280x720）时直接用框的尺寸：1080 不是 16 的倍数，但编码器和电视都支持
+        if (Math.abs(w * scale - boxLong) < 1 && Math.abs(h * scale - boxShort) < 1) return new int[] {boxLong, boxShort};
         // 加一点余量再取整：2800 * (720 / 2800.0) 会算成 719.999…，直接截断会掉一档 16
         int ew = Math.max(16, (int) (w * scale + 1e-6) / 16 * 16);
         int eh = Math.max(16, (int) (h * scale + 1e-6) / 16 * 16);
@@ -221,6 +342,7 @@ final class VideoPipeline implements Runnable {
         VirtualDisplay vd = null;
         FramePacer pacer = null;
         int failures = 0;
+        int builtW = 0, builtH = 0;
         int dpi = context.getResources().getConfiguration().densityDpi;
         while (!stopped) {
             MediaCodec codec = null;
@@ -234,10 +356,26 @@ final class VideoPipeline implements Runnable {
                         p.release();
                         throw e;
                     }
+                    p.setAutoCrop(autoCrop);
+                    p.setCropListener(() -> {
+                        Log.i(TAG, "裁剪区域变化，重建编码器");
+                        reconfigure = true;
+                    });
                     pacer = p;
+                    pacerRef = p;
                 }
                 reconfigure = false;
-                int[] size = fitToBox(srcWidth, srcHeight, boxLong, boxShort);
+                int sw = srcWidth, sh = srcHeight;
+                // 源尺寸变了（旋转）：旧的裁剪区域不再适用，先用完整画面（节拍器那边也会重置检测）
+                float[] crop = autoCrop && sw == builtW && sh == builtH ? pacer.desiredCrop() : BlackBarDetector.FULL;
+                builtW = sw;
+                builtH = sh;
+                String fitNow = fit;
+                Layout lay = layout(sw, sh, crop, fitNow, boxLong, boxShort);
+                int[] size = {lay.encW, lay.encH};
+                int vdW = lay.vdW, vdH = lay.vdH;
+                activeCrop = crop;
+                currentLayout = lay;
                 int fpsNow = targetFps;
                 int br = pendingBitrate > 0 ? pendingBitrate : bitrate;
                 pendingBitrate = -1;
@@ -249,15 +387,17 @@ final class VideoPipeline implements Runnable {
                 encHeight = size[1];
                 emitFormat(new KeyValues().put("codec", Protocol.CODEC_AVC).put("width", size[0])
                         .put("height", size[1]).put("fps", fpsNow).put("bitrate", br).put("rotation", rotationDeg));
-                pacer.setOutput(surface, size[0], size[1], fpsNow);
+                pacer.setOutput(surface, size[0], size[1], fpsNow, lay.texCrop, vdW, vdH);
                 if (vd == null) {
-                    vd = projection.createVirtualDisplay("镜投", size[0], size[1], dpi,
+                    vd = projection.createVirtualDisplay("镜投", vdW, vdH, dpi,
                             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, pacer.inputSurface(), null, null);
                     if (vd == null) throw new IllegalStateException("createVirtualDisplay 返回 null");
                 } else {
-                    vd.resize(size[0], size[1], dpi);
+                    vd.resize(vdW, vdH, dpi);
                 }
-                Log.i(TAG, "编码器启动 " + size[0] + "x" + size[1] + "@" + fpsNow + " 码率 " + br + " 源 " + srcWidth + "x" + srcHeight);
+                Log.i(TAG, "编码器启动 " + size[0] + "x" + size[1] + "@" + fpsNow + " 码率 " + br + " 源 " + sw + "x" + sh
+                        + " 裁黑边 " + BlackBarDetector.text(crop) + " 填充 " + fitNow + " 纹理区域 "
+                        + BlackBarDetector.text(lay.texCrop) + " VirtualDisplay " + vdW + "x" + vdH);
                 drain(codec);
                 failures = 0;
             } catch (Exception e) {
@@ -288,6 +428,7 @@ final class VideoPipeline implements Runnable {
             }
         }
         if (vd != null) vd.release();
+        pacerRef = null;
         if (pacer != null) pacer.release();
         Log.i(TAG, "编码线程结束");
     }

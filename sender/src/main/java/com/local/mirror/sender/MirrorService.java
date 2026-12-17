@@ -61,6 +61,21 @@ public class MirrorService extends Service implements MirrorSession.Callback {
         if (s != null) s.setMode(mode);
     }
 
+    static void setFit(String fit) {
+        MirrorSession s = session;
+        if (s != null) s.setFit(fit);
+    }
+
+    static void setResolution(int res) {
+        MirrorSession s = session;
+        if (s != null) s.setResolution(res);
+    }
+
+    static void setAutoCrop(boolean on) {
+        MirrorSession s = session;
+        if (s != null) s.setAutoCrop(on);
+    }
+
     @Override
     public IBinder onBind(Intent intent) {
         return null;
@@ -109,7 +124,8 @@ public class MirrorService extends Service implements MirrorSession.Callback {
             return START_NOT_STICKY;
         }
         lastEndReason = null;
-        MirrorSession s = new MirrorSession(this, projection, host, port, mode, this);
+        MirrorSession s = new MirrorSession(this, projection, host, port, mode,
+                DeviceHistory.loadResolution(this), DeviceHistory.loadAutoCrop(this), this);
         session = s;
         s.start();
         return START_NOT_STICKY;
