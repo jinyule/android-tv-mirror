@@ -13,7 +13,8 @@ tools/testreceiver/build/install/testreceiver/bin/testreceiver --out /tmp/recv
 - 视频原样写成 Annex-B：`conn<连接号>-v<序号>-<宽>x<高>.h264`，每次 `VIDEO_FORMAT` 开新文件（旋转后能看到新文件）；
   音频写成 `conn<连接号>-audio.wav`（每块写入后回填头部，进程被杀也能播放）。
 - 每秒打印一行统计：帧率、视频码率、关键帧、延迟（采集→收齐，基于 PING/PONG 时钟同步，排除积压时的大 RTT 样本）、
-  音频块数/峰值、RTT、限速，以及手机 `STATS` 里的目标码率、实发码率、在途积压、丢帧、拥塞状态。
+  音频块数/峰值、RTT、帧间隔（按 pts 的最小~最大值、"过近"= 小于 0.6 个标称帧间隔的帧数、非关键帧平均大小）、限速，
+  以及手机 `STATS` 里的目标码率、实发码率、在途积压、丢帧、拥塞状态。
 
 ## 测试选项
 

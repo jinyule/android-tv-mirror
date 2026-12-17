@@ -22,7 +22,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 
 /**
- * 画面采集与编码：MediaProjection → VirtualDisplay → MediaCodec(avc, Surface 输入)。
+ * 画面采集与编码：MediaProjection → VirtualDisplay → FramePacer（恒定帧率）→ MediaCodec(avc, Surface 输入)。
  *
  * <p>编码器只由"镜投-视频编码"线程创建、驱动和释放；其他线程只能通过 volatile 标志
  * 请求改码率、请求同步帧、请求重建（旋转），由编码线程在下一次循环（≤10ms）里执行。
@@ -42,9 +42,6 @@ final class VideoPipeline implements Runnable {
      * 主动请求同步帧实现：切模式不用重建编码器，也不会和编码器自己的 GOP 叠出多余的关键帧。
      */
     static final int I_FRAME_INTERVAL_S = 10;
-    /** 画面静止时每 100ms 重复一帧，保证关键帧请求能及时得到响应、接收端统计不断档。 */
-    static final long REPEAT_FRAME_US = 100_000;
-
     /** 编码输出去向（会话把它转给当前连接）。在 sinkLock 内调用，实现不能阻塞。 */
     interface Sink {
         void onVideoFormat(KeyValues kv);
@@ -222,12 +219,23 @@ final class VideoPipeline implements Runnable {
     @Override
     public void run() {
         VirtualDisplay vd = null;
+        FramePacer pacer = null;
         int failures = 0;
         int dpi = context.getResources().getConfiguration().densityDpi;
         while (!stopped) {
             MediaCodec codec = null;
             Surface surface = null;
             try {
+                if (pacer == null) {
+                    FramePacer p = new FramePacer();
+                    try {
+                        p.start();
+                    } catch (RuntimeException e) {
+                        p.release();
+                        throw e;
+                    }
+                    pacer = p;
+                }
                 reconfigure = false;
                 int[] size = fitToBox(srcWidth, srcHeight, boxLong, boxShort);
                 int fpsNow = targetFps;
@@ -241,13 +249,13 @@ final class VideoPipeline implements Runnable {
                 encHeight = size[1];
                 emitFormat(new KeyValues().put("codec", Protocol.CODEC_AVC).put("width", size[0])
                         .put("height", size[1]).put("fps", fpsNow).put("bitrate", br).put("rotation", rotationDeg));
+                pacer.setOutput(surface, size[0], size[1], fpsNow);
                 if (vd == null) {
                     vd = projection.createVirtualDisplay("镜投", size[0], size[1], dpi,
-                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null);
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, pacer.inputSurface(), null, null);
                     if (vd == null) throw new IllegalStateException("createVirtualDisplay 返回 null");
                 } else {
                     vd.resize(size[0], size[1], dpi);
-                    vd.setSurface(surface);
                 }
                 Log.i(TAG, "编码器启动 " + size[0] + "x" + size[1] + "@" + fpsNow + " 码率 " + br + " 源 " + srcWidth + "x" + srcHeight);
                 drain(codec);
@@ -262,7 +270,13 @@ final class VideoPipeline implements Runnable {
                     sleep(200);
                 }
             } finally {
-                if (vd != null) vd.setSurface(null);
+                if (pacer != null) {
+                    try {
+                        pacer.setOutput(null, 0, 0, targetFps);
+                    } catch (RuntimeException e) {
+                        Log.w(TAG, "节拍器断开编码器失败", e);
+                    }
+                }
                 if (codec != null) {
                     try {
                         codec.stop();
@@ -274,6 +288,7 @@ final class VideoPipeline implements Runnable {
             }
         }
         if (vd != null) vd.release();
+        if (pacer != null) pacer.release();
         Log.i(TAG, "编码线程结束");
     }
 
@@ -298,10 +313,9 @@ final class VideoPipeline implements Runnable {
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         f.setInteger(MediaFormat.KEY_BIT_RATE, br);
         f.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-        // 屏幕是 120Hz，必须限制送进编码器的帧率，否则电视（最多 30fps）会积压
-        f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps);
+        // 帧率由 FramePacer 控制（不超过 fps、静止时重复上一帧），这里不再设 KEY_MAX_FPS_TO_ENCODER /
+        // KEY_REPEAT_PREVIOUS_FRAME_AFTER：前者会按 pts 间隔丢掉节拍器送来的帧，后者的重复帧会插进真实帧之间
         f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL_S);
-        f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_FRAME_US);
         f.setInteger(MediaFormat.KEY_PRIORITY, 0);
         f.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
         MediaCodecInfo.EncoderCapabilities caps = codec.getCodecInfo()

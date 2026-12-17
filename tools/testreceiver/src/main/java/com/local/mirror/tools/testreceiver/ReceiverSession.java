@@ -47,6 +47,12 @@ final class ReceiverSession implements Runnable {
     private int audioPeak;
     private long totalFrames, totalKeyFrames, totalAudioBlocks;
     private long lastVideoPts;
+    // 帧间隔（按 pts）：每秒最小/最大间隔、过近（< 0.6 个标称帧间隔）的帧数，用来检查恒定帧率和重复帧是否抢在真实帧前面
+    private long secMinGapUs = Long.MAX_VALUE, secMaxGapUs;
+    private int secCloseGaps;
+    private long nominalGapUs = 33_333;
+    private long secNonKeyBytes;
+    private int secNonKeyFrames;
     private long lastLatencyMs = -1;
     private KeyValues lastSenderStats;
     private String currentFormat = "-";
@@ -197,6 +203,8 @@ final class ReceiverSession implements Runnable {
         int w = kv.getInt("width", 0), h = kv.getInt("height", 0);
         synchronized (this) {
             currentFormat = w + "x" + h + "@" + kv.get("fps", "?") + " rot=" + kv.get("rotation", "?");
+            int fps = kv.getInt("fps", 30);
+            nominalGapUs = fps > 0 ? 1_000_000L / fps : 33_333;
         }
         if (videoOut != null) videoOut.close();
         opt.outDir.mkdirs();
@@ -222,6 +230,16 @@ final class ReceiverSession implements Runnable {
         synchronized (this) {
             totalFrames++;
             secFrames++;
+            if (lastVideoPts > 0 && m.ptsUs > lastVideoPts) {
+                long gap = m.ptsUs - lastVideoPts;
+                secMinGapUs = Math.min(secMinGapUs, gap);
+                secMaxGapUs = Math.max(secMaxGapUs, gap);
+                if (gap < nominalGapUs * 6 / 10) secCloseGaps++;
+            }
+            if (!key) {
+                secNonKeyBytes += m.length;
+                secNonKeyFrames++;
+            }
             secVideoBytes += m.wireSize();
             lastVideoPts = m.ptsUs;
             if (clock.hasEstimate()) {
@@ -360,6 +378,11 @@ final class ReceiverSession implements Runnable {
                     "[#%d %3ds] %s 模式=%s | 视频 %2d帧/s %5.2fMbps 关键帧+%d(共%d) 延迟均/最大 %s | 音频 %3d块/s %4.0fkbps 峰值%.0fdB | RTT %s",
                     index, sec, currentFormat, senderMode, secFrames, vMbps, secKeyFrames, totalKeyFrames, lat,
                     secAudioBlocks, aKbps, peakDb, lastRttUs >= 0 ? (lastRttUs / 1000) + "ms" : "-"));
+            if (secFrames > 1 && secMaxGapUs > 0) {
+                sb.append(String.format(Locale.ROOT, " | 帧间隔 %.0f~%.0fms 过近%d P帧均%dB",
+                        secMinGapUs / 1000.0, secMaxGapUs / 1000.0, secCloseGaps,
+                        secNonKeyFrames > 0 ? secNonKeyBytes / secNonKeyFrames : 0));
+            }
             if (in.rateMbps() > 0) sb.append(String.format(Locale.ROOT, " | 限速 %.1fMbps", in.rateMbps()));
             if (lastSenderStats != null) {
                 KeyValues s = lastSenderStats;
@@ -370,6 +393,11 @@ final class ReceiverSession implements Runnable {
             }
             line = sb.toString();
             secFrames = secKeyFrames = secAudioBlocks = secLatencyCount = 0;
+            secMinGapUs = Long.MAX_VALUE;
+            secMaxGapUs = 0;
+            secCloseGaps = 0;
+            secNonKeyBytes = 0;
+            secNonKeyFrames = 0;
             secVideoBytes = secAudioBytes = secLatencySum = secLatencyMax = 0;
             audioPeak = 0;
         }
