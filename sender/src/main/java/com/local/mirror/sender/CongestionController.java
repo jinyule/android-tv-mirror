@@ -16,11 +16,13 @@ import java.util.ArrayDeque;
  *   <li>low_latency：netDelay 超过 150ms+RTT 或报告断档 500ms → 停发视频（含关键帧），下调码率；
  *       积压降到 50ms+RTT 以下后请求同步帧，从新关键帧恢复；平稳 2s 后每秒上调码率。</li>
  *   <li>quality：netDelay 超过 250ms+RTT 并持续 500ms 才下调码率（一次很快消退的尖峰不算）；超过 1s+RTT
- *       （或断档 2s）才停发视频；平稳 4s 后每 2s 小幅上调。</li>
+ *       （或断档 2s）才停发视频；平稳 4s 后每 2s 小幅上调。可信下调（非应用受限）之后画面在动、链路平稳时，
+ *       先每秒 +15% 回到下调前码率的 80%，再小幅试探（都受容量天花板约束）。</li>
  *   <li>单次下调不低于当前的 0.7 倍（low_latency 或链路容量估计可信时 0.5 倍）；码率已在估计容量以下时不再降。应用受限（实发明显低于目标）时不用接收速率估链路容量，
  *       这期间的下调在链路平稳后直接恢复（10 秒内有效，受天花板限制）。</li>
- *   <li>例外：积压连续几次报告都在上涨、且对端一直稳定接收（链路容量真的降了）时，不等持续期，立即按这几次报告测得的
- *       接收速率下调，不受应用受限判定和单次下限约束。</li>
+ *   <li>例外：积压连续几次报告都在上涨、且对端一直稳定接收（链路容量真的降了）时，按这几次报告测得的接收速率下调，
+ *       不受应用受限判定和单次下限约束。quality 下只有按上涨斜率预测积压会很快冲高（{@link #Q_RISE_PEAK_MS}）才
+ *       不等持续期立即下调；low_latency 下在进入拥塞时使用。</li>
  *   <li>音频不丢，除非积压超过 1s。</li>
  * </ul>
  */
@@ -65,9 +67,20 @@ final class CongestionController {
     static final int RISE_REPORTS = 3;
     static final long RISE_MIN_STEP_MS = 10;
     static final long STEADY_MIN_RECV_BPS = 1_000_000;
-    /** 积压持续上涨时，积压超过这个值（再加 RTT）就立即按测得的容量下调，不等 Q_DECREASE_HOLD_MS。 */
-    static final long Q_RISE_DECREASE_MS = 100;
-    static final long LL_RISE_DECREASE_MS = LL_RECOVER_MS;
+    /**
+     * quality：积压持续上涨时，按上涨斜率预测"现在不降、等下一次报告再按容量降"积压最高会到多少，
+     * 超过这个值才立即按测得的容量下调，不等 Q_DECREASE_HOLD_MS。只要积压会很快冲向停发阈值才提前动手；
+     * 短时、缓慢的上涨（例如静止画面时 Wi-Fi 变慢几百毫秒、对端读得只比实发略低）不触发，交给持续期判定。
+     *
+     * <p>估算：斜率 k = 积压每毫秒涨多少（= 1 − 链路容量/发送速率）。积压 d 时排着 d 毫秒发出的数据，
+     * 按容量 C 送完要 d/(1−k)，下调后积压大约要涨到这么高才开始回落；再留一次报告（100ms）的反应时间。
+     */
+    static final long Q_RISE_PEAK_MS = 400;
+    /**
+     * quality 可信下调之后的快速回升：画面在动（不应用受限）且链路平稳时，先每秒 +15% 回到下调前码率的
+     * 这个比例，再按每 2 秒 +5% 慢速试探。仍受容量天花板约束。
+     */
+    static final double FAST_RECOVER_FRACTION = 0.8;
     /** 应用受限期间下调的码率，超过这么久没恢复就作废（之后按正常的慢速回升）。 */
     static final long PROVISIONAL_VALID_US = 10_000_000;
     static final long Q_CONGEST_MS = 1000;
@@ -118,6 +131,10 @@ final class CongestionController {
     /** 上次下调码率时的积压（ms）：积压还在明显上涨就不等冷却期，继续下调。 */
     private long lastDecreaseDelayMs;
     private long lastIncreaseUs;
+    /** quality 快速回升的目标（可信下调前码率 × FAST_RECOVER_FRACTION），0 表示没有。 */
+    private long fastRecoverBps;
+    /** 上次下调之后做过快速回升：再撞上拥塞说明下调前的码率确实过高，之后只慢速试探。 */
+    private boolean fastStepSinceDecrease;
     private long lastKeyRequestUs;
     private long calmSinceUs = -1;
     /** quality 下积压超过下调阈值的起始时刻，-1 表示当前没超过。 */
@@ -173,6 +190,7 @@ final class CongestionController {
         calmSinceUs = -1;
         lastIncreaseUs = nowUs;
         provisionalRestoreBps = 0;
+        fastRecoverBps = 0;
     }
 
     private static long videoCap(long maxBitrate, boolean audioOn) {
@@ -194,6 +212,7 @@ final class CongestionController {
         calmSinceUs = -1;
         lastIncreaseUs = nowUs;
         provisionalRestoreBps = 0;
+        fastRecoverBps = 0;
     }
 
     synchronized String mode() {
@@ -266,7 +285,7 @@ final class CongestionController {
             long delayMs = netDelayUs / 1000;
             boolean steady = busy && delivered * 8L * 1_000_000L / dt >= STEADY_MIN_RECV_BPS;
             if (steady && prevReportDelayMs >= 0 && delayMs >= prevReportDelayMs + RISE_MIN_STEP_MS) {
-                riseSamples.addLast(new long[] {delivered, dt});
+                riseSamples.addLast(new long[] {delivered, dt, delayMs - prevReportDelayMs});
                 if (riseSamples.size() > 5) riseSamples.pollFirst();
             } else {
                 riseSamples.clear();
@@ -361,9 +380,9 @@ final class CongestionController {
         if (lowLatency) {
             bad = delayMs > LL_CONGEST_MS + rttMs || gapMs > LL_REPORT_GAP_MS;
             good = delayMs < LL_RECOVER_MS + rttMs && gapMs < 300;
-            long rising = risingCapacityBps();
-            boolean rapid = rising > 0 && delayMs > LL_RISE_DECREASE_MS + rttMs;
-            if ((bad || rapid) && decreaseAllowed(nowUs, 1_000_000, delayMs)) decrease(nowUs, 0.7, 0.8, rising);
+            // 积压持续上涨、对端稳定接收时按测得的容量降（不受应用受限和单次下限约束）；
+            // 只在进入拥塞时用，短时的轻微上涨不动码率
+            if (bad && decreaseAllowed(nowUs, 1_000_000, delayMs)) decrease(nowUs, 0.7, 0.8, risingCapacityBps());
         } else {
             bad = delayMs > Q_CONGEST_MS + rttMs || gapMs > Q_REPORT_GAP_MS;
             good = delayMs < Q_RECOVER_MS + rttMs && gapMs < 500;
@@ -375,10 +394,10 @@ final class CongestionController {
                 slowSinceUs = -1;
             }
             boolean slow = (slowSinceUs >= 0 && nowUs - slowSinceUs >= Q_DECREASE_HOLD_MS * 1000) || gapMs > 800;
-            // 例外：积压在持续上涨、对端稳定接收（链路容量真的降了）时不等持续期，立即按测得的容量下调，
-            // 否则等待期里积压会冲过 1s，停发视频、丢音频（Fable 复检 C1）
+            // 例外：积压在持续上涨、对端稳定接收（链路容量真的降了），而且按上涨斜率预测很快会冲高时，
+            // 不等持续期，立即按测得的容量下调，否则等待期里积压会冲过 1s，停发视频、丢音频（Fable 复检 C1）
             long rising = risingCapacityBps();
-            boolean rapid = rising > 0 && delayMs > Q_RISE_DECREASE_MS + rttMs;
+            boolean rapid = rising > 0 && predictedPeakMs(delayMs) > Q_RISE_PEAK_MS + rttMs;
             if ((slow || rapid) && decreaseAllowed(nowUs, 1_500_000, delayMs)) decrease(nowUs, 0.8, 0.9, rising);
         }
 
@@ -405,7 +424,9 @@ final class CongestionController {
         }
         if (calmSinceUs < 0) calmSinceUs = nowUs;
         long calmNeed = lowLatency ? 2_000_000 : 4_000_000;
-        long step = lowLatency ? 1_000_000 : 2_000_000;
+        // quality 可信下调后、还没回到下调前码率的 80%：每秒 +15%
+        boolean fast = !lowLatency && bitrate < fastRecoverBps;
+        long step = lowLatency || fast ? 1_000_000 : 2_000_000;
         if (nowUs - calmSinceUs >= calmNeed && nowUs - lastIncreaseUs >= step && nowUs - lastDecreaseUs >= calmNeed) {
             long max = modeMaxBps();
             if (nowUs < ceilingUntilUs) max = Math.min(max, Math.max(MIN_BPS, ceilingBps));
@@ -423,8 +444,13 @@ final class CongestionController {
                 provisionalRestoreBps = 0;
             } else if (bitrate < max && !appLimited) {
                 double frac = lowLatency ? 0.15 : 0.05;
-                int inc = (int) Math.max(250_000, bitrate * frac);
-                setBitrate((int) Math.min(max, bitrate + inc));
+                long next = bitrate + Math.max(250_000, (long) (bitrate * frac));
+                if (fast) {
+                    next = Math.max(next, Math.min(fastRecoverBps, (long) (bitrate * 1.15)));
+                    fastStepSinceDecrease = true;
+                }
+                setBitrate((int) Math.min(max, next));
+                if (bitrate >= fastRecoverBps) fastRecoverBps = 0;
             }
             lastIncreaseUs = nowUs;
         }
@@ -496,12 +522,16 @@ final class CongestionController {
                 provisionalUntilUs = nowUs + PROVISIONAL_VALID_US;
             } else {
                 provisionalRestoreBps = 0;
+                // 记下快速回升的目标；如果是快速回升又撞上拥塞，说明那个码率确实过高，之后只慢速试探
+                fastRecoverBps = fastStepSinceDecrease ? 0
+                        : Math.max(fastRecoverBps, (long) (bitrate * FAST_RECOVER_FRACTION));
             }
             setBitrate((int) target);
         }
         lastDecreaseUs = nowUs;
         lastDecreaseDelayMs = netDelayUs / 1000;
         calmSinceUs = -1;
+        fastStepSinceDecrease = false;
     }
 
     private void requestKeyFrame(long nowUs) {
@@ -540,6 +570,23 @@ final class CongestionController {
             dt += r[1];
         }
         return dt > 0 ? bytes * 8L * 1_000_000L / dt : -1;
+    }
+
+    /**
+     * 积压持续上涨时，如果等下一次报告（100ms）再按容量下调，积压大约会涨到多高（ms），见 {@link #Q_RISE_PEAK_MS}。
+     * 没有持续上涨返回 0。
+     */
+    private long predictedPeakMs(long delayMs) {
+        if (riseSamples.size() < RISE_REPORTS) return 0;
+        long inc = 0;
+        long dt = 0;
+        for (long[] r : riseSamples) {
+            inc += r[2];
+            dt += r[1];
+        }
+        double k = dt > 0 ? inc * 1000.0 / dt : 0;
+        if (k >= 0.95) return Long.MAX_VALUE;
+        return (long) ((delayMs + k * 100) / (1 - k));
     }
 
     /** 同一时间窗内本端写出的速率（bps）。 */

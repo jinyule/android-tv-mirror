@@ -153,8 +153,8 @@ public class CongestionAppLimitedTest {
         assertTrue("应用受限期间应下调: " + l.rec.history, cut < Q_DEFAULT);
         l.readBps = 44_000_000;
         l.run(2_000);
-        // 画面动起来，链路容量约 20Mbps：积压持续上涨，测得容量对应的码率高于当前码率 → 不再降（提前返回）
-        l.sendBps = 26_000_000;
+        // 画面动起来（突发），链路容量约 20Mbps：积压快速持续上涨，测得容量对应的码率高于当前码率 → 不再降（提前返回）
+        l.sendBps = 40_000_000;
         l.readBps = 20_000_000;
         l.run(800);
         assertEquals("码率已在容量以下，不应再降: " + l.rec.history, cut, l.cc.bitrate());
