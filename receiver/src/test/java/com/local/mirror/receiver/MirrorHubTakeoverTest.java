@@ -29,6 +29,7 @@ public class MirrorHubTakeoverTest {
     @Before
     public void setUp() throws IOException {
         server = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+        MirrorHub.resetTakeoverForTest();
     }
 
     @After
@@ -130,5 +131,39 @@ public class MirrorHubTakeoverTest {
         assertNull(tvAccept());
         assertEquals(Protocol.REASON_DENIED, next(c2, Protocol.HELLO_ACK).kv().get("reason", ""));
         assertSame(sa, MirrorHub.current());
+    }
+
+    /** N1：admit 只占待接管槽位，current 要等 activate 里旧会话停完才换；N5：cancelAdmit 退还批准。 */
+    @Test(timeout = 20000)
+    public void admitDoesNotSwitchCurrentAndCancelRefundsApproval() throws Exception {
+        MessageReader a = phone("A3", "手机A");
+        Session sa = tvAccept();
+        assertNotNull(sa);
+        next(a, Protocol.HELLO_ACK);
+
+        MessageReader d = phone("D", "手机D");
+        assertNull(tvAccept());
+        next(d, Protocol.HELLO_ACK);
+        assertTrue(MirrorHub.approveTakeover());
+
+        // 手机 D 重试：被接受，但 HELLO_ACK 还没发、旧会话还没停之前，current 仍是旧会话
+        phone("D", "手机D");
+        Session sd = new Session(server.accept());
+        sessions.add(sd);
+        sd.readHello();
+        assertNull(MirrorHub.admit(sd));
+        assertSame("admit 不应提前把 current 换成未启动的新会话", sa, MirrorHub.current());
+        // HELLO_ACK 发送失败
+        MirrorHub.cancelAdmit(sd);
+        assertSame(sa, MirrorHub.current());
+        assertFalse(sa.isClosed());
+
+        // 再重试：批准已退还，不用再确认
+        MessageReader d3 = phone("D", "手机D");
+        Session sd3 = tvAccept();
+        assertNotNull("cancelAdmit 后批准应退还", sd3);
+        assertEquals(1, next(d3, Protocol.HELLO_ACK).kv().getInt("accepted", -1));
+        assertSame(sd3, MirrorHub.current());
+        assertTrue(sa.isClosed());
     }
 }

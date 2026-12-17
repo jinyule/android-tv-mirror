@@ -12,14 +12,26 @@ import java.util.Map;
  * - 电视正在投另一台手机（id 不同或缺失）：60 秒内被批准过的接受；60 秒内被拒绝过的回 denied；
  *   否则回 need_confirm，并在电视上提示（最后一次请求 5 秒后自动消失）；
  * - 缺 id 的设备（如 testsender）一律按"不同设备"处理；它的批准/拒绝按来源 IP 记。
+ * - 提示显示期间只认第一个请求者（别的设备再来只回 need_confirm，不换提示）；设备名去掉控制字符、截到 30 字；
+ *   同一来源 IP 30 秒内只能为一个设备弹提示（防止局域网里的设备不停换 id 刷屏）。
+ * - id 不是认证（DESIGN 第 4 节）：明文传输，知道它的设备可以冒用。
  */
 final class TakeoverPolicy {
     static final long APPROVE_US = 60000000L;
     static final long DENY_US = 60000000L;
     static final long PROMPT_HIDE_US = 5000000L;
+    /** 同一来源 IP 为不同设备弹提示的最小间隔。 */
+    static final long IP_PROMPT_INTERVAL_US = 30000000L;
+    /** 提示里设备名的最大字数（超出加"…"）。 */
+    static final int MAX_NAME_CHARS = 30;
 
     private final Map<String, Long> approvedUntil = new HashMap<String, Long>();
     private final Map<String, Long> deniedUntil = new HashMap<String, Long>();
+    /** 已被 decide 消费、但会话还没真正接管的批准（HELLO_ACK 没发出去时 {@link #refund} 退还）。 */
+    private final Map<String, Long> consumedUntil = new HashMap<String, Long>();
+    /** 每个来源 IP 最近一次弹提示：设备 key 和时刻。 */
+    private final Map<String, String> ipPromptKey = new HashMap<String, String>();
+    private final Map<String, Long> ipPromptAt = new HashMap<String, Long>();
     private String promptKey;
     private String promptName = "";
     private long promptLastRequestUs;
@@ -39,14 +51,67 @@ final class TakeoverPolicy {
         if (hasId && id.equals(currentId)) return null;
         String key = key(id, remoteIp);
         if (deniedUntil.containsKey(key)) return Protocol.REASON_DENIED;
-        if (approvedUntil.remove(key) != null) {
+        Long approved = approvedUntil.remove(key);
+        if (approved != null) {
+            consumedUntil.put(key, approved);
             if (key.equals(promptKey)) promptKey = null;
             return null;
         }
+        if (promptVisible(nowUs)) {
+            // 提示显示期间只认第一个请求者：它的重试刷新时间，别的设备不换提示
+            if (key.equals(promptKey)) promptLastRequestUs = nowUs;
+            return Protocol.REASON_NEED_CONFIRM;
+        }
+        String lastKey = ipPromptKey.get(remoteIp);
+        Long lastAt = ipPromptAt.get(remoteIp);
+        if (lastKey != null && !lastKey.equals(key) && lastAt != null && nowUs - lastAt < IP_PROMPT_INTERVAL_US) {
+            // 同一 IP 30 秒内换了设备来请求：不弹新提示
+            return Protocol.REASON_NEED_CONFIRM;
+        }
+        if (!key.equals(lastKey)) {
+            ipPromptKey.put(remoteIp, key);
+            ipPromptAt.put(remoteIp, nowUs);
+        }
         promptKey = key;
-        promptName = name == null || name.isEmpty() ? "另一台手机" : name;
+        promptName = sanitizeName(name);
         promptLastRequestUs = nowUs;
         return Protocol.REASON_NEED_CONFIRM;
+    }
+
+    /** 去掉控制字符（换行等，连续空白并成一个空格），截到 {@link #MAX_NAME_CHARS} 字。 */
+    static String sanitizeName(String name) {
+        if (name == null) return "另一台手机";
+        StringBuilder sb = new StringBuilder();
+        boolean space = false;
+        int count = 0;
+        boolean cut = false;
+        for (int i = 0; i < name.length(); ) {
+            int cp = name.codePointAt(i);
+            i += Character.charCount(cp);
+            boolean blank = Character.isISOControl(cp) || Character.isWhitespace(cp) || Character.isSpaceChar(cp)
+                    || Character.getType(cp) == Character.FORMAT;
+            if (blank) {
+                space = sb.length() > 0;
+                continue;
+            }
+            if (count >= MAX_NAME_CHARS) {
+                cut = true;
+                break;
+            }
+            if (space) {
+                sb.append(' ');
+                space = false;
+                if (++count >= MAX_NAME_CHARS) {
+                    cut = true;
+                    break;
+                }
+            }
+            sb.appendCodePoint(cp);
+            count++;
+        }
+        String s = sb.toString().trim();
+        if (s.isEmpty()) return "另一台手机";
+        return cut ? s + "…" : s;
     }
 
     /** 提示是否还应显示（最后一次请求后 5 秒内）。 */
@@ -74,6 +139,30 @@ final class TakeoverPolicy {
         return true;
     }
 
+    /** 被接受后 HELLO_ACK 没发出去（会话没接管成）：把这次消费的批准退还（仍按原来的 60 秒有效期）。 */
+    synchronized void refund(String id, String remoteIp, long nowUs) {
+        String key = key(id, remoteIp);
+        Long until = consumedUntil.remove(key);
+        if (until != null && until > nowUs) approvedUntil.put(key, until);
+    }
+
+    /** 清空全部状态（单元测试用：MirrorHub 里的实例是进程级的）。 */
+    synchronized void reset() {
+        approvedUntil.clear();
+        deniedUntil.clear();
+        consumedUntil.clear();
+        ipPromptKey.clear();
+        ipPromptAt.clear();
+        promptKey = null;
+        promptName = null;
+        promptLastRequestUs = 0;
+    }
+
+    /** 会话已接管成功：消费的批准不再退还。 */
+    synchronized void settle(String id, String remoteIp) {
+        consumedUntil.remove(key(id, remoteIp));
+    }
+
     private static String key(String id, String remoteIp) {
         return id != null && !id.isEmpty() ? "id:" + id : "ip:" + remoteIp;
     }
@@ -81,6 +170,14 @@ final class TakeoverPolicy {
     private void expire(long nowUs) {
         expire(approvedUntil, nowUs);
         expire(deniedUntil, nowUs);
+        expire(consumedUntil, nowUs);
+        for (Iterator<Map.Entry<String, Long>> it = ipPromptAt.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<String, Long> e = it.next();
+            if (nowUs - e.getValue() >= IP_PROMPT_INTERVAL_US) {
+                ipPromptKey.remove(e.getKey());
+                it.remove();
+            }
+        }
     }
 
     private static void expire(Map<String, Long> m, long nowUs) {

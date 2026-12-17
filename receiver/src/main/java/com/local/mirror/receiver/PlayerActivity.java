@@ -35,7 +35,24 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     private int videoW;
     private int videoH;
     private boolean leaving;
+    /** onStart 之后、onStop 之前（播放页可见）。 */
+    private boolean started;
     private String shownMode;
+
+    /** 屏保盖住播放页后定时检查：屏保走了而播放页没回来，结束投屏（Fable 复检 N6）。 */
+    private final Runnable leaveWatcher = new Runnable() {
+        @Override
+        public void run() {
+            String saver = ScreenSaverCheck.foregroundScreenSaver(PlayerActivity.this);
+            LeavePolicy.Action a = LeavePolicy.onWatchTick(started, MirrorHub.current() != null, saver);
+            if (a == LeavePolicy.Action.WATCH) {
+                handler.postDelayed(this, LeavePolicy.WATCH_INTERVAL_MS);
+            } else if (a == LeavePolicy.Action.EXIT) {
+                Log.i(TAG, "屏保已退出、播放页没回到前台：结束投屏");
+                exitPlayer();
+            }
+        }
+    };
 
     private final Runnable overlayUpdater = new Runnable() {
         @Override
@@ -126,9 +143,15 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         return (int) (v * getResources().getDisplayMetrics().density);
     }
 
+    /**
+     * 监听在 onStart/onStop 注册（Fable 复检 N7）：半透明窗口（音量条、系统对话框）盖上来只会 onPause，
+     * 播放页仍然可见，这期间也要收到连接结束、换手机提示、换 SurfaceView 等通知。
+     */
     @Override
-    protected void onResume() {
-        super.onResume();
+    protected void onStart() {
+        super.onStart();
+        started = true;
+        handler.removeCallbacks(leaveWatcher);
         leaving = false;
         MirrorHub.addListener(this);
         Session s = MirrorHub.current();
@@ -138,35 +161,53 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         }
         shownMode = s.mode();
         onVideoSize(s.stats.videoWidth, s.stats.videoHeight);
-        if (overlayOn) handler.post(overlayUpdater);
-        // R2：不在前台时发生了退回，换 SurfaceView 的通知没收到，回来补做
+        // R2：不可见时发生了退回，换 SurfaceView 的通知没收到，回来补做
         if (MirrorHub.takeRecreatePending()) recreateSurfaceView();
         if (MirrorHub.takeoverPromptVisible()) showPrompt();
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (overlayOn) {
+            handler.removeCallbacks(overlayUpdater);
+            handler.post(overlayUpdater);
+        }
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
-        MirrorHub.removeListener(this);
         handler.removeCallbacks(overlayUpdater);
-        handler.removeCallbacks(promptChecker);
     }
 
     /**
      * 离开播放页就结束投屏（DESIGN 第 7 节，用户决定）：主页键、切信号源、打开别的应用等让播放页 onStop 时，
-     * 按返回键的方式断开（BYE reason=tv_exit）。Activity 重建、自己回等待页、酷开屏保盖上来时不断开。
+     * 按返回键的方式断开（BYE reason=tv_exit）。Activity 重建、自己回等待页时不断开；
+     * 酷开屏保盖上来时先不断开，每 5 秒检查一次，屏保退出而播放页没回来再断开（{@link LeavePolicy}）。
      */
     @Override
     protected void onStop() {
         super.onStop();
-        if (leaving || isChangingConfigurations()) return;
-        if (MirrorHub.current() == null) return;
-        String saver = ScreenSaverCheck.foregroundScreenSaver(this);
-        if (saver != null) {
-            Log.i(TAG, "播放页被屏保（" + saver + "）盖住，不断开投屏");
-            return;
+        started = false;
+        MirrorHub.removeListener(this);
+        handler.removeCallbacks(promptChecker);
+        boolean hasSession = MirrorHub.current() != null;
+        String saver = leaving || !hasSession ? null : ScreenSaverCheck.foregroundScreenSaver(this);
+        LeavePolicy.Action a = LeavePolicy.onStop(leaving, isChangingConfigurations(), hasSession, saver);
+        if (a == LeavePolicy.Action.WATCH) {
+            Log.i(TAG, "播放页被屏保（" + saver + "）盖住，暂不断开投屏，每 "
+                    + LeavePolicy.WATCH_INTERVAL_MS / 1000 + " 秒检查一次");
+            handler.removeCallbacks(leaveWatcher);
+            handler.postDelayed(leaveWatcher, LeavePolicy.WATCH_INTERVAL_MS);
+        } else if (a == LeavePolicy.Action.EXIT) {
+            Log.i(TAG, "离开播放页：结束投屏");
+            exitPlayer();
         }
-        Log.i(TAG, "离开播放页：结束投屏");
+    }
+
+    /** 以 BYE reason=tv_exit 断开当前投屏并关掉播放页。 */
+    private void exitPlayer() {
         MirrorHub.disconnectCurrent(Protocol.BYE_TV_EXIT);
         leaving = true;
         finish();

@@ -212,7 +212,16 @@ public class MirrorService extends Service implements MirrorHub.Listener {
             handshakeSlots.release();
         }
         Log.i(TAG, "#" + session.id + " 握手成功：" + session.senderName + " 模式=" + session.mode());
-        MirrorHub.activate(session);
+        try {
+            // 接管/启动管线也可能抛异常（Fable 复检 N2）：只关这一条连接，activate 自己会让出待接管槽位
+            MirrorHub.activate(session);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "#" + session.id + " 启动失败", e);
+            session.close("启动失败：" + e, true);
+        } catch (OutOfMemoryError e) {
+            Log.e(TAG, "#" + session.id + " 启动失败：内存不足");
+            session.close("启动失败：内存不足", true);
+        }
     }
 
     private static void failHandshake(Session session, Socket s, boolean admitted, String why) {

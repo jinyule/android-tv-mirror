@@ -90,4 +90,64 @@ public class TakeoverPolicyTest {
         p.approve(1 * S);
         assertNull(p.decide("", "testsender", "1.1.1.3", "A", 2 * S));
     }
+
+    // ---------------- 第七轮：Fable 复检 N3/N4/N5 ----------------
+
+    @Test
+    public void promptNameIsSanitizedAndTruncated() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        StringBuilder longName = new StringBuilder("恶意\n设备\r\t");
+        for (int i = 0; i < 200; i++) longName.append('长');
+        p.decide("B", longName.toString(), "1.1.1.2", "A", 0);
+        String n = p.promptName();
+        assertFalse("不能有换行", n.contains("\n") || n.contains("\r") || n.contains("\t"));
+        assertTrue("截到 30 字以内（加省略号），实际 " + n.length(), n.codePointCount(0, n.length()) <= 31);
+        assertTrue(n.startsWith("恶意 设备"));
+    }
+
+    @Test
+    public void sameIpCannotSpawnNewPromptsRapidly() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("X1", "x", "1.1.1.9", "A", 0));
+        assertTrue(p.promptVisible(0));
+        // 提示过期后，同一 IP 换一个新 id 再来：仍回 need_confirm，但 30 秒内不再弹新提示
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("X2", "x", "1.1.1.9", "A", 10 * S));
+        assertFalse("同一 IP 30 秒内不能换 id 刷新提示", p.promptVisible(10 * S));
+        // 同一设备（同 id）继续请求可以重新弹
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("X1", "x", "1.1.1.9", "A", 12 * S));
+        assertTrue(p.promptVisible(12 * S));
+        // 别的 IP 不受影响（提示过期后）
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("Y", "y", "1.1.1.8", "A", 20 * S));
+        assertTrue(p.promptVisible(20 * S));
+        assertEquals("y", p.promptName());
+        // 30 秒后同一 IP 的新 id 可以再弹
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("X3", "x3", "1.1.1.9", "A", 41 * S));
+        assertTrue(p.promptVisible(41 * S));
+        assertEquals("x3", p.promptName());
+    }
+
+    @Test
+    public void promptKeepsFirstRequesterWhileVisible() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide("B", "手机B", "1.1.1.2", "A", 0);
+        // 另一台设备冒用同样的名字来抢
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("C", "手机B", "1.1.1.3", "A", 1 * S));
+        assertTrue(p.approve(2 * S));
+        assertNull("批准的是第一个请求者", p.decide("B", "手机B", "1.1.1.2", "A", 3 * S));
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("C", "手机B", "1.1.1.3", "A", 3 * S));
+    }
+
+    @Test
+    public void refundRestoresConsumedApproval() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide("B", "手机B", "1.1.1.2", "A", 0);
+        p.approve(0);
+        assertNull(p.decide("B", "手机B", "1.1.1.2", "A", 1 * S));
+        // HELLO_ACK 没发出去：退还批准，手机重试不用再确认
+        p.refund("B", "1.1.1.2", 2 * S);
+        assertNull(p.decide("B", "手机B", "1.1.1.2", "A", 3 * S));
+        // 退还的批准仍在原来的 60 秒有效期内
+        p.refund("B", "1.1.1.2", 4 * S);
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("B", "手机B", "1.1.1.2", "A", 61 * S));
+    }
 }
