@@ -27,10 +27,12 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private static final String TAG = "MirrorSession";
     private static final int READ_TIMEOUT_MS = 10000;
     private static final long KEYFRAME_REQUEST_INTERVAL_US = 500000L;
-    /** 本机视频层实测最多稳定显示 30fps（海思解码 + SurfaceFlinger 30Hz），见 DESIGN.md 第 2 节。 */
+    /** MediaCodec 路径最多稳定显示 30fps（海思解码 + SurfaceFlinger 30Hz），见 DESIGN.md 第 2 节。 */
     static final int MAX_FPS = 30;
     /** 编码分辨率上限。 */
     static final String MAX_SIZE = "1920x1080";
+    /** 视频层管线（验证用）：60Hz。 */
+    static final int VO_MAX_FPS = 60;
     /** 海思解码器实测：固定攒约 4 帧才出帧（30fps 时约 140ms）。 */
     private static final double DEFAULT_DECODE_DEPTH = 4.0;
 
@@ -44,8 +46,11 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
 
     final Stats stats = new Stats();
     final PlayoutClock clock = new PlayoutClock();
-    final VideoPipeline video;
+    final VideoSink video;
     final AudioPipeline audio;
+    /** 视频层管线档位：0 = MediaCodec（默认），720 / 1080 = HiMediaPlayer 视频层。每个连接读一次 debug.mirror.vo。 */
+    final int voLevel;
+    final HiVoVideoPipeline hiVo;
 
     volatile String senderName = "";
     volatile String senderModel = "";
@@ -70,7 +75,21 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         }
         this.socket = socket;
         this.remote = socket.getInetAddress().getHostAddress() + ":" + socket.getPort();
-        this.video = new VideoPipeline(this, stats, clock);
+        int vo = 0;
+        try {
+            vo = Integer.parseInt(VideoPipeline.sysProp("debug.mirror.vo").trim());
+        } catch (NumberFormatException ignored) {
+        }
+        voLevel = vo == 720 || vo == 1080 ? vo : 0;
+        if (voLevel != 0) {
+            boolean lowDelay = !"0".equals(VideoPipeline.sysProp("debug.mirror.vo_lowdelay").trim());
+            hiVo = new HiVoVideoPipeline(this, stats, clock, lowDelay);
+            video = hiVo;
+            Log.i(TAG, "#" + id + " 使用视频层管线 " + voLevel + " low delay=" + (lowDelay ? "开" : "关"));
+        } else {
+            hiVo = null;
+            video = new VideoPipeline(this, stats, clock);
+        }
         this.audio = new AudioPipeline(this, stats, clock);
     }
 
@@ -111,8 +130,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                 .put("screen", screen)
                 .put("decoders", decoders)
                 .put("maxBitrate", maxBitrate)
-                .put("maxFps", MAX_FPS)
-                .put("maxSize", MAX_SIZE);
+                .put("maxFps", voLevel != 0 ? VO_MAX_FPS : MAX_FPS)
+                .put("maxSize", voMaxSize());
         if (proto != Protocol.VERSION) {
             ack.put("accepted", 0).put("reason", "协议版本不支持: " + proto);
             writer.write(Message.kv(Protocol.HELLO_ACK, ack));
@@ -149,6 +168,19 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     @Override
     public boolean isQualityMode() {
         return Protocol.MODE_QUALITY.equals(mode);
+    }
+
+    /** 视频层管线的编码分辨率上限；debug.mirror.vo_maxsize 可覆盖（验证不同的框，如 1920x720）。 */
+    private String voMaxSize() {
+        if (voLevel == 0) return MAX_SIZE;
+        String o = VideoPipeline.sysProp("debug.mirror.vo_maxsize").trim();
+        if (o.matches("\\d+x\\d+")) return o;
+        return voLevel == 720 ? "1280x720" : MAX_SIZE;
+    }
+
+    @Override
+    public boolean audioQualityMode() {
+        return hiVo == null && isQualityMode();
     }
 
     @Override
@@ -295,7 +327,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                     writer.write(Message.kv(Protocol.MODE, new KeyValues().put("mode", sendMode)));
                 }
                 if (sendReport) {
-                    if (stats.updateRates(now) && ++rateTicks % 5 == 0) logStats();
+                    if (stats.updateRates(now) && (hiVo != null || ++rateTicks % 5 == 0)) logStats();
                     clock.adapt(now, estimateDecodeUs());
                     writer.write(buildReport(now));
                     // 固定节拍，保证间隔不超过 100ms（落后太多时从现在重新起算）
@@ -322,6 +354,17 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
 
     /** 每 5 秒打一行统计日志，便于用 logcat 验证。 */
     private void logStats() {
+        if (hiVo != null) {
+            Log.i(TAG, String.format(java.util.Locale.US,
+                    "#%d 统计 %dx%d 收%.1f 写出%.1f 显示%.1f fps 码率%.2fMbps 延迟%dms 输入间隔%dms RTT%.1fms 累计收%d 显%d 丢%d 队列%d "
+                            + "音频块%d 丢%d 音频延迟%dms 关键帧请求%d | %s",
+                    id, stats.videoWidth, stats.videoHeight, stats.recvFps, stats.decodeFps, stats.renderFps,
+                    stats.recvBitrate / 1e6, stats.latencyMs, stats.inputIntervalUs / 1000, clock.bestRttUs() / 1000.0,
+                    stats.videoFrames.get(), stats.rendered.get(), stats.dropped.get(), video.queueSize(),
+                    stats.audioChunks.get(), stats.audioDropped.get(), stats.audioLatencyMs,
+                    stats.keyframeRequests.get(), hiVo.describe()));
+            return;
+        }
         Log.i(TAG, String.format(java.util.Locale.US,
                 "#%d 统计 模式=%s %dx%d 收%.1f 解%.1f 显%.1f fps 码率%.2fMbps 延迟%dms 解码耗时%dms 深度%.1f帧 输入间隔%dms 缓冲%dms RTT%.1fms "
                         + "累计收%d 显%d 丢%d 队列%d+%d 音频块%d 丢%d 补静音%d 音频延迟%dms 播放头%d 关键帧请求%d 解码器重建%d",

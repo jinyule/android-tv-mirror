@@ -53,6 +53,7 @@ public final class Main {
     double idleMove = 0;
     double idleStill = 0;
     int idleFps = 10;
+    boolean idealPts;
 
     // ---------------- 运行状态 ----------------
     private MessageWriter writer;
@@ -109,7 +110,8 @@ public final class Main {
                 "  --name NAME           HELLO 里的设备名，默认 testsender",
                 "  --quiet               不打印每秒统计，只打印汇总",
                 "  --idle-cycle A,B      模拟手机画面间歇静止：按 --fps 推 A 秒，再按 --idle-fps 推 B 秒，循环",
-                "  --idle-fps N          静止阶段的帧率，默认 10（模拟发送端 REPEAT_PREVIOUS_FRAME_AFTER=100ms）"));
+                "  --idle-fps N          静止阶段的帧率，默认 10（模拟发送端 REPEAT_PREVIOUS_FRAME_AFTER=100ms）",
+                "  --ideal-pts           视频 pts 用理想节拍（起点 + n × 帧间隔）而不是实际发送时刻"));
     }
 
     private boolean parse(String[] a) {
@@ -136,6 +138,7 @@ public final class Main {
                         break;
                     }
                     case "--idle-fps": idleFps = Integer.parseInt(a[++i]); break;
+                    case "--ideal-pts": idealPts = true; break;
                     case "-h":
                     case "--help": return false;
                     default:
@@ -336,7 +339,7 @@ public final class Main {
             }
             H264File.Frame fr = cur.frames.get(idx);
             writer.write(new Message(Protocol.VIDEO_DATA, fr.key ? Protocol.FLAG_KEY_FRAME : 0,
-                    Protocol.nowUs(), fr.data));
+                    idealPts ? due : Protocol.nowUs(), fr.data));
             framesSent.incrementAndGet();
             videoBytesSent.addAndGet(fr.data.length);
             idx = (idx + 1) % cur.frames.size();

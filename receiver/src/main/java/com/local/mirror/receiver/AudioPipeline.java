@@ -27,7 +27,8 @@ final class AudioPipeline {
     private static final long CHUNK_US = 10000L;
 
     interface Host {
-        boolean isQualityMode();
+        /** 音频是否按 quality 策略（按播放时刻对齐）播放；视频层管线下始终按低延迟策略。 */
+        boolean audioQualityMode();
     }
 
     private static final class Format {
@@ -158,7 +159,7 @@ final class AudioPipeline {
                     stats.audioDropped.incrementAndGet();
                     continue;
                 }
-                boolean quality = host.isQualityMode() && clock.hasOffset();
+                boolean quality = host.audioQualityMode() && clock.hasOffset();
                 if (track == null || quality != trackQuality) {
                     releaseTrack();
                     if (!createTrack(quality)) {
@@ -319,7 +320,7 @@ final class AudioPipeline {
                 return;
             }
             long wakeAt = target - halLatencyUs;
-            while (running && host.isQualityMode() && Protocol.nowUs() < wakeAt) {
+            while (running && host.audioQualityMode() && Protocol.nowUs() < wakeAt) {
                 sleepQuietly(Math.min(20, (wakeAt - Protocol.nowUs()) / 1000L + 1));
             }
             track.play();

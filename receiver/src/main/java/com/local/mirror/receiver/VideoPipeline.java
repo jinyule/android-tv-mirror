@@ -20,7 +20,7 @@ import java.util.Arrays;
  * - 解码器只在输入线程里创建和释放；输出线程随解码器一起启停。
  * - 没有 Surface（播放页还没起来）时丢帧，等 Surface 就绪后从关键帧开始解码。
  */
-final class VideoPipeline {
+final class VideoPipeline implements VideoSink {
     private static final String TAG = "MirrorVideo";
     private static final int QUEUE_CAPACITY = 240;
     /** low_latency 下队列积压超过这个跨度就跳到队列里最新的关键帧。 */
@@ -100,7 +100,8 @@ final class VideoPipeline {
         this.clock = clock;
     }
 
-    void start() {
+    @Override
+    public void start() {
         running = true;
         inputThread = new Thread(new Runnable() {
             @Override
@@ -111,7 +112,8 @@ final class VideoPipeline {
         inputThread.start();
     }
 
-    void stop() {
+    @Override
+    public void stop() {
         running = false;
         queue.wakeAll();
         synchronized (surfaceLock) {
@@ -128,7 +130,8 @@ final class VideoPipeline {
     }
 
     /** UI 线程调用。传 null 表示 Surface 被销毁：会等解码器释放后才返回。 */
-    void setSurface(Surface s) {
+    @Override
+    public void setSurface(Surface s) {
         synchronized (surfaceLock) {
             surface = s;
             surfaceGen++;
@@ -152,12 +155,14 @@ final class VideoPipeline {
         queue.wakeAll();
     }
 
-    int queueSize() {
+    @Override
+    public int queueSize() {
         return queue.size();
     }
 
     /** 解码器里尚未输出的帧数（估计）。 */
-    long inDecoder() {
+    @Override
+    public long inDecoder() {
         // 海思解码器在输入帧率高于显示帧率时会在内部丢帧（喂 60 出 30），
         // 所以不能用"喂入数 - 输出数"，改为统计最近 2 秒内喂入、pts 比最后输出帧新的帧数
         long last = lastDecodedPts;
@@ -171,7 +176,8 @@ final class VideoPipeline {
 
     // ---------------- 读线程调用 ----------------
 
-    void onFormat(KeyValues kv) {
+    @Override
+    public void onFormat(KeyValues kv) {
         String codec = kv.get("codec", Protocol.CODEC_AVC);
         int w = kv.getInt("width", 0);
         int h = kv.getInt("height", 0);
@@ -185,7 +191,8 @@ final class VideoPipeline {
         host.onVideoSize(w, h);
     }
 
-    void enqueue(Message m) {
+    @Override
+    public void enqueue(Message m) {
         if (!m.hasFlag(Protocol.FLAG_CODEC_CONFIG) && !host.isQualityMode()
                 && queue.videoSpanUs() > LOW_LATENCY_MAX_BACKLOG_US) {
             // low_latency 积压：新来的是关键帧就丢掉之前所有帧；否则跳到队列里最新的关键帧；

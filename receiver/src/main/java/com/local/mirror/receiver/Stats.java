@@ -61,6 +61,13 @@ final class Stats {
         }
     }
 
+    /** 视频层管线：监控线程按 /proc/msp 的显示 PTS 估算的采集→显示延迟（不计入显示帧数）。 */
+    synchronized void onLatencySample(long latencyUs) {
+        double ms = latencyUs / 1000.0;
+        latencyEma = latencyEma < 0 ? ms : latencyEma + (ms - latencyEma) * 0.2;
+        latencyMs = Math.round(latencyEma);
+    }
+
     synchronized void onDecodeDepth(int frames) {
         decodeDepth = decodeDepth < 0 ? frames : decodeDepth + (frames - decodeDepth) * 0.1;
     }

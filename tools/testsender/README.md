@@ -15,6 +15,7 @@
 ```sh
 tools/testsender/gen-streams.sh            # 输出到 build/teststreams/（已被 gitignore）
 DUR=60 tools/testsender/gen-streams.sh /tmp/teststreams   # 自定义时长和目录
+SET=vo60 DUR=30 tools/testsender/gen-streams.sh         # 视频层 60fps 验证用：1280x576、320x720、1920x864、480x1072
 ```
 
 生成 4 个 20 秒的文件：`land_1920x864_{30,60}fps.h264`（8Mbps）、`port_486x1080_{30,60}fps.h264`（4Mbps）。
@@ -72,6 +73,7 @@ $TS --host 192.168.1.11 --file build/teststreams/port_486x1080_30fps.h264 --idle
 | `--quiet` | 只打印汇总 |
 | `--idle-cycle A,B` | 模拟手机画面间歇静止：按 `--fps` 推 A 秒，再按 `--idle-fps` 推 B 秒，循环 |
 | `--idle-fps N` | 静止阶段帧率，默认 10（相当于发送端 `KEY_REPEAT_PREVIOUS_FRAME_AFTER=100ms`） |
+| `--ideal-pts` | 视频 pts 用理想节拍（起点 + n × 帧间隔），不用实际发送时刻 |
 
 ## 行为说明
 

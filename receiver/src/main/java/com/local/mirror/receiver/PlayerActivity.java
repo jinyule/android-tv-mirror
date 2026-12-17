@@ -237,7 +237,9 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         sb.append(String.format(Locale.US, "码率    %.2f Mbps%n", st.recvBitrate / 1e6));
         sb.append(String.format(Locale.US, "延迟    %d ms（采集→显示）  解码 %d ms/%.1f 帧（低延迟模式实测）  RTT %.1f ms%n",
                 st.latencyMs, st.decodeDelayMs, st.decodeDepth, c.bestRttUs() / 1000.0));
-        if (s.isQualityMode()) {
+        if (s.hiVo != null) {
+            sb.append("视频层  ").append(s.voLevel).append(" 档  ").append(s.hiVo.describe()).append('\n');
+        } else if (s.isQualityMode()) {
             sb.append(String.format(Locale.US, "缓冲    %d ms  抖动P98 %d ms  音频主时钟 %s%n",
                     c.playoutDelayUs() / 1000, c.transitP98Us() / 1000,
                     c.audioMasterActive(Protocol.nowUs()) ? "是" : "否"));
