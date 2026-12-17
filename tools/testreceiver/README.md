@@ -1,0 +1,39 @@
+# testreceiver：Mac 上的"假电视"
+
+按 `docs/DESIGN.md` 第 5 节的协议接收手机推流，用来在不连电视的情况下验证手机端（sender）。
+
+```sh
+./gradlew :tools:testreceiver:installDist
+tools/testreceiver/build/install/testreceiver/bin/testreceiver --out /tmp/recv
+```
+
+- 监听 TCP 27183（`--port` 可改），同时响应 UDP 发现（`--no-discovery` 关闭），手机界面"搜索"能搜到它。
+- 握手后回 `HELLO_ACK`（`maxBitrate`/`maxFps`/`maxSize` 可用 `--max-bitrate`/`--max-fps`/`--max-size` 指定），
+  开头连发 5 次 PING（50ms 间隔）然后每秒一次，每 100ms 发 `RECV_REPORT`（`bytes` 为真实已读字节数），收到关键帧立即再发一次。
+- 视频原样写成 Annex-B：`conn<连接号>-v<序号>-<宽>x<高>.h264`，每次 `VIDEO_FORMAT` 开新文件（旋转后能看到新文件）；
+  音频写成 `conn<连接号>-audio.wav`（每块写入后回填头部，进程被杀也能播放）。
+- 每秒打印一行统计：帧率、视频码率、关键帧、延迟（采集→收齐，基于 PING/PONG 时钟同步，排除积压时的大 RTT 样本）、
+  音频块数/峰值、RTT、限速，以及手机 `STATS` 里的目标码率、实发码率、在途积压、丢帧、拥塞状态。
+
+## 测试选项
+
+| 选项 | 作用 |
+|---|---|
+| `--throttle-mbps N` `--throttle-from S` `--throttle-to S` | 在每个连接的第 S 秒起限速读取（令牌桶），模拟慢链路，验证拥塞控制 |
+| `--send-mode low_latency\|quality` `--send-mode-after S` | 第 S 秒发 MODE 请求，打印手机确认耗时 |
+| `--keyframe-request-after S` | 第 S 秒发 KEYFRAME_REQUEST，打印关键帧到达耗时 |
+| `--disconnect-after S` | 第一个连接第 S 秒粗暴断开（不发 BYE），验证手机自动重连 |
+| `--reject REASON` | 回 `accepted=0` |
+| `--duration S` | 运行 S 秒后发 BYE 退出 |
+
+运行中也可以在标准输入键入：`t <Mbps>`（限速，0 解除）、`k`、`m <模式>`、`d`（粗暴断开）、`b`（发 BYE）、`q`。
+
+## 常用检查
+
+```sh
+ffprobe -v error -count_frames -show_entries stream=profile,width,height,nb_read_frames -of compact /tmp/recv/conn1-v1-*.h264
+ffmpeg -hide_banner -i /tmp/recv/conn1-audio.wav -af volumedetect -f null - 2>&1 | grep -E 'mean|max'
+```
+
+注意：macOS 的"本地网络"隐私限制可能让 Mac 上的 java 访问局域网失败（见 DESIGN 第 2 节）。
+2026-12-17 实测从 Orca 终端启动时手机能正常连入（入站连接不受影响）；若连不上，参考 `tools/testsender/nc-relay.sh` 用 nc 中转。

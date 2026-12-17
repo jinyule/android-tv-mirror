@@ -81,6 +81,8 @@ final class CongestionController {
     private boolean congested;
     private boolean waitingForKey = true;
     private long lastDecreaseUs;
+    /** 上次下调码率时的积压（ms）：积压还在明显上涨就不等冷却期，继续下调。 */
+    private long lastDecreaseDelayMs;
     private long lastIncreaseUs;
     private long lastKeyRequestUs;
     private long calmSinceUs = -1;
@@ -258,12 +260,12 @@ final class CongestionController {
         if (lowLatency) {
             bad = delayMs > LL_CONGEST_MS + rttMs || gapMs > LL_REPORT_GAP_MS;
             good = delayMs < LL_RECOVER_MS + rttMs && gapMs < 300;
-            if (bad && nowUs - lastDecreaseUs > 1_000_000) decrease(nowUs, 0.7, 0.8);
+            if (bad && decreaseAllowed(nowUs, 1_000_000, delayMs)) decrease(nowUs, 0.7, 0.8);
         } else {
             bad = delayMs > Q_CONGEST_MS + rttMs || gapMs > Q_REPORT_GAP_MS;
             good = delayMs < Q_RECOVER_MS + rttMs && gapMs < 500;
             boolean slow = delayMs > Q_DECREASE_MS + rttMs || gapMs > 800;
-            if (slow && nowUs - lastDecreaseUs > 1_500_000) decrease(nowUs, 0.8, 0.9);
+            if (slow && decreaseAllowed(nowUs, 1_500_000, delayMs)) decrease(nowUs, 0.8, 0.9);
         }
 
         if (!congested && bad) {
@@ -306,6 +308,12 @@ final class CongestionController {
         }
     }
 
+    /** 冷却期过了可以再降；积压比上次下调时又涨了 150ms 以上（上次降得不够），400ms 后就可以再降。 */
+    private boolean decreaseAllowed(long nowUs, long cooldownUs, long delayMs) {
+        long since = nowUs - lastDecreaseUs;
+        return since > cooldownUs || (since > 400_000 && delayMs > lastDecreaseDelayMs + 150);
+    }
+
     private void decrease(long nowUs, double factor, double rateFactor) {
         long target = (long) (bitrate * factor);
         long recv = recvRateBps();
@@ -328,6 +336,7 @@ final class CongestionController {
             setBitrate((int) target);
         }
         lastDecreaseUs = nowUs;
+        lastDecreaseDelayMs = netDelayUs / 1000;
         calmSinceUs = -1;
     }
 
@@ -342,7 +351,7 @@ final class CongestionController {
         return rate(ackHistory);
     }
 
-    /** 最近 2 秒"链路全程忙"区间的平均接收速率（bps），累计不足 300ms 返回 -1。 */
+    /** 最近 2 秒"链路全程忙"区间的平均接收速率（bps），累计不足 200ms 返回 -1。 */
     private long capacityBps() {
         long bytes = 0;
         long dt = 0;
@@ -350,7 +359,7 @@ final class CongestionController {
             bytes += b[1];
             dt += b[2];
         }
-        if (dt < 300_000) return -1;
+        if (dt < 200_000) return -1;
         return bytes * 8L * 1_000_000L / dt;
     }
 
