@@ -10,6 +10,8 @@ final class Options {
     File outDir = new File("recv-out");
     String name = "假电视(testreceiver)";
     long maxBitrate = 20_000_000L;
+    int maxFps = 30;
+    String maxSize = "1920x1080";
     boolean discovery = true;
     String rejectReason;
 
@@ -35,6 +37,8 @@ final class Options {
                 "  --out DIR                    落盘目录（默认 ./recv-out）",
                 "  --name NAME                  HELLO_ACK / 发现应答里的设备名",
                 "  --max-bitrate BPS            HELLO_ACK.maxBitrate（默认 20000000）",
+                "  --max-fps N                  HELLO_ACK.maxFps（默认 30）",
+                "  --max-size WxH               HELLO_ACK.maxSize（默认 1920x1080）",
                 "  --no-discovery               不响应 UDP 发现",
                 "  --reject REASON              回 accepted=0 拒绝连接",
                 "  --throttle-mbps N            限速读取（模拟慢链路）",
@@ -59,6 +63,8 @@ final class Options {
                 case "--out": o.outDir = new File(args[++i]); break;
                 case "--name": o.name = args[++i]; break;
                 case "--max-bitrate": o.maxBitrate = Long.parseLong(args[++i]); break;
+                case "--max-fps": o.maxFps = Integer.parseInt(args[++i]); break;
+                case "--max-size": o.maxSize = args[++i]; break;
                 case "--no-discovery": o.discovery = false; break;
                 case "--reject": o.rejectReason = args[++i]; break;
                 case "--throttle-mbps": o.throttleMbps = Double.parseDouble(args[++i]); break;

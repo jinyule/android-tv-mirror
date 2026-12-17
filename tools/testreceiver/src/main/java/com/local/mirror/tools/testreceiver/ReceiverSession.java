@@ -89,7 +89,8 @@ final class ReceiverSession implements Runnable {
             }
             log("HELLO " + hello.kv());
             KeyValues ack = new KeyValues().put("proto", Protocol.VERSION).put("name", opt.name)
-                    .put("screen", "1920x1080").put("decoders", "avc,hevc").put("maxBitrate", opt.maxBitrate);
+                    .put("screen", "1920x1080").put("decoders", "avc,hevc").put("maxBitrate", opt.maxBitrate)
+                    .put("maxFps", opt.maxFps).put("maxSize", opt.maxSize);
             if (opt.rejectReason != null) {
                 ack.put("accepted", 0).put("reason", opt.rejectReason);
                 writer.write(Message.kv(Protocol.HELLO_ACK, ack));

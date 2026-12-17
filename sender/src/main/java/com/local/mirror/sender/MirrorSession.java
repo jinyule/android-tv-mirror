@@ -187,18 +187,41 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
                 }
             }
         }
+        // 电视端能力：maxFps / maxSize，缺省 30fps、1920x1080
+        int maxFps = c.helloAck.getInt("maxFps", VideoPipeline.DEFAULT_FPS);
+        int[] box = parseSize(c.helloAck.get("maxSize", ""));
         VideoPipeline v = video;
         if (v == null) {
             v = new VideoPipeline(context, projection, c.cc.bitrate(), this);
             video = v;
+            v.setLimits(maxFps, box[0], box[1]);
+            v.setKeyFrameInterval(keyFrameIntervalUs(mode));
             v.attach(sink);
             v.start();
         } else {
+            v.setLimits(maxFps, box[0], box[1]);
+            v.setKeyFrameInterval(keyFrameIntervalUs(mode));
             v.setBitrate(c.cc.bitrate());
             v.attach(sink);
         }
         // 模式以本端为准：如果 HELLO 之后本端又切过模式，这里同步一次
         if (!mode.equals(c.cc.mode())) c.cc.setMode(mode, Protocol.nowUs());
+    }
+
+    static long keyFrameIntervalUs(String mode) {
+        return Protocol.MODE_QUALITY.equals(mode) ? 2_000_000L : 1_000_000L;
+    }
+
+    /** 解析 "1920x1080"，返回 {长边, 短边}；格式不对时用缺省 1920×1080。 */
+    static int[] parseSize(String s) {
+        try {
+            int x = s.indexOf('x');
+            int a = Integer.parseInt(s.substring(0, x).trim());
+            int b = Integer.parseInt(s.substring(x + 1).trim());
+            if (a >= 16 && b >= 16) return new int[] {Math.max(a, b), Math.min(a, b)};
+        } catch (RuntimeException ignored) {
+        }
+        return new int[] {VideoPipeline.DEFAULT_BOX_LONG, VideoPipeline.DEFAULT_BOX_SHORT};
     }
 
     private void detach(Connection c) {
@@ -230,6 +253,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         }
         Log.i(TAG, (local ? "本端" : "电视端请求") + "切换模式: " + mode + " → " + newMode);
         mode = newMode;
+        VideoPipeline v = video;
+        if (v != null) v.setKeyFrameInterval(keyFrameIntervalUs(newMode));
         Connection c = current;
         if (c != null) {
             c.cc.setMode(newMode, Protocol.nowUs());

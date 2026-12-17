@@ -32,10 +32,16 @@ import java.nio.ByteBuffer;
  */
 final class VideoPipeline implements Runnable {
     private static final String TAG = "镜投.视频";
-    static final int BOX_LONG = 1920;
-    static final int BOX_SHORT = 1080;
-    static final int FPS = 60;
-    static final int I_FRAME_INTERVAL_S = 2;
+    /** HELLO_ACK 没给 maxSize/maxFps 时的缺省值（DESIGN 第 5 节）。 */
+    static final int DEFAULT_BOX_LONG = 1920;
+    static final int DEFAULT_BOX_SHORT = 1080;
+    static final int DEFAULT_FPS = 30;
+    static final int MAX_FPS = 60;
+    /**
+     * 编码器自身的关键帧间隔只作兜底（10s）。实际间隔（low_latency 1s、quality 2s）由编码线程按当前模式
+     * 主动请求同步帧实现：切模式不用重建编码器，也不会和编码器自己的 GOP 叠出多余的关键帧。
+     */
+    static final int I_FRAME_INTERVAL_S = 10;
     /** 画面静止时每 100ms 重复一帧，保证关键帧请求能及时得到响应、接收端统计不断档。 */
     static final long REPEAT_FRAME_US = 100_000;
 
@@ -69,6 +75,11 @@ final class VideoPipeline implements Runnable {
     private volatile int encWidth;
     private volatile int encHeight;
     private volatile float fps;
+    private volatile int targetFps = DEFAULT_FPS;
+    private volatile int boxLong = DEFAULT_BOX_LONG;
+    private volatile int boxShort = DEFAULT_BOX_SHORT;
+    /** 当前模式要求的最长关键帧间隔（us）。 */
+    private volatile long keyFrameIntervalUs = 2_000_000L;
     private Thread thread;
 
     private final DisplayManager displayManager;
@@ -128,6 +139,24 @@ final class VideoPipeline implements Runnable {
         if (s != null) requestKeyFrame();
     }
 
+    /** 按电视端能力（HELLO_ACK.maxFps / maxSize）限制编码参数；变化时重建编码器。 */
+    void setLimits(int maxFps, int maxLong, int maxShort) {
+        int f = Math.max(1, Math.min(MAX_FPS, maxFps));
+        boolean changed = f != targetFps || maxLong != boxLong || maxShort != boxShort;
+        targetFps = f;
+        boxLong = maxLong;
+        boxShort = maxShort;
+        if (changed && thread != null) {
+            Log.i(TAG, "电视端能力变化：" + f + "fps，" + maxLong + "x" + maxShort + "，重建编码器");
+            reconfigure = true;
+        }
+    }
+
+    /** low_latency 1s，quality 2s。 */
+    void setKeyFrameInterval(long us) {
+        keyFrameIntervalUs = us;
+    }
+
     void setBitrate(int bps) {
         pendingBitrate = bps;
     }
@@ -179,11 +208,12 @@ final class VideoPipeline implements Runnable {
         }
     }
 
-    /** 等比缩放到 1920×1080 框内（横竖屏同一个框），宽高向下取 16 的倍数，不放大。 */
-    static int[] fitToBox(int w, int h) {
-        double scale = Math.min(1.0, Math.min((double) BOX_LONG / w, (double) BOX_SHORT / h));
-        int ew = Math.max(16, (int) (w * scale) / 16 * 16);
-        int eh = Math.max(16, (int) (h * scale) / 16 * 16);
+    /** 等比缩放到 boxLong×boxShort 框内（横竖屏同一个框，默认 1920×1080），宽高向下取 16 的倍数，不放大。 */
+    static int[] fitToBox(int w, int h, int boxLong, int boxShort) {
+        double scale = Math.min(1.0, Math.min((double) boxLong / w, (double) boxShort / h));
+        // 加一点余量再取整：2800 * (720 / 2800.0) 会算成 719.999…，直接截断会掉一档 16
+        int ew = Math.max(16, (int) (w * scale + 1e-6) / 16 * 16);
+        int eh = Math.max(16, (int) (h * scale + 1e-6) / 16 * 16);
         return new int[] {ew, eh};
     }
 
@@ -199,17 +229,18 @@ final class VideoPipeline implements Runnable {
             Surface surface = null;
             try {
                 reconfigure = false;
-                int[] size = fitToBox(srcWidth, srcHeight);
+                int[] size = fitToBox(srcWidth, srcHeight, boxLong, boxShort);
+                int fpsNow = targetFps;
                 int br = pendingBitrate > 0 ? pendingBitrate : bitrate;
                 pendingBitrate = -1;
-                codec = createEncoder(size[0], size[1], br);
+                codec = createEncoder(size[0], size[1], br, fpsNow);
                 surface = codec.createInputSurface();
                 codec.start();
                 bitrate = br;
                 encWidth = size[0];
                 encHeight = size[1];
                 emitFormat(new KeyValues().put("codec", Protocol.CODEC_AVC).put("width", size[0])
-                        .put("height", size[1]).put("fps", FPS).put("bitrate", br).put("rotation", rotationDeg));
+                        .put("height", size[1]).put("fps", fpsNow).put("bitrate", br).put("rotation", rotationDeg));
                 if (vd == null) {
                     vd = projection.createVirtualDisplay("镜投", size[0], size[1], dpi,
                             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null);
@@ -218,7 +249,7 @@ final class VideoPipeline implements Runnable {
                     vd.resize(size[0], size[1], dpi);
                     vd.setSurface(surface);
                 }
-                Log.i(TAG, "编码器启动 " + size[0] + "x" + size[1] + " 码率 " + br + " 源 " + srcWidth + "x" + srcHeight);
+                Log.i(TAG, "编码器启动 " + size[0] + "x" + size[1] + "@" + fpsNow + " 码率 " + br + " 源 " + srcWidth + "x" + srcHeight);
                 drain(codec);
                 failures = 0;
             } catch (Exception e) {
@@ -246,9 +277,9 @@ final class VideoPipeline implements Runnable {
         Log.i(TAG, "编码线程结束");
     }
 
-    private MediaCodec createEncoder(int w, int h, int br) throws IOException {
+    private MediaCodec createEncoder(int w, int h, int br, int fps) throws IOException {
         MediaCodec codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-        MediaFormat f = baseFormat(w, h, br, codec);
+        MediaFormat f = baseFormat(w, h, br, fps, codec);
         f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
         f.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel42);
         try {
@@ -258,16 +289,17 @@ final class VideoPipeline implements Runnable {
             Log.w(TAG, "High Profile 配置失败，改用默认 profile: " + e);
             codec.reset();
         }
-        codec.configure(baseFormat(w, h, br, codec), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        codec.configure(baseFormat(w, h, br, fps, codec), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         return codec;
     }
 
-    private static MediaFormat baseFormat(int w, int h, int br, MediaCodec codec) {
+    private static MediaFormat baseFormat(int w, int h, int br, int fps, MediaCodec codec) {
         MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         f.setInteger(MediaFormat.KEY_BIT_RATE, br);
-        f.setInteger(MediaFormat.KEY_FRAME_RATE, FPS);
-        f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, FPS);
+        f.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+        // 屏幕是 120Hz，必须限制送进编码器的帧率，否则电视（最多 30fps）会积压
+        f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps);
         f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL_S);
         f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_FRAME_US);
         f.setInteger(MediaFormat.KEY_PRIORITY, 0);
@@ -287,6 +319,7 @@ final class VideoPipeline implements Runnable {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         long fpsWindowStart = System.nanoTime();
         int fpsFrames = 0;
+        long lastKeyNs = System.nanoTime();
         while (!stopped && !reconfigure) {
             applyPendingParams(codec);
             int idx = codec.dequeueOutputBuffer(info, 10_000);
@@ -300,6 +333,7 @@ final class VideoPipeline implements Runnable {
                         emitConfig(data);
                     } else {
                         int flags = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0 ? Protocol.FLAG_KEY_FRAME : 0;
+                        if (flags != 0) lastKeyNs = System.nanoTime();
                         emitFrame(data, flags, info.presentationTimeUs);
                         fpsFrames++;
                     }
@@ -308,6 +342,10 @@ final class VideoPipeline implements Runnable {
                 if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
             }
             long now = System.nanoTime();
+            if ((now - lastKeyNs) / 1000 >= keyFrameIntervalUs && !pendingSync) {
+                pendingSync = true;
+                lastKeyNs = now; // 避免关键帧出来之前重复请求
+            }
             if (now - fpsWindowStart >= 1_000_000_000L) {
                 fps = fpsFrames * 1e9f / (now - fpsWindowStart);
                 fpsWindowStart = now;
