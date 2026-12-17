@@ -24,7 +24,7 @@
 | 屏幕 | 1260×2800 竖屏，120Hz | 1920×1080，UI 层报告 30fps |
 | 编解码 | 骁龙 8 Gen 3 硬件编码（avc/hevc） | `OMX.hisi.video.decoder`：avc、hevc 硬件解码 |
 | CPU/内存 | — | 2× Cortex-A53（32 位 armeabi-v7a），1.5GB，/data 剩余约 480MB |
-| 网络 | Wi‑Fi 6 连 `5G 路由器`，192.168.6.x | **只有 2.4G**，连 2.4G 热点，192.168.1.11，链路 72Mbps |
+| 网络 | Wi‑Fi 6 连 5G 路由器，192.168.6.x | **只有 2.4G**，连 2.4G 热点，192.168.1.11，链路 72Mbps |
 | adb | 无线调试，端口会变：`adb mdns services` 查 `_adb-tls-connect` 后 `adb connect` | `adb connect 192.168.1.11:5555` |
 
 网络实测：手机→电视 ping 平均 14ms（最大 60ms+）；**TCP 有效吞吐约 44Mbps（电视侧测得）**。

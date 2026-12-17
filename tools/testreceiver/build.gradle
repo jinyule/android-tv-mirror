@@ -3,11 +3,10 @@ plugins {
 }
 
 // Mac 上运行的"假电视"：接收手机推流，落盘 H.264/PCM，打印统计
-java {
-    toolchain { languageVersion = JavaLanguageVersion.of(17) }
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 17 // 用当前 JDK 编译、产出 Java 17 字节码，不要求本机装 JDK 17
 }
-
-tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
 
 application {
     mainClass = 'com.local.mirror.tools.testreceiver.Main'

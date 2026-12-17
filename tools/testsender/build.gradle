@@ -3,11 +3,10 @@ plugins {
 }
 
 // Mac 上运行的"假手机"：把 H.264 文件 + PCM 按协议推给电视
-java {
-    toolchain { languageVersion = JavaLanguageVersion.of(17) }
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 17 // 用当前 JDK 编译、产出 Java 17 字节码，不要求本机装 JDK 17
 }
-
-tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
 
 application {
     mainClass = 'com.local.mirror.tools.testsender.Main'
