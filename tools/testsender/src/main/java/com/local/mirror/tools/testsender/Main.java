@@ -49,6 +49,10 @@ public final class Main {
     String name = "testsender";
     boolean discover;
     boolean quiet;
+    /** 间歇静止：先按 --fps 推 idleMove 秒，再按 idleFps 推 idleStill 秒，循环。 */
+    double idleMove = 0;
+    double idleStill = 0;
+    int idleFps = 10;
 
     // ---------------- 运行状态 ----------------
     private MessageWriter writer;
@@ -103,7 +107,9 @@ public final class Main {
                 "  --mode-toggle-after S 每 S 秒由发送端主动切换一次模式（发 MODE）",
                 "  --no-audio            不推音频",
                 "  --name NAME           HELLO 里的设备名，默认 testsender",
-                "  --quiet               不打印每秒统计，只打印汇总"));
+                "  --quiet               不打印每秒统计，只打印汇总",
+                "  --idle-cycle A,B      模拟手机画面间歇静止：按 --fps 推 A 秒，再按 --idle-fps 推 B 秒，循环",
+                "  --idle-fps N          静止阶段的帧率，默认 10（模拟发送端 REPEAT_PREVIOUS_FRAME_AFTER=100ms）"));
     }
 
     private boolean parse(String[] a) {
@@ -123,6 +129,13 @@ public final class Main {
                     case "--name": name = a[++i]; break;
                     case "--discover": discover = true; break;
                     case "--quiet": quiet = true; break;
+                    case "--idle-cycle": {
+                        String[] ab = a[++i].split(",");
+                        idleMove = Double.parseDouble(ab[0]);
+                        idleStill = Double.parseDouble(ab[1]);
+                        break;
+                    }
+                    case "--idle-fps": idleFps = Integer.parseInt(a[++i]); break;
                     case "-h":
                     case "--help": return false;
                     default:
@@ -292,13 +305,14 @@ public final class Main {
         sendFormat(cur);
         int idx = 0;
         long frameNo = 0;
+        long due = baseUs;
+        boolean wasIdle = false;
         long durUs = (long) (duration * 1e6);
         long switchUs = (long) (switchAfter * 1e6);
         long nextSwitchUs = switchUs > 0 ? baseUs + switchUs : Long.MAX_VALUE;
         long toggleUs = (long) (modeToggleAfter * 1e6);
         long nextToggleUs = toggleUs > 0 ? baseUs + toggleUs : Long.MAX_VALUE;
         while (running.get()) {
-            long due = baseUs + frameNo * 1000000L / fps;
             sleepUntil(due);
             long now = Protocol.nowUs();
             if (durUs > 0 && now - baseUs >= durUs) break;
@@ -327,6 +341,17 @@ public final class Main {
             videoBytesSent.addAndGet(fr.data.length);
             idx = (idx + 1) % cur.frames.size();
             frameNo++;
+            // 下一帧的发送时刻：间歇静止阶段按 idleFps，其余按 fps
+            boolean idle = false;
+            if (idleMove > 0 && idleStill > 0 && idleFps > 0) {
+                double t = (due - baseUs) / 1e6 % (idleMove + idleStill);
+                idle = t >= idleMove;
+            }
+            if (idle != wasIdle) {
+                log(idle ? "进入静止阶段：按 " + idleFps + "fps 发送" : "恢复运动：按 " + fps + "fps 发送");
+                wasIdle = idle;
+            }
+            due += 1000000L / (idle ? idleFps : fps);
         }
     }
 

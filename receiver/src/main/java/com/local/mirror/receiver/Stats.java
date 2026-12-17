@@ -33,6 +33,10 @@ final class Stats {
     volatile double decodeFps;
     /** 喂入解码器 → 解码输出的耗时（毫秒，平滑后），用于区分解码器自身的缓冲。 */
     volatile long decodeDelayMs = -1;
+    /** 解码器管线深度（帧，平滑后，low_latency 下实测），未知时 -1。海思约 4 帧。 */
+    volatile double decodeDepth = -1;
+    /** 视频帧到达间隔（微秒，平滑后），反映发送端实际帧率；未知时 33ms。 */
+    volatile long inputIntervalUs = 33333L;
     volatile double recvFps;
     volatile long recvBitrate;
     volatile long audioHeadFrames;
@@ -42,6 +46,7 @@ final class Stats {
     private long lastRendered;
     private long lastDecoded;
     private double decodeDelayEma = -1;
+    private long lastArrivalUs;
     private long lastFrames;
     private long lastBytes;
     private double latencyEma = -1;
@@ -54,6 +59,19 @@ final class Stats {
             latencyEma = latencyEma < 0 ? ms : latencyEma + (ms - latencyEma) * 0.1;
             latencyMs = Math.round(latencyEma);
         }
+    }
+
+    synchronized void onDecodeDepth(int frames) {
+        decodeDepth = decodeDepth < 0 ? frames : decodeDepth + (frames - decodeDepth) * 0.1;
+    }
+
+    /** 读线程：每个视频帧（非 CODEC_CONFIG）到达时调用。 */
+    synchronized void onVideoArrival(long nowUs) {
+        if (lastArrivalUs > 0) {
+            long d = Math.min(nowUs - lastArrivalUs, 1000000L);
+            inputIntervalUs += (d - inputIntervalUs) / 8;
+        }
+        lastArrivalUs = nowUs;
     }
 
     synchronized void onDecodeDelay(long us) {

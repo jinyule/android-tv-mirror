@@ -51,6 +51,10 @@ $TS --host 192.168.1.11 --file build/teststreams/land_1920x864_30fps.h264 --mode
 $TS --host 192.168.1.11 --file build/teststreams/land_1920x864_30fps.h264 \
     --file2 build/teststreams/port_486x1080_30fps.h264 --switch-after 10 --duration 40
 
+# 低帧率输入（手机画面静止时的情况）：恒定 10fps，或运动 4 秒 / 静止 6 秒交替
+$TS --host 192.168.1.11 --file build/teststreams/port_486x1080_30fps.h264 --fps 10 --duration 30
+$TS --host 192.168.1.11 --file build/teststreams/port_486x1080_30fps.h264 --idle-cycle 4,6 --duration 30
+
 # 新连接替换旧连接：开两个终端先后运行（--name 区分），先连的会收到 BYE reason=replaced
 ```
 
@@ -66,6 +70,8 @@ $TS --host 192.168.1.11 --file build/teststreams/land_1920x864_30fps.h264 \
 | `--no-audio` | 不推音频 |
 | `--name` | HELLO 里的设备名 |
 | `--quiet` | 只打印汇总 |
+| `--idle-cycle A,B` | 模拟手机画面间歇静止：按 `--fps` 推 A 秒，再按 `--idle-fps` 推 B 秒，循环 |
+| `--idle-fps N` | 静止阶段帧率，默认 10（相当于发送端 `KEY_REPEAT_PREVIOUS_FRAME_AFTER=100ms`） |
 
 ## 行为说明
 

@@ -25,9 +25,15 @@ final class VideoPipeline {
     private static final int QUEUE_CAPACITY = 240;
     /** low_latency 下队列积压超过这个跨度就跳到队列里最新的关键帧。 */
     private static final long LOW_LATENCY_MAX_BACKLOG_US = 300000L;
-    /** low_latency 下单帧解码耗时超过它，说明解码器跟不上（如本机解 1920x864@60 只有约 21fps），重建并等关键帧。 */
-    private static final long LOW_LATENCY_MAX_DECODE_DELAY_US = 300000L;
-    /** 有输入但这么久没有输出，视为解码器卡死。 */
+    /**
+     * 解码器卡死判断按"喂入帧数"而不是时间：海思解码器固定要攒约 4 帧才出帧，
+     * 输入帧率低时（如手机画面静止时 10fps）单帧解码耗时可达 400ms，但并没有卡住。
+     * 连续喂入 STUCK_FRAMES 帧都没有任何输出，才认为卡死；或喂入 STALL_FRAMES 帧且超过 STALL_US 没有输出。
+     * 解码速度跟不上输入（如 1080 级 60fps）时解码器会阻塞输入，积压在 Java 队列里，由 enqueue 的跳关键帧规则处理，
+     * 重建解码器并不能提高吞吐，所以不再因为"慢"而重建。
+     */
+    private static final int STUCK_FRAMES = 16;
+    private static final int STALL_FRAMES = 8;
     private static final long STALL_US = 2000000L;
 
     interface Host {
@@ -82,6 +88,9 @@ final class VideoPipeline {
     private final long[] inTimeUs = new long[64];
     private int inNext;
     private volatile long lastDecodedPts = Long.MIN_VALUE;
+    /** 上一次解码输出之后又喂入了多少帧（输出线程清零）。 */
+    private final java.util.concurrent.atomic.AtomicInteger fedSinceOutput =
+            new java.util.concurrent.atomic.AtomicInteger();
     private volatile long queuedInputs;
     private long lastInputUs;
 
@@ -320,6 +329,7 @@ final class VideoPipeline {
         if (noRender) Log.w(TAG, "调试：只解码不显示");
         queuedInputs = stats.decoded.get();
         lastInputUs = 0;
+        fedSinceOutput.set(0);
         synchronized (surfaceLock) {
             decoderSurfaceGen = gen;
         }
@@ -364,6 +374,7 @@ final class VideoPipeline {
             buf.put(m.payload, m.offset, m.length);
             c.queueInputBuffer(idx, 0, m.length, m.ptsUs, 0);
             queuedInputs++;
+            fedSinceOutput.incrementAndGet();
             lastInputUs = Protocol.nowUs();
             int slot = inNext;
             inPts[slot] = m.ptsUs;
@@ -387,15 +398,6 @@ final class VideoPipeline {
     }
 
     private void checkStall() {
-        if (output != null && output.overloaded) {
-            Log.w(TAG, "低延迟模式下解码器跟不上（单帧解码耗时超过 " + LOW_LATENCY_MAX_DECODE_DELAY_US / 1000
-                    + "ms），重建解码器并请求关键帧；建议发送端降低帧率/分辨率");
-            stats.decoderResets.incrementAndGet();
-            releaseDecoder();
-            needKey = true;
-            host.requestKeyframe("解码器积压");
-            return;
-        }
         if (output != null && !output.alive) {
             Log.e(TAG, "输出线程异常退出，重建解码器");
             stats.decoderResets.incrementAndGet();
@@ -404,12 +406,13 @@ final class VideoPipeline {
             host.requestKeyframe("解码出错");
             return;
         }
+        if (output == null) return;
         long now = Protocol.nowUs();
-        long pending = queuedInputs - stats.decoded.get();
-        if (pending > 0 && lastInputUs > 0 && output != null
-                && now - Math.max(output.lastOutputUs, output.startUs) > STALL_US
-                && now - lastInputUs < STALL_US) {
-            Log.e(TAG, "解码器 2 秒无输出（待输出 " + pending + "），重建");
+        int fed = fedSinceOutput.get();
+        long silentUs = now - Math.max(output.lastOutputUs, output.startUs);
+        if (fed >= STUCK_FRAMES || (fed >= STALL_FRAMES && silentUs > STALL_US)) {
+            Log.e(TAG, "解码器卡住：上次输出后又喂入 " + fed + " 帧、" + silentUs / 1000
+                    + "ms 没有输出（正常管线深度约 4 帧），重建");
             stats.decoderResets.incrementAndGet();
             releaseDecoder();
             needKey = true;
@@ -449,8 +452,7 @@ final class VideoPipeline {
         private final MediaCodec codec;
         private final Thread thread;
         volatile boolean alive = true;
-        /** 解码器积压（low_latency 下解码耗时过长），由输入线程处理。 */
-        volatile boolean overloaded;
+
         private volatile boolean stop;
         volatile long lastOutputUs;
         final long startUs = Protocol.nowUs();
@@ -510,20 +512,21 @@ final class VideoPipeline {
 
         private void onDecoded() {
             stats.decoded.incrementAndGet();
+            fedSinceOutput.set(0);
             lastOutputUs = Protocol.nowUs();
             long pts = info.presentationTimeUs;
             lastDecodedPts = pts;
+            // quality 模式下输出线程会扣住缓冲等显示时刻，测到的耗时/深度含等待，不能用
+            if (host.isQualityMode()) return;
+            int depth = 0;
             for (int i = 0; i < inPts.length; i++) {
                 if (inPts[i] == pts) {
-                    // quality 模式下输出线程会扣住缓冲等显示时刻，测到的耗时含等待，不能用
-                    if (!host.isQualityMode()) {
-                        long d = lastOutputUs - inTimeUs[i];
-                        stats.onDecodeDelay(d);
-                        if (d > LOW_LATENCY_MAX_DECODE_DELAY_US) overloaded = true;
-                    }
-                    break;
+                    stats.onDecodeDelay(lastOutputUs - inTimeUs[i]);
+                } else if (inPts[i] > pts && inTimeUs[i] > 0 && lastOutputUs - inTimeUs[i] < 2000000L) {
+                    depth++; // 比这一帧晚喂入、还在解码器里的帧
                 }
             }
+            stats.onDecodeDepth(depth + 1);
         }
 
         private void onOutputFormat(MediaFormat f) {
@@ -578,7 +581,10 @@ final class VideoPipeline {
                     Thread.sleep(Math.min((early - 30000L) / 1000L + 1, 20));
                     continue;
                 }
-                if (early < -40000L) {
+                // 迟到容忍：至少 40ms；输入帧率低时（如 10fps）放宽到 1.5 个输入帧间隔——
+                // 下一帧要很久才来，与其丢掉不如晚一点显示
+                long lateLimit = Math.max(40000L, stats.inputIntervalUs * 3 / 2);
+                if (early < -lateLimit) {
                     codec.releaseOutputBuffer(idx, false);
                     stats.dropped.incrementAndGet();
                     return;

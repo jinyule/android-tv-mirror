@@ -31,8 +31,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     static final int MAX_FPS = 30;
     /** 编码分辨率上限。 */
     static final String MAX_SIZE = "1920x1080";
-    /** 海思解码器实测：1080 级 30fps 码流从喂入到输出约 140ms（约 4 帧）。 */
-    private static final long DEFAULT_DECODE_DELAY_US = 150000L;
+    /** 海思解码器实测：固定攒约 4 帧才出帧（30fps 时约 140ms）。 */
+    private static final double DEFAULT_DECODE_DEPTH = 4.0;
 
     private static int nextId = 1;
 
@@ -197,6 +197,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                             stats.videoFrames.incrementAndGet();
                             stats.lastVideoPts = m.ptsUs;
                             clock.onVideoArrival(m.ptsUs, now);
+                            stats.onVideoArrival(now);
                         }
                         stats.videoBytes.addAndGet(m.length);
                         if (m.hasFlag(Protocol.FLAG_KEY_FRAME)) {
@@ -295,9 +296,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                 }
                 if (sendReport) {
                     if (stats.updateRates(now) && ++rateTicks % 5 == 0) logStats();
-                    // 解码耗时只在 low_latency 下能测准；没测过时按本机实测值（约 140ms）估计
-                    long decUs = stats.decodeDelayMs >= 0 ? stats.decodeDelayMs * 1000L : DEFAULT_DECODE_DELAY_US;
-                    clock.adapt(now, decUs);
+                    clock.adapt(now, estimateDecodeUs());
                     writer.write(buildReport(now));
                     // 固定节拍，保证间隔不超过 100ms（落后太多时从现在重新起算）
                     nextReportUs = Math.max(nextReportUs + 100000L, now + 20000L);
@@ -310,13 +309,25 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         }
     }
 
+    /**
+     * 解码耗时估计 = 管线深度（帧）× 当前输入帧间隔 + 15ms。
+     * 海思的耗时按帧数而不是时间计：输入 30fps 约 140ms，输入降到 10fps 时可达 250–400ms。
+     * 深度只在 low_latency 下能测准，没测过时按 4 帧；帧间隔上限 250ms（更低的帧率按丢帧/晚显示处理）。
+     */
+    private long estimateDecodeUs() {
+        double depth = stats.decodeDepth > 0 ? stats.decodeDepth : DEFAULT_DECODE_DEPTH;
+        long interval = Math.max(16000L, Math.min(stats.inputIntervalUs, 250000L));
+        return (long) (depth * interval) + 15000L;
+    }
+
     /** 每 5 秒打一行统计日志，便于用 logcat 验证。 */
     private void logStats() {
         Log.i(TAG, String.format(java.util.Locale.US,
-                "#%d 统计 模式=%s %dx%d 收%.1f 解%.1f 显%.1f fps 码率%.2fMbps 延迟%dms 解码耗时%dms 缓冲%dms RTT%.1fms "
+                "#%d 统计 模式=%s %dx%d 收%.1f 解%.1f 显%.1f fps 码率%.2fMbps 延迟%dms 解码耗时%dms 深度%.1f帧 输入间隔%dms 缓冲%dms RTT%.1fms "
                         + "累计收%d 显%d 丢%d 队列%d+%d 音频块%d 丢%d 补静音%d 音频延迟%dms 播放头%d 关键帧请求%d 解码器重建%d",
                 id, mode, stats.videoWidth, stats.videoHeight, stats.recvFps, stats.decodeFps, stats.renderFps,
-                stats.recvBitrate / 1e6, stats.latencyMs, stats.decodeDelayMs, clock.playoutDelayUs() / 1000,
+                stats.recvBitrate / 1e6, stats.latencyMs, stats.decodeDelayMs, stats.decodeDepth,
+                stats.inputIntervalUs / 1000, clock.playoutDelayUs() / 1000,
                 clock.bestRttUs() / 1000.0, stats.videoFrames.get(), stats.rendered.get(), stats.dropped.get(),
                 video.queueSize(), video.inDecoder(), stats.audioChunks.get(), stats.audioDropped.get(),
                 stats.audioSilenceInserted.get(), stats.audioLatencyMs, stats.audioHeadFrames,
