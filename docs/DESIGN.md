@@ -103,7 +103,7 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 | type | 名称 | 方向 | flags | ptsUs | 负载 |
 |---|---|---|---|---|---|
 | 0x01 | HELLO | S→R | 0 | 0 | KV：`proto=1` `name` `model` `sdk` `mode` |
-| 0x02 | HELLO_ACK | R→S | 0 | 0 | KV：`proto=1` `name` `screen=1920x1080` `decoders=avc,hevc` `maxBitrate`（bps，建议上限）`maxFps` `maxSize`（如 `1920x1080`）以及**分模式能力** `maxFps.low_latency` `maxSize.low_latency` `maxFps.quality` `maxSize.quality` `accepted=1\|0` `reason`。S 必须按**当前模式**的 `maxFps.<mode>`/`maxSize.<mode>` 限制编码参数；没有分模式字段时用 `maxFps`/`maxSize`；都没有时按 30fps、1920×1080 处理。本机视频层管线：low_latency 60fps/1280x720，quality 60fps/1920x1080；退回 MediaCodec 时两种模式都是 30fps/1920x1080 |
+| 0x02 | HELLO_ACK | R→S | 0 | 0 | KV：`proto=1` `name` `screen=1920x1080` `decoders=avc,hevc` `maxBitrate`（bps，建议上限）`maxFps` `maxSize`（如 `1920x1080`）以及**分模式能力** `maxFps.low_latency` `maxSize.low_latency` `maxFps.quality` `maxSize.quality` `accepted=1\|0` `reason`。S 必须按**当前模式**的 `maxFps.<mode>`/`maxSize.<mode>` 限制编码参数；没有分模式字段时用 `maxFps`/`maxSize`；都没有时按 30fps、1920×1080 处理。本机视频层管线：两种模式都是 60fps/1920x1080（实际分辨率由手机端用户选择，不超过此上限）；退回 MediaCodec 时两种模式都是 30fps/1920x1080 |
 | 0x03 | CAPS | R→S | 0 | 0 | KV：字段同 HELLO_ACK 中的能力字段（`maxFps*` `maxSize*` `maxBitrate`）。R 的播放管线变化（如视频层出错退回 MediaCodec）时发送，S 收到后按新能力重建编码器（发新的 VIDEO_FORMAT + CODEC_CONFIG + 关键帧） |
 | 0x10 | VIDEO_FORMAT | S→R | 0 | 0 | KV：`codec=avc\|hevc` `width` `height` `fps` `bitrate` `rotation`。分辨率/编码器变化（如旋转）时必须先发它，再发新的 CODEC_CONFIG |
 | 0x11 | VIDEO_DATA | S→R | 0x01=KEY_FRAME，0x02=CODEC_CONFIG | 采集时间 | Annex-B 码流（MediaCodec 输出原样）。CODEC_CONFIG 帧携带 SPS/PPS（hevc 含 VPS） |
@@ -134,7 +134,8 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 ## 6. 发送端（手机）要点
 
 - MediaProjection + 前台服务（`foregroundServiceType="mediaProjection"`），VirtualDisplay → MediaCodec 编码器 Surface 输入。
-- 编码分辨率：把手机当前显示区域（裁掉黑边后，见下）等比缩放到当前模式的 `maxSize` 框内，宽高取 16 的倍数
+- **清晰度由用户选择**：1080p（默认）或 720p（更省电），持久化；投屏中切换立即生效。实际框 = min(用户所选, 当前模式 `maxSize`)。
+- 编码分辨率：把手机当前显示区域（裁掉黑边后，见下）等比缩放到上述框内，宽高取 16 的倍数
   （1080 框：竖屏约 480×1072，横屏约 1920×864；720 框：竖屏约 320×720，横屏约 1280×576）。
   旋转、裁剪区域变化、模式切换导致的框变化时，重建编码器并发新的 `VIDEO_FORMAT` + CODEC_CONFIG + 关键帧。
 - **自动裁黑边**：横屏看视频时，16:9 片源在 20:9 手机屏上左右有黑边，再按 20:9 投到 16:9 电视上，上下也会有黑边，画面四周都留黑。
