@@ -1,0 +1,76 @@
+package com.local.mirror.receiver;
+
+import java.util.concurrent.atomic.AtomicLong;
+
+/** 一个连接的统计计数，多线程更新；叠加层和 RECV_REPORT 读取。 */
+final class Stats {
+    final AtomicLong videoFrames = new AtomicLong();
+    final AtomicLong videoBytes = new AtomicLong();
+    final AtomicLong keyFrames = new AtomicLong();
+    final AtomicLong decoded = new AtomicLong();
+    final AtomicLong rendered = new AtomicLong();
+    /** 视频丢帧：等关键帧丢的 + 积压丢的 + 显示时迟到丢的 + 只显示最新帧时跳过的。 */
+    final AtomicLong dropped = new AtomicLong();
+    final AtomicLong audioChunks = new AtomicLong();
+    final AtomicLong audioDropped = new AtomicLong();
+    final AtomicLong audioSilenceInserted = new AtomicLong();
+    final AtomicLong keyframeRequests = new AtomicLong();
+    final AtomicLong decoderResets = new AtomicLong();
+
+    volatile long lastVideoPts;
+    volatile long lastRenderedPts;
+    /** 采集→显示延迟（毫秒，平滑后），未知时 -1。 */
+    volatile long latencyMs = -1;
+    volatile int videoWidth;
+    volatile int videoHeight;
+    volatile String codec = "";
+    volatile int senderFps;
+    volatile long senderBitrate;
+    volatile String senderStats = "";
+
+    // 每秒由控制线程刷新的速率
+    volatile double renderFps;
+    volatile double recvFps;
+    volatile long recvBitrate;
+    volatile long audioHeadFrames;
+    volatile int audioLatencyMs = -1;
+
+    private long lastRateUs;
+    private long lastRendered;
+    private long lastFrames;
+    private long lastBytes;
+    private double latencyEma = -1;
+
+    synchronized void onRendered(long ptsUs, long latencyUs) {
+        rendered.incrementAndGet();
+        lastRenderedPts = ptsUs;
+        if (latencyUs >= 0) {
+            double ms = latencyUs / 1000.0;
+            latencyEma = latencyEma < 0 ? ms : latencyEma + (ms - latencyEma) * 0.1;
+            latencyMs = Math.round(latencyEma);
+        }
+    }
+
+    /** 控制线程每 100ms 调一次，满 1 秒刷新速率。 */
+    synchronized void updateRates(long nowUs) {
+        if (lastRateUs == 0) {
+            lastRateUs = nowUs;
+            lastRendered = rendered.get();
+            lastFrames = videoFrames.get();
+            lastBytes = videoBytes.get();
+            return;
+        }
+        long dt = nowUs - lastRateUs;
+        if (dt < 1000000L) return;
+        long r = rendered.get();
+        long f = videoFrames.get();
+        long b = videoBytes.get();
+        renderFps = (r - lastRendered) * 1e6 / dt;
+        recvFps = (f - lastFrames) * 1e6 / dt;
+        recvBitrate = (long) ((b - lastBytes) * 8e6 / dt);
+        lastRendered = r;
+        lastFrames = f;
+        lastBytes = b;
+        lastRateUs = nowUs;
+    }
+}

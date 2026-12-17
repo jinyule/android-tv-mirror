@@ -1,0 +1,79 @@
+# testsender：Mac 上的"假手机"
+
+按 `docs/DESIGN.md` 的协议把 H.264 Annex-B 文件 + PCM 正弦波实时推给电视端（receiver），
+并打印电视回报的 `RECV_REPORT`（延迟、显示/丢帧、队列、在途字节）。
+
+## 构建
+
+```sh
+./gradlew :tools:testsender:installDist
+# 可执行文件：tools/testsender/build/install/testsender/bin/testsender
+```
+
+## 生成测试码流（不入库）
+
+```sh
+tools/testsender/gen-streams.sh            # 输出到 build/teststreams/（已被 gitignore）
+DUR=60 tools/testsender/gen-streams.sh /tmp/teststreams   # 自定义时长和目录
+```
+
+生成 4 个 20 秒的文件：`land_1920x864_{30,60}fps.h264`（8Mbps）、`port_486x1080_{30,60}fps.h264`（4Mbps）。
+内容是 ffmpeg `testsrc2`，烧录了时间码和帧号（`hh:mm:ss.mmm #帧号`）、分辨率/帧率，
+每秒开头 100ms 顶部有白色闪块（与音频每秒开头 100ms 的 880Hz"嘀"对齐，可目测音画同步）。
+编码参数：libx264 high、`-tune zerolatency`、无 B 帧、每 2 秒一个 IDR（`-g = 2×fps`，`-sc_threshold 0`）。
+
+核心命令（脚本里的 `gen` 函数）：
+
+```sh
+ffmpeg -f lavfi -i "testsrc2=size=1920x864:rate=60" -t 20 \
+  -vf "drawbox=...闪块...,drawtext=...时间码/帧号..." \
+  -c:v libx264 -preset veryfast -tune zerolatency -profile:v high -pix_fmt yuv420p \
+  -g 120 -keyint_min 120 -sc_threshold 0 -bf 0 -b:v 8M -maxrate 8M -bufsize 8M \
+  -x264-params sliced-threads=0 -f h264 build/teststreams/land_1920x864_60fps.h264
+```
+
+## 用法
+
+```sh
+TS=tools/testsender/build/install/testsender/bin/testsender
+
+# UDP 发现（同网段）
+$TS --discover                      # 广播 255.255.255.255:27183
+$TS --discover --host 192.168.1.11  # 单播给电视
+
+# 低延迟模式推 60 秒
+$TS --host 192.168.1.11 --file build/teststreams/land_1920x864_60fps.h264 --duration 60
+
+# 高画质模式推 60 秒
+$TS --host 192.168.1.11 --file build/teststreams/land_1920x864_30fps.h264 --mode quality --duration 60
+
+# 每 10 秒在横屏/竖屏之间切换（验证 VIDEO_FORMAT 变化后重建解码器）
+$TS --host 192.168.1.11 --file build/teststreams/land_1920x864_30fps.h264 \
+    --file2 build/teststreams/port_486x1080_30fps.h264 --switch-after 10 --duration 40
+
+# 新连接替换旧连接：开两个终端先后运行（--name 区分），先连的会收到 BYE reason=replaced
+```
+
+| 选项 | 含义 |
+|---|---|
+| `--host` / `--port` | 电视地址，端口默认 27183 |
+| `--file` | H.264 Annex-B 文件（第一帧须为 IDR，文件开头带 SPS/PPS） |
+| `--fps N` | 推流帧率；缺省时从文件名里的 `<N>fps` 推断，否则 30 |
+| `--mode` | 初始模式 `low_latency`（默认）或 `quality`，放在 HELLO 里 |
+| `--duration S` | 推 S 秒后发 BYE 退出（0 = 一直推，Ctrl-C 结束） |
+| `--switch-after S` + `--file2` | 每 S 秒在两个文件之间切换，先发 VIDEO_FORMAT 再发 CODEC_CONFIG，从 IDR 开始 |
+| `--mode-toggle-after S` | 每 S 秒由发送端主动发 MODE 切换模式 |
+| `--no-audio` | 不推音频 |
+| `--name` | HELLO 里的设备名 |
+| `--quiet` | 只打印汇总 |
+
+## 行为说明
+
+- 视频帧按 `--fps` 实时节奏发送，`pts` 用发送时刻的 `Protocol.nowUs()`；文件播完从头循环。
+- 模仿 MediaCodec 编码器输出：SPS/PPS 单独作为 `VIDEO_DATA(CODEC_CONFIG)` 发一次，帧里去掉 AUD/SPS/PPS，IDR 标 `KEY_FRAME`。
+- 音频：48kHz 立体声 s16le，10ms 一块，`pts` 是该块的名义采集时间（与视频同一时钟基准）。
+- 应答电视的 `PING`（回 `PONG`），自己也每秒 PING 一次测 RTT。
+- 收到 `KEYFRAME_REQUEST`：下一帧跳到文件里的下一个 IDR。
+- 收到电视的 `MODE` 请求：作为模式权威端应用后回发 `MODE` 确认。
+- 每秒打印一行：发送帧率/码率，电视回报的延迟、新增显示帧、累计显示/丢帧、队列、在途字节（已发 − `RECV_REPORT.bytes`）。
+- 不做拥塞控制（它只是测试工具）。

@@ -1,8 +1,497 @@
 package com.local.mirror.tools.testsender;
 
-/** 占位：由电视端 worker 实现。 */
+import com.local.mirror.proto.ClockSync;
+import com.local.mirror.proto.Discovery;
+import com.local.mirror.proto.KeyValues;
+import com.local.mirror.proto.Message;
+import com.local.mirror.proto.MessageReader;
+import com.local.mirror.proto.MessageWriter;
+import com.local.mirror.proto.Protocol;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.IOException;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * "假手机"：按协议把 H.264 Annex-B 文件 + PCM 正弦波实时推给电视，打印电视回报的 RECV_REPORT。
+ * 用法见 README.md 或 --help。
+ */
 public final class Main {
-    public static void main(String[] args) {
-        System.out.println("testsender: 尚未实现");
+    private static final int AUDIO_RATE = 48000;
+    private static final int AUDIO_CH = 2;
+    private static final int AUDIO_CHUNK_FRAMES = 480; // 10ms
+
+    // ---------------- 参数 ----------------
+    String host;
+    int port = Protocol.DEFAULT_PORT;
+    String file;
+    String file2;
+    int fps = -1;
+    String mode = Protocol.MODE_LOW_LATENCY;
+    double duration = 0;
+    double switchAfter = 0;
+    double modeToggleAfter = 0;
+    boolean audio = true;
+    String name = "testsender";
+    boolean discover;
+    boolean quiet;
+
+    // ---------------- 运行状态 ----------------
+    private MessageWriter writer;
+    private MessageReader reader;
+    private Socket socket;
+    private final AtomicBoolean running = new AtomicBoolean(true);
+    private final AtomicBoolean keyframeRequested = new AtomicBoolean();
+    private final AtomicLong keyframeRequests = new AtomicLong();
+    private volatile String currentMode;
+    private volatile String endReason = "";
+    private final Object lock = new Object();
+    private final ClockSync rttSync = new ClockSync();
+
+    private final AtomicLong framesSent = new AtomicLong();
+    private final AtomicLong videoBytesSent = new AtomicLong();
+    private final AtomicLong audioChunksSent = new AtomicLong();
+    private volatile String curRes = "";
+
+    // 最近一次 RECV_REPORT
+    private volatile KeyValues lastReport;
+    private volatile long reportCount;
+    private volatile long lastReportAtUs;
+    private final List<Long> latencySamples = new ArrayList<>();
+    private long maxReportGapUs;
+
+    public static void main(String[] args) throws Exception {
+        Main m = new Main();
+        if (!m.parse(args)) {
+            usage();
+            System.exit(2);
+        }
+        if (m.discover) {
+            m.runDiscover();
+            return;
+        }
+        System.exit(m.run());
+    }
+
+    private static void usage() {
+        System.out.println(String.join("\n",
+                "用法: testsender --host <电视IP> --file <H.264 Annex-B 文件> [选项]",
+                "      testsender --discover [--host <广播或电视地址，默认 255.255.255.255>]",
+                "选项:",
+                "  --port N              端口，默认 27183",
+                "  --fps N               推流帧率；缺省时从文件名里的 \"<N>fps\" 推断，否则 30",
+                "  --mode M              初始模式 low_latency | quality（HELLO 里携带），默认 low_latency",
+                "  --duration S          推流 S 秒后发 BYE 退出；0 表示一直推",
+                "  --switch-after S      每 S 秒在 --file 和 --file2 之间切换（验证 VIDEO_FORMAT 变化）",
+                "  --file2 PATH          切换用的另一个码流（另一种分辨率）",
+                "  --mode-toggle-after S 每 S 秒由发送端主动切换一次模式（发 MODE）",
+                "  --no-audio            不推音频",
+                "  --name NAME           HELLO 里的设备名，默认 testsender",
+                "  --quiet               不打印每秒统计，只打印汇总"));
+    }
+
+    private boolean parse(String[] a) {
+        try {
+            for (int i = 0; i < a.length; i++) {
+                switch (a[i]) {
+                    case "--host": host = a[++i]; break;
+                    case "--port": port = Integer.parseInt(a[++i]); break;
+                    case "--file": file = a[++i]; break;
+                    case "--file2": file2 = a[++i]; break;
+                    case "--fps": fps = Integer.parseInt(a[++i]); break;
+                    case "--mode": mode = a[++i]; break;
+                    case "--duration": duration = Double.parseDouble(a[++i]); break;
+                    case "--switch-after": switchAfter = Double.parseDouble(a[++i]); break;
+                    case "--mode-toggle-after": modeToggleAfter = Double.parseDouble(a[++i]); break;
+                    case "--no-audio": audio = false; break;
+                    case "--name": name = a[++i]; break;
+                    case "--discover": discover = true; break;
+                    case "--quiet": quiet = true; break;
+                    case "-h":
+                    case "--help": return false;
+                    default:
+                        System.err.println("未知参数: " + a[i]);
+                        return false;
+                }
+            }
+        } catch (RuntimeException e) {
+            System.err.println("参数错误: " + e);
+            return false;
+        }
+        if (discover) return true;
+        if (host == null || file == null) {
+            System.err.println("需要 --host 和 --file");
+            return false;
+        }
+        if (switchAfter > 0 && file2 == null) {
+            System.err.println("--switch-after 需要 --file2");
+            return false;
+        }
+        if (!Protocol.MODE_LOW_LATENCY.equals(mode) && !Protocol.MODE_QUALITY.equals(mode)) {
+            System.err.println("--mode 只能是 low_latency 或 quality");
+            return false;
+        }
+        return true;
+    }
+
+    private static int fpsFromName(String path) {
+        Matcher m = Pattern.compile("(\\d+)fps").matcher(Paths.get(path).getFileName().toString());
+        return m.find() ? Integer.parseInt(m.group(1)) : 30;
+    }
+
+    private static void log(String s) {
+        long t = System.currentTimeMillis();
+        System.out.printf(Locale.US, "[%tT.%03d] %s%n", t, t % 1000, s);
+    }
+
+    // ---------------- 发现 ----------------
+
+    private void runDiscover() throws IOException {
+        String target = host == null ? "255.255.255.255" : host;
+        try (DatagramSocket ds = new DatagramSocket()) {
+            ds.setBroadcast(true);
+            ds.setSoTimeout(500);
+            byte[] req = Discovery.buildRequest();
+            ds.send(new DatagramPacket(req, req.length, InetAddress.getByName(target), Protocol.DISCOVERY_PORT));
+            log("已向 " + target + ":" + Protocol.DISCOVERY_PORT + " 发送 MIRROR_DISCOVER，等待 2 秒应答…");
+            byte[] buf = new byte[2048];
+            long end = System.currentTimeMillis() + 2000;
+            int n = 0;
+            while (System.currentTimeMillis() < end) {
+                DatagramPacket p = new DatagramPacket(buf, buf.length);
+                try {
+                    ds.receive(p);
+                } catch (SocketTimeoutException e) {
+                    continue;
+                }
+                KeyValues kv = Discovery.parseResponse(p.getData(), p.getOffset(), p.getLength());
+                if (kv == null) continue;
+                n++;
+                log("应答来自 " + p.getAddress().getHostAddress() + ":" + p.getPort() + " → " + kv
+                        + "\n原文: " + new String(p.getData(), p.getOffset(), p.getLength(), Protocol.UTF8)
+                        .replace("\n", "\\n"));
+            }
+            log("共收到 " + n + " 个应答");
+        }
+    }
+
+    // ---------------- 推流 ----------------
+
+    private int run() throws Exception {
+        H264File f1 = H264File.load(Paths.get(file));
+        H264File f2 = file2 != null ? H264File.load(Paths.get(file2)) : null;
+        if (fps <= 0) fps = fpsFromName(file);
+        describe(f1);
+        if (f2 != null) describe(f2);
+
+        socket = new Socket();
+        socket.setTcpNoDelay(true);
+        socket.connect(new InetSocketAddress(host, port), 5000);
+        writer = new MessageWriter(new BufferedOutputStream(socket.getOutputStream(), 64 * 1024));
+        reader = new MessageReader(new BufferedInputStream(socket.getInputStream(), 64 * 1024));
+        writer.writePreamble();
+        reader.readPreamble();
+        currentMode = mode;
+        writer.write(Message.kv(Protocol.HELLO, new KeyValues()
+                .put("proto", Protocol.VERSION).put("name", name).put("model", "Mac-testsender")
+                .put("sdk", 0).put("mode", mode)));
+        socket.setSoTimeout(5000);
+        Message ack;
+        do {
+            ack = reader.read();
+            if (ack == null) throw new IOException("握手时对端断开");
+        } while (ack.type != Protocol.HELLO_ACK);
+        KeyValues ak = ack.kv();
+        log("HELLO_ACK " + ak);
+        if (ak.getInt("accepted", 0) != 1) {
+            log("电视拒绝连接：" + ak.get("reason", ""));
+            return 1;
+        }
+        socket.setSoTimeout(0);
+
+        Thread rt = new Thread(this::readLoop, "reader");
+        rt.setDaemon(true);
+        rt.start();
+        Thread pt = new Thread(this::pingLoop, "ping");
+        pt.setDaemon(true);
+        pt.start();
+        Thread at = null;
+        long baseUs = Protocol.nowUs() + 50000;
+        if (audio) {
+            writer.write(Message.kv(Protocol.AUDIO_FORMAT, new KeyValues()
+                    .put("encoding", Protocol.AUDIO_PCM_S16LE).put("rate", AUDIO_RATE).put("channels", AUDIO_CH)));
+            at = new Thread(() -> audioLoop(baseUs), "audio");
+            at.setDaemon(true);
+            at.start();
+        }
+        Thread st = new Thread(this::statsLoop, "stats");
+        st.setDaemon(true);
+        st.start();
+
+        try {
+            videoLoop(f1, f2, baseUs);
+        } catch (IOException e) {
+            if (running.get()) endReason = "发送失败：" + e.getMessage();
+        }
+        boolean byUs = running.getAndSet(false);
+        if (byUs) {
+            try {
+                writer.write(Message.kv(Protocol.BYE, new KeyValues().put("reason", "testsender_done")));
+            } catch (IOException ignored) {
+            }
+            if (endReason.isEmpty()) endReason = "推流结束（本端发 BYE）";
+        }
+        Thread.sleep(200);
+        socket.close();
+        printSummary();
+        return 0;
+    }
+
+    private void describe(H264File f) {
+        log(String.format(Locale.US, "码流 %s：%dx%d，%d 帧，%d 个 IDR，CODEC_CONFIG %d 字节",
+                f.path.getFileName(), f.width, f.height, f.frames.size(), f.keyFrameCount(), f.config.length));
+    }
+
+    private void sendFormat(H264File f) throws IOException {
+        writer.write(Message.kv(Protocol.VIDEO_FORMAT, new KeyValues()
+                .put("codec", Protocol.CODEC_AVC).put("width", f.width).put("height", f.height)
+                .put("fps", fps).put("bitrate", estimateBitrate(f)).put("rotation", 0)));
+        writer.write(new Message(Protocol.VIDEO_DATA, Protocol.FLAG_CODEC_CONFIG, Protocol.nowUs(), f.config));
+        curRes = f.width + "x" + f.height;
+        log("发送 VIDEO_FORMAT " + curRes + " + CODEC_CONFIG");
+    }
+
+    private long estimateBitrate(H264File f) {
+        long total = 0;
+        for (H264File.Frame fr : f.frames) total += fr.data.length;
+        return total * 8L * fps / f.frames.size();
+    }
+
+    private void videoLoop(H264File f1, H264File f2, long baseUs) throws IOException, InterruptedException {
+        H264File cur = f1;
+        sendFormat(cur);
+        int idx = 0;
+        long frameNo = 0;
+        long durUs = (long) (duration * 1e6);
+        long switchUs = (long) (switchAfter * 1e6);
+        long nextSwitchUs = switchUs > 0 ? baseUs + switchUs : Long.MAX_VALUE;
+        long toggleUs = (long) (modeToggleAfter * 1e6);
+        long nextToggleUs = toggleUs > 0 ? baseUs + toggleUs : Long.MAX_VALUE;
+        while (running.get()) {
+            long due = baseUs + frameNo * 1000000L / fps;
+            sleepUntil(due);
+            long now = Protocol.nowUs();
+            if (durUs > 0 && now - baseUs >= durUs) break;
+            if (now >= nextSwitchUs) {
+                cur = cur == f1 ? f2 : f1;
+                sendFormat(cur);
+                idx = 0;
+                nextSwitchUs += switchUs;
+            }
+            if (now >= nextToggleUs) {
+                String m = Protocol.MODE_QUALITY.equals(currentMode) ? Protocol.MODE_LOW_LATENCY : Protocol.MODE_QUALITY;
+                currentMode = m;
+                writer.write(Message.kv(Protocol.MODE, new KeyValues().put("mode", m)));
+                log("发送端主动切换模式 → " + m);
+                nextToggleUs += toggleUs;
+            }
+            if (keyframeRequested.getAndSet(false)) {
+                int k = cur.nextKeyFrame(idx - 1 < 0 ? cur.frames.size() - 1 : idx - 1);
+                log("响应 KEYFRAME_REQUEST：从第 " + idx + " 帧跳到 IDR 第 " + k + " 帧");
+                idx = k;
+            }
+            H264File.Frame fr = cur.frames.get(idx);
+            writer.write(new Message(Protocol.VIDEO_DATA, fr.key ? Protocol.FLAG_KEY_FRAME : 0,
+                    Protocol.nowUs(), fr.data));
+            framesSent.incrementAndGet();
+            videoBytesSent.addAndGet(fr.data.length);
+            idx = (idx + 1) % cur.frames.size();
+            frameNo++;
+        }
+    }
+
+    /** 10ms 一块的立体声正弦波：440Hz 底音，每秒开头 100ms 为 880Hz 的"嘀"（与视频每秒第一帧对齐）。 */
+    private void audioLoop(long baseUs) {
+        byte[] buf = new byte[AUDIO_CHUNK_FRAMES * AUDIO_CH * 2];
+        long sample = 0;
+        long n = 0;
+        try {
+            while (running.get()) {
+                long pts = baseUs + n * 10000L;
+                sleepUntil(pts);
+                boolean beep = (n % 100) < 10;
+                double freq = beep ? 880 : 440;
+                double amp = beep ? 0.25 : 0.06;
+                for (int i = 0; i < AUDIO_CHUNK_FRAMES; i++) {
+                    double t = (double) (sample + i) / AUDIO_RATE;
+                    short v = (short) (Math.sin(2 * Math.PI * freq * t) * amp * 32767);
+                    int o = i * 4;
+                    buf[o] = (byte) v;
+                    buf[o + 1] = (byte) (v >> 8);
+                    buf[o + 2] = (byte) v;
+                    buf[o + 3] = (byte) (v >> 8);
+                }
+                sample += AUDIO_CHUNK_FRAMES;
+                writer.write(new Message(Protocol.AUDIO_DATA, 0, pts, buf));
+                audioChunksSent.incrementAndGet();
+                n++;
+            }
+        } catch (IOException | InterruptedException e) {
+            if (running.get()) log("音频发送结束：" + e.getMessage());
+        }
+    }
+
+    private void pingLoop() {
+        try {
+            while (running.get()) {
+                Thread.sleep(1000);
+                writer.write(new Message(Protocol.PING, 0, Protocol.nowUs(), null));
+            }
+        } catch (IOException | InterruptedException ignored) {
+        }
+    }
+
+    private void readLoop() {
+        try {
+            while (running.get()) {
+                Message m = reader.read();
+                long now = Protocol.nowUs();
+                if (m == null) {
+                    if (running.getAndSet(false)) endReason = "电视断开连接（EOF）";
+                    break;
+                }
+                switch (m.type) {
+                    case Protocol.PING:
+                        writer.write(ClockSync.makePong(m.ptsUs, now, Protocol.nowUs()));
+                        break;
+                    case Protocol.PONG: {
+                        long[] t = ClockSync.parsePong(m);
+                        synchronized (lock) {
+                            rttSync.addSample(m.ptsUs, t[0], t[1], now);
+                        }
+                        break;
+                    }
+                    case Protocol.RECV_REPORT: {
+                        KeyValues kv = m.kv();
+                        synchronized (lock) {
+                            if (lastReportAtUs > 0) maxReportGapUs = Math.max(maxReportGapUs, now - lastReportAtUs);
+                            lastReportAtUs = now;
+                            lastReport = kv;
+                            reportCount++;
+                        }
+                        break;
+                    }
+                    case Protocol.KEYFRAME_REQUEST:
+                        keyframeRequests.incrementAndGet();
+                        keyframeRequested.set(true);
+                        log("收到 KEYFRAME_REQUEST");
+                        break;
+                    case Protocol.MODE: {
+                        String req = m.kv().get("mode", "");
+                        log("收到电视的 MODE 请求：" + req + "，作为权威端应用并回发确认");
+                        if (Protocol.MODE_QUALITY.equals(req) || Protocol.MODE_LOW_LATENCY.equals(req)) {
+                            currentMode = req;
+                        }
+                        writer.write(Message.kv(Protocol.MODE, new KeyValues().put("mode", currentMode)));
+                        break;
+                    }
+                    case Protocol.BYE:
+                        endReason = "电视发 BYE：" + m.kv().get("reason", "");
+                        log(endReason);
+                        running.set(false);
+                        break;
+                    default:
+                        break;
+                }
+            }
+        } catch (IOException e) {
+            if (running.getAndSet(false)) endReason = "读取出错：" + e.getMessage();
+        }
+    }
+
+    private void statsLoop() {
+        long lastFrames = 0;
+        long lastBytes = 0;
+        long lastRendered = -1;
+        long t0 = Protocol.nowUs();
+        while (running.get()) {
+            try {
+                Thread.sleep(1000);
+            } catch (InterruptedException e) {
+                return;
+            }
+            long frames = framesSent.get();
+            long bytes = videoBytesSent.get();
+            KeyValues r = lastReport;
+            long inflight = r == null ? -1 : writer.bytesWritten() - r.getLong("bytes", 0);
+            long rendered = r == null ? 0 : r.getLong("rendered", 0);
+            long lat = r == null ? -1 : r.getLong("latencyMs", -1);
+            if (lat >= 0) {
+                synchronized (lock) {
+                    latencySamples.add(lat);
+                }
+            }
+            double rtt;
+            synchronized (lock) {
+                rtt = rttSync.bestRttUs() / 1000.0;
+            }
+            if (!quiet) {
+                log(String.format(Locale.US,
+                        "t=%3.0fs %s %s 发 %d帧/s %.2fMbps | 电视: 延迟 %sms 显示 +%s 累计显示 %s 丢 %s 队列 %s 在途 %dKB | RTT %.1fms 请求关键帧 %d",
+                        (Protocol.nowUs() - t0) / 1e6, currentMode, curRes, frames - lastFrames,
+                        (bytes - lastBytes) * 8 / 1e6,
+                        lat, lastRendered < 0 ? "-" : String.valueOf(rendered - lastRendered),
+                        r == null ? "-" : r.get("rendered", "-"), r == null ? "-" : r.get("dropped", "-"),
+                        r == null ? "-" : r.get("queue", "-"), inflight / 1024, rtt, keyframeRequests.get()));
+            }
+            lastFrames = frames;
+            lastBytes = bytes;
+            if (r != null) lastRendered = rendered;
+        }
+    }
+
+    private void printSummary() {
+        KeyValues r = lastReport;
+        log("===== 汇总 =====");
+        log("结束原因：" + endReason);
+        log("发送视频 " + framesSent.get() + " 帧，" + videoBytesSent.get() / 1024 + " KB；音频 " + audioChunksSent.get() + " 块");
+        log("收到 RECV_REPORT " + reportCount + " 次，最大间隔 " + maxReportGapUs / 1000 + " ms；最后一次：" + r);
+        synchronized (lock) {
+            if (!latencySamples.isEmpty()) {
+                long min = Long.MAX_VALUE, max = 0, sum = 0;
+                for (long v : latencySamples) {
+                    min = Math.min(min, v);
+                    max = Math.max(max, v);
+                    sum += v;
+                }
+                log(String.format(Locale.US, "电视报告延迟（每秒取样一次，共 %d 个）：平均 %.1fms 最小 %dms 最大 %dms",
+                        latencySamples.size(), (double) sum / latencySamples.size(), min, max));
+            }
+            log(String.format(Locale.US, "RTT 最优 %.1fms；收到 KEYFRAME_REQUEST %d 次",
+                    rttSync.bestRttUs() / 1000.0, keyframeRequests.get()));
+        }
+    }
+
+    private static void sleepUntil(long targetUs) throws InterruptedException {
+        while (true) {
+            long left = targetUs - Protocol.nowUs();
+            if (left <= 0) return;
+            if (left > 2000) Thread.sleep((left - 1000) / 1000);
+            else Thread.onSpinWait();
+        }
     }
 }

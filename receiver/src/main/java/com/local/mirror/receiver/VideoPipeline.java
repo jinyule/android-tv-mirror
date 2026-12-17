@@ -1,0 +1,590 @@
+package com.local.mirror.receiver;
+
+import android.media.MediaCodec;
+import android.media.MediaFormat;
+import android.os.Process;
+import android.util.Log;
+import android.view.Surface;
+
+import com.local.mirror.proto.KeyValues;
+import com.local.mirror.proto.Message;
+import com.local.mirror.proto.Protocol;
+
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+
+/**
+ * 视频管线：队列 → 输入线程（喂解码器，管理解码器生命周期）→ 输出线程（按模式显示/丢弃）。
+ *
+ * - 读线程只调用 {@link #onFormat} / {@link #enqueue}，永不阻塞。
+ * - 解码器只在输入线程里创建和释放；输出线程随解码器一起启停。
+ * - 没有 Surface（播放页还没起来）时丢帧，等 Surface 就绪后从关键帧开始解码。
+ */
+final class VideoPipeline {
+    private static final String TAG = "MirrorVideo";
+    private static final int QUEUE_CAPACITY = 240;
+    /** low_latency 下队列积压超过这个跨度就跳到队列里最新的关键帧。 */
+    private static final long LOW_LATENCY_MAX_BACKLOG_US = 300000L;
+    /** 有输入但这么久没有输出，视为解码器卡死。 */
+    private static final long STALL_US = 2000000L;
+
+    interface Host {
+        boolean isQualityMode();
+
+        void requestKeyframe(String why);
+
+        void onVideoSize(int width, int height);
+    }
+
+    /** 格式变化标记（与帧保持顺序）。 */
+    private static final class Format {
+        final String codec;
+        final int width;
+        final int height;
+
+        Format(String codec, int width, int height) {
+            this.codec = codec;
+            this.width = width;
+            this.height = height;
+        }
+    }
+
+    /** 队列溢出后插入的标记：之后必须从关键帧重新开始。 */
+    private static final Object NEED_KEY = new Object();
+
+    private final Host host;
+    private final Stats stats;
+    private final PlayoutClock clock;
+    private final FrameQueue queue = new FrameQueue(QUEUE_CAPACITY);
+
+    private volatile boolean running;
+    private Thread inputThread;
+
+    // Surface 由 UI 线程设置，输入线程按代数检测变化
+    private final Object surfaceLock = new Object();
+    private Surface surface;
+    private int surfaceGen;
+    private int decoderSurfaceGen = -1;
+
+    // 以下只在输入线程访问
+    private Format format;
+    private byte[] csd;
+    private byte[] decoderCsd;
+    private MediaCodec decoder;
+    private OutputLoop output;
+    private boolean needKey = true;
+    private volatile long queuedInputs;
+    private long lastInputUs;
+
+    VideoPipeline(Host host, Stats stats, PlayoutClock clock) {
+        this.host = host;
+        this.stats = stats;
+        this.clock = clock;
+    }
+
+    void start() {
+        running = true;
+        inputThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                inputLoop();
+            }
+        }, "镜投-视频输入");
+        inputThread.start();
+    }
+
+    void stop() {
+        running = false;
+        queue.wakeAll();
+        synchronized (surfaceLock) {
+            surfaceLock.notifyAll();
+        }
+        if (inputThread != null) {
+            try {
+                inputThread.join(2000);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        queue.clear();
+    }
+
+    /** UI 线程调用。传 null 表示 Surface 被销毁：会等解码器释放后才返回。 */
+    void setSurface(Surface s) {
+        synchronized (surfaceLock) {
+            surface = s;
+            surfaceGen++;
+            if (s == null && running) {
+                long deadline = System.currentTimeMillis() + 1000;
+                while (decoderSurfaceGen >= 0 && running) {
+                    long left = deadline - System.currentTimeMillis();
+                    if (left <= 0) {
+                        Log.w(TAG, "等待解码器释放超时");
+                        break;
+                    }
+                    queue.wakeAll();
+                    try {
+                        surfaceLock.wait(Math.min(left, 20));
+                    } catch (InterruptedException e) {
+                        break;
+                    }
+                }
+            }
+        }
+        queue.wakeAll();
+    }
+
+    int queueSize() {
+        return queue.size();
+    }
+
+    /** 解码器里尚未输出的帧数（估计）。 */
+    long inDecoder() {
+        long n = queuedInputs - stats.decoded.get();
+        return n < 0 ? 0 : n;
+    }
+
+    // ---------------- 读线程调用 ----------------
+
+    void onFormat(KeyValues kv) {
+        String codec = kv.get("codec", Protocol.CODEC_AVC);
+        int w = kv.getInt("width", 0);
+        int h = kv.getInt("height", 0);
+        stats.videoWidth = w;
+        stats.videoHeight = h;
+        stats.codec = codec;
+        stats.senderFps = kv.getInt("fps", 0);
+        stats.senderBitrate = kv.getLong("bitrate", 0);
+        Log.i(TAG, "VIDEO_FORMAT " + kv);
+        offer(new Format(codec, w, h));
+        host.onVideoSize(w, h);
+    }
+
+    void enqueue(Message m) {
+        if (!m.hasFlag(Protocol.FLAG_CODEC_CONFIG) && !host.isQualityMode()
+                && queue.videoSpanUs() > LOW_LATENCY_MAX_BACKLOG_US) {
+            int n = queue.dropBeforeLastKeyFrame();
+            if (n > 0) {
+                stats.dropped.addAndGet(n);
+                Log.w(TAG, "低延迟模式积压，跳到最新关键帧，丢 " + n + " 帧");
+            }
+        }
+        offer(m);
+    }
+
+    private void offer(Object o) {
+        if (queue.put(o)) return;
+        // 队列满：丢掉所有普通帧，之后必须等关键帧
+        int n = queue.dropAllFrames();
+        stats.dropped.addAndGet(n);
+        Log.w(TAG, "视频队列满，丢 " + n + " 帧并请求关键帧");
+        queue.put(NEED_KEY);
+        if (!queue.put(o)) Log.e(TAG, "视频队列仍然满（标记过多？）");
+        host.requestKeyframe("队列溢出");
+    }
+
+    // ---------------- 输入线程 ----------------
+
+    private void inputLoop() {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
+        try {
+            while (running) {
+                Object item;
+                try {
+                    item = queue.poll(20);
+                } catch (InterruptedException e) {
+                    break;
+                }
+                Surface s;
+                int gen;
+                synchronized (surfaceLock) {
+                    s = surface;
+                    gen = surfaceGen;
+                }
+                if (decoder != null && gen != decoderSurfaceGen) {
+                    Log.i(TAG, "Surface 变化，释放解码器");
+                    releaseDecoder();
+                }
+                if (decoder != null) checkStall();
+                if (item == null) continue;
+                if (item == NEED_KEY) {
+                    needKey = true;
+                    continue;
+                }
+                if (item instanceof Format) {
+                    Format f = (Format) item;
+                    if (decoder != null) releaseDecoder();
+                    format = f;
+                    csd = null;
+                    needKey = true;
+                    continue;
+                }
+                Message m = (Message) item;
+                if (m.hasFlag(Protocol.FLAG_CODEC_CONFIG)) {
+                    byte[] c = m.payloadCopy();
+                    if (decoder != null && decoderCsd != null && !Arrays.equals(c, decoderCsd)) {
+                        Log.i(TAG, "CODEC_CONFIG 变化，重建解码器");
+                        releaseDecoder();
+                        needKey = true;
+                    }
+                    csd = c;
+                    continue;
+                }
+                boolean key = m.hasFlag(Protocol.FLAG_KEY_FRAME);
+                if (s == null || format == null) {
+                    stats.dropped.incrementAndGet();
+                    needKey = true;
+                    continue;
+                }
+                if (needKey && !key) {
+                    stats.dropped.incrementAndGet();
+                    host.requestKeyframe("等待关键帧");
+                    continue;
+                }
+                if (decoder == null && !createDecoder(s, gen)) {
+                    stats.dropped.incrementAndGet();
+                    needKey = true;
+                    host.requestKeyframe("创建解码器失败");
+                    sleepQuietly(200);
+                    continue;
+                }
+                needKey = false;
+                if (!feed(m)) {
+                    stats.dropped.incrementAndGet();
+                }
+            }
+        } finally {
+            releaseDecoder();
+        }
+    }
+
+    private boolean createDecoder(Surface s, int gen) {
+        Format f = format;
+        String mime = Protocol.CODEC_HEVC.equals(f.codec) ? "video/hevc" : "video/avc";
+        int w = f.width > 0 ? f.width : 1920;
+        int h = f.height > 0 ? f.height : 1080;
+        MediaFormat mf = MediaFormat.createVideoFormat(mime, w, h);
+        if (csd != null) {
+            if ("video/avc".equals(mime)) {
+                byte[][] parts = splitAvcConfig(csd);
+                if (parts != null) {
+                    mf.setByteBuffer("csd-0", ByteBuffer.wrap(parts[0]));
+                    mf.setByteBuffer("csd-1", ByteBuffer.wrap(parts[1]));
+                } else {
+                    mf.setByteBuffer("csd-0", ByteBuffer.wrap(csd));
+                }
+            } else {
+                mf.setByteBuffer("csd-0", ByteBuffer.wrap(csd));
+            }
+        }
+        MediaCodec c = null;
+        try {
+            c = MediaCodec.createDecoderByType(mime);
+            c.configure(mf, s, null, 0);
+            c.start();
+        } catch (Exception e) {
+            Log.e(TAG, "创建解码器失败 " + mime + " " + w + "x" + h, e);
+            if (c != null) {
+                try {
+                    c.release();
+                } catch (Exception ignored) {
+                }
+            }
+            return false;
+        }
+        Log.i(TAG, "解码器已启动 " + safeName(c) + " " + mime + " " + w + "x" + h
+                + (csd != null ? " csd=" + csd.length + "B" : " 无 csd"));
+        decoder = c;
+        decoderCsd = csd;
+        queuedInputs = stats.decoded.get();
+        lastInputUs = 0;
+        synchronized (surfaceLock) {
+            decoderSurfaceGen = gen;
+        }
+        output = new OutputLoop(c);
+        output.start();
+        return true;
+    }
+
+    private static String safeName(MediaCodec c) {
+        try {
+            return c.getName();
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+
+    /** 把一帧喂给解码器。失败（解码器出错）时释放解码器并请求关键帧。 */
+    private boolean feed(Message m) {
+        MediaCodec c = decoder;
+        try {
+            int idx = -1;
+            long waitStart = System.nanoTime();
+            while (running) {
+                idx = c.dequeueInputBuffer(10000);
+                if (idx >= 0) break;
+                if (output == null || !output.alive) throw new IllegalStateException("输出线程已退出");
+                if (surfaceChanged()) return false;
+                if (System.nanoTime() - waitStart > 3000000000L) {
+                    throw new IllegalStateException("3 秒拿不到输入缓冲");
+                }
+            }
+            if (idx < 0) return false;
+            ByteBuffer buf = c.getInputBuffer(idx);
+            if (buf == null || buf.capacity() < m.length) {
+                Log.e(TAG, "输入缓冲太小 " + (buf == null ? 0 : buf.capacity()) + " < " + m.length);
+                c.queueInputBuffer(idx, 0, 0, m.ptsUs, 0);
+                needKey = true;
+                host.requestKeyframe("帧过大");
+                return false;
+            }
+            buf.clear();
+            buf.put(m.payload, m.offset, m.length);
+            c.queueInputBuffer(idx, 0, m.length, m.ptsUs, 0);
+            queuedInputs++;
+            lastInputUs = Protocol.nowUs();
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "解码出错，重建解码器", e);
+            stats.decoderResets.incrementAndGet();
+            releaseDecoder();
+            needKey = true;
+            host.requestKeyframe("解码出错");
+            return false;
+        }
+    }
+
+    private boolean surfaceChanged() {
+        synchronized (surfaceLock) {
+            return surfaceGen != decoderSurfaceGen;
+        }
+    }
+
+    private void checkStall() {
+        if (output != null && !output.alive) {
+            Log.e(TAG, "输出线程异常退出，重建解码器");
+            stats.decoderResets.incrementAndGet();
+            releaseDecoder();
+            needKey = true;
+            host.requestKeyframe("解码出错");
+            return;
+        }
+        long now = Protocol.nowUs();
+        long pending = queuedInputs - stats.decoded.get();
+        if (pending > 0 && lastInputUs > 0 && output != null
+                && now - Math.max(output.lastOutputUs, output.startUs) > STALL_US
+                && now - lastInputUs < STALL_US) {
+            Log.e(TAG, "解码器 2 秒无输出（待输出 " + pending + "），重建");
+            stats.decoderResets.incrementAndGet();
+            releaseDecoder();
+            needKey = true;
+            host.requestKeyframe("解码器卡住");
+        }
+    }
+
+    private void releaseDecoder() {
+        if (output != null) {
+            output.stopAndJoin();
+            output = null;
+        }
+        if (decoder != null) {
+            try {
+                decoder.stop();
+            } catch (Exception e) {
+                Log.w(TAG, "decoder.stop 异常", e);
+            }
+            try {
+                decoder.release();
+            } catch (Exception e) {
+                Log.w(TAG, "decoder.release 异常", e);
+            }
+            decoder = null;
+            decoderCsd = null;
+            Log.i(TAG, "解码器已释放");
+        }
+        synchronized (surfaceLock) {
+            decoderSurfaceGen = -1;
+            surfaceLock.notifyAll();
+        }
+    }
+
+    // ---------------- 输出线程 ----------------
+
+    private final class OutputLoop implements Runnable {
+        private final MediaCodec codec;
+        private final Thread thread;
+        volatile boolean alive = true;
+        private volatile boolean stop;
+        volatile long lastOutputUs;
+        final long startUs = Protocol.nowUs();
+        private final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        private final int[] burstIdx = new int[8];
+        private final long[] burstPts = new long[8];
+
+        OutputLoop(MediaCodec codec) {
+            this.codec = codec;
+            this.thread = new Thread(this, "镜投-视频输出");
+        }
+
+        void start() {
+            thread.start();
+        }
+
+        void stopAndJoin() {
+            stop = true;
+            try {
+                thread.join(1000);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            if (thread.isAlive()) Log.w(TAG, "输出线程 1 秒内没退出");
+        }
+
+        @Override
+        public void run() {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
+            try {
+                while (!stop) {
+                    int idx = codec.dequeueOutputBuffer(info, 10000);
+                    if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        onOutputFormat(codec.getOutputFormat());
+                        continue;
+                    }
+                    if (idx < 0) continue;
+                    onDecoded();
+                    if (host.isQualityMode() && clock.hasOffset()) {
+                        renderTimed(idx, info.presentationTimeUs);
+                    } else {
+                        renderLowLatency(idx, info.presentationTimeUs);
+                    }
+                }
+            } catch (Exception e) {
+                if (!stop) Log.e(TAG, "输出线程出错", e);
+            } finally {
+                alive = false;
+            }
+        }
+
+        private void onDecoded() {
+            stats.decoded.incrementAndGet();
+            lastOutputUs = Protocol.nowUs();
+        }
+
+        private void onOutputFormat(MediaFormat f) {
+            Log.i(TAG, "解码输出格式 " + f);
+        }
+
+        /** low_latency：解出就显示；一次取出多于 2 帧时只显示最新一帧。 */
+        private void renderLowLatency(int idx, long pts) {
+            int n = 0;
+            burstIdx[n] = idx;
+            burstPts[n] = pts;
+            n++;
+            while (n < burstIdx.length) {
+                int j = codec.dequeueOutputBuffer(info, 0);
+                if (j == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    onOutputFormat(codec.getOutputFormat());
+                    continue;
+                }
+                if (j < 0) break;
+                onDecoded();
+                burstIdx[n] = j;
+                burstPts[n] = info.presentationTimeUs;
+                n++;
+            }
+            boolean onlyLatest = n > 2;
+            for (int i = 0; i < n; i++) {
+                boolean render = !onlyLatest || i == n - 1;
+                codec.releaseOutputBuffer(burstIdx[i], render);
+                if (render) {
+                    long now = Protocol.nowUs();
+                    stats.onRendered(burstPts[i], clock.hasOffset() ? now - clock.senderToLocal(burstPts[i]) : -1);
+                } else {
+                    stats.dropped.incrementAndGet();
+                }
+            }
+        }
+
+        /** quality：按播放时刻定时显示；提前不超过 30ms 时交给 Surface 定时，迟到超过 40ms 丢弃。 */
+        private void renderTimed(int idx, long pts) throws InterruptedException {
+            while (!stop) {
+                long now = Protocol.nowUs();
+                long target = clock.videoPlayoutLocalUs(pts, now);
+                long early = target - now;
+                if (early > 1500000L) {
+                    // 时钟异常（如 offset 跳变），不要长期占住缓冲
+                    codec.releaseOutputBuffer(idx, true);
+                    stats.onRendered(pts, now - clock.senderToLocal(pts));
+                    return;
+                }
+                if (early > 30000L) {
+                    if (!host.isQualityMode()) break;
+                    Thread.sleep(Math.min((early - 30000L) / 1000L + 1, 20));
+                    continue;
+                }
+                if (early < -40000L) {
+                    codec.releaseOutputBuffer(idx, false);
+                    stats.dropped.incrementAndGet();
+                    return;
+                }
+                codec.releaseOutputBuffer(idx, target * 1000L);
+                stats.onRendered(pts, target - clock.senderToLocal(pts));
+                return;
+            }
+            if (stop) {
+                codec.releaseOutputBuffer(idx, false);
+            } else {
+                // 等待期间切到了 low_latency：立即显示
+                codec.releaseOutputBuffer(idx, true);
+                long now = Protocol.nowUs();
+                stats.onRendered(pts, now - clock.senderToLocal(pts));
+            }
+        }
+    }
+
+    // ---------------- 工具 ----------------
+
+    private static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * 把 Annex-B 的 AVC 配置（SPS/PPS，可能还有别的 NAL）拆成 csd-0（SPS）和 csd-1（PPS），
+     * 各自保留起始码。拆不出来返回 null。
+     */
+    static byte[][] splitAvcConfig(byte[] data) {
+        int[] starts = new int[16];
+        int[] codeLens = new int[16];
+        int n = 0;
+        int i = 0;
+        while (i + 3 <= data.length && n < starts.length) {
+            if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
+                boolean four = i > 0 && data[i - 1] == 0;
+                starts[n] = four ? i - 1 : i;
+                codeLens[n] = four ? 4 : 3;
+                n++;
+                i += 3;
+            } else {
+                i++;
+            }
+        }
+        if (n == 0) return null;
+        java.io.ByteArrayOutputStream sps = new java.io.ByteArrayOutputStream();
+        java.io.ByteArrayOutputStream pps = new java.io.ByteArrayOutputStream();
+        for (int k = 0; k < n; k++) {
+            int s = starts[k];
+            int e = k + 1 < n ? starts[k + 1] : data.length;
+            int hdr = s + codeLens[k];
+            if (hdr >= e) continue;
+            int type = data[hdr] & 0x1F;
+            if (type == 7) sps.write(data, s, e - s);
+            else if (type == 8) pps.write(data, s, e - s);
+        }
+        if (sps.size() == 0 || pps.size() == 0) return null;
+        return new byte[][] {sps.toByteArray(), pps.toByteArray()};
+    }
+}

@@ -1,0 +1,297 @@
+package com.local.mirror.receiver;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.os.Handler;
+import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+
+import com.local.mirror.proto.Protocol;
+
+import java.util.Locale;
+
+/** 播放页：全屏 SurfaceView（等比居中）+ 统计叠加层；处理遥控器按键。 */
+public class PlayerActivity extends Activity implements MirrorHub.Listener, SurfaceHolder.Callback {
+    private static final String TAG = "MirrorPlayer";
+
+    private final Handler handler = new Handler();
+    private FrameLayout root;
+    private SurfaceView surfaceView;
+    private TextView overlay;
+    private TextView toast;
+    private boolean overlayOn;
+    private int videoW;
+    private int videoH;
+    private boolean leaving;
+    private String shownMode;
+
+    private final Runnable overlayUpdater = new Runnable() {
+        @Override
+        public void run() {
+            updateOverlay();
+            handler.postDelayed(this, 500);
+        }
+    };
+
+    private final Runnable hideToast = new Runnable() {
+        @Override
+        public void run() {
+            toast.setVisibility(View.GONE);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                | WindowManager.LayoutParams.FLAG_FULLSCREEN);
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+
+        surfaceView = new SurfaceView(this);
+        surfaceView.getHolder().addCallback(this);
+        root.addView(surfaceView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+
+        overlay = new TextView(this);
+        overlay.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        overlay.setTextColor(Color.WHITE);
+        overlay.setBackgroundColor(0xA0000000);
+        overlay.setTypeface(android.graphics.Typeface.MONOSPACE);
+        int pad = dp(10);
+        overlay.setPadding(pad, pad, pad, pad);
+        overlay.setVisibility(View.GONE);
+        FrameLayout.LayoutParams olp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
+        olp.setMargins(dp(20), dp(20), 0, 0);
+        root.addView(overlay, olp);
+
+        toast = new TextView(this);
+        toast.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        toast.setTextColor(Color.WHITE);
+        toast.setBackgroundColor(0xC0000000);
+        toast.setPadding(dp(20), dp(10), dp(20), dp(10));
+        toast.setVisibility(View.GONE);
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        tlp.setMargins(0, 0, 0, dp(40));
+        root.addView(toast, tlp);
+
+        root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (r - l != or - ol || b - t != ob - ot) applyAspect();
+            }
+        });
+        setContentView(root);
+    }
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        leaving = false;
+        MirrorHub.addListener(this);
+        Session s = MirrorHub.current();
+        if (s == null || s.isClosed()) {
+            goWaiting();
+            return;
+        }
+        shownMode = s.mode();
+        onVideoSize(s.stats.videoWidth, s.stats.videoHeight);
+        if (overlayOn) handler.post(overlayUpdater);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        MirrorHub.removeListener(this);
+        handler.removeCallbacks(overlayUpdater);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+    }
+
+    // ---------------- Surface ----------------
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        Log.i(TAG, "Surface 创建");
+        MirrorHub.setSurface(holder.getSurface());
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        Log.i(TAG, "Surface 尺寸 " + width + "x" + height);
+    }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        Log.i(TAG, "Surface 销毁");
+        MirrorHub.setSurface(null);
+    }
+
+    /** 按视频宽高比把 SurfaceView 等比缩放并居中（竖屏视频两侧黑边）。 */
+    private void applyAspect() {
+        int cw = root.getWidth();
+        int ch = root.getHeight();
+        if (cw <= 0 || ch <= 0 || videoW <= 0 || videoH <= 0) return;
+        int w;
+        int h;
+        if ((long) cw * videoH > (long) ch * videoW) {
+            h = ch;
+            w = (int) ((long) ch * videoW / videoH);
+        } else {
+            w = cw;
+            h = (int) ((long) cw * videoH / videoW);
+        }
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
+        if (lp.width == w && lp.height == h) return;
+        lp.width = w;
+        lp.height = h;
+        lp.gravity = Gravity.CENTER;
+        surfaceView.setLayoutParams(lp);
+        Log.i(TAG, "视频 " + videoW + "x" + videoH + " → 显示区域 " + w + "x" + h);
+    }
+
+    // ---------------- 按键 ----------------
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        Session s = MirrorHub.current();
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_MENU:
+                if (event.getRepeatCount() == 0 && s != null) {
+                    s.requestModeToggle();
+                    showToast("请求切换到" + modeLabel(s.isQualityMode()
+                            ? Protocol.MODE_LOW_LATENCY : Protocol.MODE_QUALITY) + "…");
+                }
+                return true;
+            case KeyEvent.KEYCODE_INFO:
+            case KeyEvent.KEYCODE_DPAD_UP:
+                if (event.getRepeatCount() == 0) toggleOverlay();
+                return true;
+            case KeyEvent.KEYCODE_BACK:
+                if (event.getRepeatCount() == 0) {
+                    Log.i(TAG, "返回键：断开连接");
+                    MirrorHub.disconnectCurrent("user_exit");
+                    goWaiting();
+                }
+                return true;
+            default:
+                return super.onKeyDown(keyCode, event);
+        }
+    }
+
+    private void toggleOverlay() {
+        overlayOn = !overlayOn;
+        overlay.setVisibility(overlayOn ? View.VISIBLE : View.GONE);
+        handler.removeCallbacks(overlayUpdater);
+        if (overlayOn) handler.post(overlayUpdater);
+    }
+
+    private void showToast(String msg) {
+        toast.setText(msg);
+        toast.setVisibility(View.VISIBLE);
+        handler.removeCallbacks(hideToast);
+        handler.postDelayed(hideToast, 2500);
+    }
+
+    private static String modeLabel(String mode) {
+        return Protocol.MODE_QUALITY.equals(mode) ? "高画质模式" : "低延迟模式";
+    }
+
+    private void updateOverlay() {
+        Session s = MirrorHub.current();
+        if (s == null) return;
+        Stats st = s.stats;
+        PlayoutClock c = s.clock;
+        StringBuilder sb = new StringBuilder();
+        sb.append("模式    ").append(modeLabel(s.mode())).append('\n');
+        sb.append("来源    ").append(s.senderName).append(" (").append(s.remote()).append(")\n");
+        sb.append(String.format(Locale.US, "分辨率  %dx%d %s  标称 %dfps %.1fMbps%n",
+                st.videoWidth, st.videoHeight, st.codec, st.senderFps, st.senderBitrate / 1e6));
+        sb.append(String.format(Locale.US, "帧率    接收 %.1f  显示 %.1f fps%n", st.recvFps, st.renderFps));
+        sb.append(String.format(Locale.US, "码率    %.2f Mbps%n", st.recvBitrate / 1e6));
+        sb.append(String.format(Locale.US, "延迟    %d ms（采集→显示）  RTT %.1f ms%n",
+                st.latencyMs, c.bestRttUs() / 1000.0));
+        if (s.isQualityMode()) {
+            sb.append(String.format(Locale.US, "缓冲    %d ms  抖动P98 %d ms  音频主时钟 %s%n",
+                    c.playoutDelayUs() / 1000, c.transitP98Us() / 1000,
+                    c.audioMasterActive(Protocol.nowUs()) ? "是" : "否"));
+        }
+        sb.append(String.format(Locale.US, "帧数    收 %d  显示 %d  丢 %d  关键帧 %d%n",
+                st.videoFrames.get(), st.rendered.get(), st.dropped.get(), st.keyFrames.get()));
+        sb.append(String.format(Locale.US, "队列    视频 %d+%d  音频 %d%n",
+                s.video.queueSize(), s.video.inDecoder(), s.audio.queueSize()));
+        sb.append(String.format(Locale.US, "音频    块 %d  丢 %d  补静音 %d  延迟 %d ms%n",
+                st.audioChunks.get(), st.audioDropped.get(), st.audioSilenceInserted.get(), st.audioLatencyMs));
+        sb.append(String.format(Locale.US, "其他    请求关键帧 %d  解码器重建 %d",
+                st.keyframeRequests.get(), st.decoderResets.get()));
+        if (!st.senderStats.isEmpty()) sb.append('\n').append("手机    ").append(st.senderStats);
+        overlay.setText(sb.toString());
+    }
+
+    // ---------------- 连接事件 ----------------
+
+    private void goWaiting() {
+        if (leaving) return;
+        leaving = true;
+        Intent i = new Intent(this, MainActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        startActivity(i);
+        finish();
+    }
+
+    @Override
+    public void onSessionStarted(Session s) {
+        showToast("已连接：" + s.senderName);
+        shownMode = s.mode();
+        onVideoSize(s.stats.videoWidth, s.stats.videoHeight);
+    }
+
+    @Override
+    public void onSessionEnded(Session s, String reason) {
+        Log.i(TAG, "连接结束：" + reason + "，回到等待页");
+        goWaiting();
+    }
+
+    @Override
+    public void onVideoSize(int width, int height) {
+        if (width <= 0 || height <= 0) return;
+        videoW = width;
+        videoH = height;
+        applyAspect();
+    }
+
+    @Override
+    public void onChanged() {
+        Session s = MirrorHub.current();
+        if (s != null && shownMode != null && !shownMode.equals(s.mode())) {
+            showToast("已切换到" + modeLabel(s.mode()));
+        }
+        if (s != null) shownMode = s.mode();
+        if (overlayOn) updateOverlay();
+    }
+}
