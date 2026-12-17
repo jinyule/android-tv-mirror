@@ -1,0 +1,25 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace = 'com.local.mirror.receiver'
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = 'com.local.mirror.receiver'
+        minSdk = 21
+        targetSdk = 36
+        versionCode = 1
+        versionName = '0.1'
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+}
+
+dependencies {
+    implementation project(':common')
+}

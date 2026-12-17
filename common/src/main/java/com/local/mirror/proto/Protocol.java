@@ -1,0 +1,72 @@
+package com.local.mirror.proto;
+
+import java.nio.charset.Charset;
+
+/** 协议常量，含义见 docs/DESIGN.md 第 5 节。 */
+public final class Protocol {
+    private Protocol() {}
+
+    public static final int VERSION = 1;
+    public static final int DEFAULT_PORT = 27183;
+    public static final int DISCOVERY_PORT = 27183;
+
+    /** 连接建立后双方各发一次的 8 字节前导。 */
+    public static final byte[] PREAMBLE = {'M', 'I', 'R', 'R', 'O', 'R', '0', '1'};
+
+    public static final int HEADER_SIZE = 16;
+    public static final int MAX_PAYLOAD = 16 * 1024 * 1024;
+
+    public static final Charset UTF8 = Charset.forName("UTF-8");
+
+    // 消息类型
+    public static final int HELLO = 0x01;
+    public static final int HELLO_ACK = 0x02;
+    public static final int VIDEO_FORMAT = 0x10;
+    public static final int VIDEO_DATA = 0x11;
+    public static final int AUDIO_FORMAT = 0x20;
+    public static final int AUDIO_DATA = 0x21;
+    public static final int PING = 0x30;
+    public static final int PONG = 0x31;
+    public static final int RECV_REPORT = 0x40;
+    public static final int KEYFRAME_REQUEST = 0x41;
+    public static final int MODE = 0x50;
+    public static final int STATS = 0x60;
+    public static final int BYE = 0x7F;
+
+    // VIDEO_DATA 的 flags
+    public static final int FLAG_KEY_FRAME = 0x01;
+    public static final int FLAG_CODEC_CONFIG = 0x02;
+
+    // 模式
+    public static final String MODE_LOW_LATENCY = "low_latency";
+    public static final String MODE_QUALITY = "quality";
+
+    // 编码
+    public static final String CODEC_AVC = "avc";
+    public static final String CODEC_HEVC = "hevc";
+    public static final String AUDIO_PCM_S16LE = "pcm_s16le";
+
+    /** 当前进程的单调时钟（微秒），双方时间戳统一用它。 */
+    public static long nowUs() {
+        return System.nanoTime() / 1000L;
+    }
+
+    public static String typeName(int type) {
+        switch (type) {
+            case HELLO: return "HELLO";
+            case HELLO_ACK: return "HELLO_ACK";
+            case VIDEO_FORMAT: return "VIDEO_FORMAT";
+            case VIDEO_DATA: return "VIDEO_DATA";
+            case AUDIO_FORMAT: return "AUDIO_FORMAT";
+            case AUDIO_DATA: return "AUDIO_DATA";
+            case PING: return "PING";
+            case PONG: return "PONG";
+            case RECV_REPORT: return "RECV_REPORT";
+            case KEYFRAME_REQUEST: return "KEYFRAME_REQUEST";
+            case MODE: return "MODE";
+            case STATS: return "STATS";
+            case BYE: return "BYE";
+            default: return "UNKNOWN(0x" + Integer.toHexString(type) + ")";
+        }
+    }
+}

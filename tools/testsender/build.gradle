@@ -1,0 +1,18 @@
+plugins {
+    id 'application'
+}
+
+// Mac 上运行的"假手机"：把 H.264 文件 + PCM 按协议推给电视
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(17) }
+}
+
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+
+application {
+    mainClass = 'com.local.mirror.tools.testsender.Main'
+}
+
+dependencies {
+    implementation project(':common')
+}

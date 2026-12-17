@@ -1,0 +1,18 @@
+plugins {
+    id 'application'
+}
+
+// Mac 上运行的"假电视"：接收手机推流，落盘 H.264/PCM，打印统计
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(17) }
+}
+
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+
+application {
+    mainClass = 'com.local.mirror.tools.testreceiver.Main'
+}
+
+dependencies {
+    implementation project(':common')
+}

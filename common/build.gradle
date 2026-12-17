@@ -1,0 +1,14 @@
+plugins {
+    id 'java-library'
+}
+
+// 电视端是 API 21，只能用 Java 8 的语言和类库子集
+tasks.withType(JavaCompile).configureEach {
+    options.release = 8
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['-Xlint:-options']
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}

@@ -1,0 +1,143 @@
+# 手机→电视 屏幕镜像（mirror）设计约定
+
+本文件是手机端（sender）和电视端（receiver）共同遵守的**唯一权威约定**。
+协议的 Java 实现在 `common/`，两端都必须使用它，不允许各自另写一套编解码。
+需要改协议时，先改本文件和 `common/`（含单测），再改两端。
+
+## 1. 目标与边界
+
+- 把安卓手机上**任何应用的任何画面**（以及系统声音）实时投到电视上。
+- 两种模式，可随时切换：
+  - `low_latency`（演示、游戏）：尽快显示，宁可丢帧也不积压。
+  - `quality`（看剧）：码率更高，接收端缓冲 200–500ms，音画严格同步，画面平稳。
+- 不做：iPhone/AirPlay、DLNA 推送、反向控制（以后再说）。
+- 已知做不到（系统限制，不要尝试绕过）：FLAG_SECURE 窗口和 DRM 视频投出去是黑屏；
+  禁止被采集声音的应用没有声音；Android 14+ 每次开始投屏都要用户点一次同意。
+
+## 2. 设备与环境（M0 实测，2026-12-17）
+
+| 项 | 手机（sender） | 电视（receiver） |
+|---|---|---|
+| 型号 | iQOO 12（V2307A），OriginOS 6 | 酷开 8H84 E6200，海思 Hi3751V600 |
+| 系统 | Android 16（API 36） | Android 5.0（API 21），系统版本 022.012.160 |
+| 屏幕 | 1260×2800 竖屏，120Hz | 1920×1080，UI 层报告 30fps |
+| 编解码 | 骁龙 8 Gen 3 硬件编码（avc/hevc） | `OMX.hisi.video.decoder`：avc、hevc 硬件解码 |
+| CPU/内存 | — | 2× Cortex-A53（32 位 armeabi-v7a），1.5GB，/data 剩余约 480MB |
+| 网络 | Wi‑Fi 6 连 `5G 路由器`，192.168.6.x | **只有 2.4G**，连 2.4G 热点，192.168.1.11，链路 72Mbps |
+| adb | 无线调试，端口会变：`adb mdns services` 查 `_adb-tls-connect` 后 `adb connect` | `adb connect 192.168.1.11:5555` |
+
+网络实测：手机→电视 ping 平均 14ms（最大 60ms+）；**TCP 有效吞吐约 44Mbps（电视侧测得）**。
+两个网段之间的路由器会缓存 TCP 数据（手机侧瞬间"写完"40MB，电视侧 7.6s 才收完），
+所以 **TCP 写不阻塞不代表数据已送达**，发送端必须依据接收端回报（`RECV_REPORT`）做拥塞控制。
+手机和电视不在同一网段，UDP 广播发现会失效，必须支持手动输入 IP（并记住历史）。
+
+Mac 开发机：192.168.1.94（en0，与电视同网段）和 192.168.6.238（en7，与手机同网段），装有 ffmpeg/ffprobe/ffplay。
+
+## 3. 工程结构
+
+```
+common/                 纯 Java 库（--release 8）：协议常量、消息读写、KV 编码、时钟同步、发现报文
+sender/                 手机 App，包名 com.local.mirror.sender，minSdk 29，Java
+receiver/               电视 App，包名 com.local.mirror.receiver，minSdk 21，Java
+tools/testreceiver/     Mac 上的假电视：接收手机推流，落盘 H.264/PCM，打印统计（手机端 worker 用来自测）
+tools/testsender/       Mac 上的假手机：把 H.264 文件 + PCM 按协议推给电视（电视端 worker 用来自测）
+```
+
+构建：`./gradlew :common:test :sender:assembleDebug :receiver:assembleDebug :tools:testsender:installDist :tools:testreceiver:installDist`
+（`gradle.properties` 指定 JDK 17；AGP 9.5.0；compileSdk 36。）
+
+代码约束：
+- `common/` 和 `receiver/` 只能用 API 21 有的 Java API：**不要用** `java.util.function`、`java.util.stream`、`java.time`、`Optional`、`String.join` 等 API 24+ 的类/方法（没开 core library desugaring）。
+- 注释、日志、界面文字用中文；标识符用英文。
+- 不引入第三方依赖，除非确有必要且在汇报里说明（体积要小，电视空间紧张）。
+
+## 4. 连接与发现
+
+- 电视端常驻一个 Service，监听 **TCP 27183**（媒体+控制共用一条连接）和 **UDP 27183**（发现）。
+- 发现（同网段时可用）：手机向 `255.255.255.255:27183` 和本网段广播地址发 UTF-8 文本
+  `MIRROR_DISCOVER\nproto=1\n`；电视回单播 `MIRROR_HERE\nproto=1\nname=<设备名>\nport=27183\n`。
+  格式由 `common` 的 `Discovery` 类生成和解析。
+- 跨网段：手机端手动输入 IP（默认端口 27183），并保存最近使用的设备列表。
+- 电视端同一时刻只服务一个手机；新连接到来时，旧连接发 `BYE`（reason=replaced）后关闭。
+
+## 5. 线路格式
+
+连接建立后，双方各自先发 8 字节前导 `MIRROR01`（ASCII），校验对方前导不符即断开。
+之后是连续的消息，每条消息 = 16 字节头 + 负载，**大端序**：
+
+| 偏移 | 长度 | 字段 |
+|---|---|---|
+| 0 | 1 | type（u8） |
+| 1 | 1 | flags（u8） |
+| 2 | 2 | reserved（0） |
+| 4 | 4 | payloadLength（u32，≤ 16 MiB） |
+| 8 | 8 | ptsUs（i64，含义见各类型） |
+
+**时钟**：双方的时间戳一律用各自的 `System.nanoTime() / 1000`（CLOCK_MONOTONIC，微秒）。
+MediaCodec 从 Surface 输入的编码输出 `presentationTimeUs` 本来就在这个时钟域里，可以直接用作采集时间。
+
+### 消息类型
+
+KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `KeyValues` 类）。未知 key 必须忽略。
+
+| type | 名称 | 方向 | flags | ptsUs | 负载 |
+|---|---|---|---|---|---|
+| 0x01 | HELLO | S→R | 0 | 0 | KV：`proto=1` `name` `model` `sdk` `mode` |
+| 0x02 | HELLO_ACK | R→S | 0 | 0 | KV：`proto=1` `name` `screen=1920x1080` `decoders=avc,hevc` `maxBitrate`（bps，建议上限）`accepted=1\|0` `reason` |
+| 0x10 | VIDEO_FORMAT | S→R | 0 | 0 | KV：`codec=avc\|hevc` `width` `height` `fps` `bitrate` `rotation`。分辨率/编码器变化（如旋转）时必须先发它，再发新的 CODEC_CONFIG |
+| 0x11 | VIDEO_DATA | S→R | 0x01=KEY_FRAME，0x02=CODEC_CONFIG | 采集时间 | Annex-B 码流（MediaCodec 输出原样）。CODEC_CONFIG 帧携带 SPS/PPS（hevc 含 VPS） |
+| 0x20 | AUDIO_FORMAT | S→R | 0 | 0 | KV：`encoding=pcm_s16le` `rate=48000` `channels=2` |
+| 0x21 | AUDIO_DATA | S→R | 0 | 首个采样的采集时间 | 交织 PCM，建议每块 10ms（48000Hz 立体声 = 1920 字节） |
+| 0x30 | PING | 双向 | 0 | 发送方 t1 | 空 |
+| 0x31 | PONG | 双向 | 0 | 原样回 t1 | 16 字节：t2（收到 PING 的时间）、t3（发出 PONG 的时间），均为应答方时钟 |
+| 0x40 | RECV_REPORT | R→S | 0 | 接收方当前时间 | KV：`bytes`（本连接累计收到的字节数，含头）`lastVideoPts` `rendered` `dropped` `latencyMs`（估算的采集→显示延迟）`queue`（待解码/待显示帧数）|
+| 0x41 | KEYFRAME_REQUEST | R→S | 0 | 0 | 空 |
+| 0x50 | MODE | 双向 | 0 | 0 | KV：`mode=low_latency\|quality` |
+| 0x60 | STATS | S→R | 0 | 0 | KV：`bitrate` `fps` `encDropped` 等，供电视叠加层显示（可选） |
+| 0x7F | BYE | 双向 | 0 | 0 | KV：`reason` |
+
+### 时序
+
+1. S 连接 → 双方交换前导 → S 发 `HELLO` → R 回 `HELLO_ACK`（`accepted=0` 时 S 显示 reason 并断开）。
+2. S 发 `VIDEO_FORMAT`、`AUDIO_FORMAT`（有声音时），然后 `VIDEO_DATA(CODEC_CONFIG)`、关键帧、后续帧、`AUDIO_DATA`。
+3. R 收到新的 `VIDEO_FORMAT` 后重建解码器；解码出错或开始时没有关键帧，发 `KEYFRAME_REQUEST`。
+4. 时钟同步：R 每秒发一次 `PING`（连接开头连发 5 次，间隔 50ms），S 回 `PONG`。
+   R 用 `ClockSync` 估算 `offset = senderClock - receiverClock`（取最近 16 个样本里 RTT 最小的那个），
+   用于计算延迟和 quality 模式的播放时刻。S 也可以反向 PING 自己测 RTT。
+5. R 至少每 100ms 发一次 `RECV_REPORT`，收到关键帧后立即再发一次。
+6. 模式切换：任一端发起 `MODE`。约定 **S 是模式的权威**：R 发出 `MODE` 只是请求；S 应用后回发 `MODE` 确认，
+   R 收到 S 的 `MODE` 才切换缓冲策略。S 主动切换时直接发 `MODE`。
+7. 结束：任一端发 `BYE` 后关闭 socket；对端读到 EOF 也视为结束。
+
+## 6. 发送端（手机）要点
+
+- MediaProjection + 前台服务（`foregroundServiceType="mediaProjection"`），VirtualDisplay → MediaCodec 编码器 Surface 输入。
+- 编码分辨率：把手机当前显示区域等比缩放到 1920×1080 框内，宽高取 16 的倍数（竖屏约 486×1080，横屏约 1920×864）。
+  旋转时重建 VirtualDisplay/编码器，发新的 `VIDEO_FORMAT`。
+- 默认参数（可调，以实测为准）：avc，最高 60fps；`low_latency` 8Mbps，`quality` 12Mbps；关键帧间隔 2s（按需 `PARAMETER_KEY_REQUEST_SYNC_FRAME`）。
+  电视链路有效吞吐约 44Mbps，总码率（含音频约 1.5Mbps）不要超过 `HELLO_ACK.maxBitrate`。
+- 声音：AudioPlaybackCapture（需 RECORD_AUDIO 运行时权限），PCM s16le 48k 立体声，10ms 一块。
+- **拥塞控制（必须）**：用 `已发送字节 - RECV_REPORT.bytes` 估算在途字节数；
+  `low_latency` 下在途超过约 150ms 的码率量，或超过 500ms 没收到 RECV_REPORT，就停止发送非关键帧，
+  直到积压消化后从新关键帧（主动请求同步帧）恢复，并下调码率；网络恢复后逐步回升。
+  `quality` 下允许更大的在途量（约 1s），优先下调码率而不是丢帧。音频不丢，除非积压超过 1s。
+- 发送在独立线程上进行，编码输出不能被网络阻塞（用有界队列，满了按上面的规则丢弃）。
+
+## 7. 接收端（电视）要点
+
+- 开机自启（BOOT_COMPLETED）一个前台 Service 监听连接；有连接时拉起全屏播放 Activity；
+  从桌面打开时显示"等待连接"页：设备名、本机 IP、端口。需要同时声明 LAUNCHER 和 LEANBACK_LAUNCHER，并提供 banner。
+- 视频：SurfaceView + MediaCodec 硬件解码（`OMX.hisi.video.decoder`），解码器输入不能被网络读线程阻塞。
+  - `low_latency`：解码出来立刻显示；积压多于 2 帧时只显示最新一帧。
+  - `quality`：按 `pts - offset + playoutDelay` 计算显示时刻，用 `releaseOutputBuffer(index, renderTimeNs)`（API 21 可用）定时显示；
+    `playoutDelay` 默认 300ms，按网络抖动在 200–500ms 自适应。
+- 音频：AudioTrack（PCM 16bit 48k 立体声）。`low_latency` 用尽量小的缓冲，积压就丢；`quality` 按同一个播放时刻对齐，以音频为主时钟做音画同步。
+- 画面等比居中显示（竖屏两侧黑边）。
+- 遥控器：确认键/菜单键切换模式（发 `MODE` 请求），信息键或上键切换统计叠加层（分辨率、fps、码率、延迟、丢帧），返回键断开并回到等待页。
+- 不要碰系统已有的投屏组件，也不要占用它们的端口（TCP 1026/1258/4321/6000/20001/21095–21212/44590/56051，UDP 1900/5353）。
+
+## 8. 验收方式
+
+- 各自单独开发时用 `tools/` 里的假对端测试，不依赖另一端。
+- 延迟以接收端统计（采集→显示，基于时钟同步）为主，最后再用人眼/拍照（两块屏同时显示秒表）核对。
+- 电视屏幕截图（`screencap`）可能拍不到硬件视频层，验证画面时以解码/显示帧计数和日志为准，必要时请用户目测。

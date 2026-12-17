@@ -1,0 +1,12 @@
+# 从电视上拉下来的参考 APK，体积大，不入库
+apks/
+
+# 构建产物与本机配置
+.gradle/
+.kotlin/
+build/
+*/build/
+local.properties
+.idea/
+*.iml
+.DS_Store
