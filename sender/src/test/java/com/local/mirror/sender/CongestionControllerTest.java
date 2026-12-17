@@ -16,10 +16,12 @@ public class CongestionControllerTest {
     static final class Recorder implements CongestionController.Actions {
         int bitrate = -1;
         int keyRequests;
+        final java.util.List<Integer> history = new java.util.ArrayList<>();
 
         @Override
         public void setVideoBitrate(int bps) {
             bitrate = bps;
+            history.add(bps);
         }
 
         @Override

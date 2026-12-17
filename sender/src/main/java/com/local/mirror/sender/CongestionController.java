@@ -15,8 +15,10 @@ import java.util.ArrayDeque;
  * <ul>
  *   <li>low_latency：netDelay 超过 150ms+RTT 或报告断档 500ms → 停发视频（含关键帧），下调码率；
  *       积压降到 50ms+RTT 以下后请求同步帧，从新关键帧恢复；平稳 2s 后每秒上调码率。</li>
- *   <li>quality：netDelay 超过 250ms+RTT（电视端默认缓冲 300ms）先下调码率；超过 1s+RTT（或断档 2s）才停发视频；
- *       平稳 4s 后每 2s 小幅上调。</li>
+ *   <li>quality：netDelay 超过 250ms+RTT 并持续 500ms 才下调码率（一次很快消退的尖峰不算）；超过 1s+RTT
+ *       （或断档 2s）才停发视频；平稳 4s 后每 2s 小幅上调。</li>
+ *   <li>单次下调不低于当前的 0.7 倍（low_latency 或链路容量估计可信时 0.5 倍）；码率已在估计容量以下时不再降。应用受限（实发明显低于目标）时不用接收速率估链路容量，
+ *       这期间的下调在链路平稳后直接恢复。</li>
  *   <li>音频不丢，除非积压超过 1s。</li>
  * </ul>
  */
@@ -42,6 +44,16 @@ final class CongestionController {
     static final long LL_RECOVER_MS = 50;
     static final long LL_REPORT_GAP_MS = 500;
     static final long Q_DECREASE_MS = 250;
+    /** quality：积压超过 Q_DECREASE_MS 要持续这么久才下调（一次很快消退的尖峰不算，DESIGN 允许约 1s 在途）。 */
+    static final long Q_DECREASE_HOLD_MS = 500;
+    /**
+     * 单次下调后码率不低于当前的这个倍数。默认 0.7；low_latency（拥塞时视频停发，收敛要快）和
+     * "链路容量估计可信"（非应用受限、有链路全程忙的样本）时放宽到 0.5。
+     */
+    static final double MAX_STEP_DOWN = 0.7;
+    static final double MAX_STEP_DOWN_FAST = 0.5;
+    /** 实发速率低于目标（视频码率 + 音频）的这个比例，就算应用受限（画面静止，编码器用不满码率）。 */
+    static final double APP_LIMITED_FRACTION = 0.7;
     static final long Q_CONGEST_MS = 1000;
     static final long Q_RECOVER_MS = 300;
     static final long Q_REPORT_GAP_MS = 2000;
@@ -89,6 +101,15 @@ final class CongestionController {
     private long lastIncreaseUs;
     private long lastKeyRequestUs;
     private long calmSinceUs = -1;
+    /** quality 下积压超过下调阈值的起始时刻，-1 表示当前没超过。 */
+    private long slowSinceUs = -1;
+    /**
+     * 应用受限期间做的下调是"没被流量证明过"的：链路平稳后允许直接恢复到这个码率（即使仍是静止画面）。
+     * 0 表示没有待恢复的下调。
+     */
+    private int provisionalRestoreBps;
+    /** 最近一次丢视频帧的时刻：本端丢帧（拥塞停发、等关键帧）造成的低发送速率不算应用受限。 */
+    private long lastVideoDropUs = Long.MIN_VALUE / 2;
 
     private long droppedVideo;
     private long droppedAudio;
@@ -130,6 +151,7 @@ final class CongestionController {
         setBitrate(target);
         calmSinceUs = -1;
         lastIncreaseUs = nowUs;
+        provisionalRestoreBps = 0;
     }
 
     private static long videoCap(long maxBitrate, boolean audioOn) {
@@ -150,6 +172,7 @@ final class CongestionController {
         setBitrate(target);
         calmSinceUs = -1;
         lastIncreaseUs = nowUs;
+        provisionalRestoreBps = 0;
     }
 
     synchronized String mode() {
@@ -241,19 +264,19 @@ final class CongestionController {
     synchronized boolean shouldSendVideo(boolean keyFrame, boolean config, long enqueueUs, long nowUs) {
         if (config) return true;
         if (congested) {
-            dropVideo();
+            dropVideo(nowUs);
             return false;
         }
         long staleMs = isLowLatency() ? LL_STALE_MS : Q_STALE_MS;
         if ((nowUs - enqueueUs) / 1000 > staleMs) {
             // 本地队列积压（socket 写阻塞）：旧帧没有意义，丢掉并请求新关键帧
-            dropVideo();
+            dropVideo(nowUs);
             requestKeyFrame(nowUs);
             return false;
         }
         if (waitingForKey) {
             if (!keyFrame) {
-                dropVideo();
+                dropVideo(nowUs);
                 return false;
             }
             waitingForKey = false;
@@ -263,7 +286,8 @@ final class CongestionController {
 
     /** 本地队列满、视频帧在入队时就被丢弃时调用。 */
     synchronized void onLocalVideoDrop() {
-        dropVideo();
+        // 入队时丢弃，没有时刻参数：用最近一次报告时刻近似（报告每 100ms 一次）
+        dropVideo(lastReportUs >= 0 ? lastReportUs : startUs);
     }
 
     synchronized boolean shouldSendAudio(long enqueueUs, long nowUs) {
@@ -283,9 +307,10 @@ final class CongestionController {
         waitingForKey = true;
     }
 
-    private void dropVideo() {
+    private void dropVideo(long nowUs) {
         droppedVideo++;
         waitingForKey = true;
+        lastVideoDropUs = Math.max(lastVideoDropUs, nowUs);
     }
 
     // ---------------- 核心判定 ----------------
@@ -309,7 +334,14 @@ final class CongestionController {
         } else {
             bad = delayMs > Q_CONGEST_MS + rttMs || gapMs > Q_REPORT_GAP_MS;
             good = delayMs < Q_RECOVER_MS + rttMs && gapMs < 500;
-            boolean slow = delayMs > Q_DECREASE_MS + rttMs || gapMs > 800;
+            // 积压超过阈值要持续 Q_DECREASE_HOLD_MS 才下调：quality 允许约 1s 在途，一次很快消退的尖峰
+            // （关键帧突发、Wi-Fi 省电唤醒、电视端读线程短暂卡顿）不值得降画质
+            if (delayMs > Q_DECREASE_MS + rttMs) {
+                if (slowSinceUs < 0) slowSinceUs = nowUs;
+            } else {
+                slowSinceUs = -1;
+            }
+            boolean slow = (slowSinceUs >= 0 && nowUs - slowSinceUs >= Q_DECREASE_HOLD_MS * 1000) || gapMs > 800;
             if (slow && decreaseAllowed(nowUs, 1_500_000, delayMs)) decrease(nowUs, 0.8, 0.9);
         }
 
@@ -341,10 +373,17 @@ final class CongestionController {
             long max = modeMaxBps();
             if (nowUs < ceilingUntilUs) max = Math.min(max, Math.max(MIN_BPS, ceilingBps));
             // 应用受限（画面静止、编码器用不满当前码率）时不上调：没有流量就证明不了链路扛得住更高码率，
-            // 否则静止一阵后码率虚高，画面一动就会冲爆链路
-            long send = sendRateBps();
-            boolean appLimited = send > 0 && send < 0.7 * (bitrate + (audioOn ? AUDIO_BPS : 0));
-            if (bitrate < max && !appLimited) {
+            // 否则静止一阵后码率虚高，画面一动就会冲爆链路。
+            // 例外：应用受限期间做的下调本来就没被流量证明过（见 decrease），平稳后直接恢复到下调前的码率
+            boolean appLimited = appLimited(nowUs);
+            if (appLimited && provisionalRestoreBps > bitrate) {
+                int restore = (int) Math.min(max, provisionalRestoreBps);
+                if (restore > bitrate) {
+                    actions.onEvent("链路平稳，恢复应用受限期间下调的码率 " + bitrate / 1000 + " → " + restore / 1000 + "kbps");
+                    setBitrate(restore);
+                }
+                provisionalRestoreBps = 0;
+            } else if (bitrate < max && !appLimited) {
                 double frac = lowLatency ? 0.15 : 0.05;
                 int inc = (int) Math.max(250_000, bitrate * frac);
                 setBitrate((int) Math.min(max, bitrate + inc));
@@ -359,25 +398,54 @@ final class CongestionController {
         return since > cooldownUs || (since > 400_000 && delayMs > lastDecreaseDelayMs + 150);
     }
 
+    /**
+     * 实发速率明显低于目标（视频码率 + 音频）：画面静止，编码器用不满码率。数据不足时算不受限；
+     * 拥塞中或发送速率窗口（约 1.5s）内本端丢过视频帧时也不算——那是本端停发造成的低速率。
+     */
+    private boolean appLimited(long nowUs) {
+        if (congested || nowUs - lastVideoDropUs < 1_500_000) return false;
+        long send = sendRateBps();
+        return send > 0 && send < APP_LIMITED_FRACTION * (bitrate + (audioOn ? AUDIO_BPS : 0));
+    }
+
     private void decrease(long nowUs, double factor, double rateFactor) {
         long target = (long) (bitrate * factor);
         long recv = recvRateBps();
         long send = sendRateBps();
+        boolean appLimited = appLimited(nowUs);
         // 只有"链路全程忙"的区间测出的接收速率才代表链路容量；普通接收速率只是当前画面的实际码率
-        // （静止画面很低），拿它当上限会把码率误压到最低
-        long capacity = capacityBps();
+        // （静止画面很低），拿它当上限会把码率误压到最低。
+        // 应用受限时连"全程忙"区间也不可信：发得少，积压多半来自电视端读线程或 Wi-Fi 省电的短暂停顿，
+        // 那段时间的接收速率（真机 12-17 19:12 估出 229kbps，链路实测约 44Mbps）远低于链路容量
+        long capacity = appLimited ? -1 : capacityBps();
         if (capacity > 0) {
             long audio = audioOn ? AUDIO_BPS : 0;
-            target = Math.min(target, (long) (capacity * rateFactor) - audio);
+            long capTarget = (long) (capacity * rateFactor) - audio;
+            if (bitrate <= capTarget) {
+                // 码率已经在链路容量以下：剩下的积压是旧数据在排空，再降只会降过头
+                lastDecreaseUs = nowUs;
+                lastDecreaseDelayMs = netDelayUs / 1000;
+                calmSinceUs = -1;
+                return;
+            }
+            target = Math.min(target, capTarget);
             // 记下链路容量对应的视频码率天花板，15 秒内回升不超过它，之后再试探
             ceilingBps = Math.max(MIN_BPS, (long) (capacity * 0.9) - audio);
             ceilingUntilUs = nowUs + 15_000_000;
         }
+        // 单次下调有下限，不一步砍到底：容量估计偶尔偏低时也只损失一档，后续积压还在涨会继续降
+        double maxStep = isLowLatency() || capacity > 0 ? MAX_STEP_DOWN_FAST : MAX_STEP_DOWN;
+        target = Math.max(target, (long) (bitrate * maxStep));
         target = Math.max(MIN_BPS, target);
         if (target < bitrate) {
             actions.onEvent("下调码率 " + bitrate / 1000 + " → " + target / 1000 + "kbps（积压 " + netDelayUs / 1000
                     + "ms，接收 " + recv / 1000 + "kbps，发送 " + send / 1000 + "kbps，链路容量估计 "
-                    + (capacity > 0 ? capacity / 1000 + "kbps" : "未知") + "）");
+                    + (appLimited ? "不估（应用受限）" : capacity > 0 ? capacity / 1000 + "kbps" : "未知") + "）");
+            if (appLimited) {
+                provisionalRestoreBps = Math.max(provisionalRestoreBps, bitrate);
+            } else {
+                provisionalRestoreBps = 0;
+            }
             setBitrate((int) target);
         }
         lastDecreaseUs = nowUs;
