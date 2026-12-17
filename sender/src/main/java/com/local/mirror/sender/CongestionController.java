@@ -15,7 +15,7 @@ import java.util.ArrayDeque;
  * <ul>
  *   <li>low_latency：netDelay 超过 150ms+RTT 或报告断档 500ms → 停发视频（含关键帧），下调码率；
  *       积压降到 50ms+RTT 以下后请求同步帧，从新关键帧恢复；平稳 2s 后每秒上调码率。</li>
- *   <li>quality：netDelay 超过 400ms+RTT 先下调码率；超过 1s+RTT（或断档 2s）才停发视频；
+ *   <li>quality：netDelay 超过 250ms+RTT（电视端默认缓冲 300ms）先下调码率；超过 1s+RTT（或断档 2s）才停发视频；
  *       平稳 4s 后每 2s 小幅上调。</li>
  *   <li>音频不丢，除非积压超过 1s。</li>
  * </ul>
@@ -40,7 +40,7 @@ final class CongestionController {
     static final long LL_CONGEST_MS = 150;
     static final long LL_RECOVER_MS = 50;
     static final long LL_REPORT_GAP_MS = 500;
-    static final long Q_DECREASE_MS = 400;
+    static final long Q_DECREASE_MS = 250;
     static final long Q_CONGEST_MS = 1000;
     static final long Q_RECOVER_MS = 300;
     static final long Q_REPORT_GAP_MS = 2000;
