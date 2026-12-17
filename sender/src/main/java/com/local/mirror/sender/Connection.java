@@ -54,6 +54,13 @@ final class Connection {
         }
     }
 
+    /** TCP 已连上、但握手阶段失败（cause 是原始异常）。 */
+    static final class HandshakeException extends IOException {
+        HandshakeException(Throwable cause) {
+            super("握手失败: " + cause, cause);
+        }
+    }
+
     private static final int CONNECT_TIMEOUT_MS = 3000;
     private static final int READ_TIMEOUT_MS = 5000;
     private static final long LL_QUEUE_LIMIT_BYTES = 1L << 20;
@@ -120,14 +127,23 @@ final class Connection {
         this.listener = listener;
     }
 
-    /** 连接并完成握手，成功后读写线程已启动。 */
-    /** @param res 用户选的清晰度（1080/720），和电视能力一起决定默认码率 */
-    static Connection open(String host, int port, KeyValues hello, String mode, int res, boolean audioOn,
+    /**
+     * 连接并完成握手，成功后读写线程已启动。TCP 连接阶段的异常原样抛出（被拒、超时、不可达），
+     * 握手阶段的异常包成 {@link HandshakeException}，电视端明确拒绝抛 {@link RejectedException}。
+     *
+     * @param s   调用方新建、尚未连接的 Socket：用户点"停止"时调用方关闭它，可以立刻打断正在进行的连接/握手
+     * @param res 用户选的清晰度（1080/720），和电视能力一起决定默认码率 */
+    static Connection open(Socket s, String host, int port, KeyValues hello, String mode, int res, boolean audioOn,
                            CongestionController.Actions actions, Listener listener) throws IOException {
-        Socket s = new Socket();
         try {
             s.setTcpNoDelay(true);
             s.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
+        } catch (IOException | RuntimeException e) {
+            closeQuietly(s);
+            throw e;
+        }
+        // TCP 已连上：之后的错误（对端立即关闭、协议错误、读超时）都算握手失败，见 ConnectFailure
+        try {
             s.setSoTimeout(READ_TIMEOUT_MS);
             MessageWriter w = new MessageWriter(new BufferedOutputStream(s.getOutputStream(), 64 * 1024));
             MessageReader r = new MessageReader(new BufferedInputStream(s.getInputStream(), 64 * 1024));
@@ -151,12 +167,19 @@ final class Connection {
             Connection c = new Connection(host, port, s, r, w, kv, cc, listener);
             c.start();
             return c;
-        } catch (IOException | RuntimeException e) {
-            try {
-                s.close();
-            } catch (IOException ignored) {
-            }
+        } catch (RejectedException e) {
+            closeQuietly(s);
             throw e;
+        } catch (IOException | RuntimeException e) {
+            closeQuietly(s);
+            throw new HandshakeException(e);
+        }
+    }
+
+    private static void closeQuietly(Socket s) {
+        try {
+            s.close();
+        } catch (IOException ignored) {
         }
     }
 

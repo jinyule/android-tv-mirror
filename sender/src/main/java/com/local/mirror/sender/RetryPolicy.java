@@ -1,0 +1,87 @@
+package com.local.mirror.sender;
+
+/**
+ * 连接重试策略（纯 Java，便于单测）。时间都用调用方给的单调时钟毫秒数。见 DESIGN 第 6 节"连接等待"。
+ *
+ * <ul>
+ *   <li>首次连接（本次投屏还没连上过）：总预算 {@value #FIRST_BUDGET_MS}ms，约每 2 秒试一次（按尝试开始时刻算间隔：
+ *       被拒立即返回就再等约 2 秒，连接超时本身 3 秒就几乎立刻再试）。电视冷开机后接收端要等首页出现（约 60–65 秒）
+ *       才被拉起，这段时间连接会被拒，所以要耐心等。</li>
+ *   <li>投屏中断线后的重连：从断线时刻起总预算 {@value #RECONNECT_BUDGET_MS}ms，间隔 1、2、3、3… 秒。</li>
+ *   <li>预算从等待开始算起，用完就放弃；最后一次尝试最晚在预算到点时开始。连上之后再断线，预算重新计算。</li>
+ * </ul>
+ */
+final class RetryPolicy {
+    static final long FIRST_BUDGET_MS = 120_000;
+    static final long FIRST_INTERVAL_MS = 2_000;
+    static final long RECONNECT_BUDGET_MS = 30_000;
+    static final long RECONNECT_MAX_DELAY_MS = 3_000;
+    /** 两次尝试之间至少歇这么久（连接超时之后不必再多等）。 */
+    static final long MIN_DELAY_MS = 200;
+
+    /** 断线后第一次重连前等多久。 */
+    static final long RECONNECT_FIRST_DELAY_MS = 1_000;
+
+    // 控制线程写，界面线程读（状态文字），所以用 volatile
+    private volatile boolean everConnected;
+    private volatile long waitStartMs;
+    private volatile long attemptStartMs;
+    private volatile int attempts;
+
+    RetryPolicy(long nowMs) {
+        waitStartMs = nowMs;
+        attemptStartMs = nowMs;
+    }
+
+    /** 本次投屏是否还没连上过。 */
+    boolean firstConnection() {
+        return !everConnected;
+    }
+
+    /** 当前这轮等待的总预算。 */
+    long budgetMs() {
+        return everConnected ? RECONNECT_BUDGET_MS : FIRST_BUDGET_MS;
+    }
+
+    /** 当前这轮等待（首次连接从投屏开始算，重连从断线算）已经过去的时间。 */
+    long waitedMs(long nowMs) {
+        return Math.max(0, nowMs - waitStartMs);
+    }
+
+    /** 当前这轮等待里已失败的次数。 */
+    int attempts() {
+        return attempts;
+    }
+
+    void onAttemptStart(long nowMs) {
+        attemptStartMs = nowMs;
+    }
+
+    void onConnected(long nowMs) {
+        everConnected = true;
+        attempts = 0;
+    }
+
+    /** 投屏中断线：开始新一轮（重连）等待，返回第一次重连前要等的毫秒数。 */
+    long onLost(long nowMs) {
+        waitStartMs = nowMs;
+        attemptStartMs = nowMs;
+        attempts = 0;
+        return RECONNECT_FIRST_DELAY_MS;
+    }
+
+    /** 一次尝试失败后调用：返回下一次尝试前要等的毫秒数，-1 表示预算用完、放弃。 */
+    long onFailure(long nowMs) {
+        attempts++;
+        long elapsed = nowMs - waitStartMs;
+        long budget = budgetMs();
+        if (elapsed >= budget) return -1;
+        long delay;
+        if (everConnected) {
+            delay = Math.min(RECONNECT_MAX_DELAY_MS, 1000L * attempts);
+        } else {
+            delay = Math.max(MIN_DELAY_MS, FIRST_INTERVAL_MS - (nowMs - attemptStartMs));
+        }
+        return Math.max(0, Math.min(delay, budget - elapsed));
+    }
+}

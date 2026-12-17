@@ -5,21 +5,23 @@ import android.media.projection.MediaProjection;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 
 import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Protocol;
 
+import java.io.IOException;
+import java.net.Socket;
 import java.util.Locale;
 
 /**
- * 一次投屏会话：持有 MediaProjection、视频/音频管线和当前连接，负责断线重连。
- * 连接的建立、切换、关闭都在"镜投-控制"线程上串行执行。
+ * 一次投屏会话：持有 MediaProjection、视频/音频管线和当前连接，负责连接等待和断线重连（见 {@link RetryPolicy}）。
+ * 连接的建立、切换、关闭都在"镜投-控制"线程上串行执行。等待期间不启动编码器和声音采集（连上才启动）。
  */
 final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorListener {
     private static final String TAG = "镜投.会话";
-    static final int MAX_RETRIES = 5;
 
     interface Callback {
         void onSessionEnded(MirrorSession s, String reason);
@@ -49,7 +51,10 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     private volatile int resolution = 1080;
     private AudioPipeline audio;
     private boolean audioStarted;
-    private int retries;
+    /** 连接等待/重连的时间预算，start() 时创建。 */
+    private volatile RetryPolicy retry;
+    /** 正在连接/握手的 Socket：用户点"停止"时关掉它，立即打断等待。 */
+    private volatile Socket pendingSocket;
     private volatile boolean stopped;
     private volatile String endReason;
 
@@ -106,13 +111,21 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         // Android 14+ 要求 createVirtualDisplay 之前先注册回调
         projection.registerCallback(projectionCallback, ctl);
         audio = AudioPipeline.create(context, projection);
+        retry = new RetryPolicy(SystemClock.elapsedRealtime());
         ctl.post(this::connect);
     }
 
-    /** 用户或系统主动停止。 */
+    /** 用户或系统主动停止：随时生效，正在进行的连接尝试会被立即打断。 */
     void stop(String reason, String byeReason) {
         if (stopped) return;
         stopped = true;
+        Socket ps = pendingSocket;
+        if (ps != null) {
+            try {
+                ps.close();
+            } catch (IOException ignored) {
+            }
+        }
         ctl.post(() -> shutdown(reason, byeReason));
     }
 
@@ -169,18 +182,30 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
 
     private void connect() {
         if (stopped) return;
-        state = retries == 0 ? State.CONNECTING : State.RECONNECTING;
+        RetryPolicy rp = retry;
+        long now = SystemClock.elapsedRealtime();
+        state = rp.firstConnection() ? State.CONNECTING : State.RECONNECTING;
+        rp.onAttemptStart(now);
         Connection c;
+        Socket sock = new Socket();
+        pendingSocket = sock;
         try {
-            Log.i(TAG, "连接 " + host + ":" + port + (retries > 0 ? "（第 " + retries + " 次重连）" : ""));
-            c = Connection.open(host, port, hello(), mode, resolution, audio != null, ccActions, this);
+            if (stopped) return;
+            Log.i(TAG, "连接 " + host + ":" + port + (rp.firstConnection() ? "（首次连接" : "（断线重连")
+                    + "，已等 " + rp.waitedMs(now) / 1000 + " 秒，第 " + (rp.attempts() + 1) + " 次）");
+            c = Connection.open(sock, host, port, hello(), mode, resolution, audio != null, ccActions, this);
         } catch (Connection.RejectedException e) {
             shutdown("电视端拒绝连接: " + e.getMessage(), null);
             return;
         } catch (Exception e) {
-            Log.w(TAG, "连接失败: " + e);
-            scheduleRetry("连接失败: " + e.getMessage());
+            if (stopped) return;
+            // 异常原文只进日志，界面用分类后的中文提示
+            ConnectFailure f = ConnectFailure.classify(e);
+            Log.w(TAG, "连接失败（" + f + "）: " + e);
+            onConnectFailed(f);
             return;
+        } finally {
+            pendingSocket = null;
         }
         if (stopped) {
             c.close("user", 500);
@@ -189,10 +214,24 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         onConnected(c);
     }
 
+    private void onConnectFailed(ConnectFailure f) {
+        RetryPolicy rp = retry;
+        long now = SystemClock.elapsedRealtime();
+        detail = f.hint();
+        long delay = rp.onFailure(now);
+        if (delay < 0) {
+            shutdown(ConnectFailure.giveUpReason(rp.firstConnection(), f), null);
+            return;
+        }
+        Log.i(TAG, (rp.firstConnection() ? "等待电视就绪" : "重连") + "：已等 " + rp.waitedMs(now) / 1000 + " 秒，"
+                + delay + "ms 后再试");
+        ctl.postDelayed(this::connect, delay);
+    }
+
     private void onConnected(Connection c) {
         Log.i(TAG, "已连接，HELLO_ACK " + c.helloAck);
         current = c;
-        retries = 0;
+        retry.onConnected(SystemClock.elapsedRealtime());
         state = State.CONNECTED;
         detail = "";
         c.setStatsSource(this::fillStats);
@@ -257,20 +296,6 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         VideoPipeline v = video;
         if (v != null) v.attach(null);
         if (audio != null) audio.setSink(null);
-    }
-
-    private void scheduleRetry(String why) {
-        if (stopped) return;
-        if (retries >= MAX_RETRIES) {
-            shutdown("重连 " + MAX_RETRIES + " 次失败（" + why + "）", null);
-            return;
-        }
-        retries++;
-        state = State.RECONNECTING;
-        detail = why;
-        long delay = Math.min(3000, 1000L * retries);
-        Log.i(TAG, why + "，" + delay + "ms 后第 " + retries + " 次重连");
-        ctl.postDelayed(this::connect, delay);
     }
 
     private void applyMode(String newMode, boolean local) {
@@ -410,7 +435,12 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             if (c != current) return;
             detach(c);
             c.close(null, 0);
-            scheduleRetry("连接断开: " + e.getMessage());
+            if (stopped) return;
+            Log.i(TAG, "连接断开: " + e);
+            state = State.RECONNECTING;
+            detail = "连接已断开，正在重连";
+            long delay = retry.onLost(SystemClock.elapsedRealtime());
+            ctl.postDelayed(this::connect, delay);
         });
     }
 
@@ -440,11 +470,19 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     String statusText() {
         StringBuilder sb = new StringBuilder();
         switch (state) {
-            case CONNECTING: sb.append("正在连接 ").append(host).append(':').append(port); break;
+            case CONNECTING:
+                RetryPolicy rp = retry;
+                if (rp == null || rp.attempts() == 0) {
+                    sb.append("正在连接 ").append(host).append(':').append(port);
+                } else {
+                    // 首次连接等待中（电视刚开机等）：已等时长 + 原因
+                    sb.append(ConnectFailure.waitingLine(rp.waitedMs(SystemClock.elapsedRealtime())));
+                    if (!detail.isEmpty()) sb.append("\n").append(detail);
+                }
+                break;
             case CONNECTED: sb.append("已连接 ").append(host).append(':').append(port); break;
             case RECONNECTING:
-                sb.append("重连中（").append(retries).append('/').append(MAX_RETRIES).append("）")
-                        .append(host).append(':').append(port);
+                sb.append(ConnectFailure.reconnectingLine(retry.waitedMs(SystemClock.elapsedRealtime()), host, port));
                 if (!detail.isEmpty()) sb.append("\n").append(detail);
                 break;
             case STOPPED: sb.append("已停止：").append(endReason); break;

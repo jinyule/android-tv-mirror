@@ -1,0 +1,131 @@
+package com.local.mirror.sender;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+public class RetryPolicyTest {
+    /** 连接被拒：立即返回（约 10ms）。 */
+    private static final long REFUSED_MS = 10;
+    /** 不可达：连接超时 3 秒。 */
+    private static final long TIMEOUT_MS = 3000;
+
+    /** 模拟一轮连续失败，返回 {放弃时相对开始的毫秒数, 尝试次数, 最大间隔}。 */
+    private static long[] failUntilGiveUp(RetryPolicy p, long start, long attemptMs) {
+        long t = start;
+        int n = 0;
+        long maxGap = 0;
+        long lastStart = -1;
+        while (n < 1000) {
+            p.onAttemptStart(t);
+            if (lastStart >= 0) maxGap = Math.max(maxGap, t - lastStart);
+            lastStart = t;
+            n++;
+            t += attemptMs;
+            long d = p.onFailure(t);
+            if (d < 0) break;
+            assertTrue("等待时间不能为负: " + d, d >= 0);
+            t += d;
+        }
+        return new long[] {t - start, n, maxGap};
+    }
+
+    @Test
+    public void firstConnectionWaits120sWhenRefused() {
+        RetryPolicy p = new RetryPolicy(0);
+        assertTrue(p.firstConnection());
+        long[] r = failUntilGiveUp(p, 0, REFUSED_MS);
+        // 电视冷开机到接收端被拉起约 60–65 秒，首次连接要耐心等到 120 秒
+        assertTrue("放弃得太早: " + r[0] + "ms", r[0] >= 119_000);
+        assertTrue("等得太久: " + r[0] + "ms", r[0] <= 121_000);
+        // 约每 2 秒试一次
+        assertTrue("尝试次数 " + r[1], r[1] >= 55 && r[1] <= 65);
+        assertTrue("间隔过大 " + r[2], r[2] <= 2100);
+    }
+
+    @Test
+    public void firstConnectionWaits120sWhenUnreachable() {
+        RetryPolicy p = new RetryPolicy(5_000);
+        long[] r = failUntilGiveUp(p, 5_000, TIMEOUT_MS);
+        // 超时本身 3 秒，不再额外等待；最后一次尝试在预算内开始
+        assertTrue("放弃得太早: " + r[0] + "ms", r[0] >= 120_000);
+        assertTrue("等得太久: " + r[0] + "ms", r[0] <= 124_000);
+        assertTrue("间隔过大 " + r[2], r[2] <= 3500);
+    }
+
+    @Test
+    public void reconnectBudgetAbout30s() {
+        RetryPolicy p = new RetryPolicy(0);
+        p.onAttemptStart(0);
+        p.onConnected(50);
+        assertFalse(p.firstConnection());
+        p.onLost(600_000);
+        assertEquals(0, p.waitedMs(600_000));
+        long[] r = failUntilGiveUp(p, 600_000, REFUSED_MS);
+        assertTrue("重连放弃得太早: " + r[0] + "ms", r[0] >= 29_000);
+        assertTrue("重连等得太久: " + r[0] + "ms", r[0] <= 31_000);
+        // 重连起步快一点（1 秒），之后不超过 3 秒一次
+        assertTrue("间隔过大 " + r[2], r[2] <= 3100);
+    }
+
+    @Test
+    public void reconnectBudgetWhenUnreachable() {
+        RetryPolicy p = new RetryPolicy(0);
+        p.onConnected(0);
+        p.onLost(10_000);
+        long[] r = failUntilGiveUp(p, 10_000, TIMEOUT_MS);
+        assertTrue("重连放弃得太早: " + r[0] + "ms", r[0] >= 30_000);
+        assertTrue("重连等得太久: " + r[0] + "ms", r[0] <= 34_000);
+    }
+
+    @Test
+    public void budgetResetsAfterSuccessfulConnect() {
+        RetryPolicy p = new RetryPolicy(0);
+        // 首次连接失败 100 秒后才连上（电视刚开机）
+        long t = 0;
+        while (t < 100_000) {
+            p.onAttemptStart(t);
+            t += REFUSED_MS;
+            long d = p.onFailure(t);
+            assertTrue("首次连接 100 秒内不应放弃，t=" + t, d >= 0);
+            t += d;
+        }
+        p.onAttemptStart(t);
+        p.onConnected(t + 20);
+        assertFalse(p.firstConnection());
+        // 断线：从断线时刻起有完整的 30 秒重连预算，与首次连接用掉的时间无关
+        long lost1 = t + 60_000;
+        p.onLost(lost1);
+        long[] r1 = failUntilGiveUp(p, lost1, REFUSED_MS);
+        assertTrue(r1[0] >= 29_000 && r1[0] <= 31_000);
+
+        // 另一条时间线：重连成功后再次断线，预算重新计算
+        RetryPolicy q = new RetryPolicy(0);
+        q.onConnected(100);
+        q.onLost(1_000);
+        long t2 = 1_000;
+        for (int i = 0; i < 5; i++) {
+            q.onAttemptStart(t2);
+            t2 += REFUSED_MS;
+            t2 += q.onFailure(t2);
+        }
+        q.onAttemptStart(t2);
+        q.onConnected(t2 + 10);
+        long lost2 = t2 + 5_000;
+        q.onLost(lost2);
+        assertEquals(0, q.waitedMs(lost2));
+        long[] r2 = failUntilGiveUp(q, lost2, REFUSED_MS);
+        assertTrue("第二次断线的预算 " + r2[0], r2[0] >= 29_000 && r2[0] <= 31_000);
+    }
+
+    @Test
+    public void waitedTimeCountsFromSessionStart() {
+        RetryPolicy p = new RetryPolicy(1_000);
+        p.onAttemptStart(1_000);
+        long d = p.onFailure(1_010);
+        assertTrue(d > 0);
+        assertEquals(37_000, p.waitedMs(38_000));
+    }
+}
