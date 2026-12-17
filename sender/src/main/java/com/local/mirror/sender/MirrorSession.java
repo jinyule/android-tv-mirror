@@ -177,7 +177,9 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         String name = Settings.Global.getString(context.getContentResolver(), Settings.Global.DEVICE_NAME);
         if (name == null || name.isEmpty()) name = Build.MODEL;
         return new KeyValues().put("proto", Protocol.VERSION).put("name", name).put("model", Build.MODEL)
-                .put("sdk", Build.VERSION.SDK_INT).put("mode", mode).put("fit", fit);
+                .put("sdk", Build.VERSION.SDK_INT).put("mode", mode).put("fit", fit)
+                // 持久随机标识：电视按它区分"同一台手机断线重连"和"换了一台手机"（后者要在电视上确认）
+                .put("id", DeviceHistory.deviceId(context));
     }
 
     private void connect() {
@@ -195,7 +197,15 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
                     + "，已等 " + rp.waitedMs(now) / 1000 + " 秒，第 " + (rp.attempts() + 1) + " 次）");
             c = Connection.open(sock, host, port, hello(), mode, resolution, audio.available(), ccActions, this);
         } catch (Connection.RejectedException e) {
-            shutdown("电视端拒绝连接: " + e.getMessage(), null);
+            ConnectFailure f = ConnectFailure.classify(e);
+            if (f != null && !stopped) {
+                // need_confirm：电视正在投另一台手机，等电视上按确认键，约每 1 秒再请求一次
+                Log.i(TAG, "电视端暂不接受（" + e.reason + "）");
+                onConnectFailed(f);
+            } else {
+                Log.i(TAG, "电视端拒绝连接: " + e.reason);
+                shutdown(ConnectFailure.rejectedText(e.reason), null);
+            }
             return;
         } catch (Exception e) {
             if (stopped) return;
@@ -218,7 +228,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         RetryPolicy rp = retry;
         long now = SystemClock.elapsedRealtime();
         detail = f.hint();
-        long delay = rp.onFailure(now);
+        long delay = rp.onFailure(now, f);
         if (delay < 0) {
             shutdown(ConnectFailure.giveUpReason(rp.firstConnection(), f), null);
             return;
@@ -416,7 +426,9 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         ctl.post(() -> {
             if (c != current) return;
             detach(c);
-            shutdown("电视端结束投屏" + (reason.isEmpty() ? "" : "（" + reason + "）"), null);
+            // 电视端主动结束（replaced/user/tv_exit……）都是终止，不重连
+            Log.i(TAG, "电视端 BYE: " + reason);
+            shutdown(ConnectFailure.byeText(reason), null);
         });
     }
 

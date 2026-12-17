@@ -1,5 +1,7 @@
 package com.local.mirror.sender;
 
+import com.local.mirror.proto.Protocol;
+
 import java.net.ConnectException;
 import java.net.NoRouteToHostException;
 import java.net.SocketException;
@@ -18,7 +20,9 @@ enum ConnectFailure {
     /** 连接超时、无路由、网络不可达、地址解析失败。 */
     UNREACHABLE("连不上电视：确认电视已开机、IP 正确、手机和电视网络互通"),
     /** TCP 已连上，但握手阶段出错（协议错误、对端立即关闭、读超时）。 */
-    HANDSHAKE("电视端没有正常应答（握手失败）：在电视上重新打开一次「镜投接收端」；仍不行就确认手机和电视装的是同一版本");
+    HANDSHAKE("电视端没有正常应答（握手失败）：在电视上重新打开一次「镜投接收端」；仍不行就确认手机和电视装的是同一版本"),
+    /** HELLO_ACK accepted=0 reason=need_confirm：电视正在投另一台手机，等用户在电视上按确认键（不是终止，约每 1 秒再试）。 */
+    NEED_CONFIRM("电视正在投另一台手机，请在电视上按确认键允许切换");
 
     private final String hint;
 
@@ -31,7 +35,14 @@ enum ConnectFailure {
         return hint;
     }
 
+    /**
+     * 连接失败分类。电视端明确拒绝（{@link Connection.RejectedException}）时：need_confirm 可以重试，
+     * 返回 {@link #NEED_CONFIRM}；其他拒绝（denied、协议版本不一致……）是终止，返回 null，用 {@link #rejectedText} 显示。
+     */
     static ConnectFailure classify(Throwable e) {
+        if (e instanceof Connection.RejectedException) {
+            return Protocol.REASON_NEED_CONFIRM.equals(((Connection.RejectedException) e).reason) ? NEED_CONFIRM : null;
+        }
         if (e instanceof Connection.HandshakeException) return HANDSHAKE;
         if (e instanceof SocketTimeoutException || e instanceof NoRouteToHostException
                 || e instanceof UnknownHostException) {
@@ -53,6 +64,22 @@ enum ConnectFailure {
             if (t.getCause() == t) break;
         }
         return false;
+    }
+
+    /** 电视端明确拒绝（终止）时的结束原因。 */
+    static String rejectedText(String reason) {
+        if (Protocol.REASON_DENIED.equals(reason)) return "电视端拒绝了这次投屏";
+        return "电视端拒绝连接：" + reason;
+    }
+
+    /** 投屏中收到电视端 BYE（终止、不重连）时的结束原因。 */
+    static String byeText(String reason) {
+        if (Protocol.BYE_REPLACED.equals(reason)) return "已被另一台手机接管投屏";
+        if (reason == null || reason.isEmpty() || Protocol.BYE_USER.equals(reason)
+                || Protocol.BYE_TV_EXIT.equals(reason)) {
+            return "电视端已结束投屏";
+        }
+        return "电视端结束投屏（" + reason + "）";
     }
 
     /** 首次连接等待中的状态行。 */

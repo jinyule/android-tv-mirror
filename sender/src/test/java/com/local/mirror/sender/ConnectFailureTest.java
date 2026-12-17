@@ -2,7 +2,10 @@ package com.local.mirror.sender;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+
+import com.local.mirror.proto.Protocol;
 
 import org.junit.Test;
 
@@ -91,5 +94,25 @@ public class ConnectFailureTest {
                 ConnectFailure.giveUpReason(true, ConnectFailure.RECEIVER_NOT_RUNNING));
         assertEquals("断线后重连 30 秒仍未成功。" + UNREACHABLE,
                 ConnectFailure.giveUpReason(false, ConnectFailure.UNREACHABLE));
+    }
+
+    @Test
+    public void needConfirmIsRetryableOthersAreTerminal() {
+        assertEquals(ConnectFailure.NEED_CONFIRM,
+                ConnectFailure.classify(new Connection.RejectedException(Protocol.REASON_NEED_CONFIRM)));
+        assertEquals("电视正在投另一台手机，请在电视上按确认键允许切换", ConnectFailure.NEED_CONFIRM.hint());
+        assertNull(ConnectFailure.classify(new Connection.RejectedException(Protocol.REASON_DENIED)));
+        assertNull(ConnectFailure.classify(new Connection.RejectedException("busy")));
+    }
+
+    @Test
+    public void rejectedAndByeTexts() {
+        assertEquals("电视端拒绝了这次投屏", ConnectFailure.rejectedText(Protocol.REASON_DENIED));
+        assertEquals("电视端拒绝连接：协议版本不一致", ConnectFailure.rejectedText("协议版本不一致"));
+        assertEquals("已被另一台手机接管投屏", ConnectFailure.byeText(Protocol.BYE_REPLACED));
+        assertEquals("电视端已结束投屏", ConnectFailure.byeText(Protocol.BYE_USER));
+        assertEquals("电视端已结束投屏", ConnectFailure.byeText(Protocol.BYE_TV_EXIT));
+        assertEquals("电视端结束投屏（shutdown）", ConnectFailure.byeText("shutdown"));
+        assertEquals("电视端已结束投屏", ConnectFailure.byeText(""));
     }
 }

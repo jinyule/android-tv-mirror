@@ -2,6 +2,7 @@ package com.local.mirror.sender;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -266,5 +267,38 @@ public class ConnectionLoopbackTest {
         } catch (Connection.RejectedException e) {
             assertEquals("busy", e.getMessage());
         }
+    }
+
+    @Test
+    public void needConfirmCarriesReason() throws Exception {
+        fakeTv(null, (s, r, w) -> {
+            w.writePreamble();
+            w.write(Message.kv(Protocol.HELLO_ACK, ack().put("accepted", 0).put("reason", Protocol.REASON_NEED_CONFIRM)));
+        });
+        try {
+            open(new Socket(), new Events());
+            fail("不应握手成功");
+        } catch (Connection.RejectedException e) {
+            assertEquals(Protocol.REASON_NEED_CONFIRM, e.reason);
+            assertEquals(ConnectFailure.NEED_CONFIRM, ConnectFailure.classify(e));
+        }
+    }
+
+    @Test
+    public void byeReplacedEndsWithoutLost() throws Exception {
+        CountDownLatch sent = new CountDownLatch(1);
+        fakeTv(null, (s, r, w) -> {
+            w.writePreamble();
+            w.write(Message.kv(Protocol.HELLO_ACK, ack()));
+            Thread.sleep(100);
+            w.write(Message.kv(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_REPLACED)));
+            sent.countDown();
+            Thread.sleep(300);
+        });
+        Events ev = new Events();
+        conn = open(new Socket(), ev);
+        assertEquals("bye:" + Protocol.BYE_REPLACED, ev.next());
+        // 收到 BYE 后读线程退出，电视随后关闭连接也不能再报 onLost（否则 MirrorSession 会去重连）
+        assertNull("BYE 之后不应再有回调", ev.q.poll(800, TimeUnit.MILLISECONDS));
     }
 }

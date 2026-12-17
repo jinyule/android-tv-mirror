@@ -47,10 +47,13 @@ final class Connection {
         void onLost(Connection c, Exception e);
     }
 
-    /** 对端拒绝（accepted=0）。 */
+    /** 对端拒绝（HELLO_ACK accepted=0，或握手时直接回 BYE）。reason 是电视端给的原因（如 need_confirm、denied）。 */
     static final class RejectedException extends IOException {
+        final String reason;
+
         RejectedException(String reason) {
             super(reason);
+            this.reason = reason;
         }
     }
 

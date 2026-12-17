@@ -7,6 +7,7 @@ import com.local.mirror.proto.Protocol;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 /** 最近使用的设备（最多 8 个，最近的在前），存在 SharedPreferences 里。 */
 final class DeviceHistory {
@@ -27,6 +28,29 @@ final class DeviceHistory {
 
         String address() {
             return host + ":" + port;
+        }
+    }
+
+    private static final String KEY_DEVICE_ID = "deviceId";
+
+    /** 本机的持久随机标识（UUID，首次调用时生成并保存），放在 HELLO.id 里。卸载重装后会变。 */
+    static synchronized String deviceId(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        String id = p.getString(KEY_DEVICE_ID, null);
+        if (!isDeviceId(id)) {
+            id = UUID.randomUUID().toString();
+            p.edit().putString(KEY_DEVICE_ID, id).apply();
+        }
+        return id;
+    }
+
+    /** 存储的标识是否可用（防止空值或被写坏）。 */
+    static boolean isDeviceId(String id) {
+        if (id == null) return false;
+        try {
+            return UUID.fromString(id).toString().equals(id);
+        } catch (IllegalArgumentException e) {
+            return false;
         }
     }
 

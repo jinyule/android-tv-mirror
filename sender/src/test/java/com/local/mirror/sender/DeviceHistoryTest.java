@@ -36,4 +36,12 @@ public class DeviceHistoryTest {
         assertEquals(raw, DeviceHistory.merge(raw, null, null, 0));
         assertEquals(raw, DeviceHistory.merge(raw, null, "", 27183));
     }
+
+    @Test
+    public void deviceIdValidation() {
+        assertEquals(true, DeviceHistory.isDeviceId(java.util.UUID.randomUUID().toString()));
+        assertEquals(false, DeviceHistory.isDeviceId(null));
+        assertEquals(false, DeviceHistory.isDeviceId(""));
+        assertEquals(false, DeviceHistory.isDeviceId("not-a-uuid"));
+    }
 }

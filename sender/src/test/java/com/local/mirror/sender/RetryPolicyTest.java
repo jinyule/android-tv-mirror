@@ -14,6 +14,10 @@ public class RetryPolicyTest {
 
     /** 模拟一轮连续失败，返回 {放弃时相对开始的毫秒数, 尝试次数, 最大间隔}。 */
     private static long[] failUntilGiveUp(RetryPolicy p, long start, long attemptMs) {
+        return failUntilGiveUp(p, start, attemptMs, null);
+    }
+
+    private static long[] failUntilGiveUp(RetryPolicy p, long start, long attemptMs, ConnectFailure f) {
         long t = start;
         int n = 0;
         long maxGap = 0;
@@ -24,7 +28,7 @@ public class RetryPolicyTest {
             lastStart = t;
             n++;
             t += attemptMs;
-            long d = p.onFailure(t);
+            long d = f == null ? p.onFailure(t) : p.onFailure(t, f);
             if (d < 0) break;
             assertTrue("等待时间不能为负: " + d, d >= 0);
             t += d;
@@ -127,5 +131,25 @@ public class RetryPolicyTest {
         long d = p.onFailure(1_010);
         assertTrue(d > 0);
         assertEquals(37_000, p.waitedMs(38_000));
+    }
+
+    @Test
+    public void needConfirmRetriesEverySecondWithinFirstBudget() {
+        // 电视正在投另一台手机：等用户在电视上按确认键，约每 1 秒再请求一次（电视端提示最后一次请求 5 秒后消失）
+        RetryPolicy p = new RetryPolicy(0);
+        long[] r = failUntilGiveUp(p, 0, 15, ConnectFailure.NEED_CONFIRM);
+        assertTrue("放弃得太早: " + r[0] + "ms", r[0] >= 119_000 && r[0] <= 121_000);
+        assertTrue("尝试次数 " + r[1], r[1] >= 110 && r[1] <= 125);
+        assertTrue("间隔过大 " + r[2], r[2] <= 1100);
+    }
+
+    @Test
+    public void needConfirmWhileReconnectingAlsoEverySecond() {
+        RetryPolicy p = new RetryPolicy(0);
+        p.onConnected(0);
+        p.onLost(1_000);
+        long[] r = failUntilGiveUp(p, 1_000, 15, ConnectFailure.NEED_CONFIRM);
+        assertTrue(r[0] >= 29_000 && r[0] <= 31_000);
+        assertTrue("间隔过大 " + r[2], r[2] <= 1100);
     }
 }
