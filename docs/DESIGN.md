@@ -32,6 +32,16 @@
 手机和电视不在同一网段，UDP 广播发现会失效，必须支持手动输入 IP（并记住历史）。
 
 Mac 开发机：192.168.1.94（en0，与电视同网段）和 192.168.6.238（en7，与手机同网段），装有 ffmpeg/ffprobe/ffplay。
+**注意**：macOS"本地网络"隐私限制会让 Mac 上的 java/python 访问局域网失败（No route to host），nc 和 adb 不受影响；
+Mac 侧测试工具需要经 nc 中转（见 `tools/testsender/nc-relay.sh`），或给终端/Orca 授予本地网络权限。
+
+电视端实测（WP-R，2026-12-17）：
+- **视频层最多 30fps**：1080 级 60fps 码流只能解出约 21fps 并积压；486×1080@60 解码器也只输出 30fps。手机端应按 30fps 编码。
+- 海思解码器从喂入到输出固定约 4 帧（30fps 时约 140ms），API 21 调不到低延迟参数 → `low_latency` 端到端底线约 150ms。
+- AudioTrack 最小缓冲约 170ms，首次填满才开播。
+- `screencap` 能拍到视频画面（GPU 合成，没有硬件 overlay）。
+- **酷开系统拦截第三方应用被广播拉起进程**（`am_broadcast_discard_app`），所以 BOOT_COMPLETED 自启默认无效；
+  白名单在 `/system/etc/white_app.xml`，`WhiteKey`（hisilicon/realtek/ad.show/mstar/miracast）疑似按包名子串匹配，待验证。
 
 ## 3. 工程结构
 
@@ -83,14 +93,14 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 | type | 名称 | 方向 | flags | ptsUs | 负载 |
 |---|---|---|---|---|---|
 | 0x01 | HELLO | S→R | 0 | 0 | KV：`proto=1` `name` `model` `sdk` `mode` |
-| 0x02 | HELLO_ACK | R→S | 0 | 0 | KV：`proto=1` `name` `screen=1920x1080` `decoders=avc,hevc` `maxBitrate`（bps，建议上限）`accepted=1\|0` `reason` |
+| 0x02 | HELLO_ACK | R→S | 0 | 0 | KV：`proto=1` `name` `screen=1920x1080` `decoders=avc,hevc` `maxBitrate`（bps，建议上限）`maxFps`（电视能稳定显示的最高帧率，本机 30）`maxSize`（如 `1920x1080`，编码分辨率上限）`accepted=1\|0` `reason`。S 必须按 `maxFps`/`maxSize` 限制编码参数；缺省时按 30fps、1920×1080 处理 |
 | 0x10 | VIDEO_FORMAT | S→R | 0 | 0 | KV：`codec=avc\|hevc` `width` `height` `fps` `bitrate` `rotation`。分辨率/编码器变化（如旋转）时必须先发它，再发新的 CODEC_CONFIG |
 | 0x11 | VIDEO_DATA | S→R | 0x01=KEY_FRAME，0x02=CODEC_CONFIG | 采集时间 | Annex-B 码流（MediaCodec 输出原样）。CODEC_CONFIG 帧携带 SPS/PPS（hevc 含 VPS） |
 | 0x20 | AUDIO_FORMAT | S→R | 0 | 0 | KV：`encoding=pcm_s16le` `rate=48000` `channels=2` |
 | 0x21 | AUDIO_DATA | S→R | 0 | 首个采样的采集时间 | 交织 PCM，建议每块 10ms（48000Hz 立体声 = 1920 字节） |
 | 0x30 | PING | 双向 | 0 | 发送方 t1 | 空 |
 | 0x31 | PONG | 双向 | 0 | 原样回 t1 | 16 字节：t2（收到 PING 的时间）、t3（发出 PONG 的时间），均为应答方时钟 |
-| 0x40 | RECV_REPORT | R→S | 0 | 接收方当前时间 | KV：`bytes`（本连接累计收到的字节数，含头）`lastVideoPts` `rendered` `dropped` `latencyMs`（估算的采集→显示延迟）`queue`（待解码/待显示帧数）|
+| 0x40 | RECV_REPORT | R→S | 0 | 接收方当前时间 | KV：`bytes`（本连接累计收到的字节数，含头）`lastVideoPts`（最后一个**已显示**帧的 pts）`rendered` `dropped` `latencyMs`（估算的采集→显示延迟）`queue`（接收端 Java 队列 + 解码器内估计的待显示帧数）|
 | 0x41 | KEYFRAME_REQUEST | R→S | 0 | 0 | 空 |
 | 0x50 | MODE | 双向 | 0 | 0 | KV：`mode=low_latency\|quality` |
 | 0x60 | STATS | S→R | 0 | 0 | KV：`bitrate` `fps` `encDropped` 等，供电视叠加层显示（可选） |
@@ -114,7 +124,8 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 - MediaProjection + 前台服务（`foregroundServiceType="mediaProjection"`），VirtualDisplay → MediaCodec 编码器 Surface 输入。
 - 编码分辨率：把手机当前显示区域等比缩放到 1920×1080 框内，宽高取 16 的倍数（竖屏约 486×1080，横屏约 1920×864）。
   旋转时重建 VirtualDisplay/编码器，发新的 `VIDEO_FORMAT`。
-- 默认参数（可调，以实测为准）：avc，最高 60fps；`low_latency` 8Mbps，`quality` 12Mbps；关键帧间隔 2s（按需 `PARAMETER_KEY_REQUEST_SYNC_FRAME`）。
+- 默认参数（可调，以实测为准）：avc，**30fps**（不超过 `HELLO_ACK.maxFps`）；`low_latency` 8Mbps、关键帧间隔 1s；`quality` 12Mbps、关键帧间隔 2s。
+  收到 `KEYFRAME_REQUEST` 要尽快出关键帧（`PARAMETER_KEY_REQUEST_SYNC_FRAME`），电视积压时靠它恢复。
   电视链路有效吞吐约 44Mbps，总码率（含音频约 1.5Mbps）不要超过 `HELLO_ACK.maxBitrate`。
 - 声音：AudioPlaybackCapture（需 RECORD_AUDIO 运行时权限），PCM s16le 48k 立体声，10ms 一块。
 - **拥塞控制（必须）**：用 `已发送字节 - RECV_REPORT.bytes` 估算在途字节数；
