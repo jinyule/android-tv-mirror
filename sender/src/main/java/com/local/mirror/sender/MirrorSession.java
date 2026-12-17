@@ -73,6 +73,11 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             VideoPipeline v = video;
             if (v != null) v.requestKeyFrame();
         }
+
+        @Override
+        public void onEvent(String msg) {
+            Log.i(TAG, msg);
+        }
     };
 
     MirrorSession(Context context, MediaProjection projection, String host, int port, String mode, Callback callback) {

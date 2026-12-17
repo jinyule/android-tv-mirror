@@ -121,7 +121,7 @@ final class VideoPipeline implements Runnable {
         synchronized (sinkLock) {
             sink = s;
             if (s != null) {
-                if (cachedFormat != null) s.onVideoFormat(cachedFormat);
+                if (cachedFormat != null) s.onVideoFormat(cachedFormat.put("bitrate", pendingBitrate > 0 ? pendingBitrate : bitrate));
                 if (cachedConfig != null) s.onVideoData(cachedConfig, Protocol.FLAG_CODEC_CONFIG, 0);
             }
         }
@@ -274,7 +274,10 @@ final class VideoPipeline implements Runnable {
         f.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
         MediaCodecInfo.EncoderCapabilities caps = codec.getCodecInfo()
                 .getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).getEncoderCapabilities();
-        if (caps.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)) {
+        // 优先 CBR：实测骁龙 8 Gen 3 的 VBR 在复杂画面上会超发 20% 左右，拥塞控制算出的码率天花板就失效了
+        if (caps.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)) {
+            f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+        } else if (caps.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)) {
             f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
         }
         return f;

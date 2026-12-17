@@ -25,6 +25,9 @@ final class CongestionController {
         void setVideoBitrate(int bps);
 
         void requestKeyFrame();
+
+        /** 拥塞状态变化等事件（用于日志）。 */
+        void onEvent(String msg);
     }
 
     static final int LOW_LATENCY_DEFAULT_BPS = 8_000_000;
@@ -57,10 +60,23 @@ final class CongestionController {
     private final ArrayDeque<long[]> sendLog = new ArrayDeque<>();
     private long ackedBytes;
     private final ArrayDeque<long[]> ackHistory = new ArrayDeque<>();
+    /** {时刻, 累计已发送字节}，和 ackHistory 同一时间窗，用来判断链路是否已跑满。 */
+    private final ArrayDeque<long[]> sendHistory = new ArrayDeque<>();
+    /**
+     * "链路全程忙"的报告区间：{结束时刻, 区间内对端读走的字节, 区间时长 us}。
+     * 区间开始时的积压量大于区间内读走的量，说明整段时间都有数据等着送，这段的接收速率才是链路容量。
+     */
+    private final ArrayDeque<long[]> busySamples = new ArrayDeque<>();
     private final long startUs;
     private long lastReportUs = -1;
     private long netDelayUs;
+    /** 基准 RTT：本连接里观测到的最小 RTT（上限 100ms）。不能用最新样本——
+     * 本端发出的 PING 排在积压数据后面，拥塞时测出的 RTT 会大到几百毫秒，把阈值一起带宽。 */
     private long rttUs = 20_000;
+    private long minRttUs = Long.MAX_VALUE;
+    /** 链路跑满时估出的视频码率天花板，到期前码率回升不超过它（减少锯齿式反复拥塞）。 */
+    private long ceilingBps = Long.MAX_VALUE;
+    private long ceilingUntilUs;
 
     private boolean congested;
     private boolean waitingForKey = true;
@@ -135,7 +151,9 @@ final class CongestionController {
     }
 
     synchronized void onRttSample(long rtt) {
-        if (rtt > 0) rttUs = rtt;
+        if (rtt <= 0) return;
+        minRttUs = Math.min(minRttUs, rtt);
+        rttUs = Math.min(minRttUs, 100_000);
     }
 
     /** 收到 RECV_REPORT。 */
@@ -144,8 +162,21 @@ final class CongestionController {
         while (!sendLog.isEmpty() && sendLog.peekFirst()[0] <= ackedBytes) sendLog.pollFirst();
         netDelayUs = sendLog.isEmpty() ? 0 : Math.max(0, nowUs - sendLog.peekFirst()[1]);
         lastReportUs = nowUs;
+        if (!ackHistory.isEmpty() && !sendHistory.isEmpty()) {
+            long[] prevAck = ackHistory.peekLast();
+            long[] prevSent = sendHistory.peekLast();
+            long dt = nowUs - prevAck[0];
+            long delivered = ackedBytes - prevAck[1];
+            long backlogAtStart = prevSent[1] - prevAck[1];
+            if (dt >= 50_000 && dt <= 500_000 && backlogAtStart > delivered + 1500) {
+                busySamples.addLast(new long[] {nowUs, delivered, dt});
+            }
+        }
+        while (!busySamples.isEmpty() && nowUs - busySamples.peekFirst()[0] > 2_000_000) busySamples.pollFirst();
         ackHistory.addLast(new long[] {nowUs, ackedBytes});
         while (ackHistory.size() > 2 && nowUs - ackHistory.peekFirst()[0] > 1_500_000) ackHistory.pollFirst();
+        sendHistory.addLast(new long[] {nowUs, sentBytes});
+        while (sendHistory.size() > 2 && nowUs - sendHistory.peekFirst()[0] > 1_500_000) sendHistory.pollFirst();
         evaluate(nowUs);
     }
 
@@ -239,9 +270,12 @@ final class CongestionController {
             congested = true;
             waitingForKey = true;
             congestionEvents++;
+            actions.onEvent("进入拥塞：积压 " + delayMs + "ms，报告间隔 " + gapMs + "ms，码率 " + bitrate / 1000
+                    + "kbps，对端接收 " + recvRateBps() / 1000 + "kbps");
         } else if (congested && good) {
             congested = false;
             requestKeyFrame(nowUs);
+            actions.onEvent("拥塞解除：积压 " + delayMs + "ms，码率 " + bitrate / 1000 + "kbps");
         }
 
         // 恢复后还在等关键帧：每秒补一次请求，防止请求丢失或编码器没响应
@@ -257,11 +291,16 @@ final class CongestionController {
         long calmNeed = lowLatency ? 2_000_000 : 4_000_000;
         long step = lowLatency ? 1_000_000 : 2_000_000;
         if (nowUs - calmSinceUs >= calmNeed && nowUs - lastIncreaseUs >= step && nowUs - lastDecreaseUs >= calmNeed) {
-            int max = modeMaxBps();
-            if (bitrate < max) {
-                double frac = lowLatency ? 0.10 : 0.05;
+            long max = modeMaxBps();
+            if (nowUs < ceilingUntilUs) max = Math.min(max, Math.max(MIN_BPS, ceilingBps));
+            // 应用受限（画面静止、编码器用不满当前码率）时不上调：没有流量就证明不了链路扛得住更高码率，
+            // 否则静止一阵后码率虚高，画面一动就会冲爆链路
+            long send = sendRateBps();
+            boolean appLimited = send > 0 && send < 0.7 * (bitrate + (audioOn ? AUDIO_BPS : 0));
+            if (bitrate < max && !appLimited) {
+                double frac = lowLatency ? 0.15 : 0.05;
                 int inc = (int) Math.max(250_000, bitrate * frac);
-                setBitrate(Math.min(max, bitrate + inc));
+                setBitrate((int) Math.min(max, bitrate + inc));
             }
             lastIncreaseUs = nowUs;
         }
@@ -270,11 +309,24 @@ final class CongestionController {
     private void decrease(long nowUs, double factor, double rateFactor) {
         long target = (long) (bitrate * factor);
         long recv = recvRateBps();
-        if (recv > 0) {
-            target = Math.min(target, (long) (recv * rateFactor) - (audioOn ? AUDIO_BPS : 0));
+        long send = sendRateBps();
+        // 只有"链路全程忙"的区间测出的接收速率才代表链路容量；普通接收速率只是当前画面的实际码率
+        // （静止画面很低），拿它当上限会把码率误压到最低
+        long capacity = capacityBps();
+        if (capacity > 0) {
+            long audio = audioOn ? AUDIO_BPS : 0;
+            target = Math.min(target, (long) (capacity * rateFactor) - audio);
+            // 记下链路容量对应的视频码率天花板，15 秒内回升不超过它，之后再试探
+            ceilingBps = Math.max(MIN_BPS, (long) (capacity * 0.9) - audio);
+            ceilingUntilUs = nowUs + 15_000_000;
         }
         target = Math.max(MIN_BPS, target);
-        if (target < bitrate) setBitrate((int) target);
+        if (target < bitrate) {
+            actions.onEvent("下调码率 " + bitrate / 1000 + " → " + target / 1000 + "kbps（积压 " + netDelayUs / 1000
+                    + "ms，接收 " + recv / 1000 + "kbps，发送 " + send / 1000 + "kbps，链路容量估计 "
+                    + (capacity > 0 ? capacity / 1000 + "kbps" : "未知") + "）");
+            setBitrate((int) target);
+        }
         lastDecreaseUs = nowUs;
         calmSinceUs = -1;
     }
@@ -287,9 +339,30 @@ final class CongestionController {
 
     /** 最近约 1 秒对端实际读走的速率（bps），数据不足返回 -1。 */
     private long recvRateBps() {
-        if (ackHistory.size() < 2) return -1;
-        long[] first = ackHistory.peekFirst();
-        long[] last = ackHistory.peekLast();
+        return rate(ackHistory);
+    }
+
+    /** 最近 2 秒"链路全程忙"区间的平均接收速率（bps），累计不足 300ms 返回 -1。 */
+    private long capacityBps() {
+        long bytes = 0;
+        long dt = 0;
+        for (long[] b : busySamples) {
+            bytes += b[1];
+            dt += b[2];
+        }
+        if (dt < 300_000) return -1;
+        return bytes * 8L * 1_000_000L / dt;
+    }
+
+    /** 同一时间窗内本端写出的速率（bps）。 */
+    private long sendRateBps() {
+        return rate(sendHistory);
+    }
+
+    private static long rate(ArrayDeque<long[]> h) {
+        if (h.size() < 2) return -1;
+        long[] first = h.peekFirst();
+        long[] last = h.peekLast();
         long dt = last[0] - first[0];
         if (dt < 300_000) return -1;
         return (last[1] - first[1]) * 8L * 1_000_000L / dt;

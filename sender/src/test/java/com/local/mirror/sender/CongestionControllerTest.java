@@ -26,6 +26,11 @@ public class CongestionControllerTest {
         public void requestKeyFrame() {
             keyRequests++;
         }
+
+        @Override
+        public void onEvent(String msg) {
+            System.out.println(msg);
+        }
     }
 
     /**
@@ -49,6 +54,7 @@ public class CongestionControllerTest {
         int sentFrames;
         int droppedFrames;
         boolean reportsEnabled = true;
+        boolean staticFrames;
         long maxDelayMsSeen;
 
         Sim(String mode, double capacityBps) {
@@ -70,7 +76,7 @@ public class CongestionControllerTest {
                     nextFrameUs += 16_667;
                     boolean key = frameIndex % 120 == 0;
                     frameIndex++;
-                    int size = (int) (cc.bitrate() / 8 / 60) * (key ? 8 : 1);
+                    int size = staticFrames ? 200 : (int) (cc.bitrate() / 8 / 60) * (key ? 8 : 1);
                     if (cc.shouldSendVideo(key, false, nowUs, nowUs)) {
                         cc.onSent(size + Protocol.HEADER_SIZE, nowUs);
                         sent += size + Protocol.HEADER_SIZE;
@@ -150,6 +156,77 @@ public class CongestionControllerTest {
         s.run(10_000);
         assertEquals(0, s.droppedFrames);
         assertTrue(s.maxDelayMsSeen < 1000);
+    }
+
+    @Test
+    public void jitterOnUnsaturatedLinkOnlyMildDecrease() {
+        Recorder r = new Recorder();
+        CongestionController cc = new CongestionController(r, Protocol.MODE_LOW_LATENCY, 0, true, 0, 0);
+        long t = 0;
+        long sent = 0;
+        // 2Mbps 的实际流量，链路很快，每 100ms 报告全部收到
+        for (int i = 0; i < 20; i++) {
+            t += 100_000;
+            cc.onSent(25_000, t - 50_000);
+            sent += 25_000;
+            cc.onReport(sent, t);
+        }
+        // 一次 300ms 的 Wi-Fi 抖动
+        cc.onSent(25_000, t + 10_000);
+        t += 310_000;
+        cc.onReport(sent, t);
+        assertTrue(cc.isCongested());
+        assertTrue("不该被压到最低: " + cc.bitrate(), cc.bitrate() >= CongestionController.LOW_LATENCY_DEFAULT_BPS * 0.7 - 1);
+    }
+
+    @Test
+    public void inflatedRttSamplesDoNotWidenThreshold() {
+        Sim s = new Sim(Protocol.MODE_LOW_LATENCY, 40_000_000);
+        s.run(2000);
+        // 拥塞时 PING 排在积压后面，测出的 RTT 很大；阈值应仍按最小 RTT 算
+        s.cc.onRttSample(600_000);
+        s.capacityBps = 3_000_000;
+        s.run(1500);
+        assertTrue("应在 1.5 秒内进入拥塞处理", s.droppedFrames > 0);
+        assertTrue(s.cc.bitrate() < CongestionController.LOW_LATENCY_DEFAULT_BPS);
+    }
+
+    @Test
+    public void keyFrameBurstOnIdleLinkDoesNotCollapseBitrate() {
+        // 链路 4Mbps，但画面静止只发很少的数据；一个大关键帧造成短暂积压
+        Recorder r = new Recorder();
+        CongestionController cc = new CongestionController(r, Protocol.MODE_LOW_LATENCY, 0, true, 0, 0);
+        long t = 0;
+        long sent = 0;
+        for (int i = 0; i < 20; i++) {
+            t += 100_000;
+            cc.onSent(2_000, t - 50_000);
+            sent += 2_000;
+            cc.onReport(sent, t);
+        }
+        cc.onSent(80_000, t + 10_000);
+        sent += 80_000;
+        t += 100_000;
+        cc.onReport(sent - 30_000, t); // 关键帧还剩 30KB 没送到（约 60ms）
+        t += 100_000;
+        cc.onReport(sent - 10_000, t);
+        assertTrue("一次关键帧突发不该把码率压到最低: " + cc.bitrate(), cc.bitrate() > 4_000_000);
+    }
+
+    @Test
+    public void noIncreaseWhenApplicationLimited() {
+        Sim s = new Sim(Protocol.MODE_LOW_LATENCY, 3_000_000);
+        s.run(5000);
+        int low = s.cc.bitrate();
+        assertTrue(low < 3_000_000);
+        // 解除限速，但画面静止：每帧只有 200 字节，远用不满码率
+        s.capacityBps = 40_000_000;
+        s.staticFrames = true;
+        s.run(20_000);
+        assertEquals("应用受限时不应上调码率", low, s.cc.bitrate());
+        s.staticFrames = false;
+        s.run(10_000);
+        assertTrue("画面动起来后应回升", s.cc.bitrate() > low);
     }
 
     @Test
