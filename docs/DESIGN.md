@@ -163,6 +163,10 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
   自动退回下面的 MediaCodec 路径（30fps），并通过新的 `HELLO_ACK` 等价信息告知发送端：发 `CAPS` 消息，见第 5 节。
 - 音频：默认不再按 10ms 整块丢弃或补静音（会听到杂音）。目标缓冲与视频延迟对齐，漂移用逐样本的微调纠正（丢或插单个采样点，或做短交叉淡化）；
   只有积压超过约 500ms 才整段丢弃。
+  实测（WP-R 第五轮）：这台电视的音频目标延迟低于约 200ms 会让 AudioFlinger 欠载，所以 low_latency 取 200ms、quality 取 220ms，并按欠载自适应（每档 +20ms，最多 +100ms）。
+  音画对齐靠把视频层送帧延后（vo_pace）：quality 完全对齐，实测 ±15ms；low_latency 只把视频延后到"音频比画面晚不超过 60ms"为止，这是协调者定的默认值，
+  实测 +57~86ms，低于 ITU-R BT.1359 的可察觉阈值（音频晚 125ms），用这点偏差换更低的画面延迟。
+- 自动退回 MediaCodec 的触发条件：播放器报错、`/proc/msp` 读不到、追帧连续失败、mediaserver 调用卡住。退回后本会话不再切回，并发 CAPS（两种模式都是 30/1920x1080）。
 - MediaCodec 兜底路径：SurfaceView + MediaCodec 硬件解码（`OMX.hisi.video.decoder`），解码器输入不能被网络读线程阻塞。
   - `low_latency`：解码出来立刻显示；积压多于 2 帧时只显示最新一帧。
   - `quality`：按 `pts - offset + playoutDelay` 计算显示时刻，用 `releaseOutputBuffer(index, renderTimeNs)`（API 21 可用）定时显示；
