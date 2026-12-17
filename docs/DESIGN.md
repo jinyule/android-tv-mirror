@@ -79,7 +79,19 @@ tools/testsender/       Mac 上的假手机：把 H.264 文件 + PCM 按协议�
   `MIRROR_DISCOVER\nproto=1\n`；电视回单播 `MIRROR_HERE\nproto=1\nname=<设备名>\nport=27183\n`。
   格式由 `common` 的 `Discovery` 类生成和解析。
 - 跨网段：手机端手动输入 IP（默认端口 27183），并保存最近使用的设备列表。
-- 电视端同一时刻只服务一个手机；新连接到来时，旧连接发 `BYE`（reason=replaced）后关闭。
+- 电视端同一时刻只服务一个手机。**换手机要在电视上确认**（用户决定，2026-12-17）：
+  - 手机首次启动时生成一个随机设备标识（UUID）并持久化，放在 `HELLO.id` 里。手机经路由器转发时电视看到的 IP 都一样，所以只能按 `id` 区分。
+  - 电视空闲（没有会话），或者新连接的 `id` 和当前会话相同（同一台手机断线重连）：直接接受；有旧连接就让旧连接发 `BYE`（reason=replaced）后关闭。
+  - 电视正在投另一台手机（`id` 不同或缺失）：
+    - 如果这个 `id` 在 60 秒内已被电视批准：接受并替换旧会话。
+    - 否则回 `HELLO_ACK accepted=0 reason=need_confirm` 并关闭，同时在电视上提示"「<name>」请求投屏：按确认键切换，按返回键拒绝"。
+      手机继续请求时提示一直显示，最后一次请求 5 秒后自动消失。
+    - 按确认键：批准这个 `id` 60 秒，它的下一次请求会被接受。按返回键：60 秒内这个 `id` 的请求都回 `accepted=0 reason=denied`。
+    - 提示显示期间，确认键和返回键只作用于提示，不切模式、不断开当前投屏。
+  - 手机端处理：
+    - `need_confirm` 不是终止：在首次连接的 120 秒预算内约每 1 秒再试，界面显示"电视正在投另一台手机，请在电视上按确认键允许切换"。
+    - `denied` 是终止，显示"电视端拒绝了这次投屏"。
+    - 收到 `BYE reason=replaced` 是终止，不重连，显示"已被另一台手机接管投屏"。
 
 ## 5. 线路格式
 
@@ -103,7 +115,7 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 
 | type | 名称 | 方向 | flags | ptsUs | 负载 |
 |---|---|---|---|---|---|
-| 0x01 | HELLO | S→R | 0 | 0 | KV：`proto=1` `name` `model` `sdk` `mode` `fit` |
+| 0x01 | HELLO | S→R | 0 | 0 | KV：`proto=1` `id`（手机的持久随机标识）`name` `model` `sdk` `mode` `fit` |
 | 0x02 | HELLO_ACK | R→S | 0 | 0 | KV：`proto=1` `name` `screen=1920x1080` `decoders=avc,hevc` `maxBitrate`（bps，建议上限）`maxFps` `maxSize`（如 `1920x1080`）以及**分模式能力** `maxFps.low_latency` `maxSize.low_latency` `maxFps.quality` `maxSize.quality` `accepted=1\|0` `reason`。S 必须按**当前模式**的 `maxFps.<mode>`/`maxSize.<mode>` 限制编码参数；没有分模式字段时用 `maxFps`/`maxSize`；都没有时按 30fps、1920×1080 处理。本机视频层管线：两种模式都是 60fps/1920x1080（实际分辨率由手机端用户选择，不超过此上限）；退回 MediaCodec 时两种模式都是 30fps/1920x1080 |
 | 0x03 | CAPS | R→S | 0 | 0 | KV：字段同 HELLO_ACK 中的能力字段（`maxFps*` `maxSize*` `maxBitrate`）。R 的播放管线变化（如视频层出错退回 MediaCodec）时发送，S 收到后按新能力重建编码器（发新的 VIDEO_FORMAT + CODEC_CONFIG + 关键帧）。语义是**整体替换**能力字段，只有没给 `maxBitrate` 时沿用旧值 |
 | 0x10 | VIDEO_FORMAT | S→R | 0 | 0 | KV：`codec=avc\|hevc` `width` `height` `fps` `bitrate` `rotation`。分辨率/编码器变化（如旋转）时必须先发它，再发新的 CODEC_CONFIG |
@@ -117,11 +129,11 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 | 0x50 | MODE | 双向 | 0 | 0 | KV：`mode=low_latency\|quality` |
 | 0x51 | VIEW | 双向 | 0 | 0 | KV：`fit=contain\|cover\|stretch`（画面填充方式）。约定同 MODE：**S 是权威**，R 发出只是请求（遥控器左右键），S 应用、持久化后回发确认；S 主动修改（手机界面）时直接发。HELLO 里也带当前 `fit` |
 | 0x60 | STATS | S→R | 0 | 0 | KV：`bitrate` `fps` `encDropped` 等，供电视叠加层显示（可选） |
-| 0x7F | BYE | 双向 | 0 | 0 | KV：`reason` |
+| 0x7F | BYE | 双向 | 0 | 0 | KV：`reason`。R 发出的取值：`replaced`（被另一台手机接管）、`user`（电视上按返回键）、`tv_exit`（离开播放页），手机收到后都结束投屏、不重连 |
 
 ### 时序
 
-1. S 连接 → 双方交换前导 → S 发 `HELLO` → R 回 `HELLO_ACK`（`accepted=0` 时 S 显示 reason 并断开）。
+1. S 连接 → 双方交换前导 → S 发 `HELLO` → R 回 `HELLO_ACK`（`accepted=0` 时 S 显示 reason 并断开；`reason=need_confirm` 见第 4 节，S 会稍后重试）。
 2. S 发 `VIDEO_FORMAT`、`AUDIO_FORMAT`（有声音时），然后 `VIDEO_DATA(CODEC_CONFIG)`、关键帧、后续帧、`AUDIO_DATA`。
 3. R 收到新的 `VIDEO_FORMAT` 后重建解码器；解码出错或开始时没有关键帧，发 `KEYFRAME_REQUEST`。
 4. 时钟同步：R 每秒发一次 `PING`（连接开头连发 5 次，间隔 50ms），S 回 `PONG`。
@@ -182,7 +194,10 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
     `playoutDelay` 默认 300ms，按网络抖动在 200–500ms 自适应。
 - 音频：AudioTrack（PCM 16bit 48k 立体声）。`low_latency` 用尽量小的缓冲，积压就丢；`quality` 按同一个播放时刻对齐，以音频为主时钟做音画同步。
 - 画面等比居中显示（竖屏两侧黑边）。
-- 遥控器：左/右键循环切换画面填充方式（发 `VIEW` 请求，收到 S 确认后在屏幕上提示 1–2 秒：完整显示/放大铺满/拉伸铺满）；确认键/菜单键切换模式（发 `MODE` 请求），信息键或上键切换统计叠加层（分辨率、fps、码率、延迟、丢帧），返回键断开并回到等待页。
+- 遥控器：左/右键循环切换画面填充方式（发 `VIEW` 请求，收到 S 确认后在屏幕上提示 1–2 秒：完整显示/放大铺满/拉伸铺满）；确认键/菜单键切换模式（发 `MODE` 请求），信息键或上键切换统计叠加层（分辨率、fps、码率、延迟、丢帧），返回键断开并回到等待页（BYE reason=user）。
+- **离开播放页就结束投屏**（用户决定，2026-12-17）：投屏中按主页键、切信号源、打开别的应用等导致播放页 `onStop` 时（不是 Activity 重建），
+  按返回键的方式断开（BYE reason=tv_exit），停止音频，手机端结束并显示"电视端已结束投屏"。
+  注意：酷开屏保（`com.coocaa.screensaver`）如果会在投屏中盖上来，不能因此断开。要确认播放页保持亮屏时屏保不会出现；如果仍会出现，就对屏保做豁免。
 - 不要碰系统已有的投屏组件，也不要占用它们的端口（TCP 1026/1258/4321/6000/20001/21095–21212/44590/56051，UDP 1900/5353）。
 - **27183 端口的防护**（Fable 检视 M1，2026-12-17）：
   - 消息长度按类型设上限：握手阶段 4KB；控制类消息 64KB；`AUDIO_DATA` 256KB；只有 `VIDEO_DATA` 可以到 16MiB。先确认上限，再分配缓冲。
