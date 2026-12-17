@@ -40,8 +40,14 @@ Mac 侧测试工具需要经 nc 中转（见 `tools/testsender/nc-relay.sh`）�
 - 海思解码器从喂入到输出固定约 4 帧（30fps 时约 140ms），API 21 调不到低延迟参数 → `low_latency` 端到端底线约 150ms。
 - AudioTrack 最小缓冲约 170ms，首次填满才开播。
 - `screencap` 能拍到视频画面（GPU 合成，没有硬件 overlay）。
-- **酷开系统拦截第三方应用被广播拉起进程**（`am_broadcast_discard_app`），所以 BOOT_COMPLETED 自启默认无效；
-  白名单在 `/system/etc/white_app.xml`，`WhiteKey`（hisilicon/realtek/ad.show/mstar/miracast）疑似按包名子串匹配，待验证。
+- **酷开系统拦截第三方应用被广播拉起进程**（`stop start proc` / `am_broadcast_discard_app`）。拦截点在
+  `ActivityManagerService.startProcessLocked` → `SkyProcManager.canStartProc`：只有发送方是系统应用（uid 1000、FLAG_SYSTEM 或系统签名）的广播
+  才能拉起第三方进程；BOOT_COMPLETED、CONNECTIVITY_CHANGE（发送方是 "android"）都无效。白名单是应用商店 SharedPreferences 里的
+  `thirdapp_whitelist`（按完整包名，云端下发，写不进去），和 `/system/etc/white_app.xml`、包名里含不含 miracast 无关。
+- **自启改用主页广播**：主页 `com.tianci.movieplatform`（系统应用）每次回到前台都发 `coocaa.intent.action.MAINPAGE_RESUME`，能拉起接收端。
+  前提是应用装好后从桌面打开过一次，且之后没有被 force-stop；被 force-stop 后要等用户再打开一次才恢复。
+- 可用内存低于 50MB（`persist.sys.lowmem`）时，每次切换前台应用，系统都会 force-stop 所有非白名单的第三方进程，监听服务也会被杀。
+  正常情况下可用内存约 850MB，服务（前台服务，oom_adj=1）能常驻。
 
 ## 3. 工程结构
 
@@ -136,7 +142,7 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 
 ## 7. 接收端（电视）要点
 
-- 开机自启（BOOT_COMPLETED）一个前台 Service 监听连接；有连接时拉起全屏播放 Activity；
+- 开机自启一个前台 Service 监听连接（声明 BOOT_COMPLETED，但在酷开上实际靠主页的 `coocaa.intent.action.MAINPAGE_RESUME` 拉起，见第 2 节）；有连接时拉起全屏播放 Activity；
   从桌面打开时显示"等待连接"页：设备名、本机 IP、端口。需要同时声明 LAUNCHER 和 LEANBACK_LAUNCHER，并提供 banner。
 - 视频：SurfaceView + MediaCodec 硬件解码（`OMX.hisi.video.decoder`），解码器输入不能被网络读线程阻塞。
   - `low_latency`：解码出来立刻显示；积压多于 2 帧时只显示最新一帧。
