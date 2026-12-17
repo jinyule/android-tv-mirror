@@ -32,6 +32,8 @@ public final class Protocol {
     public static final int RECV_REPORT = 0x40;
     public static final int KEYFRAME_REQUEST = 0x41;
     public static final int MODE = 0x50;
+    /** 画面填充方式（KV: fit=contain|cover|stretch）。S 是权威：R 发出是请求，S 应用后回发确认。 */
+    public static final int VIEW = 0x51;
     public static final int STATS = 0x60;
     public static final int BYE = 0x7F;
 
@@ -42,6 +44,11 @@ public final class Protocol {
     // 模式
     public static final String MODE_LOW_LATENCY = "low_latency";
     public static final String MODE_QUALITY = "quality";
+
+    // 画面填充方式（只对横屏内容生效，竖屏内容始终完整显示）
+    public static final String FIT_CONTAIN = "contain"; // 完整显示（默认）：等比，不足处黑边
+    public static final String FIT_COVER = "cover";     // 放大铺满：等比放大到 16:9，裁掉超出部分
+    public static final String FIT_STRETCH = "stretch"; // 拉伸铺满：非等比缩放到 16:9
 
     // 编码
     public static final String CODEC_AVC = "avc";
@@ -67,6 +74,7 @@ public final class Protocol {
             case RECV_REPORT: return "RECV_REPORT";
             case KEYFRAME_REQUEST: return "KEYFRAME_REQUEST";
             case MODE: return "MODE";
+            case VIEW: return "VIEW";
             case STATS: return "STATS";
             case BYE: return "BYE";
             default: return "UNKNOWN(0x" + Integer.toHexString(type) + ")";
