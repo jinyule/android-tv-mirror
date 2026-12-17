@@ -56,7 +56,16 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
-            <!-- 兜底：部分电视 ROM 不给第三方应用发开机广播，网络就绪时也拉起服务 -->
+            <!--
+                酷开系统（SkyProcManager.canStartProc）只允许"系统应用发出的广播"拉起第三方进程；
+                BOOT_COMPLETED / CONNECTIVITY_CHANGE 由 system_server（android）发出，会被拦截。
+                主页 com.tianci.movieplatform（系统应用）每次回到前台都会发 MAINPAGE_RESUME（实测能拉起本应用进程）；
+                开机后主页首次显示时预计也会发（未重启验证）。前提：本应用不处于 stopped 状态（装好后打开过一次、之后没被 force-stop）。
+            -->
+            <intent-filter>
+                <action android:name="coocaa.intent.action.MAINPAGE_RESUME" />
+            </intent-filter>
+            <!-- 其他 ROM 上的兜底（酷开上无效）：网络就绪时也拉起服务 -->
             <intent-filter>
                 <action android:name="android.net.conn.CONNECTIVITY_CHANGE" />
             </intent-filter>

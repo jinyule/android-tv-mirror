@@ -27,6 +27,10 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private static final String TAG = "MirrorSession";
     private static final int READ_TIMEOUT_MS = 10000;
     private static final long KEYFRAME_REQUEST_INTERVAL_US = 500000L;
+    /** 本机视频层实测最多稳定显示 30fps（海思解码 + SurfaceFlinger 30Hz），见 DESIGN.md 第 2 节。 */
+    static final int MAX_FPS = 30;
+    /** 编码分辨率上限。 */
+    static final String MAX_SIZE = "1920x1080";
     /** 海思解码器实测：1080 级 30fps 码流从喂入到输出约 140ms（约 4 帧）。 */
     private static final long DEFAULT_DECODE_DELAY_US = 150000L;
 
@@ -106,7 +110,9 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                 .put("name", deviceName)
                 .put("screen", screen)
                 .put("decoders", decoders)
-                .put("maxBitrate", maxBitrate);
+                .put("maxBitrate", maxBitrate)
+                .put("maxFps", MAX_FPS)
+                .put("maxSize", MAX_SIZE);
         if (proto != Protocol.VERSION) {
             ack.put("accepted", 0).put("reason", "协议版本不支持: " + proto);
             writer.write(Message.kv(Protocol.HELLO_ACK, ack));

@@ -6,8 +6,9 @@ import android.content.Intent;
 import android.util.Log;
 
 /**
- * 开机自启：收到 BOOT_COMPLETED 后启动常驻服务。
- * 另外也监听网络变化广播作为兜底（部分电视 ROM 会拦截第三方应用的开机广播）。
+ * 开机自启：收到广播后启动常驻服务（重复启动无副作用）。
+ * 酷开系统会拦截 system_server 发出的广播（BOOT_COMPLETED 等）拉起第三方进程，
+ * 实际起作用的是主页（系统应用）发的 coocaa.intent.action.MAINPAGE_RESUME，见 AndroidManifest.xml。
  */
 public class BootReceiver extends BroadcastReceiver {
     @Override

@@ -219,6 +219,10 @@ public final class Main {
         } while (ack.type != Protocol.HELLO_ACK);
         KeyValues ak = ack.kv();
         log("HELLO_ACK " + ak);
+        log("电视能力：maxFps=" + ak.get("maxFps", "(缺省，按 30)") + " maxSize=" + ak.get("maxSize", "(缺省，按 1920x1080)")
+                + " maxBitrate=" + ak.get("maxBitrate", "-"));
+        int maxFps = ak.getInt("maxFps", 30);
+        if (fps > maxFps) log("警告：推流帧率 " + fps + " 超过电视 maxFps=" + maxFps + "（testsender 仍按 --fps 推，用于压力测试）");
         if (ak.getInt("accepted", 0) != 1) {
             log("电视拒绝连接：" + ak.get("reason", ""));
             return 1;
