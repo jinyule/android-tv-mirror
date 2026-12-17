@@ -51,6 +51,13 @@ public class CongestionCapacityDropTest {
             return b;
         }
 
+        /** [fromMs, toMs) 的时间加权平均码率。 */
+        double averageBitrate(long fromMs, long toMs) {
+            double sum = 0;
+            for (long ms = fromMs; ms < toMs; ms += 100) sum += bitrateAt(ms);
+            return sum / ((toMs - fromMs) / 100);
+        }
+
         long decreasesBetween(long fromMs, long toMs) {
             long n = 0;
             long prev = 18_000_000;
@@ -77,6 +84,13 @@ public class CongestionCapacityDropTest {
     /** contentSwitchMs 之后内容码率变为 content2Bps（例如静止画面开始动）。 */
     static Result simulate(String mode, double contentBps, double badCapBps, long badFromMs, long badToMs,
                            long totalMs, long contentSwitchMs, double content2Bps) {
+        return simulate(mode, ms -> ms >= contentSwitchMs ? content2Bps : contentBps, badCapBps, badFromMs, badToMs,
+                totalMs);
+    }
+
+    /** contentAtMs：各时刻（ms）内容需要的视频码率。 */
+    static Result simulate(String mode, java.util.function.LongToDoubleFunction contentAtMs, double badCapBps,
+                           long badFromMs, long badToMs, long totalMs) {
         final boolean[] key = {true};
         final int[] br = {0};
         final long[] now = {0};
@@ -105,7 +119,7 @@ public class CongestionCapacityDropTest {
             now[0] = t;
             boolean bad = t >= badFromMs * 1000 && t < badToMs * 1000;
             double cap = bad ? badCapBps : 44e6;
-            double content = t >= contentSwitchMs * 1000 ? content2Bps : contentBps;
+            double content = contentAtMs.applyAsDouble(t / 1000);
             if (cc.shouldSendAudio(t, t)) {
                 int n = CongestionController.AUDIO_BPS / 8 / 100;
                 cc.onSent(n, t);
@@ -150,9 +164,11 @@ public class CongestionCapacityDropTest {
         assertEquals(msg, 0, r.droppedAudio);
         assertEquals(msg, 0, r.over1sMs);
         assertTrue(msg, r.maxDelayMs <= QUALITY_MAX_DELAY_MS);
-        // 链路一直差下去：码率要稳定在容量以下（留出音频），不能失控
+        // 链路一直差下去：码率平均要在容量以下（留出音频），不能失控；天花板到期后的试探会短暂超过一点，
+        // 所以看 10s–40s 的平均而不是某一时刻
         Result held = simulate(Protocol.MODE_QUALITY, content, cap, 5_000, 40_000, 40_000);
-        assertTrue("容量一直不恢复：" + held, held.endBitrate + CongestionController.AUDIO_BPS < cap);
+        assertTrue("容量一直不恢复：" + held + " " + held.changes(),
+                held.averageBitrate(10_000, 40_000) + CongestionController.AUDIO_BPS < cap);
         assertEquals("容量一直不恢复：" + held, 0, held.droppedVideoFrames);
         // 快速回升撞上拥塞后只慢速试探，不能每次天花板到期都冲一次：35 秒里最多下调 3 次
         assertTrue("容量一直不恢复时反复下调：" + held.changes(), held.decreasesBetween(0, 40_000) <= 3);
@@ -232,11 +248,94 @@ public class CongestionCapacityDropTest {
 
     @Test
     public void fastRecoveryStillRespectsCapacityCeiling() {
-        // 下调后 15 秒内的容量天花板照样约束快速回升：10s 画面就动起来，天花板到期（约 20.5s）前不超过 1M
-        Result r = simulate(Protocol.MODE_QUALITY, STATIC_CONTENT, 1.5e6, 5_000, 6_000, 60_000, 10_000, 18e6);
-        assertEquals("天花板到期前不应回升：" + r.changes(), CongestionController.MIN_BPS, r.bitrateAt(20_000));
-        long t12 = r.firstReach(10_000, 12_000_000);
-        // 天花板到期后从 1M 每秒 +15%，约 18 秒到 12M（改前要到 88s）
-        assertTrue("天花板到期后应较快回到 12M：" + r.changes(), t12 > 0 && t12 <= 21_000 + 18_000);
+        // 容量天花板照样约束快速回升：5.5s 按"积压持续上涨"砍到 1M（天花板 5 秒，第十二轮从 15 秒缩短），
+        // 7s 画面就动起来，天花板到期（约 10.5s）前不超过 1M
+        Result r = simulate(Protocol.MODE_QUALITY, STATIC_CONTENT, 1.5e6, 5_000, 6_000, 60_000, 7_000, 18e6);
+        assertEquals("天花板到期前不应回升：" + r.changes(), CongestionController.MIN_BPS, r.bitrateAt(10_400));
+        long t12 = r.firstReach(7_000, 12_000_000);
+        // 天花板到期后从 1M 每秒 +15%，约 18 秒到 12M（a8fec96 的 15 秒天花板要到 37s，c7a0be5 之前要到 88s）
+        assertTrue("天花板到期后应较快回到 12M：" + r.changes(), t12 > 0 && t12 <= 11_000 + 18_000);
+    }
+
+    // ---------------- 第十二轮（Fable 第四次复检） ----------------
+
+    /**
+     * L1：low_latency 骤降不落在报告时刻时（错开 0/20/40/60/80ms），a8fec96 比第九轮多 1–3 次拥塞。
+     * 每行：内容 M、容量 M，然后是第九轮（f731570）在 5 个时刻的 {拥塞次数, 画面停住 ms}（CcSim 实测）。
+     */
+    static final double[][] LL_DROPS = {
+            {6, 4, 2, 900, 2, 900, 2, 900, 2, 800, 2, 800},
+            {4, 3, 2, 1000, 2, 1000, 2, 1000, 2, 900, 2, 1100},
+            {10, 6, 2, 900, 2, 800, 2, 800, 2, 800, 2, 800},
+            {3, 2.5, 5, 2500, 5, 2400, 5, 2400, 5, 2300, 5, 2500},
+    };
+
+    @Test
+    public void lowLatencyDropAtAnyPhaseNoWorseThanRound9() {
+        StringBuilder bad = new StringBuilder();
+        for (double[] row : LL_DROPS) {
+            for (int i = 0; i < 5; i++) {
+                long offset = i * 20L;
+                Result r = simulate(Protocol.MODE_LOW_LATENCY, row[0] * 1e6, row[1] * 1e6, 5_000 + offset, 35_000,
+                        45_000);
+                long r9Congestions = (long) row[2 + i * 2];
+                long r9Frozen = (long) row[3 + i * 2];
+                if (r.congestions > r9Congestions || r.frozenMs > r9Frozen || r.droppedAudio > 0) {
+                    bad.append("\n内容 ").append(row[0]).append("M→容量 ").append(row[1]).append("M 错开 ")
+                            .append(offset).append("ms：").append(r).append("（第九轮 ").append(r9Congestions)
+                            .append(" 次 / ").append(r9Frozen).append("ms）");
+                }
+            }
+        }
+        assertEquals("low_latency 比第九轮差：" + bad, "", bad.toString());
+    }
+
+    @Test
+    public void qualityDropAtAnyPhaseStillNoStall() {
+        // 四个 quality 骤降场景错开骤降时刻也不停发
+        double[][] cases = {{8, 5}, {4, 3}, {2, 3}, {16, 8}};
+        for (double[] c : cases) {
+            for (long offset = 0; offset < 100; offset += 20) {
+                Result r = simulate(Protocol.MODE_QUALITY, c[0] * 1e6, c[1] * 1e6, 5_000 + offset, 40_000, 50_000);
+                String msg = "内容 " + c[0] + "M→容量 " + c[1] + "M 错开 " + offset + "ms：" + r;
+                assertEquals(msg, 0, r.droppedVideoFrames);
+                assertEquals(msg, 0, r.droppedAudio);
+                assertTrue(msg, r.maxDelayMs <= QUALITY_MAX_DELAY_MS);
+            }
+        }
+    }
+
+    @Test
+    public void fastRecoveryTargetExpiresAfterLongStaticPeriod() {
+        // L2：可信下调记下的快速回升目标有效期约 60 秒。内容 16M、容量 8M 持续 3 秒（下调到约 5.7M），
+        // 9s 起画面静止 81 秒（应用受限不上调），90s 画面再动：不应再按每秒 +15% 冲向很久以前的码率
+        Result r = simulate(Protocol.MODE_QUALITY, ms -> ms < 9_000 || ms >= 90_000 ? 16e6 : 0.3e6, 8e6, 5_000,
+                8_000, 110_000);
+        int cut = r.bitrateAt(8_900);
+        assertTrue("应先可信下调：" + r.changes(), cut < 8_000_000);
+        assertEquals("静止期间不上调：" + r.changes(), cut, r.bitrateAt(89_900));
+        // 慢速回升：每 2 秒 +5%，10 秒约 +28%；快速回升 10 秒会到下调前码率的 80%（14.4M）
+        assertTrue("过期后应只慢速回升：" + r.changes(), r.bitrateAt(100_000) <= cut * 1.35);
+    }
+
+    @Test
+    public void fastRecoveryTargetStillUsedWithinValidity() {
+        // 对照：静止 30 秒后画面再动（有效期内），仍快速回升
+        Result r = simulate(Protocol.MODE_QUALITY, ms -> ms < 9_000 || ms >= 40_000 ? 16e6 : 0.3e6, 8e6, 5_000,
+                8_000, 60_000);
+        int cut = r.bitrateAt(8_900);
+        assertTrue("有效期内应快速回升：" + r.changes(), r.bitrateAt(50_000) >= 12_000_000 && cut < 8_000_000);
+    }
+
+    @Test
+    public void risingCeilingLastsFiveSeconds() {
+        // 第三节：由"积压持续上涨"估出的容量天花板只压 5 秒。静止时链路降到 1.5M 持续 1 秒（5.5s 砍到 1M），
+        // 6s 画面就开始动（链路已恢复）：天花板 10.5s 左右到期，之后每秒 +15%（15 秒天花板时要停在 1M 到 20.5s）
+        Result r = simulate(Protocol.MODE_QUALITY, STATIC_CONTENT, 1.5e6, 5_000, 6_000, 60_000, 6_000, 18e6);
+        assertEquals("应按测得的容量砍到 1M：" + r.changes(), CongestionController.MIN_BPS, r.bitrateAt(6_000));
+        assertTrue("天花板 5 秒后应开始回升：" + r.changes(), r.bitrateAt(13_000) > CongestionController.MIN_BPS);
+        long t12 = r.firstReach(6_000, 12_000_000);
+        assertTrue("回到 12M 太慢：" + r.changes(), t12 > 0 && t12 <= 6_000 + 25_000);
+        assertEquals(r.toString(), 0, r.droppedVideoFrames);
     }
 }

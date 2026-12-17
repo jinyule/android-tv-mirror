@@ -185,4 +185,24 @@ public class CongestionAppLimitedTest {
         l.run(8_000);
         assertEquals("待恢复值过期后不应一步恢复: " + l.rec.history, cut, l.cc.bitrate());
     }
+
+    @Test
+    public void otherCeilingsStillLastFifteenSeconds() {
+        // 第十二轮只缩短"积压持续上涨"估出的天花板；对端时断时续时由"链路全程忙"区间估出的天花板仍压 15 秒
+        Link l = new Link(Protocol.MODE_QUALITY);
+        l.sendBps = 20_000_000;
+        l.run(2_000);
+        l.runIntermittent(2_000, 0, 6_000_000);
+        l.readBps = 44_000_000;
+        l.run(1_000);
+        int cut = l.cc.bitrate();
+        assertTrue("应该下调: " + l.rec.history, cut < Q_DEFAULT);
+        int changes = l.rec.history.size();
+        // 最后一次下调在 2 秒内；再过 11 秒仍在 15 秒天花板内（5 秒的话早已到期、平稳 4 秒后就会回升）
+        l.run(11_000);
+        assertEquals("15 秒天花板内不应回升: " + l.rec.history, cut, l.cc.bitrate());
+        assertEquals(changes, l.rec.history.size());
+        l.run(10_000);
+        assertTrue("天花板到期后应回升: " + l.rec.history, l.cc.bitrate() > cut);
+    }
 }
