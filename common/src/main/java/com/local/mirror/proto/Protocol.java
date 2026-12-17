@@ -71,6 +71,7 @@ public final class Protocol {
     // HELLO_ACK accepted=0 的 reason，以及 R 发出的 BYE reason（见 DESIGN 第 4、5 节）
     public static final String REASON_NEED_CONFIRM = "need_confirm"; // 电视正在投另一台手机，等电视上按确认键；S 稍后重试
     public static final String REASON_DENIED = "denied";             // 电视上按了返回键拒绝；S 结束
+    public static final String REASON_BUSY = "busy";                 // 电视正在为另一台手机显示确认提示；S 稍后重试
     public static final String BYE_REPLACED = "replaced";            // 被另一台手机接管；S 结束、不重连
     public static final String BYE_USER = "user";                    // 电视上按返回键断开
     public static final String BYE_TV_EXIT = "tv_exit";              // 电视离开播放页（主页键等）
