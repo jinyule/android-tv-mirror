@@ -156,4 +156,9 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     @Override
     public void onViewConfirmed(String fit) {
     }
+
+    @Override
+    public void onTakeoverPrompt(String name) {
+        // 提示由播放页显示
+    }
 }

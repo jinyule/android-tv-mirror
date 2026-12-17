@@ -29,6 +29,8 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     private SurfaceView surfaceView;
     private TextView overlay;
     private TextView toast;
+    /** 换手机确认提示（另一台手机请求投屏时显示）。 */
+    private TextView prompt;
     private boolean overlayOn;
     private int videoW;
     private int videoH;
@@ -47,6 +49,18 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         @Override
         public void run() {
             toast.setVisibility(View.GONE);
+        }
+    };
+
+    /** 提示显示期间每 0.5 秒检查一次：手机停止请求 5 秒后自动消失。 */
+    private final Runnable promptChecker = new Runnable() {
+        @Override
+        public void run() {
+            if (MirrorHub.takeoverPromptVisible()) {
+                handler.postDelayed(this, 500);
+            } else {
+                prompt.setVisibility(View.GONE);
+            }
         }
     };
 
@@ -89,6 +103,16 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         tlp.setMargins(0, 0, 0, dp(40));
         root.addView(toast, tlp);
 
+        prompt = new TextView(this);
+        prompt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
+        prompt.setTextColor(Color.WHITE);
+        prompt.setBackgroundColor(0xE0202020);
+        prompt.setPadding(dp(32), dp(20), dp(32), dp(20));
+        prompt.setGravity(Gravity.CENTER);
+        prompt.setVisibility(View.GONE);
+        root.addView(prompt, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+
         root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override
             public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
@@ -115,6 +139,9 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         shownMode = s.mode();
         onVideoSize(s.stats.videoWidth, s.stats.videoHeight);
         if (overlayOn) handler.post(overlayUpdater);
+        // R2：不在前台时发生了退回，换 SurfaceView 的通知没收到，回来补做
+        if (MirrorHub.takeRecreatePending()) recreateSurfaceView();
+        if (MirrorHub.takeoverPromptVisible()) showPrompt();
     }
 
     @Override
@@ -122,6 +149,27 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         super.onPause();
         MirrorHub.removeListener(this);
         handler.removeCallbacks(overlayUpdater);
+        handler.removeCallbacks(promptChecker);
+    }
+
+    /**
+     * 离开播放页就结束投屏（DESIGN 第 7 节，用户决定）：主页键、切信号源、打开别的应用等让播放页 onStop 时，
+     * 按返回键的方式断开（BYE reason=tv_exit）。Activity 重建、自己回等待页、酷开屏保盖上来时不断开。
+     */
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (leaving || isChangingConfigurations()) return;
+        if (MirrorHub.current() == null) return;
+        String saver = ScreenSaverCheck.foregroundScreenSaver(this);
+        if (saver != null) {
+            Log.i(TAG, "播放页被屏保（" + saver + "）盖住，不断开投屏");
+            return;
+        }
+        Log.i(TAG, "离开播放页：结束投屏");
+        MirrorHub.disconnectCurrent(Protocol.BYE_TV_EXIT);
+        leaving = true;
+        finish();
     }
 
     @Override
@@ -174,9 +222,27 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
 
     // ---------------- 按键 ----------------
 
+    /**
+     * 遥控器按键。返回键在这里处理（断开投屏并回等待页），所以不走预测性返回：
+     * 电视（API 21）没有返回手势，lint 的 GestureBackNavigation 不适用。
+     */
+    @android.annotation.SuppressLint("GestureBackNavigation")
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         Session s = MirrorHub.current();
+        // 换手机确认提示显示期间，确认键和返回键只作用于提示
+        if (event.getRepeatCount() == 0 && MirrorHub.takeoverPromptVisible()) {
+            if (isConfirmKey(keyCode) && MirrorHub.approveTakeover()) {
+                hidePrompt();
+                showToast("已允许切换，等待新手机连上…");
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_BACK && MirrorHub.denyTakeover()) {
+                hidePrompt();
+                showToast("已拒绝这次投屏请求");
+                return true;
+            }
+        }
         switch (keyCode) {
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
@@ -201,13 +267,35 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
             case KeyEvent.KEYCODE_BACK:
                 if (event.getRepeatCount() == 0) {
                     Log.i(TAG, "返回键：断开连接");
-                    MirrorHub.disconnectCurrent("user_exit");
+                    MirrorHub.disconnectCurrent(Protocol.BYE_USER);
                     goWaiting();
                 }
                 return true;
             default:
                 return super.onKeyDown(keyCode, event);
         }
+    }
+
+    private static boolean isConfirmKey(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER
+                || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER;
+    }
+
+    private void showPrompt() {
+        prompt.setText("「" + MirrorHub.takeoverPromptName() + "」请求投屏\n按确认键切换，按返回键拒绝");
+        prompt.setVisibility(View.VISIBLE);
+        handler.removeCallbacks(promptChecker);
+        handler.postDelayed(promptChecker, 500);
+    }
+
+    private void hidePrompt() {
+        handler.removeCallbacks(promptChecker);
+        prompt.setVisibility(View.GONE);
+    }
+
+    @Override
+    public void onTakeoverPrompt(String name) {
+        showPrompt();
     }
 
     private void toggleOverlay() {
@@ -306,6 +394,10 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     /** 视频管线换了（视频层退回 MediaCodec）：换一个新的 SurfaceView，不复用可能还被 MediaPlayer 占着的旧 Surface。 */
     @Override
     public void onRecreateSurface() {
+        if (MirrorHub.takeRecreatePending()) recreateSurfaceView();
+    }
+
+    private void recreateSurfaceView() {
         Log.i(TAG, "重建 SurfaceView");
         SurfaceView old = surfaceView;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) old.getLayoutParams();

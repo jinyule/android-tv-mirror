@@ -54,6 +54,10 @@ public final class Main {
     double idleStill = 0;
     int idleFps = 10;
     boolean idealPts;
+    /** --ideal-pts / --real-pts 显式指定；null = 按帧率默认（≥50fps 用理想节拍）。 */
+    Boolean idealPtsOpt;
+    /** HELLO 里的设备标识（--id）；不给时不带 id，电视按"不同设备"处理。 */
+    String deviceId;
     /** quality 模式用的码流（模拟手机端模式切换时按新模式的能力框重建编码器）。 */
     String qualityFile;
     /** 收到 CAPS 后改推的码流（模拟手机端退回 30fps 重建编码器）。 */
@@ -124,7 +128,9 @@ public final class Main {
                 "  --quiet               不打印每秒统计，只打印汇总",
                 "  --idle-cycle A,B      模拟手机画面间歇静止：按 --fps 推 A 秒，再按 --idle-fps 推 B 秒，循环",
                 "  --idle-fps N          静止阶段的帧率，默认 10（模拟发送端 REPEAT_PREVIOUS_FRAME_AFTER=100ms）",
-                "  --ideal-pts           视频 pts 用理想节拍（起点 + n × 帧间隔）而不是实际发送时刻",
+                "  --ideal-pts           视频 pts 用理想节拍（起点 + n × 帧间隔）；≥50fps 时默认就是这样",
+                "  --real-pts            视频 pts 用实际发送时刻（Mac 的 sleep 精度会让 60fps 的间隔在 11–23ms 抖动）",
+                "  --id ID               HELLO 里的设备标识（模拟手机的持久随机 id）；不给时电视按\"不同设备\"处理",
                 "  --quality-file PATH   quality 模式推这个码流（模式切换时先回 MODE，再发新的 VIDEO_FORMAT + 关键帧）",
                 "  --caps-file PATH      收到电视的 CAPS（如退回 MediaCodec）后改推这个码流，帧率按文件名",
                 "  --pure-tone           音频为持续的 440Hz 纯音（默认每秒开头有 100ms 880Hz 嘀声）",
@@ -155,7 +161,9 @@ public final class Main {
                         break;
                     }
                     case "--idle-fps": idleFps = Integer.parseInt(a[++i]); break;
-                    case "--ideal-pts": idealPts = true; break;
+                    case "--ideal-pts": idealPtsOpt = Boolean.TRUE; break;
+                    case "--real-pts": idealPtsOpt = Boolean.FALSE; break;
+                    case "--id": deviceId = a[++i]; break;
                     case "--quality-file": qualityFile = a[++i]; break;
                     case "--caps-file": capsFile = a[++i]; break;
                     case "--pure-tone": pureTone = true; break;
@@ -230,16 +238,18 @@ public final class Main {
 
     // ---------------- 推流 ----------------
 
-    private int run() throws Exception {
-        H264File f1 = H264File.load(Paths.get(file));
-        H264File f2 = file2 != null ? H264File.load(Paths.get(file2)) : null;
-        if (fps <= 0) fps = fpsFromName(file);
-        baseFps = fps;
-        if (qualityFile != null) qualityH264 = H264File.load(Paths.get(qualityFile));
-        if (capsFile != null) capsH264 = H264File.load(Paths.get(capsFile));
-        describe(f1);
-        if (f2 != null) describe(f2);
+    /** 能力字段按 DESIGN 的三级回退读：maxFps.&lt;mode&gt; → maxFps → 默认 30。 */
+    static int capFps(KeyValues kv, String mode) {
+        return kv.getInt("maxFps." + mode, kv.getInt("maxFps", 30));
+    }
 
+    /** maxSize.&lt;mode&gt; → maxSize → 默认 1920x1080。 */
+    static String capSize(KeyValues kv, String mode) {
+        return kv.get("maxSize." + mode, kv.get("maxSize", "1920x1080"));
+    }
+
+    /** 连接、交换前导、发 HELLO，返回 HELLO_ACK 的内容（socket/reader/writer 留在字段里）。 */
+    private KeyValues connectAndHello() throws IOException {
         socket = new Socket();
         socket.setTcpNoDelay(true);
         socket.connect(new InetSocketAddress(host, port), 5000);
@@ -248,9 +258,11 @@ public final class Main {
         writer.writePreamble();
         reader.readPreamble();
         currentMode = mode;
-        writer.write(Message.kv(Protocol.HELLO, new KeyValues()
+        KeyValues hello = new KeyValues()
                 .put("proto", Protocol.VERSION).put("name", name).put("model", "Mac-testsender")
-                .put("sdk", 0).put("mode", mode).put("fit", currentFit)));
+                .put("sdk", 0).put("mode", mode).put("fit", currentFit);
+        if (deviceId != null) hello.put("id", deviceId);
+        writer.write(Message.kv(Protocol.HELLO, hello));
         socket.setSoTimeout(5000);
         Message ack;
         do {
@@ -259,14 +271,42 @@ public final class Main {
         } while (ack.type != Protocol.HELLO_ACK);
         KeyValues ak = ack.kv();
         log("HELLO_ACK " + ak);
-        log("电视能力：maxFps=" + ak.get("maxFps", "(缺省，按 30)") + " maxSize=" + ak.get("maxSize", "(缺省，按 1920x1080)")
-                + " maxBitrate=" + ak.get("maxBitrate", "-"));
-        int maxFps = ak.getInt("maxFps", 30);
-        if (fps > maxFps) log("警告：推流帧率 " + fps + " 超过电视 maxFps=" + maxFps + "（testsender 仍按 --fps 推，用于压力测试）");
-        if (ak.getInt("accepted", 0) != 1) {
-            log("电视拒绝连接：" + ak.get("reason", ""));
+        return ak;
+    }
+
+    private int run() throws Exception {
+        H264File f1 = H264File.load(Paths.get(file));
+        H264File f2 = file2 != null ? H264File.load(Paths.get(file2)) : null;
+        if (fps <= 0) fps = fpsFromName(file);
+        baseFps = fps;
+        // 真手机的 FramePacer 保证帧间隔 ≥15.3ms；Mac 上按发送时刻打 pts 会抖到 11–23ms，测电视端节拍会偏悲观
+        idealPts = idealPtsOpt != null ? idealPtsOpt : fps >= 50;
+        log("视频 pts：" + (idealPts ? "理想节拍" : "实际发送时刻") + (idealPtsOpt == null ? "（按 " + fps + "fps 默认）" : ""));
+        if (qualityFile != null) qualityH264 = H264File.load(Paths.get(qualityFile));
+        if (capsFile != null) capsH264 = H264File.load(Paths.get(capsFile));
+        describe(f1);
+        if (f2 != null) describe(f2);
+
+        // 电视正在投另一台手机时回 need_confirm：像手机一样每秒重试，最多 120 秒（DESIGN 第 4 节）
+        long waitUntil = System.currentTimeMillis() + 120000;
+        KeyValues ak;
+        while (true) {
+            ak = connectAndHello();
+            if (ak.getInt("accepted", 0) == 1) break;
+            String reason = ak.get("reason", "");
+            socket.close();
+            if (Protocol.REASON_NEED_CONFIRM.equals(reason) && System.currentTimeMillis() < waitUntil) {
+                log("电视正在投另一台手机，请在电视上按确认键允许切换；1 秒后重试");
+                Thread.sleep(1000);
+                continue;
+            }
+            log(Protocol.REASON_DENIED.equals(reason) ? "电视端拒绝了这次投屏" : "电视拒绝连接：" + reason);
             return 1;
         }
+        log("电视能力（" + mode + "）：maxFps=" + capFps(ak, mode) + " maxSize=" + capSize(ak, mode)
+                + " maxBitrate=" + ak.get("maxBitrate", "-"));
+        int maxFps = capFps(ak, mode);
+        if (fps > maxFps) log("警告：推流帧率 " + fps + " 超过电视 maxFps=" + maxFps + "（testsender 仍按 --fps 推，用于压力测试）");
         socket.setSoTimeout(0);
 
         Thread rt = new Thread(this::readLoop, "reader");
@@ -485,7 +525,8 @@ public final class Main {
                         break;
                     }
                     case Protocol.CAPS:
-                        log("收到 CAPS：" + m.kv() + (capsFile != null ? "，改推 " + capsFile : ""));
+                        log("收到 CAPS：" + m.kv() + "；当前模式能力 maxFps=" + capFps(m.kv(), currentMode)
+                                + " maxSize=" + capSize(m.kv(), currentMode) + (capsFile != null ? "，改推 " + capsFile : ""));
                         capsReceived = true;
                         break;
                     case Protocol.KEYFRAME_REQUEST:

@@ -79,11 +79,15 @@ $TS --host 192.168.1.11 --file build/teststreams/port_486x1080_30fps.h264 --idle
 | `--quiet` | 只打印汇总 |
 | `--idle-cycle A,B` | 模拟手机画面间歇静止：按 `--fps` 推 A 秒，再按 `--idle-fps` 推 B 秒，循环 |
 | `--idle-fps N` | 静止阶段帧率，默认 10（相当于发送端 `KEY_REPEAT_PREVIOUS_FRAME_AFTER=100ms`） |
-| `--ideal-pts` | 视频 pts 用理想节拍（起点 + n × 帧间隔），不用实际发送时刻 |
+| `--ideal-pts` / `--real-pts` | 视频 pts 用理想节拍（起点 + n × 帧间隔）/ 用实际发送时刻。**≥50fps 时默认理想节拍**：Mac 的 sleep 精度让 60fps 的发送间隔在 11–23ms 抖动，而真手机的 FramePacer 保证 ≥15.3ms，用发送时刻测电视端节拍会偏悲观 |
+| `--id ID` | HELLO 里的设备标识（模拟手机的持久随机 id）。不给时电视按"不同设备"处理：电视正在投别的设备时要在电视上确认 |
 | `--quality-file PATH` | quality 模式推这个码流（模式切换时回 MODE，再发新的 VIDEO_FORMAT + 关键帧），用来测切模式时换分辨率；帧率从文件名推断 |
 | `--caps-file PATH` | 收到电视的 CAPS 后改推这个码流（模拟手机按新能力重建编码器，例如视频层退回 MediaCodec 后改 30fps） |
 | `--pure-tone` | 音频只发 440Hz 正弦，不加每秒的 1kHz 嘀声，便于在电视端录下的 PCM 里找毛刺 |
 | `--audio-ppm N` | 音频按 (1 + N/10⁶) 的速率生成，模拟发送端时钟比电视快/慢，用来测采样级漂移校正 |
+
+电视能力按 DESIGN 的三级回退读取：`maxFps.<mode>` → `maxFps` → 30（`maxSize` 同理，默认 1920x1080）。
+电视回 `HELLO_ACK accepted=0 reason=need_confirm`（正在投另一台手机）时，像手机一样每秒重试，最多 120 秒；`denied` 直接退出。
 
 收到电视的 `VIEW` 请求（遥控器左右键）时打印并原样回发确认；HELLO 里带 `fit=contain`。
 

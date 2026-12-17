@@ -9,6 +9,7 @@ import android.os.IBinder;
 import android.util.Log;
 
 import com.local.mirror.proto.Discovery;
+import com.local.mirror.proto.MessageReader;
 import com.local.mirror.proto.Protocol;
 
 import java.io.IOException;
@@ -17,6 +18,7 @@ import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.concurrent.Semaphore;
 
 /**
  * 常驻前台服务：监听 TCP 27183（连接）和 UDP 27183（发现应答）。
@@ -53,6 +55,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
     @Override
     public void onCreate() {
         super.onCreate();
+        MirrorHub.setFilesDir(getFilesDir());
         deviceName = DeviceInfo.deviceName(this);
         screen = DeviceInfo.screen(this);
         decoders = DeviceInfo.decoders();
@@ -124,10 +127,15 @@ public class MirrorService extends Service implements MirrorHub.Listener {
 
     // ---------------- TCP ----------------
 
+    /** 同时在握手的连接最多这么多个，超出直接关（DESIGN 第 7 节"27183 端口的防护"）。 */
+    static final int MAX_HANDSHAKES = 4;
+    private final Semaphore handshakeSlots = new Semaphore(MAX_HANDSHAKES);
+
     private void tcpLoop() {
         while (running) {
+            ServerSocket ss = null;
             try {
-                ServerSocket ss = new ServerSocket();
+                ss = new ServerSocket();
                 ss.setReuseAddress(true);
                 ss.setReceiveBufferSize(512 * 1024);
                 ss.bind(new InetSocketAddress(Protocol.DEFAULT_PORT));
@@ -138,6 +146,12 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 MirrorHub.notifyChanged();
                 while (running) {
                     final Socket s = ss.accept();
+                    if (!handshakeSlots.tryAcquire()) {
+                        Log.w(TAG, "同时握手的连接已有 " + MAX_HANDSHAKES + " 个，拒绝来自 "
+                                + s.getInetAddress().getHostAddress() + " 的新连接");
+                        closeQuietly(s);
+                        continue;
+                    }
                     new Thread(new Runnable() {
                         @Override
                         public void run() {
@@ -151,28 +165,60 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 listenError = "监听失败：" + e.getMessage();
                 Log.e(TAG, "TCP 监听出错，2 秒后重试", e);
                 MirrorHub.notifyChanged();
-                closeQuietly(serverSocket);
+                // 关本次新建的 ss（bind 失败时它还没赋给 serverSocket，以前会泄漏）
+                closeQuietly(ss);
+                if (serverSocket == ss) serverSocket = null;
                 sleepQuietly(2000);
             }
         }
         listening = false;
     }
 
+    /**
+     * 握手线程：读 HELLO，按"换手机要在电视上确认"决定接受/要确认/拒绝（{@link MirrorHub#admit}），接受则接管当前会话。
+     * 任何异常（含 OutOfMemoryError）都只关这一条连接，不能让进程崩溃。
+     */
     private void handleConnection(Socket s) {
-        Session session = new Session(s);
-        Log.i(TAG, "新连接 #" + session.id + " 来自 " + session.remote());
+        Session session = null;
+        boolean admitted = false;
         try {
-            session.handshake(deviceName, screen, decoders, MAX_BITRATE);
-        } catch (IOException e) {
-            Log.w(TAG, "#" + session.id + " 握手失败：" + e);
-            try {
-                s.close();
-            } catch (IOException ignored) {
+            session = new Session(s);
+            Log.i(TAG, "新连接 #" + session.id + " 来自 " + session.remote());
+            session.readHello();
+            if (session.proto() != Protocol.VERSION) {
+                session.rejectHello(deviceName, screen, decoders, MAX_BITRATE, "协议版本不支持: " + session.proto());
+                throw new MessageReader.ProtocolException("协议版本不符 " + session.proto());
             }
+            String refuse = MirrorHub.admit(session);
+            if (refuse != null) {
+                Log.i(TAG, "#" + session.id + " " + session.senderName + "（id=" + session.deviceId + "）暂不接受：" + refuse);
+                session.rejectHello(deviceName, screen, decoders, MAX_BITRATE, refuse);
+                closeQuietly(s);
+                return;
+            }
+            admitted = true;
+            session.acceptHello(deviceName, screen, decoders, MAX_BITRATE);
+        } catch (IOException e) {
+            failHandshake(session, s, admitted, e.toString());
             return;
+        } catch (RuntimeException e) {
+            Log.e(TAG, "握手线程异常", e);
+            failHandshake(session, s, admitted, e.toString());
+            return;
+        } catch (OutOfMemoryError e) {
+            failHandshake(session, s, admitted, "内存不足");
+            return;
+        } finally {
+            handshakeSlots.release();
         }
         Log.i(TAG, "#" + session.id + " 握手成功：" + session.senderName + " 模式=" + session.mode());
         MirrorHub.activate(session);
+    }
+
+    private static void failHandshake(Session session, Socket s, boolean admitted, String why) {
+        Log.w(TAG, (session == null ? "" : "#" + session.id + " ") + "握手失败：" + why);
+        if (admitted) MirrorHub.cancelAdmit(session);
+        closeQuietly(s);
     }
 
     // ---------------- UDP 发现 ----------------
@@ -226,7 +272,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
     public void onChanged() {
     }
 
-    private static void closeQuietly(ServerSocket s) {
+    private static void closeQuietly(java.io.Closeable s) {
         if (s == null) return;
         try {
             s.close();
@@ -248,5 +294,10 @@ public class MirrorService extends Service implements MirrorHub.Listener {
 
     @Override
     public void onViewConfirmed(String fit) {
+    }
+
+    @Override
+    public void onTakeoverPrompt(String name) {
+        // 提示由播放页显示
     }
 }

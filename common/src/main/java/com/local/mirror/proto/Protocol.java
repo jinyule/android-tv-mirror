@@ -15,6 +15,24 @@ public final class Protocol {
 
     public static final int HEADER_SIZE = 16;
     public static final int MAX_PAYLOAD = 16 * 1024 * 1024;
+    /** 按类型的负载上限（DESIGN 第 7 节"27183 端口的防护"）：控制类消息。 */
+    public static final int MAX_CONTROL_PAYLOAD = 64 * 1024;
+    /** AUDIO_DATA 的负载上限。 */
+    public static final int MAX_AUDIO_PAYLOAD = 256 * 1024;
+    /** 握手阶段（HELLO / HELLO_ACK）的负载上限。 */
+    public static final int MAX_HANDSHAKE_PAYLOAD = 4 * 1024;
+
+    /** 消息类型对应的负载上限：只有 VIDEO_DATA 可以到 {@link #MAX_PAYLOAD}，未知类型按控制消息算。 */
+    public static int maxPayload(int type) {
+        switch (type) {
+            case VIDEO_DATA:
+                return MAX_PAYLOAD;
+            case AUDIO_DATA:
+                return MAX_AUDIO_PAYLOAD;
+            default:
+                return MAX_CONTROL_PAYLOAD;
+        }
+    }
 
     public static final Charset UTF8 = Charset.forName("UTF-8");
 

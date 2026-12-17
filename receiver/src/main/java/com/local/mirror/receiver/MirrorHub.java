@@ -5,11 +5,14 @@ import android.os.Looper;
 import android.util.Log;
 import android.view.Surface;
 
+import com.local.mirror.proto.Protocol;
+
 import java.util.ArrayList;
 
 /**
  * 进程内的共享状态：当前连接、播放页的 Surface、界面监听者。
- * 同一时刻只服务一个手机：新连接握手成功后替换旧连接（旧连接发 BYE reason=replaced）。
+ * 同一时刻只服务一个手机：换手机要在电视上确认（{@link TakeoverPolicy}），被接受的新连接替换旧连接
+ * （旧连接发 BYE reason=replaced，等它的管线停完再启动新连接，避免两条管线同时绑同一个 Surface）。
  * 监听回调一律在主线程执行。
  */
 final class MirrorHub {
@@ -32,18 +35,37 @@ final class MirrorHub {
 
         /** 手机确认了画面填充方式（遥控器左右键请求的结果，或手机端主动修改）。 */
         void onViewConfirmed(String fit);
+
+        /** 另一台手机请求投屏，需要在电视上确认（name 为对方设备名）。 */
+        void onTakeoverPrompt(String name);
     }
+
+    /** 替换旧会话时最多等它的管线停多久。 */
+    static final long REPLACE_WAIT_MS = 2000;
 
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static final ArrayList<Listener> listeners = new ArrayList<Listener>();
     private static Session current;
     private static Surface surface;
+    private static final TakeoverPolicy takeover = new TakeoverPolicy();
+    /** 需要换 SurfaceView 的会话（播放页不在前台时先记下，回到前台再做）。 */
+    private static Session recreatePending;
     private static volatile String lastEndReason = "";
+    private static volatile java.io.File filesDir;
 
     private MirrorHub() {}
 
     static synchronized Session current() {
         return current;
+    }
+
+    /** 应用的 files/ 目录（服务创建时设置），调试录制等用。 */
+    static void setFilesDir(java.io.File dir) {
+        filesDir = dir;
+    }
+
+    static java.io.File filesDir() {
+        return filesDir;
     }
 
     static String lastEndReason() {
@@ -59,17 +81,68 @@ final class MirrorHub {
         listeners.remove(l);
     }
 
-    /** 握手成功的新连接成为当前连接，旧连接被替换。 */
-    static void activate(final Session s) {
-        Session old;
+    /**
+     * 读完 HELLO 后判定是否接受（握手线程调用）。接受时立即占住"当前连接"（防止两个新连接同时被当成空闲接受），
+     * 返回 null；之后必须调 {@link #activate} 或 {@link #cancelAdmit}。不接受时返回 HELLO_ACK 的 reason。
+     */
+    static String admit(Session s) {
+        String refuse;
         synchronized (MirrorHub.class) {
-            old = current;
-            current = s;
-            s.start(surface);
+            Session cur = current;
+            String curId = cur == null || cur.isClosed() ? null : cur.deviceId;
+            refuse = takeover.decide(s.deviceId, s.senderName, s.remoteIp(), curId, Protocol.nowUs());
+            if (refuse == null) {
+                s.replacing = cur;
+                current = s;
+            }
         }
+        if (Protocol.REASON_NEED_CONFIRM.equals(refuse)) {
+            final String name = takeover.promptName();
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    for (Listener l : new ArrayList<Listener>(listeners)) l.onTakeoverPrompt(name);
+                }
+            });
+        }
+        return refuse;
+    }
+
+    /** admit 之后 HELLO_ACK 没发出去：把"当前连接"还给旧会话。 */
+    static void cancelAdmit(Session s) {
+        Session back;
+        synchronized (MirrorHub.class) {
+            if (current != s) return;
+            back = s.replacing;
+            s.replacing = null;
+            current = back;
+        }
+        if (back != null && back.isClosed()) {
+            // 旧会话在这期间自己结束了，它的结束通知因为不是当前连接被忽略了，这里补上
+            onSessionEnded(back, back.closeReason());
+        }
+    }
+
+    /**
+     * admit 接受并发出 HELLO_ACK 之后（握手线程调用）：关掉被替换的旧会话并等它的管线停完（最多
+     * {@link #REPLACE_WAIT_MS}），再用当前 Surface 启动新会话。
+     */
+    static void activate(final Session s) {
+        Session old = s.replacing;
+        s.replacing = null;
         if (old != null) {
             Log.i(TAG, "新连接 #" + s.id + " 替换旧连接 #" + old.id);
-            old.close("replaced", true);
+            old.close(Protocol.BYE_REPLACED, true);
+            if (!old.awaitStopped(REPLACE_WAIT_MS)) {
+                Log.w(TAG, "旧连接 #" + old.id + " 的管线 " + REPLACE_WAIT_MS + "ms 内没停完，继续启动新连接");
+            }
+        }
+        synchronized (MirrorHub.class) {
+            if (current != s) {
+                Log.i(TAG, "新连接 #" + s.id + " 在启动前已被替换或断开");
+                return;
+            }
+            if (!s.start(surface)) return;
         }
         main.post(new Runnable() {
             @Override
@@ -77,6 +150,29 @@ final class MirrorHub {
                 for (Listener l : new ArrayList<Listener>(listeners)) l.onSessionStarted(s);
             }
         });
+    }
+
+    /** 换手机的确认提示是否在显示。 */
+    static boolean takeoverPromptVisible() {
+        return takeover.promptVisible(Protocol.nowUs());
+    }
+
+    static String takeoverPromptName() {
+        return takeover.promptName();
+    }
+
+    /** 确认键：批准提示里的手机 60 秒。没有提示时返回 false。 */
+    static boolean approveTakeover() {
+        boolean ok = takeover.approve(Protocol.nowUs());
+        if (ok) Log.i(TAG, "电视上批准了换手机");
+        return ok;
+    }
+
+    /** 返回键：拒绝提示里的手机 60 秒。没有提示时返回 false。 */
+    static boolean denyTakeover() {
+        boolean ok = takeover.deny(Protocol.nowUs());
+        if (ok) Log.i(TAG, "电视上拒绝了换手机");
+        return ok;
     }
 
     static void onSessionEnded(final Session s, final String reason) {
@@ -93,7 +189,7 @@ final class MirrorHub {
         });
     }
 
-    /** 用户按返回：断开当前连接。 */
+    /** 用户按返回（BYE reason=user）或离开播放页（reason=tv_exit）：断开当前连接。 */
     static void disconnectCurrent(String reason) {
         Session s = current();
         if (s != null) s.close(reason, true);
@@ -144,7 +240,15 @@ final class MirrorHub {
         });
     }
 
+    /**
+     * 视频管线换了（视频层退回 MediaCodec），播放页需要换一个新的 SurfaceView。
+     * 先记成待办：播放页不在前台（已 pause、没在监听）时，回到前台再做（{@link #takeRecreatePending}）。
+     */
     static void recreateSurface(final Session s) {
+        synchronized (MirrorHub.class) {
+            if (current != s) return;
+            recreatePending = s;
+        }
         main.post(new Runnable() {
             @Override
             public void run() {
@@ -152,6 +256,13 @@ final class MirrorHub {
                 for (Listener l : new ArrayList<Listener>(listeners)) l.onRecreateSurface();
             }
         });
+    }
+
+    /** 播放页取走"换 SurfaceView"的待办：当前会话有待办时返回 true 并清掉。 */
+    static synchronized boolean takeRecreatePending() {
+        boolean pending = recreatePending != null && recreatePending == current;
+        recreatePending = null;
+        return pending;
     }
 
     static void notifyChanged() {

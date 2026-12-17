@@ -18,8 +18,14 @@ android {
         sourceCompatibility = JavaVersion.VERSION_1_8
         targetCompatibility = JavaVersion.VERSION_1_8
     }
+
+    testOptions {
+        // JVM 单测只测纯逻辑；android.util.Log 等桩方法返回默认值，不抛 "Method ... not mocked"
+        unitTests.returnDefaultValues = true
+    }
 }
 
 dependencies {
     implementation project(':common')
+    testImplementation 'junit:junit:4.13.2'
 }
