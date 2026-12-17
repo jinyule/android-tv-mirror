@@ -10,7 +10,6 @@ import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
 import android.media.AudioTimestamp;
 import android.media.projection.MediaProjection;
-import android.util.Log;
 
 import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Protocol;

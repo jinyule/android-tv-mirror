@@ -5,7 +5,6 @@ import android.net.ConnectivityManager;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
-import android.util.Log;
 
 import com.local.mirror.proto.Discovery;
 import com.local.mirror.proto.KeyValues;

@@ -12,7 +12,6 @@ import android.opengl.GLES20;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
-import android.util.Log;
 import android.view.Surface;
 
 import java.nio.ByteBuffer;

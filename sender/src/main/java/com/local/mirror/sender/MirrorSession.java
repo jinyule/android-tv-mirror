@@ -7,7 +7,6 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.provider.Settings;
-import android.util.Log;
 
 import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Protocol;

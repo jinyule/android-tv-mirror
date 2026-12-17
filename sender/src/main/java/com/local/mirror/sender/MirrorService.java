@@ -12,7 +12,6 @@ import android.content.pm.ServiceInfo;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.os.IBinder;
-import android.util.Log;
 
 /**
  * 前台服务（mediaProjection 类型）：持有投屏会话，通知栏带"停止"按钮。
@@ -83,6 +82,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        FileLog.init(this);
         String action = intent == null ? null : intent.getAction();
         if (ACTION_STOP.equals(action)) {
             stop(this);

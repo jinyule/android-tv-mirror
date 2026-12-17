@@ -1,6 +1,5 @@
 package com.local.mirror.sender;
 
-import android.util.Log;
 
 import com.local.mirror.proto.ClockSync;
 import com.local.mirror.proto.KeyValues;
