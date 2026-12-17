@@ -137,8 +137,13 @@ final class Connection {
                 throw new RejectedException("协议版本不一致: " + kv.get("proto", "?"));
             }
             long maxBitrate = kv.getLong("maxBitrate", 0);
-            CongestionController cc = new CongestionController(actions, mode, maxBitrate, audioOn,
-                    w.bytesWritten(), Protocol.nowUs());
+            // 默认码率按电视端的编码上限换算（和 VideoPipeline.setLimits 用同一套缺省值）
+            int fps = Math.max(1, Math.min(VideoPipeline.MAX_FPS, kv.getInt("maxFps", VideoPipeline.DEFAULT_FPS)));
+            int[] box = MirrorSession.parseSize(kv.get("maxSize", ""));
+            CongestionController cc = new CongestionController(actions, mode, maxBitrate,
+                    CongestionController.defaultVideoBps(true, fps, box[0], box[1]),
+                    CongestionController.defaultVideoBps(false, fps, box[0], box[1]),
+                    audioOn, w.bytesWritten(), Protocol.nowUs());
             Connection c = new Connection(host, port, s, r, w, kv, cc, listener);
             c.start();
             return c;

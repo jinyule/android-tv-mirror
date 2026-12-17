@@ -30,6 +30,7 @@ final class CongestionController {
         void onEvent(String msg);
     }
 
+    /** 1920×1080 框、30fps 时两种模式的默认视频码率（DESIGN 第 7 节）；其他帧率/分辨率按 {@link #defaultVideoBps} 换算。 */
     static final int LOW_LATENCY_DEFAULT_BPS = 8_000_000;
     static final int QUALITY_DEFAULT_BPS = 12_000_000;
     static final int MIN_BPS = 1_000_000;
@@ -52,6 +53,8 @@ final class CongestionController {
     private final Actions actions;
     private String mode;
     private final long capBps;
+    private final int lowLatencyDefaultBps;
+    private final int qualityDefaultBps;
     private final boolean audioOn;
     private int bitrate;
 
@@ -97,7 +100,17 @@ final class CongestionController {
      */
     CongestionController(Actions actions, String mode, long maxBitrate, boolean audioOn, long initialSentBytes,
                          long nowUs) {
+        this(actions, mode, maxBitrate, LOW_LATENCY_DEFAULT_BPS, QUALITY_DEFAULT_BPS, audioOn, initialSentBytes, nowUs);
+    }
+
+    /**
+     * @param lowLatencyDefaultBps / qualityDefaultBps 两种模式的默认（最高）视频码率，见 {@link #defaultVideoBps}
+     */
+    CongestionController(Actions actions, String mode, long maxBitrate, int lowLatencyDefaultBps,
+                         int qualityDefaultBps, boolean audioOn, long initialSentBytes, long nowUs) {
         this.actions = actions;
+        this.lowLatencyDefaultBps = lowLatencyDefaultBps;
+        this.qualityDefaultBps = qualityDefaultBps;
         this.audioOn = audioOn;
         long cap = maxBitrate > 0 ? maxBitrate - (audioOn ? AUDIO_BPS : 0) : Long.MAX_VALUE;
         this.capBps = Math.max(MIN_BPS, cap);
@@ -130,8 +143,21 @@ final class CongestionController {
 
     /** 当前模式下的视频码率上限。 */
     synchronized int modeMaxBps() {
-        int def = isLowLatency() ? LOW_LATENCY_DEFAULT_BPS : QUALITY_DEFAULT_BPS;
+        int def = isLowLatency() ? lowLatencyDefaultBps : qualityDefaultBps;
         return (int) Math.max(MIN_BPS, Math.min(def, capBps));
+    }
+
+    /**
+     * 按电视端给的编码上限（maxFps、maxSize 框）换算默认视频码率：以 1920×1080@30 为基准（low_latency 8Mbps、
+     * quality 12Mbps），按"像素率的 0.6 次方"缩放，取 0.5Mbps 的整数倍。帧率翻倍时帧间相关性更强，
+     * 每帧需要的比特更少，所以不是线性放大。结果：1080p60 为 12 / 18Mbps，720p60 为 7.5 / 11Mbps，720p30 为 5 / 7.5Mbps。
+     * 总码率上限（maxBitrate）由构造函数里的 capBps 另外限制。
+     */
+    static int defaultVideoBps(boolean lowLatency, int fps, int boxLong, int boxShort) {
+        double ratio = (double) boxLong * boxShort / (1920.0 * 1080.0) * Math.max(1, fps) / 30.0;
+        double base = lowLatency ? LOW_LATENCY_DEFAULT_BPS : QUALITY_DEFAULT_BPS;
+        long bps = Math.round(base * Math.pow(ratio, 0.6) / 500_000.0) * 500_000L;
+        return (int) Math.max(MIN_BPS, Math.min(60_000_000L, bps));
     }
 
     private boolean isLowLatency() {

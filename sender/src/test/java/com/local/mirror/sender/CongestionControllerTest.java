@@ -261,6 +261,28 @@ public class CongestionControllerTest {
     }
 
     @Test
+    public void defaultBitrateScalesWithFpsAndSize() {
+        // 基准 1080 框 @30fps 不变
+        assertEquals(8_000_000, CongestionController.defaultVideoBps(true, 30, 1920, 1080));
+        assertEquals(12_000_000, CongestionController.defaultVideoBps(false, 30, 1920, 1080));
+        assertEquals(12_000_000, CongestionController.defaultVideoBps(true, 60, 1920, 1080));
+        assertEquals(18_000_000, CongestionController.defaultVideoBps(false, 60, 1920, 1080));
+        assertEquals(7_500_000, CongestionController.defaultVideoBps(true, 60, 1280, 720));
+        assertEquals(11_000_000, CongestionController.defaultVideoBps(false, 60, 1280, 720));
+        assertEquals(5_000_000, CongestionController.defaultVideoBps(true, 30, 1280, 720));
+        Recorder r = new Recorder();
+        CongestionController cc = new CongestionController(r, Protocol.MODE_LOW_LATENCY, 20_000_000,
+                12_000_000, 18_000_000, true, 0, 0);
+        assertEquals(12_000_000, cc.bitrate());
+        cc.setMode(Protocol.MODE_QUALITY, 0);
+        assertEquals(18_000_000, cc.bitrate());
+        // 18M + 音频超过 maxBitrate=19M 时按总码率上限截断
+        CongestionController capped = new CongestionController(r, Protocol.MODE_QUALITY, 19_000_000,
+                12_000_000, 18_000_000, true, 0, 0);
+        assertEquals(19_000_000 - CongestionController.AUDIO_BPS, capped.bitrate());
+    }
+
+    @Test
     public void audioDroppedOnlyWhenBacklogOverOneSecond() {
         Recorder r = new Recorder();
         CongestionController cc = new CongestionController(r, Protocol.MODE_LOW_LATENCY, 0, true, 0, 0);

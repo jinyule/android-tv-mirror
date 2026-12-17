@@ -13,6 +13,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.net.Socket;
 import java.util.Locale;
 import java.util.concurrent.Executors;
@@ -47,12 +48,17 @@ final class ReceiverSession implements Runnable {
     private int audioPeak;
     private long totalFrames, totalKeyFrames, totalAudioBlocks;
     private long lastVideoPts;
-    // 帧间隔（按 pts）：每秒最小/最大间隔、过近（< 0.6 个标称帧间隔）的帧数，用来检查恒定帧率和重复帧是否抢在真实帧前面
+    // 帧间隔（按 pts）：每秒最小/最大间隔、过近（< 0.9 个标称帧间隔，30fps 为 30ms、60fps 为 15ms）的帧数，
+    // 用来检查恒定帧率和重复帧是否抢在真实帧前面；另有整个连接的间隔分布，结束时打印
     private long secMinGapUs = Long.MAX_VALUE, secMaxGapUs;
     private int secCloseGaps;
     private long nominalGapUs = 33_333;
     private long secNonKeyBytes;
     private int secNonKeyFrames;
+    /** 整个连接的帧间隔分布，桶上界（ms，最后一个桶是 ≥70ms）。 */
+    private static final int[] GAP_BUCKETS_MS = {10, 15, 18, 25, 31, 35, 50, 70};
+    private final long[] gapHistogram = new long[GAP_BUCKETS_MS.length + 1];
+    private PrintStream frameLog;
     private long lastLatencyMs = -1;
     private KeyValues lastSenderStats;
     private String currentFormat = "-";
@@ -115,7 +121,20 @@ final class ReceiverSession implements Runnable {
             close();
             log("连接 #" + index + " 结束，共 " + totalFrames + " 帧（关键帧 " + totalKeyFrames + "），音频 "
                     + totalAudioBlocks + " 块，读取 " + in.bytesRead() + " 字节");
+            log("连接 #" + index + " 帧间隔分布（按 pts）：" + gapHistogramText());
         }
+    }
+
+    private synchronized String gapHistogramText() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < gapHistogram.length; i++) {
+            if (i > 0) sb.append("  ");
+            if (i == 0) sb.append("<").append(GAP_BUCKETS_MS[0]);
+            else if (i == GAP_BUCKETS_MS.length) sb.append("≥").append(GAP_BUCKETS_MS[i - 1]);
+            else sb.append(GAP_BUCKETS_MS[i - 1]).append("~").append(GAP_BUCKETS_MS[i]);
+            sb.append("ms:").append(gapHistogram[i]);
+        }
+        return sb.toString();
     }
 
     private void scheduleTimers() {
@@ -212,6 +231,14 @@ final class ReceiverSession implements Runnable {
         videoFile = new File(opt.outDir, String.format(Locale.ROOT, "conn%d-v%d-%dx%d.h264", index, videoFileSeq, w, h));
         videoOut = new BufferedOutputStream(new FileOutputStream(videoFile), 256 * 1024);
         log("视频写入 " + videoFile.getPath());
+        synchronized (this) {
+            if (frameLog == null) {
+                // 每帧一行：到达时刻(ms,本机单调钟) , pts(us,发送端) , 字节数 , 是否关键帧 , 采集→收齐延迟(ms，-1=时钟未同步)
+                File f = new File(opt.outDir, "conn" + index + "-frames.csv");
+                frameLog = new PrintStream(new BufferedOutputStream(new FileOutputStream(f), 64 * 1024), false, "UTF-8");
+                frameLog.println("arrival_ms,pts_us,bytes,key,latency_ms");
+            }
+        }
     }
 
     private void onVideoData(Message m, long now) throws IOException {
@@ -234,7 +261,10 @@ final class ReceiverSession implements Runnable {
                 long gap = m.ptsUs - lastVideoPts;
                 secMinGapUs = Math.min(secMinGapUs, gap);
                 secMaxGapUs = Math.max(secMaxGapUs, gap);
-                if (gap < nominalGapUs * 6 / 10) secCloseGaps++;
+                if (gap < nominalGapUs * 9 / 10) secCloseGaps++;
+                int b = 0;
+                while (b < GAP_BUCKETS_MS.length && gap >= GAP_BUCKETS_MS[b] * 1000L) b++;
+                gapHistogram[b]++;
             }
             if (!key) {
                 secNonKeyBytes += m.length;
@@ -242,12 +272,16 @@ final class ReceiverSession implements Runnable {
             }
             secVideoBytes += m.wireSize();
             lastVideoPts = m.ptsUs;
+            long lat = -1;
             if (clock.hasEstimate()) {
-                long lat = (now - clock.remoteToLocal(m.ptsUs)) / 1000;
+                lat = (now - clock.remoteToLocal(m.ptsUs)) / 1000;
                 lastLatencyMs = lat;
                 secLatencySum += lat;
                 secLatencyCount++;
                 secLatencyMax = Math.max(secLatencyMax, lat);
+            }
+            if (frameLog != null) {
+                frameLog.println(now / 1000 + "," + m.ptsUs + "," + m.length + "," + (key ? 1 : 0) + "," + lat);
             }
             if (key) {
                 totalKeyFrames++;
@@ -420,6 +454,7 @@ final class ReceiverSession implements Runnable {
             if (wav != null) wav.close();
         } catch (IOException ignored) {
         }
+        if (frameLog != null) frameLog.close();
     }
 
     private static void log(String s) {
