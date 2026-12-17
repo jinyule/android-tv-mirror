@@ -77,3 +77,17 @@ $TS --host 192.168.1.11 --file build/teststreams/land_1920x864_30fps.h264 \
 - 收到电视的 `MODE` 请求：作为模式权威端应用后回发 `MODE` 确认。
 - 每秒打印一行：发送帧率/码率，电视回报的延迟、新增显示帧、累计显示/丢帧、队列、在途字节（已发 − `RECV_REPORT.bytes`）。
 - 不做拥塞控制（它只是测试工具）。
+
+## macOS"本地网络"限制（No route to host）
+
+本机的 java/python 访问局域网会被 macOS 本地网络隐私限制拦下，报 `NoRouteToHostException: No route to host`
+（系统自带的 `/usr/bin/nc` 和已在运行的 adb server 不受影响）。根治办法是在"系统设置 → 隐私与安全性 → 本地网络"
+里给运行 testsender 的终端/IDE 打开权限；临时可用 `nc-relay.sh` 中转：
+
+```sh
+tools/testsender/nc-relay.sh 27190 192.168.1.11 &     # 127.0.0.1:27190 → 电视:27183，连接结束自动重听
+$TS --host 127.0.0.1 --port 27190 --file ...
+printf 'MIRROR_DISCOVER\nproto=1\n' | nc -u -w 2 192.168.1.11 27183   # 用 nc 做单播发现
+```
+
+中转经过真实 Wi‑Fi 链路，但电视看到的来源地址是 Mac；nc 没开 TCP_NODELAY，小包可能多几毫秒。
