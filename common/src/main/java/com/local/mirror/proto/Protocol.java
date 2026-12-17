@@ -21,6 +21,8 @@ public final class Protocol {
     // 消息类型
     public static final int HELLO = 0x01;
     public static final int HELLO_ACK = 0x02;
+    /** 接收端能力变化（如视频层管线退回 MediaCodec），KV 字段同 HELLO_ACK 的能力字段。 */
+    public static final int CAPS = 0x03;
     public static final int VIDEO_FORMAT = 0x10;
     public static final int VIDEO_DATA = 0x11;
     public static final int AUDIO_FORMAT = 0x20;
@@ -55,6 +57,7 @@ public final class Protocol {
         switch (type) {
             case HELLO: return "HELLO";
             case HELLO_ACK: return "HELLO_ACK";
+            case CAPS: return "CAPS";
             case VIDEO_FORMAT: return "VIDEO_FORMAT";
             case VIDEO_DATA: return "VIDEO_DATA";
             case AUDIO_FORMAT: return "AUDIO_FORMAT";

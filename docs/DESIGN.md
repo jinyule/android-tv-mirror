@@ -36,8 +36,12 @@ Mac 开发机：192.168.1.94（en0，与电视同网段）和 192.168.6.238（en
 Mac 侧测试工具需要经 nc 中转（见 `tools/testsender/nc-relay.sh`），或给终端/Orca 授予本地网络权限。
 
 电视端实测（WP-R，2026-12-17）：
-- **视频层最多 30fps**：1080 级 60fps 码流只能解出约 21fps 并积压；486×1080@60 解码器也只输出 30fps。手机端应按 30fps 编码。
-- 海思解码器从喂入到输出固定约 4 帧（30fps 时约 140ms），API 21 调不到低延迟参数 → `low_latency` 端到端底线约 150ms。
+- **30fps 只是 Android 图形层（SurfaceFlinger/OSD）的上限**；面板（4K@60）和海思视频层（VO window）都是 60Hz（调研报告 `/tmp/mirror-gen/explore-60fps.md`）。
+  - MediaCodec → SurfaceView 走 GLES 合成，任何分辨率都封顶 30fps；海思解码器喂入到输出固定约 4 帧（30fps 时约 140ms）。
+  - **视频层管线（2026-12-17 起为正式方案）**：应用内把 H.264 封成 MPEG‑TS，经只绑 127.0.0.1 的本地 HTTP 交给 `MediaPlayer`
+    （URL 以 `http://127.0.0.1` 开头会被路由到 HiMediaPlayer → AVPLAY → VO），并用反射 `invoke(0x14d4, 1)` 打开海思 low delay。
+    实测 720/1080 档端到端约 95–130ms，约 50 个不同帧/s（另有约 9 次/s 重复帧）。low delay 关闭时非标准高度会被误判为隔行，不使用。
+  - 视频层画面 `screencap` 截不到；显示帧率、重复帧、显示 PTS 从 `/proc/msp/win*` 读取。
 - AudioTrack 最小缓冲约 170ms，首次填满才开播。
 - `screencap` 能拍到视频画面（GPU 合成，没有硬件 overlay）。
 - **酷开系统拦截第三方应用被广播拉起进程**（`stop start proc` / `am_broadcast_discard_app`）。拦截点在
@@ -99,7 +103,8 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 | type | 名称 | 方向 | flags | ptsUs | 负载 |
 |---|---|---|---|---|---|
 | 0x01 | HELLO | S→R | 0 | 0 | KV：`proto=1` `name` `model` `sdk` `mode` |
-| 0x02 | HELLO_ACK | R→S | 0 | 0 | KV：`proto=1` `name` `screen=1920x1080` `decoders=avc,hevc` `maxBitrate`（bps，建议上限）`maxFps`（电视能稳定显示的最高帧率，本机 30）`maxSize`（如 `1920x1080`，编码分辨率上限）`accepted=1\|0` `reason`。S 必须按 `maxFps`/`maxSize` 限制编码参数；缺省时按 30fps、1920×1080 处理 |
+| 0x02 | HELLO_ACK | R→S | 0 | 0 | KV：`proto=1` `name` `screen=1920x1080` `decoders=avc,hevc` `maxBitrate`（bps，建议上限）`maxFps` `maxSize`（如 `1920x1080`）以及**分模式能力** `maxFps.low_latency` `maxSize.low_latency` `maxFps.quality` `maxSize.quality` `accepted=1\|0` `reason`。S 必须按**当前模式**的 `maxFps.<mode>`/`maxSize.<mode>` 限制编码参数；没有分模式字段时用 `maxFps`/`maxSize`；都没有时按 30fps、1920×1080 处理。本机视频层管线：low_latency 60fps/1280x720，quality 60fps/1920x1080；退回 MediaCodec 时两种模式都是 30fps/1920x1080 |
+| 0x03 | CAPS | R→S | 0 | 0 | KV：字段同 HELLO_ACK 中的能力字段（`maxFps*` `maxSize*` `maxBitrate`）。R 的播放管线变化（如视频层出错退回 MediaCodec）时发送，S 收到后按新能力重建编码器（发新的 VIDEO_FORMAT + CODEC_CONFIG + 关键帧） |
 | 0x10 | VIDEO_FORMAT | S→R | 0 | 0 | KV：`codec=avc\|hevc` `width` `height` `fps` `bitrate` `rotation`。分辨率/编码器变化（如旋转）时必须先发它，再发新的 CODEC_CONFIG |
 | 0x11 | VIDEO_DATA | S→R | 0x01=KEY_FRAME，0x02=CODEC_CONFIG | 采集时间 | Annex-B 码流（MediaCodec 输出原样）。CODEC_CONFIG 帧携带 SPS/PPS（hevc 含 VPS） |
 | 0x20 | AUDIO_FORMAT | S→R | 0 | 0 | KV：`encoding=pcm_s16le` `rate=48000` `channels=2` |
@@ -123,14 +128,19 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 5. R 至少每 100ms 发一次 `RECV_REPORT`，收到关键帧后立即再发一次。
 6. 模式切换：任一端发起 `MODE`。约定 **S 是模式的权威**：R 发出 `MODE` 只是请求；S 应用后回发 `MODE` 确认，
    R 收到 S 的 `MODE` 才切换缓冲策略。S 主动切换时直接发 `MODE`。
+   两种模式的能力（帧率/分辨率框）不同时，S 先发 `MODE` 确认，再按新模式的能力重建编码器，发 `VIDEO_FORMAT` + CODEC_CONFIG + 关键帧。
 7. 结束：任一端发 `BYE` 后关闭 socket；对端读到 EOF 也视为结束。
 
 ## 6. 发送端（手机）要点
 
 - MediaProjection + 前台服务（`foregroundServiceType="mediaProjection"`），VirtualDisplay → MediaCodec 编码器 Surface 输入。
-- 编码分辨率：把手机当前显示区域等比缩放到 1920×1080 框内，宽高取 16 的倍数（竖屏约 486×1080，横屏约 1920×864）。
-  旋转时重建 VirtualDisplay/编码器，发新的 `VIDEO_FORMAT`。
-- 默认参数（可调，以实测为准）：avc，**30fps**（不超过 `HELLO_ACK.maxFps`）；`low_latency` 8Mbps、关键帧间隔 1s；`quality` 12Mbps、关键帧间隔 2s。
+- 编码分辨率：把手机当前显示区域（裁掉黑边后，见下）等比缩放到当前模式的 `maxSize` 框内，宽高取 16 的倍数
+  （1080 框：竖屏约 480×1072，横屏约 1920×864；720 框：竖屏约 320×720，横屏约 1280×576）。
+  旋转、裁剪区域变化、模式切换导致的框变化时，重建编码器并发新的 `VIDEO_FORMAT` + CODEC_CONFIG + 关键帧。
+- **自动裁黑边**：横屏看视频时，16:9 片源在 20:9 手机屏上左右有黑边，再按 20:9 投到 16:9 电视上，上下也会有黑边，画面四周都留黑。
+  发送端定期检测采集画面四边的纯黑区域，带滞后地裁掉，只编码内容区，例如 16:9 片源裁后编码 1920×1080，正好铺满电视。默认开启，界面上可以关闭。
+- 默认参数（可调，以实测为准）：avc，帧率取 `HELLO_ACK` 当前模式的 `maxFps`（视频层管线为 60）；码率按帧率和分辨率换算
+  （1080p60 约 12/18Mbps，720p60 约 7.5/11Mbps，分别对应 low_latency/quality）；关键帧间隔 `low_latency` 1s、`quality` 2s。
   收到 `KEYFRAME_REQUEST` 要尽快出关键帧（`PARAMETER_KEY_REQUEST_SYNC_FRAME`），电视积压时靠它恢复。
   电视链路有效吞吐约 44Mbps，总码率（含音频约 1.5Mbps）不要超过 `HELLO_ACK.maxBitrate`。
 - 声音：AudioPlaybackCapture（需 RECORD_AUDIO 运行时权限），PCM s16le 48k 立体声，10ms 一块。
@@ -144,7 +154,11 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 
 - 开机自启一个前台 Service 监听连接（声明 BOOT_COMPLETED，但在酷开上实际靠主页的 `coocaa.intent.action.MAINPAGE_RESUME` 拉起，见第 2 节）；有连接时拉起全屏播放 Activity；
   从桌面打开时显示"等待连接"页：设备名、本机 IP、端口。需要同时声明 LAUNCHER 和 LEANBACK_LAUNCHER，并提供 banner。
-- 视频：SurfaceView + MediaCodec 硬件解码（`OMX.hisi.video.decoder`），解码器输入不能被网络读线程阻塞。
+- 视频默认走**视频层管线**（见第 2 节；两种模式都开 low delay，60fps），播放器出错、`/proc/msp` 读不到或连续追帧失败时，
+  自动退回下面的 MediaCodec 路径（30fps），并通过新的 `HELLO_ACK` 等价信息告知发送端：发 `CAPS` 消息，见第 5 节。
+- 音频：默认不再按 10ms 整块丢弃或补静音（会听到杂音）。目标缓冲与视频延迟对齐，漂移用逐样本的微调纠正（丢或插单个采样点，或做短交叉淡化）；
+  只有积压超过约 500ms 才整段丢弃。
+- MediaCodec 兜底路径：SurfaceView + MediaCodec 硬件解码（`OMX.hisi.video.decoder`），解码器输入不能被网络读线程阻塞。
   - `low_latency`：解码出来立刻显示；积压多于 2 帧时只显示最新一帧。
   - `quality`：按 `pts - offset + playoutDelay` 计算显示时刻，用 `releaseOutputBuffer(index, renderTimeNs)`（API 21 可用）定时显示；
     `playoutDelay` 默认 300ms，按网络抖动在 200–500ms 自适应。
