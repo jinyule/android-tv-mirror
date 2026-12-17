@@ -18,8 +18,6 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.Locale;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 
 /**
  * 帧节拍器：VirtualDisplay → SurfaceTexture →（OpenGL 拷贝）→ 编码器输入 Surface，按固定帧率输出。
@@ -154,6 +152,7 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
     private volatile boolean autoCrop = true;
     private volatile float[] desiredCrop = BlackBarDetector.FULL;
     private volatile Runnable cropListener;
+    private volatile Runnable outputErrorListener;
     private long lastDetectNs;
     /** 当前编码器使用的裁剪（已内缩 1 像素，避免采到黑边的插值）和 VirtualDisplay 尺寸。 */
     private float[] drawCrop = {0f, 0f, 1f, 1f};
@@ -252,6 +251,11 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
     }
 
     /** 检测到黑边变化、需要按新裁剪重建编码器时回调（在节拍线程上，不能阻塞）。 */
+    /** 超时后才执行的同步任务出错（输出可能没接上）时回调，在节拍线程上调用。 */
+    void setOutputErrorListener(Runnable r) {
+        outputErrorListener = r;
+    }
+
     void setCropListener(Runnable r) {
         cropListener = r;
     }
@@ -622,36 +626,24 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
      */
     static final long SYNC_TIMEOUT_MS = 2000;
 
-    /** 在节拍线程上同步执行，异常抛回调用方；超过 {@link #SYNC_TIMEOUT_MS} 返回 false（任务仍会在之后执行）。 */
+    /**
+     * 在节拍线程上同步执行，异常抛回调用方；超过 {@link #SYNC_TIMEOUT_MS} 返回 false（任务仍会在之后执行）。
+     * 超时的任务之后执行时如果出错（例如 setOutput 里 eglCreateWindowSurface 失败，编码器就收不到帧），
+     * 调用方已经走了：记日志并通知 {@link #setOutputErrorListener 输出出错监听}（VideoPipeline 据此重建编码器）。
+     */
     private boolean runSync(Runnable r) {
         if (Thread.currentThread() == thread) {
             r.run();
             return true;
         }
-        CountDownLatch done = new CountDownLatch(1);
-        RuntimeException[] err = new RuntimeException[1];
-        handler.post(() -> {
-            try {
-                r.run();
-            } catch (RuntimeException e) {
-                err[0] = e;
-            } finally {
-                done.countDown();
-            }
-        });
-        boolean finished = false;
-        try {
-            finished = done.await(SYNC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        if (!finished) {
+        return SyncCall.run(handler::post, r, SYNC_TIMEOUT_MS, () -> {
             StringBuilder sb = new StringBuilder();
             for (StackTraceElement el : thread.getStackTrace()) sb.append("\n    at ").append(el);
             Log.w(TAG, "节拍线程 " + SYNC_TIMEOUT_MS + "ms 内没有完成同步任务，不再等待，继续后续流程。节拍线程栈：" + sb);
-            return false;
-        }
-        if (err[0] != null) throw err[0];
-        return true;
+        }, e -> {
+            Log.e(TAG, "超时后才执行的同步任务出错，请求重建编码器", e);
+            Runnable l = outputErrorListener;
+            if (l != null) l.run();
+        });
     }
 }

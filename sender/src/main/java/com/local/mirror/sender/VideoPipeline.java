@@ -326,7 +326,9 @@ final class VideoPipeline implements Runnable {
             long now = SystemClock.elapsedRealtime();
             if (staleSinceMs == 0) staleSinceMs = now;
             if (now - staleSinceMs > STALE_GIVE_UP_MS) {
-                // 持续对不上就不是"还没更新"，而是自然方向判断错了（例如折叠屏换了屏幕）：相信系统给的尺寸
+                // 持续对不上就不是"还没更新"，而是自然方向判断错了（例如折叠屏换了屏幕）：相信系统给的尺寸。
+                // 已知局限（复检 N8，暂不处理，当前用户不是折叠屏）：内外屏自然方向不同的折叠屏开合后，
+                // 会先按对调后的尺寸编码约 1.5 秒才改判；要根治可在 Display.Mode 物理尺寸变化时重新判定自然方向
                 naturalPortrait = !naturalPortrait;
                 staleSinceMs = 0;
                 size = new int[] {m.widthPixels, m.heightPixels};
@@ -439,6 +441,7 @@ final class VideoPipeline implements Runnable {
                         throw e;
                     }
                     p.setAutoCrop(autoCrop);
+                    p.setOutputErrorListener(() -> reconfigure = true);
                     p.setCropListener(() -> {
                         Log.i(TAG, "裁剪区域变化，重建编码器");
                         reconfigure = true;
