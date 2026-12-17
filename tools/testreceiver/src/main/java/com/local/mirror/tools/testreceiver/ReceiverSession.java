@@ -1,0 +1,399 @@
+package com.local.mirror.tools.testreceiver;
+
+import com.local.mirror.proto.ClockSync;
+import com.local.mirror.proto.KeyValues;
+import com.local.mirror.proto.Message;
+import com.local.mirror.proto.MessageReader;
+import com.local.mirror.proto.MessageWriter;
+import com.local.mirror.proto.Protocol;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.Socket;
+import java.util.Locale;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+/** 一个手机连接：握手、收流落盘、定时 PING / RECV_REPORT、打印统计。 */
+final class ReceiverSession implements Runnable {
+    private final Options opt;
+    private final Socket socket;
+    private final int index;
+    private final boolean firstConnection;
+    private final ThrottledInputStream in;
+    private final MessageWriter writer;
+    private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "recv-timer");
+        t.setDaemon(true);
+        return t;
+    });
+    private final long startUs = Protocol.nowUs();
+    private volatile boolean closed;
+    private volatile boolean manualThrottle;
+
+    // ---- 时钟同步（只在定时线程和读线程里用，统一用 this 加锁） ----
+    private final ClockSync clock = new ClockSync();
+    private long bestRttEver = Long.MAX_VALUE;
+    private long lastRttUs = -1;
+
+    // ---- 统计（读线程写，定时线程读，统一用 this 加锁） ----
+    private int secFrames, secKeyFrames, secAudioBlocks, secLatencyCount;
+    private long secVideoBytes, secAudioBytes, secLatencySum, secLatencyMax;
+    private int audioPeak;
+    private long totalFrames, totalKeyFrames, totalAudioBlocks;
+    private long lastVideoPts;
+    private long lastLatencyMs = -1;
+    private KeyValues lastSenderStats;
+    private String currentFormat = "-";
+    private long keyRequestSentUs = -1;
+    private long modeRequestSentUs = -1;
+    private String senderMode = "?";
+
+    // ---- 落盘 ----
+    private OutputStream videoOut;
+    private File videoFile;
+    private int videoFileSeq;
+    private WavWriter wav;
+    private int audioRate = 48000, audioChannels = 2;
+
+    ReceiverSession(Options opt, Socket socket, int index, boolean firstConnection) throws IOException {
+        this.opt = opt;
+        this.socket = socket;
+        this.index = index;
+        this.firstConnection = firstConnection;
+        socket.setTcpNoDelay(true);
+        this.in = new ThrottledInputStream(socket.getInputStream());
+        this.writer = new MessageWriter(new BufferedOutputStream(socket.getOutputStream(), 64 * 1024));
+    }
+
+    boolean isClosed() {
+        return closed;
+    }
+
+    @Override
+    public void run() {
+        String peer = socket.getRemoteSocketAddress().toString();
+        log("新连接 #" + index + " 来自 " + peer);
+        try {
+            MessageReader reader = new MessageReader(new BufferedInputStream(in, 64 * 1024));
+            writer.writePreamble();
+            reader.readPreamble();
+            Message hello = reader.read();
+            if (hello == null || hello.type != Protocol.HELLO) {
+                throw new IOException("第一条消息不是 HELLO: " + hello);
+            }
+            log("HELLO " + hello.kv());
+            KeyValues ack = new KeyValues().put("proto", Protocol.VERSION).put("name", opt.name)
+                    .put("screen", "1920x1080").put("decoders", "avc,hevc").put("maxBitrate", opt.maxBitrate);
+            if (opt.rejectReason != null) {
+                ack.put("accepted", 0).put("reason", opt.rejectReason);
+                writer.write(Message.kv(Protocol.HELLO_ACK, ack));
+                log("已拒绝连接: " + opt.rejectReason);
+                Thread.sleep(500);
+                return;
+            }
+            ack.put("accepted", 1);
+            writer.write(Message.kv(Protocol.HELLO_ACK, ack));
+            senderMode = hello.kv().get("mode", "?");
+            scheduleTimers();
+            readLoop(reader);
+        } catch (Exception e) {
+            if (!closed) log("连接 #" + index + " 异常结束: " + e);
+        } finally {
+            close();
+            log("连接 #" + index + " 结束，共 " + totalFrames + " 帧（关键帧 " + totalKeyFrames + "），音频 "
+                    + totalAudioBlocks + " 块，读取 " + in.bytesRead() + " 字节");
+        }
+    }
+
+    private void scheduleTimers() {
+        // 开头连发 5 次 PING（间隔 50ms），之后每秒一次
+        for (int i = 0; i < 5; i++) {
+            timer.schedule(this::sendPing, i * 50L, TimeUnit.MILLISECONDS);
+        }
+        timer.scheduleAtFixedRate(this::sendPing, 1000, 1000, TimeUnit.MILLISECONDS);
+        timer.scheduleAtFixedRate(this::sendReport, 100, 100, TimeUnit.MILLISECONDS);
+        timer.scheduleAtFixedRate(this::printStats, 1000, 1000, TimeUnit.MILLISECONDS);
+        if (opt.throttleMbps > 0) {
+            timer.schedule(() -> {
+                if (!manualThrottle) {
+                    in.setRateMbps(opt.throttleMbps);
+                    log(String.format(Locale.ROOT, "开始限速 %.2f Mbps", opt.throttleMbps));
+                }
+            }, (long) (opt.throttleFrom * 1000), TimeUnit.MILLISECONDS);
+            if (opt.throttleTo > 0) {
+                timer.schedule(() -> {
+                    if (!manualThrottle) {
+                        in.setRateMbps(0);
+                        log("解除限速");
+                    }
+                }, (long) (opt.throttleTo * 1000), TimeUnit.MILLISECONDS);
+            }
+        }
+        if (opt.sendMode != null) {
+            timer.schedule(() -> requestMode(opt.sendMode), (long) (opt.sendModeAfter * 1000), TimeUnit.MILLISECONDS);
+        }
+        if (opt.keyframeRequestAfter >= 0) {
+            timer.schedule(this::requestKeyFrame, (long) (opt.keyframeRequestAfter * 1000), TimeUnit.MILLISECONDS);
+        }
+        if (opt.disconnectAfter > 0 && firstConnection) {
+            timer.schedule(this::abortConnection, (long) (opt.disconnectAfter * 1000), TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private void readLoop(MessageReader reader) throws IOException {
+        while (true) {
+            Message m = reader.read();
+            if (m == null) {
+                log("对端关闭连接（EOF）");
+                return;
+            }
+            long now = Protocol.nowUs();
+            switch (m.type) {
+                case Protocol.VIDEO_FORMAT: onVideoFormat(m); break;
+                case Protocol.VIDEO_DATA: onVideoData(m, now); break;
+                case Protocol.AUDIO_FORMAT: onAudioFormat(m); break;
+                case Protocol.AUDIO_DATA: onAudioData(m); break;
+                case Protocol.PING: {
+                    long t2 = now;
+                    safeWrite(ClockSync.makePong(m.ptsUs, t2, Protocol.nowUs()));
+                    break;
+                }
+                case Protocol.PONG: onPong(m, now); break;
+                case Protocol.MODE: {
+                    String mode = m.kv().get("mode", "?");
+                    synchronized (this) {
+                        senderMode = mode;
+                        String extra = modeRequestSentUs > 0
+                                ? "（请求后 " + (now - modeRequestSentUs) / 1000 + "ms）" : "（发送端主动切换）";
+                        modeRequestSentUs = -1;
+                        log("发送端确认模式: " + mode + extra);
+                    }
+                    break;
+                }
+                case Protocol.STATS:
+                    synchronized (this) {
+                        lastSenderStats = m.kv();
+                    }
+                    break;
+                case Protocol.BYE:
+                    log("收到 BYE: " + m.kv().get("reason", ""));
+                    return;
+                default:
+                    if (!opt.quiet) log("收到未处理消息 " + m);
+            }
+        }
+    }
+
+    private void onVideoFormat(Message m) throws IOException {
+        KeyValues kv = m.kv();
+        log("VIDEO_FORMAT " + kv);
+        int w = kv.getInt("width", 0), h = kv.getInt("height", 0);
+        synchronized (this) {
+            currentFormat = w + "x" + h + "@" + kv.get("fps", "?") + " rot=" + kv.get("rotation", "?");
+        }
+        if (videoOut != null) videoOut.close();
+        opt.outDir.mkdirs();
+        videoFileSeq++;
+        videoFile = new File(opt.outDir, String.format(Locale.ROOT, "conn%d-v%d-%dx%d.h264", index, videoFileSeq, w, h));
+        videoOut = new BufferedOutputStream(new FileOutputStream(videoFile), 256 * 1024);
+        log("视频写入 " + videoFile.getPath());
+    }
+
+    private void onVideoData(Message m, long now) throws IOException {
+        if (videoOut == null) {
+            log("警告：VIDEO_FORMAT 之前收到 VIDEO_DATA，丢弃");
+            return;
+        }
+        videoOut.write(m.payload, m.offset, m.length);
+        if (m.hasFlag(Protocol.FLAG_CODEC_CONFIG)) {
+            log("CODEC_CONFIG " + m.length + " 字节");
+            videoOut.flush();
+            return;
+        }
+        boolean key = m.hasFlag(Protocol.FLAG_KEY_FRAME);
+        boolean sendReportNow = false;
+        synchronized (this) {
+            totalFrames++;
+            secFrames++;
+            secVideoBytes += m.wireSize();
+            lastVideoPts = m.ptsUs;
+            if (clock.hasEstimate()) {
+                long lat = (now - clock.remoteToLocal(m.ptsUs)) / 1000;
+                lastLatencyMs = lat;
+                secLatencySum += lat;
+                secLatencyCount++;
+                secLatencyMax = Math.max(secLatencyMax, lat);
+            }
+            if (key) {
+                totalKeyFrames++;
+                secKeyFrames++;
+                sendReportNow = true;
+                if (keyRequestSentUs > 0) {
+                    log("关键帧到达（请求后 " + (now - keyRequestSentUs) / 1000 + "ms），大小 " + m.length + " 字节");
+                    keyRequestSentUs = -1;
+                }
+            }
+        }
+        if (key) videoOut.flush();
+        if (sendReportNow) sendReport();
+    }
+
+    private void onAudioFormat(Message m) throws IOException {
+        KeyValues kv = m.kv();
+        log("AUDIO_FORMAT " + kv);
+        audioRate = kv.getInt("rate", 48000);
+        audioChannels = kv.getInt("channels", 2);
+        if (wav != null) wav.close();
+        opt.outDir.mkdirs();
+        File f = new File(opt.outDir, "conn" + index + "-audio.wav");
+        // 同一连接内格式再次出现时追加序号，避免覆盖
+        for (int i = 2; f.exists() && wav != null; i++) {
+            f = new File(opt.outDir, "conn" + index + "-audio-" + i + ".wav");
+        }
+        wav = new WavWriter(f, audioRate, audioChannels);
+        log("音频写入 " + f.getPath());
+    }
+
+    private void onAudioData(Message m) throws IOException {
+        if (wav == null) return;
+        wav.write(m.payload, m.offset, m.length);
+        int peak = 0;
+        for (int i = m.offset; i + 1 < m.offset + m.length; i += 2) {
+            int s = (short) ((m.payload[i] & 0xFF) | (m.payload[i + 1] << 8));
+            peak = Math.max(peak, Math.abs(s));
+        }
+        synchronized (this) {
+            totalAudioBlocks++;
+            secAudioBlocks++;
+            secAudioBytes += m.wireSize();
+            audioPeak = Math.max(audioPeak, peak);
+        }
+    }
+
+    private synchronized void onPong(Message m, long t4) throws IOException {
+        long[] t = ClockSync.parsePong(m);
+        long t1 = m.ptsUs;
+        long rtt = (t4 - t1) - (t[1] - t[0]);
+        if (rtt < 0) return;
+        lastRttUs = rtt;
+        // 链路积压时 PONG 排在媒体数据后面，RTT 会很大；这种样本会把 offset 带偏，丢掉
+        if (bestRttEver != Long.MAX_VALUE && rtt > Math.max(bestRttEver * 3, bestRttEver + 10_000)) return;
+        bestRttEver = Math.min(bestRttEver, rtt);
+        clock.addSample(t1, t[0], t[1], t4);
+    }
+
+    private void sendPing() {
+        safeWrite(new Message(Protocol.PING, 0, Protocol.nowUs(), null));
+    }
+
+    private void sendReport() {
+        KeyValues kv;
+        synchronized (this) {
+            kv = new KeyValues().put("bytes", in.bytesRead()).put("lastVideoPts", lastVideoPts)
+                    .put("rendered", totalFrames).put("dropped", 0).put("latencyMs", lastLatencyMs).put("queue", 0);
+        }
+        Message r = new Message(Protocol.RECV_REPORT, 0, Protocol.nowUs(), kv.encode());
+        safeWrite(r);
+    }
+
+    void requestKeyFrame() {
+        synchronized (this) {
+            keyRequestSentUs = Protocol.nowUs();
+        }
+        log("发送 KEYFRAME_REQUEST");
+        safeWrite(Message.empty(Protocol.KEYFRAME_REQUEST));
+    }
+
+    void requestMode(String mode) {
+        synchronized (this) {
+            modeRequestSentUs = Protocol.nowUs();
+        }
+        log("发送 MODE 请求: " + mode);
+        safeWrite(Message.kv(Protocol.MODE, new KeyValues().put("mode", mode)));
+    }
+
+    void setThrottle(double mbps) {
+        manualThrottle = true;
+        in.setRateMbps(mbps);
+        log(mbps > 0 ? String.format(Locale.ROOT, "限速 %.2f Mbps", mbps) : "解除限速");
+    }
+
+    /** 粗暴断开：不发 BYE，直接关 socket。 */
+    void abortConnection() {
+        log("模拟断线：直接关闭 socket（不发 BYE）");
+        close();
+    }
+
+    void sendByeAndClose(String reason) {
+        safeWrite(Message.kv(Protocol.BYE, new KeyValues().put("reason", reason)));
+        close();
+    }
+
+    private void safeWrite(Message m) {
+        if (closed) return;
+        try {
+            writer.write(m);
+        } catch (IOException e) {
+            if (!closed) log("写失败: " + e);
+            close();
+        }
+    }
+
+    private void printStats() {
+        String line;
+        synchronized (this) {
+            long sec = (Protocol.nowUs() - startUs) / 1_000_000;
+            double vMbps = secVideoBytes * 8 / 1e6;
+            double aKbps = secAudioBytes * 8 / 1e3;
+            String lat = secLatencyCount > 0
+                    ? String.format(Locale.ROOT, "%d/%dms", secLatencySum / secLatencyCount, secLatencyMax) : "-";
+            double peakDb = audioPeak > 0 ? 20 * Math.log10(audioPeak / 32768.0) : -99;
+            StringBuilder sb = new StringBuilder();
+            sb.append(String.format(Locale.ROOT,
+                    "[#%d %3ds] %s 模式=%s | 视频 %2d帧/s %5.2fMbps 关键帧+%d(共%d) 延迟均/最大 %s | 音频 %3d块/s %4.0fkbps 峰值%.0fdB | RTT %s",
+                    index, sec, currentFormat, senderMode, secFrames, vMbps, secKeyFrames, totalKeyFrames, lat,
+                    secAudioBlocks, aKbps, peakDb, lastRttUs >= 0 ? (lastRttUs / 1000) + "ms" : "-"));
+            if (in.rateMbps() > 0) sb.append(String.format(Locale.ROOT, " | 限速 %.1fMbps", in.rateMbps()));
+            if (lastSenderStats != null) {
+                KeyValues s = lastSenderStats;
+                sb.append(String.format(Locale.ROOT, " | 发送端: 目标%.2fMbps 实发%.2fMbps 在途%sms/%sKB 编码%sfps 丢帧%s 拥塞=%s",
+                        s.getLong("bitrate", 0) / 1e6, s.getLong("sendBps", 0) / 1e6, s.get("netDelayMs", "?"),
+                        s.getLong("inflightBytes", 0) / 1024, s.get("fps", "?"), s.get("encDropped", "?"),
+                        s.get("congested", "?")));
+            }
+            line = sb.toString();
+            secFrames = secKeyFrames = secAudioBlocks = secLatencyCount = 0;
+            secVideoBytes = secAudioBytes = secLatencySum = secLatencyMax = 0;
+            audioPeak = 0;
+        }
+        log(line);
+    }
+
+    synchronized void close() {
+        if (closed) return;
+        closed = true;
+        timer.shutdownNow();
+        try {
+            socket.close();
+        } catch (IOException ignored) {
+        }
+        try {
+            if (videoOut != null) videoOut.close();
+        } catch (IOException ignored) {
+        }
+        try {
+            if (wav != null) wav.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static void log(String s) {
+        Main.log(s);
+    }
+}

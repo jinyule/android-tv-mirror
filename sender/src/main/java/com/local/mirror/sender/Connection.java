@@ -1,0 +1,434 @@
+package com.local.mirror.sender;
+
+import android.util.Log;
+
+import com.local.mirror.proto.ClockSync;
+import com.local.mirror.proto.KeyValues;
+import com.local.mirror.proto.Message;
+import com.local.mirror.proto.MessageReader;
+import com.local.mirror.proto.MessageWriter;
+import com.local.mirror.proto.Protocol;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.util.ArrayDeque;
+
+/**
+ * 与电视端的一条 TCP 连接。
+ *
+ * <p>线程模型：
+ * <ul>
+ *   <li>调用方线程：{@link #open} 里同步完成前导和 HELLO/HELLO_ACK 握手。</li>
+ *   <li>读线程：处理 PING/RECV_REPORT/KEYFRAME_REQUEST/MODE/BYE。</li>
+ *   <li>写线程：唯一写 socket 的线程。控制消息队列优先于媒体队列；媒体队列有界，满了按拥塞规则丢弃。
+ *       编码输出线程、音频线程只做非阻塞入队，绝不会被网络阻塞。</li>
+ * </ul>
+ */
+final class Connection {
+    private static final String TAG = "镜投.连接";
+
+    interface Listener {
+        void onKeyFrameRequest(Connection c);
+
+        void onModeRequest(Connection c, String mode);
+
+        void onRemoteBye(Connection c, String reason);
+
+        void onLost(Connection c, Exception e);
+    }
+
+    /** 对端拒绝（accepted=0）。 */
+    static final class RejectedException extends IOException {
+        RejectedException(String reason) {
+            super(reason);
+        }
+    }
+
+    private static final int CONNECT_TIMEOUT_MS = 3000;
+    private static final int READ_TIMEOUT_MS = 5000;
+    private static final long LL_QUEUE_LIMIT_BYTES = 1L << 20;
+    private static final long Q_QUEUE_LIMIT_BYTES = 8L << 20;
+
+    /** 媒体队列里的一项。 */
+    private static final class MediaItem {
+        final Message msg;
+        final boolean video;
+        final boolean mustSend;
+        final long enqueueUs;
+
+        MediaItem(Message msg, boolean video, boolean mustSend, long enqueueUs) {
+            this.msg = msg;
+            this.video = video;
+            this.mustSend = mustSend;
+            this.enqueueUs = enqueueUs;
+        }
+    }
+
+    /** 控制消息在写出时才生成（PONG 的 t3 要取真正写出的时刻）。 */
+    private interface ControlItem {
+        Message build();
+    }
+
+    final String host;
+    final int port;
+    final KeyValues helloAck;
+    final CongestionController cc;
+
+    private final Socket socket;
+    private final MessageReader reader;
+    private final MessageWriter writer;
+    private final Listener listener;
+    private final ClockSync clock = new ClockSync();
+
+    private final Object lock = new Object();
+    private final ArrayDeque<ControlItem> control = new ArrayDeque<>();
+    private final ArrayDeque<MediaItem> media = new ArrayDeque<>();
+    private long mediaQueuedBytes;
+    private boolean closing;
+    private volatile boolean closed;
+    private Thread readThread;
+    private Thread writeThread;
+
+    // 统计（写线程维护）
+    private volatile long sendBps;
+    private volatile StatsSource statsSource;
+
+    /** 供 STATS 消息附带编码端统计。 */
+    interface StatsSource {
+        void fill(KeyValues kv);
+    }
+
+    private Connection(String host, int port, Socket socket, MessageReader reader, MessageWriter writer,
+                       KeyValues helloAck, CongestionController cc, Listener listener) {
+        this.host = host;
+        this.port = port;
+        this.socket = socket;
+        this.reader = reader;
+        this.writer = writer;
+        this.helloAck = helloAck;
+        this.cc = cc;
+        this.listener = listener;
+    }
+
+    /** 连接并完成握手，成功后读写线程已启动。 */
+    static Connection open(String host, int port, KeyValues hello, String mode, boolean audioOn,
+                           CongestionController.Actions actions, Listener listener) throws IOException {
+        Socket s = new Socket();
+        try {
+            s.setTcpNoDelay(true);
+            s.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
+            s.setSoTimeout(READ_TIMEOUT_MS);
+            MessageWriter w = new MessageWriter(new BufferedOutputStream(s.getOutputStream(), 64 * 1024));
+            MessageReader r = new MessageReader(new BufferedInputStream(s.getInputStream(), 64 * 1024));
+            w.writePreamble();
+            w.write(Message.kv(Protocol.HELLO, hello));
+            r.readPreamble();
+            Message ack = r.read();
+            if (ack == null) throw new IOException("握手时对端关闭连接");
+            if (ack.type == Protocol.BYE) throw new RejectedException(ack.kv().get("reason", "对端结束"));
+            if (ack.type != Protocol.HELLO_ACK) throw new IOException("期望 HELLO_ACK，收到 " + ack);
+            KeyValues kv = ack.kv();
+            if (kv.getInt("accepted", 1) == 0) throw new RejectedException(kv.get("reason", "对端拒绝"));
+            if (kv.getInt("proto", Protocol.VERSION) != Protocol.VERSION) {
+                throw new RejectedException("协议版本不一致: " + kv.get("proto", "?"));
+            }
+            long maxBitrate = kv.getLong("maxBitrate", 0);
+            CongestionController cc = new CongestionController(actions, mode, maxBitrate, audioOn,
+                    w.bytesWritten(), Protocol.nowUs());
+            Connection c = new Connection(host, port, s, r, w, kv, cc, listener);
+            c.start();
+            return c;
+        } catch (IOException | RuntimeException e) {
+            try {
+                s.close();
+            } catch (IOException ignored) {
+            }
+            throw e;
+        }
+    }
+
+    private void start() {
+        readThread = new Thread(this::readLoop, "镜投-读");
+        writeThread = new Thread(this::writeLoop, "镜投-写");
+        writeThread.setPriority(Thread.MAX_PRIORITY - 1);
+        readThread.start();
+        writeThread.start();
+    }
+
+    void setStatsSource(StatsSource s) {
+        statsSource = s;
+    }
+
+    long sendBps() {
+        return sendBps;
+    }
+
+    long bestRttMs() {
+        synchronized (clock) {
+            long r = clock.bestRttUs();
+            return r < 0 ? -1 : r / 1000;
+        }
+    }
+
+    // ---------------- 入队（任意线程，非阻塞） ----------------
+
+    void sendVideoFormat(KeyValues kv) {
+        enqueueMedia(Message.kv(Protocol.VIDEO_FORMAT, kv), true, true);
+    }
+
+    void sendAudioFormat(KeyValues kv) {
+        enqueueMedia(Message.kv(Protocol.AUDIO_FORMAT, kv), false, true);
+    }
+
+    void sendVideo(byte[] data, int flags, long ptsUs) {
+        boolean config = (flags & Protocol.FLAG_CODEC_CONFIG) != 0;
+        enqueueMedia(new Message(Protocol.VIDEO_DATA, flags, ptsUs, data), true, config);
+    }
+
+    void sendAudio(byte[] pcm, long ptsUs) {
+        enqueueMedia(new Message(Protocol.AUDIO_DATA, 0, ptsUs, pcm), false, false);
+    }
+
+    void sendMode(String mode) {
+        final Message m = Message.kv(Protocol.MODE, new KeyValues().put("mode", mode));
+        enqueueControl(() -> m);
+    }
+
+    private void enqueueMedia(Message m, boolean video, boolean mustSend) {
+        synchronized (lock) {
+            if (closing) return;
+            long limit = Protocol.MODE_QUALITY.equals(cc.mode()) ? Q_QUEUE_LIMIT_BYTES : LL_QUEUE_LIMIT_BYTES;
+            if (!mustSend && mediaQueuedBytes + m.wireSize() > limit) {
+                if (video) {
+                    cc.onLocalVideoDrop();
+                } else {
+                    cc.onLocalAudioDrop();
+                }
+                return;
+            }
+            media.addLast(new MediaItem(m, video, mustSend, Protocol.nowUs()));
+            mediaQueuedBytes += m.wireSize();
+            lock.notifyAll();
+        }
+    }
+
+    private void enqueueControl(ControlItem item) {
+        synchronized (lock) {
+            if (closing) return;
+            control.addLast(item);
+            lock.notifyAll();
+        }
+    }
+
+    // ---------------- 写线程 ----------------
+
+    private void writeLoop() {
+        long nextPingUs = Protocol.nowUs() + 200_000;
+        long nextStatsUs = Protocol.nowUs() + 1_000_000;
+        long rateWindowStartUs = Protocol.nowUs();
+        long rateWindowBytes = 0;
+        boolean byeSent = false;
+        try {
+            while (true) {
+                ControlItem ctl = null;
+                MediaItem item = null;
+                boolean exitAfter = false;
+                synchronized (lock) {
+                    while (control.isEmpty() && media.isEmpty() && !closing) {
+                        long now = Protocol.nowUs();
+                        long wait = Math.min(nextPingUs, nextStatsUs) - now;
+                        if (wait <= 0) break;
+                        lock.wait(Math.max(1, Math.min(50, wait / 1000)));
+                        cc.tick(Protocol.nowUs());
+                    }
+                    if (!control.isEmpty()) {
+                        ctl = control.pollFirst();
+                    } else if (closing) {
+                        exitAfter = true;
+                    } else if (!media.isEmpty()) {
+                        item = media.pollFirst();
+                        mediaQueuedBytes -= item.msg.wireSize();
+                    }
+                }
+                if (exitAfter) break;
+
+                long now = Protocol.nowUs();
+                cc.tick(now);
+                Message out = null;
+                if (ctl != null) {
+                    out = ctl.build();
+                    if (out.type == Protocol.BYE) byeSent = true;
+                } else if (item != null) {
+                    if (item.mustSend) {
+                        out = item.msg;
+                    } else if (item.video) {
+                        boolean key = item.msg.hasFlag(Protocol.FLAG_KEY_FRAME);
+                        if (cc.shouldSendVideo(key, false, item.enqueueUs, now)) out = item.msg;
+                    } else if (cc.shouldSendAudio(item.enqueueUs, now)) {
+                        out = item.msg;
+                    }
+                }
+                if (out != null) {
+                    long t = Protocol.nowUs();
+                    writer.write(out);
+                    cc.onSent(out.wireSize(), t);
+                    rateWindowBytes += out.wireSize();
+                }
+                if (byeSent) break;
+
+                now = Protocol.nowUs();
+                if (now >= nextPingUs) {
+                    nextPingUs = now + 1_000_000;
+                    long t1 = Protocol.nowUs();
+                    Message ping = new Message(Protocol.PING, 0, t1, null);
+                    writer.write(ping);
+                    cc.onSent(ping.wireSize(), t1);
+                }
+                if (now >= nextStatsUs) {
+                    nextStatsUs = now + 1_000_000;
+                    long dt = now - rateWindowStartUs;
+                    sendBps = dt > 0 ? rateWindowBytes * 8L * 1_000_000L / dt : 0;
+                    rateWindowStartUs = now;
+                    rateWindowBytes = 0;
+                    Message stats = Message.kv(Protocol.STATS, buildStats());
+                    writer.write(stats);
+                    cc.onSent(stats.wireSize(), Protocol.nowUs());
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | RuntimeException e) {
+            failed(e);
+            return;
+        }
+        closeSocket();
+    }
+
+    private KeyValues buildStats() {
+        CongestionController.Snapshot s = cc.snapshot();
+        KeyValues kv = new KeyValues()
+                .put("mode", s.mode)
+                .put("bitrate", s.bitrate)
+                .put("sendBps", sendBps)
+                .put("sentBytes", s.sentBytes)
+                .put("inflightBytes", s.inflightBytes)
+                .put("netDelayMs", s.netDelayMs)
+                .put("rttMs", bestRttMs())
+                .put("congested", s.congested ? 1 : 0)
+                .put("encDropped", s.droppedVideo)
+                .put("audioDropped", s.droppedAudio)
+                .put("congestionEvents", s.congestionEvents);
+        StatsSource src = statsSource;
+        if (src != null) src.fill(kv);
+        return kv;
+    }
+
+    // ---------------- 读线程 ----------------
+
+    private void readLoop() {
+        try {
+            while (!closed) {
+                Message m;
+                try {
+                    m = reader.read();
+                } catch (SocketTimeoutException e) {
+                    throw new IOException(READ_TIMEOUT_MS / 1000 + " 秒没有收到电视端任何消息", e);
+                }
+                if (m == null) throw new IOException("电视端关闭了连接");
+                long now = Protocol.nowUs();
+                switch (m.type) {
+                    case Protocol.PING: {
+                        final long t1 = m.ptsUs;
+                        final long t2 = now;
+                        enqueueControl(() -> ClockSync.makePong(t1, t2, Protocol.nowUs()));
+                        break;
+                    }
+                    case Protocol.PONG: {
+                        long[] t = ClockSync.parsePong(m);
+                        long rtt;
+                        synchronized (clock) {
+                            rtt = clock.addSample(m.ptsUs, t[0], t[1], now);
+                        }
+                        if (rtt > 0) cc.onRttSample(Math.max(rtt, 1000));
+                        break;
+                    }
+                    case Protocol.RECV_REPORT:
+                        cc.onReport(m.kv().getLong("bytes", 0), now);
+                        break;
+                    case Protocol.KEYFRAME_REQUEST:
+                        listener.onKeyFrameRequest(this);
+                        break;
+                    case Protocol.MODE:
+                        listener.onModeRequest(this, m.kv().get("mode", ""));
+                        break;
+                    case Protocol.BYE:
+                        synchronized (lock) {
+                            closed = true;
+                            closing = true;
+                            lock.notifyAll();
+                        }
+                        closeSocket();
+                        listener.onRemoteBye(this, m.kv().get("reason", ""));
+                        return;
+                    default:
+                        // 未知/不关心的消息忽略
+                        break;
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            failed(e);
+        }
+    }
+
+    private void failed(Exception e) {
+        boolean notify;
+        synchronized (lock) {
+            notify = !closed && !closing;
+            closed = true;
+            closing = true;
+            lock.notifyAll();
+        }
+        closeSocket();
+        if (notify) {
+            Log.w(TAG, "连接断开: " + e);
+            listener.onLost(this, e);
+        }
+    }
+
+    // ---------------- 关闭 ----------------
+
+    /** 发送 BYE 后关闭（最多等 waitMs 让 BYE 写出去）。reason 为 null 时直接关闭。 */
+    void close(String byeReason, long waitMs) {
+        synchronized (lock) {
+            if (closed) return;
+            if (byeReason != null && !closing) {
+                final Message bye = Message.kv(Protocol.BYE, new KeyValues().put("reason", byeReason));
+                control.addLast(() -> bye);
+            }
+            closing = true;
+            media.clear();
+            mediaQueuedBytes = 0;
+            lock.notifyAll();
+        }
+        if (byeReason != null && writeThread != null && Thread.currentThread() != writeThread) {
+            try {
+                writeThread.join(waitMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        closed = true;
+        closeSocket();
+    }
+
+    private void closeSocket() {
+        try {
+            socket.close();
+        } catch (IOException ignored) {
+        }
+    }
+}
