@@ -50,6 +50,13 @@ public final class Protocol {
     public static final String FIT_COVER = "cover";     // 放大铺满：等比放大到 16:9，裁掉超出部分
     public static final String FIT_STRETCH = "stretch"; // 拉伸铺满：非等比缩放到 16:9
 
+    // HELLO_ACK accepted=0 的 reason，以及 R 发出的 BYE reason（见 DESIGN 第 4、5 节）
+    public static final String REASON_NEED_CONFIRM = "need_confirm"; // 电视正在投另一台手机，等电视上按确认键；S 稍后重试
+    public static final String REASON_DENIED = "denied";             // 电视上按了返回键拒绝；S 结束
+    public static final String BYE_REPLACED = "replaced";            // 被另一台手机接管；S 结束、不重连
+    public static final String BYE_USER = "user";                    // 电视上按返回键断开
+    public static final String BYE_TV_EXIT = "tv_exit";              // 电视离开播放页（主页键等）
+
     // 编码
     public static final String CODEC_AVC = "avc";
     public static final String CODEC_HEVC = "hevc";
