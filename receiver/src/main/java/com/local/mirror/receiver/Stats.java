@@ -30,6 +30,9 @@ final class Stats {
 
     // 每秒由控制线程刷新的速率
     volatile double renderFps;
+    volatile double decodeFps;
+    /** 喂入解码器 → 解码输出的耗时（毫秒，平滑后），用于区分解码器自身的缓冲。 */
+    volatile long decodeDelayMs = -1;
     volatile double recvFps;
     volatile long recvBitrate;
     volatile long audioHeadFrames;
@@ -37,6 +40,8 @@ final class Stats {
 
     private long lastRateUs;
     private long lastRendered;
+    private long lastDecoded;
+    private double decodeDelayEma = -1;
     private long lastFrames;
     private long lastBytes;
     private double latencyEma = -1;
@@ -51,17 +56,27 @@ final class Stats {
         }
     }
 
-    /** 控制线程每 100ms 调一次，满 1 秒刷新速率。 */
-    synchronized void updateRates(long nowUs) {
+    synchronized void onDecodeDelay(long us) {
+        double ms = us / 1000.0;
+        decodeDelayEma = decodeDelayEma < 0 ? ms : decodeDelayEma + (ms - decodeDelayEma) * 0.1;
+        decodeDelayMs = Math.round(decodeDelayEma);
+    }
+
+    /** 控制线程每 100ms 调一次，满 1 秒刷新速率并返回 true。 */
+    synchronized boolean updateRates(long nowUs) {
         if (lastRateUs == 0) {
             lastRateUs = nowUs;
             lastRendered = rendered.get();
+            lastDecoded = decoded.get();
             lastFrames = videoFrames.get();
             lastBytes = videoBytes.get();
-            return;
+            return false;
         }
         long dt = nowUs - lastRateUs;
-        if (dt < 1000000L) return;
+        if (dt < 1000000L) return false;
+        long d = decoded.get();
+        decodeFps = (d - lastDecoded) * 1e6 / dt;
+        lastDecoded = d;
         long r = rendered.get();
         long f = videoFrames.get();
         long b = videoBytes.get();
@@ -72,5 +87,6 @@ final class Stats {
         lastFrames = f;
         lastBytes = b;
         lastRateUs = nowUs;
+        return true;
     }
 }

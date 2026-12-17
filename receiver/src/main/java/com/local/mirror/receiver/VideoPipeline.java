@@ -25,6 +25,8 @@ final class VideoPipeline {
     private static final int QUEUE_CAPACITY = 240;
     /** low_latency 下队列积压超过这个跨度就跳到队列里最新的关键帧。 */
     private static final long LOW_LATENCY_MAX_BACKLOG_US = 300000L;
+    /** low_latency 下单帧解码耗时超过它，说明解码器跟不上（如本机解 1920x864@60 只有约 21fps），重建并等关键帧。 */
+    private static final long LOW_LATENCY_MAX_DECODE_DELAY_US = 300000L;
     /** 有输入但这么久没有输出，视为解码器卡死。 */
     private static final long STALL_US = 2000000L;
 
@@ -73,6 +75,13 @@ final class VideoPipeline {
     private MediaCodec decoder;
     private OutputLoop output;
     private boolean needKey = true;
+    /** 调试开关：adb shell setprop debug.mirror.norender 1 时只解码不显示（测解码吞吐）。 */
+    private static boolean noRender;
+    // pts → 喂入时刻，用于统计解码耗时（输入线程写、输出线程读，按槽位覆盖，偶发错配无妨）
+    private final long[] inPts = new long[64];
+    private final long[] inTimeUs = new long[64];
+    private int inNext;
+    private volatile long lastDecodedPts = Long.MIN_VALUE;
     private volatile long queuedInputs;
     private long lastInputUs;
 
@@ -140,8 +149,15 @@ final class VideoPipeline {
 
     /** 解码器里尚未输出的帧数（估计）。 */
     long inDecoder() {
-        long n = queuedInputs - stats.decoded.get();
-        return n < 0 ? 0 : n;
+        // 海思解码器在输入帧率高于显示帧率时会在内部丢帧（喂 60 出 30），
+        // 所以不能用"喂入数 - 输出数"，改为统计最近 2 秒内喂入、pts 比最后输出帧新的帧数
+        long last = lastDecodedPts;
+        long now = Protocol.nowUs();
+        int n = 0;
+        for (int i = 0; i < inPts.length; i++) {
+            if (inTimeUs[i] > 0 && now - inTimeUs[i] < 2000000L && inPts[i] > last) n++;
+        }
+        return n;
     }
 
     // ---------------- 读线程调用 ----------------
@@ -163,10 +179,14 @@ final class VideoPipeline {
     void enqueue(Message m) {
         if (!m.hasFlag(Protocol.FLAG_CODEC_CONFIG) && !host.isQualityMode()
                 && queue.videoSpanUs() > LOW_LATENCY_MAX_BACKLOG_US) {
-            int n = queue.dropBeforeLastKeyFrame();
+            // low_latency 积压：新来的是关键帧就丢掉之前所有帧；否则跳到队列里最新的关键帧；
+            // 队列里没有关键帧时立即请求一个（不用干等 2 秒一次的周期 IDR）
+            int n = m.hasFlag(Protocol.FLAG_KEY_FRAME) ? queue.dropAllFrames() : queue.dropBeforeLastKeyFrame();
             if (n > 0) {
                 stats.dropped.addAndGet(n);
                 Log.w(TAG, "低延迟模式积压，跳到最新关键帧，丢 " + n + " 帧");
+            } else {
+                host.requestKeyframe("低延迟模式积压");
             }
         }
         offer(m);
@@ -296,6 +316,8 @@ final class VideoPipeline {
                 + (csd != null ? " csd=" + csd.length + "B" : " 无 csd"));
         decoder = c;
         decoderCsd = csd;
+        noRender = "1".equals(sysProp("debug.mirror.norender"));
+        if (noRender) Log.w(TAG, "调试：只解码不显示");
         queuedInputs = stats.decoded.get();
         lastInputUs = 0;
         synchronized (surfaceLock) {
@@ -343,6 +365,10 @@ final class VideoPipeline {
             c.queueInputBuffer(idx, 0, m.length, m.ptsUs, 0);
             queuedInputs++;
             lastInputUs = Protocol.nowUs();
+            int slot = inNext;
+            inPts[slot] = m.ptsUs;
+            inTimeUs[slot] = lastInputUs;
+            inNext = (slot + 1) % inPts.length;
             return true;
         } catch (Exception e) {
             Log.e(TAG, "解码出错，重建解码器", e);
@@ -361,6 +387,15 @@ final class VideoPipeline {
     }
 
     private void checkStall() {
+        if (output != null && output.overloaded) {
+            Log.w(TAG, "低延迟模式下解码器跟不上（单帧解码耗时超过 " + LOW_LATENCY_MAX_DECODE_DELAY_US / 1000
+                    + "ms），重建解码器并请求关键帧；建议发送端降低帧率/分辨率");
+            stats.decoderResets.incrementAndGet();
+            releaseDecoder();
+            needKey = true;
+            host.requestKeyframe("解码器积压");
+            return;
+        }
         if (output != null && !output.alive) {
             Log.e(TAG, "输出线程异常退出，重建解码器");
             stats.decoderResets.incrementAndGet();
@@ -414,6 +449,8 @@ final class VideoPipeline {
         private final MediaCodec codec;
         private final Thread thread;
         volatile boolean alive = true;
+        /** 解码器积压（low_latency 下解码耗时过长），由输入线程处理。 */
+        volatile boolean overloaded;
         private volatile boolean stop;
         volatile long lastOutputUs;
         final long startUs = Protocol.nowUs();
@@ -452,6 +489,12 @@ final class VideoPipeline {
                     }
                     if (idx < 0) continue;
                     onDecoded();
+                    if (noRender) {
+                        codec.releaseOutputBuffer(idx, false);
+                        stats.onRendered(info.presentationTimeUs, clock.hasOffset()
+                                ? Protocol.nowUs() - clock.senderToLocal(info.presentationTimeUs) : -1);
+                        continue;
+                    }
                     if (host.isQualityMode() && clock.hasOffset()) {
                         renderTimed(idx, info.presentationTimeUs);
                     } else {
@@ -468,6 +511,19 @@ final class VideoPipeline {
         private void onDecoded() {
             stats.decoded.incrementAndGet();
             lastOutputUs = Protocol.nowUs();
+            long pts = info.presentationTimeUs;
+            lastDecodedPts = pts;
+            for (int i = 0; i < inPts.length; i++) {
+                if (inPts[i] == pts) {
+                    // quality 模式下输出线程会扣住缓冲等显示时刻，测到的耗时含等待，不能用
+                    if (!host.isQualityMode()) {
+                        long d = lastOutputUs - inTimeUs[i];
+                        stats.onDecodeDelay(d);
+                        if (d > LOW_LATENCY_MAX_DECODE_DELAY_US) overloaded = true;
+                    }
+                    break;
+                }
+            }
         }
 
         private void onOutputFormat(MediaFormat f) {
@@ -543,6 +599,15 @@ final class VideoPipeline {
     }
 
     // ---------------- 工具 ----------------
+
+    static String sysProp(String key) {
+        try {
+            Class<?> c = Class.forName("android.os.SystemProperties");
+            return (String) c.getMethod("get", String.class).invoke(null, key);
+        } catch (Exception e) {
+            return "";
+        }
+    }
 
     private static void sleepQuietly(long ms) {
         try {

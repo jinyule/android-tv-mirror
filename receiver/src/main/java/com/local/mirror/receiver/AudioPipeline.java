@@ -16,13 +16,13 @@ import java.lang.reflect.Method;
 /**
  * 音频管线：队列 → 播放线程 → AudioTrack（PCM 16bit）。
  *
- * - low_latency：小缓冲，AudioTrack 里待播超过 80ms 或队列积压就丢块。
+ * - low_latency：最小缓冲；首次填满后 AudioTrack 里待播超过 100ms 或队列积压就丢块。
  * - quality：每块的名义播放时刻 = pts - offset + playoutDelay；按 AudioTimestamp 估计实际听到的时刻，
  *   偏差超过 ±40ms 时丢块或插 10ms 静音纠正；实际听到时刻回报给 {@link PlayoutClock}，视频以它为主时钟。
  */
 final class AudioPipeline {
     private static final String TAG = "MirrorAudio";
-    private static final long LOW_LATENCY_MAX_PENDING_US = 80000L;
+    private static final long LOW_LATENCY_MAX_PENDING_US = 100000L;
     private static final long SYNC_TOLERANCE_US = 40000L;
     private static final long CHUNK_US = 10000L;
 
@@ -58,6 +58,7 @@ final class AudioPipeline {
     private int bytesPerFrame;
     private int bufferFrames;
     private long halLatencyUs = 50000L;
+    private long lowLatencyMaxPendingUs = LOW_LATENCY_MAX_PENDING_US;
     private byte[] silence;
     private final AudioTimestamp ts = new AudioTimestamp();
 
@@ -205,6 +206,9 @@ final class AudioPipeline {
         bufferFrames = size / bytesPerFrame;
         silence = new byte[(int) (format.rate * CHUNK_US / 1000000L) * bytesPerFrame];
         halLatencyUs = estimateHalLatencyUs(track, bufferFrames, format.rate);
+        // low_latency 下 track 里最多积压多少：默认 80ms；可用 debug.mirror.audio_pending_ms 调试
+        long dbg = parseLong(VideoPipeline.sysProp("debug.mirror.audio_pending_ms"), -1);
+        lowLatencyMaxPendingUs = dbg > 0 ? dbg * 1000L : LOW_LATENCY_MAX_PENDING_US;
         started = false;
         written = 0;
         Log.i(TAG, "AudioTrack 已创建 " + (quality ? "quality" : "low_latency") + " rate=" + format.rate
@@ -288,8 +292,11 @@ final class AudioPipeline {
         }
         long head = track.getPlaybackHeadPosition() & 0xFFFFFFFFL;
         long pendingUs = (written - head) * 1000000L / format.rate;
-        // 上限取 80ms 与 track 缓冲时长 + 20ms 中较大者（缓冲本身比 80ms 大时按缓冲算）
-        long maxPendingUs = Math.max(LOW_LATENCY_MAX_PENDING_US, bufferFrames * 1000000L / format.rate + 20000L);
+        // AudioFlinger 要等 track 缓冲第一次填满才开始播放（本机最小缓冲约 170ms），
+        // 所以播放头动起来之前允许填满整个缓冲，之后再压到 lowLatencyMaxPendingUs
+        long maxPendingUs = head == 0
+                ? bufferFrames * 1000000L / format.rate + 20000L
+                : lowLatencyMaxPendingUs;
         if (pendingUs > maxPendingUs) {
             stats.audioDropped.incrementAndGet();
             return;
@@ -355,6 +362,14 @@ final class AudioPipeline {
         }
         long head = track.getPlaybackHeadPosition() & 0xFFFFFFFFL;
         return nowUs + (frame - head) * 1000000L / format.rate + halLatencyUs;
+    }
+
+    private static long parseLong(String s, long def) {
+        try {
+            return Long.parseLong(s.trim());
+        } catch (Exception e) {
+            return def;
+        }
     }
 
     private static void sleepQuietly(long ms) {

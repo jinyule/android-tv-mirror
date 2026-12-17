@@ -232,10 +232,11 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         sb.append("来源    ").append(s.senderName).append(" (").append(s.remote()).append(")\n");
         sb.append(String.format(Locale.US, "分辨率  %dx%d %s  标称 %dfps %.1fMbps%n",
                 st.videoWidth, st.videoHeight, st.codec, st.senderFps, st.senderBitrate / 1e6));
-        sb.append(String.format(Locale.US, "帧率    接收 %.1f  显示 %.1f fps%n", st.recvFps, st.renderFps));
+        sb.append(String.format(Locale.US, "帧率    接收 %.1f  解码 %.1f  显示 %.1f fps%n",
+                st.recvFps, st.decodeFps, st.renderFps));
         sb.append(String.format(Locale.US, "码率    %.2f Mbps%n", st.recvBitrate / 1e6));
-        sb.append(String.format(Locale.US, "延迟    %d ms（采集→显示）  RTT %.1f ms%n",
-                st.latencyMs, c.bestRttUs() / 1000.0));
+        sb.append(String.format(Locale.US, "延迟    %d ms（采集→显示）  解码耗时 %d ms（低延迟模式实测）  RTT %.1f ms%n",
+                st.latencyMs, st.decodeDelayMs, c.bestRttUs() / 1000.0));
         if (s.isQualityMode()) {
             sb.append(String.format(Locale.US, "缓冲    %d ms  抖动P98 %d ms  音频主时钟 %s%n",
                     c.playoutDelayUs() / 1000, c.transitP98Us() / 1000,

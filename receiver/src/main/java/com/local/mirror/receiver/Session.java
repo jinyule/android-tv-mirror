@@ -27,6 +27,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private static final String TAG = "MirrorSession";
     private static final int READ_TIMEOUT_MS = 10000;
     private static final long KEYFRAME_REQUEST_INTERVAL_US = 500000L;
+    /** 海思解码器实测：1080 级 30fps 码流从喂入到输出约 140ms（约 4 帧）。 */
+    private static final long DEFAULT_DECODE_DELAY_US = 150000L;
 
     private static int nextId = 1;
 
@@ -252,6 +254,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         long nextPingUs = 0;
         int initialPings = 0;
         long nextReportUs = 0;
+        int rateTicks = 0;
         try {
             while (!closed) {
                 long now = Protocol.nowUs();
@@ -285,8 +288,10 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                     writer.write(Message.kv(Protocol.MODE, new KeyValues().put("mode", sendMode)));
                 }
                 if (sendReport) {
-                    stats.updateRates(now);
-                    clock.adapt(now);
+                    if (stats.updateRates(now) && ++rateTicks % 5 == 0) logStats();
+                    // 解码耗时只在 low_latency 下能测准；没测过时按本机实测值（约 140ms）估计
+                    long decUs = stats.decodeDelayMs >= 0 ? stats.decodeDelayMs * 1000L : DEFAULT_DECODE_DELAY_US;
+                    clock.adapt(now, decUs);
                     writer.write(buildReport(now));
                     // 固定节拍，保证间隔不超过 100ms（落后太多时从现在重新起算）
                     nextReportUs = Math.max(nextReportUs + 100000L, now + 20000L);
@@ -297,6 +302,19 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         } catch (IOException e) {
             close("发送失败：" + e.getMessage(), false);
         }
+    }
+
+    /** 每 5 秒打一行统计日志，便于用 logcat 验证。 */
+    private void logStats() {
+        Log.i(TAG, String.format(java.util.Locale.US,
+                "#%d 统计 模式=%s %dx%d 收%.1f 解%.1f 显%.1f fps 码率%.2fMbps 延迟%dms 解码耗时%dms 缓冲%dms RTT%.1fms "
+                        + "累计收%d 显%d 丢%d 队列%d+%d 音频块%d 丢%d 补静音%d 音频延迟%dms 播放头%d 关键帧请求%d 解码器重建%d",
+                id, mode, stats.videoWidth, stats.videoHeight, stats.recvFps, stats.decodeFps, stats.renderFps,
+                stats.recvBitrate / 1e6, stats.latencyMs, stats.decodeDelayMs, clock.playoutDelayUs() / 1000,
+                clock.bestRttUs() / 1000.0, stats.videoFrames.get(), stats.rendered.get(), stats.dropped.get(),
+                video.queueSize(), video.inDecoder(), stats.audioChunks.get(), stats.audioDropped.get(),
+                stats.audioSilenceInserted.get(), stats.audioLatencyMs, stats.audioHeadFrames,
+                stats.keyframeRequests.get(), stats.decoderResets.get()));
     }
 
     private Message buildReport(long now) {

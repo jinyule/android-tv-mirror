@@ -164,7 +164,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
         try {
             session.handshake(deviceName, screen, decoders, MAX_BITRATE);
         } catch (IOException e) {
-            Log.w(TAG, "#" + session.id + " 握手失败：" + e.getMessage());
+            Log.w(TAG, "#" + session.id + " 握手失败：" + e);
             try {
                 s.close();
             } catch (IOException ignored) {

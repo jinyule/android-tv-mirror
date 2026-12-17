@@ -15,8 +15,8 @@ final class PlayoutClock {
     static final long MIN_DELAY_US = 200000L;
     static final long MAX_DELAY_US = 500000L;
     static final long DEFAULT_DELAY_US = 300000L;
-    /** 解码 + 显示需要的余量。 */
-    private static final long RENDER_MARGIN_US = 80000L;
+    /** 解码之外，显示需要的余量（解码耗时单独实测后加上）。 */
+    private static final long RENDER_MARGIN_US = 50000L;
     private static final int JITTER_WINDOW = 256;
 
     private final ClockSync sync = new ClockSync();
@@ -79,10 +79,10 @@ final class PlayoutClock {
     }
 
     /**
-     * 每秒调用一次：按最近窗口里"采集→到达"耗时的 98 分位 + 余量决定播放延迟，
+     * 每秒调用一次：按最近窗口里"采集→到达"耗时的 98 分位 + 解码耗时 + 余量决定播放延迟，
      * 需要增大时立即增大，可以减小时每次只减 10ms（缓慢回落，避免来回抖）。
      */
-    synchronized void adapt(long nowUs) {
+    synchronized void adapt(long nowUs, long decodeDelayUs) {
         if (nowUs - lastAdaptUs < 1000000L) return;
         lastAdaptUs = nowUs;
         if (!hasOffset || arrivalCount < 30) return;
@@ -91,7 +91,7 @@ final class PlayoutClock {
         int idx = Math.min(arrivalCount - 1, (int) (arrivalCount * 0.98));
         long transitP98 = scratch[idx] + offsetUs;
         lastTransitP98Us = transitP98;
-        long target = clamp(transitP98 + RENDER_MARGIN_US, MIN_DELAY_US, MAX_DELAY_US);
+        long target = clamp(transitP98 + Math.max(0, decodeDelayUs) + RENDER_MARGIN_US, MIN_DELAY_US, MAX_DELAY_US);
         if (target > delayUs) {
             delayUs = target;
         } else if (target < delayUs - 20000L) {

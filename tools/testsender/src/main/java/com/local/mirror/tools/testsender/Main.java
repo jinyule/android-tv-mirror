@@ -73,6 +73,8 @@ public final class Main {
     private volatile long lastReportAtUs;
     private final List<Long> latencySamples = new ArrayList<>();
     private long maxReportGapUs;
+    private long lastReportPtsUs;
+    private long maxReportPtsGapUs;
 
     public static void main(String[] args) throws Exception {
         Main m = new Main();
@@ -389,6 +391,10 @@ public final class Main {
                         KeyValues kv = m.kv();
                         synchronized (lock) {
                             if (lastReportAtUs > 0) maxReportGapUs = Math.max(maxReportGapUs, now - lastReportAtUs);
+                            if (lastReportPtsUs > 0) {
+                                maxReportPtsGapUs = Math.max(maxReportPtsGapUs, m.ptsUs - lastReportPtsUs);
+                            }
+                            lastReportPtsUs = m.ptsUs;
                             lastReportAtUs = now;
                             lastReport = kv;
                             reportCount++;
@@ -469,7 +475,8 @@ public final class Main {
         log("===== 汇总 =====");
         log("结束原因：" + endReason);
         log("发送视频 " + framesSent.get() + " 帧，" + videoBytesSent.get() / 1024 + " KB；音频 " + audioChunksSent.get() + " 块");
-        log("收到 RECV_REPORT " + reportCount + " 次，最大间隔 " + maxReportGapUs / 1000 + " ms；最后一次：" + r);
+        log("收到 RECV_REPORT " + reportCount + " 次，到达最大间隔 " + maxReportGapUs / 1000
+                + " ms（含网络抖动），电视侧发出最大间隔 " + maxReportPtsGapUs / 1000 + " ms；最后一次：" + r);
         synchronized (lock) {
             if (!latencySamples.isEmpty()) {
                 long min = Long.MAX_VALUE, max = 0, sum = 0;
