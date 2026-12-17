@@ -31,8 +31,11 @@ final class DeviceHistory {
     }
 
     static List<Entry> load(Context ctx) {
+        return parse(prefs(ctx).getString(KEY, ""));
+    }
+
+    static List<Entry> parse(String raw) {
         List<Entry> out = new ArrayList<>();
-        String raw = prefs(ctx).getString(KEY, "");
         for (String line : raw.split("\n")) {
             String[] p = line.split("\t");
             if (p.length < 3) continue;
@@ -45,7 +48,15 @@ final class DeviceHistory {
     }
 
     static void remember(Context ctx, String name, String host, int port) {
-        List<Entry> list = load(ctx);
+        String raw = prefs(ctx).getString(KEY, "");
+        prefs(ctx).edit().putString(KEY, merge(raw, name, host, port)).apply();
+    }
+
+    /** 把一次成功的投屏目标合并进历史（纯函数，便于单测）：同地址去重、放到最前、名字为空时沿用旧名字。 */
+    static String merge(String raw, String name, String host, int port) {
+        // 没有有效目标（例如授权期间界面被回收、目标丢失）就不改历史
+        if (host == null || host.isEmpty() || port <= 0 || port > 65535) return raw;
+        List<Entry> list = parse(raw);
         String keepName = name;
         for (int i = list.size() - 1; i >= 0; i--) {
             Entry e = list.get(i);
@@ -61,7 +72,7 @@ final class DeviceHistory {
             Entry e = list.get(i);
             sb.append(e.name).append('\t').append(e.host).append('\t').append(e.port).append('\n');
         }
-        prefs(ctx).edit().putString(KEY, sb.toString()).apply();
+        return sb.toString();
     }
 
     static String loadMode(Context ctx, String def) {

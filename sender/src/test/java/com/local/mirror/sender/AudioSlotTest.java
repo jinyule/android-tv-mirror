@@ -1,0 +1,83 @@
+package com.local.mirror.sender;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+public class AudioSlotTest {
+    private static final class FakeCapture implements AudioSlot.Capture {
+        int starts;
+        int stops;
+        boolean failStart;
+        AudioPipeline.Sink sink;
+
+        @Override
+        public void setSink(AudioPipeline.Sink s) {
+            sink = s;
+        }
+
+        @Override
+        public void start() {
+            starts++;
+            if (failStart) throw new IllegalStateException("startRecording() called on an uninitialized AudioRecord.");
+        }
+
+        @Override
+        public void stop() {
+            stops++;
+        }
+    }
+
+    private static final AudioPipeline.Sink SINK = (pcm, ptsUs) -> { };
+
+    @Test
+    public void neverConnectedStillReleases() {
+        // 电视没开、等满 120 秒放弃，或等待中点停止：从没 attach 过
+        FakeCapture f = new FakeCapture();
+        AudioSlot slot = new AudioSlot(f);
+        slot.release();
+        assertEquals("从未连上也要释放 AudioRecord", 1, f.stops);
+        assertEquals(0, f.starts);
+    }
+
+    @Test
+    public void startFailureReleasesImmediately() {
+        FakeCapture f = new FakeCapture();
+        f.failStart = true;
+        AudioSlot slot = new AudioSlot(f);
+        assertFalse(slot.attach(SINK));
+        assertFalse(slot.available());
+        assertNull(f.sink);
+        assertEquals("启动失败要当场释放", 1, f.stops);
+        slot.release();
+        assertEquals("不能重复释放", 1, f.stops);
+    }
+
+    @Test
+    public void startedOnceAcrossReconnectsAndReleasedOnce() {
+        FakeCapture f = new FakeCapture();
+        AudioSlot slot = new AudioSlot(f);
+        assertTrue(slot.attach(SINK));
+        slot.detach();
+        assertNull(f.sink);
+        assertTrue(slot.attach(SINK));
+        assertEquals(SINK, f.sink);
+        assertEquals("重连不重复启动", 1, f.starts);
+        slot.release();
+        slot.release();
+        assertEquals(1, f.stops);
+        assertFalse(slot.available());
+    }
+
+    @Test
+    public void noCapture() {
+        AudioSlot slot = new AudioSlot(null);
+        assertFalse(slot.available());
+        assertFalse(slot.attach(SINK));
+        slot.detach();
+        slot.release();
+    }
+}

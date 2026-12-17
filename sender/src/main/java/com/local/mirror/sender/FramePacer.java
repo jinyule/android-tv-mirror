@@ -20,6 +20,7 @@ import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 帧节拍器：VirtualDisplay → SurfaceTexture →（OpenGL 拷贝）→ 编码器输入 Surface，按固定帧率输出。
@@ -201,7 +202,7 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
     void start() {
         thread.start();
         handler = new Handler(thread.getLooper());
-        runSync(this::initGl);
+        if (!runSync(this::initGl)) throw new IllegalStateException("节拍线程初始化 GL 超时");
     }
 
     /** VirtualDisplay 要渲染到的 Surface。 */
@@ -615,11 +616,18 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
         if (err != EGL14.EGL_SUCCESS) throw new IllegalStateException(what + " 失败: 0x" + Integer.toHexString(err));
     }
 
-    /** 在节拍线程上同步执行，异常抛回调用方。 */
-    private void runSync(Runnable r) {
+    /**
+     * 同步等待的上限。节拍线程可能卡在 eglSwapBuffers（编码器输入队列满、编码器又不出帧），
+     * 这时编码线程不能在 setOutput(null)/release() 上永久等待：超时后记日志（带节拍线程的栈）、继续停止流程——
+     * 编码线程接着释放编码器，卡住的 swap 随之返回，排队的任务仍按顺序在节拍线程上执行。
+     */
+    static final long SYNC_TIMEOUT_MS = 2000;
+
+    /** 在节拍线程上同步执行，异常抛回调用方；超过 {@link #SYNC_TIMEOUT_MS} 返回 false（任务仍会在之后执行）。 */
+    private boolean runSync(Runnable r) {
         if (Thread.currentThread() == thread) {
             r.run();
-            return;
+            return true;
         }
         CountDownLatch done = new CountDownLatch(1);
         RuntimeException[] err = new RuntimeException[1];
@@ -632,11 +640,19 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
                 done.countDown();
             }
         });
+        boolean finished = false;
         try {
-            done.await();
+            finished = done.await(SYNC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+        if (!finished) {
+            StringBuilder sb = new StringBuilder();
+            for (StackTraceElement el : thread.getStackTrace()) sb.append("\n    at ").append(el);
+            Log.w(TAG, "节拍线程 " + SYNC_TIMEOUT_MS + "ms 内没有完成同步任务，不再等待，继续后续流程。节拍线程栈：" + sb);
+            return false;
+        }
         if (err[0] != null) throw err[0];
+        return true;
     }
 }

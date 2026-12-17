@@ -49,8 +49,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     private volatile String fit;
     /** 用户选的清晰度：1080（默认）或 720。 */
     private volatile int resolution = 1080;
-    private AudioPipeline audio;
-    private boolean audioStarted;
+    /** 声音采集：start() 时创建，第一次连上才启动，结束时释放。只在控制线程上改。 */
+    private volatile AudioSlot audio = new AudioSlot(null);
     /** 连接等待/重连的时间预算，start() 时创建。 */
     private volatile RetryPolicy retry;
     /** 正在连接/握手的 Socket：用户点"停止"时关掉它，立即打断等待。 */
@@ -110,7 +110,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     void start() {
         // Android 14+ 要求 createVirtualDisplay 之前先注册回调
         projection.registerCallback(projectionCallback, ctl);
-        audio = AudioPipeline.create(context, projection);
+        audio = new AudioSlot(AudioPipeline.create(context, projection));
         retry = new RetryPolicy(SystemClock.elapsedRealtime());
         ctl.post(this::connect);
     }
@@ -193,7 +193,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             if (stopped) return;
             Log.i(TAG, "连接 " + host + ":" + port + (rp.firstConnection() ? "（首次连接" : "（断线重连")
                     + "，已等 " + rp.waitedMs(now) / 1000 + " 秒，第 " + (rp.attempts() + 1) + " 次）");
-            c = Connection.open(sock, host, port, hello(), mode, resolution, audio != null, ccActions, this);
+            c = Connection.open(sock, host, port, hello(), mode, resolution, audio.available(), ccActions, this);
         } catch (Connection.RejectedException e) {
             shutdown("电视端拒绝连接: " + e.getMessage(), null);
             return;
@@ -248,19 +248,9 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
                 conn.sendVideo(data, flags, ptsUs);
             }
         };
-        if (audio != null) {
+        if (audio.available()) {
             c.sendAudioFormat(AudioPipeline.format());
-            audio.setSink(c::sendAudio);
-            if (!audioStarted) {
-                try {
-                    audio.start();
-                    audioStarted = true;
-                } catch (Exception e) {
-                    Log.w(TAG, "启动声音采集失败，只投画面", e);
-                    audio.setSink(null);
-                    audio = null;
-                }
-            }
+            if (!audio.attach(c::sendAudio)) Log.w(TAG, "启动声音采集失败，只投画面（已释放 AudioRecord）", audio.startError());
         }
         // 电视端能力：按当前模式取 maxFps.<mode> / maxSize.<mode>，见 Caps
         caps = c.helloAck;
@@ -295,7 +285,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         current = null;
         VideoPipeline v = video;
         if (v != null) v.attach(null);
-        if (audio != null) audio.setSink(null);
+        audio.detach();
     }
 
     private void applyMode(String newMode, boolean local) {
@@ -378,7 +368,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         }
         VideoPipeline v = video;
         if (v != null) v.stop();
-        if (audio != null && audioStarted) audio.stop();
+        // 没启动过（从未连上、等待中停止）也要释放 AudioRecord
+        audio.release();
         try {
             projection.unregisterCallback(projectionCallback);
             projection.stop();
@@ -457,7 +448,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             kv.put("fps", String.format(Locale.ROOT, "%.1f", v.fps()));
             kv.put("size", v.sizeText());
         }
-        kv.put("audio", audio != null ? 1 : 0);
+        kv.put("audio", audio.available() ? 1 : 0);
     }
 
     static String fitText(String fit) {
@@ -489,7 +480,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         }
         sb.append("\n模式：").append(Protocol.MODE_QUALITY.equals(mode) ? "高画质" : "低延迟")
                 .append("，").append(resolution).append("p，").append(fitText(fit));
-        sb.append(audio != null ? "，有声音" : "，无声音");
+        sb.append(audio.available() ? "，有声音" : "，无声音");
         Connection c = current;
         VideoPipeline v = video;
         if (c != null && v != null) {

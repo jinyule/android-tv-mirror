@@ -35,7 +35,7 @@ import java.util.List;
 /**
  * 主界面：设备列表（UDP 发现 + 手动输入 + 最近使用）、模式切换、开始/停止、连接状态与统计。
  *
- * <p>便于 adb 自动化：{@code am start -n com.local.mirror.sender/.MainActivity --es host 192.168.6.238
+ * <p>便于 adb 自动化（<b>只在 debug 构建里生效</b>，release 构建忽略这些 extra，见 {@link TestExtras}）：{@code am start -n com.local.mirror.sender/.MainActivity --es host 192.168.6.238
  * --es mode low_latency --ez autostart true}；投屏中再次带 {@code --es mode quality} 启动即切换模式，
  * 带 {@code --ez stop true} 即停止，带 {@code --es res 720|1080} 选清晰度，带 {@code --es fit contain|cover|stretch} 选画面填充，带 {@code --ez autocrop false|true}
  * 切换"自动裁掉黑边"（都和界面选项同步、持久保存）。
@@ -63,7 +63,10 @@ public class MainActivity extends Activity {
     private LinearLayout historyList;
     private boolean updatingMode;
 
-    /** 等待授权的目标。 */
+    /** 等待授权的目标。授权对话框期间本 Activity 可能被系统回收重建，所以要存进 onSaveInstanceState。 */
+    private static final String STATE_PENDING_HOST = "pendingHost";
+    private static final String STATE_PENDING_PORT = "pendingPort";
+    private static final String STATE_PENDING_NAME = "pendingName";
     private String pendingHost;
     private int pendingPort;
     private String pendingName;
@@ -81,7 +84,23 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         buildUi();
         refreshHistory();
-        handleIntent(getIntent());
+        if (savedInstanceState != null) {
+            pendingHost = savedInstanceState.getString(STATE_PENDING_HOST);
+            pendingPort = savedInstanceState.getInt(STATE_PENDING_PORT);
+            pendingName = savedInstanceState.getString(STATE_PENDING_NAME);
+        } else {
+            // 重建时不再处理启动 Intent：系统保留的是原始 Intent（removeExtra 只改了内存里的副本），
+            // 否则 autostart 会在授权对话框还没回来时再发起一次授权
+            handleIntent(getIntent());
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString(STATE_PENDING_HOST, pendingHost);
+        out.putInt(STATE_PENDING_PORT, pendingPort);
+        out.putString(STATE_PENDING_NAME, pendingName);
     }
 
     @Override
@@ -125,11 +144,15 @@ public class MainActivity extends Activity {
         int pad = dp(16);
         root.setPadding(pad, pad, pad, pad);
         scroll.addView(root);
-        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
-            Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-            return WindowInsets.CONSUMED;
-        });
+        // Android 15+ 强制全面屏（edge-to-edge），要自己让开状态栏/导航栏/输入法。这些 API 从 Android 11（API 30）才有；
+        // minSdk 是 29，Android 10 上窗口本来就不是全面屏，不需要也不能调用（否则 NoSuchMethodError 崩溃，lint NewApi）
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            scroll.setOnApplyWindowInsetsListener((v, insets) -> {
+                Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return WindowInsets.CONSUMED;
+            });
+        }
 
         root.addView(label("镜投：把手机画面投到电视", 20, true));
 
@@ -365,6 +388,8 @@ public class MainActivity extends Activity {
 
     private void handleIntent(Intent intent) {
         if (intent == null) return;
+        // 本页是导出的启动页：联调用的 extra 只在 debug 构建里处理，防止其他应用停止投屏或拉起授权流程
+        if (!TestExtras.enabled(getApplicationInfo().flags)) return;
         if (intent.getBooleanExtra("stop", false)) {
             MirrorService.stop(this);
             return;
@@ -474,6 +499,11 @@ public class MainActivity extends Activity {
         if (requestCode != REQ_CAPTURE) return;
         if (resultCode != RESULT_OK || data == null) {
             Toast.makeText(this, "没有获得屏幕采集授权", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (pendingHost == null) {
+            // 兜底：目标丢失（不应发生，pending 已存进 onSaveInstanceState）
+            Toast.makeText(this, "投屏目标丢失，请重新点一次开始投屏", Toast.LENGTH_LONG).show();
             return;
         }
         DeviceHistory.remember(this, pendingName, pendingHost, pendingPort);

@@ -30,7 +30,7 @@ final class CongestionController {
         void onEvent(String msg);
     }
 
-    /** 1920×1080 框、30fps 时两种模式的默认视频码率（DESIGN 第 7 节）；其他帧率/分辨率按 {@link #defaultVideoBps} 换算。 */
+    /** 1920×1080 框、30fps 时两种模式的默认视频码率（DESIGN 第 6 节）；其他帧率/分辨率按 {@link #defaultVideoBps} 换算。 */
     static final int LOW_LATENCY_DEFAULT_BPS = 8_000_000;
     static final int QUALITY_DEFAULT_BPS = 12_000_000;
     static final int MIN_BPS = 1_000_000;

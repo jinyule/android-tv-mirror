@@ -19,7 +19,7 @@ import com.local.mirror.proto.Protocol;
  * 系统声音采集：AudioPlaybackCapture → PCM s16le 48k 立体声，每 10ms（1920 字节）一块。
  * 时间戳用 AudioRecord.getTimestamp(MONOTONIC) 推算每块首个采样的采集时刻，和视频同一个时钟域。
  */
-final class AudioPipeline implements Runnable {
+final class AudioPipeline implements Runnable, AudioSlot.Capture {
     private static final String TAG = "镜投.音频";
     static final int RATE = 48000;
     static final int CHANNELS = 2;
@@ -79,18 +79,22 @@ final class AudioPipeline implements Runnable {
         }
     }
 
-    void setSink(Sink s) {
+    @Override
+    public void setSink(Sink s) {
         sink = s;
     }
 
-    void start() {
+    @Override
+    public void start() {
         record.startRecording();
         thread = new Thread(this, "镜投-音频采集");
         thread.setPriority(Thread.MAX_PRIORITY);
         thread.start();
     }
 
-    void stop() {
+    /** 停止并释放 AudioRecord；没启动过也可以调（startRecording 之前 stop() 抛的异常被忽略）。 */
+    @Override
+    public void stop() {
         stopped = true;
         if (thread != null) {
             try {
