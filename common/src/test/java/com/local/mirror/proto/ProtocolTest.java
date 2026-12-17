@@ -122,6 +122,54 @@ public class ProtocolTest {
         assertEquals(t3, p[1]);
     }
 
+    /** 构造一个对称路径样本：单程 oneWay，应答方处理 1ms。 */
+    private static long[] sample(long t1, long offset, long oneWayUs) {
+        long t2 = t1 + oneWayUs + offset;
+        long t3 = t2 + 1_000;
+        long t4 = t3 - offset + oneWayUs;
+        return new long[] {t1, t2, t3, t4};
+    }
+
+    @Test
+    public void clockSyncRejectsCongestedSamplesButAdaptsToRealRttChange() {
+        ClockSync cs = new ClockSync();
+        long offset = 5_000_000L;
+        long t = 0;
+        long[] s = sample(t, offset, 2_000); // RTT 4ms
+        assertEquals(4_000L, cs.addSample(s[0], s[1], s[2], s[3]));
+
+        // 拥塞：去程排队 300ms，严重不对称。前 8 个都应被丢弃，偏移不变
+        for (int i = 0; i < ClockSync.MAX_CONSECUTIVE_REJECTS; i++) {
+            t += 1_000_000;
+            long t1 = t;
+            long t2 = t1 + 300_000 + offset;
+            long t3 = t2 + 1_000;
+            long t4 = t3 - offset + 2_000;
+            assertEquals(-1, cs.addSample(t1, t2, t3, t4));
+            assertEquals(offset, cs.offsetUs());
+        }
+        // 第 9 个强制收下，但窗口里 RTT 最小的仍是好样本，偏移不受影响
+        t += 1_000_000;
+        assertTrue(cs.addSample(t, t + 300_000 + offset, t + 301_000 + offset, t + 303_000) > 0);
+        assertEquals(offset, cs.offsetUs());
+        assertEquals(4_000L, cs.bestRttUs());
+
+        // 正常抖动范围内（≤ 最小 RTT + 10ms）的样本直接收下
+        t += 1_000_000;
+        s = sample(t, offset, 6_000);
+        assertEquals(12_000L, cs.addSample(s[0], s[1], s[2], s[3]));
+
+        // 路径 RTT 永久变大到 60ms（对称）：样本最终会填满窗口，估计跟上新路径
+        long newOffset = offset + 1_000;
+        for (int i = 0; i < 400; i++) {
+            t += 1_000_000;
+            s = sample(t, newOffset, 30_000);
+            cs.addSample(s[0], s[1], s[2], s[3]);
+        }
+        assertEquals(newOffset, cs.offsetUs());
+        assertEquals(60_000L, cs.bestRttUs());
+    }
+
     @Test
     public void discoveryRoundTrip() {
         byte[] req = Discovery.buildRequest();

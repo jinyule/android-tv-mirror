@@ -8,16 +8,35 @@ package com.local.mirror.proto;
  */
 public final class ClockSync {
     public static final int WINDOW = 16;
+    /** RTT 超过 max(3×窗口最小 RTT, 窗口最小 RTT + 10ms) 的样本视为排队污染，丢弃。 */
+    public static final long OUTLIER_MARGIN_US = 10_000L;
+    /**
+     * 连续丢弃这么多个样本后，强制收下下一个。
+     * 这样路径 RTT 真的变大时（如漫游），窗口最终会被新样本替换；持续拥塞期间约每 9 个才收 1 个，好样本能在窗口里保留 2 分钟以上（按每秒 1 次 PING）。
+     */
+    public static final int MAX_CONSECUTIVE_REJECTS = 8;
 
     private final long[] offsets = new long[WINDOW];
     private final long[] rtts = new long[WINDOW];
     private int count;
     private int next;
+    private int rejects;
 
-    /** 加入一个样本，返回该样本的 RTT（微秒）；样本无效（rtt < 0）时返回 -1 且不加入。 */
+    /**
+     * 加入一个样本，返回该样本的 RTT（微秒）。
+     * 样本无效（rtt < 0）或被判为排队污染而丢弃时返回 -1，且不加入窗口。
+     * 拥塞时 PONG 会排在积压的媒体数据后面，RTT 和偏移都会严重失真，所以要过滤。
+     */
     public long addSample(long t1, long t2, long t3, long t4) {
         long rtt = (t4 - t1) - (t3 - t2);
         if (rtt < 0) return -1;
+        long best = bestRttUs();
+        if (best >= 0 && rtt > Math.max(3 * best, best + OUTLIER_MARGIN_US)
+                && rejects < MAX_CONSECUTIVE_REJECTS) {
+            rejects++;
+            return -1;
+        }
+        rejects = 0;
         long offset = ((t2 - t1) + (t3 - t4)) / 2;
         offsets[next] = offset;
         rtts[next] = rtt;
@@ -55,6 +74,7 @@ public final class ClockSync {
     public void reset() {
         count = 0;
         next = 0;
+        rejects = 0;
     }
 
     private int bestIndex() {
