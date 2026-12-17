@@ -31,8 +31,9 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     static final int MAX_FPS = 30;
     /** 编码分辨率上限。 */
     static final String MAX_SIZE = "1920x1080";
-    /** 视频层管线（验证用）：60Hz。 */
+    /** 视频层管线（正式方案）：60Hz；两种模式都下发 1080 框，分辨率由用户在手机上选。 */
     static final int VO_MAX_FPS = 60;
+    static final String VO_MAX_SIZE = "1920x1080";
     /** 海思解码器实测：固定攒约 4 帧才出帧（30fps 时约 140ms）。 */
     private static final double DEFAULT_DECODE_DEPTH = 4.0;
 
@@ -46,11 +47,20 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
 
     final Stats stats = new Stats();
     final PlayoutClock clock = new PlayoutClock();
-    final VideoSink video;
+    /** 当前视频管线：默认视频层，出错时整体换成 MediaCodec（同一会话内不再换回）。 */
+    volatile VideoSink video;
     final AudioPipeline audio;
-    /** 视频层管线档位：0 = MediaCodec（默认），720 / 1080 = HiMediaPlayer 视频层。每个连接读一次 debug.mirror.vo。 */
-    final int voLevel;
-    final HiVoVideoPipeline hiVo;
+    /** 视频层管线；null 表示走 MediaCodec（debug.mirror.vo=0 或已退回）。 */
+    volatile HiVoVideoPipeline hiVo;
+    private volatile boolean fellBack;
+    private volatile String fallbackReason = "";
+    private long maxBitrate;
+    // 最近一次 VIDEO_FORMAT / CODEC_CONFIG，退回时交给新管线，不必等手机重建编码器
+    private volatile KeyValues lastVideoFormat;
+    private volatile Message lastCodecConfig;
+    /** quality 下视频延后多少写给视频层（对齐音频），控制线程每秒调整。 */
+    private long avPaceUs;
+    private long llAvAllowUs = LL_AV_ALLOW_US;
 
     volatile String senderName = "";
     volatile String senderModel = "";
@@ -62,6 +72,10 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private boolean wantReport;
     private boolean wantKeyframe;
     private String wantMode;
+    private boolean wantCaps;
+    private String wantView;
+    /** 画面填充方式（手机端是权威，HELLO 和 VIEW 确认里带）。 */
+    private volatile String fit = Protocol.FIT_CONTAIN;
     private long lastKeyframeRequestUs;
 
     private volatile boolean closed;
@@ -75,20 +89,22 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         }
         this.socket = socket;
         this.remote = socket.getInetAddress().getHostAddress() + ":" + socket.getPort();
-        int vo = 0;
+        // debug.mirror.vo=0：诊断用，强制走 MediaCodec；其余（缺省）走视频层管线。每个连接读一次
+        boolean vo = !"0".equals(VideoPipeline.sysProp("debug.mirror.vo").trim());
         try {
-            vo = Integer.parseInt(VideoPipeline.sysProp("debug.mirror.vo").trim());
+            String allow = VideoPipeline.sysProp("debug.mirror.av_ll_allow_ms").trim();
+            if (!allow.isEmpty()) llAvAllowUs = Long.parseLong(allow) * 1000L;
         } catch (NumberFormatException ignored) {
         }
-        voLevel = vo == 720 || vo == 1080 ? vo : 0;
-        if (voLevel != 0) {
+        if (vo) {
             boolean lowDelay = !"0".equals(VideoPipeline.sysProp("debug.mirror.vo_lowdelay").trim());
             hiVo = new HiVoVideoPipeline(this, stats, clock, lowDelay);
             video = hiVo;
-            Log.i(TAG, "#" + id + " 使用视频层管线 " + voLevel + " low delay=" + (lowDelay ? "开" : "关"));
+            Log.i(TAG, "#" + id + " 使用视频层管线 low delay=" + (lowDelay ? "开" : "关"));
         } else {
             hiVo = null;
             video = new VideoPipeline(this, stats, clock);
+            Log.i(TAG, "#" + id + " debug.mirror.vo=0：使用 MediaCodec 管线");
         }
         this.audio = new AudioPipeline(this, stats, clock);
     }
@@ -123,15 +139,14 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         senderModel = kv.get("model", "");
         String m = kv.get("mode", Protocol.MODE_LOW_LATENCY);
         mode = Protocol.MODE_QUALITY.equals(m) ? Protocol.MODE_QUALITY : Protocol.MODE_LOW_LATENCY;
+        fit = normalizeFit(kv.get("fit", Protocol.FIT_CONTAIN));
         int proto = kv.getInt("proto", -1);
-        KeyValues ack = new KeyValues()
+        this.maxBitrate = maxBitrate;
+        KeyValues ack = capabilities(hiVo != null)
                 .put("proto", Protocol.VERSION)
                 .put("name", deviceName)
                 .put("screen", screen)
-                .put("decoders", decoders)
-                .put("maxBitrate", maxBitrate)
-                .put("maxFps", voLevel != 0 ? VO_MAX_FPS : MAX_FPS)
-                .put("maxSize", voMaxSize());
+                .put("decoders", decoders);
         if (proto != Protocol.VERSION) {
             ack.put("accepted", 0).put("reason", "协议版本不支持: " + proto);
             writer.write(Message.kv(Protocol.HELLO_ACK, ack));
@@ -170,17 +185,78 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         return Protocol.MODE_QUALITY.equals(mode);
     }
 
-    /** 视频层管线的编码分辨率上限；debug.mirror.vo_maxsize 可覆盖（验证不同的框，如 1920x720）。 */
-    private String voMaxSize() {
-        if (voLevel == 0) return MAX_SIZE;
-        String o = VideoPipeline.sysProp("debug.mirror.vo_maxsize").trim();
-        if (o.matches("\\d+x\\d+")) return o;
-        return voLevel == 720 ? "1280x720" : MAX_SIZE;
+    /**
+     * 能力字段（HELLO_ACK / CAPS 共用）：maxFps/maxSize（兼容旧发送端）+ 分模式的 maxFps.&lt;mode&gt;/maxSize.&lt;mode&gt;。
+     * 视频层管线两种模式都是 60fps/1920x1080；MediaCodec 管线都是 30fps/1920x1080。
+     */
+    private KeyValues capabilities(boolean videoLayer) {
+        int fps = videoLayer ? VO_MAX_FPS : MAX_FPS;
+        String size = videoLayer ? VO_MAX_SIZE : MAX_SIZE;
+        return new KeyValues()
+                .put("maxBitrate", maxBitrate)
+                .put("maxFps", fps)
+                .put("maxSize", size)
+                .put("maxFps." + Protocol.MODE_LOW_LATENCY, fps)
+                .put("maxSize." + Protocol.MODE_LOW_LATENCY, size)
+                .put("maxFps." + Protocol.MODE_QUALITY, fps)
+                .put("maxSize." + Protocol.MODE_QUALITY, size);
     }
 
     @Override
-    public boolean audioQualityMode() {
+    public boolean audioIsMasterClock() {
         return hiVo == null && isQualityMode();
+    }
+
+    boolean fellBack() {
+        return fellBack;
+    }
+
+    String fallbackReason() {
+        return fallbackReason;
+    }
+
+    /**
+     * 视频层管线报告失败：整体换成 MediaCodec 管线，发 CAPS（30fps/1920x1080）让手机重建编码器。
+     * 同一会话只退一次，之后保持到会话结束。可在任意线程调用。
+     */
+    @Override
+    public void onVideoLayerFailed(final String reason) {
+        synchronized (this) {
+            if (fellBack || closed || hiVo == null) return;
+            fellBack = true;
+            fallbackReason = reason;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                doFallback(reason);
+            }
+        }, "镜投-退回#" + id).start();
+    }
+
+    private void doFallback(String reason) {
+        Log.w(TAG, "#" + id + " 视频层管线失败（" + reason + "），退回 MediaCodec 管线并发 CAPS");
+        HiVoVideoPipeline old = hiVo;
+        VideoPipeline mc = new VideoPipeline(this, stats, clock);
+        mc.start();
+        // 先用当前码流接上（手机重建编码器前也能出画面），再切换引用
+        KeyValues f = lastVideoFormat;
+        Message csd = lastCodecConfig;
+        if (f != null) mc.onFormat(f);
+        if (csd != null) mc.enqueue(csd);
+        video = mc;
+        hiVo = null;
+        avPaceUs = 0;
+        stats.voFallbacks.incrementAndGet();
+        synchronized (ctlLock) {
+            wantCaps = true;
+            ctlLock.notifyAll();
+        }
+        requestKeyframe("退回 MediaCodec");
+        // 旧管线释放 MediaPlayer 可能挂住（mediaserver），所以让播放页换一个新的 SurfaceView，不复用旧 Surface
+        old.stop();
+        MirrorHub.recreateSurface(this);
+        MirrorHub.notifyChanged();
     }
 
     @Override
@@ -210,6 +286,28 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         Log.i(TAG, "#" + id + " 请求切换模式 → " + target);
     }
 
+    String fit() {
+        return fit;
+    }
+
+    private static String normalizeFit(String f) {
+        if (Protocol.FIT_COVER.equals(f) || Protocol.FIT_STRETCH.equals(f)) return f;
+        return Protocol.FIT_CONTAIN;
+    }
+
+    /** 遥控器左右键：按 contain → cover → stretch 循环（左键反向），只发请求，等手机回 VIEW 才算生效。 */
+    void requestViewCycle(boolean forward) {
+        String[] order = {Protocol.FIT_CONTAIN, Protocol.FIT_COVER, Protocol.FIT_STRETCH};
+        int i = 0;
+        for (int k = 0; k < order.length; k++) if (order[k].equals(fit)) i = k;
+        String target = order[(i + (forward ? 1 : order.length - 1)) % order.length];
+        synchronized (ctlLock) {
+            wantView = target;
+            ctlLock.notifyAll();
+        }
+        Log.i(TAG, "#" + id + " 请求画面填充方式 → " + target);
+    }
+
     // ---------------- 读线程 ----------------
 
     private void readLoop() {
@@ -222,9 +320,11 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                 if (m == null) break;
                 switch (m.type) {
                     case Protocol.VIDEO_FORMAT:
-                        video.onFormat(m.kv());
+                        lastVideoFormat = m.kv();
+                        video.onFormat(lastVideoFormat);
                         break;
                     case Protocol.VIDEO_DATA:
+                        if (m.hasFlag(Protocol.FLAG_CODEC_CONFIG)) lastCodecConfig = m;
                         if (!m.hasFlag(Protocol.FLAG_CODEC_CONFIG)) {
                             stats.videoFrames.incrementAndGet();
                             stats.lastVideoPts = m.ptsUs;
@@ -264,6 +364,13 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                         }
                         break;
                     }
+                    case Protocol.VIEW: {
+                        String f = normalizeFit(m.kv().get("fit", ""));
+                        Log.i(TAG, "#" + id + " 手机确认画面填充方式 " + f);
+                        fit = f;
+                        MirrorHub.onViewConfirmed(this, f);
+                        break;
+                    }
                     case Protocol.STATS:
                         stats.senderStats = m.kv().toString();
                         break;
@@ -300,15 +407,21 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                 boolean sendReport;
                 boolean sendKey;
                 String sendMode;
+                boolean sendCaps;
+                String sendView;
                 synchronized (ctlLock) {
                     long waitUs = Math.min(nextPingUs, nextReportUs) - now;
-                    if (waitUs > 0 && !wantReport && !wantKeyframe && wantMode == null) {
+                    if (waitUs > 0 && !wantReport && !wantKeyframe && wantMode == null && !wantCaps && wantView == null) {
                         ctlLock.wait(Math.max(1, waitUs / 1000L));
                         now = Protocol.nowUs();
                     }
                     sendReport = wantReport || now >= nextReportUs;
                     sendKey = wantKeyframe;
                     sendMode = wantMode;
+                    sendCaps = wantCaps;
+                    wantCaps = false;
+                    sendView = wantView;
+                    wantView = null;
                     wantReport = false;
                     wantKeyframe = false;
                     wantMode = null;
@@ -319,6 +432,14 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                     initialPings++;
                     nextPingUs = now + (initialPings < 5 ? 50000L : 1000000L);
                 }
+                if (sendView != null) {
+                    writer.write(Message.kv(Protocol.VIEW, new KeyValues().put("fit", sendView)));
+                }
+                if (sendCaps) {
+                    KeyValues caps = capabilities(false);
+                    Log.i(TAG, "#" + id + " 发 CAPS " + caps);
+                    writer.write(Message.kv(Protocol.CAPS, caps));
+                }
                 if (sendKey) {
                     stats.keyframeRequests.incrementAndGet();
                     writer.write(Message.empty(Protocol.KEYFRAME_REQUEST));
@@ -327,7 +448,10 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                     writer.write(Message.kv(Protocol.MODE, new KeyValues().put("mode", sendMode)));
                 }
                 if (sendReport) {
-                    if (stats.updateRates(now) && (hiVo != null || ++rateTicks % 5 == 0)) logStats();
+                    if (stats.updateRates(now)) {
+                        adaptAvSync();
+                        if (hiVo != null || ++rateTicks % 5 == 0) logStats();
+                    }
                     clock.adapt(now, estimateDecodeUs());
                     writer.write(buildReport(now));
                     // 固定节拍，保证间隔不超过 100ms（落后太多时从现在重新起算）
@@ -352,29 +476,66 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         return (long) (depth * interval) + 15000L;
     }
 
+    /** low_latency 下允许音频比画面晚的量：超过才延后视频（视频延迟优先，偏差只压到这个值）。 */
+    private static final long LL_AV_ALLOW_US = 60000L;
+
+    /**
+     * 音画对齐（每秒一次，视频层管线）：视频层 low delay 约 100ms，而音频受 AudioTrack 最小缓冲和 85ms HAL 周期限制，
+     * 要 200ms 左右才不欠载。把视频延后写给播放器（vo_pace），让视频延迟跟上音频：
+     * quality 目标偏差 0（实测控制在 ±15ms 内）；low_latency 只把偏差压到 {@link #LL_AV_ALLOW_US}（视频多等约 40ms），
+     * 可用 debug.mirror.av_ll_allow_ms 调整（0 = 也完全对齐；很大 = 视频不延后）。
+     */
+    private void adaptAvSync() {
+        HiVoVideoPipeline v = hiVo;
+        if (v == null) {
+            // MediaCodec 管线：音频是主时钟（quality）或视频尽快显示（low_latency），这里只记偏差
+            stats.avOffsetMs = stats.latencyMs >= 0 && stats.audioLatencyMs > 0 ? stats.audioLatencyMs - (int) stats.latencyMs : 0;
+            return;
+        }
+        if (stats.latencyMs < 0 || stats.audioLatencyMs <= 0) {
+            stats.avOffsetMs = 0;
+            return;
+        }
+        // 用音频目标延迟（稳定）而不是瞬时值；视频用 /proc/msp 测到的显示延迟（已含延后量）
+        long audioUs = (audio.targetUs() + stats.audioErrMs * 1000L);
+        long diff = audioUs - stats.latencyMs * 1000L; // >0：音频比画面晚
+        long allow = isQualityMode() ? 0 : llAvAllowUs;
+        long err = diff - allow;
+        if (err > 10000L || (err < -10000L && avPaceUs > 0)) {
+            avPaceUs = Math.max(0, Math.min(400000L, avPaceUs + err / 2));
+            v.setPaceUs(avPaceUs);
+        }
+        stats.avOffsetMs = (int) (diff / 1000L);
+    }
+
     /** 每 5 秒打一行统计日志，便于用 logcat 验证。 */
     private void logStats() {
-        if (hiVo != null) {
+        String audioLine = String.format(java.util.Locale.US,
+                "音频块%d 整块丢%d（积压%d次） 微调删%d 插%d 跳变%d 音频延迟%dms 目标%dms 偏差%dms 音画偏差%dms 视频延后%dms",
+                stats.audioChunks.get(), stats.audioDropped.get(), stats.audioBacklogDrops.get(),
+                stats.audioFramesDropped.get(), stats.audioFramesInserted.get(), stats.audioJumps.get(),
+                stats.audioLatencyMs, stats.audioTargetMs, stats.audioErrMs, stats.avOffsetMs, avPaceUs / 1000);
+        HiVoVideoPipeline v = hiVo;
+        if (v != null) {
             Log.i(TAG, String.format(java.util.Locale.US,
-                    "#%d 统计 %dx%d 收%.1f 写出%.1f 显示%.1f fps 码率%.2fMbps 延迟%dms 输入间隔%dms RTT%.1fms 累计收%d 显%d 丢%d 队列%d "
-                            + "音频块%d 丢%d 音频延迟%dms 关键帧请求%d | %s",
-                    id, stats.videoWidth, stats.videoHeight, stats.recvFps, stats.decodeFps, stats.renderFps,
+                    "#%d 统计 模式=%s %dx%d 收%.1f 写出%.1f 显示%.1f fps 码率%.2fMbps 延迟%dms 输入间隔%dms RTT%.1fms 累计收%d 显%d 丢%d 队列%d "
+                            + "关键帧请求%d | %s | %s",
+                    id, mode, stats.videoWidth, stats.videoHeight, stats.recvFps, stats.decodeFps, stats.renderFps,
                     stats.recvBitrate / 1e6, stats.latencyMs, stats.inputIntervalUs / 1000, clock.bestRttUs() / 1000.0,
                     stats.videoFrames.get(), stats.rendered.get(), stats.dropped.get(), video.queueSize(),
-                    stats.audioChunks.get(), stats.audioDropped.get(), stats.audioLatencyMs,
-                    stats.keyframeRequests.get(), hiVo.describe()));
+                    stats.keyframeRequests.get(), audioLine, v.describe()));
             return;
         }
         Log.i(TAG, String.format(java.util.Locale.US,
                 "#%d 统计 模式=%s %dx%d 收%.1f 解%.1f 显%.1f fps 码率%.2fMbps 延迟%dms 解码耗时%dms 深度%.1f帧 输入间隔%dms 缓冲%dms RTT%.1fms "
-                        + "累计收%d 显%d 丢%d 队列%d+%d 音频块%d 丢%d 补静音%d 音频延迟%dms 播放头%d 关键帧请求%d 解码器重建%d",
+                        + "累计收%d 显%d 丢%d 队列%d+%d 关键帧请求%d 解码器重建%d | %s%s",
                 id, mode, stats.videoWidth, stats.videoHeight, stats.recvFps, stats.decodeFps, stats.renderFps,
                 stats.recvBitrate / 1e6, stats.latencyMs, stats.decodeDelayMs, stats.decodeDepth,
                 stats.inputIntervalUs / 1000, clock.playoutDelayUs() / 1000,
                 clock.bestRttUs() / 1000.0, stats.videoFrames.get(), stats.rendered.get(), stats.dropped.get(),
-                video.queueSize(), video.inDecoder(), stats.audioChunks.get(), stats.audioDropped.get(),
-                stats.audioSilenceInserted.get(), stats.audioLatencyMs, stats.audioHeadFrames,
-                stats.keyframeRequests.get(), stats.decoderResets.get()));
+                video.queueSize(), video.inDecoder(),
+                stats.keyframeRequests.get(), stats.decoderResets.get(), audioLine,
+                fellBack ? " | 已退回 MediaCodec：" + fallbackReason : ""));
     }
 
     private Message buildReport(long now) {

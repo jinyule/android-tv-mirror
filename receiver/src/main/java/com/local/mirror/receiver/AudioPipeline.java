@@ -11,24 +11,54 @@ import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Message;
 import com.local.mirror.proto.Protocol;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.lang.reflect.Method;
 
 /**
  * 音频管线：队列 → 播放线程 → AudioTrack（PCM 16bit）。
  *
- * - low_latency：最小缓冲；首次填满后 AudioTrack 里待播超过 100ms 或队列积压就丢块。
- * - quality：每块的名义播放时刻 = pts - offset + playoutDelay；按 AudioTimestamp 估计实际听到的时刻，
- *   偏差超过 ±40ms 时丢块或插 10ms 静音纠正；实际听到时刻回报给 {@link PlayoutClock}，视频以它为主时钟。
+ * 控制量是"音频延迟" L = 某采样实际被听到的本机时刻 − 它的采集时刻（pts 换算到本机）。目标 L* 按模式取：
+ * low_latency 取本机能稳定播放的最小值附近，quality 多留一些抗抖动余量（视频再按它延后对齐，见 {@link Session}）。
+ *
+ * 不再整块（10ms）丢弃或补静音——那样每次都是一下咔哒声。纠正分三档：
+ * 1. |e| = |L 平滑值 − L*| 小于 3ms：原样写；
+ * 2. 3ms ≤ |e| ≤ 60ms：把这一块的 480 个采样线性插值成 480±k 个（k ≤ 5，即变速 ≤ 1%，听不出来），逐渐拉回；
+ * 3. |e| > 60ms（起播时缓冲必须先填满、断流后等）：做一次 5ms 交叉淡化的跳变，切掉或补上多出来的部分；
+ * 只有积压超过 L* + 500ms 才整段丢弃队列里的块。
+ *
+ * L 用 AudioTimestamp 估计（拿不到时用播放头位置 + 输出延迟），本机 HAL 一次取 4096 帧（约 85ms），
+ * 估计值有锯齿，所以用 0.5 秒左右的指数平滑后再控制。
  */
 final class AudioPipeline {
     private static final String TAG = "MirrorAudio";
-    private static final long LOW_LATENCY_MAX_PENDING_US = 100000L;
-    private static final long SYNC_TOLERANCE_US = 40000L;
-    private static final long CHUNK_US = 10000L;
+    /**
+     * 目标音频延迟的基准。本机 AudioFlinger 每 85ms 一次取走 4096 帧，track 里必须随时备着这么多，
+     * 实测（Wi‑Fi，testsender）40 秒内欠载次数：150ms 2 次、180ms 1 次、200ms 0 次；每次欠载约 85ms 静音。
+     */
+    static final long LOW_LATENCY_TARGET_US = 200000L;
+    static final long QUALITY_TARGET_US = 220000L;
+    /** 自适应：20 秒窗口内为维持目标净删/净插超过 25ms 的采样（多半是欠载或网络抖动），目标 +20ms，最多 +100ms。 */
+    private static final long ADAPT_WINDOW_US = 20000000L;
+    private static final long ADAPT_STEP_US = 20000L;
+    private static final long ADAPT_MAX_US = 100000L;
+    private static final long DEADBAND_US = 3000L;
+    private static final long JUMP_THRESHOLD_US = 60000L;
+    private static final long BACKLOG_DROP_US = 500000L;
+    /** 每块最多增减的采样数（480 个里的 5 个 ≈ 1% 变速）。 */
+    private static final int MAX_STRETCH_FRAMES = 5;
+    /** 每增减 1 个采样对应的误差。 */
+    private static final long US_PER_STRETCH_FRAME = 4000L;
+    private static final double SMOOTH_ALPHA = 0.02;
+    private static final int FADE_FRAMES = 240; // 5ms @48k
 
     interface Host {
-        /** 音频是否按 quality 策略（按播放时刻对齐）播放；视频层管线下始终按低延迟策略。 */
-        boolean audioQualityMode();
+        /** quality 模式下音频目标延迟更大（视频对齐到音频）。 */
+        boolean isQualityMode();
+
+        /** 走 MediaCodec 兜底管线且为 quality 时，视频以音频为主时钟（{@link PlayoutClock#setAudioMap}）。 */
+        boolean audioIsMasterClock();
     }
 
     private static final class Format {
@@ -53,15 +83,27 @@ final class AudioPipeline {
     // 只在播放线程访问
     private Format format;
     private AudioTrack track;
-    private boolean trackQuality;
     private boolean started;
     private long written;
     private int bytesPerFrame;
     private int bufferFrames;
     private long halLatencyUs = 50000L;
-    private long lowLatencyMaxPendingUs = LOW_LATENCY_MAX_PENDING_US;
-    private byte[] silence;
     private final AudioTimestamp ts = new AudioTimestamp();
+    private boolean timestampOk;
+    private double smoothErrUs = Double.NaN;
+    private long startedAtUs;
+    /** 上一块的最后一帧，交叉淡化/插值衔接用。 */
+    private short[] lastFrame = new short[2];
+    private short[] work = new short[4096];
+    private byte[] out = new byte[16384];
+    private long targetOverrideUs = -1;
+    /** 调试对照：debug.mirror.audio_legacy=1 时用第四轮及以前的做法（待播超过 100ms 就整块丢），用来测改动前的杂音。 */
+    private boolean legacy;
+
+    // PCM 录制（调试：debug.mirror.audio_dump_s=N 录前 N 秒实际写进 AudioTrack 的数据）
+    private FileOutputStream dump;
+    private long dumpLimitBytes;
+    private long dumpBytes;
 
     AudioPipeline(Host host, Stats stats, PlayoutClock clock) {
         this.host = host;
@@ -104,6 +146,37 @@ final class AudioPipeline {
         return queue.size();
     }
 
+    /** 当前模式下的目标音频延迟（微秒）。 */
+    long targetUs() {
+        if (targetOverrideUs > 0) return targetOverrideUs;
+        return (host.isQualityMode() ? QUALITY_TARGET_US : LOW_LATENCY_TARGET_US) + adaptUs;
+    }
+
+    private volatile long adaptUs;
+    private long windowStartUs;
+    private long windowNetFrames;
+    private int quietWindows;
+
+    /** 每块调用：统计 20 秒窗口内的净纠正量，必要时调整目标。 */
+    private void adaptTarget(long now, long netFramesThisChunk) {
+        if (windowStartUs == 0) windowStartUs = now;
+        windowNetFrames += netFramesThisChunk;
+        if (now - windowStartUs < ADAPT_WINDOW_US) return;
+        long netUs = Math.abs(windowNetFrames) * 1000000L / format.rate;
+        if (netUs > 25000L && adaptUs < ADAPT_MAX_US) {
+            adaptUs += ADAPT_STEP_US;
+            quietWindows = 0;
+            Log.w(TAG, "20 秒内净" + (windowNetFrames > 0 ? "删" : "插") + " " + netUs / 1000
+                    + "ms 采样（疑似欠载或网络抖动），目标音频延迟提高到 " + targetUs() / 1000 + "ms");
+        } else if (netUs <= 10000L && adaptUs > 0 && ++quietWindows >= 3) {
+            adaptUs -= 10000L;
+            quietWindows = 0;
+            Log.i(TAG, "音频平稳，目标音频延迟回落到 " + targetUs() / 1000 + "ms");
+        }
+        windowStartUs = now;
+        windowNetFrames = 0;
+    }
+
     // ---------------- 读线程调用 ----------------
 
     void onFormat(KeyValues kv) {
@@ -132,6 +205,10 @@ final class AudioPipeline {
 
     private void loop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
+        long dbg = parseLong(VideoPipeline.sysProp("debug.mirror.audio_target_ms"), -1);
+        targetOverrideUs = dbg > 0 ? dbg * 1000L : -1;
+        legacy = "1".equals(VideoPipeline.sysProp("debug.mirror.audio_legacy").trim());
+        if (legacy) Log.w(TAG, "调试：使用旧的整块丢弃策略");
         try {
             while (running) {
                 Object o;
@@ -140,14 +217,7 @@ final class AudioPipeline {
                 } catch (InterruptedException e) {
                     break;
                 }
-                if (o == null) {
-                    if (started && trackQuality) {
-                        // 断流：下次来数据时重新按播放时刻对齐
-                        Log.i(TAG, "音频断流，重新对齐");
-                        resetTrack();
-                    }
-                    continue;
-                }
+                if (o == null) continue; // 断流：AudioTrack 自己放完后输出静音，来数据后按误差重新对齐
                 if (o instanceof Format) {
                     format = (Format) o;
                     releaseTrack();
@@ -159,27 +229,23 @@ final class AudioPipeline {
                     stats.audioDropped.incrementAndGet();
                     continue;
                 }
-                boolean quality = host.audioQualityMode() && clock.hasOffset();
-                if (track == null || quality != trackQuality) {
-                    releaseTrack();
-                    if (!createTrack(quality)) {
-                        stats.audioDropped.incrementAndGet();
-                        sleepQuietly(200);
-                        continue;
-                    }
+                if (track == null && !createTrack()) {
+                    stats.audioDropped.incrementAndGet();
+                    sleepQuietly(200);
+                    continue;
                 }
-                if (quality) playQuality(m);
-                else playLowLatency(m);
+                play(m);
                 stats.audioHeadFrames = track.getPlaybackHeadPosition() & 0xFFFFFFFFL;
             }
         } catch (Exception e) {
             Log.e(TAG, "音频线程出错", e);
         } finally {
             releaseTrack();
+            closeDump();
         }
     }
 
-    private boolean createTrack(boolean quality) {
+    private boolean createTrack() {
         int chMask = format.channels == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO;
         int min = AudioTrack.getMinBufferSize(format.rate, chMask, AudioFormat.ENCODING_PCM_16BIT);
         if (min <= 0) {
@@ -187,11 +253,9 @@ final class AudioPipeline {
             return false;
         }
         bytesPerFrame = 2 * format.channels;
-        int want = quality ? format.rate / 10 * bytesPerFrame : min; // quality 至少 100ms
-        int size = Math.max(min, want);
         try {
             track = new AudioTrack(AudioManager.STREAM_MUSIC, format.rate, chMask,
-                    AudioFormat.ENCODING_PCM_16BIT, size, AudioTrack.MODE_STREAM);
+                    AudioFormat.ENCODING_PCM_16BIT, min, AudioTrack.MODE_STREAM);
         } catch (Exception e) {
             Log.e(TAG, "创建 AudioTrack 失败", e);
             track = null;
@@ -203,18 +267,16 @@ final class AudioPipeline {
             track = null;
             return false;
         }
-        trackQuality = quality;
-        bufferFrames = size / bytesPerFrame;
-        silence = new byte[(int) (format.rate * CHUNK_US / 1000000L) * bytesPerFrame];
+        bufferFrames = min / bytesPerFrame;
         halLatencyUs = estimateHalLatencyUs(track, bufferFrames, format.rate);
-        // low_latency 下 track 里最多积压多少：默认 80ms；可用 debug.mirror.audio_pending_ms 调试
-        long dbg = parseLong(VideoPipeline.sysProp("debug.mirror.audio_pending_ms"), -1);
-        lowLatencyMaxPendingUs = dbg > 0 ? dbg * 1000L : LOW_LATENCY_MAX_PENDING_US;
         started = false;
         written = 0;
-        Log.i(TAG, "AudioTrack 已创建 " + (quality ? "quality" : "low_latency") + " rate=" + format.rate
-                + " ch=" + format.channels + " 缓冲=" + size + "B(min " + min + ") 输出延迟估计="
-                + halLatencyUs / 1000 + "ms");
+        smoothErrUs = Double.NaN;
+        lastFrame = new short[format.channels];
+        Log.i(TAG, "AudioTrack 已创建 rate=" + format.rate + " ch=" + format.channels + " 缓冲=" + min
+                + "B（" + bufferFrames * 1000L / format.rate + "ms） 输出延迟估计=" + halLatencyUs / 1000
+                + "ms 目标音频延迟=" + targetUs() / 1000 + "ms");
+        openDump();
         return true;
     }
 
@@ -245,109 +307,244 @@ final class AudioPipeline {
         clock.clearAudioMap();
     }
 
-    private void resetTrack() {
-        try {
-            track.pause();
-            track.flush();
-        } catch (Exception ignored) {
+    private void play(Message m) {
+        int ch = format.channels;
+        int frames = m.length / bytesPerFrame;
+        if (frames <= 0) return;
+        if (!started) {
+            track.play();
+            started = true;
+            startedAtUs = Protocol.nowUs();
         }
-        started = false;
-        written = 0;
-        clock.clearAudioMap();
+        if (legacy) {
+            long head = track.getPlaybackHeadPosition() & 0xFFFFFFFFL;
+            long pendingUs = (written - head) * 1000000L / format.rate;
+            long maxPendingUs = head == 0 ? bufferFrames * 1000000L / format.rate + 20000L : 100000L;
+            if (pendingUs > maxPendingUs) {
+                stats.audioDropped.incrementAndGet();
+                return;
+            }
+            decode(m, frames, ch);
+            writeWork(frames, ch);
+            if (clock.hasOffset()) {
+                stats.audioLatencyMs = (int) ((Protocol.nowUs() + pendingUs + halLatencyUs - clock.senderToLocal(m.ptsUs)) / 1000L);
+            }
+            return;
+        }
+        long now = Protocol.nowUs();
+        long target = targetUs();
+        boolean haveClock = clock.hasOffset();
+        long captureLocal = clock.senderToLocal(m.ptsUs);
+        long hear = estimateHearLocal(written, now);
+        long rawL = hear - captureLocal;
+
+        // 积压过大（如网络卡顿后一下涌来）：整段丢弃，只在这种情况下丢整块
+        if (haveClock && rawL > target + BACKLOG_DROP_US && timestampOk) {
+            int n = 1;
+            while (queue.size() > 0 && rawL - n * 10000L > target + 50000L) {
+                try {
+                    Object o = queue.poll(0);
+                    if (o instanceof Format) {
+                        format = (Format) o;
+                        releaseTrack();
+                        return;
+                    }
+                } catch (InterruptedException e) {
+                    return;
+                }
+                n++;
+            }
+            stats.audioDropped.addAndGet(n);
+            stats.audioBacklogDrops.incrementAndGet();
+            Log.w(TAG, "音频积压 " + rawL / 1000 + "ms，整段丢弃 " + n + " 块");
+            smoothErrUs = Double.NaN;
+            fadeIn = true;
+            return;
+        }
+
+        // 平滑误差。播放头动起来之前（缓冲首次填满前）估计值不可靠，不参与控制
+        boolean playing = (track.getPlaybackHeadPosition() & 0xFFFFFFFFL) > 0;
+        if (haveClock && playing) {
+            double err = rawL - target;
+            smoothErrUs = Double.isNaN(smoothErrUs) ? err : smoothErrUs + (err - smoothErrUs) * SMOOTH_ALPHA;
+        }
+        decode(m, frames, ch);
+        int outFrames = frames;
+        if (!Double.isNaN(smoothErrUs) && pendingCutFrames == 0 && pendingInsertFrames == 0 && now >= holdUntilUs) {
+            double e = smoothErrUs;
+            if (Math.abs(e) > JUMP_THRESHOLD_US) {
+                // 大偏差：一次性跳变（交叉淡化），然后重新平滑
+                long jumpFrames = (long) (Math.abs(e) - 10000L) * format.rate / 1000000L;
+                if (e > 0) {
+                    // 音频太晚：从本块起丢掉 jumpFrames 帧（可能跨块，余下的在后续块里丢）
+                    pendingCutFrames += jumpFrames;
+                } else {
+                    pendingInsertFrames += jumpFrames;
+                }
+                stats.audioJumps.incrementAndGet();
+                holdUntilUs = now + 300000L;
+                Log.i(TAG, String.format(java.util.Locale.US, "音频延迟偏差 %.0fms（目标 %dms），%s %dms（交叉淡化）",
+                        e / 1000, target / 1000, e > 0 ? "切掉" : "补上", jumpFrames * 1000 / format.rate));
+                smoothErrUs = Double.NaN;
+            } else if (Math.abs(e) >= DEADBAND_US) {
+                int k = (int) Math.min(MAX_STRETCH_FRAMES, Math.round(Math.abs(e) / US_PER_STRETCH_FRAME));
+                if (k == 0) k = 1;
+                outFrames = e > 0 ? frames - k : frames + k;
+                // 已经纠正的部分立即计入，避免平滑滞后导致过冲
+                smoothErrUs += (e > 0 ? -k : k) * 1e6 / format.rate;
+            }
+        }
+        long before = stats.audioFramesDropped.get() - stats.audioFramesInserted.get();
+        if (pendingCutFrames > 0) {
+            outFrames = cut(frames, ch);
+        } else if (pendingInsertFrames > 0) {
+            outFrames = insert(frames, ch);
+        } else if (outFrames != frames) {
+            resample(frames, outFrames, ch);
+            if (outFrames < frames) stats.audioFramesDropped.addAndGet(frames - outFrames);
+            else stats.audioFramesInserted.addAndGet(outFrames - frames);
+        }
+        // 起播后 3 秒内的对齐不计入自适应
+        if (now - startedAtUs > 3000000L) {
+            adaptTarget(now, stats.audioFramesDropped.get() - stats.audioFramesInserted.get() - before);
+        }
+        if (fadeIn) {
+            applyFadeIn(outFrames, ch);
+            fadeIn = false;
+        }
+        writeWork(outFrames, ch);
+        if (haveClock) {
+            int lat = (int) (rawL / 1000L);
+            stats.audioLatencyMs = lat;
+            if (host.audioIsMasterClock()) clock.setAudioMap(hear - m.ptsUs, now);
+            else clock.clearAudioMap();
+        }
+        stats.audioTargetMs = (int) (target / 1000);
+        stats.audioErrMs = Double.isNaN(smoothErrUs) ? 0 : (int) Math.round(smoothErrUs / 1000);
     }
 
-    private int framesOf(Message m) {
-        return m.length / bytesPerFrame;
+    private long pendingCutFrames;
+    /** 跳变后这段时间内不再判断（等测量跟上）。 */
+    private long holdUntilUs;
+    private long pendingInsertFrames;
+    private boolean fadeIn;
+
+    /** 把消息里的 PCM 解成 work[]（交错 short）。 */
+    private void decode(Message m, int frames, int ch) {
+        int n = frames * ch;
+        if (work.length < n + 64 * ch) work = new short[(n + 64 * ch) * 2];
+        byte[] p = m.payload;
+        int o = m.offset;
+        for (int i = 0; i < n; i++) {
+            work[i] = (short) ((p[o] & 0xFF) | (p[o + 1] << 8));
+            o += 2;
+        }
     }
 
-    private void write(byte[] data, int off, int len) {
+    /** 线性插值：frames 帧 → outFrames 帧（首尾样本保留，块间连续）。结果写回 work[]。 */
+    private void resample(int frames, int outFrames, int ch) {
+        short[] src = new short[frames * ch];
+        System.arraycopy(work, 0, src, 0, frames * ch);
+        if (work.length < outFrames * ch) work = new short[outFrames * ch * 2];
+        double step = (double) (frames - 1) / (outFrames - 1);
+        for (int j = 0; j < outFrames; j++) {
+            double pos = j * step;
+            int i0 = (int) pos;
+            int i1 = Math.min(i0 + 1, frames - 1);
+            double f = pos - i0;
+            for (int c = 0; c < ch; c++) {
+                double v = src[i0 * ch + c] * (1 - f) + src[i1 * ch + c] * f;
+                work[j * ch + c] = (short) Math.round(v);
+            }
+        }
+    }
+
+    /**
+     * 切掉 pendingCutFrames（本块最多切到只剩 FADE_FRAMES 帧，余下的下一块接着切）。
+     * 切口处交叉淡化：原本紧接着要播的 work[j] 淡出，切口后的 work[c+j] 淡入。返回剩余帧数。
+     */
+    private int cut(int frames, int ch) {
+        int c = (int) Math.min(pendingCutFrames, Math.max(0, frames - FADE_FRAMES));
+        if (c <= 0) return frames;
+        pendingCutFrames -= c;
+        stats.audioFramesDropped.addAndGet(c);
+        int remain = frames - c;
+        int fade = Math.min(FADE_FRAMES, remain);
+        for (int j = 0; j < remain; j++) {
+            for (int k = 0; k < ch; k++) {
+                int v = work[(c + j) * ch + k];
+                if (j < fade) {
+                    double g = (double) j / fade;
+                    v = (int) Math.round(work[j * ch + k] * (1 - g) + v * g);
+                }
+                work[j * ch + k] = (short) v;
+            }
+        }
+        return remain;
+    }
+
+    /** 在本块前补 pendingInsertFrames 帧（从上一块末样本淡出到 0，再淡入本块）。 */
+    private int insert(int frames, int ch) {
+        int add = (int) Math.min(pendingInsertFrames, 4800); // 一次最多补 100ms
+        pendingInsertFrames -= add;
+        stats.audioFramesInserted.addAndGet(add);
+        int total = add + frames;
+        if (work.length < total * ch) {
+            short[] w = new short[total * ch * 2];
+            System.arraycopy(work, 0, w, 0, frames * ch);
+            work = w;
+        }
+        System.arraycopy(work, 0, work, add * ch, frames * ch);
+        int fade = Math.min(FADE_FRAMES, add);
+        for (int j = 0; j < add; j++) {
+            double g = j < fade ? 1.0 - (double) j / fade : 0.0;
+            for (int k = 0; k < ch; k++) work[j * ch + k] = (short) Math.round(lastFrame[k] * g);
+        }
+        int fin = Math.min(FADE_FRAMES, frames);
+        for (int j = 0; j < fin; j++) {
+            double g = (double) j / fin;
+            for (int k = 0; k < ch; k++) {
+                int idx = (add + j) * ch + k;
+                work[idx] = (short) Math.round(work[idx] * g);
+            }
+        }
+        return total;
+    }
+
+    private void applyFadeIn(int frames, int ch) {
+        int fin = Math.min(FADE_FRAMES, frames);
+        for (int j = 0; j < fin; j++) {
+            double g = (double) j / fin;
+            for (int k = 0; k < ch; k++) work[j * ch + k] = (short) Math.round(work[j * ch + k] * g);
+        }
+    }
+
+    private void writeWork(int frames, int ch) {
+        if (frames <= 0) return;
+        int bytes = frames * ch * 2;
+        if (out.length < bytes) out = new byte[bytes * 2];
+        for (int i = 0; i < frames * ch; i++) {
+            short v = work[i];
+            out[2 * i] = (byte) v;
+            out[2 * i + 1] = (byte) (v >> 8);
+        }
+        for (int k = 0; k < ch; k++) lastFrame[k] = work[(frames - 1) * ch + k];
         int done = 0;
-        while (done < len && running) {
-            int n = track.write(data, off + done, len - done);
+        while (done < bytes && running) {
+            int n = track.write(out, done, bytes - done);
             if (n <= 0) break;
             done += n;
         }
         written += done / bytesPerFrame;
-    }
-
-    private void playLowLatency(Message m) {
-        // 队列积压：只保留最近 3 块
-        while (queue.size() > 3) {
-            Object o;
+        if (dump != null) {
             try {
-                o = queue.poll(0);
-            } catch (InterruptedException e) {
-                return;
-            }
-            if (o instanceof Message) {
-                stats.audioDropped.incrementAndGet();
-            } else if (o instanceof Format) {
-                format = (Format) o;
-                releaseTrack();
-                return;
+                dump.write(out, 0, done);
+                dumpBytes += done;
+                if (dumpBytes >= dumpLimitBytes) closeDump();
+            } catch (IOException e) {
+                closeDump();
             }
         }
-        if (!started) {
-            track.play();
-            started = true;
-        }
-        long head = track.getPlaybackHeadPosition() & 0xFFFFFFFFL;
-        long pendingUs = (written - head) * 1000000L / format.rate;
-        // AudioFlinger 要等 track 缓冲第一次填满才开始播放（本机最小缓冲约 170ms），
-        // 所以播放头动起来之前允许填满整个缓冲，之后再压到 lowLatencyMaxPendingUs
-        long maxPendingUs = head == 0
-                ? bufferFrames * 1000000L / format.rate + 20000L
-                : lowLatencyMaxPendingUs;
-        if (pendingUs > maxPendingUs) {
-            stats.audioDropped.incrementAndGet();
-            return;
-        }
-        long now = Protocol.nowUs();
-        long hear = now + pendingUs + halLatencyUs;
-        write(m.payload, m.offset, m.length - m.length % bytesPerFrame);
-        if (clock.hasOffset()) {
-            stats.audioLatencyMs = (int) ((hear - clock.senderToLocal(m.ptsUs)) / 1000L);
-        }
-    }
-
-    private void playQuality(Message m) {
-        long pts = m.ptsUs;
-        long target = clock.nominalPlayoutLocalUs(pts);
-        long now = Protocol.nowUs();
-        if (!started) {
-            if (target - now < -SYNC_TOLERANCE_US) {
-                stats.audioDropped.incrementAndGet(); // 已经迟了，丢掉直到赶上
-                return;
-            }
-            long wakeAt = target - halLatencyUs;
-            while (running && host.audioQualityMode() && Protocol.nowUs() < wakeAt) {
-                sleepQuietly(Math.min(20, (wakeAt - Protocol.nowUs()) / 1000L + 1));
-            }
-            track.play();
-            started = true;
-            long hear = Protocol.nowUs() + halLatencyUs;
-            write(m.payload, m.offset, m.length - m.length % bytesPerFrame);
-            clock.setAudioMap(hear - pts, Protocol.nowUs());
-            stats.audioLatencyMs = (int) ((hear - clock.senderToLocal(pts)) / 1000L);
-            Log.i(TAG, "quality 音频开始播放，播放延迟=" + clock.playoutDelayUs() / 1000 + "ms");
-            return;
-        }
-        long hear = estimateHearLocal(written, now);
-        long err = hear - target;
-        if (err > SYNC_TOLERANCE_US) {
-            stats.audioDropped.incrementAndGet();
-            return;
-        }
-        if (err < -SYNC_TOLERANCE_US) {
-            int blocks = (int) Math.min((-err) / CHUNK_US, 50);
-            for (int i = 0; i < blocks && running; i++) write(silence, 0, silence.length);
-            stats.audioSilenceInserted.addAndGet(blocks);
-            hear += blocks * CHUNK_US;
-        }
-        write(m.payload, m.offset, m.length - m.length % bytesPerFrame);
-        long after = Protocol.nowUs();
-        clock.setAudioMap(hear - pts, after);
-        stats.audioLatencyMs = (int) ((hear - clock.senderToLocal(pts)) / 1000L);
     }
 
     /** 估计第 frame 个采样（自 play 起）被听到的本机时刻（微秒）。 */
@@ -356,13 +553,46 @@ final class AudioPipeline {
             if (track.getTimestamp(ts) && ts.framePosition > 0) {
                 long tsUs = ts.nanoTime / 1000L;
                 if (nowUs - tsUs < 1000000L) {
+                    if (!timestampOk) Log.i(TAG, "AudioTimestamp 可用");
+                    timestampOk = true;
                     return tsUs + (frame - ts.framePosition) * 1000000L / format.rate;
                 }
             }
         } catch (Exception ignored) {
         }
         long head = track.getPlaybackHeadPosition() & 0xFFFFFFFFL;
+        if (head > 0) timestampOk = true;
         return nowUs + (frame - head) * 1000000L / format.rate + halLatencyUs;
+    }
+
+    // ---------------- PCM 录制（调试） ----------------
+
+    private void openDump() {
+        closeDump();
+        long secs = parseLong(VideoPipeline.sysProp("debug.mirror.audio_dump_s"), 0);
+        if (secs <= 0) return;
+        try {
+            File dir = new File("/data/data/com.local.mirror.receiver/files");
+            if (!dir.exists() && !dir.mkdirs()) return;
+            File f = new File(dir, "audio_dump.pcm");
+            dump = new FileOutputStream(f, false);
+            dumpLimitBytes = secs * format.rate * bytesPerFrame;
+            dumpBytes = 0;
+            Log.i(TAG, "录制写入 AudioTrack 的 PCM " + secs + " 秒 → " + f);
+        } catch (IOException e) {
+            Log.w(TAG, "打开 PCM 录制文件失败", e);
+            dump = null;
+        }
+    }
+
+    private void closeDump() {
+        if (dump == null) return;
+        try {
+            dump.close();
+        } catch (IOException ignored) {
+        }
+        Log.i(TAG, "PCM 录制结束，" + dumpBytes + " 字节");
+        dump = null;
     }
 
     private static long parseLong(String s, long def) {

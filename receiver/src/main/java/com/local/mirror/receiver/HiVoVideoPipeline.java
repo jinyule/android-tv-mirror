@@ -69,7 +69,14 @@ final class HiVoVideoPipeline implements VideoSink {
      * 均匀送帧（验证用，debug.mirror.vo_pace_ms，0 = 关）：按"发送端 pts 换算到本机 + 固定延迟"的时刻写给播放器，
      * 抹平网络到达抖动。low delay 下视频层帧到即显，到达不均匀会直接变成重复帧/丢帧。
      */
-    private final long paceUs;
+    private volatile long paceUs;
+    /** 调试：debug.mirror.vo_fail=proc（假装读不到 /proc/msp）/ error（让播放器请求错误的 URL）。 */
+    private final String debugFail;
+    private volatile boolean failed;
+    private int playerErrors;
+    private final long[] catchupTimes = new long[3];
+    private int catchupIdx;
+    volatile String videoRect = "";
     /**
      * 追帧方式：停送一段时间（让播放器把积压的帧放完），再从关键帧续上。
      * 不用重建播放器：普通模式下重建后又要经历一次起播的慢速阶段，延迟马上又涨回来。
@@ -166,10 +173,29 @@ final class HiVoVideoPipeline implements VideoSink {
         this.maxPipeUs = v * 1000L;
         this.targetPipeUs = lowDelay ? 90000L : 150000L;
         this.paceUs = parseLong(VideoPipeline.sysProp("debug.mirror.vo_pace_ms"), 0) * 1000L;
+        this.debugFail = VideoPipeline.sysProp("debug.mirror.vo_fail").trim();
+        if (!debugFail.isEmpty()) Log.w(TAG, "调试：模拟视频层失败 " + debugFail);
     }
 
     boolean lowDelay() {
         return lowDelay;
+    }
+
+    /** 视频延后多少写给播放器（音画对齐用，Session 每秒调整）。 */
+    void setPaceUs(long us) {
+        paceUs = us;
+    }
+
+    long paceUs() {
+        return paceUs;
+    }
+
+    /** 报告视频层失败，由 Session 退回 MediaCodec。只报一次。 */
+    private void fail(String reason) {
+        if (failed || !running) return;
+        failed = true;
+        Log.e(TAG, "视频层管线失败：" + reason);
+        host.onVideoLayerFailed(reason);
     }
 
     // ---------------- 生命周期 ----------------
@@ -285,7 +311,7 @@ final class HiVoVideoPipeline implements VideoSink {
 
     @Override
     public void enqueue(Message m) {
-        if (!m.hasFlag(Protocol.FLAG_CODEC_CONFIG) && queue.videoSpanUs() > MAX_BACKLOG_US) {
+        if (!m.hasFlag(Protocol.FLAG_CODEC_CONFIG) && queue.videoSpanUs() > MAX_BACKLOG_US + paceUs) {
             int n = m.hasFlag(Protocol.FLAG_KEY_FRAME) ? queue.dropAllFrames() : queue.dropBeforeLastKeyFrame();
             if (n > 0) {
                 stats.dropped.addAndGet(n);
@@ -519,7 +545,7 @@ final class HiVoVideoPipeline implements VideoSink {
         mpRef = p;
         playerCreatedMs = SystemClock.uptimeMillis();
         prepareMs = -1;
-        final String url = "http://127.0.0.1:" + port + "/live.ts";
+        final String url = "http://127.0.0.1:" + port + ("error".equals(debugFail) ? "/bad.ts" : "/live.ts");
         Log.i(TAG, "创建播放器 #" + gen + "（" + why + "）" + url + " " + width + "x" + height);
         try {
             p.setSurface(s);
@@ -540,7 +566,11 @@ final class HiVoVideoPipeline implements VideoSink {
                     if (gen == playerGen) {
                         stats.decoderResets.incrementAndGet();
                         closeClient();
-                        schedulePlayerRebuild("播放器出错", 500);
+                        if (++playerErrors >= 2) {
+                            fail("播放器连续出错 what=" + what + " extra=" + extra);
+                        } else {
+                            schedulePlayerRebuild("播放器出错", 500);
+                        }
                     }
                     return true;
                 }
@@ -561,6 +591,13 @@ final class HiVoVideoPipeline implements VideoSink {
             });
             p.setDataSource(url);
             p.prepareAsync();
+            // mediaserver 挂住或一直拿不到数据：5 秒没就绪就退回
+            player.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (gen == playerGen && prepareMs < 0) fail("播放器 5 秒没有就绪");
+                }
+            }, 5000);
         } catch (Exception e) {
             Log.e(TAG, "创建播放器失败", e);
             releasePlayer();
@@ -593,7 +630,10 @@ final class HiVoVideoPipeline implements VideoSink {
             }
         }, "镜投-释放播放器").start();
         try {
-            if (!done.await(1000, TimeUnit.MILLISECONDS)) Log.w(TAG, "播放器 1 秒内没释放完，继续（释放线程留在后台）");
+            if (!done.await(1000, TimeUnit.MILLISECONDS)) {
+                Log.w(TAG, "播放器 1 秒内没释放完，继续（释放线程留在后台）");
+                fail("释放播放器时 mediaserver 挂住");
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -654,6 +694,7 @@ final class HiVoVideoPipeline implements VideoSink {
         long dispPtsChangedUs = Protocol.nowUs();
         long overSinceUs = 0;
         long lastRebuildUs = 0;
+        long noWinSinceUs = 0;
         double repEma = 0;
         String lastWin = "";
         while (running) {
@@ -665,7 +706,7 @@ final class HiVoVideoPipeline implements VideoSink {
             long now = Protocol.nowUs();
             String txt = null;
             String name = "";
-            File[] wins = new File("/proc/msp").listFiles();
+            File[] wins = "proc".equals(debugFail) ? null : new File("/proc/msp").listFiles();
             if (wins != null) {
                 for (File w : wins) {
                     if (!w.getName().startsWith("win")) continue;
@@ -677,6 +718,13 @@ final class HiVoVideoPipeline implements VideoSink {
                 }
             }
             long base = baseUs;
+            // 播放器已就绪、也在送数据，却一直读不到视频层窗口：无法监控（可能也没走视频层），退回
+            if (txt == null && mpRef != null && prepareMs >= 0 && now - lastWrittenAtUs < 500000L) {
+                if (noWinSinceUs == 0) noWinSinceUs = now;
+                if (now - noWinSinceUs > 4000000L) fail("读不到 /proc/msp 视频层窗口");
+            } else {
+                noWinSinceUs = 0;
+            }
             if (txt == null || base == Long.MIN_VALUE || mpRef == null) {
                 winName = "";
                 pipeLatencyMs = -1;
@@ -693,6 +741,7 @@ final class HiVoVideoPipeline implements VideoSink {
                 lastCfg = -1;
             }
             winName = name;
+            videoRect = field(txt, "Video(X/Y/W/H)");
             long cfg = num(txt, "Config");
             long under = num(txt, "Underload");
             long dispPtsMs = hexField(txt, "SrcPTS/PTS");
@@ -735,6 +784,11 @@ final class HiVoVideoPipeline implements VideoSink {
                 Log.w(TAG, "视频层延迟累积 " + pipe + "ms（阈值 " + maxPipeUs / 1000 + "ms），停送 " + gap / 1000
                         + "ms 让播放器放完积压，再从关键帧续上");
                 catchups++;
+                // 20 秒内第 3 次追帧：追不回来，退回
+                long oldest = catchupTimes[catchupIdx];
+                catchupTimes[catchupIdx] = now;
+                catchupIdx = (catchupIdx + 1) % catchupTimes.length;
+                if (oldest != 0 && now - oldest < 20000000L) fail("20 秒内追帧 3 次仍追不回");
                 lastRebuildUs = now;
                 overSinceUs = 0;
                 gapUntilUs = now + gap;
@@ -743,6 +797,7 @@ final class HiVoVideoPipeline implements VideoSink {
             if (!cooling && feeding && now - dispPtsChangedUs > FROZEN_US) {
                 Log.w(TAG, "视频层画面 " + (now - dispPtsChangedUs) / 1000 + "ms 没有更新，重建播放器");
                 playerRebuilds++;
+                if (playerRebuilds >= 2) fail("视频层画面反复停住");
                 stats.decoderResets.incrementAndGet();
                 lastRebuildUs = now;
                 overSinceUs = 0;
@@ -754,9 +809,9 @@ final class HiVoVideoPipeline implements VideoSink {
     }
 
     String describe() {
-        return String.format(Locale.US, "视频层 %s low delay %s 管线延迟 %dms 重复 %.1f/s 起播 %dms 追帧 %d 重建 %d 窗口 %s",
+        return String.format(Locale.US, "视频层 %s low delay %s 管线延迟 %dms 重复 %.1f/s 起播 %dms 追帧 %d 重建 %d 延后 %dms 画面 %s",
                 winName.isEmpty() ? "(无)" : winName, lowDelay ? "开" : "关", pipeLatencyMs, repeatFps,
-                prepareMs, catchups, playerRebuilds, outRect);
+                prepareMs, catchups, playerRebuilds, paceUs / 1000, videoRect);
     }
 
     // ---------------- 工具 ----------------

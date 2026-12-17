@@ -42,6 +42,9 @@ final class VideoPipeline implements VideoSink {
         void requestKeyframe(String why);
 
         void onVideoSize(int width, int height);
+
+        /** 视频层管线无法继续（出错、/proc/msp 读不到、追帧连续失败、mediaserver 挂住），要求退回 MediaCodec。 */
+        void onVideoLayerFailed(String reason);
     }
 
     /** 格式变化标记（与帧保持顺序）。 */

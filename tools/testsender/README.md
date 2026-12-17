@@ -54,6 +54,12 @@ $TS --host 192.168.1.11 --file build/teststreams/land_1920x864_30fps.h264 \
 
 # 低帧率输入（手机画面静止时的情况）：恒定 10fps，或运动 4 秒 / 静止 6 秒交替
 $TS --host 192.168.1.11 --file build/teststreams/port_486x1080_30fps.h264 --fps 10 --duration 30
+# 切模式时换分辨率（low_latency 720p60 ↔ quality 1080p）
+$TS --host 192.168.1.11 --file build/teststreams/probe_1280x720_60fps.h264 \
+    --quality-file build/teststreams/t_1920x1080.h264 --mode-toggle-after 10 --duration 50
+# 视频层退回 MediaCodec 后按 CAPS 改推 30fps
+$TS --host 192.168.1.11 --file build/teststreams/t_1920x1080.h264 --fps 60 \
+    --caps-file build/teststreams/land_1920x864_30fps.h264 --duration 40
 $TS --host 192.168.1.11 --file build/teststreams/port_486x1080_30fps.h264 --idle-cycle 4,6 --duration 30
 
 # 新连接替换旧连接：开两个终端先后运行（--name 区分），先连的会收到 BYE reason=replaced
@@ -74,6 +80,12 @@ $TS --host 192.168.1.11 --file build/teststreams/port_486x1080_30fps.h264 --idle
 | `--idle-cycle A,B` | 模拟手机画面间歇静止：按 `--fps` 推 A 秒，再按 `--idle-fps` 推 B 秒，循环 |
 | `--idle-fps N` | 静止阶段帧率，默认 10（相当于发送端 `KEY_REPEAT_PREVIOUS_FRAME_AFTER=100ms`） |
 | `--ideal-pts` | 视频 pts 用理想节拍（起点 + n × 帧间隔），不用实际发送时刻 |
+| `--quality-file PATH` | quality 模式推这个码流（模式切换时回 MODE，再发新的 VIDEO_FORMAT + 关键帧），用来测切模式时换分辨率；帧率从文件名推断 |
+| `--caps-file PATH` | 收到电视的 CAPS 后改推这个码流（模拟手机按新能力重建编码器，例如视频层退回 MediaCodec 后改 30fps） |
+| `--pure-tone` | 音频只发 440Hz 正弦，不加每秒的 1kHz 嘀声，便于在电视端录下的 PCM 里找毛刺 |
+| `--audio-ppm N` | 音频按 (1 + N/10⁶) 的速率生成，模拟发送端时钟比电视快/慢，用来测采样级漂移校正 |
+
+收到电视的 `VIEW` 请求（遥控器左右键）时打印并原样回发确认；HELLO 里带 `fit=contain`。
 
 ## 行为说明
 

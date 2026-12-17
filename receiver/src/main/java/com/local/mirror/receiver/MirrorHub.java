@@ -26,6 +26,12 @@ final class MirrorHub {
 
         /** 模式等状态变化，界面刷新即可。 */
         void onChanged();
+
+        /** 播放页需要换一个新的 Surface（视频管线切换时）。 */
+        void onRecreateSurface();
+
+        /** 手机确认了画面填充方式（遥控器左右键请求的结果，或手机端主动修改）。 */
+        void onViewConfirmed(String fit);
     }
 
     private static final Handler main = new Handler(Looper.getMainLooper());
@@ -93,6 +99,21 @@ final class MirrorHub {
         if (s != null) s.close(reason, true);
     }
 
+    /**
+     * 播放页 Surface 销毁：只有销毁的正是当前 Surface 时才清掉。
+     * 背靠背的两个会话会有新旧两个播放页：旧页的 surfaceDestroyed 可能晚于新页的 surfaceCreated，
+     * 以前无条件置 null，会让新会话整场拿不到 Surface（第四轮偶发的"整场全部丢帧"）。
+     */
+    static void clearSurface(Surface sf) {
+        synchronized (MirrorHub.class) {
+            if (surface != sf) {
+                Log.i(TAG, "旧播放页的 Surface 销毁，当前 Surface 不变");
+                return;
+            }
+        }
+        setSurface(null);
+    }
+
     /** 播放页 Surface 创建/销毁时在主线程调用；销毁时会等解码器释放。 */
     static void setSurface(Surface sf) {
         Session s;
@@ -109,6 +130,26 @@ final class MirrorHub {
             public void run() {
                 if (current() != s) return;
                 for (Listener l : new ArrayList<Listener>(listeners)) l.onVideoSize(w, h);
+            }
+        });
+    }
+
+    static void onViewConfirmed(final Session s, final String fit) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (current() != s) return;
+                for (Listener l : new ArrayList<Listener>(listeners)) l.onViewConfirmed(fit);
+            }
+        });
+    }
+
+    static void recreateSurface(final Session s) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (current() != s) return;
+                for (Listener l : new ArrayList<Listener>(listeners)) l.onRecreateSurface();
             }
         });
     }

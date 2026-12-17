@@ -148,4 +148,12 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     public void onChanged() {
         if (resumed) refresh();
     }
+
+    @Override
+    public void onRecreateSurface() {
+    }
+
+    @Override
+    public void onViewConfirmed(String fit) {
+    }
 }

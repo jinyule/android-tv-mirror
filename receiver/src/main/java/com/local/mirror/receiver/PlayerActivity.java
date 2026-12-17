@@ -146,7 +146,7 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         Log.i(TAG, "Surface 销毁");
-        MirrorHub.setSurface(null);
+        MirrorHub.clearSurface(holder.getSurface());
     }
 
     /** 按视频宽高比把 SurfaceView 等比缩放并居中（竖屏视频两侧黑边）。 */
@@ -188,6 +188,12 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
                             ? Protocol.MODE_LOW_LATENCY : Protocol.MODE_QUALITY) + "…");
                 }
                 return true;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                if (event.getRepeatCount() == 0 && s != null) {
+                    s.requestViewCycle(keyCode == KeyEvent.KEYCODE_DPAD_RIGHT);
+                }
+                return true;
             case KeyEvent.KEYCODE_INFO:
             case KeyEvent.KEYCODE_DPAD_UP:
                 if (event.getRepeatCount() == 0) toggleOverlay();
@@ -212,10 +218,14 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     }
 
     private void showToast(String msg) {
+        showToast(msg, 2500);
+    }
+
+    private void showToast(String msg, long ms) {
         toast.setText(msg);
         toast.setVisibility(View.VISIBLE);
         handler.removeCallbacks(hideToast);
-        handler.postDelayed(hideToast, 2500);
+        handler.postDelayed(hideToast, ms);
     }
 
     private static String modeLabel(String mode) {
@@ -228,7 +238,8 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         Stats st = s.stats;
         PlayoutClock c = s.clock;
         StringBuilder sb = new StringBuilder();
-        sb.append("模式    ").append(modeLabel(s.mode())).append('\n');
+        sb.append("模式    ").append(modeLabel(s.mode())).append("   画面填充 ").append(fitLabel(s.fit()))
+                .append(" (").append(s.fit()).append(")\n");
         sb.append("来源    ").append(s.senderName).append(" (").append(s.remote()).append(")\n");
         sb.append(String.format(Locale.US, "分辨率  %dx%d %s  标称 %dfps %.1fMbps%n",
                 st.videoWidth, st.videoHeight, st.codec, st.senderFps, st.senderBitrate / 1e6));
@@ -237,8 +248,11 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         sb.append(String.format(Locale.US, "码率    %.2f Mbps%n", st.recvBitrate / 1e6));
         sb.append(String.format(Locale.US, "延迟    %d ms（采集→显示）  解码 %d ms/%.1f 帧（低延迟模式实测）  RTT %.1f ms%n",
                 st.latencyMs, st.decodeDelayMs, st.decodeDepth, c.bestRttUs() / 1000.0));
-        if (s.hiVo != null) {
-            sb.append("视频层  ").append(s.voLevel).append(" 档  ").append(s.hiVo.describe()).append('\n');
+        HiVoVideoPipeline hv = s.hiVo;
+        if (hv != null) {
+            sb.append("视频层  ").append(hv.describe()).append('\n');
+        } else if (s.fellBack()) {
+            sb.append("管线    已退回 MediaCodec（").append(s.fallbackReason()).append("）\n");
         } else if (s.isQualityMode()) {
             sb.append(String.format(Locale.US, "缓冲    %d ms  抖动P98 %d ms  音频主时钟 %s%n",
                     c.playoutDelayUs() / 1000, c.transitP98Us() / 1000,
@@ -248,8 +262,9 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
                 st.videoFrames.get(), st.rendered.get(), st.dropped.get(), st.keyFrames.get()));
         sb.append(String.format(Locale.US, "队列    视频 %d+%d  音频 %d%n",
                 s.video.queueSize(), s.video.inDecoder(), s.audio.queueSize()));
-        sb.append(String.format(Locale.US, "音频    块 %d  丢 %d  补静音 %d  延迟 %d ms%n",
-                st.audioChunks.get(), st.audioDropped.get(), st.audioSilenceInserted.get(), st.audioLatencyMs));
+        sb.append(String.format(Locale.US, "音频    块 %d  整块丢 %d  微调 删%d/插%d 采样  跳变 %d  延迟 %d ms（目标 %d）  音画偏差 %d ms%n",
+                st.audioChunks.get(), st.audioDropped.get(), st.audioFramesDropped.get(), st.audioFramesInserted.get(),
+                st.audioJumps.get(), st.audioLatencyMs, st.audioTargetMs, st.avOffsetMs));
         sb.append(String.format(Locale.US, "其他    请求关键帧 %d  解码器重建 %d",
                 st.keyframeRequests.get(), st.decoderResets.get()));
         if (!st.senderStats.isEmpty()) sb.append('\n').append("手机    ").append(st.senderStats);
@@ -286,6 +301,32 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         videoW = width;
         videoH = height;
         applyAspect();
+    }
+
+    /** 视频管线换了（视频层退回 MediaCodec）：换一个新的 SurfaceView，不复用可能还被 MediaPlayer 占着的旧 Surface。 */
+    @Override
+    public void onRecreateSurface() {
+        Log.i(TAG, "重建 SurfaceView");
+        SurfaceView old = surfaceView;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) old.getLayoutParams();
+        old.getHolder().removeCallback(this);
+        MirrorHub.clearSurface(old.getHolder().getSurface());
+        root.removeView(old);
+        surfaceView = new SurfaceView(this);
+        surfaceView.getHolder().addCallback(this);
+        root.addView(surfaceView, 0, new FrameLayout.LayoutParams(lp));
+    }
+
+    static String fitLabel(String fit) {
+        if (Protocol.FIT_COVER.equals(fit)) return "放大铺满";
+        if (Protocol.FIT_STRETCH.equals(fit)) return "拉伸铺满";
+        return "完整显示";
+    }
+
+    /** 提示画在 Activity 窗口（OSD 图形层）上；视频层在 OSD 之下（win Z=0），不会被盖住。 */
+    @Override
+    public void onViewConfirmed(String fit) {
+        showToast(fitLabel(fit), 1500);
     }
 
     @Override

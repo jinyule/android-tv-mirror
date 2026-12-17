@@ -13,9 +13,20 @@ final class Stats {
     final AtomicLong dropped = new AtomicLong();
     final AtomicLong audioChunks = new AtomicLong();
     final AtomicLong audioDropped = new AtomicLong();
-    final AtomicLong audioSilenceInserted = new AtomicLong();
+    /** 视频层管线退回 MediaCodec 的次数（每会话至多 1）。 */
+    final AtomicLong voFallbacks = new AtomicLong();
+    /** 音频延迟 − 视频延迟（毫秒，>0 表示声音比画面晚）。 */
+    volatile int avOffsetMs;
     final AtomicLong keyframeRequests = new AtomicLong();
     final AtomicLong decoderResets = new AtomicLong();
+    /** 音频：逐样本微调删掉/插入的采样数（含跳变）、交叉淡化跳变次数、积压超 500ms 的整段丢弃次数。 */
+    final AtomicLong audioFramesDropped = new AtomicLong();
+    final AtomicLong audioFramesInserted = new AtomicLong();
+    final AtomicLong audioJumps = new AtomicLong();
+    final AtomicLong audioBacklogDrops = new AtomicLong();
+    volatile int audioTargetMs;
+    /** 音频延迟相对目标的偏差（平滑后，毫秒）。 */
+    volatile int audioErrMs;
 
     volatile long lastVideoPts;
     volatile long lastRenderedPts;

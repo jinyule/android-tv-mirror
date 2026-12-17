@@ -241,4 +241,12 @@ public class MirrorService extends Service implements MirrorHub.Listener {
             Thread.currentThread().interrupt();
         }
     }
+
+    @Override
+    public void onRecreateSurface() {
+    }
+
+    @Override
+    public void onViewConfirmed(String fit) {
+    }
 }

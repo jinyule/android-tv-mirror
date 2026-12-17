@@ -54,6 +54,14 @@ public final class Main {
     double idleStill = 0;
     int idleFps = 10;
     boolean idealPts;
+    /** quality 模式用的码流（模拟手机端模式切换时按新模式的能力框重建编码器）。 */
+    String qualityFile;
+    /** 收到 CAPS 后改推的码流（模拟手机端退回 30fps 重建编码器）。 */
+    String capsFile;
+    /** 音频改为持续的 440Hz 纯音（便于找毛刺）。 */
+    boolean pureTone;
+    /** 音频采样时钟偏差（ppm）：每块 480 个采样，但 pts 和发送节拍按 10ms×(1+ppm/1e6) 走。 */
+    double audioPpm;
 
     // ---------------- 运行状态 ----------------
     private MessageWriter writer;
@@ -63,6 +71,11 @@ public final class Main {
     private final AtomicBoolean keyframeRequested = new AtomicBoolean();
     private final AtomicLong keyframeRequests = new AtomicLong();
     private volatile String currentMode;
+    private volatile boolean capsReceived;
+    private volatile String currentFit = Protocol.FIT_CONTAIN;
+    private H264File qualityH264;
+    private H264File capsH264;
+    private int baseFps;
     private volatile String endReason = "";
     private final Object lock = new Object();
     private final ClockSync rttSync = new ClockSync();
@@ -111,7 +124,11 @@ public final class Main {
                 "  --quiet               不打印每秒统计，只打印汇总",
                 "  --idle-cycle A,B      模拟手机画面间歇静止：按 --fps 推 A 秒，再按 --idle-fps 推 B 秒，循环",
                 "  --idle-fps N          静止阶段的帧率，默认 10（模拟发送端 REPEAT_PREVIOUS_FRAME_AFTER=100ms）",
-                "  --ideal-pts           视频 pts 用理想节拍（起点 + n × 帧间隔）而不是实际发送时刻"));
+                "  --ideal-pts           视频 pts 用理想节拍（起点 + n × 帧间隔）而不是实际发送时刻",
+                "  --quality-file PATH   quality 模式推这个码流（模式切换时先回 MODE，再发新的 VIDEO_FORMAT + 关键帧）",
+                "  --caps-file PATH      收到电视的 CAPS（如退回 MediaCodec）后改推这个码流，帧率按文件名",
+                "  --pure-tone           音频为持续的 440Hz 纯音（默认每秒开头有 100ms 880Hz 嘀声）",
+                "  --audio-ppm N         模拟手机音频采样时钟偏差 N ppm（正数 = 手机采样偏快）"));
     }
 
     private boolean parse(String[] a) {
@@ -139,6 +156,10 @@ public final class Main {
                     }
                     case "--idle-fps": idleFps = Integer.parseInt(a[++i]); break;
                     case "--ideal-pts": idealPts = true; break;
+                    case "--quality-file": qualityFile = a[++i]; break;
+                    case "--caps-file": capsFile = a[++i]; break;
+                    case "--pure-tone": pureTone = true; break;
+                    case "--audio-ppm": audioPpm = Double.parseDouble(a[++i]); break;
                     case "-h":
                     case "--help": return false;
                     default:
@@ -213,6 +234,9 @@ public final class Main {
         H264File f1 = H264File.load(Paths.get(file));
         H264File f2 = file2 != null ? H264File.load(Paths.get(file2)) : null;
         if (fps <= 0) fps = fpsFromName(file);
+        baseFps = fps;
+        if (qualityFile != null) qualityH264 = H264File.load(Paths.get(qualityFile));
+        if (capsFile != null) capsH264 = H264File.load(Paths.get(capsFile));
         describe(f1);
         if (f2 != null) describe(f2);
 
@@ -226,7 +250,7 @@ public final class Main {
         currentMode = mode;
         writer.write(Message.kv(Protocol.HELLO, new KeyValues()
                 .put("proto", Protocol.VERSION).put("name", name).put("model", "Mac-testsender")
-                .put("sdk", 0).put("mode", mode)));
+                .put("sdk", 0).put("mode", mode).put("fit", currentFit)));
         socket.setSoTimeout(5000);
         Message ack;
         do {
@@ -305,6 +329,10 @@ public final class Main {
 
     private void videoLoop(H264File f1, H264File f2, long baseUs) throws IOException, InterruptedException {
         H264File cur = f1;
+        if (Protocol.MODE_QUALITY.equals(currentMode) && qualityH264 != null) {
+            cur = qualityH264;
+            fps = fpsFromName(qualityFile);
+        }
         sendFormat(cur);
         int idx = 0;
         long frameNo = 0;
@@ -331,6 +359,19 @@ public final class Main {
                 writer.write(Message.kv(Protocol.MODE, new KeyValues().put("mode", m)));
                 log("发送端主动切换模式 → " + m);
                 nextToggleUs += toggleUs;
+            }
+            // 模式切换 / CAPS 导致的码流切换（模拟手机端按新能力重建编码器）
+            H264File want = capsH264 != null && capsReceived ? capsH264
+                    : (qualityH264 != null && Protocol.MODE_QUALITY.equals(currentMode) ? qualityH264
+                    : (qualityH264 != null || capsReceived ? f1 : null));
+            if (want != null && want != cur && (f2 == null || cur != f2)) {
+                cur = want;
+                fps = cur == capsH264 ? fpsFromName(capsFile) : cur == qualityH264 ? fpsFromName(qualityFile) : baseFps;
+                log("按 " + (cur == capsH264 ? "CAPS" : "模式 " + currentMode) + " 切换码流 → "
+                        + cur.path.getFileName() + " " + fps + "fps");
+                sendFormat(cur);
+                idx = 0;
+                keyframeRequested.set(false);
             }
             if (keyframeRequested.getAndSet(false)) {
                 int k = cur.nextKeyFrame(idx - 1 < 0 ? cur.frames.size() - 1 : idx - 1);
@@ -365,11 +406,12 @@ public final class Main {
         long n = 0;
         try {
             while (running.get()) {
-                long pts = baseUs + n * 10000L;
+                // 手机采样时钟偏快 ppm：480 个采样在手机时钟上只占 10ms/(1+ppm)
+                long pts = baseUs + (long) (n * 10000.0 / (1 + audioPpm / 1e6));
                 sleepUntil(pts);
-                boolean beep = (n % 100) < 10;
+                boolean beep = !pureTone && (n % 100) < 10;
                 double freq = beep ? 880 : 440;
-                double amp = beep ? 0.25 : 0.06;
+                double amp = pureTone ? 0.25 : (beep ? 0.25 : 0.06);
                 for (int i = 0; i < AUDIO_CHUNK_FRAMES; i++) {
                     double t = (double) (sample + i) / AUDIO_RATE;
                     short v = (short) (Math.sin(2 * Math.PI * freq * t) * amp * 32767);
@@ -433,6 +475,19 @@ public final class Main {
                         }
                         break;
                     }
+                    case Protocol.VIEW: {
+                        String f = m.kv().get("fit", "");
+                        log("收到电视的 VIEW 请求：fit=" + f + "，应用并回发确认");
+                        if (Protocol.FIT_CONTAIN.equals(f) || Protocol.FIT_COVER.equals(f) || Protocol.FIT_STRETCH.equals(f)) {
+                            currentFit = f;
+                        }
+                        writer.write(Message.kv(Protocol.VIEW, new KeyValues().put("fit", currentFit)));
+                        break;
+                    }
+                    case Protocol.CAPS:
+                        log("收到 CAPS：" + m.kv() + (capsFile != null ? "，改推 " + capsFile : ""));
+                        capsReceived = true;
+                        break;
                     case Protocol.KEYFRAME_REQUEST:
                         keyframeRequests.incrementAndGet();
                         keyframeRequested.set(true);
