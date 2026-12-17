@@ -198,7 +198,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         } catch (Connection.RejectedException e) {
             ConnectFailure f = ConnectFailure.classify(e);
             if (f != null && !stopped) {
-                // need_confirm：电视正在投另一台手机，等电视上按确认键，约每 1 秒再请求一次
+                // need_confirm：电视正在投另一台手机，等电视上按确认键；busy：电视正为另一台手机显示提示。
+                // 都约每 1 秒再请求一次，界面显示 f.hint()
                 Log.i(TAG, "电视端暂不接受（" + e.reason + "）");
                 onConnectFailed(f);
             } else {

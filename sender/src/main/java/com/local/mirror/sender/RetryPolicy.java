@@ -16,7 +16,10 @@ final class RetryPolicy {
     static final long FIRST_INTERVAL_MS = 2_000;
     static final long RECONNECT_BUDGET_MS = 30_000;
     static final long RECONNECT_MAX_DELAY_MS = 3_000;
-    /** 电视正在投另一台手机（need_confirm）时的请求间隔：电视上的确认提示在最后一次请求 5 秒后消失，要持续请求。 */
+    /**
+     * 电视正在投另一台手机（need_confirm）或正为另一台手机显示提示（busy）时的请求间隔：
+     * 电视上的确认提示在最后一次请求 5 秒后消失，要持续请求。
+     */
     static final long NEED_CONFIRM_INTERVAL_MS = 1_000;
     /** 两次尝试之间至少歇这么久（连接超时之后不必再多等）。 */
     static final long MIN_DELAY_MS = 200;
@@ -77,14 +80,14 @@ final class RetryPolicy {
         return onFailure(nowMs, null);
     }
 
-    /** 同上；failure 为 {@link ConnectFailure#NEED_CONFIRM} 时约每 1 秒再试（预算不变）。 */
+    /** 同上；failure 为 need_confirm / busy（{@link ConnectFailure#retryEverySecond}）时约每 1 秒再试（预算不变）。 */
     long onFailure(long nowMs, ConnectFailure failure) {
         attempts++;
         long elapsed = nowMs - waitStartMs;
         long budget = budgetMs();
         if (elapsed >= budget) return -1;
         long delay;
-        if (failure == ConnectFailure.NEED_CONFIRM) {
+        if (failure != null && failure.retryEverySecond()) {
             delay = Math.max(MIN_DELAY_MS, NEED_CONFIRM_INTERVAL_MS - (nowMs - attemptStartMs));
         } else if (everConnected) {
             delay = Math.min(RECONNECT_MAX_DELAY_MS, 1000L * attempts);

@@ -102,7 +102,20 @@ public class ConnectFailureTest {
                 ConnectFailure.classify(new Connection.RejectedException(Protocol.REASON_NEED_CONFIRM)));
         assertEquals("电视正在投另一台手机，请在电视上按确认键允许切换", ConnectFailure.NEED_CONFIRM.hint());
         assertNull(ConnectFailure.classify(new Connection.RejectedException(Protocol.REASON_DENIED)));
-        assertNull(ConnectFailure.classify(new Connection.RejectedException("busy")));
+        assertNull(ConnectFailure.classify(new Connection.RejectedException("version")));
+    }
+
+    @Test
+    public void busyIsRetryableLikeNeedConfirm() {
+        // 电视正在为另一台手机显示确认提示（DESIGN 第 4 节）：不是终止，同样在预算内约每 1 秒再试
+        ConnectFailure f = ConnectFailure.classify(new Connection.RejectedException(Protocol.REASON_BUSY));
+        assertEquals(ConnectFailure.BUSY, f);
+        assertEquals("电视正在处理另一台手机的请求，请稍后", f.hint());
+        assertTrue(f.retryEverySecond());
+        assertTrue(ConnectFailure.NEED_CONFIRM.retryEverySecond());
+        assertFalse(ConnectFailure.RECEIVER_NOT_RUNNING.retryEverySecond());
+        assertEquals("等了 2 分钟仍未连上电视。电视正在处理另一台手机的请求，请稍后",
+                ConnectFailure.giveUpReason(true, ConnectFailure.BUSY));
     }
 
     @Test

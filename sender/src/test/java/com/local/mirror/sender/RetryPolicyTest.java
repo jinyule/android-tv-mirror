@@ -144,6 +144,21 @@ public class RetryPolicyTest {
     }
 
     @Test
+    public void busyRetriesEverySecondWithinBudget() {
+        // 电视正在为另一台手机显示确认提示：和 need_confirm 一样约每 1 秒再试，预算不变（首次 120 秒、重连 30 秒）
+        RetryPolicy p = new RetryPolicy(0);
+        long[] r = failUntilGiveUp(p, 0, 15, ConnectFailure.BUSY);
+        assertTrue("放弃得太早: " + r[0] + "ms", r[0] >= 119_000 && r[0] <= 121_000);
+        assertTrue("间隔过大 " + r[2], r[2] <= 1100);
+        RetryPolicy q = new RetryPolicy(0);
+        q.onConnected(0);
+        q.onLost(1_000);
+        long[] r2 = failUntilGiveUp(q, 1_000, 15, ConnectFailure.BUSY);
+        assertTrue(r2[0] >= 29_000 && r2[0] <= 31_000);
+        assertTrue("间隔过大 " + r2[2], r2[2] <= 1100);
+    }
+
+    @Test
     public void needConfirmWhileReconnectingAlsoEverySecond() {
         RetryPolicy p = new RetryPolicy(0);
         p.onConnected(0);

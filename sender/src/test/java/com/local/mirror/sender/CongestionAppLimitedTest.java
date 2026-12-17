@@ -45,6 +45,14 @@ public class CongestionAppLimitedTest {
                 cc.tick(t);
             }
         }
+
+        /** 时断时续地读（Wi-Fi 省电、电视读线程卡顿那类）：每 100ms 在 readA / readB 之间切换。 */
+        void runIntermittent(long ms, double readA, double readB) {
+            for (long i = 0; i < ms / 100; i++) {
+                readBps = i % 2 == 0 ? readA : readB;
+                run(100);
+            }
+        }
     }
 
     @Test
@@ -74,12 +82,12 @@ public class CongestionAppLimitedTest {
 
     @Test
     public void appLimitedCutIsRestoredWithoutMotion() {
-        // 静止画面期间 Wi-Fi 持续变差 1.5 秒（积压一直在涨）：可以下调，但链路好了以后要能回到原码率，
-        // 不能因为"应用受限不上调"而一直停在低码率，等画面动起来再按 5%/2s 慢慢爬
+        // 静止画面期间 Wi-Fi 时断时续 1.5 秒（积压一直在涨，但对端读得不稳定，不像容量真的降了）：可以下调，
+        // 但链路好了以后要能回到原码率，不能因为"应用受限不上调"而一直停在低码率，等画面动起来再按 5%/2s 慢慢爬。
+        // （对端稳定接收、积压持续上涨的情况是容量真的降了，按测得的容量下调，见 CongestionCapacityDropTest）
         Link l = new Link(Protocol.MODE_QUALITY);
         l.run(10_000);
-        l.readBps = 1_500_000;
-        l.run(1_500);
+        l.runIntermittent(1_500, 0, 3_000_000);
         int cut = l.cc.bitrate();
         assertTrue("持续积压应该下调: " + l.rec.history, cut < Q_DEFAULT);
         assertTrue("应用受限时不按接收速率估容量: " + l.rec.history, cut >= Q_DEFAULT * 0.5);
@@ -89,15 +97,12 @@ public class CongestionAppLimitedTest {
     }
 
     @Test
-    public void singleDecreaseIsBounded() {
-        // 链路真的跑满（非应用受限）：容量估计可信，单次最多降到一半；降到容量以下后不再降过头
+    public void saturatedLinkConvergesWithoutOvershoot() {
+        // 链路真的跑满（积压持续上涨、对端稳定接收）：直接按测得的容量下调（不受单次下限约束）；
+        // 降到容量以下后不再降过头。这个模拟一开始就以 12M 冲 3M 的链路，第一次判断前积压已超过
+        // 1 秒的链路容量，开头的停发免不了；容量骤降过程中的停发见 CongestionCapacityDropTest
         CongestionControllerTest.Sim s = new CongestionControllerTest.Sim(Protocol.MODE_QUALITY, 3_000_000);
         s.run(15_000);
-        int prev = CongestionController.QUALITY_DEFAULT_BPS;
-        for (int b : s.rec.history) {
-            if (b < prev) assertTrue("单次下调过猛 " + prev + " → " + b + " " + s.rec.history, b >= prev * 0.5 - 1);
-            prev = b;
-        }
         assertTrue("最终应降到链路容量以下: " + s.cc.bitrate(), s.cc.bitrate() < 3_000_000);
         assertTrue("不应降过头: " + s.rec.history, s.cc.bitrate() >= 1_800_000);
         s.maxDelayMsSeen = 0;
@@ -108,15 +113,76 @@ public class CongestionAppLimitedTest {
     }
 
     @Test
+    public void qualitySingleDecreaseBoundedWhenDeliveryUnsteady() {
+        // 对端时断时续地读（平均 3Mbps）：不是"积压持续上涨、稳定接收"，容量估计可能偏低，单次最多降到一半
+        Link l = new Link(Protocol.MODE_QUALITY);
+        l.sendBps = 20_000_000;
+        l.run(2_000);
+        l.runIntermittent(6_000, 0, 6_000_000);
+        assertBoundedSteps(l, Q_DEFAULT);
+        assertTrue("应该下调: " + l.rec.history, l.cc.bitrate() < Q_DEFAULT);
+    }
+
+    @Test
     public void lowLatencySingleDecreaseBoundedAtHalf() {
-        // low_latency 拥塞时视频停发，收敛要快：单次最多降到一半
-        CongestionControllerTest.Sim s = new CongestionControllerTest.Sim(Protocol.MODE_LOW_LATENCY, 2_000_000);
-        s.run(10_000);
-        int prev = CongestionController.LOW_LATENCY_DEFAULT_BPS;
-        for (int b : s.rec.history) {
-            assertTrue("单次下调过猛 " + prev + " → " + b + " " + s.rec.history, b >= prev * 0.5 - 1);
+        // low_latency 拥塞时视频停发，收敛要快：单次最多降到一半（对端读得不稳定时）
+        Link l = new Link(Protocol.MODE_LOW_LATENCY);
+        l.sendBps = 14_000_000;
+        l.run(2_000);
+        l.runIntermittent(6_000, 0, 4_000_000);
+        assertBoundedSteps(l, LL_DEFAULT);
+        assertTrue("应该下调: " + l.rec.history, l.cc.bitrate() < LL_DEFAULT / 2);
+    }
+
+    private static void assertBoundedSteps(Link l, int start) {
+        int prev = start;
+        for (int b : l.rec.history) {
+            if (b < prev) assertTrue("单次下调过猛 " + prev + " → " + b + " " + l.rec.history, b >= prev * 0.5 - 1);
             prev = b;
         }
-        assertTrue("最终应降到链路容量以下: " + s.cc.bitrate(), s.cc.bitrate() < 2_000_000);
+    }
+
+    @Test
+    public void provisionalClearedWhenTrustedCheckFindsBitrateBelowCapacity() {
+        // Fable 复检 C2：应用受限时下调过（记下待恢复码率），之后一次可信判断发现码率已在容量以下（提前返回），
+        // 待恢复值要作废：链路已证明扛不住更高码率，不能等平稳后一步回到很久以前的值
+        Link l = new Link(Protocol.MODE_QUALITY);
+        l.run(10_000);
+        l.runIntermittent(1_500, 0, 3_000_000);
+        int cut = l.cc.bitrate();
+        assertTrue("应用受限期间应下调: " + l.rec.history, cut < Q_DEFAULT);
+        l.readBps = 44_000_000;
+        l.run(2_000);
+        // 画面动起来，链路容量约 20Mbps：积压持续上涨，测得容量对应的码率高于当前码率 → 不再降（提前返回）
+        l.sendBps = 26_000_000;
+        l.readBps = 20_000_000;
+        l.run(800);
+        assertEquals("码率已在容量以下，不应再降: " + l.rec.history, cut, l.cc.bitrate());
+        // 回到静止画面，链路平稳
+        l.sendBps = 2_800_000;
+        l.readBps = 44_000_000;
+        l.run(12_000);
+        assertEquals("待恢复值应已作废: " + l.rec.history, cut, l.cc.bitrate());
+    }
+
+    @Test
+    public void provisionalExpiresAfterTenSeconds() {
+        // Fable 复检 C2：待恢复码率有效期 10 秒，过期后不再一步恢复
+        Link l = new Link(Protocol.MODE_QUALITY);
+        l.run(10_000);
+        l.runIntermittent(1_500, 0, 3_000_000);
+        int cut = l.cc.bitrate();
+        assertTrue("应用受限期间应下调: " + l.rec.history, cut < Q_DEFAULT);
+        // 链路一直不够平稳（积压稳定在约 150ms：不涨、不到下调阈值、也不算平稳），持续 11 秒
+        l.readBps = 44_000_000;
+        l.run(1_000);
+        l.readBps = 0;
+        l.run(150);
+        l.readBps = l.sendBps;
+        l.run(11_000);
+        assertEquals("这期间不应再调: " + l.rec.history, cut, l.cc.bitrate());
+        l.readBps = 44_000_000;
+        l.run(8_000);
+        assertEquals("待恢复值过期后不应一步恢复: " + l.rec.history, cut, l.cc.bitrate());
     }
 }

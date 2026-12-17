@@ -285,6 +285,21 @@ public class ConnectionLoopbackTest {
     }
 
     @Test
+    public void busyCarriesReasonAndIsRetryable() throws Exception {
+        fakeTv(null, (s, r, w) -> {
+            w.writePreamble();
+            w.write(Message.kv(Protocol.HELLO_ACK, ack().put("accepted", 0).put("reason", Protocol.REASON_BUSY)));
+        });
+        try {
+            open(new Socket(), new Events());
+            fail("不应握手成功");
+        } catch (Connection.RejectedException e) {
+            assertEquals(Protocol.REASON_BUSY, e.reason);
+            assertEquals(ConnectFailure.BUSY, ConnectFailure.classify(e));
+        }
+    }
+
+    @Test
     public void byeReplacedEndsWithoutLost() throws Exception {
         CountDownLatch sent = new CountDownLatch(1);
         fakeTv(null, (s, r, w) -> {

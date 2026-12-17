@@ -18,7 +18,9 @@ import java.util.ArrayDeque;
  *   <li>quality：netDelay 超过 250ms+RTT 并持续 500ms 才下调码率（一次很快消退的尖峰不算）；超过 1s+RTT
  *       （或断档 2s）才停发视频；平稳 4s 后每 2s 小幅上调。</li>
  *   <li>单次下调不低于当前的 0.7 倍（low_latency 或链路容量估计可信时 0.5 倍）；码率已在估计容量以下时不再降。应用受限（实发明显低于目标）时不用接收速率估链路容量，
- *       这期间的下调在链路平稳后直接恢复。</li>
+ *       这期间的下调在链路平稳后直接恢复（10 秒内有效，受天花板限制）。</li>
+ *   <li>例外：积压连续几次报告都在上涨、且对端一直稳定接收（链路容量真的降了）时，不等持续期，立即按这几次报告测得的
+ *       接收速率下调，不受应用受限判定和单次下限约束。</li>
  *   <li>音频不丢，除非积压超过 1s。</li>
  * </ul>
  */
@@ -54,6 +56,20 @@ final class CongestionController {
     static final double MAX_STEP_DOWN_FAST = 0.5;
     /** 实发速率低于目标（视频码率 + 音频）的这个比例，就算应用受限（画面静止，编码器用不满码率）。 */
     static final double APP_LIMITED_FRACTION = 0.7;
+    /**
+     * 积压"持续上涨"的判定（DESIGN 第 6 节 C1）：连续 RISE_REPORTS 次报告积压每次都涨了至少 RISE_MIN_STEP_MS，
+     * 且这几个区间链路全程忙、对端一直在稳定接收（每个区间都不低于 STEADY_MIN_RECV_BPS）——这是链路容量
+     * 真的降到发送速率以下的特征，这几个区间的接收速率就是新的链路容量。电视端读线程卡顿、Wi-Fi 省电造成的
+     * 短暂积压期间对端几乎读不走数据（真机 12-17 19:12:47 约 229kbps），不满足"稳定接收"。
+     */
+    static final int RISE_REPORTS = 3;
+    static final long RISE_MIN_STEP_MS = 10;
+    static final long STEADY_MIN_RECV_BPS = 1_000_000;
+    /** 积压持续上涨时，积压超过这个值（再加 RTT）就立即按测得的容量下调，不等 Q_DECREASE_HOLD_MS。 */
+    static final long Q_RISE_DECREASE_MS = 100;
+    static final long LL_RISE_DECREASE_MS = LL_RECOVER_MS;
+    /** 应用受限期间下调的码率，超过这么久没恢复就作废（之后按正常的慢速回升）。 */
+    static final long PROVISIONAL_VALID_US = 10_000_000;
     static final long Q_CONGEST_MS = 1000;
     static final long Q_RECOVER_MS = 300;
     static final long Q_REPORT_GAP_MS = 2000;
@@ -82,6 +98,9 @@ final class CongestionController {
      * 区间开始时的积压量大于区间内读走的量，说明整段时间都有数据等着送，这段的接收速率才是链路容量。
      */
     private final ArrayDeque<long[]> busySamples = new ArrayDeque<>();
+    /** 最近连续"积压上涨 + 稳定接收"的报告区间：{区间内对端读走的字节, 区间时长 us}，最多保留 5 个。 */
+    private final ArrayDeque<long[]> riseSamples = new ArrayDeque<>();
+    private long prevReportDelayMs = -1;
     private final long startUs;
     private long lastReportUs = -1;
     private long netDelayUs;
@@ -108,6 +127,8 @@ final class CongestionController {
      * 0 表示没有待恢复的下调。
      */
     private int provisionalRestoreBps;
+    /** provisionalRestoreBps 的有效期（最后一次应用受限下调后 PROVISIONAL_VALID_US）。 */
+    private long provisionalUntilUs;
     /** 最近一次丢视频帧的时刻：本端丢帧（拥塞停发、等关键帧）造成的低发送速率不算应用受限。 */
     private long lastVideoDropUs = Long.MIN_VALUE / 2;
 
@@ -238,10 +259,20 @@ final class CongestionController {
             long dt = nowUs - prevAck[0];
             long delivered = ackedBytes - prevAck[1];
             long backlogAtStart = prevSent[1] - prevAck[1];
-            if (dt >= 50_000 && dt <= 500_000 && backlogAtStart > delivered + 1500) {
+            boolean busy = dt >= 50_000 && dt <= 500_000 && backlogAtStart > delivered + 1500;
+            if (busy) {
                 busySamples.addLast(new long[] {nowUs, delivered, dt});
             }
+            long delayMs = netDelayUs / 1000;
+            boolean steady = busy && delivered * 8L * 1_000_000L / dt >= STEADY_MIN_RECV_BPS;
+            if (steady && prevReportDelayMs >= 0 && delayMs >= prevReportDelayMs + RISE_MIN_STEP_MS) {
+                riseSamples.addLast(new long[] {delivered, dt});
+                if (riseSamples.size() > 5) riseSamples.pollFirst();
+            } else {
+                riseSamples.clear();
+            }
         }
+        prevReportDelayMs = netDelayUs / 1000;
         while (!busySamples.isEmpty() && nowUs - busySamples.peekFirst()[0] > 2_000_000) busySamples.pollFirst();
         ackHistory.addLast(new long[] {nowUs, ackedBytes});
         while (ackHistory.size() > 2 && nowUs - ackHistory.peekFirst()[0] > 1_500_000) ackHistory.pollFirst();
@@ -330,7 +361,9 @@ final class CongestionController {
         if (lowLatency) {
             bad = delayMs > LL_CONGEST_MS + rttMs || gapMs > LL_REPORT_GAP_MS;
             good = delayMs < LL_RECOVER_MS + rttMs && gapMs < 300;
-            if (bad && decreaseAllowed(nowUs, 1_000_000, delayMs)) decrease(nowUs, 0.7, 0.8);
+            long rising = risingCapacityBps();
+            boolean rapid = rising > 0 && delayMs > LL_RISE_DECREASE_MS + rttMs;
+            if ((bad || rapid) && decreaseAllowed(nowUs, 1_000_000, delayMs)) decrease(nowUs, 0.7, 0.8, rising);
         } else {
             bad = delayMs > Q_CONGEST_MS + rttMs || gapMs > Q_REPORT_GAP_MS;
             good = delayMs < Q_RECOVER_MS + rttMs && gapMs < 500;
@@ -342,7 +375,11 @@ final class CongestionController {
                 slowSinceUs = -1;
             }
             boolean slow = (slowSinceUs >= 0 && nowUs - slowSinceUs >= Q_DECREASE_HOLD_MS * 1000) || gapMs > 800;
-            if (slow && decreaseAllowed(nowUs, 1_500_000, delayMs)) decrease(nowUs, 0.8, 0.9);
+            // 例外：积压在持续上涨、对端稳定接收（链路容量真的降了）时不等持续期，立即按测得的容量下调，
+            // 否则等待期里积压会冲过 1s，停发视频、丢音频（Fable 复检 C1）
+            long rising = risingCapacityBps();
+            boolean rapid = rising > 0 && delayMs > Q_RISE_DECREASE_MS + rttMs;
+            if ((slow || rapid) && decreaseAllowed(nowUs, 1_500_000, delayMs)) decrease(nowUs, 0.8, 0.9, rising);
         }
 
         if (!congested && bad) {
@@ -376,6 +413,7 @@ final class CongestionController {
             // 否则静止一阵后码率虚高，画面一动就会冲爆链路。
             // 例外：应用受限期间做的下调本来就没被流量证明过（见 decrease），平稳后直接恢复到下调前的码率
             boolean appLimited = appLimited(nowUs);
+            if (provisionalRestoreBps > 0 && nowUs >= provisionalUntilUs) provisionalRestoreBps = 0;
             if (appLimited && provisionalRestoreBps > bitrate) {
                 int restore = (int) Math.min(max, provisionalRestoreBps);
                 if (restore > bitrate) {
@@ -408,21 +446,29 @@ final class CongestionController {
         return send > 0 && send < APP_LIMITED_FRACTION * (bitrate + (audioOn ? AUDIO_BPS : 0));
     }
 
-    private void decrease(long nowUs, double factor, double rateFactor) {
+    /**
+     * @param risingBps 积压持续上涨期间测得的链路容量（见 {@link #risingCapacityBps}），>0 时直接用它，
+     *                  不受应用受限判定和单次下调下限约束；<=0 表示没有这种测量
+     */
+    private void decrease(long nowUs, double factor, double rateFactor, long risingBps) {
         long target = (long) (bitrate * factor);
         long recv = recvRateBps();
         long send = sendRateBps();
-        boolean appLimited = appLimited(nowUs);
+        boolean rising = risingBps > 0;
+        boolean appLimited = !rising && appLimited(nowUs);
         // 只有"链路全程忙"的区间测出的接收速率才代表链路容量；普通接收速率只是当前画面的实际码率
         // （静止画面很低），拿它当上限会把码率误压到最低。
         // 应用受限时连"全程忙"区间也不可信：发得少，积压多半来自电视端读线程或 Wi-Fi 省电的短暂停顿，
-        // 那段时间的接收速率（真机 12-17 19:12 估出 229kbps，链路实测约 44Mbps）远低于链路容量
-        long capacity = appLimited ? -1 : capacityBps();
+        // 那段时间的接收速率（真机 12-17 19:12 估出 229kbps，链路实测约 44Mbps）远低于链路容量。
+        // 例外是积压持续上涨且对端稳定接收：那就是链路容量本身降了，应用受限也要按它降
+        long capacity = rising ? risingBps : appLimited ? -1 : capacityBps();
         if (capacity > 0) {
             long audio = audioOn ? AUDIO_BPS : 0;
             long capTarget = (long) (capacity * rateFactor) - audio;
             if (bitrate <= capTarget) {
-                // 码率已经在链路容量以下：剩下的积压是旧数据在排空，再降只会降过头
+                // 码率已经在链路容量以下：剩下的积压是旧数据在排空，再降只会降过头。
+                // 这也是一次可信的容量判断：之前应用受限时记下的待恢复码率作废（Fable 复检 C2）
+                provisionalRestoreBps = 0;
                 lastDecreaseUs = nowUs;
                 lastDecreaseDelayMs = netDelayUs / 1000;
                 calmSinceUs = -1;
@@ -434,15 +480,20 @@ final class CongestionController {
             ceilingUntilUs = nowUs + 15_000_000;
         }
         // 单次下调有下限，不一步砍到底：容量估计偶尔偏低时也只损失一档，后续积压还在涨会继续降
-        double maxStep = isLowLatency() || capacity > 0 ? MAX_STEP_DOWN_FAST : MAX_STEP_DOWN;
-        target = Math.max(target, (long) (bitrate * maxStep));
+        // 积压持续上涨时是直接测出来的容量，一步降到位（等下一级时积压已经冲过 1s）
+        if (!rising) {
+            double maxStep = isLowLatency() || capacity > 0 ? MAX_STEP_DOWN_FAST : MAX_STEP_DOWN;
+            target = Math.max(target, (long) (bitrate * maxStep));
+        }
         target = Math.max(MIN_BPS, target);
         if (target < bitrate) {
             actions.onEvent("下调码率 " + bitrate / 1000 + " → " + target / 1000 + "kbps（积压 " + netDelayUs / 1000
                     + "ms，接收 " + recv / 1000 + "kbps，发送 " + send / 1000 + "kbps，链路容量估计 "
-                    + (appLimited ? "不估（应用受限）" : capacity > 0 ? capacity / 1000 + "kbps" : "未知") + "）");
+                    + (rising ? capacity / 1000 + "kbps（积压持续上涨）"
+                        : appLimited ? "不估（应用受限）" : capacity > 0 ? capacity / 1000 + "kbps" : "未知") + "）");
             if (appLimited) {
                 provisionalRestoreBps = Math.max(provisionalRestoreBps, bitrate);
+                provisionalUntilUs = nowUs + PROVISIONAL_VALID_US;
             } else {
                 provisionalRestoreBps = 0;
             }
@@ -474,6 +525,21 @@ final class CongestionController {
         }
         if (dt < 200_000) return -1;
         return bytes * 8L * 1_000_000L / dt;
+    }
+
+    /**
+     * 积压持续上涨期间（最近连续 RISE_REPORTS 次以上报告积压都在涨、对端稳定接收）的接收速率（bps），
+     * 不满足返回 -1。
+     */
+    private long risingCapacityBps() {
+        if (riseSamples.size() < RISE_REPORTS) return -1;
+        long bytes = 0;
+        long dt = 0;
+        for (long[] r : riseSamples) {
+            bytes += r[0];
+            dt += r[1];
+        }
+        return dt > 0 ? bytes * 8L * 1_000_000L / dt : -1;
     }
 
     /** 同一时间窗内本端写出的速率（bps）。 */
