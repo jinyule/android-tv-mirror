@@ -105,3 +105,8 @@ docs/DESIGN.md          设计文档（唯一权威）
 ## 许可
 
 [MIT](LICENSE)
+
+### 第三方许可
+
+- 电视横幅里「镜投」两字的字形来自 Noto Sans CJK SC Bold 2.004（SIL Open Font License 1.1），没有打包字体文件，说明见 [receiver/NOTICE.md](receiver/NOTICE.md)。
+- 手机端照搬了 Shizuku-API 的几个 AIDL 接口文件（MIT），版权声明见 [sender/third_party/Shizuku-API-LICENSE.txt](sender/third_party/Shizuku-API-LICENSE.txt)。
