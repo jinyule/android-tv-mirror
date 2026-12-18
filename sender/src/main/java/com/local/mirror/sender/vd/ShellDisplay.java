@@ -2,15 +2,18 @@ package com.local.mirror.sender.vd;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.os.Handler;
+import android.os.PowerManager;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
 import android.view.Surface;
 
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
 
 /**
  * shell 进程里的可信虚拟屏（scrcpy NewDisplayCapture 的做法：用 com.android.shell 身份的 Context 构造
@@ -26,10 +29,12 @@ final class ShellDisplay {
     }
 
     private final DisplayManager dm;
+    private final Context context;
     private final Handler handler;
     private final ChangeListener changeListener;
     private VirtualDisplay vd;
     private VirtualDisplay preview;
+    private PowerManager.WakeLock displayWakeLock;
     private int flags;
     private int lastW, lastH, lastRot, lastDpi;
 
@@ -53,6 +58,7 @@ final class ShellDisplay {
         Constructor<DisplayManager> c = DisplayManager.class.getDeclaredConstructor(Context.class);
         c.setAccessible(true);
         dm = c.newInstance(shellContext);
+        context = shellContext;
         this.handler = handler;
         this.changeListener = changeListener;
     }
@@ -74,7 +80,35 @@ final class ShellDisplay {
         int id = v.getDisplay().getDisplayId();
         Log.i(TAG, "建立虚拟屏 id " + id + " " + w + "x" + h + "/" + dpi + " " + VdParams.flagsText(flags));
         report(true);
+        keepDisplayAwake(v.getDisplay());
         return id;
+    }
+
+    @SuppressLint({"MissingPermission", "WakelockTimeout"}) // shell 有 WAKE_LOCK，释放随虚拟屏生命周期。
+    @SuppressWarnings("deprecation") // AOSP 虚拟设备使用绑定 displayId 的屏幕锁。
+    private void keepDisplayAwake(Display display) {
+        int id = display.getDisplayId();
+        if (id <= Display.DEFAULT_DISPLAY || (flags & VdParams.FLAG_OWN_DISPLAY_GROUP) == 0) {
+            Log.i(TAG, "屏 " + id + " 无独立电源组，跳过虚拟屏保活");
+            return;
+        }
+        try {
+            int ownGroup = Display.class.getField("FLAG_OWN_DISPLAY_GROUP").getInt(null);
+            if ((display.getFlags() & ownGroup) == 0) {
+                Log.i(TAG, "系统未分配独立电源组，跳过虚拟屏 " + id + " 保活");
+                return;
+            }
+            Context shell = context.createPackageContext(ShellEnv.SHELL_PACKAGE, 0);
+            PowerManager power = shell.getSystemService(PowerManager.class);
+            Method createLock = PowerManager.class.getMethod("newWakeLock", int.class, String.class, int.class);
+            PowerManager.WakeLock wakeLock = (PowerManager.WakeLock) createLock.invoke(power,
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "Mirror:VirtualDisplay:" + id, id);
+            wakeLock.acquire();
+            displayWakeLock = wakeLock;
+            Log.i(TAG, "已取得虚拟屏 " + id + " 的 WakeLock");
+        } catch (ReflectiveOperationException | PackageManager.NameNotFoundException | RuntimeException e) {
+            Log.w(TAG, "虚拟屏 " + id + " 无法按显示屏保活", e);
+        }
     }
 
     void setSurface(Surface surface, int w, int h, int dpi) throws VdError.VdException {
@@ -135,19 +169,29 @@ final class ShellDisplay {
         }
     }
 
+    @SuppressLint("MissingPermission") // 只有 shell UserService 持有此 WakeLock。
     void release() {
-        if (preview != null) {
-            preview.release();
-            preview = null;
+        try {
+            if (preview != null) {
+                preview.release();
+                preview = null;
+            }
+            VirtualDisplay v = vd;
+            vd = null;
+            if (v != null) {
+                dm.unregisterDisplayListener(listener);
+                Log.i(TAG, "释放虚拟屏 " + v.getDisplay().getDisplayId());
+                v.release();
+            }
+            lastW = lastH = lastRot = lastDpi = 0;
+        } finally {
+            PowerManager.WakeLock wakeLock = displayWakeLock;
+            displayWakeLock = null;
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+                Log.i(TAG, "已释放虚拟屏 WakeLock");
+            }
         }
-        VirtualDisplay v = vd;
-        vd = null;
-        if (v != null) {
-            dm.unregisterDisplayListener(listener);
-            Log.i(TAG, "释放虚拟屏 " + v.getDisplay().getDisplayId());
-            v.release();
-        }
-        lastW = lastH = lastRot = lastDpi = 0;
     }
 
     String describe() {
