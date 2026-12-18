@@ -1,0 +1,618 @@
+package com.local.mirror.sender;
+
+import android.animation.ValueAnimator;
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.TypefaceSpan;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.animation.PathInterpolator;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.util.List;
+
+/**
+ * 手机端组件（IMPL-SPEC §3.1）：按 {@link PhoneColors} 和 {@link PhoneType} 用代码搭视图。只管外观，
+ * 显示什么由 {@link SessionUi} 的模型决定，点了做什么由调用方传入。
+ */
+final class PhoneUi {
+    final Context ctx;
+    final PhoneColors c;
+
+    PhoneUi(Context ctx, PhoneColors c) {
+        this.ctx = ctx;
+        this.c = c;
+    }
+
+    static final PathInterpolator EASE_STD = new PathInterpolator(0.2f, 0f, 0f, 1f);
+    static final PathInterpolator EASE_OUT = new PathInterpolator(0.2f, 0.8f, 0.2f, 1f);
+    static final PathInterpolator EASE_IN = new PathInterpolator(0.4f, 0f, 1f, 1f);
+
+    /** 系统关了动画（开发者选项 / 无障碍）时不做动效（IMPL-SPEC §2.6）。 */
+    static boolean animationsOn() {
+        return ValueAnimator.areAnimatorsEnabled();
+    }
+
+    int dp(float v) {
+        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
+                ctx.getResources().getDisplayMetrics()));
+    }
+
+    // ---------------- 背景 ----------------
+
+    GradientDrawable rect(int fill, float radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(fill);
+        g.setCornerRadius(dp(radiusDp));
+        return g;
+    }
+
+    GradientDrawable rect(int fill, float radiusDp, int stroke, float strokeDp) {
+        GradientDrawable g = rect(fill, radiusDp);
+        if (strokeDp > 0) g.setStroke(Math.max(1, dp(strokeDp)), stroke);
+        return g;
+    }
+
+    /** 带同圆角遮罩的波纹（检视 PH-m9：不画到圆角外）。 */
+    Drawable ripple(Drawable base, float radiusDp) {
+        return new RippleDrawable(ColorStateList.valueOf(c.ripple), base, rect(0xFFFFFFFF, radiusDp));
+    }
+
+    /** 让 view 可点：波纹 + 无障碍焦点描边（2dp amber 系，IMPL-SPEC §3；日间用 amberText，检视 PH-m4）。 */
+    void clickable(View v, Drawable base, float radiusDp, View.OnClickListener l) {
+        v.setBackground(ripple(base, radiusDp));
+        v.setClickable(true);
+        v.setFocusable(true);
+        v.setOnClickListener(l);
+        v.setDefaultFocusHighlightEnabled(false);
+        v.setOnFocusChangeListener((view, has) -> view.setForeground(has
+                ? rect(0, radiusDp, c.night ? c.amber : c.amberText, 2) : null));
+    }
+
+    // ---------------- 文字 ----------------
+
+    TextView text(CharSequence s, PhoneType.Style style, int color) {
+        TextView tv = new TextView(ctx);
+        PhoneType.apply(tv, style);
+        tv.setTextColor(color);
+        tv.setText(s);
+        return tv;
+    }
+
+    static void updateText(TextView view, String value) {
+        String text = value == null ? "" : value;
+        if (!android.text.TextUtils.equals(view.getText(), text)) view.setText(text);
+    }
+
+    /** 中文里夹数字（地址等）：数字用 NUM 字体（IMPL-SPEC §2.2）。 */
+    static CharSequence numSpan(String prefix, String num, String suffix, int suffixColor) {
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        if (prefix != null) sb.append(prefix);
+        int a = sb.length();
+        sb.append(num);
+        if (!num.isEmpty()) {
+            sb.setSpan(new TypefaceSpan(PhoneType.NUM), a, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        if (suffix != null) {
+            int b = sb.length();
+            sb.append(suffix);
+            if (suffixColor != 0) {
+                sb.setSpan(new ForegroundColorSpan(suffixColor), b, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+        }
+        return sb;
+    }
+
+    // ---------------- 图标 ----------------
+
+    static int iconRes(String name) {
+        switch (name) {
+            case "alert": return R.drawable.ic_ui_alert;
+            case "back": return R.drawable.ic_ui_back;
+            case "bell": return R.drawable.ic_ui_bell;
+            case "bolt": return R.drawable.ic_ui_bolt;
+            case "cast": return R.drawable.ic_ui_cast;
+            case "check": return R.drawable.ic_ui_check;
+            case "chev": return R.drawable.ic_ui_chev;
+            case "chevd": return R.drawable.ic_ui_chevd;
+            case "film": return R.drawable.ic_ui_film;
+            case "gear": return R.drawable.ic_ui_gear;
+            case "help": return R.drawable.ic_ui_help;
+            case "link": return R.drawable.ic_ui_link;
+            case "lock": return R.drawable.ic_ui_lock;
+            case "lr": return R.drawable.ic_ui_lr;
+            case "micoff": return R.drawable.ic_ui_micoff;
+            case "phone": return R.drawable.ic_ui_phone;
+            case "play": return R.drawable.ic_ui_play;
+            case "plus": return R.drawable.ic_ui_plus;
+            case "refresh": return R.drawable.ic_ui_refresh;
+            case "remote": return R.drawable.ic_ui_remote;
+            case "shield": return R.drawable.ic_ui_shield;
+            case "sliders": return R.drawable.ic_ui_sliders;
+            case "stop": return R.drawable.ic_ui_stop;
+            case "tv": return R.drawable.ic_ui_tv;
+            case "up": return R.drawable.ic_ui_up;
+            case "wifi": return R.drawable.ic_ui_wifi;
+            case "x": return R.drawable.ic_ui_x;
+            default: return R.drawable.ic_ui_info;
+        }
+    }
+
+    ImageView icon(String name, float sizeDp, int color) {
+        ImageView iv = new ImageView(ctx);
+        iv.setImageResource(iconRes(name));
+        iv.setImageTintList(ColorStateList.valueOf(color));
+        iv.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
+        iv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return iv;
+    }
+
+    Drawable iconDrawable(String name, float sizeDp, int color) {
+        Drawable d = ctx.getDrawable(iconRes(name)).mutate();
+        d.setTint(color);
+        d.setBounds(0, 0, dp(sizeDp), dp(sizeDp));
+        return d;
+    }
+
+    // ---------------- 布局小工具 ----------------
+
+    LinearLayout vbox() {
+        LinearLayout l = new LinearLayout(ctx);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+
+    LinearLayout hbox() {
+        LinearLayout l = new LinearLayout(ctx);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
+    }
+
+    static LinearLayout.LayoutParams lp(int w, int h) {
+        return new LinearLayout.LayoutParams(w, h);
+    }
+
+    static LinearLayout.LayoutParams wrap() {
+        return lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+
+    static LinearLayout.LayoutParams fillW() {
+        return lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+
+    static LinearLayout.LayoutParams weight1() {
+        return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+    }
+
+    LinearLayout.LayoutParams topMargin(LinearLayout.LayoutParams p, float dpTop) {
+        p.topMargin = dp(dpTop);
+        return p;
+    }
+
+    void gapLeft(View v, float dpLeft) {
+        ViewGroup.LayoutParams p = v.getLayoutParams();
+        LinearLayout.LayoutParams lp = p instanceof LinearLayout.LayoutParams ? (LinearLayout.LayoutParams) p : wrap();
+        lp.leftMargin = dp(dpLeft);
+        v.setLayoutParams(lp);
+    }
+
+    // ---------------- 组件 ----------------
+
+    /** 区块标题（IMPL-SPEC §4.1 sec-h）：左标题，右侧可选小字或链接。 */
+    LinearLayout sectionHeader(String title, View right) {
+        LinearLayout h = hbox();
+        h.setMinimumHeight(dp(28));
+        LinearLayout.LayoutParams p = fillW();
+        p.topMargin = dp(14);
+        p.bottomMargin = dp(10);
+        p.leftMargin = dp(4);
+        p.rightMargin = dp(4);
+        h.setLayoutParams(p);
+        TextView t = text(title, PhoneType.SECTION, c.text2);
+        t.setAccessibilityHeading(true);
+        h.addView(t, weight1());
+        if (right != null) h.addView(right);
+        return h;
+    }
+
+    TextView sectionNote(String s) {
+        return text(s, PhoneType.SECTION_NOTE, c.text3);
+    }
+
+    /** 文字链接（重新搜索 / 正在搜索…），触摸区 48 高。 */
+    TextView link(String label, String iconName, boolean enabled, boolean spinning, View.OnClickListener l) {
+        TextView tv = text(label, PhoneType.LINK, enabled ? c.amberText : c.text3);
+        tv.setGravity(Gravity.CENTER_VERTICAL);
+        tv.setMinHeight(dp(48));
+        tv.setPadding(dp(8), 0, dp(8), 0);
+        if (iconName != null) {
+            Drawable d = iconDrawable(iconName, 16, enabled ? c.amberText : c.text3);
+            tv.setCompoundDrawables(d, null, null, null);
+            tv.setCompoundDrawablePadding(dp(5));
+            if (spinning && animationsOn()) {
+                ValueAnimator a = ValueAnimator.ofInt(0, 10000);
+                a.setDuration(1000);
+                a.setRepeatCount(ValueAnimator.INFINITE);
+                a.setInterpolator(null);
+                android.graphics.drawable.RotateDrawable rd = new android.graphics.drawable.RotateDrawable();
+                rd.setDrawable(d);
+                rd.setFromDegrees(0);
+                rd.setToDegrees(360);
+                rd.setBounds(d.getBounds());
+                tv.setCompoundDrawables(rd, null, null, null);
+                a.addUpdateListener(v -> rd.setLevel((int) v.getAnimatedValue()));
+                tv.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                    @Override
+                    public void onViewAttachedToWindow(View v) {
+                        a.start();
+                    }
+
+                    @Override
+                    public void onViewDetachedFromWindow(View v) {
+                        a.cancel();
+                    }
+                });
+            }
+        }
+        if (enabled && l != null) clickable(tv, rect(0, 24), 24, l);
+        return tv;
+    }
+
+    /** 组：圆角 14、surface1、1dp line 描边，行间 1dp 分隔线。 */
+    LinearLayout group() {
+        LinearLayout g = vbox();
+        g.setBackground(rect(c.surface1, 14, c.line, 1));
+        g.setClipToOutline(true);
+        g.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE);
+        GradientDrawable div = new GradientDrawable();
+        div.setColor(c.line);
+        div.setSize(1, Math.max(1, dp(1)));
+        g.setDividerDrawable(div);
+        return g;
+    }
+
+    /** 行左侧 38×38 图标框。 */
+    FrameLayout iconBox(String name, boolean selected, boolean dashed) {
+        FrameLayout box = new FrameLayout(ctx);
+        if (dashed) {
+            GradientDrawable g = new GradientDrawable();
+            g.setCornerRadius(dp(10));
+            g.setStroke(dp(1.5f), c.line2, dp(4), dp(3));
+            box.setBackground(g);
+        } else {
+            box.setBackground(rect(selected ? c.amberSoft : c.surface2, 10));
+        }
+        ImageView iv = icon(name, dashed ? 18 : 20, selected ? c.amberText : c.text2);
+        box.addView(iv, new FrameLayout.LayoutParams(dp(dashed ? 18 : 20), dp(dashed ? 18 : 20), Gravity.CENTER));
+        LinearLayout.LayoutParams p = lp(dp(38), dp(38));
+        box.setLayoutParams(p);
+        return box;
+    }
+
+    /** 列表行骨架：图标框 + 标题 / 副文 + 右侧（可为 null）。 */
+    LinearLayout row(View iconBox, CharSequence title, CharSequence sub, View right, boolean small,
+                     View.OnClickListener l) {
+        LinearLayout r = hbox();
+        r.setMinimumHeight(dp(small ? 56 : 64));
+        r.setPadding(dp(14), dp(10), dp(12), dp(10));
+        r.addView(iconBox);
+        LinearLayout texts = vbox();
+        TextView t = text(title, small ? PhoneType.ROW_TITLE_SMALL : PhoneType.ROW_TITLE, c.text1);
+        PhoneType.singleLine(t);
+        texts.addView(t);
+        if (sub != null) {
+            TextView s = text(sub, PhoneType.ROW_SUB, c.text2);
+            PhoneType.singleLine(s);
+            texts.addView(s, topMargin(fillW(), 1));
+        }
+        LinearLayout.LayoutParams tp = weight1();
+        tp.leftMargin = dp(14);
+        tp.rightMargin = dp(8);
+        r.addView(texts, tp);
+        if (right != null) r.addView(right);
+        if (l != null) clickable(r, rect(0, 0), 0, l);
+        return r;
+    }
+
+    /** 单选圈 22dp；选中实心 amber + ink 勾。 */
+    View radio(boolean on) {
+        FrameLayout f = new FrameLayout(ctx);
+        if (on) {
+            f.setBackground(rect(c.amber, 11));
+            ImageView iv = icon("check", 13, c.ink);
+            f.addView(iv, new FrameLayout.LayoutParams(dp(13), dp(13), Gravity.CENTER));
+        } else {
+            f.setBackground(rect(0, 11, c.line2, 1.5f));
+        }
+        f.setLayoutParams(lp(dp(22), dp(22)));
+        return f;
+    }
+
+    View chevron(boolean down) {
+        return icon(down ? "chevd" : "chev", 18, c.text3);
+    }
+
+    /** 行右侧的小标签（正在投 / 切换中 / 已断开）。 */
+    TextView tag(String s) {
+        TextView tv = text(s, PhoneType.TAG, c.amberText);
+        tv.setBackground(rect(0, 6, c.amberLine, 1));
+        tv.setPadding(dp(7), 0, dp(7), 0);
+        tv.setMinHeight(dp(20));
+        tv.setGravity(Gravity.CENTER);
+        return tv;
+    }
+
+    /** 文字按钮 nbtn：高 44、圆角 22、surface2 底、amberText 字。 */
+    TextView nbtn(String label, View.OnClickListener l) {
+        TextView b = text(label, PhoneType.BTN, c.amberText);
+        b.setGravity(Gravity.CENTER);
+        b.setMinHeight(dp(44));
+        b.setPadding(dp(16), 0, dp(16), 0);
+        clickable(b, rect(c.surface2, 22), 22, l);
+        return b;
+    }
+
+    /** 面板底部整宽按钮 btn2（高 48、圆角 24）。 */
+    TextView btn2(String label, boolean primary, View.OnClickListener l) {
+        TextView b = text(label, PhoneType.DIALOG_BTN, primary ? c.ink : c.text1);
+        b.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams p = fillW();
+        b.setMinHeight(dp(48));
+        p.topMargin = dp(10);
+        b.setLayoutParams(p);
+        clickable(b, rect(primary ? c.amber : c.surface2, 24), 24, l);
+        return b;
+    }
+
+    /** 提示卡 notice（IMPL-SPEC §3.1.6）。onClose 为 null 时没有关闭按钮（过程提示卡）。 */
+    View notice(SessionUi.Card card, TextView[] extraOut, View.OnClickListener onClose, ButtonHandler onButton) {
+        FrameLayout outer = new FrameLayout(ctx);
+        outer.setBackground(rect(c.surface1, 14, c.line, 1));
+        LinearLayout h = new LinearLayout(ctx);
+        h.setOrientation(LinearLayout.HORIZONTAL);
+        h.setPadding(dp(14), dp(14), dp(14), dp(12));
+        FrameLayout ic = new FrameLayout(ctx);
+        int icBg = card.kind == SessionUi.CardKind.ERR ? c.redSoft
+                : card.kind == SessionUi.CardKind.WARN ? c.amberSoft : c.surface2;
+        int icFg = card.kind == SessionUi.CardKind.ERR ? c.red
+                : card.kind == SessionUi.CardKind.WARN ? c.amberText : c.text2;
+        ic.setBackground(rect(icBg, 16));
+        ic.addView(icon(card.icon, 18, icFg), new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+        h.addView(ic, lp(dp(32), dp(32)));
+        LinearLayout b = vbox();
+        b.setPadding(0, 0, onClose != null ? dp(30) : 0, 0);
+        TextView t = text(card.title, PhoneType.NOTICE_TITLE, c.text1);
+        b.addView(t);
+        b.addView(text(card.body, PhoneType.NOTICE_BODY, c.text2), topMargin(fillW(), 3));
+        if (extraOut != null) {
+            TextView extra = text(card.extra, PhoneType.NOTICE_BODY, c.text2);
+            extra.setVisibility(card.extra == null ? View.GONE : View.VISIBLE);
+            b.addView(extra, topMargin(fillW(), 6));
+            extraOut[0] = extra;
+        }
+        if (card.code != null) {
+            TextView code = text(card.code, PhoneType.CODE, c.text3);
+            b.addView(code, topMargin(fillW(), 6));
+        }
+        if (!card.buttons.isEmpty() && onButton != null) {
+            LinearLayout acts = hbox();
+            for (int i = 0; i < card.buttons.size(); i++) {
+                SessionUi.CardButton cb = card.buttons.get(i);
+                TextView btn = nbtn(cb.label, v -> onButton.onButton(cb.action));
+                LinearLayout.LayoutParams p = wrap();
+                if (i > 0) p.leftMargin = dp(8);
+                acts.addView(btn, p);
+            }
+            b.addView(acts, topMargin(fillW(), 10));
+        }
+        LinearLayout.LayoutParams bp = weight1();
+        bp.leftMargin = dp(12);
+        h.addView(b, bp);
+        outer.addView(h);
+        if (onClose != null) {
+            FrameLayout x = new FrameLayout(ctx);
+            x.addView(icon("x", 18, c.text3), new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+            x.setContentDescription(Copy.P_CLOSE);
+            clickable(x, rect(0, 24), 24, onClose);
+            outer.addView(x, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END | Gravity.TOP));
+        }
+        outer.setLayoutParams(topMargin(fillW(), 12));
+        return outer;
+    }
+
+    interface ButtonHandler {
+        void onButton(SessionUi.CardAction action);
+    }
+
+    /** 常驻提示行 arow（IMPL-SPEC §3.1.7）。 */
+    View infoRow(SessionUi.InfoRow r, View.OnClickListener onLink) {
+        LinearLayout h = hbox();
+        h.setMinimumHeight(dp(48));
+        h.setPadding(dp(14), 0, dp(6), 0);
+        h.setBackground(rect(c.surface1, 12, c.line, 1));
+        int icColor = r.kind == SessionUi.RowKind.PLAIN ? c.text2 : c.amberText;
+        h.addView(icon(r.icon, 18, icColor));
+        TextView t = text(r.text, PhoneType.AROW, c.text1);
+        LinearLayout.LayoutParams tp = weight1();
+        tp.leftMargin = dp(10);
+        tp.topMargin = dp(12);
+        tp.bottomMargin = dp(12);
+        h.addView(t, tp);
+        if (r.link != null) h.addView(link(r.link, null, true, false, onLink));
+        h.setLayoutParams(topMargin(fillW(), 10));
+        return h;
+    }
+
+    /** 切换卡 swc（IMPL-SPEC §3.1.8）。返回的 meta 文字由调用方每秒刷新。 */
+    View switchCard(SessionUi.SwitchCard sc, TextView[] metaOut, View.OnClickListener onButton) {
+        LinearLayout v = vbox();
+        v.setPadding(dp(14), dp(14), dp(14), dp(12));
+        v.setBackground(rect(c.surface1, 14, c.amberLine, 1));
+        LinearLayout top = hbox();
+        View dot = new View(ctx);
+        dot.setBackground(rect(c.amberText, 3.5f));
+        top.addView(dot, lp(dp(7), dp(7)));
+        TextView eb = text(sc.eyebrow, PhoneType.SW_EYEBROW, c.amberText);
+        LinearLayout.LayoutParams ep = weight1();
+        ep.leftMargin = dp(7);
+        top.addView(eb, ep);
+        TextView meta = text(sc.meta, PhoneType.SCREEN_META, c.amberText);
+        meta.setTypeface(PhoneType.NUM);
+        meta.setFontFeatureSettings("tnum");
+        top.addView(meta);
+        if (metaOut != null) metaOut[0] = meta;
+        v.addView(top);
+        TextView t = text(sc.title, PhoneType.SW_TITLE, c.text1);
+        t.setMaxLines(2);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        v.addView(t, topMargin(fillW(), 8));
+        TextView s = text(sc.sub, PhoneType.SW_SUB, c.text2);
+        s.setMaxLines(2);
+        s.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        v.addView(s, topMargin(fillW(), 3));
+        LinearLayout acts = hbox();
+        acts.addView(nbtn(sc.button, onButton));
+        v.addView(acts, topMargin(fillW(), 10));
+        v.setLayoutParams(topMargin(fillW(), 12));
+        return v;
+    }
+
+    /** 模式卡（两列，IMPL-SPEC §3.1.5）。 */
+    View modeCards(String current, ModeHandler h) {
+        LinearLayout row = hbox();
+        row.setGravity(Gravity.TOP);
+        String[] modes = {com.local.mirror.proto.Protocol.MODE_LOW_LATENCY, com.local.mirror.proto.Protocol.MODE_QUALITY};
+        for (int i = 0; i < 2; i++) {
+            String m = modes[i];
+            boolean on = m.equals(current);
+            FrameLayout card = new FrameLayout(ctx);
+            LinearLayout v = vbox();
+            v.setPadding(dp(14), dp(14), dp(14), dp(13));
+            v.addView(icon(i == 0 ? "bolt" : "film", 22, on ? c.amberText : c.text2));
+            v.addView(text(i == 0 ? Copy.P_MODE_LOW : Copy.P_MODE_QUALITY, PhoneType.MODE_TITLE, c.text1),
+                    topMargin(fillW(), 6));
+            v.addView(text(i == 0 ? Copy.P_MODE_LOW_DESC : Copy.P_MODE_QUALITY_DESC, PhoneType.MODE_SUB, c.text2),
+                    topMargin(fillW(), 6));
+            card.addView(v);
+            GradientDrawable bg;
+            if (on) {
+                bg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[] {c.amberSoft, PhoneColors.alpha(c.amberSoft, 0.15f)});
+                bg.setCornerRadius(dp(14));
+                bg.setStroke(Math.max(1, dp(1)), c.amberLine);
+                FrameLayout ck = new FrameLayout(ctx);
+                ck.setBackground(rect(c.amber, 10));
+                ck.addView(icon("check", 14, c.ink), new FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER));
+                FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.END | Gravity.TOP);
+                cp.topMargin = dp(12);
+                cp.rightMargin = dp(12);
+                card.addView(ck, cp);
+            } else {
+                bg = rect(c.surface1, 14, c.line, 1);
+            }
+            clickable(card, bg, 14, v2 -> h.onMode(m));
+            card.setSelected(on);
+            card.setContentDescription((i == 0 ? Copy.P_MODE_LOW : Copy.P_MODE_QUALITY) + (on ? "，已选中" : ""));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            p.height = ViewGroup.LayoutParams.MATCH_PARENT;
+            if (i == 1) p.leftMargin = dp(10);
+            row.addView(card, p);
+        }
+        return row;
+    }
+
+    interface ModeHandler {
+        void onMode(String mode);
+    }
+
+    /** 页面底部提示（图标 16 + 12.5sp）。 */
+    View tip(String iconName, String s) {
+        LinearLayout h = new LinearLayout(ctx);
+        h.setOrientation(LinearLayout.HORIZONTAL);
+        ImageView iv = icon(iconName, 16, c.text3);
+        LinearLayout.LayoutParams ip = lp(dp(16), dp(16));
+        ip.topMargin = dp(2);
+        h.addView(iv, ip);
+        LinearLayout.LayoutParams tp = weight1();
+        tp.leftMargin = dp(10);
+        h.addView(text(s, PhoneType.TIP, c.text2), tp);
+        LinearLayout.LayoutParams p = fillW();
+        p.topMargin = dp(18);
+        p.leftMargin = dp(4);
+        p.rightMargin = dp(4);
+        h.setLayoutParams(p);
+        return h;
+    }
+
+    /** 列表空态文字。 */
+    TextView empty(String s) {
+        TextView t = text(s, PhoneType.EMPTY, c.text2);
+        t.setPadding(dp(16), dp(18), dp(16), dp(18));
+        return t;
+    }
+
+    /** 连接详情键值表（2 列）；返回值 TextView 由调用方每秒刷新。 */
+    LinearLayout kvTable(List<String[]> rows, TextView[] valuesOut) {
+        LinearLayout v = vbox();
+        v.setPadding(dp(16), dp(14), dp(16), dp(14));
+        for (int i = 0; i < rows.size(); i++) {
+            LinearLayout h = hbox();
+            h.setGravity(Gravity.TOP);
+            h.addView(text(rows.get(i)[0], PhoneType.KV, c.text2), lp(dp(80), ViewGroup.LayoutParams.WRAP_CONTENT));
+            TextView val = text(rows.get(i)[1], PhoneType.KV, c.text1);
+            val.setFontFeatureSettings("tnum");
+            h.addView(val, weight1());
+            if (valuesOut != null && i < valuesOut.length) valuesOut[i] = val;
+            v.addView(h, topMargin(fillW(), i == 0 ? 0 : 8));
+        }
+        return v;
+    }
+
+    /** 开关 46×28（IMPL-SPEC §3.1.11）。 */
+    View toggle(boolean on) {
+        FrameLayout f = new FrameLayout(ctx);
+        f.setBackground(rect(on ? c.amber : (c.night ? c.surface3 : c.switchTrackOff), 14));
+        View knob = new View(ctx);
+        knob.setBackground(rect(on ? c.ink : c.switchKnobOff, 11));
+        FrameLayout.LayoutParams kp = new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER_VERTICAL);
+        kp.leftMargin = dp(on ? 21 : 3);
+        f.addView(knob, kp);
+        f.setLayoutParams(lp(dp(46), dp(28)));
+        return f;
+    }
+
+    /** 按下缩到 0.98（主按钮，100ms）。 */
+    @SuppressLint("ClickableViewAccessibility") // 返回 false，TextView 仍用自己的点击与无障碍动作。
+    static void pressScale(View v) {
+        v.setOnTouchListener((view, ev) -> {
+            if (!animationsOn()) return false;
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                view.animate().scaleX(0.98f).scaleY(0.98f).setDuration(100).start();
+            } else if (ev.getActionMasked() == MotionEvent.ACTION_UP
+                    || ev.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                view.animate().scaleX(1f).scaleY(1f).setDuration(100).start();
+            }
+            return false;
+        });
+    }
+
+    /** 两层叠起来（外框 + 内描边）。 */
+    static Drawable layers(Drawable... d) {
+        return new LayerDrawable(d);
+    }
+}
