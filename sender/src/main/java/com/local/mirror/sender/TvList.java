@@ -8,7 +8,7 @@ import java.util.List;
  * <ul>
  *   <li>合并：同一台电视只出现一次——双方都有 tvId 时按 tvId，否则按 host（不按 host:port，A19 单播细节）；
  *       名字用搜索应答里的（已去前缀），端口沿用历史条目（它是投屏成功过的）。</li>
- *   <li>选中：用户手动选过且还在列表里 → 它；否则有历史 → 历史第一条（上次用过，不管在不在场）；
+ *   <li>选中：用户手动选过 → 它（没应答也留在列表里，见 {@link #keepManual}）；否则有历史 → 历史第一条（上次用过，不管在不在场）；
  *       没有历史时只搜到一台 → 它；其他情况不选。</li>
  * </ul>
  */
@@ -83,6 +83,27 @@ final class TvList {
             }
         }
         return only;
+    }
+
+    /**
+     * 检视 m8：手动选中的那台这次没应答也留在列表里（不在场，界面标「没找到」），选择不会悄悄换回历史第一条。
+     * 列表里有同 key 的 → 用它；双方都有 tvId 且相同（电视换了地址）→ 用列表里那一项；都没有 → 追加一项。
+     *
+     * @return 手动选中项在列表里对应的那一项；manual 为 null 时返回 null
+     */
+    static Item keepManual(List<Item> items, Item manual) {
+        if (manual == null) return null;
+        for (Item it : items) {
+            if (it.key().equals(manual.key())) return it;
+        }
+        if (manual.tvId != null) {
+            for (Item it : items) {
+                if (manual.tvId.equals(it.tvId)) return it;
+            }
+        }
+        Item kept = new Item(manual.target, manual.tvId, manual.inHistory, false);
+        items.add(kept);
+        return kept;
     }
 
     /** 列表里是否有手动选中的那一台（被选中的那台从列表消失时退回自动选中）。 */

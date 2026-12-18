@@ -100,4 +100,38 @@ public class TvListTest {
         DeviceDiscovery.Found f = new DeviceDiscovery.Found("镜投-", "10.0.0.5", 27183, null);
         assertEquals("10.0.0.5", f.name);
     }
+
+    /** 检视 m8：手动选中的那台这次没应答 → 留在列表里（不在场），仍是选中项，不换回历史第一条。 */
+    @Test
+    public void manualSelectionSurvivesMissedSearch() {
+        List<TvList.Item> first = TvList.merge(
+                hist(new DeviceHistory.Entry("A", "192.168.1.10", 27183)),
+                found(new DeviceDiscovery.Found("B", "192.168.1.20", 27183, null)));
+        TvList.Item manual = first.get(1);
+        assertEquals("B", manual.target.name);
+        List<TvList.Item> again = TvList.merge(hist(new DeviceHistory.Entry("A", "192.168.1.10", 27183)), found());
+        TvList.Item kept = TvList.keepManual(again, manual);
+        assertEquals(2, again.size());
+        assertFalse(kept.found);
+        assertEquals("B", TvList.select(again, kept.key()).target.name);
+    }
+
+    @Test
+    public void manualSelectionFollowsTvIdToNewAddress() {
+        TvList.Item manual = new TvList.Item(Target.of("B", "192.168.1.20", 27183), ID_B, false, true);
+        List<TvList.Item> now = TvList.merge(hist(),
+                found(new DeviceDiscovery.Found("B", "192.168.1.21", 27183, ID_B)));
+        TvList.Item kept = TvList.keepManual(now, manual);
+        assertEquals(1, now.size());
+        assertEquals("192.168.1.21", kept.target.host);
+        assertNull(TvList.keepManual(now, null));
+    }
+
+    @Test
+    public void manualSelectionStillPresentIsReused() {
+        List<TvList.Item> l = TvList.merge(hist(new DeviceHistory.Entry("A", "192.168.1.10", 27183)), found());
+        TvList.Item manual = new TvList.Item(Target.of("A", "192.168.1.10", 27183), null, true, false);
+        assertTrue(TvList.keepManual(l, manual) == l.get(0));
+        assertEquals(1, l.size());
+    }
 }

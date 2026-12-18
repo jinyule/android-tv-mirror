@@ -160,15 +160,19 @@ public class MirrorService extends Service implements MirrorSession.Callback {
                 DeviceHistory.saveMode(this, m);
                 setMode(m);
             }
+            // 检视 m12：会话刚结束时点了通知按钮，服务被重新拉起 → 不空挂着
+            if (session == null) stopSelf();
             return START_NOT_STICKY;
         }
         if (ACTION_CANCEL_SWITCH.equals(action)) {
             cancelSwitch();
+            if (session == null) stopSelf();
             return START_NOT_STICKY;
         }
         if (ACTION_NOTIFICATION_DELETED.equals(action)) {
             // A32：用户划掉了通知（胶囊），本次会话内不再申请提升
             promotionDismissed = true;
+            if (session == null) stopSelf();
             return START_NOT_STICKY;
         }
         if (!ACTION_START.equals(action)) {

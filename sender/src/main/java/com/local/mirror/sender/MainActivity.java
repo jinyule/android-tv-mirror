@@ -63,8 +63,11 @@ public class MainActivity extends Activity {
     private static final int DISCOVER_WINDOW_MS = 1500;
 
     // ---- 进程内保持的状态（Activity 重建不丢） ----
-    /** A19：用户手动选中的电视（Target.key），保持到进程结束或下一次投屏开始。 */
-    private static String manualKey;
+    /**
+     * A19：用户手动选中的电视，保持到进程结束或下一次投屏开始。存整项而不只是 key（检视 m8）：
+     * 它这次没应答也留在列表里（标「没找到」），不会悄悄换回历史第一条。
+     */
+    private static TvList.Item manualItem;
     /** adb 的 host extra 选中的、不在列表里的地址。 */
     private static Target extraTarget;
     private static List<DeviceDiscovery.Found> lastFound = new ArrayList<>();
@@ -74,6 +77,13 @@ public class MainActivity extends Activity {
     private static int discoveryGen;
     private static long lastDiscoverStartMs = -AUTO_DISCOVER_THROTTLE_MS;
     private static boolean noNetwork;
+    /** 轻提示看到哪了：放在进程级，Activity 重建不重放（检视 m6）。 */
+    private static MirrorSession seenNoticeSession;
+    private static int seenNoticeSeq;
+    /** 轻提示只显示产生后这么久以内的（检视 m6）。 */
+    private static final long NOTICE_MAX_AGE_MS = 5_000;
+    /** A28 b：上一次在 App 内申请录音权限的时刻（检视 m10）。 */
+    private long audioRequestAtMs;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView statusView;
@@ -100,8 +110,6 @@ public class MainActivity extends Activity {
     /** A20.1：投屏中「换一台电视」是否展开。 */
     private boolean expanded;
     private String renderedListKey;
-    private int seenNoticeSeq;
-    private MirrorSession seenNoticeSession;
     private EndReason seenEnd;
 
     /** 等待授权的目标。授权对话框期间本 Activity 可能被系统回收重建，所以要存进 onSaveInstanceState。 */
@@ -115,6 +123,8 @@ public class MainActivity extends Activity {
     private final Runnable refresher = new Runnable() {
         @Override
         public void run() {
+            // 检视 m11：「没有连接网络」时网络回来了（快捷面板开 Wi-Fi 不触发 onResume）→ 自动搜一次
+            if (noNetwork && !discovering && DeviceDiscovery.hasNetwork(MainActivity.this)) discover();
             refreshStatus();
             handler.postDelayed(this, 500);
         }
@@ -397,13 +407,21 @@ public class MainActivity extends Activity {
         if (extraTarget != null && !TvList.contains(list, extraTarget.key())) {
             list.add(new TvList.Item(extraTarget, null, false, false));
         }
+        TvList.Item m = TvList.keepManual(list, manualItem);
+        if (m != null) manualItem = m;
         return list;
     }
 
     private TvList.Item selected(List<TvList.Item> list) {
-        // 手动选中的那台从列表里消失了 → 退回自动选中
-        if (manualKey != null && !TvList.contains(list, manualKey)) manualKey = null;
-        return TvList.select(list, manualKey);
+        return TvList.select(list, manualItem == null ? null : manualItem.key());
+    }
+
+    /** A20.5：地址相同，或双方都有 tvId 且相同，都算「就是当前电视」。 */
+    private static boolean isCurrentTv(Target t, String tvId, SessionStatus st) {
+        if (t.sameAddress(st.target)) return true;
+        MirrorSession s = MirrorService.session();
+        String cur = s == null ? null : s.targetTvId();
+        return tvId != null && tvId.equals(cur);
     }
 
     private String presence(TvList.Item it) {
@@ -417,7 +435,7 @@ public class MainActivity extends Activity {
         List<TvList.Item> list = items();
         TvList.Item sel = st == null ? selected(list) : null;
         StringBuilder key = new StringBuilder();
-        key.append(st == null ? "idle" : "run:" + st.target.key() + ":" + (st.switching != null ? st.switching.to.key() : ""))
+        key.append(st == null ? "idle" : "run:" + st.target.key() + ":" + (st.switching != null ? st.switching.to.key() + st.onlyCandidateLeft() : ""))
                 .append(expanded).append(discovering).append(searchedOnce).append(sel == null ? "" : sel.key());
         for (TvList.Item it : list) key.append('|').append(it.key()).append(it.target.name).append(it.found);
         String k = key.toString();
@@ -444,9 +462,13 @@ public class MainActivity extends Activity {
             String addr = it.target.nameIsAddress() ? "" : "  " + it.target.address();
             String text = it.target.name + addr + presence(it);
             if (st != null) {
-                boolean isCurrent = it.target.sameAddress(st.target);
+                boolean isCurrent = isCurrentTv(it.target, it.tvId, st);
                 boolean isCandidate = st.switching != null && it.target.sameAddress(st.switching.to);
-                if (isCurrent) {
+                if (isCurrent && st.onlyCandidateLeft()) {
+                    // 检视 m7：只剩候选时旧电视已经断开，不再标「正在投」
+                    text = "○ " + text + "  · 已断开";
+                    b.setEnabled(false);
+                } else if (isCurrent) {
                     text = "● " + text + "  · 正在投";
                     b.setEnabled(false);
                 } else if (isCandidate) {
@@ -459,7 +481,7 @@ public class MainActivity extends Activity {
                 if (sel != null && sel.key().equals(it.key())) text = "● " + text + "  · 已选中";
                 b.setOnClickListener(v -> {
                     // A19：点电视只选中，不直接开始
-                    manualKey = it.key();
+                    manualItem = it;
                     renderedListKey = null;
                     refreshStatus();
                 });
@@ -472,12 +494,13 @@ public class MainActivity extends Activity {
     /** A21：同一时刻最多一个搜索；代次号丢弃过期结果；开始时不清空上一次的结果。 */
     private void discover() {
         if (discovering) return;
-        lastDiscoverStartMs = SystemClock.elapsedRealtime();
         if (!DeviceDiscovery.hasNetwork(this)) {
+            // 检视 m11：没网时不占 10 秒节流；网络回来时由 refresher 自动再搜
             noNetwork = true;
             refreshStatus();
             return;
         }
+        lastDiscoverStartMs = SystemClock.elapsedRealtime();
         noNetwork = false;
         discovering = true;
         final int gen = ++discoveryGen;
@@ -556,11 +579,11 @@ public class MainActivity extends Activity {
                 seenNoticeSession = s;
                 seenNoticeSeq = 0;
             }
-            MirrorSession.Notice n = s.notice();
-            if (n != null && n.seq > seenNoticeSeq) {
-                seenNoticeSeq = n.seq;
+            // 检视 m6：按序号逐条显示（两次轮询之间的多条不漏），只显示近 5 秒内的（回到前台不重放很早的提示）
+            for (MirrorSession.Notice n : s.notices(seenNoticeSeq, NOTICE_MAX_AGE_MS)) {
                 Toast.makeText(this, n.text, Toast.LENGTH_LONG).show();
             }
+            seenNoticeSeq = Math.max(seenNoticeSeq, s.lastNoticeSeq());
         }
         EndReason end = MirrorService.lastEnd();
         if (end != null && end != seenEnd) {
@@ -620,7 +643,7 @@ public class MainActivity extends Activity {
             requestStart(to);
             return;
         }
-        if (to.sameAddress(st.target)) return;
+        if (isCurrentTv(to, null, st)) return;
         new AlertDialog.Builder(this)
                 .setMessage(SessionUi.switchQuestion(st, to))
                 .setPositiveButton(st.firstConnection() ? "改投" : "切换", (d, w) -> {
@@ -697,9 +720,14 @@ public class MainActivity extends Activity {
         if (shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
                 || !DeviceHistory.audioPermissionAsked(this)) {
             DeviceHistory.setAudioPermissionAsked(this);
+            audioRequestAtMs = SystemClock.elapsedRealtime();
             requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
             return;
         }
+        openAppSettings();
+    }
+
+    private void openAppSettings() {
         try {
             startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.fromParts("package", getPackageName(), null)));
@@ -755,7 +783,7 @@ public class MainActivity extends Activity {
             AddressParser.Result r = AddressParser.parse(host);
             if (r.ok()) {
                 extraTarget = Target.of(null, r.host, r.port);
-                manualKey = extraTarget.key();
+                manualItem = new TvList.Item(extraTarget, null, false, false);
                 renderedListKey = null;
             }
         }
@@ -790,7 +818,14 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_AUDIO) {
-            maybeEnableAudio();
+            // 授权后的中途接声音只在 onResume 里做（对话框关闭后马上会 onResume）：此刻 Activity 还是 paused，
+            // 只试一次的机会不用在这里（检视给真机的观察点 3）
+            boolean granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+            boolean noDialog = SystemClock.elapsedRealtime() - audioRequestAtMs < 500;
+            if (!granted && noDialog && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                // 检视 m10：之前版本里已经永久拒绝过，系统没弹框直接回了拒绝 → 当场跳设置页
+                openAppSettings();
+            }
             return;
         }
         if (requestCode != REQ_PERMISSIONS) return;
@@ -825,7 +860,7 @@ public class MainActivity extends Activity {
         }
         // 历史写入时机不变：录屏授权通过时（A22）。下一次投屏开始后清掉手动选择（A19）
         DeviceHistory.remember(this, pendingName, pendingHost, pendingPort);
-        manualKey = null;
+        manualItem = null;
         extraTarget = null;
         renderedListKey = null;
         MirrorService.start(this, Target.of(pendingName, pendingHost, pendingPort), selectedMode(), resultCode, data);
