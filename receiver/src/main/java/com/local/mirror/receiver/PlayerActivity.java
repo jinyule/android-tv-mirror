@@ -199,16 +199,19 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         started = false;
         MirrorHub.removeListener(this);
         handler.removeCallbacks(ticker);
-        if (model.endCard() && !leaving && !isChangingConfigurations()) {
+        boolean hasSession = MirrorHub.current() != null;
+        boolean endCard = model.endCard();
+        String saver = leaving || !hasSession || endCard ? null : ScreenSaverCheck.foregroundScreenSaver(this);
+        LeavePolicy.Action a = LeavePolicy.onStop(leaving, isChangingConfigurations(), endCard, hasSession, saver);
+        if (a == LeavePolicy.Action.CLOSE_END_CARD) {
+            // n5：直接关闭、不回等待页；m3：等待中的手机照样按 A15 记为拒绝，否则它约 1 秒后被接受，播放页盖回桌面
             Log.i(TAG, "结束卡显示期间离开播放页：直接关闭，不回等待页");
+            MirrorHub.onTvExit();
             model.cancelEndCard();
             leaving = true;
             finish();
             return;
         }
-        boolean hasSession = MirrorHub.current() != null;
-        String saver = leaving || !hasSession ? null : ScreenSaverCheck.foregroundScreenSaver(this);
-        LeavePolicy.Action a = LeavePolicy.onStop(leaving, isChangingConfigurations(), hasSession, saver);
         if (a == LeavePolicy.Action.WATCH) {
             Log.i(TAG, "播放页被屏保（" + saver + "）盖住，暂不断开投屏，每 "
                     + LeavePolicy.WATCH_INTERVAL_MS / 1000 + " 秒检查一次");
@@ -367,8 +370,9 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         MirrorHub.disconnectCurrent(Protocol.BYE_USER);
     }
 
+    /** m6：手机没带名字时为空串（过渡页写「手机」，结束卡省掉名字）。 */
     private static String displayName(Session s) {
-        return TakeoverPolicy.sanitizeName(s.senderName);
+        return TakeoverPolicy.sanitizeName(s.senderName, "");
     }
 
     // ---------------- 状态 → 界面（第 2 轮整体替换） ----------------
@@ -377,14 +381,14 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         long now = nowMs();
         Session s = MirrorHub.current();
         long since = s == null || s.isClosed() ? -1 : (Protocol.nowUs() - s.lastRecvUs()) / 1000L;
-        boolean wasBefore = model.beforeFirstFrame();
+        boolean gaveUpBefore = model.gaveUpFirstFrame();
         if (model.tick(now, since)) {
             goWaiting();
             return;
         }
-        if (wasBefore && model.gaveUpFirstFrame() && s != null) {
+        if (!gaveUpBefore && model.gaveUpFirstFrame() && s != null) {
             HiVoVideoPipeline hv = s.hiVo;
-            Log.w(TAG, "#" + s.id + " " + PlayerModel.FIRST_FRAME_GIVE_UP_MS / 1000 + " 秒没有首帧回调，收起过渡页：收到视频帧 "
+            Log.w(TAG, "#" + s.id + " " + PlayerModel.FIRST_FRAME_GIVE_UP_MS / 1000 + " 秒没有首帧回调，收起过渡页 / 恢复画面小字：收到视频帧 "
                     + s.stats.videoFrames.get() + "，显示 " + s.stats.rendered.get() + "，管线 "
                     + (hv != null ? "视频层 " + hv.describe() : s.fellBack() ? "MediaCodec（已退回）" : "MediaCodec"));
         }
@@ -542,9 +546,10 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
      * 回等待页。A14（M4）：执行前再查一次，已经有新会话就留在播放页（新会话已撤掉结束卡）。
      */
     private void goWaiting() {
-        if (leaving) return;
         Session s = MirrorHub.current();
-        if (s != null && !s.isClosed()) {
+        LeavePolicy.GoWaiting g = LeavePolicy.goWaiting(leaving, s != null && !s.isClosed());
+        if (g == LeavePolicy.GoWaiting.SKIP) return;
+        if (g == LeavePolicy.GoWaiting.STAY) {
             if (shown != s) startModel(s);
             render();
             return;

@@ -287,4 +287,30 @@ public class PlayerModelTest {
         assertNull(snap(m, 0).keyHint);
         assertNull(snap(m, 0).transitionTitle);
     }
+
+    /** m4（检视）：断线重连成的新会话一直没有首帧，「正在恢复画面…」也按 15 秒兜底收起。 */
+    @Test
+    public void reconnectWithoutFirstFrameGivesUp() {
+        PlayerModel m = new PlayerModel();
+        m.onSessionStarted("手机A", true, false, 0);
+        m.tick(14999, 100);
+        assertEquals("正在恢复画面…", snap(m, 14999).restoringLine);
+        assertFalse(m.gaveUpFirstFrame());
+        m.tick(15000, 100);
+        assertTrue(m.gaveUpFirstFrame());
+        assertNull(snap(m, 15000).restoringLine);
+        m.tick(60000, 100);
+        assertNull("60 秒后不再显示", m.snapshot(60000, TakeoverPolicy.Prompt.NONE, 60000000L).restoringLine);
+        assertNull("重连不弹按键提示条", snap(m, 60000).keyHint);
+    }
+
+    /** m6：手机没带名字时过渡页写「手机」，结束卡省掉名字。 */
+    @Test
+    public void emptyPhoneName() {
+        PlayerModel m = new PlayerModel();
+        m.onSessionStarted("", false, false, 0);
+        assertEquals("正在接收手机的画面…", snap(m, 0).transitionTitle);
+        m.onSessionEnded(EndReason.peerBye("user"), "", 100);
+        assertEquals("", snap(m, 100).endName);
+    }
 }

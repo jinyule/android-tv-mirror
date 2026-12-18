@@ -266,6 +266,11 @@ final class PlayerModel {
             phase = Phase.PLAYING;
             showKeyHintOnce(now);
         }
+        if (phase == Phase.PLAYING && reconnect && !firstFrame && !gaveUpFirstFrame
+                && now - sessionStartMs >= FIRST_FRAME_GIVE_UP_MS) {
+            // m4：断线重连成的新会话也按 A11 的 15 秒兜底收起「正在恢复画面…」（同样是防首帧回调没来时一直挂着）
+            gaveUpFirstFrame = true;
+        }
         if (phase == Phase.PLAYING && sinceLastMessageMs >= 0) {
             if (sinceLastMessageMs >= STALL_AFTER_MS) {
                 stalled = true;
@@ -403,9 +408,10 @@ final class PlayerModel {
         if (phase == Phase.NONE) return s;
         s.stats = stats;
         if (phase == Phase.BEFORE_FIRST_FRAME) {
-            s.transitionTitle = "正在接收「" + senderName + "」的画面…";
+            // m6：手机没带名字时不写「另一台手机」
+            s.transitionTitle = senderName.isEmpty() ? "正在接收手机的画面…" : "正在接收「" + senderName + "」的画面…";
             if (now - sessionStartMs >= FIRST_FRAME_SLOW_MS) s.transitionSlow = "还在等画面，手机可能正在准备";
-        } else if (reconnect && !firstFrame && now - sessionStartMs >= RESTORING_HINT_DELAY_MS) {
+        } else if (reconnect && !firstFrame && !gaveUpFirstFrame && now - sessionStartMs >= RESTORING_HINT_DELAY_MS) {
             s.restoringLine = "正在恢复画面…";
         }
         if (now < keyHintUntil) s.keyHint = keyHintText();

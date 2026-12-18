@@ -32,4 +32,23 @@ public class LeavePolicyTest {
         assertEquals("播放页回来了：不用再盯", LeavePolicy.Action.NONE, LeavePolicy.onWatchTick(true, true, null));
         assertEquals("会话已经结束", LeavePolicy.Action.NONE, LeavePolicy.onWatchTick(false, false, null));
     }
+
+    /** n5 + m3：结束卡期间离开（没有会话）→ 关结束卡（调用方先触发 A15 再 finish）；自己离开、Activity 重建时不算。 */
+    @Test
+    public void endCardStop() {
+        assertEquals(LeavePolicy.Action.CLOSE_END_CARD, LeavePolicy.onStop(false, false, true, false, null));
+        assertEquals(LeavePolicy.Action.NONE, LeavePolicy.onStop(true, false, true, false, null));
+        assertEquals(LeavePolicy.Action.NONE, LeavePolicy.onStop(false, true, true, false, null));
+        assertEquals("没有结束卡时同原判定", LeavePolicy.Action.EXIT, LeavePolicy.onStop(false, false, false, true, null));
+        assertEquals(LeavePolicy.Action.WATCH, LeavePolicy.onStop(false, false, false, true, "屏保"));
+    }
+
+    /** A14 M4：回等待页之前复查——已经有新会话就留下。 */
+    @Test
+    public void goWaitingRechecksSession() {
+        assertEquals(LeavePolicy.GoWaiting.SKIP, LeavePolicy.goWaiting(true, true));
+        assertEquals(LeavePolicy.GoWaiting.SKIP, LeavePolicy.goWaiting(true, false));
+        assertEquals(LeavePolicy.GoWaiting.STAY, LeavePolicy.goWaiting(false, true));
+        assertEquals(LeavePolicy.GoWaiting.GO, LeavePolicy.goWaiting(false, false));
+    }
 }
