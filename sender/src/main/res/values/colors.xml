@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 启动窗口底色（IMPL-SPEC PhoneColors.DAY.bg / NIGHT.bg；检视 PH-M1）。界面其余颜色在 PhoneColors 里用代码设置。 -->
+<resources>
+    <color name="window_bg">#F4F0E9</color>
+</resources>

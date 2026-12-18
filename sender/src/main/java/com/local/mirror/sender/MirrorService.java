@@ -26,6 +26,8 @@ import com.local.mirror.proto.Protocol;
  */
 public class MirrorService extends Service implements MirrorSession.Callback {
     private static final String TAG = "镜投.服务";
+    /** IMPL-SPEC §3.3：通知强调色（日间 amber），不 setColorized。 */
+    private static final int NOTIFY_COLOR = 0xFFE9A93A;
     static final String ACTION_START = "com.local.mirror.sender.START";
     static final String ACTION_STOP = "com.local.mirror.sender.STOP";
     static final String ACTION_MODE = "com.local.mirror.sender.MODE";
@@ -297,10 +299,10 @@ public class MirrorService extends Service implements MirrorSession.Callback {
 
     private void ensureChannels(NotificationManager nm) {
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-            nm.createNotificationChannel(new NotificationChannel(CHANNEL_ID, "投屏状态", NotificationManager.IMPORTANCE_LOW));
+            nm.createNotificationChannel(new NotificationChannel(CHANNEL_ID, Copy.N_CHANNEL_STATUS, NotificationManager.IMPORTANCE_LOW));
         }
         if (nm.getNotificationChannel(RESULT_CHANNEL_ID) == null) {
-            nm.createNotificationChannel(new NotificationChannel(RESULT_CHANNEL_ID, "投屏结果",
+            nm.createNotificationChannel(new NotificationChannel(RESULT_CHANNEL_ID, Copy.N_CHANNEL_RESULT,
                     NotificationManager.IMPORTANCE_LOW));
         }
     }
@@ -323,7 +325,8 @@ public class MirrorService extends Service implements MirrorSession.Callback {
         int nl = firstLine.indexOf('\n');
         if (nl >= 0) firstLine = firstLine.substring(0, nl);
         Notification.Builder b = new Notification.Builder(this, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_menu_upload)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setColor(NOTIFY_COLOR)
                 .setContentTitle(n.title)
                 .setContentText(firstLine)
                 .setStyle(new Notification.BigTextStyle().bigText(n.text))
@@ -331,6 +334,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
                 .setOnlyAlertOnce(true)
                 .setContentIntent(openAppIntent())
                 .setDeleteIntent(serviceIntent(5, ACTION_NOTIFICATION_DELETED, null));
+        if (n.progressMax > 0) b.setProgress(n.progressMax, n.progress, n.progressIndeterminate);
         if (n.chronometerSinceWallMs > 0) {
             b.setWhen(n.chronometerSinceWallMs).setShowWhen(true).setUsesChronometer(true);
         } else {
@@ -367,7 +371,8 @@ public class MirrorService extends Service implements MirrorSession.Callback {
         NotificationManager nm = getSystemService(NotificationManager.class);
         ensureChannels(nm);
         Notification n = new Notification.Builder(this, RESULT_CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_menu_upload)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setColor(NOTIFY_COLOR)
                 .setContentTitle(tb[0])
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
