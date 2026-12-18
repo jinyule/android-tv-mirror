@@ -332,11 +332,12 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     // ---------------- 状态 → 界面 ----------------
 
     private void tick() {
-        long now = nowMs();
+        long nowUs = Protocol.nowUs();
+        long now = nowUs / 1000L;
         Session s = MirrorHub.current();
-        long since = s == null || s.isClosed() ? -1 : (Protocol.nowUs() - s.lastRecvUs()) / 1000L;
+        long since = s == null || s.isClosed() ? -1 : (nowUs - s.lastRecvUs()) / 1000L;
         boolean gaveUpBefore = model.gaveUpFirstFrame();
-        if (model.tick(now, since)) {
+        if (model.tick(now, since, MirrorHub.takeoverPrompt(), nowUs)) {
             goWaiting();
             return;
         }

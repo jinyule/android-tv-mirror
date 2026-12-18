@@ -18,8 +18,10 @@ final class Stats {
     final AtomicLong audioDropped = new AtomicLong();
     /** 视频层管线退回 MediaCodec 的次数（每会话至多 1）。 */
     final AtomicLong voFallbacks = new AtomicLong();
-    /** 音频延迟 − 视频延迟（毫秒，>0 表示声音比画面晚）。 */
-    volatile int avOffsetMs = -1;
+    /** {@link #avOffsetMs} 还没测到（偏差可以是负数，不能拿 -1 当未知，检视 REVIEW-unreviewed-1 M1）。 */
+    static final int AV_OFFSET_UNKNOWN = Integer.MIN_VALUE;
+    /** 音频延迟 − 视频延迟（毫秒，>0 表示声音比画面晚，<0 表示声音比画面早）；未知时 {@link #AV_OFFSET_UNKNOWN}。 */
+    volatile int avOffsetMs = AV_OFFSET_UNKNOWN;
     final AtomicLong keyframeRequests = new AtomicLong();
     final AtomicLong decoderResets = new AtomicLong();
     /** 音频：逐样本微调删掉/插入的采样数（含跳变）、交叉淡化跳变次数、积压超 500ms 的整段丢弃次数。 */

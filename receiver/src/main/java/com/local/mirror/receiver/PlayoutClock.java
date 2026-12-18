@@ -29,7 +29,9 @@ final class PlayoutClock {
     private int arrivalCount;
     private int arrivalNext;
     private long lastAdaptUs;
-    private long lastTransitP98Us = -1;
+    /** 还没统计出 {@link #transitP98Us()}。耗时里含时钟偏移的估计误差，理论上可能略小于 0，不能拿 -1 当未知（检视 REVIEW-unreviewed-1 M1、n7）。 */
+    static final long TRANSIT_UNKNOWN = Long.MIN_VALUE;
+    private long lastTransitP98Us = TRANSIT_UNKNOWN;
 
     private boolean audioValid;
     private long audioMapUs;
@@ -99,7 +101,7 @@ final class PlayoutClock {
         }
     }
 
-    /** 最近一次统计的"采集→到达"98 分位耗时（微秒），未知时 -1。 */
+    /** 最近一次统计的"采集→到达"98 分位耗时（微秒），未知时 {@link #TRANSIT_UNKNOWN}。 */
     synchronized long transitP98Us() {
         return lastTransitP98Us;
     }

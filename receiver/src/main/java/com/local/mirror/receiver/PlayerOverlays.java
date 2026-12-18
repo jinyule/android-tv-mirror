@@ -315,8 +315,11 @@ final class PlayerOverlays {
 
     /**
      * 详细统计面板开着时，过渡页居中内容块向下避让（dev-verify-3 问题 8，T35）：
-     * 在「详细统计底边 + 间距」与「底部按键说明顶边 − 间距」之间重新垂直居中；
-     * 本来就不遮挡则返回 0，且不会压到底部按键说明。
+     * 在「详细统计底边 + 间距」与「底部按键说明顶边 − 间距」之间重新垂直居中；本来就不遮挡则返回 0。
+     * <p>两者之间放不下时（REVIEW-unreviewed-1 n4），优先不压底部按键说明：内容块底边贴「按键说明顶边 − 间距」，
+     * 上沿和详细统计重叠。取舍：「按 返回 取消这次投屏」是过渡页上唯一的操作说明，和内容块同在一层，压上去两行字都看不清；
+     * 详细统计是用户自己按上键打开的浮层，画在过渡页上面，盖住的只是眉题 / 大字的上沿，再按上键就能关掉。
+     * 偏移不小于 0（只往下移）；内容块高到居中时就压着底栏的情况不处理。按现在的尺寸（1080 高舞台）放得下，走不到这一支。
      */
     static int transitionAvoidOffset(int stageH, int colH, int statsBottom, int bottomLineTop, int gap) {
         if (statsBottom <= 0 || colH <= 0) return 0;
@@ -325,7 +328,7 @@ final class PlayerOverlays {
         if (centeredTop >= minTop) return 0;
         int maxBottom = bottomLineTop - gap;
         int avail = maxBottom - minTop;
-        int targetTop = avail >= colH ? minTop + (avail - colH) / 2 : Math.max(minTop, maxBottom - colH);
+        int targetTop = avail >= colH ? minTop + (avail - colH) / 2 : maxBottom - colH;
         return Math.max(0, targetTop - centeredTop);
     }
 

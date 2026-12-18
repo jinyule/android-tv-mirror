@@ -124,6 +124,42 @@ public class StatsTextTest {
         assertEquals("视频 0+— · 音频 0", detail.get(TvText.TV_STATS_KD_QUEUE));
     }
 
+    /** REVIEW-unreviewed-1 M1：音画偏差可以是负数（声音比画面早），带符号显示；只有没测到才是「—」。 */
+    @Test
+    public void avOffsetIsSignedAndOnlyUnknownIsMissing() {
+        Session s = session("测试手机");
+        s.stats.audioChunks.incrementAndGet();
+        assertEquals("— · 微调 删0/插0 · 跳变 0", detail(s).get(TvText.TV_STATS_KD_AV));
+
+        s.stats.avOffsetMs = -12;
+        assertEquals("偏差 -12 ms · 微调 删0/插0 · 跳变 0", detail(s).get(TvText.TV_STATS_KD_AV));
+        s.stats.avOffsetMs = -1;
+        assertEquals("-1 ms 是真实值，不是缺值", "偏差 -1 ms · 微调 删0/插0 · 跳变 0", detail(s).get(TvText.TV_STATS_KD_AV));
+        s.stats.avOffsetMs = 15;
+        assertEquals("偏差 +15 ms · 微调 删0/插0 · 跳变 0", detail(s).get(TvText.TV_STATS_KD_AV));
+
+        Session noAudio = session("测试手机");
+        noAudio.stats.avOffsetMs = Stats.AV_OFFSET_UNKNOWN;
+        assertMissing(detail(noAudio), TvText.TV_STATS_KD_AV);
+        noAudio.stats.avOffsetMs = -12;
+        assertEquals("只有偏差时其他两项照样是「—」", "偏差 -12 ms · — · —", detail(noAudio).get(TvText.TV_STATS_KD_AV));
+    }
+
+    /** REVIEW-unreviewed-1 n7：还没统计出到达耗时 P98 时显示「—」；统计出来后照实显示（含 0）。 */
+    @Test
+    public void transitP98MissingUntilMeasured() {
+        Session s = session("测试手机");
+        s.clock.addPong(1_000, 1_000, 1_000, 1_000);
+        assertEquals("0.0 ms · —", detail(s).get(TvText.TV_STATS_KD_RTT));
+        // 窗口不满 30 帧时还不统计
+        for (int i = 0; i < 29; i++) s.clock.onVideoArrival(i * 33_000L, i * 33_000L + 20_000L);
+        s.clock.adapt(1_000_000L, 0);
+        assertEquals("0.0 ms · —", detail(s).get(TvText.TV_STATS_KD_RTT));
+        s.clock.onVideoArrival(29 * 33_000L, 29 * 33_000L + 20_000L);
+        s.clock.adapt(2_000_000L, 0);
+        assertEquals("0.0 ms · 抖动 P98 +20 ms", detail(s).get(TvText.TV_STATS_KD_RTT));
+    }
+
     @Test
     public void clockAndSenderStatsShowRealZeroWithoutVideo() {
         Session s = session("测试手机");

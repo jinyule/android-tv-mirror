@@ -197,7 +197,12 @@ final class PlayerModel {
     private boolean fallbackPending;
     private long fallbackFrom;
     private long fallbackUntil;
-    /** 兼容提示播完前不被首帧自动按键提示条覆盖，按键提示顺延到兼容提示结束后再播。 */
+    /**
+     * 首帧自动按键提示条（T11）在等字幕条空出来（A10、A13，REVIEW-unreviewed-1 m4）：首帧前退回兼容播放时，
+     * 兼容提示（T22）先播满；期间被别的提示、断流、换手机长条、填充面板打断也不取消，继续往后推，
+     * 等字幕条空出来再完整播 5 秒。整次投屏只自动播这一次；用户按下键（A4）手动看过就不再补播。
+     * 由 {@link #tick} 推进，{@link #snapshot} 只读。
+     */
     private boolean keyHintDeferredAfterFallback;
     private long audioUntil;
     /** A11：首帧前 10 秒没数据结束时，结束卡写「没有收到手机的画面」。 */
@@ -317,8 +322,9 @@ final class PlayerModel {
         if (keyHintShown) return;
         keyHintShown = true;
         if (stripSlot == StripKind.FALLBACK && now < fallbackUntil) {
-            keyHintFrom = fallbackUntil;
-            keyHintUntil = keyHintFrom + KEY_HINT_MS;
+            // 什么时候播由 tick 在字幕条空出来时决定，到时再算 5 秒
+            keyHintFrom = 0;
+            keyHintUntil = 0;
             keyHintDeferredAfterFallback = true;
             return;
         }
@@ -432,6 +438,14 @@ final class PlayerModel {
      * @return true = 结束卡到点，该回等待页了
      */
     boolean tick(long now, long sinceLastMessageMs) {
+        return tick(now, sinceLastMessageMs, TakeoverPolicy.Prompt.NONE, now * 1000L);
+    }
+
+    /**
+     * @param prompt 换手机提示的快照（{@link TakeoverPolicy#prompt}，时间为微秒）
+     * @param nowUs  与 prompt 同一时钟的当前时刻（微秒）
+     */
+    boolean tick(long now, long sinceLastMessageMs, TakeoverPolicy.Prompt prompt, long nowUs) {
         if (phase == Phase.END_CARD) return now >= endCardUntil;
         if (phase == Phase.BEFORE_FIRST_FRAME && now - sessionStartMs >= FIRST_FRAME_GIVE_UP_MS) {
             // 兜底：会话还在但首帧回调一直没来，收起过渡页按普通播放处理
@@ -469,7 +483,32 @@ final class PlayerModel {
             fitUntil = now + INDICATOR_MS;
             post(StripKind.FIT);
         }
+        boolean promptFull = promptFull(prompt, nowUs);
+        // 检视 TV-m1：换手机长条出现时收起正在播的按键提示条，长条走后也不再回来
+        if (promptFull) keyHintUntil = 0;
+        if (keyHintDeferredAfterFallback && phase == Phase.PLAYING && stripFree(now, promptFull)) {
+            keyHintDeferredAfterFallback = false;
+            keyHintFrom = now;
+            keyHintUntil = now + KEY_HINT_MS;
+            post(StripKind.KEY_HINT);
+        }
         return false;
+    }
+
+    private static boolean promptFull(TakeoverPolicy.Prompt prompt, long nowUs) {
+        return prompt != null && prompt.visible && nowUs - prompt.shownAtUs < PROMPT_COMPACT_MS * 1000L;
+    }
+
+    /**
+     * 字幕条现在空着、顺延的按键提示条可以上了：没有断流、换手机长条和填充面板，字幕条上的提示已经到时。
+     * 兼容提示按它自己的 5 秒算（过渡页淡出期间还没开始显示，也算占着）。
+     */
+    private boolean stripFree(long now, boolean promptFull) {
+        if (stalled || promptFull) return false;
+        if (fitState == Indicator.PENDING || (fitState == Indicator.CONFIRMED && now < fitUntil)) return false;
+        if (stripSlot == null) return true;
+        if (stripSlot == StripKind.FALLBACK) return now >= fallbackUntil;
+        return strip(stripSlot, now) == null;
     }
 
     // ---------------- 按键结果 ----------------
@@ -626,26 +665,14 @@ final class PlayerModel {
             s.transitionLate = now - sessionStartMs >= FIRST_FRAME_SLOW_MS;
             s.transitionSub = s.transitionLate ? TvText.TV_RECV_SUB_LATE : TvText.TV_RECV_SUB;
         }
-        boolean promptFull = prompt != null && prompt.visible
-                && nowUs - prompt.shownAtUs < PROMPT_COMPACT_MS * 1000L;
-        // 检视 TV-m1：换手机长条出现时立即收起按键提示条（填充面板见下），避免底部浮层叠得太高
-        if (promptFull) {
-            keyHintUntil = 0;
-            keyHintDeferredAfterFallback = false;
-        }
-        if (keyHintDeferredAfterFallback) {
-            if (stalled || stripSlot != StripKind.FALLBACK) {
-                keyHintDeferredAfterFallback = false;
-                keyHintUntil = 0;
-            } else if (now >= fallbackUntil) {
-                keyHintDeferredAfterFallback = false;
-                if (now < keyHintUntil) post(StripKind.KEY_HINT);
-            }
-        }
+        boolean promptFull = promptFull(prompt, nowUs);
         s.stalled = stalled;
         s.strip = stalled ? strip(StripKind.STALL, now)
                 : stripSlot == null ? null : strip(stripSlot, now);
-        s.note = noteSlot == null ? null : strip(noteSlot, now);
+        // 检视 TV-m1：换手机长条出现时立即收起按键提示条（填充面板见下），避免底部浮层叠得太高。
+        // 这里只管这一帧不画；把计时清掉（长条走后也不再回来）在 tick 里做，快照不改状态（REVIEW-unreviewed-1 m4）
+        if (promptFull && s.strip != null && s.strip.kind == StripKind.KEY_HINT) s.strip = null;
+        s.note = noteSlot == null || (promptFull && noteSlot == StripKind.KEY_HINT) ? null : strip(noteSlot, now);
         // 检视 M1：填充确认平常画在面板里；面板收起（长条在 / 断流）时改成文字，比它早的提示才让位
         if (fitState == Indicator.CONFIRMED && now < fitUntil && (promptFull || stalled)) {
             Strip text = fitConfirmedStrip();

@@ -51,8 +51,10 @@ final class StatsText {
                 number(vo.catchups, "追帧 %d"), number(vo.playerRebuilds, "重建 %d"), number(vo.pipeLatencyMs, "管线 %d ms")));
 
         rows.set(TvText.TV_STATS_KD_RATE, number(st.recvBitrate / 1e6, "%.2f Mbps"));
+        long transit = clock.transitP98Us();
         rows.set(TvText.TV_STATS_KD_RTT, join(number(clock.bestRttUs() / 1000.0, "%.1f ms"),
-                number(Math.floor(clock.transitP98Us() / 1000.0), "抖动 P98 %.0f ms")));
+                transit == PlayoutClock.TRANSIT_UNKNOWN ? DASH
+                        : "抖动 P98 " + signed((long) Math.floor(transit / 1000.0)) + " ms"));
         rows.set(TvText.TV_STATS_KD_BUFFER, s.isQualityMode()
                 ? join(number(Math.floor(clock.playoutDelayUs() / 1000.0), "%.0f ms"),
                         "音频主时钟 " + (clock.audioMasterActive(Protocol.nowUs()) ? "是" : "否")) : DASH);
@@ -73,7 +75,9 @@ final class StatsText {
         long chunks = st.audioChunks.get();
         String adjustments = chunks > 0 ? "微调 " + number(st.audioFramesDropped.get(), "删%d")
                 + "/" + number(st.audioFramesInserted.get(), "插%d") : DASH;
-        rows.set(TvText.TV_STATS_KD_AV, join(number(st.avOffsetMs, "偏差 %d ms"), adjustments,
+        int avOffset = st.avOffsetMs;
+        String offset = avOffset == Stats.AV_OFFSET_UNKNOWN ? DASH : "偏差 " + signed(avOffset) + " ms";
+        rows.set(TvText.TV_STATS_KD_AV, join(offset, adjustments,
                 chunks > 0 ? number(st.audioJumps.get(), "跳变 %d") : DASH));
         rows.set(TvText.TV_STATS_KD_ABLOCK, join(number(chunks, "收 %d"), number(st.audioDropped.get(), "整块丢 %d")));
         KeyValues phone = st.senderStats;
@@ -113,6 +117,12 @@ final class StatsText {
         return anyKnown ? text.toString() : DASH;
     }
 
+    /** 可正可负的测量值（音画偏差、到达耗时）带符号显示：正数带「+」，0 不带符号。未知要由调用方另判。 */
+    static String signed(long value) {
+        return value > 0 ? "+" + value : String.valueOf(value);
+    }
+
+    /** 只能是非负数的量：负数、非有限数都是缺测（A3）。可以为负的量别走这里，见 {@link #signed}。 */
     private static boolean known(double value) {
         return value >= 0 && !Double.isInfinite(value);
     }

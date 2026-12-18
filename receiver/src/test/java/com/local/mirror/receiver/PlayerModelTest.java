@@ -16,6 +16,12 @@ public class PlayerModelTest {
         return m.snapshot(now, TakeoverPolicy.Prompt.NONE, now * 1000L);
     }
 
+    /** 先按 250 ms 节拍推进一次（状态迁移在 tick 里，REVIEW-unreviewed-1 m4），再取快照。 */
+    private static Snapshot tickSnap(PlayerModel m, long now) {
+        m.tick(now, 0);
+        return snap(m, now);
+    }
+
     private static PlayerModel playing(long now) {
         PlayerModel m = new PlayerModel();
         m.onSessionStarted("手机A", false, false, now);
@@ -422,7 +428,8 @@ public class PlayerModelTest {
         TakeoverPolicy.Prompt p = new TakeoverPolicy.Prompt(true, "手机B", shownUs, -1, shownUs, 1);
         assertEquals(StripKind.KEY_HINT, stripKind(snap(m, 500)));
         assertNull("长条在时按键提示条收起", m.snapshot(1000, p, 1000000L).strip);
-        assertNull("长条收起后也不再回来", snap(m, 2000).strip);
+        m.tick(1000, 0, p, 1000000L);
+        assertNull("长条收起后也不再回来", tickSnap(m, 2000).strip);
         m.requestFit(true, Protocol.FIT_CONTAIN, 2000);
         assertFalse("长条在时不出填充面板", m.snapshot(2000, p, 2000000L).fill);
         m.onFitConfirmed(Protocol.FIT_COVER, 2500);
@@ -603,43 +610,124 @@ public class PlayerModelTest {
         assertEquals("已换成兼容播放方式，画面最高 30 帧", s.stripTitle());
         assertEquals("完整显示满 5 秒", StripKind.FALLBACK, stripKind(snap(m, 9799)));
         // 兼容提示结束后，按键提示条顺延播出 5 秒
-        s = snap(m, 9800);
+        s = tickSnap(m, 9800);
         assertEquals("兼容提示播完后顺延播按键提示条 T11", StripKind.KEY_HINT, stripKind(s));
         assertEquals("正在投屏 · 手机A", s.stripTitle());
         assertEquals(StripKind.KEY_HINT, stripKind(snap(m, 14799)));
         assertNull("顺延的按键提示条 5 秒后收起", snap(m, 14800).strip);
     }
 
-    /** dev-verify-3 问题 9：兼容提示播放期间用户主动按键（下键 / 切模式 / 换手机长条），顺延的自动按键提示取消。 */
-    @Test
-    public void deferredKeyHintCancelledByOtherStripOrManualKey() {
-        // 情形 1：T22 期间切模式，顺延的 T11 取消，不再事后弹出
+    /** 首帧前退回兼容播放，过渡页淡出后 T22 播 2300–7300，顺延的 T11 在等字幕条。 */
+    private static PlayerModel deferredKeyHint() {
         PlayerModel m = new PlayerModel();
         m.onSessionStarted("手机A", false, false, 0);
         m.onFallback(1000);
         m.onFirstFrame(2000);
-        assertEquals(StripKind.FALLBACK, stripKind(snap(m, 2300)));
+        assertEquals(StripKind.FALLBACK, stripKind(tickSnap(m, 2300)));
+        return m;
+    }
+
+    /** 顺延的 T11 在 at 这一拍上了字幕条，完整播 5 秒，之后整次投屏不再自动播。 */
+    private static void assertKeyHintPlaysOnceFrom(PlayerModel m, long at) {
+        assertNotEquals("字幕条空出来之前不播", StripKind.KEY_HINT, stripKind(tickSnap(m, at - 250)));
+        Snapshot s = tickSnap(m, at);
+        assertEquals("字幕条空出来后补播 T11", StripKind.KEY_HINT, stripKind(s));
+        assertEquals("正在投屏 · 手机A", s.stripTitle());
+        assertEquals("完整 5 秒", StripKind.KEY_HINT, stripKind(tickSnap(m, at + PlayerModel.KEY_HINT_MS - 1)));
+        assertNull(tickSnap(m, at + PlayerModel.KEY_HINT_MS).strip);
+        assertNull("只播一次", tickSnap(m, at + 20000).strip);
+    }
+
+    /** REVIEW-unreviewed-1 m4：T22 期间来了模式提示（手机端切模式），顺延的 T11 不取消，模式提示到时后补播。 */
+    @Test
+    public void deferredKeyHintWaitsOutModeIndicator() {
+        PlayerModel m = deferredKeyHint();
         m.onModeConfirmed(Protocol.MODE_QUALITY, 3000);
-        assertEquals(StripKind.MODE, stripKind(snap(m, 3000)));
-        assertNull("模式提示结束后顺延的 T11 不再弹出", snap(m, 7500).strip);
+        assertEquals(StripKind.MODE, stripKind(tickSnap(m, 3000)));
+        assertKeyHintPlaysOnceFrom(m, 3000 + PlayerModel.INDICATOR_MS);
+    }
 
-        // 情形 2：T22 期间用户主动按下键（A4），立即显示按键提示条，不顺延两次
-        PlayerModel manual = new PlayerModel();
-        manual.onSessionStarted("手机A", false, false, 0);
-        manual.onFallback(1000);
-        manual.onFirstFrame(2000);
-        assertEquals(StripKind.FALLBACK, stripKind(snap(manual, 2300)));
+    /** REVIEW-unreviewed-1 m4：T22 期间接上了手机的声音（A28 c），T11 等「已接上手机的声音」播完。 */
+    @Test
+    public void deferredKeyHintWaitsOutAudioJoined() {
+        PlayerModel m = deferredKeyHint();
+        m.onAudioJoined(4000, 4000);
+        assertEquals(StripKind.AUDIO, stripKind(tickSnap(m, 4000)));
+        assertKeyHintPlaysOnceFrom(m, 4000 + PlayerModel.AUDIO_JOINED_MS);
+    }
+
+    /** REVIEW-unreviewed-1 m4：T22 期间断流，T11 等断流结束、「连接已恢复」播完再上，断流期间也不进说明条。 */
+    @Test
+    public void deferredKeyHintWaitsOutStall() {
+        PlayerModel m = deferredKeyHint();
+        m.tick(3000, 0);
+        m.tick(7000, PlayerModel.STALL_AFTER_MS);
+        Snapshot s = snap(m, 7000);
+        assertEquals(StripKind.STALL, stripKind(s));
+        assertNull(s.note);
+        m.tick(9000, PlayerModel.STALL_AFTER_MS + 2000);
+        s = snap(m, 9000);
+        assertEquals("T22 早就到时，断流还在也不播", StripKind.STALL, stripKind(s));
+        assertNull(s.note);
+        assertEquals("恢复了先报「连接已恢复」", StripKind.RECOVERED, stripKind(tickSnap(m, 10000)));
+        assertKeyHintPlaysOnceFrom(m, 10000 + PlayerModel.RECOVERED_MS);
+    }
+
+    /** REVIEW-unreviewed-1 m4：T22 期间出现换手机长条，T11 等长条缩成角卡后再播（TV-m1 不和长条叠在一起）。 */
+    @Test
+    public void deferredKeyHintWaitsOutPromptBar() {
+        PlayerModel m = deferredKeyHint();
+        TakeoverPolicy.Prompt p = new TakeoverPolicy.Prompt(true, "手机B", 3_000_000L, -1, 3_000_000L, 1);
+        for (long t = 3000; t < 11000; t += 250) {
+            m.tick(t, 0, p, t * 1000L);
+            assertNotEquals("长条整条显示期间不播", StripKind.KEY_HINT, stripKind(m.snapshot(t, p, t * 1000L)));
+        }
+        m.tick(11000, 0, p, 11_000_000L);
+        Snapshot s = m.snapshot(11000, p, 11_000_000L);
+        assertTrue("长条缩成角卡", s.promptCompact);
+        assertEquals(StripKind.KEY_HINT, stripKind(s));
+    }
+
+    /** REVIEW-unreviewed-1 m4：T22 期间开了填充面板，T11 等面板收起。 */
+    @Test
+    public void deferredKeyHintWaitsOutFillPanel() {
+        PlayerModel m = deferredKeyHint();
+        m.requestFit(true, Protocol.FIT_CONTAIN, 3000);
+        m.onFitConfirmed(Protocol.FIT_COVER, 3500);
+        assertTrue(tickSnap(m, 3500).fill);
+        assertKeyHintPlaysOnceFrom(m, 3500 + PlayerModel.INDICATOR_MS);
+    }
+
+    /** REVIEW-unreviewed-1 m4：几种打断接连出现也只是继续往后推，最后仍播一次。 */
+    @Test
+    public void deferredKeyHintSurvivesChainedInterruptions() {
+        PlayerModel m = deferredKeyHint();
+        m.onModeConfirmed(Protocol.MODE_LOW_LATENCY, 3000);
+        m.tick(3000, 0);
+        m.tick(5000, PlayerModel.STALL_AFTER_MS);
+        assertEquals(StripKind.STALL, stripKind(snap(m, 5000)));
+        m.tick(6000, 0);
+        m.onAudioJoined(6500, 6500);
+        assertEquals(StripKind.AUDIO, stripKind(tickSnap(m, 6500)));
+        assertKeyHintPlaysOnceFrom(m, 6500 + PlayerModel.AUDIO_JOINED_MS);
+    }
+
+    /** dev-verify-3 问题 9：T22 期间用户按下键（A4）立即显示按键提示条，算已经看过，之后不再补播。 */
+    @Test
+    public void deferredKeyHintDroppedAfterManualKey() {
+        PlayerModel manual = deferredKeyHint();
         manual.showKeyHint(3000);
-        assertEquals("手动下键立即生效", StripKind.KEY_HINT, stripKind(snap(manual, 3000)));
-        assertNull("5 秒后结束，不再顺延", snap(manual, 8000).strip);
+        assertEquals("手动下键立即生效", StripKind.KEY_HINT, stripKind(tickSnap(manual, 3000)));
+        assertNull("5 秒后结束，不再顺延", tickSnap(manual, 8000).strip);
+        assertNull(tickSnap(manual, 20000).strip);
+    }
 
-        // 情形 3：T22 期间出现换手机长条，顺延的 T11 取消
-        PlayerModel p = new PlayerModel();
-        p.onSessionStarted("手机A", false, false, 0);
-        p.onFallback(1000);
-        p.onFirstFrame(2000);
-        snapPrompt(p, 3000);
-        assertNull("长条走后顺延的 T11 不再弹出", snap(p, 7500).strip);
+    /** 顺延期间会话结束、换成新会话：旧会话的顺延作废，不带到新会话上。 */
+    @Test
+    public void deferredKeyHintClearedWithSession() {
+        PlayerModel m = deferredKeyHint();
+        m.onSessionStarted("手机B", false, true, 4000);
+        assertNull(tickSnap(m, 8000).strip);
     }
 
     /** dev-verify-3 问题 9：首帧前退回兼容播放 + 15 秒无首帧兜底，同样先播满 5 秒 T22 再顺延 T11。 */
@@ -651,8 +739,8 @@ public class PlayerModelTest {
         m.tick(15000, 100);
         assertEquals(Phase.PLAYING, m.phase());
         assertEquals(StripKind.FALLBACK, stripKind(snap(m, 15300)));
-        assertEquals(StripKind.KEY_HINT, stripKind(snap(m, 20300)));
-        assertNull(snap(m, 25300).strip);
+        assertEquals(StripKind.KEY_HINT, stripKind(tickSnap(m, 20300)));
+        assertNull(tickSnap(m, 25300).strip);
     }
 
     /** dev-verify-3 问题 8（T35）：详细统计面板遮挡过渡页眉题时向下避让，在剩余竖向空间里重新居中且不压底栏。 */
@@ -668,6 +756,13 @@ public class PlayerModelTest {
         assertTrue("剩余空间内居中", Math.abs((top - 520) - (932 - bottom)) <= 1);
         // 不遮挡时不偏移
         assertEquals(0, PlayerOverlays.transitionAvoidOffset(1080, 245, 380, 956, 24));
+        // REVIEW-unreviewed-1 n4：放不下时优先不压底部按键说明，上沿和详细统计重叠
+        int tightDy = PlayerOverlays.transitionAvoidOffset(1080, 500, 496, 956, 24);
+        int tightTop = (1080 - 500) / 2 + tightDy;
+        assertEquals("底边贴按键说明顶边 − 间距", 956 - 24, tightTop + 500);
+        assertTrue("上沿和详细统计重叠", tightTop < 496 + 24);
+        // 内容块高到居中时就压着底栏：只会向下避让，不往上挪
+        assertEquals(0, PlayerOverlays.transitionAvoidOffset(1080, 1000, 496, 956, 24));
         assertEquals(0, PlayerOverlays.transitionAvoidOffset(1080, 245, 0, 956, 24));
     }
 }
