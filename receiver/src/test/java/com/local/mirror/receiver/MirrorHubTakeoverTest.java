@@ -68,8 +68,7 @@ public class MirrorHubTakeoverTest {
         s.readHello();
         TakeoverPolicy.Decision d = MirrorHub.admit(s);
         if (!d.accepted()) {
-            s.rejectHello(TV, 1000000, d);
-            MirrorHub.onDenyDelivered(d);
+            MirrorHub.reject(s, TV, 1000000, d);
             return null;
         }
         s.acceptHello(TV, 1000000);
@@ -278,9 +277,95 @@ public class MirrorHubTakeoverTest {
         next(b2, Protocol.HELLO_ACK);
         assertEquals(Protocol.BYE_TV_EXIT, next(b2, Protocol.BYE).kv().get("reason", ""));
 
+        // m2：接管中的会话已经收到 BYE tv_exit（这一轮已终止），按已送达清掉「空闲时也拒绝」；60 秒拒绝照留
+        assertFalse(MirrorHub.hasExitDeniedForTest("S2", "127.0.0.1"));
         MessageReader b3 = phone("S2", "手机B");
-        assertNull("批准作废，记为拒绝", tvAccept());
+        assertNotNull("电视空闲时再点开始直接投上", tvAccept());
+        assertEquals(1, next(b3, Protocol.HELLO_ACK).kv().getInt("accepted", -1));
+    }
+
+    /** m5-3：denied 写不出去（手机已断开）时不算送达，「空闲时也拒绝」标记保留，下一次请求仍被拒一次。 */
+    @Test(timeout = 20000)
+    public void deniedWriteFailureKeepsMark() throws Exception {
+        MessageReader a = phone("V1", "手机A");
+        Session sa = tvAccept();
+        assertNotNull(sa);
+        next(a, Protocol.HELLO_ACK);
+        MessageReader b = phone("V2", "手机B");
+        assertNull(tvAccept());
+        next(b, Protocol.HELLO_ACK);
+        MirrorHub.onTvExit();
+        MirrorHub.disconnectCurrent(Protocol.BYE_TV_EXIT);
+        assertTrue(sa.awaitStopped(3000));
+        waitForNoCurrent();
+
+        // 手机 B 重试，电视读完 HELLO 后手机立即断开（RST）
+        phone("V2", "手机B");
+        Socket phoneSide = clients.get(clients.size() - 1);
+        Session sb = new Session(server.accept());
+        sessions.add(sb);
+        sb.readHello();
+        phoneSide.setSoLinger(true, 0);
+        phoneSide.close();
+        Thread.sleep(200);
+        TakeoverPolicy.Decision d = MirrorHub.admit(sb);
+        assertTrue(d.denied());
+        IOException failed = null;
+        for (int i = 0; i < 5 && failed == null; i++) {
+            try {
+                MirrorHub.reject(sb, TV, 1000000, d);
+                Thread.sleep(100);
+            } catch (IOException e) {
+                failed = e;
+            }
+        }
+        assertNotNull("写已断开的连接应失败", failed);
+        assertTrue("没送达，标记保留", MirrorHub.hasExitDeniedForTest("V2", "127.0.0.1"));
+
+        MessageReader b3 = phone("V2", "手机B");
+        assertNull(tvAccept());
         assertTrue(ProtocolFields.denial(next(b3, Protocol.HELLO_ACK).kv()).isIdle());
+        assertFalse("这次送达了，清掉", MirrorHub.hasExitDeniedForTest("V2", "127.0.0.1"));
+    }
+
+    /** 观察 1：主页键离开时当前会话 2 秒没收到任何消息（链路断着），它在重连预算内连回来会被拒一次。 */
+    @Test(timeout = 20000)
+    public void tvExitMarksStalledCurrentPhone() throws Exception {
+        MessageReader a = phone("W1", "手机A");
+        Session sa = tvAccept();
+        assertNotNull(sa);
+        next(a, Protocol.HELLO_ACK);
+        // 回环上的假手机不发 PING：等过 2 秒，当前会话就是「链路断着」
+        Thread.sleep(MirrorHub.CURRENT_STALL_MARK_US / 1000 + 200);
+        MirrorHub.onTvExit();
+        MirrorHub.disconnectCurrent(Protocol.BYE_TV_EXIT);
+        assertTrue(sa.awaitStopped(3000));
+        waitForNoCurrent();
+        assertTrue(MirrorHub.hasExitDeniedForTest("W1", "127.0.0.1"));
+
+        MessageReader a2 = phone("W1", "手机A");
+        assertNull("连回来被拒一次，播放页不会被拉回桌面", tvAccept());
+        assertTrue(ProtocolFields.denial(next(a2, Protocol.HELLO_ACK).kv()).isIdle());
+        MessageReader a3 = phone("W1", "手机A");
+        assertNotNull("送达后再点开始直接投上", tvAccept());
+        next(a3, Protocol.HELLO_ACK);
+    }
+
+    /** 观察 1：链路正常时（刚收到过消息）BYE tv_exit 一定送到，不记当前手机。 */
+    @Test(timeout = 20000)
+    public void tvExitDoesNotMarkHealthyCurrentPhone() throws Exception {
+        MessageReader a = phone("W2", "手机A");
+        Session sa = tvAccept();
+        assertNotNull(sa);
+        next(a, Protocol.HELLO_ACK);
+        MirrorHub.onTvExit();
+        MirrorHub.disconnectCurrent(Protocol.BYE_TV_EXIT);
+        assertTrue(sa.awaitStopped(3000));
+        waitForNoCurrent();
+        assertFalse(MirrorHub.hasExitDeniedForTest("W2", "127.0.0.1"));
+        MessageReader a2 = phone("W2", "手机A");
+        assertNotNull(tvAccept());
+        next(a2, Protocol.HELLO_ACK);
     }
 
     /** A10：同 id 新连接替换旧会话算断线重连；换手机接管不算；电视按返回结束后再连不算。 */

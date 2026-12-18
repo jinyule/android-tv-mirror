@@ -233,9 +233,8 @@ public class MirrorService extends Service implements MirrorHub.Listener {
             TakeoverPolicy.Decision d = MirrorHub.admit(session);
             if (!d.accepted()) {
                 Log.i(TAG, "#" + session.id + " " + session.senderName + "（id=" + session.deviceId + "）暂不接受：" + d);
-                session.rejectHello(tv, MAX_BITRATE, d);
-                // A15：denied 写出没有异常即视为送达，清掉「空闲时也拒绝」标记
-                MirrorHub.onDenyDelivered(d);
+                // A15：denied 写出没有异常即视为送达，清掉「空闲时也拒绝」标记（写出失败抛异常，标记保留）
+                MirrorHub.reject(session, tv, MAX_BITRATE, d);
                 closeQuietly(s);
                 return;
             }
@@ -314,7 +313,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
     @Override
     public void onSessionEnded(Session s, EndReason reason) {
         // 播放页自己监听并回到等待页；这里只记 A18 的「上次」
-        CastHistory.recordEnd(this, TakeoverPolicy.sanitizeName(s.senderName), reason, System.currentTimeMillis());
+        CastHistory.recordEnd(this, TakeoverPolicy.sanitizeName(s.senderName, ""), reason, System.currentTimeMillis());
     }
 
     @Override

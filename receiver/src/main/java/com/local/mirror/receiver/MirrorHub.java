@@ -233,16 +233,47 @@ final class MirrorHub {
      * BYE tv_exit 关掉，不再 activate（复检 n7）。主线程调用。
      */
     static void onTvExit() {
-        java.util.Set<String> keys = takeover.onTvExit(Protocol.nowUs());
-        if (!keys.isEmpty()) Log.i(TAG, "离开播放页：把等待中的手机记为拒绝 " + keys);
+        long now = Protocol.nowUs();
         Session p;
+        Session cur;
         synchronized (MirrorHub.class) {
             p = pending;
+            cur = current;
         }
+        TakeoverPolicy.Current c = null;
+        if (cur != null && !cur.isClosed()) {
+            // 观察 1：链路看起来断着（手机每秒发 PING，2 秒没收到任何消息）时 BYE tv_exit 大概率送不到，
+            // 手机会在重连预算内连回来——把它也记一次「空闲时也拒绝」。链路正常时 BYE 一定送到，不记（否则
+            // 用户回到手机上马上重新投会被拒一次）
+            boolean stalled = now - cur.lastRecvUs() >= CURRENT_STALL_MARK_US;
+            c = new TakeoverPolicy.Current(TakeoverPolicy.key(cur.deviceId, cur.remoteIp()), cur.hasWaitFields(), stalled);
+        }
+        java.util.Set<String> keys = takeover.onTvExit(now, c);
+        if (!keys.isEmpty()) Log.i(TAG, "离开播放页：记为拒绝 " + keys);
         if (p != null) {
             Log.i(TAG, "离开播放页：关掉正在接管的连接 #" + p.id);
             p.close(Protocol.BYE_TV_EXIT, true);
+            // m2：它已经过了握手、链路正常，BYE tv_exit 写出就会终止这一轮，不会再来取那一次 denied，标记按已送达清掉
+            // （60 秒拒绝照留）
+            if (p.byeWritten()) takeover.onDenyDelivered(TakeoverPolicy.key(p.deviceId, p.remoteIp()));
         }
+    }
+
+    /** 观察 1：主页键离开时当前会话多久没收到消息就认为链路断着。 */
+    static final long CURRENT_STALL_MARK_US = 2000000L;
+
+    /**
+     * 按判定结果回 HELLO_ACK accepted=0（握手线程调用，调用方随后关 socket）。写出没有异常才算送达：
+     * denied 送达后清掉 A15 的「空闲时也拒绝」标记；写出失败抛 IOException，标记保留。
+     */
+    static void reject(Session s, TvIdentity tv, long maxBitrate, TakeoverPolicy.Decision d) throws IOException {
+        s.rejectHello(tv, maxBitrate, d);
+        onDenyDelivered(d);
+    }
+
+    /** 单元测试用：这台手机是否还有 A15「空闲时也拒绝」标记。 */
+    static boolean hasExitDeniedForTest(String id, String remoteIp) {
+        return takeover.hasExitDenied(id, remoteIp);
     }
 
     /** 换手机提示的界面快照（A6 / A7）。 */

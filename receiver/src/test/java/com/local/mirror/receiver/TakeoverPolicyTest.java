@@ -413,4 +413,164 @@ public class TakeoverPolicyTest {
         assertEquals(20 * S, p.prompt(20 * S).shownAtUs);
         assertEquals("新一轮从头算", 20 * S, p.prompt(20 * S).startUs);
     }
+
+    // ---------------- 修改轮：Fable 检视 M1 / m1 / m2 / m5 / m6、观察 1 ----------------
+
+    private static TakeoverPolicy.Request nat(String id, long waitLeftMs) {
+        return new TakeoverPolicy.Request(id, "手机" + id, "10.0.0.2", waitLeftMs < 0 ? -1 : 5000, waitLeftMs);
+    }
+
+    /** M1（检视 m1a）：A 在投、B 的提示在显示；A 结束后电视空闲，B 被直接接受——提示收起。 */
+    @Test
+    public void promptClearedWhenPromptedPhoneAcceptedWhileIdle() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(nat("B", -1), "A", 10 * S).reason);
+        assertTrue(p.promptVisible(10 * S));
+        assertTrue(p.decide(nat("B", -1), null, 11 * S).accepted());
+        assertFalse("B 已经是当前会话，它的换手机提示不应再显示", p.promptVisible(11 * S + 1));
+    }
+
+    /** M1（检视 m1b）：B 接上后 2 秒按返回是「取消这次投屏」，不是「拒绝换手机」。 */
+    @Test
+    public void backKeyOnNewSessionNotHijackedByStalePrompt() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(nat("B", -1), "A", 10 * S);
+        assertTrue(p.decide(nat("B", -1), null, 11 * S).accepted());
+        PlayerModel m = new PlayerModel();
+        m.onSessionStarted("手机B", false, false, 11000);
+        PlayerKeys.Action a = PlayerKeys.decide(PlayerKeys.Key.BACK, m.keyState(p.promptVisible(13 * S)));
+        assertEquals("首帧前按返回应是取消这次投屏", PlayerKeys.Action.CANCEL_SESSION, a);
+    }
+
+    /** M1（检视 m1c）：B 接上后 2 秒按主页键，没有人在等待，不记任何拒绝。 */
+    @Test
+    public void tvExitDoesNotMarkPhoneAcceptedThroughStalePrompt() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(nat("B", -1), "A", 10 * S);
+        assertTrue(p.decide(nat("B", -1), null, 11 * S).accepted());
+        java.util.Set<String> marked = p.onTvExit(13 * S);
+        assertTrue("没有人在等待，不应记任何拒绝：" + marked, marked.isEmpty());
+    }
+
+    /** m1：已批准的 B 在电视空闲时接入（批准没被消费），之后按主页键，B 不被记成拒绝。 */
+    @Test
+    public void unconsumedApprovalDroppedWhenAcceptedWhileIdle() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(nat("B", -1), "A", 0);
+        assertTrue(p.approve(1 * S));
+        assertTrue(p.decide(nat("B", -1), null, 2 * S).accepted());
+        p.onTvExit(40 * S);
+        assertFalse("B 是当前会话，不是等待中的手机", p.hasExitDenied("B", "10.0.0.2"));
+    }
+
+    /** m1：排队（busy）的 C 在电视空闲时接入，5 秒内按主页键，C 不被记成拒绝。 */
+    @Test
+    public void busyRecordDroppedWhenAcceptedWhileIdle() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(new TakeoverPolicy.Request("B", "手机B", "10.0.0.2", -1, -1), "A", 0);
+        assertEquals(Protocol.REASON_BUSY,
+                p.decide(new TakeoverPolicy.Request("C", "手机C", "10.0.0.3", -1, -1), "A", 1 * S).reason);
+        assertTrue(p.decide(new TakeoverPolicy.Request("C", "手机C", "10.0.0.3", -1, -1), null, 2 * S).accepted());
+        p.onTvExit(4 * S);
+        assertFalse("C 是当前会话", p.hasExitDenied("C", "10.0.0.3"));
+    }
+
+    /** m1 保险：onTvExit 收到当前会话的 key，三类对象里都排除它（即使它恰好还在 busy 记录里）。 */
+    @Test
+    public void tvExitExcludesCurrentKey() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(req("B", "1.1.1.2"), "A", 0);
+        assertEquals(Protocol.REASON_BUSY, p.decide(req("C", "1.1.1.3"), "A", 1 * S).reason);
+        java.util.Set<String> keys = p.onTvExit(2 * S, new TakeoverPolicy.Current("id:C", true, false));
+        assertEquals(java.util.Collections.singleton("id:B"), keys);
+        assertFalse(p.hasExitDenied("C", "1.1.1.3"));
+    }
+
+    /** m2（检视）：已批准还没连上的新手机，上限是最近一次 waitLeftMs + 2 秒，不是 120 秒。 */
+    @Test
+    public void approvedPhoneCapUsesWaitLeft() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(nat("B", 20000), "A", 0);
+        assertTrue(p.approve(1 * S));
+        p.onTvExit(2 * S);
+        assertTrue(p.hasExitDenied("B", "10.0.0.2"));
+        assertTrue("上限 waitLeftMs + 2 秒后应直接接受", p.decide(nat("B", 120000), null, 30 * S).accepted());
+    }
+
+    /** m2：正在接管（consumedUntil）的新手机同理。 */
+    @Test
+    public void consumedPhoneCapUsesWaitLeft() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(nat("B", 20000), "A", 0);
+        assertTrue(p.approve(1 * S));
+        assertTrue("消费批准，正在接管", p.decide(nat("B", 18000), "A", 2 * S).accepted());
+        p.onTvExit(3 * S);
+        assertTrue(p.decide(nat("B", 100000), null, 22 * S).denied());
+        assertTrue("最近一次 waitLeftMs=18 秒 + 2 秒", p.decide(nat("B", 100000), null, 23 * S + 1).accepted());
+    }
+
+    /** m5-4：预算将尽的请求，提示属于另一台手机时回 busy，不动别人的提示。 */
+    @Test
+    public void almostOverWhilePromptBelongsToAnother() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(req("B", "1.1.1.2", 1000, 60000), "A", 0);
+        assertEquals(Protocol.REASON_BUSY, p.decide(req("C", "1.1.1.3", 119500, 500), "A", 1 * S).reason);
+        assertTrue("B 的提示照常显示", p.promptVisible(1 * S));
+        assertEquals("手机B", p.promptName());
+    }
+
+    /** m5-5：带「空闲时也拒绝」标记的手机以同 id 连回当前会话（断线重连）直接接受。 */
+    @Test
+    public void exitDeniedKeyReconnectingAsCurrentIsAccepted() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(req("B", "1.1.1.2"), "A", 0);
+        p.onTvExit(1 * S);
+        assertTrue(p.hasExitDenied("B", "1.1.1.2"));
+        assertTrue(p.decide(req("B", "1.1.1.9"), "B", 2 * S).accepted());
+        assertTrue("标记仍在（没有送达过 denied）", p.hasExitDenied("B", "1.1.1.9"));
+    }
+
+    /** 观察 1：链路断着时主页键离开，当前手机记一次「空闲时也拒绝」（不记 60 秒拒绝），送达即清。 */
+    @Test
+    public void tvExitMarksStalledCurrentPhone() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        java.util.Set<String> keys = p.onTvExit(0, new TakeoverPolicy.Current("id:A", true, true));
+        assertEquals(java.util.Collections.singleton("id:A"), keys);
+        TakeoverPolicy.Decision d = p.decide(req("A", "1.1.1.1"), null, 20 * S);
+        assertTrue("重连预算内连回来被拒（不把播放页拉回桌面）", d.denied());
+        assertEquals(Protocol.DENY_SCOPE_IDLE, d.denyScope);
+        p.onDenyDelivered(d.key);
+        assertTrue("送达后直接接受", p.decide(req("A", "1.1.1.1"), null, 21 * S).accepted());
+        TakeoverPolicy.Decision busy = p.decide(req("Z", "1.1.1.5"), null, 22 * S);
+        assertTrue(busy.accepted());
+        assertEquals("没记 60 秒拒绝：电视在投别的手机时 A 照常走确认", Protocol.REASON_NEED_CONFIRM,
+                p.decide(req("A", "1.1.1.1"), "Z", 23 * S).reason);
+    }
+
+    /** 观察 1 上限：新手机 30 + 10 + 2 = 42 秒，老手机 120 秒；链路正常（mark=false）不记。 */
+    @Test
+    public void tvExitCurrentPhoneCaps() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.onTvExit(0, new TakeoverPolicy.Current("id:A", true, true));
+        assertTrue(p.decide(req("A", "1.1.1.1"), null, 42 * S - 1).denied());
+        assertTrue(p.decide(req("A", "1.1.1.1"), null, 42 * S).accepted());
+
+        TakeoverPolicy old = new TakeoverPolicy();
+        old.onTvExit(0, new TakeoverPolicy.Current("id:A", false, true));
+        assertTrue(old.decide(req("A", "1.1.1.1"), null, 119 * S).denied());
+        assertTrue(old.decide(req("A", "1.1.1.1"), null, 120 * S).accepted());
+
+        TakeoverPolicy healthy = new TakeoverPolicy();
+        assertTrue(healthy.onTvExit(0, new TakeoverPolicy.Current("id:A", true, false)).isEmpty());
+        assertTrue("链路正常时 BYE 一定送到，不记", healthy.decide(req("A", "1.1.1.1"), null, 1 * S).accepted());
+    }
+
+    /** m6：名字为空时用调用方给的兜底。 */
+    @Test
+    public void sanitizeNameFallback() {
+        assertEquals("", TakeoverPolicy.sanitizeName(null, ""));
+        assertEquals("", TakeoverPolicy.sanitizeName(" \n\t ", ""));
+        assertEquals("另一台手机", TakeoverPolicy.sanitizeName(""));
+        assertEquals("手机A", TakeoverPolicy.sanitizeName(" 手机A ", ""));
+    }
 }

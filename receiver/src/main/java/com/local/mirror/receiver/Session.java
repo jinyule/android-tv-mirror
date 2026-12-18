@@ -92,6 +92,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private volatile EndReason endReason;
     /** 最近一次收到手机任何消息的时刻（A12 断流提示用）；会话开始时置为开始时刻。 */
     private volatile long lastRecvUs;
+    /** 电视发的 BYE 已经写出（没有异常）。 */
+    private volatile boolean byeWritten;
     /** 首帧已显示（A11），每个会话只通知一次。 */
     private final java.util.concurrent.atomic.AtomicBoolean firstFrame = new java.util.concurrent.atomic.AtomicBoolean();
     /** 同一台手机断线重连成的新会话（A10 判定，MirrorHub.activate 在启动前设置）。 */
@@ -709,6 +711,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                 public void run() {
                     try {
                         writer.write(Message.kv(Protocol.BYE, new KeyValues().put("reason", r)));
+                        byeWritten = true;
                     } catch (IOException ignored) {
                     }
                     closeSocket();
@@ -738,6 +741,16 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                 MirrorHub.onSessionEnded(Session.this, endReason);
             }
         }, "镜投-清理#" + id).start();
+    }
+
+    /** 电视发的 BYE 是否已经写出（close 返回时最多等了 300ms）。 */
+    boolean byeWritten() {
+        return byeWritten;
+    }
+
+    /** HELLO 带了 waitMs / waitLeftMs（新手机，A6 / P1）。 */
+    boolean hasWaitFields() {
+        return waitMs != ProtocolFields.ABSENT || waitLeftMs != ProtocolFields.ABSENT;
     }
 
     /** 日志用的结束原因原文；还没结束时为 null。 */

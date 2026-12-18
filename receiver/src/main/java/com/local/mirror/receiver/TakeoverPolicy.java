@@ -45,6 +45,12 @@ final class TakeoverPolicy {
     static final long EXIT_DENY_EXTRA_MS = 2000L;
     /** A15：老手机（没带 waitLeftMs）的标记上限。 */
     static final long EXIT_DENY_OLD_PHONE_US = 120000000L;
+    /**
+     * 观察 1（协调者采纳）：主页键离开时当前手机的「空闲时也拒绝」上限（新手机）：
+     * 手机重连预算 30 秒（sender RetryPolicy.RECONNECT_BUDGET_MS，从手机发现断线时起算）
+     * + 手机发现断线最多晚约 10 秒（读超时）+ 2 秒。老手机仍按 {@link #EXIT_DENY_OLD_PHONE_US}。
+     */
+    static final long EXIT_DENY_CURRENT_US = (30000L + 10000L + EXIT_DENY_EXTRA_MS) * 1000L;
 
     /** 一次连接请求（HELLO 里和判定有关的字段）。waitMs / waitLeftMs 为 -1 表示没带。 */
     static final class Request {
@@ -118,6 +124,25 @@ final class TakeoverPolicy {
         }
     }
 
+    /**
+     * 主页键离开时的当前会话（观察 1）。
+     *
+     * @param key        当前会话的设备 key（{@link #key}）
+     * @param waitFields 它的 HELLO 带了 waitMs / waitLeftMs（新手机）
+     * @param mark       要不要把它记为「空闲时也拒绝」（链路看起来断着时才记，见 MirrorHub.onTvExit）
+     */
+    static final class Current {
+        final String key;
+        final boolean waitFields;
+        final boolean mark;
+
+        Current(String key, boolean waitFields, boolean mark) {
+            this.key = key;
+            this.waitFields = waitFields;
+            this.mark = mark;
+        }
+    }
+
     /** 一台手机在当前请求周期里的请求记录（A6 本地计时、A15 busy 对象）。 */
     private static final class Seen {
         long firstUs;
@@ -133,6 +158,8 @@ final class TakeoverPolicy {
     /** A15：「空闲时也拒绝」标记及其上限。 */
     private final Map<String, Long> exitDenied = new HashMap<String, Long>();
     private final Map<String, Seen> seen = new HashMap<String, Seen>();
+    /** 每个 key 最近一次 HELLO 带的 waitLeftMs（m2：批准 / 消费时 seen 已删，A15 上限仍要用它）。 */
+    private final Map<String, Long> lastWaitLeftMs = new HashMap<String, Long>();
     /** 每个来源 IP 最近一次弹提示：设备 key 和时刻。 */
     private final Map<String, String> ipPromptKey = new HashMap<String, String>();
     private final Map<String, Long> ipPromptAt = new HashMap<String, Long>();
@@ -166,7 +193,14 @@ final class TakeoverPolicy {
             if (currentId == null) return deny(key, Protocol.DENY_SCOPE_IDLE, 0);
             return deny(key, Protocol.DENY_SCOPE_BUSY, remainingMs(deniedUntil, key, nowUs));
         }
-        if (currentId == null || sameAsCurrent) return accept(key);
+        if (currentId == null || sameAsCurrent) {
+            // M1：直接接受的手机，它自己的请求周期到此结束——提示收起、busy 记录和没用上的批准都清掉，
+            // 否则提示会盖在它自己的会话上劫持按键，主页键时它还会被当成「等待中的手机」记为拒绝
+            if (key.equals(promptKey)) endPrompt();
+            seen.remove(key);
+            approvedUntil.remove(key);
+            return accept(key);
+        }
         Seen sn = touch(key, r.waitLeftMs, nowUs);
         if (deniedUntil.containsKey(key)) return deny(key, Protocol.DENY_SCOPE_BUSY, remainingMs(deniedUntil, key, nowUs));
         Long approved = approvedUntil.remove(key);
@@ -234,7 +268,10 @@ final class TakeoverPolicy {
             seen.put(key, sn);
         }
         sn.lastUs = nowUs;
-        if (waitLeftMs >= 0) sn.waitLeftMs = waitLeftMs;
+        if (waitLeftMs >= 0) {
+            sn.waitLeftMs = waitLeftMs;
+            lastWaitLeftMs.put(key, waitLeftMs);
+        }
         return sn;
     }
 
@@ -267,7 +304,12 @@ final class TakeoverPolicy {
 
     /** 去掉控制字符（换行等，连续空白并成一个空格），截到 {@link #MAX_NAME_CHARS} 字。 */
     static String sanitizeName(String name) {
-        if (name == null) return "另一台手机";
+        return sanitizeName(name, "另一台手机");
+    }
+
+    /** 同上，名字为空（或全是空白）时返回 fallback（m6：过渡页、结束卡、「上次」不该写「另一台手机」）。 */
+    static String sanitizeName(String name, String fallback) {
+        if (name == null) return fallback;
         StringBuilder sb = new StringBuilder();
         boolean space = false;
         int count = 0;
@@ -297,7 +339,7 @@ final class TakeoverPolicy {
             count++;
         }
         String s = sb.toString().trim();
-        if (s.isEmpty()) return "另一台手机";
+        if (s.isEmpty()) return fallback;
         return cut ? s + "…" : s;
     }
 
@@ -347,14 +389,23 @@ final class TakeoverPolicy {
         ipPromptAt.remove(promptIp);
     }
 
+    /** 没有当前会话时的 {@link #onTvExit(long, Current)}。 */
+    synchronized Set<String> onTvExit(long nowUs) {
+        return onTvExit(nowUs, null);
+    }
+
     /**
      * A15：播放页因离开而结束（tv_exit）。必须在断开当前会话之前调用（先记拒绝，再断开）。
      * 三类对象：正在显示提示的手机；最近 5 秒内请求过、收到 busy 的手机；已批准还没连上的手机（批准作废）。
+     * 当前会话不属于这三类（m1：它由随后的 BYE tv_exit 处理），但 {@code current.mark} 时按观察 1 另记一次
+     * 「空闲时也拒绝」（不记 60 秒拒绝）：链路断着时 BYE 送不到，手机会在重连预算内连回来把播放页拉回桌面。
      *
+     * @param current 当前会话；null 表示没有（结束卡期间离开，m3）
      * @return 记为拒绝的 key（日志用）
      */
-    synchronized Set<String> onTvExit(long nowUs) {
+    synchronized Set<String> onTvExit(long nowUs, Current current) {
         expire(nowUs);
+        String curKey = current == null ? null : current.key;
         Set<String> keys = new LinkedHashSet<String>();
         if (promptVisible(nowUs)) keys.add(promptKey);
         for (Map.Entry<String, Seen> e : seen.entrySet()) {
@@ -363,15 +414,20 @@ final class TakeoverPolicy {
         }
         keys.addAll(approvedUntil.keySet());
         keys.addAll(consumedUntil.keySet());
+        if (curKey != null) keys.remove(curKey);
         for (String k : keys) {
             deniedUntil.put(k, nowUs + DENY_US);
             approvedUntil.remove(k);
             consumedUntil.remove(k);
-            Seen sn = seen.get(k);
-            long capUs = sn != null && sn.waitLeftMs >= 0
-                    ? (sn.waitLeftMs + EXIT_DENY_EXTRA_MS) * 1000L : EXIT_DENY_OLD_PHONE_US;
+            // m2：批准 / 消费时 seen 已删，上限用单独记下的最近一次 waitLeftMs
+            Long left = lastWaitLeftMs.get(k);
+            long capUs = left != null ? (left + EXIT_DENY_EXTRA_MS) * 1000L : EXIT_DENY_OLD_PHONE_US;
             exitDenied.put(k, nowUs + capUs);
             seen.remove(k);
+        }
+        if (current != null && current.mark) {
+            exitDenied.put(current.key, nowUs + (current.waitFields ? EXIT_DENY_CURRENT_US : EXIT_DENY_OLD_PHONE_US));
+            keys.add(current.key);
         }
         endPrompt();
         return keys;
@@ -401,6 +457,7 @@ final class TakeoverPolicy {
         consumedUntil.clear();
         exitDenied.clear();
         seen.clear();
+        lastWaitLeftMs.clear();
         ipPromptKey.clear();
         ipPromptAt.clear();
         endPrompt();
@@ -435,6 +492,11 @@ final class TakeoverPolicy {
         }
         for (Iterator<Seen> it = seen.values().iterator(); it.hasNext(); ) {
             if (nowUs - it.next().lastUs > PROMPT_HIDE_US) it.remove();
+        }
+        // 只留还可能用得上的（正在请求、已批准、正在接管）
+        for (Iterator<String> it = lastWaitLeftMs.keySet().iterator(); it.hasNext(); ) {
+            String k = it.next();
+            if (!seen.containsKey(k) && !approvedUntil.containsKey(k) && !consumedUntil.containsKey(k)) it.remove();
         }
         for (Iterator<Map.Entry<String, Long>> it = ipPromptAt.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<String, Long> e = it.next();
