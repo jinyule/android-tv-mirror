@@ -398,6 +398,8 @@ final class Copy {
     /** 偏差：X 在重连时切换（规格只有「仍在投」和「已断开」两种）。 */
     static final String N_SWITCH_BODY_RECON = "%1$s的连接断了，正在重连";
     static final String N_END_TITLE = "投屏已结束";
+    static final String N_END_TV_USER = "电视%1$s结束了投屏";
+    static final String N_END_TV_EXIT = "电视%1$s离开了投屏画面";
     static final String N_ACT_STOP = "停止投屏";
     static final String N_ACT_CANCEL = "取消";
     static final String N_ACT_SW_CANCEL = "取消切换";

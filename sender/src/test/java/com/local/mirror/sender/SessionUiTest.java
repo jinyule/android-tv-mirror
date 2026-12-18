@@ -264,8 +264,11 @@ public class SessionUiTest {
         c = SessionUi.resultCard(EndReason.of(EndReason.Kind.AUTH_CANCELLED, X, 0), 1080, 0);
         assertEquals("没有开始投屏", c.title);
         assertEquals(SessionUi.CardTone.NONE, c.tone);
-        assertEquals(new String[] {"投屏已结束", "电视端已结束投屏"}[0],
-                SessionUi.resultNotification(EndReason.bye(Protocol.BYE_USER, X, 0))[0]);
+        String[] notification = SessionUi.resultNotification(EndReason.bye(Protocol.BYE_USER, X, 0));
+        assertEquals("投屏已结束", notification[0]);
+        assertEquals("电视「客厅」结束了投屏", notification[1]);
+        assertEquals("电视「客厅」离开了投屏画面",
+                SessionUi.resultNotification(EndReason.bye(Protocol.BYE_TV_EXIT, X, 0))[1]);
         assertFalse(EndReason.bye(Protocol.BYE_USER, X, 0).byLocalUser());
     }
 

@@ -986,6 +986,14 @@ final class SessionUi {
     static String[] resultNotification(EndReason r) {
         Card c = resultCard(r, 1080, 0);
         if (c == null) return null;
-        return new String[] {Copy.N_END_TITLE, c.title};
+        String body = c.title;
+        if (r.kind == EndReason.Kind.TV_ENDED && r.target != null) {
+            if (r.code == null || r.code.isEmpty() || Protocol.BYE_USER.equals(r.code)) {
+                body = Copy.f(Copy.N_END_TV_USER, Copy.q(r.target));
+            } else if (Protocol.BYE_TV_EXIT.equals(r.code)) {
+                body = Copy.f(Copy.N_END_TV_EXIT, Copy.q(r.target));
+            }
+        }
+        return new String[] {Copy.N_END_TITLE, body};
     }
 }
