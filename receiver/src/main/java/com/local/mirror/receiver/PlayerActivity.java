@@ -6,7 +6,6 @@ import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.util.Log;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.SurfaceHolder;
@@ -14,43 +13,26 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.TextView;
 
-import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Protocol;
 
-import java.util.Locale;
-import java.util.Map;
 
 /**
  * 播放页：全屏 SurfaceView（等比居中）+ 叠加层；处理遥控器按键。
  * 行为和状态都在 {@link PlayerModel}（按键判定在 {@link PlayerKeys}），这里只把事件喂给它，
- * 再由 {@link #render} 把它的快照画到几个 TextView 上（BEHAVIOR-SPEC 第 1 轮：沿用现有外观，
- * 第 2 轮按方案 2 影院暗场整体替换 {@link #render} 和视图创建）。
+ * 再由 {@link #render} 把它的快照交给 {@link PlayerOverlays} 画（方案 2 影院暗场，IMPL-SPEC §3.2 / §4.3 / §4.4）。
  */
 public class PlayerActivity extends Activity implements MirrorHub.Listener, SurfaceHolder.Callback {
     private static final String TAG = "MirrorPlayer";
     /** 界面刷新节拍（倒计时、已等时长按秒走字，不需要更快；电视 UI 层只有 30Hz）。 */
     private static final long TICK_MS = 250;
-    /** 统计浮层刷新间隔（A3：每 1 秒）。 */
-    private static final long STATS_REFRESH_MS = 1000;
 
     private final Handler handler = new Handler();
     private final PlayerModel model = new PlayerModel();
     private FrameLayout root;
     private SurfaceView surfaceView;
-    private TextView overlay;
-    private TextView transition;
-    private TextView statusLine;
-    private TextView indicator;
-    private TextView keyHint;
-    private TextView toast;
-    /** 换手机确认提示（另一台手机请求投屏时显示；A7 约 8 秒后缩到角落）。 */
-    private TextView prompt;
-    private TextView endCard;
-    private boolean promptCompactShown;
-    private PlayerModel.StatsLevel statsShown = PlayerModel.StatsLevel.OFF;
-    private long statsUpdatedAt;
+    /** 过渡页、结束卡和全部浮层（画在 Activity 窗口 = OSD 图形层上，视频层在它下面）。 */
+    private PlayerOverlays overlays;
     private int videoW;
     private int videoH;
     private boolean leaving;
@@ -96,36 +78,12 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         root.addView(surfaceView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
 
-        overlay = label(16, 0xA0000000, dp(10), dp(10));
-        overlay.setTypeface(android.graphics.Typeface.MONOSPACE);
-        overlay.setGravity(Gravity.START);
-        addView(overlay, Gravity.TOP | Gravity.START, dp(20), dp(20), 0, 0);
-
-        statusLine = label(22, 0xC0000000, dp(20), dp(10));
-        addView(statusLine, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, dp(30), 0, 0);
-
-        indicator = label(22, 0xC0000000, dp(20), dp(10));
-        addView(indicator, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, dp(110));
-
-        toast = label(22, 0xC0000000, dp(20), dp(10));
-        addView(toast, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, dp(170));
-
-        keyHint = label(20, 0xC0000000, dp(24), dp(10));
-        addView(keyHint, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, dp(40));
-
-        // 首帧前过渡页（A11）：整页盖住；视频层在 OSD 之下，不受影响
-        transition = label(28, Color.BLACK, dp(40), dp(40));
-        root.addView(transition, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
-
-        prompt = label(26, 0xE0202020, dp(32), dp(20));
-        root.addView(prompt, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
-
-        // 结束卡（A14）：整页
-        endCard = label(30, Color.BLACK, dp(40), dp(40));
-        root.addView(endCard, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+        // 1920 × 1080 舞台：浮层按 px 排，非 1080p 屏整体缩放（IMPL-SPEC §1.2）；SurfaceView 不放进舞台
+        overlays = new PlayerOverlays(this);
+        TvViews.Stage stage = new TvViews.Stage(this);
+        stage.addView(overlays.content);
+        root.addView(stage, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override
@@ -134,28 +92,6 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
             }
         });
         setContentView(root);
-    }
-
-    private TextView label(int sp, int bg, int padH, int padV) {
-        TextView tv = new TextView(this);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        tv.setTextColor(Color.WHITE);
-        tv.setBackgroundColor(bg);
-        tv.setPadding(padH, padV, padH, padV);
-        tv.setGravity(Gravity.CENTER);
-        tv.setVisibility(View.GONE);
-        return tv;
-    }
-
-    private void addView(View v, int gravity, int l, int t, int r, int b) {
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, gravity);
-        lp.setMargins(l, t, r, b);
-        root.addView(v, lp);
-    }
-
-    private int dp(int v) {
-        return (int) (v * getResources().getDisplayMetrics().density);
     }
 
     private static long nowMs() {
@@ -317,12 +253,16 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
             case DISMISS_END_CARD:
                 goWaiting();
                 break;
-            case APPROVE_TAKEOVER:
-                if (MirrorHub.approveTakeover()) model.notice("已允许切换，等待新手机连上…", now);
+            case APPROVE_TAKEOVER: {
+                String who = MirrorHub.takeoverPrompt().name;
+                if (MirrorHub.approveTakeover()) model.onTakeoverAllowed(who, now);
                 break;
-            case DENY_TAKEOVER:
-                if (MirrorHub.denyTakeover()) model.notice("已拒绝这次投屏请求", now);
+            }
+            case DENY_TAKEOVER: {
+                String who = MirrorHub.takeoverPrompt().name;
+                if (MirrorHub.denyTakeover()) model.onTakeoverDenied(who, now);
                 break;
+            }
             case TAKEOVER_BLOCKED:
                 model.promptBlocked(now);
                 break;
@@ -375,7 +315,7 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         return TakeoverPolicy.sanitizeName(s.senderName, "");
     }
 
-    // ---------------- 状态 → 界面（第 2 轮整体替换） ----------------
+    // ---------------- 状态 → 界面 ----------------
 
     private void tick() {
         long now = nowMs();
@@ -399,145 +339,8 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         long nowUs = Protocol.nowUs();
         long now = nowUs / 1000L;
         PlayerModel.Snapshot v = model.snapshot(now, MirrorHub.takeoverPrompt(), nowUs);
-
-        boolean ended = v.phase == PlayerModel.Phase.END_CARD;
-        show(endCard, ended ? v.endTitle + "\n\n" + v.endReason
-                + (v.endName == null || v.endName.isEmpty() ? "" : "\n「" + v.endName + "」") : null);
-
-        if (v.transitionTitle != null) {
-            transition.animate().cancel();
-            transition.setAlpha(1f);
-            show(transition, v.transitionTitle + (v.transitionSlow != null ? "\n\n" + v.transitionSlow : ""));
-        } else if (transition.getVisibility() == View.VISIBLE && transition.getAlpha() == 1f) {
-            // 首帧后淡出（≤300 毫秒，A11）
-            transition.animate().alpha(0f).setDuration(250).withEndAction(new Runnable() {
-                @Override
-                public void run() {
-                    transition.setVisibility(View.GONE);
-                }
-            });
-        }
-
-        show(statusLine, join(v.stallLine, v.restoringLine, v.fallbackLine));
-        show(indicator, join(v.modeLine, v.fitLine));
-        show(keyHint, v.keyHint);
-        show(toast, v.notice);
-        renderPrompt(v);
-        renderStats(v.stats, now);
-    }
-
-    private void renderPrompt(PlayerModel.Snapshot v) {
-        if (!v.prompt) {
-            show(prompt, null);
-            return;
-        }
-        if (v.promptCompact != promptCompactShown) {
-            // A7：约 8 秒没人处理就缩到角落（新一轮请求重新从居中开始）
-            promptCompactShown = v.promptCompact;
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) prompt.getLayoutParams();
-            lp.gravity = v.promptCompact ? Gravity.TOP | Gravity.END : Gravity.CENTER;
-            lp.setMargins(0, v.promptCompact ? dp(20) : 0, v.promptCompact ? dp(20) : 0, 0);
-            prompt.setLayoutParams(lp);
-            prompt.setTextSize(TypedValue.COMPLEX_UNIT_SP, v.promptCompact ? 18 : 26);
-        }
-        String text = v.promptCompact
-                ? "「" + v.promptName + "」请求投屏 · " + v.promptElapsed + "\n" + v.promptKeys
-                : "「" + v.promptName + "」请求投屏\n" + v.promptElapsed + "\n" + v.promptKeys;
-        if (v.promptBlocked != null) text += "\n" + v.promptBlocked;
-        show(prompt, text);
-    }
-
-    private void renderStats(PlayerModel.StatsLevel level, long now) {
-        if (level == PlayerModel.StatsLevel.OFF) {
-            statsShown = level;
-            show(overlay, null);
-            return;
-        }
-        if (level == statsShown && now - statsUpdatedAt < STATS_REFRESH_MS && overlay.getVisibility() == View.VISIBLE) {
-            return;
-        }
         Session s = MirrorHub.current();
-        if (s == null) return;
-        statsShown = level;
-        statsUpdatedAt = now;
-        show(overlay, level == PlayerModel.StatsLevel.BRIEF ? briefStats(s) : detailStats(s));
-    }
-
-    private static String join(String... parts) {
-        StringBuilder sb = new StringBuilder();
-        for (String p : parts) {
-            if (p == null) continue;
-            if (sb.length() > 0) sb.append('\n');
-            sb.append(p);
-        }
-        return sb.length() == 0 ? null : sb.toString();
-    }
-
-    /** 文字为 null 时隐藏；内容没变不重新 setText（避免每个节拍都触发重新布局）。 */
-    private static void show(TextView v, String text) {
-        if (text == null) {
-            if (v.getVisibility() != View.GONE) v.setVisibility(View.GONE);
-            return;
-        }
-        if (!text.contentEquals(v.getText())) v.setText(text);
-        if (v.getVisibility() != View.VISIBLE) v.setVisibility(View.VISIBLE);
-    }
-
-    /** A3 简要档：几个大数。 */
-    private static String briefStats(Session s) {
-        Stats st = s.stats;
-        return String.format(Locale.US, "延迟 %s   帧率 %.0f   码率 %.1f Mbps   %s",
-                st.latencyMs >= 0 ? st.latencyMs + " ms" : "--", st.renderFps, st.recvBitrate / 1e6,
-                PlayerModel.modeLabel(s.mode()));
-    }
-
-    /** A3 详细档：开发者数据，中文字段名，手机统计拆成字段。 */
-    private static String detailStats(Session s) {
-        Stats st = s.stats;
-        PlayoutClock c = s.clock;
-        StringBuilder sb = new StringBuilder();
-        sb.append("模式    ").append(PlayerModel.modeLabel(s.mode())).append("   画面填充 ")
-                .append(PlayerModel.fitLabel(s.fit())).append('\n');
-        // §1.3：经过 NAT 时这是路由器的地址，只标「连接来源」，不当作手机地址
-        sb.append("手机    ").append(s.senderName).append("  连接来源 ").append(s.remote()).append('\n');
-        sb.append(String.format(Locale.US, "分辨率  %dx%d %s  标称 %dfps %.1fMbps%n",
-                st.videoWidth, st.videoHeight, st.codec, st.senderFps, st.senderBitrate / 1e6));
-        sb.append(String.format(Locale.US, "帧率    接收 %.1f  解码 %.1f  显示 %.1f fps%n",
-                st.recvFps, st.decodeFps, st.renderFps));
-        sb.append(String.format(Locale.US, "码率    %.2f Mbps%n", st.recvBitrate / 1e6));
-        sb.append(String.format(Locale.US, "延迟    %d ms（采集→显示）  解码 %d ms/%.1f 帧（低延迟模式实测）  往返 %.1f ms%n",
-                st.latencyMs, st.decodeDelayMs, st.decodeDepth, c.bestRttUs() / 1000.0));
-        HiVoVideoPipeline hv = s.hiVo;
-        if (hv != null) {
-            sb.append("视频层  ").append(hv.describe()).append('\n');
-        } else if (s.fellBack()) {
-            // A13：原因只写在详细档
-            sb.append("播放方式 兼容播放（").append(s.fallbackReason()).append("）\n");
-        } else if (s.isQualityMode()) {
-            sb.append(String.format(Locale.US, "缓冲    %d ms  抖动P98 %d ms  音频主时钟 %s%n",
-                    c.playoutDelayUs() / 1000, c.transitP98Us() / 1000,
-                    c.audioMasterActive(Protocol.nowUs()) ? "是" : "否"));
-        }
-        sb.append(String.format(Locale.US, "帧数    收 %d  显示 %d  丢 %d  关键帧 %d%n",
-                st.videoFrames.get(), st.rendered.get(), st.dropped.get(), st.keyFrames.get()));
-        sb.append(String.format(Locale.US, "队列    视频 %d+%d  音频 %d%n",
-                s.video.queueSize(), s.video.inDecoder(), s.audio.queueSize()));
-        sb.append(String.format(Locale.US, "音频    块 %d  整块丢 %d  微调 删%d/插%d 采样  跳变 %d  延迟 %d ms（目标 %d）  音画偏差 %d ms%n",
-                st.audioChunks.get(), st.audioDropped.get(), st.audioFramesDropped.get(), st.audioFramesInserted.get(),
-                st.audioJumps.get(), st.audioLatencyMs, st.audioTargetMs, st.avOffsetMs));
-        sb.append(String.format(Locale.US, "其他    请求关键帧 %d  解码器重建 %d",
-                st.keyframeRequests.get(), st.decoderResets.get()));
-        KeyValues phone = st.senderStats;
-        if (phone != null && !phone.asMap().isEmpty()) {
-            sb.append("\n手机   ");
-            int n = 0;
-            for (Map.Entry<String, String> e : phone.asMap().entrySet()) {
-                if (n > 0 && n % 4 == 0) sb.append("\n       ");
-                sb.append(' ').append(SenderStatLabels.label(e.getKey())).append(' ').append(e.getValue());
-                n++;
-            }
-        }
-        return sb.toString();
+        overlays.bind(v, s != null && !s.isClosed() ? s : null, now, videoW, videoH);
     }
 
     // ---------------- 连接事件 ----------------
@@ -640,6 +443,8 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         Session s = MirrorHub.current();
         // A13：退回兼容播放，同一会话提示一次
         if (s != null && s == shown && s.fellBack()) model.onFallback(nowMs());
+        // A28 c：会话中途接上了手机的声音，提示 2 秒
+        if (s != null && s == shown && s.takeAudioJoined()) model.onAudioJoined(nowMs());
         render();
     }
 }

@@ -98,6 +98,10 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private final java.util.concurrent.atomic.AtomicBoolean firstFrame = new java.util.concurrent.atomic.AtomicBoolean();
     /** 同一台手机断线重连成的新会话（A10 判定，MirrorHub.activate 在启动前设置）。 */
     volatile boolean reconnect;
+    /** 收到过 AUDIO_FORMAT。 */
+    private volatile boolean audioFormatSeen;
+    /** A28 c：首帧之后才第一次收到 AUDIO_FORMAT（手机中途接上了声音），等播放页取走提示一次。 */
+    private final java.util.concurrent.atomic.AtomicBoolean audioJoined = new java.util.concurrent.atomic.AtomicBoolean();
     /** 关闭后管线全部停完（清理线程结束）时计数归零；替换会话时新会话等它（Q1）。 */
     private final CountDownLatch stopped = new CountDownLatch(1);
     private Thread readThread;
@@ -144,6 +148,11 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         if (!firstFrame.compareAndSet(false, true)) return;
         Log.i(TAG, "#" + id + " 首帧已显示（连上后 " + (Protocol.nowUs() - connectedAtUs) / 1000 + "ms）");
         MirrorHub.onFirstFrame(this);
+    }
+
+    /** A28 c：取走「中途接上了声音」（只返回一次 true）。 */
+    boolean takeAudioJoined() {
+        return audioJoined.getAndSet(false);
     }
 
     boolean firstFrameShown() {
@@ -473,6 +482,15 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                         break;
                     case Protocol.AUDIO_FORMAT:
                         audio.onFormat(m.kv());
+                        if (!audioFormatSeen) {
+                            audioFormatSeen = true;
+                            // A28 c：会话已经出过画面才收到第一份音频格式 = 中途接上了声音（电视提示 2 秒，T38）
+                            if (firstFrameShown()) {
+                                Log.i(TAG, "#" + id + " 会话中途接上了手机的声音");
+                                audioJoined.set(true);
+                                MirrorHub.notifyChanged();
+                            }
+                        }
                         break;
                     case Protocol.AUDIO_DATA:
                         audio.enqueue(m);

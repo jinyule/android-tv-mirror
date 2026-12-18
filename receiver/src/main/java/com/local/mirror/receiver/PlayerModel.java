@@ -46,44 +46,113 @@ final class PlayerModel {
     static final long PROMPT_BLOCKED_MS = 2000;
     /** 一句轻提示（允许 / 拒绝换手机后的反馈）显示时长。 */
     static final long NOTICE_MS = 2500;
+    /** A28 c：「已接上手机的声音」显示时长。 */
+    static final long AUDIO_JOINED_MS = 2000;
 
     static final String[] FIT_ORDER = {Protocol.FIT_CONTAIN, Protocol.FIT_COVER, Protocol.FIT_STRETCH};
+
+    /** 字幕条 / 说明条左侧的标记（§3.2.2）：实心琥珀 = 进行中 / 成功；空心 = 等手机确认；红 = 断流；灰 = 没换成 / 已拒绝 / 说明；图标 = 兼容播放。 */
+    enum Dot { AMBER, HOLLOW, RED, MUTE, INFO }
+
+    /** 字幕条里放的是哪一类提示（同一时刻字幕条只放一条，后来的顶掉先来的，§3.2.2）。 */
+    enum StripKind { KEY_HINT, MODE, FIT, FALLBACK, AUDIO, STALL, RECOVERED, ALLOWED, DENIED, RESTORING }
+
+    /** 一段带名字的文字：模板里的 {@code {phone}} 换成 {@link #name}。名字单独交给界面截断（IMPL-SPEC §4.5）。 */
+    static final class Named {
+        final String template;
+        final String name;
+
+        Named(String template, String name) {
+            this.template = template;
+            this.name = name == null ? "" : name;
+        }
+
+        static Named of(String text) {
+            return new Named(text, "");
+        }
+
+        String text() {
+            return TvText.fill(template, name);
+        }
+
+        @Override
+        public String toString() {
+            return text();
+        }
+    }
+
+    /** 字幕条 / 说明条的内容（§3.2.2）。 */
+    static final class Strip {
+        final StripKind kind;
+        final Dot dot;
+        /** 标题；「正在恢复画面…」只有一行副文，标题为 null（检视 TV-M1）。 */
+        final Named title;
+        /** 副文，可为 null。 */
+        final Named sub;
+        /** 模式分段（A9）：当前模式（实心）和等确认的目标（虚框，可为 null）；不显示分段时 segOn 为 null。 */
+        String segOn;
+        String segPending;
+        /** 按键提示条（A10 / A4）：标题下面一行按键说明（「切到 X」的 X 由界面按会话当前模式填）。 */
+        boolean keys;
+
+        Strip(StripKind kind, Dot dot, Named title, Named sub) {
+            this.kind = kind;
+            this.dot = dot;
+            this.title = title;
+            this.sub = sub;
+        }
+
+        String titleText() {
+            return title == null ? null : title.text();
+        }
+
+        String subText() {
+            return sub == null ? null : sub.text();
+        }
+    }
 
     /** 界面要画的全部内容。字段为 null / false 表示不显示。 */
     static final class Snapshot {
         Phase phase = Phase.NONE;
-        /** 首帧前过渡页（A11）。 */
-        String transitionTitle;
-        String transitionSlow;
-        /** 断线重连后还没首帧（A11）。 */
-        String restoringLine;
+        /** 首帧前过渡页（A11）：大字（带名字）和副文（马上就好 / 5 秒后换成还在等）。 */
+        Named transitionTitle;
+        String transitionSub;
+        boolean transitionLate;
         StatsLevel stats = StatsLevel.OFF;
-        /** 按键提示条（A10 / A4）。 */
-        String keyHint;
-        /** 断流 / 恢复（A12）。 */
-        String stallLine;
+        /** 左下字幕条；断流提示占着字幕条时，其他短提示放在说明条（§3.2.2 note）。 */
+        Strip strip;
+        Strip note;
+        /** 断线重连还没画面（检视 TV-M1）：说明条位，和「连接已恢复」可以同时在。 */
+        Strip restoring;
         boolean stalled;
-        /** 模式指示（A9）：文字 + 是否「等手机确认」态。 */
-        String modeLine;
-        boolean modePending;
-        /** 填充指示（A8）：文字 + 是否虚线（等确认）态。 */
-        String fitLine;
-        boolean fitPending;
-        /** 兼容播放提示（A13）。 */
-        String fallbackLine;
-        /** 轻提示。 */
-        String notice;
+        /** 填充面板（A8）：显示哪一项、是不是虚线（等手机确认）。 */
+        boolean fill;
+        String fillFit;
+        boolean fillPending;
         /** 结束卡（A14）。 */
-        String endTitle;
         String endReason;
         String endName;
         /** 换手机提示（A5 / A6 / A7）。 */
         boolean prompt;
         boolean promptCompact;
         String promptName;
+        /** 正在投的手机名（长条副文、已拒绝副文）。 */
+        String currentName;
+        /** 「已请求」后面的 m:ss。 */
         String promptElapsed;
-        String promptKeys;
-        String promptBlocked;
+        /** 长条倒计时线剩几格（8 秒，每秒一格；0 = 走完）。 */
+        int promptCountdown;
+        /** A5：提示在时按了别的键，显示「先处理换手机请求」。 */
+        boolean promptBlocked;
+
+        /** 字幕条标题（测试和日志用）。 */
+        String stripTitle() {
+            return strip == null ? null : strip.titleText();
+        }
+
+        String noteTitle() {
+            return note == null ? null : note.titleText();
+        }
     }
 
     private Phase phase = Phase.NONE;
@@ -111,11 +180,24 @@ final class PlayerModel {
     private long fitDeadline;
     private long fitUntil;
 
+    private String modeFrom;
+    private String fitFrom;
+    /** 填充确认不是遥控器请求的结果（手机端主动改的）。 */
+    private boolean fitFromPhone;
+
     private boolean fallbackHinted;
     private long fallbackUntil;
-    private String notice;
+    private long audioUntil;
+    /** A11：首帧前 10 秒没数据结束时，结束卡写「没有收到手机的画面」。 */
+    private boolean endNoPicture;
+    private StripKind noticeKind;
+    private String noticeName = "";
     private long noticeUntil;
     private long promptBlockedUntil;
+
+    /** 字幕条 / 说明条现在放的是哪一类（后来的顶掉先来的；断流时短提示进说明条）。 */
+    private StripKind stripSlot;
+    private StripKind noteSlot;
 
     private EndReason endReason;
     private String endName = "";
@@ -176,6 +258,10 @@ final class PlayerModel {
         clearIndicators();
         fallbackHinted = false;
         fallbackUntil = 0;
+        audioUntil = 0;
+        noticeUntil = 0;
+        stripSlot = reconnect ? StripKind.RECOVERED : null;
+        noteSlot = null;
         if (!takeover) stats = StatsLevel.OFF; // 换手机接管时档位保持（A3），其余从「关」开始
         if (reconnect) {
             // 断线重连不算新开始，不弹按键提示条（A10）
@@ -200,6 +286,20 @@ final class PlayerModel {
         if (keyHintShown) return;
         keyHintShown = true;
         keyHintUntil = now + KEY_HINT_MS;
+        post(StripKind.KEY_HINT);
+    }
+
+    /**
+     * 一条短提示要上字幕条（§3.2.2）：后来的顶掉先来的；断流提示占着字幕条时进说明条，不顶掉断流提示。
+     * 只决定显示在哪，各提示自己的计时不变。
+     */
+    private void post(StripKind k) {
+        if (stalled && k != StripKind.STALL && k != StripKind.RECOVERED) {
+            noteSlot = k;
+        } else {
+            stripSlot = k;
+            if (noteSlot == k) noteSlot = null; // 同一类提示不在两处重复
+        }
     }
 
     /**
@@ -212,6 +312,8 @@ final class PlayerModel {
             reset();
             return false;
         }
+        endNoPicture = phase == Phase.BEFORE_FIRST_FRAME && reason != null
+                && reason.kind == EndReason.Kind.TIMEOUT;
         reset();
         phase = Phase.END_CARD;
         endReason = reason;
@@ -229,8 +331,11 @@ final class PlayerModel {
         keyHintUntil = 0;
         clearIndicators();
         fallbackUntil = 0;
+        audioUntil = 0;
         noticeUntil = 0;
         promptBlockedUntil = 0;
+        stripSlot = null;
+        noteSlot = null;
     }
 
     private void clearIndicators() {
@@ -238,6 +343,7 @@ final class PlayerModel {
         modeTarget = null;
         fitState = Indicator.NONE;
         fitTarget = null;
+        fitFromPhone = false;
     }
 
     /** 播放页离开（结束卡期间 onStop 等）：结束卡作废。 */
@@ -250,6 +356,14 @@ final class PlayerModel {
         if (fallbackHinted || phase == Phase.NONE || phase == Phase.END_CARD) return;
         fallbackHinted = true;
         fallbackUntil = now + FALLBACK_HINT_MS;
+        post(StripKind.FALLBACK);
+    }
+
+    /** A28 c：会话中途接上了手机的声音，提示 2 秒（T38）。 */
+    void onAudioJoined(long now) {
+        if (phase == Phase.NONE || phase == Phase.END_CARD) return;
+        audioUntil = now + AUDIO_JOINED_MS;
+        post(StripKind.AUDIO);
     }
 
     /**
@@ -273,21 +387,28 @@ final class PlayerModel {
         }
         if (phase == Phase.PLAYING && sinceLastMessageMs >= 0) {
             if (sinceLastMessageMs >= STALL_AFTER_MS) {
-                stalled = true;
+                if (!stalled) {
+                    stalled = true;
+                    stripSlot = StripKind.STALL; // 断流提示顶掉字幕条上原来的提示
+                }
+                // N = 10 − 已断秒数，最小 1（IMPL-SPEC §6.11 tv_stall_sub）
                 long left = READ_TIMEOUT_MS - sinceLastMessageMs;
-                stallSecondsLeft = (int) Math.max(0, (left + 999) / 1000);
+                stallSecondsLeft = (int) Math.max(1, (left + 999) / 1000);
             } else if (stalled) {
                 stalled = false;
                 recoveredUntil = now + RECOVERED_MS;
+                post(StripKind.RECOVERED);
             }
         }
         if (modeState == Indicator.PENDING && now >= modeDeadline) {
             modeState = Indicator.FAILED;
             modeUntil = now + INDICATOR_MS;
+            post(StripKind.MODE);
         }
         if (fitState == Indicator.PENDING && now >= fitDeadline) {
             fitState = Indicator.FAILED;
             fitUntil = now + INDICATOR_MS;
+            post(StripKind.FIT);
         }
         return false;
     }
@@ -316,6 +437,7 @@ final class PlayerModel {
     void showKeyHint(long now) {
         keyHintShown = true;
         keyHintUntil = now + KEY_HINT_MS;
+        post(StripKind.KEY_HINT);
     }
 
     /**
@@ -326,10 +448,12 @@ final class PlayerModel {
     String requestMode(String currentMode, long now) {
         String from = modeState == Indicator.PENDING && modeTarget != null ? modeTarget : currentMode;
         String target = Protocol.MODE_QUALITY.equals(from) ? Protocol.MODE_LOW_LATENCY : Protocol.MODE_QUALITY;
+        modeFrom = currentMode;
         modeTarget = target;
         modeShown = target;
         modeState = Indicator.PENDING;
         modeDeadline = now + CONFIRM_TIMEOUT_MS;
+        post(StripKind.MODE);
         return target;
     }
 
@@ -339,6 +463,7 @@ final class PlayerModel {
         modeShown = mode;
         modeState = Indicator.CONFIRMED;
         modeUntil = now + INDICATOR_MS;
+        post(StripKind.MODE);
     }
 
     /** A9 c：断流时按确认 / 菜单，立即说明，不发请求。 */
@@ -346,16 +471,21 @@ final class PlayerModel {
         modeTarget = null;
         modeState = Indicator.BLOCKED;
         modeUntil = now + INDICATOR_MS;
+        post(StripKind.MODE);
     }
 
     /** A8：左右切填充。等确认期间再按，从目标项继续往下切。返回要发给手机的目标。 */
     String requestFit(boolean forward, String currentFit, long now) {
         String from = fitState == Indicator.PENDING && fitTarget != null ? fitTarget : currentFit;
         String target = nextFit(from, forward);
+        fitFrom = currentFit;
+        fitFromPhone = false;
         fitTarget = target;
         fitShown = target;
         fitState = Indicator.PENDING;
         fitDeadline = now + CONFIRM_TIMEOUT_MS;
+        // 填充面板出来时收起字幕条上的短提示（原型 fillKey；断流时根本走不到这里）
+        if (stripSlot != StripKind.STALL) stripSlot = null;
         return target;
     }
 
@@ -367,10 +497,14 @@ final class PlayerModel {
 
     /** 手机回了 VIEW：以手机确认的为准显示实线 2.5 秒（含手机主动修改）。 */
     void onFitConfirmed(String fit, long now) {
+        // 没有在等确认时收到的 VIEW 是手机端主动改的：换手机长条在时用字幕条代替面板（§6.11 tv_fill_from_phone）
+        fitFromPhone = fitState != Indicator.PENDING;
         fitTarget = null;
         fitShown = fit;
         fitState = Indicator.CONFIRMED;
         fitUntil = now + INDICATOR_MS;
+        // 换手机长条在时面板收起，结果用字幕条报（检视 TV-m1）；不在时字幕条这一类不显示，面板本身就是提示
+        post(StripKind.FIT);
     }
 
     /** A8 规格补充：断流时按左右，立即说明，不发请求。 */
@@ -378,6 +512,7 @@ final class PlayerModel {
         fitTarget = null;
         fitState = Indicator.BLOCKED;
         fitUntil = now + INDICATOR_MS;
+        post(StripKind.FIT);
     }
 
     /** A5：提示在时按了其他键（连按不叠加，只重新计时）。 */
@@ -385,9 +520,21 @@ final class PlayerModel {
         promptBlockedUntil = now + PROMPT_BLOCKED_MS;
     }
 
-    void notice(String text, long now) {
-        notice = text;
+    /** A5：允许了换手机，等那台连上（T20）。 */
+    void onTakeoverAllowed(String name, long now) {
+        notice(StripKind.ALLOWED, name, now);
+    }
+
+    /** A5：拒绝了换手机（T21）。 */
+    void onTakeoverDenied(String name, long now) {
+        notice(StripKind.DENIED, name, now);
+    }
+
+    private void notice(StripKind k, String name, long now) {
+        noticeKind = k;
+        noticeName = name == null ? "" : name;
         noticeUntil = now + NOTICE_MS;
+        post(k);
     }
 
     // ---------------- 状态 → 界面内容 ----------------
@@ -400,92 +547,154 @@ final class PlayerModel {
         Snapshot s = new Snapshot();
         s.phase = phase;
         if (phase == Phase.END_CARD) {
-            s.endTitle = "投屏已结束";
-            s.endReason = endReason == null ? EndReason.textOf(EndReason.Kind.PEER_OTHER) : endReason.text();
+            s.endReason = endNoPicture ? TvText.TV_REASON_NO_PICTURE
+                    : endReason == null ? EndReason.textOf(EndReason.Kind.PEER_OTHER) : endReason.text();
             s.endName = endName;
             return s;
         }
         if (phase == Phase.NONE) return s;
         s.stats = stats;
+        s.currentName = senderName;
         if (phase == Phase.BEFORE_FIRST_FRAME) {
-            // m6：手机没带名字时不写「另一台手机」
-            s.transitionTitle = senderName.isEmpty() ? "正在接收手机的画面…" : "正在接收「" + senderName + "」的画面…";
-            if (now - sessionStartMs >= FIRST_FRAME_SLOW_MS) s.transitionSlow = "还在等画面，手机可能正在准备";
-        } else if (reconnect && !firstFrame && !gaveUpFirstFrame && now - sessionStartMs >= RESTORING_HINT_DELAY_MS) {
-            s.restoringLine = "正在恢复画面…";
+            // m6：手机没带名字时写「手机」
+            s.transitionTitle = senderName.isEmpty() ? Named.of(TvText.TV_RECV_TITLE_NONAME)
+                    : new Named(TvText.TV_RECV_TITLE, senderName);
+            s.transitionLate = now - sessionStartMs >= FIRST_FRAME_SLOW_MS;
+            s.transitionSub = s.transitionLate ? TvText.TV_RECV_SUB_LATE : TvText.TV_RECV_SUB;
         }
-        if (now < keyHintUntil) s.keyHint = keyHintText();
-        if (stalled) {
-            s.stalled = true;
-            s.stallLine = "手机连接中断，正在等待恢复…还有 " + stallSecondsLeft + " 秒回到等待页";
-        } else if (now < recoveredUntil) {
-            s.stallLine = "连接已恢复";
+        boolean promptFull = prompt != null && prompt.visible
+                && nowUs - prompt.shownAtUs < PROMPT_COMPACT_MS * 1000L;
+        // 检视 TV-m1：换手机长条出现时立即收起按键提示条（填充面板见下），避免底部浮层叠得太高
+        if (promptFull) keyHintUntil = 0;
+        s.stalled = stalled;
+        s.strip = stalled ? strip(StripKind.STALL, now, promptFull)
+                : stripSlot == null ? null : strip(stripSlot, now, promptFull);
+        s.note = noteSlot == null ? null : strip(noteSlot, now, promptFull);
+        if (restoring(now)) {
+            s.restoring = new Strip(StripKind.RESTORING, Dot.MUTE, null, Named.of(TvText.TV_RESTORING));
         }
-        switch (modeState) {
-            case PENDING:
-                s.modeLine = "正在切换到 " + modeLabel(modeShown) + "…";
-                s.modePending = true;
-                break;
-            case CONFIRMED:
-                if (now < modeUntil) s.modeLine = "已切换到 " + modeLabel(modeShown);
-                break;
-            case FAILED:
-                if (now < modeUntil) s.modeLine = "手机没有回应，没换成";
-                break;
-            case BLOCKED:
-                if (now < modeUntil) s.modeLine = "手机连接中断，暂时不能切换模式";
-                break;
-            default:
-                break;
+        // 填充面板：长条在、断流时都收起（检视 TV-m1；等确认的计时照走，结果用字幕条报）
+        if (!promptFull && !stalled && (fitState == Indicator.PENDING
+                || (fitState == Indicator.CONFIRMED && now < fitUntil))) {
+            s.fill = true;
+            s.fillFit = fitShown;
+            s.fillPending = fitState == Indicator.PENDING;
         }
-        switch (fitState) {
-            case PENDING:
-                s.fitLine = fitLabel(fitShown) + "（等手机确认）";
-                s.fitPending = true;
-                break;
-            case CONFIRMED:
-                if (now < fitUntil) s.fitLine = fitLabel(fitShown);
-                break;
-            case FAILED:
-                if (now < fitUntil) s.fitLine = "手机没有回应，没换成";
-                break;
-            case BLOCKED:
-                if (now < fitUntil) s.fitLine = "手机连接中断，暂时不能切换画面填充";
-                break;
-            default:
-                break;
-        }
-        if (now < fallbackUntil) s.fallbackLine = "已换成兼容播放方式，画面最高 30 帧";
-        if (now < noticeUntil) s.notice = notice;
         if (prompt != null && prompt.visible) {
             s.prompt = true;
             s.promptName = prompt.name;
-            s.promptCompact = nowUs - prompt.shownAtUs >= PROMPT_COMPACT_MS * 1000L;
-            s.promptElapsed = "已请求 " + formatElapsed((nowUs - prompt.startUs) / 1000L);
-            s.promptKeys = "确认 = 换到「" + prompt.name + "」 · 返回 = 拒绝";
-            if (now < promptBlockedUntil) s.promptBlocked = "先处理换手机请求：确认 切换 / 返回 拒绝";
+            long shownMs = Math.max(0, (nowUs - prompt.shownAtUs) / 1000L);
+            s.promptCompact = !promptFull;
+            s.promptElapsed = formatElapsed((nowUs - prompt.startUs) / 1000L);
+            s.promptCountdown = (int) Math.max(0, PROMPT_COUNTDOWN_STEPS - shownMs / 1000L);
+            s.promptBlocked = now < promptBlockedUntil;
         }
         return s;
     }
 
-    /** A10 按键提示条。C6 真机结论：菜单键就是遥控器上的齿轮键（82）；没有信息键，不列（代码仍把信息键当上键）。 */
-    static String keyHintText() {
-        return "确认 / 菜单（齿轮） 切换模式 · 左右 画面填充 · 上 统计 · 下 按键提示 · 返回 断开";
+    /** 换手机长条倒计时 8 格，每秒收一格（IMPL-SPEC §2.6）。 */
+    static final int PROMPT_COUNTDOWN_STEPS = 8;
+
+    /** 字幕条 / 说明条里某一类提示现在该显示的内容；已经到时（或条件不再成立）返回 null。 */
+    private Strip strip(StripKind k, long now, boolean promptFull) {
+        switch (k) {
+            case KEY_HINT: {
+                if (now >= keyHintUntil) return null;
+                Named title = senderName.isEmpty() ? Named.of(TvText.TV_HINT_TITLE_NONAME)
+                        : new Named(TvText.TV_HINT_TITLE, senderName);
+                Strip st = new Strip(k, Dot.AMBER, title, null);
+                st.keys = true;
+                return st;
+            }
+            case MODE:
+                return modeStrip(now);
+            case FIT:
+                return fitStrip(now, promptFull);
+            case FALLBACK:
+                if (now >= fallbackUntil) return null;
+                return new Strip(k, Dot.INFO, Named.of(TvText.TV_COMPAT), Named.of(TvText.TV_COMPAT_SUB));
+            case AUDIO:
+                if (now >= audioUntil) return null;
+                return new Strip(k, Dot.AMBER, Named.of(TvText.TV_AUDIO_JOINED), null);
+            case STALL:
+                if (!stalled) return null;
+                return new Strip(k, Dot.RED, Named.of(TvText.TV_STALL),
+                        Named.of(TvText.format(TvText.TV_STALL_SUB, stallSecondsLeft)));
+            case RECOVERED:
+                if (now >= recoveredUntil) return null;
+                return new Strip(k, Dot.AMBER, Named.of(TvText.TV_RECOVERED), null);
+            case ALLOWED:
+                if (now >= noticeUntil || noticeKind != k) return null;
+                return new Strip(k, Dot.HOLLOW, new Named(TvText.TV_ALLOWED, noticeName), null);
+            case DENIED: {
+                if (now >= noticeUntil || noticeKind != k) return null;
+                Named sub = senderName.isEmpty() ? Named.of(TvText.TV_DENIED_SUB_NONAME)
+                        : new Named(TvText.format(TvText.TV_DENIED_SUB, "{phone}"), senderName);
+                return new Strip(k, Dot.MUTE, new Named(TvText.TV_DENIED, noticeName), sub);
+            }
+            default:
+                return null;
+        }
+    }
+
+    private Strip modeStrip(long now) {
+        Strip st;
+        switch (modeState) {
+            case PENDING:
+                st = new Strip(StripKind.MODE, Dot.HOLLOW,
+                        Named.of(TvText.format(TvText.TV_MODE_PENDING, TvText.modeName(modeShown))),
+                        Named.of(TvText.TV_MODE_PENDING_SUB));
+                st.segOn = modeFrom;
+                st.segPending = modeShown;
+                return st;
+            case CONFIRMED:
+                if (now >= modeUntil) return null;
+                st = new Strip(StripKind.MODE, Dot.AMBER,
+                        Named.of(TvText.format(TvText.TV_MODE_DONE, TvText.modeName(modeShown))),
+                        Named.of(TvText.modeDesc(modeShown)));
+                st.segOn = modeShown;
+                return st;
+            case FAILED:
+                if (now >= modeUntil) return null;
+                return new Strip(StripKind.MODE, Dot.MUTE, Named.of(TvText.TV_NO_RESPONSE),
+                        Named.of(TvText.format(TvText.TV_NO_RESPONSE_MODE, TvText.modeName(modeFrom))));
+            case BLOCKED:
+                if (now >= modeUntil) return null;
+                return new Strip(StripKind.MODE, Dot.MUTE, Named.of(TvText.TV_STALL_MODE), null);
+            default:
+                return null;
+        }
+    }
+
+    private Strip fitStrip(long now, boolean promptFull) {
+        if (now >= fitUntil) return null;
+        switch (fitState) {
+            case CONFIRMED:
+                // 换手机长条在时填充面板收起，用字幕条报结果（§6.11 tv_fill_from_phone；检视 TV-m1）；
+                // 手机端主动改的带副文「手机上改的」
+                if (!promptFull) return null;
+                return new Strip(StripKind.FIT, Dot.AMBER,
+                        Named.of(TvText.format(TvText.TV_FILL_FROM_PHONE, TvText.fitName(fitShown))),
+                        fitFromPhone ? Named.of(TvText.TV_FILL_FROM_PHONE_SUB) : null);
+            case FAILED:
+                return new Strip(StripKind.FIT, Dot.MUTE, Named.of(TvText.TV_NO_RESPONSE),
+                        Named.of(TvText.format(TvText.TV_NO_RESPONSE_FILL, TvText.fitName(fitFrom))));
+            case BLOCKED:
+                return new Strip(StripKind.FIT, Dot.MUTE, Named.of(TvText.TV_STALL_FILL), null);
+            default:
+                return null;
+        }
+    }
+
+    /** A11：断线重连成新会话、1 秒还没画面（15 秒兜底收起）。 */
+    private boolean restoring(long now) {
+        return phase == Phase.PLAYING && reconnect && !firstFrame && !gaveUpFirstFrame
+                && now - sessionStartMs >= RESTORING_HINT_DELAY_MS;
     }
 
     /** m:ss（负数按 0）。 */
     static String formatElapsed(long ms) {
         long sec = Math.max(0, ms) / 1000L;
         return String.format(Locale.US, "%d:%02d", sec / 60, sec % 60);
-    }
-
-    static String modeLabel(String mode) {
-        return Protocol.MODE_QUALITY.equals(mode) ? "高画质" : "低延迟";
-    }
-
-    static String fitLabel(String fit) {
-        if (Protocol.FIT_COVER.equals(fit)) return "放大铺满";
-        if (Protocol.FIT_STRETCH.equals(fit)) return "拉伸铺满";
-        return "完整显示";
     }
 }
