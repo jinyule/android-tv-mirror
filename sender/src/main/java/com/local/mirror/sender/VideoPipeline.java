@@ -42,7 +42,7 @@ final class VideoPipeline implements Runnable, VideoSource {
      * 主动请求同步帧实现：切模式不用重建编码器，也不会和编码器自己的 GOP 叠出多余的关键帧。
      */
     static final int I_FRAME_INTERVAL_S = 10;
-    /** 编码输出去向（会话把它转给当前连接）。在 sinkLock 内调用，实现不能阻塞。 */
+    /** 编码输出去向（会话把它转给当前连接）。在 SinkGate 的锁内调用，实现不能阻塞。 */
     interface Sink {
         void onVideoFormat(KeyValues kv);
 
@@ -56,10 +56,11 @@ final class VideoPipeline implements Runnable, VideoSource {
     private final Context context;
     private final MediaProjection projection;
     private final ErrorListener errorListener;
-    private final Object sinkLock = new Object();
-    private Sink sink;
-    private KeyValues cachedFormat;
-    private byte[] cachedConfig;
+    /** 输出去向 + 缓存的格式 / SPS/PPS（检视 m4）。 */
+    private final SinkGate gate = new SinkGate();
+    /** 能力限制（setLimits）的版本号，和最近一份已发出格式所用的版本号（检视 m4）。 */
+    private volatile int limitsGen;
+    private volatile int emittedLimitsGen;
 
     private volatile boolean stopped;
     private volatile boolean reconfigure;
@@ -146,13 +147,10 @@ final class VideoPipeline implements Runnable, VideoSource {
     /** 接上（或断开，传 null）输出去向；接上时先补发当前格式和 SPS/PPS，再请求同步帧。 */
     @Override
     public void attach(Sink s) {
-        synchronized (sinkLock) {
-            sink = s;
-            if (s != null) {
-                if (cachedFormat != null) s.onVideoFormat(cachedFormat.put("bitrate", pendingBitrate > 0 ? pendingBitrate : bitrate));
-                if (cachedConfig != null) s.onVideoData(cachedConfig, Protocol.FLAG_CODEC_CONFIG, 0);
-            }
-        }
+        // 检视 m4：编码器正等着重建（setLimits 刚按新电视的能力置了 reconfigure）→ 不补发旧参数的格式，
+        // 旧编码器剩下的输出也挡住，等重建后的新格式
+        boolean stale = reconfigure || limitsGen != emittedLimitsGen;
+        gate.attach(s, stale, pendingBitrate > 0 ? pendingBitrate : bitrate);
         if (s != null) requestKeyFrame();
     }
 
@@ -164,6 +162,7 @@ final class VideoPipeline implements Runnable, VideoSource {
         targetFps = f;
         boxLong = maxLong;
         boxShort = maxShort;
+        if (changed) limitsGen++;
         if (changed && thread != null) {
             Log.i(TAG, "电视端能力变化：" + f + "fps，" + maxLong + "x" + maxShort + "，重建编码器");
             reconfigure = true;
@@ -461,6 +460,7 @@ final class VideoPipeline implements Runnable, VideoSource {
                     pacerRef = p;
                 }
                 reconfigure = false;
+                int limitsAt = limitsGen;
                 int sw = srcWidth, sh = srcHeight;
                 // 源尺寸变了（旋转）：旧的裁剪区域不再适用，先用完整画面（节拍器那边也会重置检测）
                 float[] crop = autoCrop && sw == builtW && sh == builtH ? pacer.desiredCrop() : BlackBarDetector.FULL;
@@ -483,6 +483,7 @@ final class VideoPipeline implements Runnable, VideoSource {
                 bitrate = br;
                 encWidth = size[0];
                 encHeight = size[1];
+                emittedLimitsGen = limitsAt;
                 emitFormat(new KeyValues().put("codec", Protocol.CODEC_AVC).put("width", size[0])
                         .put("height", size[1]).put("fps", fpsNow).put("bitrate", br).put("rotation", rotationDeg));
                 pacer.setOutput(surface, size[0], size[1], fpsNow, lay.texCrop, vdW, vdH);
@@ -628,24 +629,15 @@ final class VideoPipeline implements Runnable, VideoSource {
     }
 
     private void emitFormat(KeyValues kv) {
-        synchronized (sinkLock) {
-            cachedFormat = kv;
-            cachedConfig = null;
-            if (sink != null) sink.onVideoFormat(kv);
-        }
+        gate.format(kv);
     }
 
     private void emitConfig(byte[] data) {
-        synchronized (sinkLock) {
-            cachedConfig = data;
-            if (sink != null) sink.onVideoData(data, Protocol.FLAG_CODEC_CONFIG, 0);
-        }
+        gate.config(data);
     }
 
     private void emitFrame(byte[] data, int flags, long ptsUs) {
-        synchronized (sinkLock) {
-            if (sink != null) sink.onVideoData(data, flags, ptsUs);
-        }
+        gate.frame(data, flags, ptsUs);
     }
 
     private static void sleep(long ms) {
