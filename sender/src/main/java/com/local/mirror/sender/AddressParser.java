@@ -1,0 +1,111 @@
+package com.local.mirror.sender;
+
+import com.local.mirror.proto.Protocol;
+
+/**
+ * A23 手填电视地址的解析与校验（纯函数，便于单测）：
+ * <ol>
+ *   <li>全角字符转半角（全角数字、字母、「。」「．」→「.」、「：」→「:」），去首尾空白；</li>
+ *   <li>只有一个冒号时按 host:port，端口必须是 1–65535 的整数；多个冒号 → 暂不支持 IPv6；</li>
+ *   <li>host 只由数字和点组成时必须正好 4 段、每段 0–255、不能有空段；带字母的当主机名放行。</li>
+ * </ol>
+ * 错误说明具体错在哪。
+ */
+final class AddressParser {
+    private AddressParser() {
+    }
+
+    static final class Result {
+        final String host;
+        final int port;
+        /** 不为 null 表示校验失败，给用户看的说明。 */
+        final String error;
+        /** 规范化后的文本（存为「上次手填」）。 */
+        final String normalized;
+
+        private Result(String host, int port, String error, String normalized) {
+            this.host = host;
+            this.port = port;
+            this.error = error;
+            this.normalized = normalized;
+        }
+
+        boolean ok() {
+            return error == null;
+        }
+
+        static Result error(String msg, String normalized) {
+            return new Result(null, 0, msg, normalized);
+        }
+    }
+
+    /** 全角转半角：U+FF01–U+FF5E → ASCII，全角空格 → 空格，「。」→「.」。 */
+    static String toHalfWidth(String s) {
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= '\uFF01' && c <= '\uFF5E') {
+                c = (char) (c - 0xFEE0);
+            } else if (c == '\u3000') {
+                c = ' ';
+            } else if (c == '\u3002' || c == '\uFF61') {
+                c = '.';
+            }
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    static Result parse(String input) {
+        String text = toHalfWidth(input == null ? "" : input).trim();
+        if (text.isEmpty()) return Result.error("请输入电视的地址，例如 192.168.1.11", text);
+        for (int i = 0; i < text.length(); i++) {
+            if (Character.isWhitespace(text.charAt(i))) return Result.error("地址中间不能有空格", text);
+        }
+        String host = text;
+        int port = Protocol.DEFAULT_PORT;
+        int first = text.indexOf(':');
+        if (first >= 0) {
+            if (text.indexOf(':', first + 1) >= 0) return Result.error("暂不支持 IPv6 地址", text);
+            host = text.substring(0, first);
+            String p = text.substring(first + 1);
+            port = parsePort(p);
+            if (port < 0) return Result.error("端口不对：要写 1–65535 之间的数字，例如 192.168.1.11:27183", text);
+        }
+        if (host.isEmpty()) return Result.error("冒号前面要写电视的地址", text);
+        if (isNumericHost(host)) {
+            String err = checkIpv4(host);
+            if (err != null) return Result.error(err, text);
+        }
+        return new Result(host, port, null, text);
+    }
+
+    private static int parsePort(String p) {
+        if (p.isEmpty() || p.length() > 5) return -1;
+        for (int i = 0; i < p.length(); i++) {
+            if (p.charAt(i) < '0' || p.charAt(i) > '9') return -1;
+        }
+        int v = Integer.parseInt(p);
+        return v >= 1 && v <= 65535 ? v : -1;
+    }
+
+    private static boolean isNumericHost(String h) {
+        for (int i = 0; i < h.length(); i++) {
+            char c = h.charAt(i);
+            if (c != '.' && (c < '0' || c > '9')) return false;
+        }
+        return true;
+    }
+
+    /** 纯数字和点的 host：必须是合法 IPv4，返回错误说明，合法时返回 null。 */
+    private static String checkIpv4(String h) {
+        String[] parts = h.split("\\.", -1);
+        if (parts.length != 4) return "IP 地址要正好 4 段（像 192.168.1.11），现在是 " + parts.length + " 段";
+        for (int i = 0; i < 4; i++) {
+            String p = parts[i];
+            if (p.isEmpty()) return "IP 地址第 " + (i + 1) + " 段是空的";
+            if (p.length() > 3 || Integer.parseInt(p) > 255) return "IP 地址第 " + (i + 1) + " 段超过 255";
+        }
+        return null;
+    }
+}
