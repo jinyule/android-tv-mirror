@@ -291,6 +291,7 @@ final class SessionUi {
             s.glow = Glow.CAST;
             s.castingSinceWallMs = st.castingSinceWallMs;
             s.meta = castingMeta(st.castingSinceWallMs, nowWallMs);
+            s.metaNum = true;
             boolean silent = st.audio != SessionStatus.Audio.ON;
             s.sub = Copy.f(silent ? Copy.P_SCREEN_CASTING_SUB_SILENT : Copy.P_SCREEN_CASTING_SUB, modeName(st.mode));
             s.chips.add(new Chip(st.resolution + "p", false));
@@ -638,10 +639,14 @@ final class SessionUi {
     }
 
     static SwitchCard switchCard(SessionStatus st) {
+        return switchCard(st, Copy::q);
+    }
+
+    static SwitchCard switchCard(SessionStatus st, java.util.function.Function<Target, String> name) {
         SessionStatus.Switching sw = st.switching;
         if (sw == null) return null;
-        String x = Copy.q(st.target);
-        String y = Copy.q(sw.to);
+        String x = name.apply(st.target);
+        String y = name.apply(sw.to);
         String eb = sw.phase == SessionStatus.Phase.WAIT_CONFIRM ? Copy.P_SW_EB_CONFIRM : Copy.P_SW_EB;
         String title;
         if (sw.phase == SessionStatus.Phase.WAIT_CONFIRM) {
@@ -790,8 +795,12 @@ final class SessionUi {
     }
 
     static Ask ask(SessionStatus st, Target to) {
-        String x = shortName(st.target);
-        String y = shortName(to);
+        return ask(st, to, SessionUi::shortName);
+    }
+
+    static Ask ask(SessionStatus st, Target to, java.util.function.Function<Target, String> titleName) {
+        String x = titleName.apply(st.target);
+        String y = titleName.apply(to);
         if (st.firstConnection()) {
             return new Ask(Copy.f(Copy.P_ASK_RETARGET_TITLE, y), Copy.f(Copy.P_ASK_RETARGET_BODY, Copy.q(st.target)),
                     Copy.P_ASK_OK_RETARGET);
@@ -845,11 +854,12 @@ final class SessionUi {
     static List<String[]> detailsRows(MirrorSession.Stats s, boolean compat) {
         List<String[]> rows = new ArrayList<>();
         if (s == null) return rows;
-        rows.add(new String[] {Copy.P_KV_PICTURE, s.size + " · " + s.fps + " 帧"});
-        rows.add(new String[] {Copy.P_KV_RATE, Copy.f("%.1f Mbps（目标 %.1f）", s.sendBps / 1e6, s.targetBps / 1e6)});
-        rows.add(new String[] {Copy.P_KV_RTT, s.rttMs + " ms"});
-        rows.add(new String[] {Copy.P_KV_QUEUE, s.queueMs + " ms" + (s.congested ? " · 拥塞" : "")});
-        rows.add(new String[] {Copy.P_KV_DROP, s.dropped + " 帧"});
+        rows.add(new String[] {Copy.P_KV_PICTURE, Copy.f(Copy.P_KV_PICTURE_V, s.size, s.fps)});
+        rows.add(new String[] {Copy.P_KV_RATE, Copy.f(Copy.P_KV_RATE_V, s.targetBps / 1e6, s.sendBps / 1e6)});
+        rows.add(new String[] {Copy.P_KV_RTT, Copy.f(Copy.P_KV_RTT_V, s.rttMs)});
+        rows.add(new String[] {Copy.P_KV_QUEUE,
+                Copy.f(Copy.P_KV_QUEUE_V, s.queueMs, s.congested ? Copy.P_KV_QUEUE_HIGH : Copy.P_KV_QUEUE_OK)});
+        rows.add(new String[] {Copy.P_KV_DROP, Copy.f(Copy.P_KV_DROP_V, s.dropped)});
         rows.add(new String[] {Copy.P_KV_TV, compat ? Copy.P_KV_TV_COMPAT : Copy.P_KV_TV_VO});
         return rows;
     }

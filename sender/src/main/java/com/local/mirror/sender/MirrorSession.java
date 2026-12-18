@@ -56,6 +56,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
 
         void saveFit(String fit);
 
+        default void saveMode(String mode) {}
+
         /** 写入「最近使用」（放到最前）；tvId 是 HELLO_ACK 里的 P6 标识，老电视为 null。 */
         void remember(Target t, String tvId);
 
@@ -677,6 +679,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         Log.i(TAG, (local ? "本端" : "电视端请求") + "切换模式: " + mode + " → " + newMode);
         Caps before = Caps.forMode(caps, mode, resolution);
         mode = newMode;
+        env.saveMode(newMode);
         VideoSource v = video;
         if (v != null) v.setKeyFrameInterval(keyFrameIntervalUs(newMode));
         Connection c = current;

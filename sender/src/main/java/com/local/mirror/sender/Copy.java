@@ -284,6 +284,13 @@ final class Copy {
     static final String P_KV_TV = "电视播放";
     static final String P_KV_TV_VO = "视频层";
     static final String P_KV_TV_COMPAT = "兼容播放（最高 30 帧）";
+    static final String P_KV_PICTURE_V = "%1$s · %2$d 帧";
+    static final String P_KV_RATE_V = "目标 %1$.1f · 实际 %2$.1f Mbps";
+    static final String P_KV_RTT_V = "%1$d ms";
+    static final String P_KV_QUEUE_V = "%1$d ms · %2$s";
+    static final String P_KV_QUEUE_OK = "正常";
+    static final String P_KV_QUEUE_HIGH = "偏高";
+    static final String P_KV_DROP_V = "%1$d";
     static final String P_SW_EB = "正在切换";
     static final String P_SW_EB_CONFIRM = "等对方电视确认";
     static final String P_SW_WAITED = "已等 %1$s · 最多 2:00";
@@ -354,6 +361,7 @@ final class Copy {
     static final String P_SETTINGS_DONE = "完成";
     static final String P_SETTINGS_CAPSULE = "状态栏胶囊";
     static final String P_SETTINGS_CAPSULE_SUB = "未开启 · 去开启";
+    static final String P_SETTINGS_UNAVAILABLE = "请在系统设置里开启";
     static final String P_HELP_LOCK = "锁屏会停止投屏";
     static final String P_HELP_LOCK_SUB = "手机一锁屏，系统就会停止屏幕共享，电视回到等待页。看的时候别锁屏；切到别的 App 不会断。";
     static final String P_HELP_NOTIF = "手机上的通知也会出现在电视上";

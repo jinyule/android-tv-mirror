@@ -43,10 +43,13 @@ final class MirrorSessionAndroid implements MirrorSession.Env {
 
     @Override
     public KeyValues helloBase() {
-        String name = Settings.Global.getString(context.getContentResolver(), Settings.Global.DEVICE_NAME);
-        if (name == null || name.isEmpty()) name = Build.MODEL;
-        return new KeyValues().put("proto", Protocol.VERSION).put("name", name).put("model", Build.MODEL)
+        return new KeyValues().put("proto", Protocol.VERSION).put("name", deviceName(context)).put("model", Build.MODEL)
                 .put("sdk", Build.VERSION.SDK_INT).put("id", DeviceHistory.deviceId(context));
+    }
+
+    static String deviceName(Context context) {
+        String name = Settings.Global.getString(context.getContentResolver(), Settings.Global.DEVICE_NAME);
+        return name == null || name.isEmpty() ? Build.MODEL : name;
     }
 
     @Override
@@ -67,6 +70,11 @@ final class MirrorSessionAndroid implements MirrorSession.Env {
     @Override
     public void saveFit(String fit) {
         DeviceHistory.saveFit(context, fit);
+    }
+
+    @Override
+    public void saveMode(String mode) {
+        DeviceHistory.saveMode(context, mode);
     }
 
     @Override

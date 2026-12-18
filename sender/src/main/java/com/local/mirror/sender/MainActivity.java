@@ -2,12 +2,13 @@ package com.local.mirror.sender;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
+import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
-import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
@@ -17,29 +18,29 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
-import android.text.InputType;
-import android.util.TypedValue;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.TextPaint;
+import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.ImageSpan;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowInsets;
-import android.view.inputmethod.EditorInfo;
-import android.widget.Button;
-import android.widget.CheckBox;
-import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import com.local.mirror.proto.Protocol;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 /**
- * 主界面（第 1 轮：行为接线，外观沿用旧版，第 2 轮按方案 2 影院暗场换肤）。所有状态文字来自 {@link SessionUi}。
+ * 主界面（方案 2 影院暗场）。所有状态文字来自 {@link SessionUi}。
  * <ul>
  *   <li>A19：点电视只选中，主按钮「开始投屏 · 电视名」；没手动选时默认选中上次用过的。</li>
  *   <li>A21：回前台自动搜（10 秒节流），「重新搜索」不节流；广播 + 单播历史地址。</li>
@@ -49,7 +50,7 @@ import java.util.List;
  *   <li>A28：没有声音时常驻「去开启」，授权后回到这里本次中途接上声音。</li>
  * </ul>
  *
- * <p>便于 adb 自动化（<b>只在 debug 构建里生效</b>，release 构建忽略这些 extra，见 {@link TestExtras}）：{@code am start -n com.local.mirror.sender/.MainActivity --es host 192.168.6.238
+ * <p>便于 adb 自动化（<b>只在 debug 构建里生效</b>，release 构建忽略这些 extra，见 {@link TestExtras}）：{@code am start -n com.local.mirror.sender/.MainActivity --es host 192.0.2.1
  * --es mode low_latency --ez autostart true}；投屏中再次带 {@code --es mode quality} 启动即切换模式，
  * 带 {@code --ez stop true} 即停止，带 {@code --es res 720|1080} 选清晰度，带 {@code --es fit contain|cover|stretch} 选画面填充，带 {@code --ez autocrop false|true}
  * 切换"自动裁掉黑边"（都和界面选项同步、持久保存）；投屏中带 {@code --es switch 地址} 切换到另一台电视（A20，不弹确认）。
@@ -86,31 +87,51 @@ public class MainActivity extends Activity {
     private long audioRequestAtMs;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private TextView statusView;
-    private LinearLayout resultBox;
-    private TextView resultText;
-    private Button resultAction;
-    private LinearLayout audioRow;
-    private RadioButton lowLatencyButton;
-    private RadioButton qualityButton;
-    private CheckBox autoCropBox;
-    private RadioButton fitContainButton;
-    private RadioButton fitCoverButton;
-    private RadioButton fitStretchButton;
-    private boolean updatingFit;
-    private RadioButton res1080Button;
-    private RadioButton res720Button;
-    private Button primaryButton;
-    private Button secondaryStopButton;
-    private TextView listTitle;
-    private Button discoverButton;
-    private TextView netHint;
-    private LinearLayout deviceList;
-    private boolean updatingMode;
-    /** A20.1：投屏中「换一台电视」是否展开。 */
+    private PhoneUi ui;
+    private LinearLayout body;
+    private ScreenCardView screen;
+    private LinearLayout cards;
+    private CardSlot resultSlot;
+    private CardSlot processSlot;
+    private CardSlot notificationSlot;
+    private LinearLayout switchSlot;
+    private final TextView[] switchMeta = new TextView[1];
+    private List<String> switchKey = Collections.emptyList();
+    private LinearLayout infoSlot;
+    private List<String> infoKey = Collections.emptyList();
+    private LinearLayout tvSection;
+    private LinearLayout modes;
+    private LinearLayout settingsSlot;
+    private String settingsSummary;
+    private LinearLayout detailsSlot;
+    private TextView detailSummary;
+    private FrameLayout detailIndicator;
+    private View detailTable;
+    private TextView[] detailValues;
+    private LinearLayout pageTip;
+    private TextView dockPre;
+    private TextView primary;
+    private SessionUi.DockVariant renderedDock;
+    private List<Object> dockKey;
+    private String primaryIcon;
+    private FrameLayout snackSlot;
+    private final Runnable hideSnack = this::hideSnack;
+    private String renderedMode;
+    private boolean renderedCasting;
+    private boolean wasRunning;
     private boolean expanded;
-    private String renderedListKey;
+    private boolean detailsExpanded;
+    private List<Object> renderedListKey;
     private EndReason seenEnd;
+
+    private Panel openPanel;
+    private Dialog sheet;
+    private PhonePanels.Address address;
+    private PhonePanels.Picture picture;
+    private Dialog confirmation;
+    private Target switchTarget;
+    private TextPaint dialogNamePaint;
+    private TextPaint switchNamePaint;
 
     /** 等待授权的目标。授权对话框期间本 Activity 可能被系统回收重建，所以要存进 onSaveInstanceState。 */
     private static final String STATE_PENDING_HOST = "pendingHost";
@@ -123,8 +144,10 @@ public class MainActivity extends Activity {
     private final Runnable refresher = new Runnable() {
         @Override
         public void run() {
-            // 检视 m11：「没有连接网络」时网络回来了（快捷面板开 Wi-Fi 不触发 onResume）→ 自动搜一次
-            if (noNetwork && !discovering && DeviceDiscovery.hasNetwork(MainActivity.this)) discover();
+            // 快捷面板切换网络不一定触发 onResume；恢复时立即搜索。
+            boolean online = DeviceDiscovery.hasNetwork(MainActivity.this);
+            if (noNetwork && online && !discovering) discover();
+            else noNetwork = !online;
             refreshStatus();
             handler.postDelayed(this, 500);
         }
@@ -135,16 +158,34 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         FileLog.init(this);
         seenEnd = MirrorService.lastEnd();
+        ui = new PhoneUi(this, PhoneColors.of(this));
+        dialogNamePaint = ui.text("", PhoneType.DIALOG_TITLE, ui.c.text1).getPaint();
+        switchNamePaint = ui.text("", PhoneType.SW_SUB, ui.c.text1).getPaint();
         buildUi();
-        if (savedInstanceState != null) {
+        if (savedInstanceState == null) {
+            handleIntent(getIntent());
+        } else {
             pendingHost = savedInstanceState.getString(STATE_PENDING_HOST);
             pendingPort = savedInstanceState.getInt(STATE_PENDING_PORT);
             pendingName = savedInstanceState.getString(STATE_PENDING_NAME);
-        } else {
-            // 重建时不再处理启动 Intent：系统保留的是原始 Intent（removeExtra 只改了内存里的副本），
-            // 否则 autostart 会在授权对话框还没回来时再发起一次授权
-            handleIntent(getIntent());
+            expanded = savedInstanceState.getBoolean("tvExpanded");
+            detailsExpanded = savedInstanceState.getBoolean("detailsExpanded");
+            refreshStatus();
+            String panel = savedInstanceState.getString("panel", "");
+            if (Panel.ADDRESS.name().equals(panel)) {
+                showAddressPanel(savedInstanceState.getString("address"), savedInstanceState.getInt("addressStart", -1),
+                        savedInstanceState.getInt("addressEnd", -1), savedInstanceState.getBoolean("addressError"));
+            } else if (Panel.PICTURE.name().equals(panel)) {
+                showPictureSettings();
+            } else if (Panel.HELP.name().equals(panel)) {
+                showHelp();
+            }
+            String host = savedInstanceState.getString("switchHost");
+            if (host != null && isRunning()) {
+                confirmSwitch(Target.of(savedInstanceState.getString("switchName"), host, savedInstanceState.getInt("switchPort")));
+            }
         }
+        refreshStatus();
     }
 
     @Override
@@ -153,6 +194,30 @@ public class MainActivity extends Activity {
         out.putString(STATE_PENDING_HOST, pendingHost);
         out.putInt(STATE_PENDING_PORT, pendingPort);
         out.putString(STATE_PENDING_NAME, pendingName);
+        out.putBoolean("tvExpanded", expanded);
+        out.putBoolean("detailsExpanded", detailsExpanded);
+        if (sheet != null && sheet.isShowing()) {
+            out.putString("panel", openPanel.name());
+            if (address != null) {
+                out.putString("address", address.field.getText().toString());
+                out.putInt("addressStart", address.field.getSelectionStart());
+                out.putInt("addressEnd", address.field.getSelectionEnd());
+                out.putBoolean("addressError", address.hasError());
+            }
+        }
+        if (confirmation != null && confirmation.isShowing() && switchTarget != null) {
+            out.putString("switchHost", switchTarget.host);
+            out.putInt("switchPort", switchTarget.port);
+            out.putString("switchName", switchTarget.name);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacks(hideSnack);
+        if (sheet != null) sheet.dismiss();
+        if (confirmation != null) confirmation.dismiss();
+        super.onDestroy();
     }
 
     @Override
@@ -179,221 +244,154 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(refresher);
     }
 
-    // ---------------- 界面 ----------------
-
-    private int dp(int v) {
-        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
-    }
-
-    private TextView label(String text, int sizeSp, boolean bold) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(sizeSp);
-        if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setPadding(0, dp(12), 0, dp(4));
-        return tv;
-    }
+    // ---------------- 首页 ----------------
 
     private void buildUi() {
+        Overlays.edgeToEdge(getWindow(), ui.c);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(ui.c.bg);
+        LinearLayout page = ui.vbox();
+        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
+
+        LinearLayout top = ui.hbox();
+        top.setMinimumHeight(ui.dp(56));
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(ui.c.night ? R.drawable.ic_mark : R.drawable.ic_mark_light);
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        top.addView(mark, PhoneUi.lp(ui.dp(24), ui.dp(24)));
+        TextView brand = ui.text(Copy.P_APP_NAME, PhoneType.BRAND, ui.c.text1);
+        LinearLayout.LayoutParams brandBounds = PhoneUi.weight1();
+        brandBounds.leftMargin = ui.dp(10);
+        top.addView(brand, brandBounds);
+        FrameLayout help = new FrameLayout(this);
+        help.setContentDescription(Copy.P_HELP);
+        help.addView(ui.icon("help", 22, ui.c.text2),
+                new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
+        ui.clickable(help, ui.rect(0, 24), 24, v -> showHelp());
+        top.addView(help, PhoneUi.lp(ui.dp(48), ui.dp(48)));
+        page.addView(top, PhoneUi.fillW());
+
         ScrollView scroll = new ScrollView(this);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        root.setPadding(pad, pad, pad, pad);
-        scroll.addView(root);
-        // Android 15+ 强制全面屏（edge-to-edge），要自己让开状态栏/导航栏/输入法。这些 API 从 Android 11（API 30）才有；
-        // minSdk 是 29，Android 10 上窗口本来就不是全面屏，不需要也不能调用（否则 NoSuchMethodError 崩溃，lint NewApi）
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            scroll.setOnApplyWindowInsetsListener((v, insets) -> {
-                Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-                return WindowInsets.CONSUMED;
-            });
-        }
+        scroll.setEdgeEffectColor(ui.c.amber);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setClipToPadding(false);
+        body = ui.vbox();
+        body.setClipChildren(false);
+        scroll.addView(body);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        root.addView(label("镜投：把手机画面投到电视", 20, true));
+        screen = new ScreenCardView(this, ui);
+        body.addView(screen, ui.topMargin(PhoneUi.fillW(), 8));
+        cards = ui.vbox();
+        body.addView(cards);
+        resultSlot = new CardSlot();
+        processSlot = new CardSlot();
+        switchSlot = ui.vbox();
+        infoSlot = ui.vbox();
+        notificationSlot = new CardSlot();
+        cards.addView(resultSlot.view);
+        cards.addView(processSlot.view);
+        cards.addView(switchSlot);
+        cards.addView(infoSlot);
+        cards.addView(notificationSlot.view);
 
-        statusView = new TextView(this);
-        statusView.setTypeface(Typeface.MONOSPACE);
-        statusView.setTextSize(13);
-        statusView.setPadding(dp(8), dp(8), dp(8), dp(8));
-        statusView.setBackgroundColor(0x11000000);
-        root.addView(statusView);
+        tvSection = ui.vbox();
+        body.addView(tvSection, PhoneUi.fillW());
 
-        // A25–A27 结果卡
-        resultBox = new LinearLayout(this);
-        resultBox.setOrientation(LinearLayout.VERTICAL);
-        resultBox.setPadding(dp(8), dp(8), dp(8), dp(8));
-        resultBox.setBackgroundColor(0x22FF8800);
-        resultText = new TextView(this);
-        resultBox.addView(resultText);
-        LinearLayout resultButtons = new LinearLayout(this);
-        resultButtons.setOrientation(LinearLayout.HORIZONTAL);
-        resultAction = new Button(this);
-        resultAction.setAllCaps(false);
-        resultAction.setOnClickListener(v -> onResultAction());
-        resultButtons.addView(resultAction);
-        Button resultClose = new Button(this);
-        resultClose.setText("知道了");
-        resultClose.setOnClickListener(v -> {
-            MirrorService.dismissLastEnd();
-            refreshStatus();
+        // WP-V 将在电视列表和模式之间接入；本轮隐藏入口。
+        View castMethod = ui.row(ui.iconBox("phone", false, false), Copy.P_CAST_METHOD,
+                Copy.P_CAST_METHOD_SUB, null, false, null);
+        castMethod.setVisibility(View.GONE);
+        body.addView(castMethod);
+
+        modes = ui.vbox();
+        body.addView(modes, ui.topMargin(PhoneUi.fillW(), 14));
+        settingsSlot = ui.group();
+        body.addView(settingsSlot, ui.topMargin(PhoneUi.fillW(), 12));
+
+        detailsSlot = ui.group();
+        body.addView(detailsSlot, ui.topMargin(PhoneUi.fillW(), 12));
+        pageTip = ui.vbox();
+        body.addView(pageTip, ui.topMargin(PhoneUi.fillW(), 14));
+
+        LinearLayout dock = ui.vbox();
+        dock.setClipChildren(false);
+        dockPre = ui.text("", PhoneType.DOCK_PRE, ui.c.text3);
+        dockPre.setGravity(Gravity.CENTER);
+        dockPre.setMinHeight(ui.dp(18));
+        dock.addView(dockPre, PhoneUi.fillW());
+        primary = ui.text("", PhoneType.CTA, ui.c.ink);
+        primary.setGravity(Gravity.CENTER);
+        primary.setMinHeight(ui.dp(56));
+        primary.setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(6));
+        primary.setCompoundDrawablePadding(ui.dp(10));
+        PhoneUi.pressScale(primary);
+        dock.addView(primary, ui.topMargin(PhoneUi.fillW(), 8));
+        root.addView(dock, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        snackSlot = new FrameLayout(this);
+        root.addView(snackSlot, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+
+        root.setOnApplyWindowInsetsListener((v, in) -> {
+            Insets b = Overlays.bars(in, false);
+            page.setPadding(b.left + ui.dp(20), b.top, b.right + ui.dp(20), 0);
+            dock.setPadding(b.left + ui.dp(20), ui.dp(26), b.right + ui.dp(20), ui.dp(26) + b.bottom);
+            snackSlot.setPadding(b.left + ui.dp(20), 0, b.right + ui.dp(20), 0);
+            return Overlays.consumed(in);
         });
-        resultButtons.addView(resultClose);
-        resultBox.addView(resultButtons);
-        resultBox.setVisibility(View.GONE);
-        root.addView(resultBox);
-
-        // A28 b：没有声音 · 去开启
-        audioRow = new LinearLayout(this);
-        audioRow.setOrientation(LinearLayout.HORIZONTAL);
-        audioRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView audioText = new TextView(this);
-        audioText.setText("没有声音（没有录音权限）");
-        audioRow.addView(audioText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        Button audioFix = new Button(this);
-        audioFix.setText("去开启");
-        audioFix.setOnClickListener(v -> fixAudioPermission());
-        audioRow.addView(audioFix);
-        audioRow.setVisibility(View.GONE);
-        root.addView(audioRow);
-
-        primaryButton = new Button(this);
-        primaryButton.setAllCaps(false);
-        primaryButton.setOnClickListener(v -> onPrimary());
-        root.addView(primaryButton);
-        secondaryStopButton = new Button(this);
-        secondaryStopButton.setText("停止投屏");
-        secondaryStopButton.setOnClickListener(v -> MirrorService.stop(this));
-        secondaryStopButton.setVisibility(View.GONE);
-        root.addView(secondaryStopButton);
-
-        root.addView(label("模式", 16, true));
-        RadioGroup modeGroup = new RadioGroup(this);
-        modeGroup.setOrientation(RadioGroup.HORIZONTAL);
-        lowLatencyButton = radio("低延迟（演示/游戏）");
-        qualityButton = radio("高画质（看剧）");
-        modeGroup.addView(lowLatencyButton);
-        modeGroup.addView(qualityButton);
-        String mode = DeviceHistory.loadMode(this, Protocol.MODE_LOW_LATENCY);
-        (Protocol.MODE_QUALITY.equals(mode) ? qualityButton : lowLatencyButton).setChecked(true);
-        modeGroup.setOnCheckedChangeListener((g, id) -> {
-            if (updatingMode) return;
-            String m = selectedMode();
-            DeviceHistory.saveMode(this, m);
-            MirrorService.setMode(m);
-        });
-        root.addView(modeGroup);
-
-        root.addView(label("清晰度", 16, true));
-        RadioGroup resGroup = new RadioGroup(this);
-        resGroup.setOrientation(RadioGroup.HORIZONTAL);
-        res1080Button = radio("1080p");
-        res720Button = radio("720p（更省电，手机更凉）");
-        resGroup.addView(res1080Button);
-        resGroup.addView(res720Button);
-        (DeviceHistory.loadResolution(this) == 720 ? res720Button : res1080Button).setChecked(true);
-        resGroup.setOnCheckedChangeListener((g, id) -> {
-            int res = res720Button.isChecked() ? 720 : 1080;
-            DeviceHistory.saveResolution(this, res);
-            MirrorService.setResolution(res);
-        });
-        root.addView(resGroup);
-
-        root.addView(label("画面填充（横屏内容不是 16:9 时）", 16, true));
-        RadioGroup fitGroup = new RadioGroup(this);
-        fitGroup.setOrientation(RadioGroup.HORIZONTAL);
-        fitContainButton = radio("完整显示");
-        fitCoverButton = radio("放大铺满");
-        fitStretchButton = radio("拉伸铺满");
-        fitGroup.addView(fitContainButton);
-        fitGroup.addView(fitCoverButton);
-        fitGroup.addView(fitStretchButton);
-        fitButton(DeviceHistory.loadFit(this)).setChecked(true);
-        fitGroup.setOnCheckedChangeListener((g, id) -> {
-            if (updatingFit) return;
-            String f = selectedFit();
-            DeviceHistory.saveFit(this, f);
-            MirrorService.setFit(f);
-        });
-        root.addView(fitGroup);
-
-        autoCropBox = new CheckBox(this);
-        autoCropBox.setText("自动裁掉黑边（横屏看视频时让画面铺满电视）");
-        autoCropBox.setChecked(DeviceHistory.loadAutoCrop(this));
-        autoCropBox.setOnCheckedChangeListener((b, on) -> {
-            DeviceHistory.saveAutoCrop(this, on);
-            MirrorService.setAutoCrop(on);
-        });
-        root.addView(autoCropBox);
-
-        LinearLayout listRow = new LinearLayout(this);
-        listRow.setOrientation(LinearLayout.HORIZONTAL);
-        listRow.setGravity(Gravity.CENTER_VERTICAL);
-        listTitle = label("电视", 16, true);
-        listTitle.setOnClickListener(v -> {
-            if (isRunning()) {
-                expanded = !expanded;
-                renderedListKey = null;
-                refreshStatus();
+        dock.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int measured = b - t;
+            if (measured > 0 && measured != ob - ot) {
+                GradientDrawable gradient = new GradientDrawable();
+                gradient.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+                gradient.setColors(new int[] {PhoneColors.withAlpha(ui.c.bg, 0), ui.c.bg, ui.c.bg},
+                        new float[] {0f, Math.min(1f, ui.dp(26) / (float) measured), 1f});
+                dock.setBackground(gradient);
+            }
+            int space = measured + ui.dp(16);
+            if (scroll.getPaddingBottom() != space) scroll.setPadding(0, 0, 0, space);
+            FrameLayout.LayoutParams bounds = (FrameLayout.LayoutParams) snackSlot.getLayoutParams();
+            int aboveButton = dock.getPaddingBottom() + primary.getHeight() + ui.dp(30);
+            if (bounds.bottomMargin != aboveButton) {
+                bounds.bottomMargin = aboveButton;
+                snackSlot.setLayoutParams(bounds);
             }
         });
-        listRow.addView(listTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        discoverButton = new Button(this);
-        discoverButton.setOnClickListener(v -> discover());
-        listRow.addView(discoverButton);
-        root.addView(listRow);
-        netHint = new TextView(this);
-        netHint.setText("没有连接网络");
-        netHint.setVisibility(View.GONE);
-        root.addView(netHint);
-        deviceList = new LinearLayout(this);
-        deviceList.setOrientation(LinearLayout.VERTICAL);
-        root.addView(deviceList);
-
-        Button manual = new Button(this);
-        manual.setAllCaps(false);
-        manual.setText("找不到？输入电视地址");
-        manual.setOnClickListener(v -> showAddressPanel());
-        root.addView(manual);
-
-        TextView tip = new TextView(this);
-        tip.setText("提示：锁屏会停止投屏。受保护的画面（如部分视频 App）投出去是黑屏，禁止被录音的应用没有声音。");
-        tip.setTextSize(12);
-        tip.setPadding(0, dp(16), 0, 0);
-        root.addView(tip);
-
-        setContentView(scroll);
-    }
-
-    private RadioButton radio(String text) {
-        RadioButton b = new RadioButton(this);
-        b.setText(text);
-        b.setId(View.generateViewId());
-        return b;
-    }
-
-    private RadioButton fitButton(String fit) {
-        if (Protocol.FIT_COVER.equals(fit)) return fitCoverButton;
-        if (Protocol.FIT_STRETCH.equals(fit)) return fitStretchButton;
-        return fitContainButton;
-    }
-
-    private String selectedFit() {
-        if (fitCoverButton.isChecked()) return Protocol.FIT_COVER;
-        if (fitStretchButton.isChecked()) return Protocol.FIT_STRETCH;
-        return Protocol.FIT_CONTAIN;
+        setContentView(root);
     }
 
     private String selectedMode() {
-        return qualityButton.isChecked() ? Protocol.MODE_QUALITY : Protocol.MODE_LOW_LATENCY;
+        return DeviceHistory.loadMode(this, Protocol.MODE_LOW_LATENCY);
+    }
+
+    private void chooseMode(String mode) {
+        DeviceHistory.saveMode(this, mode);
+        MirrorService.setMode(mode);
+        refreshStatus();
+    }
+
+    private void chooseFit(String fit) {
+        DeviceHistory.saveFit(this, fit);
+        MirrorService.setFit(fit);
+        refreshStatus();
+    }
+
+    private void chooseResolution(int resolution) {
+        DeviceHistory.saveResolution(this, resolution);
+        MirrorService.setResolution(resolution);
+        refreshStatus();
+    }
+
+    private void chooseCrop(boolean on) {
+        DeviceHistory.saveAutoCrop(this, on);
+        MirrorService.setAutoCrop(on);
+        refreshStatus();
     }
 
     private static SessionStatus runningStatus() {
-        MirrorSession s = MirrorService.session();
-        if (s == null) return null;
-        SessionStatus st = s.status();
-        return st.running() ? st : null;
+        MirrorSession session = MirrorService.session();
+        if (session == null) return null;
+        SessionStatus status = session.status();
+        return status.running() ? status : null;
     }
 
     private static boolean isRunning() {
@@ -424,70 +422,96 @@ public class MainActivity extends Activity {
         return tvId != null && tvId.equals(cur);
     }
 
-    private String presence(TvList.Item it) {
-        if (it.found) return "";
-        if (discovering && !searchedOnce) return "  · 正在找…";
-        if (!searchedOnce) return "";
-        return "  · 没找到，可能没开机或不在同一网络";
+    private void renderList(List<TvList.Item> list, TvList.Item selected, SessionStatus status) {
+        if (status != null) {
+            boolean hasCurrent = list.stream().anyMatch(item -> isCurrentTv(item.target, item.tvId, status));
+            if (!hasCurrent) list.add(0, new TvList.Item(status.target, null, false, false));
+            if (status.switching != null && !TvList.contains(list, status.switching.to.key())) {
+                list.add(new TvList.Item(status.switching.to, null, false, false));
+            }
+        }
+        List<Object> key = new ArrayList<>();
+        key.addAll(Arrays.asList(status != null, expanded, discovering, searchedOnce, noNetwork,
+                selected == null ? null : selected.key()));
+        for (TvList.Item item : list) {
+            key.addAll(Arrays.asList(item.key(), item.target.name, item.found, item.inHistory,
+                    status == null ? null : rowRole(item, status)));
+        }
+        if (status != null) key.add(SessionUi.currentTag(status));
+        if (key.equals(renderedListKey)) return;
+        renderedListKey = key;
+        tvSection.setLayoutParams(ui.topMargin(PhoneUi.fillW(), status != null && !expanded ? 14 : 0));
+        tvSection.removeAllViews();
+        LinearLayout group = ui.group();
+        if (status != null) {
+            String sub = expanded ? Copy.P_SWITCH_ROW_OPEN : Copy.f(Copy.P_SWITCH_ROW_SUB, list.size());
+            View toggle = ui.row(ui.iconBox("cast", false, false), Copy.P_SWITCH_ROW, sub,
+                    ui.chevron(expanded), false, v -> {
+                        expanded = !expanded;
+                        refreshStatus();
+                    });
+            group.addView(toggle);
+            if (!expanded) {
+                tvSection.addView(group);
+                return;
+            }
+        }
+        TextView search = ui.link(discovering ? Copy.P_SEARCHING : Copy.P_SEARCH, "refresh", !discovering && !noNetwork,
+                discovering, v -> discover());
+        tvSection.addView(ui.sectionHeader(Copy.P_SECTION_TV, search));
+        if (list.isEmpty() || noNetwork) {
+            String message = noNetwork ? Copy.P_LIST_NONET : discovering ? Copy.P_LIST_SEARCHING : Copy.P_LIST_EMPTY;
+            tvSection.addView(ui.empty(message));
+        }
+        addTvRows(group, list, selected, status);
+        group.addView(ui.row(ui.iconBox("plus", false, true), Copy.P_MANUAL_ROW, Copy.P_MANUAL_ROW_SUB,
+                ui.chevron(false), true, v -> showAddressPanel(null, -1, -1, false)));
+        tvSection.addView(group);
     }
 
-    private void renderList(SessionStatus st) {
-        List<TvList.Item> list = items();
-        TvList.Item sel = st == null ? selected(list) : null;
-        StringBuilder key = new StringBuilder();
-        key.append(st == null ? "idle" : "run:" + st.target.key() + ":" + (st.switching != null ? st.switching.to.key() + st.onlyCandidateLeft() : ""))
-                .append(expanded).append(discovering).append(searchedOnce).append(sel == null ? "" : sel.key());
-        for (TvList.Item it : list) key.append('|').append(it.key()).append(it.target.name).append(it.found);
-        String k = key.toString();
-        if (k.equals(renderedListKey)) return;
-        renderedListKey = k;
-        deviceList.removeAllViews();
-        if (st != null) {
-            // A20.1：投屏中列表收起成一行「换一台电视」，点开展开
-            listTitle.setText(expanded ? "换一台电视（收起）" : "换一台电视（点开）");
-            if (!expanded) return;
-        } else {
-            listTitle.setText("电视");
-        }
-        if (list.isEmpty()) {
-            TextView tv = new TextView(this);
-            tv.setText(discovering ? "正在找…" : "（没有找到电视，可以输入电视地址）");
-            deviceList.addView(tv);
-            return;
-        }
-        for (TvList.Item it : list) {
-            Button b = new Button(this);
-            b.setAllCaps(false);
-            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            String addr = it.target.nameIsAddress() ? "" : "  " + it.target.address();
-            String text = it.target.name + addr + presence(it);
-            if (st != null) {
-                boolean isCurrent = isCurrentTv(it.target, it.tvId, st);
-                boolean isCandidate = st.switching != null && it.target.sameAddress(st.switching.to);
-                if (isCurrent && st.onlyCandidateLeft()) {
-                    // 检视 m7：只剩候选时旧电视已经断开，不再标「正在投」
-                    text = "○ " + text + "  · 已断开";
-                    b.setEnabled(false);
-                } else if (isCurrent) {
-                    text = "● " + text + "  · 正在投";
-                    b.setEnabled(false);
-                } else if (isCandidate) {
-                    text = "→ " + text + "  · 正在切换";
-                    b.setEnabled(false);
-                } else {
-                    b.setOnClickListener(v -> confirmSwitch(it.target));
-                }
-            } else {
-                if (sel != null && sel.key().equals(it.key())) text = "● " + text + "  · 已选中";
-                b.setOnClickListener(v -> {
-                    // A19：点电视只选中，不直接开始
-                    manualItem = it;
-                    renderedListKey = null;
+    private SessionUi.RowRole rowRole(TvList.Item item, SessionStatus status) {
+        return SessionUi.rowRole(isCurrentTv(item.target, item.tvId, status),
+                status.switching != null && status.switching.to.sameAddress(item.target), status);
+    }
+
+    private void addTvRows(LinearLayout group, List<TvList.Item> list, TvList.Item selected, SessionStatus status) {
+        for (TvList.Item item : list) {
+            boolean checked = selected != null && selected.key().equals(item.key());
+            View right;
+            View.OnClickListener onClick;
+            if (status == null) {
+                right = ui.radio(checked);
+                onClick = v -> {
+                    manualItem = item;
                     refreshStatus();
-                });
+                };
+            } else {
+                switch (rowRole(item, status)) {
+                    case CURRENT:
+                        right = ui.tag(SessionUi.currentTag(status));
+                        onClick = null;
+                        break;
+                    case CANDIDATE:
+                        right = ui.tag(Copy.P_TAG_SWITCHING);
+                        onClick = null;
+                        break;
+                    case CURRENT_GONE:
+                        right = ui.tag(Copy.P_TAG_GONE);
+                        onClick = v -> confirmSwitch(item.target);
+                        break;
+                    default:
+                        right = ui.chevron(false);
+                        onClick = v -> confirmSwitch(item.target);
+                        break;
+                }
             }
-            b.setText(text);
-            deviceList.addView(b);
+            SessionUi.RowMeta meta = SessionUi.rowMeta(item, discovering, searchedOnce);
+            String suffix = meta.text == null ? null : " · " + meta.text;
+            CharSequence sub = PhoneUi.numSpan(null, item.target.address(), suffix,
+                    meta.online ? ui.c.amberText : ui.c.text2);
+            LinearLayout row = ui.row(ui.iconBox("tv", checked, false), item.target.name, sub, right, false, onClick);
+            row.setSelected(checked);
+            group.addView(row);
         }
     }
 
@@ -530,177 +554,413 @@ public class MainActivity extends Activity {
     // ---------------- 状态刷新 ----------------
 
     private void refreshStatus() {
-        MirrorSession s = MirrorService.session();
-        SessionStatus st = runningStatus();
-        showNotices(s);
-        if (st != null) {
-            String stats = s.statsText();
-            SessionUi.Screen scr = SessionUi.sessionScreen(st, System.currentTimeMillis());
-            statusView.setText(scr.eyebrow + "\n" + scr.title + (scr.sub == null ? "" : "\n" + scr.sub) + (stats.isEmpty() ? "" : "\n" + stats));
-            boolean q = Protocol.MODE_QUALITY.equals(st.mode);
-            if (q != qualityButton.isChecked()) {
-                // 电视端 / 通知切换了模式，同步界面
-                updatingMode = true;
-                (q ? qualityButton : lowLatencyButton).setChecked(true);
-                updatingMode = false;
-                DeviceHistory.saveMode(this, st.mode);
-            }
-            if (!st.fit.equals(selectedFit())) {
-                // 电视端（遥控器左右键）改了画面填充方式，同步界面
-                updatingFit = true;
-                fitButton(st.fit).setChecked(true);
-                updatingFit = false;
-            }
-            primaryButton.setText(SessionUi.sessionDock(st).label);
-            primaryButton.setEnabled(true);
-            secondaryStopButton.setVisibility(st.switching != null && !st.onlyCandidateLeft() ? View.VISIBLE : View.GONE);
-            audioRow.setVisibility(st.audio == SessionStatus.Audio.NO_PERMISSION && !s.audioRetryTried()
-                    ? View.VISIBLE : View.GONE);
-            resultBox.setVisibility(View.GONE);
+        MirrorSession session = MirrorService.session();
+        SessionStatus status = session == null ? null : session.status();
+        if (status != null && !status.running()) status = null;
+        boolean running = status != null;
+        List<TvList.Item> list = items();
+        TvList.Item selected = running ? null : selected(list);
+        int resolution = DeviceHistory.loadResolution(this);
+        String fit = DeviceHistory.loadFit(this);
+        boolean crop = DeviceHistory.loadAutoCrop(this);
+        String mode = status == null ? selectedMode() : status.mode;
+
+        EndReason end = MirrorService.lastEnd();
+        SessionUi.Card result = running || pendingHost != null || MirrorService.lastEndDismissed() ? null
+                : SessionUi.resultCard(end, resolution, SystemClock.elapsedRealtime());
+        if (running) {
+            screen.bind(SessionUi.sessionScreen(status, System.currentTimeMillis()));
+            renderDock(SessionUi.sessionDock(status));
+            resultSlot.bind(null, null, null);
+            processSlot.bind(SessionUi.explainCard(status, MirrorSessionAndroid.deviceName(this)), null, null);
+            renderSwitch(SessionUi.switchCard(status, t -> quotedName(t, switchNamePaint, 110)));
         } else {
-            statusView.setText("");
-            TvList.Item sel = selected(items());
-            primaryButton.setText(sel == null ? Copy.P_CTA_START : Copy.P_CTA_START + " · " + sel.target.name);
-            primaryButton.setEnabled(sel != null);
-            secondaryStopButton.setVisibility(View.GONE);
-            audioRow.setVisibility(View.GONE);
             expanded = false;
-            showResultCard();
+            detailsExpanded = false;
+            SessionUi.Home home = new SessionUi.Home();
+            home.selected = pendingHost != null ? Target.of(pendingName, pendingHost, pendingPort)
+                    : selected != null ? selected.target : null;
+            home.selectedFound = selected != null && selected.found;
+            home.searching = discovering;
+            home.searchedOnce = searchedOnce;
+            home.foundCount = lastFound.size();
+            home.noNetwork = noNetwork;
+            home.auth = pendingHost != null;
+            home.card = result;
+            home.mode = mode;
+            home.resolution = resolution;
+            home.fit = fit;
+            screen.bind(SessionUi.homeScreen(home));
+            renderDock(SessionUi.homeDock(home));
+            resultSlot.bind(result, v -> {
+                MirrorService.dismissLastEnd();
+                refreshStatus();
+            }, this::onCardAction);
+            processSlot.bind(null, null, null);
+            renderSwitch(null);
         }
-        discoverButton.setText(discovering ? "正在搜索…" : "重新搜索");
-        discoverButton.setEnabled(!discovering);
-        netHint.setVisibility(noNetwork ? View.VISIBLE : View.GONE);
-        renderList(st);
+
+        boolean casting = running && status.phase == SessionStatus.Phase.CONNECTED;
+        boolean audioJoinedRecently = false;
+        if (casting) {
+            for (MirrorSession.Notice notice : session.notices(0, 3000)) {
+                if (notice.kind == MirrorSession.Notice.Kind.AUDIO_JOINED) audioJoinedRecently = true;
+            }
+        }
+        renderInfo(casting ? SessionUi.infoRows(status, audioJoinedRecently) : Collections.emptyList());
+        notificationSlot.bind(casting && !areNotificationsEnabled() ? SessionUi.notificationsOffCard() : null,
+                null, this::onCardAction);
+        renderLayout(running, casting, mode);
+        renderList(list, selected, status);
+        renderSettings(resolution, fit, crop);
+        renderDetails(casting ? session.stats() : null, casting && status.compatPlayback, resolution);
+        if (picture != null) picture.bind(running, resolution, fit, crop, showCapsuleSetting());
+        showNotices(session);
     }
 
-    /** 轻提示：A20 切换结果、A28 c 声音（会话里的 Notice），A25 自己停止。 */
-    private void showNotices(MirrorSession s) {
-        if (s != null) {
-            if (s != seenNoticeSession) {
-                seenNoticeSession = s;
+    private void renderLayout(boolean running, boolean casting, String mode) {
+        if (running != wasRunning) {
+            wasRunning = running;
+            body.removeView(tvSection);
+            body.addView(tvSection, running ? body.indexOfChild(detailsSlot) : body.indexOfChild(cards) + 1);
+        }
+        if (!mode.equals(renderedMode) || renderedCasting != casting || modes.getChildCount() == 0) {
+            renderedMode = mode;
+            renderedCasting = casting;
+            modes.removeAllViews();
+            modes.addView(ui.sectionHeader(Copy.P_SECTION_MODE, ui.sectionNote(Copy.P_SECTION_MODE_NOTE)));
+            modes.addView(ui.modeCards(mode, this::chooseMode));
+            pageTip.removeAllViews();
+            pageTip.addView(ui.tip(casting ? "lock" : "shield", casting ? Copy.P_TIP_CASTING : Copy.P_TIP_HOME));
+        }
+        pageTip.setVisibility(!running || casting ? View.VISIBLE : View.GONE);
+    }
+
+    private void renderDock(SessionUi.Dock dock) {
+        List<Object> key = Arrays.asList(dock.pre, dock.label, dock.name, dock.variant, primary.getWidth());
+        if (key.equals(dockKey)) return;
+        dockKey = key;
+        PhoneUi.updateText(dockPre, dock.pre);
+        dockPre.setVisibility(dock.pre.isEmpty() ? View.GONE : View.VISIBLE);
+        String label = dock.label;
+        CharSequence content = label;
+        if (dock.name != null) {
+            float available = Math.max(ui.dp(24),
+                    (primary.getWidth() > 0 ? primary.getWidth() : getResources().getDisplayMetrics().widthPixels - ui.dp(40))
+                            - ui.dp(60) - primary.getPaint().measureText(label + " · "));
+            CharSequence name = TextUtils.ellipsize(dock.name, primary.getPaint(),
+                    Math.min(available, ui.dp(190)), TextUtils.TruncateAt.END);
+            SpannableString decorated = new SpannableString(label + " · " + name);
+            decorated.setSpan(new ForegroundColorSpan(PhoneColors.alpha(ui.c.ink, 0.55f)), label.length(),
+                    label.length() + 3, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            content = decorated;
+        }
+        if (dock.variant != renderedDock) {
+            renderedDock = dock.variant;
+            boolean start = dock.variant == SessionUi.DockVariant.PRIMARY;
+            boolean stop = dock.variant == SessionUi.DockVariant.STOP;
+            int fg;
+            switch (dock.variant) {
+                case PRIMARY: fg = ui.c.ink; break;
+                case STOP: fg = ui.c.red; break;
+                case GHOST: fg = ui.c.text1; break;
+                case BUSY: fg = ui.c.text2; break;
+                default: fg = ui.c.text3;
+            }
+            primary.setTextColor(fg);
+            ui.clickable(primary, ui.rect(start ? ui.c.amber : ui.c.surface2, 28, ui.c.redSoft, stop ? 1 : 0),
+                    28, v -> onPrimary());
+            primaryIcon = start ? "play" : stop ? "stop" : null;
+            primary.setEnabled(dock.action != SessionUi.DockAction.NONE);
+        }
+        if (primaryIcon != null) {
+            SpannableString withIcon = new SpannableString("  " + content);
+            TextUtils.copySpansFrom(new SpannableString(content), 0, content.length(), Object.class, withIcon, 2);
+            withIcon.setSpan(new ImageSpan(ui.iconDrawable(primaryIcon, "stop".equals(primaryIcon) ? 16 : 18,
+                    primary.getCurrentTextColor()), ImageSpan.ALIGN_CENTER), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            withIcon.setSpan(new android.text.style.ScaleXSpan(2f), 1, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            content = withIcon;
+        }
+        if (!TextUtils.equals(primary.getText(), content)) primary.setText(content);
+    }
+
+    private void renderSettings(int resolution, String fit, boolean crop) {
+        String summary = SessionUi.settingsSummary(resolution, fit, crop);
+        if (summary.equals(settingsSummary)) return;
+        settingsSummary = summary;
+        settingsSlot.removeAllViews();
+        settingsSlot.addView(ui.row(ui.iconBox("sliders", false, false), Copy.P_SETTINGS_ROW, summary,
+                ui.chevron(false), false, v -> showPictureSettings()));
+    }
+
+    private void renderDetails(MirrorSession.Stats stats, boolean compat, int resolution) {
+        detailsSlot.setVisibility(stats == null ? View.GONE : View.VISIBLE);
+        if (stats == null) return;
+        if (detailSummary == null) {
+            LinearLayout header = ui.row(ui.iconBox("wifi", false, false), Copy.P_DETAILS, "", null, false, v -> {
+                detailsExpanded = !detailsExpanded;
+                updateDetailsExpanded();
+            });
+            // row: 图标、标题/副文容器，末尾放展开指示。
+            LinearLayout labels = (LinearLayout) header.getChildAt(1);
+            detailSummary = (TextView) labels.getChildAt(1);
+            detailIndicator = new FrameLayout(this);
+            header.addView(detailIndicator);
+            detailsSlot.addView(header);
+            List<String[]> rows = SessionUi.detailsRows(stats, compat);
+            detailValues = new TextView[rows.size()];
+            detailTable = ui.kvTable(rows, detailValues);
+            detailsSlot.addView(detailTable);
+        }
+        PhoneUi.updateText(detailSummary, SessionUi.detailsSummary(stats, resolution));
+        updateDetailsExpanded();
+        if (detailsExpanded) {
+            List<String[]> rows = SessionUi.detailsRows(stats, compat);
+            for (int i = 0; i < rows.size(); i++) PhoneUi.updateText(detailValues[i], rows.get(i)[1]);
+        }
+    }
+
+    private void updateDetailsExpanded() {
+        if (detailTable == null) return;
+        int visible = detailsExpanded ? View.VISIBLE : View.GONE;
+        if (detailIndicator.getChildCount() == 0 || detailTable.getVisibility() != visible) {
+            detailIndicator.removeAllViews();
+            detailIndicator.addView(ui.chevron(detailsExpanded));
+            detailTable.setVisibility(visible);
+        }
+    }
+
+    private void renderSwitch(SessionUi.SwitchCard card) {
+        List<String> key = card == null ? Collections.emptyList() : Arrays.asList(card.eyebrow, card.title, card.sub, card.button);
+        if (!key.equals(switchKey)) {
+            switchKey = key;
+            switchSlot.removeAllViews();
+            if (card != null) switchSlot.addView(ui.switchCard(card, switchMeta, v -> MirrorService.cancelSwitch()));
+        }
+        if (card != null) PhoneUi.updateText(switchMeta[0], card.meta);
+    }
+
+    private void renderInfo(List<SessionUi.InfoRow> rows) {
+        List<String> key = new ArrayList<>();
+        for (SessionUi.InfoRow row : rows) key.add(row.text);
+        if (key.equals(infoKey)) return;
+        infoKey = key;
+        infoSlot.removeAllViews();
+        for (SessionUi.InfoRow row : rows) {
+            infoSlot.addView(ui.infoRow(row, v -> fixAudioPermission()), ui.topMargin(PhoneUi.fillW(), 10));
+        }
+    }
+
+    private final class CardSlot {
+        final LinearLayout view = ui.vbox();
+        private final TextView[] extra = new TextView[1];
+        private List<Object> key;
+
+        void bind(SessionUi.Card card, View.OnClickListener onClose, PhoneUi.ButtonHandler action) {
+            List<Object> next = new ArrayList<>();
+            if (card != null) {
+                next.addAll(Arrays.asList(card.icon, card.kind, card.title, card.body, card.code));
+                for (SessionUi.CardButton button : card.buttons) next.addAll(Arrays.asList(button.label, button.action));
+            }
+            if (!next.equals(key)) {
+                key = next;
+                view.removeAllViews();
+                extra[0] = null;
+                if (card != null) view.addView(ui.notice(card, extra, onClose, action));
+            }
+            if (extra[0] != null && card != null) {
+                PhoneUi.updateText(extra[0], card.extra);
+                extra[0].setVisibility(card.extra == null ? View.GONE : View.VISIBLE);
+            }
+        }
+    }
+
+    private void showNotices(MirrorSession session) {
+        if (session != null) {
+            if (session != seenNoticeSession) {
+                seenNoticeSession = session;
                 seenNoticeSeq = 0;
             }
-            // 检视 m6：按序号逐条显示（两次轮询之间的多条不漏），只显示近 5 秒内的（回到前台不重放很早的提示）
-            for (MirrorSession.Notice n : s.notices(seenNoticeSeq, NOTICE_MAX_AGE_MS)) {
-                Toast.makeText(this, n.text, Toast.LENGTH_LONG).show();
+            for (MirrorSession.Notice notice : session.notices(seenNoticeSeq, NOTICE_MAX_AGE_MS)) {
+                if (notice.kind == MirrorSession.Notice.Kind.FAIL || notice.kind == MirrorSession.Notice.Kind.INFO) {
+                    showSnack(notice.text, notice.kind == MirrorSession.Notice.Kind.FAIL ? "alert" : "info",
+                            SessionUi.snackDurationMs(notice.kind));
+                }
+                seenNoticeSeq = notice.seq;
             }
-            seenNoticeSeq = Math.max(seenNoticeSeq, s.lastNoticeSeq());
         }
         EndReason end = MirrorService.lastEnd();
         if (end != null && end != seenEnd) {
             seenEnd = end;
-            if (end.byLocalUser()) Toast.makeText(this, SessionUi.localStopSnack(end), Toast.LENGTH_LONG).show();
+            if (end.byLocalUser()) showSnack(SessionUi.localStopSnack(end), "check", 3000);
         }
     }
 
-    private void showResultCard() {
-        EndReason end = MirrorService.lastEnd();
-        SessionUi.Card card = MirrorService.lastEndDismissed() ? null
-                : SessionUi.resultCard(end, DeviceHistory.loadResolution(this), SystemClock.elapsedRealtime());
-        if (card == null) {
-            resultBox.setVisibility(View.GONE);
+    private void showSnack(String text, String icon, long duration) {
+        handler.removeCallbacks(hideSnack);
+        snackSlot.removeAllViews();
+        LinearLayout snack = ui.hbox();
+        snack.setMinimumHeight(ui.dp(48));
+        snack.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12));
+        snack.setElevation(ui.dp(6));
+        snack.setBackground(ui.rect(ui.c.snackBg, 12));
+        snack.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        snack.addView(ui.icon(icon, 18, ui.c.snackIcon));
+        LinearLayout.LayoutParams label = PhoneUi.weight1();
+        label.leftMargin = ui.dp(10);
+        snack.addView(ui.text(text, PhoneType.SNACK, ui.c.snackText), label);
+        snackSlot.addView(snack, new FrameLayout.LayoutParams(-1, -2));
+        if (PhoneUi.animationsOn()) {
+            snack.setAlpha(0);
+            snack.setTranslationY(ui.dp(8));
+            snack.animate().alpha(1).translationY(0).setDuration(200).setInterpolator(PhoneUi.EASE_OUT).start();
+        }
+        handler.postDelayed(hideSnack, duration);
+    }
+
+    private void hideSnack() {
+        View snack = snackSlot.getChildAt(0);
+        if (snack == null) return;
+        if (PhoneUi.animationsOn()) {
+            snack.animate().alpha(0).setDuration(200).setInterpolator(PhoneUi.EASE_IN)
+                    .withEndAction(() -> snackSlot.removeView(snack)).start();
+        } else {
+            snackSlot.removeView(snack);
+        }
+    }
+
+    private void onCardAction(SessionUi.CardAction action) {
+        if (action == SessionUi.CardAction.NOTIF_SETTINGS) {
+            openNotificationSettings();
             return;
         }
-        String text = card.title + "\n" + card.body + (card.extra == null ? "" : "\n" + card.extra);
-        resultText.setText(text);
-        String label = card.buttons.isEmpty() ? null : card.buttons.get(0).label;
-        resultAction.setVisibility(label == null || end.target == null ? View.GONE : View.VISIBLE);
-        if (label != null) resultAction.setText(label);
-        resultBox.setVisibility(View.VISIBLE);
-    }
-
-    /** A27：用 720p 重试 / 再试一次（新的一次投屏，会弹系统录屏授权）。 */
-    private void onResultAction() {
         EndReason end = MirrorService.lastEnd();
-        SessionUi.Card card = SessionUi.resultCard(end, DeviceHistory.loadResolution(this), SystemClock.elapsedRealtime());
-        if (card == null || end.target == null) return;
-        if (card.firstAction() == SessionUi.CardAction.RETRY_720) {
-            res720Button.setChecked(true); // 监听器保存 720
-            DeviceHistory.saveResolution(this, 720);
+        if (end == null || end.target == null) return;
+        if (action == SessionUi.CardAction.EDIT_ADDRESS) {
+            showAddressPanel(end.target.address(), -1, -1, false);
+            return;
         }
+        if (action == SessionUi.CardAction.RETRY_720) chooseResolution(720);
         requestStart(end.target);
     }
 
     private void onPrimary() {
-        SessionStatus st = runningStatus();
-        if (st != null) {
-            if (st.switching != null && !st.onlyCandidateLeft()) {
-                MirrorService.cancelSwitch();
-            } else if (st.switching != null) {
-                MirrorService.cancelSwitch(); // 只剩候选：= 停止投屏（n4）
-            } else {
-                MirrorService.stop(this);
-            }
+        SessionStatus status = runningStatus();
+        if (status != null) {
+            if (status.onlyCandidateLeft()) MirrorService.cancelSwitch();
+            else MirrorService.stop(this);
             return;
         }
-        TvList.Item sel = selected(items());
-        if (sel != null) requestStart(sel.target);
+        TvList.Item selected = selected(items());
+        if (selected != null) requestStart(selected.target);
     }
 
-    /** A20.1：投屏中点另一台 → 确认后切换（首次连接中则改为投到它）。 */
-    private void confirmSwitch(Target to) {
-        SessionStatus st = runningStatus();
-        if (st == null) {
-            requestStart(to);
+    private void confirmSwitch(Target target) {
+        SessionStatus status = runningStatus();
+        if (status == null) {
+            requestStart(target);
             return;
         }
-        if (isCurrentTv(to, null, st)) return;
-        new AlertDialog.Builder(this)
-                .setMessage(SessionUi.ask(st, to).title)
-                .setPositiveButton(st.firstConnection() ? "改投" : "切换", (d, w) -> {
-                    MirrorService.switchTo(to);
-                    expanded = false;
-                    renderedListKey = null;
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    /** A22：手填地址面板，就地红字报错；提交即开始（投屏中走 A20 切换确认）。 */
-    private void showAddressPanel() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(8), dp(20), 0);
-        EditText input = new EditText(this);
-        input.setHint("例如 192.168.1.11 或 192.168.1.11:27183");
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        input.setSingleLine(true);
-        input.setImeOptions(EditorInfo.IME_ACTION_GO);
-        input.setText(DeviceHistory.loadManualAddress(this));
-        input.setSelection(input.getText().length());
-        box.addView(input);
-        TextView error = new TextView(this);
-        error.setTextColor(0xFFD32F2F);
-        error.setVisibility(View.GONE);
-        box.addView(error);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("输入电视地址")
-                .setView(box)
-                .setPositiveButton("连接", null)
-                .setNegativeButton("取消", null)
-                .create();
-        Runnable submit = () -> {
-            AddressParser.Result r = AddressParser.parse(input.getText().toString());
-            if (!r.ok()) {
-                error.setText(r.error);
-                error.setVisibility(View.VISIBLE);
-                return;
-            }
-            DeviceHistory.saveManualAddress(this, r.normalized);
-            dialog.dismiss();
-            Target t = Target.of(null, r.host, r.port);
-            if (isRunning()) {
-                confirmSwitch(t);
-            } else {
-                requestStart(t);
-            }
-        };
-        input.setOnEditorActionListener((v, actionId, ev) -> {
-            submit.run();
-            return true;
+        if ((isCurrentTv(target, null, status) && !status.onlyCandidateLeft())
+                || (status.switching != null && target.sameAddress(status.switching.to))) return;
+        SessionUi.Ask ask = SessionUi.ask(status, target, to -> quotedName(to, dialogNamePaint, 144));
+        if (confirmation != null) confirmation.dismiss();
+        switchTarget = target;
+        confirmation = Overlays.confirm(this, ui, ask.title, ask.body, ask.ok, () -> {
+            MirrorService.switchTo(target);
+            expanded = false;
+            refreshStatus();
         });
-        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> submit.run()));
-        dialog.show();
+        confirmation.setOnDismissListener(d -> {
+            if (d == confirmation) {
+                confirmation = null;
+                switchTarget = null;
+            }
+        });
+    }
+
+    private String quotedName(Target target, TextPaint paint, int maxDp) {
+        int windowWidth = getResources().getDisplayMetrics().widthPixels;
+        int available = Math.max(ui.dp(24), (windowWidth - ui.dp(96)) * 4 / 9);
+        return Copy.q(TextUtils.ellipsize(target.name, paint, Math.min(ui.dp(maxDp), available),
+                TextUtils.TruncateAt.END).toString());
+    }
+
+    // ---------------- 面板 ----------------
+
+    private enum Panel { ADDRESS, PICTURE, HELP }
+
+    private void trackSheet(Panel kind, Dialog dialog) {
+        sheet = dialog;
+        openPanel = kind;
+        dialog.setOnDismissListener(d -> {
+            if (sheet == d) {
+                sheet = null;
+                openPanel = null;
+                address = null;
+                picture = null;
+            }
+        });
+    }
+
+    private void closeSheet() {
+        Overlays.dismissAnimated(sheet);
+    }
+
+    private void showHelp() {
+        if (sheet != null) return;
+        View help = PhonePanels.help(ui, this::closeSheet);
+        trackSheet(Panel.HELP, Overlays.sheet(this, ui, Copy.P_HELP, null, help));
+    }
+
+    private void showPictureSettings() {
+        if (sheet != null) return;
+        picture = new PhonePanels.Picture(ui, this::chooseResolution, this::chooseFit,
+                () -> chooseCrop(!DeviceHistory.loadAutoCrop(this)), this::openCapsuleSettings, this::closeSheet);
+        refreshStatus();
+        trackSheet(Panel.PICTURE, Overlays.sheet(this, ui, Copy.P_SETTINGS_TITLE, null, picture.view));
+    }
+
+    private void showAddressPanel(String value, int selectionStart, int selectionEnd, boolean error) {
+        if (sheet != null) return;
+        String desc = Copy.P_MANUAL_DESC + (isRunning() ? "\n" + Copy.P_MANUAL_DESC_LIVE : "");
+        String initial = value == null ? DeviceHistory.loadManualAddress(this) : value;
+        address = new PhonePanels.Address(ui, initial, selectionStart, selectionEnd, error, parsed -> {
+            DeviceHistory.saveManualAddress(this, parsed.normalized);
+            sheet.dismiss();
+            Target target = Target.of(null, parsed.host, parsed.port);
+            if (isRunning()) confirmSwitch(target);
+            else requestStart(target);
+        }, this::closeSheet);
+        trackSheet(Panel.ADDRESS, Overlays.sheet(this, ui, Copy.P_MANUAL_TITLE, desc, address.view));
+    }
+
+    private boolean areNotificationsEnabled() {
+        return getSystemService(NotificationManager.class).areNotificationsEnabled();
+    }
+
+    private boolean showCapsuleSetting() {
+        return Build.VERSION.SDK_INT >= 36
+                && !getSystemService(NotificationManager.class).canPostPromotedNotifications();
+    }
+
+    private void openCapsuleSettings() {
+        if (Build.VERSION.SDK_INT < 36) return;
+        try {
+            startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        } catch (ActivityNotFoundException ignored) {
+            openNotificationSettings();
+        }
+    }
+
+    private void openNotificationSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        } catch (ActivityNotFoundException ignored) {
+            openAppSettings();
+        }
     }
 
     // ---------------- 声音（A28） ----------------
@@ -733,7 +993,7 @@ public class MainActivity extends Activity {
             startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.fromParts("package", getPackageName(), null)));
         } catch (ActivityNotFoundException e) {
-            Toast.makeText(this, "请在系统设置里给镜投开启录音权限", Toast.LENGTH_LONG).show();
+            showSnack(Copy.P_SETTINGS_UNAVAILABLE, "info", 3000);
         }
     }
 
@@ -749,27 +1009,23 @@ public class MainActivity extends Activity {
         }
         String mode = intent.getStringExtra("mode");
         if (mode != null && (mode.equals(Protocol.MODE_LOW_LATENCY) || mode.equals(Protocol.MODE_QUALITY))) {
-            updatingMode = true;
-            (Protocol.MODE_QUALITY.equals(mode) ? qualityButton : lowLatencyButton).setChecked(true);
-            updatingMode = false;
-            DeviceHistory.saveMode(this, mode);
-            MirrorService.setMode(mode);
+            chooseMode(mode);
         }
         String fit = intent.getStringExtra("fit");
         if (DeviceHistory.isFit(fit)) {
             // adb 测试用：--es fit contain|cover|stretch（与界面选项同步）
-            fitButton(fit).setChecked(true);
+            chooseFit(fit);
             intent.removeExtra("fit");
         }
         String res = intent.getStringExtra("res");
         if ("720".equals(res) || "1080".equals(res)) {
             // adb 测试用：--es res 720|1080（与界面选项同步）
-            ("720".equals(res) ? res720Button : res1080Button).setChecked(true);
+            chooseResolution(Integer.parseInt(res));
             intent.removeExtra("res");
         }
         if (intent.hasExtra("autocrop")) {
             // adb 测试用：--ez autocrop true|false（与界面开关同步）
-            autoCropBox.setChecked(intent.getBooleanExtra("autocrop", true));
+            chooseCrop(intent.getBooleanExtra("autocrop", true));
             intent.removeExtra("autocrop");
         }
         String sw = intent.getStringExtra("switch");
@@ -796,9 +1052,11 @@ public class MainActivity extends Activity {
     }
 
     private void requestStart(Target t) {
+        if (pendingHost != null) return;
         pendingName = t.nameIsAddress() ? null : t.name;
         pendingHost = t.host;
         pendingPort = t.port;
+        refreshStatus();
         List<String> perms = new ArrayList<>();
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             perms.add(Manifest.permission.RECORD_AUDIO);
@@ -850,20 +1108,22 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != REQ_CAPTURE) return;
+        Target target = pendingHost == null ? null : Target.of(pendingName, pendingHost, pendingPort);
+        pendingHost = null;
+        pendingName = null;
+        pendingPort = 0;
         if (resultCode != RESULT_OK || data == null) {
-            Toast.makeText(this, "没有获得屏幕采集授权", Toast.LENGTH_SHORT).show();
-            return;
+            MirrorService.showStartResult(EndReason.Kind.AUTH_CANCELLED, target);
+        } else if (target == null) {
+            MirrorService.showStartResult(EndReason.Kind.TARGET_LOST, null);
+        } else {
+            // A19/A22：授权通过才写历史，下一次开始后清掉手动选择。
+            DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port);
+            manualItem = null;
+            extraTarget = null;
+            renderedListKey = null;
+            MirrorService.start(this, target, selectedMode(), resultCode, data);
         }
-        if (pendingHost == null) {
-            // 兜底：目标丢失（不应发生，pending 已存进 onSaveInstanceState）
-            Toast.makeText(this, "投屏目标丢失，请重新点一次开始投屏", Toast.LENGTH_LONG).show();
-            return;
-        }
-        // 历史写入时机不变：录屏授权通过时（A22）。下一次投屏开始后清掉手动选择（A19）
-        DeviceHistory.remember(this, pendingName, pendingHost, pendingPort);
-        manualItem = null;
-        extraTarget = null;
-        renderedListKey = null;
-        MirrorService.start(this, Target.of(pendingName, pendingHost, pendingPort), selectedMode(), resultCode, data);
+        refreshStatus();
     }
 }

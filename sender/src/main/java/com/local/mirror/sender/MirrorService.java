@@ -91,6 +91,12 @@ public class MirrorService extends Service implements MirrorSession.Callback {
         lastEndDismissed = true;
     }
 
+    /** 录屏授权阶段的结果只在首页显示，此时还没有前台投屏服务。 */
+    static void showStartResult(EndReason.Kind kind, Target target) {
+        lastEnd = EndReason.of(kind, target, SystemClock.elapsedRealtime());
+        lastEndDismissed = false;
+    }
+
     static void start(Context ctx, Target target, String mode, int resultCode, Intent data) {
         Intent i = new Intent(ctx, MirrorService.class).setAction(ACTION_START)
                 .putExtra(EXTRA_HOST, target.host).putExtra(EXTRA_PORT, target.port)
