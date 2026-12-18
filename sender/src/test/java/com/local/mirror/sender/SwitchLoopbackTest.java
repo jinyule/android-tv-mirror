@@ -105,6 +105,8 @@ public class SwitchLoopbackTest {
         final List<Long> helloTimes = Collections.synchronizedList(new ArrayList<>());
         volatile CountDownLatch hold = new CountDownLatch(1);
         volatile boolean closed;
+        /** HELLO_ACK 里的 P6 tvId（null = 老电视）。 */
+        volatile String tvId;
 
         FakeTv(String name) throws IOException {
             this.name = name;
@@ -227,8 +229,10 @@ public class SwitchLoopbackTest {
         }
 
         KeyValues ack() {
-            return new KeyValues().put("proto", Protocol.VERSION).put("accepted", 1).put("name", "镜投-" + name)
+            KeyValues kv = new KeyValues().put("proto", Protocol.VERSION).put("accepted", 1).put("name", "镜投-" + name)
                     .put("maxFps", 60).put("maxSize", "1920x1080").put("maxBitrate", 20_000_000);
+            if (tvId != null) kv.put(Protocol.KEY_TV_ID, tvId);
+            return kv;
         }
 
         KeyValues reject(String reason) {
@@ -386,6 +390,8 @@ public class SwitchLoopbackTest {
         volatile FakeCapture nextCapture;
         final AtomicInteger createAudioCalls = new AtomicInteger();
         final List<String> remembered = new CopyOnWriteArrayList<>();
+        final List<String> rememberedTvIds = new CopyOnWriteArrayList<>();
+        final List<String> learnedTvIds = new CopyOnWriteArrayList<>();
         volatile boolean released;
 
         @Override
@@ -426,8 +432,14 @@ public class SwitchLoopbackTest {
         }
 
         @Override
-        public void remember(Target t) {
+        public void remember(Target t, String tvId) {
             remembered.add(t.host + ":" + t.port + "=" + t.name);
+            if (tvId != null) rememberedTvIds.add(tvId);
+        }
+
+        @Override
+        public void learnTvId(Target t, String tvId) {
+            learnedTvIds.add(t.name + "=" + tvId);
         }
 
         @Override
@@ -951,5 +963,253 @@ public class SwitchLoopbackTest {
         assertTrue("第二次请求的已等时长应更长", w2 > w1 + 500);
         long l2 = ProtocolFields.waitLeftMs(h2);
         assertTrue(l2 > 100_000 && l2 <= RetryPolicy.FIRST_BUDGET_MS - w2 + 50);
+    }
+
+    // ---------------- 检视（Fable，第 1 轮）探针与修改轮 ----------------
+
+    /** 检视 P1 / m1：切换中（Y 握手挂起）点停止 → X 收到 BYE user，Y 上不留活连接，之后不再请求 Y。 */
+    @Test
+    public void stopDuringSwitchLeavesNoCandidate() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        y.policy = Policy.HOLD;
+        session.switchTo(y.target());
+        await("Y 收到 HELLO", 3000, () -> y.hellos.get() == 1);
+        session.stopByUser("测试");
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        await("X 收到 BYE", 2000, () -> xc.byeReason() != null);
+        assertEquals(Protocol.BYE_USER, xc.byeReason());
+        y.hold.countDown();
+        Thread.sleep(1500);
+        assertEquals("Y 不再有新请求", 1, y.hellos.get());
+        TvConn yc = y.accepted();
+        if (yc != null) assertTrue("Y 上不能留一条活连接", yc.closedByPeer || yc.socket.isClosed());
+        session = null;
+    }
+
+    /**
+     * 检视 m1：Y 握手刚成功、提交还在排队时停止 → 排队的提交照常执行并关掉 Y 的连接。
+     * 控制线程在 shutdown 之后必须保留排队任务（Android 的 ScheduledThreadPoolExecutor 在策略为 false 时会全部丢掉）。
+     */
+    @Test
+    public void stopWhileCommitQueuedClosesCandidate() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        assertTrue("控制线程 shutdown 后要执行已排队的任务", session.keepsQueuedTasksAfterShutdown());
+        y.policy = Policy.HOLD;
+        session.testBeforeCandidateAccepted = c -> session.stopByUser("测试");
+        session.switchTo(y.target());
+        await("Y 收到 HELLO", 3000, () -> y.hellos.get() == 1);
+        y.hold.countDown();
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        assertTrue(cb.ended.byLocalUser());
+        await("Y 被接受", 2000, () -> y.accepted() != null);
+        TvConn yc = y.accepted();
+        await("Y 的连接被关掉", 3000, () -> yc.closedByPeer || yc.socket.isClosed());
+        assertEquals(Protocol.BYE_USER, yc.byeReason());
+        await("X 收到 BYE", 2000, () -> xc.byeReason() != null);
+        session = null;
+    }
+
+    /** 检视 P2：只剩 Y 时取消 = 停止，原因用 X 的；之后不再请求 Y。 */
+    @Test
+    public void cancelWhenOnlyCandidateLeftStops() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        y.policy = Policy.NEED_CONFIRM;
+        session.switchTo(y.target());
+        await("Y 收到请求", 3000, () -> y.hellos.get() >= 1);
+        xc.send(Message.kv(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_REPLACED)));
+        await("只剩 Y", 3000, () -> session.status().onlyCandidateLeft());
+        session.cancelSwitch();
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        assertEquals(EndReason.Kind.REPLACED, cb.ended.kind);
+        int n = y.hellos.get();
+        Thread.sleep(2500);
+        assertTrue("结束后 Y 不再被请求: " + n + " -> " + y.hellos.get(), y.hellos.get() <= n + 1);
+        session = null;
+    }
+
+    /** 检视 P3：切换到 Y 的途中改投 Z → Z 接上、X 收到 BYE switched、Y 不留连接。 */
+    @Test
+    public void retargetToZDuringSwitch() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        FakeTv z = new FakeTv("Z");
+        TvConn xc = castOn(x);
+        y.policy = Policy.HOLD;
+        session.switchTo(y.target());
+        await("Y 收到 HELLO", 3000, () -> y.hellos.get() == 1);
+        session.switchTo(z.target());
+        await("切到 Z", 4000, () -> session.status().phase == SessionStatus.Phase.CONNECTED
+                && session.status().target.sameAddress(z.target()) && session.status().switching == null);
+        await("X 收到 BYE", 2000, () -> xc.byeReason() != null);
+        assertEquals(Protocol.BYE_SWITCHED, xc.byeReason());
+        y.hold.countDown();
+        Thread.sleep(1500);
+        assertEquals(1, y.hellos.get());
+        TvConn yc = y.accepted();
+        assertTrue("Y 不应有被接受的连接残留", yc == null || yc.closedByPeer || yc.socket.isClosed());
+        assertTrue(session.status().target.sameAddress(z.target()));
+    }
+
+    /** 检视 P6：切换握手期间接上声音 → 提交后 Y 收到 1 条 AUDIO_FORMAT 和声音，控制器 audioOn。 */
+    @Test
+    public void enableAudioDuringSwitch() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        y.policy = Policy.HOLD;
+        session.switchTo(y.target());
+        await("Y 收到 HELLO", 3000, () -> y.hellos.get() == 1);
+        env.audioPermission = true;
+        env.nextCapture = new FakeCapture();
+        session.enableAudio();
+        await("X 收到声音", 3000, () -> xc.count(Protocol.AUDIO_DATA) > 0);
+        y.hold.countDown();
+        await("Y 收到声音", 3000, () -> y.accepted() != null && y.accepted().count(Protocol.AUDIO_DATA) > 0);
+        assertEquals(1, y.accepted().count(Protocol.AUDIO_FORMAT));
+        assertTrue(session.currentConnection().cc.audioOn());
+    }
+
+    /** 检视 P7 / m2：切换到 Y 的途中又选了当前电视 X → 按取消切换处理，不留停摆的切换。 */
+    @Test
+    public void switchToCurrentDuringSwitchCancels() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        y.policy = Policy.NEED_CONFIRM;
+        session.switchTo(y.target());
+        await("Y 收到请求", 3000, () -> y.hellos.get() >= 2);
+        session.switchTo(x.target());
+        await("切换取消", 2000, () -> session.status().switching == null);
+        assertTrue(session.notice().text, session.notice().text.contains("已取消切换"));
+        int n = y.hellos.get();
+        Thread.sleep(1500);
+        assertTrue("取消后不再请求 Y: " + n + " -> " + y.hellos.get(), y.hellos.get() <= n + 1);
+        assertEquals(SessionStatus.Phase.CONNECTED, session.status().phase);
+        assertStillReceiving(xc, 300);
+        assertNull(xc.byeReason());
+    }
+
+    /** 检视 m2：只剩 Y（X 已断）时选 X 不动这次切换，Y 照常尝试。 */
+    @Test
+    public void switchToGoneCurrentKeepsCandidate() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        y.policy = Policy.NEED_CONFIRM;
+        session.switchTo(y.target());
+        await("Y 收到请求", 3000, () -> y.hellos.get() >= 1);
+        xc.send(Message.kv(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_REPLACED)));
+        await("只剩 Y", 3000, () -> session.status().onlyCandidateLeft());
+        session.switchTo(x.target());
+        int n = y.hellos.get();
+        Thread.sleep(2500);
+        assertTrue("仍在请求 Y", y.hellos.get() > n);
+        assertTrue(session.status().onlyCandidateLeft());
+        y.policy = Policy.ACCEPT;
+        await("接上 Y", 4000, () -> session.status().phase == SessionStatus.Phase.CONNECTED
+                && session.status().target.sameAddress(y.target()));
+    }
+
+    /** 检视 P8：握手期间改填充 → Y 收到补发的 VIEW。 */
+    @Test
+    public void fitChangedDuringHandshakeIsResent() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        y.policy = Policy.HOLD;
+        session.switchTo(y.target());
+        await("Y 收到 HELLO", 3000, () -> y.hellos.get() == 1);
+        session.setFit(Protocol.FIT_COVER);
+        await("X 收到 VIEW", 2000, () -> xc.count(Protocol.VIEW) > 0);
+        y.hold.countDown();
+        await("Y 收到补发的 VIEW", 3000, () -> y.accepted() != null && y.accepted().count(Protocol.VIEW) > 0);
+    }
+
+    /**
+     * 检视 m3：X 重连握手卡住时 Y 握手成功（置 xSuperseded），同一瞬间改投 Z（Z 拒绝）→ X 的重连仍被接回，
+     * 不停在「重连中」。
+     */
+    @Test
+    public void retargetWhileCommitQueuedKeepsOldReconnecting() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        FakeTv z = new FakeTv("Z");
+        TvConn xc = castOn(x);
+        y.policy = Policy.HOLD;
+        z.policy = Policy.DENIED;
+        session.switchTo(y.target());
+        await("Y 收到 HELLO", 3000, () -> y.hellos.get() == 1);
+        x.policy = Policy.STALL;
+        xc.close();
+        await("X 的重连握手卡住", 4000, () -> x.hellos.get() == 2);
+        x.policy = Policy.ACCEPT;
+        // Y 握手成功、xSuperseded 置上之前改投 Z：doSwitchTo(Z) 排在控制线程（阻塞在 X 的握手里）上，
+        // 先于 Y 的 candidateAccepted 执行
+        session.testBeforeCandidateAccepted = c -> session.switchTo(z.target());
+        y.hold.countDown();
+        await("Z 拒绝", 4000, () -> z.hellos.get() >= 1 && session.status().switching == null);
+        await("X 重连上", 4000, () -> x.acceptedCount() == 2
+                && session.status().phase == SessionStatus.Phase.CONNECTED);
+        assertTrue(session.status().target.sameAddress(x.target()));
+        TvConn yc = y.accepted();
+        assertTrue("Y 的连接被关掉", yc == null || yc.closedByPeer || yc.socket.isClosed());
+    }
+
+    /** 检视 m14：HELLO_ACK 的 tvId 写进历史（普通连接按冲突规则更新，切换成功随记录写入）。 */
+    @Test
+    public void helloAckTvIdGoesToHistory() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        x.tvId = "tv-x";
+        y.tvId = "tv-y";
+        castOn(x);
+        assertEquals("tv-x", session.targetTvId());
+        assertTrue(env.learnedTvIds.toString(), env.learnedTvIds.contains("X=tv-x"));
+        session.switchTo(y.target());
+        await("切到 Y", 4000, () -> session.status().target.sameAddress(y.target())
+                && session.status().switching == null);
+        assertEquals("tv-y", session.targetTvId());
+        assertTrue(env.rememberedTvIds.contains("tv-y"));
+    }
+
+    /** 检视 m6：轻提示按序号取、只取近几秒的。 */
+    @Test
+    public void noticesBySeqAndAge() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        castOn(x);
+        session.switchTo(y.target());
+        await("切到 Y", 4000, () -> session.status().target.sameAddress(y.target())
+                && session.status().switching == null);
+        List<MirrorSession.Notice> all = session.notices(0, 5000);
+        assertEquals(1, all.size());
+        assertTrue(all.get(0).text.contains("已切换到 Y"));
+        assertTrue(session.notices(session.lastNoticeSeq(), 5000).isEmpty());
+        Thread.sleep(50);
+        assertTrue("旧提示不再显示", session.notices(0, 10).isEmpty());
+    }
+
+    /** 检视 P4：X 的重连预算用完、Y 还在等，随后 Y 拒绝 → 结束原因「切换失败且旧电视已断」。约 35 秒。 */
+    @Test
+    public void oldBudgetExhaustedThenCandidateDenied() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        castOn(x);
+        y.policy = Policy.NEED_CONFIRM;
+        session.switchTo(y.target());
+        await("Y 收到请求", 3000, () -> y.hellos.get() >= 1);
+        x.close();
+        await("只剩 Y", 40000, () -> session.status().onlyCandidateLeft());
+        assertNull(cb.ended);
+        y.policy = Policy.DENIED;
+        assertTrue(cb.endLatch.await(5, TimeUnit.SECONDS));
+        assertEquals(EndReason.Kind.SWITCH_FAILED_OLD_LOST, cb.ended.kind);
+        session = null;
     }
 }

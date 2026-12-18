@@ -56,8 +56,11 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
 
         void saveFit(String fit);
 
-        /** 写入「最近使用」（放到最前）。 */
-        void remember(Target t);
+        /** 写入「最近使用」（放到最前）；tvId 是 HELLO_ACK 里的 P6 标识，老电视为 null。 */
+        void remember(Target t, String tvId);
+
+        /** 连上了历史里已有的电视且它带 tvId：按 A19 冲突规则更新历史（检视 m14，不改顺序）。 */
+        void learnTvId(Target t, String tvId);
 
         /** 用电视回的名字更新历史里这一条的名字（不改顺序，A22 / D14）。 */
         void rename(Target t);
@@ -70,10 +73,13 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     static final class Notice {
         final int seq;
         final String text;
+        /** 产生时刻（Env.nowMs），界面只显示近几秒内的（检视 m6）。 */
+        final long atMs;
 
-        Notice(int seq, String text) {
+        Notice(int seq, String text, long atMs) {
             this.seq = seq;
             this.text = text;
+            this.atMs = atMs;
         }
     }
 
@@ -108,7 +114,12 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         public void setVideoBitrate(int bps) {
             Connection o = owner;
             VideoSource v = video;
-            if (o != null && o == current && v != null) v.setBitrate(bps);
+            if (o == null || o != current || v == null) return;
+            v.setBitrate(bps);
+            // 检视 m13：判断和调用之间提交了切换（current 已换成新连接）→ 再对齐一次新连接的码率。
+            // 提交先改 current 再对齐码率，所以这里要么看到新 current 并纠正，要么提交的对齐落在本次调用之后。
+            Connection now = current;
+            if (now != o && now != null) v.setBitrate(now.cc.bitrate());
         }
 
         @Override
@@ -154,11 +165,15 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     private volatile ConnectFailure lastFailure;
     /** 当前电视正在连接 / 握手的 Socket：停止时、候选被接受时（n2）关掉它，立即打断等待。 */
     private volatile Socket pendingSocket;
-    /** n2：候选已握手成功，当前电视正在进行的那次尝试作废（不记失败、不排重试）。 */
+    /** n2：候选已握手成功，当前电视正在进行的那次尝试作废（不记失败、不排重试）；由 candidateAccepted / 提交清除。 */
     private volatile boolean xSuperseded;
+    /** A20.1 首次连接中改投：调用线程打断了当前电视的握手（不记失败、不排重试）；由 doSwitchTo 清除（检视 m3：和 xSuperseded 分开）。 */
+    private volatile boolean xRetargeting;
     /** 当前电视的连接尝试代次：提交切换 / 改目标后旧的尝试结果作废。只在控制线程访问。 */
     private int linkGen;
     private ScheduledFuture<?> connectFuture;
+    /** 当前电视在 HELLO_ACK 里给的 P6 tvId（老电视为 null）。 */
+    private volatile String targetTvId;
     /** A20.1「X 还在首次连接时改投 Y」：连上后写入历史。 */
     private volatile boolean rememberOnConnect;
     private volatile Switch sw;
@@ -169,6 +184,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     private volatile long castingSinceWallMs;
     private volatile Notice notice;
     private int noticeSeq;
+    /** 最近几条轻提示（检视 m6：两次轮询之间产生多条时不漏）。 */
+    private final java.util.ArrayDeque<Notice> recentNotices = new java.util.ArrayDeque<>();
     private boolean projectionReleased;
 
     /** 单测钩子：候选握手成功、post 提交之前在「镜投-切换」线程上调用。 */
@@ -190,7 +207,11 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             t.setDaemon(true);
             return t;
         });
-        e.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        // 检视 m1：shutdown 之后，已排队的任务照常执行（各任务自己判 stopped，例如 candidateAccepted 会关掉候选连接）。
+        // 不能用 false：Android 的 onShutdown 改过（b/202927404），策略为 false 时会丢掉队列里所有非周期任务，
+        // 连零延迟的 execute() 也丢；OpenJDK 只丢还没到期的。改成 true 两边行为一致。
+        // 需要在结束时作废的延迟任务（connectFuture、提交后的码率复核）由 shutdown() 自己 cancel。
+        e.setExecuteExistingDelayedTasksAfterShutdownPolicy(true);
         e.setRemoveOnCancelPolicy(true);
         return e;
     }
@@ -264,12 +285,35 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         return target;
     }
 
+    /** 当前电视的 P6 tvId（HELLO_ACK，没连上过或老电视为 null）；A20.5 用它判断「选中的就是当前电视」。 */
+    String targetTvId() {
+        return targetTvId;
+    }
+
     boolean audioRetryTried() {
         return audioRetryTried;
     }
 
     Notice notice() {
         return notice;
+    }
+
+    /** seq 大于 afterSeq、且产生于 maxAgeMs 以内的轻提示（按产生顺序）。界面用它，避免重放旧提示和漏掉提示（检视 m6）。 */
+    java.util.List<Notice> notices(int afterSeq, long maxAgeMs) {
+        long now = env.nowMs();
+        java.util.List<Notice> out = new java.util.ArrayList<>();
+        synchronized (recentNotices) {
+            for (Notice n : recentNotices) {
+                if (n.seq > afterSeq && now - n.atMs <= maxAgeMs) out.add(n);
+            }
+        }
+        return out;
+    }
+
+    /** 已产生的轻提示序号（界面第一次看到这个会话时以它为起点）。 */
+    int lastNoticeSeq() {
+        Notice n = notice;
+        return n == null ? 0 : n.seq;
     }
 
     /**
@@ -279,6 +323,11 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     void switchTo(Target to) {
         if (stopped || to == null) return;
         Switch old = sw;
+        if (to.sameAddress(target)) {
+            // 检视 m2：切换途中又选了当前电视 = 取消切换（只剩候选时当前电视已经没了，不动这次切换）
+            if (old != null && !old.oldGone) cancelSwitch();
+            return;
+        }
         if (old != null && !old.to.sameAddress(to)) {
             // 改投 Z：在调用线程上直接关 Y 的握手（控制线程可能阻塞在 X 的 open 里，n2）
             old.cancelled = true;
@@ -287,7 +336,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         RetryPolicy rp = retry;
         if (current == null && rp != null && rp.firstConnection() && !to.sameAddress(target)) {
             // X 还在首次连接：放弃 X 正在进行的握手（返回后按「已被取代」处理，不记失败、不排重试）
-            xSuperseded = true;
+            xRetargeting = true;
             closeQuietly(pendingSocket);
         }
         post(() -> doSwitchTo(to));
@@ -361,7 +410,12 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
 
     private void notice(String text) {
         Log.i(TAG, "提示：" + text);
-        notice = new Notice(++noticeSeq, text);
+        Notice n = new Notice(++noticeSeq, text, env.nowMs());
+        synchronized (recentNotices) {
+            recentNotices.addLast(n);
+            while (recentNotices.size() > 5) recentNotices.removeFirst();
+        }
+        notice = n;
         changed();
     }
 
@@ -418,12 +472,12 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         String hf = fit;
         Connection c;
         try {
-            if (stopped || xSuperseded) return;
+            if (stopped || xSuperseded || xRetargeting) return;
             Log.i(TAG, "连接 " + t + (rp.firstConnection() ? "（首次连接" : "（断线重连") + "，已等 "
                     + rp.waitedMs(now) / 1000 + " 秒，第 " + (rp.attempts() + 1) + " 次）");
             c = Connection.open(sock, t.host, t.port, hello(hm, hf, rp), hm, resolution, audio.available(), acts, this);
         } catch (Connection.RejectedException e) {
-            if (stopped || xSuperseded || gen != linkGen) return;
+            if (stopped || xSuperseded || xRetargeting || gen != linkGen) return;
             ConnectFailure f = ConnectFailure.classify(e);
             if (f != null) {
                 // need_confirm：电视正在投另一台手机，等电视上按确认键；busy：电视正为另一台手机显示提示。都约每 1 秒再请求一次
@@ -436,7 +490,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             return;
         } catch (Exception e) {
             if (stopped || gen != linkGen) return;
-            if (xSuperseded) {
+            if (xSuperseded || xRetargeting) {
                 Log.i(TAG, "当前电视的这次连接被切换取代，不记失败: " + e);
                 return;
             }
@@ -502,9 +556,12 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             target = target.withName(ackName);
             if (!rememberOnConnect) env.rename(target);
         }
+        targetTvId = ProtocolFields.tvId(c.helloAck);
         if (rememberOnConnect) {
             rememberOnConnect = false;
-            env.remember(target);
+            env.remember(target, targetTvId);
+        } else if (targetTvId != null) {
+            env.learnTvId(target, targetTvId);
         }
         c.setStatsSource(this::fillStats);
         final Connection conn = c;
@@ -684,9 +741,18 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
 
     private void doSwitchTo(Target to) {
         if (stopped) return;
+        // xRetargeting 只由调用线程在「首次连接中改投」时置上；这里统一清掉，没走改投分支时由 resumeOldIfIdle 接回旧电视的重连
+        boolean wasRetargeting = xRetargeting;
+        xRetargeting = false;
         if (to.sameAddress(target)) {
-            Log.i(TAG, "选中的就是当前电视，不切换");
-            xSuperseded = false;
+            Switch cur = sw;
+            if (cur != null && !cur.oldGone) {
+                Log.i(TAG, "切换途中选回了当前电视，取消切换");
+                endSwitch(cur, null, "已取消切换，仍在投 " + target.name);
+            } else {
+                Log.i(TAG, "选中的就是当前电视，不切换");
+            }
+            if (wasRetargeting) resumeOldIfIdle(null);
             return;
         }
         if (current == null && retry.firstConnection()) {
@@ -694,8 +760,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             Log.i(TAG, "首次连接中改投 " + to + "，放弃 " + target);
             linkGen++;
             if (connectFuture != null) connectFuture.cancel(false);
-            xSuperseded = false;
             target = to;
+            targetTvId = null;
             retry = new RetryPolicy(env.nowMs());
             lastFailure = null;
             rememberOnConnect = true;
@@ -703,7 +769,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             changed();
             return;
         }
-        xSuperseded = false;
+        // 检视 m3：这里不能清 xSuperseded（排队中的 candidateAccepted 要靠它的结果接回旧电视）
+        if (wasRetargeting) resumeOldIfIdle(null);
         Switch old = sw;
         boolean oldGone = false;
         EndReason oldGoneReason = null;
@@ -806,14 +873,14 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         if (stopped || s.cancelled || s.gen != switchGen || sw != s) {
             Log.i(TAG, "切换：候选握手成功但切换已终止，关掉它");
             c.closeAsync(Protocol.BYE_USER, 300);
-            afterNoCommit();
+            afterNoCommit(null);
             return;
         }
         s.candidateConn = c;
         // 0b：C 的断开 / BYE 回调早于这里到达、已被丢弃 → 按候选失败处理一次（n1）
         if (c.isClosed()) {
             s.candidateConn = null;
-            afterNoCommit();
+            afterNoCommit(null);
             String bye = c.remoteByeReason();
             if (bye != null) {
                 onCandidateBye(s, bye);
@@ -831,19 +898,33 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         return f == null ? ConnectFailure.HANDSHAKE : f;
     }
 
-    /** 提交没发生：清掉 xSuperseded，当前电视在预算内就立即重排一次重连（n2）。 */
-    private void afterNoCommit() {
-        if (!xSuperseded) return;
+    /** 提交没发生：清掉 xSuperseded，当前电视的重连链断了就立即接回（n2）。 */
+    private void afterNoCommit(Switch ending) {
         xSuperseded = false;
+        resumeOldIfIdle(ending);
+    }
+
+    /**
+     * 检视 m3：当前电视没连上、也没有排着的重连、不在握手中（控制线程上调用，握手是同步的）→ 重连链断了，接回来：
+     * 预算内立即重连，预算用完按超时处理。不依赖任何标志位。ending 是正在终止的切换（它终止后旧电视也没了时，
+     * 结束原因用「切换失败且旧电视已断」，检视 m14）。控制线程。
+     */
+    private void resumeOldIfIdle(Switch ending) {
         Switch s = sw;
-        if (stopped || current != null || (s != null && s.oldGone)) return;
+        if (stopped || current != null || xSuperseded || xRetargeting || (s != null && s.oldGone)) return;
+        if (connectFuture != null && !connectFuture.isDone()) return;
         RetryPolicy rp = retry;
-        if (rp.waitedMs(env.nowMs()) < rp.budgetMs()) {
-            Log.i(TAG, "切换没有提交，立即重排当前电视的重连");
+        long now = env.nowMs();
+        if (rp.waitedMs(now) < rp.budgetMs()) {
+            Log.i(TAG, "当前电视没有在重连，立即重排一次");
             scheduleConnect(0);
+            return;
+        }
+        ConnectFailure f = lastFailure == null ? ConnectFailure.UNREACHABLE : lastFailure;
+        if (ending != null && !rp.firstConnection()) {
+            shutdown(EndReason.switchFailedOldLost(target, ending.to, f, now), null);
         } else {
-            onCurrentEnded(EndReason.timeout(rp.firstConnection(), target,
-                    lastFailure == null ? ConnectFailure.UNREACHABLE : lastFailure, env.nowMs()));
+            onCurrentEnded(EndReason.timeout(rp.firstConnection(), target, f, now));
         }
     }
 
@@ -870,7 +951,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         // 4. 接上新连接：补发格式 / SPS/PPS / 关键帧，补发 MODE / VIEW，声音按当前状态
         onConnected(c, hm, hf);
         // 切换成功写入历史（名字已用 HELLO_ACK 回填，A20.5 第 3 步）
-        env.remember(target);
+        env.remember(target, targetTvId);
         notice("已切换到 " + target.name + "（" + old.name + " 已断开）");
     }
 
@@ -887,13 +968,15 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     private void endSwitch(Switch s, EndReason candidateReason, String noticeText) {
         if (sw != s) return;
         abandon(s);
-        afterNoCommit();
         if (s.oldGone) {
             EndReason r = s.oldGoneReason;
             if (r == null) r = candidateReason;
             shutdown(r, null);
             return;
         }
+        afterNoCommit(s);
+        // 检视 m14：旧电视的预算恰好也用完了 → 会话已按「切换失败且旧电视已断」结束，不再提示「仍在投 X」
+        if (ended) return;
         notice(noticeText);
     }
 
@@ -1039,6 +1122,11 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         return String.format(Locale.ROOT, "%s %.0ffps 目标 %.1fMbps 实发 %.1fMbps\nRTT %dms 积压 %dms%s 丢帧 %d",
                 v.sizeText(), v.fps(), s.bitrate / 1e6, c.sendBps() / 1e6, c.bestRttMs(), s.netDelayMs,
                 s.congested ? "（拥塞）" : "", s.droppedVideo);
+    }
+
+    /** 单测用：控制线程 shutdown 后是否执行已排队的任务（检视 m1）。 */
+    boolean keepsQueuedTasksAfterShutdown() {
+        return ctl.getExecuteExistingDelayedTasksAfterShutdownPolicy();
     }
 
     /** 单测用：当前连接。 */
