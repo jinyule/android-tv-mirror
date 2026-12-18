@@ -766,7 +766,7 @@ public class MainActivity extends Activity {
         renderInfo(!casting ? Collections.emptyList() : vdCasting ? VdUi.infoRows(vdLive, status.compatPlayback)
                 : SessionUi.infoRows(status, audioJoinedRecently));
         renderVdMethod(!running);
-        renderVdApp(vdCasting ? vdLive.app : null);
+        renderVdApp(vdCasting ? vdLive : null);
         notificationSlot.bind(casting && vdTest == null && !areNotificationsEnabled() ? SessionUi.notificationsOffCard() : null,
                 null, this::onCardAction);
         renderLayout(running, casting, mode);
@@ -1269,14 +1269,16 @@ public class MainActivity extends Activity {
         vdChoice.addView(group);
     }
 
-    private void renderVdApp(VdUi.App app) {
+    private void renderVdApp(VdUi.Live live) {
+        VdUi.App app = live == null ? null : live.app;
         vdApp.setVisibility(app == null ? View.GONE : View.VISIBLE);
         if (app == null) return;
-        List<Object> key = Arrays.asList(app.pkg, app.label);
+        String sub = VdUi.appRowSub(live);
+        List<Object> key = Arrays.asList(app.pkg, app.label, sub);
         if (key.equals(vdAppKey)) return;
         vdAppKey = key;
         vdApp.removeAllViews();
-        vdApp.addView(ui.row(vdPages.icon(app, false), Copy.f(Copy.VD_APP_ROW, app.label), Copy.VD_APP_ROW_SUB,
+        vdApp.addView(ui.row(vdPages.icon(app, false), Copy.f(Copy.VD_APP_ROW, app.label), sub,
                 ui.chevron(false), false, v -> vdPages.openApps(true, null, "")));
     }
 
@@ -1321,7 +1323,29 @@ public class MainActivity extends Activity {
         vdOverlay.setPadding(vdInsets.left, vdInsets.top, vdInsets.right, vdInsets.bottom);
     }
 
-    private boolean backFromVd() { return vdCast.closeFull() || vdPages.back(); }
+    /**
+     * WP-V-verify §7.3 第 1 条：按键 BACK 走的是下面的 dispatchKeyEvent，输入法收不到这一下，以前会直接关页
+     * （关页时顺带收起了输入法）。现在输入法弹着时第一次只收起输入法。手势返回时系统先交给输入法自己的回调，
+     * 到不了这里，行为不变。
+     */
+    private boolean backFromVd() {
+        switch (VdUi.back(imeShown(), vdCast.full(), vdPages.open())) {
+            case HIDE_IME:
+                getSystemService(android.view.inputmethod.InputMethodManager.class)
+                        .hideSoftInputFromWindow(getWindow().getDecorView().getWindowToken(), 0);
+                return true;
+            case CLOSE_FULL: return vdCast.closeFull();
+            case CLOSE_PAGE: return vdPages.back();
+            default: return false;
+        }
+    }
+
+    /** 输入法是否弹着（API 30+ 读窗口 inset；API 29 上输入法自己先处理按键 BACK，不需要判断）。 */
+    private boolean imeShown() {
+        if (Build.VERSION.SDK_INT < 30) return false;
+        android.view.WindowInsets in = getWindow().getDecorView().getRootWindowInsets();
+        return in != null && in.isVisible(android.view.WindowInsets.Type.ime());
+    }
 
     /**
      * 真机走查 §6.3 第 5 条（Android 16 上注入 BACK 让镜投退到后台）与检视 M1：全屏层、二级页、选 App 页开着时，

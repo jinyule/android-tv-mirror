@@ -50,6 +50,15 @@ final class VdUi {
         }
 
         boolean video() { return VIDEO.contains(pkg); }
+
+        /** 包名和名字都相同就算同一个（后台重新读的 App 列表和缓存的比，没变就不重画）。 */
+        @Override public boolean equals(Object o) {
+            if (!(o instanceof App)) return false;
+            App other = (App) o;
+            return pkg.equals(other.pkg) && label.equals(other.label);
+        }
+
+        @Override public int hashCode() { return pkg.hashCode() * 31 + label.hashCode(); }
     }
 
     static final class Live {
@@ -241,6 +250,28 @@ final class VdUi {
             if (!t.isEmpty()) out.add(t);
         }
         return out;
+    }
+
+    enum Back { HIDE_IME, CLOSE_FULL, CLOSE_PAGE, NONE }
+
+    /**
+     * 返回键 / 返回手势先关哪一层（WP-V-verify §7.3 第 1 条）：选 App 页输入法弹着时，第一次只收起输入法，
+     * 再按才关页；然后是全屏操作层、二级页。什么都没开时交给系统（{@link Back#NONE}）。
+     */
+    static Back back(boolean imeShown, boolean full, boolean pageOpen) {
+        if (!full && !pageOpen) return Back.NONE;
+        if (imeShown) return Back.HIDE_IME;
+        return full ? Back.CLOSE_FULL : Back.CLOSE_PAGE;
+    }
+
+    /**
+     * 「电视上：X」行的副文（WP-V-verify §7.3 第 3 条）：App 在手机上时声音已回到手机，声音转不到电视时从手机外放，
+     * 这两种都不能再写「声音只从电视出」。
+     */
+    static String appRowSub(Live live) {
+        if (live != null && live.location == Location.PHONE) return Copy.VD_APP_ROW_SUB_ONPHONE;
+        if (live != null && live.audioFailed) return Copy.VD_APP_ROW_SUB_AUDIO_PHONE;
+        return Copy.VD_APP_ROW_SUB;
     }
 
     /** 预览遮罩图标（dev-verify-4 C6，按原型）：受保护 = 盾牌，App 在手机上 = 移回手机，其余 = 后台屏。 */

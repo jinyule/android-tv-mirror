@@ -87,16 +87,37 @@ final class VdPages {
     private String selectedPkg;
     private VdUi.App selectedApp;
     private boolean selectedLoaded;
-    /** 检视 m6：App 图标按包名缓存（选 App 页每输入一个字就重画整个列表），回到前台时清空。 */
-    private final java.util.Map<String, android.graphics.drawable.Drawable.ConstantState> icons = new java.util.HashMap<>();
+    /**
+     * 检视 m6：App 图标按包名缓存（选 App 页每输入一个字就重画整个列表），回到前台时清空。
+     * WP-V-verify §7.3 第 2 条：选 App 页里的图标在后台线程读（{@link #ICON_LOADER}），读到后再填进行里；
+     * 缓存是进程级的，两个线程都会读写。
+     */
+    private static final java.util.Map<String, android.graphics.drawable.Drawable.ConstantState> ICONS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** 后台读 App 列表（名字）。和读图标分两个线程，免得刷新列表挡住图标。 */
+    private static final java.util.concurrent.ExecutorService LIST_LOADER = loader("镜投-App列表");
+    private static final java.util.concurrent.ExecutorService ICON_LOADER = loader("镜投-App图标");
+    /** 上次读到的 App 列表（进程级）。打开选 App 页先用它画，后台重新读一遍，变了再重画。 */
+    private static volatile List<VdUi.App> catalog;
+    private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+    /** 每次画选 App 页 / 关页加一，后台结果回来时用它判断页面还是不是同一个。 */
+    private int appsGen;
+
+    private static java.util.concurrent.ExecutorService loader(String name) {
+        return java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, name);
+            t.setDaemon(true);
+            return t;
+        });
+    }
 
     private android.graphics.drawable.Drawable appIcon(String pkg)
             throws android.content.pm.PackageManager.NameNotFoundException {
-        android.graphics.drawable.Drawable.ConstantState cached = icons.get(pkg);
+        android.graphics.drawable.Drawable.ConstantState cached = ICONS.get(pkg);
         if (cached != null) return cached.newDrawable(activity.getResources());
         android.graphics.drawable.Drawable d = activity.getPackageManager().getApplicationIcon(pkg);
         android.graphics.drawable.Drawable.ConstantState state = d.getConstantState();
-        if (state != null) icons.put(pkg, state);
+        if (state != null) ICONS.put(pkg, state);
         return d;
     }
     boolean open() { return page != Page.NONE; }
@@ -104,7 +125,7 @@ final class VdPages {
     void resume() {
         resumed = true;
         selectedLoaded = false;
-        icons.clear();
+        ICONS.clear();
         shizuku.addListener(listener);
         if (test == null) shizuku.refreshPermission();
         statusChanged();
@@ -183,6 +204,7 @@ final class VdPages {
         }
         page = Page.NONE;
         pageRoot = null;
+        appsGen++;
         next = null;
         fromOptions = false;
         drawnState = null;
@@ -281,16 +303,35 @@ final class VdPages {
         return row;
     }
 
-    View icon(VdUi.App app, boolean selected) {
+    View icon(VdUi.App app, boolean selected) { return icon(app, selected, false); }
+
+    /** @param async 没缓存时先放空图标框，图标在后台读（选 App 页，WP-V-verify §7.3 第 2 条）。 */
+    private View icon(VdUi.App app, boolean selected, boolean async) {
         FrameLayout box = ui.iconBox(app == null ? "phone" : "vd", selected, false);
         if (app == null) return box;
-        try {
-            ImageView image = new ImageView(activity);
-            image.setImageDrawable(appIcon(app.pkg));
-            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        android.graphics.drawable.Drawable.ConstantState cached = ICONS.get(app.pkg);
+        if (async && test == null && cached == null) {
             box.removeAllViews();
-            box.setClipToOutline(true);
-            box.addView(image, new FrameLayout.LayoutParams(-1, -1));
+            box.setTag(app.pkg);
+            int gen = appsGen;
+            android.content.pm.PackageManager pm = activity.getApplicationContext().getPackageManager();
+            ICON_LOADER.execute(() -> {
+                android.graphics.drawable.Drawable d;
+                try {
+                    d = pm.getApplicationIcon(app.pkg);
+                } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException e) {
+                    return;
+                }
+                android.graphics.drawable.Drawable.ConstantState state = d.getConstantState();
+                if (state != null) ICONS.put(app.pkg, state);
+                main.post(() -> {
+                    if (gen == appsGen && app.pkg.equals(box.getTag())) showIcon(box, d);
+                });
+            });
+            return box;
+        }
+        try {
+            showIcon(box, appIcon(app.pkg));
         } catch (android.content.pm.PackageManager.NameNotFoundException e) {
             if (test != null) {
                 TextView letter = ui.text(app.label.substring(0, 1), PhoneType.ROW_TITLE, ui.c.text1);
@@ -300,6 +341,15 @@ final class VdPages {
             }
         }
         return box;
+    }
+
+    private void showIcon(FrameLayout box, android.graphics.drawable.Drawable d) {
+        ImageView image = new ImageView(activity);
+        image.setImageDrawable(d);
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        box.removeAllViews();
+        box.setClipToOutline(true);
+        box.addView(image, new FrameLayout.LayoutParams(-1, -1));
     }
 
     private void statusChanged() {
@@ -656,26 +706,72 @@ final class VdPages {
         content.addView(field, PhoneUi.lp(-1, ui.dp(48)));
         LinearLayout result = ui.vbox();
         content.addView(result, PhoneUi.fillW());
-        List<VdUi.App> apps = test == null ? VdUi.apps(activity) : TestExtras.apps();
+        // WP-V-verify §7.3 第 2 条：不在主线程读全部 App 的名字。先用上次读到的列表画（第一次没有就画骨架），
+        // 后台重新读一遍，有变化再重画；图标也在后台读（见 icon(..., true)）
+        int gen = ++appsGen;
+        @SuppressWarnings("unchecked")
+        List<VdUi.App>[] apps = new List[] {test == null ? catalog : TestExtras.apps()};
         boolean[] expanded = {false};
         Runnable[] redraw = new Runnable[1];
         Runnable draw = () -> {
             String needle = search.getText().toString().trim();
             clear.setVisibility(search.length() == 0 ? View.INVISIBLE : View.VISIBLE);
             result.removeAllViews();
+            if (apps[0] == null) {
+                result.addView(skeleton(), ui.topMargin(PhoneUi.fillW(), 16));
+                return;
+            }
             // 真机走查 §6.3 第 4 条：展开 / 收起直接重画（搜索框为空时 replace(0, 0, "") 不会触发 TextWatcher）
-            drawApps(result, apps, needle, live, expanded, () -> redraw[0].run());
+            drawApps(result, apps[0], needle, live, expanded, () -> redraw[0].run());
         };
         redraw[0] = draw;
+        search.setText(query);
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { draw.run(); }
             @Override public void afterTextChanged(Editable s) {}
         });
-        search.setText(query);
         draw.run();
+        if (test == null) {
+            android.content.Context app = activity.getApplicationContext();
+            LIST_LOADER.execute(() -> {
+                List<VdUi.App> fresh = VdUi.apps(app);
+                catalog = fresh;
+                main.post(() -> {
+                    if (gen != appsGen || fresh.equals(apps[0])) return;
+                    apps[0] = fresh;
+                    draw.run();
+                });
+            });
+        }
         content.addView(ui.tip("info", live ? Copy.VD_APPS_TIP_LIVE : Copy.VD_APPS_TIP),
                 ui.topMargin(PhoneUi.fillW(), 12));
+    }
+
+    /** App 列表还没读到时的骨架：一组 4 行占位（图标框 + 两条灰条），不带文字。 */
+    private View skeleton() {
+        LinearLayout group = ui.group();
+        group.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        for (int i = 0; i < 4; i++) {
+            LinearLayout row = ui.hbox();
+            row.setMinimumHeight(ui.dp(64));
+            row.setPadding(ui.dp(14), ui.dp(10), ui.dp(12), ui.dp(10));
+            View box = new View(activity);
+            box.setBackground(ui.rect(ui.c.surface2, 10));
+            row.addView(box, PhoneUi.lp(ui.dp(38), ui.dp(38)));
+            LinearLayout bars = ui.vbox();
+            View title = new View(activity);
+            title.setBackground(ui.rect(ui.c.surface2, 6));
+            bars.addView(title, PhoneUi.lp(ui.dp(i % 2 == 0 ? 96 : 72), ui.dp(14)));
+            View sub = new View(activity);
+            sub.setBackground(ui.rect(ui.c.surface2, 5));
+            bars.addView(sub, ui.topMargin(PhoneUi.lp(ui.dp(48), ui.dp(10)), 8));
+            LinearLayout.LayoutParams bp = PhoneUi.weight1();
+            bp.leftMargin = ui.dp(14);
+            row.addView(bars, bp);
+            group.addView(row);
+        }
+        return group;
     }
 
     private void drawApps(LinearLayout out, List<VdUi.App> apps, String needle, boolean live,
@@ -737,7 +833,7 @@ final class VdPages {
         }
         String desc = recent ? Copy.f(Copy.VD_APPS_RECENT_SUB, date(lastUsed(app)))
                 : app.video() ? Copy.VD_APPS_TAG_VIDEO : Copy.VD_APPS_TAG_OTHER;
-        LinearLayout row = ui.row(icon(app, isSelected), title, desc, ui.radio(isSelected), false, null);
+        LinearLayout row = ui.row(icon(app, isSelected, true), title, desc, ui.radio(isSelected), false, null);
         ui.clickable(row, ui.rect(isSelected ? ui.c.amberSoft : 0, 0), 0, v -> pick(app));
         row.setSelected(isSelected);
         return row;

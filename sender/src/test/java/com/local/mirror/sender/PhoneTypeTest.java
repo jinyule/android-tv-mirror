@@ -37,6 +37,8 @@ public class PhoneTypeTest {
         assertEquals(1.65f, PhoneType.VD_STEP_BODY.lineMult, 0);
         assertEquals(1.45f, PhoneType.VD_STEP_TITLE.lineMult, 0);
         assertEquals(1.6f, PhoneType.NOTICE_BODY.lineMult, 0);
+        // §2.3.1：银幕卡副文行高 1.5（WP-V-verify 修改轮第 4 条补上）
+        assertEquals(1.5f, PhoneType.SCREEN_SUB.lineMult, 0);
         // G2：预览计时数字 13 sp
         assertEquals(13f, PhoneType.VD_TIMER_NUM.sp, 0);
         assertSame(PhoneType.NUM, PhoneType.VD_TIMER_NUM.face);

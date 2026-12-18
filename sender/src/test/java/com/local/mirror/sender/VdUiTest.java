@@ -234,4 +234,30 @@ public class VdUiTest {
         for (VdUi.App app : TestExtras.apps()) if (app.label.contains(Copy.VD_TEST_QUERY)) hits++;
         assertEquals(3, hits);
     }
+
+    /** WP-V-verify §7.3 第 1 条：输入法弹着时第一次返回只收起输入法，再按才关页；什么都没开时交给系统。 */
+    @Test
+    public void backClosesImeBeforePage() {
+        assertEquals(VdUi.Back.HIDE_IME, VdUi.back(true, false, true));
+        assertEquals(VdUi.Back.CLOSE_PAGE, VdUi.back(false, false, true));
+        assertEquals(VdUi.Back.CLOSE_FULL, VdUi.back(false, true, false));
+        assertEquals(VdUi.Back.NONE, VdUi.back(true, false, false));
+        assertEquals(VdUi.Back.NONE, VdUi.back(false, false, false));
+    }
+
+    /** WP-V-verify §7.3 第 3 条：App 在手机上、声音转不到电视时，「电视上：X」行不再写「声音只从电视出」。 */
+    @Test
+    public void appRowSubFollowsAudioRoute() {
+        assertEquals(Copy.VD_APP_ROW_SUB, VdUi.appRowSub(TestExtras.VdCase.V17.live()));
+        assertEquals(Copy.VD_APP_ROW_SUB_ONPHONE, VdUi.appRowSub(TestExtras.VdCase.V27.live()));
+        assertEquals(Copy.VD_APP_ROW_SUB_AUDIO_PHONE, VdUi.appRowSub(TestExtras.VdCase.V28.live()));
+    }
+
+    /** 后台重新读的 App 列表和缓存的比较：包名和名字相同就算没变。 */
+    @Test
+    public void appEqualityByPackageAndLabel() {
+        assertEquals(new VdUi.App("a.b", "甲"), new VdUi.App("a.b", "甲"));
+        assertNotEquals(new VdUi.App("a.b", "甲"), new VdUi.App("a.b", "乙"));
+        assertEquals(TestExtras.apps(), new java.util.ArrayList<>(TestExtras.apps()));
+    }
 }

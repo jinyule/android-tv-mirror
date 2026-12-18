@@ -55,7 +55,7 @@ final class PhoneType {
     /** 银幕卡 / 切换卡右上计时里的数字（§2.3.1「数字 NUM 15」，用 Span 混排）。 */
     static final Style META_NUM = new Style(15, NUM, 0, 0);
     static final Style SCREEN_NAME = new Style(24, SEMIBOLD, 0.02f, 1.25f);
-    static final Style SCREEN_SUB = new Style(13.5f, REGULAR, 0, 0);
+    static final Style SCREEN_SUB = new Style(13.5f, REGULAR, 0, 1.5f);
     static final Style SCREEN_ADDR = new Style(15, NUM, 0, 0);
     static final Style CHIP = new Style(11.5f, REGULAR, 0, 0);
     static final Style STEP = new Style(11.5f, MEDIUM, 0, 0);
