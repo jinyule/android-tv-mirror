@@ -2,35 +2,22 @@ package com.local.mirror.receiver;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
-import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.KeyEvent;
-import android.view.View;
-import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 
-import com.local.mirror.proto.Protocol;
-
-import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Locale;
 import java.util.TimeZone;
 
 /**
- * 等待页：显示设备名、本机 IP、端口和状态。有连接时跳到播放页。
+ * 等待页：电视名、本机 IP、端口和状态（方案 2 影院暗场，IMPL-SPEC §4.2，界面在 {@link WaitingView}）。有连接时跳到播放页。
  * BEHAVIOR-SPEC A16（确认 / 菜单打开按键说明）、A17（监听失败按确认立即重试）、A18（第一次 / 日常两种）。
- * 第 1 轮只做行为，沿用现有外观；第 2 轮按方案 2 影院暗场换肤。
  */
 public class MainActivity extends Activity implements MirrorHub.Listener {
     private final Handler handler = new Handler();
-    private TextView nameView;
-    private TextView addrView;
-    private TextView statusView;
-    private TextView detailView;
-    private TextView guideView;
-    private TextView helpPanel;
+    private WaitingView view;
     private boolean resumed;
     /** A17：按了重试、还没有结果。记下按时的失败次数，失败次数变了就是「仍失败」。 */
     private boolean retrying;
@@ -48,71 +35,11 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         MirrorService.start(this);
-
-        FrameLayout frame = new FrameLayout(this);
-        frame.setBackgroundColor(0xFF101820);
-
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setGravity(Gravity.CENTER);
-        frame.addView(root, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-
-        TextView title = text(56, Color.WHITE);
-        title.setText("镜投");
-        root.addView(title);
-
-        TextView sub = text(22, 0xFF9FB3C8);
-        sub.setText("把手机画面投到这台电视");
-        sub.setPadding(0, 0, 0, dp(36));
-        root.addView(sub);
-
-        nameView = text(30, Color.WHITE);
-        root.addView(nameView);
-        addrView = text(40, 0xFFFFD54F);
-        addrView.setPadding(0, dp(12), 0, dp(12));
-        root.addView(addrView);
-        statusView = text(26, 0xFF80CBC4);
-        root.addView(statusView);
-        detailView = text(16, 0xFF9FB3C8);
-        root.addView(detailView);
-
-        guideView = text(20, 0xFF9FB3C8);
-        guideView.setPadding(0, dp(40), 0, 0);
-        root.addView(guideView);
-
-        // A16「遥控器怎么用」面板：无焦点控件，按键由 onKeyDown 处理
-        helpPanel = text(24, Color.WHITE);
-        helpPanel.setBackgroundColor(0xF0202830);
-        helpPanel.setPadding(dp(48), dp(32), dp(48), dp(32));
-        helpPanel.setText(helpText());
-        helpPanel.setVisibility(View.GONE);
-        frame.addView(helpPanel, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
-
-        setContentView(frame);
-    }
-
-    private TextView text(int sp, int color) {
-        TextView tv = new TextView(this);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        tv.setTextColor(color);
-        tv.setGravity(Gravity.CENTER);
-        return tv;
-    }
-
-    private int dp(int v) {
-        return (int) (v * getResources().getDisplayMetrics().density);
-    }
-
-    /** A16 按键说明（C6：菜单键就是遥控器上的齿轮键；没有信息键，不列）。 */
-    static String helpText() {
-        return "遥控器怎么用\n\n"
-                + "等待时\n确认 / 菜单（齿轮）　打开这个说明　　返回　离开\n\n"
-                + "投屏时\n确认 / 菜单（齿轮）　切换低延迟 / 高画质\n左右　切换画面填充\n上　看统计（简要 → 详细 → 关）\n"
-                + "下　再看一次按键提示\n返回　先关统计，再按一次断开\n主页　离开并结束投屏\n\n"
-                + "有别的手机请求投屏时\n确认　换成那台手机　　返回　拒绝\n\n"
-                + "按返回、确认或菜单关闭";
+        view = new WaitingView(this);
+        TvViews.Stage stage = new TvViews.Stage(this);
+        stage.setBackgroundColor(TvTokens.Colors.PAGE_BG);
+        stage.addView(view.content);
+        setContentView(stage);
     }
 
     @Override
@@ -140,16 +67,16 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         PlayerKeys.Key k = PlayerKeys.classify(keyCode);
-        boolean helpOpen = helpPanel.getVisibility() == View.VISIBLE;
+        boolean helpOpen = view.helpOpen();
         WaitingPage.Action a = WaitingPage.decide(k, helpOpen, listenFailed());
         if (a == WaitingPage.Action.PASS) return super.onKeyDown(keyCode, event);
         if (event.getRepeatCount() != 0) return true;
         switch (a) {
             case OPEN_HELP:
-                helpPanel.setVisibility(View.VISIBLE);
+                view.showHelp(true);
                 break;
             case CLOSE_HELP:
-                helpPanel.setVisibility(View.GONE);
+                view.showHelp(false);
                 break;
             case RETRY:
                 retrying = true;
@@ -168,58 +95,50 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     }
 
     private void refresh() {
-        nameView.setText("电视名：" + DeviceInfo.deviceName(this));
-        ArrayList<String> ips = DeviceInfo.ipv4Addresses();
-        StringBuilder sb = new StringBuilder();
-        if (ips.isEmpty()) {
-            sb.append("未连接网络");
-        } else {
-            for (int i = 0; i < ips.size(); i++) {
-                if (i > 0) sb.append("   ");
-                sb.append(ips.get(i));
-            }
-            sb.append("  端口 ").append(Protocol.DEFAULT_PORT);
+        WaitingView.State st = new WaitingView.State();
+        st.tvName = DeviceInfo.deviceName(this);
+        st.ips = DeviceInfo.ipv4Addresses();
+        boolean hasNet = !st.ips.isEmpty();
+        long wall = System.currentTimeMillis();
+        // 检视 TV-m12：时间可信 = 联网，且不早于系统编译时间（也不早于 2025 年）
+        boolean timeTrusted = hasNet && wall >= Math.max(WaitingPage.MIN_TRUSTED_WALL_MS, Build.TIME);
+        if (timeTrusted) {
+            Calendar cal = Calendar.getInstance();
+            cal.setTimeInMillis(wall);
+            st.clock = String.format(Locale.US, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
+            st.date = TvText.date(cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH),
+                    cal.get(Calendar.DAY_OF_WEEK));
         }
-        addrView.setText(sb.toString());
-        String status;
-        String detail = "";
         if (MirrorService.isListening()) {
             retrying = false;
-            status = "● 等待手机连接";
+            st.page = hasNet ? WaitingView.Page.WAITING : WaitingView.Page.NO_NETWORK;
         } else if (retrying && MirrorService.listenFailures() == failuresAtRetry) {
-            status = "正在重试…";
+            st.page = WaitingView.Page.LISTEN_FAILED;
+            st.retrying = true;
+            st.tech = MirrorService.listenError();
         } else {
             retrying = false;
             String err = MirrorService.listenError();
             if (err.isEmpty()) {
-                status = "正在启动服务…";
+                st.page = WaitingView.Page.BOOTING;
             } else {
-                // A17：人话原因 + 按确认重试，原文收进小字
-                status = WaitingPage.listenErrorText(err) + "　按确认键重试";
-                detail = err;
+                // A17：人话说明 + 按确认重试，原文收进技术信息小字
+                st.page = WaitingView.Page.LISTEN_FAILED;
+                st.tech = err;
             }
         }
-        statusView.setText(status);
-        detailView.setText(detail);
-        detailView.setVisibility(detail.isEmpty() ? View.GONE : View.VISIBLE);
-        guideView.setText(guideText());
-    }
-
-    /** A18：第一次（还没出过首帧）显示三步引导；之后显示「上次」一行。 */
-    private String guideText() {
-        String keys = "确认 / 菜单（齿轮）：遥控器怎么用";
-        if (!CastHistory.everCast(this)) {
-            return "第一次使用？三步就能投屏：\n"
-                    + "1. 手机和电视连同一个网络\n"
-                    + "2. 在手机上打开「镜投」，选择这台电视\n"
-                    + "3. 点「开始投屏」，在手机上允许录屏\n"
-                    + "（如果按键没反应，先按返回关掉屏保）\n\n" + keys;
+        // A18：第一次（还没出过首帧）显示三步引导；之后显示「上次」一行
+        st.firstTime = !CastHistory.everCast(this);
+        if (!st.firstTime) {
+            CastHistory.Last last = CastHistory.last(this);
+            if (last.kind != null) {
+                String when = WaitingPage.whenText(last.endWallMs, timeTrusted ? wall : 0L, TimeZone.getDefault());
+                boolean hasName = last.name != null && !last.name.isEmpty();
+                st.lastTemplate = TvText.waitLast(hasName ? "{phone}" : "", EndReason.textOf(last.kind), when);
+                st.lastName = last.name;
+            }
         }
-        CastHistory.Last last = CastHistory.last(this);
-        String line = last.kind == null ? "在手机上打开「镜投」，选择这台电视即可投屏"
-                : WaitingPage.lastLine(last.name, last.kind, last.endWallMs, System.currentTimeMillis(),
-                TimeZone.getDefault());
-        return line + "\n\n" + keys;
+        view.bind(st);
     }
 
     private void openPlayer() {
