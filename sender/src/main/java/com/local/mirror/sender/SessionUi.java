@@ -516,7 +516,8 @@ final class SessionUi {
                         Copy.f(Copy.P_END_SWITCH_BOTH_LOST_T, Copy.q(r.target), Copy.q(r.other)),
                         Copy.P_HINT_UNREACHABLE, null, null, new ArrayList<>(), true);
             case VD_LOST:
-                return new Card(Copy.VD_END_LOST_EB, CardTone.END, CardKind.WARN, "power",
+                // dev-verify-4 A2：原型是失败样式（红点红字 + 红色地光）
+                return new Card(Copy.VD_END_LOST_EB, CardTone.FAIL, CardKind.WARN, "power",
                         Copy.VD_END_LOST_TITLE, Copy.VD_END_LOST_BODY, null, null,
                         buttons(new CardButton(Copy.VD_END_LOST_ACT_REACT, CardAction.VD_REACTIVATE),
                                 new CardButton(Copy.VD_END_LOST_ACT_SCREEN, CardAction.VD_USE_SCREEN)), false);
@@ -552,12 +553,13 @@ final class SessionUi {
                         buttons(new CardButton(Copy.VD_BLACK_ACT_TOPHONE, CardAction.VD_MOVE),
                                 new CardButton(Copy.VD_ACT_CHANGE_APP, CardAction.VD_CHANGE)), false);
             case EXITED:
-                return new Card(null, CardTone.NONE, CardKind.WARN, "info", Copy.f(Copy.VD_EXITED_TITLE, name),
+                // dev-verify-4 C6：图标按原型（App 已退出 = 后台屏，App 在手机上 = 移回手机）
+                return new Card(null, CardTone.NONE, CardKind.WARN, "vd", Copy.f(Copy.VD_EXITED_TITLE, name),
                         Copy.VD_EXITED_BODY, null, null,
                         buttons(new CardButton(Copy.VD_EXITED_ACT, CardAction.VD_RELAUNCH),
                                 new CardButton(Copy.VD_ACT_CHANGE_APP, CardAction.VD_CHANGE)), false);
             case PHONE:
-                return new Card(null, CardTone.NONE, CardKind.WARN, "phone", Copy.f(Copy.VD_ONPHONE_TITLE, name),
+                return new Card(null, CardTone.NONE, CardKind.WARN, "tophone", Copy.f(Copy.VD_ONPHONE_TITLE, name),
                         Copy.f(Copy.VD_ONPHONE_BODY, name), null, null,
                         buttons(new CardButton(Copy.VD_ONPHONE_ACT, CardAction.VD_MOVE_BACK)), false);
             default: return null;

@@ -165,4 +165,73 @@ public class VdUiTest {
         return new VdUi.Live(app, touch, com.local.mirror.sender.vd.VdAppState.Location.DISPLAY,
                 com.local.mirror.sender.vd.VdAppState.Playback.UNKNOWN, false, false, hint, false, 34);
     }
+
+    /** dev-verify-4 A1：预览卡和全屏层底色永远是黑的，日间也用夜间 / 固定颜色；只有描边按主题。 */
+    @Test
+    public void previewColorsIgnoreDayScreenTokens() {
+        VdUi.PreviewColors day = new VdUi.PreviewColors(PhoneColors.DAY);
+        VdUi.PreviewColors night = new VdUi.PreviewColors(PhoneColors.NIGHT);
+        assertEquals(0xFFF3B54A, day.eyebrow);
+        assertEquals(night.eyebrow, day.eyebrow);
+        assertEquals(0xFFEFEAE2, day.timer);
+        assertEquals(0xFFA8A29A, day.maskText);
+        assertEquals(0xFF8C877E, day.maskIcon);
+        assertEquals(0xFF8C877E, day.fullLabel);
+        assertEquals(0xFFEFEAE2, day.fullIcon);
+        assertEquals(0xFF1E1D21, day.fullButton);
+        assertNotEquals(PhoneColors.DAY.screenAmber, day.eyebrow);
+        assertNotEquals(PhoneColors.DAY.screenText2, day.maskText);
+        // 描边：夜间琥珀 55%，日间 rgba(176,116,20,.55)
+        assertEquals(0x8CF3B54A, night.border);
+        assertEquals(0x8CB07414, day.border);
+        assertEquals(0x8CF3B54A, day.ripple);
+    }
+
+    /** dev-verify-4 C6：遮罩图标按原型。 */
+    @Test
+    public void maskIconsFollowPrototype() {
+        assertEquals("shield", VdUi.maskIcon(VdUi.Mask.PROTECTED));
+        assertEquals("tophone", VdUi.maskIcon(VdUi.Mask.PHONE));
+        assertEquals("vd", VdUi.maskIcon(VdUi.Mask.EXITED));
+        assertEquals("vd", VdUi.maskIcon(VdUi.Mask.NO_PREVIEW));
+        assertEquals("vd", SessionUi.vdAppCard(TestExtras.VdCase.V26.live()).icon);
+        assertEquals("tophone", SessionUi.vdAppCard(TestExtras.VdCase.V27.live()).icon);
+        assertEquals("shield", SessionUi.vdAppCard(TestExtras.VdCase.V25.live()).icon);
+    }
+
+    /** dev-verify-4 C5：竖屏提示行用 info 图标。 */
+    @Test
+    public void portraitRowUsesInfoIcon() {
+        assertEquals("info", VdUi.infoRows(TestExtras.VdCase.V19.live(), false).get(0).icon);
+    }
+
+    /** dev-verify-4 A4：路径小标签按「›」切段。 */
+    @Test
+    public void crumbsSplitPath() {
+        assertEquals(java.util.Arrays.asList("设置", "系统管理", "开发者选项", "无线调试"), VdUi.crumbs(Copy.VD_REACT1_PATH));
+        assertEquals(java.util.Arrays.asList("设置", "关于手机"), VdUi.crumbs(" 设置 ›› 关于手机 "));
+        assertTrue(VdUi.crumbs(null).isEmpty());
+    }
+
+    /** dev-verify-4 A2：Shizuku 中途停止的结果卡是失败样式。 */
+    @Test
+    public void vdLostCardIsFailTone() {
+        EndReason lost = EndReason.of(EndReason.Kind.VD_LOST, TestExtras.TV, 4);
+        SessionUi.Card card = SessionUi.resultCard(lost, 1080, 0);
+        assertEquals(SessionUi.CardTone.FAIL, card.tone);
+        assertEquals(Copy.VD_END_LOST_EB, card.eyebrow);
+        assertEquals(2, card.buttons.size());
+    }
+
+    /** dev-verify-4 D2 / D4：T50 夹具和 V24 一样是单独投 + Shizuku 没在运行；搜「视频」命中 3 个（同原型 V13）。 */
+    @Test
+    public void fixturesMatchPrototype() {
+        assertTrue(TestExtras.VdCase.T50.single());
+        assertEquals(ShizukuStatus.NOT_RUNNING, TestExtras.VdCase.T50.shizuku());
+        assertTrue(TestExtras.VdCase.T50.wasReady());
+        assertTrue(TestExtras.VdCase.V24.wasReady());
+        int hits = 0;
+        for (VdUi.App app : TestExtras.apps()) if (app.label.contains(Copy.VD_TEST_QUERY)) hits++;
+        assertEquals(3, hits);
+    }
 }

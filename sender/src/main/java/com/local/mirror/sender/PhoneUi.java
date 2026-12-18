@@ -89,7 +89,7 @@ final class PhoneUi {
     // ---------------- 文字 ----------------
 
     TextView text(CharSequence s, PhoneType.Style style, int color) {
-        TextView tv = new TextView(ctx);
+        TextView tv = new PhoneType.Text(ctx);
         PhoneType.apply(tv, style);
         tv.setTextColor(color);
         tv.setText(s);
@@ -352,6 +352,12 @@ final class PhoneUi {
     /** 列表行骨架：图标框 + 标题 / 副文 + 右侧（可为 null）。 */
     LinearLayout row(View iconBox, CharSequence title, CharSequence sub, View right, boolean small,
                      View.OnClickListener l) {
+        return row(iconBox, title, sub, right, small, false, l);
+    }
+
+    /** @param wrapSub 副文可以折行（不截断）。 */
+    LinearLayout row(View iconBox, CharSequence title, CharSequence sub, View right, boolean small, boolean wrapSub,
+                     View.OnClickListener l) {
         LinearLayout r = hbox();
         r.setMinimumHeight(dp(small ? 56 : 64));
         r.setPadding(dp(14), dp(10), dp(12), dp(10));
@@ -362,7 +368,7 @@ final class PhoneUi {
         texts.addView(t);
         if (sub != null) {
             TextView s = text(sub, PhoneType.ROW_SUB, c.text2);
-            PhoneType.singleLine(s);
+            if (!wrapSub) PhoneType.singleLine(s);
             texts.addView(s, topMargin(fillW(), 1));
         }
         LinearLayout.LayoutParams tp = weight1();
@@ -455,13 +461,10 @@ final class PhoneUi {
             b.addView(code, topMargin(fillW(), 6));
         }
         if (!card.buttons.isEmpty() && onButton != null) {
-            LinearLayout acts = hbox();
-            for (int i = 0; i < card.buttons.size(); i++) {
-                SessionUi.CardButton cb = card.buttons.get(i);
-                TextView btn = nbtn(cb.label, v -> onButton.onButton(cb.action));
-                LinearLayout.LayoutParams p = card.buttons.size() > 1 ? weight1() : wrap();
-                if (i > 0) p.leftMargin = dp(8);
-                acts.addView(btn, p);
+            // dev-verify-4 A2：按钮按内容定宽、放不下就换行（原型 .n-acts flex-wrap, gap 8），不再均分宽度把字挤折行
+            Flow acts = new Flow(ctx, dp(8), dp(8));
+            for (SessionUi.CardButton cb : card.buttons) {
+                acts.addView(nbtn(cb.label, v -> onButton.onButton(cb.action)));
             }
             b.addView(acts, topMargin(fillW(), 10));
         }
@@ -480,6 +483,80 @@ final class PhoneUi {
         return outer;
     }
 
+    /**
+     * 自动换行的横排容器（原型的 {@code display:flex; flex-wrap:wrap; gap}）：子项按内容定宽，一行放不下就换到下一行，
+     * 同一行里的子项垂直居中。用于提示卡按钮行、路径小标签。
+     */
+    @SuppressLint("ViewConstructor") // 只在代码里创建
+    static final class Flow extends ViewGroup {
+        private final int hGap;
+        private final int vGap;
+
+        Flow(Context ctx, int hGap, int vGap) {
+            super(ctx);
+            this.hGap = hGap;
+            this.vGap = vGap;
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            int mode = MeasureSpec.getMode(widthSpec);
+            int max = mode == MeasureSpec.UNSPECIFIED ? Integer.MAX_VALUE
+                    : MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
+            int childSpec = mode == MeasureSpec.UNSPECIFIED ? MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                    : MeasureSpec.makeMeasureSpec(Math.max(0, max), MeasureSpec.AT_MOST);
+            int x = 0, y = 0, rowH = 0, used = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) continue;
+                child.measure(childSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+                int w = child.getMeasuredWidth();
+                if (x > 0 && x + hGap + w > max) {
+                    y += rowH + vGap;
+                    x = 0;
+                    rowH = 0;
+                }
+                x += (x > 0 ? hGap : 0) + w;
+                rowH = Math.max(rowH, child.getMeasuredHeight());
+                used = Math.max(used, x);
+            }
+            int width = mode == MeasureSpec.EXACTLY ? MeasureSpec.getSize(widthSpec)
+                    : used + getPaddingLeft() + getPaddingRight();
+            if (mode == MeasureSpec.AT_MOST) width = Math.min(width, MeasureSpec.getSize(widthSpec));
+            setMeasuredDimension(width, resolveSize(y + rowH + getPaddingTop() + getPaddingBottom(), heightSpec));
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int max = r - l - getPaddingLeft() - getPaddingRight();
+            int start = 0;
+            int y = getPaddingTop();
+            while (start < getChildCount()) {
+                // 先找出这一行有哪些子项和行高，再按行高垂直居中摆放
+                int end = start, x = 0, rowH = 0;
+                for (; end < getChildCount(); end++) {
+                    View child = getChildAt(end);
+                    if (child.getVisibility() == GONE) continue;
+                    int w = child.getMeasuredWidth();
+                    if (x > 0 && x + hGap + w > max) break;
+                    x += (x > 0 ? hGap : 0) + w;
+                    rowH = Math.max(rowH, child.getMeasuredHeight());
+                }
+                x = getPaddingLeft();
+                for (int i = start; i < end; i++) {
+                    View child = getChildAt(i);
+                    if (child.getVisibility() == GONE) continue;
+                    int top = y + (rowH - child.getMeasuredHeight()) / 2;
+                    child.layout(x, top, x + child.getMeasuredWidth(), top + child.getMeasuredHeight());
+                    x += child.getMeasuredWidth() + hGap;
+                }
+                if (end == start) end++; // 防御：单个子项比整行还宽时也要前进
+                y += rowH + vGap;
+                start = end;
+            }
+        }
+    }
+
     interface ButtonHandler {
         void onButton(SessionUi.CardAction action);
     }
@@ -493,6 +570,8 @@ final class PhoneUi {
         int icColor = r.kind == SessionUi.RowKind.PLAIN ? c.text2 : c.amberText;
         h.addView(icon(r.icon, 18, icColor));
         TextView t = text(r.text, PhoneType.AROW, c.text1);
+        // dev-verify-4 C7：两行时按平衡断行排，避免最后一个字单独占一行（360 dp 宽放不下一行时）
+        t.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_BALANCED);
         LinearLayout.LayoutParams tp = weight1();
         tp.leftMargin = dp(10);
         tp.topMargin = dp(12);

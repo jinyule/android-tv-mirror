@@ -84,16 +84,20 @@ final class TestExtras {
         }
     }
 
+    /** 和原型 V12 / V13 同一组 App（dev-verify-4 D4：搜「视频」命中腾讯视频、优酷视频、西瓜视频 3 个）。 */
     static List<VdUi.App> apps() {
-        return Arrays.asList(APP, IQIYI, TENCENT, new VdUi.App("com.youku.phone", "优酷"),
-                new VdUi.App("com.hunantv.imgo.activity", "芒果 TV"),
+        return Arrays.asList(APP, TENCENT, IQIYI, new VdUi.App("com.youku.phone", "优酷视频"),
+                new VdUi.App("com.hunantv.imgo.activity", "芒果TV"),
+                new VdUi.App("com.ss.android.article.video", "西瓜视频"),
+                new VdUi.App("com.ss.android.ugc.aweme", "抖音"), new VdUi.App("com.smile.gifmaker", "快手"),
                 new VdUi.App("com.example.files", "文件"), new VdUi.App("com.example.maps", "地图"));
     }
 
+    /** 常用：哔哩哔哩（昨天）、腾讯视频（9 天前），同原型 V12。 */
     static long lastUsed(VdUi.App app) {
         long now = System.currentTimeMillis();
         if (APP.pkg.equals(app.pkg)) return now - 86_400_000;
-        if (IQIYI.pkg.equals(app.pkg)) return now - 172_800_000;
+        if (TENCENT.pkg.equals(app.pkg)) return now - 9 * 86_400_000L;
         return 0;
     }
 
@@ -107,7 +111,8 @@ final class TestExtras {
             switch (this) {
                 case V01: case V05: return ShizukuStatus.NOT_INSTALLED;
                 case V02: return ShizukuStatus.UNSUPPORTED_ANDROID;
-                case V04: case V06: case V11: case V24: return ShizukuStatus.NOT_RUNNING;
+                // T50 和 V24 是同一张结果卡（dev-verify-4 D2）
+                case V04: case V06: case V11: case V24: case T50: return ShizukuStatus.NOT_RUNNING;
                 case V07: case V08: return ShizukuStatus.NEED_PERMISSION;
                 case V09: return ShizukuStatus.PERMISSION_DENIED;
                 case V31: return ShizukuStatus.SERVER_TOO_OLD;
@@ -115,9 +120,14 @@ final class TestExtras {
             }
         }
 
+        /** Shizuku 曾经就绪过（V24 / T50 是用到一半停掉的，坞说明应是「要先重新激活」，dev-verify-4 D2）。 */
+        boolean wasReady() {
+            return this == V04 || this == V11 || this == V24 || this == T50;
+        }
+
         boolean single() {
             return this == V03 || this == V04 || this == V12 || this == V13 || this == V14
-                    || status() != null || this == V23 || this == V24;
+                    || status() != null || this == V23 || this == V24 || this == T50;
         }
 
         int setupStep() {

@@ -211,7 +211,8 @@ final class VdUi {
 
     static List<SessionUi.InfoRow> infoRows(Live live, boolean compat) {
         List<SessionUi.InfoRow> rows = new ArrayList<>();
-        if (live.portrait()) rows.add(new SessionUi.InfoRow(SessionUi.RowKind.PLAIN, "phone",
+        // dev-verify-4 C5：原型用 info 图标
+        if (live.portrait()) rows.add(new SessionUi.InfoRow(SessionUi.RowKind.PLAIN, "info",
                 Copy.f(Copy.VD_PORT, live.app.label), null));
         if (lockMayStop(live.sdk)) rows.add(new SessionUi.InfoRow(SessionUi.RowKind.PLAIN, "lock",
                 Copy.f(Copy.VD_A12_LOCK, androidLockVersion(live.sdk)), null));
@@ -229,6 +230,59 @@ final class VdUi {
         if (!live.hint) return null;
         if (live.portrait()) return Copy.VD_PREV_HINT_PORT;
         return live.app.video() ? Copy.VD_PREV_HINT : null;
+    }
+
+    /** 路径小标签的各段：按「›」切开、去掉两边空白和空段（dev-verify-4 A4）。 */
+    static List<String> crumbs(String path) {
+        List<String> out = new ArrayList<>();
+        if (path == null) return out;
+        for (String part : path.split("›")) {
+            String t = part.trim();
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out;
+    }
+
+    /** 预览遮罩图标（dev-verify-4 C6，按原型）：受保护 = 盾牌，App 在手机上 = 移回手机，其余 = 后台屏。 */
+    static String maskIcon(Mask mask) {
+        switch (mask) {
+            case PROTECTED: return "shield";
+            case PHONE: return "tophone";
+            default: return "vd";
+        }
+    }
+
+    /**
+     * 预览卡和全屏操作层的颜色（dev-verify-4 A1）。这两块的底永远是黑的，所以日间也用夜间 / 固定的值，
+     * 不能用日间的银幕令牌（日间 screenAmber、screenText 是给浅色纸面用的深色）。只有卡片描边在日间用
+     * 日间琥珀描边（原型日间 rgba(176,116,20,.55)，描边外面是浅色页面）。
+     */
+    static final class PreviewColors {
+        /** 左上「● 正在投屏」的点和字：#F3B54A。 */
+        final int eyebrow;
+        /** 右上计时：#EFEAE2。 */
+        final int timer;
+        /** 卡片 1 dp 描边：琥珀 55%。 */
+        final int border;
+        /** 遮罩两行字 #A8A29A、图标 #8C877E。 */
+        final int maskText, maskIcon;
+        /** 全屏层按钮下的说明、竖屏标题：#8C877E；按钮图标 #EFEAE2、按钮底 #1E1D21。 */
+        final int fullLabel, fullIcon, fullButton;
+        /** 触点涟漪：琥珀 55%（再乘动画透明度）。 */
+        final int ripple;
+
+        PreviewColors(PhoneColors c) {
+            PhoneColors n = PhoneColors.NIGHT;
+            eyebrow = n.amber;
+            timer = n.text1;
+            border = c.night ? PhoneColors.alpha(n.amber, .55f) : c.amberLine;
+            maskText = n.text2;
+            maskIcon = n.text3;
+            fullLabel = n.text3;
+            fullIcon = n.text1;
+            fullButton = n.surface2;
+            ripple = PhoneColors.alpha(n.amber, .55f);
+        }
     }
 
     static CharSequence overlay(Live live) {

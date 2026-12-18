@@ -56,6 +56,8 @@ final class VdPages {
     private Object drawnState;
     private TestExtras.VdCase test;
     private EditText search;
+    /** V08 的示意授权框（debug 夹具）；切到别的状态时要关掉（dev-verify-4 D5）。 */
+    private AlertDialog testDialog;
 
     VdPages(MainActivity activity, PhoneUi ui) {
         this.activity = activity;
@@ -65,7 +67,7 @@ final class VdPages {
 
     int sdk() { return test == null ? Build.VERSION.SDK_INT : test.sdk(); }
     ShizukuStatus status() { return test == null ? shizuku.status() : test.shizuku(); }
-    boolean wasReady() { return test == null ? VdUi.wasReady(activity) : test == TestExtras.VdCase.V04 || test == TestExtras.VdCase.V11; }
+    boolean wasReady() { return test == null ? VdUi.wasReady(activity) : test.wasReady(); }
     boolean single() { return test == null ? VdUi.single(activity) : test.single(); }
     /**
      * 检视 m6：已选 App 的名字缓存起来（首页每 500 ms 刷新一次，不能每次都查 PackageManager）；
@@ -135,6 +137,10 @@ final class VdPages {
 
     void test(TestExtras.VdCase sample) {
         back();
+        if (testDialog != null) {
+            testDialog.dismiss();
+            testDialog = null;
+        }
         test = sample;
         if (sample == null) return;
         switch (sample) {
@@ -145,7 +151,7 @@ final class VdPages {
             case V05: case V06: case V07: case V08: case V09: case V10: case V31:
                 setup(false, false, null);
                 if (sample == TestExtras.VdCase.V08) {
-                    new AlertDialog.Builder(activity).setTitle(Copy.VD_TEST_GRANT_TITLE)
+                    testDialog = new AlertDialog.Builder(activity).setTitle(Copy.VD_TEST_GRANT_TITLE)
                             .setMessage(Copy.VD_TEST_GRANT_BODY)
                             .setPositiveButton(Copy.VD_TEST_ALLOW, null)
                             .setNegativeButton(Copy.VD_TEST_DENY, null).show();
@@ -176,6 +182,7 @@ final class VdPages {
             search = null;
         }
         page = Page.NONE;
+        pageRoot = null;
         next = null;
         fromOptions = false;
         drawnState = null;
@@ -245,12 +252,20 @@ final class VdPages {
                 : Copy.VD_OPT_SCREEN_DESC;
         texts.addView(ui.text(desc, PhoneType.HELP, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 2));
         if (state != null) {
-            String icon = status().ready() ? "check" : Copy.VD_STATE_REACT.equals(state) ? "power" : "info";
-            TextView label = ui.text(state, PhoneType.HELP, enabled ? ui.c.amberText : ui.c.text3);
-            label.setTypeface(PhoneType.SEMIBOLD);
-            label.setCompoundDrawables(ui.iconDrawable(icon, 14, label.getCurrentTextColor()), null, null, null);
-            label.setCompoundDrawablePadding(ui.dp(6));
-            texts.addView(label, ui.topMargin(PhoneUi.fillW(), 8));
+            // dev-verify-4 D1：Android 10 置灰时（.st.mute）不带图标、字重 500；有图标时图标对齐首行
+            LinearLayout line = ui.hbox();
+            line.setGravity(Gravity.TOP);
+            TextView label = ui.text(state, enabled ? PhoneType.VD_STATE : PhoneType.VD_STATE_MUTE,
+                    enabled ? ui.c.amberText : ui.c.text3);
+            if (enabled) {
+                String icon = status().ready() ? "check" : Copy.VD_STATE_REACT.equals(state) ? "power" : "info";
+                LinearLayout.LayoutParams ip = PhoneUi.lp(ui.dp(14), ui.dp(14));
+                ip.topMargin = Math.max(0, Math.round((label.getLineHeight() - ui.dp(14)) / 2f));
+                ip.rightMargin = ui.dp(5);
+                line.addView(ui.icon(icon, 14, ui.c.amberText), ip);
+            }
+            line.addView(label, PhoneUi.weight1());
+            texts.addView(line, ui.topMargin(PhoneUi.fillW(), 8));
         }
         LinearLayout.LayoutParams textBounds = PhoneUi.weight1();
         textBounds.leftMargin = ui.dp(12);
@@ -339,7 +354,7 @@ final class VdPages {
             content.addView(lead(VdUi.supported(sdk()) ? Copy.VD_OLD_LEAD
                     : VdUi.optionState(sdk(), status(), false, null)), PhoneUi.fillW());
             if (VdUi.supported(sdk())) {
-                LinearLayout group = ui.group();
+                LinearLayout group = steps();
                 group.addView(step(1, 1, false, Copy.VD_OLD_STEP_TITLE, Copy.VD_OLD_STEP_BODY,
                         null, null, Copy.VD_OLD_STEP_BTN, this::download));
                 content.addView(group, ui.topMargin(PhoneUi.fillW(), 16));
@@ -348,7 +363,7 @@ final class VdPages {
         }
         if (react) {
             content.addView(lead(Copy.VD_REACT_LEAD), PhoneUi.fillW());
-            LinearLayout steps = ui.group();
+            LinearLayout steps = steps();
             steps.addView(step(1, current, false, Copy.VD_REACT1_TITLE, Copy.VD_REACT1_BODY, Copy.VD_REACT1_PATH,
                     null, Copy.VD_REACT1_BTN, () -> developerSettings(false)));
             steps.addView(step(2, current, false, Copy.VD_REACT2_TITLE, Copy.VD_REACT2_BODY,
@@ -358,19 +373,14 @@ final class VdPages {
             return;
         }
         if (current == 6) {
-            LinearLayout success = ui.group();
-            success.setBackground(ui.rect(ui.c.surface1, 14, ui.c.amberLine, 1));
-            View row = ui.row(ui.iconBox("check", true, false), Copy.VD_OK_TITLE, Copy.VD_OK_BODY, null, false, null);
-            LinearLayout labels = (LinearLayout) ((LinearLayout) row).getChildAt(1);
-            TextView body = (TextView) labels.getChildAt(1);
-            body.setSingleLine(false);
-            success.addView(row);
-            content.addView(success, PhoneUi.fillW());
+            content.addView(setupDone(), ui.topMargin(PhoneUi.fillW(), 8));
             content.addView(ui.tip("shield", Copy.VD_OK_SCOPE), ui.topMargin(PhoneUi.fillW(), 12));
+            VdUi.App app = selected();
+            dock(app == null ? Copy.VD_OK_CTA_PICK : Copy.VD_OK_CTA_DONE, this::setupDoneAction);
             return;
         }
         content.addView(lead(Copy.VD_SETUP_LEAD), PhoneUi.fillW());
-        LinearLayout steps = ui.group();
+        LinearLayout steps = steps();
         steps.addView(step(1, current, false, Copy.VD_STEP1_TITLE, Copy.VD_STEP1_BODY,
                 null, null, Copy.VD_STEP1_BTN, this::download));
         steps.addView(step(2, current, false, Copy.VD_STEP2_TITLE, Copy.VD_STEP2_BODY, Copy.VD_STEP2_PATH,
@@ -401,7 +411,72 @@ final class VdPages {
             text.setSpan(new StyleSpan(Typeface.BOLD), from, to, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
             text.setSpan(new ForegroundColorSpan(ui.c.text1), from, to, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
-        return ui.text(text, PhoneType.TIPS_ITEM, ui.c.text2);
+        TextView lead = ui.text(text, PhoneType.VD_LEAD, ui.c.text2);
+        lead.setPadding(ui.dp(4), ui.dp(2), ui.dp(4), 0);
+        return lead;
+    }
+
+    /** 步骤列表容器（§12.2 .vsteps）：左右 14，分隔线不到边。 */
+    private LinearLayout steps() {
+        LinearLayout steps = ui.group();
+        steps.setPadding(ui.dp(14), ui.dp(2), ui.dp(14), ui.dp(2));
+        return steps;
+    }
+
+    /** 设置成功卡（§12.2 .vok，dev-verify-4 A3）：内边距 18 / 16，左 32 实心琥珀圆 + 深色对勾，标题 16 sp 600。 */
+    private View setupDone() {
+        LinearLayout card = ui.hbox();
+        card.setGravity(Gravity.TOP);
+        card.setPadding(ui.dp(16), ui.dp(18), ui.dp(16), ui.dp(18));
+        card.setBackground(ui.rect(ui.c.surface1, 14, ui.c.amberLine, 1));
+        FrameLayout ok = new FrameLayout(activity);
+        ok.setBackground(ui.rect(ui.c.amber, 16));
+        ok.addView(ui.icon("check", 18, ui.c.ink), new FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.CENTER));
+        card.addView(ok, PhoneUi.lp(ui.dp(32), ui.dp(32)));
+        LinearLayout words = ui.vbox();
+        words.addView(ui.text(Copy.VD_OK_TITLE, PhoneType.VD_OK_TITLE, ui.c.text1));
+        words.addView(ui.text(Copy.VD_OK_BODY, PhoneType.NOTICE_BODY, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 2));
+        LinearLayout.LayoutParams wp = PhoneUi.weight1();
+        wp.leftMargin = ui.dp(12);
+        card.addView(words, wp);
+        return card;
+    }
+
+    /**
+     * V10 底部主按钮（原型 vdsetupdone）：选过 App → 「完成」，改成单独投、回首页并轻提示；
+     * 没选过 → 「选择要投的 App」，进选 App 页。
+     */
+    private void setupDoneAction() {
+        VdUi.App app = selected();
+        Target continuation = next;
+        if (app == null) {
+            openApps(false, continuation, "");
+            return;
+        }
+        close();
+        if (test == null) {
+            VdUi.setSingle(activity, true);
+            activity.showSnack(Copy.f(Copy.VD_SNACK_PICKED, app.label), "check", 3000);
+            if (continuation != null) activity.beginStart(continuation, app);
+        }
+        activity.refreshStatus();
+    }
+
+    /** 二级页底部操作坞里的主按钮（§3.1.1 CTA：高 56、圆角 28、amber 底、ink 字）。 */
+    private void dock(String label, Runnable action) {
+        if (pageRoot == null) return;
+        TextView cta = ui.text(label, PhoneType.CTA, ui.c.ink);
+        cta.setGravity(Gravity.CENTER);
+        PhoneType.singleLine(cta);
+        cta.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+        ui.clickable(cta, ui.rect(ui.c.amber, 28), 28, v -> action.run());
+        PhoneUi.pressScale(cta);
+        LinearLayout.LayoutParams p = PhoneUi.lp(-1, ui.dp(56));
+        p.leftMargin = ui.dp(20);
+        p.rightMargin = ui.dp(20);
+        p.topMargin = ui.dp(10);
+        p.bottomMargin = ui.dp(26);
+        pageRoot.addView(cta, p);
     }
 
     private View step(int index, int current, boolean error, String title, String body, String path, String note,
@@ -410,7 +485,7 @@ final class VdPages {
         boolean complete = index < current;
         LinearLayout row = ui.hbox();
         row.setGravity(Gravity.TOP);
-        row.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
+        row.setPadding(0, ui.dp(14), 0, ui.dp(14));
         TextView number = ui.text(complete ? "✓" : Integer.toString(index), PhoneType.ROW_ADDR,
                 complete ? ui.c.amberText : active ? error ? ui.c.red : ui.c.ink : ui.c.text2);
         number.setGravity(Gravity.CENTER);
@@ -418,32 +493,54 @@ final class VdPages {
                 active && error ? ui.c.red : ui.c.line2, active && !error || complete ? 0 : 1.5f));
         row.addView(number, PhoneUi.lp(ui.dp(26), ui.dp(26)));
         LinearLayout words = ui.vbox();
-        words.addView(ui.text(title, active ? PhoneType.ROW_TITLE : PhoneType.ROW_TITLE_SMALL,
+        words.addView(ui.text(title, active ? PhoneType.VD_STEP_TITLE : PhoneType.VD_STEP_TITLE_DIM,
                 active ? ui.c.text1 : ui.c.text2));
+        // 原型顺序：说明 → 路径小标签 → 补充说明 → 按钮（dev-verify-4 C2）。已完成 / 未到只收起说明，
+        // 路径小标签照常显示（C1）
+        if (active) words.addView(ui.text(body, PhoneType.VD_STEP_BODY, error ? ui.c.red : ui.c.text2),
+                ui.topMargin(PhoneUi.fillW(), 3));
+        if (path != null) words.addView(breadcrumb(path), ui.topMargin(PhoneUi.fillW(), 6));
         if (active) {
-            if (path != null) words.addView(breadcrumb(path), ui.topMargin(PhoneUi.fillW(), 5));
-            words.addView(ui.text(body, PhoneType.NOTICE_BODY, error ? ui.c.red : ui.c.text2),
-                    ui.topMargin(PhoneUi.fillW(), 4));
-            if (note != null) words.addView(ui.text(note, PhoneType.HELP, ui.c.text3));
+            if (note != null) words.addView(ui.text(note, PhoneType.VD_STEP_NOTE, ui.c.text3),
+                    ui.topMargin(PhoneUi.fillW(), 2));
             TextView button = ui.nbtn(label, v -> action.run());
             button.setTextColor(ui.c.ink);
             ui.clickable(button, ui.rect(ui.c.amber, 22), 22, v -> action.run());
-            words.addView(button, ui.topMargin(PhoneUi.wrap(), 8));
+            words.addView(button, ui.topMargin(PhoneUi.wrap(), 10));
         }
         LinearLayout.LayoutParams p = PhoneUi.weight1();
-        p.leftMargin = ui.dp(10);
+        p.leftMargin = ui.dp(12);
         row.addView(words, p);
         return row;
     }
 
+    /**
+     * 路径小标签（§12.2 .crumb，dev-verify-4 A4）：每段是一枚独立的小胶囊（surface2 底、圆角 6、左右 7、高 22），
+     * 段间「›」用 text3，整条放不下时换行（横向间距 4、行距 2）。
+     */
     private View breadcrumb(String value) {
-        SpannableString styled = new SpannableString(value);
-        java.util.regex.Matcher words = java.util.regex.Pattern.compile("[^›]+").matcher(value);
-        while (words.find()) {
-            styled.setSpan(new android.text.style.BackgroundColorSpan(ui.c.surface2),
-                    words.start(), words.end(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+        PhoneUi.Flow flow = new PhoneUi.Flow(activity, ui.dp(4), ui.dp(2));
+        List<String> parts = VdUi.crumbs(value);
+        for (int i = 0; i < parts.size(); i++) {
+            TextView chip = ui.text(parts.get(i), PhoneType.VD_CRUMB, ui.c.text1);
+            chip.setGravity(Gravity.CENTER);
+            chip.setMinHeight(ui.dp(24));
+            chip.setPadding(ui.dp(7), ui.dp(1), ui.dp(7), ui.dp(1));
+            chip.setBackground(ui.rect(ui.c.surface2, 6));
+            if (i == 0) {
+                flow.addView(chip);
+                continue;
+            }
+            // 「›」和后面那段绑在一起换行，不会孤零零挂在行尾
+            LinearLayout item = ui.hbox();
+            item.addView(ui.text("›", PhoneType.VD_CRUMB, ui.c.text3));
+            LinearLayout.LayoutParams cp = PhoneUi.wrap();
+            cp.leftMargin = ui.dp(4);
+            item.addView(chip, cp);
+            flow.addView(item);
         }
-        return ui.text(styled, PhoneType.HELP, ui.c.text1);
+        flow.setContentDescription(value);
+        return flow;
     }
 
     private void developerSettings(boolean pairing) {
@@ -496,6 +593,9 @@ final class VdPages {
         renderApps(query);
     }
 
+    /** 当前二级页的根（底部操作坞加在这里）。 */
+    private LinearLayout pageRoot;
+
     private LinearLayout page(String title) {
         LinearLayout root = ui.vbox();
         root.setFocusableInTouchMode(true);
@@ -518,6 +618,7 @@ final class VdPages {
         content.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), ui.dp(24));
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        pageRoot = root;
         activity.showVdOverlay(root);
         root.requestFocus();
         return content;
@@ -585,8 +686,10 @@ final class VdPages {
             List<VdUi.App> matches = new ArrayList<>();
             for (VdUi.App app : apps) if (contains(app.label, needle) >= 0) matches.add(app);
             if (matches.isEmpty()) {
-                out.addView(ui.text(Copy.f(Copy.VD_APPS_EMPTY, needle), PhoneType.EMPTY, ui.c.text2),
-                        ui.topMargin(PhoneUi.fillW(), 18));
+                // dev-verify-4 A5：空态放在 surface1 圆角卡片里（原型 .group > .empty）
+                LinearLayout card = ui.group();
+                card.addView(ui.empty(Copy.f(Copy.VD_APPS_EMPTY, needle)), PhoneUi.fillW());
+                out.addView(card, ui.topMargin(PhoneUi.fillW(), 16));
             } else {
                 appGroup(out, Copy.VD_APPS_RESULTS, Copy.f(Copy.VD_APPS_RESULTS_COUNT, matches.size()),
                         matches, selected, needle, false);
@@ -602,13 +705,14 @@ final class VdPages {
         if (!recent.isEmpty()) appGroup(out, Copy.VD_APPS_RECENT, Copy.VD_APPS_RECENT_NOTE, recent, selected, "", true);
         if (!video.isEmpty()) appGroup(out, Copy.VD_APPS_VIDEO, null, video, selected, "", false);
         if (!other.isEmpty()) {
-            if (expanded[0]) out.addView(ui.sectionHeader(Copy.VD_APPS_OTHER, null));
+            // dev-verify-4 C3：收起时也有「其他 App」分组标题；副文不截断，放不下就折行
+            out.addView(ui.sectionHeader(Copy.VD_APPS_OTHER, null));
             LinearLayout group = ui.group();
             group.addView(ui.row(ui.iconBox("apps", false, false), expanded[0] ? Copy.VD_APPS_LESS : Copy.VD_APPS_MORE,
                     expanded[0] ? null : Copy.f(Copy.VD_APPS_MORE_SUB, other.size()), ui.chevron(!expanded[0]),
-                    false, v -> { expanded[0] = !expanded[0]; redraw.run(); }));
+                    false, true, v -> { expanded[0] = !expanded[0]; redraw.run(); }));
             if (expanded[0]) for (VdUi.App app : other) group.addView(appRow(app, selected, "", false));
-            out.addView(group, ui.topMargin(PhoneUi.fillW(), expanded[0] ? 0 : 12));
+            out.addView(group, PhoneUi.fillW());
         }
     }
 

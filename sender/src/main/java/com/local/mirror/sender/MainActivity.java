@@ -1343,9 +1343,9 @@ public class MainActivity extends Activity {
     }
 
     private void applyVdFixture(TestExtras.VdCase sample, Intent intent) {
-        if (vdTest == TestExtras.VdCase.V20 || vdTest == TestExtras.VdCase.V22) {
-            MirrorService.testVdNotification(this, false);
-        }
+        // dev-verify-4 D6：不论之前是哪个状态都撤掉测试通知。换主题时 Activity 会重建，新实例不知道上一个实例
+        // 发过 V20 / V22 的通知，只看 vdTest 会漏撤
+        MirrorService.testVdNotification(this, false);
         Overlays.dismissNow(sheet);
         vdCast.closeFull();
         hideSnack();

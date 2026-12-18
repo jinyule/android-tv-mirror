@@ -27,6 +27,8 @@ import com.local.mirror.sender.vd.VdAppState.Playback;
 final class VdCastView {
     private final MainActivity activity;
     private final PhoneUi ui;
+    /** dev-verify-4 A1：预览卡和全屏层底色永远是黑的，日间也用夜间 / 固定颜色。 */
+    private final VdUi.PreviewColors pc;
     final LinearLayout inline;
     private final Preview preview;
     private final LinearLayout toolbar;
@@ -43,6 +45,7 @@ final class VdCastView {
     VdCastView(MainActivity activity, PhoneUi ui) {
         this.activity = activity;
         this.ui = ui;
+        pc = new VdUi.PreviewColors(ui.c);
         inline = ui.vbox();
         preview = new Preview(true, false);
         inline.addView(preview, PhoneUi.fillW());
@@ -156,18 +159,21 @@ final class VdCastView {
             int ph = Math.max(1, Math.min(h - ui.dp(90), Math.round(w * (float) mapper.rectH / mapper.rectW)));
             int pw = Math.min(w, Math.round(ph * (float) mapper.rectW / mapper.rectH));
             fullscreen.addView(fullPreview, new FrameLayout.LayoutParams(pw, ph, Gravity.CENTER));
-            TextView caption = ui.text(Copy.VD_FULL_PORT_CAP, PhoneType.CHIP, ui.c.text2);
-            caption.setGravity(Gravity.CENTER);
-            fullscreen.addView(caption, new FrameLayout.LayoutParams(-1, ui.dp(28), Gravity.TOP));
+            TextView caption = ui.text(Copy.VD_FULL_PORT_CAP, PhoneType.VD_FULL_CAP, pc.fullLabel);
+            caption.setGravity(Gravity.CENTER_HORIZONTAL);
+            FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+            cp.topMargin = ui.dp(12);
+            fullscreen.addView(caption, cp);
             fullscreen.addView(buttons, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         } else {
+            // dev-verify-4 C4：预览贴住旋转容器的起始边（转 90° 后是屏幕顶端），剩下的空间全给按钮列，按钮在里面居中
             LinearLayout landscape = ui.hbox();
-            landscape.setGravity(Gravity.CENTER);
+            landscape.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             int controls = ui.dp(84);
             int pw = Math.max(1, Math.min(h - controls, Math.round(w * 16f / 9f)));
             int ph = Math.min(w, Math.round(pw * 9f / 16f));
             landscape.addView(fullPreview, PhoneUi.lp(pw, ph));
-            landscape.addView(buttons, PhoneUi.lp(controls, -1));
+            landscape.addView(buttons, new LinearLayout.LayoutParams(0, -1, 1));
             landscape.setPivotX(h / 2f);
             landscape.setPivotY(w / 2f);
             landscape.setRotation(90);
@@ -180,10 +186,10 @@ final class VdCastView {
         LinearLayout item = ui.vbox();
         item.setGravity(Gravity.CENTER);
         FrameLayout round = new FrameLayout(activity);
-        round.addView(ui.icon(icon, 22, Color.WHITE), new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
-        round.setBackground(ui.rect(PhoneColors.NIGHT.surface2, 28));
+        round.addView(ui.icon(icon, 22, pc.fullIcon), new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
+        round.setBackground(ui.rect(pc.fullButton, 28));
         item.addView(round, PhoneUi.lp(ui.dp(56), ui.dp(56)));
-        TextView text = ui.text(label, PhoneType.CHIP, ui.c.screenText1);
+        TextView text = ui.text(label, PhoneType.VD_FULL_CAP, pc.fullLabel);
         text.setGravity(Gravity.CENTER);
         item.addView(text, ui.topMargin(PhoneUi.fillW(), 2));
         ui.clickable(item, ui.rect(0, 16), 16, v -> action.run());
@@ -216,6 +222,8 @@ final class VdCastView {
         private final TextView timer;
         private final TextView hint;
         private final LinearLayout mask;
+        private final android.widget.ImageView maskIcon;
+        private VdUi.Mask maskShown;
         private final TextView maskText;
         private final FrameLayout play;
         private final View demo;
@@ -234,7 +242,15 @@ final class VdCastView {
             this.crop = crop;
             setBackground(ui.rect(Color.BLACK, card ? 12 : 0));
             setClipToOutline(card);
-            if (card) setForeground(ui.rect(Color.TRANSPARENT, 12, PhoneColors.alpha(ui.c.screenAmber, .55f), 1));
+            if (card) {
+                setForeground(ui.rect(Color.TRANSPARENT, 12, pc.border, 1));
+                if (!ui.c.night) {
+                    // 原型日间预览卡有浅阴影（同日间银幕卡，检视 PH-m5）
+                    setElevation(ui.dp(4));
+                    setOutlineAmbientShadowColor(ui.c.screenShadow);
+                    setOutlineSpotShadowColor(ui.c.screenShadow);
+                }
+            }
 
             demo = new View(activity) {
                 private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -249,32 +265,34 @@ final class VdCastView {
             mask.setBackgroundColor(Color.BLACK);
             mask.setGravity(Gravity.CENTER);
             mask.setPadding(ui.dp(16), ui.dp(32), ui.dp(16), 0);
-            mask.addView(ui.icon("vd", 22, PhoneColors.NIGHT.text3));
-            maskText = ui.text("", PhoneType.NOTICE_BODY, ui.c.screenText2);
+            maskIcon = ui.icon("vd", 22, pc.maskIcon);
+            mask.addView(maskIcon);
+            maskText = ui.text("", PhoneType.VD_MASK, pc.maskText);
             maskText.setGravity(Gravity.CENTER);
-            mask.addView(maskText, ui.topMargin(PhoneUi.fillW(), 5));
+            mask.addView(maskText, ui.topMargin(PhoneUi.fillW(), 6));
             addView(mask, new FrameLayout.LayoutParams(-1, -1));
 
             play = new FrameLayout(activity);
             play.setBackground(ui.rect(0x990b0b0d, 26));
-            play.addView(ui.icon("play", 24, 0xffefeae2),
+            play.addView(ui.icon("play", 24, pc.timer),
                     new FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER));
             addView(play, new FrameLayout.LayoutParams(ui.dp(52), ui.dp(52), Gravity.CENTER));
-            timer = ui.text("", PhoneType.SCREEN_SUB, 0xffefeae2);
-            hint = ui.text("", PhoneType.TAG, 0xffefeae2);
+            timer = ui.text("", PhoneType.SCREEN_META, pc.timer);
+            timer.setFontFeatureSettings("tnum");
+            hint = ui.text("", PhoneType.TAG, pc.timer);
             if (card) {
                 LinearLayout header = ui.hbox();
                 header.setGravity(Gravity.TOP);
-                header.setPadding(ui.dp(12), ui.dp(7), ui.dp(12), 0);
+                header.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), 0);
                 header.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                         new int[]{0x9e000000, 0x00000000}));
                 View dot = new View(activity);
-                dot.setBackground(ui.rect(ui.c.screenAmber, 3.5f));
+                dot.setBackground(ui.rect(pc.eyebrow, 3.5f));
                 LinearLayout.LayoutParams dotBounds = PhoneUi.lp(ui.dp(7), ui.dp(7));
-                dotBounds.topMargin = ui.dp(7);
+                dotBounds.topMargin = ui.dp(5);
                 dotBounds.rightMargin = ui.dp(7);
                 header.addView(dot, dotBounds);
-                header.addView(ui.text(Copy.P_SCREEN_CASTING_EB, PhoneType.SCREEN_EYEBROW, ui.c.screenAmber),
+                header.addView(ui.text(Copy.P_SCREEN_CASTING_EB, PhoneType.SCREEN_EYEBROW, pc.eyebrow),
                         PhoneUi.weight1());
                 header.addView(timer, PhoneUi.wrap());
                 addView(header, new FrameLayout.LayoutParams(-1, ui.dp(44), Gravity.TOP));
@@ -304,15 +322,20 @@ final class VdCastView {
                 texture = null;
             }
             if (state == null) return;
-            boolean visible = state.mask() == VdUi.Mask.NONE;
+            VdUi.Mask kind = state.mask();
+            boolean visible = kind == VdUi.Mask.NONE;
             mask.setVisibility(visible ? GONE : VISIBLE);
+            if (!visible && kind != maskShown) {
+                maskIcon.setImageResource(PhoneUi.iconRes(VdUi.maskIcon(kind)));
+                maskShown = kind;
+            }
             CharSequence text = VdUi.overlay(state);
             if (!visible && !android.text.TextUtils.equals(maskText.getText(), text)) maskText.setText(text);
             play.setVisibility(visible && state.playback == Playback.PAUSED ? VISIBLE : GONE);
             demo.setVisibility(test != null && visible ? VISIBLE : GONE);
             if (card) {
                 PhoneUi.updateNumText(timer, SessionUi.castingMeta(since, System.currentTimeMillis()),
-                        PhoneType.SCREEN_SUB, PhoneType.META_NUM);
+                        PhoneType.SCREEN_META, PhoneType.VD_TIMER_NUM);
                 String hintText = VdUi.previewHint(state);
                 if (hintText != null) PhoneUi.updateText(hint, hintText);
                 hint.setVisibility(visible && hintText != null ? VISIBLE : GONE);
@@ -454,7 +477,7 @@ final class VdCastView {
 
             @Override protected void onDraw(Canvas c) {
                 if (progress >= 1) return;
-                paint.setColor(PhoneColors.alpha(ui.c.screenAmber, .55f * (1f - progress)));
+                paint.setColor(PhoneColors.alpha(pc.ripple, 1f - progress));
                 c.drawCircle(x, y, ui.dp(20) * (1f + 1.4f * progress), paint);
             }
         }

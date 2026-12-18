@@ -89,6 +89,9 @@ final class Copy {
     static final String VD_SETUP_SCOPE = "镜投用它只做四件事：开后台屏幕、在里面打开你选的 App、把这个 App 的声音转到电视、把你在预览上的点按传过去。";
     static final String VD_OK_TITLE = "设置好了";
     static final String VD_OK_BODY = "以后每次投屏都不用再设置。手机重启后要重新激活一次（约 30 秒），到时镜投会提醒你。";
+    /** V10 底部主按钮（原型 vdsetupdone）：没选过 App / 已选过 App。 */
+    static final String VD_OK_CTA_PICK = "选择要投的 App";
+    static final String VD_OK_CTA_DONE = "完成";
     static final String VD_OK_SCOPE = "镜投用 Shizuku 只做四件事：在后台开一块看不见的屏幕、在里面打开你选的 App、把这个 App 的声音转到电视、把你在预览上的点按传过去。";
     static final String VD_REACT_TITLE = "重新激活 Shizuku";
     static final String VD_REACT_LEAD = "手机重启后，Shizuku 会停下来，**每次重启都要重新激活一次**（安卓系统的限制）；被系统清理后台时也一样。配对不用再做。";
