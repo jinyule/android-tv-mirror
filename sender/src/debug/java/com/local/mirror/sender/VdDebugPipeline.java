@@ -80,6 +80,10 @@ final class VdDebugPipeline implements Connection.Listener, VirtualDisplaySource
 
     /** 结束：moveToPhone=true 把应用移回手机继续，否则暂停并销毁。在后台线程执行。 */
     void stop(boolean moveToPhone) {
+        stop(moveToPhone, false);
+    }
+
+    private void stop(boolean moveToPhone, boolean failed) {
         if (stopped) return;
         stopped = true;
         Thread t = new Thread(() -> {
@@ -95,7 +99,7 @@ final class VdDebugPipeline implements Connection.Listener, VirtualDisplaySource
             source.close();
             Connection c = conn;
             if (c != null) c.close(Protocol.BYE_USER, 500);
-            setStatus("已停止（" + (moveToPhone ? "应用已移回手机" : "应用已关闭") + "）");
+            if (!failed) setStatus("已停止（" + (moveToPhone ? "应用已移回手机" : "应用已关闭") + "）");
         }, "镜投-虚拟屏调试停止");
         t.start();
     }
@@ -133,7 +137,7 @@ final class VdDebugPipeline implements Connection.Listener, VirtualDisplaySource
 
     private void fail(String s) {
         setStatus("失败：" + s);
-        if (!stopped) stop(false);
+        stop(false, true);
     }
 
     // ---------------- 控制线程 ----------------

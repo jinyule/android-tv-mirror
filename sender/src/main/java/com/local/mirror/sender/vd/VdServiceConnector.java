@@ -11,6 +11,7 @@ import android.os.IBinder;
 import android.os.RemoteException;
 import android.util.Log;
 
+import moe.shizuku.server.IShizukuService;
 import moe.shizuku.server.IShizukuServiceConnection;
 
 /**
@@ -36,6 +37,8 @@ public final class VdServiceConnector {
     private final Handler handler;
     private final ComponentName component;
     private Callback callback;
+    private IVdCallback displayCallback;
+    private IBinder shizukuServer;
     private volatile IBinder serviceBinder;
     private volatile boolean finished;
 
@@ -71,19 +74,22 @@ public final class VdServiceConnector {
     }
 
     /** 开始绑定（立即返回，结果经 Callback）。Shizuku 不可用时直接抛出。 */
-    public void bind(Callback cb) throws VdError.VdException {
+    public void bind(Callback cb, IVdCallback vdCallback) throws VdError.VdException {
         if (callback != null) throw new IllegalStateException("已经绑定过");
+        IShizukuService server = client.requireService();
+        shizukuServer = server.asBinder();
+        displayCallback = vdCallback;
         callback = cb;
         boolean debuggable = (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         Bundle args = ShizukuClient.userServiceArgs(component, PROCESS_SUFFIX, serviceVersion(context), debuggable,
                 SERVICE_TAG);
         handler.postDelayed(timeout, BIND_TIMEOUT_MS);
         try {
-            client.addUserService(connection, args);
-        } catch (VdError.VdException e) {
+            server.addUserService(connection, args);
+        } catch (RemoteException | RuntimeException e) {
             handler.removeCallbacks(timeout);
             callback = null;
-            throw e;
+            throw new VdError.VdException(VdError.classify(e), "addUserService", e);
         }
         Log.i(TAG, "请求 Shizuku 启动虚拟屏服务");
     }
@@ -105,12 +111,13 @@ public final class VdServiceConnector {
                 return;
             }
             b.linkToDeath(death, 0);
+            serviceBinder = b;
+            s.setCallback(displayCallback, shizukuServer);
             Log.i(TAG, "虚拟屏服务已连上，uid " + s.uid());
         } catch (RemoteException | RuntimeException e) {
             finish(VdError.classify(e));
             return;
         }
-        serviceBinder = b;
         Callback cb = callback;
         if (cb != null) cb.onServiceConnected(s);
     }

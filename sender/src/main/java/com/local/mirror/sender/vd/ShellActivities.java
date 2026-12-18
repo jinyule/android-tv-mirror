@@ -90,19 +90,31 @@ final class ShellActivities {
     }
 
     /** 把 displayId 上的所有任务移回主屏，返回移动成功的个数。 */
+    @SuppressLint("MissingPermission") // UserService 的 shell uid 有 REORDER_TASKS。
     int moveAllToMain(int displayId) throws VdError.VdException {
         int n = 0;
+        int frontTask = -1;
         VdError.VdException last = null;
         for (TaskRef t : tasks()) {
             if (t.displayId != displayId) continue;
             try {
                 moveTask(t.taskId, 0);
+                if (frontTask < 0) frontTask = t.taskId;
                 n++;
             } catch (VdError.VdException e) {
                 last = e;
             }
         }
         if (n == 0 && last != null) throw last;
+        if (frontTask >= 0) {
+            try {
+                // OriginOS 把任务移到主屏后可能保留桌面焦点，需要再将原前台任务拉到最上面。
+                Context shell = ctx.createPackageContext(ShellEnv.SHELL_PACKAGE, 0);
+                shell.getSystemService(ActivityManager.class).moveTaskToFront(frontTask, 0);
+            } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+                throw new VdError.VdException(VdError.MOVE_FAILED, "将任务 " + frontTask + " 拉到手机前台", e);
+            }
+        }
         return n;
     }
 

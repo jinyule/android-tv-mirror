@@ -100,7 +100,7 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
                 public void onServiceDisconnected(VdError why) {
                     onDisconnected(c, why);
                 }
-            });
+            }, callback);
         } catch (VdError.VdException e) {
             fail(e.error, e.getMessage());
         }
@@ -109,11 +109,6 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
     private void onConnected(VdServiceConnector c, IVdService s) {
         synchronized (lock) {
             if (c != connector) return;
-            try {
-                s.setCallback(callback);
-            } catch (RemoteException e) {
-                Log.w(TAG, "setCallback 失败", e);
-            }
             service = s;
             if (!sm.on(VdStateMachine.Event.SERVICE_CONNECTED)) return;
         }

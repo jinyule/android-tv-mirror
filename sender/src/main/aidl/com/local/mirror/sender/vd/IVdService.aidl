@@ -13,7 +13,8 @@ interface IVdService {
     /** 服务进程的 uid（shell 为 2000，root 为 0）。 */
     int uid() = 2;
 
-    void setCallback(IVdCallback cb) = 3;
+    /** 登记回调，同时监听本次启动 UserService 的 Shizuku 服务。 */
+    void setCallback(IVdCallback cb, IBinder shizukuServer) = 3;
 
     /** 建虚拟屏并渲染到 surface，返回 displayId。已有虚拟屏时先释放旧的。 */
     int createDisplay(in Surface surface, int width, int height, int densityDpi, int flags) = 4;

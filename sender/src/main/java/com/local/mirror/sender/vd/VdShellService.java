@@ -3,9 +3,11 @@ package com.local.mirror.sender.vd;
 import android.content.Context;
 import android.os.Binder;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -22,7 +24,7 @@ import java.io.IOException;
 public final class VdShellService extends IVdService.Stub {
     private static final String TAG = "镜投.虚拟屏服务";
     /** 接口版本：IVdService 有不兼容改动时加一。 */
-    public static final int VERSION = 1;
+    public static final int VERSION = 2;
 
     private final Object lock = new Object();
     private final Handler main;
@@ -32,6 +34,11 @@ public final class VdShellService extends IVdService.Stub {
     private ShellInput input;
     private ShellAudio audio;
     private volatile IVdCallback callback;
+    private IBinder shizukuServer;
+    private final IBinder.DeathRecipient shizukuDeath = () -> {
+        Log.w(TAG, "Shizuku 服务端退出，结束虚拟屏");
+        destroy();
+    };
     private String lastApp;
     private int audioUid = -1;
 
@@ -94,8 +101,21 @@ public final class VdShellService extends IVdService.Stub {
     }
 
     @Override
-    public void setCallback(IVdCallback cb) {
-        callback = cb;
+    public void setCallback(IVdCallback cb, IBinder server) throws RemoteException {
+        synchronized (lock) {
+            if (server != shizukuServer) {
+                try {
+                    server.linkToDeath(shizukuDeath, 0);
+                } catch (RemoteException e) {
+                    // 服务端可能在启动后、登记监听之前就退出了。
+                    main.post(this::destroy);
+                    throw e;
+                }
+                if (shizukuServer != null) shizukuServer.unlinkToDeath(shizukuDeath, 0);
+                shizukuServer = server;
+            }
+            callback = cb;
+        }
     }
 
     @Override
@@ -292,21 +312,31 @@ public final class VdShellService extends IVdService.Stub {
     @Override
     public void destroy() {
         Log.i(TAG, "收到 destroy，收尾后退出");
-        synchronized (lock) {
-            // 与 StopPlan 一致：先销毁虚拟屏（播放随 Activity 结束），稍等再撤销音频策略
-            boolean hadAudio = audio != null;
-            if (display != null) display.release();
-            if (hadAudio) {
-                try {
-                    Thread.sleep(StopPlan.SETTLE_MS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+        try {
+            synchronized (lock) {
+                // Shizuku 退出时 UserService 仍然存活，先暂停并释放虚拟屏，再撤销回环。
+                int id = display != null ? display.displayId() : -1;
+                if (id >= 0 && audio != null) {
+                    long now = SystemClock.uptimeMillis();
+                    try {
+                        ShellInput keys = input();
+                        keys.injectKey(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0), id);
+                        keys.injectKey(new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0), id);
+                    } catch (VdError.VdException e) {
+                        Log.w(TAG, "退出时暂停播放失败", e);
+                    }
+                    SystemClock.sleep(StopPlan.SETTLE_MS);
+                }
+                if (display != null) display.release();
+                if (audio != null) {
+                    SystemClock.sleep(StopPlan.SETTLE_MS);
+                    audio.stop();
+                    audio = null;
                 }
             }
-            if (audio != null) audio.stop();
-            audio = null;
+        } finally {
+            System.exit(0);
         }
-        System.exit(0);
     }
 
     private static void closeQuietly(ParcelFileDescriptor fd) {

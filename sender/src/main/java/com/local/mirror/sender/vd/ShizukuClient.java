@@ -285,14 +285,6 @@ public final class ShizukuClient {
         return b;
     }
 
-    void addUserService(IShizukuServiceConnection conn, Bundle args) throws VdError.VdException {
-        try {
-            requireService().addUserService(conn, args);
-        } catch (RemoteException | RuntimeException e) {
-            throw new VdError.VdException(VdError.classify(e), "addUserService", e);
-        }
-    }
-
     void removeUserService(IShizukuServiceConnection conn, Bundle args) {
         try {
             IShizukuService s;
