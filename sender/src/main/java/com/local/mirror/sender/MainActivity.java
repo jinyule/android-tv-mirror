@@ -86,10 +86,18 @@ public class MainActivity extends Activity {
     private static int seenNoticeSeq;
     /** 轻提示只显示产生后这么久以内的（检视 m6）。 */
     private static final long NOTICE_MAX_AGE_MS = 5_000;
+    private static final String TAG = "镜投.页面";
     /** debug 构建用：{@code --es theme day|night} 覆盖 uiMode 夜间位（0 = 跟随系统，不持久化）。 */
     private static int debugThemeOverride;
     /** 因主题覆盖触发 {@code recreate()} 时，重建后补跑一次本次启动 Intent 的其余 debug extra。 */
     private static boolean pendingReplayIntent;
+    /**
+     * 补检视 m2：换主题的过渡实例（{@code ui == null}）收到的授权 / 权限结果，留给重建后的新实例在 onResume 里处理。
+     * 只有 debug 构建会出现过渡实例。
+     */
+    private static final List<java.util.function.Consumer<MainActivity>> deferredResults = new ArrayList<>();
+    /** 过渡实例收到的 savedInstanceState，recreate 时原样存回去，新实例才恢复得出来（补检视 m2）。 */
+    private Bundle transitionalState;
     /** A28 b：上一次在 App 内申请录音权限的时刻（检视 m10）。 */
     private long audioRequestAtMs;
     private int appliedThemeOverride;
@@ -190,30 +198,20 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        Intent startIntent = getIntent();
-        int parsedTheme = TestExtras.parseThemeOverride(getApplicationInfo().flags,
-                startIntent == null ? null : startIntent.getStringExtra(TestExtras.EXTRA_THEME));
+        // 补检视 m1：release 构建先判 debug 再读 extra（函数里判），不解包外部 Intent
+        int parsedTheme = TestExtras.parseThemeOverride(getApplicationInfo().flags, getIntent());
         if (parsedTheme >= 0) {
             debugThemeOverride = parsedTheme;
         } else if (savedInstanceState == null && !pendingReplayIntent) {
             debugThemeOverride = 0;
         }
-        if (debugThemeOverride != appliedThemeOverride) {
-            if (debugThemeOverride != 0 && appliedThemeOverride == 0) {
-                try {
-                    applyOverrideConfiguration(TestExtras.themeOverrideConfig(debugThemeOverride));
-                    appliedThemeOverride = debugThemeOverride;
-                } catch (IllegalStateException ignored) {
-                    // 系统在 onCreate 前已通过 setTheme 初始化 mResources 时，走 recreate() 在 attachBaseContext 生效
-                    recreatingForTheme = true;
-                }
-            } else {
-                recreatingForTheme = true;
-            }
-        }
+        // 主题覆盖只能在 attachBaseContext 里生效：Activity 启动时框架已经 setTheme 建好了 Resources，
+        // 到这里再 applyOverrideConfiguration 必然抛 IllegalStateException（补检视 n2），所以不一致就 recreate()
+        if (debugThemeOverride != appliedThemeOverride) recreatingForTheme = true;
         super.onCreate(savedInstanceState);
         if (recreatingForTheme) {
             if (savedInstanceState == null) pendingReplayIntent = true;
+            transitionalState = savedInstanceState;
             recreate();
             return;
         }
@@ -265,6 +263,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
+        if (ui == null) {
+            // 换主题的过渡实例：没恢复过任何字段，把收到的状态原样交给新实例（补检视 m2）
+            if (transitionalState != null) out.putAll(transitionalState);
+            return;
+        }
         out.putString(STATE_PENDING_HOST, pendingHost);
         out.putInt(STATE_PENDING_PORT, pendingPort);
         out.putString(STATE_PENDING_NAME, pendingName);
@@ -298,7 +301,14 @@ public class MainActivity extends Activity {
         if (removeVdBack != null) removeVdBack.run();
         Overlays.dismissNow(sheet);
         Overlays.dismissNow(confirmation);
-        if (isFinishing() && !recreatingForTheme) debugThemeOverride = 0;
+        if (isFinishing()) {
+            // 补检视 n1：过渡实例在重建前就被 finish（例如冷启动瞬间按返回）时也要清掉，不留到下一次冷启动
+            debugThemeOverride = 0;
+            pendingReplayIntent = false;
+            deferredResults.clear();
+            // 补检视 n6：页面没了，图标位图不必常驻
+            VdPages.clearIconCache();
+        }
         super.onDestroy();
     }
 
@@ -306,8 +316,7 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        int parsedTheme = TestExtras.parseThemeOverride(getApplicationInfo().flags,
-                intent == null ? null : intent.getStringExtra(TestExtras.EXTRA_THEME));
+        int parsedTheme = TestExtras.parseThemeOverride(getApplicationInfo().flags, intent);
         if (parsedTheme >= 0 && parsedTheme != debugThemeOverride) {
             debugThemeOverride = parsedTheme;
             pendingReplayIntent = true;
@@ -322,6 +331,11 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (ui == null) return;
+        if (!deferredResults.isEmpty()) {
+            List<java.util.function.Consumer<MainActivity>> results = new ArrayList<>(deferredResults);
+            deferredResults.clear();
+            for (java.util.function.Consumer<MainActivity> r : results) r.accept(this);
+        }
         // A21：距离上一次开始搜索超过 10 秒就自动搜一次（授权 / 权限对话框、通知栏回来都会触发 onResume）
         if (vdTest == null && SystemClock.elapsedRealtime() - lastDiscoverStartMs > AUTO_DISCOVER_THROTTLE_MS) discover();
         vdPages.resume();
@@ -1482,6 +1496,14 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (ui == null) {
+            deferResult("权限结果 " + requestCode, a -> a.permissionsResult(requestCode));
+            return;
+        }
+        permissionsResult(requestCode);
+    }
+
+    private void permissionsResult(int requestCode) {
         if (requestCode == REQ_AUDIO) {
             // 授权后的中途接声音只在 onResume 里做（对话框关闭后马上会 onResume）：此刻 Activity 还是 paused，
             // 只试一次的机会不用在这里（检视给真机的观察点 3）
@@ -1534,6 +1556,30 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (ui == null) {
+            deferResult("授权结果 " + requestCode, a -> a.activityResult(requestCode, resultCode, data));
+            return;
+        }
+        activityResult(requestCode, resultCode, data);
+    }
+
+    /**
+     * 补检视 m2：过渡实例收到的回调结果先存着，新实例 onResume 时补处理（新实例这时已从状态里恢复了
+     * pendingHost 等字段）。过渡实例只在 debug 构建换主题时出现。
+     */
+    private void deferResult(String what, java.util.function.Consumer<MainActivity> r) {
+        Log.i(TAG, "换主题的过渡实例收到" + what + "，留给重建后的页面处理");
+        deferredResults.add(r);
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        // 补检视 n6：退到后台后（投屏时可能很久）不留 App 图标位图
+        if (level >= TRIM_MEMORY_UI_HIDDEN) VdPages.clearIconCache();
+    }
+
+    private void activityResult(int requestCode, int resultCode, Intent data) {
         if (vdPages != null && vdPages.result(requestCode)) return;
         if (requestCode != REQ_CAPTURE) return;
         Target target = pendingHost == null ? null : Target.of(pendingName, pendingHost, pendingPort);

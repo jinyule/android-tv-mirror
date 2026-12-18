@@ -11,6 +11,7 @@ import android.provider.Settings;
 import android.text.Editable;
 import android.text.Spannable;
 import android.text.SpannableString;
+import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
@@ -102,6 +103,17 @@ final class VdPages {
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
     /** 每次画选 App 页 / 关页加一，后台结果回来时用它判断页面还是不是同一个。 */
     private int appsGen;
+    /**
+     * 补检视 m3：正在后台读图标的包名（进程级），同一个包名只排一个任务；读完（成功或失败）才移除。
+     */
+    private static final java.util.Set<String> ICON_LOADING = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** 图标读完后交给哪个页面（弱引用，排队的任务不持有 Activity）。 */
+    private static volatile java.lang.ref.WeakReference<VdPages> iconTarget = new java.lang.ref.WeakReference<>(null);
+    /**
+     * 当前选 App 页里还在等图标的框，按包名记（只在主线程读写）。每次重画列表、关页时清空，
+     * 所以回调只会填到当前页面里的行，不会去碰已经移除的框（补检视 m3）。
+     */
+    private final java.util.Map<String, List<FrameLayout>> iconWaiters = new java.util.HashMap<>();
 
     private static java.util.concurrent.ExecutorService loader(String name) {
         return java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
@@ -122,10 +134,15 @@ final class VdPages {
     }
     boolean open() { return page != Page.NONE; }
 
+    /** 清掉进程级的图标缓存：回到前台时（图标可能换了），以及 Activity 销毁 / 内存紧张时（补检视 n6）。 */
+    static void clearIconCache() {
+        ICONS.clear();
+    }
+
     void resume() {
         resumed = true;
         selectedLoaded = false;
-        ICONS.clear();
+        clearIconCache();
         shizuku.addListener(listener);
         if (test == null) shizuku.refreshPermission();
         statusChanged();
@@ -205,6 +222,7 @@ final class VdPages {
         page = Page.NONE;
         pageRoot = null;
         appsGen++;
+        iconWaiters.clear();
         next = null;
         fromOptions = false;
         drawnState = null;
@@ -311,23 +329,11 @@ final class VdPages {
         if (app == null) return box;
         android.graphics.drawable.Drawable.ConstantState cached = ICONS.get(app.pkg);
         if (async && test == null && cached == null) {
-            box.removeAllViews();
-            box.setTag(app.pkg);
-            int gen = appsGen;
-            android.content.pm.PackageManager pm = activity.getApplicationContext().getPackageManager();
-            ICON_LOADER.execute(() -> {
-                android.graphics.drawable.Drawable d;
-                try {
-                    d = pm.getApplicationIcon(app.pkg);
-                } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException e) {
-                    return;
-                }
-                android.graphics.drawable.Drawable.ConstantState state = d.getConstantState();
-                if (state != null) ICONS.put(app.pkg, state);
-                main.post(() -> {
-                    if (gen == appsGen && app.pkg.equals(box.getTag())) showIcon(box, d);
-                });
-            });
+            // 读图标期间先藏起默认图标（只留空框），读不到时再显示出来（补检视 n5）
+            box.getChildAt(0).setVisibility(View.INVISIBLE);
+            iconWaiters.computeIfAbsent(app.pkg, k -> new ArrayList<>()).add(box);
+            iconTarget = new java.lang.ref.WeakReference<>(this);
+            if (ICON_LOADING.add(app.pkg)) loadIcon(activity.getApplicationContext(), app.pkg);
             return box;
         }
         try {
@@ -341,6 +347,43 @@ final class VdPages {
             }
         }
         return box;
+    }
+
+    /** 后台读一个包名的图标，读完交给 {@link #iconTarget} 当前页面里还在等这个包名的框。 */
+    private static void loadIcon(android.content.Context app, String pkg) {
+        android.content.pm.PackageManager pm = app.getPackageManager();
+        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        ICON_LOADER.execute(() -> {
+            android.graphics.drawable.Drawable.ConstantState state = ICONS.get(pkg);
+            android.graphics.drawable.Drawable d = null;
+            if (state == null) {
+                try {
+                    d = pm.getApplicationIcon(pkg);
+                    state = d.getConstantState();
+                    if (state != null) ICONS.put(pkg, state);
+                } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException e) {
+                    d = null;
+                }
+            }
+            android.graphics.drawable.Drawable.ConstantState loadedState = state;
+            android.graphics.drawable.Drawable loaded = d;
+            main.post(() -> {
+                ICON_LOADING.remove(pkg);
+                VdPages pages = iconTarget.get();
+                if (pages != null) pages.iconLoaded(pkg, loadedState, loaded);
+            });
+        });
+    }
+
+    private void iconLoaded(String pkg, android.graphics.drawable.Drawable.ConstantState state,
+                            android.graphics.drawable.Drawable d) {
+        List<FrameLayout> boxes = iconWaiters.remove(pkg);
+        if (boxes == null) return;
+        for (FrameLayout box : boxes) {
+            if (state != null) showIcon(box, state.newDrawable(activity.getResources()));
+            else if (d != null) showIcon(box, d);
+            else if (box.getChildCount() > 0) box.getChildAt(0).setVisibility(View.VISIBLE);
+        }
     }
 
     private void showIcon(FrameLayout box, android.graphics.drawable.Drawable d) {
@@ -589,7 +632,13 @@ final class VdPages {
             item.addView(ui.text("›", PhoneType.VD_CRUMB, ui.c.text3), sp);
             flow.addView(item);
         }
-        flow.setContentDescription(value);
+        // 补检视 m6：整条路径作为一个读屏焦点读一遍，各段和「›」不再单独聚焦；「›」读成「，」
+        flow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        for (int i = 0; i < flow.getChildCount(); i++) {
+            flow.getChildAt(i).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        }
+        flow.setScreenReaderFocusable(true);
+        flow.setContentDescription(TextUtils.join("，", parts));
         return flow;
     }
 
@@ -717,6 +766,7 @@ final class VdPages {
             String needle = search.getText().toString().trim();
             clear.setVisibility(search.length() == 0 ? View.INVISIBLE : View.VISIBLE);
             result.removeAllViews();
+            iconWaiters.clear();
             if (apps[0] == null) {
                 result.addView(skeleton(), ui.topMargin(PhoneUi.fillW(), 16));
                 return;

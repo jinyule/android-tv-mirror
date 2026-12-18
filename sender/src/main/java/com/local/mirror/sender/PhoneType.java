@@ -319,6 +319,42 @@ final class PhoneType {
         public CharSequence getText() {
             return source != null ? source : super.getText();
         }
+
+        /** 读屏 / uiautomator 拿到的是原文，不带断行用的 {@link #JOIN} / {@link #PHRASE_BREAK}。 */
+        @Override
+        public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            if (source != null && source.length() > 0 && info.getText() != null) {
+                android.text.SpannableStringBuilder plain = new android.text.SpannableStringBuilder(source);
+                for (int i = plain.length() - 1; i >= 0; i--) {
+                    if (plain.charAt(i) == PHRASE_BREAK) plain.delete(i, i + 1);
+                }
+                info.setText(plain);
+            }
+        }
+
+        /**
+         * 补检视 m5：StaticLayout 不对最后那一行空行（文字为空、或以 {@code \n} 结尾）调 LineHeightSpan，
+         * 那一行只有字体自带的高度。这里把它补到规格行高，文字从空变成有字时控件高度不跳。
+         */
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            if (lineHeight <= 0 || MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) return;
+            CharSequence shown = super.getText();
+            if (shown.length() > 0 && shown.charAt(shown.length() - 1) != '\n') return;
+            android.text.Layout layout = getLayout();
+            if (layout == null) return;
+            int last = layout.getLineCount() - 1;
+            if (last < 0 || last >= getMaxLines()) return;
+            int delta = lineHeight - (layout.getLineBottom(last) - layout.getLineTop(last));
+            if (delta <= 0) return;
+            int h = getMeasuredHeight() + delta;
+            if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.AT_MOST) {
+                h = Math.min(h, MeasureSpec.getSize(heightMeasureSpec));
+            }
+            setMeasuredDimension(getMeasuredWidth(), Math.max(h, getMinimumHeight()));
+        }
     }
 
     /** 单行、超长省略。 */

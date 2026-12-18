@@ -1,6 +1,7 @@
 package com.local.mirror.sender;
 
 import android.content.pm.ApplicationInfo;
+import android.content.Intent;
 import android.content.res.Configuration;
 
 import android.content.Context;
@@ -38,9 +39,18 @@ final class TestExtras {
      * 解析 {@link #EXTRA_THEME}：debug 构建里 {@code "night"} 返回 {@link Configuration#UI_MODE_NIGHT_YES}，
      * {@code "day"} 返回 {@link Configuration#UI_MODE_NIGHT_NO}，{@code "system"} / {@code "default"} 返回 {@code 0}
      * （恢复跟随系统）；其余取值或 release 构建一律返回 {@code -1}（忽略）。
+     *
+     * <p>补检视 m1：release 构建先判 debug 再读 extra，不碰外部 Intent 里的任何内容（外部应用塞的
+     * Parcelable 在 getStringExtra 时就会被反序列化）。
      */
-    static int parseThemeOverride(int appInfoFlags, String value) {
-        if (!enabled(appInfoFlags) || value == null) return -1;
+    static int parseThemeOverride(int appInfoFlags, Intent intent) {
+        if (!enabled(appInfoFlags) || intent == null) return -1;
+        return parseThemeValue(intent.getStringExtra(EXTRA_THEME));
+    }
+
+    /** {@link #parseThemeOverride} 的取值解析部分，只在 debug 构建里调用。 */
+    static int parseThemeValue(String value) {
+        if (value == null) return -1;
         switch (value.trim().toLowerCase(Locale.ROOT)) {
             case "night":
                 return Configuration.UI_MODE_NIGHT_YES;
