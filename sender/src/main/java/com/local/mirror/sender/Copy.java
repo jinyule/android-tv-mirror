@@ -233,7 +233,7 @@ final class Copy {
     static final String P_SCREEN_CONN_SUB_REFUSED = "电视已开机，接收端还在启动";
     static final String P_SCREEN_CONN_SUB_HANDSHAKE = "电视没有正常应答，正在重试";
     static final String P_SCREEN_CONFIRM_EB = "等电视上确认";
-    static final String P_SCREEN_CONFIRM_TITLE = "请在电视上按「确认」键";
+    static final String P_SCREEN_CONFIRM_TITLE = "请在电视上\n按「确认」键";
     static final String P_SCREEN_BUSY_EB = "电视正忙";
     static final String P_SCREEN_BUSY_TITLE = "电视正在处理另一台手机的请求";
     static final String P_STEP_NET = "网络";

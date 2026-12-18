@@ -134,4 +134,26 @@ public class TvListTest {
         assertTrue(TvList.keepManual(l, manual) == l.get(0));
         assertEquals(1, l.size());
     }
+    @Test
+    public void tvIdUpdatesPortButOtherPortsStayDistinct() {
+        List<TvList.Item> l = TvList.merge(
+                hist(new DeviceHistory.Entry("乙", "192.0.2.40", 27185),
+                        new DeviceHistory.Entry("甲", "192.0.2.40", 27187, ID_A)),
+                found(new DeviceDiscovery.Found("甲", "192.0.2.40", 27183, ID_A)));
+        assertEquals(2, l.size());
+        assertEquals(27185, l.get(0).target.port);
+        assertFalse(l.get(0).found);
+        assertEquals(27183, l.get(1).target.port);
+        assertTrue(l.get(1).found);
+    }
+
+    @Test
+    public void matchExactPortWhenLegacyHostIsAmbiguous() {
+        List<TvList.Item> l = TvList.merge(
+                hist(new DeviceHistory.Entry("甲", "192.0.2.40", 27185),
+                        new DeviceHistory.Entry("乙", "192.0.2.40", 27183)),
+                found(new DeviceDiscovery.Found("乙", "192.0.2.40", 27183, null)));
+        assertFalse(l.get(0).found);
+        assertTrue(l.get(1).found);
+    }
 }

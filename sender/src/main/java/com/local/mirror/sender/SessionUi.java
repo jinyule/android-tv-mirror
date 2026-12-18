@@ -890,7 +890,7 @@ final class SessionUi {
     static List<String[]> detailsRows(MirrorSession.Stats s, boolean compat) {
         List<String[]> rows = new ArrayList<>();
         if (s == null) return rows;
-        rows.add(new String[] {Copy.P_KV_PICTURE, Copy.f(Copy.P_KV_PICTURE_V, s.size, s.fps)});
+        rows.add(new String[] {Copy.P_KV_PICTURE, pictureDetails(s.size, s.fps)});
         rows.add(new String[] {Copy.P_KV_RATE, Copy.f(Copy.P_KV_RATE_V, s.targetBps / 1e6, s.sendBps / 1e6)});
         rows.add(new String[] {Copy.P_KV_RTT, Copy.f(Copy.P_KV_RTT_V, s.rttMs)});
         rows.add(new String[] {Copy.P_KV_QUEUE,
@@ -898,6 +898,12 @@ final class SessionUi {
         rows.add(new String[] {Copy.P_KV_DROP, Copy.f(Copy.P_KV_DROP_V, s.dropped)});
         rows.add(new String[] {Copy.P_KV_TV, compat ? Copy.P_KV_TV_COMPAT : Copy.P_KV_TV_VO});
         return rows;
+    }
+
+    static String pictureDetails(String size, int fps) {
+        String text = size.replaceFirst("(\\d+)x(\\d+)", "$1×$2").replace(" (已裁黑边)", "（已裁黑边）")
+                .replace("(已裁黑边)", "（已裁黑边）");
+        return Copy.f(Copy.P_KV_PICTURE_V, text, fps);
     }
 
     // ---------------- 投屏中通知（A29 / A30 / A32，IMPL-SPEC §3.3、§6.9） ----------------

@@ -86,7 +86,7 @@ final class MirrorSessionAndroid implements MirrorSession.Env {
 
     @Override
     public void learnTvId(Target t, String tvId) {
-        DeviceHistory.onDiscovered(context, t.host, tvId, t.nameIsAddress() ? null : t.name);
+        DeviceHistory.onDiscovered(context, t.host, t.port, tvId, t.nameIsAddress() ? null : t.name);
     }
 
     @Override

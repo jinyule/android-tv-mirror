@@ -142,9 +142,9 @@ final class DeviceDiscovery {
                 // 应答来源是历史里某个主机名解析出来的地址 → 按历史里的写法记，首页才能和历史条目对上（A19）
                 String host = hostNames.getOrDefault(ip, ip);
                 int port = kv.getInt("port", Protocol.DEFAULT_PORT);
-                if (!result.containsKey(host)) {
-                    result.put(host, new Found(kv.get("name", null), host, port, ProtocolFields.tvId(kv)));
-                }
+                String tvId = ProtocolFields.tvId(kv);
+                String key = tvId == null ? Target.key(host, port) : tvId;
+                result.putIfAbsent(key, new Found(kv.get("name", null), host, port, tvId));
             }
         } catch (Exception e) {
             Log.w(TAG, "发现失败", e);

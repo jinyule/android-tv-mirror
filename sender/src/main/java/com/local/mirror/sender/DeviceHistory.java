@@ -132,10 +132,10 @@ final class DeviceHistory {
     }
 
     /** 搜索到一台带 tvId 的电视：按 A19 冲突规则更新历史（见 {@link #applyDiscovery}）。 */
-    static void onDiscovered(Context ctx, String host, String tvId, String name) {
+    static void onDiscovered(Context ctx, String host, int port, String tvId, String name) {
         synchronized (DeviceHistory.class) {
             String raw = prefs(ctx).getString(KEY, "");
-            String next = applyDiscovery(raw, host, tvId, name);
+            String next = applyDiscovery(raw, host, port, tvId, name);
             if (!next.equals(raw)) prefs(ctx).edit().putString(KEY, next).apply();
         }
     }
@@ -187,40 +187,27 @@ final class DeviceHistory {
     }
 
     /**
-     * A19 tvId 规则（纯函数）：搜索时 host 处的电视回了 tvId。
-     * <ul>
-     *   <li>历史里同 host 的条目没有 tvId → 补上（并更新名字）；</li>
-     *   <li>同 host 条目的 tvId 和应答不同（DHCP 把地址给了另一台电视）→ 以应答为准：别的条目有这个 tvId 就把地址合并到那一条
-     *       （删掉旧地址条目），否则把这个地址条目的 tvId 和名字换成应答里的；</li>
-     *   <li>没有同 host 条目、但有同 tvId 的条目（电视换了 IP）→ 地址跟着更新。</li>
-     * </ul>
+     * P6：已知 tvId 的设备跟随新地址（含端口）。同端点出现新 tvId 时以应答为准。
+     * 其他端口上的历史条目各自保留，只有已知是同一 tvId 才合并。
      */
-    static String applyDiscovery(String raw, String host, String tvId, String name) {
-        if (host == null || !ProtocolFields.isValidTvId(tvId)) return raw;
+    static String applyDiscovery(String raw, String host, int port, String tvId, String name) {
+        if (host == null || port <= 0 || port > 65535 || !ProtocolFields.isValidTvId(tvId)) return raw;
         String n = displayName(name);
         List<Entry> list = parse(raw);
-        int byHost = -1;
+        int byAddress = -1;
         int byId = -1;
         for (int i = 0; i < list.size(); i++) {
             Entry e = list.get(i);
-            if (byHost < 0 && e.host.equalsIgnoreCase(host)) byHost = i;
+            if (byAddress < 0 && e.host.equalsIgnoreCase(host) && e.port == port) byAddress = i;
             if (byId < 0 && tvId.equals(e.tvId)) byId = i;
         }
-        if (byHost >= 0 && byHost == byId) {
-            Entry e = list.get(byHost);
-            if (n == null || n.equals(e.name)) return raw;
-            list.set(byHost, new Entry(n, e.host, e.port, tvId));
-        } else if (byId >= 0) {
-            // 这台电视（tvId）换到了 host：地址合并到它那一条，旧的同地址条目（另一台电视的旧记录）删掉
-            Entry e = list.get(byId);
-            list.set(byId, new Entry(n == null ? e.name : n, host, e.port, tvId));
-            if (byHost >= 0) list.remove(byHost);
-        } else if (byHost >= 0) {
-            Entry e = list.get(byHost);
-            list.set(byHost, new Entry(n == null ? e.name : n, e.host, e.port, tvId));
-        } else {
-            return raw;
-        }
+        int match = byId >= 0 ? byId : byAddress;
+        if (match < 0) return raw;
+        Entry e = list.get(match);
+        String nextName = n == null ? e.name : n;
+        if (byId == byAddress && nextName.equals(e.name)) return raw;
+        list.set(match, new Entry(nextName, host, port, tvId));
+        if (byId >= 0 && byAddress >= 0 && byId != byAddress) list.remove(byAddress);
         return format(list);
     }
 

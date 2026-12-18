@@ -380,7 +380,7 @@ public class SessionUiTest {
         assertEquals(SessionUi.Step.DONE, s.steps[0]);
         assertEquals(SessionUi.Step.DOING, s.steps[1]);
         s = SessionUi.sessionScreen(st(SessionStatus.Phase.WAIT_CONFIRM, ConnectFailure.NEED_CONFIRM, null), 0);
-        assertEquals("请在电视上按「确认」键", s.title);
+        assertEquals("请在电视上\n按「确认」键", s.title);
         assertEquals("已等 0:14 · 最多 2:00", s.meta);
         assertEquals(SessionUi.Remote.CONFIRM, s.remote);
         assertEquals("等确认", s.stepLabels[2]);
@@ -464,5 +464,10 @@ public class SessionUiTest {
         assertEquals("0:00", SessionUi.mmss(0));
         assertEquals("0:14", SessionUi.mmss(14_999));
         assertEquals("2:00", SessionUi.mmss(120_000));
+    }
+    @Test
+    public void pictureDetailsFormatsDimensionsAndCropMarker() {
+        assertEquals("416×1072（已裁黑边） · 60 帧", SessionUi.pictureDetails("416x1072 (已裁黑边)", 60));
+        assertEquals("480×1072 · 60 帧", SessionUi.pictureDetails("480x1072", 60));
     }
 }

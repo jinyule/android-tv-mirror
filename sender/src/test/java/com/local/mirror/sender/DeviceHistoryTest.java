@@ -101,7 +101,7 @@ public class DeviceHistoryTest {
     @Test
     public void discoveryFillsMissingTvId() {
         String raw = DeviceHistory.merge("", "客厅", "192.168.1.11", 27183);
-        raw = DeviceHistory.applyDiscovery(raw, "192.168.1.11", ID_A, "镜投-客厅电视");
+        raw = DeviceHistory.applyDiscovery(raw, "192.168.1.11", 27183, ID_A, "镜投-客厅电视");
         DeviceHistory.Entry e = DeviceHistory.parse(raw).get(0);
         assertEquals(ID_A, e.tvId);
         assertEquals("客厅电视", e.name);
@@ -112,7 +112,7 @@ public class DeviceHistoryTest {
         // 历史：A 在 .11，B 在 .12；DHCP 后 B 拿到了 .11 → 地址合并到 B 那一条，旧的 .11（A）条目删掉
         String raw = DeviceHistory.merge("", "乙", "192.168.1.12", 27183, ID_B);
         raw = DeviceHistory.merge(raw, "甲", "192.168.1.11", 27183, ID_A);
-        raw = DeviceHistory.applyDiscovery(raw, "192.168.1.11", ID_B, "乙");
+        raw = DeviceHistory.applyDiscovery(raw, "192.168.1.11", 27183, ID_B, "乙");
         List<DeviceHistory.Entry> l = DeviceHistory.parse(raw);
         assertEquals(1, l.size());
         assertEquals(ID_B, l.get(0).tvId);
@@ -123,7 +123,7 @@ public class DeviceHistoryTest {
     public void discoveryAddressNowBelongsToUnknownTv() {
         // 同一地址的 tvId 和历史不同，历史里没有这个 tvId → 以应答为准，换掉这一条的 tvId 和名字
         String raw = DeviceHistory.merge("", "甲", "192.168.1.11", 27183, ID_A);
-        raw = DeviceHistory.applyDiscovery(raw, "192.168.1.11", ID_B, "丙");
+        raw = DeviceHistory.applyDiscovery(raw, "192.168.1.11", 27183, ID_B, "丙");
         DeviceHistory.Entry e = DeviceHistory.parse(raw).get(0);
         assertEquals(ID_B, e.tvId);
         assertEquals("丙", e.name);
@@ -132,13 +132,25 @@ public class DeviceHistoryTest {
     @Test
     public void discoveryTvMovedAddress() {
         String raw = DeviceHistory.merge("", "甲", "192.168.1.11", 27183, ID_A);
-        raw = DeviceHistory.applyDiscovery(raw, "192.168.1.96", ID_A, "甲");
+        raw = DeviceHistory.applyDiscovery(raw, "192.168.1.96", 27183, ID_A, "甲");
         List<DeviceHistory.Entry> l = DeviceHistory.parse(raw);
         assertEquals(1, l.size());
         assertEquals("192.168.1.96", l.get(0).host);
         // 不认识的地址和 tvId：不改
-        assertEquals(raw, DeviceHistory.applyDiscovery(raw, "10.9.9.9", ID_B, "x"));
+        assertEquals(raw, DeviceHistory.applyDiscovery(raw, "10.9.9.9", 27183, ID_B, "x"));
         // 没有 tvId（老电视）：不改
-        assertEquals(raw, DeviceHistory.applyDiscovery(raw, "192.168.1.96", null, "x"));
+        assertEquals(raw, DeviceHistory.applyDiscovery(raw, "192.168.1.96", 27183, null, "x"));
+    }
+    @Test
+    public void discoveryFollowsKnownIdToNewPortWithoutOverwritingOtherPort() {
+        String raw = DeviceHistory.merge("", "甲", "192.0.2.40", 27187, ID_A);
+        raw = DeviceHistory.merge(raw, "乙", "192.0.2.40", 27185, ID_B);
+        raw = DeviceHistory.applyDiscovery(raw, "192.0.2.40", 27183, ID_A, "甲");
+        List<DeviceHistory.Entry> entries = DeviceHistory.parse(raw);
+        assertEquals(2, entries.size());
+        assertEquals(27185, entries.get(0).port);
+        assertEquals(ID_B, entries.get(0).tvId);
+        assertEquals(27183, entries.get(1).port);
+        assertEquals(ID_A, entries.get(1).tvId);
     }
 }

@@ -423,6 +423,7 @@ public class MainActivity extends Activity {
         dock.addView(dockPre, PhoneUi.fillW());
         primary = ui.text("", PhoneType.CTA, ui.c.ink);
         primary.setGravity(Gravity.CENTER);
+        PhoneType.singleLine(primary);
         primary.setMinHeight(ui.dp(56));
         primary.setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(6));
         primary.setCompoundDrawablePadding(ui.dp(10));
@@ -668,7 +669,7 @@ public class MainActivity extends Activity {
             List<DeviceDiscovery.Found> found = DeviceDiscovery.discover(app, DISCOVER_WINDOW_MS, hosts);
             // A19 tvId 规则：带 tvId 的应答更新历史（换了 IP 的电视地址跟着走）
             for (DeviceDiscovery.Found f : found) {
-                if (f.tvId != null) DeviceHistory.onDiscovered(app, f.host, f.tvId, f.name);
+                if (f.tvId != null) DeviceHistory.onDiscovered(app, f.host, f.port, f.tvId, f.name);
             }
             handler.post(() -> {
                 if (gen != discoveryGen) return;
@@ -802,15 +803,21 @@ public class MainActivity extends Activity {
         String label = dock.label;
         CharSequence content = label;
         if (dock.name != null) {
-            float available = Math.max(ui.dp(24),
-                    (primary.getWidth() > 0 ? primary.getWidth() : getResources().getDisplayMetrics().widthPixels - ui.dp(40))
-                            - ui.dp(60) - primary.getPaint().measureText(label + " · "));
-            CharSequence name = TextUtils.ellipsize(dock.name, primary.getPaint(),
-                    Math.min(available, ui.dp(190)), TextUtils.TruncateAt.END);
-            SpannableString decorated = new SpannableString(label + " · " + name);
-            decorated.setSpan(new ForegroundColorSpan(PhoneColors.alpha(ui.c.ink, 0.55f)), label.length(),
-                    label.length() + 3, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            content = decorated;
+            int width = primary.getWidth() > 0 ? primary.getWidth()
+                    : getResources().getDisplayMetrics().widthPixels - ui.dp(40);
+            TextPaint paint = primary.getPaint();
+            // ImageSpan 占 18dp，后面的空格按 ScaleXSpan(2f) 计入。
+            float prefix = ui.dp(18) + paint.measureText(" ") * 2 + paint.measureText(label + " · ");
+            float available = Math.max(0, width - primary.getPaddingLeft() - primary.getPaddingRight()
+                    - prefix - ui.dp(2));
+            CharSequence name = TextUtils.ellipsize(dock.name, paint, Math.min(available, ui.dp(190)),
+                    TextUtils.TruncateAt.END);
+            if (name.length() > 0) {
+                SpannableString decorated = new SpannableString(label + " · " + name);
+                decorated.setSpan(new ForegroundColorSpan(PhoneColors.alpha(ui.c.ink, 0.55f)), label.length(),
+                        label.length() + 3, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                content = decorated;
+            }
         }
         if (dock.variant != renderedDock) {
             renderedDock = dock.variant;
@@ -839,6 +846,7 @@ public class MainActivity extends Activity {
             content = withIcon;
         }
         if (!TextUtils.equals(primary.getText(), content)) primary.setText(content);
+        primary.setContentDescription(dock.name == null ? label : label + " · " + dock.name);
     }
 
     private void renderSettings(int resolution, String fit, boolean crop) {
@@ -1048,7 +1056,8 @@ public class MainActivity extends Activity {
         }
         if ((isCurrentTv(target, null, status) && !status.onlyCandidateLeft())
                 || (status.switching != null && target.sameAddress(status.switching.to))) return;
-        SessionUi.Ask ask = SessionUi.ask(status, target, to -> quotedName(to, dialogNamePaint, 144));
+        SessionUi.Ask ask = SessionUi.ask(status, target, to -> to.nameIsAddress() && AddressParser.isIpv4Literal(to.host)
+                ? Copy.q(to.address()) : quotedName(to, dialogNamePaint, 144));
         if (confirmation != null) confirmation.dismiss();
         switchTarget = target;
         confirmation = Overlays.confirm(this, ui, ask.title, ask.body, ask.ok, () -> {
