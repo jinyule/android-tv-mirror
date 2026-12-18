@@ -47,17 +47,27 @@ final class ShellActivities {
         }
     }
 
-    /** 在 displayId 上启动 pkg 的启动 Activity，返回组件名。 */
-    String startApp(String pkg, int displayId) throws VdError.VdException {
+    /**
+     * 在 displayId 上启动 pkg 的启动 Activity，返回组件名。
+     *
+     * @param reuseExisting 已有任务移过来就不再 startActivity（重绑后恢复：保留 App 原来的页面和播放位置）
+     */
+    String startApp(String pkg, int displayId, boolean reuseExisting) throws VdError.VdException {
         Intent intent = pm.getLaunchIntentForPackage(pkg);
         if (intent == null || intent.getComponent() == null) throw new VdError.VdException(VdError.APP_NOT_FOUND, pkg);
         ComponentName comp = intent.getComponent();
         // 应用已有任务在别的屏（多半是手机主屏）上：先整个移过来，否则启动可能只是把主屏上的任务拉到前台
+        boolean moved = false;
         for (TaskRef t : tasks()) {
             if (pkg.equals(t.pkg) && t.displayId != displayId) {
                 Log.i(TAG, pkg + " 已有任务 " + t.taskId + " 在屏 " + t.displayId + "，先移到虚拟屏");
                 moveTask(t.taskId, displayId);
+                moved = true;
             }
+        }
+        if (moved && reuseExisting) {
+            Log.i(TAG, pkg + " 的已有任务已移回虚拟屏，不重新启动");
+            return comp.flattenToShortString();
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Bundle options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle();
@@ -107,13 +117,8 @@ final class ShellActivities {
         }
         if (n == 0 && last != null) throw last;
         if (frontTask >= 0) {
-            try {
-                // OriginOS 把任务移到主屏后可能保留桌面焦点，需要再将原前台任务拉到最上面。
-                Context shell = ctx.createPackageContext(ShellEnv.SHELL_PACKAGE, 0);
-                shell.getSystemService(ActivityManager.class).moveTaskToFront(frontTask, 0);
-            } catch (PackageManager.NameNotFoundException | RuntimeException e) {
-                throw new VdError.VdException(VdError.MOVE_FAILED, "将任务 " + frontTask + " 拉到手机前台", e);
-            }
+            // OriginOS 把任务移到主屏后可能保留桌面焦点，需要再将原前台任务拉到最上面。
+            moveTaskToFront(frontTask);
         }
         return n;
     }
@@ -141,10 +146,39 @@ final class ShellActivities {
         }
         if (movePackage(pkg, from, 0) == 0 || front < 0) return;
         try {
-            Context shell = ctx.createPackageContext(ShellEnv.SHELL_PACKAGE, 0);
-            shell.getSystemService(ActivityManager.class).moveTaskToFront(front, 0);
-        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+            moveTaskToFront(front);
+        } catch (VdError.VdException e) {
             Log.w(TAG, "恢复主屏前台任务失败", e);
+        }
+    }
+
+    /**
+     * 把任务拉到前台，以 com.android.shell 的身份直接调 IActivityTaskManager.moveTaskToFront。
+     * 不能用 Context 上的 ActivityManager：UserService 的系统服务都挂在 system context 上，调用方包名是 android，
+     * 和 uid 2000 对不上（真机走查 WP-V-verify §6.3 第 1 条：SecurityException package=android does not belong to uid=2000）。
+     */
+    static void moveTaskToFront(int taskId) throws VdError.VdException {
+        try {
+            Object atm = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null);
+            for (Method m : atm.getClass().getMethods()) {
+                if (!m.getName().equals("moveTaskToFront")) continue;
+                Class<?>[] p = m.getParameterTypes();
+                if (p.length == 5 && p[1] == String.class && p[2] == int.class) {
+                    // Android 10+：(IApplicationThread caller, String callingPackage, int task, int flags, Bundle options)
+                    m.invoke(atm, null, ShellEnv.SHELL_PACKAGE, taskId, 0, null);
+                    return;
+                }
+                if (p.length == 3 && p[0] == int.class) {
+                    m.invoke(atm, taskId, 0, null);
+                    return;
+                }
+            }
+            throw new NoSuchMethodException("IActivityTaskManager.moveTaskToFront");
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            Throwable cause = e instanceof java.lang.reflect.InvocationTargetException && e.getCause() != null
+                    ? e.getCause() : e;
+            throw new VdError.VdException(VdError.classify(e) == VdError.HIDDEN_API ? VdError.HIDDEN_API
+                    : VdError.MOVE_FAILED, "将任务 " + taskId + " 拉到手机前台", cause);
         }
     }
 

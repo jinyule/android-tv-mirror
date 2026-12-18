@@ -46,6 +46,9 @@ public final class VdShellService extends IVdService.Stub {
         Log.w(TAG, "Shizuku 服务端退出，结束虚拟屏");
         destroy();
     };
+    /** 真机走查 §6.3 第 2 条：镜投主进程死了（覆盖安装、强制停止）→ 马上按 StopPlan 收尾（先暂停再撤策略）。 */
+    private IBinder clientBinder;
+    private final IBinder.DeathRecipient clientDeath = this::onClientDied;
     private String lastApp;
     private String activePackage;
     private long launchedAt;
@@ -152,6 +155,20 @@ public final class VdShellService extends IVdService.Stub {
                 if (shizukuServer != null) shizukuServer.unlinkToDeath(shizukuDeath, 0);
                 shizukuServer = server;
             }
+            IBinder client = cb == null ? null : cb.asBinder();
+            if (client != clientBinder) {
+                if (clientBinder != null) clientBinder.unlinkToDeath(clientDeath, 0);
+                clientBinder = null;
+                if (client != null) {
+                    try {
+                        client.linkToDeath(clientDeath, 0);
+                        clientBinder = client;
+                    } catch (RemoteException e) {
+                        Log.w(TAG, "镜投主进程在登记回调时已经退出");
+                        main.post(this::destroy);
+                    }
+                }
+            }
             callback = cb;
         }
     }
@@ -202,11 +219,11 @@ public final class VdShellService extends IVdService.Stub {
     }
 
     @Override
-    public String startApp(String packageName) {
+    public String startApp(String packageName, boolean reuseExisting) {
         synchronized (lock) {
             try {
                 int id = display().requireVd().getDisplay().getDisplayId();
-                String comp = activities.startApp(packageName, id);
+                String comp = activities.startApp(packageName, id, reuseExisting);
                 lastApp = comp;
                 observe(packageName);
                 return comp;
@@ -405,7 +422,21 @@ public final class VdShellService extends IVdService.Stub {
         }
     }
 
+    private void onClientDied() {
+        Log.w(TAG, "镜投主进程退出，按 暂停 → 释放虚拟屏 → 撤策略 收尾");
+        main.post(this::destroy);
+    }
+
     private void onAudioStopped(int generation, VdError err, String detail) {
+        IVdCallback client = callback;
+        if (err == VdError.AUDIO_PIPE_BROKEN && (client == null || !client.asBinder().isBinderAlive())) {
+            // 真机走查 §6.3 第 2 条：镜投主进程已退出时管道先断（EPIPE）。这时撤策略，还在虚拟屏上播放的 App
+            // 会立刻从手机外放（实测约 0.8 秒）。保留策略（声音进回环后没人读），由进程死亡回调或 Shizuku 的 destroy
+            // 按 StopPlan 先暂停再撤；3 秒内都没等到就自己收尾。
+            Log.w(TAG, "采音管道断开且镜投已退出，保留音频策略，等收尾时先暂停再撤销");
+            main.postDelayed(this::destroy, 10L * StopPlan.SETTLE_MS);
+            return;
+        }
         synchronized (lock) {
             if (generation != audioGeneration || audio == null) return;
             ShellAudio a = audio;

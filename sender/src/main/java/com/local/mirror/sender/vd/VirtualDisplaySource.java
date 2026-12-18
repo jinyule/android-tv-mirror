@@ -48,7 +48,12 @@ public interface VirtualDisplaySource {
     boolean setPreviewSurface(Surface surface, int width, int height);
 
     /** 在虚拟屏上启动应用，返回启动的组件名。 */
-    String launchApp(String packageName) throws VdError.VdException;
+    default String launchApp(String packageName) throws VdError.VdException {
+        return launchApp(packageName, false);
+    }
+
+    /** @param reuseExisting 已有任务移到虚拟屏后就不再重新启动（UserService 重绑后恢复用，真机走查 §6.3 第 7 条） */
+    String launchApp(String packageName, boolean reuseExisting) throws VdError.VdException;
 
     void parkApp(String packageName) throws VdError.VdException;
 

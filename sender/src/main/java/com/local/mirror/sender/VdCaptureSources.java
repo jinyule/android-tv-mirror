@@ -143,11 +143,16 @@ final class VdCaptureSources implements CaptureSources, MirrorSession.VdSource, 
     }
 
     private int bindAndLaunch() throws VdError.VdException {
+        return bindAndLaunch(false);
+    }
+
+    /** @param recovering UserService 重绑后恢复：App 的任务还在（落到了主屏）就移回来，不重新启动 */
+    private int bindAndLaunch(boolean recovering) throws VdError.VdException {
         int id = source.bindSurface(encoderInput, params.width, params.height, params.dpi);
         audioReleasedForPhone = false;
         startAudio(app.pkg);
         try {
-            source.launchApp(app.pkg);
+            source.launchApp(app.pkg, recovering);
             VdUi.rememberApp(context, app.pkg);
             location = Location.UNKNOWN;
         } catch (VdError.VdException e) {
@@ -199,7 +204,7 @@ final class VdCaptureSources implements CaptureSources, MirrorSession.VdSource, 
                 initialReady.countDown();
                 if (encoderInput != null) {
                     try {
-                        bindAndLaunch();
+                        bindAndLaunch(true);
                         session.onVdRecovered();
                     } catch (VdError.VdException e) {
                         handleFailure(e.error);

@@ -557,15 +557,15 @@ final class VdPages {
         content.addView(result, PhoneUi.fillW());
         List<VdUi.App> apps = test == null ? VdUi.apps(activity) : TestExtras.apps();
         boolean[] expanded = {false};
+        Runnable[] redraw = new Runnable[1];
         Runnable draw = () -> {
             String needle = search.getText().toString().trim();
             clear.setVisibility(search.length() == 0 ? View.INVISIBLE : View.VISIBLE);
             result.removeAllViews();
-            drawApps(result, apps, needle, live, expanded, () -> {
-                Editable text = search.getText();
-                text.replace(0, text.length(), text.toString());
-            });
+            // 真机走查 §6.3 第 4 条：展开 / 收起直接重画（搜索框为空时 replace(0, 0, "") 不会触发 TextWatcher）
+            drawApps(result, apps, needle, live, expanded, () -> redraw[0].run());
         };
+        redraw[0] = draw;
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { draw.run(); }

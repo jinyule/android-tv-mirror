@@ -27,8 +27,11 @@ interface IVdService {
     /** 在 shell 侧查包的 uid（App 侧受包可见性限制）。 */
     int resolveUid(String packageName) = 7;
 
-    /** 在虚拟屏上启动该包的启动 Activity，返回启动的组件名。 */
-    String startApp(String packageName) = 8;
+    /**
+     * 在虚拟屏上启动该包的启动 Activity，返回启动的组件名。该包已有任务时先移到虚拟屏；reuseExisting 为 true
+     * （重绑后恢复）且移成功时不再 startActivity，保留 App 原来的页面。
+     */
+    String startApp(String packageName, boolean reuseExisting) = 8;
 
     /** 把虚拟屏上的任务移回主屏，返回移动的任务数。 */
     int moveAppsToMainDisplay() = 9;

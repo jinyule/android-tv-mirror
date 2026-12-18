@@ -273,13 +273,13 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
     }
 
     @Override
-    public String launchApp(String packageName) throws VdError.VdException {
+    public String launchApp(String packageName, boolean reuseExisting) throws VdError.VdException {
         String comp;
         synchronized (lock) {
             IVdService s = requireService();
             if (!sm.hasDisplay()) throw new VdError.VdException(VdError.NO_DISPLAY, null);
             try {
-                comp = s.startApp(packageName);
+                comp = s.startApp(packageName, reuseExisting);
             } catch (RemoteException | RuntimeException e) {
                 throw wrap(e, "启动 " + packageName);
             }

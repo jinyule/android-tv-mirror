@@ -313,8 +313,9 @@ final class VdCastView {
             if (card) {
                 PhoneUi.updateNumText(timer, SessionUi.castingMeta(since, System.currentTimeMillis()),
                         PhoneType.SCREEN_SUB, PhoneType.META_NUM);
-                PhoneUi.updateText(hint, state.portrait() ? Copy.VD_PREV_HINT_PORT : Copy.VD_PREV_HINT);
-                hint.setVisibility(visible && state.hint ? VISIBLE : GONE);
+                String hintText = VdUi.previewHint(state);
+                if (hintText != null) PhoneUi.updateText(hint, hintText);
+                hint.setVisibility(visible && hintText != null ? VISIBLE : GONE);
             }
             bindOutput();
         }

@@ -148,4 +148,21 @@ public class VdUiTest {
         assertEquals(0, plain.bold.length);
         assertEquals("12 月 16 日", Copy.f(Copy.VD_APPS_RECENT_DATE, 12, 16));
     }
+
+    /** 真机走查 §6.3 第 6 条：「在这里点一个视频」只对视频 App 显示；竖屏提示对所有 App；点过以后都不显示。 */
+    @Test public void previewHintOnlyForVideoApps() {
+        com.local.mirror.sender.vd.TouchMapper land = new com.local.mirror.sender.vd.TouchMapper(1920, 1080, 1920, 1080);
+        com.local.mirror.sender.vd.TouchMapper port = new com.local.mirror.sender.vd.TouchMapper(1920, 1080, 1080, 2340);
+        VdUi.App bili = new VdUi.App("tv.danmaku.bili", "哔哩哔哩");
+        VdUi.App mail = new VdUi.App("com.google.android.gm", "Gmail");
+        assertEquals(Copy.VD_PREV_HINT, VdUi.previewHint(live(bili, land, true)));
+        assertNull(VdUi.previewHint(live(mail, land, true)));
+        assertEquals(Copy.VD_PREV_HINT_PORT, VdUi.previewHint(live(mail, port, true)));
+        assertNull(VdUi.previewHint(live(bili, land, false)));
+    }
+
+    private static VdUi.Live live(VdUi.App app, com.local.mirror.sender.vd.TouchMapper touch, boolean hint) {
+        return new VdUi.Live(app, touch, com.local.mirror.sender.vd.VdAppState.Location.DISPLAY,
+                com.local.mirror.sender.vd.VdAppState.Playback.UNKNOWN, false, false, hint, false, 34);
+    }
 }

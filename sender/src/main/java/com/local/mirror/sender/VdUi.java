@@ -221,6 +221,16 @@ final class VdUi {
         return rows;
     }
 
+    /**
+     * 预览卡底部的小提示（IMPL-SPEC §12.3 投屏页第 1 条）；用户第一次点按后不再显示。「在这里点一个视频」只对
+     * 视频 App 显示（真机走查 §6.3 第 6 条：Gmail 也显示了）；竖屏提示对所有 App 都适用。
+     */
+    static String previewHint(Live live) {
+        if (!live.hint) return null;
+        if (live.portrait()) return Copy.VD_PREV_HINT_PORT;
+        return live.app.video() ? Copy.VD_PREV_HINT : null;
+    }
+
     static CharSequence overlay(Live live) {
         switch (live.mask()) {
             case NO_PREVIEW: return live.previewFailed ? Copy.VD_PREV_ERROR : Copy.VD_PREV_NONE;

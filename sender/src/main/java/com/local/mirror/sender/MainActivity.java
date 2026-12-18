@@ -1323,6 +1323,19 @@ public class MainActivity extends Activity {
 
     private boolean backFromVd() { return vdCast.closeFull() || vdPages.back(); }
 
+    /**
+     * 真机走查 §6.3 第 5 条（Android 16 上注入 BACK 让镜投退到后台）与检视 M1：全屏层、二级页、选 App 页开着时，
+     * 返回键在按键分发这一层就先关层。不论系统走 OnBackInvokedCallback 还是 onBackPressed，都只会处理一次：
+     * 这里消费了按键，后两条路径就收不到。
+     */
+    @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        if (ui != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_BACK && vdOverlay != null) {
+            if (event.getAction() == android.view.KeyEvent.ACTION_UP && !event.isCanceled()) backFromVd();
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     @android.annotation.SuppressLint("GestureBackNavigation") // API 33+ 由上面的 OnBackInvokedCallback 接管。
     @SuppressWarnings("deprecation")
     @Override public void onBackPressed() {
