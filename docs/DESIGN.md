@@ -163,7 +163,7 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 | 0x50 | MODE | 双向 | 0 | 0 | KV：`mode=low_latency\|quality` |
 | 0x51 | VIEW | 双向 | 0 | 0 | KV：`fit=contain\|cover\|stretch`（画面填充方式）。约定同 MODE：**S 是权威**，R 发出只是请求（遥控器左右键），S 应用、持久化后回发确认；S 主动修改（手机界面）时直接发。HELLO 里也带当前 `fit` |
 | 0x60 | STATS | S→R | 0 | 0 | KV：`bitrate` `fps` `encDropped` 等，供电视叠加层显示（可选） |
-| 0x7F | BYE | 双向 | 0 | 0 | KV：`reason`。R 发出的取值：`replaced`（被另一台手机接管）、`user`（电视上按返回键）、`tv_exit`（离开播放页），手机收到后都结束投屏、不重连。S 发出的取值：`user`（手机上停止）、`projection_stopped`（屏幕采集被系统停止）、`encoder_error`（编码出错）、`switched`（手机改投到另一台电视，第 4 节）。收到未知取值照常结束会话（老电视把 `switched` 记成「对端结束：switched」） |
+| 0x7F | BYE | 双向 | 0 | 0 | KV：`reason`。R 发出的取值：`replaced`（被另一台手机接管）、`user`（电视上按返回键）、`tv_exit`（离开播放页），手机收到后都结束投屏、不重连。S 发出的取值：`user`（手机上停止）、`projection_stopped`（屏幕采集被系统停止）、`encoder_error`（编码出错）、`switched`（手机改投到另一台电视，第 4 节）。收到未知取值照常结束会话（老电视把 `switched` 记成「对端结束：switched」）。P8「取消请求」：手机取消 / 停止等电视确认的换手机请求时新开一条连接（照常前导），第一条消息直接发 `BYE`（reason=`user`，带 `id` = 与 HELLO 相同的持久 id），电视按 id（老手机没有 id 时按来源 IP）认出请求中的那台，立即收起它的换手机提示、结束它的请求周期（不记拒绝）后关闭连接；手机在等 `HELLO_ACK` 时在同一连接上发的 `BYE` 同样处理；老电视把首条 `BYE` 当协议错误断开，无害 |
 
 **UDP 发现报文**（不走上面的消息头，见第 4 节）：`MIRROR_DISCOVER`（S→R，广播或单播到 27183）；
 `MIRROR_HERE`（R→S）KV：`proto=1` `name`（设备名，不加前缀）`port`（TCP 端口）`tvId`（可选）。
