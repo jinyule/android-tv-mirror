@@ -84,4 +84,16 @@ public class EndReasonTest {
             assertFalse("对端 BYE / 电视结束都按新开始：" + k, EndReason.isReconnect("A", "A", k, 0, 1 * S));
         }
     }
+
+    /** IMPL-SPEC §12 T50：vd_lost 是手机主动结束，不算断线重连；「上次」能还原原因。 */
+    @Test
+    public void vdLost() {
+        EndReason r = EndReason.peerBye("vd_lost");
+        assertEquals(Kind.PEER_VD_LOST, r.kind);
+        assertFalse(r.isDisconnect());
+        assertFalse("对端 BYE 结束的不算断线重连", EndReason.isReconnect("A", "A", Kind.PEER_VD_LOST, 0, 1000000L));
+        assertEquals("上次：手机A · 手机的后台投屏服务停止了",
+                WaitingPage.lastLine("手机A", EndReason.fromCode(Kind.PEER_VD_LOST.code).kind, 0, 0,
+                        java.util.TimeZone.getTimeZone("UTC")));
+    }
 }

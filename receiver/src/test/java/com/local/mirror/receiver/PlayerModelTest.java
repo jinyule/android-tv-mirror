@@ -574,4 +574,14 @@ public class PlayerModelTest {
         assertEquals(StatsLevel.DETAIL, s.stats);
         assertEquals("正在接收「手机B」的画面…", s.transitionTitle.text());
     }
+
+    /** IMPL-SPEC §12 T50：手机 BYE vd_lost（虚拟屏模式的后台投屏服务停止）→ 结束卡写对应原因。 */
+    @Test
+    public void vdLostEndCard() {
+        PlayerModel m = playing(0);
+        assertTrue(m.onSessionEnded(EndReason.peerBye("vd_lost"), "手机A", 1000));
+        Snapshot s = snap(m, 1000);
+        assertEquals("手机的后台投屏服务停止了", s.endReason);
+        assertEquals("手机A", s.endName);
+    }
 }
