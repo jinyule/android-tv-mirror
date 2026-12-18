@@ -7,6 +7,20 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public class RetryPolicyTest {
+    @Test
+    public void sendsOneWithdrawalInEitherOrder() {
+        RetryPolicy waiting = new RetryPolicy(0);
+        assertFalse(waiting.sawConfirmationRequest());
+        assertTrue(waiting.withdrawConfirmationRequest());
+        assertFalse(waiting.withdrawConfirmationRequest());
+        assertFalse(waiting.sawConfirmationRequest());
+
+        RetryPolicy cancelling = new RetryPolicy(0);
+        assertFalse(cancelling.withdrawConfirmationRequest());
+        assertTrue(cancelling.sawConfirmationRequest());
+        assertFalse(cancelling.sawConfirmationRequest());
+    }
+
     /** 连接被拒：立即返回（约 10ms）。 */
     private static final long REFUSED_MS = 10;
     /** 不可达：连接超时 3 秒。 */

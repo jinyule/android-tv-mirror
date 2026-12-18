@@ -101,6 +101,7 @@ public class SwitchLoopbackTest {
         final ArrayDeque<Policy> script = new ArrayDeque<>();
         volatile Policy policy = Policy.ACCEPT;
         final List<TvConn> conns = new CopyOnWriteArrayList<>();
+        final List<Message> withdrawals = new CopyOnWriteArrayList<>();
         final AtomicInteger hellos = new AtomicInteger();
         final List<Long> helloTimes = Collections.synchronizedList(new ArrayList<>());
         volatile CountDownLatch hold = new CountDownLatch(1);
@@ -155,6 +156,11 @@ public class SwitchLoopbackTest {
                 });
                 r.readPreamble();
                 Message hello = r.read();
+                if (hello == null || hello.type != Protocol.HELLO) {
+                    if (hello != null && hello.type == Protocol.BYE) withdrawals.add(hello);
+                    s.close();
+                    return;
+                }
                 hellos.incrementAndGet();
                 helloTimes.add(System.nanoTime());
                 TvConn c = new TvConn(s, w, hello);
@@ -968,6 +974,68 @@ public class SwitchLoopbackTest {
     }
 
     // ---------------- 检视（Fable，第 1 轮）探针与修改轮 ----------------
+
+    @Test
+    public void stoppingFirstConfirmationWithdrawsRequestOnNewConnection() throws Exception {
+        FakeTv tv = new FakeTv("X");
+        tv.policy = Policy.NEED_CONFIRM;
+        startOn(tv);
+        await("首次连接等确认", 3000, () -> session.status().phase == SessionStatus.Phase.WAIT_CONFIRM);
+        session.stopByUser("测试");
+        assertWithdrawal(tv);
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        assertTrue(cb.ended.byLocalUser());
+    }
+
+    @Test
+    public void cancellingSwitchWithdrawsOnlyCandidateRequest() throws Exception {
+        FakeTv old = new FakeTv("X");
+        FakeTv candidate = waitingCandidate(old);
+        session.cancelSwitch();
+        assertWithdrawal(candidate);
+        await("切换已取消", 3000, () -> session.status().switching == null);
+        assertStillReceiving(old.accepted(), 150);
+    }
+
+    @Test
+    public void stoppingSwitchWithdrawsCandidateRequestAndSendsByeToPlayingTv() throws Exception {
+        FakeTv old = new FakeTv("X");
+        FakeTv candidate = waitingCandidate(old);
+        session.stopByUser("测试");
+        assertWithdrawal(candidate);
+        await("X 收到停止消息", 3000, () -> old.accepted().byeReason() != null);
+        assertEquals(Protocol.BYE_USER, old.accepted().byeReason());
+    }
+
+    @Test
+    public void choosingThirdTvWithdrawsCandidateRequest() throws Exception {
+        FakeTv old = new FakeTv("X");
+        FakeTv candidate = waitingCandidate(old);
+        FakeTv next = new FakeTv("Z");
+        session.switchTo(next.target());
+        assertWithdrawal(candidate);
+        await("新电视接上", 3000, () -> next.accepted() != null);
+    }
+
+    private FakeTv waitingCandidate(FakeTv old) throws Exception {
+        castOn(old);
+        FakeTv candidate = new FakeTv("Y");
+        candidate.policy = Policy.NEED_CONFIRM;
+        session.switchTo(candidate.target());
+        await("候选等确认", 3000, () -> {
+            SessionStatus.Switching sw = session.status().switching;
+            return sw != null && sw.phase == SessionStatus.Phase.WAIT_CONFIRM;
+        });
+        return candidate;
+    }
+
+    private static void assertWithdrawal(FakeTv tv) throws InterruptedException {
+        await("新连接的第一条消息为 BYE", 3000, () -> !tv.withdrawals.isEmpty());
+        assertEquals(1, tv.withdrawals.size());
+        KeyValues bye = tv.withdrawals.get(0).kv();
+        assertEquals(Protocol.BYE_USER, bye.get("reason", ""));
+        assertEquals(tv.conns.get(0).hello.kv().get("id", ""), bye.get("id", ""));
+    }
 
     /** 检视 P1 / m1：切换中（Y 握手挂起）点停止 → X 收到 BYE user，Y 上不留活连接，之后不再请求 Y。 */
     @Test

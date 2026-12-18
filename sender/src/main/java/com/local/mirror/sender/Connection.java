@@ -88,6 +88,7 @@ final class Connection {
     }
 
     private static final int CONNECT_TIMEOUT_MS = 3000;
+    private static final int WITHDRAW_TIMEOUT_MS = 1000;
     private static final int READ_TIMEOUT_MS = 5000;
     private static final long LL_QUEUE_LIMIT_BYTES = 1L << 20;
     private static final long Q_QUEUE_LIMIT_BYTES = 8L << 20;
@@ -212,6 +213,17 @@ final class Connection {
         try {
             s.close();
         } catch (IOException ignored) {
+        }
+    }
+
+    /** P8：need_confirm 回包后原连接已断开。另开短连接，第一条消息直接撤回请求。 */
+    static void withdrawConfirmation(Target target, String senderId) throws IOException {
+        if (senderId == null || senderId.isEmpty()) return;
+        try (Socket s = new Socket()) {
+            s.connect(new InetSocketAddress(target.host, target.port), WITHDRAW_TIMEOUT_MS);
+            MessageWriter writer = new MessageWriter(new BufferedOutputStream(s.getOutputStream()));
+            writer.writePreamble();
+            writer.write(Message.kv(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_USER).put("id", senderId)));
         }
     }
 

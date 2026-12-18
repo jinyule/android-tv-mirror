@@ -270,10 +270,14 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     void stop(EndReason reason, String byeReason) {
         if (stopped) return;
         stopped = true;
+        boolean user = Protocol.BYE_USER.equals(byeReason);
+        RetryPolicy rp = retry;
+        if (user && current == null && rp != null && rp.firstConnection()) withdrawConfirmation(target, rp);
         closeQuietly(pendingSocket);
         Switch s = sw;
         if (s != null) {
             s.cancelled = true;
+            if (user) withdrawConfirmation(s.to, s.retry);
             closeQuietly(s.socket);
         }
         if (!post(() -> shutdown(reason, byeReason))) shutdown(reason, byeReason);
@@ -363,12 +367,14 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         if (old != null && !old.to.sameAddress(to)) {
             // 改投 Z：在调用线程上直接关 Y 的握手（控制线程可能阻塞在 X 的 open 里，n2）
             old.cancelled = true;
+            withdrawConfirmation(old.to, old.retry);
             closeQuietly(old.socket);
         }
         RetryPolicy rp = retry;
         if (current == null && rp != null && rp.firstConnection() && !to.sameAddress(target)) {
             // X 还在首次连接：放弃 X 正在进行的握手（返回后按「已被取代」处理，不记失败、不排重试）
             xRetargeting = true;
+            withdrawConfirmation(target, rp);
             closeQuietly(pendingSocket);
         }
         post(() -> doSwitchTo(to));
@@ -386,6 +392,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             return;
         }
         s.cancelled = true;
+        withdrawConfirmation(s.to, s.retry);
         closeQuietly(s.socket);
         post(() -> endSwitch(s, null, Notice.Kind.INFO, Copy.f(Copy.P_SNACK_SW_CANCEL, Copy.q(target))));
     }
@@ -498,6 +505,22 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         return ProtocolFields.putWait(kv, waited, rp.budgetMs() - waited);
     }
 
+    private void withdrawConfirmation(Target to, RetryPolicy rp) {
+        if (rp.withdrawConfirmationRequest()) sendConfirmationWithdrawal(to);
+    }
+
+    private void sendConfirmationWithdrawal(Target to) {
+        Thread sender = new Thread(() -> {
+            try {
+                Connection.withdrawConfirmation(to, env.helloBase().get("id", ""));
+            } catch (IOException | RuntimeException e) {
+                Log.i(TAG, "撤回等确认请求未送达：" + e);
+            }
+        }, "镜投-撤回请求");
+        sender.setDaemon(true);
+        sender.start();
+    }
+
     /** 当前电视的一次连接尝试（同步握手，在控制线程上）。 */
     private void connect(int gen) {
         if (stopped || gen != linkGen || current != null) return;
@@ -517,6 +540,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
                     + rp.waitedMs(now) / 1000 + " 秒，第 " + (rp.attempts() + 1) + " 次）");
             c = Connection.open(sock, t.host, t.port, hello(hm, hf, rp), hm, resolution, audio.available(), acts, this);
         } catch (Connection.RejectedException e) {
+            if (rp.firstConnection() && Protocol.REASON_NEED_CONFIRM.equals(e.reason)
+                    && rp.sawConfirmationRequest()) sendConfirmationWithdrawal(t);
             if (stopped || xSuperseded || xRetargeting || gen != linkGen) return;
             ConnectFailure f = ConnectFailure.classify(e);
             if (f != null) {
@@ -866,6 +891,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             c = Connection.open(sock, s.to.host, s.to.port, hello(hm, hf, s.retry), hm, resolution, audio.available(),
                     acts, this);
         } catch (Connection.RejectedException e) {
+            if (Protocol.REASON_NEED_CONFIRM.equals(e.reason)
+                    && s.retry.sawConfirmationRequest()) sendConfirmationWithdrawal(s.to);
             if (stopped || s.cancelled) return;
             ConnectFailure f = ConnectFailure.classify(e);
             if (f != null) {

@@ -32,6 +32,8 @@ final class RetryPolicy {
     private volatile long waitStartMs;
     private volatile long attemptStartMs;
     private volatile int attempts;
+    private enum Confirmation { NONE, WAITING, WITHDRAWN, SENT }
+    private Confirmation confirmation = Confirmation.NONE;
 
     RetryPolicy(long nowMs) {
         waitStartMs = nowMs;
@@ -41,6 +43,25 @@ final class RetryPolicy {
     /** 本次投屏是否还没连上过。 */
     boolean firstConnection() {
         return !everConnected;
+    }
+
+    /** P8：取消可能恰好发生在收到 need_confirm 的同时，两个调用先后顺序都只发送一次。 */
+    synchronized boolean sawConfirmationRequest() {
+        if (confirmation == Confirmation.WITHDRAWN) {
+            confirmation = Confirmation.SENT;
+            return true;
+        }
+        if (confirmation == Confirmation.NONE) confirmation = Confirmation.WAITING;
+        return false;
+    }
+
+    synchronized boolean withdrawConfirmationRequest() {
+        if (confirmation == Confirmation.WAITING) {
+            confirmation = Confirmation.SENT;
+            return true;
+        }
+        if (confirmation == Confirmation.NONE) confirmation = Confirmation.WITHDRAWN;
+        return false;
     }
 
     /** 当前这轮等待的总预算。 */
