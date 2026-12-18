@@ -470,4 +470,19 @@ public class SessionUiTest {
         assertEquals("416×1072（已裁黑边） · 60 帧", SessionUi.pictureDetails("416x1072 (已裁黑边)", 60));
         assertEquals("480×1072 · 60 帧", SessionUi.pictureDetails("480x1072", 60));
     }
+
+    /** 联动 R3-3：会话认定断开的那台（列表右侧「已断开」）副文不再显示「在线」，当前会话状态优先于上次发现结果。 */
+    @Test
+    public void lostCurrentTvRowIsNotOnline() {
+        TvList.Item found = new TvList.Item(Target.of("假电视X", "192.168.1.20", 27183), null, true, true);
+        SessionUi.RowMeta normal = SessionUi.rowMeta(found, false, true);
+        assertEquals(Copy.P_DEV_ONLINE, normal.text);
+        assertTrue(normal.online);
+        SessionUi.RowMeta lost = SessionUi.rowMeta(found, false, true, true);
+        assertFalse(lost.online);
+        assertNull(lost.text);
+        assertNull("搜索中也不写「正在找…」", SessionUi.rowMeta(found, true, true, true).text);
+        TvList.Item manual = new TvList.Item(Target.of(null, "192.168.1.20", 5555), null, true, true);
+        assertEquals(Copy.P_DEV_MANUAL, SessionUi.rowMeta(manual, false, true, true).text);
+    }
 }

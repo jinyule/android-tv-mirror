@@ -638,7 +638,8 @@ public class MainActivity extends Activity {
                         break;
                 }
             }
-            SessionUi.RowMeta meta = SessionUi.rowMeta(item, discovering, searchedOnce);
+            boolean lost = status != null && rowRole(item, status) == SessionUi.RowRole.CURRENT_GONE;
+            SessionUi.RowMeta meta = SessionUi.rowMeta(item, discovering, searchedOnce, lost);
             String suffix = meta.text == null ? null : " · " + meta.text;
             CharSequence sub = PhoneUi.numSpan(null, item.target.address(), suffix,
                     meta.online ? ui.c.amberText : ui.c.text2, PhoneType.ROW_SUB, PhoneType.ROW_ADDR);

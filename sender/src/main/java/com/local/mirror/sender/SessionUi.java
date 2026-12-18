@@ -786,6 +786,15 @@ final class SessionUi {
     }
 
     static RowMeta rowMeta(TvList.Item it, boolean searching, boolean searchedOnce) {
+        return rowMeta(it, searching, searchedOnce, false);
+    }
+
+    /**
+     * @param sessionLost 会话已认定这台断开了（投屏中列表的 {@link RowRole#CURRENT_GONE}，右侧标「已断开」）：
+     *                    当前会话状态优先于上次发现结果，副文不再写「在线」，也不写「正在找 / 没找到」（联动 R3-3）
+     */
+    static RowMeta rowMeta(TvList.Item it, boolean searching, boolean searchedOnce, boolean sessionLost) {
+        if (sessionLost) return new RowMeta(it.target.nameIsAddress() ? Copy.P_DEV_MANUAL : null, false);
         if (it.found) return new RowMeta(Copy.P_DEV_ONLINE, true);
         if (searching) return new RowMeta(Copy.P_DEV_FINDING, false);
         if (it.target.nameIsAddress()) return new RowMeta(Copy.P_DEV_MANUAL, false);

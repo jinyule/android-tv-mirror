@@ -1162,6 +1162,44 @@ public class SwitchLoopbackTest {
         session = null;
     }
 
+    /** 联动 R3-2：重连时旧电视被另一台手机接管（本机等确认），改投 Y 成功 → 立即撤回旧电视上的确认请求。 */
+    @Test
+    public void switchCommitWhileOldWaitsForConfirmWithdrawsOldRequest() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        x.policy = Policy.NEED_CONFIRM;
+        xc.close();
+        await("重连等确认", 5000, () -> session.status().phase == SessionStatus.Phase.RECONNECTING
+                && x.hellos.get() >= 2 && session.status().failure == ConnectFailure.NEED_CONFIRM);
+        session.switchTo(y.target());
+        await("Y 接上", 3000, () -> y.accepted() != null
+                && session.status().phase == SessionStatus.Phase.CONNECTED && session.status().switching == null);
+        long committed = System.currentTimeMillis();
+        await("旧电视 1 秒内收到撤回", 1000, () -> !x.withdrawals.isEmpty());
+        assertTrue(System.currentTimeMillis() - committed < 1000);
+        assertWithdrawal(x);
+        assertTrue(session.status().target.sameAddress(y.target()));
+        assertTrue("Y 上没有撤回", y.withdrawals.isEmpty());
+    }
+
+    /** R3-2 的反例：旧电视在重连但没在等确认（只是连不上）→ 不发撤回。 */
+    @Test
+    public void switchCommitWhileOldUnreachableSendsNoWithdrawal() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        x.policy = Policy.DENIED;
+        x.script.add(Policy.STALL);
+        xc.close();
+        await("进入重连", 5000, () -> session.status().phase == SessionStatus.Phase.RECONNECTING);
+        session.switchTo(y.target());
+        await("Y 接上", 3000, () -> y.accepted() != null && session.status().switching == null
+                && session.status().phase == SessionStatus.Phase.CONNECTED);
+        Thread.sleep(400);
+        assertTrue(x.withdrawals.isEmpty());
+    }
+
     private FakeTv waitingCandidate(FakeTv old) throws Exception {
         castOn(old);
         FakeTv candidate = new FakeTv("Y");

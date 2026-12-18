@@ -1150,8 +1150,10 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             detach(x);
             x.closeAsync(Protocol.BYE_SWITCHED, 300);
         }
-        // 3. 目标换成新电视
+        // 3. 目标换成新电视。旧电视在重连中（x == null）时它可能正挂着本机的等确认请求（重连时被别的手机接管，
+        //    P8）：撤回，否则旧电视上的确认提示要等它自己超时（联动 R3-2）。选回的就是旧电视（m7）时不撤。
         Target old = target;
+        if (x == null && !old.sameAddress(s.to)) withdrawConfirmation(old, retry);
         target = s.to;
         retry = s.retry;
         s.candidateConn = null;
