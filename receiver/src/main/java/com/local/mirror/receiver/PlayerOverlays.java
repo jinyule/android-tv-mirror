@@ -14,7 +14,6 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Protocol;
 
 import java.util.Calendar;
@@ -35,8 +34,6 @@ final class PlayerOverlays {
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final long STATS_REFRESH_MS = 1000;
-    /** 统计里还没有值的字段。 */
-    private static final String DASH = "—";
 
     private final Context c;
     /** 1920 × 1080 的内容根（放进舞台）。 */
@@ -303,8 +300,8 @@ final class PlayerOverlays {
         if (level == PlayerModel.StatsLevel.OFF || s == null) return;
         if (!due) return;
         statsAt = now;
-        if (level == PlayerModel.StatsLevel.BRIEF) statsBrief.bindBrief(s);
-        else statsDetail.bindDetail(s);
+        if (level == PlayerModel.StatsLevel.BRIEF) statsBrief.bind(s);
+        else statsDetail.bind(s);
     }
 
     /**
@@ -748,7 +745,6 @@ final class PlayerOverlays {
         private final int rowSize;
         private final int numSize;
         private final java.util.HashMap<String, TextView> values = new java.util.HashMap<String, TextView>();
-        private final LinearLayout[] cols;
 
         StatsPanel(Context c, boolean detail) {
             super(c);
@@ -770,7 +766,6 @@ final class PlayerOverlays {
             if (detail) {
                 LinearLayout grid = TvViews.row(c);
                 grid.setGravity(Gravity.TOP);
-                cols = new LinearLayout[3];
                 String[][] groups = {
                         {TvText.TV_STATS_COL_VIDEO, TvText.TV_STATS_KD_RES, TvText.TV_STATS_KD_NOMINAL,
                                 TvText.TV_STATS_KD_FPS, TvText.TV_STATS_KD_LATENCY, TvText.TV_STATS_KD_DECODE,
@@ -788,20 +783,18 @@ final class PlayerOverlays {
                     gh.setText(groups[g][0]);
                     col.addView(gh, TvViews.margins(0, 0, 0, 10));
                     for (int k = 1; k < groups[g].length; k++) {
-                        col.addView(row(c, groups[g][k], g + ":"), TvViews.margins(0, 0, 0, 4));
+                        col.addView(row(c, groups[g][k]), TvViews.margins(0, 0, 0, 4));
                     }
                     LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                             Space.STATS_DEV_LABEL_W + Space.STATS_LABEL_GAP + Space.STATS_DEV_VALUE_W, WRAP);
                     if (g > 0) p.leftMargin = Space.STATS_COL_GAP;
                     grid.addView(col, p);
-                    cols[g] = col;
                 }
                 addView(grid, new LinearLayout.LayoutParams(MATCH, WRAP));
             } else {
-                cols = null;
                 String[] keys = {TvText.TV_STATS_K_SOURCE, TvText.TV_STATS_K_MODE, TvText.TV_STATS_K_PICTURE,
                         TvText.TV_STATS_K_LATENCY, TvText.TV_STATS_K_NET, TvText.TV_STATS_K_DROP};
-                for (String k : keys) addView(row(c, k, ""), TvViews.margins(0, 0, 0, 8));
+                for (String k : keys) addView(row(c, k), TvViews.margins(0, 0, 0, 8));
             }
             setVisibility(GONE);
         }
@@ -810,7 +803,7 @@ final class PlayerOverlays {
          * 一行键值：标签右对齐 TEXT2，值 TEXT1（数字窄体），值单行省略。值列固定宽（检视 TV-m4），
          * 每秒 setText 只重绘不重排。
          */
-        private LinearLayout row(Context c, String label, String keyPrefix) {
+        private LinearLayout row(Context c, String label) {
             LinearLayout r = TvViews.row(c);
             r.setGravity(Gravity.TOP);
             TextView l = TvViews.text(c, rowSize, Fonts.REGULAR, Colors.TEXT2);
@@ -830,7 +823,7 @@ final class PlayerOverlays {
                     statsRowHeight(v));
             vp.leftMargin = Space.STATS_LABEL_GAP;
             r.addView(v, vp);
-            values.put(keyPrefix + label, v);
+            values.put(label, v);
             return r;
         }
 
@@ -850,79 +843,9 @@ final class PlayerOverlays {
             if (v != null) TvViews.setText(v, TvViews.nums(value, numSize));
         }
 
-        void bindBrief(Session s) {
-            Stats st = s.stats;
-            String name = TakeoverPolicy.sanitizeName(s.senderName, "");
-            // C18：经过 NAT 时这是路由器的地址，只当「连接来源」
-            set(TvText.TV_STATS_K_SOURCE, (name.isEmpty() ? "" : name + " · ") + s.remoteIp());
-            set(TvText.TV_STATS_K_MODE, TvText.modeShort(s.mode()) + " · "
-                    + (Protocol.MODE_QUALITY.equals(s.mode()) ? "画质优先" : "延迟优先"));
-            // 检视 M4：新会话还没收到的字段写占位，不沿用上一个会话的值
-            set(TvText.TV_STATS_K_PICTURE, st.videoWidth <= 0 ? DASH : String.format(Locale.US, "%d×%d · %.0f 帧/秒 · %s",
-                    st.videoWidth, st.videoHeight, st.renderFps, s.fellBack() ? "兼容播放" : s.hiVo != null ? "视频层" : "解码器"));
-            set(TvText.TV_STATS_K_LATENCY, st.latencyMs >= 0
-                    ? String.format(Locale.US, "约 %.2f 秒（手机画面 → 电视）", st.latencyMs / 1000.0) : "—");
-            set(TvText.TV_STATS_K_NET, st.videoBytes.get() == 0 ? DASH : String.format(Locale.US, "%.1f Mbps · 往返 %.0f ms",
-                    st.recvBitrate / 1e6, s.clock.bestRttUs() / 1000.0));
-            set(TvText.TV_STATS_K_DROP, String.valueOf(st.dropped.get()));
-        }
-
-        void bindDetail(Session s) {
-            Stats st = s.stats;
-            PlayoutClock ck = s.clock;
-            HiVoVideoPipeline hv = s.hiVo;
-            set("0:" + TvText.TV_STATS_KD_RES, st.videoWidth <= 0 ? DASH : st.videoWidth + "×" + st.videoHeight + " · " + st.codec);
-            set("0:" + TvText.TV_STATS_KD_NOMINAL, String.format(Locale.US, "%d 帧 · %.1f Mbps",
-                    st.senderFps, st.senderBitrate / 1e6));
-            set("0:" + TvText.TV_STATS_KD_FPS, String.format(Locale.US, "收 %.1f · 解 %.1f · 显 %.1f",
-                    st.recvFps, st.decodeFps, st.renderFps));
-            set("0:" + TvText.TV_STATS_KD_LATENCY, st.latencyMs >= 0 ? "采集→显示 " + st.latencyMs + " ms" : DASH);
-            set("0:" + TvText.TV_STATS_KD_DECODE, String.format(Locale.US, "%d ms · %.1f 帧",
-                    st.decodeDelayMs, st.decodeDepth));
-            String pipeline;
-            if (hv != null) pipeline = hv.lowDelay() ? TvText.TV_STATS_V_PIPELINE : "视频层 · low delay 关";
-            else if (s.fellBack()) pipeline = TvText.format(TvText.TV_STATS_V_PIPELINE_COMPAT, s.fallbackReason());
-            else pipeline = "解码器";
-            set("0:" + TvText.TV_STATS_KD_PIPELINE, pipeline);
-            set("0:" + TvText.TV_STATS_KD_VO, hv == null ? "—" : String.format(Locale.US,
-                    "重复 %.1f/s · 追帧 %d · 重建 %d · 管线 %d ms", hv.repeatFps, hv.catchups, hv.playerRebuilds,
-                    hv.pipeLatencyMs));
-            set("1:" + TvText.TV_STATS_KD_RATE, String.format(Locale.US, "%.2f Mbps", st.recvBitrate / 1e6));
-            set("1:" + TvText.TV_STATS_KD_RTT, String.format(Locale.US, "%.1f ms · 抖动 P98 %d ms",
-                    ck.bestRttUs() / 1000.0, ck.transitP98Us() / 1000));
-            set("1:" + TvText.TV_STATS_KD_BUFFER, s.isQualityMode() ? ck.playoutDelayUs() / 1000 + " ms" + " · 音频主时钟 "
-                    + (ck.audioMasterActive(Protocol.nowUs()) ? "是" : "否") : "—");
-            set("1:" + TvText.TV_STATS_KD_FRAMES, "收 " + st.videoFrames.get() + " · 显 " + st.rendered.get());
-            set("1:" + TvText.TV_STATS_KD_DROP, st.dropped.get() + " · 关键帧 " + st.keyFrames.get()
-                    + " · 请求 " + st.keyframeRequests.get() + " · 重建 " + st.decoderResets.get());
-            set("1:" + TvText.TV_STATS_KD_QUEUE, "视频 " + s.video.queueSize() + "+" + s.video.inDecoder()
-                    + " · 音频 " + s.audio.queueSize());
-            String name = TakeoverPolicy.sanitizeName(s.senderName, "");
-            set("1:" + TvText.TV_STATS_KD_SOURCE, (name.isEmpty() ? "" : name + " · ") + s.remote());
-            set("2:" + TvText.TV_STATS_KD_AUDIO, st.audioLatencyMs + " ms（目标 " + st.audioTargetMs + "）");
-            set("2:" + TvText.TV_STATS_KD_AV, "偏差 " + st.avOffsetMs + " ms · 微调 删" + st.audioFramesDropped.get()
-                    + "/插" + st.audioFramesInserted.get() + " · 跳变 " + st.audioJumps.get());
-            set("2:" + TvText.TV_STATS_KD_ABLOCK, "收 " + st.audioChunks.get() + " · 整块丢 " + st.audioDropped.get());
-            KeyValues ph = st.senderStats;
-            set("2:" + TvText.TV_STATS_KD_BACKLOG, sender(ph, "netDelayMs", "", " ms") + " · 拥塞 "
-                    + ("1".equals(ph.get("congested", "")) || "true".equals(ph.get("congested", "")) ? "是" : "否"));
-            set("2:" + TvText.TV_STATS_KD_ENCODE, "丢帧 " + sender(ph, "encDropped", "", "") + " · 发送 "
-                    + senderMbps(ph));
-            set("2:" + TvText.TV_STATS_KD_MODE, TvText.modeShort(s.mode()) + " · " + TvText.fitName(s.fit()));
-        }
-
-        private String sender(KeyValues kv, String key, String prefix, String suffix) {
-            String v = kv == null ? "" : kv.get(key, "");
-            return v.isEmpty() ? "—" : prefix + v + suffix;
-        }
-
-        private String senderMbps(KeyValues kv) {
-            String v = kv == null ? "" : kv.get("sendBps", "");
-            try {
-                return String.format(Locale.US, "%.1f Mbps", Long.parseLong(v) / 1e6);
-            } catch (NumberFormatException e) {
-                return "—";
-            }
+        void bind(Session s) {
+            if (detail) StatsText.detail(s, this::set);
+            else StatsText.brief(s, this::set);
         }
     }
 

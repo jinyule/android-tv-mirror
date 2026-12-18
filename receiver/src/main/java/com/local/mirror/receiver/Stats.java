@@ -19,7 +19,7 @@ final class Stats {
     /** 视频层管线退回 MediaCodec 的次数（每会话至多 1）。 */
     final AtomicLong voFallbacks = new AtomicLong();
     /** 音频延迟 − 视频延迟（毫秒，>0 表示声音比画面晚）。 */
-    volatile int avOffsetMs;
+    volatile int avOffsetMs = -1;
     final AtomicLong keyframeRequests = new AtomicLong();
     final AtomicLong decoderResets = new AtomicLong();
     /** 音频：逐样本微调删掉/插入的采样数（含跳变）、交叉淡化跳变次数、积压超 500ms 的整段丢弃次数。 */
@@ -27,7 +27,8 @@ final class Stats {
     final AtomicLong audioFramesInserted = new AtomicLong();
     final AtomicLong audioJumps = new AtomicLong();
     final AtomicLong audioBacklogDrops = new AtomicLong();
-    volatile int audioTargetMs;
+    /** 尚未计算目标时为 -1，0 是有效目标。 */
+    volatile int audioTargetMs = -1;
     /** 音频延迟相对目标的偏差（平滑后，毫秒）。 */
     volatile int audioErrMs;
 
@@ -38,25 +39,25 @@ final class Stats {
     volatile int videoWidth;
     volatile int videoHeight;
     volatile String codec = "";
-    volatile int senderFps;
-    volatile long senderBitrate;
+    volatile int senderFps = -1;
+    volatile long senderBitrate = -1;
     /** 手机最近一次 STATS（A3 详细档拆成字段显示）。 */
     volatile KeyValues senderStats = new KeyValues();
     /** 首帧已显示的回调（A11），只触发一次。 */
     private volatile Runnable firstShownListener;
     private final AtomicBoolean firstShown = new AtomicBoolean();
 
-    // 每秒由控制线程刷新的速率
-    volatile double renderFps;
-    volatile double decodeFps;
+    // 每秒由控制线程刷新的速率，各阶段首次有数据可统计前为 -1。
+    volatile double renderFps = -1;
+    volatile double decodeFps = -1;
     /** 喂入解码器 → 解码输出的耗时（毫秒，平滑后），用于区分解码器自身的缓冲。 */
     volatile long decodeDelayMs = -1;
     /** 解码器管线深度（帧，平滑后，low_latency 下实测），未知时 -1。海思约 4 帧。 */
     volatile double decodeDepth = -1;
     /** 视频帧到达间隔（微秒，平滑后），反映发送端实际帧率；未知时 33ms。 */
     volatile long inputIntervalUs = 33333L;
-    volatile double recvFps;
-    volatile long recvBitrate;
+    volatile double recvFps = -1;
+    volatile long recvBitrate = -1;
     volatile long audioHeadFrames;
     volatile int audioLatencyMs = -1;
 
@@ -141,14 +142,14 @@ final class Stats {
         long dt = nowUs - lastRateUs;
         if (dt < 1000000L) return false;
         long d = decoded.get();
-        decodeFps = (d - lastDecoded) * 1e6 / dt;
-        lastDecoded = d;
         long r = rendered.get();
         long f = videoFrames.get();
         long b = videoBytes.get();
-        renderFps = (r - lastRendered) * 1e6 / dt;
-        recvFps = (f - lastFrames) * 1e6 / dt;
-        recvBitrate = (long) ((b - lastBytes) * 8e6 / dt);
+        if (d > 0) decodeFps = (d - lastDecoded) * 1e6 / dt;
+        if (r > 0) renderFps = (r - lastRendered) * 1e6 / dt;
+        if (f > 0) recvFps = (f - lastFrames) * 1e6 / dt;
+        if (b > 0) recvBitrate = (long) ((b - lastBytes) * 8e6 / dt);
+        lastDecoded = d;
         lastRendered = r;
         lastFrames = f;
         lastBytes = b;

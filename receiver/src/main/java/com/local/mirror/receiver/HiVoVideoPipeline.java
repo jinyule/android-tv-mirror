@@ -140,7 +140,7 @@ final class HiVoVideoPipeline implements VideoSink {
     // 监控结果
     volatile String winName = "";
     volatile long pipeLatencyMs = -1;
-    volatile double repeatFps;
+    volatile double repeatFps = -1;
     volatile long playerRebuilds;
     volatile String outRect = "";
     volatile String videoRect = "";
@@ -332,8 +332,8 @@ final class HiVoVideoPipeline implements VideoSink {
         stats.videoWidth = w;
         stats.videoHeight = h;
         stats.codec = codec;
-        stats.senderFps = kv.getInt("fps", 0);
-        stats.senderBitrate = kv.getLong("bitrate", 0);
+        stats.senderFps = kv.getInt("fps", -1);
+        stats.senderBitrate = kv.getLong("bitrate", -1);
         Log.i(TAG, "VIDEO_FORMAT " + kv);
         offer(new Format(w, h, Protocol.CODEC_HEVC.equals(codec)));
         host.onVideoSize(w, h);
@@ -766,6 +766,7 @@ final class HiVoVideoPipeline implements VideoSink {
             if (txt == null || base == Long.MIN_VALUE || mpRef == null) {
                 winName = "";
                 pipeLatencyMs = -1;
+                repeatFps = -1;
                 lastCfg = -1;
                 overSinceUs = 0;
                 dispPtsChangedUs = now;

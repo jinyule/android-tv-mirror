@@ -1,0 +1,174 @@
+package com.local.mirror.receiver;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+
+import com.local.mirror.proto.KeyValues;
+import com.local.mirror.proto.Protocol;
+
+import java.net.InetAddress;
+import java.net.Socket;
+import java.util.HashMap;
+import java.util.Map;
+
+import org.junit.Test;
+
+public class StatsTextTest {
+    @Test
+    public void takeoverBeforeFirstFrameReplacesBothPanelsWithNewSessionValues() {
+        Session old = session("手机甲");
+        old.stats.videoWidth = 1920;
+        old.stats.videoHeight = 1080;
+        old.stats.codec = Protocol.CODEC_AVC;
+        old.stats.latencyMs = 85;
+        old.stats.renderFps = 60;
+        old.stats.recvBitrate = 6_000_000;
+        old.stats.audioLatencyMs = 175;
+        old.stats.audioTargetMs = 160;
+        old.stats.decodeDelayMs = 20;
+        old.stats.decodeDepth = 2;
+        old.clock.addPong(1_000, 2_000, 2_000, 3_000);
+        Map<String, String> brief = new HashMap<>();
+        Map<String, String> detail = new HashMap<>();
+        StatsText.brief(old, brief::put);
+        StatsText.detail(old, detail::put);
+        assertEquals("6.0 Mbps · 往返 2 ms", brief.get(TvText.TV_STATS_K_NET));
+        assertEquals("175 ms（目标 160）", detail.get(TvText.TV_STATS_KD_AUDIO));
+        assertEquals("20 ms · 2.0 帧", detail.get(TvText.TV_STATS_KD_DECODE));
+
+        Session next = session("手机乙");
+        assertFalse(next.firstFrameShown());
+        StatsText.brief(next, brief::put);
+        StatsText.detail(next, detail::put);
+        assertEquals(6, brief.size());
+        assertEquals(20, detail.size());
+        assertEquals("手机乙 · 127.0.0.1", brief.get(TvText.TV_STATS_K_SOURCE));
+        assertEquals("手机乙 · 127.0.0.1:5555", detail.get(TvText.TV_STATS_KD_SOURCE));
+        assertMissing(brief, TvText.TV_STATS_K_PICTURE, TvText.TV_STATS_K_LATENCY, TvText.TV_STATS_K_NET);
+        assertMissing(detail, TvText.TV_STATS_KD_RES, TvText.TV_STATS_KD_NOMINAL, TvText.TV_STATS_KD_FPS,
+                TvText.TV_STATS_KD_LATENCY, TvText.TV_STATS_KD_DECODE, TvText.TV_STATS_KD_RATE, TvText.TV_STATS_KD_RTT,
+                TvText.TV_STATS_KD_AUDIO, TvText.TV_STATS_KD_AV, TvText.TV_STATS_KD_BACKLOG, TvText.TV_STATS_KD_ENCODE);
+        assertEquals("0", brief.get(TvText.TV_STATS_K_DROP));
+    }
+
+    @Test
+    public void videoWithoutAudioShowsOnlyAvailableMeasurements() {
+        Session s = session("测试手机");
+        s.video.onFormat(new KeyValues().put("width", 1920).put("height", 1080).put("fps", 60));
+        assertEquals("1920×1080 · — · 视频层", brief(s).get(TvText.TV_STATS_K_PICTURE));
+        assertEquals("60 帧 · —", detail(s).get(TvText.TV_STATS_KD_NOMINAL));
+
+        s.stats.updateRates(1_000_000);
+        s.stats.videoFrames.addAndGet(60);
+        s.stats.videoBytes.addAndGet(750_000);
+        s.stats.updateRates(2_000_000);
+        assertEquals("收 60.0 · — · —", detail(s).get(TvText.TV_STATS_KD_FPS));
+        assertEquals("6.0 Mbps · —", brief(s).get(TvText.TV_STATS_K_NET));
+
+        s.stats.decoded.addAndGet(58);
+        s.stats.addShown(50);
+        s.stats.onLatencySample(125_000);
+        s.stats.updateRates(3_000_000);
+        s.clock.addPong(1_000, 2_000, 2_000, 3_000);
+        Map<String, String> detail = detail(s);
+        assertEquals("收 0.0 · 解 58.0 · 显 50.0", detail.get(TvText.TV_STATS_KD_FPS));
+        assertEquals("2.0 ms · —", detail.get(TvText.TV_STATS_KD_RTT));
+        assertEquals("采集→显示 125 ms", detail.get(TvText.TV_STATS_KD_LATENCY));
+        assertEquals("0.0 Mbps · 往返 2 ms", brief(s).get(TvText.TV_STATS_K_NET));
+        assertMissing(detail, TvText.TV_STATS_KD_AUDIO, TvText.TV_STATS_KD_AV);
+        assertEquals("收 0 · 整块丢 0", detail.get(TvText.TV_STATS_KD_ABLOCK));
+    }
+
+    @Test
+    public void audioZeroTargetAndLatencyAreIndependentSamples() {
+        Session s = session("测试手机");
+        s.stats.audioChunks.incrementAndGet();
+        assertMissing(detail(s), TvText.TV_STATS_KD_AUDIO);
+
+        s.stats.audioTargetMs = 0;
+        assertEquals("—（目标 0）", detail(s).get(TvText.TV_STATS_KD_AUDIO));
+
+        s.stats.audioLatencyMs = 0;
+        s.stats.avOffsetMs = 0;
+        assertEquals("0 ms（目标 0）", detail(s).get(TvText.TV_STATS_KD_AUDIO));
+        assertEquals("偏差 0 ms · 微调 删0/插0 · 跳变 0", detail(s).get(TvText.TV_STATS_KD_AV));
+
+        s.stats.audioTargetMs = -1;
+        assertEquals("0 ms（目标 —）", detail(s).get(TvText.TV_STATS_KD_AUDIO));
+    }
+
+    @Test
+    public void negativeAndNonFiniteSamplesAreMissingInBothPanels() {
+        Session s = session("测试手机");
+        s.stats.videoWidth = 1920;
+        s.stats.videoHeight = -1;
+        s.stats.renderFps = Double.NaN;
+        s.stats.decodeFps = Double.POSITIVE_INFINITY;
+        s.stats.recvFps = -2.5;
+        s.stats.decodeDelayMs = 0;
+        s.stats.decodeDepth = Double.NaN;
+        s.stats.latencyMs = -15;
+        s.stats.recvBitrate = -1;
+        s.stats.audioLatencyMs = -17;
+        s.hiVo.repeatFps = Double.NaN;
+        s.hiVo.pipeLatencyMs = -2;
+        s.stats.senderStats = new KeyValues().put("netDelayMs", Double.NaN)
+                .put("congested", "未知").put("encDropped", -2).put("sendBps", "坏值");
+
+        assertMissing(brief(s), TvText.TV_STATS_K_PICTURE, TvText.TV_STATS_K_LATENCY, TvText.TV_STATS_K_NET);
+        Map<String, String> detail = detail(s);
+        assertMissing(detail, TvText.TV_STATS_KD_RES, TvText.TV_STATS_KD_FPS, TvText.TV_STATS_KD_RATE,
+                TvText.TV_STATS_KD_AUDIO, TvText.TV_STATS_KD_BACKLOG, TvText.TV_STATS_KD_ENCODE);
+        assertEquals("0 ms · —", detail.get(TvText.TV_STATS_KD_DECODE));
+        assertEquals("— · 追帧 0 · 重建 0 · —", detail.get(TvText.TV_STATS_KD_VO));
+        assertEquals("视频 0+— · 音频 0", detail.get(TvText.TV_STATS_KD_QUEUE));
+    }
+
+    @Test
+    public void clockAndSenderStatsShowRealZeroWithoutVideo() {
+        Session s = session("测试手机");
+        s.clock.addPong(1_000, 1_000, 1_000, 1_000);
+        s.stats.senderStats = new KeyValues().put("netDelayMs", 0).put("congested", "false")
+                .put("encDropped", 0).put("sendBps", 0);
+        assertEquals("— · 往返 0 ms", brief(s).get(TvText.TV_STATS_K_NET));
+        assertEquals("0.0 ms · —", detail(s).get(TvText.TV_STATS_KD_RTT));
+        assertEquals("0 ms · 拥塞 否", detail(s).get(TvText.TV_STATS_KD_BACKLOG));
+        assertEquals("丢帧 0 · 发送 0.0 Mbps", detail(s).get(TvText.TV_STATS_KD_ENCODE));
+
+        s.stats.senderStats = new KeyValues().put("netDelayMs", 10).put("encDropped", -1).put("sendBps", 1_500_000);
+        assertEquals("10 ms · —", detail(s).get(TvText.TV_STATS_KD_BACKLOG));
+        assertEquals("— · 发送 1.5 Mbps", detail(s).get(TvText.TV_STATS_KD_ENCODE));
+    }
+
+    private static Session session(String name) {
+        Session s = new Session(new Socket() {
+            @Override
+            public InetAddress getInetAddress() {
+                return InetAddress.getLoopbackAddress();
+            }
+
+            @Override
+            public int getPort() {
+                return 5555;
+            }
+        });
+        s.senderName = name;
+        return s;
+    }
+
+    private static Map<String, String> brief(Session s) {
+        Map<String, String> rows = new HashMap<>();
+        StatsText.brief(s, rows::put);
+        return rows;
+    }
+
+    private static Map<String, String> detail(Session s) {
+        Map<String, String> rows = new HashMap<>();
+        StatsText.detail(s, rows::put);
+        return rows;
+    }
+
+    private static void assertMissing(Map<String, String> rows, String... labels) {
+        for (String label : labels) assertEquals(label, "—", rows.get(label));
+    }
+}

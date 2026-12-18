@@ -690,11 +690,11 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         HiVoVideoPipeline v = hiVo;
         if (v == null) {
             // MediaCodec 管线：音频是主时钟（quality）或视频尽快显示（low_latency），这里只记偏差
-            stats.avOffsetMs = stats.latencyMs >= 0 && stats.audioLatencyMs > 0 ? stats.audioLatencyMs - (int) stats.latencyMs : 0;
+            stats.avOffsetMs = stats.latencyMs >= 0 && stats.audioLatencyMs > 0 ? stats.audioLatencyMs - (int) stats.latencyMs : -1;
             return;
         }
         if (stats.latencyMs < 0 || stats.audioLatencyMs <= 0) {
-            stats.avOffsetMs = 0;
+            stats.avOffsetMs = -1;
             return;
         }
         // 用音频目标延迟（稳定）而不是瞬时值；视频用 /proc/msp 测到的显示延迟（已含延后量）

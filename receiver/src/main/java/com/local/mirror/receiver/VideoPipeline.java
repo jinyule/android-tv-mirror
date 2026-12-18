@@ -187,8 +187,8 @@ final class VideoPipeline implements VideoSink {
         stats.videoWidth = w;
         stats.videoHeight = h;
         stats.codec = codec;
-        stats.senderFps = kv.getInt("fps", 0);
-        stats.senderBitrate = kv.getLong("bitrate", 0);
+        stats.senderFps = kv.getInt("fps", -1);
+        stats.senderBitrate = kv.getLong("bitrate", -1);
         Log.i(TAG, "VIDEO_FORMAT " + kv);
         offer(new Format(codec, w, h));
         host.onVideoSize(w, h);
