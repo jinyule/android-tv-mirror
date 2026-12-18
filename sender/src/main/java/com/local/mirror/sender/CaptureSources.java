@@ -4,7 +4,9 @@ package com.local.mirror.sender;
  * 一次投屏的采集来源（为虚拟屏模式预留）：视频画面 {@link FrameSource}、声音 {@link AudioSlot.Capture}，以及来源被系统停掉的通知。
  * 默认实现 {@link ProjectionCaptureSources}：MediaProjection 镜像整屏 + AudioPlaybackCapture（拉取式 {@link PcmSource}
  * 经 {@link AudioPipeline} 切块）。推送式的来源（WP-V 的 startAudio(pkg, PcmSink)）直接实现 AudioSlot.Capture：
- * setSink 记下 sink、start 开始推、stop 停。会话结束顺序：视频 stop → 声音 stop → {@link #release}。
+ * setSink 记下 sink、start 开始推、stop 停。会话结束先停视频，再由 AudioSlot 摘掉 sink 并调用
+ * {@link AudioSlot.Capture#endSession()}，最后 {@link #release}。虚拟屏适配器可覆写 endSession，
+ * 由 release 统一执行 StopPlan，确保虚拟屏销毁之后才撤掉音频策略。
  * {@link MirrorSessionAndroid} 只通过这个接口取来源，{@link MirrorSession} 本身不依赖它。
  */
 interface CaptureSources {

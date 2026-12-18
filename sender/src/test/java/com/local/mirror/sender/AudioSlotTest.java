@@ -8,7 +8,7 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public class AudioSlotTest {
-    private static final class FakeCapture implements AudioSlot.Capture {
+    private static class FakeCapture implements AudioSlot.Capture {
         int starts;
         int stops;
         boolean failStart;
@@ -79,6 +79,25 @@ public class AudioSlotTest {
         assertFalse(slot.attach(SINK));
         slot.detach();
         slot.release();
+    }
+
+    @Test
+    public void sourceCanKeepAudioPolicyUntilDisplayTeardown() {
+        int[] ended = {0};
+        FakeCapture capture = new FakeCapture() {
+            @Override
+            public void endSession() {
+                assertNull(sink);
+                ended[0]++;
+            }
+        };
+        AudioSlot slot = new AudioSlot(capture);
+        assertTrue(slot.attach(SINK));
+        slot.release();
+        slot.release();
+        assertEquals(1, ended[0]);
+        assertEquals(0, capture.stops);
+        assertFalse(slot.available());
     }
 
     @Test

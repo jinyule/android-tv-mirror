@@ -13,6 +13,14 @@ final class AudioSlot {
         void start();
 
         void stop();
+
+        /**
+         * 会话结束时调用（已摘掉 sink）。投影录音可直接停止；虚拟屏适配器可由采集来源
+         * 统一释放，等到虚拟屏销毁以后再撤掉音频策略。
+         */
+        default void endSession() {
+            stop();
+        }
     }
 
     private Capture capture;
@@ -79,7 +87,7 @@ final class AudioSlot {
         capture = null;
         if (c != null) {
             c.setSink(null);
-            c.stop();
+            c.endSession();
         }
     }
 }
