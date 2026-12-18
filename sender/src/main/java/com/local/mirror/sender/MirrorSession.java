@@ -328,9 +328,13 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         if (stopped || to == null) return;
         Switch old = sw;
         if (to.sameAddress(target)) {
-            // 检视 m2：切换途中又选了当前电视 = 取消切换（只剩候选时当前电视已经没了，不动这次切换）
-            if (old != null && !old.oldGone) cancelSwitch();
-            return;
+            // 检视 m2：切换途中又选了当前电视 = 取消切换。
+            // m7（WP-S 第 2 轮定论）：只剩候选时当前电视已经断了，再选它 = 改选目标，按改投 Z 的路径重新连它
+            if (old == null) return;
+            if (!old.oldGone) {
+                cancelSwitch();
+                return;
+            }
         }
         if (old != null && !old.to.sameAddress(to)) {
             // 改投 Z：在调用线程上直接关 Y 的握手（控制线程可能阻塞在 X 的 open 里，n2）
@@ -748,7 +752,9 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         // xRetargeting 只由调用线程在「首次连接中改投」时置上；这里统一清掉，没走改投分支时由 resumeOldIfIdle 接回旧电视的重连
         boolean wasRetargeting = xRetargeting;
         xRetargeting = false;
-        if (to.sameAddress(target)) {
+        Switch cur0 = sw;
+        boolean reconnectGoneOld = to.sameAddress(target) && cur0 != null && cur0.oldGone;
+        if (to.sameAddress(target) && !reconnectGoneOld) {
             Switch cur = sw;
             if (cur != null && !cur.oldGone) {
                 Log.i(TAG, "切换途中选回了当前电视，取消切换");
@@ -759,7 +765,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             if (wasRetargeting) resumeOldIfIdle(null);
             return;
         }
-        if (current == null && retry.firstConnection()) {
+        if (current == null && retry.firstConnection() && !reconnectGoneOld) {
             // A20.1：X 还在首次连接（电视上还没有画面）→ 放弃 X，改连 Y
             Log.i(TAG, "首次连接中改投 " + to + "，放弃 " + target);
             linkGen++;
@@ -956,7 +962,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         onConnected(c, hm, hf);
         // 切换成功写入历史（名字已用 HELLO_ACK 回填，A20.5 第 3 步）
         env.remember(target, targetTvId);
-        notice("已切换到 " + target.name + "（" + old.name + " 已断开）");
+        if (old.sameAddress(target)) notice("已重新连上 " + target.name);
+        else notice("已切换到 " + target.name + "（" + old.name + " 已断开）");
     }
 
     /** 候选在提交前收到 BYE（Y 上按了返回 / 主页，或被别的手机顶掉）：切换终止。控制线程。 */

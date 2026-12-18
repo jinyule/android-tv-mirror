@@ -1097,7 +1097,7 @@ public class SwitchLoopbackTest {
 
     /** 检视 m2：只剩 Y（X 已断）时选 X 不动这次切换，Y 照常尝试。 */
     @Test
-    public void switchToGoneCurrentKeepsCandidate() throws Exception {
+    public void switchToGoneCurrentRetargetsToIt() throws Exception {
         FakeTv x = new FakeTv("X");
         FakeTv y = new FakeTv("Y");
         TvConn xc = castOn(x);
@@ -1106,14 +1106,17 @@ public class SwitchLoopbackTest {
         await("Y 收到请求", 3000, () -> y.hellos.get() >= 1);
         xc.send(Message.kv(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_REPLACED)));
         await("只剩 Y", 3000, () -> session.status().onlyCandidateLeft());
+        // m7 定论：只剩 Y 时再点已断开的 X = 改选目标：放弃 Y，重新连 X
+        int xHellos = x.hellos.get();
         session.switchTo(x.target());
+        await("X 收到新的请求", 3000, () -> x.hellos.get() > xHellos);
+        await("接上 X", 4000, () -> session.status().phase == SessionStatus.Phase.CONNECTED
+                && session.status().switching == null && session.status().target.sameAddress(x.target()));
         int n = y.hellos.get();
-        Thread.sleep(2500);
-        assertTrue("仍在请求 Y", y.hellos.get() > n);
-        assertTrue(session.status().onlyCandidateLeft());
-        y.policy = Policy.ACCEPT;
-        await("接上 Y", 4000, () -> session.status().phase == SessionStatus.Phase.CONNECTED
-                && session.status().target.sameAddress(y.target()));
+        Thread.sleep(1500);
+        assertEquals("不再请求 Y", n, y.hellos.get());
+        assertEquals(2, x.acceptedCount());
+        assertTrue(session.notice().text, session.notice().text.contains("已重新连上 X"));
     }
 
     /** 检视 P8：握手期间改填充 → Y 收到补发的 VIEW。 */
