@@ -1,6 +1,7 @@
 package com.local.mirror.sender;
 
 import android.animation.ValueAnimator;
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.Color;
@@ -21,6 +22,8 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
+import java.util.Objects;
 
 /** Window insets and the two app-owned modal layouts. */
 final class Overlays {
@@ -70,26 +73,86 @@ final class Overlays {
         return in.consumeSystemWindowInsets().consumeStableInsets().consumeDisplayCutout();
     }
 
+    /** 供无 Robolectric 的 JVM 单测验证 API 29 / 30+ 分支与「先有 decor 再调 InsetsController」顺序。 */
+    interface BarTarget {
+        boolean hasDecor();
+        void setBarColorsTransparent();
+        void setDecorFitsSystemWindows(boolean fits);
+        void setSystemBarsAppearance(int appearance, int mask);
+        void setSystemUiVisibility(int flags);
+    }
+
+    @SuppressLint("InlinedApi")
     @SuppressWarnings("deprecation")
-    static void edgeToEdge(Window w, PhoneColors c) {
-        w.setStatusBarColor(Color.TRANSPARENT);
-        w.setNavigationBarColor(Color.TRANSPARENT);
-        w.setNavigationBarContrastEnforced(false);
-        w.setStatusBarContrastEnforced(false);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            w.setDecorFitsSystemWindows(false);
-            WindowInsetsController controller = w.getInsetsController();
-            if (controller != null) {
-                int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(c.night ? 0 : light, light);
-            }
+    static void applyEdgeToEdge(BarTarget target, int sdkInt, boolean night) {
+        if (!target.hasDecor()) {
+            throw new IllegalStateException("DecorView must exist before applying edgeToEdge");
+        }
+        target.setBarColorsTransparent();
+        if (sdkInt >= Build.VERSION_CODES.R) {
+            target.setDecorFitsSystemWindows(false);
+            int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            target.setSystemBarsAppearance(night ? 0 : light, light);
         } else {
             int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                     | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-            if (!c.night) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            w.getDecorView().setSystemUiVisibility(flags);
+            if (!night) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            target.setSystemUiVisibility(flags);
         }
+    }
+
+    /**
+     * 打开 edge-to-edge 并按日夜设置系统栏图标深浅（IMPL-SPEC §2.1.1、§4.1，检视 PH-B1）。
+     * 必须在 {@code setContentView} 创建 DecorView 之后调用，并显式传入 {@code w.getDecorView()}：
+     * Android 16 上 {@code PhoneWindow.getInsetsController()} 直接解引用 {@code mDecor}，早于 DecorView 创建会 NPE
+     * （dev-verify-3 问题 1）。
+     */
+    @SuppressWarnings("deprecation")
+    static void edgeToEdge(Window w, View decorView, PhoneColors c) {
+        Objects.requireNonNull(w, "window");
+        Objects.requireNonNull(decorView, "decorView");
+        Objects.requireNonNull(c, "colors");
+        applyEdgeToEdge(new BarTarget() {
+            @Override
+            public boolean hasDecor() {
+                return true;
+            }
+
+            @Override
+            public void setBarColorsTransparent() {
+                w.setStatusBarColor(Color.TRANSPARENT);
+                w.setNavigationBarColor(Color.TRANSPARENT);
+                w.setNavigationBarContrastEnforced(false);
+                w.setStatusBarContrastEnforced(false);
+            }
+
+            @Override
+            public void setDecorFitsSystemWindows(boolean fits) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    w.setDecorFitsSystemWindows(fits);
+                }
+            }
+
+            @Override
+            public void setSystemBarsAppearance(int appearance, int mask) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowInsetsController controller = decorView.getWindowInsetsController();
+                    if (controller == null) {
+                        w.getDecorView();
+                        controller = w.getInsetsController();
+                    }
+                    if (controller != null) {
+                        controller.setSystemBarsAppearance(appearance, mask);
+                    }
+                }
+            }
+
+            @Override
+            public void setSystemUiVisibility(int flags) {
+                decorView.setSystemUiVisibility(flags);
+            }
+        }, Build.VERSION.SDK_INT, c.night);
     }
 
     @SuppressWarnings("deprecation")
@@ -103,8 +166,13 @@ final class Overlays {
         w.setDimAmount(dim(c));
         w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
-        edgeToEdge(w, c);
         return dialog;
+    }
+
+    private static void setDialogContent(Dialog dialog, View root, PhoneColors c) {
+        dialog.setContentView(root);
+        Window w = dialog.getWindow();
+        if (w != null) edgeToEdge(w, w.getDecorView(), c);
     }
 
     private static float dim(PhoneColors c) {
@@ -171,7 +239,7 @@ final class Overlays {
             panel.setPadding(b.left, 0, b.right, ui.dp(34) + b.bottom);
             return consumed(in);
         });
-        d.setContentView(root);
+        setDialogContent(d, root, c);
         if (PhoneUi.animationsOn()) {
             d.getWindow().setDimAmount(0);
             panel.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
@@ -298,7 +366,7 @@ final class Overlays {
             root.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             return consumed(in);
         });
-        d.setContentView(root);
+        setDialogContent(d, root, c);
         d.show();
         if (PhoneUi.animationsOn()) {
             scroll.setAlpha(0f);

@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
@@ -53,7 +54,8 @@ import java.util.List;
  * <p>便于 adb 自动化（<b>只在 debug 构建里生效</b>，release 构建忽略这些 extra，见 {@link TestExtras}）：{@code am start -n com.local.mirror.sender/.MainActivity --es host 192.0.2.1
  * --es mode low_latency --ez autostart true}；投屏中再次带 {@code --es mode quality} 启动即切换模式，
  * 带 {@code --ez stop true} 即停止，带 {@code --es res 720|1080} 选清晰度，带 {@code --es fit contain|cover|stretch} 选画面填充，带 {@code --ez autocrop false|true}
- * 切换"自动裁掉黑边"（都和界面选项同步、持久保存）；投屏中带 {@code --es switch 地址} 切换到另一台电视（A20，不弹确认）。
+ * 切换"自动裁掉黑边"（都和界面选项同步、持久保存）；投屏中带 {@code --es switch 地址} 切换到另一台电视（A20，不弹确认）；
+ * 带 {@code --es theme day|night|system} 在不修改系统深色模式的前提下覆盖本 Activity 及其面板/对话框的日夜主题。
  */
 public class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 1;
@@ -83,8 +85,14 @@ public class MainActivity extends Activity {
     private static int seenNoticeSeq;
     /** 轻提示只显示产生后这么久以内的（检视 m6）。 */
     private static final long NOTICE_MAX_AGE_MS = 5_000;
+    /** debug 构建用：{@code --es theme day|night} 覆盖 uiMode 夜间位（0 = 跟随系统，不持久化）。 */
+    private static int debugThemeOverride;
+    /** 因主题覆盖触发 {@code recreate()} 时，重建后补跑一次本次启动 Intent 的其余 debug extra。 */
+    private static boolean pendingReplayIntent;
     /** A28 b：上一次在 App 内申请录音权限的时刻（检视 m10）。 */
     private long audioRequestAtMs;
+    private int appliedThemeOverride;
+    private boolean recreatingForTheme;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private PhoneUi ui;
@@ -154,17 +162,52 @@ public class MainActivity extends Activity {
     };
 
     @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(newBase);
+        if (debugThemeOverride != 0 && TestExtras.enabled(newBase.getApplicationInfo().flags)) {
+            applyOverrideConfiguration(TestExtras.themeOverrideConfig(debugThemeOverride));
+            appliedThemeOverride = debugThemeOverride;
+        }
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
+        Intent startIntent = getIntent();
+        int parsedTheme = TestExtras.parseThemeOverride(getApplicationInfo().flags,
+                startIntent == null ? null : startIntent.getStringExtra(TestExtras.EXTRA_THEME));
+        if (parsedTheme >= 0) {
+            debugThemeOverride = parsedTheme;
+        } else if (savedInstanceState == null && !pendingReplayIntent) {
+            debugThemeOverride = 0;
+        }
+        if (debugThemeOverride != appliedThemeOverride) {
+            if (debugThemeOverride != 0 && appliedThemeOverride == 0) {
+                try {
+                    applyOverrideConfiguration(TestExtras.themeOverrideConfig(debugThemeOverride));
+                    appliedThemeOverride = debugThemeOverride;
+                } catch (IllegalStateException ignored) {
+                    // 系统在 onCreate 前已通过 setTheme 初始化 mResources 时，走 recreate() 在 attachBaseContext 生效
+                    recreatingForTheme = true;
+                }
+            } else {
+                recreatingForTheme = true;
+            }
+        }
         super.onCreate(savedInstanceState);
+        if (recreatingForTheme) {
+            if (savedInstanceState == null) pendingReplayIntent = true;
+            recreate();
+            return;
+        }
         FileLog.init(this);
         seenEnd = MirrorService.lastEnd();
         ui = new PhoneUi(this, PhoneColors.of(this));
         dialogNamePaint = ui.text("", PhoneType.DIALOG_TITLE, ui.c.text1).getPaint();
         switchNamePaint = ui.text("", PhoneType.SW_SUB, ui.c.text1).getPaint();
         buildUi();
-        if (savedInstanceState == null) {
-            handleIntent(getIntent());
-        } else {
+        boolean replayIntent = pendingReplayIntent;
+        pendingReplayIntent = false;
+        if (savedInstanceState != null) {
             pendingHost = savedInstanceState.getString(STATE_PENDING_HOST);
             pendingPort = savedInstanceState.getInt(STATE_PENDING_PORT);
             pendingName = savedInstanceState.getString(STATE_PENDING_NAME);
@@ -184,6 +227,9 @@ public class MainActivity extends Activity {
             if (host != null && isRunning()) {
                 confirmSwitch(Target.of(savedInstanceState.getString("switchName"), host, savedInstanceState.getInt("switchPort")));
             }
+        }
+        if (savedInstanceState == null || replayIntent) {
+            handleIntent(getIntent());
         }
         refreshStatus();
     }
@@ -217,6 +263,7 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(hideSnack);
         Overlays.dismissNow(sheet);
         Overlays.dismissNow(confirmation);
+        if (isFinishing() && !recreatingForTheme) debugThemeOverride = 0;
         super.onDestroy();
     }
 
@@ -224,12 +271,22 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        int parsedTheme = TestExtras.parseThemeOverride(getApplicationInfo().flags,
+                intent == null ? null : intent.getStringExtra(TestExtras.EXTRA_THEME));
+        if (parsedTheme >= 0 && parsedTheme != debugThemeOverride) {
+            debugThemeOverride = parsedTheme;
+            pendingReplayIntent = true;
+            recreatingForTheme = true;
+            recreate();
+            return;
+        }
         handleIntent(intent);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (ui == null) return;
         // A21：距离上一次开始搜索超过 10 秒就自动搜一次（授权 / 权限对话框、通知栏回来都会触发 onResume）
         if (SystemClock.elapsedRealtime() - lastDiscoverStartMs > AUTO_DISCOVER_THROTTLE_MS) discover();
         // A28 c：从设置 / 权限对话框回来，已授权录音 → 本次中途接上声音（只试一次，由会话判定）
@@ -247,7 +304,6 @@ public class MainActivity extends Activity {
     // ---------------- 首页 ----------------
 
     private void buildUi() {
-        Overlays.edgeToEdge(getWindow(), ui.c);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(ui.c.bg);
         // 检视 m3：轻提示的 6 dp 阴影画到 snackSlot 外面，根布局不裁
@@ -372,6 +428,7 @@ public class MainActivity extends Activity {
             });
         });
         setContentView(root);
+        Overlays.edgeToEdge(getWindow(), getWindow().getDecorView(), ui.c);
     }
 
     /**
