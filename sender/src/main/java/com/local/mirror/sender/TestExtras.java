@@ -3,7 +3,20 @@ package com.local.mirror.sender;
 import android.content.pm.ApplicationInfo;
 import android.content.res.Configuration;
 
+import android.content.Context;
+
+import com.local.mirror.proto.KeyValues;
+import com.local.mirror.proto.Protocol;
+import com.local.mirror.proto.ProtocolFields;
+import com.local.mirror.sender.vd.ShizukuStatus;
+import com.local.mirror.sender.vd.TouchMapper;
+import com.local.mirror.sender.vd.VdAppState.Location;
+import com.local.mirror.sender.vd.VdAppState.Playback;
+
+import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
+import java.net.Socket;
 
 /**
  * MainActivity 是导出的启动页，任何应用都能给它发 Intent。adb 联调用的 extra（stop/autostart/host/mode/res/
@@ -53,5 +66,131 @@ final class TestExtras {
         override.fontScale = 0f;
         override.uiMode = applyNightMode(0, nightMode);
         return override;
+    }
+
+    static final String EXTRA_VD_STATE = "vd_state";
+    static final Target TV = Target.of("客厅电视", "192.0.2.40", 27183);
+    static final Target TV2 = Target.of("卧室电视", "192.0.2.41", 27183);
+    static final VdUi.App APP = new VdUi.App("tv.danmaku.bili", "哔哩哔哩");
+    private static final VdUi.App IQIYI = new VdUi.App("com.qiyi.video", "爱奇艺");
+    private static final VdUi.App TENCENT = new VdUi.App("com.tencent.qqlive", "腾讯视频");
+
+    static VdCase vdCase(int flags, String key) {
+        if (!enabled(flags) || key == null) return null;
+        try {
+            return VdCase.valueOf(key.toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    static List<VdUi.App> apps() {
+        return Arrays.asList(APP, IQIYI, TENCENT, new VdUi.App("com.youku.phone", "优酷"),
+                new VdUi.App("com.hunantv.imgo.activity", "芒果 TV"),
+                new VdUi.App("com.example.files", "文件"), new VdUi.App("com.example.maps", "地图"));
+    }
+
+    static long lastUsed(VdUi.App app) {
+        long now = System.currentTimeMillis();
+        if (APP.pkg.equals(app.pkg)) return now - 86_400_000;
+        if (IQIYI.pkg.equals(app.pkg)) return now - 172_800_000;
+        return 0;
+    }
+
+    enum VdCase {
+        V01, V02, V03, V04, V05, V06, V07, V08, V09, V10, V11, V12, V13, V14, V15, V16, V17,
+        V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, T50, T51;
+
+        int sdk() { return this == V02 ? 29 : this == V29 ? 33 : this == V30 ? 31 : 34; }
+
+        ShizukuStatus shizuku() {
+            switch (this) {
+                case V01: case V05: return ShizukuStatus.NOT_INSTALLED;
+                case V02: return ShizukuStatus.UNSUPPORTED_ANDROID;
+                case V04: case V06: case V11: case V24: return ShizukuStatus.NOT_RUNNING;
+                case V07: case V08: return ShizukuStatus.NEED_PERMISSION;
+                case V09: return ShizukuStatus.PERMISSION_DENIED;
+                case V31: return ShizukuStatus.SERVER_TOO_OLD;
+                default: return ShizukuStatus.READY;
+            }
+        }
+
+        boolean single() {
+            return this == V03 || this == V04 || this == V12 || this == V13 || this == V14
+                    || status() != null || this == V23 || this == V24;
+        }
+
+        int setupStep() {
+            switch (this) {
+                case V05: case V11: return 1;
+                case V06: return 3;
+                case V07: case V08: case V09: return 5;
+                case V10: return 6;
+                default: return 0;
+            }
+        }
+
+        VdUi.Live live() {
+            if (status() == null || this == T51) return null;
+            TouchMapper mapper = this == V19 ? new TouchMapper(1920, 1080, 1080, 1920)
+                    : new TouchMapper(1920, 1080, 1920, 1080);
+            Location location = this == V26 ? Location.EXITED : this == V27 ? Location.PHONE : Location.DISPLAY;
+            return new VdUi.Live(APP, mapper, location, this == V16 ? Playback.UNKNOWN : Playback.PLAYING,
+                    this == V25, this == V28, this == V16 || this == V19, false, sdk());
+        }
+
+        SessionStatus status() {
+            boolean connected = ordinal() >= V16.ordinal() && ordinal() <= V22.ordinal()
+                    || ordinal() >= V25.ordinal() && ordinal() <= V30.ordinal() || this == T51;
+            if (this != V15 && !connected) return null;
+            SessionStatus.Switching switching = this == V21
+                    ? new SessionStatus.Switching(TV2, SessionStatus.Phase.CONNECTING, 3000,
+                            RetryPolicy.FIRST_BUDGET_MS, null, SessionStatus.Old.CASTING) : null;
+            return new SessionStatus(connected ? SessionStatus.Phase.CONNECTED : SessionStatus.Phase.CONNECTING,
+                    TV, 3000, RetryPolicy.FIRST_BUDGET_MS, null, switching, Protocol.MODE_QUALITY,
+                    Protocol.FIT_CONTAIN, 1080, this == V28 ? SessionStatus.Audio.UNAVAILABLE : SessionStatus.Audio.ON,
+                    connected ? System.currentTimeMillis() - 743_000 : 0, false, null);
+        }
+    }
+
+    /** 用正常握手和结束报文复现 T50，可在接收端确认发起方。 */
+    static void sendVdLost(Context context, Target target) {
+        KeyValues base = MirrorSessionAndroid.helloBase(context).put("mode", Protocol.MODE_QUALITY)
+                .put("fit", Protocol.FIT_CONTAIN);
+        Thread once = new Thread(() -> {
+            TestLink link = new TestLink();
+            long start = android.os.SystemClock.elapsedRealtime();
+            long until = start + 30_000;
+            do {
+                try {
+                    long waited = android.os.SystemClock.elapsedRealtime() - start;
+                    KeyValues hello = ProtocolFields.putWait(base, waited, 30_000 - waited);
+                    Connection c = Connection.open(new Socket(), target.host, target.port, hello,
+                            Protocol.MODE_QUALITY, 1080, false, link, link);
+                    c.close(Protocol.BYE_VD_LOST, 800);
+                    return;
+                } catch (Connection.RejectedException e) {
+                    if (!Protocol.REASON_NEED_CONFIRM.equals(e.reason) && !Protocol.REASON_BUSY.equals(e.reason)) break;
+                    android.os.SystemClock.sleep(800);
+                } catch (java.io.IOException e) {
+                    android.util.Log.w("镜投.截图", "T50 连接失败", e);
+                    return;
+                }
+            } while (android.os.SystemClock.elapsedRealtime() < until);
+            android.util.Log.w("镜投.截图", "T50 电视没有接受连接");
+        }, "镜投-T50");
+        once.start();
+    }
+
+    private static final class TestLink implements Connection.Listener, CongestionController.Actions {
+        @Override public void onKeyFrameRequest(Connection c) {}
+        @Override public void onModeRequest(Connection c, String mode) {}
+        @Override public void onViewRequest(Connection c, String fit) {}
+        @Override public void onCaps(Connection c, KeyValues caps) {}
+        @Override public void onRemoteBye(Connection c, String reason) {}
+        @Override public void onLost(Connection c, Exception e) {}
+        @Override public void setVideoBitrate(int bps) {}
+        @Override public void requestKeyFrame() {}
+        @Override public void onEvent(String msg) {}
     }
 }

@@ -191,6 +191,15 @@ final class PhoneUi {
             case "up": return R.drawable.ic_ui_up;
             case "wifi": return R.drawable.ic_ui_wifi;
             case "x": return R.drawable.ic_ui_x;
+            case "vd": return R.drawable.ic_ui_vd;
+            case "arrowl": return R.drawable.ic_ui_arrowl;
+            case "pp": return R.drawable.ic_ui_pp;
+            case "expand": return R.drawable.ic_ui_expand;
+            case "shrink": return R.drawable.ic_ui_shrink;
+            case "tophone": return R.drawable.ic_ui_tophone;
+            case "apps": return R.drawable.ic_ui_apps;
+            case "search": return R.drawable.ic_ui_search;
+            case "power": return R.drawable.ic_ui_power;
             default: return R.drawable.ic_ui_info;
         }
     }
@@ -450,7 +459,7 @@ final class PhoneUi {
             for (int i = 0; i < card.buttons.size(); i++) {
                 SessionUi.CardButton cb = card.buttons.get(i);
                 TextView btn = nbtn(cb.label, v -> onButton.onButton(cb.action));
-                LinearLayout.LayoutParams p = wrap();
+                LinearLayout.LayoutParams p = card.buttons.size() > 1 ? weight1() : wrap();
                 if (i > 0) p.leftMargin = dp(8);
                 acts.addView(btn, p);
             }

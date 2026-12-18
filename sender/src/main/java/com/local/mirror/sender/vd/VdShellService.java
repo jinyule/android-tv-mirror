@@ -2,6 +2,9 @@ package com.local.mirror.sender.vd;
 
 import android.content.Context;
 import android.os.Binder;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -24,7 +27,7 @@ import java.io.IOException;
 public final class VdShellService extends IVdService.Stub {
     private static final String TAG = "镜投.虚拟屏服务";
     /** 接口版本：IVdService 有不兼容改动时加一。 */
-    public static final int VERSION = 2;
+    public static final int VERSION = 3;
 
     private final Object lock = new Object();
     private final Handler main;
@@ -40,7 +43,14 @@ public final class VdShellService extends IVdService.Stub {
         destroy();
     };
     private String lastApp;
+    private String activePackage;
+    private long launchedAt;
+    private VdAppState.Location reportedLocation = VdAppState.Location.UNKNOWN;
+    private int reportedPlayback;
+    private final Runnable watchApp = this::watchApp;
+
     private int audioUid = -1;
+    private int audioGeneration;
 
     public VdShellService(Context context) {
         Looper l = Looper.getMainLooper();
@@ -63,11 +73,11 @@ public final class VdShellService extends IVdService.Stub {
     private ShellDisplay display() throws VdError.VdException {
         if (display == null) {
             try {
-                display = new ShellDisplay(env.context, main, (id, w, h, rot, dpi) -> {
+                display = new ShellDisplay(env.context, main, (id, w, h, rot, dpi, on) -> {
                     IVdCallback cb = callback;
                     if (cb == null) return;
                     try {
-                        cb.onDisplayChanged(id, w, h, rot, dpi);
+                        cb.onDisplayChanged(id, w, h, rot, dpi, on);
                     } catch (RemoteException e) {
                         Log.w(TAG, "回调 onDisplayChanged 失败", e);
                     }
@@ -149,6 +159,8 @@ public final class VdShellService extends IVdService.Stub {
         synchronized (lock) {
             if (display != null) display.release();
             lastApp = null;
+            activePackage = null;
+            main.removeCallbacks(watchApp);
         }
     }
 
@@ -168,11 +180,135 @@ public final class VdShellService extends IVdService.Stub {
                 int id = display().requireVd().getDisplay().getDisplayId();
                 String comp = activities.startApp(packageName, id);
                 lastApp = comp;
+                observe(packageName);
                 return comp;
             } catch (VdError.VdException e) {
                 throw toRemote(e);
             } catch (RuntimeException e) {
                 throw toRemote(VdError.START_APP_FAILED, e);
+            }
+        }
+    }
+
+    private void pauseMedia(int id) {
+        try {
+            long now = SystemClock.uptimeMillis();
+            dispatchKey(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0), id);
+            dispatchKey(new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0), id);
+        } catch (VdError.VdException e) {
+            Log.w(TAG, "暂停旧播放器失败", e);
+        }
+    }
+
+    @Override
+    public void parkApp(String pkg) {
+        synchronized (lock) {
+            try {
+                int id = display().requireVd().getDisplay().getDisplayId();
+                if (pkg.equals(activePackage)) {
+                    pauseMedia(id);
+                    SystemClock.sleep(StopPlan.SETTLE_MS);
+                    activities.moveToMainBackground(pkg, id);
+                }
+            } catch (VdError.VdException e) {
+                throw toRemote(e);
+            }
+        }
+    }
+
+    private void observe(String pkg) {
+        activePackage = pkg;
+        launchedAt = SystemClock.uptimeMillis();
+        reportedLocation = VdAppState.Location.UNKNOWN;
+        reportedPlayback = Integer.MIN_VALUE;
+        main.removeCallbacks(watchApp);
+        main.post(watchApp);
+    }
+
+    private void watchApp() {
+        synchronized (lock) {
+            String pkg = activePackage;
+            int id = display != null ? display.displayId() : -1;
+            if (pkg == null || id < 0) return;
+            VdAppState.Location where = VdAppState.Location.UNKNOWN;
+            boolean onPhone = false;
+            boolean haveDisplayIds = false;
+            for (ShellActivities.TaskRef task : activities.tasks()) {
+                haveDisplayIds |= task.displayId >= 0;
+                if (!pkg.equals(task.pkg)) continue;
+                if (task.displayId == id) {
+                    where = VdAppState.Location.DISPLAY;
+                } else if (task.displayId == 0) {
+                    onPhone = true;
+                }
+            }
+            if (where == VdAppState.Location.UNKNOWN && haveDisplayIds
+                    && SystemClock.uptimeMillis() - launchedAt >= 1800) {
+                where = onPhone ? VdAppState.Location.PHONE : VdAppState.Location.EXITED;
+            }
+            int playback;
+            try { playback = state(controller(pkg)); }
+            catch (RuntimeException e) { playback = PlaybackState.STATE_NONE; }
+            IVdCallback cb = callback;
+            if (cb != null && (where != reportedLocation || playback != reportedPlayback)) {
+                reportedLocation = where;
+                reportedPlayback = playback;
+                try {
+                    cb.onAppChanged(pkg, where.ordinal(), playback);
+                } catch (RemoteException e) {
+                    Log.w(TAG, "回调 App 状态失败", e);
+                }
+            }
+            main.postDelayed(watchApp, 750);
+        }
+    }
+
+    private static int state(MediaController controller) {
+        PlaybackState state = controller == null ? null : controller.getPlaybackState();
+        return state == null ? PlaybackState.STATE_NONE : state.getState();
+    }
+
+    private MediaController controller(String pkg) {
+        if (pkg == null) return null;
+        try {
+            MediaSessionManager sessions = env.context.getSystemService(MediaSessionManager.class);
+            MediaController found = null;
+            for (MediaController c : sessions.getActiveSessions(null)) {
+                if (!pkg.equals(c.getPackageName())) continue;
+                if (state(c) == PlaybackState.STATE_PLAYING) return c;
+                if (found == null || state(found) == PlaybackState.STATE_NONE) found = c;
+            }
+            return found;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private boolean dispatchKey(KeyEvent event, int id) throws VdError.VdException {
+        int key = event.getKeyCode();
+        if (key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || key == KeyEvent.KEYCODE_MEDIA_PAUSE
+                || key == KeyEvent.KEYCODE_MEDIA_PLAY) {
+            try {
+                MediaController target = controller(activePackage);
+                if (target != null && target.dispatchMediaButtonEvent(event)) return true;
+            } catch (RuntimeException ignored) {
+                // OEM 或 App 不提供可用的 MediaSession，沿用按 displayId 注入。
+            }
+        }
+        return input().injectKey(event, id);
+    }
+
+    @Override
+    public void moveToDisplay(String pkg) {
+        synchronized (lock) {
+            try {
+                int id = display().requireVd().getDisplay().getDisplayId();
+                if (!pkg.equals(activePackage) || activities.movePackage(pkg, 0, id) == 0) {
+                    throw new VdError.VdException(VdError.MOVE_FAILED, pkg);
+                }
+                observe(pkg);
+            } catch (VdError.VdException e) {
+                throw toRemote(e);
             }
         }
     }
@@ -192,7 +328,7 @@ public final class VdShellService extends IVdService.Stub {
     }
 
     @Override
-    public void startAudioCapture(int uid, ParcelFileDescriptor sink) {
+    public void startAudioCapture(int uid, ParcelFileDescriptor sink, int generation) {
         synchronized (lock) {
             if (audio != null) {
                 closeQuietly(sink);
@@ -204,9 +340,11 @@ public final class VdShellService extends IVdService.Stub {
                 own = sink.dup();
                 closeQuietly(sink);
             } catch (IOException e) {
+                closeQuietly(sink);
                 throw toRemote(VdError.AUDIO_PIPE_BROKEN, e);
             }
-            ShellAudio a = new ShellAudio(env.context, uid, own, this::onAudioStopped);
+            ShellAudio a = new ShellAudio(env.context, uid, own,
+                    (error, detail) -> main.post(() -> onAudioStopped(generation, error, detail)));
             // AudioPolicy 在本进程检查 Binder 调用者权限，采音应以 UserService 的 shell 身份执行。
             long identity = Binder.clearCallingIdentity();
             try {
@@ -218,11 +356,13 @@ public final class VdShellService extends IVdService.Stub {
             }
             audio = a;
             audioUid = uid;
+            audioGeneration = generation;
         }
     }
 
-    private void onAudioStopped(VdError err, String detail) {
+    private void onAudioStopped(int generation, VdError err, String detail) {
         synchronized (lock) {
+            if (generation != audioGeneration || audio == null) return;
             ShellAudio a = audio;
             audio = null;
             audioUid = -1;
@@ -231,7 +371,7 @@ public final class VdShellService extends IVdService.Stub {
         IVdCallback cb = callback;
         if (cb != null) {
             try {
-                cb.onAudioStopped(err.code, detail);
+                cb.onAudioStopped(generation, err.code, detail);
             } catch (RemoteException e) {
                 Log.w(TAG, "回调 onAudioStopped 失败", e);
             }
@@ -264,11 +404,10 @@ public final class VdShellService extends IVdService.Stub {
     @Override
     public boolean injectKey(KeyEvent event) {
         try {
-            int id;
             synchronized (lock) {
-                id = display == null ? -1 : display.displayId();
+                int id = display == null ? -1 : display.displayId();
+                return id >= 0 && dispatchKey(event, id);
             }
-            return id >= 0 && input().injectKey(event, id);
         } catch (VdError.VdException e) {
             throw toRemote(e);
         }
@@ -316,15 +455,8 @@ public final class VdShellService extends IVdService.Stub {
             synchronized (lock) {
                 // Shizuku 退出时 UserService 仍然存活，先暂停并释放虚拟屏，再撤销回环。
                 int id = display != null ? display.displayId() : -1;
-                if (id >= 0 && audio != null) {
-                    long now = SystemClock.uptimeMillis();
-                    try {
-                        ShellInput keys = input();
-                        keys.injectKey(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0), id);
-                        keys.injectKey(new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0), id);
-                    } catch (VdError.VdException e) {
-                        Log.w(TAG, "退出时暂停播放失败", e);
-                    }
+                if (id >= 0 && activePackage != null) {
+                    pauseMedia(id);
                     SystemClock.sleep(StopPlan.SETTLE_MS);
                 }
                 if (display != null) display.release();

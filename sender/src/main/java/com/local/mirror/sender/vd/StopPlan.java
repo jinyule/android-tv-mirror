@@ -49,7 +49,7 @@ public final class StopPlan {
             s.add(Step.RELEASE_DISPLAY);
             return Collections.unmodifiableList(s);
         }
-        if (appStarted && audioOn) {
+        if (appStarted) {
             s.add(Step.PAUSE_MEDIA);
             s.add(Step.SETTLE);
         }

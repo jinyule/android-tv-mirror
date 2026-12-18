@@ -155,6 +155,27 @@ final class Overlays {
         }, Build.VERSION.SDK_INT, c.night);
     }
 
+    /** 全屏预览只改变栏的可见性，退出时恢复本页 edge-to-edge 的系统栏配置。 */
+    @SuppressWarnings("deprecation")
+    static void immersive(Window w, View decor, boolean hide) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController ctl = w.getInsetsController();
+            if (ctl == null) return;
+            if (hide) {
+                ctl.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                ctl.hide(WindowInsets.Type.systemBars());
+            } else {
+                ctl.show(WindowInsets.Type.systemBars());
+            }
+        } else if (hide) {
+            decor.setSystemUiVisibility(decor.getSystemUiVisibility() | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_FULLSCREEN);
+        } else {
+            decor.setSystemUiVisibility(decor.getSystemUiVisibility() & ~(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_FULLSCREEN));
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private static Dialog baseDialog(Activity a, PhoneColors c) {
         Dialog dialog = new Dialog(a, R.style.AppTheme);

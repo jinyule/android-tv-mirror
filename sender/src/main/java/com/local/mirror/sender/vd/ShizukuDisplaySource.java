@@ -28,7 +28,7 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
     private final VdStateMachine sm = new VdStateMachine();
     private final Object lock = new Object();
 
-    private Listener listener;
+    private volatile Listener listener;
     private VdServiceConnector connector;
     private volatile IVdService service;
 
@@ -39,26 +39,42 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
     private String appPackage;
 
     private boolean audioOn;
+    private volatile int audioGeneration;
     private Thread audioThread;
     private volatile ParcelFileDescriptor audioRead;
 
     private final IVdCallback.Stub callback = new IVdCallback.Stub() {
         @Override
-        public void onDisplayChanged(int id, int w, int h, int rotation, int dpi) {
+        public void onDisplayChanged(int id, int w, int h, int rotation, int dpi, boolean on) {
             synchronized (lock) {
                 if (id != displayId || surfaceW <= 0) return;
                 mapper = new TouchMapper(surfaceW, surfaceH, w, h);
             }
             Log.i(TAG, "虚拟屏 " + id + " 逻辑尺寸 " + w + "x" + h + " 旋转 " + rotation * 90 + "° " + dpi + "dpi");
             Listener l = listener;
-            if (l != null) handler.post(() -> l.onDisplayChanged(id, w, h, rotation, dpi));
+            if (l != null) handler.post(() -> {
+                l.onDisplayChanged(id, w, h, rotation, dpi);
+                l.onDisplayPowerChanged(on);
+            });
         }
 
         @Override
-        public void onAudioStopped(int code, String message) {
+        public void onAppChanged(String pkg, int location, int playback) {
+            Listener l = listener;
+            if (l != null && location >= 0 && location < VdAppState.Location.values().length) {
+                handler.post(() -> l.onAppChanged(pkg, VdAppState.Location.values()[location],
+                        VdAppState.Playback.fromAndroidState(playback)));
+            }
+        }
+
+        @Override
+        public void onAudioStopped(int generation, int code, String message) {
+            if (generation != audioGeneration) return;
             Log.w(TAG, "shell 侧音频停止：" + message);
             Listener l = listener;
-            if (l != null) handler.post(() -> l.onAudioStopped(VdError.fromCode(code), message));
+            if (l != null) handler.post(() -> {
+                if (generation == audioGeneration) l.onAudioStopped(VdError.fromCode(code), message);
+            });
         }
     };
 
@@ -118,15 +134,54 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
     private void onDisconnected(VdServiceConnector c, VdError why) {
         synchronized (lock) {
             if (c != connector) return;
-            connector = null;
             service = null;
             displayId = -1;
             mapper = null;
             appStarted = false;
             closeAudioReaderLocked();
             audioOn = false;
+            audioGeneration++;
         }
         fail(why, why.message);
+    }
+
+    @Override
+    public void resetService() {
+        VdServiceConnector previous;
+        synchronized (lock) {
+            previous = connector;
+            connector = null;
+            service = null;
+            displayId = -1;
+            mapper = null;
+            appStarted = false;
+            audioOn = false;
+            closeAudioReaderLocked();
+            sm.on(VdStateMachine.Event.FAILURE, VdError.SERVICE_DIED);
+        }
+        if (previous != null) previous.unbind();
+    }
+
+    @Override
+    public void parkApp(String pkg) throws VdError.VdException {
+        synchronized (lock) {
+            try {
+                requireService().parkApp(pkg);
+            } catch (RemoteException | RuntimeException e) {
+                throw wrap(e, "将旧任务移到主屏后台");
+            }
+        }
+    }
+
+    @Override
+    public void moveToDisplay(String pkg) throws VdError.VdException {
+        synchronized (lock) {
+            try {
+                requireService().moveToDisplay(pkg);
+            } catch (RemoteException | RuntimeException e) {
+                throw wrap(e, "放回虚拟屏");
+            }
+        }
     }
 
     private void fail(VdError e, String detail) {
@@ -234,17 +289,18 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
         synchronized (lock) {
             IVdService s = requireService();
             if (audioOn) throw new IllegalStateException("音频已在采集");
-            ParcelFileDescriptor[] pipe;
+            ParcelFileDescriptor[] pipe = null;
             try {
                 int uid = s.resolveUid(packageName);
                 pipe = ParcelFileDescriptor.createPipe();
                 try {
-                    s.startAudioCapture(uid, pipe[1]);
+                    s.startAudioCapture(uid, pipe[1], ++audioGeneration);
                 } finally {
                     closeQuietly(pipe[1]);
                 }
                 Log.i(TAG, "开始只采集 " + packageName + "（uid " + uid + "）的声音");
             } catch (RemoteException | RuntimeException | IOException e) {
+                if (pipe != null) closeQuietly(pipe[0]);
                 throw wrap(e, "音频采集");
             }
             audioOn = true;
@@ -267,7 +323,9 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
             if (audioRead == fd) {
                 Log.w(TAG, "音频管道中断", e);
                 Listener l = listener;
-                if (l != null) handler.post(() -> l.onAudioStopped(VdError.AUDIO_PIPE_BROKEN, e.getMessage()));
+                if (l != null) handler.post(() -> {
+                    if (audioRead == fd) l.onAudioStopped(VdError.AUDIO_PIPE_BROKEN, e.getMessage());
+                });
             }
         }
     }
@@ -280,6 +338,7 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
     }
 
     private void stopAudioLocked() {
+        audioGeneration++;
         IVdService s = service;
         if (audioOn && s != null) {
             try {

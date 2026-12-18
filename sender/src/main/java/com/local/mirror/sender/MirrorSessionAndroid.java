@@ -42,7 +42,9 @@ final class MirrorSessionAndroid implements MirrorSession.Env {
     }
 
     @Override
-    public KeyValues helloBase() {
+    public KeyValues helloBase() { return helloBase(context); }
+
+    static KeyValues helloBase(Context context) {
         return new KeyValues().put("proto", Protocol.VERSION).put("name", deviceName(context)).put("model", Build.MODEL)
                 .put("sdk", Build.VERSION.SDK_INT).put("id", DeviceHistory.deviceId(context));
     }
@@ -90,6 +92,16 @@ final class MirrorSessionAndroid implements MirrorSession.Env {
     @Override
     public void rename(Target t) {
         if (!t.nameIsAddress()) DeviceHistory.rename(context, t.host, t.port, t.name);
+    }
+
+    @Override
+    public VdCaptureSources vd() {
+        return sources instanceof VdCaptureSources ? (VdCaptureSources) sources : null;
+    }
+
+    @Override
+    public void setInitialVideoBox(int width, int height) {
+        if (vd() != null) vd().configure(width, height);
     }
 
     @Override

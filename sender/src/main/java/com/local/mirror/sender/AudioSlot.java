@@ -23,7 +23,7 @@ final class AudioSlot {
         }
     }
 
-    private Capture capture;
+    private volatile Capture capture;
     private boolean started;
     private RuntimeException startError;
     private boolean released;
@@ -78,6 +78,12 @@ final class AudioSlot {
     void detach() {
         Capture c = capture;
         if (c != null) c.setSink(null);
+    }
+
+    /** 来源报告策略已停止。只断开 PCM；清理由来源按 StopPlan 执行。 */
+    void disable() {
+        detach();
+        capture = null;
     }
 
     /** 会话结束：无论启动过没有都释放（从未连上、等待中点停止也要释放），只释放一次。 */

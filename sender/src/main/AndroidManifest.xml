@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- A32：申请 Live Update 胶囊（Android 16 QPR2 起的非运行时权限；低版本系统忽略） -->
@@ -15,6 +17,10 @@
     <!-- WP-V：判断是否装了 Shizuku（Android 11 包可见性） -->
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <application
@@ -38,7 +44,7 @@
         <service
             android:name=".MirrorService"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
+            android:foregroundServiceType="mediaProjection|connectedDevice" />
 
         <!-- WP-V：接收 Shizuku 服务端 binder。只有 shell（Shizuku 服务端）有 INTERACT_ACROSS_USERS_FULL；
              必须 exported=true、multiprocess=false（见 ShizukuBinderProvider） -->

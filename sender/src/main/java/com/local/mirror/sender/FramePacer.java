@@ -150,6 +150,12 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
     private ByteBuffer profileBuf;
     private final BlackBarDetector detector = new BlackBarDetector();
     private volatile boolean autoCrop = true;
+    interface BlackSampleListener { void sample(boolean black, long nowNs); }
+    private volatile BlackSampleListener blackSampleListener;
+
+    void setBlackSampleListener(BlackSampleListener listener) {
+        blackSampleListener = listener;
+    }
     private volatile float[] desiredCrop = BlackBarDetector.FULL;
     private volatile Runnable cropListener;
     private volatile Runnable outputErrorListener;
@@ -345,7 +351,8 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
         newFrame = true;
         haveFrame = true;
         tick();
-        if (autoCrop && window != EGL14.EGL_NO_SURFACE && arrivedNs - lastDetectNs >= DETECT_INTERVAL_NS) {
+        if (autoCrop && blackSampleListener == null && window != EGL14.EGL_NO_SURFACE
+                && arrivedNs - lastDetectNs >= DETECT_INTERVAL_NS) {
             lastDetectNs = arrivedNs;
             try {
                 detectBlackBars(arrivedNs);
@@ -393,6 +400,14 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
             rowMax[i] = profileBuf.get(row1 + i * 4) & 0xff;
             rowMin[i] = profileBuf.get(row1 + i * 4 + 1) & 0xff;
         }
+        BlackSampleListener black = blackSampleListener;
+        if (black != null) {
+            boolean allBlack = true;
+            for (int v : colMax) allBlack &= v <= 12;
+            for (int v : rowMax) allBlack &= v <= 12;
+            black.sample(allBlack, now);
+        }
+        if (!autoCrop) return;
         float[] detected = BlackBarDetector.analyze(colMax, colMin, w, rowMax, rowMin, h);
         if (detector.update(detected, now)) setDesiredCrop(detector.current(), "黑边变化");
     }
@@ -427,6 +442,14 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
     private void tick() {
         if (window == EGL14.EGL_NO_SURFACE || !haveFrame) return;
         long now = System.nanoTime();
+        if (blackSampleListener != null && now - lastDetectNs >= DETECT_INTERVAL_NS) {
+            lastDetectNs = now;
+            try {
+                detectBlackBars(now);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "虚拟屏黑画面检测失败", e);
+            }
+        }
         refill(now);
         if (now >= lastDrawNs + intervalNs - toleranceNs) {
             if (newFrame ? (creditNs >= intervalNs || !sourceTooFast(now))

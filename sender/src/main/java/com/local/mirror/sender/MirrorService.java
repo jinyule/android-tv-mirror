@@ -20,7 +20,7 @@ import android.os.SystemClock;
 import com.local.mirror.proto.Protocol;
 
 /**
- * 前台服务（mediaProjection 类型）：持有投屏会话；通知随会话状态更新（A29），投屏中带切模式按钮（A30），
+ * 前台服务（整屏 mediaProjection，独立屏 connectedDevice）：持有投屏会话；通知随会话状态更新（A29），投屏中带切模式按钮（A30），
  * 异常结束时另留一条结果通知（A31），进行中的状态申请 Live Update 胶囊（A32）。
  * 界面通过静态方法查询状态（同进程，足够简单）。
  */
@@ -30,6 +30,12 @@ public class MirrorService extends Service implements MirrorSession.Callback {
     private static final int NOTIFY_COLOR = 0xFFE9A93A;
     static final String ACTION_START = "com.local.mirror.sender.START";
     static final String ACTION_STOP = "com.local.mirror.sender.STOP";
+    static final String ACTION_VD_MEDIA = "com.local.mirror.sender.VD_MEDIA";
+    static final String ACTION_VD_TEST_NOTIFICATION = "com.local.mirror.sender.VD_TEST_NOTIFICATION";
+    private static final String EXTRA_APP = "castApp";
+    private static final String EXTRA_APP_LABEL = "castAppLabel";
+    private static final String EXTRA_VD_AUDIO = "castAppAudio";
+    private static final int VD_TEST_NOTIFICATION_ID = 23;
     static final String ACTION_MODE = "com.local.mirror.sender.MODE";
     static final String ACTION_CANCEL_SWITCH = "com.local.mirror.sender.CANCEL_SWITCH";
     static final String ACTION_NOTIFICATION_DELETED = "com.local.mirror.sender.NOTIFICATION_DELETED";
@@ -59,6 +65,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean updatePosted;
+    private Intent queuedStart;
     private long lastUpdateMs;
     private SessionStatus.Phase lastPhase;
     private boolean lastSwitching;
@@ -103,6 +110,24 @@ public class MirrorService extends Service implements MirrorSession.Callback {
                 .putExtra(EXTRA_NAME, target.nameIsAddress() ? null : target.name).putExtra(EXTRA_MODE, mode)
                 .putExtra(EXTRA_RESULT_CODE, resultCode).putExtra(EXTRA_RESULT_DATA, data);
         ctx.startForegroundService(i);
+    }
+
+    static void startVd(Context ctx, Target target, String mode, VdUi.App app) {
+        startVd(ctx, target, mode, app, true);
+    }
+
+    static void startVd(Context ctx, Target target, String mode, VdUi.App app, boolean audio) {
+        Intent i = new Intent(ctx, MirrorService.class).setAction(ACTION_START)
+                .putExtra(EXTRA_HOST, target.host).putExtra(EXTRA_PORT, target.port)
+                .putExtra(EXTRA_NAME, target.nameIsAddress() ? null : target.name).putExtra(EXTRA_MODE, mode)
+                .putExtra(EXTRA_APP, app.pkg).putExtra(EXTRA_APP_LABEL, app.label).putExtra(EXTRA_VD_AUDIO, audio);
+        ctx.startForegroundService(i);
+    }
+
+    static void testVdNotification(Context context, boolean show) {
+        Intent intent = new Intent(context, MirrorService.class).setAction(ACTION_VD_TEST_NOTIFICATION)
+                .putExtra("show", show);
+        context.startService(intent);
     }
 
     static void stop(Context ctx) {
@@ -161,6 +186,24 @@ public class MirrorService extends Service implements MirrorSession.Callback {
             if (session == null) stopSelf();
             return START_NOT_STICKY;
         }
+        if (ACTION_VD_TEST_NOTIFICATION.equals(action)
+                && TestExtras.enabled(getApplicationInfo().flags)) {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (intent.getBooleanExtra("show", false)) {
+                TestExtras.VdCase sample = TestExtras.VdCase.V22;
+                nm.notify(VD_TEST_NOTIFICATION_ID, buildNotification(SessionUi.notification(sample.status(), sample.live()), true));
+            } else {
+                nm.cancel(VD_TEST_NOTIFICATION_ID);
+            }
+            if (session == null) stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+        if (ACTION_VD_MEDIA.equals(action)) {
+            MirrorSession s = session;
+            if (s != null && s.vd() != null) s.vd().key(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+            if (s == null) stopSelf();
+            return START_NOT_STICKY;
+        }
         if (ACTION_MODE.equals(action)) {
             // A30：通知里切模式，同时保存（和界面切换一致）
             String m = intent.getStringExtra(EXTRA_MODE);
@@ -187,12 +230,26 @@ public class MirrorService extends Service implements MirrorSession.Callback {
             if (session == null) stopSelf();
             return START_NOT_STICKY;
         }
+        MirrorSession old = session;
+        if (old != null && (old.vd() != null || intent.hasExtra(EXTRA_APP))) {
+            // UserService tag 是进程内共享的。等旧会话完整收尾再绑定同名服务。
+            queuedStart = intent;
+            old.stop(EndReason.localStop(old.target(), SystemClock.elapsedRealtime(), "开始了新的投屏"),
+                    Protocol.BYE_USER);
+            return START_NOT_STICKY;
+        }
+        return startSession(intent);
+    }
+
+    private int startSession(Intent intent) {
         String host = intent.getStringExtra(EXTRA_HOST);
         int port = intent.getIntExtra(EXTRA_PORT, 27183);
         Target target = Target.of(intent.getStringExtra(EXTRA_NAME), host, port);
         String mode = intent.getStringExtra(EXTRA_MODE);
         int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
         Intent data = resultData(intent);
+        String app = intent.getStringExtra(EXTRA_APP);
+        boolean virtual = app != null && VdUi.supported(Build.VERSION.SDK_INT);
 
         // 下一次开始投屏时撤掉上次的结果通知和结果卡（A31、A25）
         getSystemService(NotificationManager.class).cancel(RESULT_NOTIFICATION_ID);
@@ -200,16 +257,27 @@ public class MirrorService extends Service implements MirrorSession.Callback {
         promotionDismissed = false;
         lastPhase = null;
 
-        // 必须先进入 mediaProjection 类型的前台状态，才能拿 MediaProjection
+        // 整屏须先进入 mediaProjection 类型的前台状态。独立屏只连电视，不使用 MediaProjection。
         SessionStatus placeholder = new SessionStatus(SessionStatus.Phase.CONNECTING, target, 0,
                 RetryPolicy.FIRST_BUDGET_MS, null, null, mode, Protocol.FIT_CONTAIN, 1080, SessionStatus.Audio.ON, 0,
                 false, null);
         startForeground(NOTIFICATION_ID, buildNotification(SessionUi.notification(placeholder)),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+                virtual ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                        : ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
 
         MirrorSession old = session;
         if (old != null) old.stop(EndReason.localStop(old.target(), SystemClock.elapsedRealtime(), "开始了新的投屏"),
                 Protocol.BYE_USER);
+
+        if (virtual) {
+            lastEnd = null;
+            VdCaptureSources source = new VdCaptureSources(this, app, intent.getStringExtra(EXTRA_APP_LABEL),
+                    intent.getBooleanExtra(EXTRA_VD_AUDIO, true));
+            MirrorSession next = MirrorSessionAndroid.create(this, source, target, mode, this);
+            session = next;
+            next.start();
+            return START_NOT_STICKY;
+        }
 
         MediaProjection projection = null;
         try {
@@ -252,10 +320,16 @@ public class MirrorService extends Service implements MirrorSession.Callback {
     @Override
     public void onSessionEnded(MirrorSession s, EndReason reason) {
         main.post(() -> {
-            lastEnd = reason;
-            lastEndDismissed = reason.byLocalUser();
             if (session != s) return;
             session = null;
+            Intent next = queuedStart;
+            queuedStart = null;
+            if (next != null) {
+                startSession(next);
+                return;
+            }
+            lastEnd = reason;
+            lastEndDismissed = reason.byLocalUser();
             main.removeCallbacks(ticker);
             stopForeground(STOP_FOREGROUND_REMOVE);
             postResultNotification(reason);
@@ -297,7 +371,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
         lastPhase = st.phase;
         lastSwitching = st.switching != null;
         lastUpdateMs = now;
-        SessionUi.Notif n = SessionUi.notification(st);
+        SessionUi.Notif n = SessionUi.notification(st, s.vd() == null ? null : s.vd().snapshot());
         getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, buildNotification(n));
         main.removeCallbacks(ticker);
         if (n.ticking) main.postDelayed(ticker, TICK_MS);
@@ -324,7 +398,9 @@ public class MirrorService extends Service implements MirrorSession.Callback {
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
-    private Notification buildNotification(SessionUi.Notif n) {
+    private Notification buildNotification(SessionUi.Notif n) { return buildNotification(n, false); }
+
+    private Notification buildNotification(SessionUi.Notif n, boolean fixture) {
         NotificationManager nm = getSystemService(NotificationManager.class);
         ensureChannels(nm);
         String firstLine = n.text;
@@ -339,7 +415,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setContentIntent(openAppIntent())
-                .setDeleteIntent(serviceIntent(5, ACTION_NOTIFICATION_DELETED, null));
+                .setDeleteIntent(fixture ? null : serviceIntent(5, ACTION_NOTIFICATION_DELETED, null));
         if (n.progressMax > 0) b.setProgress(n.progressMax, n.progress, n.progressIndeterminate);
         if (n.chronometerSinceWallMs > 0) {
             b.setWhen(n.chronometerSinceWallMs).setShowWhen(true).setUsesChronometer(true);
@@ -352,6 +428,11 @@ public class MirrorService extends Service implements MirrorSession.Callback {
                 case MODE:
                     pi = serviceIntent(3, ACTION_MODE, n.modeTarget);
                     break;
+                case VD_PAUSE:
+                case VD_PLAY:
+                case VD_TOGGLE:
+                    pi = serviceIntent(6, ACTION_VD_MEDIA, null);
+                    break;
                 case CANCEL_SWITCH:
                     pi = serviceIntent(4, ACTION_CANCEL_SWITCH, null);
                     break;
@@ -359,7 +440,8 @@ public class MirrorService extends Service implements MirrorSession.Callback {
                     pi = serviceIntent(1, ACTION_STOP, null);
                     break;
             }
-            b.addAction(new Notification.Action.Builder(null, SessionUi.actionLabel(a, n.modeTarget), pi).build());
+            b.addAction(new Notification.Action.Builder(null, SessionUi.actionLabel(a, n.modeTarget),
+                    fixture ? openAppIntent() : pi).build());
         }
         if (Build.VERSION.SDK_INT >= 36) {
             // A32：申请 Live Update 胶囊。不支持 / 用户关掉 / OEM 不认时系统自动当普通通知显示，代码不分支

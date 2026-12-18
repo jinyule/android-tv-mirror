@@ -287,9 +287,11 @@ final class PhonePanels {
         }
     }
 
-    static View help(PhoneUi ui, Runnable done) {
+    static View help(PhoneUi ui, Runnable done, Runnable openVdOptions) {
         LinearLayout items = ui.vbox();
         helpItem(ui, items, "lock", Copy.P_HELP_LOCK, Copy.P_HELP_LOCK_SUB);
+        View vd = helpItem(ui, items, "vd", Copy.VD_HELP_TIP_TITLE, Copy.VD_HELP_TIP);
+        ui.clickable(vd, ui.rect(0, 12), 12, v -> openVdOptions.run());
         helpItem(ui, items, "bell", Copy.P_HELP_NOTIF, Copy.P_HELP_NOTIF_SUB);
         helpItem(ui, items, "shield", Copy.P_HELP_PROTECTED, Copy.P_HELP_PROTECTED_SUB);
         helpItem(ui, items, "tv", Copy.P_HELP_BOOT, Copy.P_HELP_BOOT_SUB);
@@ -298,7 +300,7 @@ final class PhonePanels {
         return items;
     }
 
-    private static void helpItem(PhoneUi ui, LinearLayout parent, String icon, String title, String body) {
+    private static View helpItem(PhoneUi ui, LinearLayout parent, String icon, String title, String body) {
         LinearLayout row = ui.hbox();
         row.setGravity(Gravity.TOP);
         row.addView(ui.icon(icon, 18, ui.c.amberText));
@@ -309,5 +311,6 @@ final class PhonePanels {
         bounds.leftMargin = ui.dp(10);
         row.addView(labels, bounds);
         parent.addView(row, ui.topMargin(PhoneUi.fillW(), 10));
+        return row;
     }
 }

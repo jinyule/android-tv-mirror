@@ -34,7 +34,7 @@ interface IVdService {
     int moveAppsToMainDisplay() = 9;
 
     /** 按 uid 回环采集该 App 的声音（手机不外放），PCM 帧写到 sink（管道写端）。 */
-    void startAudioCapture(int uid, in ParcelFileDescriptor sink) = 10;
+    void startAudioCapture(int uid, in ParcelFileDescriptor sink, int generation) = 10;
 
     void stopAudioCapture() = 11;
 
@@ -51,6 +51,12 @@ interface IVdService {
      * 与编码那一路互不影响。返回是否成功（不支持的系统返回 false）。
      */
     boolean setPreviewSurface(in Surface surface, int width, int height) = 15;
+
+    /** 把主屏上的该 App 任务移回正在投屏的虚拟屏。 */
+    void moveToDisplay(String packageName) = 16;
+
+    /** 暂停活跃 App 并把旧任务移回主屏后台，供客户端在启动新 App 前切换采音 UID。 */
+    void parkApp(String packageName) = 17;
 
     /** Shizuku 约定的销毁事务（16777115 = FIRST_CALL_TRANSACTION + 16777114）：收尾后退出进程。 */
     void destroy() = 16777114;

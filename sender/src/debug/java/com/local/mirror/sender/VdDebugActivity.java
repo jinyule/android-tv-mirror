@@ -30,7 +30,7 @@ import android.widget.TextView;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.sender.vd.ShizukuClient;
 import com.local.mirror.sender.vd.ShizukuStatus;
-import com.local.mirror.sender.vd.VirtualDisplaySource;
+import com.local.mirror.sender.vd.TouchMapper;
 
 /**
  * debug 构建专用的虚拟屏调试入口（WP-V 第 1 轮，不依赖主界面；只在 src/debug 的清单里声明，release 没有）。
@@ -56,8 +56,7 @@ public final class VdDebugActivity extends Activity implements ShizukuClient.Lis
     private CheckBox audioBox;
     private CheckBox qualityBox;
     private SurfaceView preview;
-    private volatile boolean previewOn;
-    private volatile String previewNote = "预览：未接";
+    private VdCaptureSources previewSource;
 
     private final Runnable refresh = new Runnable() {
         @Override
@@ -121,20 +120,19 @@ public final class VdDebugActivity extends Activity implements ShizukuClient.Lis
         preview.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override
             public void surfaceCreated(SurfaceHolder holder) {
-                previewOn = false;
+                previewSource = null;
             }
 
             @Override
             public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-                previewOn = false;
+                previewSource = null;
                 ensurePreview();
             }
 
             @Override
             public void surfaceDestroyed(SurfaceHolder holder) {
-                VdDebugPipeline p = VdDebugService.pipeline;
-                if (p != null) p.source().setPreviewSurface(null, 0, 0);
-                previewOn = false;
+                if (previewSource != null) previewSource.setPreview(VdDebugActivity.this, null, 0, 0);
+                previewSource = null;
             }
         });
         preview.setOnTouchListener(this::onPreviewTouch);
@@ -159,7 +157,6 @@ public final class VdDebugActivity extends Activity implements ShizukuClient.Lis
         setContentView(scroll);
 
         client.addListener(this);
-        VdDebugService.ui = text -> updateTexts();
         handleExtras(getIntent());
     }
 
@@ -198,7 +195,6 @@ public final class VdDebugActivity extends Activity implements ShizukuClient.Lis
     @Override
     protected void onDestroy() {
         client.removeListener(this);
-        VdDebugService.ui = null;
         injectThread.quitSafely();
         super.onDestroy();
     }
@@ -223,62 +219,81 @@ public final class VdDebugActivity extends Activity implements ShizukuClient.Lis
         }
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("host", host).putString("pkg", pkg)
                 .putBoolean("audio", audioBox.isChecked()).putBoolean("quality", qualityBox.isChecked()).apply();
-        Intent i = new Intent(this, VdDebugService.class).setAction(VdDebugService.ACTION_START)
-                .putExtra(VdDebugService.EXTRA_HOST, host)
-                .putExtra(VdDebugService.EXTRA_PKG, pkg)
-                .putExtra(VdDebugService.EXTRA_AUDIO, audioBox.isChecked())
-                .putExtra(VdDebugService.EXTRA_MODE, qualityBox.isChecked() ? Protocol.MODE_QUALITY : Protocol.MODE_LOW_LATENCY);
-        startForegroundService(i);
-        previewOn = false;
+        AddressParser.Result address = AddressParser.parse(host);
+        if (!address.ok()) {
+            statusText.setText("电视地址格式错误");
+            return;
+        }
+        String label = pkg;
+        try {
+            android.content.pm.PackageManager pm = getPackageManager();
+            label = pm.getApplicationInfo(pkg, 0).loadLabel(pm).toString();
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
+        MirrorService.startVd(this, Target.of(null, address.host, address.port),
+                qualityBox.isChecked() ? Protocol.MODE_QUALITY : Protocol.MODE_LOW_LATENCY,
+                new VdUi.App(pkg, label), audioBox.isChecked());
     }
 
     private void stopCast(boolean moveToPhone) {
-        startService(new Intent(this, VdDebugService.class).setAction(VdDebugService.ACTION_STOP)
-                .putExtra(VdDebugService.EXTRA_MOVE_TO_PHONE, moveToPhone));
-        previewOn = false;
+        MirrorSession s = MirrorService.session();
+        if (s == null || s.vd() == null) return;
+        if (moveToPhone) s.moveVdToPhone();
+        else s.stopByUser("调试页停止");
+    }
+
+    private VdCaptureSources source() {
+        MirrorSession s = MirrorService.session();
+        return s == null ? null : s.vd();
     }
 
     private void tap(int keyCode) {
-        VdDebugPipeline p = VdDebugService.pipeline;
-        if (p != null) inject.post(() -> p.tapKey(keyCode));
+        VdCaptureSources source = source();
+        if (source != null) source.key(keyCode);
     }
 
-    /** 虚拟屏建好、预览 Surface 也在时，接上预览（只做一次）。 */
     private void ensurePreview() {
-        if (previewOn) return;
-        VdDebugPipeline p = VdDebugService.pipeline;
+        VdCaptureSources source = source();
+        if (source == previewSource) return;
         SurfaceHolder h = preview.getHolder();
-        if (p == null || p.vdSize() == null || h.getSurface() == null || !h.getSurface().isValid()) return;
-        previewOn = true;
-        int[] size = p.vdSize();
-        // 预览视图是 16:9，和虚拟屏一致；按视图实际像素建镜像
-        inject.post(() -> {
-            boolean ok = p.source().setPreviewSurface(h.getSurface(), preview.getWidth(), preview.getHeight());
-            previewNote = "预览：" + (ok ? "已接上（虚拟屏 " + size[0] + "x" + size[1] + "）" : "不支持（Android 14 以下或系统不允许）");
-        });
+        if (source == null || h.getSurface() == null || !h.getSurface().isValid()) return;
+        previewSource = source;
+        source.setPreview(this, h.getSurface(), preview.getWidth(), preview.getHeight());
     }
 
-    /** 预览视图坐标 → 虚拟屏 Surface 坐标，交给虚拟屏源换成逻辑坐标并注入。 */
-    private boolean onPreviewTouch(View v, MotionEvent e) {
-        VdDebugPipeline p = VdDebugService.pipeline;
-        int[] size = p != null ? p.vdSize() : null;
-        if (size == null || v.getWidth() <= 0) return false;
-        MotionEvent t = MotionEvent.obtain(e);
-        Matrix m = new Matrix();
-        m.setScale((float) size[0] / v.getWidth(), (float) size[1] / v.getHeight());
-        t.transform(m);
-        VirtualDisplaySource s = p.source();
+    private boolean onPreviewTouch(View v, MotionEvent event) {
+        VdCaptureSources source = source();
+        TouchMapper mapper = source == null ? null : source.snapshot().touch;
+        if (mapper == null || v.getWidth() <= 0 || v.getHeight() <= 0) return false;
+        MotionEvent touch = MotionEvent.obtain(event);
+        Matrix matrix = new Matrix();
+        matrix.setScale((float) mapper.surfaceW / v.getWidth(), (float) mapper.surfaceH / v.getHeight());
+        touch.transform(matrix);
         inject.post(() -> {
-            s.injectTouch(t);
-            t.recycle();
+            try {
+                source.touch(touch);
+            } finally {
+                touch.recycle();
+            }
         });
         return true;
     }
 
     private void updateTexts() {
         shizukuText.setText("Shizuku：" + client.status().hint + "\n" + client.describe());
-        VdDebugPipeline p = VdDebugService.pipeline;
-        statusText.setText(p != null ? p.describe() + "\n" + previewNote : "未在投屏");
+        MirrorSession session = MirrorService.session();
+        VdCaptureSources source = session == null ? null : session.vd();
+        if (source == null) {
+            statusText.setText("未在投屏");
+            return;
+        }
+        MirrorSession.Stats stats = session.stats();
+        String video = stats == null ? session.phase().name()
+                : stats.size + " @ " + stats.fps + " fps，目标码率 " + stats.targetBps / 1000 + " kbps";
+        inject.post(() -> {
+            VdUi.Live live = source.snapshot();
+            String text = source.describe() + "\n" + video + "\n预览：" + live.mask();
+            main.post(() -> { if (!isDestroyed() && source == source()) statusText.setText(text); });
+        });
     }
 
     private Button button(String text, View.OnClickListener l) {

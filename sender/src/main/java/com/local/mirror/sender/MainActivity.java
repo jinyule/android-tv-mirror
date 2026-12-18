@@ -96,6 +96,23 @@ public class MainActivity extends Activity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private PhoneUi ui;
+    private FrameLayout root;
+    private LinearLayout homePage;
+    private View vdOverlay;
+    private LinearLayout vdChoice;
+    private LinearLayout vdApp;
+    private CardSlot vdCard;
+    private VdPages vdPages;
+    private VdCastView vdCast;
+    private VdUi.Live vdLive;
+    private List<Object> vdChoiceKey;
+    private List<Object> vdAppKey;
+    private String vdTipText;
+    private VdUi.App pendingVdApp;
+    private TestExtras.VdCase vdTest;
+    private EndReason vdTestEnd;
+    private Insets vdInsets = Insets.NONE;
+    private Runnable removeVdBack;
     private LinearLayout body;
     private ScreenCardView screen;
     private LinearLayout cards;
@@ -153,8 +170,8 @@ public class MainActivity extends Activity {
         @Override
         public void run() {
             // 快捷面板切换网络不一定触发 onResume；恢复时立即搜索。
-            boolean online = DeviceDiscovery.hasNetwork(MainActivity.this);
-            if (noNetwork && online && !discovering) discover();
+            boolean online = vdTest != null || DeviceDiscovery.hasNetwork(MainActivity.this);
+            if (vdTest == null && noNetwork && online && !discovering) discover();
             else noNetwork = !online;
             refreshStatus();
             handler.postDelayed(this, 500);
@@ -204,6 +221,7 @@ public class MainActivity extends Activity {
         ui = new PhoneUi(this, PhoneColors.of(this));
         dialogNamePaint = ui.text("", PhoneType.DIALOG_TITLE, ui.c.text1).getPaint();
         switchNamePaint = ui.text("", PhoneType.SW_SUB, ui.c.text1).getPaint();
+        vdPages = new VdPages(this, ui);
         buildUi();
         boolean replayIntent = pendingReplayIntent;
         pendingReplayIntent = false;
@@ -211,6 +229,13 @@ public class MainActivity extends Activity {
             pendingHost = savedInstanceState.getString(STATE_PENDING_HOST);
             pendingPort = savedInstanceState.getInt(STATE_PENDING_PORT);
             pendingName = savedInstanceState.getString(STATE_PENDING_NAME);
+            String pkg = savedInstanceState.getString("vdPendingApp");
+            if (pkg != null) pendingVdApp = new VdUi.App(pkg, savedInstanceState.getString("vdPendingLabel"));
+            if (!replayIntent) {
+                String fixture = savedInstanceState.getString("vdFixture");
+                if (fixture == null) vdPages.restore(savedInstanceState);
+                else applyVdFixture(TestExtras.vdCase(getApplicationInfo().flags, fixture), null);
+            }
             expanded = savedInstanceState.getBoolean("tvExpanded");
             detailsExpanded = savedInstanceState.getBoolean("detailsExpanded");
             refreshStatus();
@@ -222,6 +247,8 @@ public class MainActivity extends Activity {
                 showPictureSettings();
             } else if (Panel.HELP.name().equals(panel)) {
                 showHelp();
+            } else if (vdTest == null && Panel.VD_OPTIONS.name().equals(panel)) {
+                showVdOptions();
             }
             String host = savedInstanceState.getString("switchHost");
             if (host != null && isRunning()) {
@@ -241,6 +268,12 @@ public class MainActivity extends Activity {
         out.putInt(STATE_PENDING_PORT, pendingPort);
         out.putString(STATE_PENDING_NAME, pendingName);
         out.putBoolean("tvExpanded", expanded);
+        if (vdPages != null) vdPages.save(out);
+        if (vdTest != null) out.putString("vdFixture", vdTest.name());
+        if (pendingVdApp != null) {
+            out.putString("vdPendingApp", pendingVdApp.pkg);
+            out.putString("vdPendingLabel", pendingVdApp.label);
+        }
         out.putBoolean("detailsExpanded", detailsExpanded);
         if (sheet != null && sheet.isShowing() && !Overlays.isDismissing(sheet)) {
             out.putString("panel", openPanel.name());
@@ -261,6 +294,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(hideSnack);
+        if (removeVdBack != null) removeVdBack.run();
         Overlays.dismissNow(sheet);
         Overlays.dismissNow(confirmation);
         if (isFinishing() && !recreatingForTheme) debugThemeOverride = 0;
@@ -288,7 +322,8 @@ public class MainActivity extends Activity {
         super.onResume();
         if (ui == null) return;
         // A21：距离上一次开始搜索超过 10 秒就自动搜一次（授权 / 权限对话框、通知栏回来都会触发 onResume）
-        if (SystemClock.elapsedRealtime() - lastDiscoverStartMs > AUTO_DISCOVER_THROTTLE_MS) discover();
+        if (vdTest == null && SystemClock.elapsedRealtime() - lastDiscoverStartMs > AUTO_DISCOVER_THROTTLE_MS) discover();
+        vdPages.resume();
         // A28 c：从设置 / 权限对话框回来，已授权录音 → 本次中途接上声音（只试一次，由会话判定）
         maybeEnableAudio();
         renderedListKey = null;
@@ -299,16 +334,18 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         handler.removeCallbacks(refresher);
+        if (vdPages != null) vdPages.pause();
     }
 
     // ---------------- 首页 ----------------
 
     private void buildUi() {
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
         root.setBackgroundColor(ui.c.bg);
         // 检视 m3：轻提示的 6 dp 阴影画到 snackSlot 外面，根布局不裁
         root.setClipChildren(false);
         LinearLayout page = ui.vbox();
+        homePage = page;
         root.addView(page, new FrameLayout.LayoutParams(-1, -1));
 
         LinearLayout top = ui.hbox();
@@ -343,27 +380,30 @@ public class MainActivity extends Activity {
 
         screen = new ScreenCardView(this, ui);
         body.addView(screen, ui.topMargin(PhoneUi.fillW(), 8));
+        vdCast = new VdCastView(this, ui);
+        body.addView(vdCast.inline, ui.topMargin(PhoneUi.fillW(), 8));
         cards = ui.vbox();
         body.addView(cards);
         resultSlot = new CardSlot();
         processSlot = new CardSlot();
+        vdCard = new CardSlot();
         switchSlot = ui.vbox();
         infoSlot = ui.vbox();
         notificationSlot = new CardSlot();
         cards.addView(resultSlot.view);
         cards.addView(processSlot.view);
-        cards.addView(switchSlot);
+        cards.addView(vdCard.view);
         cards.addView(infoSlot);
+        cards.addView(switchSlot);
+        vdApp = ui.group();
+        cards.addView(vdApp, ui.topMargin(PhoneUi.fillW(), 10));
         cards.addView(notificationSlot.view);
 
         tvSection = ui.vbox();
         body.addView(tvSection, PhoneUi.fillW());
 
-        // WP-V 将在电视列表和模式之间接入；本轮隐藏入口。
-        View castMethod = ui.row(ui.iconBox("phone", false, false), Copy.P_CAST_METHOD,
-                Copy.P_CAST_METHOD_SUB, null, false, null);
-        castMethod.setVisibility(View.GONE);
-        body.addView(castMethod);
+        vdChoice = ui.vbox();
+        body.addView(vdChoice, PhoneUi.fillW());
 
         modes = ui.vbox();
         body.addView(modes, ui.topMargin(PhoneUi.fillW(), 14));
@@ -397,6 +437,8 @@ public class MainActivity extends Activity {
         root.setOnApplyWindowInsetsListener((v, in) -> {
             Insets b = Overlays.bars(in, false);
             page.setPadding(b.left, b.top, b.right, 0);
+            vdInsets = Overlays.bars(in, true);
+            applyVdInsets();
             dock.setPadding(b.left + ui.dp(20), ui.dp(26), b.right + ui.dp(20), ui.dp(26) + b.bottom);
             snackSlot.setPadding(b.left + ui.dp(20), 0, b.right + ui.dp(20), 0);
             return Overlays.consumed(in);
@@ -483,6 +525,10 @@ public class MainActivity extends Activity {
     // ---------------- 电视列表（A19 / A20 / A21） ----------------
 
     private List<TvList.Item> items() {
+        if (vdTest != null) {
+            return new ArrayList<>(Arrays.asList(new TvList.Item(TestExtras.TV, null, true, true),
+                    new TvList.Item(TestExtras.TV2, null, false, true)));
+        }
         List<TvList.Item> list = TvList.merge(DeviceHistory.load(this), lastFound);
         if (extraTarget != null && !TvList.contains(list, extraTarget.key())) {
             list.add(new TvList.Item(extraTarget, null, false, false));
@@ -493,7 +539,7 @@ public class MainActivity extends Activity {
     }
 
     private TvList.Item selected(List<TvList.Item> list) {
-        return TvList.select(list, manualItem == null ? null : manualItem.key());
+        return TvList.select(list, vdTest != null || manualItem == null ? null : manualItem.key());
     }
 
     /** A20.5：地址相同，或双方都有 tvId 且相同，都算「就是当前电视」。 */
@@ -638,9 +684,10 @@ public class MainActivity extends Activity {
 
     // ---------------- 状态刷新 ----------------
 
-    private void refreshStatus() {
-        MirrorSession session = MirrorService.session();
-        SessionStatus status = session == null ? null : session.status();
+    void refreshStatus() {
+        if (ui == null) return;
+        MirrorSession session = vdTest == null ? MirrorService.session() : null;
+        SessionStatus status = vdTest != null ? vdTest.status() : session == null ? null : session.status();
         if (status != null && !status.running()) status = null;
         boolean running = status != null;
         List<TvList.Item> list = items();
@@ -648,13 +695,24 @@ public class MainActivity extends Activity {
         int resolution = DeviceHistory.loadResolution(this);
         String fit = DeviceHistory.loadFit(this);
         boolean crop = DeviceHistory.loadAutoCrop(this);
-        String mode = status == null ? selectedMode() : status.mode;
+        String mode = status == null ? vdTest == null ? selectedMode() : Protocol.MODE_QUALITY : status.mode;
+        boolean casting = running && status.phase == SessionStatus.Phase.CONNECTED;
+        VdCaptureSources source = session == null ? null : session.vd();
+        vdLive = vdTest == null ? source == null ? null : source.snapshot() : vdTest.live();
+        boolean vdCasting = vdLive != null && casting;
+        screen.setVisibility(vdCasting ? View.GONE : View.VISIBLE);
+        vdCast.bind(source, vdCasting ? vdLive : null, status == null ? 0 : status.castingSinceWallMs,
+                vdTest, vdPages.open());
 
-        EndReason end = MirrorService.lastEnd();
-        SessionUi.Card result = running || pendingHost != null || MirrorService.lastEndDismissed() ? null
+        EndReason end = vdTest == null ? MirrorService.lastEnd() : vdTestEnd;
+        boolean dismissed = vdTest == null && MirrorService.lastEndDismissed();
+        SessionUi.Card result = running || pendingHost != null || dismissed ? null
                 : SessionUi.resultCard(end, resolution, SystemClock.elapsedRealtime());
         if (running) {
-            screen.bind(SessionUi.sessionScreen(status, System.currentTimeMillis()));
+            SessionUi.Screen card = SessionUi.sessionScreen(status, System.currentTimeMillis());
+            if (vdLive != null && status.phase == SessionStatus.Phase.CONNECTING)
+                card.sub = Copy.f(Copy.VD_CONNECTING_SUB, vdLive.app.label);
+            screen.bind(card);
             renderDock(SessionUi.sessionDock(status));
             resultSlot.bind(null, null, null);
             processSlot.bind(SessionUi.explainCard(status, MirrorSessionAndroid.deviceName(this)), null, null);
@@ -666,41 +724,52 @@ public class MainActivity extends Activity {
             home.selected = pendingHost != null ? Target.of(pendingName, pendingHost, pendingPort)
                     : selected != null ? selected.target : null;
             home.selectedFound = selected != null && selected.found;
-            home.searching = discovering;
-            home.searchedOnce = searchedOnce;
-            home.foundCount = lastFound.size();
-            home.noNetwork = noNetwork;
+            home.searching = vdTest == null && discovering;
+            home.searchedOnce = vdTest != null || searchedOnce;
+            home.foundCount = vdTest == null ? lastFound.size() : 1;
+            home.noNetwork = vdTest == null && noNetwork;
             home.auth = pendingHost != null;
             home.card = result;
             home.mode = mode;
             home.resolution = resolution;
             home.fit = fit;
             screen.bind(SessionUi.homeScreen(home));
-            renderDock(SessionUi.homeDock(home));
+            SessionUi.Dock dock = SessionUi.homeDock(home);
+            if (dock.action == SessionUi.DockAction.START && vdPages.single() && !dock.pre.isEmpty()) {
+                dock = new SessionUi.Dock(VdUi.dock(vdPages.sdk(), vdPages.status().ready()),
+                        dock.label, dock.name, dock.variant, dock.action);
+            }
+            renderDock(dock);
             resultSlot.bind(result, v -> {
-                MirrorService.dismissLastEnd();
+                if (vdTest == null) MirrorService.dismissLastEnd();
+                else vdTestEnd = null;
                 refreshStatus();
             }, this::onCardAction);
             processSlot.bind(null, null, null);
             renderSwitch(null);
         }
 
-        boolean casting = running && status.phase == SessionStatus.Phase.CONNECTED;
         boolean audioJoinedRecently = false;
-        if (casting) {
+        if (casting && session != null && !vdCasting) {
             for (MirrorSession.Notice notice : session.notices(0, 3000)) {
                 if (notice.kind == MirrorSession.Notice.Kind.AUDIO_JOINED) audioJoinedRecently = true;
             }
         }
-        renderInfo(casting ? SessionUi.infoRows(status, audioJoinedRecently) : Collections.emptyList());
-        notificationSlot.bind(casting && !areNotificationsEnabled() ? SessionUi.notificationsOffCard() : null,
+        vdCard.bind(vdCasting ? SessionUi.vdAppCard(vdLive) : null, null, this::onCardAction);
+        renderInfo(!casting ? Collections.emptyList() : vdCasting ? VdUi.infoRows(vdLive, status.compatPlayback)
+                : SessionUi.infoRows(status, audioJoinedRecently));
+        renderVdMethod(!running);
+        renderVdApp(vdCasting ? vdLive.app : null);
+        notificationSlot.bind(casting && vdTest == null && !areNotificationsEnabled() ? SessionUi.notificationsOffCard() : null,
                 null, this::onCardAction);
         renderLayout(running, casting, mode);
         renderList(list, selected, status);
         renderSettings(resolution, fit, crop);
-        renderDetails(casting ? session.stats() : null, casting && status.compatPlayback, resolution);
+        renderDetails(casting && session != null ? session.stats() : null, casting && status.compatPlayback, resolution);
+        if (casting) renderCastTip(vdCasting ? vdLive : null);
+        refreshVdOptions();
         if (picture != null) picture.bind(running, resolution, fit, crop, showCapsuleSetting());
-        showNotices(session);
+        if (vdTest == null) showNotices(session);
     }
 
     private void renderLayout(boolean running, boolean casting, String mode) {
@@ -715,8 +784,11 @@ public class MainActivity extends Activity {
             modes.removeAllViews();
             modes.addView(ui.sectionHeader(Copy.P_SECTION_MODE, ui.sectionNote(Copy.P_SECTION_MODE_NOTE)));
             modes.addView(ui.modeCards(mode, this::chooseMode));
-            pageTip.removeAllViews();
-            pageTip.addView(ui.tip(casting ? "lock" : "shield", casting ? Copy.P_TIP_CASTING : Copy.P_TIP_HOME));
+            vdTipText = null;
+            if (!casting) {
+                pageTip.removeAllViews();
+                pageTip.addView(ui.tip("shield", Copy.P_TIP_HOME));
+            }
         }
         pageTip.setVisibility(!running || casting ? View.VISIBLE : View.GONE);
     }
@@ -803,7 +875,9 @@ public class MainActivity extends Activity {
         if (detailsExpanded) {
             List<String[]> rows = SessionUi.detailsRows(stats, compat);
             for (int i = 0; i < rows.size(); i++) {
-                PhoneUi.updateNumText(detailValues[i], rows.get(i)[1], PhoneType.KV, PhoneType.KV_NUM);
+                String value = rows.get(i)[1];
+                if (i == 0 && vdLive != null && vdLive.portrait()) value += Copy.VD_SIZE_PORT;
+                PhoneUi.updateNumText(detailValues[i], value, PhoneType.KV, PhoneType.KV_NUM);
             }
         }
     }
@@ -880,11 +954,12 @@ public class MainActivity extends Activity {
         EndReason end = MirrorService.lastEnd();
         if (end != null && end != seenEnd) {
             seenEnd = end;
-            if (end.byLocalUser()) showSnack(SessionUi.localStopSnack(end), "check", 3000);
+            if (end.byLocalUser()) showSnack(SessionUi.localStopSnack(end),
+                    EndReason.CODE_VD_MOVED.equals(end.code) ? "tophone" : "check", 3000);
         }
     }
 
-    private void showSnack(String text, String icon, long duration) {
+    void showSnack(String text, String icon, long duration) {
         handler.removeCallbacks(hideSnack);
         snackSlot.removeAllViews();
         LinearLayout snack = ui.hbox();
@@ -918,6 +993,27 @@ public class MainActivity extends Activity {
     }
 
     private void onCardAction(SessionUi.CardAction action) {
+        VdCaptureSources source = vdSource();
+        switch (action) {
+            case VD_SHOW_OPTIONS: showVdOptions(); return;
+            case VD_REACTIVATE: vdPages.reactivate(); return;
+            case VD_USE_SCREEN:
+                vdPages.selectScreen();
+                if (vdTest == null) MirrorService.dismissLastEnd();
+                else vdTestEnd = null;
+                showSnack(Copy.VD_SNACK_TOSCREEN, "check", 3000);
+                refreshStatus();
+                return;
+            case VD_MOVE: moveVdToPhone(); return;
+            case VD_CHANGE: vdPages.openApps(true, null, ""); return;
+            case VD_RELAUNCH:
+            case VD_MOVE_BACK:
+                if (source != null && vdLive != null) {
+                    source.select(vdLive.app, action == SessionUi.CardAction.VD_MOVE_BACK);
+                }
+                return;
+            default: break;
+        }
         if (action == SessionUi.CardAction.NOTIF_SETTINGS) {
             openNotificationSettings();
             return;
@@ -933,6 +1029,7 @@ public class MainActivity extends Activity {
     }
 
     private void onPrimary() {
+        if (vdTest != null) return;
         SessionStatus status = runningStatus();
         if (status != null) {
             if (status.onlyCandidateLeft()) MirrorService.cancelSwitch();
@@ -976,7 +1073,35 @@ public class MainActivity extends Activity {
 
     // ---------------- 面板 ----------------
 
-    private enum Panel { ADDRESS, PICTURE, HELP }
+    private enum Panel { ADDRESS, PICTURE, HELP, VD_OPTIONS }
+    private LinearLayout vdOptionBody;
+    private List<Object> vdOptionKey;
+
+    void showVdOptions() {
+        if (sheet != null) return;
+        vdOptionBody = ui.vbox();
+        vdOptionKey = null;
+        refreshVdOptions();
+        trackSheet(Panel.VD_OPTIONS, Overlays.sheet(this, ui, Copy.VD_SHEET_TITLE,
+                isRunning() || vdTest != null && vdTest.status() != null ? Copy.VD_SHEET_DESC_LIVE : Copy.VD_SHEET_DESC,
+                vdOptionBody));
+    }
+
+    private void refreshVdOptions() {
+        if (vdOptionBody == null) return;
+        VdUi.App app = vdPages.selected();
+        List<Object> keys = Arrays.asList(vdPages.single(), vdPages.sdk(), vdPages.status(),
+                vdPages.wasReady(), app == null ? null : app.pkg);
+        if (!keys.equals(vdOptionKey)) {
+            vdOptionKey = keys;
+            vdOptionBody.removeAllViews();
+            vdOptionBody.addView(vdPages.options(this::refreshVdOptions, this::closeSheet), PhoneUi.fillW());
+        }
+    }
+
+    void closeVdOptionsNow() {
+        if (openPanel == Panel.VD_OPTIONS && sheet != null) Overlays.dismissNow(sheet);
+    }
 
     private void trackSheet(Panel kind, Dialog dialog) {
         sheet = dialog;
@@ -987,6 +1112,8 @@ public class MainActivity extends Activity {
                 openPanel = null;
                 address = null;
                 picture = null;
+                vdOptionBody = null;
+                vdOptionKey = null;
             }
         });
     }
@@ -997,7 +1124,10 @@ public class MainActivity extends Activity {
 
     private void showHelp() {
         if (sheet != null) return;
-        View help = PhonePanels.help(ui, this::closeSheet);
+        View help = PhonePanels.help(ui, this::closeSheet, () -> {
+            Overlays.dismissNow(sheet);
+            showVdOptions();
+        });
         trackSheet(Panel.HELP, Overlays.sheet(this, ui, Copy.P_HELP, null, help));
     }
 
@@ -1085,12 +1215,137 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---------------- 单独投 App ----------------
+
+    VdCaptureSources vdSource() {
+        MirrorSession session = MirrorService.session();
+        return vdTest != null || session == null ? null : session.vd();
+    }
+
+    VdUi.Live vdLive() { return vdLive; }
+
+    private void renderVdMethod(boolean visible) {
+        vdChoice.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (!visible) return;
+        VdUi.App app = vdPages.selected();
+        boolean single = vdPages.single();
+        boolean ready = vdPages.status().ready();
+        int sdk = vdPages.sdk();
+        List<Object> key = Arrays.asList(single, app == null ? null : app.pkg, app == null ? null : app.label, ready, sdk);
+        if (key.equals(vdChoiceKey)) return;
+        vdChoiceKey = key;
+        vdChoice.removeAllViews();
+        vdChoice.addView(ui.sectionHeader(Copy.VD_SECTION, null));
+        LinearLayout group = ui.group();
+        String title = !single ? Copy.VD_ROW_SCREEN : app == null ? Copy.VD_OPT_APP : Copy.f(Copy.VD_ROW_APP, app.label);
+        String sub = !single ? Copy.VD_ROW_SCREEN_SUB : app == null && ready ? Copy.VD_NO_SELECTED_APP
+                : VdUi.rowSub(sdk, ready);
+        View icon = single && app == null ? ui.iconBox("vd", false, false) : vdPages.icon(single ? app : null, false);
+        LinearLayout row = ui.row(icon, title, sub, ui.chevron(false), false, v -> showVdOptions());
+        if (single && !ready) {
+            LinearLayout labels = (LinearLayout) row.getChildAt(1);
+            ((TextView) labels.getChildAt(1)).setTextColor(ui.c.amberText);
+        }
+        group.addView(row);
+        vdChoice.addView(group);
+    }
+
+    private void renderVdApp(VdUi.App app) {
+        vdApp.setVisibility(app == null ? View.GONE : View.VISIBLE);
+        if (app == null) return;
+        List<Object> key = Arrays.asList(app.pkg, app.label);
+        if (key.equals(vdAppKey)) return;
+        vdAppKey = key;
+        vdApp.removeAllViews();
+        vdApp.addView(ui.row(vdPages.icon(app, false), Copy.f(Copy.VD_APP_ROW, app.label), Copy.VD_APP_ROW_SUB,
+                ui.chevron(false), false, v -> vdPages.openApps(true, null, "")));
+    }
+
+    private void renderCastTip(VdUi.Live live) {
+        String text = live == null ? Copy.P_TIP_CASTING : Copy.f(VdUi.lockMayStop(live.sdk)
+                ? Copy.VD_TIP_CASTING_A12 : Copy.VD_TIP_CASTING, live.app.label);
+        if (text.equals(vdTipText)) return;
+        vdTipText = text;
+        pageTip.removeAllViews();
+        pageTip.addView(ui.tip("lock", text));
+    }
+
+    void moveVdToPhone() {
+        MirrorSession session = MirrorService.session();
+        if (vdTest == null && session != null) session.moveVdToPhone();
+    }
+
+    void showVdOverlay(View overlay) {
+        if (vdOverlay != null) root.removeView(vdOverlay);
+        vdOverlay = overlay;
+        if (removeVdBack != null) {
+            removeVdBack.run();
+            removeVdBack = null;
+        }
+        homePage.setVisibility(overlay == null ? View.VISIBLE : View.INVISIBLE);
+        primary.setVisibility(overlay == null ? View.VISIBLE : View.INVISIBLE);
+        ((View) dockPre.getParent()).setVisibility(overlay == null ? View.VISIBLE : View.INVISIBLE);
+        if (overlay != null) {
+            root.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+            applyVdInsets();
+            if (Build.VERSION.SDK_INT >= 33) {
+                android.window.OnBackInvokedCallback back = this::backFromVd;
+                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, back);
+                removeVdBack = () -> getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(back);
+            }
+        }
+    }
+
+    private void applyVdInsets() {
+        if (vdOverlay == null || vdCast.full()) return;
+        vdOverlay.setPadding(vdInsets.left, vdInsets.top, vdInsets.right, vdInsets.bottom);
+    }
+
+    private boolean backFromVd() { return vdCast.closeFull() || vdPages.back(); }
+
+    @android.annotation.SuppressLint("GestureBackNavigation") // API 33+ 由上面的 OnBackInvokedCallback 接管。
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (Build.VERSION.SDK_INT >= 33 || ui == null || !backFromVd()) super.onBackPressed();
+    }
+
+    private void applyVdFixture(TestExtras.VdCase sample, Intent intent) {
+        if (vdTest == TestExtras.VdCase.V20 || vdTest == TestExtras.VdCase.V22) {
+            MirrorService.testVdNotification(this, false);
+        }
+        Overlays.dismissNow(sheet);
+        vdCast.closeFull();
+        hideSnack();
+        vdTest = sample;
+        vdTestEnd = sample == TestExtras.VdCase.V24 || sample == TestExtras.VdCase.T50
+                ? EndReason.of(EndReason.Kind.VD_LOST, TestExtras.TV, SystemClock.elapsedRealtime()) : null;
+        vdPages.test(sample);
+        refreshStatus();
+        if (sample == TestExtras.VdCase.V18) vdCast.openFull();
+        if (sample == TestExtras.VdCase.V23) showSnack(Copy.f(Copy.VD_SNACK_MOVED, TestExtras.APP.label), "tophone", 5000);
+        if (sample == TestExtras.VdCase.V20 || sample == TestExtras.VdCase.V22) {
+            root.post(() -> {
+                if (sample == vdTest && !isDestroyed()) MirrorService.testVdNotification(this, true);
+            });
+        }
+        if (sample == TestExtras.VdCase.T50 && intent != null) {
+            AddressParser.Result host = AddressParser.parse(intent.getStringExtra("host"));
+            if (host.ok()) TestExtras.sendVdLost(this, Target.of(null, host.host, host.port));
+        }
+    }
+
     // ---------------- 启动流程 ----------------
 
     private void handleIntent(Intent intent) {
         if (intent == null) return;
         // 本页是导出的启动页：联调用的 extra 只在 debug 构建里处理，防止其他应用停止投屏或拉起授权流程
         if (!TestExtras.enabled(getApplicationInfo().flags)) return;
+        if (intent.hasExtra(TestExtras.EXTRA_VD_STATE)) {
+            applyVdFixture(TestExtras.vdCase(getApplicationInfo().flags, intent.getStringExtra(TestExtras.EXTRA_VD_STATE)),
+                    intent);
+            return;
+        }
         if (intent.getBooleanExtra("stop", false)) {
             MirrorService.stop(this);
             return;
@@ -1140,24 +1395,31 @@ public class MainActivity extends Activity {
     }
 
     private void requestStart(Target t) {
+        if (pendingHost == null && vdTest == null) vdPages.start(t);
+    }
+
+    void beginStart(Target t, VdUi.App app) {
         if (pendingHost != null) return;
+        pendingVdApp = app;
         pendingName = t.nameIsAddress() ? null : t.name;
         pendingHost = t.host;
         pendingPort = t.port;
         refreshStatus();
         List<String> perms = new ArrayList<>();
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (app == null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             perms.add(Manifest.permission.RECORD_AUDIO);
             DeviceHistory.setAudioPermissionAsked(this);
         }
         if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && (app == null || !getPreferences(0).getBoolean("askedVdNotifications", false))) {
+            getPreferences(0).edit().putBoolean("askedVdNotifications", true).apply();
             perms.add(Manifest.permission.POST_NOTIFICATIONS);
         }
         if (!perms.isEmpty()) {
             requestPermissions(perms.toArray(new String[0]), REQ_PERMISSIONS);
         } else {
-            requestCapture();
+            afterStartPermissions();
         }
     }
 
@@ -1177,7 +1439,28 @@ public class MainActivity extends Activity {
         }
         if (requestCode != REQ_PERMISSIONS) return;
         // 没有录音权限时只投画面：投屏页常驻「没有声音 · 去开启」（A28 b），不再弹 Toast
-        requestCapture();
+        afterStartPermissions();
+    }
+
+    private void afterStartPermissions() {
+        if (pendingVdApp == null) {
+            requestCapture();
+            return;
+        }
+        VdUi.App app = pendingVdApp;
+        pendingVdApp = null;
+        Target target = pendingHost == null ? null : Target.of(pendingName, pendingHost, pendingPort);
+        pendingHost = null;
+        pendingName = null;
+        pendingPort = 0;
+        if (target != null) {
+            DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port);
+            manualItem = null;
+            extraTarget = null;
+            renderedListKey = null;
+            MirrorService.startVd(this, target, selectedMode(), app);
+        }
+        refreshStatus();
     }
 
     private void requestCapture() {
@@ -1195,6 +1478,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (vdPages != null && vdPages.result(requestCode)) return;
         if (requestCode != REQ_CAPTURE) return;
         Target target = pendingHost == null ? null : Target.of(pendingName, pendingHost, pendingPort);
         pendingHost = null;

@@ -36,7 +36,7 @@ public class StopPlanTest {
 
     @Test
     public void noAudio() {
-        assertEquals(Arrays.asList(RELEASE_DISPLAY), StopPlan.plan(false, true, false, true));
+        assertEquals(Arrays.asList(PAUSE_MEDIA, SETTLE, RELEASE_DISPLAY), StopPlan.plan(false, true, false, true));
     }
 
     @Test

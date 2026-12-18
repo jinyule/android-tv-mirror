@@ -36,6 +36,7 @@ final class EndReason {
         AUTH_CANCELLED,
         /** 授权回来时投屏目标丢失（兜底，IMPL-SPEC P14）。 */
         TARGET_LOST,
+        VD_LOST,
     }
 
     static final String DENY_SCOPE_BUSY = Protocol.DENY_SCOPE_BUSY;
@@ -88,6 +89,18 @@ final class EndReason {
     static EndReason localStop(Target target, long atMs, String detail, boolean beforeCast) {
         return new EndReason(Kind.LOCAL_STOP, target, null, beforeCast ? CODE_BEFORE_CAST : null, null, 0, null, atMs,
                 detail);
+    }
+
+    static final String CODE_VD_STOPPED = "vd_stopped";
+    static final String CODE_VD_MOVED = "vd_moved";
+
+    static EndReason vdStop(Target target, long nowMs, String app, boolean moved) {
+        return new EndReason(Kind.LOCAL_STOP, target, null, moved ? CODE_VD_MOVED : CODE_VD_STOPPED,
+                null, 0, null, nowMs, app);
+    }
+
+    String byeCodeForVd() {
+        return kind == Kind.VD_LOST ? Protocol.BYE_VD_LOST : Protocol.BYE_USER;
     }
 
     /** PROJECTION_STOPPED 的 code：停止时屏幕已关（锁屏）。 */

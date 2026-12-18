@@ -20,6 +20,10 @@ public interface VirtualDisplaySource {
         /** 虚拟屏逻辑尺寸或旋转变了（建屏后也会来一次）。Surface 尺寸不变，竖屏内容在 Surface 里左右补黑边。 */
         void onDisplayChanged(int displayId, int logicalW, int logicalH, int rotation, int dpi);
 
+        default void onDisplayPowerChanged(boolean on) {}
+
+        default void onAppChanged(String packageName, VdAppState.Location location, VdAppState.Playback playback) {}
+
         /** 音频采集停了（出错或被系统撤销）；视频继续。 */
         void onAudioStopped(VdError error, String detail);
     }
@@ -45,6 +49,13 @@ public interface VirtualDisplaySource {
 
     /** 在虚拟屏上启动应用，返回启动的组件名。 */
     String launchApp(String packageName) throws VdError.VdException;
+
+    void parkApp(String packageName) throws VdError.VdException;
+
+    void moveToDisplay(String packageName) throws VdError.VdException;
+
+    /** 解绑失败的 UserService，允许下一次 start()。 */
+    void resetService();
 
     /** 只采集该应用的声音（手机不外放）。 */
     void startAudio(String packageName, PcmSink sink) throws VdError.VdException;

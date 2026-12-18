@@ -41,6 +41,13 @@ interface FrameSource {
      */
     int bind(Surface surface, int width, int height, int densityDpi);
 
+    /** 独立屏的 Surface 大小由来源固定，电视的能力变化只改变编码输出。 */
+    default boolean fixedSurfaceSize() { return false; }
+
+    default void onBlackSample(boolean black, long nowNs) {}
+
+    default float[] constrainCrop(float[] detected) { return detected; }
+
     /** 停止监听（编码管线停止时）。 */
     void stop();
 

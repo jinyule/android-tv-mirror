@@ -1,0 +1,364 @@
+package com.local.mirror.sender;
+
+import android.content.Context;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.util.DisplayMetrics;
+import android.util.Log;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.Surface;
+
+import com.local.mirror.sender.vd.ShizukuDisplaySource;
+import com.local.mirror.sender.vd.TouchMapper;
+import com.local.mirror.sender.vd.VdAppState.Location;
+import com.local.mirror.sender.vd.VdAppState.Playback;
+import com.local.mirror.sender.vd.VdError;
+import com.local.mirror.sender.vd.VdParams;
+import com.local.mirror.sender.vd.VdServiceConnector;
+import com.local.mirror.sender.vd.VdStateMachine.State;
+import com.local.mirror.sender.vd.VirtualDisplaySource;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/** 一个会话拥有一个后端。连接只替换视频和 PCM 的 sink。 */
+final class VdCaptureSources implements CaptureSources, VirtualDisplaySource.Listener {
+    private static final String TAG = "镜投.单独投";
+    private final Context context;
+    private final HandlerThread thread = new HandlerThread("镜投-虚拟屏控制");
+    private final Handler handler;
+    private final VirtualDisplaySource source;
+    private final Object operations = new Object();
+    private final CountDownLatch initialReady = new CountDownLatch(1);
+    private final AudioCapture audio;
+    private final boolean withAudio;
+
+    private MirrorSession session;
+    private volatile VdUi.App app;
+    private volatile Location location = Location.UNKNOWN;
+    private volatile Playback playback = Playback.UNKNOWN;
+    private volatile boolean closed;
+    private volatile boolean audioFailed;
+    private volatile boolean protectedFrame;
+    private volatile boolean previewFailed;
+    private volatile boolean hint = true;
+    private volatile boolean recovering;
+    private boolean retried;
+    private boolean portrait;
+    private volatile long blackSinceNs;
+    private Surface encoderInput;
+    private Surface preview;
+    private Object previewOwner;
+    private int previewW, previewH;
+    private VdParams params;
+
+    VdCaptureSources(Context context, String pkg, String label, boolean withAudio) {
+        this.withAudio = withAudio;
+        audio = new AudioCapture();
+        this.context = context.getApplicationContext();
+        app = new VdUi.App(pkg, label);
+        thread.start();
+        handler = new Handler(thread.getLooper());
+        source = new ShizukuDisplaySource(context, handler);
+    }
+
+    void start(MirrorSession session) {
+        this.session = session;
+        handler.post(() -> {
+            if (!closed) source.start(this);
+        });
+    }
+
+    @Override public void setListener(Listener listener) {}
+    @Override public boolean hasAudioPermission() { return true; }
+    @Override public AudioSlot.Capture createAudio() { return withAudio ? audio : null; }
+
+    void configure(int width, int height) {
+        DisplayMetrics dm = context.getResources().getDisplayMetrics();
+        params = VdParams.forTv(width, height, dm.widthPixels, dm.heightPixels, dm.densityDpi, Build.VERSION.SDK_INT);
+    }
+
+    @Override
+    public FrameSource createFrameSource() {
+        return new FrameSource() {
+            @Override public void start(Listener listener) {}
+            @Override public boolean refresh() { return false; }
+            @Override public int width() { return params.width; }
+            @Override public int height() { return params.height; }
+            @Override public int rotationDeg() { return 0; }
+            @Override public boolean fixedSurfaceSize() { return true; }
+            @Override public float[] constrainCrop(float[] detected) {
+                TouchMapper mapper = source.touchMapper();
+                // 系统补出的竖屏两侧黑边是虚拟屏的一部分，电视和手机采用同一 16:9 画面。
+                return mapper != null && mapper.logicalH > mapper.logicalW ? BlackBarDetector.FULL : detected;
+            }
+            @Override public void onBlackSample(boolean black, long nowNs) {
+                VdCaptureSources.this.onBlackSample(black, nowNs);
+            }
+            @Override
+            public int bind(Surface surface, int width, int height, int dpi) {
+                try {
+                    initialReady.await(2 * VdServiceConnector.BIND_TIMEOUT_MS + 1000, TimeUnit.MILLISECONDS);
+                    synchronized (operations) {
+                        if (closed) return -1;
+                        encoderInput = surface;
+                        if (recovering) return -1; // READY 回调会重新绑定保存的 Surface
+                        return bindAndLaunch();
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return -1;
+                } catch (VdError.VdException e) {
+                    handler.post(() -> handleFailure(e.error));
+                    return -1;
+                }
+            }
+            @Override public void stop() {}
+            @Override public void release() {
+                synchronized (operations) {
+                    encoderInput = null;
+                    if (!closed && source.touchMapper() != null) {
+                        try {
+                            source.bindSurface(null, params.width, params.height, params.dpi);
+                        } catch (VdError.VdException e) {
+                            Log.w(TAG, "解绑编码 Surface", e);
+                        }
+                    }
+                }
+            }
+        };
+    }
+
+    private int bindAndLaunch() throws VdError.VdException {
+        int id = source.bindSurface(encoderInput, params.width, params.height, params.dpi);
+        startAudio(app.pkg);
+        try {
+            source.launchApp(app.pkg);
+            VdUi.rememberApp(context, app.pkg);
+            location = Location.UNKNOWN;
+        } catch (VdError.VdException e) {
+            if (e.error == VdError.SERVICE_DIED) throw e;
+            Log.w(TAG, "启动 App 失败", e);
+            location = Location.EXITED;
+        }
+        bindPreview();
+        session.captureChanged();
+        return id;
+    }
+
+    private void startAudio(String pkg) {
+        if (!withAudio || audioFailed) return;
+        try {
+            source.startAudio(pkg, audio::deliver);
+        } catch (VdError.VdException | RuntimeException e) {
+            if (VdError.classify(e) != VdError.SERVICE_DIED) audioFailed(e.getMessage());
+        }
+    }
+
+    private final class AudioCapture implements AudioSlot.Capture {
+        private volatile AudioPipeline.Sink sink;
+        @Override public void setSink(AudioPipeline.Sink sink) { this.sink = sink; }
+        @Override public void start() {} // 绑定虚拟屏时在启动 App 之前真正注册策略。
+        @Override public void stop() {} // VirtualDisplaySource.stop 负责整个 StopPlan。
+        void deliver(byte[] pcm, long ptsUs) {
+            AudioPipeline.Sink target = sink;
+            if (target != null) target.onAudio(pcm, ptsUs);
+        }
+    }
+
+    private void audioFailed(String detail) {
+        if (closed || recovering || audioFailed) return;
+        Log.w(TAG, "这次只投画面：" + detail);
+        audioFailed = true;
+        session.onVdAudioStopped();
+    }
+
+    @Override
+    public void onStateChanged(State state, VdError error) {
+        if (closed) return;
+        if (state == State.FAILED) {
+            handleFailure(error);
+        } else if (state == State.READY) {
+            synchronized (operations) {
+                if (closed) return;
+                recovering = false;
+                initialReady.countDown();
+                if (encoderInput != null) {
+                    try {
+                        bindAndLaunch();
+                        retried = false;
+                        session.onVdRecovered();
+                    } catch (VdError.VdException e) {
+                        handleFailure(e.error);
+                    }
+                }
+            }
+        }
+    }
+
+    static boolean canRebind(boolean attempted, VdError error) { return !attempted && error.retryable; }
+
+    private void handleFailure(VdError error) {
+        synchronized (operations) {
+            if (closed) return;
+            if (canRebind(retried, error)) {
+                retried = true;
+                recovering = true;
+                resetAppState();
+                source.resetService();
+                source.start(this);
+                return;
+            }
+            session.onVdLost();
+            initialReady.countDown();
+        }
+    }
+
+    @Override public void onAudioStopped(VdError error, String detail) {
+        if (source.state() == State.RUNNING || source.state() == State.DISPLAY) audioFailed(detail);
+    }
+    @Override public void onDisplayChanged(int id, int w, int h, int rotation, int dpi) {
+        boolean next = h > w;
+        if (portrait != next) {
+            portrait = next;
+            session.onVdGeometryChanged();
+        }
+        session.captureChanged();
+    }
+
+    @Override public void onDisplayPowerChanged(boolean on) {
+        if (!closed && VdUi.lockMayStop(Build.VERSION.SDK_INT)) session.onVdDisplayPowerChanged(on);
+    }
+
+    @Override
+    public void onAppChanged(String pkg, Location at, Playback playing) {
+        if (!closed && app.pkg.equals(pkg) && (location != at || playback != playing)) {
+            location = at;
+            playback = playing;
+            session.captureChanged();
+        }
+    }
+
+    private void resetAppState() {
+        location = Location.UNKNOWN;
+        playback = Playback.UNKNOWN;
+        protectedFrame = false;
+        blackSinceNs = 0;
+        hint = true;
+    }
+
+    private void onBlackSample(boolean black, long nowNs) {
+        if (!black || location != Location.DISPLAY) blackSinceNs = 0;
+        else if (blackSinceNs == 0) blackSinceNs = nowNs;
+        boolean next = blackSinceNs != 0 && nowNs - blackSinceNs >= 3_000_000_000L;
+        if (protectedFrame != next) {
+            protectedFrame = next;
+            session.captureChanged();
+        }
+    }
+
+    String describe() { return source.describe(); }
+
+    VdUi.Live snapshot() {
+        return new VdUi.Live(app, source.touchMapper(), location, playback, protectedFrame,
+                audioFailed, hint, previewFailed, Build.VERSION.SDK_INT);
+    }
+
+    void setPreview(Object owner, Surface surface, int w, int h) {
+        handler.post(() -> {
+            synchronized (operations) {
+                if (closed || surface == null && previewOwner != owner) return;
+                previewOwner = surface == null ? null : owner;
+                preview = surface;
+                previewW = w;
+                previewH = h;
+                if (source.touchMapper() != null) {
+                    bindPreview();
+                    session.captureChanged();
+                }
+            }
+        });
+    }
+
+    private void bindPreview() {
+        Surface surface = preview;
+        if (Build.VERSION.SDK_INT < 34 || surface != null && !surface.isValid()) return;
+        boolean ok = source.setPreviewSurface(surface, previewW, previewH);
+        if (surface != null) previewFailed = !ok;
+    }
+
+    boolean touch(MotionEvent event) {
+        int action = event.getActionMasked();
+        boolean sent = !closed && !recovering && (location != Location.EXITED && location != Location.PHONE
+                || action == MotionEvent.ACTION_CANCEL) && source.injectTouch(event);
+        if (sent && event.getActionMasked() == MotionEvent.ACTION_DOWN && hint) {
+            hint = false;
+            session.captureChanged();
+        }
+        return sent;
+    }
+
+    void key(int key) {
+        if (closed || recovering || location == Location.EXITED || location == Location.PHONE) return;
+        handler.post(() -> {
+            long now = android.os.SystemClock.uptimeMillis();
+            source.injectKey(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, key, 0));
+            source.injectKey(new KeyEvent(now, now, KeyEvent.ACTION_UP, key, 0));
+        });
+    }
+
+    void select(VdUi.App next, boolean moveBack) {
+        handler.post(() -> {
+            synchronized (operations) {
+                if (closed || recovering || source.touchMapper() == null) return;
+                VdUi.App old = app;
+                boolean swap = !next.pkg.equals(old.pkg);
+                boolean parked = false;
+                try {
+                    if (swap) {
+                        source.parkApp(old.pkg);
+                        parked = true;
+                        source.stopAudio();
+                        startAudio(next.pkg);
+                    }
+                    if (moveBack) source.moveToDisplay(next.pkg);
+                    else source.launchApp(next.pkg);
+                    if (swap) {
+                        app = next;
+                        VdUi.rememberSelection(context, next.pkg);
+                        VdUi.rememberApp(context, next.pkg);
+                        session.captureNotice(Copy.f(Copy.VD_SNACK_SWAPPED, next.label), false);
+                    }
+                    resetAppState();
+                    session.captureChanged();
+                } catch (VdError.VdException e) {
+                    if (e.error == VdError.SERVICE_DIED) return; // 由断开回调处理重绑
+                    if (parked) {
+                        source.stopAudio();
+                        startAudio(old.pkg);
+                        try {
+                            source.launchApp(old.pkg);
+                        } catch (VdError.VdException restore) {
+                            Log.w(TAG, "恢复原 App 失败", restore);
+                        }
+                    }
+                    session.captureNotice(Copy.VD_APP_ACTION_FAILED, true);
+                }
+            }
+        });
+    }
+
+    @Override public void release() { release(false); }
+
+    void release(boolean moveToPhone) {
+        closed = true;
+        initialReady.countDown();
+        synchronized (operations) {
+            source.stop(moveToPhone);
+            source.close();
+        }
+        thread.quitSafely();
+    }
+}

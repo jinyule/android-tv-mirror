@@ -118,6 +118,36 @@ final class ShellActivities {
         return n;
     }
 
+    int movePackage(String pkg, int from, int to) throws VdError.VdException {
+        int count = 0;
+        for (TaskRef task : tasks()) {
+            if (task.displayId == from && pkg.equals(task.pkg)) {
+                moveTask(task.taskId, to);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** 移根任务后恢复主屏原前台任务（不启动新 Activity，也不结束旧任务）。 */
+    @SuppressLint("MissingPermission") // shell 有 REORDER_TASKS
+    void moveToMainBackground(String pkg, int from) throws VdError.VdException {
+        int front = -1;
+        for (TaskRef task : tasks()) {
+            if (task.displayId == 0 && !pkg.equals(task.pkg)) {
+                front = task.taskId;
+                break;
+            }
+        }
+        if (movePackage(pkg, from, 0) == 0 || front < 0) return;
+        try {
+            Context shell = ctx.createPackageContext(ShellEnv.SHELL_PACKAGE, 0);
+            shell.getSystemService(ActivityManager.class).moveTaskToFront(front, 0);
+        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+            Log.w(TAG, "恢复主屏前台任务失败", e);
+        }
+    }
+
     private static void moveTask(int taskId, int displayId) throws VdError.VdException {
         try {
             Object atm = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null);

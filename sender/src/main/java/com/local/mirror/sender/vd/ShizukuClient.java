@@ -68,6 +68,9 @@ public final class ShizukuClient {
     private int serverUid = -1;
     private boolean granted;
     private boolean denyForever;
+    private volatile boolean lastPermissionDenied;
+
+    public boolean lastPermissionDenied() { return lastPermissionDenied; }
 
     private final IBinder.DeathRecipient death = () -> {
         Log.w(TAG, "Shizuku 服务端退出");
@@ -92,6 +95,7 @@ public final class ShizukuClient {
         @Override
         public void dispatchRequestPermissionResult(int requestCode, Bundle data) {
             boolean allowed = data.getBoolean(REQUEST_PERMISSION_REPLY_ALLOWED, false);
+            lastPermissionDenied = !allowed;
             synchronized (lock) {
                 granted = allowed;
                 if (!allowed) {
@@ -235,6 +239,28 @@ public final class ShizukuClient {
     public int serverUid() {
         synchronized (lock) {
             return serverUid;
+        }
+    }
+
+    /** 从 Shizuku 的「应用管理」回来时刷新手动授权的结果。 */
+    public void refreshPermission() {
+        IShizukuService current;
+        synchronized (lock) {
+            if (attach != ShizukuStatus.ATTACH_OK) return;
+            current = service;
+        }
+        if (current == null) return;
+        try {
+            boolean allowed = current.checkSelfPermission();
+            boolean denied = !allowed && current.shouldShowRequestPermissionRationale();
+            synchronized (lock) {
+                if (current != service) return;
+                granted = allowed;
+                denyForever = denied;
+                if (allowed) lastPermissionDenied = false;
+            }
+        } catch (RemoteException | RuntimeException e) {
+            Log.w(TAG, "刷新授权失败", e);
         }
     }
 

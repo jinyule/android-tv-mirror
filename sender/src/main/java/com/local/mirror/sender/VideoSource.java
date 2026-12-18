@@ -12,6 +12,8 @@ interface VideoSource {
 
     void requestKeyFrame();
 
+    default void onContentGeometryChanged() {}
+
     void setFit(String fit);
 
     void setAutoCrop(boolean on);

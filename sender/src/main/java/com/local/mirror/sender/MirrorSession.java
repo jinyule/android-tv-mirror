@@ -69,6 +69,10 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
 
         /** 注销 MediaProjection 回调并停止投屏（会话结束时调用一次）。 */
         void releaseProjection();
+
+        default VdCaptureSources vd() { return null; }
+
+        default void setInitialVideoBox(int width, int height) {}
     }
 
     /** 轻提示（A20 切换结果、A28 c 声音），seq 递增，界面看到新的 seq 才显示。 */
@@ -171,6 +175,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     private String pipeline;
     /** A13：电视在这条连接中途改用了兼容播放（新连接清除）。 */
     private volatile boolean compatPlayback;
+    private boolean vdDisplayOff;
     private volatile AudioSlot audio = new AudioSlot(null);
     /** A28 c：会话开始时因为没有权限而无声。 */
     private volatile boolean silentForNoPermission;
@@ -244,6 +249,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         silentForNoPermission = cap == null && !env.hasAudioPermission();
         audio = new AudioSlot(cap);
         retry = new RetryPolicy(env.nowMs());
+        VdCaptureSources vd = env.vd();
+        if (vd != null) vd.start(this);
         post(() -> connect(linkGen));
         changed();
     }
@@ -260,6 +267,10 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         }
         // IMPL-SPEC §6.7：还没投上（首次连接中）点取消 →「已取消投屏」，投上过 →「已停止投屏」
         EndReason r = EndReason.localStop(target, env.nowMs(), detail, castingSinceWallMs == 0);
+        VdCaptureSources vd = env.vd();
+        if (vd != null && castingSinceWallMs != 0) {
+            r = EndReason.vdStop(target, env.nowMs(), vd.snapshot().app.label, false);
+        }
         stop(r, Protocol.BYE_USER);
     }
 
@@ -277,7 +288,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     void stop(EndReason reason, String byeReason) {
         if (stopped) return;
         stopped = true;
-        boolean user = Protocol.BYE_USER.equals(byeReason);
+        boolean user = Protocol.BYE_USER.equals(byeReason) || Protocol.BYE_VD_LOST.equals(byeReason);
         RetryPolicy rp = retry;
         // O6 / P8：首次连接和断线重连（检视 m7：重连时电视被另一台手机接管也会弹确认）等确认时都撤回
         if (user && current == null && rp != null) withdrawConfirmation(target, rp);
@@ -289,6 +300,69 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             closeQuietly(s.socket);
         }
         if (!post(() -> shutdown(reason, byeReason))) shutdown(reason, byeReason);
+    }
+
+    VdCaptureSources vd() { return env.vd(); }
+
+    void moveVdToPhone() {
+        VdCaptureSources vd = env.vd();
+        if (vd != null) stop(EndReason.vdStop(target, env.nowMs(), vd.snapshot().app.label, true), Protocol.BYE_USER);
+    }
+
+    void onVdLost() {
+        EndReason reason = EndReason.of(EndReason.Kind.VD_LOST, target, env.nowMs());
+        stop(reason, reason.byeCodeForVd());
+    }
+
+    void onVdAudioStopped() {
+        post(() -> {
+            if (stopped) return;
+            audio.disable();
+            Connection c = current;
+            if (c != null) c.cc.setAudioOn(false);
+            changed();
+        });
+    }
+
+    void onVdRecovered() {
+        post(() -> {
+            VideoSource v = video;
+            if (!stopped && v != null) v.requestKeyFrame();
+            changed();
+        });
+    }
+
+    void onVdGeometryChanged() {
+        VideoSource v = video;
+        if (v != null) v.onContentGeometryChanged();
+    }
+
+    void onVdDisplayPowerChanged(boolean on) {
+        post(() -> {
+            boolean off = !on;
+            if (stopped || off == vdDisplayOff || castingSinceWallMs == 0) return;
+            vdDisplayOff = off;
+            if (!on) {
+                Connection active = current;
+                if (active != null) {
+                    detach(active);
+                    active.close(null, 0);
+                }
+                if (connectFuture != null) connectFuture.cancel(false);
+                retry.onLost(env.nowMs());
+                lastFailure = null;
+            } else if (current == null) {
+                retry.onLost(env.nowMs());
+                scheduleConnect(0);
+            }
+            changed();
+        });
+    }
+
+    void captureChanged() { changed(); }
+
+    void captureNotice(String text, boolean failed) {
+        post(() -> { if (!stopped) notice(failed ? Notice.Kind.FAIL : Notice.Kind.INFO, text); });
     }
 
     void setMode(String newMode) {
@@ -536,7 +610,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
 
     /** 当前电视的一次连接尝试（同步握手，在控制线程上）。 */
     private void connect(int gen) {
-        if (stopped || gen != linkGen || current != null) return;
+        if (stopped || gen != linkGen || current != null || vdDisplayOff) return;
         RetryPolicy rp = retry;
         Target t = target;
         long now = env.nowMs();
@@ -679,6 +753,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         Log.i(TAG, "当前模式 " + mode + " 的能力 " + cur);
         VideoSource v = video;
         if (v == null) {
+            env.setInitialVideoBox(cur.boxLong, cur.boxShort);
             v = env.createVideo(c.cc.bitrate(), this);
             video = v;
             v.setAutoCrop(autoCrop);
@@ -1005,7 +1080,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
      */
     private void resumeOldIfIdle(Switch ending) {
         Switch s = sw;
-        if (stopped || current != null || xSuperseded || xRetargeting || (s != null && s.oldGone)) return;
+        if (stopped || current != null || vdDisplayOff || xSuperseded || xRetargeting || (s != null && s.oldGone)) return;
         if (connectFuture != null && !connectFuture.isDone()) return;
         RetryPolicy rp = retry;
         long now = env.nowMs();
@@ -1101,10 +1176,13 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             c.close(byeReason, 800);
         }
         VideoSource v = video;
+        // VD 先执行 StopPlan。暂停键送到仍在输出的虚拟屏，再放掉编码端 Surface。
+        VdCaptureSources vd = env.vd();
+        if (vd != null) vd.release(EndReason.CODE_VD_MOVED.equals(reason.code));
         if (v != null) v.stop();
         // 没启动过（从未连上、等待中停止）也要释放 AudioRecord
         audio.release();
-        if (!projectionReleased) {
+        if (vd == null && !projectionReleased) {
             projectionReleased = true;
             try {
                 env.releaseProjection();

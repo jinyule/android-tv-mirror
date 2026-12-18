@@ -25,19 +25,20 @@ final class ShellDisplay {
     static final String NAME = "镜投虚拟屏";
 
     interface ChangeListener {
-        void onChanged(int displayId, int width, int height, int rotation, int dpi);
+        void onChanged(int displayId, int width, int height, int rotation, int dpi, boolean on);
     }
 
     private final DisplayManager dm;
     private final Context context;
     private final Handler handler;
     private final ChangeListener changeListener;
-    private VirtualDisplay vd;
+    private volatile VirtualDisplay vd;
     private VirtualDisplay preview;
     private PowerManager.WakeLock displayWakeLock;
     private ShellKeepAwake keepAwake;
     private int flags;
     private int lastW, lastH, lastRot, lastDpi;
+    private boolean lastOn;
 
     private final DisplayManager.DisplayListener listener = new DisplayManager.DisplayListener() {
         @Override
@@ -140,13 +141,16 @@ final class ShellDisplay {
         DisplayMetrics m = new DisplayMetrics();
         d.getRealMetrics(m);
         int rot = d.getRotation();
-        if (!force && m.widthPixels == lastW && m.heightPixels == lastH && rot == lastRot && m.densityDpi == lastDpi) return;
+        boolean on = d.getState() != Display.STATE_OFF;
+        if (!force && m.widthPixels == lastW && m.heightPixels == lastH && rot == lastRot
+                && m.densityDpi == lastDpi && lastOn == on) return;
+        lastOn = on;
         lastW = m.widthPixels;
         lastH = m.heightPixels;
         lastRot = rot;
         lastDpi = m.densityDpi;
         Log.i(TAG, "虚拟屏 " + d.getDisplayId() + " 逻辑尺寸 " + lastW + "x" + lastH + " 旋转 " + rot * 90 + "°");
-        changeListener.onChanged(d.getDisplayId(), lastW, lastH, rot, lastDpi);
+        changeListener.onChanged(d.getDisplayId(), lastW, lastH, rot, lastDpi, on);
     }
 
     /**

@@ -398,6 +398,8 @@ public class SwitchLoopbackTest {
         volatile boolean audioPermission;
         volatile FakeCapture nextCapture;
         final AtomicInteger createAudioCalls = new AtomicInteger();
+        final AtomicInteger configureVideoCalls = new AtomicInteger();
+        final AtomicInteger createVideoCalls = new AtomicInteger();
         final List<String> remembered = new CopyOnWriteArrayList<>();
         final List<String> rememberedTvIds = new CopyOnWriteArrayList<>();
         final List<String> learnedTvIds = new CopyOnWriteArrayList<>();
@@ -421,8 +423,14 @@ public class SwitchLoopbackTest {
 
         @Override
         public VideoSource createVideo(int initialBitrate, VideoPipeline.ErrorListener errors) {
+            createVideoCalls.incrementAndGet();
             video.bitrate = initialBitrate;
             return video;
+        }
+
+        @Override
+        public void setInitialVideoBox(int width, int height) {
+            configureVideoCalls.incrementAndGet();
         }
 
         @Override
@@ -546,6 +554,9 @@ public class SwitchLoopbackTest {
         assertNull(st.switching);
         assertTrue(st.target.sameAddress(y.target()));
         assertEquals("名字去掉前缀", "Y", st.target.name);
+        assertEquals("初次创建来源之后，换电视只换 sink", 1, env.createVideoCalls.get());
+        assertEquals("换电视不重设虚拟屏的源尺寸", 1, env.configureVideoCalls.get());
+        assertEquals("PCM 来源只创建一次", 1, env.createAudioCalls.get());
         assertTrue("切换成功写入历史", env.remembered.contains("127.0.0.1:" + y.port() + "=Y"));
         assertNotNull(session.notice());
         assertTrue(session.notice().text.equals("已切换到「Y」"));
@@ -1363,4 +1374,30 @@ public class SwitchLoopbackTest {
         assertEquals(EndReason.Kind.SWITCH_FAILED_OLD_LOST, cb.ended.kind);
         session = null;
     }
+    @Test
+    public void vdLostEndsCurrentSessionWithWireReason() throws Exception {
+        FakeTv x = new FakeTv("X");
+        TvConn xc = castOn(x);
+        session.onVdLost();
+        await("电视收到 vd_lost", 3000, () -> xc.byeReason() != null);
+        assertEquals(Protocol.BYE_VD_LOST, xc.byeReason());
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        assertEquals(EndReason.Kind.VD_LOST, cb.ended.kind);
+        assertEquals(1, x.hellos.get());
+    }
+
+    @Test
+    public void untrustedDisplaySleepWaitsForWakeAndReusesSources() throws Exception {
+        FakeTv x = new FakeTv("X");
+        castOn(x);
+        session.onVdDisplayPowerChanged(false);
+        await("进入重连中", 3000, () -> session.phase() == SessionStatus.Phase.RECONNECTING);
+        assertEquals(1, x.hellos.get());
+        session.onVdDisplayPowerChanged(true);
+        await("唤醒重新连上", 3000, () -> x.hellos.get() == 2
+                && session.phase() == SessionStatus.Phase.CONNECTED);
+        assertEquals(1, env.configureVideoCalls.get());
+        assertEquals(1, env.createAudioCalls.get());
+    }
+
 }

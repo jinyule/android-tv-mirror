@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 只在 debug 构建合入：WP-V 虚拟屏调试入口（release 没有这个 Activity 和服务） -->
+<!-- 只在 debug 构建合入：WP-V 虚拟屏调试入口（复用正式 MirrorService） -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
     <application>
         <activity
@@ -18,9 +17,5 @@
             </intent-filter>
         </activity>
 
-        <service
-            android:name=".VdDebugService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>

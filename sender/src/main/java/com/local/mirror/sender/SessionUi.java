@@ -373,6 +373,13 @@ final class SessionUi {
         EDIT_ADDRESS,
         /** P35「去开启通知」。 */
         NOTIF_SETTINGS,
+        VD_SHOW_OPTIONS,
+        VD_REACTIVATE,
+        VD_USE_SCREEN,
+        VD_MOVE,
+        VD_CHANGE,
+        VD_RELAUNCH,
+        VD_MOVE_BACK,
     }
 
     static final class CardButton {
@@ -502,10 +509,16 @@ final class SessionUi {
                 return new Card(Copy.P_SCREEN_EB_FAIL, CardTone.FAIL, CardKind.WARN, "link",
                         Copy.f(Copy.P_END_SWITCH_BOTH_LOST_T, Copy.q(r.target), Copy.q(r.other)),
                         Copy.P_HINT_UNREACHABLE, null, null, new ArrayList<>(), true);
+            case VD_LOST:
+                return new Card(Copy.VD_END_LOST_EB, CardTone.END, CardKind.WARN, "power",
+                        Copy.VD_END_LOST_TITLE, Copy.VD_END_LOST_BODY, null, null,
+                        buttons(new CardButton(Copy.VD_END_LOST_ACT_REACT, CardAction.VD_REACTIVATE),
+                                new CardButton(Copy.VD_END_LOST_ACT_SCREEN, CardAction.VD_USE_SCREEN)), false);
             case PROJECTION_STOPPED:
                 if (EndReason.CODE_SCREEN_OFF.equals(r.code)) {
-                    return card(Copy.P_END_LOCK_EB, CardTone.END, CardKind.NEUTRAL, "lock", Copy.P_END_LOCK_T,
-                            Copy.P_END_LOCK_B);
+                    return new Card(Copy.P_END_LOCK_EB, CardTone.END, CardKind.NEUTRAL, "lock", Copy.P_END_LOCK_T,
+                            Copy.P_END_LOCK_B, null, null,
+                            buttons(new CardButton(Copy.VD_LOCK_CTA, CardAction.VD_SHOW_OPTIONS)), false);
                 }
                 return card(Copy.P_END_SHARE_STOPPED_T, CardTone.END, CardKind.NEUTRAL, "info",
                         Copy.P_END_SHARE_STOPPED_T, Copy.P_END_SHARE_STOPPED_B);
@@ -521,6 +534,27 @@ final class SessionUi {
             default:
                 return card(Copy.P_SCREEN_EB_END, CardTone.END, CardKind.NEUTRAL, "info", Copy.P_END_SERVICE_T,
                         Copy.P_END_SERVICE_B);
+        }
+    }
+
+    static Card vdAppCard(VdUi.Live live) {
+        String name = live.app.label;
+        switch (live.mask()) {
+            case PROTECTED:
+                return new Card(null, CardTone.NONE, CardKind.WARN, "shield", Copy.VD_BLACK_TITLE,
+                        Copy.f(Copy.VD_BLACK_BODY, name), null, null,
+                        buttons(new CardButton(Copy.VD_BLACK_ACT_TOPHONE, CardAction.VD_MOVE),
+                                new CardButton(Copy.VD_ACT_CHANGE_APP, CardAction.VD_CHANGE)), false);
+            case EXITED:
+                return new Card(null, CardTone.NONE, CardKind.WARN, "info", Copy.f(Copy.VD_EXITED_TITLE, name),
+                        Copy.VD_EXITED_BODY, null, null,
+                        buttons(new CardButton(Copy.VD_EXITED_ACT, CardAction.VD_RELAUNCH),
+                                new CardButton(Copy.VD_ACT_CHANGE_APP, CardAction.VD_CHANGE)), false);
+            case PHONE:
+                return new Card(null, CardTone.NONE, CardKind.WARN, "phone", Copy.f(Copy.VD_ONPHONE_TITLE, name),
+                        Copy.f(Copy.VD_ONPHONE_BODY, name), null, null,
+                        buttons(new CardButton(Copy.VD_ONPHONE_ACT, CardAction.VD_MOVE_BACK)), false);
+            default: return null;
         }
     }
 
@@ -830,6 +864,8 @@ final class SessionUi {
 
     /** A25：本机用户停止后的轻提示（还没投上 = 已取消投屏）。 */
     static String localStopSnack(EndReason r) {
+        if (EndReason.CODE_VD_MOVED.equals(r.code)) return Copy.f(Copy.VD_SNACK_MOVED, r.detail);
+        if (EndReason.CODE_VD_STOPPED.equals(r.code)) return Copy.f(Copy.VD_SNACK_STOPPED, r.detail);
         return EndReason.CODE_BEFORE_CAST.equals(r.code) ? Copy.P_SNACK_CANCELLED : Copy.P_SNACK_STOPPED;
     }
 
@@ -870,6 +906,7 @@ final class SessionUi {
         /** 连接中 / 等确认：取消 = 停止。 */
         CANCEL,
         STOP,
+        VD_PAUSE, VD_PLAY, VD_TOGGLE,
         /** A30：切到另一个模式（目标模式见 {@link Notif#modeTarget}）。 */
         MODE,
         CANCEL_SWITCH,
@@ -913,6 +950,9 @@ final class SessionUi {
 
     static String actionLabel(NotifAction a, String modeTarget) {
         switch (a) {
+            case VD_PAUSE: return Copy.N_ACT_VD_PAUSE;
+            case VD_PLAY: return Copy.N_ACT_VD_PLAY;
+            case VD_TOGGLE: return Copy.VD_BAR_PP;
             case CANCEL:
                 return Copy.N_ACT_CANCEL;
             case MODE:
@@ -924,7 +964,9 @@ final class SessionUi {
         }
     }
 
-    static Notif notification(SessionStatus st) {
+    static Notif notification(SessionStatus st) { return notification(st, null); }
+
+    static Notif notification(SessionStatus st, VdUi.Live live) {
         List<NotifAction> acts = new ArrayList<>();
         String x = Copy.q(st.target);
         SessionStatus.Switching sw = st.switching;
@@ -978,6 +1020,18 @@ final class SessionUi {
             default: {
                 StringBuilder tail = new StringBuilder();
                 if (st.compatPlayback) tail.append(Copy.N_CASTING_COMPAT);
+                if (live != null) {
+                    acts.add(NotifAction.STOP);
+                    switch (live.playback) {
+                        case PLAYING: acts.add(NotifAction.VD_PAUSE); break;
+                        case PAUSED: acts.add(NotifAction.VD_PLAY); break;
+                        default: acts.add(NotifAction.VD_TOGGLE); break;
+                    }
+                    acts.add(NotifAction.MODE);
+                    return new Notif(Copy.f(Copy.N_CASTING_TITLE, x),
+                            Copy.f(Copy.N_VD_CASTING_BODY, live.app.label, modeName(st.mode)) + tail,
+                            null, st.castingSinceWallMs, acts, otherMode(st.mode), false);
+                }
                 if (st.audio != SessionStatus.Audio.ON) tail.append(Copy.N_CASTING_SILENT);
                 acts.add(NotifAction.STOP);
                 acts.add(NotifAction.MODE);

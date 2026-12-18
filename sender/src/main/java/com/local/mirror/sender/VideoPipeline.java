@@ -262,6 +262,14 @@ final class VideoPipeline implements Runnable, VideoSource {
     }
 
     @Override
+    public void onContentGeometryChanged() {
+        FramePacer p = pacerRef;
+        if (p != null && autoCrop && !BlackBarDetector.close(activeCrop, source.constrainCrop(p.desiredCrop()))) {
+            reconfigure = true;
+        }
+    }
+
+    @Override
     public void requestKeyFrame() {
         pendingSync = true;
     }
@@ -379,8 +387,10 @@ final class VideoPipeline implements Runnable, VideoSource {
                         throw e;
                     }
                     p.setAutoCrop(autoCrop);
+                    if (source.fixedSurfaceSize()) p.setBlackSampleListener(source::onBlackSample);
                     p.setOutputErrorListener(() -> reconfigure = true);
                     p.setCropListener(() -> {
+                        if (BlackBarDetector.close(activeCrop, source.constrainCrop(p.desiredCrop()))) return;
                         Log.i(TAG, "裁剪区域变化，重建编码器");
                         reconfigure = true;
                     });
@@ -392,7 +402,8 @@ final class VideoPipeline implements Runnable, VideoSource {
                 int sw = source.width(), sh = source.height();
                 int rotationDeg = source.rotationDeg();
                 // 源尺寸变了（旋转）：旧的裁剪区域不再适用，先用完整画面（节拍器那边也会重置检测）
-                float[] crop = autoCrop && sw == builtW && sh == builtH ? pacer.desiredCrop() : BlackBarDetector.FULL;
+                float[] crop = autoCrop && sw == builtW && sh == builtH
+                        ? source.constrainCrop(pacer.desiredCrop()) : BlackBarDetector.FULL;
                 builtW = sw;
                 builtH = sh;
                 builtSrcWidth = sw;
@@ -400,7 +411,8 @@ final class VideoPipeline implements Runnable, VideoSource {
                 String fitNow = fit;
                 Layout lay = layout(sw, sh, crop, fitNow, boxLong, boxShort);
                 int[] size = {lay.encW, lay.encH};
-                int vdW = lay.vdW, vdH = lay.vdH;
+                int vdW = source.fixedSurfaceSize() ? sw : lay.vdW;
+                int vdH = source.fixedSurfaceSize() ? sh : lay.vdH;
                 activeCrop = crop;
                 currentLayout = lay;
                 int fpsNow = targetFps;
