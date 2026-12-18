@@ -35,6 +35,7 @@ final class ShellDisplay {
     private VirtualDisplay vd;
     private VirtualDisplay preview;
     private PowerManager.WakeLock displayWakeLock;
+    private ShellKeepAwake keepAwake;
     private int flags;
     private int lastW, lastH, lastRot, lastDpi;
 
@@ -98,6 +99,9 @@ final class ShellDisplay {
                 Log.i(TAG, "系统未分配独立电源组，跳过虚拟屏 " + id + " 保活");
                 return;
             }
+            // OriginOS 锁屏时不认屏幕 WakeLock，靠定时报用户活动保活（见 ShellKeepAwake）。
+            if (keepAwake == null) keepAwake = ShellKeepAwake.create(handler);
+            if (keepAwake != null) keepAwake.start(id);
             Context shell = context.createPackageContext(ShellEnv.SHELL_PACKAGE, 0);
             PowerManager power = shell.getSystemService(PowerManager.class);
             Method createLock = PowerManager.class.getMethod("newWakeLock", int.class, String.class, int.class);
@@ -185,6 +189,7 @@ final class ShellDisplay {
             }
             lastW = lastH = lastRot = lastDpi = 0;
         } finally {
+            if (keepAwake != null) keepAwake.stop();
             PowerManager.WakeLock wakeLock = displayWakeLock;
             displayWakeLock = null;
             if (wakeLock != null && wakeLock.isHeld()) {
