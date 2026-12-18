@@ -1,0 +1,160 @@
+package com.local.mirror.receiver;
+
+import static org.junit.Assert.*;
+
+import com.local.mirror.proto.Protocol;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.junit.Test;
+
+/** 电视文案（IMPL-SPEC §6.10–§6.12 + Fable 检视 REVIEW-IMPL-SPEC 新增的 key）：key 齐全、内容和规格一致、写法约定。 */
+public class TvTextTest {
+    /** 规格 §6.10–§6.12 的全部 key（「_sub」等缩写已展开；tv_stats_k_* 按 BO-m1 逐个列出）。 */
+    private static final List<String> SPEC_KEYS = Arrays.asList(
+            // §6.10
+            "tv_brand", "tv_brand_sub", "tv_date", "tv_wait_eb", "tv_wait_lead",
+            "tv_wait_step1", "tv_wait_step1_sub", "tv_wait_step2", "tv_wait_step2_sub", "tv_wait_step3",
+            "tv_wait_step3_sub", "tv_wait_first_screensaver", "tv_wait_last", "tv_booting_eb", "tv_booting_lead",
+            "tv_listenfail_eb", "tv_listenfail_lead", "tv_retry", "tv_retrying", "tv_retry_hint", "tv_tech",
+            "tv_nonet_eb", "tv_nonet_lead", "tv_ip_label", "tv_ip_label_nonet", "tv_ip_none", "tv_ip_none_sub",
+            "tv_port", "tv_keys_head", "tv_keys_ok", "tv_keys_lr", "tv_keys_up", "tv_keys_back", "tv_menu_title",
+            "tv_menu_mode", "tv_menu_mode_sub", "tv_menu_fill", "tv_menu_fill_sub", "tv_menu_stats",
+            "tv_menu_stats_sub", "tv_menu_hint", "tv_menu_back", "tv_menu_back_sub", "tv_menu_home",
+            "tv_menu_home_sub", "tv_menu_close",
+            // §6.11
+            "tv_recv_eb", "tv_recv_title", "tv_recv_sub", "tv_recv_sub_late", "tv_recv_keys", "tv_hint_title",
+            "tv_hint_lr", "tv_hint_up", "tv_hint_down", "tv_hint_back", "tv_mode_low", "tv_mode_low_desc",
+            "tv_mode_quality", "tv_mode_quality_desc", "tv_mode_pending", "tv_mode_pending_sub", "tv_mode_done",
+            "tv_no_response", "tv_no_response_mode", "tv_no_response_fill", "tv_stall_mode", "tv_stall_fill",
+            "tv_fill_head", "tv_fill_switch", "tv_fill_sync", "tv_fill_portrait", "tv_fill_169",
+            "tv_fill_from_phone", "tv_stats_title", "tv_stats_more", "tv_stats_dev_title", "tv_stats_dev_more",
+            "tv_stats_k_source", "tv_stats_k_mode", "tv_stats_k_picture", "tv_stats_k_latency",
+            "tv_stats_k_network", "tv_stats_k_drop", "tv_stats_k_resolution", "tv_stats_k_nominal",
+            "tv_stats_k_fps", "tv_stats_k_decode", "tv_stats_k_pipeline", "tv_stats_k_vo", "tv_stats_k_bitrate",
+            "tv_stats_k_rtt", "tv_stats_k_buffer", "tv_stats_k_frames", "tv_stats_k_queue", "tv_stats_k_audio",
+            "tv_stats_k_avsync", "tv_stats_k_audio_chunks", "tv_stats_k_backlog", "tv_stats_k_encoder",
+            "tv_stats_v_pipeline", "tv_prompt_title", "tv_prompt_sub", "tv_prompt_ok", "tv_prompt_back",
+            "tv_chip_title", "tv_chip_ok", "tv_chip_back", "tv_prompt_other_key", "tv_allowed", "tv_denied",
+            "tv_denied_sub", "tv_compat", "tv_compat_sub", "tv_audio_joined", "tv_stall", "tv_stall_sub",
+            "tv_recovered", "tv_end_eb", "tv_end_sub", "tv_end_keys",
+            // §6.12
+            "tv_reason_tvback", "tv_reason_user", "tv_reason_projection_stopped", "tv_reason_encoder_error",
+            "tv_reason_switched", "tv_reason_lost", "tv_reason_other", "tv_reason_tv_exit");
+
+    /** 检视 REVIEW-IMPL-SPEC 新增（TV-M1、TV-M2、TV-M4、TV-m11、BO-m1）。 */
+    private static final List<String> REVIEW_KEYS = Arrays.asList(
+            "tv_restoring", "tv_recv_title_noname", "tv_end_sub_noname", "tv_wait_last_noname",
+            "tv_hint_title_noname", "tv_prompt_sub_noname", "tv_denied_sub_noname", "tv_keys_head_menu",
+            "tv_fit_contain", "tv_fit_contain_desc", "tv_fit_cover", "tv_fit_cover_desc", "tv_fit_stretch",
+            "tv_fit_stretch_desc", "tv_reason_no_picture", "tv_hint_ok_to_low", "tv_hint_ok_to_quality");
+
+    private static String get(String key) throws Exception {
+        Field f = TvText.class.getDeclaredField(key.toUpperCase());
+        return (String) f.get(null);
+    }
+
+    @Test
+    public void allSpecKeysPresent() throws Exception {
+        for (String k : SPEC_KEYS) {
+            try {
+                String v = get(k);
+                assertNotNull(k, v);
+                assertFalse(k, v.trim().isEmpty());
+            } catch (NoSuchFieldException e) {
+                fail("缺少文案 key：" + k);
+            }
+        }
+        for (String k : REVIEW_KEYS) {
+            try {
+                assertFalse(k, get(k).trim().isEmpty());
+            } catch (NoSuchFieldException e) {
+                fail("缺少检视新增的文案 key：" + k);
+            }
+        }
+    }
+
+    /** 逐条核对规格原文（抽查易错的几条）。 */
+    @Test
+    public void specWording() throws Exception {
+        assertEquals("在手机「镜投」里选择这台电视，就能开始投屏", get("tv_wait_lead"));
+        assertEquals("按遥控器没反应时，先按一下 [返回] 关掉屏保", get("tv_wait_first_screensaver"));
+        assertEquals("按 [确认] 立即重试 · 按 [菜单] 看按键说明", get("tv_retry_hint"));
+        assertEquals("端口 27183（默认值，一般不用填）", get("tv_port"));
+        assertEquals("投屏时的遥控器 · 在这一页按 [确认] 看全部", get("tv_keys_head"));
+        assertEquals("投屏时的遥控器 · 在这一页按 [菜单] 看全部", get("tv_keys_head_menu"));
+        assertEquals("按 [返回]、[确认] 或 [菜单] 关闭", get("tv_menu_close"));
+        assertEquals("正在接收「{phone}」的画面…", get("tv_recv_title"));
+        assertEquals("「{phone}」想投屏到这台电视", get("tv_prompt_title"));
+        assertEquals("正在投「%1$s」 · 已请求 %2$s", get("tv_prompt_sub"));
+        assertEquals("先处理换手机请求：[确认] 切换 / [返回] 拒绝", get("tv_prompt_other_key"));
+        assertEquals("继续投「%1$s」；1 分钟内它再来也会被拒绝", get("tv_denied_sub"));
+        assertEquals("还有 %1$d 秒回到等待页", get("tv_stall_sub"));
+        assertEquals("视频层 · low delay 开", get("tv_stats_v_pipeline"));
+        assertEquals("手机锁屏或停止了屏幕共享", get("tv_reason_projection_stopped"));
+        assertEquals("电视离开了投屏画面", get("tv_reason_tv_exit"));
+        assertEquals("没有收到手机的画面", get("tv_reason_no_picture"));
+        assertEquals("正在恢复画面…", get("tv_restoring"));
+    }
+
+    /** 约定：键帽标记只用遥控器上有的键（C6：没有信息键）；不出现「信息键」；占位符只有 {phone} / {tv} / %n$s / %n$d。 */
+    @Test
+    public void conventions() throws Exception {
+        Set<String> keys = new HashSet<String>(Arrays.asList("确认", "返回", "菜单", "左右", "上", "下", "主页", "齿轮"));
+        Pattern cap = Pattern.compile("\\[([^\\]]*)\\]");
+        Pattern brace = Pattern.compile("\\{([^}]*)\\}");
+        for (Field f : TvText.class.getDeclaredFields()) {
+            if (!Modifier.isStatic(f.getModifiers()) || f.getType() != String.class) continue;
+            String v = (String) f.get(null);
+            assertFalse(f.getName(), v.contains("信息键"));
+            Matcher m = cap.matcher(v);
+            while (m.find()) assertTrue(f.getName() + " 键帽：" + m.group(1), keys.contains(m.group(1)));
+            m = brace.matcher(v);
+            while (m.find()) {
+                assertTrue(f.getName() + " 占位符：" + m.group(1), m.group(1).equals("phone") || m.group(1).equals("tv"));
+            }
+        }
+    }
+
+    @Test
+    public void helpers() {
+        assertEquals("上次：iQOO 12 · 手机上停止了投屏 · 今天 21:30",
+                TvText.waitLast("iQOO 12", TvText.TV_REASON_USER, "今天 21:30"));
+        assertEquals("名字为空", "上次：手机上停止了投屏 · 昨天", TvText.waitLast("", TvText.TV_REASON_USER, "昨天"));
+        assertEquals("时间不可信", "上次：iQOO 12 · 手机上停止了投屏", TvText.waitLast("iQOO 12", TvText.TV_REASON_USER, null));
+        assertEquals("上次：手机上停止了投屏", TvText.waitLast(null, TvText.TV_REASON_USER, null));
+        assertEquals("{phone} · 21:33 · 马上回到等待页", TvText.endSubTemplate(true, "21:33"));
+        assertEquals("21:33 · 马上回到等待页", TvText.endSubTemplate(false, "21:33"));
+        assertEquals("马上回到等待页", TvText.endSubTemplate(false, null));
+        assertEquals("12 月 18 日 星期五", TvText.date(12, 18, java.util.Calendar.FRIDAY));
+        assertEquals("1 月 4 日 星期日", TvText.date(1, 4, java.util.Calendar.SUNDAY));
+        assertEquals("切到观影", TvText.hintOk(Protocol.MODE_LOW_LATENCY));
+        assertEquals("切到跟手", TvText.hintOk(Protocol.MODE_QUALITY));
+        assertEquals("跟手模式", TvText.modeName(Protocol.MODE_LOW_LATENCY));
+        assertEquals("观影", TvText.modeShort(Protocol.MODE_QUALITY));
+        assertEquals("放大铺满", TvText.fitName(Protocol.FIT_COVER));
+        assertEquals("铺满，但画面变形", TvText.fitSub(Protocol.FIT_STRETCH));
+        assertEquals("完整显示", TvText.fitName("unknown"));
+        assertEquals("「小王」想投屏到这台电视", TvText.fill(TvText.TV_PROMPT_TITLE, "小王"));
+        assertEquals("选择「客厅电视」", TvText.fillTv(TvText.TV_WAIT_STEP2, "客厅电视"));
+    }
+
+    /** A14 原因表全部走文案表。 */
+    @Test
+    public void reasonsComeFromTable() {
+        assertEquals(TvText.TV_REASON_TVBACK, EndReason.textOf(EndReason.Kind.TV_USER));
+        assertEquals(TvText.TV_REASON_TV_EXIT, EndReason.textOf(EndReason.Kind.TV_EXIT));
+        assertEquals(TvText.TV_REASON_USER, EndReason.textOf(EndReason.Kind.PEER_USER));
+        assertEquals(TvText.TV_REASON_PROJECTION_STOPPED, EndReason.textOf(EndReason.Kind.PEER_PROJECTION_STOPPED));
+        assertEquals(TvText.TV_REASON_ENCODER_ERROR, EndReason.textOf(EndReason.Kind.PEER_ENCODER_ERROR));
+        assertEquals(TvText.TV_REASON_SWITCHED, EndReason.textOf(EndReason.Kind.PEER_SWITCHED));
+        assertEquals(TvText.TV_REASON_LOST, EndReason.textOf(EndReason.Kind.TIMEOUT));
+        assertEquals(TvText.TV_REASON_LOST, EndReason.textOf(EndReason.Kind.CONNECTION_ERROR));
+        assertEquals(TvText.TV_REASON_OTHER, EndReason.textOf(EndReason.Kind.PEER_OTHER));
+    }
+}

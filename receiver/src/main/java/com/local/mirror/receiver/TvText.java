@@ -1,0 +1,291 @@
+package com.local.mirror.receiver;
+
+import com.local.mirror.proto.Protocol;
+
+import java.util.Locale;
+
+/**
+ * 电视端全部文案（IMPL-SPEC §6.10–§6.12）。常量名 = 规格里的 key 转大写（{@code tv_wait_eb} → {@link #TV_WAIT_EB}）。
+ * <ul>
+ *   <li>占位符：{@code {phone}} 手机名、{@code {tv}} 电视名（用 {@link #fill}）；{@code %1$s} / {@code %1$d} 按
+ *       {@link String#format} 写。名字外面的「」是文案的一部分。</li>
+ *   <li>{@code [确认]} {@code [返回]} {@code [菜单]} {@code [左右]} {@code [上]} {@code [下]} {@code [主页]}
+ *       表示这里放一个键帽（§3.2.1），由 {@link TvViews#keyLine} 拆开画，不是文字。</li>
+ *   <li>标 EXTRA 的几条规格 §6 里没有，是实现补的（报告里列为偏差）。</li>
+ * </ul>
+ */
+final class TvText {
+    private TvText() {}
+
+    // ---------------- 键帽标记 ----------------
+    static final String K_OK = "[确认]";
+    static final String K_BACK = "[返回]";
+    static final String K_MENU = "[菜单]";
+    static final String K_LR = "[左右]";
+    static final String K_UP = "[上]";
+    static final String K_DOWN = "[下]";
+    static final String K_HOME = "[主页]";
+    /** 只画齿轮、不写字的菜单键帽（按键提示条里紧跟在「确认」后面，检视 TV-M3）。 */
+    static final String K_GEAR = "[齿轮]";
+
+    // ---------------- §6.10 等待页与面板 ----------------
+    static final String TV_BRAND = "镜投";
+    static final String TV_BRAND_SUB = "接收端";
+    /** 检视 TV-m12：数字和单位之间留空格，和「上次」的日期写法一致。 */
+    static final String TV_DATE = "%1$d 月 %2$d 日 星期%3$s";
+    static final String TV_WAIT_EB = "等待投屏";
+    static final String TV_WAIT_LEAD = "在手机「镜投」里选择这台电视，就能开始投屏";
+    static final String TV_WAIT_STEP1 = "在手机上打开「镜投」";
+    static final String TV_WAIT_STEP1_SUB = "和电视连同一个网络";
+    static final String TV_WAIT_STEP2 = "选择「{tv}」";
+    static final String TV_WAIT_STEP2_SUB = "搜不到就输入下面的 IP";
+    static final String TV_WAIT_STEP3 = "点「开始投屏」";
+    static final String TV_WAIT_STEP3_SUB = "在手机上允许录屏";
+    static final String TV_WAIT_FIRST_SCREENSAVER = "按遥控器没反应时，先按一下 [返回] 关掉屏保";
+    /** %1$s = {@code tv_reason_*}；%2$s = 今天 21:30 / 昨天 / 12 月 16 日。名字为空、时间不可信时由 {@link #waitLast} 省掉对应段。 */
+    static final String TV_WAIT_LAST = "上次：{phone} · %1$s · %2$s";
+    /** 检视 TV-M2：手机名为空时。 */
+    static final String TV_WAIT_LAST_NONAME = "上次：%1$s · %2$s";
+    static final String TV_BOOTING_EB = "正在准备…";
+    static final String TV_BOOTING_LEAD = "接收端正在启动，几秒后就可以投屏";
+    static final String TV_LISTENFAIL_EB = "接收端没能启动";
+    static final String TV_LISTENFAIL_LEAD = "端口 27183 可能被别的应用占用了；每 2 秒会自动再试一次";
+    static final String TV_RETRY = "重试";
+    static final String TV_RETRYING = "正在重试…";
+    static final String TV_RETRY_HINT = "按 [确认] 立即重试 · 按 [菜单] 看按键说明";
+    static final String TV_TECH = "技术信息：%1$s";
+    static final String TV_NONET_EB = "没有连接网络";
+    static final String TV_NONET_LEAD = "请检查网线或 Wi‑Fi。连上网络后，这里会自动显示 IP 地址";
+    static final String TV_IP_LABEL = "IP 地址 · 手机搜不到电视时手动输入";
+    static final String TV_IP_LABEL_NONET = "IP 地址";
+    static final String TV_IP_NONE = "未连接网络";
+    static final String TV_IP_NONE_SUB = "连上网络后自动显示";
+    static final String TV_PORT = "端口 27183（默认值，一般不用填）";
+    static final String TV_KEYS_HEAD = "投屏时的遥控器 · 在这一页按 [确认] 看全部";
+    /** 检视 TV-M4：监听失败时确认 = 重试，底栏改说菜单键。 */
+    static final String TV_KEYS_HEAD_MENU = "投屏时的遥控器 · 在这一页按 [菜单] 看全部";
+    static final String TV_KEYS_OK = "切换 跟手 / 观影";
+    static final String TV_KEYS_LR = "画面填充方式";
+    static final String TV_KEYS_UP = "播放详情";
+    static final String TV_KEYS_BACK = "结束投屏";
+    static final String TV_MENU_TITLE = "遥控器怎么用";
+    static final String TV_MENU_MODE = "切换模式";
+    static final String TV_MENU_MODE_SUB = "跟手 ⇄ 观影";
+    static final String TV_MENU_FILL = "画面填充方式";
+    static final String TV_MENU_FILL_SUB = "完整 · 放大 · 拉伸";
+    static final String TV_MENU_STATS = "播放详情";
+    static final String TV_MENU_STATS_SUB = "简要 → 详细 → 关闭";
+    static final String TV_MENU_HINT = "再看一次按键提示";
+    static final String TV_MENU_BACK = "结束投屏";
+    static final String TV_MENU_BACK_SUB = "详情开着时，先关详情";
+    static final String TV_MENU_HOME = "离开投屏画面";
+    static final String TV_MENU_HOME_SUB = "投屏会随之结束";
+    static final String TV_MENU_CLOSE = "按 [返回]、[确认] 或 [菜单] 关闭";
+    /** 说明面板 6 行：键帽、做什么、补充（A16：只列遥控器上有的键，菜单画成齿轮）。 */
+    static final String[][] TV_MENU_ROWS = {
+            {K_OK + " " + K_MENU, TV_MENU_MODE, TV_MENU_MODE_SUB},
+            {K_LR, TV_MENU_FILL, TV_MENU_FILL_SUB},
+            {K_UP, TV_MENU_STATS, TV_MENU_STATS_SUB},
+            {K_DOWN, TV_MENU_HINT, null},
+            {K_BACK, TV_MENU_BACK, TV_MENU_BACK_SUB},
+            {K_HOME, TV_MENU_HOME, TV_MENU_HOME_SUB}};
+    /** EXTRA：电视有不止一个 IPv4 地址时，其余地址写在端口下面一行（规格只画了一个地址）。 */
+    static final String TV_IP_MORE = "其他地址：%1$s";
+
+    // ---------------- §6.11 播放页 ----------------
+    static final String TV_RECV_EB = "正在接收画面";
+    static final String TV_RECV_TITLE = "正在接收「{phone}」的画面…";
+    /** BEHAVIOR-SPEC §13（m6）：手机名为空时过渡页写「手机」。 */
+    static final String TV_RECV_TITLE_NONAME = "正在接收手机的画面…";
+    static final String TV_RECV_SUB = "马上就好";
+    static final String TV_RECV_SUB_LATE = "还在等画面，手机可能正在准备";
+    static final String TV_RECV_KEYS = "按 [返回] 取消这次投屏";
+    static final String TV_HINT_TITLE = "正在投屏 · {phone}";
+    /** 检视 TV-M2：手机名为空时。 */
+    static final String TV_HINT_TITLE_NONAME = "正在投屏";
+    /** 检视 BO-m1：一种文案一个 key（显示的是目标模式）。 */
+    static final String TV_HINT_OK_TO_LOW = "切到跟手";
+    static final String TV_HINT_OK_TO_QUALITY = "切到观影";
+    static final String TV_HINT_LR = "填充";
+    static final String TV_HINT_UP = "详情";
+    static final String TV_HINT_DOWN = "再看提示";
+    static final String TV_HINT_BACK = "结束";
+    static final String TV_MODE_LOW = "跟手模式";
+    static final String TV_MODE_LOW_DESC = "延迟优先，画面偶尔不够细";
+    static final String TV_MODE_QUALITY = "观影模式";
+    static final String TV_MODE_QUALITY_DESC = "画质优先，声音和画面对齐，延迟稍高";
+    /** EXTRA：模式短名（模式分段、按键提示条、播放详情；规格 §3.2.2 / B2-1 用到但 §6 没单列）。 */
+    static final String TV_SEG_LOW = "跟手";
+    static final String TV_SEG_QUALITY = "观影";
+    static final String TV_MODE_PENDING = "正在切换到%1$s…";
+    static final String TV_MODE_PENDING_SUB = "等手机确认";
+    static final String TV_MODE_DONE = "已切换到%1$s";
+    static final String TV_NO_RESPONSE = "手机没有回应，没换成";
+    static final String TV_NO_RESPONSE_MODE = "仍是%1$s";
+    static final String TV_NO_RESPONSE_FILL = "画面填充仍是「%1$s」";
+    static final String TV_STALL_MODE = "手机连接中断，暂时不能切换模式";
+    static final String TV_STALL_FILL = "手机连接中断，暂时不能切换画面填充";
+    static final String TV_FILL_HEAD = "画面填充";
+    static final String TV_FILL_SWITCH = "[左右] 切换";
+    static final String TV_FILL_SYNC = " · 正在同步到手机…";
+    static final String TV_FILL_PORTRAIT = "当前是竖屏画面，始终完整显示；这个设置在横屏画面上才起作用";
+    static final String TV_FILL_169 = "当前画面就是 16:9，三种方式看起来一样";
+    static final String TV_FILL_FROM_PHONE = "画面填充：%1$s";
+    /** EXTRA：{@link #TV_FILL_FROM_PHONE} 的副文（规格写在说明栏里）。 */
+    static final String TV_FILL_FROM_PHONE_SUB = "手机上改的";
+    /** 检视 TV-m11：电视自己的填充方式名字和说明（文案同手机 p_fit_*）。 */
+    static final String TV_FIT_CONTAIN = "完整显示";
+    static final String TV_FIT_CONTAIN_DESC = "不裁切、不变形";
+    static final String TV_FIT_COVER = "放大铺满";
+    static final String TV_FIT_COVER_DESC = "裁掉一部分边缘";
+    static final String TV_FIT_STRETCH = "拉伸铺满";
+    static final String TV_FIT_STRETCH_DESC = "铺满，但画面变形";
+    static final String TV_STATS_TITLE = "播放详情";
+    static final String TV_STATS_MORE = "再按 [上] 看更多";
+    static final String TV_STATS_DEV_TITLE = "播放详情 · 详细";
+    static final String TV_STATS_DEV_MORE = "再按 [上] 关闭 · 逐帧数据只写日志";
+    // 简要档
+    static final String TV_STATS_K_SOURCE = "来源";
+    static final String TV_STATS_K_MODE = "模式";
+    static final String TV_STATS_K_PICTURE = "画面";
+    static final String TV_STATS_K_LATENCY = "延迟";
+    static final String TV_STATS_K_NETWORK = "网络";
+    static final String TV_STATS_K_DROP = "丢帧";
+    // 详细档
+    static final String TV_STATS_K_RESOLUTION = "分辨率";
+    static final String TV_STATS_K_NOMINAL = "标称";
+    static final String TV_STATS_K_FPS = "帧率";
+    static final String TV_STATS_K_DECODE = "解码";
+    static final String TV_STATS_K_PIPELINE = "管线";
+    static final String TV_STATS_K_VO = "视频层";
+    static final String TV_STATS_K_BITRATE = "码率";
+    static final String TV_STATS_K_RTT = "往返";
+    static final String TV_STATS_K_BUFFER = "缓冲";
+    static final String TV_STATS_K_FRAMES = "帧数";
+    static final String TV_STATS_K_QUEUE = "队列";
+    static final String TV_STATS_K_AUDIO = "音频";
+    static final String TV_STATS_K_AVSYNC = "音画";
+    static final String TV_STATS_K_AUDIO_CHUNKS = "音频块";
+    static final String TV_STATS_K_BACKLOG = "积压";
+    static final String TV_STATS_K_ENCODER = "编码";
+    /** EXTRA：详细档三列的小标题（原型有、§6 没单列）。 */
+    static final String TV_STATS_G_VIDEO = "画面与解码";
+    static final String TV_STATS_G_NET = "网络";
+    static final String TV_STATS_G_AUDIO = "音频与手机";
+    static final String TV_STATS_V_PIPELINE = "视频层 · low delay 开";
+    static final String TV_STATS_V_PIPELINE_COMPAT = "兼容播放（原因：%1$s）";
+    static final String TV_PROMPT_TITLE = "「{phone}」想投屏到这台电视";
+    static final String TV_PROMPT_SUB = "正在投「%1$s」 · 已请求 %2$s";
+    /** 检视 TV-M2：当前手机没带名字时。 */
+    static final String TV_PROMPT_SUB_NONAME = "正在投屏 · 已请求 %1$s";
+    static final String TV_PROMPT_OK = "换成这台手机";
+    static final String TV_PROMPT_BACK = "拒绝，继续看";
+    static final String TV_CHIP_TITLE = "「{phone}」请求投屏 · 已请求 %1$s";
+    static final String TV_CHIP_OK = "换到「{phone}」";
+    static final String TV_CHIP_BACK = "拒绝";
+    static final String TV_PROMPT_OTHER_KEY = "先处理换手机请求：[确认] 切换 / [返回] 拒绝";
+    static final String TV_ALLOWED = "已允许，正在等「{phone}」连上…";
+    static final String TV_DENIED = "已拒绝「{phone}」";
+    static final String TV_DENIED_SUB = "继续投「%1$s」；1 分钟内它再来也会被拒绝";
+    /** 检视 TV-M2：当前手机没带名字时。 */
+    static final String TV_DENIED_SUB_NONAME = "继续投屏；1 分钟内它再来也会被拒绝";
+    static final String TV_COMPAT = "已换成兼容播放方式，画面最高 30 帧";
+    static final String TV_COMPAT_SUB = "高帧率播放出了问题，投屏没有中断";
+    static final String TV_AUDIO_JOINED = "已接上手机的声音";
+    static final String TV_STALL = "手机连接中断，正在等待恢复…";
+    /** N = 10 − 已断秒数，最小 1。 */
+    static final String TV_STALL_SUB = "还有 %1$d 秒回到等待页";
+    static final String TV_RECOVERED = "连接已恢复";
+    /** 检视 TV-M1：断线重连成新会话、1 秒还没画面（BEHAVIOR-SPEC A11 / §13 m4）；说明条位、只有一行。 */
+    static final String TV_RESTORING = "正在恢复画面…";
+    static final String TV_END_EB = "投屏已结束";
+    /** %1$s = 结束时刻 HH:mm。名字为空时省掉「{phone} · 」（§13 m6）。 */
+    static final String TV_END_SUB = "{phone} · %1$s · 马上回到等待页";
+    /** 检视 TV-M2：手机名为空时。 */
+    static final String TV_END_SUB_NONAME = "%1$s · 马上回到等待页";
+    /** EXTRA：电视时间不可信时省掉结束时刻（检视 TV-m12 的判法）。 */
+    static final String TV_END_SUB_NOTIME = "{phone} · 马上回到等待页";
+    static final String TV_END_SUB_NONAME_NOTIME = "马上回到等待页";
+    static final String TV_END_KEYS = "按任意键立即回到等待页";
+
+    // ---------------- §6.12 结束原因 ----------------
+    static final String TV_REASON_TVBACK = "你在电视上结束了投屏";
+    static final String TV_REASON_USER = "手机上停止了投屏";
+    static final String TV_REASON_PROJECTION_STOPPED = "手机锁屏或停止了屏幕共享";
+    static final String TV_REASON_ENCODER_ERROR = "手机编码出错，可以在手机上改用 720p";
+    static final String TV_REASON_SWITCHED = "手机改投到另一台电视";
+    static final String TV_REASON_LOST = "和手机的连接断了";
+    static final String TV_REASON_OTHER = "手机结束了投屏";
+    static final String TV_REASON_TV_EXIT = "电视离开了投屏画面";
+    /** 检视 TV-m11 / BEHAVIOR-SPEC A11：首帧前 10 秒没有任何数据。 */
+    static final String TV_REASON_NO_PICTURE = "没有收到手机的画面";
+    /** EXTRA：BEHAVIOR-SPEC A14 里有、§6.12 没列的几种（电视自己出错、被同一台手机的新连接替换、换手机时连接中断）。 */
+    static final String TV_REASON_TV_OTHER = "电视结束了投屏";
+    static final String TV_REASON_REPLACED = "已换成另一个连接";
+    static final String TV_REASON_INTERNAL = "电视这边出了问题，投屏已结束";
+    static final String TV_REASON_SWITCH_FAILED = "切换到另一台手机时连接中断，请在手机上重新投屏";
+
+    // ---------------- 拼装 ----------------
+
+    /** 把 {@code {phone}} 换成手机名（{@code {tv}} 换成电视名）。名字里的字照原样放，不做转义。 */
+    static String fill(String template, String phone) {
+        return template.replace("{phone}", phone == null ? "" : phone);
+    }
+
+    static String fillTv(String template, String tv) {
+        return template.replace("{tv}", tv == null ? "" : tv);
+    }
+
+    static String format(String template, Object... args) {
+        return String.format(Locale.US, template, args);
+    }
+
+    /** A18「上次」：名字为空用 {@link #TV_WAIT_LAST_NONAME}；时间不可信（when 为 null）省掉「 · 时间」。 */
+    static String waitLast(String phone, String reason, String when) {
+        boolean noName = phone == null || phone.isEmpty();
+        String t = noName ? TV_WAIT_LAST_NONAME : fill(TV_WAIT_LAST, phone);
+        if (when == null) t = t.replace(" · %2$s", "");
+        return format(t, reason, when == null ? "" : when);
+    }
+
+    /** 结束卡副文模板（名字仍是 {@code {phone}}，由界面截断后填）：名字为空、时间不可信时分别省掉。 */
+    static String endSubTemplate(boolean hasName, String hhmm) {
+        if (hhmm == null) return hasName ? TV_END_SUB_NOTIME : TV_END_SUB_NONAME_NOTIME;
+        return format(hasName ? TV_END_SUB : TV_END_SUB_NONAME, hhmm);
+    }
+
+    static String date(int month, int day, int dayOfWeek) {
+        return format(TV_DATE, month, day, "日一二三四五六".substring(dayOfWeek - 1, dayOfWeek));
+    }
+
+    /** 按键提示条「确认」那一项：显示切过去的目标模式。 */
+    static String hintOk(String currentMode) {
+        return Protocol.MODE_QUALITY.equals(currentMode) ? TV_HINT_OK_TO_LOW : TV_HINT_OK_TO_QUALITY;
+    }
+
+    /** 模式全名（跟手模式 / 观影模式）。 */
+    static String modeName(String mode) {
+        return Protocol.MODE_QUALITY.equals(mode) ? TV_MODE_QUALITY : TV_MODE_LOW;
+    }
+
+    /** 模式短名（跟手 / 观影）。 */
+    static String modeShort(String mode) {
+        return Protocol.MODE_QUALITY.equals(mode) ? TV_SEG_QUALITY : TV_SEG_LOW;
+    }
+
+    static String modeDesc(String mode) {
+        return Protocol.MODE_QUALITY.equals(mode) ? TV_MODE_QUALITY_DESC : TV_MODE_LOW_DESC;
+    }
+
+    static String fitName(String fit) {
+        if (Protocol.FIT_COVER.equals(fit)) return TV_FIT_COVER;
+        if (Protocol.FIT_STRETCH.equals(fit)) return TV_FIT_STRETCH;
+        return TV_FIT_CONTAIN;
+    }
+
+    static String fitSub(String fit) {
+        if (Protocol.FIT_COVER.equals(fit)) return TV_FIT_COVER_DESC;
+        if (Protocol.FIT_STRETCH.equals(fit)) return TV_FIT_STRETCH_DESC;
+        return TV_FIT_CONTAIN_DESC;
+    }
+}

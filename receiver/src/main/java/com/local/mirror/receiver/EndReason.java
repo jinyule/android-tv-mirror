@@ -142,7 +142,7 @@ final class EndReason {
         return kind != Kind.TV_EXIT;
     }
 
-    /** 人话原因（A14 原因对照表；措辞第 2 轮随风格定）。 */
+    /** 人话原因（A14 原因对照表，文案见 IMPL-SPEC §6.12 {@link TvText}）。 */
     String text() {
         return textOf(kind);
     }
@@ -150,31 +150,31 @@ final class EndReason {
     static String textOf(Kind k) {
         switch (k) {
             case TV_USER:
-                return "你在电视上结束了投屏";
+                return TvText.TV_REASON_TVBACK;
             case TV_EXIT:
-                return "你离开了投屏画面";
+                return TvText.TV_REASON_TV_EXIT;
             case TV_OTHER:
-                return "电视结束了投屏";
+                return TvText.TV_REASON_TV_OTHER;
             case REPLACED:
-                return "已换成另一个连接";
+                return TvText.TV_REASON_REPLACED;
             case PEER_USER:
-                return "手机上停止了投屏";
+                return TvText.TV_REASON_USER;
             case PEER_PROJECTION_STOPPED:
-                return "手机锁屏或停止了屏幕共享";
+                return TvText.TV_REASON_PROJECTION_STOPPED;
             case PEER_ENCODER_ERROR:
-                return "手机编码出错，可以在手机上改用 720p";
+                return TvText.TV_REASON_ENCODER_ERROR;
             case PEER_SWITCHED:
-                return "手机改投到另一台电视";
+                return TvText.TV_REASON_SWITCHED;
             case TIMEOUT:
             case CONNECTION_ERROR:
-                return "和手机的连接断了";
+                return TvText.TV_REASON_LOST;
             case INTERNAL:
-                return "电视这边出了问题，投屏已结束";
+                return TvText.TV_REASON_INTERNAL;
             case SWITCH_FAILED:
-                return "切换到另一台手机时连接中断，请在手机上重新投屏";
+                return TvText.TV_REASON_SWITCH_FAILED;
             case PEER_OTHER:
             default:
-                return "手机结束了投屏";
+                return TvText.TV_REASON_OTHER;
         }
     }
 

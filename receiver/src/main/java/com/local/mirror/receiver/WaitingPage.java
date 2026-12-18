@@ -42,12 +42,8 @@ final class WaitingPage {
      * @param endWallMs 结束时的系统时间（毫秒）
      */
     static String lastLine(String name, EndReason.Kind kind, long endWallMs, long nowWallMs, TimeZone tz) {
-        StringBuilder sb = new StringBuilder("上次：");
-        if (name != null && !name.isEmpty()) sb.append(name).append(" · ");
-        sb.append(EndReason.textOf(kind == null ? EndReason.Kind.PEER_OTHER : kind));
-        String when = whenText(endWallMs, nowWallMs, tz);
-        if (when != null) sb.append(" · ").append(when);
-        return sb.toString();
+        return TvText.waitLast(name, EndReason.textOf(kind == null ? EndReason.Kind.PEER_OTHER : kind),
+                whenText(endWallMs, nowWallMs, tz));
     }
 
     /** 「今天 21:30 / 昨天 / 12 月 16 日」；系统时间不可信（或结束时间在未来）返回 null。 */

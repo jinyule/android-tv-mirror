@@ -78,8 +78,10 @@ public class WaitingPageTest {
     /** A16：说明面板不列信息键，菜单写作齿轮。 */
     @Test
     public void helpTextFollowsRemote() {
-        String t = MainActivity.helpText();
-        assertFalse(t.contains("信息"));
-        assertTrue(t.contains("齿轮"));
+        StringBuilder t = new StringBuilder();
+        for (String[] row : TvText.TV_MENU_ROWS) for (String cell : row) if (cell != null) t.append(cell).append('\n');
+        assertFalse(t.toString().contains("信息"));
+        assertTrue("菜单键帽画成齿轮", t.toString().contains(TvText.K_MENU));
+        assertEquals(6, TvText.TV_MENU_ROWS.length);
     }
 }
