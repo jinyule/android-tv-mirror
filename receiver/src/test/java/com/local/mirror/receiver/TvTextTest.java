@@ -203,8 +203,8 @@ public class TvTextTest {
         assertEquals(TvText.TV_REASON_LOST, EndReason.textOf(EndReason.Kind.TIMEOUT));
         assertEquals(TvText.TV_REASON_LOST, EndReason.textOf(EndReason.Kind.CONNECTION_ERROR));
         assertEquals(TvText.TV_REASON_OTHER, EndReason.textOf(EndReason.Kind.PEER_OTHER));
-        assertEquals(TvText.TV_REASON_VD_LOST, EndReason.peerBye("vd_lost").text());
-        assertEquals(EndReason.Category.PEER_END, EndReason.peerBye("vd_lost").category());
+        assertEquals(TvText.TV_REASON_VD_LOST, EndReason.peerBye(Protocol.BYE_VD_LOST).text());
+        assertEquals(EndReason.Category.PEER_END, EndReason.peerBye(Protocol.BYE_VD_LOST).category());
         assertEquals("持久化代码能还原", EndReason.Kind.PEER_VD_LOST, EndReason.fromCode("peer_vd_lost").kind);
         assertEquals(TvText.TV_REASON_SWITCH_FAILED, EndReason.textOf(EndReason.Kind.SWITCH_FAILED));
     }

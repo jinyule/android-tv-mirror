@@ -259,13 +259,16 @@ public class ProtocolTest {
         KeyValues bye = wire(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_SWITCHED));
         assertEquals("switched", bye.get("reason", ""));
         assertEquals(Protocol.BYE_SWITCHED, bye.get("reason", ""));
+        assertEquals("vd_lost", Protocol.BYE_VD_LOST);
+        assertEquals(Protocol.BYE_VD_LOST,
+                wire(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_VD_LOST)).get("reason", ""));
         // 未知 reason 原样读出（老电视记成「对端结束：<reason>」，新电视按「其他 / 未知」处理）
         assertEquals("future_reason", wire(Protocol.BYE, new KeyValues().put("reason", "future_reason")).get("reason", ""));
         // S→R 的取值和 R→S 的取值不重名
         java.util.Set<String> all = new java.util.HashSet<>(java.util.Arrays.asList(Protocol.BYE_REPLACED,
                 Protocol.BYE_USER, Protocol.BYE_TV_EXIT, Protocol.BYE_PROJECTION_STOPPED, Protocol.BYE_ENCODER_ERROR,
-                Protocol.BYE_SWITCHED));
-        assertEquals(6, all.size());
+                Protocol.BYE_SWITCHED, Protocol.BYE_VD_LOST));
+        assertEquals(7, all.size());
     }
 
     @Test

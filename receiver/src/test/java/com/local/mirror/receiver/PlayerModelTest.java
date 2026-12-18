@@ -579,7 +579,7 @@ public class PlayerModelTest {
     @Test
     public void vdLostEndCard() {
         PlayerModel m = playing(0);
-        assertTrue(m.onSessionEnded(EndReason.peerBye("vd_lost"), "手机A", 1000));
+        assertTrue(m.onSessionEnded(EndReason.peerBye(Protocol.BYE_VD_LOST), "手机A", 1000));
         Snapshot s = snap(m, 1000);
         assertEquals("手机的后台投屏服务停止了", s.endReason);
         assertEquals("手机A", s.endName);

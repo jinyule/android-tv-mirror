@@ -88,7 +88,7 @@ public class EndReasonTest {
     /** IMPL-SPEC §12 T50：vd_lost 是手机主动结束，不算断线重连；「上次」能还原原因。 */
     @Test
     public void vdLost() {
-        EndReason r = EndReason.peerBye("vd_lost");
+        EndReason r = EndReason.peerBye(Protocol.BYE_VD_LOST);
         assertEquals(Kind.PEER_VD_LOST, r.kind);
         assertFalse(r.isDisconnect());
         assertFalse("对端 BYE 结束的不算断线重连", EndReason.isReconnect("A", "A", Kind.PEER_VD_LOST, 0, 1000000L));

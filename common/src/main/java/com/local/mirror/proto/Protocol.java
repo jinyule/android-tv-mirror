@@ -81,6 +81,11 @@ public final class Protocol {
     public static final String BYE_ENCODER_ERROR = "encoder_error";           // 手机编码出错
     /** 手机改投到另一台电视（A20 投屏中切换电视，新电视接受后发给旧电视）。S→R，BEHAVIOR-SPEC §5 P2。 */
     public static final String BYE_SWITCHED = "switched";
+    /**
+     * 虚拟屏模式的后台投屏服务（Shizuku / UserService）停止、重绑也失败，手机结束投屏（IMPL-SPEC §12，电视 T50）。S→R。
+     * 老电视按未知取值处理（结束会话，原因按「其他」）。
+     */
+    public static final String BYE_VD_LOST = "vd_lost";
 
     // ---- UI 重设计新增的字段（BEHAVIOR-SPEC §5 P1–P6，proto 仍为 1；老版本忽略未知 key）----
     // 解析和钳范围请用 ProtocolFields，不要直接 getLong。
