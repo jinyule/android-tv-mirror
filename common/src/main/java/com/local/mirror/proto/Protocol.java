@@ -76,6 +76,48 @@ public final class Protocol {
     public static final String BYE_USER = "user";                    // 电视上按返回键断开
     public static final String BYE_TV_EXIT = "tv_exit";              // 电视离开播放页（主页键等）
 
+    // S 发出的 BYE reason（S→R）。R 收到未知取值也要正常结束会话（老电视记成「对端结束：<reason>」）
+    public static final String BYE_PROJECTION_STOPPED = "projection_stopped"; // 手机的屏幕采集被系统停止
+    public static final String BYE_ENCODER_ERROR = "encoder_error";           // 手机编码出错
+    /** 手机改投到另一台电视（A20 投屏中切换电视，新电视接受后发给旧电视）。S→R，BEHAVIOR-SPEC §5 P2。 */
+    public static final String BYE_SWITCHED = "switched";
+
+    // ---- UI 重设计新增的字段（BEHAVIOR-SPEC §5 P1–P6，proto 仍为 1；老版本忽略未知 key）----
+    // 解析和钳范围请用 ProtocolFields，不要直接 getLong。
+
+    /** HELLO（S→R）：本轮等待已经过去的毫秒数（相对时长），范围 [0, {@link #MAX_WAIT_MS}]。P1。 */
+    public static final String KEY_WAIT_MS = "waitMs";
+    /** HELLO（S→R）：本轮等待预算还剩多少毫秒（相对时长），范围 [0, {@link #MAX_WAIT_LEFT_MS}]。P1。 */
+    public static final String KEY_WAIT_LEFT_MS = "waitLeftMs";
+    public static final long MAX_WAIT_MS = 600_000L;
+    public static final long MAX_WAIT_LEFT_MS = 120_000L;
+    /** waitLeftMs ≤ 这个值表示手机这一轮的等待预算即将用完：R 照常回 need_confirm，但不弹 / 立即收起换手机提示（A6）。 */
+    public static final long WAIT_ALMOST_OVER_MS = 1000L;
+
+    /** HELLO_ACK、CAPS（R→S）：电视当前的播放管线，取值 {@link #PIPELINE_VO} / {@link #PIPELINE_CODEC}。P3。 */
+    public static final String KEY_PIPELINE = "pipeline";
+    /** 视频层管线（HiVo），本机 60fps。 */
+    public static final String PIPELINE_VO = "vo";
+    /** MediaCodec 管线（兼容播放），本机 30fps。 */
+    public static final String PIPELINE_CODEC = "codec";
+
+    /** HELLO_ACK accepted=0 reason=denied（R→S）：距离「再请求不会被直接拒绝」还有多少毫秒，范围 [0, {@link #MAX_RETRY_AFTER_MS}]。P4。 */
+    public static final String KEY_RETRY_AFTER_MS = "retryAfterMs";
+    public static final long MAX_RETRY_AFTER_MS = 60_000L;
+    /** 老电视的 denied 不带字段：手机按 busy + 这个时长（= 电视的 60 秒拒绝窗口）倒数。 */
+    public static final long LEGACY_DENY_RETRY_AFTER_MS = 60_000L;
+    /** HELLO_ACK accepted=0 reason=denied（R→S）：拒绝的范围，取值 {@link #DENY_SCOPE_BUSY} / {@link #DENY_SCOPE_IDLE}；未知取值按 busy。P4。 */
+    public static final String KEY_DENY_SCOPE = "denyScope";
+    /** 只在电视投别的手机时拒（按返回键拒绝后的 60 秒窗口）。注意和 reason=busy 不是一回事。 */
+    public static final String DENY_SCOPE_BUSY = "busy";
+    /** 电视空闲也拒（A15：主页键离开时等待中的手机），送达一次即清除。 */
+    public static final String DENY_SCOPE_IDLE = "idle";
+
+    /** MIRROR_HERE、HELLO_ACK（R→S）：电视首次启动生成的持久标识（UUID），可选。P6。 */
+    public static final String KEY_TV_ID = "tvId";
+    /** tvId 的最大长度（UUID 是 36）；超长视为没带。 */
+    public static final int MAX_TV_ID_LENGTH = 64;
+
     // 编码
     public static final String CODEC_AVC = "avc";
     public static final String CODEC_HEVC = "hevc";

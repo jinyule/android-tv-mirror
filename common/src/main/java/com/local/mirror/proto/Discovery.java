@@ -3,7 +3,9 @@ package com.local.mirror.proto;
 /**
  * UDP 发现报文（同网段时可用；跨网段请手动输入 IP）。
  * 请求：MIRROR_DISCOVER\nproto=1\n
- * 应答：MIRROR_HERE\nproto=1\nname=...\nport=27183\n
+ * 应答：MIRROR_HERE\nproto=1\nname=...\nport=27183\n[tvId=...\n]
+ * 名字原样由调用方传入，这里不加任何前缀（BEHAVIOR-SPEC A33 / §5 P5）；tvId 可选（P6），老手机忽略。
+ * 跨网段时手机也可以向已知地址单播请求（A19），格式相同。
  */
 public final class Discovery {
     private Discovery() {}
@@ -21,11 +23,17 @@ public final class Discovery {
     }
 
     public static byte[] buildResponse(String name, int port) {
+        return buildResponse(name, port, null);
+    }
+
+    /** tvId 为 null 或非法（见 {@link ProtocolFields#isValidTvId}）时不带这个字段。 */
+    public static byte[] buildResponse(String name, int port, String tvId) {
         KeyValues kv = new KeyValues().put("proto", Protocol.VERSION).put("name", name).put("port", port);
+        ProtocolFields.putTvId(kv, tvId);
         return (RESPONSE_TAG + "\n" + new String(kv.encode(), Protocol.UTF8)).getBytes(Protocol.UTF8);
     }
 
-    /** 解析应答，不是应答时返回 null。返回的 KV 含 proto、name、port。 */
+    /** 解析应答，不是应答时返回 null。返回的 KV 含 proto、name、port，新电视还有 tvId（用 {@link ProtocolFields#tvId} 读）。 */
     public static KeyValues parseResponse(byte[] data, int offset, int length) {
         String s = new String(data, offset, length, Protocol.UTF8);
         int nl = s.indexOf('\n');

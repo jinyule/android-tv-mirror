@@ -183,4 +183,263 @@ public class ProtocolTest {
         assertEquals(1, kv.getInt("proto", 0));
         assertNull(Discovery.parseResponse(req, 0, req.length));
     }
+    // ---------------- UI 重设计新增字段（BEHAVIOR-SPEC §5 P1–P7） ----------------
+
+    private static KeyValues kv(String text) {
+        return KeyValues.decode(text.getBytes(Protocol.UTF8));
+    }
+
+    /** 模拟走一遍线路：编码成消息再读回来。 */
+    private static KeyValues wire(int type, KeyValues kv) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        new MessageWriter(bos).write(Message.kv(type, kv));
+        Message m = new MessageReader(new ByteArrayInputStream(bos.toByteArray())).read();
+        assertEquals(type, m.type);
+        return m.kv();
+    }
+
+    @Test
+    public void protoVersionStaysOne() {
+        assertEquals(1, Protocol.VERSION);
+    }
+
+    @Test
+    public void helloWaitFieldsRoundTripAndClamp() throws Exception {
+        KeyValues hello = new KeyValues().put("proto", Protocol.VERSION).put("id", "x");
+        ProtocolFields.putWait(hello, 14_000, 106_000);
+        KeyValues back = wire(Protocol.HELLO, hello);
+        assertEquals(14_000, ProtocolFields.waitMs(back));
+        assertEquals(106_000, ProtocolFields.waitLeftMs(back));
+
+        // 写入时也钳范围
+        KeyValues w = ProtocolFields.putWait(new KeyValues(), -5, 999_999);
+        assertEquals("0", w.get(Protocol.KEY_WAIT_MS, null));
+        assertEquals("120000", w.get(Protocol.KEY_WAIT_LEFT_MS, null));
+        w = ProtocolFields.putWait(new KeyValues(), 10_000_000, -1);
+        assertEquals("600000", w.get(Protocol.KEY_WAIT_MS, null));
+        assertEquals("0", w.get(Protocol.KEY_WAIT_LEFT_MS, null));
+    }
+
+    @Test
+    public void helloWaitFieldsMissingOrIllegal() {
+        // 老手机：没带
+        KeyValues old = kv("proto=1\nid=abc\nname=老手机\nmode=low_latency\n");
+        assertEquals(ProtocolFields.ABSENT, ProtocolFields.waitMs(old));
+        assertEquals(ProtocolFields.ABSENT, ProtocolFields.waitLeftMs(old));
+        assertFalse(ProtocolFields.isWaitAlmostOver(ProtocolFields.waitLeftMs(old)));
+        // 解析失败当作没带
+        KeyValues bad = kv("waitMs=abc\nwaitLeftMs=\n");
+        assertEquals(ProtocolFields.ABSENT, ProtocolFields.waitMs(bad));
+        assertEquals(ProtocolFields.ABSENT, ProtocolFields.waitLeftMs(bad));
+        assertEquals(ProtocolFields.ABSENT, ProtocolFields.waitMs(kv("waitMs=1.5\n")));
+        assertEquals(ProtocolFields.ABSENT, ProtocolFields.waitMs(kv("waitMs=99999999999999999999\n")));
+        // 超范围钳住，前后空白容忍
+        assertEquals(0, ProtocolFields.waitMs(kv("waitMs=-3000\n")));
+        assertEquals(600_000, ProtocolFields.waitMs(kv("waitMs=9000000\n")));
+        assertEquals(120_000, ProtocolFields.waitLeftMs(kv("waitLeftMs=200000\n")));
+        assertEquals(0, ProtocolFields.waitLeftMs(kv("waitLeftMs=-1\n")));
+        assertEquals(1_500, ProtocolFields.waitLeftMs(kv("waitLeftMs= 1500 \n")));
+        // 只带一个
+        KeyValues one = kv("waitMs=3000\n");
+        assertEquals(3_000, ProtocolFields.waitMs(one));
+        assertEquals(ProtocolFields.ABSENT, ProtocolFields.waitLeftMs(one));
+        assertEquals(ProtocolFields.ABSENT, ProtocolFields.waitMs(null));
+    }
+
+    @Test
+    public void waitAlmostOverBoundary() {
+        assertTrue(ProtocolFields.isWaitAlmostOver(0));
+        assertTrue(ProtocolFields.isWaitAlmostOver(1_000));
+        assertFalse(ProtocolFields.isWaitAlmostOver(1_001));
+        assertFalse(ProtocolFields.isWaitAlmostOver(ProtocolFields.ABSENT));
+    }
+
+    @Test
+    public void byeSwitchedRoundTripAndUnknownReasonPassesThrough() throws Exception {
+        KeyValues bye = wire(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_SWITCHED));
+        assertEquals("switched", bye.get("reason", ""));
+        assertEquals(Protocol.BYE_SWITCHED, bye.get("reason", ""));
+        // 未知 reason 原样读出（老电视记成「对端结束：<reason>」，新电视按「其他 / 未知」处理）
+        assertEquals("future_reason", wire(Protocol.BYE, new KeyValues().put("reason", "future_reason")).get("reason", ""));
+        // S→R 的取值和 R→S 的取值不重名
+        java.util.Set<String> all = new java.util.HashSet<>(java.util.Arrays.asList(Protocol.BYE_REPLACED,
+                Protocol.BYE_USER, Protocol.BYE_TV_EXIT, Protocol.BYE_PROJECTION_STOPPED, Protocol.BYE_ENCODER_ERROR,
+                Protocol.BYE_SWITCHED));
+        assertEquals(6, all.size());
+    }
+
+    @Test
+    public void pipelineInAckAndCaps() throws Exception {
+        KeyValues ack = new KeyValues().put("proto", 1).put("accepted", 1).put("maxFps", 60);
+        ProtocolFields.putPipeline(ack, Protocol.PIPELINE_VO);
+        assertSame(Protocol.PIPELINE_VO, ProtocolFields.pipeline(wire(Protocol.HELLO_ACK, ack)));
+        KeyValues caps = ProtocolFields.putPipeline(new KeyValues().put("maxFps", 30), Protocol.PIPELINE_CODEC);
+        assertSame(Protocol.PIPELINE_CODEC, ProtocolFields.pipeline(wire(Protocol.CAPS, caps)));
+        // 老电视没带 / 未知取值 / 大小写不符 → null（手机按 maxFps 推断）
+        assertNull(ProtocolFields.pipeline(kv("maxFps=30\nmaxSize=1920x1080\n")));
+        assertNull(ProtocolFields.pipeline(kv("pipeline=hevc\n")));
+        assertNull(ProtocolFields.pipeline(kv("pipeline=VO\n")));
+        assertNull(ProtocolFields.pipeline(kv("pipeline=\n")));
+        assertSame(Protocol.PIPELINE_CODEC, ProtocolFields.pipeline(kv("pipeline= codec\n")));
+        assertNull(ProtocolFields.pipeline(null));
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void putPipelineRejectsUnknownValue() {
+        ProtocolFields.putPipeline(new KeyValues(), "mediacodec");
+    }
+
+    @Test
+    public void denialNewFields() throws Exception {
+        KeyValues ack = new KeyValues().put("proto", 1).put("accepted", 0).put("reason", Protocol.REASON_DENIED);
+        ProtocolFields.putDeny(ack, Protocol.DENY_SCOPE_BUSY, 20_001);
+        ProtocolFields.Denial d = ProtocolFields.denial(wire(Protocol.HELLO_ACK, ack));
+        assertSame(Protocol.DENY_SCOPE_BUSY, d.scope);
+        assertFalse(d.isIdle());
+        assertEquals(20_001, d.retryAfterMs);
+        assertEquals(21, d.retryAfterSeconds());
+        assertFalse(d.legacy);
+
+        KeyValues idle = ProtocolFields.putDeny(new KeyValues(), Protocol.DENY_SCOPE_IDLE, 0);
+        d = ProtocolFields.denial(wire(Protocol.HELLO_ACK, idle));
+        assertTrue(d.isIdle());
+        assertSame(Protocol.DENY_SCOPE_IDLE, d.scope);
+        assertEquals(0, d.retryAfterMs);
+        assertEquals(0, d.retryAfterSeconds());
+    }
+
+    @Test
+    public void putDenyClampsAndNormalizesScope() {
+        KeyValues a = ProtocolFields.putDeny(new KeyValues(), "whatever", 90_000);
+        assertEquals(Protocol.DENY_SCOPE_BUSY, a.get(Protocol.KEY_DENY_SCOPE, null));
+        assertEquals("60000", a.get(Protocol.KEY_RETRY_AFTER_MS, null));
+        a = ProtocolFields.putDeny(new KeyValues(), null, -5);
+        assertEquals(Protocol.DENY_SCOPE_BUSY, a.get(Protocol.KEY_DENY_SCOPE, null));
+        assertEquals("0", a.get(Protocol.KEY_RETRY_AFTER_MS, null));
+    }
+
+    @Test
+    public void denialLegacyAndIllegalValues() {
+        // 老电视：两个字段都没有 → busy + 60 秒
+        ProtocolFields.Denial d = ProtocolFields.denial(kv("proto=1\naccepted=0\nreason=denied\nname=电视\n"));
+        assertSame(Protocol.DENY_SCOPE_BUSY, d.scope);
+        assertEquals(60_000, d.retryAfterMs);
+        assertEquals(60, d.retryAfterSeconds());
+        assertTrue(d.legacy);
+        assertTrue(ProtocolFields.denial(null).legacy);
+
+        // 未知 scope 按 busy，剩余时间照用
+        d = ProtocolFields.denial(kv("denyScope=forever\nretryAfterMs=5000\n"));
+        assertSame(Protocol.DENY_SCOPE_BUSY, d.scope);
+        assertEquals(5_000, d.retryAfterMs);
+        assertFalse(d.legacy);
+        d = ProtocolFields.denial(kv("denyScope=IDLE\nretryAfterMs=0\n"));
+        assertSame(Protocol.DENY_SCOPE_BUSY, d.scope);
+        d = ProtocolFields.denial(kv("denyScope=\n"));
+        assertSame(Protocol.DENY_SCOPE_BUSY, d.scope);
+        assertEquals(60_000, d.retryAfterMs);
+
+        // 只带 scope
+        d = ProtocolFields.denial(kv("denyScope=idle\n"));
+        assertTrue(d.isIdle());
+        assertEquals(0, d.retryAfterMs);
+        assertFalse(d.legacy);
+        d = ProtocolFields.denial(kv("denyScope=busy\n"));
+        assertEquals(60_000, d.retryAfterMs);
+        // 只带 retryAfterMs → busy
+        d = ProtocolFields.denial(kv("retryAfterMs=12000\n"));
+        assertSame(Protocol.DENY_SCOPE_BUSY, d.scope);
+        assertEquals(12_000, d.retryAfterMs);
+        assertEquals(12, d.retryAfterSeconds());
+        assertFalse(d.legacy);
+
+        // 非法 / 超范围
+        assertEquals(60_000, ProtocolFields.denial(kv("denyScope=busy\nretryAfterMs=abc\n")).retryAfterMs);
+        assertEquals(0, ProtocolFields.denial(kv("denyScope=idle\nretryAfterMs=abc\n")).retryAfterMs);
+        assertEquals(0, ProtocolFields.denial(kv("denyScope=busy\nretryAfterMs=-10\n")).retryAfterMs);
+        assertEquals(60_000, ProtocolFields.denial(kv("denyScope=busy\nretryAfterMs=999999\n")).retryAfterMs);
+        assertEquals(1, ProtocolFields.denial(kv("retryAfterMs=1\n")).retryAfterSeconds());
+        assertEquals(0, ProtocolFields.denial(kv("retryAfterMs=0\n")).retryAfterSeconds());
+    }
+
+    @Test
+    public void discoveryResponseWithTvId() {
+        String id = "3f2504e0-4f89-11d3-9a0c-0305e82c3301";
+        byte[] resp = Discovery.buildResponse("客厅电视", 27183, id);
+        KeyValues kv = Discovery.parseResponse(resp, 0, resp.length);
+        assertNotNull(kv);
+        assertEquals("客厅电视", kv.get("name", null));
+        assertEquals(27183, kv.getInt("port", 0));
+        assertEquals(id, ProtocolFields.tvId(kv));
+
+        // 不带 / 非法 tvId 时不写这一行，老格式不变
+        byte[] noId = Discovery.buildResponse("客厅电视", 27183, null);
+        assertArrayEquals(Discovery.buildResponse("客厅电视", 27183), noId);
+        assertFalse(new String(Discovery.buildResponse("客厅电视", 27183, "a b"), Protocol.UTF8).contains("tvId"));
+        assertNull(ProtocolFields.tvId(Discovery.parseResponse(noId, 0, noId.length)));
+    }
+
+    @Test
+    public void discoveryNameIsNotPrefixedAndLegacyResponseParses() {
+        // common 不加也不去「镜投-」前缀，名字原样由调用方决定（A33）
+        byte[] resp = Discovery.buildResponse("客厅电视", 27183, null);
+        assertTrue(new String(resp, Protocol.UTF8).contains("\nname=客厅电视\n"));
+        byte[] legacy = "MIRROR_HERE\nproto=1\nname=镜投-客厅\nport=27183\n".getBytes(Protocol.UTF8);
+        KeyValues kv = Discovery.parseResponse(legacy, 0, legacy.length);
+        assertEquals("镜投-客厅", kv.get("name", null));
+        assertNull(ProtocolFields.tvId(kv));
+        // 未来的未知 key 被忽略
+        byte[] future = "MIRROR_HERE\nproto=1\nname=x\nport=27183\ntvId=abc\nfoo=bar\n".getBytes(Protocol.UTF8);
+        kv = Discovery.parseResponse(future, 0, future.length);
+        assertEquals("abc", ProtocolFields.tvId(kv));
+        assertEquals(27183, kv.getInt("port", 0));
+    }
+
+    @Test
+    public void tvIdValidation() {
+        assertTrue(ProtocolFields.isValidTvId("3f2504e0-4f89-11d3-9a0c-0305e82c3301"));
+        assertTrue(ProtocolFields.isValidTvId("tv_1.a"));
+        assertFalse(ProtocolFields.isValidTvId(null));
+        assertFalse(ProtocolFields.isValidTvId(""));
+        assertFalse(ProtocolFields.isValidTvId("a b"));
+        assertFalse(ProtocolFields.isValidTvId("a\tb"));
+        assertFalse(ProtocolFields.isValidTvId("电视"));
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < Protocol.MAX_TV_ID_LENGTH; i++) sb.append('a');
+        assertTrue(ProtocolFields.isValidTvId(sb.toString()));
+        assertFalse(ProtocolFields.isValidTvId(sb.append('a').toString()));
+
+        assertEquals("abc", ProtocolFields.tvId(kv("tvId=  abc \n")));
+        assertNull(ProtocolFields.tvId(kv("tvId=\n")));
+        assertNull(ProtocolFields.tvId(kv("tvId=a\tb\n")));
+        assertNull(ProtocolFields.tvId(kv("name=x\n")));
+        assertNull(ProtocolFields.tvId(null));
+        // HELLO_ACK 里同样可选
+        KeyValues ack = ProtocolFields.putTvId(new KeyValues().put("accepted", 1), "tv-1");
+        assertEquals("tv-1", ProtocolFields.tvId(ack));
+        assertFalse(ProtocolFields.putTvId(new KeyValues(), "").has(Protocol.KEY_TV_ID));
+    }
+
+    @Test
+    public void newAckWithAllFieldsStillReadableByOldLogic() throws Exception {
+        // 新电视的 denied 应答：老手机只认 accepted / reason，其余 key 忽略
+        KeyValues ack = new KeyValues().put("proto", Protocol.VERSION).put("name", "客厅电视")
+                .put("accepted", 0).put("reason", Protocol.REASON_DENIED);
+        ProtocolFields.putPipeline(ack, Protocol.PIPELINE_VO);
+        ProtocolFields.putDeny(ack, Protocol.DENY_SCOPE_IDLE, 0);
+        ProtocolFields.putTvId(ack, "tv-1");
+        KeyValues back = wire(Protocol.HELLO_ACK, ack);
+        assertEquals(0, back.getInt("accepted", 1));
+        assertEquals(Protocol.REASON_DENIED, back.get("reason", ""));
+        assertEquals(Protocol.VERSION, back.getInt("proto", -1));
+        assertTrue(ProtocolFields.denial(back).isIdle());
+        assertEquals("tv-1", ProtocolFields.tvId(back));
+        assertSame(Protocol.PIPELINE_VO, ProtocolFields.pipeline(back));
+        // 新手机的 HELLO：老电视只读 id / name / mode / fit，waitMs 等被忽略
+        KeyValues hello = ProtocolFields.putWait(new KeyValues().put("proto", 1).put("id", "u").put("mode",
+                Protocol.MODE_QUALITY), 1000, 2000);
+        KeyValues h = wire(Protocol.HELLO, hello);
+        assertEquals("u", h.get("id", ""));
+        assertEquals(Protocol.MODE_QUALITY, h.get("mode", ""));
+    }
 }
