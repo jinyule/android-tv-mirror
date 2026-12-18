@@ -139,6 +139,38 @@ public class SessionUiTest {
         assertEquals("「客厅」那边结束了投屏，正在等切换的那台", SessionUi.sessionScreen(e, 0).sub);
     }
 
+    /** 检视 m6：只剩候选时的三处边界（结束原因、改投第三台的确认、选回 X 的通知）。 */
+    @Test
+    public void onlyCandidateLeftEdgeCases() {
+        Target z = Target.of("书房", "192.168.1.13", 27183);
+        EndReason xLost = EndReason.timeout(false, X, ConnectFailure.UNREACHABLE, 7);
+        // 用户点停止：直接用旧电视的原始原因 → 「断线后 30 秒没能重连」
+        assertEquals("断线后 30 秒没能重连", SessionUi.resultCard(xLost, 1080, 0).title);
+        // 候选自己也失败：按此刻的候选合成，改投过 Z 时指向 Z 而不是已放弃的 Y
+        EndReason r = MirrorSession.onlyCandidateFailedReason(xLost, X, z, null);
+        assertEquals(EndReason.Kind.SWITCH_FAILED_OLD_LOST, r.kind);
+        assertTrue(z.sameAddress(r.other));
+        assertEquals(ConnectFailure.UNREACHABLE, r.failure);
+        assertEquals("和「客厅」的连接断了，「书房」也没有接上", SessionUi.resultCard(r, 1080, 0).title);
+        // 旧电视那边结束的（BYE）照用旧原因；没有旧原因时用候选的
+        EndReason bye = EndReason.bye(Protocol.BYE_USER, X, 3);
+        assertTrue(bye == MirrorSession.onlyCandidateFailedReason(bye, X, z, null));
+        assertTrue(xLost == MirrorSession.onlyCandidateFailedReason(null, X, z, xLost));
+
+        SessionStatus.Switching lost = new SessionStatus.Switching(Y, SessionStatus.Phase.CONNECTING, 5_000, 120_000,
+                null, SessionStatus.Old.GONE, false);
+        SessionStatus g = st(SessionStatus.Phase.RECONNECTING, null, lost);
+        SessionUi.Ask a = SessionUi.ask(g, z);
+        assertEquals("改为切换到「书房」？", a.title);
+        assertEquals("正在等「卧室」，确认后放弃它，改连「书房」。", a.body);
+
+        SessionStatus.Switching back = new SessionStatus.Switching(X, SessionStatus.Phase.CONNECTING, 1_000, 120_000,
+                null, SessionStatus.Old.GONE, false);
+        SessionUi.Notif n = SessionUi.notification(st(SessionStatus.Phase.RECONNECTING, null, back));
+        assertEquals("正在重新连接「客厅」", n.title);
+        assertEquals("「客厅」断开了，正在重新连它", n.text);
+    }
+
     /** m7：只剩候选时旧电视的行可点（改选目标），确认后重新连它。 */
     @Test
     public void goneOldRowIsRetargetable() {

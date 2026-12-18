@@ -86,6 +86,10 @@ final class RetryPolicy {
     void onConnected(long nowMs) {
         everConnected = true;
         attempts = 0;
+        // P8：连上后电视上的确认提示已经没了，下一轮（断线重连）的等确认从头算（检视 m7）
+        synchronized (this) {
+            confirmation = Confirmation.NONE;
+        }
     }
 
     /** 投屏中断线：开始新一轮（重连）等待，返回第一次重连前要等的毫秒数。 */

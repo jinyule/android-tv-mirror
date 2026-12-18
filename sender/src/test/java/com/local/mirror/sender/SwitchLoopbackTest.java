@@ -359,6 +359,8 @@ public class SwitchLoopbackTest {
         volatile AudioPipeline.Sink sink;
         volatile int starts;
         volatile int stops;
+        /** 模拟 AudioRecord.startRecording() 抛异常（A28 c 的失败路径）。 */
+        volatile boolean failStart;
 
         @Override
         public void setSink(AudioPipeline.Sink s) {
@@ -368,6 +370,7 @@ public class SwitchLoopbackTest {
         @Override
         public void start() {
             starts++;
+            if (failStart) throw new IllegalStateException("startRecording() called on an uninitialized AudioRecord.");
             Thread t = new Thread(() -> {
                 for (int i = 0; i < 50 && stops == 0; i++) {
                     AudioPipeline.Sink s = sink;
@@ -898,6 +901,66 @@ public class SwitchLoopbackTest {
         assertEquals("会话结束释放中途接上的采集", 1, cap.stops);
     }
 
+    /** 检视 M1：中途授权后采集对象建好了，但启动采集抛异常 → 常驻「这次没能接上声音」，不能静默变成 UNAVAILABLE。 */
+    @Test
+    public void enableAudioMidSessionAttachFailsShowsJoinFailed() throws Exception {
+        FakeTv x = new FakeTv("X");
+        TvConn xc = castOn(x);
+        assertEquals(SessionStatus.Audio.NO_PERMISSION, session.status().audio);
+        env.audioPermission = true;
+        FakeCapture cap = new FakeCapture();
+        cap.failStart = true;
+        env.nextCapture = cap;
+        session.enableAudio();
+        await("启动采集失败", 3000, () -> session.notice() != null
+                && session.notice().kind == MirrorSession.Notice.Kind.AUDIO_FAILED);
+        assertEquals(SessionStatus.Audio.JOIN_FAILED, session.status().audio);
+        assertEquals(Copy.P_AUDIO_JOIN_FAILED, session.notice().text);
+        assertFalse("失败后不给音频留码率", session.currentConnection().cc.audioOn());
+        assertEquals("失败时当场释放采集", 1, cap.stops);
+        assertTrue("常驻行仍在", SessionUi.infoRows(session.status(), false).stream()
+                .anyMatch(r -> Copy.P_AUDIO_JOIN_FAILED.equals(r.text)));
+        assertEquals(0, xc.count(Protocol.AUDIO_DATA));
+        session.enableAudio();
+        Thread.sleep(200);
+        assertEquals("只试一次", SessionStatus.Audio.JOIN_FAILED, session.status().audio);
+    }
+
+    /** 检视 M1：重连期间授权、装上采集，到 onConnected 才启动且失败 → 同样是 JOIN_FAILED。 */
+    @Test
+    public void enableAudioWhileReconnectingThenAttachFailsShowsJoinFailed() throws Exception {
+        FakeTv x = new FakeTv("X");
+        TvConn xc = castOn(x);
+        // 重连时电视先要确认（每次很快回 need_confirm，控制线程在两次请求之间空闲）
+        x.policy = Policy.NEED_CONFIRM;
+        xc.close();
+        await("X 断线进入重连", 3000, () -> session.status().phase == SessionStatus.Phase.RECONNECTING);
+        await("X 收到重连 HELLO", 5000, () -> x.hellos.get() >= 2);
+        env.audioPermission = true;
+        FakeCapture cap = new FakeCapture();
+        cap.failStart = true;
+        env.nextCapture = cap;
+        session.enableAudio();
+        await("先装上采集", 3000, () -> session.notice() != null
+                && session.notice().kind == MirrorSession.Notice.Kind.AUDIO_JOINED);
+        assertEquals(SessionStatus.Audio.ON, session.status().audio);
+        x.policy = Policy.ACCEPT;
+        await("重连后启动采集失败", 5000, () -> session.notice().kind == MirrorSession.Notice.Kind.AUDIO_FAILED);
+        assertEquals(SessionStatus.Phase.CONNECTED, session.status().phase);
+        assertEquals(SessionStatus.Audio.JOIN_FAILED, session.status().audio);
+        assertEquals(1, cap.stops);
+    }
+
+    /** 检视 M1：声音状态的优先级。 */
+    @Test
+    public void audioStatusPriority() {
+        assertEquals(SessionStatus.Audio.ON, MirrorSession.audioStatus(true, true, true));
+        assertEquals(SessionStatus.Audio.JOIN_FAILED, MirrorSession.audioStatus(false, true, false));
+        assertEquals(SessionStatus.Audio.JOIN_FAILED, MirrorSession.audioStatus(false, true, true));
+        assertEquals(SessionStatus.Audio.NO_PERMISSION, MirrorSession.audioStatus(false, false, true));
+        assertEquals(SessionStatus.Audio.UNAVAILABLE, MirrorSession.audioStatus(false, false, false));
+    }
+
     /** A28 c：会话已停止后不再新建采集对象（先判 stopped）。 */
     @Test
     public void enableAudioAfterStopDoesNothing() throws Exception {
@@ -1015,6 +1078,21 @@ public class SwitchLoopbackTest {
         session.switchTo(next.target());
         assertWithdrawal(candidate);
         await("新电视接上", 3000, () -> next.accepted() != null);
+    }
+
+    /** 检视 m7：断线重连时电视被另一台手机接管、本机等确认 → 点停止也撤回请求。 */
+    @Test
+    public void stoppingWhileReconnectWaitsForConfirmWithdrawsRequest() throws Exception {
+        FakeTv x = new FakeTv("X");
+        TvConn xc = castOn(x);
+        x.policy = Policy.NEED_CONFIRM;
+        xc.close();
+        await("重连等确认", 5000, () -> session.status().phase == SessionStatus.Phase.RECONNECTING
+                && x.hellos.get() >= 2 && session.status().failure == ConnectFailure.NEED_CONFIRM);
+        session.stopByUser("测试");
+        assertWithdrawal(x);
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        session = null;
     }
 
     private FakeTv waitingCandidate(FakeTv old) throws Exception {

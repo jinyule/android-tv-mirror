@@ -196,7 +196,7 @@ public class MainActivity extends Activity {
         out.putString(STATE_PENDING_NAME, pendingName);
         out.putBoolean("tvExpanded", expanded);
         out.putBoolean("detailsExpanded", detailsExpanded);
-        if (sheet != null && sheet.isShowing()) {
+        if (sheet != null && sheet.isShowing() && !Overlays.isDismissing(sheet)) {
             out.putString("panel", openPanel.name());
             if (address != null) {
                 out.putString("address", address.field.getText().toString());
@@ -215,8 +215,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(hideSnack);
-        if (sheet != null) sheet.dismiss();
-        if (confirmation != null) confirmation.dismiss();
+        Overlays.dismissNow(sheet);
+        Overlays.dismissNow(confirmation);
         super.onDestroy();
     }
 
@@ -250,6 +250,8 @@ public class MainActivity extends Activity {
         Overlays.edgeToEdge(getWindow(), ui.c);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(ui.c.bg);
+        // 检视 m3：轻提示的 6 dp 阴影画到 snackSlot 外面，根布局不裁
+        root.setClipChildren(false);
         LinearLayout page = ui.vbox();
         root.addView(page, new FrameLayout.LayoutParams(-1, -1));
 
@@ -269,12 +271,15 @@ public class MainActivity extends Activity {
                 new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
         ui.clickable(help, ui.rect(0, 24), 24, v -> showHelp());
         top.addView(help, PhoneUi.lp(ui.dp(48), ui.dp(48)));
+        top.setPadding(ui.dp(20), 0, ui.dp(20), 0);
         page.addView(top, PhoneUi.fillW());
 
+        // 检视 m3：左右 20 dp 边距放在滚动区自己的内边距里（不裁内边距），日间银幕卡 4 dp 阴影不被硬切
         ScrollView scroll = new ScrollView(this);
         scroll.setEdgeEffectColor(ui.c.amber);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setClipToPadding(false);
+        scroll.setPadding(ui.dp(20), 0, ui.dp(20), 0);
         body = ui.vbox();
         body.setClipChildren(false);
         scroll.addView(body);
@@ -329,34 +334,54 @@ public class MainActivity extends Activity {
         dock.addView(primary, ui.topMargin(PhoneUi.fillW(), 8));
         root.addView(dock, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         snackSlot = new FrameLayout(this);
+        snackSlot.setClipChildren(false);
+        snackSlot.setClipToPadding(false);
         root.addView(snackSlot, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
 
         root.setOnApplyWindowInsetsListener((v, in) -> {
             Insets b = Overlays.bars(in, false);
-            page.setPadding(b.left + ui.dp(20), b.top, b.right + ui.dp(20), 0);
+            page.setPadding(b.left, b.top, b.right, 0);
             dock.setPadding(b.left + ui.dp(20), ui.dp(26), b.right + ui.dp(20), ui.dp(26) + b.bottom);
             snackSlot.setPadding(b.left + ui.dp(20), 0, b.right + ui.dp(20), 0);
             return Overlays.consumed(in);
         });
+        int[] gradientFor = {0};
         dock.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int measured = b - t;
-            if (measured > 0 && measured != ob - ot) {
-                GradientDrawable gradient = new GradientDrawable();
-                gradient.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
-                gradient.setColors(new int[] {PhoneColors.withAlpha(ui.c.bg, 0), ui.c.bg, ui.c.bg},
-                        new float[] {0f, Math.min(1f, ui.dp(26) / (float) measured), 1f});
-                dock.setBackground(gradient);
-            }
-            int space = measured + ui.dp(16);
-            if (scroll.getPaddingBottom() != space) scroll.setPadding(0, 0, 0, space);
-            FrameLayout.LayoutParams bounds = (FrameLayout.LayoutParams) snackSlot.getLayoutParams();
-            int aboveButton = dock.getPaddingBottom() + primary.getHeight() + ui.dp(30);
-            if (bounds.bottomMargin != aboveButton) {
-                bounds.bottomMargin = aboveButton;
-                snackSlot.setLayoutParams(bounds);
-            }
+            // 检视 m5：布局回调里不直接改背景、兄弟 View 的内边距和布局参数（会在布局过程中 requestLayout），推到下一帧
+            v.post(() -> {
+                int measured = dock.getHeight();
+                if (measured <= 0) return;
+                if (measured != gradientFor[0]) {
+                    gradientFor[0] = measured;
+                    GradientDrawable gradient = new GradientDrawable();
+                    gradient.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+                    gradient.setColors(new int[] {PhoneColors.withAlpha(ui.c.bg, 0), ui.c.bg, ui.c.bg},
+                            new float[] {0f, Math.min(1f, ui.dp(26) / (float) measured), 1f});
+                    dock.setBackground(gradient);
+                }
+                int space = measured + ui.dp(16);
+                if (scroll.getPaddingBottom() != space) scroll.setPadding(ui.dp(20), 0, ui.dp(20), space);
+                FrameLayout.LayoutParams bounds = (FrameLayout.LayoutParams) snackSlot.getLayoutParams();
+                int above = snackBottomMargin(dock.getPaddingBottom(), primary.getHeight(),
+                        dockPre.getVisibility() == View.VISIBLE ? dockPre.getHeight() : -1,
+                        ui.dp(8), ui.dp(4), ui.dp(30));
+                if (bounds.bottomMargin != above) {
+                    bounds.bottomMargin = above;
+                    snackSlot.setLayoutParams(bounds);
+                }
+            });
         });
         setContentView(root);
+    }
+
+    /**
+     * 轻提示底边距：主按钮上方至少 30 dp（原型 .snack bottom 112px），dockPre 折成多行时让到它上方
+     * （检视 m5）。{@code preHeight} 为 -1 表示 dockPre 不显示。
+     */
+    static int snackBottomMargin(int dockPadBottom, int primaryHeight, int preHeight, int preGap, int clearance,
+            int minAbove) {
+        int above = preHeight < 0 ? minAbove : Math.max(minAbove, preGap + preHeight + clearance);
+        return dockPadBottom + primaryHeight + above;
     }
 
     private String selectedMode() {
@@ -440,11 +465,13 @@ public class MainActivity extends Activity {
         if (status != null) key.add(SessionUi.currentTag(status));
         if (key.equals(renderedListKey)) return;
         renderedListKey = key;
-        tvSection.setLayoutParams(ui.topMargin(PhoneUi.fillW(), status != null && !expanded ? 14 : 0));
+        tvSection.setLayoutParams(ui.topMargin(PhoneUi.fillW(), 0));
         tvSection.removeAllViews();
         LinearLayout group = ui.group();
         if (status != null) {
-            String sub = expanded ? Copy.P_SWITCH_ROW_OPEN : Copy.f(Copy.P_SWITCH_ROW_SUB, list.size());
+            // 检视 m9：收起态也保留「电视」区块标题（不带搜索）；计数不含正在投的那台（原型 others.length）
+            int others = (int) list.stream().filter(item -> !isCurrentTv(item.target, item.tvId, status)).count();
+            String sub = expanded ? Copy.P_SWITCH_ROW_OPEN : Copy.f(Copy.P_SWITCH_ROW_SUB, others);
             View toggle = ui.row(ui.iconBox("cast", false, false), Copy.P_SWITCH_ROW, sub,
                     ui.chevron(expanded), false, v -> {
                         expanded = !expanded;
@@ -452,6 +479,7 @@ public class MainActivity extends Activity {
                     });
             group.addView(toggle);
             if (!expanded) {
+                tvSection.addView(ui.sectionHeader(Copy.P_SECTION_TV, null));
                 tvSection.addView(group);
                 return;
             }
@@ -508,7 +536,7 @@ public class MainActivity extends Activity {
             SessionUi.RowMeta meta = SessionUi.rowMeta(item, discovering, searchedOnce);
             String suffix = meta.text == null ? null : " · " + meta.text;
             CharSequence sub = PhoneUi.numSpan(null, item.target.address(), suffix,
-                    meta.online ? ui.c.amberText : ui.c.text2);
+                    meta.online ? ui.c.amberText : ui.c.text2, PhoneType.ROW_SUB, PhoneType.ROW_ADDR);
             LinearLayout row = ui.row(ui.iconBox("tv", checked, false), item.target.name, sub, right, false, onClick);
             row.setSelected(checked);
             group.addView(row);
@@ -699,7 +727,8 @@ public class MainActivity extends Activity {
         if (detailSummary == null) {
             LinearLayout header = ui.row(ui.iconBox("wifi", false, false), Copy.P_DETAILS, "", null, false, v -> {
                 detailsExpanded = !detailsExpanded;
-                updateDetailsExpanded();
+                // 检视 m8：展开时立即用最新统计刷新数值（不先闪一下创建时的旧值）
+                refreshStatus();
             });
             // row: 图标、标题/副文容器，末尾放展开指示。
             LinearLayout labels = (LinearLayout) header.getChildAt(1);
@@ -716,7 +745,9 @@ public class MainActivity extends Activity {
         updateDetailsExpanded();
         if (detailsExpanded) {
             List<String[]> rows = SessionUi.detailsRows(stats, compat);
-            for (int i = 0; i < rows.size(); i++) PhoneUi.updateText(detailValues[i], rows.get(i)[1]);
+            for (int i = 0; i < rows.size(); i++) {
+                PhoneUi.updateNumText(detailValues[i], rows.get(i)[1], PhoneType.KV, PhoneType.KV_NUM);
+            }
         }
     }
 
@@ -737,7 +768,7 @@ public class MainActivity extends Activity {
             switchSlot.removeAllViews();
             if (card != null) switchSlot.addView(ui.switchCard(card, switchMeta, v -> MirrorService.cancelSwitch()));
         }
-        if (card != null) PhoneUi.updateText(switchMeta[0], card.meta);
+        if (card != null) PhoneUi.updateNumText(switchMeta[0], card.meta, PhoneType.SCREEN_META, PhoneType.META_NUM);
     }
 
     private void renderInfo(List<SessionUi.InfoRow> rows) {

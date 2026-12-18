@@ -73,7 +73,6 @@ final class Copy {
     static final String P_SCREEN_OFFLINE = "没找到";
     static final String P_SCREEN_EB_FAIL = "刚才没连上";
     static final String P_SCREEN_EB_END = "上次投屏已结束";
-    static final String P_SCREEN_EB_NONE = "没有开始投屏";
     static final String P_SCREEN_CONNECTING = "正在连接";
     static final String P_SCREEN_WAITED = "已等 %1$s";
     static final String P_SCREEN_WAITED_FULL = "已等 %1$s · 最多 2:00";
@@ -317,6 +316,8 @@ final class Copy {
     /** m7：只剩候选时点已断开的旧电视。 */
     static final String P_ASK_BACK_TITLE = "改为重新连接%1$s？";
     static final String P_ASK_BACK_BODY = "正在等%1$s，确认后放弃它，重新连接%2$s。";
+    /** 只剩候选时改投第三台（检视 m6：不说「重新连接」）。 */
+    static final String P_ASK_RESWITCH_LOST_BODY = "正在等%1$s，确认后放弃它，改连%2$s。";
     static final String P_ASK_OK_SWITCH = "切换";
     static final String P_ASK_OK_RETARGET = "改投";
     static final String P_ASK_CANCEL = "取消";
@@ -395,6 +396,9 @@ final class Copy {
     static final String N_SWITCH_TITLE = "正在切换到%1$s";
     static final String N_SWITCH_BODY = "仍在投%1$s";
     static final String N_SWITCH_BODY_LOST = "%1$s已断开，正在等%2$s";
+    /** m7 只剩候选时选回已断开的旧电视（检视 m6）。 */
+    static final String N_SWITCH_BACK_TITLE = "正在重新连接%1$s";
+    static final String N_SWITCH_BODY_BACK = "%1$s断开了，正在重新连它";
     /** 偏差：X 在重连时切换（规格只有「仍在投」和「已断开」两种）。 */
     static final String N_SWITCH_BODY_RECON = "%1$s的连接断了，正在重连";
     static final String N_END_TITLE = "投屏已结束";

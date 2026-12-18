@@ -6,11 +6,11 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.text.style.TypefaceSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -23,7 +23,10 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 手机端组件（IMPL-SPEC §3.1）：按 {@link PhoneColors} 和 {@link PhoneType} 用代码搭视图。只管外观，
@@ -98,14 +101,22 @@ final class PhoneUi {
         if (!android.text.TextUtils.equals(view.getText(), text)) view.setText(text);
     }
 
-    /** 中文里夹数字（地址等）：数字用 NUM 字体（IMPL-SPEC §2.2）。 */
-    static CharSequence numSpan(String prefix, String num, String suffix, int suffixColor) {
+    /**
+     * 中文里夹数字（地址等）：数字用 NUM 字体（IMPL-SPEC §2.2），字号按 {@code numStyle} 相对 {@code baseStyle}
+     * 放大（列表地址 ROW_ADDR 13.5 对 ROW_SUB 12.5，检视 m10）。
+     */
+    static CharSequence numSpan(String prefix, String num, String suffix, int suffixColor,
+            PhoneType.Style baseStyle, PhoneType.Style numStyle) {
         SpannableStringBuilder sb = new SpannableStringBuilder();
         if (prefix != null) sb.append(prefix);
         int a = sb.length();
         sb.append(num);
         if (!num.isEmpty()) {
             sb.setSpan(new TypefaceSpan(PhoneType.NUM), a, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (numStyle.sp != baseStyle.sp) {
+                sb.setSpan(new RelativeSizeSpan(numStyle.sp / baseStyle.sp), a, sb.length(),
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
         }
         if (suffix != null) {
             int b = sb.length();
@@ -115,6 +126,38 @@ final class PhoneUi {
             }
         }
         return sb;
+    }
+
+    private static final Pattern NUMBER = Pattern.compile("\\d(?:[\\d:.,×]*\\d)?");
+
+    /** 文字里的数字段 [start, end)：以数字开头和结尾，中间可夹 : . , ×（「0:14」「1920×1080」「12.3」）。 */
+    static List<int[]> numberRanges(String s) {
+        List<int[]> out = new ArrayList<>();
+        if (s == null) return out;
+        Matcher m = NUMBER.matcher(s);
+        while (m.find()) out.add(new int[] {m.start(), m.end()});
+        return out;
+    }
+
+    /**
+     * 混排文字里的数字段用 NUM 字体、按 {@code numStyle} 相对 {@code baseStyle} 放大（IMPL-SPEC §2.3.1：
+     * 银幕卡计时、连接详情值里的数字 NUM 15；§11.1 用 TypefaceSpan，检视 m10）。
+     */
+    static CharSequence numRuns(String s, PhoneType.Style baseStyle, PhoneType.Style numStyle) {
+        String text = s == null ? "" : s;
+        SpannableStringBuilder sb = new SpannableStringBuilder(text);
+        float scale = numStyle.sp / baseStyle.sp;
+        for (int[] r : numberRanges(text)) {
+            sb.setSpan(new TypefaceSpan(numStyle.face), r[0], r[1], Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (scale != 1f) sb.setSpan(new RelativeSizeSpan(scale), r[0], r[1], Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return sb;
+    }
+
+    /** 同 {@link #updateText}，但数字段按 {@link #numRuns} 排版；文字没变时不重设。 */
+    static void updateNumText(TextView view, String value, PhoneType.Style baseStyle, PhoneType.Style numStyle) {
+        String text = value == null ? "" : value;
+        if (!android.text.TextUtils.equals(view.getText(), text)) view.setText(numRuns(text, baseStyle, numStyle));
     }
 
     // ---------------- 图标 ----------------
@@ -202,13 +245,6 @@ final class PhoneUi {
     LinearLayout.LayoutParams topMargin(LinearLayout.LayoutParams p, float dpTop) {
         p.topMargin = dp(dpTop);
         return p;
-    }
-
-    void gapLeft(View v, float dpLeft) {
-        ViewGroup.LayoutParams p = v.getLayoutParams();
-        LinearLayout.LayoutParams lp = p instanceof LinearLayout.LayoutParams ? (LinearLayout.LayoutParams) p : wrap();
-        lp.leftMargin = dp(dpLeft);
-        v.setLayoutParams(lp);
     }
 
     // ---------------- 组件 ----------------
@@ -471,9 +507,9 @@ final class PhoneUi {
         LinearLayout.LayoutParams ep = weight1();
         ep.leftMargin = dp(7);
         top.addView(eb, ep);
-        TextView meta = text(sc.meta, PhoneType.SCREEN_META, c.amberText);
-        meta.setTypeface(PhoneType.NUM);
+        TextView meta = text("", PhoneType.SCREEN_META, c.amberText);
         meta.setFontFeatureSettings("tnum");
+        updateNumText(meta, sc.meta, PhoneType.SCREEN_META, PhoneType.META_NUM);
         top.addView(meta);
         if (metaOut != null) metaOut[0] = meta;
         v.addView(top);
@@ -574,8 +610,9 @@ final class PhoneUi {
             LinearLayout h = hbox();
             h.setGravity(Gravity.TOP);
             h.addView(text(rows.get(i)[0], PhoneType.KV, c.text2), lp(dp(80), ViewGroup.LayoutParams.WRAP_CONTENT));
-            TextView val = text(rows.get(i)[1], PhoneType.KV, c.text1);
+            TextView val = text("", PhoneType.KV, c.text1);
             val.setFontFeatureSettings("tnum");
+            updateNumText(val, rows.get(i)[1], PhoneType.KV, PhoneType.KV_NUM);
             h.addView(val, weight1());
             if (valuesOut != null && i < valuesOut.length) valuesOut[i] = val;
             v.addView(h, topMargin(fillW(), i == 0 ? 0 : 8));
@@ -600,19 +637,15 @@ final class PhoneUi {
     @SuppressLint("ClickableViewAccessibility") // 返回 false，TextView 仍用自己的点击与无障碍动作。
     static void pressScale(View v) {
         v.setOnTouchListener((view, ev) -> {
-            if (!animationsOn()) return false;
-            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            // 检视 m9：禁用（未选电视 / 等待授权）时按下不缩放；松手时照常复原，防止禁用前按下的停在 0.98
+            int action = ev.getActionMasked();
+            if (!animationsOn() || (!view.isEnabled() && action == MotionEvent.ACTION_DOWN)) return false;
+            if (action == MotionEvent.ACTION_DOWN) {
                 view.animate().scaleX(0.98f).scaleY(0.98f).setDuration(100).start();
-            } else if (ev.getActionMasked() == MotionEvent.ACTION_UP
-                    || ev.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 view.animate().scaleX(1f).scaleY(1f).setDuration(100).start();
             }
             return false;
         });
-    }
-
-    /** 两层叠起来（外框 + 内描边）。 */
-    static Drawable layers(Drawable... d) {
-        return new LayerDrawable(d);
     }
 }

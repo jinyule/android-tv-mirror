@@ -43,6 +43,9 @@ final class ScreenCardView extends FrameLayout {
     private SessionUi.Screen model;
     private String boundKey;
     private TextView metaView;
+    /** 上行（眉题 + 计时）与下行（标签 / 步骤）：遥控器示意夹在两者之间（检视 M2）。 */
+    private View topRow;
+    private View botRow;
     private float breathe = 1f;
     private float sweepPos = -1f;
     private float indPos;
@@ -78,27 +81,50 @@ final class ScreenCardView extends FrameLayout {
         content.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
         int h = Math.max(minH, content.getMeasuredHeight());
+        SessionUi.Screen s = model;
+        if (s != null && s.remote != SessionUi.Remote.NONE && topRow != null && botRow != null) {
+            // 检视 M2：卡片至少能在上下两行之间放下整只遥控器，大字号时不压住计时和步骤条
+            h = Math.max(h, remoteMinHeight(content.getPaddingTop(), topRow.getMeasuredHeight(),
+                    botRow.getMeasuredHeight(), content.getPaddingBottom(), REMOTE_H_DP * density(), ui.dp(REMOTE_GAP_DP)));
+        }
         super.onMeasure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
     }
 
     /** 每次刷新都可以调：结构没变时只更新右上的计时和进度。 */
     void bind(SessionUi.Screen s) {
-        SessionUi.Glow oldGlow = model == null ? null : model.glow;
+        SessionUi.Screen old = model;
+        SessionUi.Glow oldGlow = old == null ? null : old.glow;
+        // 检视 m4：只在卡片自己画的东西（地光、扫光、进度条、遥控器）变了时重绘，首页静止时不每 500 ms 重画
+        boolean redraw = needsRedraw(old, s);
         model = s;
         String key = key(s);
         if (!key.equals(boundKey)) {
             boundKey = key;
             rebuild(s);
-        } else if (metaView != null && s.meta != null && !s.meta.contentEquals(metaView.getText())) {
-            metaView.setText(s.meta);
+            redraw = true;
+        } else if (metaView != null && s.meta != null) {
+            setMeta(s);
         }
         if (oldGlow != s.glow) {
             background.setStroke(Math.max(1, ui.dp(1)), s.glow == SessionUi.Glow.CAST ? c.screenBorderCast : c.screenBorder);
             updateGlow();
         }
         updateAnimations();
-        invalidate();
+        if (redraw) invalidate();
+    }
+
+    /** 两次 bind 之间，onDraw / dispatchDraw 画的内容是否可能变了（文字由子 View 自己刷新）。 */
+    static boolean needsRedraw(SessionUi.Screen old, SessionUi.Screen s) {
+        return old == null || old.glow != s.glow || old.sweep != s.sweep || old.progress != s.progress
+                || (s.progress == SessionUi.Progress.DETERMINATE && old.progressValue != s.progressValue)
+                || old.remote != s.remote;
+    }
+
+    /** 右上小字：计时类的数字段用 NUM 15（§2.3.1，检视 m10），其余照 12 sp；文字没变时不重设。 */
+    private void setMeta(SessionUi.Screen s) {
+        if (s.metaNum) PhoneUi.updateNumText(metaView, s.meta, PhoneType.SCREEN_META, PhoneType.META_NUM);
+        else PhoneUi.updateText(metaView, s.meta);
     }
 
     private static String key(SessionUi.Screen s) {
@@ -132,17 +158,16 @@ final class ScreenCardView extends FrameLayout {
             eb.setEllipsize(TextUtils.TruncateAt.END);
         }
         top.addView(eb, PhoneUi.weight1());
-        metaView = ui.text(s.meta == null ? "" : s.meta, PhoneType.SCREEN_META, c.screenText2);
-        if (s.metaNum) {
-            metaView.setTypeface(PhoneType.NUM);
-            metaView.setFontFeatureSettings("tnum");
-        }
+        metaView = ui.text("", PhoneType.SCREEN_META, c.screenText2);
+        if (s.metaNum) metaView.setFontFeatureSettings("tnum");
+        setMeta(s);
         metaView.setVisibility(s.meta == null ? GONE : VISIBLE);
         LinearLayout.LayoutParams mp = PhoneUi.wrap();
         mp.leftMargin = ui.dp(8);
         metaView.setMaxWidth(ui.dp(160));
         top.addView(metaView, mp);
         content.addView(top, PhoneUi.fillW());
+        topRow = top;
         content.addView(new View(getContext()), new LinearLayout.LayoutParams(1, 0, 1));
         // 中：大字 + 副文
         LinearLayout mid = ui.vbox();
@@ -205,6 +230,7 @@ final class ScreenCardView extends FrameLayout {
         LinearLayout.LayoutParams botP = PhoneUi.fillW();
         botP.topMargin = ui.dp(10);
         content.addView(bot, botP);
+        botRow = bot;
         setContentDescription(s.eyebrow + "，" + s.title + (s.sub == null ? "" : "，" + s.sub));
     }
 
@@ -398,11 +424,34 @@ final class ScreenCardView extends FrameLayout {
         glowPaint.setShader(g);
     }
 
+    static final int REMOTE_W_DP = 52;
+    static final int REMOTE_H_DP = 104;
+    /** 遥控器和上下两行之间至少留的空。 */
+    static final int REMOTE_GAP_DP = 6;
+
+    /** 1 dp 的实际像素（不取整；检视 M2：取整后 1.5 / 2.625 / 3.5 倍密度屏上会放大 14%–33%）。 */
+    private float density() {
+        return getResources().getDisplayMetrics().density;
+    }
+
+    /** 放得下遥控器的最小卡高（像素）。 */
+    static int remoteMinHeight(int padTop, int topRowH, int botRowH, int padBottom, float remoteH, int gap) {
+        return (int) Math.ceil(padTop + topRowH + gap + remoteH + gap + botRowH + padBottom);
+    }
+
+    /** 遥控器顶边：垂直居中，但不越过上行底边和下行顶边（各留 gap）；放不下时贴上行。 */
+    static float remoteTop(int h, float remoteH, int topRowBottom, int botRowTop, int gap) {
+        float top = (h - remoteH) / 2f;
+        top = Math.min(top, botRowTop - gap - remoteH);
+        return Math.max(top, topRowBottom + gap);
+    }
+
     /** 遥控器示意 52×104（原型 REMOTE_ILL），右 20dp、垂直居中。 */
     private void drawRemote(Canvas canvas, SessionUi.Remote r, int w, int h) {
-        float u = ui.dp(1);
-        float left = w - ui.dp(20) - 52 * u;
-        float top = (h - 104 * u) / 2f;
+        float u = density();
+        float left = w - ui.dp(20) - REMOTE_W_DP * u;
+        float top = topRow == null || botRow == null ? (h - REMOTE_H_DP * u) / 2f
+                : remoteTop(h, REMOTE_H_DP * u, topRow.getBottom(), botRow.getTop(), ui.dp(REMOTE_GAP_DP));
         remotePaint.setStyle(Paint.Style.STROKE);
         remotePaint.setStrokeWidth(2 * u);
         remotePaint.setColor(c.screenText2);

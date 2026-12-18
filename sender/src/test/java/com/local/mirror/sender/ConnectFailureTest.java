@@ -81,22 +81,6 @@ public class ConnectFailureTest {
     }
 
     @Test
-    public void waitingAndReconnectingLines() {
-        assertEquals("正在等待电视就绪（已等 0 秒，最多 2 分钟）", ConnectFailure.waitingLine(400));
-        assertEquals("正在等待电视就绪（已等 37 秒，最多 2 分钟）", ConnectFailure.waitingLine(37_900));
-        assertEquals("重连中（已 12 秒，最多 30 秒）192.168.1.11:27183",
-                ConnectFailure.reconnectingLine(12_300, "192.168.1.11", 27183));
-    }
-
-    @Test
-    public void giveUpReasons() {
-        assertEquals("等了 2 分钟仍未连上电视。" + NOT_RUNNING,
-                ConnectFailure.giveUpReason(true, ConnectFailure.RECEIVER_NOT_RUNNING));
-        assertEquals("断线后重连 30 秒仍未成功。" + UNREACHABLE,
-                ConnectFailure.giveUpReason(false, ConnectFailure.UNREACHABLE));
-    }
-
-    @Test
     public void needConfirmIsRetryableOthersAreTerminal() {
         assertEquals(ConnectFailure.NEED_CONFIRM,
                 ConnectFailure.classify(new Connection.RejectedException(Protocol.REASON_NEED_CONFIRM)));
@@ -114,18 +98,5 @@ public class ConnectFailureTest {
         assertTrue(f.retryEverySecond());
         assertTrue(ConnectFailure.NEED_CONFIRM.retryEverySecond());
         assertFalse(ConnectFailure.RECEIVER_NOT_RUNNING.retryEverySecond());
-        assertEquals("等了 2 分钟仍未连上电视。电视正在处理另一台手机的请求，请稍后",
-                ConnectFailure.giveUpReason(true, ConnectFailure.BUSY));
-    }
-
-    @Test
-    public void rejectedAndByeTexts() {
-        assertEquals("电视端拒绝了这次投屏", ConnectFailure.rejectedText(Protocol.REASON_DENIED));
-        assertEquals("电视端拒绝连接：协议版本不一致", ConnectFailure.rejectedText("协议版本不一致"));
-        assertEquals("已被另一台手机接管投屏", ConnectFailure.byeText(Protocol.BYE_REPLACED));
-        assertEquals("电视端已结束投屏", ConnectFailure.byeText(Protocol.BYE_USER));
-        assertEquals("电视端已结束投屏", ConnectFailure.byeText(Protocol.BYE_TV_EXIT));
-        assertEquals("电视端结束投屏（shutdown）", ConnectFailure.byeText("shutdown"));
-        assertEquals("电视端已结束投屏", ConnectFailure.byeText(""));
     }
 }

@@ -176,6 +176,13 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     private volatile boolean silentForNoPermission;
     /** A28 c：本次会话只试一次。 */
     private volatile boolean audioRetryTried;
+    /** A28 c：中途装上的采集对象（不是会话开始时就有的那个）。只在控制线程访问。 */
+    private boolean audioJoinedMidSession;
+    /**
+     * A28 c：中途接声音没成功（新建 / 装上 / 启动采集任一步失败，包括装上后到 onConnected 才启动失败）。
+     * 检视 M1：单独记，不再借 silentForNoPermission 推断，否则 attach 失败时会算成 UNAVAILABLE、常驻行消失。
+     */
+    private volatile boolean audioJoinFailed;
     /** 当前电视的等待 / 重连预算。 */
     private volatile RetryPolicy retry;
     private volatile ConnectFailure lastFailure;
@@ -272,7 +279,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         stopped = true;
         boolean user = Protocol.BYE_USER.equals(byeReason);
         RetryPolicy rp = retry;
-        if (user && current == null && rp != null && rp.firstConnection()) withdrawConfirmation(target, rp);
+        // O6 / P8：首次连接和断线重连（检视 m7：重连时电视被另一台手机接管也会弹确认）等确认时都撤回
+        if (user && current == null && rp != null) withdrawConfirmation(target, rp);
         closeQuietly(pendingSocket);
         Switch s = sw;
         if (s != null) {
@@ -436,11 +444,16 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             sws = new SessionStatus.Switching(s.to, waitPhase(s.lastFailure), s.retry.waitedMs(now),
                     s.retry.budgetMs(), s.lastFailure, old, s.oldGone && endedByTv);
         }
-        SessionStatus.Audio a = audio.available() ? SessionStatus.Audio.ON
-                : !silentForNoPermission ? SessionStatus.Audio.UNAVAILABLE
-                : audioRetryTried ? SessionStatus.Audio.JOIN_FAILED : SessionStatus.Audio.NO_PERMISSION;
+        SessionStatus.Audio a = audioStatus(audio.available(), audioJoinFailed, silentForNoPermission);
         return new SessionStatus(p, target, waited, budget, lastFailure, sws, mode, fit, resolution, a,
                 castingSinceWallMs, compatPlayback, endReason, targetFps());
+    }
+
+    /** A28 c 声音状态（检视 M1：中途接声音失败优先于「没有权限 / 不可用」）。 */
+    static SessionStatus.Audio audioStatus(boolean available, boolean joinFailed, boolean silentForNoPermission) {
+        if (available) return SessionStatus.Audio.ON;
+        if (joinFailed) return SessionStatus.Audio.JOIN_FAILED;
+        return silentForNoPermission ? SessionStatus.Audio.NO_PERMISSION : SessionStatus.Audio.UNAVAILABLE;
     }
 
     private void changed() {
@@ -540,8 +553,9 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
                     + rp.waitedMs(now) / 1000 + " 秒，第 " + (rp.attempts() + 1) + " 次）");
             c = Connection.open(sock, t.host, t.port, hello(hm, hf, rp), hm, resolution, audio.available(), acts, this);
         } catch (Connection.RejectedException e) {
-            if (rp.firstConnection() && Protocol.REASON_NEED_CONFIRM.equals(e.reason)
-                    && rp.sawConfirmationRequest()) sendConfirmationWithdrawal(t);
+            if (Protocol.REASON_NEED_CONFIRM.equals(e.reason) && rp.sawConfirmationRequest()) {
+                sendConfirmationWithdrawal(t);
+            }
             if (stopped || xSuperseded || xRetargeting || gen != linkGen) return;
             ConnectFailure f = ConnectFailure.classify(e);
             if (f != null) {
@@ -599,8 +613,9 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         if (s != null && !stopped) {
             if (connectFuture != null) connectFuture.cancel(false);
             linkGen++;
-            s.oldGoneReason = reason.kind == EndReason.Kind.RECONNECT_FAILED
-                    ? EndReason.switchFailedOldLost(target, s.to, reason.failure, reason.atMs) : reason;
+            // 检视 m6：存原始原因。用户点停止 / 取消时直接用它（X 重连失败 → p_end_recon_failed，IMPL-SPEC §6.6）；
+            // 只有候选自己也失败时才在 endSwitch 里按当时的候选合成「切换失败且旧电视已断」
+            s.oldGoneReason = reason;
             s.oldGone = true;
             Log.i(TAG, "切换中旧电视结束（" + reason + "），只剩 " + s.to);
             changed();
@@ -649,6 +664,11 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             if (!audio.attach(c::sendAudio)) {
                 Log.w(TAG, "启动声音采集失败，只投画面（已释放 AudioRecord）", audio.startError());
                 c.cc.setAudioOn(false);
+                if (audioJoinedMidSession) {
+                    // A28 c：中途装上、等到这次连上才启动的采集失败了 → 常驻「这次没能接上声音」（检视 M1）
+                    audioJoinFailed = true;
+                    notice(Notice.Kind.AUDIO_FAILED, Copy.P_AUDIO_JOIN_FAILED);
+                }
             }
         }
         // 电视端能力：按当前模式取 maxFps.<mode> / maxSize.<mode>，见 Caps
@@ -783,10 +803,11 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         AudioSlot.Capture cap = env.createAudio();
         if (cap == null || !audio.install(cap)) {
             if (cap != null) cap.stop();
+            audioJoinFailed = true;
             notice(Notice.Kind.AUDIO_FAILED, Copy.P_AUDIO_JOIN_FAILED);
             return;
         }
-        silentForNoPermission = false;
+        audioJoinedMidSession = true;
         Connection c = current;
         if (c != null) {
             // 给音频预留码率 → AUDIO_FORMAT → 接上采集（电视在第一块音频到达时才建 AudioTrack）
@@ -795,10 +816,13 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             if (!audio.attach(c::sendAudio)) {
                 Log.w(TAG, "中途启动声音采集失败", audio.startError());
                 c.cc.setAudioOn(false);
+                // 检视 M1：先记失败再发提示，status() 才会给 JOIN_FAILED 常驻行而不是 UNAVAILABLE
+                audioJoinFailed = true;
                 notice(Notice.Kind.AUDIO_FAILED, Copy.P_AUDIO_JOIN_FAILED);
                 return;
             }
         }
+        silentForNoPermission = false;
         // 没有连接（重连中 / 切换提交前）时由 onConnected 按现有逻辑补发
         notice(Notice.Kind.AUDIO_JOINED, Copy.P_AUDIO_JOINED);
     }
@@ -1039,15 +1063,26 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         if (sw != s) return;
         abandon(s);
         if (s.oldGone) {
-            EndReason r = s.oldGoneReason;
-            if (r == null) r = candidateReason;
-            shutdown(r, null);
+            shutdown(onlyCandidateFailedReason(s.oldGoneReason, target, s.to, candidateReason), null);
             return;
         }
         afterNoCommit(s);
         // 检视 m14：旧电视的预算恰好也用完了 → 会话已按「切换失败且旧电视已断」结束，不再提示「仍在投 X」
         if (ended) return;
         notice(noticeKind, noticeText);
+    }
+
+    /**
+     * 只剩候选、候选也失败时的结束原因：旧电视重连失败 → 「和 X 的连接断了，<这次的候选> 也没有接上」
+     * （按此刻的候选合成，改投过第三台时不会指向已放弃的那台，检视 m6）；旧电视那边结束的 → 用旧电视的原因。
+     */
+    static EndReason onlyCandidateFailedReason(EndReason oldGone, Target oldTv, Target candidate,
+            EndReason candidateReason) {
+        if (oldGone == null) return candidateReason;
+        if (oldGone.kind == EndReason.Kind.RECONNECT_FAILED) {
+            return EndReason.switchFailedOldLost(oldTv, candidate, oldGone.failure, oldGone.atMs);
+        }
+        return oldGone;
     }
 
     // ---------------- 结束 ----------------
@@ -1224,17 +1259,6 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             this.congested = congested;
             this.dropped = dropped;
         }
-    }
-
-    /** 开发者统计行（首页小字），没有连接时为空串。 */
-    String statsText() {
-        Connection c = current;
-        VideoSource v = video;
-        if (c == null || v == null) return "";
-        CongestionController.Snapshot s = c.cc.snapshot();
-        return String.format(Locale.ROOT, "%s %.0ffps 目标 %.1fMbps 实发 %.1fMbps\nRTT %dms 积压 %dms%s 丢帧 %d",
-                v.sizeText(), v.fps(), s.bitrate / 1e6, c.sendBps() / 1e6, c.bestRttMs(), s.netDelayMs,
-                s.congested ? "（拥塞）" : "", s.droppedVideo);
     }
 
     /** 单测用：控制线程 shutdown 后是否执行已排队的任务（检视 m1）。 */

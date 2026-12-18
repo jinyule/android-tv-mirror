@@ -45,6 +45,25 @@ final class Overlays {
                 cutout.getSafeInsetTop(), cutout.getSafeInsetRight(), cutout.getSafeInsetBottom()));
     }
 
+    /** 不含输入法的底部安全区（API 29 的旧 inset 把 IME 算进系统栏，改用 stable inset）。 */
+    @SuppressWarnings("deprecation")
+    private static int navBarBottom(WindowInsets in) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).bottom;
+        }
+        return in.getStableInsetBottom();
+    }
+
+    /**
+     * 底部面板滚动区的最大高度（像素）。86% 屏高的上限（IMPL-SPEC §3.1.11）只按无键盘时算：
+     * 扣掉拖把、固定留底和手势条，不扣输入法。输入法高度已经由父容器给的 {@code room} 扣过，
+     * 再扣一次会白白浪费约 14% 屏高（检视 M3）。
+     */
+    static int sheetContentMax(int screenHeight, int room, int chrome, int navBottom) {
+        int cap = Math.max(0, Math.round(screenHeight * 0.86f) - chrome - navBottom);
+        return Math.max(0, Math.min(room, cap));
+    }
+
     @SuppressWarnings("deprecation")
     static WindowInsets consumed(WindowInsets in) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return WindowInsets.CONSUMED;
@@ -115,13 +134,15 @@ final class Overlays {
         gp.bottomMargin = ui.dp(14);
         panel.addView(grab, gp);
 
+        // 不含输入法的底部系统栏高度（手势条 / 导航栏），由 inset 回调写入
+        int[] navBottom = new int[1];
         ScrollView scroll = new ScrollView(a) {
             @Override
             protected void onMeasure(int widthSpec, int heightSpec) {
-                int maxHeight = Math.round(getResources().getDisplayMetrics().heightPixels * 0.86f);
-                int maxContent = Math.max(0, maxHeight - ui.dp(28) - panel.getPaddingBottom());
                 int room = MeasureSpec.getSize(heightSpec);
-                super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(Math.min(room, maxContent), MeasureSpec.AT_MOST));
+                int max = sheetContentMax(getResources().getDisplayMetrics().heightPixels, room,
+                        ui.dp(28) + ui.dp(34), navBottom[0]);
+                super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(max, MeasureSpec.AT_MOST));
             }
         };
         scroll.setEdgeEffectColor(c.amber);
@@ -145,6 +166,7 @@ final class Overlays {
         panel.requestFocus();
         root.setOnApplyWindowInsetsListener((v, in) -> {
             Insets b = bars(in, true);
+            navBottom[0] = navBarBottom(in);
             root.setPadding(0, b.top, 0, 0);
             panel.setPadding(b.left, 0, b.right, ui.dp(34) + b.bottom);
             return consumed(in);
@@ -166,18 +188,52 @@ final class Overlays {
         return d;
     }
 
+    /** 面板正在走 180 ms 退出动画的标记（挂在 panel 的 tag 上）。 */
+    private static final Object DISMISSING = new Object();
+
+    /** 底部面板的 panel（root 的第一个子 View），取不到时为 null。 */
+    private static View sheetPanel(Dialog d) {
+        if (d == null || d.getWindow() == null) return null;
+        ViewGroup content = d.getWindow().findViewById(android.R.id.content);
+        if (content == null || content.getChildCount() == 0) return null;
+        View root = content.getChildAt(0);
+        if (!(root instanceof ViewGroup) || ((ViewGroup) root).getChildCount() == 0) return null;
+        return ((ViewGroup) root).getChildAt(0);
+    }
+
+    /** 面板已经开始退出动画（检视 m2：保存状态时跳过，重建后不要再弹出来）。 */
+    static boolean isDismissing(Dialog d) {
+        View panel = sheetPanel(d);
+        return panel != null && panel.getTag() == DISMISSING;
+    }
+
     static void dismissAnimated(Dialog d) {
         if (d == null || !d.isShowing()) return;
-        ViewGroup content = d.getWindow().findViewById(android.R.id.content);
-        if (!PhoneUi.animationsOn() || content == null || content.getChildCount() == 0) {
+        View panel = sheetPanel(d);
+        if (!PhoneUi.animationsOn() || panel == null) {
             d.dismiss();
             return;
         }
-        FrameLayout root = (FrameLayout) content.getChildAt(0);
-        View panel = root.getChildAt(0);
+        // 检视 m2：退出动画期间再点遮罩 / 按钮不重启动画
+        if (panel.getTag() == DISMISSING) return;
+        panel.setTag(DISMISSING);
         animateDim(d, 0, 180);
         panel.animate().translationY(panel.getHeight()).setDuration(180).setInterpolator(PhoneUi.EASE_IN)
                 .withEndAction(d::dismiss).start();
+    }
+
+    /** 立即关闭（Activity 销毁时）：先取消遮罩和面板上挂着的动画，再 dismiss（检视 m2）。 */
+    static void dismissNow(Dialog d) {
+        if (d == null) return;
+        Window w = d.getWindow();
+        if (w != null) {
+            View decor = w.getDecorView();
+            if (decor.getTag() instanceof ValueAnimator) ((ValueAnimator) decor.getTag()).cancel();
+            decor.setTag(null);
+        }
+        View panel = sheetPanel(d);
+        if (panel != null) panel.animate().cancel();
+        d.dismiss();
     }
 
     private static void animateDim(Dialog d, float to, int duration) {

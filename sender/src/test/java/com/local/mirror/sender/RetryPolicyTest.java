@@ -21,6 +21,25 @@ public class RetryPolicyTest {
         assertFalse(cancelling.sawConfirmationRequest());
     }
 
+    /** 检视 m7：连上后等确认状态清零，断线重连时再等确认、再取消仍能撤回一次。 */
+    @Test
+    public void confirmationStateResetsOnConnected() {
+        RetryPolicy p = new RetryPolicy(0);
+        assertFalse(p.sawConfirmationRequest());
+        p.onConnected(1000);
+        p.onLost(2000);
+        assertFalse("重连还没等确认，不发撤回", p.withdrawConfirmationRequest());
+        assertTrue(p.sawConfirmationRequest());
+
+        RetryPolicy q = new RetryPolicy(0);
+        assertFalse(q.sawConfirmationRequest());
+        assertTrue(q.withdrawConfirmationRequest());
+        q.onConnected(1000);
+        q.onLost(2000);
+        assertFalse(q.sawConfirmationRequest());
+        assertTrue("新一轮等确认时可再撤回", q.withdrawConfirmationRequest());
+    }
+
     /** 连接被拒：立即返回（约 10ms）。 */
     private static final long REFUSED_MS = 10;
     /** 不可达：连接超时 3 秒。 */

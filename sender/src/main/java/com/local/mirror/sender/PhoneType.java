@@ -20,7 +20,6 @@ final class PhoneType {
     static final Typeface SEMIBOLD = Typeface.create(Typeface.DEFAULT, 600, false);
     /** 数字（地址、计时、帧率）：窄体，配合 tnum 等宽数字。 */
     static final Typeface NUM = Typeface.create("sans-serif-condensed", Typeface.NORMAL);
-    static final Typeface NUM_MEDIUM = Typeface.create("sans-serif-condensed-medium", Typeface.NORMAL);
     static final Typeface MONO = Typeface.MONOSPACE;
 
     /** 一种文字样式：字号 sp、字体、字距 em、行高倍数（0 = 系统默认）。 */
@@ -41,6 +40,8 @@ final class PhoneType {
     static final Style BRAND = new Style(17, SEMIBOLD, 0.32f, 0);
     static final Style SCREEN_EYEBROW = new Style(12, SEMIBOLD, 0.14f, 0);
     static final Style SCREEN_META = new Style(12, REGULAR, 0, 0);
+    /** 银幕卡 / 切换卡右上计时里的数字（§2.3.1「数字 NUM 15」，用 Span 混排）。 */
+    static final Style META_NUM = new Style(15, NUM, 0, 0);
     static final Style SCREEN_NAME = new Style(24, SEMIBOLD, 0.02f, 1.25f);
     static final Style SCREEN_SUB = new Style(13.5f, REGULAR, 0, 0);
     static final Style SCREEN_ADDR = new Style(15, NUM, 0, 0);
@@ -89,7 +90,7 @@ final class PhoneType {
         tv.setLetterSpacing(s.letterEm);
         tv.setIncludeFontPadding(true);
         if (s.lineMult > 0) tv.setLineSpacing(0, s.lineMult);
-        if (s.face == NUM || s.face == NUM_MEDIUM) tv.setFontFeatureSettings("tnum");
+        if (s.face == NUM) tv.setFontFeatureSettings("tnum");
     }
 
     /** 单行、超长省略。 */

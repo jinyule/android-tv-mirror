@@ -811,7 +811,7 @@ final class SessionUi {
                 return new Ask(Copy.f(Copy.P_ASK_BACK_TITLE, y),
                         Copy.f(Copy.P_ASK_BACK_BODY, Copy.q(sw.to), Copy.q(to)), Copy.P_ASK_OK_SWITCH);
             }
-            return new Ask(Copy.f(Copy.P_ASK_RESWITCH_TITLE, y), Copy.f(Copy.P_ASK_BACK_BODY, Copy.q(sw.to),
+            return new Ask(Copy.f(Copy.P_ASK_RESWITCH_TITLE, y), Copy.f(Copy.P_ASK_RESWITCH_LOST_BODY, Copy.q(sw.to),
                     Copy.q(to)), Copy.P_ASK_OK_SWITCH);
         }
         if (sw != null) {
@@ -932,7 +932,12 @@ final class SessionUi {
             String y = Copy.q(sw.to);
             boolean only = st.onlyCandidateLeft();
             String text;
-            if (only) {
+            String title = Copy.f(Copy.N_SWITCH_TITLE, y);
+            if (st.reconnectingGoneOld()) {
+                // 检视 m6：只剩候选时选回了已断开的 X，不写「正在切换到 X」「X 已断开，正在等 X」
+                title = Copy.f(Copy.N_SWITCH_BACK_TITLE, y);
+                text = Copy.f(Copy.N_SWITCH_BODY_BACK, x);
+            } else if (only) {
                 text = Copy.f(Copy.N_SWITCH_BODY_LOST, x, y);
             } else if (sw.old == SessionStatus.Old.RECONNECTING) {
                 text = Copy.f(Copy.N_SWITCH_BODY_RECON, x);
@@ -943,7 +948,7 @@ final class SessionUi {
             acts.add(NotifAction.STOP);
             // 检视 PH-m1：还在投 X 时胶囊继续显示计时（A20.5），只剩 Y 时才用「切换中」
             boolean timer = !only && st.castingSinceWallMs > 0;
-            return new Notif(Copy.f(Copy.N_SWITCH_TITLE, y), text, timer ? null : Copy.N_CAP_SWITCH,
+            return new Notif(title, text, timer ? null : Copy.N_CAP_SWITCH,
                     timer ? st.castingSinceWallMs : 0, acts, null, true);
         }
         switch (st.phase) {

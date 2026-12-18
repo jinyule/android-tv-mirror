@@ -338,6 +338,25 @@ final class VideoPipeline implements Runnable, VideoSource {
         return new int[] {ew, eh};
     }
 
+    /** 上次成功绑定到采集源的输入面和几何（检视 m1）。bind 抛异常时不记，下次重试照常再绑。 */
+    static final class SourceBinding {
+        private Object surface;
+        private int width;
+        private int height;
+        private int dpi;
+
+        boolean changed(Object s, int w, int h, int d) {
+            return surface == null || surface != s || width != w || height != h || dpi != d;
+        }
+
+        void set(Object s, int w, int h, int d) {
+            surface = s;
+            width = w;
+            height = h;
+            dpi = d;
+        }
+    }
+
     // ---------------- 编码线程 ----------------
 
     @Override
@@ -346,6 +365,7 @@ final class VideoPipeline implements Runnable, VideoSource {
         int failures = 0;
         int builtW = 0, builtH = 0;
         int dpi = context.getResources().getConfiguration().densityDpi;
+        SourceBinding binding = new SourceBinding();
         while (!stopped) {
             MediaCodec codec = null;
             Surface surface = null;
@@ -396,7 +416,12 @@ final class VideoPipeline implements Runnable, VideoSource {
                 emitFormat(new KeyValues().put("codec", Protocol.CODEC_AVC).put("width", size[0])
                         .put("height", size[1]).put("fps", fpsNow).put("bitrate", br).put("rotation", rotationDeg));
                 pacer.setOutput(surface, size[0], size[1], fpsNow, lay.texCrop, vdW, vdH);
-                source.bind(pacer.inputSurface(), vdW, vdH, dpi);
+                // WP-V §9：编码器重建沿用 FramePacer 的输入面，只有首次或输出几何变化才重绑（检视 m1）
+                Surface in = pacer.inputSurface();
+                if (binding.changed(in, vdW, vdH, dpi)) {
+                    source.bind(in, vdW, vdH, dpi);
+                    binding.set(in, vdW, vdH, dpi);
+                }
                 Log.i(TAG, "编码器启动 " + size[0] + "x" + size[1] + "@" + fpsNow + " 码率 " + br + " 源 " + sw + "x" + sh
                         + " 裁黑边 " + BlackBarDetector.text(crop) + " 填充 " + fitNow + " 纹理区域 "
                         + BlackBarDetector.text(lay.texCrop) + " VirtualDisplay " + vdW + "x" + vdH);
