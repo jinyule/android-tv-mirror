@@ -18,6 +18,7 @@ final class AudioSlot {
     private Capture capture;
     private boolean started;
     private RuntimeException startError;
+    private boolean released;
 
     AudioSlot(Capture capture) {
         this.capture = capture;
@@ -48,6 +49,18 @@ final class AudioSlot {
         }
     }
 
+    /**
+     * A28 c：会话开始时没有采集对象（没有录音权限），中途授权后装上新建的采集对象。已经有采集对象、
+     * 或已经释放（会话结束）时不替换，返回 false，调用方负责释放传入的对象。
+     */
+    boolean install(Capture c) {
+        if (c == null || capture != null || released) return false;
+        capture = c;
+        started = false;
+        startError = null;
+        return true;
+    }
+
     /** attach() 返回 false 时的原因（调用方记日志）。 */
     RuntimeException startError() {
         return startError;
@@ -61,6 +74,7 @@ final class AudioSlot {
 
     /** 会话结束：无论启动过没有都释放（从未连上、等待中点停止也要释放），只释放一次。 */
     void release() {
+        released = true;
         Capture c = capture;
         capture = null;
         if (c != null) {

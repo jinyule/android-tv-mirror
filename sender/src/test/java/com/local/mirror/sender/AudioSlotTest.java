@@ -80,4 +80,21 @@ public class AudioSlotTest {
         slot.detach();
         slot.release();
     }
+
+    @Test
+    public void installMidSession() {
+        // A28 c：开始时没有权限（没有采集对象），中途装上新建的采集对象
+        AudioSlot slot = new AudioSlot(null);
+        FakeCapture f = new FakeCapture();
+        assertTrue(slot.install(f));
+        assertTrue(slot.available());
+        assertTrue(slot.attach(SINK));
+        assertEquals(1, f.starts);
+        FakeCapture g = new FakeCapture();
+        assertFalse("已经有采集对象时不替换", slot.install(g));
+        slot.release();
+        assertEquals(1, f.stops);
+        assertFalse("会话结束后不能再装（否则没人释放）", slot.install(new FakeCapture()));
+        assertFalse(slot.install(null));
+    }
 }

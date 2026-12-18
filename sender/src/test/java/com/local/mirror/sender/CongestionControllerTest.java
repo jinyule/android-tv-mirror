@@ -291,4 +291,24 @@ public class CongestionControllerTest {
         assertTrue(cc.shouldSendAudio(0, 500_000));
         assertFalse(cc.shouldSendAudio(0, 1_200_000));
     }
+
+    /** A28 c / A20.4 硬约束 3：中途打开声音时给音频预留码率，超过新上限的码率立即降下来。 */
+    @Test
+    public void setAudioOnReservesAudioBitrate() {
+        Recorder r = new Recorder();
+        // 总上限 10Mbps，low_latency 默认 12Mbps → 无声音时视频上限 10Mbps
+        CongestionController cc = new CongestionController(r, Protocol.MODE_LOW_LATENCY, 10_000_000, 12_000_000,
+                16_000_000, false, 0, 0);
+        assertEquals(10_000_000, cc.bitrate());
+        cc.setAudioOn(true);
+        assertTrue(cc.audioOn());
+        assertEquals(10_000_000 - CongestionController.AUDIO_BPS, cc.bitrate());
+        assertEquals(10_000_000 - CongestionController.AUDIO_BPS, r.bitrate);
+        int calls = r.history.size();
+        cc.setAudioOn(true);
+        assertEquals("重复设置不再下发", calls, r.history.size());
+        cc.setAudioOn(false);
+        assertEquals("关掉声音不主动上调", 10_000_000 - CongestionController.AUDIO_BPS, cc.bitrate());
+        assertEquals(10_000_000, cc.modeMaxBps());
+    }
 }

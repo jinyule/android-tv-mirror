@@ -107,7 +107,9 @@ final class CongestionController {
     private long capBps;
     private int lowLatencyDefaultBps;
     private int qualityDefaultBps;
-    private final boolean audioOn;
+    private boolean audioOn;
+    /** HELLO_ACK / CAPS 的总码率上限（<=0 未给出），setAudioOn 时重算视频上限用。 */
+    private long maxBitrate;
     private int bitrate;
 
     private long sentBytes;
@@ -187,6 +189,7 @@ final class CongestionController {
         this.lowLatencyDefaultBps = lowLatencyDefaultBps;
         this.qualityDefaultBps = qualityDefaultBps;
         this.audioOn = audioOn;
+        this.maxBitrate = maxBitrate;
         this.capBps = videoCap(maxBitrate, audioOn);
         this.sentBytes = initialSentBytes;
         this.ackedBytes = 0;
@@ -219,6 +222,7 @@ final class CongestionController {
      * （拥塞中或积压未消退时不往上调）。
      */
     synchronized void setCaps(long maxBitrate, int lowLatencyDefaultBps, int qualityDefaultBps, long nowUs) {
+        this.maxBitrate = maxBitrate;
         this.capBps = videoCap(maxBitrate, audioOn);
         this.lowLatencyDefaultBps = lowLatencyDefaultBps;
         this.qualityDefaultBps = qualityDefaultBps;
@@ -229,6 +233,22 @@ final class CongestionController {
         lastIncreaseUs = nowUs;
         provisionalRestoreBps = 0;
         fastRecoverBps = 0;
+    }
+
+    /**
+     * 声音开关变化（A28 c 中途接上声音、A20 切换提交时按当前状态对齐）：给音频预留 / 释放 {@link #AUDIO_BPS}。
+     * 打开时当前码率超过新的视频上限就立即降到上限；关闭时不主动上调（按正常回升走）。
+     */
+    synchronized void setAudioOn(boolean on) {
+        if (on == audioOn) return;
+        audioOn = on;
+        capBps = videoCap(maxBitrate, on);
+        int max = modeMaxBps();
+        if (bitrate > max) setBitrate(max);
+    }
+
+    synchronized boolean audioOn() {
+        return audioOn;
     }
 
     synchronized String mode() {
