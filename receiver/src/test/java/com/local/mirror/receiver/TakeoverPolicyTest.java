@@ -182,4 +182,235 @@ public class TakeoverPolicyTest {
         p.refund("B", "1.1.1.2", 4 * S);
         assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("B", "手机B", "1.1.1.2", "A", 61 * S));
     }
+
+    // ---------------- UI 重设计第 1 轮：A6 / A15 / A26 / §1.3 ----------------
+
+    private static TakeoverPolicy.Request req(String id, String ip, long waitMs, long waitLeftMs) {
+        return new TakeoverPolicy.Request(id, "手机" + id, ip, waitMs, waitLeftMs);
+    }
+
+    private static TakeoverPolicy.Request req(String id, String ip) {
+        return req(id, ip, -1, -1);
+    }
+
+    /** A6：没带 waitMs（老手机）时，起点是本请求周期里第一次看到它的时刻——busy 的请求也算。 */
+    @Test
+    public void promptStartCountsBusyRequestsForOldPhones() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(req("B", "1.1.1.2"), "A", 0);
+        assertEquals(Protocol.REASON_BUSY, p.decide(req("C", "1.1.1.3"), "A", 2 * S).reason);
+        assertEquals(Protocol.REASON_BUSY, p.decide(req("C", "1.1.1.3"), "A", 3 * S).reason);
+        // B 停止请求，提示 5 秒后消失；C 下一次请求弹自己的提示，起点是它第一次（busy）请求的 2 秒
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(req("C", "1.1.1.3"), "A", 6 * S).reason);
+        TakeoverPolicy.Prompt pr = p.prompt(6 * S);
+        assertTrue(pr.visible);
+        assertEquals("手机C", pr.name);
+        assertEquals(2 * S, pr.startUs);
+        assertEquals("电视上开始显示的时刻（A7 的 8 秒从这里算）", 6 * S, pr.shownAtUs);
+        assertEquals("老手机不知道截止时刻", -1, pr.deadlineUs);
+    }
+
+    /** A6：带 waitMs 时用手机算的起点；差 ≥1 秒才修正（避免数字来回跳）。 */
+    @Test
+    public void promptStartFollowsPhoneWaitMs() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(req("B", "1.1.1.2", 14000, 100000), "A", 20 * S);
+        assertEquals(6 * S, p.prompt(20 * S).startUs);
+        // 一秒后手机说已等 15.5 秒（与已显示差 0.5 秒）：不修正
+        p.decide(req("B", "1.1.1.2", 15500, 98500), "A", 21 * S);
+        assertEquals(6 * S, p.prompt(21 * S).startUs);
+        // 说已等 17 秒（差 2 秒）：修正
+        p.decide(req("B", "1.1.1.2", 17000, 97000), "A", 22 * S);
+        assertEquals(5 * S, p.prompt(22 * S).startUs);
+        assertEquals("截止取最新一次", 22 * S + 97 * S, p.prompt(22 * S).deadlineUs);
+    }
+
+    /** A6：到了手机预算截止 + 1.5 秒就立即收起，不用再等 5 秒。 */
+    @Test
+    public void promptHidesAtDeadlinePlusGrace() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(req("B", "1.1.1.2", 0, 3000), "A", 0);
+        assertTrue(p.promptVisible(4 * S));
+        assertTrue(p.promptVisible(4500000L));
+        assertFalse(p.promptVisible(4500001L));
+    }
+
+    /** A6：超范围的 waitMs / waitLeftMs 被钳住，负数当作没带。 */
+    @Test
+    public void waitFieldsClamped() {
+        TakeoverPolicy.Request r = req("B", "1.1.1.2", 99999999L, 99999999L);
+        assertEquals(Protocol.MAX_WAIT_MS, r.waitMs);
+        assertEquals(Protocol.MAX_WAIT_LEFT_MS, r.waitLeftMs);
+        TakeoverPolicy.Request old = req("B", "1.1.1.2", -5, -1);
+        assertEquals(-1, old.waitMs);
+        assertEquals(-1, old.waitLeftMs);
+    }
+
+    /** A6 / n8：waitLeftMs ≤ 1000 的请求照常回 need_confirm 但不弹提示；已显示的立即收起并结束请求周期。 */
+    @Test
+    public void almostOverBudgetDoesNotPromptAndEndsCycle() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(req("B", "1.1.1.2", 119500, 500), "A", 0).reason);
+        assertFalse("不弹提示", p.promptVisible(0));
+
+        TakeoverPolicy q = new TakeoverPolicy();
+        q.decide(req("B", "1.1.1.2", 100000, 20000), "A", 0);
+        assertEquals(Protocol.REASON_BUSY, q.decide(req("C", "1.1.1.3"), "A", 1 * S).reason);
+        assertEquals(Protocol.REASON_NEED_CONFIRM, q.decide(req("B", "1.1.1.2", 119000, 1000), "A", 2 * S).reason);
+        assertFalse("已显示的立即收起", q.promptVisible(2 * S));
+        assertEquals("周期结束、promptKey 清掉：排队的手机下一次请求就弹自己的提示",
+                Protocol.REASON_NEED_CONFIRM, q.decide(req("C", "1.1.1.3"), "A", 3 * S).reason);
+        assertEquals("手机C", q.prompt(3 * S).name);
+    }
+
+    /** A26：每一个 denied 都带 denyScope + retryAfterMs（按返回拒绝 = busy + 60 秒窗口的剩余）。 */
+    @Test
+    public void deniedCarriesScopeAndRemaining() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(req("B", "1.1.1.2"), "A", 0);
+        assertTrue(p.deny(1 * S));
+        TakeoverPolicy.Decision d = p.decide(req("B", "1.1.1.2"), "A", 41 * S);
+        assertTrue(d.denied());
+        assertEquals(Protocol.DENY_SCOPE_BUSY, d.denyScope);
+        assertEquals(20000, d.retryAfterMs);
+        assertEquals("id:B", d.key);
+        assertNull("接受和 need_confirm 不带 scope", p.decide(req("C", "1.1.1.3"), "A", 42 * S).denyScope);
+        assertEquals(60000, TakeoverPolicy.clampRetryAfter(90000));
+        assertEquals(0, TakeoverPolicy.clampRetryAfter(-5));
+    }
+
+    /** A15 对象 1：正在显示提示的手机；电视空闲时也拒绝（idle、0），送达一次即清，之后空闲时直接接受。 */
+    @Test
+    public void tvExitDeniesPromptedPhoneEvenWhenIdleUntilDelivered() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(req("B", "1.1.1.2"), "A", 0);
+        assertEquals(1, p.onTvExit(1 * S).size());
+        assertFalse("提示收起", p.promptVisible(1 * S));
+        TakeoverPolicy.Decision d = p.decide(req("B", "1.1.1.2"), null, 2 * S);
+        assertTrue("电视空闲也拒绝", d.denied());
+        assertEquals(Protocol.DENY_SCOPE_IDLE, d.denyScope);
+        assertEquals(0, d.retryAfterMs);
+        // 没送达（写出失败）：标记还在，下一次仍拒
+        assertTrue(p.decide(req("B", "1.1.1.2"), null, 3 * S).denied());
+        p.onDenyDelivered(d.key);
+        assertFalse(p.hasExitDenied("B", "1.1.1.2"));
+        assertNull("送达后电视空闲时直接接受", p.decide(req("B", "1.1.1.2"), null, 4 * S).reason);
+    }
+
+    /** A15：电视又在投别的手机时，离开拒绝回 busy + 60 秒拒绝的剩余。 */
+    @Test
+    public void tvExitDenialWhileBusyCarriesRemaining() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(req("B", "1.1.1.2"), "A", 0);
+        p.onTvExit(1 * S);
+        TakeoverPolicy.Decision d = p.decide(req("B", "1.1.1.2"), "C", 11 * S);
+        assertTrue(d.denied());
+        assertEquals(Protocol.DENY_SCOPE_BUSY, d.denyScope);
+        assertEquals(50000, d.retryAfterMs);
+        p.onDenyDelivered(d.key);
+        // 标记清了，60 秒拒绝窗口仍在：电视在投别的手机时继续 busy 拒绝，空闲时接受
+        assertEquals(Protocol.DENY_SCOPE_BUSY, p.decide(req("B", "1.1.1.2"), "C", 12 * S).denyScope);
+        assertNull(p.decide(req("B", "1.1.1.2"), null, 13 * S).reason);
+    }
+
+    /** A15 对象 2：最近 5 秒内收到 busy 的手机（排队中）；5 秒前的不算。 */
+    @Test
+    public void tvExitDeniesRecentlyBusyPhones() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(req("B", "1.1.1.2"), "A", 0);
+        assertEquals(Protocol.REASON_BUSY, p.decide(req("C", "1.1.1.3"), "A", 1 * S).reason);
+        assertEquals(Protocol.REASON_BUSY, p.decide(req("D", "1.1.1.4"), "A", 3 * S).reason);
+        p.decide(req("B", "1.1.1.2"), "A", 6 * S);
+        java.util.Set<String> keys = p.onTvExit(7 * S);
+        assertTrue(keys.contains("id:B"));
+        assertTrue("3 秒时 busy 的 D 在 5 秒内", keys.contains("id:D"));
+        assertFalse("1 秒时 busy 的 C 已超过 5 秒", keys.contains("id:C"));
+        assertTrue(p.decide(req("D", "1.1.1.4"), null, 8 * S).denied());
+        assertNull(p.decide(req("C", "1.1.1.3"), null, 8 * S).reason);
+    }
+
+    /** A15 对象 3：已批准还没连上（approvedUntil）和正在接管（consumedUntil）的手机：批准作废，记为拒绝。 */
+    @Test
+    public void tvExitRevokesApprovals() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(req("B", "1.1.1.2"), "A", 0);
+        assertTrue(p.approve(1 * S));
+        p.decide(req("C", "1.1.1.3"), "A", 2 * S);
+        assertTrue(p.approve(2 * S));
+        assertNull("C 被接受（消费了批准，正在接管）", p.decide(req("C", "1.1.1.3"), "A", 3 * S).reason);
+        java.util.Set<String> keys = p.onTvExit(4 * S);
+        assertTrue(keys.contains("id:B"));
+        assertTrue(keys.contains("id:C"));
+        assertTrue(p.decide(req("B", "1.1.1.2"), null, 5 * S).denied());
+        // 接管失败退还批准也不能复活
+        p.refund("C", "1.1.1.3", 5 * S);
+        assertTrue(p.decide(req("C", "1.1.1.3"), "X", 6 * S).denied());
+    }
+
+    /** A15 上限：送达不了时，带 waitLeftMs 的按「最近一次 waitLeftMs + 2 秒」，老手机 120 秒。 */
+    @Test
+    public void tvExitMarkCaps() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(req("B", "1.1.1.2", 30000, 20000), "A", 0);
+        p.onTvExit(1 * S);
+        assertTrue(p.decide(req("B", "1.1.1.2"), null, 22 * S).denied());
+        assertNull("20 + 2 秒后标记过期", p.decide(req("B", "1.1.1.2"), null, 23 * S + 1).reason);
+
+        TakeoverPolicy old = new TakeoverPolicy();
+        old.decide(req("B", "1.1.1.2"), "A", 0);
+        old.onTvExit(1 * S);
+        assertTrue(old.decide(req("B", "1.1.1.2"), null, 120 * S).denied());
+        assertNull(old.decide(req("B", "1.1.1.2"), null, 121 * S + 1).reason);
+    }
+
+    /** A15：按返回拒绝 / 按确认允许不触发离开拒绝；没有等待中的手机时 onTvExit 什么都不记。 */
+    @Test
+    public void tvExitWithNobodyWaitingDoesNothing() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        assertTrue(p.onTvExit(0).isEmpty());
+        p.decide(req("B", "1.1.1.2"), "A", 0);
+        assertTrue("提示已消失（5 秒没再请求）的不算", p.onTvExit(10 * S).isEmpty());
+        assertNull(p.decide(req("B", "1.1.1.2"), null, 11 * S).reason);
+    }
+
+    /** §1.3：用户按过确认的提示清掉该来源 IP 的限频——NAT 后面的另一台手机立即能弹自己的提示。 */
+    @Test
+    public void handledPromptClearsIpLimit() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(req("B", "10.0.0.2"), "A", 0);
+        assertTrue(p.approve(1 * S));
+        assertNull(p.decide(req("B", "10.0.0.2"), "A", 2 * S).reason);
+        // 现在 B 在投；同一 NAT 后面的 A 想抢回来
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(req("A", "10.0.0.2"), "B", 5 * S).reason);
+        assertTrue(p.promptVisible(5 * S));
+        assertEquals("手机A", p.promptName());
+        // 按返回拒绝同理
+        assertTrue(p.deny(6 * S));
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(req("E", "10.0.0.2"), "B", 7 * S).reason);
+    }
+
+    /** §1.3：没人处理、超时消失的提示照旧限频 30 秒（防不停换 id 刷屏）。 */
+    @Test
+    public void unhandledPromptKeepsIpLimit() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(req("B", "10.0.0.2"), "A", 0);
+        assertFalse(p.promptVisible(6 * S));
+        assertEquals(Protocol.REASON_BUSY, p.decide(req("X", "10.0.0.2"), "A", 6 * S).reason);
+        assertFalse(p.promptVisible(6 * S));
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(req("X", "10.0.0.2"), "A", 31 * S).reason);
+    }
+
+    /** A7：同一台手机的新一轮请求（上一轮已消失）是新的提示周期，界面重新从居中开始。 */
+    @Test
+    public void newRoundIsNewCycle() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(req("B", "1.1.1.2"), "A", 0);
+        int c1 = p.prompt(0).cycle;
+        p.decide(req("B", "1.1.1.2"), "A", 2 * S);
+        assertEquals("同一轮里重试不换周期", c1, p.prompt(2 * S).cycle);
+        p.decide(req("B", "1.1.1.2"), "A", 20 * S);
+        assertNotEquals(c1, p.prompt(20 * S).cycle);
+        assertEquals(20 * S, p.prompt(20 * S).shownAtUs);
+        assertEquals("新一轮从头算", 20 * S, p.prompt(20 * S).startUs);
+    }
 }

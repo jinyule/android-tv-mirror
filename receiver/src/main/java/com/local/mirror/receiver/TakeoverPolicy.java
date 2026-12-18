@@ -1,21 +1,32 @@
 package com.local.mirror.receiver;
 
 import com.local.mirror.proto.Protocol;
+import com.local.mirror.proto.ProtocolFields;
 
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * 换手机要在电视上确认（DESIGN 第 4 节，用户决定 2026-12-17）。纯逻辑，时间由调用方传入（微秒）。
- * - 电视空闲，或新连接的 id 和当前会话相同：直接接受；
+ * 换手机要在电视上确认（DESIGN 第 4 节，用户决定 2026-12-17；BEHAVIOR-SPEC A5 / A6 / A7 / A15 / A26）。
+ * 纯逻辑，时间由调用方传入（微秒）。
+ * - 电视空闲，或新连接的 id 和当前会话相同：直接接受（A15 的「空闲时也拒绝」标记例外，见下）；
  * - 电视正在投另一台手机（id 不同或缺失）：60 秒内被批准过的接受；60 秒内被拒绝过的回 denied；
  *   否则回 need_confirm，并在电视上提示（最后一次请求 5 秒后自动消失）；
  * - 缺 id 的设备（如 testsender）一律按"不同设备"处理；它的批准/拒绝按来源 IP 记。
  * - 提示显示期间只认第一个请求者，别的设备再来回 busy，不换提示；设备名去掉控制字符、截到 30 字。
  *   同一来源 IP 30 秒内只能为一个设备弹提示（防止局域网里的设备不停换 id 刷屏），被限频的请求也回 busy。
- *   need_confirm 只回给电视上正显示着它的提示的那台设备（Fable 第三次复检 R2），手机据此决定是"请在电视上确认"
- *   还是"电视正在处理另一台手机的请求"；busy 的手机继续重试，提示结束后它的下一次请求弹自己的提示。
+ *   need_confirm 只回给电视上正显示着它的提示的那台设备（Fable 第三次复检 R2）。
+ * - A6：提示上显示「已请求 m:ss」。起点优先用手机 HELLO 带的 waitMs（每次请求重算，差 ≥1 秒才修正），
+ *   没带就用本请求周期里第一次看到这个 key 的时刻（busy 的请求也算）；有 waitLeftMs 时到截止 + 1.5 秒立即收起；
+ *   waitLeftMs ≤ 1 秒（手机预算将尽）：照常回 need_confirm，但不弹提示，已显示的立即收起并结束请求周期。
+ * - A15：主页键离开（{@link #onTvExit}）时，正在提示的、最近 5 秒收到 busy 的、已批准还没连上的手机都记为拒绝：
+ *   照常记 60 秒拒绝，另记「空闲时也拒绝」标记，给这个 key 送达一次 denied（{@link #onDenyDelivered}）后清除，
+ *   送达不了时的上限为它最近一次的 waitLeftMs + 2 秒（老手机 120 秒）。
+ * - A26：每一个 denied 都带 denyScope（idle / busy）和 retryAfterMs（本次拒绝所依据窗口的剩余，[0, 60000]）。
+ *   用户在提示上按过确认或返回时清掉该来源 IP 的限频（§1.3：NAT 后面多台手机共用一个来源 IP，不能误伤）。
  * - id 不是认证（DESIGN 第 4 节）：明文传输，知道它的设备可以冒用。
  */
 final class TakeoverPolicy {
@@ -26,60 +37,232 @@ final class TakeoverPolicy {
     static final long IP_PROMPT_INTERVAL_US = 30000000L;
     /** 提示里设备名的最大字数（超出加"…"）。 */
     static final int MAX_NAME_CHARS = 30;
+    /** A6：到了手机给的截止时刻后再留多久才收起提示。 */
+    static final long DEADLINE_GRACE_US = 1500000L;
+    /** A6：手机算的起点和已显示的差这么多才修正（避免数字来回跳）。 */
+    static final long START_CORRECT_US = 1000000L;
+    /** A15：「空闲时也拒绝」标记送达不了时，在最近一次 waitLeftMs 之外再留多久。 */
+    static final long EXIT_DENY_EXTRA_MS = 2000L;
+    /** A15：老手机（没带 waitLeftMs）的标记上限。 */
+    static final long EXIT_DENY_OLD_PHONE_US = 120000000L;
+
+    /** 一次连接请求（HELLO 里和判定有关的字段）。waitMs / waitLeftMs 为 -1 表示没带。 */
+    static final class Request {
+        final String id;
+        final String name;
+        final String remoteIp;
+        final long waitMs;
+        final long waitLeftMs;
+
+        Request(String id, String name, String remoteIp, long waitMs, long waitLeftMs) {
+            this.id = id == null ? "" : id;
+            this.name = name;
+            this.remoteIp = remoteIp == null ? "" : remoteIp;
+            this.waitMs = waitMs < 0 ? -1 : Math.min(waitMs, Protocol.MAX_WAIT_MS);
+            this.waitLeftMs = waitLeftMs < 0 ? -1 : Math.min(waitLeftMs, Protocol.MAX_WAIT_LEFT_MS);
+        }
+    }
+
+    /** 判定结果。{@link #reason} 为 null 表示接受；denied 时带 {@link #denyScope} 和 {@link #retryAfterMs}。 */
+    static final class Decision {
+        final String reason;
+        /** 设备 key（拒绝送达后用它回调 {@link #onDenyDelivered}）。 */
+        final String key;
+        final String denyScope;
+        final long retryAfterMs;
+
+        private Decision(String reason, String key, String denyScope, long retryAfterMs) {
+            this.reason = reason;
+            this.key = key;
+            this.denyScope = denyScope;
+            this.retryAfterMs = retryAfterMs;
+        }
+
+        boolean accepted() {
+            return reason == null;
+        }
+
+        boolean denied() {
+            return Protocol.REASON_DENIED.equals(reason);
+        }
+
+        @Override
+        public String toString() {
+            if (reason == null) return "接受";
+            if (denyScope == null) return reason;
+            return reason + "（" + denyScope + "，" + retryAfterMs + "ms 后可再请求）";
+        }
+    }
+
+    /** 提示的界面快照（A6 / A7）。 */
+    static final class Prompt {
+        static final Prompt NONE = new Prompt(false, "", 0, -1, 0, 0);
+        final boolean visible;
+        final String name;
+        /** 「已请求」的起点（本地单调时钟，微秒）。 */
+        final long startUs;
+        /** 手机预算的截止时刻；-1 表示不知道（老手机）。 */
+        final long deadlineUs;
+        /** 电视上开始显示这个提示的时刻（A7 的 8 秒从这里算）。 */
+        final long shownAtUs;
+        /** 第几个提示（每个新的请求周期加一，界面据此从居中重新开始）。 */
+        final int cycle;
+
+        Prompt(boolean visible, String name, long startUs, long deadlineUs, long shownAtUs, int cycle) {
+            this.visible = visible;
+            this.name = name;
+            this.startUs = startUs;
+            this.deadlineUs = deadlineUs;
+            this.shownAtUs = shownAtUs;
+            this.cycle = cycle;
+        }
+    }
+
+    /** 一台手机在当前请求周期里的请求记录（A6 本地计时、A15 busy 对象）。 */
+    private static final class Seen {
+        long firstUs;
+        long lastUs;
+        long lastBusyUs = -1;
+        long waitLeftMs = -1;
+    }
 
     private final Map<String, Long> approvedUntil = new HashMap<String, Long>();
     private final Map<String, Long> deniedUntil = new HashMap<String, Long>();
     /** 已被 decide 消费、但会话还没真正接管的批准（HELLO_ACK 没发出去时 {@link #refund} 退还）。 */
     private final Map<String, Long> consumedUntil = new HashMap<String, Long>();
+    /** A15：「空闲时也拒绝」标记及其上限。 */
+    private final Map<String, Long> exitDenied = new HashMap<String, Long>();
+    private final Map<String, Seen> seen = new HashMap<String, Seen>();
     /** 每个来源 IP 最近一次弹提示：设备 key 和时刻。 */
     private final Map<String, String> ipPromptKey = new HashMap<String, String>();
     private final Map<String, Long> ipPromptAt = new HashMap<String, Long>();
     private String promptKey;
     private String promptName = "";
+    /** 提示所属设备的来源 IP（用户处理过提示时清掉它的限频，§1.3）。 */
+    private String promptIp;
     private long promptLastRequestUs;
+    private long promptStartUs;
+    private long promptDeadlineUs = -1;
+    private long promptShownAtUs;
+    private int promptCycle;
+
+    /** 兼容旧调用（不带 waitMs / waitLeftMs）：只返回 reason。 */
+    synchronized String decide(String id, String name, String remoteIp, String currentId, long nowUs) {
+        return decide(new Request(id, name, remoteIp, -1, -1), currentId, nowUs).reason;
+    }
 
     /**
      * 判定一个新连接。
      *
-     * @param id        新连接 HELLO 里的 id（可为空串）
-     * @param remoteIp  来源 IP（缺 id 时用来区分设备）
      * @param currentId 当前会话的 id；null 表示电视空闲
-     * @return null = 接受；否则是 HELLO_ACK 的 reason（{@link Protocol#REASON_NEED_CONFIRM} /
-     *         {@link Protocol#REASON_BUSY} / {@link Protocol#REASON_DENIED}）
      */
-    synchronized String decide(String id, String name, String remoteIp, String currentId, long nowUs) {
+    synchronized Decision decide(Request r, String currentId, long nowUs) {
         expire(nowUs);
-        if (currentId == null) return null;
-        boolean hasId = id != null && !id.isEmpty();
-        if (hasId && id.equals(currentId)) return null;
-        String key = key(id, remoteIp);
-        if (deniedUntil.containsKey(key)) return Protocol.REASON_DENIED;
+        boolean hasId = !r.id.isEmpty();
+        String key = key(r.id, r.remoteIp);
+        boolean sameAsCurrent = hasId && r.id.equals(currentId);
+        // A15：主页键离开时记下的拒绝，电视空闲时也生效（判空闲之前先查）
+        if (exitDenied.containsKey(key) && !sameAsCurrent) {
+            if (currentId == null) return deny(key, Protocol.DENY_SCOPE_IDLE, 0);
+            return deny(key, Protocol.DENY_SCOPE_BUSY, remainingMs(deniedUntil, key, nowUs));
+        }
+        if (currentId == null || sameAsCurrent) return accept(key);
+        Seen sn = touch(key, r.waitLeftMs, nowUs);
+        if (deniedUntil.containsKey(key)) return deny(key, Protocol.DENY_SCOPE_BUSY, remainingMs(deniedUntil, key, nowUs));
         Long approved = approvedUntil.remove(key);
         if (approved != null) {
             consumedUntil.put(key, approved);
-            if (key.equals(promptKey)) promptKey = null;
-            return null;
+            if (key.equals(promptKey)) endPrompt();
+            seen.remove(key);
+            return accept(key);
         }
+        boolean lastChance = ProtocolFields.isWaitAlmostOver(r.waitLeftMs);
         if (promptVisible(nowUs)) {
             // 提示显示期间只认第一个请求者：它的重试刷新时间；别的设备不换提示，回 busy
-            if (!key.equals(promptKey)) return Protocol.REASON_BUSY;
+            if (!key.equals(promptKey)) return busy(sn, key, nowUs);
+            if (lastChance) {
+                // 手机预算将尽：立即收起，结束这个请求周期（否则排队的手机在随后 5 秒内仍会收到 busy）
+                endPrompt();
+                seen.remove(key);
+                return needConfirm(key);
+            }
             promptLastRequestUs = nowUs;
-            return Protocol.REASON_NEED_CONFIRM;
+            updatePromptTimes(r, sn, nowUs, false);
+            return needConfirm(key);
         }
-        String lastKey = ipPromptKey.get(remoteIp);
-        Long lastAt = ipPromptAt.get(remoteIp);
+        // 预算将尽的请求不弹提示（再按确认基本来不及）
+        if (lastChance) return needConfirm(key);
+        String lastKey = ipPromptKey.get(r.remoteIp);
+        Long lastAt = ipPromptAt.get(r.remoteIp);
         if (lastKey != null && !lastKey.equals(key) && lastAt != null && nowUs - lastAt < IP_PROMPT_INTERVAL_US) {
             // 同一 IP 30 秒内换了设备来请求：不弹新提示，回 busy
-            return Protocol.REASON_BUSY;
+            return busy(sn, key, nowUs);
         }
         if (!key.equals(lastKey)) {
-            ipPromptKey.put(remoteIp, key);
-            ipPromptAt.put(remoteIp, nowUs);
+            ipPromptKey.put(r.remoteIp, key);
+            ipPromptAt.put(r.remoteIp, nowUs);
         }
         promptKey = key;
-        promptName = sanitizeName(name);
+        promptIp = r.remoteIp;
+        promptName = sanitizeName(r.name);
         promptLastRequestUs = nowUs;
-        return Protocol.REASON_NEED_CONFIRM;
+        promptShownAtUs = nowUs;
+        promptCycle++;
+        updatePromptTimes(r, sn, nowUs, true);
+        return needConfirm(key);
+    }
+
+    private void updatePromptTimes(Request r, Seen sn, long nowUs, boolean fresh) {
+        if (r.waitMs >= 0) {
+            long start = nowUs - r.waitMs * 1000L;
+            if (fresh || Math.abs(start - promptStartUs) >= START_CORRECT_US) promptStartUs = start;
+        } else if (fresh) {
+            promptStartUs = sn.firstUs;
+        }
+        if (r.waitLeftMs >= 0) {
+            promptDeadlineUs = nowUs + r.waitLeftMs * 1000L;
+        } else if (fresh) {
+            promptDeadlineUs = -1;
+        }
+    }
+
+    private Seen touch(String key, long waitLeftMs, long nowUs) {
+        Seen sn = seen.get(key);
+        if (sn == null) {
+            sn = new Seen();
+            sn.firstUs = nowUs;
+            seen.put(key, sn);
+        }
+        sn.lastUs = nowUs;
+        if (waitLeftMs >= 0) sn.waitLeftMs = waitLeftMs;
+        return sn;
+    }
+
+    private static Decision accept(String key) {
+        return new Decision(null, key, null, 0);
+    }
+
+    private static Decision needConfirm(String key) {
+        return new Decision(Protocol.REASON_NEED_CONFIRM, key, null, 0);
+    }
+
+    private static Decision busy(Seen sn, String key, long nowUs) {
+        sn.lastBusyUs = nowUs;
+        return new Decision(Protocol.REASON_BUSY, key, null, 0);
+    }
+
+    private static Decision deny(String key, String scope, long retryAfterMs) {
+        return new Decision(Protocol.REASON_DENIED, key, scope, clampRetryAfter(retryAfterMs));
+    }
+
+    static long clampRetryAfter(long ms) {
+        return Math.max(0, Math.min(Protocol.MAX_RETRY_AFTER_MS, ms));
+    }
+
+    private static long remainingMs(Map<String, Long> m, String key, long nowUs) {
+        Long until = m.get(key);
+        if (until == null) return 0;
+        return (until - nowUs + 999L) / 1000L;
     }
 
     /** 去掉控制字符（换行等，连续空白并成一个空格），截到 {@link #MAX_NAME_CHARS} 字。 */
@@ -118,20 +301,29 @@ final class TakeoverPolicy {
         return cut ? s + "…" : s;
     }
 
-    /** 提示是否还应显示（最后一次请求后 5 秒内）。 */
+    /** 提示是否还应显示：最后一次请求后 5 秒内，且没过手机预算截止 + 1.5 秒（A6）。 */
     synchronized boolean promptVisible(long nowUs) {
-        return promptKey != null && nowUs - promptLastRequestUs <= PROMPT_HIDE_US;
+        if (promptKey == null || nowUs - promptLastRequestUs > PROMPT_HIDE_US) return false;
+        return promptDeadlineUs < 0 || nowUs <= promptDeadlineUs + DEADLINE_GRACE_US;
     }
 
     synchronized String promptName() {
         return promptName;
     }
 
+    /** 界面快照（A6 已等时长、A7 缩到角落的计时）。 */
+    synchronized Prompt prompt(long nowUs) {
+        if (!promptVisible(nowUs)) return Prompt.NONE;
+        return new Prompt(true, promptName, promptStartUs, promptDeadlineUs, promptShownAtUs, promptCycle);
+    }
+
     /** 确认键：批准提示里的设备 60 秒。没有提示时返回 false（按键不归提示处理）。 */
     synchronized boolean approve(long nowUs) {
         if (!promptVisible(nowUs)) return false;
         approvedUntil.put(promptKey, nowUs + APPROVE_US);
-        promptKey = null;
+        seen.remove(promptKey);
+        clearIpLimit();
+        endPrompt();
         return true;
     }
 
@@ -139,8 +331,60 @@ final class TakeoverPolicy {
     synchronized boolean deny(long nowUs) {
         if (!promptVisible(nowUs)) return false;
         deniedUntil.put(promptKey, nowUs + DENY_US);
-        promptKey = null;
+        seen.remove(promptKey);
+        clearIpLimit();
+        endPrompt();
         return true;
+    }
+
+    /**
+     * §1.3（第 3 轮，NAT 下多台手机共用一个来源 IP）：来源 IP 限频只挡「没人处理就消失」的提示；
+     * 用户在提示上按了确认或返回，就清掉这个来源 IP 的限频，同一 IP 后面的另一台手机可以立即弹自己的提示。
+     */
+    private void clearIpLimit() {
+        if (promptIp == null) return;
+        ipPromptKey.remove(promptIp);
+        ipPromptAt.remove(promptIp);
+    }
+
+    /**
+     * A15：播放页因离开而结束（tv_exit）。必须在断开当前会话之前调用（先记拒绝，再断开）。
+     * 三类对象：正在显示提示的手机；最近 5 秒内请求过、收到 busy 的手机；已批准还没连上的手机（批准作废）。
+     *
+     * @return 记为拒绝的 key（日志用）
+     */
+    synchronized Set<String> onTvExit(long nowUs) {
+        expire(nowUs);
+        Set<String> keys = new LinkedHashSet<String>();
+        if (promptVisible(nowUs)) keys.add(promptKey);
+        for (Map.Entry<String, Seen> e : seen.entrySet()) {
+            Seen sn = e.getValue();
+            if (sn.lastBusyUs >= 0 && nowUs - sn.lastBusyUs <= PROMPT_HIDE_US) keys.add(e.getKey());
+        }
+        keys.addAll(approvedUntil.keySet());
+        keys.addAll(consumedUntil.keySet());
+        for (String k : keys) {
+            deniedUntil.put(k, nowUs + DENY_US);
+            approvedUntil.remove(k);
+            consumedUntil.remove(k);
+            Seen sn = seen.get(k);
+            long capUs = sn != null && sn.waitLeftMs >= 0
+                    ? (sn.waitLeftMs + EXIT_DENY_EXTRA_MS) * 1000L : EXIT_DENY_OLD_PHONE_US;
+            exitDenied.put(k, nowUs + capUs);
+            seen.remove(k);
+        }
+        endPrompt();
+        return keys;
+    }
+
+    /** A15：给这个 key 成功送达了一次 denied（写出没有异常）：清掉「空闲时也拒绝」标记。 */
+    synchronized void onDenyDelivered(String key) {
+        if (key != null) exitDenied.remove(key);
+    }
+
+    /** 测试 / 日志用：这个 key 是否还有「空闲时也拒绝」标记。 */
+    synchronized boolean hasExitDenied(String id, String remoteIp) {
+        return exitDenied.containsKey(key(id, remoteIp));
     }
 
     /** 被接受后 HELLO_ACK 没发出去（会话没接管成）：把这次消费的批准退还（仍按原来的 60 秒有效期）。 */
@@ -155,11 +399,14 @@ final class TakeoverPolicy {
         approvedUntil.clear();
         deniedUntil.clear();
         consumedUntil.clear();
+        exitDenied.clear();
+        seen.clear();
         ipPromptKey.clear();
         ipPromptAt.clear();
-        promptKey = null;
+        endPrompt();
         promptName = "";
         promptLastRequestUs = 0;
+        promptCycle = 0;
     }
 
     /** 会话已接管成功：消费的批准不再退还。 */
@@ -167,14 +414,28 @@ final class TakeoverPolicy {
         consumedUntil.remove(key(id, remoteIp));
     }
 
-    private static String key(String id, String remoteIp) {
+    static String key(String id, String remoteIp) {
         return id != null && !id.isEmpty() ? "id:" + id : "ip:" + remoteIp;
+    }
+
+    /** 结束当前请求周期（提示消失 / 允许 / 拒绝 / 预算将尽）。promptName 保留，界面拿来拼字符串时不会是 null。 */
+    private void endPrompt() {
+        promptKey = null;
+        promptDeadlineUs = -1;
     }
 
     private void expire(long nowUs) {
         expire(approvedUntil, nowUs);
         expire(deniedUntil, nowUs);
         expire(consumedUntil, nowUs);
+        expire(exitDenied, nowUs);
+        if (promptKey != null && !promptVisible(nowUs)) {
+            seen.remove(promptKey);
+            endPrompt();
+        }
+        for (Iterator<Seen> it = seen.values().iterator(); it.hasNext(); ) {
+            if (nowUs - it.next().lastUs > PROMPT_HIDE_US) it.remove();
+        }
         for (Iterator<Map.Entry<String, Long>> it = ipPromptAt.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<String, Long> e = it.next();
             if (nowUs - e.getValue() >= IP_PROMPT_INTERVAL_US) {
