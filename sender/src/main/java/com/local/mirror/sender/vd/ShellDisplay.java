@@ -33,6 +33,7 @@ final class ShellDisplay {
     private final Handler handler;
     private final ChangeListener changeListener;
     private volatile VirtualDisplay vd;
+    private volatile int displayId = -1;
     private VirtualDisplay preview;
     private PowerManager.WakeLock displayWakeLock;
     private ShellKeepAwake keepAwake;
@@ -80,6 +81,7 @@ final class ShellDisplay {
         this.flags = flags;
         dm.registerDisplayListener(listener, handler);
         int id = v.getDisplay().getDisplayId();
+        displayId = id;
         Log.i(TAG, "建立虚拟屏 id " + id + " " + w + "x" + h + "/" + dpi + " " + VdParams.flagsText(flags));
         report(true);
         keepDisplayAwake(v.getDisplay());
@@ -123,8 +125,7 @@ final class ShellDisplay {
     }
 
     int displayId() {
-        VirtualDisplay v = vd;
-        return v != null ? v.getDisplay().getDisplayId() : -1;
+        return displayId;
     }
 
     VirtualDisplay requireVd() throws VdError.VdException {
@@ -179,6 +180,7 @@ final class ShellDisplay {
 
     @SuppressLint("MissingPermission") // 只有 shell UserService 持有此 WakeLock。
     void release() {
+        displayId = -1;
         try {
             if (preview != null) {
                 preview.release();

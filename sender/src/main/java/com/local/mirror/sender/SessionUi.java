@@ -866,6 +866,7 @@ final class SessionUi {
     static String localStopSnack(EndReason r) {
         if (EndReason.CODE_VD_MOVED.equals(r.code)) return Copy.f(Copy.VD_SNACK_MOVED, r.detail);
         if (EndReason.CODE_VD_STOPPED.equals(r.code)) return Copy.f(Copy.VD_SNACK_STOPPED, r.detail);
+        if (EndReason.CODE_VD_STOPPED_ON_PHONE.equals(r.code)) return Copy.f(Copy.VD_SNACK_STOPPED_ONPHONE, r.detail);
         return EndReason.CODE_BEFORE_CAST.equals(r.code) ? Copy.P_SNACK_CANCELLED : Copy.P_SNACK_STOPPED;
     }
 

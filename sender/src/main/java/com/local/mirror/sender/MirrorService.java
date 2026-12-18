@@ -200,7 +200,8 @@ public class MirrorService extends Service implements MirrorSession.Callback {
         }
         if (ACTION_VD_MEDIA.equals(action)) {
             MirrorSession s = session;
-            if (s != null && s.vd() != null) s.vd().key(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+            VdCaptureSources vd = VdCaptureSources.of(s);
+            if (vd != null) vd.key(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
             if (s == null) stopSelf();
             return START_NOT_STICKY;
         }

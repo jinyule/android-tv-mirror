@@ -39,7 +39,7 @@ interface IVdService {
     void stopAudioCapture() = 11;
 
     /** 注入到虚拟屏（坐标已是虚拟屏逻辑坐标）。 */
-    boolean injectMotion(in MotionEvent event) = 12;
+    oneway void injectMotion(in MotionEvent event, int displayId) = 12;
 
     boolean injectKey(in KeyEvent event) = 13;
 

@@ -12,6 +12,8 @@ import com.local.mirror.proto.MessageReader;
 import com.local.mirror.proto.MessageWriter;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
+import com.local.mirror.sender.vd.VdAppState.Location;
+import com.local.mirror.sender.vd.VdAppState.Playback;
 
 import org.junit.After;
 import org.junit.Test;
@@ -278,6 +280,8 @@ public class SwitchLoopbackTest {
         volatile int bitrate;
         volatile boolean pendingKey;
         volatile boolean stopped;
+        /** false = 编码器还没出帧（首帧前）。 */
+        volatile boolean frames = true;
         final List<Integer> bitrates = new CopyOnWriteArrayList<>();
 
         @Override
@@ -322,7 +326,7 @@ public class SwitchLoopbackTest {
             Thread t = new Thread(() -> {
                 while (!stopped) {
                     synchronized (this) {
-                        if (sink != null) {
+                        if (sink != null && frames) {
                             int flags = pendingKey ? Protocol.FLAG_KEY_FRAME : 0;
                             pendingKey = false;
                             sink.onVideoData(new byte[2000], flags, Protocol.nowUs());
@@ -342,7 +346,12 @@ public class SwitchLoopbackTest {
         @Override
         public void stop() {
             stopped = true;
+            List<String> log = order;
+            if (log != null) log.add("video.stop");
         }
+
+        /** 检视 M5：和 FakeVd、FakeCapture 共用的调用顺序记录（null = 不记）。 */
+        volatile List<String> order;
 
         @Override
         public float fps() {
@@ -390,6 +399,52 @@ public class SwitchLoopbackTest {
         public void stop() {
             stops++;
         }
+
+        volatile List<String> order;
+
+        @Override
+        public void endSession() {
+            List<String> log = order;
+            if (log != null) log.add("capture.end");
+            stop();
+        }
+    }
+
+    /** 检视 M5：记录调用顺序的单独投来源。 */
+    static final class FakeVd implements MirrorSession.VdSource {
+        final List<String> order;
+        volatile Location location = Location.DISPLAY;
+
+        FakeVd(List<String> order) {
+            this.order = order;
+        }
+
+        @Override
+        public void start(MirrorSession session) {
+            order.add("vd.start");
+        }
+
+        @Override
+        public void configure(int width, int height) {
+            order.add("vd.configure");
+        }
+
+        @Override
+        public void release(boolean moveToPhone) {
+            order.add("vd.release(" + moveToPhone + ")");
+        }
+
+        @Override
+        public VdUi.Live snapshot() {
+            return new VdUi.Live(new VdUi.App("tv.danmaku.bili", "哔哩哔哩"), null, location, Playback.UNKNOWN,
+                    false, false, false, false, 34);
+        }
+
+        int count(String call) {
+            int n = 0;
+            for (String c : order) if (c.equals(call)) n++;
+            return n;
+        }
     }
 
     static final class FakeEnv implements MirrorSession.Env {
@@ -398,7 +453,6 @@ public class SwitchLoopbackTest {
         volatile boolean audioPermission;
         volatile FakeCapture nextCapture;
         final AtomicInteger createAudioCalls = new AtomicInteger();
-        final AtomicInteger configureVideoCalls = new AtomicInteger();
         final AtomicInteger createVideoCalls = new AtomicInteger();
         final List<String> remembered = new CopyOnWriteArrayList<>();
         final List<String> rememberedTvIds = new CopyOnWriteArrayList<>();
@@ -428,9 +482,12 @@ public class SwitchLoopbackTest {
             return video;
         }
 
+        /** 检视 M5：单独投 App 的来源（null = 整屏会话）。 */
+        volatile FakeVd vdSource;
+
         @Override
-        public void setInitialVideoBox(int width, int height) {
-            configureVideoCalls.incrementAndGet();
+        public MirrorSession.VdSource vd() {
+            return vdSource;
         }
 
         @Override
@@ -555,7 +612,6 @@ public class SwitchLoopbackTest {
         assertTrue(st.target.sameAddress(y.target()));
         assertEquals("名字去掉前缀", "Y", st.target.name);
         assertEquals("初次创建来源之后，换电视只换 sink", 1, env.createVideoCalls.get());
-        assertEquals("换电视不重设虚拟屏的源尺寸", 1, env.configureVideoCalls.get());
         assertEquals("PCM 来源只创建一次", 1, env.createAudioCalls.get());
         assertTrue("切换成功写入历史", env.remembered.contains("127.0.0.1:" + y.port() + "=Y"));
         assertNotNull(session.notice());
@@ -1389,15 +1445,157 @@ public class SwitchLoopbackTest {
     @Test
     public void untrustedDisplaySleepWaitsForWakeAndReusesSources() throws Exception {
         FakeTv x = new FakeTv("X");
-        castOn(x);
+        FakeVd vd = castVdOn(x);
         session.onVdDisplayPowerChanged(false);
         await("进入重连中", 3000, () -> session.phase() == SessionStatus.Phase.RECONNECTING);
         assertEquals(1, x.hellos.get());
         session.onVdDisplayPowerChanged(true);
         await("唤醒重新连上", 3000, () -> x.hellos.get() == 2
                 && session.phase() == SessionStatus.Phase.CONNECTED);
-        assertEquals(1, env.configureVideoCalls.get());
+        assertEquals(1, vd.count("vd.configure"));
+        assertEquals(0, vd.count("vd.release(false)"));
         assertEquals(1, env.createAudioCalls.get());
+    }
+
+    // ---------------- 检视 M5：单独投 App 的会话级路径 ----------------
+
+    private final List<String> vdOrder = new CopyOnWriteArrayList<>();
+
+    /** 带单独投来源（和一个声音采集）开始投 X，等到 X 收到画面。 */
+    private FakeVd castVdOn(FakeTv x) throws InterruptedException {
+        FakeVd vd = startVdOn(x);
+        await("X 接受", 5000, () -> x.accepted() != null);
+        TvConn xc = x.accepted();
+        await("X 收到画面", 5000, () -> xc.count(Protocol.VIDEO_DATA) > 3);
+        await("状态变成已连接", 2000, () -> session.status().phase == SessionStatus.Phase.CONNECTED);
+        return vd;
+    }
+
+    private FakeVd startVdOn(FakeTv x) {
+        return startVdOn(x, true);
+    }
+
+    private FakeVd startVdOn(FakeTv x, boolean frames) {
+        env = new FakeEnv();
+        env.video.frames = frames;
+        FakeVd vd = new FakeVd(vdOrder);
+        env.vdSource = vd;
+        env.video.order = vdOrder;
+        FakeCapture cap = new FakeCapture();
+        cap.order = vdOrder;
+        env.audioPermission = true;
+        env.nextCapture = cap;
+        session = new MirrorSession(env, x.target(), Protocol.MODE_QUALITY, Protocol.FIT_CONTAIN, 1080, true, cb);
+        session.start();
+        return vd;
+    }
+
+    private static int indexOf(List<String> order, String call) {
+        int i = order.indexOf(call);
+        assertTrue("应调用过 " + call + "：" + order, i >= 0);
+        return i;
+    }
+
+    /** 停止投屏：先执行来源的 StopPlan（暂停、销毁虚拟屏），再停编码、最后放掉声音（不外放）。 */
+    @Test
+    public void vdStopReleasesSourceBeforeEncoderAndAudio() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeVd vd = castVdOn(x);
+        session.stopByUser("测试");
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        int release = indexOf(vdOrder, "vd.release(false)");
+        assertTrue("虚拟屏先于编码停止：" + vdOrder, release < indexOf(vdOrder, "video.stop"));
+        assertTrue("虚拟屏先于声音停止：" + vdOrder, release < indexOf(vdOrder, "capture.end"));
+        assertEquals(1, vd.count("vd.release(false)"));
+        assertEquals(EndReason.CODE_VD_STOPPED, cb.ended.code);
+        assertEquals("已停止投屏，「哔哩哔哩」已关闭", SessionUi.localStopSnack(cb.ended));
+        assertEquals(Protocol.BYE_USER, x.accepted().byeReason());
+        session = null;
+    }
+
+    /** V27（协调者定论）：App 在手机上时停止，轻提示说它留在手机上，不写「已关闭」。 */
+    @Test
+    public void vdStopWhileAppOnPhoneKeepsItOnPhone() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeVd vd = castVdOn(x);
+        vd.location = Location.PHONE;
+        session.stopByUser("测试");
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        assertEquals(EndReason.CODE_VD_STOPPED_ON_PHONE, cb.ended.code);
+        assertEquals("已停止投屏，「哔哩哔哩」留在手机上", SessionUi.localStopSnack(cb.ended));
+        assertEquals(1, vd.count("vd.release(false)"));
+        session = null;
+    }
+
+    /** 移回手机：来源按 moveToPhone=true 收尾，电视收到 BYE user。 */
+    @Test
+    public void vdMoveToPhonePassesMoveFlag() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeVd vd = castVdOn(x);
+        session.moveVdToPhone();
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        assertEquals(1, vd.count("vd.release(true)"));
+        assertEquals(0, vd.count("vd.release(false)"));
+        assertTrue(indexOf(vdOrder, "vd.release(true)") < indexOf(vdOrder, "video.stop"));
+        assertEquals(EndReason.CODE_VD_MOVED, cb.ended.code);
+        assertEquals("「哔哩哔哩」已移回手机，电视停止了投屏", SessionUi.localStopSnack(cb.ended));
+        await("X 收到 BYE", 3000, () -> x.accepted().byeReason() != null);
+        assertEquals(Protocol.BYE_USER, x.accepted().byeReason());
+        session = null;
+    }
+
+    /** A20：换电视只换连接，单独投来源不释放、不重新开始、源尺寸只定一次。 */
+    @Test
+    public void vdSwitchKeepsSource() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        FakeVd vd = castVdOn(x);
+        y.policy = Policy.HOLD;
+        session.switchTo(y.target());
+        await("Y 收到 HELLO", 3000, () -> y.hellos.get() == 1);
+        assertEquals("提交前不动来源", 0, vd.count("vd.release(false)") + vd.count("vd.release(true)"));
+        y.hold.countDown();
+        await("X 收到 BYE switched", 3000, () -> Protocol.BYE_SWITCHED.equals(x.accepted().byeReason()));
+        await("Y 收到画面", 3000, () -> y.accepted() != null && y.accepted().count(Protocol.VIDEO_DATA) > 3);
+        assertEquals("提交后也不动来源", 0, vd.count("vd.release(false)") + vd.count("vd.release(true)"));
+        assertEquals(1, vd.count("vd.start"));
+        assertEquals(1, vd.count("vd.configure"));
+        assertEquals(1, env.createVideoCalls.get());
+        assertEquals(1, env.createAudioCalls.get());
+    }
+
+    /** 首帧前（电视已接受、还没收到画面）后台服务没了：电视收到 vd_lost，结果是 VD_LOST。 */
+    @Test
+    public void vdLostBeforeFirstFrameSendsWireReason() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeVd vd = startVdOn(x, false);
+        await("X 接受", 5000, () -> x.accepted() != null);
+        TvConn xc = x.accepted();
+        session.onVdLost();
+        await("电视收到 vd_lost", 3000, () -> xc.byeReason() != null);
+        assertEquals(Protocol.BYE_VD_LOST, xc.byeReason());
+        for (Message m : xc.in) {
+            assertFalse("首帧前不应有关键帧", m.type == Protocol.VIDEO_DATA && m.hasFlag(Protocol.FLAG_KEY_FRAME));
+        }
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        assertEquals(EndReason.Kind.VD_LOST, cb.ended.kind);
+        assertEquals(1, vd.count("vd.release(false)"));
+        session = null;
+    }
+
+    /** 还没连上（电视在等确认）时后台服务没了：撤回等确认请求，结果是 VD_LOST。 */
+    @Test
+    public void vdLostWhileWaitingConfirmWithdrawsRequest() throws Exception {
+        FakeTv x = new FakeTv("X");
+        x.policy = Policy.NEED_CONFIRM;
+        FakeVd vd = startVdOn(x);
+        await("首次连接等确认", 3000, () -> session.status().phase == SessionStatus.Phase.WAIT_CONFIRM);
+        session.onVdLost();
+        assertWithdrawal(x);
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        assertEquals(EndReason.Kind.VD_LOST, cb.ended.kind);
+        assertEquals("没连上过也要收尾来源", 1, vd.count("vd.release(false)"));
+        session = null;
     }
 
 }

@@ -24,7 +24,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /** 一个会话拥有一个后端。连接只替换视频和 PCM 的 sink。 */
-final class VdCaptureSources implements CaptureSources, VirtualDisplaySource.Listener {
+final class VdCaptureSources implements CaptureSources, MirrorSession.VdSource, VirtualDisplaySource.Listener {
     private static final String TAG = "镜投.单独投";
     private final Context context;
     private final HandlerThread thread = new HandlerThread("镜投-虚拟屏控制");
@@ -45,6 +45,11 @@ final class VdCaptureSources implements CaptureSources, VirtualDisplaySource.Lis
     private volatile boolean previewFailed;
     private volatile boolean hint = true;
     private volatile boolean recovering;
+    /**
+     * 检视 M3 / V27：App 被用户在手机上打开后撤掉了 UID 回环策略（声音回到手机）。「放回电视」「重新打开」
+     * 先重新注册再移任务。只在控制线程（operations 锁内）读写。
+     */
+    private boolean audioReleasedForPhone;
     private boolean retried;
     private boolean portrait;
     private volatile long blackSinceNs;
@@ -64,7 +69,13 @@ final class VdCaptureSources implements CaptureSources, VirtualDisplaySource.Lis
         source = new ShizukuDisplaySource(context, handler);
     }
 
-    void start(MirrorSession session) {
+    /** 界面拿当前会话的单独投来源（整屏会话、没有会话时为 null）。 */
+    static VdCaptureSources of(MirrorSession session) {
+        MirrorSession.VdSource vd = session == null ? null : session.vd();
+        return vd instanceof VdCaptureSources ? (VdCaptureSources) vd : null;
+    }
+
+    @Override public void start(MirrorSession session) {
         this.session = session;
         handler.post(() -> {
             if (!closed) source.start(this);
@@ -75,7 +86,7 @@ final class VdCaptureSources implements CaptureSources, VirtualDisplaySource.Lis
     @Override public boolean hasAudioPermission() { return true; }
     @Override public AudioSlot.Capture createAudio() { return withAudio ? audio : null; }
 
-    void configure(int width, int height) {
+    @Override public void configure(int width, int height) {
         DisplayMetrics dm = context.getResources().getDisplayMetrics();
         params = VdParams.forTv(width, height, dm.widthPixels, dm.heightPixels, dm.densityDpi, Build.VERSION.SDK_INT);
     }
@@ -133,6 +144,7 @@ final class VdCaptureSources implements CaptureSources, VirtualDisplaySource.Lis
 
     private int bindAndLaunch() throws VdError.VdException {
         int id = source.bindSurface(encoderInput, params.width, params.height, params.dpi);
+        audioReleasedForPhone = false;
         startAudio(app.pkg);
         try {
             source.launchApp(app.pkg);
@@ -234,11 +246,20 @@ final class VdCaptureSources implements CaptureSources, VirtualDisplaySource.Lis
 
     @Override
     public void onAppChanged(String pkg, Location at, Playback playing) {
-        if (!closed && app.pkg.equals(pkg) && (location != at || playback != playing)) {
+        synchronized (operations) {
+            if (closed || recovering || !app.pkg.equals(pkg) || location == at && playback == playing) return;
+            if (at == Location.PHONE && !audioReleasedForPhone) {
+                // V27：用户在手机上看它，声音回到手机（协调者定论）
+                source.stopAudio();
+                audioReleasedForPhone = true;
+            } else if (at == Location.DISPLAY && audioReleasedForPhone) {
+                startAudio(pkg);
+                audioReleasedForPhone = false;
+            }
             location = at;
             playback = playing;
-            session.captureChanged();
         }
+        session.captureChanged();
     }
 
     private void resetAppState() {
@@ -261,7 +282,7 @@ final class VdCaptureSources implements CaptureSources, VirtualDisplaySource.Lis
 
     String describe() { return source.describe(); }
 
-    VdUi.Live snapshot() {
+    @Override public VdUi.Live snapshot() {
         return new VdUi.Live(app, source.touchMapper(), location, playback, protectedFrame,
                 audioFailed, hint, previewFailed, Build.VERSION.SDK_INT);
     }
@@ -315,6 +336,9 @@ final class VdCaptureSources implements CaptureSources, VirtualDisplaySource.Lis
                 if (closed || recovering || source.touchMapper() == null) return;
                 VdUi.App old = app;
                 boolean swap = !next.pkg.equals(old.pkg);
+                // 旧 App 在手机上（V27）：parkApp 不暂停它、也不移动它；声音已经回到手机
+                boolean oldOnPhone = audioReleasedForPhone;
+                boolean returning = !swap && audioReleasedForPhone;
                 boolean parked = false;
                 try {
                     if (swap) {
@@ -322,6 +346,11 @@ final class VdCaptureSources implements CaptureSources, VirtualDisplaySource.Lis
                         parked = true;
                         source.stopAudio();
                         startAudio(next.pkg);
+                        audioReleasedForPhone = false;
+                    } else if (returning) {
+                        // 放回电视 / 重新打开：先重新注册回环，再把任务移回虚拟屏，避免从手机外放
+                        startAudio(next.pkg);
+                        audioReleasedForPhone = false;
                     }
                     if (moveBack) source.moveToDisplay(next.pkg);
                     else source.launchApp(next.pkg);
@@ -337,12 +366,19 @@ final class VdCaptureSources implements CaptureSources, VirtualDisplaySource.Lis
                     if (e.error == VdError.SERVICE_DIED) return; // 由断开回调处理重绑
                     if (parked) {
                         source.stopAudio();
-                        startAudio(old.pkg);
-                        try {
-                            source.launchApp(old.pkg);
-                        } catch (VdError.VdException restore) {
-                            Log.w(TAG, "恢复原 App 失败", restore);
+                        if (oldOnPhone) {
+                            audioReleasedForPhone = true;
+                        } else {
+                            startAudio(old.pkg);
+                            try {
+                                source.launchApp(old.pkg);
+                            } catch (VdError.VdException restore) {
+                                Log.w(TAG, "恢复原 App 失败", restore);
+                            }
                         }
+                    } else if (returning) {
+                        source.stopAudio();
+                        audioReleasedForPhone = true;
                     }
                     session.captureNotice(Copy.VD_APP_ACTION_FAILED, true);
                 }
@@ -352,7 +388,7 @@ final class VdCaptureSources implements CaptureSources, VirtualDisplaySource.Lis
 
     @Override public void release() { release(false); }
 
-    void release(boolean moveToPhone) {
+    @Override public void release(boolean moveToPhone) {
         closed = true;
         initialReady.countDown();
         synchronized (operations) {

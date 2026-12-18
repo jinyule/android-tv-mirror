@@ -95,13 +95,8 @@ final class MirrorSessionAndroid implements MirrorSession.Env {
     }
 
     @Override
-    public VdCaptureSources vd() {
+    public MirrorSession.VdSource vd() {
         return sources instanceof VdCaptureSources ? (VdCaptureSources) sources : null;
-    }
-
-    @Override
-    public void setInitialVideoBox(int width, int height) {
-        if (vd() != null) vd().configure(width, height);
     }
 
     @Override

@@ -8,6 +8,7 @@ import android.media.session.PlaybackState;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.os.SystemClock;
@@ -22,18 +23,20 @@ import java.io.IOException;
  * Shizuku UserService：由 Shizuku 用 app_process 以 shell 身份（uid 2000）在单独进程里构造（需要
  * {@code (Context)} 构造函数，Context 是本 App 的包 Context）。只在这个进程里运行，App 进程不要直接 new。
  *
- * <p>所有命令在 {@link #lock} 内串行执行；内部错误转成消息带错误码的 IllegalStateException（{@link VdError#encode}）。
+ * <p>控制命令在 {@link #lock} 内串行执行。触控走独立的单向事务，只读取缓存的 displayId。
  */
 public final class VdShellService extends IVdService.Stub {
     private static final String TAG = "镜投.虚拟屏服务";
     /** 接口版本：IVdService 有不兼容改动时加一。 */
-    public static final int VERSION = 3;
+    public static final int VERSION = 4;
 
     private final Object lock = new Object();
+    private final int appUid;
     private final Handler main;
     private final ShellEnv env;
     private final ShellActivities activities;
-    private ShellDisplay display;
+    private volatile ShellDisplay display;
+    private final Object inputLock = new Object();
     private ShellInput input;
     private ShellAudio audio;
     private volatile IVdCallback callback;
@@ -53,11 +56,30 @@ public final class VdShellService extends IVdService.Stub {
     private int audioGeneration;
 
     public VdShellService(Context context) {
+        appUid = context.getApplicationInfo().uid;
         Looper l = Looper.getMainLooper();
         main = new Handler(l != null ? l : Looper.myLooper());
         env = new ShellEnv(context);
         activities = new ShellActivities(env.context);
         Log.i(TAG, "虚拟屏服务启动，uid " + android.os.Process.myUid() + " pid " + android.os.Process.myPid());
+    }
+
+    /**
+     * 检视 m5（纵深防御）：只接受本 App 的调用；destroy 由 Shizuku 服务端发来（和本进程同 uid：adb 启动为 shell，
+     * root 启动为 0）。binder 本来只经 Shizuku 交给本 App 的 connection，这里再拦一道。
+     */
+    @Override
+    public boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (code != INTERFACE_TRANSACTION && !callerAllowed(code, Binder.getCallingUid())) {
+            Log.w(TAG, "拒绝 uid " + Binder.getCallingUid() + " 的事务 " + code);
+            throw new SecurityException("不允许该 UID 操作虚拟屏服务");
+        }
+        return super.onTransact(code, data, reply, flags);
+    }
+
+    private boolean callerAllowed(int code, int caller) {
+        if (caller == appUid) return true;
+        return code == TRANSACTION_destroy && (caller == android.os.Process.myUid() || caller == 0);
     }
 
     private static IllegalStateException toRemote(VdError.VdException e) {
@@ -90,14 +112,16 @@ public final class VdShellService extends IVdService.Stub {
     }
 
     private ShellInput input() throws VdError.VdException {
-        if (input == null) {
-            try {
-                input = new ShellInput(env.context);
-            } catch (ReflectiveOperationException | RuntimeException e) {
-                throw new VdError.VdException(VdError.HIDDEN_API, "InputManager.injectInputEvent", e);
+        synchronized (inputLock) {
+            if (input == null) {
+                try {
+                    input = new ShellInput(env.context);
+                } catch (ReflectiveOperationException | RuntimeException e) {
+                    throw new VdError.VdException(VdError.HIDDEN_API, "InputManager.injectInputEvent", e);
+                }
             }
+            return input;
         }
-        return input;
     }
 
     @Override
@@ -205,7 +229,7 @@ public final class VdShellService extends IVdService.Stub {
         synchronized (lock) {
             try {
                 int id = display().requireVd().getDisplay().getDisplayId();
-                if (pkg.equals(activePackage)) {
+                if (pkg.equals(activePackage) && locateApp(pkg, id, false) != VdAppState.Location.PHONE) {
                     pauseMedia(id);
                     SystemClock.sleep(StopPlan.SETTLE_MS);
                     activities.moveToMainBackground(pkg, id);
@@ -230,22 +254,7 @@ public final class VdShellService extends IVdService.Stub {
             String pkg = activePackage;
             int id = display != null ? display.displayId() : -1;
             if (pkg == null || id < 0) return;
-            VdAppState.Location where = VdAppState.Location.UNKNOWN;
-            boolean onPhone = false;
-            boolean haveDisplayIds = false;
-            for (ShellActivities.TaskRef task : activities.tasks()) {
-                haveDisplayIds |= task.displayId >= 0;
-                if (!pkg.equals(task.pkg)) continue;
-                if (task.displayId == id) {
-                    where = VdAppState.Location.DISPLAY;
-                } else if (task.displayId == 0) {
-                    onPhone = true;
-                }
-            }
-            if (where == VdAppState.Location.UNKNOWN && haveDisplayIds
-                    && SystemClock.uptimeMillis() - launchedAt >= 1800) {
-                where = onPhone ? VdAppState.Location.PHONE : VdAppState.Location.EXITED;
-            }
+            VdAppState.Location where = locateApp(pkg, id, SystemClock.uptimeMillis() - launchedAt < 1800);
             int playback;
             try { playback = state(controller(pkg)); }
             catch (RuntimeException e) { playback = PlaybackState.STATE_NONE; }
@@ -261,6 +270,19 @@ public final class VdShellService extends IVdService.Stub {
             }
             main.postDelayed(watchApp, 750);
         }
+    }
+
+    private VdAppState.Location locateApp(String pkg, int id, boolean launching) {
+        boolean onPhone = false;
+        boolean haveDisplayIds = false;
+        for (ShellActivities.TaskRef task : activities.tasks()) {
+            haveDisplayIds |= task.displayId >= 0;
+            if (!pkg.equals(task.pkg)) continue;
+            if (task.displayId == id) return VdAppState.Location.DISPLAY;
+            if (task.displayId == 0) onPhone = true;
+        }
+        if (launching || !haveDisplayIds) return VdAppState.Location.UNKNOWN;
+        return onPhone ? VdAppState.Location.PHONE : VdAppState.Location.EXITED;
     }
 
     private static int state(MediaController controller) {
@@ -389,15 +411,14 @@ public final class VdShellService extends IVdService.Stub {
     }
 
     @Override
-    public boolean injectMotion(MotionEvent event) {
+    public void injectMotion(MotionEvent event, int displayId) {
         try {
-            int id;
-            synchronized (lock) {
-                id = display == null ? -1 : display.displayId();
+            ShellDisplay current = display;
+            if (displayId >= 0 && current != null && displayId == current.displayId()) {
+                input().injectMotion(event, displayId);
             }
-            return id >= 0 && input().injectMotion(event, id);
         } catch (VdError.VdException e) {
-            throw toRemote(e);
+            Log.w(TAG, "注入触控失败", e);
         }
     }
 
@@ -406,6 +427,8 @@ public final class VdShellService extends IVdService.Stub {
         try {
             synchronized (lock) {
                 int id = display == null ? -1 : display.displayId();
+                if (id >= 0 && event.getKeyCode() == KeyEvent.KEYCODE_MEDIA_PAUSE && activePackage != null
+                        && locateApp(activePackage, id, false) == VdAppState.Location.PHONE) return false;
                 return id >= 0 && dispatchKey(event, id);
             }
         } catch (VdError.VdException e) {
@@ -455,7 +478,8 @@ public final class VdShellService extends IVdService.Stub {
             synchronized (lock) {
                 // Shizuku 退出时 UserService 仍然存活，先暂停并释放虚拟屏，再撤销回环。
                 int id = display != null ? display.displayId() : -1;
-                if (id >= 0 && activePackage != null) {
+                if (id >= 0 && activePackage != null
+                        && locateApp(activePackage, id, false) != VdAppState.Location.PHONE) {
                     pauseMedia(id);
                     SystemClock.sleep(StopPlan.SETTLE_MS);
                 }

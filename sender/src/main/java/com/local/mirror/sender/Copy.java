@@ -156,6 +156,7 @@ final class Copy {
     static final String VD_SNACK_REACTIVATED = "Shizuku 已重新激活";
     static final String VD_SNACK_MOVED = "「%1$s」已移回手机，电视停止了投屏";
     static final String VD_SNACK_STOPPED = "已停止投屏，「%1$s」已关闭";
+    static final String VD_SNACK_STOPPED_ONPHONE = "已停止投屏，「%1$s」留在手机上";
     static final String VD_SNACK_TOSCREEN = "已改成投整个屏幕，点「开始投屏」就行";
     static final String VD_END_LOST_EB = "后台投屏服务停止了";
     static final String VD_END_LOST_TITLE = "Shizuku 停止运行，投屏结束了";

@@ -35,28 +35,31 @@ public final class StopPlan {
      * @param hasDisplay  虚拟屏还在
      * @param audioOn     音频策略还在
      * @param appStarted  虚拟屏上启动过 App
+     * @param appOnPhone  App 已经在手机上
      */
-    public static List<Step> plan(boolean moveToPhone, boolean hasDisplay, boolean audioOn, boolean appStarted) {
+    public static List<Step> plan(boolean moveToPhone, boolean hasDisplay, boolean audioOn, boolean appStarted,
+                                  boolean appOnPhone) {
         List<Step> s = new ArrayList<>();
         if (!hasDisplay) {
             // 虚拟屏已经没了（服务重启、系统回收）：只剩收尾音频
             if (audioOn) s.add(Step.STOP_AUDIO);
             return Collections.unmodifiableList(s);
         }
-        if (moveToPhone && appStarted) {
+        boolean appOnDisplay = appStarted && !appOnPhone;
+        if (moveToPhone && appOnDisplay) {
             s.add(Step.MOVE_TO_PHONE);
             if (audioOn) s.add(Step.STOP_AUDIO);
             s.add(Step.RELEASE_DISPLAY);
             return Collections.unmodifiableList(s);
         }
-        if (appStarted) {
+        if (appOnDisplay) {
             s.add(Step.PAUSE_MEDIA);
             s.add(Step.SETTLE);
         }
         s.add(Step.RELEASE_DISPLAY);
         if (audioOn) {
             // 销毁 Activity 后再等一下，让后台播放服务（如 B 站的后台播放）也有机会停，再撤销策略
-            if (appStarted) s.add(Step.SETTLE);
+            if (appOnDisplay) s.add(Step.SETTLE);
             s.add(Step.STOP_AUDIO);
         }
         return Collections.unmodifiableList(s);

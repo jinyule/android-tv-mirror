@@ -243,7 +243,7 @@ public final class VdDebugActivity extends Activity implements ShizukuClient.Lis
 
     private VdCaptureSources source() {
         MirrorSession s = MirrorService.session();
-        return s == null ? null : s.vd();
+        return VdCaptureSources.of(s);
     }
 
     private void tap(int keyCode) {
@@ -281,7 +281,7 @@ public final class VdDebugActivity extends Activity implements ShizukuClient.Lis
     private void updateTexts() {
         shizukuText.setText("Shizuku：" + client.status().hint + "\n" + client.describe());
         MirrorSession session = MirrorService.session();
-        VdCaptureSources source = session == null ? null : session.vd();
+        VdCaptureSources source = VdCaptureSources.of(session);
         if (source == null) {
             statusText.setText("未在投屏");
             return;

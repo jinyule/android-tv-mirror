@@ -3,6 +3,7 @@ package com.local.mirror.sender;
 import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
+import com.local.mirror.sender.vd.VdAppState.Location;
 
 import java.io.IOException;
 import java.net.Socket;
@@ -34,6 +35,20 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
 
         /** 会话结束（控制线程上调用一次）。 */
         void onSessionEnded(MirrorSession s, EndReason reason);
+    }
+
+    /**
+     * 检视 M5：单独投 App 的来源对会话暴露的部分（预览、触控、换 App 等界面操作不经过会话）。
+     * 一个会话一个实例，A20 换电视不重建。
+     */
+    interface VdSource {
+        /** 会话开始时调用一次：开始绑定 Shizuku UserService。 */
+        void start(MirrorSession session);
+        /** 第一次拿到电视能力时调用一次：按电视框确定虚拟屏尺寸（本次投屏不再改）。 */
+        void configure(int width, int height);
+        /** 会话结束时调用一次，在停编码和撤音频之前（StopPlan：先暂停，再销毁虚拟屏，最后撤音频策略）。 */
+        void release(boolean moveToPhone);
+        VdUi.Live snapshot();
     }
 
     /** 会话用到的外部环境。 */
@@ -70,9 +85,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         /** 注销 MediaProjection 回调并停止投屏（会话结束时调用一次）。 */
         void releaseProjection();
 
-        default VdCaptureSources vd() { return null; }
-
-        default void setInitialVideoBox(int width, int height) {}
+        default VdSource vd() { return null; }
     }
 
     /** 轻提示（A20 切换结果、A28 c 声音），seq 递增，界面看到新的 seq 才显示。 */
@@ -249,7 +262,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         silentForNoPermission = cap == null && !env.hasAudioPermission();
         audio = new AudioSlot(cap);
         retry = new RetryPolicy(env.nowMs());
-        VdCaptureSources vd = env.vd();
+        VdSource vd = env.vd();
         if (vd != null) vd.start(this);
         post(() -> connect(linkGen));
         changed();
@@ -267,9 +280,11 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         }
         // IMPL-SPEC §6.7：还没投上（首次连接中）点取消 →「已取消投屏」，投上过 →「已停止投屏」
         EndReason r = EndReason.localStop(target, env.nowMs(), detail, castingSinceWallMs == 0);
-        VdCaptureSources vd = env.vd();
+        VdSource vd = env.vd();
         if (vd != null && castingSinceWallMs != 0) {
-            r = EndReason.vdStop(target, env.nowMs(), vd.snapshot().app.label, false);
+            VdUi.Live live = vd.snapshot();
+            r = EndReason.vdStop(target, env.nowMs(), live.app.label, live.location == Location.PHONE
+                    ? EndReason.CODE_VD_STOPPED_ON_PHONE : EndReason.CODE_VD_STOPPED);
         }
         stop(r, Protocol.BYE_USER);
     }
@@ -302,11 +317,12 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         if (!post(() -> shutdown(reason, byeReason))) shutdown(reason, byeReason);
     }
 
-    VdCaptureSources vd() { return env.vd(); }
+    VdSource vd() { return env.vd(); }
 
     void moveVdToPhone() {
-        VdCaptureSources vd = env.vd();
-        if (vd != null) stop(EndReason.vdStop(target, env.nowMs(), vd.snapshot().app.label, true), Protocol.BYE_USER);
+        VdSource vd = env.vd();
+        if (vd != null) stop(EndReason.vdStop(target, env.nowMs(), vd.snapshot().app.label, EndReason.CODE_VD_MOVED),
+                Protocol.BYE_USER);
     }
 
     void onVdLost() {
@@ -753,7 +769,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         Log.i(TAG, "当前模式 " + mode + " 的能力 " + cur);
         VideoSource v = video;
         if (v == null) {
-            env.setInitialVideoBox(cur.boxLong, cur.boxShort);
+            VdSource vd = env.vd();
+            if (vd != null) vd.configure(cur.boxLong, cur.boxShort);
             v = env.createVideo(c.cc.bitrate(), this);
             video = v;
             v.setAutoCrop(autoCrop);
@@ -1177,7 +1194,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         }
         VideoSource v = video;
         // VD 先执行 StopPlan。暂停键送到仍在输出的虚拟屏，再放掉编码端 Surface。
-        VdCaptureSources vd = env.vd();
+        VdSource vd = env.vd();
         if (vd != null) vd.release(EndReason.CODE_VD_MOVED.equals(reason.code));
         if (v != null) v.stop();
         // 没启动过（从未连上、等待中停止）也要释放 AudioRecord

@@ -393,8 +393,8 @@ public class MainActivity extends Activity {
         cards.addView(resultSlot.view);
         cards.addView(processSlot.view);
         cards.addView(vdCard.view);
-        cards.addView(infoSlot);
         cards.addView(switchSlot);
+        cards.addView(infoSlot);
         vdApp = ui.group();
         cards.addView(vdApp, ui.topMargin(PhoneUi.fillW(), 10));
         cards.addView(notificationSlot.view);
@@ -698,7 +698,7 @@ public class MainActivity extends Activity {
         boolean crop = DeviceHistory.loadAutoCrop(this);
         String mode = status == null ? vdTest == null ? selectedMode() : Protocol.MODE_QUALITY : status.mode;
         boolean casting = running && status.phase == SessionStatus.Phase.CONNECTED;
-        VdCaptureSources source = session == null ? null : session.vd();
+        VdCaptureSources source = VdCaptureSources.of(session);
         vdLive = vdTest == null ? source == null ? null : source.snapshot() : vdTest.live();
         boolean vdCasting = vdLive != null && casting;
         screen.setVisibility(vdCasting ? View.GONE : View.VISIBLE);
@@ -757,6 +757,10 @@ public class MainActivity extends Activity {
             }
         }
         vdCard.bind(vdCasting ? SessionUi.vdAppCard(vdLive) : null, null, this::onCardAction);
+        if ((cards.indexOfChild(infoSlot) < cards.indexOfChild(switchSlot)) != vdCasting) {
+            cards.removeView(infoSlot);
+            cards.addView(infoSlot, cards.indexOfChild(switchSlot) + (vdCasting ? 0 : 1));
+        }
         renderInfo(!casting ? Collections.emptyList() : vdCasting ? VdUi.infoRows(vdLive, status.compatPlayback)
                 : SessionUi.infoRows(status, audioJoinedRecently));
         renderVdMethod(!running);
@@ -1228,7 +1232,7 @@ public class MainActivity extends Activity {
 
     VdCaptureSources vdSource() {
         MirrorSession session = MirrorService.session();
-        return vdTest != null || session == null ? null : session.vd();
+        return vdTest != null ? null : VdCaptureSources.of(session);
     }
 
     VdUi.Live vdLive() { return vdLive; }
@@ -1316,7 +1320,7 @@ public class MainActivity extends Activity {
     @android.annotation.SuppressLint("GestureBackNavigation") // API 33+ 由上面的 OnBackInvokedCallback 接管。
     @SuppressWarnings("deprecation")
     @Override public void onBackPressed() {
-        if (Build.VERSION.SDK_INT >= 33 || ui == null || !backFromVd()) super.onBackPressed();
+        if (ui == null || !backFromVd()) super.onBackPressed();
     }
 
     private void applyVdFixture(TestExtras.VdCase sample, Intent intent) {

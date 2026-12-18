@@ -92,11 +92,11 @@ final class EndReason {
     }
 
     static final String CODE_VD_STOPPED = "vd_stopped";
+    static final String CODE_VD_STOPPED_ON_PHONE = "vd_stopped_onphone";
     static final String CODE_VD_MOVED = "vd_moved";
 
-    static EndReason vdStop(Target target, long nowMs, String app, boolean moved) {
-        return new EndReason(Kind.LOCAL_STOP, target, null, moved ? CODE_VD_MOVED : CODE_VD_STOPPED,
-                null, 0, null, nowMs, app);
+    static EndReason vdStop(Target target, long nowMs, String app, String code) {
+        return new EndReason(Kind.LOCAL_STOP, target, null, code, null, 0, null, nowMs, app);
     }
 
     String byeCodeForVd() {

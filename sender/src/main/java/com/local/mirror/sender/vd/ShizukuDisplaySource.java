@@ -32,11 +32,12 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
     private VdServiceConnector connector;
     private volatile IVdService service;
 
-    private int displayId = -1;
+    private volatile int displayId = -1;
     private int surfaceW, surfaceH;
     private volatile TouchMapper mapper;
     private boolean appStarted;
     private String appPackage;
+    private volatile boolean appOnPhone;
 
     private boolean audioOn;
     private volatile int audioGeneration;
@@ -62,8 +63,14 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
         public void onAppChanged(String pkg, int location, int playback) {
             Listener l = listener;
             if (l != null && location >= 0 && location < VdAppState.Location.values().length) {
-                handler.post(() -> l.onAppChanged(pkg, VdAppState.Location.values()[location],
-                        VdAppState.Playback.fromAndroidState(playback)));
+                VdAppState.Location at = VdAppState.Location.values()[location];
+                handler.post(() -> {
+                    synchronized (lock) {
+                        if (!pkg.equals(appPackage)) return;
+                        appOnPhone = at == VdAppState.Location.PHONE;
+                    }
+                    l.onAppChanged(pkg, at, VdAppState.Playback.fromAndroidState(playback));
+                });
             }
         }
 
@@ -178,6 +185,7 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
         synchronized (lock) {
             try {
                 requireService().moveToDisplay(pkg);
+                appOnPhone = false;
             } catch (RemoteException | RuntimeException e) {
                 throw wrap(e, "放回虚拟屏");
             }
@@ -277,6 +285,7 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
             }
             appStarted = true;
             appPackage = packageName;
+            appOnPhone = false;
             sm.on(VdStateMachine.Event.APP_STARTED);
         }
         Log.i(TAG, "已在虚拟屏上启动 " + comp);
@@ -369,9 +378,10 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
 
     @Override
     public boolean injectTouch(MotionEvent e) {
+        int id = displayId;
         TouchMapper m = mapper;
         IVdService s = service;
-        if (m == null || s == null) return false;
+        if (id < 0 || m == null || s == null) return false;
         int idx = e.getActionIndex();
         int action = e.getActionMasked();
         if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN)
@@ -384,7 +394,8 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
             mx.setTranslate(-m.left, -m.top);
             mx.postScale((float) m.logicalW / m.rectW, (float) m.logicalH / m.rectH);
             t.transform(mx);
-            return s.injectMotion(t);
+            s.injectMotion(t, id);
+            return true;
         } catch (RemoteException | RuntimeException ex) {
             Log.w(TAG, "注入触控失败", ex);
             return false;
@@ -429,7 +440,7 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
             boolean has = sm.hasDisplay();
             if (s == null || !has && !audioOn) return;
             sm.on(VdStateMachine.Event.STOP);
-            List<StopPlan.Step> plan = StopPlan.plan(moveToPhone, has, audioOn, appStarted);
+            List<StopPlan.Step> plan = StopPlan.plan(moveToPhone, has, audioOn, appStarted, appOnPhone);
             Log.i(TAG, "结束虚拟屏（" + (moveToPhone ? "移回手机" : "销毁") + "）：" + plan);
             for (StopPlan.Step step : plan) {
                 try {
