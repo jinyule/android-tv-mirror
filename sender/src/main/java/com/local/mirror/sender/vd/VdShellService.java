@@ -3,7 +3,7 @@ package com.local.mirror.sender.vd;
 import android.content.Context;
 import android.os.Binder;
 import android.media.session.MediaController;
-import android.media.session.MediaSessionManager;
+import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Handler;
 import android.os.IBinder;
@@ -18,6 +18,7 @@ import android.view.MotionEvent;
 import android.view.Surface;
 
 import java.io.IOException;
+import java.util.List;
 
 /**
  * Shizuku UserService：由 Shizuku 用 app_process 以 shell 身份（uid 2000）在单独进程里构造（需要
@@ -48,6 +49,9 @@ public final class VdShellService extends IVdService.Stub {
     private String lastApp;
     private String activePackage;
     private long launchedAt;
+    private Object sessionManager;
+    private java.lang.reflect.Method getSessions;
+    private boolean sessionErrorLogged;
     private VdAppState.Location reportedLocation = VdAppState.Location.UNKNOWN;
     private int reportedPlayback;
     private final Runnable watchApp = this::watchApp;
@@ -290,18 +294,37 @@ public final class VdShellService extends IVdService.Stub {
         return state == null ? PlaybackState.STATE_NONE : state.getState();
     }
 
+    /**
+     * 目标包的媒体会话（优先播放中的）。不用 MediaSessionManager：UserService 由 app_process 启动，
+     * 媒体框架没初始化，构造它会抛 NPE（Android 16 实测）。直接调 ISessionManager.getSessions，
+     * shell 有 MEDIA_CONTENT_CONTROL。
+     */
+    @SuppressWarnings("PrivateApi")
     private MediaController controller(String pkg) {
         if (pkg == null) return null;
         try {
-            MediaSessionManager sessions = env.context.getSystemService(MediaSessionManager.class);
+            if (sessionManager == null) {
+                IBinder b = (IBinder) Class.forName("android.os.ServiceManager")
+                        .getMethod("getService", String.class).invoke(null, "media_session");
+                Object manager = Class.forName("android.media.session.ISessionManager$Stub")
+                        .getMethod("asInterface", IBinder.class).invoke(null, b);
+                getSessions = manager.getClass().getMethod("getSessions", android.content.ComponentName.class, int.class);
+                sessionManager = manager;
+            }
+            List<?> tokens = (List<?>) getSessions.invoke(sessionManager, null, android.os.Process.myUid() / 100000);
             MediaController found = null;
-            for (MediaController c : sessions.getActiveSessions(null)) {
+            for (Object t : tokens) {
+                MediaController c = new MediaController(env.context, (MediaSession.Token) t);
                 if (!pkg.equals(c.getPackageName())) continue;
                 if (state(c) == PlaybackState.STATE_PLAYING) return c;
                 if (found == null || state(found) == PlaybackState.STATE_NONE) found = c;
             }
             return found;
-        } catch (RuntimeException e) {
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            if (!sessionErrorLogged) {
+                sessionErrorLogged = true;
+                Log.w(TAG, "读媒体会话失败，播放状态显示为未知、播放键改为按屏注入", e);
+            }
             return null;
         }
     }
