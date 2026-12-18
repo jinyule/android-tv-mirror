@@ -428,15 +428,31 @@ public final class VdShellService extends IVdService.Stub {
     }
 
     private void onAudioStopped(int generation, VdError err, String detail) {
-        IVdCallback client = callback;
-        if (err == VdError.AUDIO_PIPE_BROKEN && (client == null || !client.asBinder().isBinderAlive())) {
-            // 真机走查 §6.3 第 2 条：镜投主进程已退出时管道先断（EPIPE）。这时撤策略，还在虚拟屏上播放的 App
-            // 会立刻从手机外放（实测约 0.8 秒）。保留策略（声音进回环后没人读），由进程死亡回调或 Shizuku 的 destroy
-            // 按 StopPlan 先暂停再撤；3 秒内都没等到就自己收尾。
-            Log.w(TAG, "采音管道断开且镜投已退出，保留音频策略，等收尾时先暂停再撤销");
-            main.postDelayed(this::destroy, 10L * StopPlan.SETTLE_MS);
+        if (err == VdError.AUDIO_PIPE_BROKEN) {
+            // 真机走查 §6.3 第 2 条 / 复检 r1：主进程被杀时管道先断、死亡通知后到。先可靠地确认主进程死没死
+            // （pingBinder，必要时 300 ms 后再探），死了就保留策略（声音进回环后没人读），由死亡回调或 Shizuku 的
+            // destroy 按 StopPlan 先暂停再撤；3 秒内都没等到就自己收尾。
+            PipeBreakCheck.onPipeBroken(this::clientAlive, main::postDelayed, () -> {
+                Log.w(TAG, "采音管道断开且镜投已退出，保留音频策略，等收尾时先暂停再撤销");
+                main.postDelayed(this::destroy, 10L * StopPlan.SETTLE_MS);
+            }, () -> stopAudioAfterFailure(generation, err, detail));
             return;
         }
+        stopAudioAfterFailure(generation, err, detail);
+    }
+
+    /** 镜投主进程是否还活着：pingBinder 真的发一次事务，不读 isBinderAlive 的缓存标志（复检 r1）。 */
+    private boolean clientAlive() {
+        IVdCallback cb = callback;
+        if (cb == null) return false;
+        try {
+            return cb.asBinder().pingBinder();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private void stopAudioAfterFailure(int generation, VdError err, String detail) {
         synchronized (lock) {
             if (generation != audioGeneration || audio == null) return;
             ShellAudio a = audio;
