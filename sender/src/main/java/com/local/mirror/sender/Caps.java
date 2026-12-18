@@ -2,6 +2,7 @@ package com.local.mirror.sender;
 
 import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Protocol;
+import com.local.mirror.proto.ProtocolFields;
 
 /**
  * 电视端能力（HELLO_ACK / CAPS，DESIGN 第 5 节）：按模式取 {@code maxFps.<mode>}、{@code maxSize.<mode>}，
@@ -65,6 +66,23 @@ final class Caps {
         } catch (RuntimeException ignored) {
         }
         return new int[] {VideoPipeline.DEFAULT_BOX_LONG, VideoPipeline.DEFAULT_BOX_SHORT};
+    }
+
+    /**
+     * A13：收到 CAPS 时判断电视是不是改用了兼容播放（MediaCodec）。
+     * <ol>
+     *   <li>CAPS 带 pipeline（P3）：是 codec、且之前（HELLO_ACK 或上一条 CAPS）不是 codec → 是退回；</li>
+     *   <li>CAPS 没带 pipeline（老电视）：当前模式的 maxFps 比之前低且 ≤30 → 推断为退回。</li>
+     * </ol>
+     * HELLO_ACK 一开始就是 codec 的不算「改用」（调用方不用这个函数判断）。
+     */
+    static boolean fellBackToCodec(KeyValues before, String prevPipeline, KeyValues capsMsg, String mode) {
+        String p = ProtocolFields.pipeline(capsMsg);
+        if (p != null) return Protocol.PIPELINE_CODEC.equals(p) && !Protocol.PIPELINE_CODEC.equals(prevPipeline);
+        if (Protocol.PIPELINE_CODEC.equals(prevPipeline)) return false;
+        int oldFps = forMode(before, mode).fps;
+        int newFps = forMode(capsMsg, mode).fps;
+        return newFps < oldFps && newFps <= 30;
     }
 
     boolean sameAs(Caps o) {

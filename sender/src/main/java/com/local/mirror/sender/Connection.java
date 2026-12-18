@@ -7,6 +7,7 @@ import com.local.mirror.proto.Message;
 import com.local.mirror.proto.MessageReader;
 import com.local.mirror.proto.MessageWriter;
 import com.local.mirror.proto.Protocol;
+import com.local.mirror.proto.ProtocolFields;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -49,10 +50,33 @@ final class Connection {
     /** 对端拒绝（HELLO_ACK accepted=0，或握手时直接回 BYE）。reason 是电视端给的原因（如 need_confirm、denied）。 */
     static final class RejectedException extends IOException {
         final String reason;
+        /** A26 / P4：denied 时电视给的「多久后再请求不会被直接拒绝」，没带时为 -1。 */
+        final long retryAfterMs;
+        /** A26 / P4：denied 时的 denyScope（busy / idle），没带时为 null。 */
+        final String denyScope;
 
         RejectedException(String reason) {
+            this(reason, -1, null);
+        }
+
+        RejectedException(String reason, long retryAfterMs, String denyScope) {
             super(reason);
             this.reason = reason;
+            this.retryAfterMs = retryAfterMs;
+            this.denyScope = denyScope;
+        }
+
+        /**
+         * 从 HELLO_ACK 解析。denied 时按 P4 读 retryAfterMs / denyScope（{@link ProtocolFields#denial}：
+         * 没带 = 老电视按 busy + 60 秒，未知 scope 按 busy，idle 不倒数）。
+         */
+        static RejectedException fromAck(KeyValues kv) {
+            String reason = kv.get("reason", "对端拒绝");
+            if (Protocol.REASON_DENIED.equals(reason)) {
+                ProtocolFields.Denial d = ProtocolFields.denial(kv);
+                return new RejectedException(reason, d.isIdle() ? 0 : d.retryAfterMs, d.scope);
+            }
+            return new RejectedException(reason);
         }
     }
 
@@ -105,6 +129,12 @@ final class Connection {
     private long mediaQueuedBytes;
     private boolean closing;
     private volatile boolean closed;
+    /** 对端发来 BYE 时的 reason（A20 候选连接判断「Y 结束了这次投屏」）。 */
+    private volatile String remoteByeReason;
+    /** 连接因异常断开时的原因。 */
+    private volatile Exception lostCause;
+    /** 最近一次收到的 CAPS（候选连接提交前收到的也不会丢，提交时补用）。 */
+    private volatile KeyValues lastCaps;
     private Thread readThread;
     private Thread writeThread;
 
@@ -157,7 +187,7 @@ final class Connection {
             if (ack.type == Protocol.BYE) throw new RejectedException(ack.kv().get("reason", "对端结束"));
             if (ack.type != Protocol.HELLO_ACK) throw new IOException("期望 HELLO_ACK，收到 " + ack);
             KeyValues kv = ack.kv();
-            if (kv.getInt("accepted", 1) == 0) throw new RejectedException(kv.get("reason", "对端拒绝"));
+            if (kv.getInt("accepted", 1) == 0) throw RejectedException.fromAck(kv);
             if (kv.getInt("proto", Protocol.VERSION) != Protocol.VERSION) {
                 throw new RejectedException("协议版本不一致: " + kv.get("proto", "?"));
             }
@@ -199,6 +229,26 @@ final class Connection {
 
     long sendBps() {
         return sendBps;
+    }
+
+    /** 连接是否已关闭（本端关闭、对端 BYE、异常断开）。 */
+    boolean isClosed() {
+        return closed;
+    }
+
+    /** 对端 BYE 的 reason，没有收到 BYE 时为 null。 */
+    String remoteByeReason() {
+        return remoteByeReason;
+    }
+
+    /** 异常断开的原因，没有时为 null。 */
+    Exception lostCause() {
+        return lostCause;
+    }
+
+    /** 最近一次收到的 CAPS，没有时为 null。 */
+    KeyValues lastCaps() {
+        return lastCaps;
     }
 
     long bestRttMs() {
@@ -408,9 +458,11 @@ final class Connection {
                         listener.onViewRequest(this, m.kv().get("fit", ""));
                         break;
                     case Protocol.CAPS:
+                        lastCaps = m.kv();
                         listener.onCaps(this, m.kv());
                         break;
                     case Protocol.BYE:
+                        remoteByeReason = m.kv().get("reason", "");
                         synchronized (lock) {
                             closed = true;
                             closing = true;
@@ -433,6 +485,7 @@ final class Connection {
         boolean notify;
         synchronized (lock) {
             notify = !closed && !closing;
+            if (notify) lostCause = e;
             closed = true;
             closing = true;
             lock.notifyAll();
@@ -468,6 +521,13 @@ final class Connection {
         }
         closed = true;
         closeSocket();
+    }
+
+    /** 同 {@link #close}，但放到后台线程执行，不阻塞调用方（控制线程不等 BYE 写完，A20.5）。 */
+    void closeAsync(String byeReason, long waitMs) {
+        Thread t = new Thread(() -> close(byeReason, waitMs), "镜投-关闭");
+        t.setDaemon(true);
+        t.start();
     }
 
     private void closeSocket() {
