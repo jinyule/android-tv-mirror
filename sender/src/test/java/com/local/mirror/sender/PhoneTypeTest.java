@@ -43,4 +43,44 @@ public class PhoneTypeTest {
         assertEquals(13f, PhoneType.VD_TIMER_NUM.sp, 0);
         assertSame(PhoneType.NUM, PhoneType.VD_TIMER_NUM.face);
     }
+
+    private static String join(String s) {
+        StringBuilder b = new StringBuilder(s);
+        java.util.List<Integer> points = PhoneType.gluePoints(s);
+        for (int i = points.size() - 1; i >= 0; i--) b.insert((int) points.get(i), '|');
+        return b.toString();
+    }
+
+    /** 段尾最后 3 个字（不算标点）连在一起，末行不会只剩一两个字（dev-verify-4 §5.3 P13 / P47 / P32）。 */
+    @Test
+    public void tailIsGlued() {
+        assertEquals("请检查电视是否开着，然后再试|一|次。", join("请检查电视是否开着，然后再试一次。"));
+        // 结尾空白不算；太短的段落不处理
+        assertEquals("铺满，但画面变形|看|看 ", join("铺满，但画面变形看看 "));
+        assertEquals("开始投屏", join("开始投屏"));
+        // 多段各自处理
+        assertEquals("第一段文字比较长的一|段|落。\n第二段文字也比较长的|一|段。",
+                join("第一段文字比较长的一段落。\n第二段文字也比较长的一段。"));
+        // 空格两边不粘（英文单词照常在空格处换行）
+        assertEquals("电视发来 BYE reason=receiver_ex|i|t", join("电视发来 BYE reason=receiver_exit"));
+    }
+
+    /** 「」里的短内容不拆开（dev-verify-3 P4 一类）；太长的不处理。 */
+    @Test
+    public void shortQuotesAreGlued() {
+        assertEquals("「哔|哩|哔|哩」的声音转不到电视，这次从手机|外|放", join("「哔哩哔哩」的声音转不到电视，这次从手机外放"));
+        assertEquals("「一二三四五六七|八|九」", join("「一二三四五六七八九」"));
+    }
+
+    /** 标点两边不插（不打断全角标点挤压）。 */
+    @Test
+    public void punctuationIsNotJoined() {
+        assertEquals("在 Shizuku 里点「通|过|无|线|调|试|启|动」→「配|对」。", join("在 Shizuku 里点「通过无线调试启动」→「配对」。"));
+    }
+
+    /** 文案里有零宽空格时只在它那里断（dev-verify-4 §5.3 P25）。 */
+    @Test
+    public void phraseBreakKeepsWordsTogether() {
+        assertEquals("电|视|正|在|处|理\u200B另|一|台|手|机|的|请|求", join(Copy.P_SCREEN_BUSY_TITLE));
+    }
 }

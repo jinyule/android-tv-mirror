@@ -4,7 +4,8 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Paint;
 import android.graphics.Typeface;
-import android.text.SpannableString;
+import android.os.Build;
+import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.style.LineHeightSpan;
@@ -128,6 +129,10 @@ final class PhoneType {
         // 有行高的样式按 CSS 排：每行（含首行、末行）高度都正好是行高，不再加字体的上下留白
         tv.setIncludeFontPadding(line == 0);
         tv.setLineSpacing(0, 1);
+        if (Build.VERSION.SDK_INT >= 33) {
+            // 按词组断行：目前平台只对日文、韩文生效（中文没有词组断行数据，设了无副作用），中文靠 display() 的规则
+            tv.setLineBreakWordStyle(android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE);
+        }
         if (tv instanceof Text) {
             ((Text) tv).setFixedLineHeight(line);
         } else if (line > 0) {
@@ -154,15 +159,114 @@ final class PhoneType {
         return new int[] {newDescent - height, newDescent};
     }
 
-    /** 给整段文字套上固定行高（先去掉旧的）。{@code px <= 0} 时只去掉旧的。 */
-    static CharSequence withLineHeight(CharSequence text, int px) {
+    /** 不换行连接符（U+2060 WORD JOINER）：不占宽、不显示，两边不能断行。 */
+    static final char JOIN = '\u2060';
+    /** 文案里的「词组断点」（U+200B 零宽空格）：段落里有它时，只在它（和空格）处换行。 */
+    static final char PHRASE_BREAK = '\u200B';
+    /** 段落最后至少几个字（不算标点）连在一起，避免末行只剩一两个字（dev-verify-4 §5.3：P13「行。」、P47「试。」、P32「形」）。 */
+    static final int TAIL = 3;
+    /** 「」里不超过几个字时整体不拆开（App 名、按键名，dev-verify-3 P4 一类）。 */
+    static final int QUOTE_MAX = 8;
+
+    /**
+     * 中文断行规则（dev-verify-4 §5.3，WP-S 修改轮）：返回要在哪些下标<b>前面</b>插入 {@link #JOIN}（升序、不重复）。
+     * <ul>
+     * <li>段落里有 {@link #PHRASE_BREAK}：除了它和空白处，其余相邻两个字之间都不断（文案自己标词组，例如
+     *     「电视正在处理​另一台手机的请求」）；</li>
+     * <li>否则：段落最后 {@link #TAIL} 个字连在一起（段落不少于 2 × TAIL 个字时才做）；「」里不超过
+     *     {@link #QUOTE_MAX} 个字的内容不拆开。</li>
+     * </ul>
+     * 连在一起的一段比一行还长时，系统会照常在段内强行断开，不会溢出。
+     */
+    static java.util.List<Integer> gluePoints(String s) {
+        java.util.TreeSet<Integer> out = new java.util.TreeSet<>();
+        int start = 0;
+        while (start <= s.length()) {
+            int end = s.indexOf('\n', start);
+            if (end < 0) end = s.length();
+            glueParagraph(s, start, end, out);
+            start = end + 1;
+        }
+        return new java.util.ArrayList<>(out);
+    }
+
+    private static void glueParagraph(String s, int from, int to, java.util.Set<Integer> out) {
+        if (s.substring(from, to).indexOf(PHRASE_BREAK) >= 0) {
+            for (int i = from + 1; i < to; i++) {
+                if (Character.isLowSurrogate(s.charAt(i))) continue;
+                if (skip(s.charAt(i - 1)) || skip(s.charAt(i))) continue;
+                out.add(i);
+            }
+            return;
+        }
+        // 段尾：最后 TAIL 个字（不算空白和标点）之间不断。标点本身按禁则已不会落单到行首
+        if (s.codePointCount(from, to) >= 8) {
+            int at = to;
+            int letters = 0;
+            while (at > from && letters < TAIL) {
+                int prev = s.offsetByCodePoints(at, -1);
+                if (!skip(s.charAt(prev))) {
+                    letters++;
+                    if (letters < TAIL && prev > from && !skip(s.charAt(prev - 1))) out.add(prev);
+                }
+                at = prev;
+            }
+        }
+        // 「」里的短内容
+        for (int open = s.indexOf('「', from); open >= 0 && open < to; open = s.indexOf('「', open + 1)) {
+            int close = s.indexOf('」', open + 1);
+            if (close < 0 || close >= to) break;
+            if (s.codePointCount(open + 1, close) > QUOTE_MAX) continue;
+            for (int i = open + 2; i < close; i++) {
+                if (Character.isLowSurrogate(s.charAt(i)) || skip(s.charAt(i - 1)) || skip(s.charAt(i))) continue;
+                out.add(i);
+            }
+        }
+    }
+
+    /**
+     * 这些字符两边不插 {@link #JOIN}：空白、断点本身是允许断行的地方；标点前后本来就按禁则处理，而且插进去会打断
+     * 系统对相邻全角标点的挤压（Android 15 起默认的 chws，例如「」。」之间会多出半个字宽的空）。
+     */
+    private static boolean skip(char c) {
+        if (c == PHRASE_BREAK || Character.isWhitespace(c)) return true;
+        switch (Character.getType(c)) {
+            case Character.START_PUNCTUATION:
+            case Character.END_PUNCTUATION:
+            case Character.OTHER_PUNCTUATION:
+            case Character.INITIAL_QUOTE_PUNCTUATION:
+            case Character.FINAL_QUOTE_PUNCTUATION:
+            case Character.DASH_PUNCTUATION:
+            case Character.CONNECTOR_PUNCTUATION:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * 显示用的文字：先去掉上一次加的 {@link #JOIN} 和行高 Span，再按 {@link #gluePoints} 插入 {@link #JOIN}，
+     * 最后套上固定行高（{@code px <= 0} 不套）。原文里的其它 Span 跟着字移动，不受影响。
+     */
+    static CharSequence display(CharSequence text, int px) {
         if (text == null) return null;
-        boolean had = text instanceof Spanned && ((Spanned) text).getSpans(0, text.length(), Line.class).length > 0;
-        if (px <= 0 && !had) return text;
-        SpannableString out = new SpannableString(text);
-        for (Line old : out.getSpans(0, out.length(), Line.class)) out.removeSpan(old);
+        SpannableStringBuilder out = new SpannableStringBuilder(clean(text));
+        java.util.List<Integer> points = gluePoints(out.toString());
+        for (int i = points.size() - 1; i >= 0; i--) out.insert(points.get(i), String.valueOf(JOIN));
         if (px > 0) out.setSpan(new Line(px), 0, out.length(), Spanned.SPAN_INCLUSIVE_INCLUSIVE);
         return out;
+    }
+
+    /** 去掉 {@link #display} 加的东西，还原成调用方给的文字。 */
+    static CharSequence clean(CharSequence text) {
+        if (text == null) return null;
+        boolean joined = TextUtils.indexOf(text, JOIN) >= 0;
+        boolean lined = text instanceof Spanned && ((Spanned) text).getSpans(0, text.length(), Line.class).length > 0;
+        if (!joined && !lined) return text;
+        SpannableStringBuilder out = new SpannableStringBuilder(text);
+        for (Line old : out.getSpans(0, out.length(), Line.class)) out.removeSpan(old);
+        for (int i = out.length() - 1; i >= 0; i--) if (out.charAt(i) == JOIN) out.delete(i, i + 1);
+        return out.getSpans(0, out.length(), Object.class).length == 0 ? out.toString() : out;
     }
 
     /** 固定行高：不管字体自带行高、中文回退字体和系统的最小行高是多少，每行都正好 {@code height} 像素。 */
@@ -186,6 +290,8 @@ final class PhoneType {
     @SuppressLint("ViewConstructor") // 只在代码里创建
     static final class Text extends TextView {
         private int lineHeight;
+        /** 调用方给的原文（没有 {@link #JOIN} 和行高 Span）；{@link #getText} 返回它，比较文字时不受显示处理影响。 */
+        private CharSequence source;
 
         Text(Context ctx) {
             super(ctx);
@@ -204,7 +310,14 @@ final class PhoneType {
 
         @Override
         public void setText(CharSequence text, BufferType type) {
-            super.setText(withLineHeight(text, lineHeight), type);
+            // TextView 内部（如 setSingleLine）也会拿已显示的文字再 setText，所以先 clean 再处理
+            source = clean(text);
+            super.setText(display(source, lineHeight), type);
+        }
+
+        @Override
+        public CharSequence getText() {
+            return source != null ? source : super.getText();
         }
     }
 

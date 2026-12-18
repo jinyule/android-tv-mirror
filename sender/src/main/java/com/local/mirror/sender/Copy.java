@@ -261,7 +261,8 @@ final class Copy {
     static final String P_SCREEN_CONFIRM_EB = "等电视上确认";
     static final String P_SCREEN_CONFIRM_TITLE = "请在电视上\n按「确认」键";
     static final String P_SCREEN_BUSY_EB = "电视正忙";
-    static final String P_SCREEN_BUSY_TITLE = "电视正在处理另一台手机的请求";
+    /** 中间的零宽空格是词组断点（dev-verify-4 §5.3 P25）：放不下一行时断成「电视正在处理 / 另一台手机的请求」。 */
+    static final String P_SCREEN_BUSY_TITLE = "电视正在处理\u200B另一台手机的请求";
     static final String P_STEP_NET = "网络";
     static final String P_STEP_RECEIVER = "接收端";
     static final String P_STEP_PICTURE = "画面";

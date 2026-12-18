@@ -577,16 +577,16 @@ final class VdPages {
             chip.setMinHeight(ui.dp(24));
             chip.setPadding(ui.dp(7), ui.dp(1), ui.dp(7), ui.dp(1));
             chip.setBackground(ui.rect(ui.c.surface2, 6));
-            if (i == 0) {
+            if (i == parts.size() - 1) {
                 flow.addView(chip);
                 continue;
             }
-            // 「›」和后面那段绑在一起换行，不会孤零零挂在行尾
+            // 「›」和前面那段绑在一起（dev-verify-4 N1）：换行只发生在「›」之后，新的一行总是以一段开头
             LinearLayout item = ui.hbox();
-            item.addView(ui.text("›", PhoneType.VD_CRUMB, ui.c.text3));
-            LinearLayout.LayoutParams cp = PhoneUi.wrap();
-            cp.leftMargin = ui.dp(4);
-            item.addView(chip, cp);
+            item.addView(chip, PhoneUi.wrap());
+            LinearLayout.LayoutParams sp = PhoneUi.wrap();
+            sp.leftMargin = ui.dp(4);
+            item.addView(ui.text("›", PhoneType.VD_CRUMB, ui.c.text3), sp);
             flow.addView(item);
         }
         flow.setContentDescription(value);
