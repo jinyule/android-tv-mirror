@@ -584,4 +584,90 @@ public class PlayerModelTest {
         assertEquals("手机的后台投屏服务停止了", s.endReason);
         assertEquals("手机A", s.endName);
     }
+
+    /**
+     * dev-verify-3 问题 9（T22 vs T11）：首帧前就退回兼容播放时，过渡页期间不消耗 5 秒计时，
+     * 首帧到达且过渡页淡出（300 ms）后完整播放 5 秒兼容提示（T22），首帧自动按键提示条（T11）顺延到它之后播 5 秒。
+     */
+    @Test
+    public void fallbackBeforeFirstFrameNotOverwrittenByKeyHint() {
+        PlayerModel m = new PlayerModel();
+        m.onSessionStarted("手机A", false, false, 0);
+        m.onFallback(4000);
+        assertNull("过渡页期间尚未开始显示兼容提示", snap(m, 4000).strip);
+        assertNull(snap(m, 4400).strip);
+        m.onFirstFrame(4500);
+        assertNull("过渡页淡出 300 ms 期间不出字幕条", snap(m, 4799).strip);
+        Snapshot s = snap(m, 4800);
+        assertEquals("淡出结束后优先显示兼容提示 T22", StripKind.FALLBACK, stripKind(s));
+        assertEquals("已换成兼容播放方式，画面最高 30 帧", s.stripTitle());
+        assertEquals("完整显示满 5 秒", StripKind.FALLBACK, stripKind(snap(m, 9799)));
+        // 兼容提示结束后，按键提示条顺延播出 5 秒
+        s = snap(m, 9800);
+        assertEquals("兼容提示播完后顺延播按键提示条 T11", StripKind.KEY_HINT, stripKind(s));
+        assertEquals("正在投屏 · 手机A", s.stripTitle());
+        assertEquals(StripKind.KEY_HINT, stripKind(snap(m, 14799)));
+        assertNull("顺延的按键提示条 5 秒后收起", snap(m, 14800).strip);
+    }
+
+    /** dev-verify-3 问题 9：兼容提示播放期间用户主动按键（下键 / 切模式 / 换手机长条），顺延的自动按键提示取消。 */
+    @Test
+    public void deferredKeyHintCancelledByOtherStripOrManualKey() {
+        // 情形 1：T22 期间切模式，顺延的 T11 取消，不再事后弹出
+        PlayerModel m = new PlayerModel();
+        m.onSessionStarted("手机A", false, false, 0);
+        m.onFallback(1000);
+        m.onFirstFrame(2000);
+        assertEquals(StripKind.FALLBACK, stripKind(snap(m, 2300)));
+        m.onModeConfirmed(Protocol.MODE_QUALITY, 3000);
+        assertEquals(StripKind.MODE, stripKind(snap(m, 3000)));
+        assertNull("模式提示结束后顺延的 T11 不再弹出", snap(m, 7500).strip);
+
+        // 情形 2：T22 期间用户主动按下键（A4），立即显示按键提示条，不顺延两次
+        PlayerModel manual = new PlayerModel();
+        manual.onSessionStarted("手机A", false, false, 0);
+        manual.onFallback(1000);
+        manual.onFirstFrame(2000);
+        assertEquals(StripKind.FALLBACK, stripKind(snap(manual, 2300)));
+        manual.showKeyHint(3000);
+        assertEquals("手动下键立即生效", StripKind.KEY_HINT, stripKind(snap(manual, 3000)));
+        assertNull("5 秒后结束，不再顺延", snap(manual, 8000).strip);
+
+        // 情形 3：T22 期间出现换手机长条，顺延的 T11 取消
+        PlayerModel p = new PlayerModel();
+        p.onSessionStarted("手机A", false, false, 0);
+        p.onFallback(1000);
+        p.onFirstFrame(2000);
+        snapPrompt(p, 3000);
+        assertNull("长条走后顺延的 T11 不再弹出", snap(p, 7500).strip);
+    }
+
+    /** dev-verify-3 问题 9：首帧前退回兼容播放 + 15 秒无首帧兜底，同样先播满 5 秒 T22 再顺延 T11。 */
+    @Test
+    public void fallbackBeforeFirstFrameGiveUpAfter15s() {
+        PlayerModel m = new PlayerModel();
+        m.onSessionStarted("手机A", false, false, 0);
+        m.onFallback(2000);
+        m.tick(15000, 100);
+        assertEquals(Phase.PLAYING, m.phase());
+        assertEquals(StripKind.FALLBACK, stripKind(snap(m, 15300)));
+        assertEquals(StripKind.KEY_HINT, stripKind(snap(m, 20300)));
+        assertNull(snap(m, 25300).strip);
+    }
+
+    /** dev-verify-3 问题 8（T35）：详细统计面板遮挡过渡页眉题时向下避让，在剩余竖向空间里重新居中且不压底栏。 */
+    @Test
+    public void transitionAvoidsDetailStats() {
+        // 典型 T35：1080 高舞台，过渡内容块 245 高（默认 top=417），详细统计底边 496，底部按键顶边 956，间距 24
+        int dy = PlayerOverlays.transitionAvoidOffset(1080, 245, 496, 956, 24);
+        int top = (1080 - 245) / 2 + dy;
+        int bottom = top + 245;
+        assertTrue("避开详细统计 + 间距", top >= 496 + 24);
+        assertTrue("不压底部按键说明 + 间距", bottom <= 956 - 24);
+        // 上下留白近似相等（在 [520, 932] 内居中）
+        assertTrue("剩余空间内居中", Math.abs((top - 520) - (932 - bottom)) <= 1);
+        // 不遮挡时不偏移
+        assertEquals(0, PlayerOverlays.transitionAvoidOffset(1080, 245, 380, 956, 24));
+        assertEquals(0, PlayerOverlays.transitionAvoidOffset(1080, 245, 0, 956, 24));
+    }
 }

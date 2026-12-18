@@ -193,7 +193,12 @@ final class PlayerModel {
     private boolean fitFromPhone;
 
     private boolean fallbackHinted;
+    /** 首帧前就发生了退回兼容播放：等过渡页淡出后再开始算 5 秒（dev-verify-3 问题 9）。 */
+    private boolean fallbackPending;
+    private long fallbackFrom;
     private long fallbackUntil;
+    /** 兼容提示播完前不被首帧自动按键提示条覆盖，按键提示顺延到兼容提示结束后再播。 */
+    private boolean keyHintDeferredAfterFallback;
     private long audioUntil;
     /** A11：首帧前 10 秒没数据结束时，结束卡写「没有收到手机的画面」。 */
     private boolean endNoPicture;
@@ -269,7 +274,10 @@ final class PlayerModel {
         recoveredUntil = reconnect ? now + RECOVERED_MS : 0;
         clearIndicators();
         fallbackHinted = false;
+        fallbackPending = false;
+        fallbackFrom = 0;
         fallbackUntil = 0;
+        keyHintDeferredAfterFallback = false;
         audioUntil = 0;
         noticeUntil = 0;
         stripSlot = reconnect ? StripKind.RECOVERED : null;
@@ -294,10 +302,27 @@ final class PlayerModel {
         showKeyHintOnce(now);
     }
 
-    /** A10：新开始的会话第一次出画面，过渡页淡出（{@link #TRANSITION_FADE_MS}）后显示按键提示条 5 秒。 */
+    /**
+     * A10：新开始的会话第一次出画面，过渡页淡出（{@link #TRANSITION_FADE_MS}）后显示按键提示条 5 秒。
+     * 若首帧前已退回兼容播放（A13，dev-verify-3 问题 9）：先完整播放 5 秒兼容提示（T22），
+     * 首帧自动按键提示条（T11）顺延到兼容提示播完后再播，不被抢占。
+     */
     private void showKeyHintOnce(long now) {
+        if (fallbackPending) {
+            fallbackPending = false;
+            fallbackFrom = now + TRANSITION_FADE_MS;
+            fallbackUntil = fallbackFrom + FALLBACK_HINT_MS;
+            post(StripKind.FALLBACK);
+        }
         if (keyHintShown) return;
         keyHintShown = true;
+        if (stripSlot == StripKind.FALLBACK && now < fallbackUntil) {
+            keyHintFrom = fallbackUntil;
+            keyHintUntil = keyHintFrom + KEY_HINT_MS;
+            keyHintDeferredAfterFallback = true;
+            return;
+        }
+        keyHintDeferredAfterFallback = false;
         keyHintFrom = now + TRANSITION_FADE_MS;
         keyHintUntil = keyHintFrom + KEY_HINT_MS;
         post(StripKind.KEY_HINT);
@@ -346,7 +371,10 @@ final class PlayerModel {
         recoveredUntil = 0;
         keyHintUntil = 0;
         clearIndicators();
+        fallbackPending = false;
+        fallbackFrom = 0;
         fallbackUntil = 0;
+        keyHintDeferredAfterFallback = false;
         audioUntil = 0;
         noticeUntil = 0;
         promptBlockedUntil = 0;
@@ -367,10 +395,21 @@ final class PlayerModel {
         if (phase == Phase.END_CARD) phase = Phase.NONE;
     }
 
-    /** A13：退回兼容播放，同一会话只提示一次。 */
+    /**
+     * A13：退回兼容播放，同一会话只提示一次。
+     * 首帧前发生退回时过渡页还在挡着，记为待播，等首帧到达、过渡页淡出后再完整显示 5 秒（dev-verify-3 问题 9）。
+     */
     void onFallback(long now) {
         if (fallbackHinted || phase == Phase.NONE || phase == Phase.END_CARD) return;
         fallbackHinted = true;
+        if (phase == Phase.BEFORE_FIRST_FRAME) {
+            fallbackPending = true;
+            fallbackFrom = 0;
+            fallbackUntil = 0;
+            return;
+        }
+        fallbackPending = false;
+        fallbackFrom = now;
         fallbackUntil = now + FALLBACK_HINT_MS;
         post(StripKind.FALLBACK);
     }
@@ -453,9 +492,10 @@ final class PlayerModel {
         stats = StatsLevel.OFF;
     }
 
-    /** A4：下键再看一次按键提示（已经在显示时重新计时 5 秒）。 */
+    /** A4：下键再显示 5 秒（已在显示时重新计时 5 秒）。用户主动按键立即生效，不再顺延。 */
     void showKeyHint(long now) {
         keyHintShown = true;
+        keyHintDeferredAfterFallback = false;
         keyHintFrom = now;
         keyHintUntil = now + KEY_HINT_MS;
         post(StripKind.KEY_HINT);
@@ -589,7 +629,19 @@ final class PlayerModel {
         boolean promptFull = prompt != null && prompt.visible
                 && nowUs - prompt.shownAtUs < PROMPT_COMPACT_MS * 1000L;
         // 检视 TV-m1：换手机长条出现时立即收起按键提示条（填充面板见下），避免底部浮层叠得太高
-        if (promptFull) keyHintUntil = 0;
+        if (promptFull) {
+            keyHintUntil = 0;
+            keyHintDeferredAfterFallback = false;
+        }
+        if (keyHintDeferredAfterFallback) {
+            if (stalled || stripSlot != StripKind.FALLBACK) {
+                keyHintDeferredAfterFallback = false;
+                keyHintUntil = 0;
+            } else if (now >= fallbackUntil) {
+                keyHintDeferredAfterFallback = false;
+                if (now < keyHintUntil) post(StripKind.KEY_HINT);
+            }
+        }
         s.stalled = stalled;
         s.strip = stalled ? strip(StripKind.STALL, now)
                 : stripSlot == null ? null : strip(stripSlot, now);
@@ -644,7 +696,7 @@ final class PlayerModel {
             case FIT:
                 return fitStrip(now);
             case FALLBACK:
-                if (now >= fallbackUntil) return null;
+                if (fallbackPending || now < fallbackFrom || now >= fallbackUntil) return null;
                 return new Strip(k, Dot.INFO, Named.of(TvText.TV_COMPAT), Named.of(TvText.TV_COMPAT_SUB));
             case AUDIO:
                 if (now >= audioUntil) return null;
