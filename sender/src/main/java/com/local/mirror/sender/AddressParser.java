@@ -76,6 +76,13 @@ final class AddressParser {
         if (isNumericHost(host)) {
             String err = checkIpv4(host);
             if (err != null) return Result.error(err, text);
+            // 检视 m9：去掉每段的前导零（192.168.001.096 → 192.168.1.96）。带前导零的写法系统不认为是数字地址，
+            // 会拿去查 DNS，结果是连不上
+            String canon = canonicalIpv4(host);
+            if (!canon.equals(host)) {
+                host = canon;
+                text = first >= 0 ? host + ":" + port : host;
+            }
         }
         return new Result(host, port, null, text);
     }
@@ -87,6 +94,22 @@ final class AddressParser {
         }
         int v = Integer.parseInt(p);
         return v >= 1 && v <= 65535 ? v : -1;
+    }
+
+    /** 每段转成整数再拼回去（调用前已通过 {@link #checkIpv4}）。 */
+    private static String canonicalIpv4(String h) {
+        String[] parts = h.split("\\.", -1);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.length; i++) {
+            if (i > 0) sb.append('.');
+            sb.append(Integer.parseInt(parts[i]));
+        }
+        return sb.toString();
+    }
+
+    /** 规范写法的 IPv4 字面量（发现时直接用、不走 DNS，检视 m5）。 */
+    static boolean isIpv4Literal(String h) {
+        return h != null && !h.isEmpty() && isNumericHost(h) && checkIpv4(h) == null && canonicalIpv4(h).equals(h);
     }
 
     private static boolean isNumericHost(String h) {

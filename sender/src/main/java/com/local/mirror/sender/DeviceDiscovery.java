@@ -20,6 +20,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
  * UDP 发现（A21）：广播（255.255.255.255 + 子网广播）+ 向历史里每台电视单播一次（跨网段时广播收不到，A19），
@@ -54,28 +57,64 @@ final class DeviceDiscovery {
         return cm != null && cm.getActiveNetwork() != null;
     }
 
-    /** @param unicastHosts 历史里的电视地址（可以是主机名，解析在本线程做、受总窗口限制，失败就跳过） */
+    /**
+     * @param unicastHosts 历史里的电视地址。IP 字面量直接单播；主机名放到单独的线程解析（检视 m5：解析可能卡住几秒，
+     *                     不能拖住广播和收包窗口），窗口内解析出来就补发，应答按「解析结果 → 原主机名」记回历史里的 host
+     */
     static List<Found> discover(Context ctx, int timeoutMs, List<String> unicastHosts) {
         Map<String, Found> result = new LinkedHashMap<>();
         long start = System.currentTimeMillis();
         long deadline = start + timeoutMs;
+        // 解析出来的地址 → 历史里写的主机名
+        Map<String, String> hostNames = new ConcurrentHashMap<>();
+        Queue<InetAddress> resolved = new ConcurrentLinkedQueue<>();
         try (DatagramSocket ds = new DatagramSocket()) {
             ds.setBroadcast(true);
             byte[] req = Discovery.buildRequest();
             List<InetAddress> targets = broadcastTargets(ctx);
+            List<String> names = new ArrayList<>();
             for (String h : unicastHosts) {
-                if (System.currentTimeMillis() >= deadline - 200) break;
-                try {
-                    InetAddress a = InetAddress.getByName(h);
-                    if (!targets.contains(a)) targets.add(a);
-                } catch (Exception e) {
-                    Log.w(TAG, "解析历史地址 " + h + " 失败，跳过: " + e);
+                if (AddressParser.isIpv4Literal(h)) {
+                    try {
+                        InetAddress a = InetAddress.getByName(h); // 字面量，不查 DNS
+                        if (!targets.contains(a)) targets.add(a);
+                    } catch (Exception e) {
+                        Log.w(TAG, "历史地址 " + h + " 无效，跳过: " + e);
+                    }
+                } else if (!names.contains(h)) {
+                    names.add(h);
                 }
+            }
+            if (!names.isEmpty()) {
+                Thread t = new Thread(() -> {
+                    for (String h : names) {
+                        if (System.currentTimeMillis() >= deadline) break;
+                        try {
+                            InetAddress a = InetAddress.getByName(h);
+                            hostNames.putIfAbsent(a.getHostAddress(), h);
+                            resolved.add(a);
+                        } catch (Exception e) {
+                            Log.w(TAG, "解析历史地址 " + h + " 失败，跳过: " + e);
+                        }
+                    }
+                }, "镜投-发现解析");
+                t.setDaemon(true);
+                t.start();
             }
             sendRound(ds, req, targets);
             boolean secondSent = false;
             byte[] buf = new byte[1500];
             while (true) {
+                // 窗口内新解析出来的主机名：立即补发（第二轮也会带上）
+                InetAddress late;
+                List<InetAddress> fresh = new ArrayList<>();
+                while ((late = resolved.poll()) != null) {
+                    if (!targets.contains(late)) {
+                        targets.add(late);
+                        fresh.add(late);
+                    }
+                }
+                if (!fresh.isEmpty()) sendRound(ds, req, fresh);
                 long now = System.currentTimeMillis();
                 if (!secondSent && now - start >= SECOND_ROUND_MS) {
                     // UDP 可能丢包，第 500 毫秒再发一轮
@@ -88,6 +127,8 @@ final class DeviceDiscovery {
                     if (secondSent) break;
                     continue;
                 }
+                // 还有主机名在解析时每 100 毫秒看一次有没有解析出来的
+                if (!names.isEmpty()) left = Math.min(left, 100);
                 ds.setSoTimeout((int) Math.max(1, left));
                 DatagramPacket p = new DatagramPacket(buf, buf.length);
                 try {
@@ -97,7 +138,9 @@ final class DeviceDiscovery {
                 }
                 KeyValues kv = Discovery.parseResponse(p.getData(), p.getOffset(), p.getLength());
                 if (kv == null) continue;
-                String host = p.getAddress().getHostAddress();
+                String ip = p.getAddress().getHostAddress();
+                // 应答来源是历史里某个主机名解析出来的地址 → 按历史里的写法记，首页才能和历史条目对上（A19）
+                String host = hostNames.getOrDefault(ip, ip);
                 int port = kv.getInt("port", Protocol.DEFAULT_PORT);
                 if (!result.containsKey(host)) {
                     result.put(host, new Found(kv.get("name", null), host, port, ProtocolFields.tvId(kv)));

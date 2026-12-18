@@ -85,4 +85,28 @@ public class AddressParserTest {
         assertTrue(err(":27183").contains("冒号前面"));
         assertTrue(err("192.168. 1.11").contains("空格"));
     }
+
+    /** 检视 m9：带前导零的 IPv4 规范化成系统认得的写法，存的「上次手填」也是规范化后的。 */
+    @Test
+    public void leadingZerosAreCanonicalized() {
+        AddressParser.Result r = ok("192.168.001.096");
+        assertEquals("192.168.1.96", r.host);
+        assertEquals("192.168.1.96", r.normalized);
+        r = ok("010.000.000.001:27183");
+        assertEquals("10.0.0.1", r.host);
+        assertEquals("10.0.0.1:27183", r.normalized);
+        assertEquals("192.168.1.96", ok("192.168.1.96").normalized);
+        assertTrue(err("192.168.001.256").contains("255"));
+    }
+
+    /** 检视 m5：发现时只有规范写法的 IPv4 字面量直接单播，其他当主机名异步解析。 */
+    @Test
+    public void ipv4Literal() {
+        assertTrue(AddressParser.isIpv4Literal("192.168.1.96"));
+        assertFalse(AddressParser.isIpv4Literal("192.168.001.096"));
+        assertFalse(AddressParser.isIpv4Literal("tv.local"));
+        assertFalse(AddressParser.isIpv4Literal("192.168.1"));
+        assertFalse(AddressParser.isIpv4Literal(""));
+        assertFalse(AddressParser.isIpv4Literal(null));
+    }
 }
