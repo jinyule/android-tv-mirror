@@ -1,5 +1,8 @@
 package com.local.mirror.sender;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -19,8 +22,83 @@ final class Copy {
         return q(t == null ? null : t.name);
     }
 
+    /**
+     * 套格式。结果和 {@code String.format(Locale.ROOT, fmt, args)} 一样（单测逐条核对），另外记下每个参数落在结果的
+     * 哪一段：电视名、手机名、App 名、数字这些动态内容，手机端断行规则一律不往里插字符（{@link PhoneType.Text}，
+     * REVIEW-textbreak M1 / m2）。
+     */
     static String f(String fmt, Object... args) {
-        return String.format(Locale.ROOT, fmt, args);
+        StringBuilder out = new StringBuilder(fmt.length() + 16);
+        List<Integer> ranges = new ArrayList<>();
+        java.util.regex.Matcher m = SPEC.matcher(fmt);
+        int last = 0;
+        int next = 0;
+        while (m.find()) {
+            out.append(fmt, last, m.start());
+            last = m.end();
+            char conv = m.group(5).charAt(0);
+            if (conv == '%') {
+                out.append('%');
+                continue;
+            }
+            if (conv == 'n') {
+                out.append(System.lineSeparator());
+                continue;
+            }
+            int index = m.group(1) != null ? Integer.parseInt(m.group(1)) - 1 : next++;
+            String spec = "%" + nz(m.group(2)) + nz(m.group(3)) + nz(m.group(4)) + m.group(5);
+            int start = out.length();
+            out.append(String.format(Locale.ROOT, spec, args[index]));
+            if (out.length() > start) {
+                ranges.add(start);
+                ranges.add(out.length());
+            }
+        }
+        out.append(fmt, last, fmt.length());
+        String result = out.toString();
+        remember(result, ranges);
+        return result;
+    }
+
+    /**
+     * 整段都是动态内容（电视名、App 名等直接显示的名字）：登记后，手机端断行规则不往里插任何字符。返回原字符串。
+     */
+    static String verbatim(String value) {
+        if (value != null && !value.isEmpty()) remember(value, Arrays.asList(0, value.length()));
+        return value;
+    }
+
+    /** {@link #f} / {@link #verbatim} 登记过的动态区间（[开始, 结束) 成对，升序）；没登记过返回空数组。 */
+    static int[] dynamicRanges(String text) {
+        if (text == null || text.isEmpty()) return NONE;
+        synchronized (DYNAMIC) {
+            int[] r = DYNAMIC.get(text);
+            return r == null ? NONE : r;
+        }
+    }
+
+    private static final int[] NONE = new int[0];
+    private static final java.util.regex.Pattern SPEC =
+            java.util.regex.Pattern.compile("%(?:(\\d+)\\$)?([-#+ 0,(]*)?(\\d+)?(\\.\\d+)?([a-zA-Z%])");
+    /** 最近套出来的文字 → 动态区间。按内容查（同样的文字区间也一样），只留最近 256 条；后台线程也会调 f。 */
+    private static final java.util.Map<String, int[]> DYNAMIC = new java.util.LinkedHashMap<String, int[]>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(java.util.Map.Entry<String, int[]> eldest) {
+            return size() > 256;
+        }
+    };
+
+    private static void remember(String text, List<Integer> ranges) {
+        if (ranges.isEmpty()) return;
+        int[] r = new int[ranges.size()];
+        for (int i = 0; i < r.length; i++) r[i] = ranges.get(i);
+        synchronized (DYNAMIC) {
+            DYNAMIC.put(text, r);
+        }
+    }
+
+    private static String nz(String s) {
+        return s == null ? "" : s;
     }
 
     // ---- 6.1 页面与顶栏 ----
@@ -264,8 +342,12 @@ final class Copy {
     static final String P_SCREEN_CONFIRM_EB = "等电视上确认";
     static final String P_SCREEN_CONFIRM_TITLE = "请在电视上\n按「确认」键";
     static final String P_SCREEN_BUSY_EB = "电视正忙";
-    /** 中间的零宽空格是词组断点（dev-verify-4 §5.3 P25）：放不下一行时断成「电视正在处理 / 另一台手机的请求」。 */
-    static final String P_SCREEN_BUSY_TITLE = "电视正在处理\u200B另一台手机的请求";
+    static final String P_SCREEN_BUSY_TITLE = "电视正在处理另一台手机的请求";
+    /**
+     * P25 标题的词组（dev-verify-4 §5.3）：一行放不下时先在词组之间换行，断成「电视正在处理 / 另一台手机的请求」；
+     * 第二个词组还放不下才在它里面照常断（REVIEW-textbreak m3）。见 {@link PhoneType#PHRASES}。
+     */
+    static final String[] P_SCREEN_BUSY_TITLE_PHRASES = {"电视正在处理", "另一台手机的请求"};
     static final String P_STEP_NET = "网络";
     static final String P_STEP_RECEIVER = "接收端";
     static final String P_STEP_PICTURE = "画面";

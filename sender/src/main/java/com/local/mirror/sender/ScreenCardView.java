@@ -231,8 +231,8 @@ final class ScreenCardView extends FrameLayout {
         botP.topMargin = ui.dp(10);
         content.addView(bot, botP);
         botRow = bot;
-        // dev-verify-4 R3-3：读屏文字去掉文案里的断行标记（如 P25 标题的 ZWSP）
-        setContentDescription(PhoneType.plain(s.eyebrow + "，" + s.title + (s.sub == null ? "" : "，" + s.sub)));
+        // 文案里不再放不可见的断行字符（REVIEW-textbreak），名字原样保留
+        setContentDescription(s.eyebrow + "，" + s.title + (s.sub == null ? "" : "，" + s.sub));
     }
 
     private View step(SessionUi.Step st, String label) {

@@ -159,109 +159,124 @@ final class PhoneType {
         return new int[] {newDescent - height, newDescent};
     }
 
-    /** 不换行连接符（U+2060 WORD JOINER）：不占宽、不显示，两边不能断行。 */
+    /** 不换行连接符（U+2060 WORD JOINER）：不占宽、不显示，两边不能断行。只出现在显示层，见 {@link Text}。 */
     static final char JOIN = '\u2060';
-    /** 文案里的「词组断点」（U+200B 零宽空格）：段落里有它时，只在它（和空格）处换行。 */
-    static final char PHRASE_BREAK = '\u200B';
-    /** 段落最后至少几个字（不算标点）连在一起，避免末行只剩一两个字（dev-verify-4 §5.3：P13「行。」、P47「试。」、P32「形」）。 */
+    /** 段落最后至少几个汉字连在一起，避免末行只剩一两个字（dev-verify-4 §5.3：P13「行。」、P47「试。」、P32「形」）。 */
     static final int TAIL = 3;
-    /** 「」里不超过几个字时整体不拆开（App 名、按键名，dev-verify-3 P4 一类）。 */
-    static final int QUOTE_MAX = 8;
+    /** 段落里至少有几个汉字才做段尾规则（只数汉字，不数标点、空白、字母数字，REVIEW-textbreak m2）。 */
+    static final int TAIL_MIN_HAN = 8;
+    /**
+     * 文案自己定的词组（整段文字 = 各词组拼起来时生效）：词组内部不断；一行放不下时先在词组之间换行，
+     * 某个词组自己还放不下时，在它里面照常断（REVIEW-textbreak m3）。
+     */
+    static final String[][] PHRASES = {Copy.P_SCREEN_BUSY_TITLE_PHRASES};
+
+    /*
+     * 中文断行规则（dev-verify-4 §5.3、R3-4；REVIEW-textbreak 收窄）。原则：
+     * 1. 只在「两个相邻汉字」之间插 JOIN（按码点判断，含补充平面汉字）。汉字之间一定是字素边界，所以 emoji、国旗、
+     *    变体选择符、组合附标、RTL 文字都不会被拆；英文、数字、IP、技术信息不受影响，交给系统断行。
+     * 2. 只处理我们自己的文案：Copy.f 套进去的参数、Copy.verbatim 登记的名字（电视名、手机名、App 名）整段不插。
+     * 3. 插入的字符只在显示层；控件的 getText、读屏文字和事件都是调用方给的原文（见 Text）。
+     */
+
+    /** 码点是不是汉字（Unicode Script = Han，含扩展区）。 */
+    static boolean han(int codePoint) {
+        return Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.HAN;
+    }
+
+    /** 在 {@code s} 的下标 {@code i} 处，前后两个码点是不是都是汉字。 */
+    static boolean hanPair(CharSequence s, int i) {
+        if (i <= 0 || i >= s.length()) return false;
+        return han(Character.codePointBefore(s, i)) && han(Character.codePointAt(s, i));
+    }
+
+    /** 下标 {@code i} 是否落在动态区间里或者边上（[a, b] 闭区间：名字和文案之间也不插）。 */
+    static boolean inDynamic(int[] dyn, int i) {
+        for (int k = 0; k + 1 < dyn.length; k += 2) if (i >= dyn[k] && i <= dyn[k + 1]) return true;
+        return false;
+    }
+
+    /** 可以插 JOIN 的位置：两边都是汉字，且不碰动态内容。 */
+    static boolean insertable(CharSequence s, int i, int[] dyn) {
+        return hanPair(s, i) && !inDynamic(dyn, i);
+    }
+
+    /** 同 {@link #gluePoints(String, int[])}，没有动态内容。 */
+    static java.util.List<Integer> gluePoints(String s) {
+        return gluePoints(s, new int[0]);
+    }
 
     /**
-     * 中文断行规则（dev-verify-4 §5.3，WP-S 修改轮）：返回要在哪些下标<b>前面</b>插入 {@link #JOIN}（升序、不重复）。
+     * 基础粘连位置（在这些下标<b>前面</b>插 {@link #JOIN}，升序）：
      * <ul>
-     * <li>段落里有 {@link #PHRASE_BREAK}：除了它和空白处，其余相邻两个字之间都不断（文案自己标词组，例如
-     *     「电视正在处理​另一台手机的请求」）；</li>
-     * <li>否则：段落最后 {@link #TAIL} 个字连在一起（段落不少于 2 × TAIL 个字时才做）；「」里不超过
-     *     {@link #QUOTE_MAX} 个字的内容不拆开。</li>
+     * <li>段尾：段落里汉字（不含动态内容）不少于 {@link #TAIL_MIN_HAN} 个时，段末（跳过结尾的标点和空白）连续的
+     *     最后 {@link #TAIL} 个汉字之间不断。段末不是汉字（英文、数字、名字）就不做；</li>
+     * <li>{@link #PHRASES}：段落正好是某组词组拼起来时，词组内部的汉字之间不断。</li>
      * </ul>
-     * 连在一起的一段比一行还长时，系统会照常在段内强行断开，不会溢出。
+     * 段内断在词中间的情况在排版后由 {@link Text} 按分词补粘（{@link #wordSplits}）。
      */
-    static java.util.List<Integer> gluePoints(String s) {
+    static java.util.List<Integer> gluePoints(String s, int[] dyn) {
         java.util.TreeSet<Integer> out = new java.util.TreeSet<>();
-        int start = 0;
-        while (start <= s.length()) {
-            int end = s.indexOf('\n', start);
-            if (end < 0) end = s.length();
-            glueParagraph(s, start, end, out);
-            start = end + 1;
+        int from = 0;
+        while (from <= s.length()) {
+            int to = s.indexOf('\n', from);
+            if (to < 0) to = s.length();
+            glueParagraph(s, from, to, dyn, out);
+            from = to + 1;
         }
         return new java.util.ArrayList<>(out);
     }
 
-    private static void glueParagraph(String s, int from, int to, java.util.Set<Integer> out) {
-        if (s.substring(from, to).indexOf(PHRASE_BREAK) >= 0) {
+    private static void glueParagraph(String s, int from, int to, int[] dyn, java.util.Set<Integer> out) {
+        int[] phrases = phraseBounds(s, from, to);
+        if (phrases != null) {
             for (int i = from + 1; i < to; i++) {
-                if (Character.isLowSurrogate(s.charAt(i))) continue;
-                if (skip(s.charAt(i - 1)) || skip(s.charAt(i))) continue;
-                out.add(i);
+                if (java.util.Arrays.binarySearch(phrases, i) < 0 && insertable(s, i, dyn)) out.add(i);
             }
             return;
         }
-        // 段尾：最后 TAIL 个字（不算空白和标点）之间不断。标点本身按禁则已不会落单到行首
-        if (s.codePointCount(from, to) >= 8) {
-            int at = to;
-            int letters = 0;
-            while (at > from && letters < TAIL) {
-                int prev = s.offsetByCodePoints(at, -1);
-                if (!skip(s.charAt(prev))) {
-                    letters++;
-                    if (letters < TAIL && prev > from && !skip(s.charAt(prev - 1))) out.add(prev);
-                }
-                at = prev;
-            }
+        int hanCount = 0;
+        for (int i = from; i < to; ) {
+            int cp = s.codePointAt(i);
+            if (han(cp) && !inDynamic(dyn, i)) hanCount++;
+            i += Character.charCount(cp);
         }
-        // 「」里的短内容
-        for (int open = s.indexOf('「', from); open >= 0 && open < to; open = s.indexOf('「', open + 1)) {
-            int close = s.indexOf('」', open + 1);
-            if (close < 0 || close >= to) break;
-            if (s.codePointCount(open + 1, close) > QUOTE_MAX) continue;
-            for (int i = open + 2; i < close; i++) {
-                if (Character.isLowSurrogate(s.charAt(i)) || skip(s.charAt(i - 1)) || skip(s.charAt(i))) continue;
-                out.add(i);
-            }
+        if (hanCount < TAIL_MIN_HAN) return;
+        int at = to;
+        // 跳过段末的标点和空白
+        while (at > from) {
+            int cp = Character.codePointBefore(s, at);
+            if (han(cp) || Character.isLetterOrDigit(cp)) break;
+            at -= Character.charCount(cp);
+        }
+        for (int n = 1; n < TAIL && at > from; n++) {
+            if (!insertable(s, at - Character.charCount(Character.codePointBefore(s, at)), dyn)) break;
+            at -= Character.charCount(Character.codePointBefore(s, at));
+            out.add(at);
         }
     }
 
     /**
-     * 这些字符两边不插 {@link #JOIN}：空白、断点本身是允许断行的地方；标点前后本来就按禁则处理，而且插进去会打断
-     * 系统对相邻全角标点的挤压（Android 15 起默认的 chws，例如「」。」之间会多出半个字宽的空）。
+     * 段落 [from, to) 正好是 {@link #PHRASES} 里某组词组拼起来时，返回各词组的边界（含 from 和 to，升序）；
+     * 否则返回 null。
      */
-    private static boolean skip(char c) {
-        if (c == PHRASE_BREAK || Character.isWhitespace(c)) return true;
-        switch (Character.getType(c)) {
-            case Character.START_PUNCTUATION:
-            case Character.END_PUNCTUATION:
-            case Character.OTHER_PUNCTUATION:
-            case Character.INITIAL_QUOTE_PUNCTUATION:
-            case Character.FINAL_QUOTE_PUNCTUATION:
-            case Character.DASH_PUNCTUATION:
-            case Character.CONNECTOR_PUNCTUATION:
-                return true;
-            default:
-                return false;
+    static int[] phraseBounds(String s, int from, int to) {
+        for (String[] group : PHRASES) {
+            int len = 0;
+            for (String p : group) len += p.length();
+            if (len != to - from) continue;
+            int[] b = new int[group.length + 1];
+            int at = from;
+            boolean match = true;
+            for (int k = 0; k < group.length && match; k++) {
+                b[k] = at;
+                match = s.startsWith(group[k], at);
+                at += group[k].length();
+            }
+            b[group.length] = to;
+            if (match) return b;
         }
-    }
-
-    /**
-     * 显示用的文字：先去掉上一次加的 {@link #JOIN} 和行高 Span，再按 {@link #gluePoints} 插入 {@link #JOIN}，
-     * 最后套上固定行高（{@code px <= 0} 不套）。原文里的其它 Span 跟着字移动，不受影响。
-     */
-    static CharSequence display(CharSequence text, int px) {
-        return display(text, px, java.util.Collections.emptySet());
-    }
-
-    /** @param words 另外要粘住的位置（原文下标，见 {@link #wordSplits}）。 */
-    static CharSequence display(CharSequence text, int px, java.util.Set<Integer> words) {
-        if (text == null) return null;
-        SpannableStringBuilder out = new SpannableStringBuilder(clean(text));
-        java.util.TreeSet<Integer> all = new java.util.TreeSet<>(gluePoints(out.toString()));
-        for (int w : words) if (w > 0 && w < out.length()) all.add(w);
-        java.util.List<Integer> points = new java.util.ArrayList<>(all);
-        for (int i = points.size() - 1; i >= 0; i--) out.insert(points.get(i), String.valueOf(JOIN));
-        if (px > 0) out.setSpan(new Line(px), 0, out.length(), Spanned.SPAN_INCLUSIVE_INCLUSIVE);
-        return out;
+        return null;
     }
 
     /** 中文分词：返回 {@code s} 的全部词边界（升序，含 0 和 s.length()）。 */
@@ -305,7 +320,7 @@ final class PhoneType {
         };
     }
 
-    /** 系统 ICU 的中文词典分词（和 TextView 双击选词同一套）加上 {@link #GLOSSARY}。只在主线程用。 */
+    /** 系统 ICU 的中文词典分词（和 TextView 双击选词同一套）加上 {@link #GLOSSARY}。 */
     static final Words ICU_WORDS = withGlossary(s -> {
         android.icu.text.BreakIterator it =
                 android.icu.text.BreakIterator.getWordInstance(android.icu.util.ULocale.SIMPLIFIED_CHINESE);
@@ -318,67 +333,116 @@ final class PhoneType {
     });
 
     /**
-     * dev-verify-4 R3-4：排版后检查每个换行处，两边都是汉字、又落在一个词中间（例如「启 / 动」「画 / 面」）时，
-     * 返回把这个词整个粘住要插 {@link #JOIN} 的位置（原文下标）。不在词中间的换行一律不动，所以和原型一致的
-     * 断行不受影响。
-     *
-     * @param shown    正在显示的文字（已插 JOIN）
-     * @param lineEnds 除最后一行外，各行结束处在 {@code shown} 里的下标
-     * @param words    分词；只有真的出现「汉字 / 汉字」换行时才调用
+     * 测试和扫描用的入口：{@code shown} 里的 {@link #JOIN} 都当作显示层插入的字符，{@code lineEnds} 是显示下标。
+     * 返回原文下标，见 {@link #wordSplits(String, int[], Words, int[])}。
      */
     static java.util.Set<Integer> wordSplits(CharSequence shown, int[] lineEnds, Words words) {
+        StringBuilder src = new StringBuilder(shown.length());
+        int[] toSource = new int[shown.length() + 1];
+        for (int i = 0; i < shown.length(); i++) {
+            toSource[i] = src.length();
+            if (shown.charAt(i) != JOIN) src.append(shown.charAt(i));
+        }
+        toSource[shown.length()] = src.length();
+        int[] ends = new int[lineEnds.length];
+        for (int i = 0; i < ends.length; i++) ends[i] = toSource[Math.max(0, Math.min(shown.length(), lineEnds[i]))];
+        return wordSplits(src.toString(), ends, words, new int[0]);
+    }
+
+    /**
+     * dev-verify-4 R3-4：排版后的换行处（原文下标）两边都是汉字、又落在一个词中间（例如「启 / 动」「画 / 面」）时，
+     * 返回把这个词整个粘住要插 {@link #JOIN} 的位置（原文下标）。不在词中间、在动态内容里、或两边不全是汉字的换行
+     * 一律不动。分词只在真的需要时调用，一次调用里最多调一次。
+     */
+    static java.util.Set<Integer> wordSplits(String src, int[] lineEnds, Words words, int[] dyn) {
         java.util.TreeSet<Integer> out = new java.util.TreeSet<>();
-        String src = null;
         int[] bounds = null;
         for (int end : lineEnds) {
-            if (end <= 0 || end >= shown.length()) continue;
-            if (!han(shown, end - 1) || !han(shown, end)) continue;
-            if (src == null) {
-                src = shown.toString().replace(String.valueOf(JOIN), "");
-                bounds = words.boundaries(src);
-            }
-            int pos = end;
-            for (int i = 0; i < end; i++) if (shown.charAt(i) == JOIN) pos--;
-            int k = java.util.Arrays.binarySearch(bounds, pos);
+            if (!hanPair(src, end)) continue;
+            boolean inside = false;
+            for (int k = 0; k + 1 < dyn.length; k += 2) if (end > dyn[k] && end < dyn[k + 1]) inside = true;
+            if (inside) continue;
+            if (bounds == null) bounds = words.boundaries(src);
+            int k = java.util.Arrays.binarySearch(bounds, end);
             if (k >= 0) continue; // 本来就在词边界上
-            int from = bounds[-k - 2];
-            int to = bounds[-k - 1];
-            for (int i = from + 1; i < to; i++) if (!skip(src.charAt(i - 1)) && !skip(src.charAt(i))) out.add(i);
+            int ins = -k - 1;
+            int from = ins == 0 ? 0 : bounds[ins - 1];
+            int to = ins >= bounds.length ? src.length() : bounds[ins];
+            for (int i = from + 1; i < to; i++) if (insertable(src, i, dyn)) out.add(i);
         }
         return out;
     }
 
-    private static boolean han(CharSequence s, int i) {
-        char c = s.charAt(i);
-        if (Character.isSurrogate(c)) return false;
-        return Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN;
-    }
-
     /**
-     * 给读屏 / contentDescription 用的原文：去掉断行用的不可见字符（{@link #JOIN}、{@link #PHRASE_BREAK}），
-     * 其它 Span 保留（dev-verify-4 R3-3）。
+     * 显示用的文字：在原文的 {@code marks} 位置前插入对应字符（{@link #JOIN}，或 P25 词组之间的换行），
+     * 套上固定行高（{@code px <= 0} 不套），再挂一个 {@link Shown} 记下插了哪些显示下标。原文里的 Span 跟着字移动。
      */
-    static CharSequence plain(CharSequence text) {
-        if (text == null) return null;
-        if (TextUtils.indexOf(text, JOIN) < 0 && TextUtils.indexOf(text, PHRASE_BREAK) < 0) return text;
+    static SpannableStringBuilder display(CharSequence text, int px, java.util.SortedMap<Integer, Character> marks,
+                                          Object owner) {
         SpannableStringBuilder out = new SpannableStringBuilder(text);
-        for (int i = out.length() - 1; i >= 0; i--) {
-            char c = out.charAt(i);
-            if (c == JOIN || c == PHRASE_BREAK) out.delete(i, i + 1);
-        }
-        return out.getSpans(0, out.length(), Object.class).length == 0 ? out.toString() : out;
+        int[] shown = new int[marks.size()];
+        int n = marks.size();
+        // 从后往前插，前面的原文下标不变；记下每个插入字符最后的显示下标
+        java.util.List<java.util.Map.Entry<Integer, Character>> list = new java.util.ArrayList<>(marks.entrySet());
+        for (int i = n - 1; i >= 0; i--) out.insert(list.get(i).getKey(), String.valueOf(list.get(i).getValue()));
+        for (int i = 0; i < n; i++) shown[i] = list.get(i).getKey() + i;
+        if (px > 0) out.setSpan(new Line(px), 0, out.length(), Spanned.SPAN_INCLUSIVE_INCLUSIVE);
+        out.setSpan(new Shown(owner, shown), 0, out.length(), Spanned.SPAN_INCLUSIVE_INCLUSIVE);
+        return out;
     }
 
-    /** 去掉 {@link #display} 加的东西，还原成调用方给的文字。 */
-    static CharSequence clean(CharSequence text) {
-        if (text == null) return null;
-        boolean joined = TextUtils.indexOf(text, JOIN) >= 0;
-        boolean lined = text instanceof Spanned && ((Spanned) text).getSpans(0, text.length(), Line.class).length > 0;
-        if (!joined && !lined) return text;
-        SpannableStringBuilder out = new SpannableStringBuilder(text);
-        for (Line old : out.getSpans(0, out.length(), Line.class)) out.removeSpan(old);
-        for (int i = out.length() - 1; i >= 0; i--) if (out.charAt(i) == JOIN) out.delete(i, i + 1);
-        return out.getSpans(0, out.length(), Object.class).length == 0 ? out.toString() : out;
+    /** 同上，只用基础规则（{@link #gluePoints}），给测试用。 */
+    static SpannableStringBuilder display(CharSequence text, int px) {
+        java.util.TreeMap<Integer, Character> marks = new java.util.TreeMap<>();
+        String s = text.toString();
+        for (int i : gluePoints(s, Copy.dynamicRanges(s))) marks.put(i, JOIN);
+        return display(text, px, marks, null);
+    }
+
+    /** 显示文字上的记号：谁生成的、插入字符在显示文字里的下标（升序）。 */
+    static final class Shown {
+        final Object owner;
+        final int[] marks;
+
+        Shown(Object owner, int[] marks) {
+            this.owner = owner;
+            this.marks = marks;
+        }
+
+        static Shown of(CharSequence shown) {
+            if (!(shown instanceof Spanned)) return null;
+            Shown[] s = ((Spanned) shown).getSpans(0, shown.length(), Shown.class);
+            return s.length == 0 ? null : s[0];
+        }
+
+        boolean isMark(int displayIndex) {
+            return java.util.Arrays.binarySearch(marks, displayIndex) >= 0;
+        }
+
+        /** 显示下标 → 原文下标（插入字符映射到它后面那个原文字符）。 */
+        int toSource(int displayIndex) {
+            int k = java.util.Arrays.binarySearch(marks, displayIndex);
+            int before = k >= 0 ? k : -k - 1;
+            return displayIndex - before;
+        }
+
+        /** 原文下标 → 显示下标（原文字符本身所在的位置）。 */
+        int toDisplay(int sourceIndex) {
+            int d = sourceIndex;
+            for (int m : marks) {
+                if (m <= d) d++;
+                else break;
+            }
+            return d;
+        }
+    }
+
+    /** 显示文字 [start, end) 对应的原文（去掉显示层插入的字符，用户自己的 U+2060 等保留）。 */
+    static String logical(CharSequence shown, int start, int end) {
+        Shown s = Shown.of(shown);
+        StringBuilder out = new StringBuilder(end - start);
+        for (int i = start; i < end; i++) if (s == null || !s.isMark(i)) out.append(shown.charAt(i));
+        return out.toString();
     }
 
     /** 固定行高：不管字体自带行高、中文回退字体和系统的最小行高是多少，每行都正好 {@code height} 像素。 */
@@ -398,22 +462,44 @@ final class PhoneType {
         }
     }
 
-    /** 手机端文字控件：设了行高时，每次 setText 都给文字套上 {@link Line}。 */
+    /**
+     * 手机端文字控件。调用方给的文字（原文）原样保存：{@link #getText}、读屏节点、读屏事件、字符位置都用原文；
+     * 显示层另外插断行用的字符（{@link #display}）、套固定行高 {@link Line}。排版后检查换行处，断在词中间就补粘
+     * 再量一次（R3-4）；宽度变了从基础规则重算（REVIEW-textbreak m1）。
+     */
     @SuppressLint("ViewConstructor") // 只在代码里创建
     static final class Text extends TextView {
+        /** 补粘最多重排几次（每次至少多粘一个词）。 */
+        private static final int REPAIR_BUDGET = 5;
+
+        private boolean ready;
         private int lineHeight;
-        /** 调用方给的原文（没有 {@link #JOIN} 和行高 Span）；{@link #getText} 返回它，比较文字时不受显示处理影响。 */
+        /** 调用方给的原文。 */
         private CharSequence source;
+        private String plainSource;
+        private int[] dyn = new int[0];
+        private java.util.List<Integer> baseGlue = java.util.Collections.emptyList();
+        private int[] phrases;
+        private final java.util.TreeSet<Integer> wordGlue = new java.util.TreeSet<>();
+        /** 一行放不下 P25 这类词组文字时，改在词组之间换行。 */
+        private boolean phraseBreak;
+        /** 当前粘词是按哪个宽度算的。 */
+        private int glueWidth = -1;
+        /** 原文的分词边界（按文字缓存，换文字才重算）。 */
+        private int[] wordBounds;
+        private BufferType bufferType = BufferType.NORMAL;
+        private boolean relayouting;
+        private android.text.Layout checkedLayout;
 
         Text(Context ctx) {
             super(ctx);
+            ready = true;
         }
 
         void setFixedLineHeight(int px) {
             if (px == lineHeight) return;
             lineHeight = px;
-            CharSequence current = getText();
-            setText(current == null ? "" : current);
+            if (source != null) render(false);
         }
 
         int fixedLineHeight() {
@@ -422,45 +508,60 @@ final class PhoneType {
 
         @Override
         public void setText(CharSequence text, BufferType type) {
-            // TextView 内部（如 setSingleLine）也会拿已显示的文字再 setText，所以先 clean 再处理
-            source = clean(text);
             // TextView 的构造函数里就会 setText，那时本类的字段还没初始化
-            if (wordGlue != null) wordGlue.clear();
+            if (!ready) {
+                super.setText(text, type);
+                return;
+            }
+            // TextView 内部（如 setSingleLine）会拿已显示的文字再 setText：原样交回，不当成新原文
+            Shown shown = Shown.of(text);
+            if (shown != null && shown.owner == this && source != null) {
+                super.setText(text, type);
+                return;
+            }
+            source = text == null ? "" : text;
+            plainSource = source.toString();
+            dyn = Copy.dynamicRanges(plainSource);
+            baseGlue = gluePoints(plainSource, dyn);
+            phrases = null;
+            for (int from = 0; from <= plainSource.length(); ) {
+                int to = plainSource.indexOf('\n', from);
+                if (to < 0) to = plainSource.length();
+                int[] b = phraseBounds(plainSource, from, to);
+                if (b != null) phrases = b;
+                from = to + 1;
+            }
+            wordGlue.clear();
+            phraseBreak = false;
+            glueWidth = -1;
+            wordBounds = null;
+            checkedLayout = null;
             bufferType = type;
-            super.setText(display(source, lineHeight), type);
+            render(false);
         }
 
-        /** 排版后发现断在词中间时追加粘住的位置（原文下标，R3-4）；换文字时清空。 */
-        private final java.util.TreeSet<Integer> wordGlue = new java.util.TreeSet<>();
-        private BufferType bufferType = BufferType.NORMAL;
-        private boolean regluing;
-        private android.text.Layout checkedLayout;
+        private void render(boolean fromMeasure) {
+            java.util.TreeMap<Integer, Character> marks = new java.util.TreeMap<>();
+            for (int i : baseGlue) {
+                if (phraseBreak && phrases != null && i > phrases[0] && i < phrases[phrases.length - 1]) continue;
+                marks.put(i, JOIN);
+            }
+            for (int i : wordGlue) marks.put(i, JOIN);
+            if (phraseBreak && phrases != null) {
+                for (int k = 1; k + 1 < phrases.length; k++) marks.put(phrases[k], '\n');
+            }
+            relayouting = fromMeasure;
+            try {
+                super.setText(display(source, lineHeight, marks, this), bufferType);
+            } finally {
+                relayouting = false;
+            }
+        }
 
         @Override
         public void requestLayout() {
             // onMeasure 里重新粘词时会 setText，紧接着就重新测量，不用再排一次布局
-            if (!regluing) super.requestLayout();
-        }
-
-        /** @return 有没有因为断在词中间而重设文字 */
-        private boolean reglue() {
-            android.text.Layout layout = getLayout();
-            // 没有 LayoutParams（还没加进父容器就单独 measure）时 TextView.setText 会空指针，这种情况不处理
-            if (layout == null || source == null || layout.getLineCount() < 2 || getLayoutParams() == null) return false;
-            // 宽度和文字都没变时 TextView 沿用同一个 Layout，不用再查一遍分词
-            if (layout == checkedLayout) return false;
-            checkedLayout = layout;
-            int[] ends = new int[layout.getLineCount() - 1];
-            for (int i = 0; i < ends.length; i++) ends[i] = layout.getLineEnd(i);
-            java.util.Set<Integer> more = wordSplits(layout.getText(), ends, ICU_WORDS);
-            if (!wordGlue.addAll(more)) return false;
-            regluing = true;
-            try {
-                super.setText(display(source, lineHeight, wordGlue), bufferType);
-            } finally {
-                regluing = false;
-            }
-            return true;
+            if (!relayouting) super.requestLayout();
         }
 
         @Override
@@ -468,11 +569,125 @@ final class PhoneType {
             return source != null ? source : super.getText();
         }
 
-        /** 读屏 / uiautomator 拿到的是原文，不带断行用的 {@link #JOIN} / {@link #PHRASE_BREAK}。 */
+        /** 当前显示文字上的记号（没有插入字符时也有，用来做下标映射）。 */
+        Shown shown() {
+            return Shown.of(super.getText());
+        }
+
+        /** @return 有没有因为排版结果改了显示文字（要重新测量） */
+        private boolean repair() {
+            android.text.Layout layout = getLayout();
+            // 没有 LayoutParams（还没加进父容器就单独 measure）时 TextView.setText 会空指针，这种情况不处理
+            if (layout == null || source == null || getLayoutParams() == null) return false;
+            if (layout == checkedLayout) return false;
+            checkedLayout = layout;
+            Shown shown = Shown.of(layout.getText());
+            if (shown == null) return false;
+            int width = layout.getWidth();
+            if (width != glueWidth) {
+                glueWidth = width;
+                if (!wordGlue.isEmpty() || phraseBreak) {
+                    // 宽度变了：之前按别的宽度补的粘词不一定还需要，从基础规则重来
+                    wordGlue.clear();
+                    phraseBreak = false;
+                    render(true);
+                    return true;
+                }
+            }
+            if (layout.getLineCount() < 2) return false;
+            int[] ends = new int[layout.getLineCount() - 1];
+            for (int i = 0; i < ends.length; i++) ends[i] = shown.toSource(layout.getLineEnd(i));
+            if (!phraseBreak && phrases != null) {
+                for (int end : ends) {
+                    if (end > phrases[0] && end < phrases[phrases.length - 1]
+                            && java.util.Arrays.binarySearch(phrases, end) < 0) {
+                        phraseBreak = true;
+                        render(true);
+                        return true;
+                    }
+                }
+            }
+            java.util.Set<Integer> more = wordSplits(plainSource, ends, s -> {
+                if (wordBounds == null) wordBounds = ICU_WORDS.boundaries(s);
+                return wordBounds;
+            }, dyn);
+            if (!wordGlue.addAll(more)) return false;
+            render(true);
+            return true;
+        }
+
+        /** 读屏节点：原文。 */
         @Override
         public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info) {
             super.onInitializeAccessibilityNodeInfo(info);
-            if (source != null && source.length() > 0 && info.getText() != null) info.setText(plain(source));
+            if (source != null && source.length() > 0 && info.getText() != null) info.setText(source);
+        }
+
+        /**
+         * 读屏事件（获得焦点等）：平台加的是显示文字，换成原文（REVIEW-textbreak M3）。逐字 / 逐词移动事件例外：
+         * 平台在这之后才按显示下标填 from / to，子 View 拦不到，所以保留显示文字，让文字和下标对得上（插入的是零宽字符，
+         * 不发音；代价是逐字移动时在插入处多走一步空的）。
+         */
+        @Override
+        public void onPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent event) {
+            int before = event.getText().size();
+            super.onPopulateAccessibilityEvent(event);
+            if (source == null || source.length() == 0) return;
+            if (event.getEventType()
+                    == android.view.accessibility.AccessibilityEvent.TYPE_VIEW_TEXT_TRAVERSED_AT_MOVEMENT_GRANULARITY) {
+                return;
+            }
+            for (int i = before; i < event.getText().size(); i++) event.getText().set(i, source);
+        }
+
+        /** 选区等事件里平台填的下标：显示下标换成原文下标（和 {@link #onPopulateAccessibilityEvent} 换的原文对应）。 */
+        @Override
+        public void onInitializeAccessibilityEvent(android.view.accessibility.AccessibilityEvent event) {
+            super.onInitializeAccessibilityEvent(event);
+            Shown shown = shown();
+            if (shown == null || shown.marks.length == 0) return;
+            if (event.getEventType()
+                    == android.view.accessibility.AccessibilityEvent.TYPE_VIEW_TEXT_TRAVERSED_AT_MOVEMENT_GRANULARITY) {
+                return;
+            }
+            if (event.getFromIndex() >= 0) event.setFromIndex(shown.toSource(event.getFromIndex()));
+            if (event.getToIndex() >= 0) event.setToIndex(shown.toSource(event.getToIndex()));
+            if (event.getItemCount() == super.getText().length()) event.setItemCount(source.length());
+        }
+
+        /** 读屏按原文下标要字符位置：换成显示下标去取，再去掉插入字符那几格。 */
+        @Override
+        public void addExtraDataToAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info,
+                                                        String key, android.os.Bundle args) {
+            Shown shown = shown();
+            String location = android.view.accessibility.AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY;
+            String startKey = android.view.accessibility.AccessibilityNodeInfo
+                    .EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX;
+            String lengthKey = android.view.accessibility.AccessibilityNodeInfo
+                    .EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH;
+            if (shown == null || shown.marks.length == 0 || !location.equals(key) || args == null) {
+                super.addExtraDataToAccessibilityNodeInfo(info, key, args);
+                return;
+            }
+            int start = args.getInt(startKey, -1);
+            int length = args.getInt(lengthKey, -1);
+            if (start < 0 || length <= 0 || start + length > source.length()) {
+                super.addExtraDataToAccessibilityNodeInfo(info, key, args);
+                return;
+            }
+            int from = shown.toDisplay(start);
+            int to = start + length >= source.length() ? super.getText().length() : shown.toDisplay(start + length);
+            android.os.Bundle mapped = new android.os.Bundle(args);
+            mapped.putInt(startKey, from);
+            mapped.putInt(lengthKey, to - from);
+            super.addExtraDataToAccessibilityNodeInfo(info, key, mapped);
+            @SuppressWarnings("deprecation") // getParcelableArray(String, Class) 要 API 33
+            android.os.Parcelable[] boxes = info.getExtras().getParcelableArray(key);
+            if (boxes == null) return;
+            android.os.Parcelable[] kept = new android.os.Parcelable[length];
+            int n = 0;
+            for (int i = 0; i < boxes.length && n < length; i++) if (!shown.isMark(from + i)) kept[n++] = boxes[i];
+            info.getExtras().putParcelableArray(key, kept);
         }
 
         /**
@@ -482,8 +697,7 @@ final class PhoneType {
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
-            // R3-4：断在词中间就把那个词粘住再量一次；每次至少多粘一个词，最多重来 5 次
-            for (int i = 0; i < 5 && reglue(); i++) super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            for (int i = 0; i < REPAIR_BUDGET && repair(); i++) super.onMeasure(widthMeasureSpec, heightMeasureSpec);
             if (lineHeight <= 0 || MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) return;
             CharSequence shown = super.getText();
             if (shown.length() > 0 && shown.charAt(shown.length() - 1) != '\n') return;

@@ -27,10 +27,16 @@ android {
     // JVM 单测里 android.util.Log 等桩方法返回默认值，不抛 "not mocked"（Connection 回环测试会走到 Log）
     testOptions {
         unitTests.returnDefaultValues = true
+        // REVIEW-textbreak：文字控件、读屏事件、Activity 重建这些要真实框架的回归测试用 Robolectric（Android 36 原生排版）
+        unitTests.includeAndroidResources = true
+        unitTests.all {
+            jvmArgs '--add-exports=java.base/jdk.internal.access=ALL-UNNAMED', '--enable-native-access=ALL-UNNAMED'
+        }
     }
 }
 
 dependencies {
     implementation project(':common')
     testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.17'
 }

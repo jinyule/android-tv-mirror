@@ -89,8 +89,11 @@ public class MainActivity extends Activity {
     private static final String TAG = "镜投.页面";
     /** debug 构建用：{@code --es theme day|night} 覆盖 uiMode 夜间位（0 = 跟随系统，不持久化）。 */
     private static int debugThemeOverride;
-    /** 因主题覆盖触发 {@code recreate()} 时，重建后补跑一次本次启动 Intent 的其余 debug extra。 */
-    private static boolean pendingReplayIntent;
+    /**
+     * 因主题覆盖触发 {@code recreate()} 时，重建后补跑这条 Intent 的其余 debug extra。过渡实例（还没建界面）期间
+     * 又收到联调 Intent 时，换成最新那条（REVIEW-textbreak m4：过渡实例不执行依赖界面的指令）。
+     */
+    private static Intent pendingReplay;
     /**
      * 补检视 m2：换主题的过渡实例（{@code ui == null}）收到的授权 / 权限结果，留给重建后的新实例在 onResume 里处理。
      * 只有 debug 构建会出现过渡实例。
@@ -202,7 +205,7 @@ public class MainActivity extends Activity {
         int parsedTheme = TestExtras.parseThemeOverride(getApplicationInfo().flags, getIntent());
         if (parsedTheme >= 0) {
             debugThemeOverride = parsedTheme;
-        } else if (savedInstanceState == null && !pendingReplayIntent) {
+        } else if (savedInstanceState == null && pendingReplay == null) {
             debugThemeOverride = 0;
         }
         // 主题覆盖只能在 attachBaseContext 里生效：Activity 启动时框架已经 setTheme 建好了 Resources，
@@ -210,7 +213,7 @@ public class MainActivity extends Activity {
         if (debugThemeOverride != appliedThemeOverride) recreatingForTheme = true;
         super.onCreate(savedInstanceState);
         if (recreatingForTheme) {
-            if (savedInstanceState == null) pendingReplayIntent = true;
+            if (savedInstanceState == null) pendingReplay = getIntent();
             transitionalState = savedInstanceState;
             recreate();
             return;
@@ -222,8 +225,10 @@ public class MainActivity extends Activity {
         switchNamePaint = ui.text("", PhoneType.SW_SUB, ui.c.text1).getPaint();
         vdPages = new VdPages(this, ui);
         buildUi();
-        boolean replayIntent = pendingReplayIntent;
-        pendingReplayIntent = false;
+        Intent replay = pendingReplay;
+        pendingReplay = null;
+        boolean replayIntent = replay != null;
+        if (replayIntent) setIntent(replay);
         if (savedInstanceState != null) {
             pendingHost = savedInstanceState.getString(STATE_PENDING_HOST);
             pendingPort = savedInstanceState.getInt(STATE_PENDING_PORT);
@@ -306,7 +311,7 @@ public class MainActivity extends Activity {
         if (isFinishing()) {
             // 补检视 n1：过渡实例在重建前就被 finish（例如冷启动瞬间按返回）时也要清掉，不留到下一次冷启动
             debugThemeOverride = 0;
-            pendingReplayIntent = false;
+            pendingReplay = null;
             deferredResults.clear();
             // 补检视 n6：页面没了，图标位图不必常驻
             VdPages.clearIconCache();
@@ -319,9 +324,15 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         int parsedTheme = TestExtras.parseThemeOverride(getApplicationInfo().flags, intent);
+        if (ui == null) {
+            // 换主题的过渡实例：重建已经排上了，界面还没建，联调指令留给新实例（只在 debug 构建出现）
+            if (parsedTheme >= 0) debugThemeOverride = parsedTheme;
+            if (TestExtras.enabled(getApplicationInfo().flags)) pendingReplay = intent;
+            return;
+        }
         if (parsedTheme >= 0 && parsedTheme != debugThemeOverride) {
             debugThemeOverride = parsedTheme;
-            pendingReplayIntent = true;
+            pendingReplay = intent;
             recreatingForTheme = true;
             recreate();
             return;
@@ -663,7 +674,7 @@ public class MainActivity extends Activity {
             String suffix = meta.text == null ? null : " · " + meta.text;
             CharSequence sub = PhoneUi.numSpan(null, item.target.address(), suffix,
                     meta.online ? ui.c.amberText : ui.c.text2, PhoneType.ROW_SUB, PhoneType.ROW_ADDR);
-            LinearLayout row = ui.row(ui.iconBox("tv", checked, false), item.target.name, sub, right, false, onClick);
+            LinearLayout row = ui.row(ui.iconBox("tv", checked, false), Copy.verbatim(item.target.name), sub, right, false, onClick);
             row.setSelected(checked);
             group.addView(row);
         }
@@ -872,7 +883,7 @@ public class MainActivity extends Activity {
             content = withIcon;
         }
         if (!TextUtils.equals(primary.getText(), content)) primary.setText(content);
-        primary.setContentDescription(PhoneType.plain(dock.name == null ? label : label + " · " + dock.name));
+        primary.setContentDescription(dock.name == null ? label : label + " · " + dock.name);
     }
 
     private void renderSettings(int resolution, String fit, boolean crop) {
@@ -1422,7 +1433,8 @@ public class MainActivity extends Activity {
         // 本页是导出的启动页：联调用的 extra 只在 debug 构建里处理，防止其他应用停止投屏或拉起授权流程
         if (!TestExtras.enabled(getApplicationInfo().flags)) return;
         if (intent.getBooleanExtra("break_scan", false)) {
-            BreakScan.run(ui); // dev-verify-4 R3-4：断行核对，结果在 logcat「断行核对」
+            // dev-verify-4 R3-4：断行核对，结果在 logcat「断行核对」；--ef break_scale 1.5 按 1.5 倍字号排
+            BreakScan.run(ui, intent.getFloatExtra("break_scale", 1f));
             return;
         }
         if (intent.hasExtra(TestExtras.EXTRA_VD_STATE)) {

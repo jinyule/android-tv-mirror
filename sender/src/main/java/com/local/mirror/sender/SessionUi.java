@@ -236,7 +236,7 @@ final class SessionUi {
         } else {
             s.eyebrow = Copy.P_SCREEN_LAST_USED;
         }
-        s.title = d.name;
+        s.title = Copy.verbatim(d.name);
         s.titleIsName = true;
         if (!d.nameIsAddress()) {
             s.sub = d.address();
@@ -251,7 +251,7 @@ final class SessionUi {
     /** 投屏会话（连接中 / 投屏中 / 重连中）的银幕卡。 */
     static Screen sessionScreen(SessionStatus st, long nowWallMs) {
         Screen s = new Screen();
-        s.title = st.target.name;
+        s.title = Copy.verbatim(st.target.name);
         s.titleIsName = true;
         if (st.firstConnection()) {
             ConnectFailure k = st.failure;

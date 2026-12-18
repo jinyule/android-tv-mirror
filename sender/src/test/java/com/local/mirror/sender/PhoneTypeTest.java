@@ -51,7 +51,7 @@ public class PhoneTypeTest {
         return b.toString();
     }
 
-    /** 段尾最后 3 个字（不算标点）连在一起，末行不会只剩一两个字（dev-verify-4 §5.3 P13 / P47 / P32）。 */
+    /** 段尾最后 3 个汉字连在一起，末行不会只剩一两个字（dev-verify-4 §5.3 P13 / P47 / P32）。 */
     @Test
     public void tailIsGlued() {
         assertEquals("请检查电视是否开着，然后再试|一|次。", join("请检查电视是否开着，然后再试一次。"));
@@ -61,27 +61,41 @@ public class PhoneTypeTest {
         // 多段各自处理
         assertEquals("第一段文字比较长的一|段|落。\n第二段文字也比较长的|一|段。",
                 join("第一段文字比较长的一段落。\n第二段文字也比较长的一段。"));
-        // 空格两边不粘（英文单词照常在空格处换行）
-        assertEquals("电视发来 BYE reason=receiver_ex|i|t", join("电视发来 BYE reason=receiver_exit"));
-    }
-
-    /** 「」里的短内容不拆开（dev-verify-3 P4 一类）；太长的不处理。 */
-    @Test
-    public void shortQuotesAreGlued() {
-        assertEquals("「哔|哩|哔|哩」的声音转不到电视，这次从手机|外|放", join("「哔哩哔哩」的声音转不到电视，这次从手机外放"));
-        assertEquals("「一二三四五六七|八|九」", join("「一二三四五六七八九」"));
+        // 段末不是汉字（英文、技术信息）就交给系统，不插（REVIEW-textbreak m2）
+        assertEquals("电视发来 BYE reason=receiver_exit", join("电视发来 BYE reason=receiver_exit"));
+        // 「」不再整体粘（名字是动态内容，词由分词补粘）；段尾跨不过标点
+        assertEquals("「哔哩哔哩」的声音转不到电视，这次从手机|外|放", join("「哔哩哔哩」的声音转不到电视，这次从手机外放"));
     }
 
     /** 标点两边不插（不打断全角标点挤压）。 */
     @Test
     public void punctuationIsNotJoined() {
-        assertEquals("在 Shizuku 里点「通|过|无|线|调|试|启|动」→「配|对」。", join("在 Shizuku 里点「通过无线调试启动」→「配对」。"));
+        assertEquals("在 Shizuku 里点「通过无线调试启动」→「配|对」。", join("在 Shizuku 里点「通过无线调试启动」→「配对」。"));
     }
 
-    /** 文案里有零宽空格时只在它那里断（dev-verify-4 §5.3 P25）。 */
+    /** P25 标题按 Copy 里登记的词组：词组内部不断，词组之间可以断（dev-verify-4 §5.3）。文案本身不带不可见字符。 */
     @Test
-    public void phraseBreakKeepsWordsTogether() {
-        assertEquals("电|视|正|在|处|理\u200B另|一|台|手|机|的|请|求", join(Copy.P_SCREEN_BUSY_TITLE));
+    public void phrasesKeepWordsTogether() {
+        assertEquals("电|视|正|在|处|理另|一|台|手|机|的|请|求", join(Copy.P_SCREEN_BUSY_TITLE));
+        String s = Copy.P_SCREEN_BUSY_TITLE;
+        assertArrayEquals(new int[] {0, 6, s.length()}, PhoneType.phraseBounds(s, 0, s.length()));
+        assertNull(PhoneType.phraseBounds("电视正在处理另一台手机的请求了", 0, 15));
+    }
+
+    /** Copy.f 套进去的名字、Copy.verbatim 登记的名字：一个字符都不插（REVIEW-textbreak M1 / m2）。 */
+    @Test
+    public void dynamicContentIsLeftAlone() {
+        String name = "我家客厅里那台很大的电视机";
+        String text = Copy.f(Copy.VD_PREV_ONPHONE, name);
+        int at = text.indexOf(name);
+        for (int p : PhoneType.gluePoints(text, Copy.dynamicRanges(text))) {
+            assertFalse(text + " @" + p, p >= at && p <= at + name.length());
+        }
+        String alone = Copy.verbatim("客厅里那台很大的创维电视机呀");
+        assertTrue(PhoneType.gluePoints(alone, Copy.dynamicRanges(alone)).isEmpty());
+        // 换行落在名字里面时也不按分词补粘
+        assertTrue(PhoneType.wordSplits(alone, new int[] {3}, s -> new int[] {0, s.length()},
+                Copy.dynamicRanges(alone)).isEmpty());
     }
 
     /** 测试用分词：文案里用「/」标出词边界（「/」本身不算字）。 */
@@ -133,8 +147,8 @@ public class PhoneTypeTest {
     }
 
     /**
-     * dev-verify-4 R3-3：文案里的不可见断行字符只允许出现在已知的几条里，而且它们只会进 {@link PhoneType.Text}
-     * （读屏报原文）或经过 {@link PhoneType#plain} 的 contentDescription。新加的要先确认读屏入口。
+     * dev-verify-4 R3-3 / REVIEW-textbreak：文案里不放不可见的断行字符（词组改在 {@link PhoneType#PHRASES} 登记），
+     * 读屏、contentDescription、通知拿到的都是干净的原文。
      */
     @Test
     public void invisibleBreakCharsOnlyInKnownCopy() throws IllegalAccessException {
@@ -148,7 +162,7 @@ public class PhoneTypeTest {
                 if (v.indexOf(c) >= 0) found.add(f.getName());
             }
         }
-        assertEquals(java.util.Collections.singleton("P_SCREEN_BUSY_TITLE"), found);
+        assertEquals(java.util.Collections.emptySet(), found);
     }
 
     /** 逐字切分，模拟 ICU 不认识的词。 */

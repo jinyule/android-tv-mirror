@@ -136,8 +136,17 @@ final class VdPages {
 
     /** 清掉进程级的图标缓存：回到前台时（图标可能换了），以及 Activity 销毁 / 内存紧张时（补检视 n6）。 */
     static void clearIconCache() {
-        ICONS.clear();
+        synchronized (ICONS) {
+            iconGen++;
+            ICONS.clear();
+        }
     }
+
+    /**
+     * 图标缓存清理代次（REVIEW-textbreak m5）：后台任务开始时记下，写缓存时代次变了（期间清过缓存）就不写，
+     * 免得已经清掉的图标又被旧任务填回去。和 {@link #ICONS} 用同一把锁。
+     */
+    private static int iconGen;
 
     void resume() {
         resumed = true;
@@ -353,6 +362,10 @@ final class VdPages {
     private static void loadIcon(android.content.Context app, String pkg) {
         android.content.pm.PackageManager pm = app.getPackageManager();
         android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        int gen;
+        synchronized (ICONS) {
+            gen = iconGen;
+        }
         ICON_LOADER.execute(() -> {
             android.graphics.drawable.Drawable.ConstantState state = ICONS.get(pkg);
             android.graphics.drawable.Drawable d = null;
@@ -360,7 +373,11 @@ final class VdPages {
                 try {
                     d = pm.getApplicationIcon(pkg);
                     state = d.getConstantState();
-                    if (state != null) ICONS.put(pkg, state);
+                    if (state != null) {
+                        synchronized (ICONS) {
+                            if (gen == iconGen) ICONS.put(pkg, state);
+                        }
+                    }
                 } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException e) {
                     d = null;
                 }
@@ -876,7 +893,7 @@ final class VdPages {
 
     private View appRow(VdUi.App app, VdUi.App selected, String needle, boolean recent) {
         boolean isSelected = selected != null && app.pkg.equals(selected.pkg);
-        SpannableString title = new SpannableString(app.label);
+        SpannableString title = new SpannableString(Copy.verbatim(app.label));
         int at = contains(app.label, needle);
         if (at >= 0 && !needle.isEmpty()) {
             title.setSpan(new ForegroundColorSpan(ui.c.amberText), at, at + needle.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
