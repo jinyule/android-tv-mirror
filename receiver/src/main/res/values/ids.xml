@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 浮层显隐动效的状态标记（TvViews.showOverlay） -->
+    <item name="tv_anim" type="id" />
+</resources>
