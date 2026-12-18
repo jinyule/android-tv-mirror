@@ -245,12 +245,27 @@ public class VdUiTest {
         assertEquals(VdUi.Back.NONE, VdUi.back(false, false, false));
     }
 
+    /** dev-verify-4 R3-1：全屏层开着、要换上的不是它本身时，先关全屏（恢复系统栏）。 */
+    @Test
+    public void replacingFullscreenClosesIt() {
+        assertTrue(VdUi.closesFull(true, false));
+        assertFalse(VdUi.closesFull(true, true));
+        assertFalse(VdUi.closesFull(false, false));
+        assertFalse(VdUi.closesFull(false, true));
+    }
+
     /** WP-V-verify §7.3 第 3 条：App 在手机上、声音转不到电视时，「电视上：X」行不再写「声音只从电视出」。 */
     @Test
     public void appRowSubFollowsAudioRoute() {
         assertEquals(Copy.VD_APP_ROW_SUB, VdUi.appRowSub(TestExtras.VdCase.V17.live()));
         assertEquals(Copy.VD_APP_ROW_SUB_ONPHONE, VdUi.appRowSub(TestExtras.VdCase.V27.live()));
         assertEquals(Copy.VD_APP_ROW_SUB_AUDIO_PHONE, VdUi.appRowSub(TestExtras.VdCase.V28.live()));
+        // dev-verify-4 R3-2：副文单行，不比 V17 那条长（那条在 360 dp 宽单行放得下）
+        int base = Copy.VD_APP_ROW_SUB.codePointCount(0, Copy.VD_APP_ROW_SUB.length());
+        for (String sub : new String[] {Copy.VD_APP_ROW_SUB_ONPHONE, Copy.VD_APP_ROW_SUB_AUDIO_PHONE}) {
+            assertTrue(sub, sub.codePointCount(0, sub.length()) <= base);
+            assertTrue(sub, sub.endsWith(" · 点这里换一个 App"));
+        }
     }
 
     /** 后台重新读的 App 列表和缓存的比较：包名和名字相同就算没变。 */

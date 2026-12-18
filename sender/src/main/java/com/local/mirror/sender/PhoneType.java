@@ -249,12 +249,124 @@ final class PhoneType {
      * 最后套上固定行高（{@code px <= 0} 不套）。原文里的其它 Span 跟着字移动，不受影响。
      */
     static CharSequence display(CharSequence text, int px) {
+        return display(text, px, java.util.Collections.emptySet());
+    }
+
+    /** @param words 另外要粘住的位置（原文下标，见 {@link #wordSplits}）。 */
+    static CharSequence display(CharSequence text, int px, java.util.Set<Integer> words) {
         if (text == null) return null;
         SpannableStringBuilder out = new SpannableStringBuilder(clean(text));
-        java.util.List<Integer> points = gluePoints(out.toString());
+        java.util.TreeSet<Integer> all = new java.util.TreeSet<>(gluePoints(out.toString()));
+        for (int w : words) if (w > 0 && w < out.length()) all.add(w);
+        java.util.List<Integer> points = new java.util.ArrayList<>(all);
         for (int i = points.size() - 1; i >= 0; i--) out.insert(points.get(i), String.valueOf(JOIN));
         if (px > 0) out.setSpan(new Line(px), 0, out.length(), Spanned.SPAN_INCLUSIVE_INCLUSIVE);
         return out;
+    }
+
+    /** 中文分词：返回 {@code s} 的全部词边界（升序，含 0 和 s.length()）。 */
+    interface Words {
+        int[] boundaries(String s);
+    }
+
+    /**
+     * 本 App 文案里不能拆开的词。Android 自带的 ICU 中文词典很稀疏（实测「调试」「配对」「重启」「手动」「页面」
+     * 「两边」都会切成单字），领域词（投屏、镜投、接收端）更不认识，所以在 ICU 分词上补这张表：表里的词内部
+     * 一律不算词边界。按 dev-verify-4 R3-4 全量扫描所有文案的断点后整理。
+     */
+    static final String[] GLOSSARY = {
+            // 领域词
+            "投屏", "镜投", "接收端", "发送端", "录屏", "录音", "弹窗", "弹出", "竖屏", "横屏", "锁屏", "黑屏", "亮屏",
+            "全屏", "整屏", "解锁", "屏幕", "画面", "声音", "外放", "预览", "等待页", "官网", "开发者", "配对码", "配对",
+            "调试", "无线", "重启", "重连", "重试", "断开", "手动", "自动", "网段", "清晰度", "分辨率", "帧率", "码率",
+            "通知栏", "授权", "权限", "激活", "信号源", "遥控器", "主页键", "返回键", "后台", "前台", "哔哩哔哩",
+            "低延迟", "黑边", "铺满", "拉伸", "变形", "填充",
+            // ICU 切成单字的常用词
+            "页面", "两边", "滑动", "免费", "开源", "电视", "手机", "设置", "选项", "连接", "启动", "停止", "结束",
+            "确认", "拒绝", "接管", "切换", "显示", "打开", "关掉", "允许", "需要", "工具", "下载", "安装", "更新",
+            "版本", "网络", "地址", "端口", "附近", "同一", "一次", "一直", "继续", "恢复", "失败", "成功", "稍后",
+            "安卓", "每个", "禁止", "状态栏", "实时", "接入", "掉线",
+    };
+
+    /** 在 {@code base} 的分词上去掉落在 {@link #GLOSSARY} 词内部的边界。 */
+    static Words withGlossary(Words base) {
+        return s -> {
+            int[] b = base.boundaries(s);
+            boolean[] inner = new boolean[s.length() + 1];
+            for (String w : GLOSSARY) {
+                for (int at = s.indexOf(w); at >= 0; at = s.indexOf(w, at + 1)) {
+                    for (int i = at + 1; i < at + w.length(); i++) inner[i] = true;
+                }
+            }
+            int n = 0;
+            int[] out = new int[b.length];
+            for (int x : b) if (x < 0 || x > s.length() || !inner[x]) out[n++] = x;
+            return java.util.Arrays.copyOf(out, n);
+        };
+    }
+
+    /** 系统 ICU 的中文词典分词（和 TextView 双击选词同一套）加上 {@link #GLOSSARY}。只在主线程用。 */
+    static final Words ICU_WORDS = withGlossary(s -> {
+        android.icu.text.BreakIterator it =
+                android.icu.text.BreakIterator.getWordInstance(android.icu.util.ULocale.SIMPLIFIED_CHINESE);
+        it.setText(s);
+        java.util.ArrayList<Integer> out = new java.util.ArrayList<>();
+        for (int b = it.first(); b != android.icu.text.BreakIterator.DONE; b = it.next()) out.add(b);
+        int[] a = new int[out.size()];
+        for (int i = 0; i < a.length; i++) a[i] = out.get(i);
+        return a;
+    });
+
+    /**
+     * dev-verify-4 R3-4：排版后检查每个换行处，两边都是汉字、又落在一个词中间（例如「启 / 动」「画 / 面」）时，
+     * 返回把这个词整个粘住要插 {@link #JOIN} 的位置（原文下标）。不在词中间的换行一律不动，所以和原型一致的
+     * 断行不受影响。
+     *
+     * @param shown    正在显示的文字（已插 JOIN）
+     * @param lineEnds 除最后一行外，各行结束处在 {@code shown} 里的下标
+     * @param words    分词；只有真的出现「汉字 / 汉字」换行时才调用
+     */
+    static java.util.Set<Integer> wordSplits(CharSequence shown, int[] lineEnds, Words words) {
+        java.util.TreeSet<Integer> out = new java.util.TreeSet<>();
+        String src = null;
+        int[] bounds = null;
+        for (int end : lineEnds) {
+            if (end <= 0 || end >= shown.length()) continue;
+            if (!han(shown, end - 1) || !han(shown, end)) continue;
+            if (src == null) {
+                src = shown.toString().replace(String.valueOf(JOIN), "");
+                bounds = words.boundaries(src);
+            }
+            int pos = end;
+            for (int i = 0; i < end; i++) if (shown.charAt(i) == JOIN) pos--;
+            int k = java.util.Arrays.binarySearch(bounds, pos);
+            if (k >= 0) continue; // 本来就在词边界上
+            int from = bounds[-k - 2];
+            int to = bounds[-k - 1];
+            for (int i = from + 1; i < to; i++) if (!skip(src.charAt(i - 1)) && !skip(src.charAt(i))) out.add(i);
+        }
+        return out;
+    }
+
+    private static boolean han(CharSequence s, int i) {
+        char c = s.charAt(i);
+        if (Character.isSurrogate(c)) return false;
+        return Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN;
+    }
+
+    /**
+     * 给读屏 / contentDescription 用的原文：去掉断行用的不可见字符（{@link #JOIN}、{@link #PHRASE_BREAK}），
+     * 其它 Span 保留（dev-verify-4 R3-3）。
+     */
+    static CharSequence plain(CharSequence text) {
+        if (text == null) return null;
+        if (TextUtils.indexOf(text, JOIN) < 0 && TextUtils.indexOf(text, PHRASE_BREAK) < 0) return text;
+        SpannableStringBuilder out = new SpannableStringBuilder(text);
+        for (int i = out.length() - 1; i >= 0; i--) {
+            char c = out.charAt(i);
+            if (c == JOIN || c == PHRASE_BREAK) out.delete(i, i + 1);
+        }
+        return out.getSpans(0, out.length(), Object.class).length == 0 ? out.toString() : out;
     }
 
     /** 去掉 {@link #display} 加的东西，还原成调用方给的文字。 */
@@ -312,7 +424,43 @@ final class PhoneType {
         public void setText(CharSequence text, BufferType type) {
             // TextView 内部（如 setSingleLine）也会拿已显示的文字再 setText，所以先 clean 再处理
             source = clean(text);
+            // TextView 的构造函数里就会 setText，那时本类的字段还没初始化
+            if (wordGlue != null) wordGlue.clear();
+            bufferType = type;
             super.setText(display(source, lineHeight), type);
+        }
+
+        /** 排版后发现断在词中间时追加粘住的位置（原文下标，R3-4）；换文字时清空。 */
+        private final java.util.TreeSet<Integer> wordGlue = new java.util.TreeSet<>();
+        private BufferType bufferType = BufferType.NORMAL;
+        private boolean regluing;
+        private android.text.Layout checkedLayout;
+
+        @Override
+        public void requestLayout() {
+            // onMeasure 里重新粘词时会 setText，紧接着就重新测量，不用再排一次布局
+            if (!regluing) super.requestLayout();
+        }
+
+        /** @return 有没有因为断在词中间而重设文字 */
+        private boolean reglue() {
+            android.text.Layout layout = getLayout();
+            // 没有 LayoutParams（还没加进父容器就单独 measure）时 TextView.setText 会空指针，这种情况不处理
+            if (layout == null || source == null || layout.getLineCount() < 2 || getLayoutParams() == null) return false;
+            // 宽度和文字都没变时 TextView 沿用同一个 Layout，不用再查一遍分词
+            if (layout == checkedLayout) return false;
+            checkedLayout = layout;
+            int[] ends = new int[layout.getLineCount() - 1];
+            for (int i = 0; i < ends.length; i++) ends[i] = layout.getLineEnd(i);
+            java.util.Set<Integer> more = wordSplits(layout.getText(), ends, ICU_WORDS);
+            if (!wordGlue.addAll(more)) return false;
+            regluing = true;
+            try {
+                super.setText(display(source, lineHeight, wordGlue), bufferType);
+            } finally {
+                regluing = false;
+            }
+            return true;
         }
 
         @Override
@@ -324,13 +472,7 @@ final class PhoneType {
         @Override
         public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info) {
             super.onInitializeAccessibilityNodeInfo(info);
-            if (source != null && source.length() > 0 && info.getText() != null) {
-                android.text.SpannableStringBuilder plain = new android.text.SpannableStringBuilder(source);
-                for (int i = plain.length() - 1; i >= 0; i--) {
-                    if (plain.charAt(i) == PHRASE_BREAK) plain.delete(i, i + 1);
-                }
-                info.setText(plain);
-            }
+            if (source != null && source.length() > 0 && info.getText() != null) info.setText(plain(source));
         }
 
         /**
@@ -340,6 +482,8 @@ final class PhoneType {
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            // R3-4：断在词中间就把那个词粘住再量一次；每次至少多粘一个词，最多重来 5 次
+            for (int i = 0; i < 5 && reglue(); i++) super.onMeasure(widthMeasureSpec, heightMeasureSpec);
             if (lineHeight <= 0 || MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) return;
             CharSequence shown = super.getText();
             if (shown.length() > 0 && shown.charAt(shown.length() - 1) != '\n') return;

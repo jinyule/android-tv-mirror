@@ -121,6 +121,8 @@ final class VdCastView {
 
     boolean full() { return fullscreen != null; }
 
+    boolean isFullView(View v) { return v != null && v == fullscreen; }
+
     void openFull() {
         if (live == null || fullscreen != null || !live.controls()) return;
         preview.bind(live, false);

@@ -83,4 +83,112 @@ public class PhoneTypeTest {
     public void phraseBreakKeepsWordsTogether() {
         assertEquals("电|视|正|在|处|理\u200B另|一|台|手|机|的|请|求", join(Copy.P_SCREEN_BUSY_TITLE));
     }
+
+    /** 测试用分词：文案里用「/」标出词边界（「/」本身不算字）。 */
+    private static final class Marked implements PhoneType.Words {
+        final String text;
+        final int[] bounds;
+
+        Marked(String marked) {
+            StringBuilder sb = new StringBuilder();
+            java.util.List<Integer> b = new java.util.ArrayList<>();
+            b.add(0);
+            for (char c : marked.toCharArray()) {
+                if (c == '/') b.add(sb.length());
+                else sb.append(c);
+            }
+            b.add(sb.length());
+            text = sb.toString();
+            bounds = b.stream().distinct().mapToInt(Integer::intValue).toArray();
+        }
+
+        @Override
+        public int[] boundaries(String s) {
+            assertEquals(text, s);
+            return bounds;
+        }
+    }
+
+    /** dev-verify-4 R3-4：P47「没启 / 动」、P32「画 / 面变形」这种断在词中间的换行，要把整个词粘住。 */
+    @Test
+    public void lineBreakInsideWordGluesTheWord() {
+        Marked p47 = new Marked("电视/已/开机/，/但/接收端/一直/没/启动/。/在/电视/上/打开/一次/「/镜/投/接收端/」/再/试/。");
+        int dong = p47.text.indexOf('动');
+        assertEquals(java.util.Collections.singleton(dong), PhoneType.wordSplits(p47.text, new int[] {dong}, p47));
+        // 已经在词边界上的换行不动
+        int zai = p47.text.indexOf('在');
+        assertTrue(PhoneType.wordSplits(p47.text, new int[] {zai}, p47).isEmpty());
+        // 标点旁边的换行不查分词
+        assertTrue(PhoneType.wordSplits(p47.text, new int[] {p47.text.indexOf('。')}, p47).isEmpty());
+
+        // 显示文字里已有 JOIN 时，按原文下标返回；三个字的词整个粘住
+        Marked p32 = new Marked("铺满/，/但/画面/变形/接收端");
+        String shown = "铺满，但画面\u2060变\u2060形接收端";
+        int mian = shown.indexOf('面');
+        assertEquals(java.util.Collections.singleton(p32.text.indexOf('面')),
+                PhoneType.wordSplits(shown, new int[] {mian}, p32));
+        int shou = shown.indexOf('收');
+        java.util.Set<Integer> got = PhoneType.wordSplits(shown, new int[] {shou}, p32);
+        assertEquals(new java.util.TreeSet<>(java.util.Arrays.asList(p32.text.indexOf('收'), p32.text.indexOf('端'))), got);
+    }
+
+    /**
+     * dev-verify-4 R3-3：文案里的不可见断行字符只允许出现在已知的几条里，而且它们只会进 {@link PhoneType.Text}
+     * （读屏报原文）或经过 {@link PhoneType#plain} 的 contentDescription。新加的要先确认读屏入口。
+     */
+    @Test
+    public void invisibleBreakCharsOnlyInKnownCopy() throws IllegalAccessException {
+        java.util.Set<String> found = new java.util.TreeSet<>();
+        for (java.lang.reflect.Field f : Copy.class.getDeclaredFields()) {
+            if (f.getType() != String.class || !java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+            f.setAccessible(true);
+            String v = (String) f.get(null);
+            if (v == null) continue;
+            for (char c : new char[] {'\u200B', '\u2060', '\u200C', '\u200D', '\uFEFF', '\u00AD'}) {
+                if (v.indexOf(c) >= 0) found.add(f.getName());
+            }
+        }
+        assertEquals(java.util.Collections.singleton("P_SCREEN_BUSY_TITLE"), found);
+    }
+
+    /** 逐字切分，模拟 ICU 不认识的词。 */
+    private static final PhoneType.Words PER_CHAR = s -> {
+        int[] b = new int[s.length() + 1];
+        for (int i = 0; i <= s.length(); i++) b[i] = i;
+        return b;
+    };
+
+    /** R3-4：Android 的 ICU 把「投屏」「重启」「配对」这类词切成单字，词表把它们补回来。 */
+    @Test
+    public void glossaryKeepsDomainWordsTogether() {
+        PhoneType.Words words = PhoneType.withGlossary(PER_CHAR);
+        String s = "开始投屏，镜投会自动重启";
+        int[] b = words.boundaries(s);
+        for (String w : new String[] {"投屏", "镜投", "自动", "重启"}) {
+            int at = s.indexOf(w);
+            assertTrue(w, java.util.Arrays.binarySearch(b, at) >= 0);
+            assertTrue(w, java.util.Arrays.binarySearch(b, at + w.length()) >= 0);
+            for (int i = at + 1; i < at + w.length(); i++) assertTrue(w, java.util.Arrays.binarySearch(b, i) < 0);
+        }
+        // 「会」两边仍可断
+        assertTrue(java.util.Arrays.binarySearch(b, s.indexOf('会')) >= 0);
+
+        // 两条回归文案：断点落在「启动」「画面」中间时要粘住
+        String p47 = Copy.P_HINT_REFUSED;
+        int dong = p47.indexOf("启动") + 1;
+        assertEquals(java.util.Collections.singleton(dong), PhoneType.wordSplits(p47, new int[] {dong}, words));
+        String p32 = Copy.P_FIT_STRETCH_DESC;
+        int mian = p32.indexOf("画面") + 1;
+        assertEquals(java.util.Collections.singleton(mian), PhoneType.wordSplits(p32, new int[] {mian}, words));
+    }
+
+    /** 词表里不能有重复、空串或单字（单字没意义，还会让人误以为它起作用）。 */
+    @Test
+    public void glossaryIsClean() {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (String w : PhoneType.GLOSSARY) {
+            assertTrue(w, w.length() >= 2);
+            assertTrue("重复：" + w, seen.add(w));
+        }
+    }
 }

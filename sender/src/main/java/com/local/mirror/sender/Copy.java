@@ -154,8 +154,11 @@ final class Copy {
     static final String VD_APP_ROW_SUB = "声音只从电视出 · 点这里换一个 App";
     /** V27：App 回到了手机上（声音也回到手机，WP-V-verify §7.3 第 3 条）。 */
     static final String VD_APP_ROW_SUB_ONPHONE = "已回到手机上 · 点这里换一个 App";
-    /** V28：声音转不到电视，这次从手机外放。 */
-    static final String VD_APP_ROW_SUB_AUDIO_PHONE = "声音这次从手机外放 · 点这里换一个 App";
+    /**
+     * V28：声音转不到电视，这次从手机外放。行副文单行（规格 §3.1.6），不能比 {@link #VD_APP_ROW_SUB} 长
+     * （dev-verify-4 R3-2：原「声音这次从手机外放 · …」在 360 dp 宽被截断）。
+     */
+    static final String VD_APP_ROW_SUB_AUDIO_PHONE = "声音从手机外放 · 点这里换一个 App";
     static final String VD_PORT = "「%1$s」把画面转成了竖屏，电视两边是黑的。在 App 里点视频的「全屏」就会横过来。";
     static final String VD_A12_LOCK = "这台手机是 Android %1$d：锁屏后投屏可能会停（Android 13 起才不停）";
     static final String VD_AUDIO_PHONE = "「%1$s」的声音转不到电视，这次从手机外放";

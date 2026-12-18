@@ -298,6 +298,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(hideSnack);
+        // R3-1：带着全屏层销毁时恢复系统栏（窗口可能被重建后的实例沿用）
+        if (vdCast != null && vdCast.full()) Overlays.immersive(getWindow(), getWindow().getDecorView(), false);
         if (removeVdBack != null) removeVdBack.run();
         Overlays.dismissNow(sheet);
         Overlays.dismissNow(confirmation);
@@ -487,6 +489,10 @@ public class MainActivity extends Activity {
         });
         setContentView(root);
         Overlays.edgeToEdge(getWindow(), getWindow().getDecorView(), ui.c);
+        // dev-verify-4 R3-1：Activity 重建（换主题 / 系统切深色）时系统会保留原来的窗口，全屏操作页
+        // 隐藏系统栏的请求也跟着留下来。新实例一开始都不在全屏层，先把系统栏显示出来；要恢复全屏层的
+        // 情况（V18 夹具）会在之后 openFull() 时再隐藏
+        Overlays.immersive(getWindow(), getWindow().getDecorView(), false);
     }
 
     /**
@@ -866,7 +872,7 @@ public class MainActivity extends Activity {
             content = withIcon;
         }
         if (!TextUtils.equals(primary.getText(), content)) primary.setText(content);
-        primary.setContentDescription(dock.name == null ? label : label + " · " + dock.name);
+        primary.setContentDescription(PhoneType.plain(dock.name == null ? label : label + " · " + dock.name));
     }
 
     private void renderSettings(int resolution, String fit, boolean crop) {
@@ -1311,6 +1317,10 @@ public class MainActivity extends Activity {
     }
 
     void showVdOverlay(View overlay) {
+        // R3-1：全屏层被别的页面顶掉或被直接拿掉时，也走 closeFull()，系统栏跟着恢复
+        if (VdUi.closesFull(vdCast != null && vdCast.full(), vdCast != null && vdCast.isFullView(overlay))) {
+            vdCast.closeFull();
+        }
         if (vdOverlay != null) root.removeView(vdOverlay);
         vdOverlay = overlay;
         if (removeVdBack != null) {
@@ -1411,6 +1421,10 @@ public class MainActivity extends Activity {
         if (intent == null) return;
         // 本页是导出的启动页：联调用的 extra 只在 debug 构建里处理，防止其他应用停止投屏或拉起授权流程
         if (!TestExtras.enabled(getApplicationInfo().flags)) return;
+        if (intent.getBooleanExtra("break_scan", false)) {
+            BreakScan.run(ui); // dev-verify-4 R3-4：断行核对，结果在 logcat「断行核对」
+            return;
+        }
         if (intent.hasExtra(TestExtras.EXTRA_VD_STATE)) {
             applyVdFixture(TestExtras.vdCase(getApplicationInfo().flags, intent.getStringExtra(TestExtras.EXTRA_VD_STATE)),
                     intent);

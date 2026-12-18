@@ -184,6 +184,47 @@ public class EdgeToEdgeOrderTest {
         assertTrue("至少应检查到 MainActivity 与 Overlays 两处 edgeToEdge 调用点", callSites >= 2);
     }
 
+    /**
+     * dev-verify-4 R3-1：任何关掉全屏层的路径都要恢复系统栏；Activity 重建（窗口被沿用）后新实例先显示系统栏。
+     */
+    @Test
+    public void everyFullscreenExitRestoresSystemBars() throws IOException {
+        Path src = locateSenderDir().resolve("src/main/java/com/local/mirror/sender");
+        String cast = stripComments(new String(Files.readAllBytes(src.resolve("VdCastView.java")), StandardCharsets.UTF_8));
+        String main = stripComments(new String(Files.readAllBytes(src.resolve("MainActivity.java")), StandardCharsets.UTF_8));
+
+        // 全屏层只在 closeFull() 里被置空，而 closeFull() 一定恢复系统栏
+        Matcher nulling = Pattern.compile("\\bfullscreen\\s*=\\s*null\\s*;").matcher(cast);
+        int count = 0;
+        while (nulling.find()) {
+            count++;
+            String body = enclosingMethodBody(cast, nulling.start());
+            assertNotNull(body);
+            assertTrue("fullscreen = null 只能出现在 closeFull() 里", body.equals(methodBody(cast, "closeFull")));
+        }
+        assertEquals(1, count);
+        assertTrue("closeFull() 必须恢复系统栏", methodBody(cast, "closeFull").contains("systemBars(true)"));
+
+        // 覆盖层被换掉（全屏层被别的页面顶掉或被直接拿掉）时先走 closeFull()
+        String show = methodBody(main, "showVdOverlay");
+        assertNotNull(show);
+        int close = show.indexOf("closeFull()");
+        assertTrue("showVdOverlay 必须先关全屏层再换覆盖层", close >= 0 && close < show.indexOf("removeView("));
+
+        // 新实例建好界面后先显示系统栏（重建时系统沿用原窗口，隐藏请求会留下来）
+        String build = methodBody(main, "buildUi");
+        assertNotNull(build);
+        int edge = build.indexOf("edgeToEdge(");
+        int bars = build.indexOf("immersive(");
+        assertTrue("buildUi 必须在 edgeToEdge 之后显示系统栏", edge >= 0 && bars > edge);
+        assertTrue(build.substring(bars, build.indexOf(';', bars)).contains("false"));
+
+        // 带着全屏层销毁时也恢复
+        String destroy = methodBody(main, "onDestroy");
+        assertNotNull(destroy);
+        assertTrue("onDestroy 必须恢复系统栏", destroy.contains("immersive("));
+    }
+
     private static Path locateSenderDir() {
         Path direct = Paths.get("src/main/java");
         if (Files.isDirectory(direct)) return Paths.get("").toAbsolutePath();

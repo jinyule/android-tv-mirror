@@ -252,6 +252,14 @@ final class VdUi {
         return out;
     }
 
+    /**
+     * dev-verify-4 R3-1：要换上的覆盖层不是全屏层本身、而全屏层还开着时，先走关闭全屏（恢复系统栏），
+     * 不能只把全屏层的 View 拿掉。
+     */
+    static boolean closesFull(boolean fullOpen, boolean incomingIsFull) {
+        return fullOpen && !incomingIsFull;
+    }
+
     enum Back { HIDE_IME, CLOSE_FULL, CLOSE_PAGE, NONE }
 
     /**
