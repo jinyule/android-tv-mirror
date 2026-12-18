@@ -6,6 +6,7 @@ import com.local.mirror.proto.Message;
 import com.local.mirror.proto.MessageReader;
 import com.local.mirror.proto.MessageWriter;
 import com.local.mirror.proto.Protocol;
+import com.local.mirror.proto.ProtocolFields;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -84,6 +85,10 @@ final class ReceiverSession implements Runnable {
         this.writer = new MessageWriter(new BufferedOutputStream(socket.getOutputStream(), 64 * 1024));
     }
 
+    private static String fmtMs(long ms) {
+        return ms == ProtocolFields.ABSENT ? "-" : String.format(java.util.Locale.ROOT, "%.1f 秒", ms / 1000.0);
+    }
+
     boolean isClosed() {
         return closed;
     }
@@ -100,15 +105,28 @@ final class ReceiverSession implements Runnable {
             if (hello == null || hello.type != Protocol.HELLO) {
                 throw new IOException("第一条消息不是 HELLO: " + hello);
             }
-            log("HELLO " + hello.kv());
+            KeyValues hk = hello.kv();
+            log("HELLO " + hk);
+            long waitMs = ProtocolFields.waitMs(hk);
+            long waitLeftMs = ProtocolFields.waitLeftMs(hk);
+            if (waitMs != ProtocolFields.ABSENT || waitLeftMs != ProtocolFields.ABSENT) {
+                log("  手机已等 " + fmtMs(waitMs) + "，预算剩余 " + fmtMs(waitLeftMs)
+                        + (ProtocolFields.isWaitAlmostOver(waitLeftMs) ? "（预算即将用完：真电视不弹提示）" : ""));
+            }
             KeyValues ack = new KeyValues().put("proto", Protocol.VERSION).put("name", opt.name)
                     .put("screen", "1920x1080").put("decoders", "avc,hevc").put("maxBitrate", opt.maxBitrate)
                     .put("maxFps", opt.maxFps).put("maxSize", opt.maxSize);
+            if (opt.pipeline != null) ProtocolFields.putPipeline(ack, opt.pipeline);
+            ProtocolFields.putTvId(ack, opt.tvId);
             for (java.util.Map.Entry<String, String> e : opt.caps.entrySet()) ack.put(e.getKey(), e.getValue());
             if (opt.rejectReason != null) {
                 ack.put("accepted", 0).put("reason", opt.rejectReason);
+                if (Protocol.REASON_DENIED.equals(opt.rejectReason) && !"none".equals(opt.denyScope)) {
+                    // 原样写出（不经 putDeny 钳范围），便于测手机端对未知 / 非法值的容错
+                    ack.put(Protocol.KEY_DENY_SCOPE, opt.denyScope).put(Protocol.KEY_RETRY_AFTER_MS, opt.retryAfterMs);
+                }
                 writer.write(Message.kv(Protocol.HELLO_ACK, ack));
-                log("已拒绝连接: " + opt.rejectReason);
+                log("已拒绝连接: " + ack);
                 Thread.sleep(500);
                 return;
             }
@@ -225,7 +243,9 @@ final class ReceiverSession implements Runnable {
                     }
                     break;
                 case Protocol.BYE:
-                    log("收到 BYE: " + m.kv().get("reason", ""));
+                    String byeReason = m.kv().get("reason", "");
+                    log("收到 BYE: " + byeReason
+                            + (Protocol.BYE_SWITCHED.equals(byeReason) ? "（手机改投到另一台电视）" : ""));
                     return;
                 default:
                     if (!opt.quiet) log("收到未处理消息 " + m);
@@ -316,7 +336,8 @@ final class ReceiverSession implements Runnable {
 
     private void onAudioFormat(Message m) throws IOException {
         KeyValues kv = m.kv();
-        log("AUDIO_FORMAT " + kv);
+        // P7：AUDIO_FORMAT 可能在连接中途才第一次出现（手机中途接上声音，A28 c）
+        log("AUDIO_FORMAT " + kv + String.format(Locale.ROOT, "（连接后 %.1f 秒）", (Protocol.nowUs() - startUs) / 1e6));
         audioRate = kv.getInt("rate", 48000);
         audioChannels = kv.getInt("channels", 2);
         if (wav != null) wav.close();

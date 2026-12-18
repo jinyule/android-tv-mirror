@@ -62,6 +62,9 @@ $TS --host 192.168.1.11 --file build/teststreams/t_1920x1080.h264 --fps 60 \
     --caps-file build/teststreams/land_1920x864_30fps.h264 --duration 40
 $TS --host 192.168.1.11 --file build/teststreams/port_486x1080_30fps.h264 --idle-cycle 4,6 --duration 30
 
+# 先只推视频，第 10 秒才接上声音（C14）；结束时发 BYE switched
+$TS --host 192.168.1.11 --file build/teststreams/land_1920x864_30fps.h264 --audio-after 10 --duration 30 --bye-reason switched
+
 # 新连接替换旧连接：开两个终端先后运行（--name 区分），先连的会收到 BYE reason=replaced
 ```
 
@@ -85,9 +88,14 @@ $TS --host 192.168.1.11 --file build/teststreams/port_486x1080_30fps.h264 --idle
 | `--caps-file PATH` | 收到电视的 CAPS 后改推这个码流（模拟手机按新能力重建编码器，例如视频层退回 MediaCodec 后改 30fps） |
 | `--pure-tone` | 音频只发 440Hz 正弦，不加每秒的 1kHz 嘀声，便于在电视端录下的 PCM 里找毛刺 |
 | `--audio-ppm N` | 音频按 (1 + N/10⁶) 的速率生成，模拟发送端时钟比电视快/慢，用来测采样级漂移校正 |
+| `--audio-after S` | 中途才发声音：先只推视频，连接后第 S 秒才发 `AUDIO_FORMAT` 和音频（音频 pts 从那一刻起算），验证电视中途接上音轨（BEHAVIOR-SPEC C14） |
+| `--bye-reason R` | 结束时发的 BYE reason，默认 `testsender_done`；`switched` 模拟手机改投到另一台电视 |
+| `--wait-budget S` | 等电视确认（`need_confirm` / `busy`）的预算，默认 120 秒；HELLO 的 `waitLeftMs` 按它算，调小可测电视「预算即将用完不弹提示」 |
+| `--no-wait-fields` | HELLO 不带 `waitMs` / `waitLeftMs`（模拟老手机） |
 
 电视能力按 DESIGN 的三级回退读取：`maxFps.<mode>` → `maxFps` → 30（`maxSize` 同理，默认 1920x1080）。
-电视回 `HELLO_ACK accepted=0 reason=need_confirm`（正在投另一台手机）或 `reason=busy`（电视正为另一台手机显示确认提示）时，像手机一样每秒重试，最多 120 秒；`denied` 直接退出。
+电视回 `HELLO_ACK accepted=0 reason=need_confirm`（正在投另一台手机）或 `reason=busy`（电视正为另一台手机显示确认提示）时，像手机一样每秒重试，最多 120 秒；`denied` 直接退出，并按 `denyScope` / `retryAfterMs` 打印「约 N 秒内再请求还会被拒」或「电视那边离开了投屏」（没带字段按老电视 busy + 60 秒）。
+每次 HELLO 都带 `waitMs`（本轮已等）和 `waitLeftMs`（预算剩余），和手机一致。HELLO_ACK / CAPS 里的 `pipeline`、`tvId` 会打印出来。
 
 收到电视的 `VIEW` 请求（遥控器左右键）时打印并原样回发确认；HELLO 里带 `fit=contain`。
 

@@ -32,6 +32,7 @@ public final class Main {
             return;
         }
         opt.outDir.mkdirs();
+        if (opt.tvId != null) log("tvId=" + opt.tvId);
         if (opt.discovery) startDiscoveryResponder(opt);
         startStdinCommands();
         if (opt.duration > 0) {
@@ -87,7 +88,7 @@ public final class Main {
                     DatagramPacket p = new DatagramPacket(buf, buf.length);
                     ds.receive(p);
                     if (Discovery.isRequest(p.getData(), p.getOffset(), p.getLength())) {
-                        byte[] resp = Discovery.buildResponse(opt.name, opt.port);
+                        byte[] resp = Discovery.buildResponse(opt.name, opt.port, opt.tvId);
                         ds.send(new DatagramPacket(resp, resp.length, p.getSocketAddress()));
                         log("应答发现请求: " + p.getSocketAddress());
                     }

@@ -14,6 +14,14 @@ final class Options {
     String maxSize = "1920x1080";
     boolean discovery = true;
     String rejectReason;
+    /** HELLO_ACK / CAPS 里的 pipeline（--pipeline vo|codec），null = 不带（模拟老电视）。 */
+    String pipeline;
+    /** 发现应答和 HELLO_ACK 里的 tvId（--tv-id），null = 不带。 */
+    String tvId;
+    /** --reject denied 时带的 denyScope；"none" = 两个字段都不带（模拟老电视）。原样写出，可用来测未知取值。 */
+    String denyScope = "busy";
+    /** --reject denied 时带的 retryAfterMs，原样写出（可写非法值测手机端的容错）。 */
+    String retryAfterMs = "60000";
 
     /** 限速（Mbps），0 表示不限。 */
     double throttleMbps;
@@ -47,7 +55,13 @@ final class Options {
                 "  --max-fps N                  HELLO_ACK.maxFps（默认 30）",
                 "  --max-size WxH               HELLO_ACK.maxSize（默认 1920x1080）",
                 "  --no-discovery               不响应 UDP 发现",
-                "  --reject REASON              回 accepted=0 拒绝连接",
+                "  --reject REASON              回 accepted=0 拒绝连接（need_confirm / busy / denied 等）",
+                "  --deny-scope busy|idle|none  --reject denied 时带的 denyScope（默认 busy；none = 不带 denyScope",
+                "                               和 retryAfterMs，模拟老电视；其他值原样写出，用来测未知取值）",
+                "  --retry-after-ms N           --reject denied 时带的 retryAfterMs（默认 60000，原样写出）",
+                "  --pipeline vo|codec          HELLO_ACK 里带 pipeline（默认不带 = 老电视）；CAPS 要带时写进",
+                "                               --send-caps / c 命令，如 maxFps=30,maxSize=1920x1080,pipeline=codec",
+                "  --tv-id ID|auto              发现应答和 HELLO_ACK 里带 tvId（auto = 每次启动随机 UUID；默认不带）",
                 "  --throttle-mbps N            限速读取（模拟慢链路）",
                 "  --throttle-from S            连接后第 S 秒开始限速（默认 0）",
                 "  --throttle-to S              连接后第 S 秒解除限速（默认一直限速）",
@@ -101,6 +115,25 @@ final class Options {
                 case "--max-size": o.maxSize = args[++i]; break;
                 case "--no-discovery": o.discovery = false; break;
                 case "--reject": o.rejectReason = args[++i]; break;
+                case "--deny-scope": o.denyScope = args[++i]; break;
+                case "--retry-after-ms": o.retryAfterMs = args[++i]; break;
+                case "--pipeline": {
+                    String p = args[++i];
+                    if (!p.equals(Protocol.PIPELINE_VO) && !p.equals(Protocol.PIPELINE_CODEC)) {
+                        throw new IllegalArgumentException("--pipeline 只能是 vo 或 codec: " + p);
+                    }
+                    o.pipeline = p;
+                    break;
+                }
+                case "--tv-id": {
+                    String id = args[++i];
+                    if (id.equals("auto")) id = java.util.UUID.randomUUID().toString();
+                    if (!com.local.mirror.proto.ProtocolFields.isValidTvId(id)) {
+                        throw new IllegalArgumentException("tvId 只能含字母、数字、-_.，最长 64: " + id);
+                    }
+                    o.tvId = id;
+                    break;
+                }
                 case "--throttle-mbps": o.throttleMbps = Double.parseDouble(args[++i]); break;
                 case "--throttle-from": o.throttleFrom = Double.parseDouble(args[++i]); break;
                 case "--throttle-to": o.throttleTo = Double.parseDouble(args[++i]); break;

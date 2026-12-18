@@ -29,8 +29,13 @@ tools/testreceiver/build/install/testreceiver/bin/testreceiver --out /tmp/recv
 | `--send-view contain\|cover\|stretch` `--send-view-after S` | 第 S 秒（默认 5）发 VIEW 请求，打印手机确认耗时；手机主动改填充方式时也会打印 |
 | `--keyframe-request-after S` | 第 S 秒发 KEYFRAME_REQUEST，打印关键帧到达耗时 |
 | `--disconnect-after S` | 第一个连接第 S 秒粗暴断开（不发 BYE），验证手机自动重连 |
-| `--reject REASON` | 回 `accepted=0` |
+| `--reject REASON` | 回 `accepted=0`（`need_confirm` / `busy` / `denied` 等） |
+| `--deny-scope busy\|idle\|none` `--retry-after-ms N` | `--reject denied` 时带的 `denyScope` 和 `retryAfterMs`（默认 `busy`、`60000`，原样写出，可写未知 / 非法值测手机端容错）；`none` = 两个字段都不带，模拟老电视 |
+| `--pipeline vo\|codec` | HELLO_ACK 带 `pipeline`（默认不带 = 老电视）。CAPS 要带时写进 `--send-caps` / `c` 命令，如 `maxFps=30,maxSize=1920x1080,pipeline=codec` 模拟退回兼容播放 |
+| `--tv-id ID\|auto` | 发现应答和 HELLO_ACK 带 `tvId`（`auto` = 每次启动随机 UUID；默认不带） |
 | `--duration S` | 运行 S 秒后发 BYE 退出 |
+
+HELLO 带 `waitMs` / `waitLeftMs` 时打印手机已等多久、预算剩余；AUDIO_FORMAT 在连接中途才出现时打印它在连接后第几秒到达；收到 `BYE reason=switched` 时注明「手机改投到另一台电视」。
 
 运行中也可以在标准输入键入：`t <Mbps>`（限速，0 解除）、`k`、`m <模式>`、`v <填充方式>`（VIEW 请求）、`c K=V,...`（发 CAPS）、`d`（粗暴断开）、`b`（发 BYE）、`q`。
 

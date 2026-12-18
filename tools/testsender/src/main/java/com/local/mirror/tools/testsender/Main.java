@@ -7,6 +7,7 @@ import com.local.mirror.proto.Message;
 import com.local.mirror.proto.MessageReader;
 import com.local.mirror.proto.MessageWriter;
 import com.local.mirror.proto.Protocol;
+import com.local.mirror.proto.ProtocolFields;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -66,6 +67,14 @@ public final class Main {
     boolean pureTone;
     /** 音频采样时钟偏差（ppm）：每块 480 个采样，但 pts 和发送节拍按 10ms×(1+ppm/1e6) 走。 */
     double audioPpm;
+    /** 中途才发声音（P7 / A28 c，C14 验证）：先只推视频，连接后第 S 秒才发 AUDIO_FORMAT 和音频；≤0 = 一开始就发。 */
+    double audioAfter = 0;
+    /** 结束时发的 BYE reason（如 switched 模拟手机改投到另一台电视，P2）。 */
+    String byeReason = "testsender_done";
+    /** HELLO 不带 waitMs / waitLeftMs（模拟老手机，P1）。 */
+    boolean noWaitFields;
+    /** 等电视确认的预算（秒），默认 120 = 手机首次连接的预算。 */
+    double waitBudget = 120;
 
     // ---------------- 运行状态 ----------------
     private MessageWriter writer;
@@ -83,6 +92,9 @@ public final class Main {
     private volatile String endReason = "";
     private final Object lock = new Object();
     private final ClockSync rttSync = new ClockSync();
+    /** 本轮等待的起点和截止（ms，System.currentTimeMillis），用来算 HELLO 的 waitMs / waitLeftMs。 */
+    private long waitStartMs;
+    private long waitUntilMs;
 
     private final AtomicLong framesSent = new AtomicLong();
     private final AtomicLong videoBytesSent = new AtomicLong();
@@ -134,7 +146,11 @@ public final class Main {
                 "  --quality-file PATH   quality 模式推这个码流（模式切换时先回 MODE，再发新的 VIDEO_FORMAT + 关键帧）",
                 "  --caps-file PATH      收到电视的 CAPS（如退回 MediaCodec）后改推这个码流，帧率按文件名",
                 "  --pure-tone           音频为持续的 440Hz 纯音（默认每秒开头有 100ms 880Hz 嘀声）",
-                "  --audio-ppm N         模拟手机音频采样时钟偏差 N ppm（正数 = 手机采样偏快）"));
+                "  --audio-ppm N         模拟手机音频采样时钟偏差 N ppm（正数 = 手机采样偏快）",
+                "  --audio-after S       中途才发声音：先只推视频，连接后第 S 秒才发 AUDIO_FORMAT 和音频（验证 C14）",
+                "  --bye-reason R        结束时发的 BYE reason，默认 testsender_done；switched = 模拟手机改投到另一台电视",
+                "  --wait-budget S       等电视确认（need_confirm / busy）的预算，默认 120 秒；HELLO 的 waitLeftMs 按它算",
+                "  --no-wait-fields      HELLO 不带 waitMs / waitLeftMs（模拟老手机）"));
     }
 
     private boolean parse(String[] a) {
@@ -168,6 +184,10 @@ public final class Main {
                     case "--caps-file": capsFile = a[++i]; break;
                     case "--pure-tone": pureTone = true; break;
                     case "--audio-ppm": audioPpm = Double.parseDouble(a[++i]); break;
+                    case "--audio-after": audioAfter = Double.parseDouble(a[++i]); break;
+                    case "--bye-reason": byeReason = a[++i]; break;
+                    case "--wait-budget": waitBudget = Double.parseDouble(a[++i]); break;
+                    case "--no-wait-fields": noWaitFields = true; break;
                     case "-h":
                     case "--help": return false;
                     default:
@@ -186,6 +206,14 @@ public final class Main {
         }
         if (switchAfter > 0 && file2 == null) {
             System.err.println("--switch-after 需要 --file2");
+            return false;
+        }
+        if (audioAfter > 0 && !audio) {
+            System.err.println("--audio-after 和 --no-audio 不能同时用");
+            return false;
+        }
+        if (byeReason.isEmpty()) {
+            System.err.println("--bye-reason 不能为空");
             return false;
         }
         if (!Protocol.MODE_LOW_LATENCY.equals(mode) && !Protocol.MODE_QUALITY.equals(mode)) {
@@ -262,6 +290,11 @@ public final class Main {
                 .put("proto", Protocol.VERSION).put("name", name).put("model", "Mac-testsender")
                 .put("sdk", 0).put("mode", mode).put("fit", currentFit);
         if (deviceId != null) hello.put("id", deviceId);
+        if (!noWaitFields) {
+            // P1：本轮已等多久、预算还剩多少（相对时长，电视换算到自己的时钟）
+            long now = System.currentTimeMillis();
+            ProtocolFields.putWait(hello, now - waitStartMs, Math.max(0, waitUntilMs - now));
+        }
         writer.write(Message.kv(Protocol.HELLO, hello));
         socket.setSoTimeout(5000);
         Message ack;
@@ -288,7 +321,8 @@ public final class Main {
         if (f2 != null) describe(f2);
 
         // 电视正在投另一台手机时回 need_confirm（提示正显示别的手机时回 busy）：像手机一样每秒重试，最多 120 秒（DESIGN 第 4 节）
-        long waitUntil = System.currentTimeMillis() + 120000;
+        waitStartMs = System.currentTimeMillis();
+        waitUntilMs = waitStartMs + (long) (waitBudget * 1000);
         KeyValues ak;
         while (true) {
             ak = connectAndHello();
@@ -296,17 +330,25 @@ public final class Main {
             String reason = ak.get("reason", "");
             socket.close();
             boolean busy = Protocol.REASON_BUSY.equals(reason);
-            if ((busy || Protocol.REASON_NEED_CONFIRM.equals(reason)) && System.currentTimeMillis() < waitUntil) {
+            if ((busy || Protocol.REASON_NEED_CONFIRM.equals(reason)) && System.currentTimeMillis() < waitUntilMs) {
                 log(busy ? "电视正在处理另一台手机的请求，请稍后；1 秒后重试"
                         : "电视正在投另一台手机，请在电视上按确认键允许切换；1 秒后重试");
                 Thread.sleep(1000);
                 continue;
             }
-            log(Protocol.REASON_DENIED.equals(reason) ? "电视端拒绝了这次投屏" : "电视拒绝连接：" + reason);
+            if (Protocol.REASON_DENIED.equals(reason)) {
+                ProtocolFields.Denial d = ProtocolFields.denial(ak);
+                log("电视端拒绝了这次投屏：" + (d.isIdle() ? "电视那边离开了投屏（denyScope=idle），需要时再开始"
+                        : "约 " + d.retryAfterSeconds() + " 秒内再请求还会被拒（denyScope=busy）")
+                        + (d.legacy ? "（老电视：没带 denyScope / retryAfterMs）" : ""));
+            } else {
+                log("电视拒绝连接：" + reason);
+            }
             return 1;
         }
         log("电视能力（" + mode + "）：maxFps=" + capFps(ak, mode) + " maxSize=" + capSize(ak, mode)
-                + " maxBitrate=" + ak.get("maxBitrate", "-"));
+                + " maxBitrate=" + ak.get("maxBitrate", "-") + " pipeline=" + pipelineText(ak)
+                + (ProtocolFields.tvId(ak) != null ? " tvId=" + ProtocolFields.tvId(ak) : ""));
         int maxFps = capFps(ak, mode);
         if (fps > maxFps) log("警告：推流帧率 " + fps + " 超过电视 maxFps=" + maxFps + "（testsender 仍按 --fps 推，用于压力测试）");
         socket.setSoTimeout(0);
@@ -319,10 +361,26 @@ public final class Main {
         pt.start();
         Thread at = null;
         long baseUs = Protocol.nowUs() + 50000;
-        if (audio) {
-            writer.write(Message.kv(Protocol.AUDIO_FORMAT, new KeyValues()
-                    .put("encoding", Protocol.AUDIO_PCM_S16LE).put("rate", AUDIO_RATE).put("channels", AUDIO_CH)));
+        if (audio && audioAfter > 0) {
+            // P7：AUDIO_FORMAT 在连接中途才第一次出现（模拟手机投屏中补开录音权限，A28 c）
+            log("先只推视频，第 " + audioAfter + " 秒再发 AUDIO_FORMAT 和音频");
+            at = new Thread(() -> {
+                try {
+                    sleepUntil(baseUs + (long) (audioAfter * 1e6));
+                    if (!running.get()) return;
+                    sendAudioFormat();
+                    log("中途接上声音：已发 AUDIO_FORMAT");
+                    // 音频 pts 从此刻起算（和手机中途新建 AudioRecord 一样），视频时钟不变
+                    audioLoop(Protocol.nowUs() + 20000);
+                } catch (IOException | InterruptedException e) {
+                    if (running.get()) log("中途发声音失败：" + e.getMessage());
+                }
+            }, "audio");
+        } else if (audio) {
+            sendAudioFormat();
             at = new Thread(() -> audioLoop(baseUs), "audio");
+        }
+        if (at != null) {
             at.setDaemon(true);
             at.start();
         }
@@ -338,15 +396,26 @@ public final class Main {
         boolean byUs = running.getAndSet(false);
         if (byUs) {
             try {
-                writer.write(Message.kv(Protocol.BYE, new KeyValues().put("reason", "testsender_done")));
+                writer.write(Message.kv(Protocol.BYE, new KeyValues().put("reason", byeReason)));
             } catch (IOException ignored) {
             }
-            if (endReason.isEmpty()) endReason = "推流结束（本端发 BYE）";
+            if (endReason.isEmpty()) endReason = "推流结束（本端发 BYE reason=" + byeReason + "）";
         }
         Thread.sleep(200);
         socket.close();
         printSummary();
         return 0;
+    }
+
+    private void sendAudioFormat() throws IOException {
+        writer.write(Message.kv(Protocol.AUDIO_FORMAT, new KeyValues()
+                .put("encoding", Protocol.AUDIO_PCM_S16LE).put("rate", AUDIO_RATE).put("channels", AUDIO_CH)));
+    }
+
+    /** HELLO_ACK / CAPS 里的 pipeline（P3），老电视没带时写「-」。 */
+    static String pipelineText(KeyValues kv) {
+        String p = ProtocolFields.pipeline(kv);
+        return p != null ? p : (kv.has(Protocol.KEY_PIPELINE) ? "未知(" + kv.get(Protocol.KEY_PIPELINE, "") + ")" : "-");
     }
 
     private void describe(H264File f) {
@@ -528,7 +597,8 @@ public final class Main {
                     }
                     case Protocol.CAPS:
                         log("收到 CAPS：" + m.kv() + "；当前模式能力 maxFps=" + capFps(m.kv(), currentMode)
-                                + " maxSize=" + capSize(m.kv(), currentMode) + (capsFile != null ? "，改推 " + capsFile : ""));
+                                + " maxSize=" + capSize(m.kv(), currentMode) + " pipeline=" + pipelineText(m.kv())
+                                + (capsFile != null ? "，改推 " + capsFile : ""));
                         capsReceived = true;
                         break;
                     case Protocol.KEYFRAME_REQUEST:
