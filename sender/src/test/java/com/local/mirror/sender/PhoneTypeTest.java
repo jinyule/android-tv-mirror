@@ -196,6 +196,21 @@ public class PhoneTypeTest {
         assertEquals(java.util.Collections.singleton(mian), PhoneType.wordSplits(p32, new int[] {mian}, words));
     }
 
+    /** 真机 break_scan 补的词：在逐字切分上也不被拆开。 */
+    @Test
+    public void glossaryCoversDeviceScanAdditions() {
+        PhoneType.Words words = PhoneType.withGlossary(PER_CHAR);
+        String s = "按了主页键，付费片画质会降，点按传过去，接上声音";
+        int[] b = words.boundaries(s);
+        for (String w : new String[] {"主页", "付费", "画质", "点按", "接上"}) {
+            int at = s.indexOf(w);
+            for (int i = at + 1; i < at + w.length(); i++) {
+                assertTrue(w, java.util.Arrays.binarySearch(b, i) < 0);
+            }
+            assertTrue(w, java.util.Arrays.binarySearch(b, at) >= 0);
+        }
+    }
+
     /** 词表里不能有重复、空串或单字（单字没意义，还会让人误以为它起作用）。 */
     @Test
     public void glossaryIsClean() {
