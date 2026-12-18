@@ -76,8 +76,13 @@ tools/testsender/       Mac 上的假手机：把 H.264 文件 + PCM 按协议�
 
 - 电视端常驻一个 Service，监听 **TCP 27183**（媒体+控制共用一条连接）和 **UDP 27183**（发现）。
 - 发现（同网段时可用）：手机向 `255.255.255.255:27183` 和本网段广播地址发 UTF-8 文本
-  `MIRROR_DISCOVER\nproto=1\n`；电视回单播 `MIRROR_HERE\nproto=1\nname=<设备名>\nport=27183\n`。
+  `MIRROR_DISCOVER\nproto=1\n`；电视回单播 `MIRROR_HERE\nproto=1\nname=<设备名>\nport=27183\ntvId=<电视标识>\n`。
   格式由 `common` 的 `Discovery` 类生成和解析。
+  - `name` 就是电视的设备名，**不加「镜投-」前缀**（UI 重设计 A33；老电视会带这个前缀，新手机显示和写入历史前去掉一次）。
+  - `tvId`（可选）：电视首次启动时生成并持久化的 UUID（只含字母、数字、`-_.`，≤64 字符），HELLO_ACK 里也带。
+    手机以它识别同一台电视：电视换了 IP 历史也不会出现两条。老电视不带，手机按 host:port 识别（现状）。
+  - 手机回到前台搜索时，除广播外还向历史里每个地址**单播**一次请求（目标端口一律是 27183），用于跨网段确认电视是否在场；
+    在场按应答的来源 IP 匹配历史条目的 host。
 - 跨网段：手机端手动输入 IP（默认端口 27183），并保存最近使用的设备列表。
 - 电视端同一时刻只服务一个手机。**换手机要在电视上确认**（用户决定，2026-12-17）：
   - 手机首次启动时生成一个随机设备标识（UUID）并持久化，放在 `HELLO.id` 里。手机经路由器转发时电视看到的 IP 都一样，所以只能按 `id` 区分。
@@ -88,11 +93,38 @@ tools/testsender/       Mac 上的假手机：把 H.264 文件 + PCM 按协议�
       手机继续请求时提示一直显示，最后一次请求 5 秒后自动消失。
     - 按确认键：批准这个 `id` 60 秒，它的下一次请求会被接受。按返回键：60 秒内这个 `id` 的请求都回 `accepted=0 reason=denied`。
     - 提示显示期间，确认键和返回键只作用于提示，不切模式、不断开当前投屏。
+    - **已等时长**：手机每次 HELLO 都带 `waitMs`（本轮已等多久）和 `waitLeftMs`（本轮预算还剩多少），都是相对毫秒数，
+      电视收到时换算成本地单调时钟（`起点 = now − waitMs`、`截止 = now + waitLeftMs`），不需要时钟同步。
+      电视按范围钳住（`waitMs` ∈ [0, 600000]、`waitLeftMs` ∈ [0, 120000]），解析失败当作没带。
+      提示上显示「已请求 m:ss」，起点优先用手机给的值；没带（老手机）就用电视本地第一次看到这个 `id` 的时刻（busy 的请求也算）。
+      有 `waitLeftMs` 时，到截止时刻 + 1.5 秒立即收起提示；`waitLeftMs ≤ 1000`（手机预算即将用完）时照常回 `need_confirm`，
+      但不弹提示、已显示的立即收起，并结束这个请求周期。
+    - **拒绝时带剩余时间和范围**：电视回的每一个 `reason=denied` 都带 `retryAfterMs`（再请求不会被直接拒绝之前还有多少毫秒，
+      ∈ [0, 60000]）和 `denyScope`：`busy` = 只在电视投别的手机时拒（按返回键拒绝后的 60 秒窗口）；
+      `idle` = 电视空闲也拒（见下面「主页键离开」）。手机据此倒数（N = `retryAfterMs` / 1000 向上取整），被拒后再点一次看到的是剩余秒数，
+      不会从 60 重新数；`idle` 不倒数。没带两个字段（老电视）按 `busy` + 60 秒，未知的 `denyScope` 取值按 `busy`。
+  - **主页键离开视为拒绝**（UI 重设计 A15）：电视因离开播放页结束投屏（`tv_exit`）时，把等待中的手机记为拒绝：
+    此刻正显示提示的、最近 5 秒内收到 `busy` 的（排队中）、已批准但还没连上的（批准作废；正在接管中的会话当场按 `tv_exit` 关掉）。
+    - 顺序：先记拒绝，再断开当前会话（否则电视一变空闲，对方约 1 秒后的重试就会被直接接受，播放页又盖回来）。
+    - 照常记 60 秒拒绝，另记一个「空闲时也拒绝」标记：标记存在时即使电视空闲也回 `denied`（`denyScope=idle`、`retryAfterMs=0`）。
+      **给这个 `id` 成功送达一次 `denied` 后立即清除标记**（送达即清）；送达不了时的上限是标记时它最近一次的 `waitLeftMs` + 2 秒，
+      没带 `waitLeftMs`（老手机）为 120 秒。电视当时又在投别的手机时按 `busy` + 60 秒拒绝的剩余填，同样送达即清。
+    - 电视不主动连手机，只能在它下一次请求时告诉它。手机收到 `denied` 就终止，所以送达一次就够；之后用户有意再点开始，电视空闲时能直接投上。
   - 手机端处理：
     - `need_confirm` 不是终止：在首次连接的 120 秒预算内约每 1 秒再试，界面显示"电视正在投另一台手机，请在电视上按确认键允许切换"。
     - `busy`（电视正在为另一台手机显示确认提示）不是终止：同样在预算内重试，界面显示"电视正在处理另一台手机的请求，请稍后"；提示结束后它的下一次请求会弹出自己的提示。
     - `denied` 是终止，显示"电视端拒绝了这次投屏"。
     - 收到 `BYE reason=replaced` 是终止，不重连，显示"已被另一台手机接管投屏"。
+- **投屏中切换电视**（UI 重设计 A20，手机端功能）：先连新、接上再断旧。手机对新电视 Y 发普通 HELLO（`waitMs` 从开始切换算），
+  Y 回 `accepted=1` 之前旧电视 X 照常播放（X 断线也照常重连）；Y 接受后手机立即给 X 发 `BYE reason=switched` 并断开，
+  采集和编码器不重建，只把输出换到 Y 的连接上（补发 VIDEO_FORMAT + CODEC_CONFIG + 关键帧、AUDIO_FORMAT），**不重新弹录屏授权**。
+  Y 拒绝 / 超时 / 连不上 / 接上前结束 → 留在 X。X 上 BYE 写不出去时（链路卡住），X 看到的是普通断线，原因降级但一定会结束。
+- **新老版本互通**（UI 重设计的协议改动，`proto` 仍为 1，不需要两端同时升级）：
+  | 组合 | 结果 |
+  |---|---|
+  | 新电视 + 老手机 | 老手机忽略 `pipeline` / `retryAfterMs` / `denyScope` / `tvId`，`denied` 仍是终止（现状文案）；电视按本地时间显示已等时长；A15 的标记在送达后清除，老手机再点开始时电视空闲即接受 |
+  | 老电视 + 新手机 | 老电视忽略 `waitMs` / `waitLeftMs`；`denied` 没带字段 → 按 `busy` + 60 秒倒数；没有 `pipeline` → 按 CAPS 里当前模式的 `maxFps` 降到 ≤30 推断退回兼容播放；没有 `tvId` → 按 host:port 识别；名字带「镜投-」前缀 → 手机去掉；`BYE switched` 被记成「对端结束：switched」正常结束 |
+  | 新 + 新 / 老 + 老 | 按本文 / 现状 |
   - `id` 只用来区分家里的几台手机，**不是认证**（明文传输，知道它的设备可以冒用）。威胁模型是家庭局域网；提示显示期间只认第一个请求者，设备名截到 30 字以内。
 
 ## 5. 线路格式
@@ -117,12 +149,12 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 
 | type | 名称 | 方向 | flags | ptsUs | 负载 |
 |---|---|---|---|---|---|
-| 0x01 | HELLO | S→R | 0 | 0 | KV：`proto=1` `id`（手机的持久随机标识）`name` `model` `sdk` `mode` `fit` |
-| 0x02 | HELLO_ACK | R→S | 0 | 0 | KV：`proto=1` `name` `screen=1920x1080` `decoders=avc,hevc` `maxBitrate`（bps，建议上限）`maxFps` `maxSize`（如 `1920x1080`）以及**分模式能力** `maxFps.low_latency` `maxSize.low_latency` `maxFps.quality` `maxSize.quality` `accepted=1\|0` `reason`。S 必须按**当前模式**的 `maxFps.<mode>`/`maxSize.<mode>` 限制编码参数；没有分模式字段时用 `maxFps`/`maxSize`；都没有时按 30fps、1920×1080 处理。本机视频层管线：两种模式都是 60fps/1920x1080（实际分辨率由手机端用户选择，不超过此上限）；退回 MediaCodec 时两种模式都是 30fps/1920x1080 |
-| 0x03 | CAPS | R→S | 0 | 0 | KV：字段同 HELLO_ACK 中的能力字段（`maxFps*` `maxSize*` `maxBitrate`）。R 的播放管线变化（如视频层出错退回 MediaCodec）时发送，S 收到后按新能力重建编码器（发新的 VIDEO_FORMAT + CODEC_CONFIG + 关键帧）。语义是**整体替换**能力字段，只有没给 `maxBitrate` 时沿用旧值 |
+| 0x01 | HELLO | S→R | 0 | 0 | KV：`proto=1` `id`（手机的持久随机标识）`name` `model` `sdk` `mode` `fit` `waitMs` `waitLeftMs`。后两个是本轮等待已过去 / 预算还剩的毫秒数（相对时长，分别钳到 [0, 600000]、[0, 120000]，解析失败当没带；首次连接从会话开始算，切换电视从开始切换算），见第 4 节；老手机不带 |
+| 0x02 | HELLO_ACK | R→S | 0 | 0 | KV：`proto=1` `name` `screen=1920x1080` `decoders=avc,hevc` `maxBitrate`（bps，建议上限）`maxFps` `maxSize`（如 `1920x1080`）以及**分模式能力** `maxFps.low_latency` `maxSize.low_latency` `maxFps.quality` `maxSize.quality` `accepted=1\|0` `reason` `pipeline=vo\|codec`（当前播放管线：视频层 / MediaCodec 兼容播放）`tvId`（可选，同发现应答）；`reason=denied` 时还带 `retryAfterMs`（∈ [0, 60000]）和 `denyScope=busy\|idle`（见第 4 节）。老电视没有 `pipeline` / `tvId` / `retryAfterMs` / `denyScope`。S 必须按**当前模式**的 `maxFps.<mode>`/`maxSize.<mode>` 限制编码参数；没有分模式字段时用 `maxFps`/`maxSize`；都没有时按 30fps、1920×1080 处理。本机视频层管线：两种模式都是 60fps/1920x1080（实际分辨率由手机端用户选择，不超过此上限）；退回 MediaCodec 时两种模式都是 30fps/1920x1080 |
+| 0x03 | CAPS | R→S | 0 | 0 | KV：字段同 HELLO_ACK 中的能力字段（`maxFps*` `maxSize*` `maxBitrate`）和变化后的 `pipeline=vo\|codec`。S 判定「电视改用了兼容播放」：CAPS 带 `pipeline=codec` 且之前（HELLO_ACK 或上一条 CAPS）是 `vo`；CAPS 没有 `pipeline`（老电视）时按当前模式的 `maxFps` 比之前低且 ≤30 推断；HELLO_ACK 一开始就是 `codec` 不算「改用」。R 的播放管线变化（如视频层出错退回 MediaCodec）时发送，S 收到后按新能力重建编码器（发新的 VIDEO_FORMAT + CODEC_CONFIG + 关键帧）。语义是**整体替换**能力字段，只有没给 `maxBitrate` 时沿用旧值 |
 | 0x10 | VIDEO_FORMAT | S→R | 0 | 0 | KV：`codec=avc\|hevc` `width` `height` `fps` `bitrate` `rotation`。分辨率/编码器变化（如旋转）时必须先发它，再发新的 CODEC_CONFIG |
 | 0x11 | VIDEO_DATA | S→R | 0x01=KEY_FRAME，0x02=CODEC_CONFIG | 采集时间 | Annex-B 码流（MediaCodec 输出原样）。CODEC_CONFIG 帧携带 SPS/PPS（hevc 含 VPS） |
-| 0x20 | AUDIO_FORMAT | S→R | 0 | 0 | KV：`encoding=pcm_s16le` `rate=48000` `channels=2` |
+| 0x20 | AUDIO_FORMAT | S→R | 0 | 0 | KV：`encoding=pcm_s16le` `rate=48000` `channels=2`。可以在连接**中途**才第一次出现（手机投屏中补开录音权限后接上声音），R 收到后再收 AUDIO_DATA 时建音轨 |
 | 0x21 | AUDIO_DATA | S→R | 0 | 首个采样的采集时间 | 交织 PCM，建议每块 10ms（48000Hz 立体声 = 1920 字节） |
 | 0x30 | PING | 双向 | 0 | 发送方 t1 | 空 |
 | 0x31 | PONG | 双向 | 0 | 原样回 t1 | 16 字节：t2（收到 PING 的时间）、t3（发出 PONG 的时间），均为应答方时钟 |
@@ -131,12 +163,17 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 | 0x50 | MODE | 双向 | 0 | 0 | KV：`mode=low_latency\|quality` |
 | 0x51 | VIEW | 双向 | 0 | 0 | KV：`fit=contain\|cover\|stretch`（画面填充方式）。约定同 MODE：**S 是权威**，R 发出只是请求（遥控器左右键），S 应用、持久化后回发确认；S 主动修改（手机界面）时直接发。HELLO 里也带当前 `fit` |
 | 0x60 | STATS | S→R | 0 | 0 | KV：`bitrate` `fps` `encDropped` 等，供电视叠加层显示（可选） |
-| 0x7F | BYE | 双向 | 0 | 0 | KV：`reason`。R 发出的取值：`replaced`（被另一台手机接管）、`user`（电视上按返回键）、`tv_exit`（离开播放页），手机收到后都结束投屏、不重连 |
+| 0x7F | BYE | 双向 | 0 | 0 | KV：`reason`。R 发出的取值：`replaced`（被另一台手机接管）、`user`（电视上按返回键）、`tv_exit`（离开播放页），手机收到后都结束投屏、不重连。S 发出的取值：`user`（手机上停止）、`projection_stopped`（屏幕采集被系统停止）、`encoder_error`（编码出错）、`switched`（手机改投到另一台电视，第 4 节）。收到未知取值照常结束会话（老电视把 `switched` 记成「对端结束：switched」） |
+
+**UDP 发现报文**（不走上面的消息头，见第 4 节）：`MIRROR_DISCOVER`（S→R，广播或单播到 27183）；
+`MIRROR_HERE`（R→S）KV：`proto=1` `name`（设备名，不加前缀）`port`（TCP 端口）`tvId`（可选）。
+
+本节字段的常量和解析（钳范围、缺字段 / 非法值当没带、未知 `denyScope` 按 `busy`）在 `common` 的 `Protocol` / `ProtocolFields` 里，两端都用它。
 
 ### 时序
 
 1. S 连接 → 双方交换前导 → S 发 `HELLO` → R 回 `HELLO_ACK`（`accepted=0` 时 S 显示 reason 并断开；`reason=need_confirm` 见第 4 节，S 会稍后重试）。
-2. S 发 `VIDEO_FORMAT`、`AUDIO_FORMAT`（有声音时），然后 `VIDEO_DATA(CODEC_CONFIG)`、关键帧、后续帧、`AUDIO_DATA`。
+2. S 发 `VIDEO_FORMAT`、`AUDIO_FORMAT`（有声音时；也可能在连接中途才首次发送），然后 `VIDEO_DATA(CODEC_CONFIG)`、关键帧、后续帧、`AUDIO_DATA`。
 3. R 收到新的 `VIDEO_FORMAT` 后重建解码器；解码出错或开始时没有关键帧，发 `KEYFRAME_REQUEST`。
 4. 时钟同步：R 每秒发一次 `PING`（连接开头连发 5 次，间隔 50ms），S 回 `PONG`。
    R 用 `ClockSync` 估算 `offset = senderClock - receiverClock`（取最近 16 个样本里 RTT 最小的那个），
