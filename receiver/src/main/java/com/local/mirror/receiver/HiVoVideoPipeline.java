@@ -146,6 +146,10 @@ final class HiVoVideoPipeline implements VideoSink {
     volatile String videoRect = "";
     volatile long prepareMs = -1;
     volatile long catchups;
+    /** 读线程：上一条视频数据到达的时刻（联调 O1 断流判定）。 */
+    private long lastArrivalUs;
+    /** 读线程写、监控线程读：最近一次断流恢复的时刻（0 = 没有）。 */
+    private volatile long stallRecoveredAtUs;
 
     private static final class Client {
         final Socket socket;
@@ -337,6 +341,14 @@ final class HiVoVideoPipeline implements VideoSink {
 
     @Override
     public void enqueue(Message m) {
+        long arrival = Protocol.nowUs();
+        if (VoChecks.resumedAfterStall(lastArrivalUs, arrival)) {
+            // 联调 O1：断流恢复，交给监控线程把追帧计数重新算
+            Log.i(TAG, "视频数据中断 " + (arrival - lastArrivalUs) / 1000 + "ms 后恢复：之后 "
+                    + VoChecks.STALL_EXCUSE_US / 1000000 + " 秒内的追帧不计入退回次数");
+            stallRecoveredAtUs = arrival;
+        }
+        lastArrivalUs = arrival;
         if (!m.hasFlag(Protocol.FLAG_CODEC_CONFIG) && queue.videoSpanUs() > MAX_BACKLOG_US + paceUs) {
             int n = m.hasFlag(Protocol.FLAG_KEY_FRAME) ? queue.dropAllFrames() : queue.dropBeforeLastKeyFrame();
             if (n > 0) {
@@ -714,6 +726,7 @@ final class HiVoVideoPipeline implements VideoSink {
         long lastActionUs = 0;
         long noWinSinceUs = 0;
         VoChecks.CatchupCounter catchupCounter = new VoChecks.CatchupCounter();
+        long stallSeenUs = 0;
         double repEma = 0;
         String lastWin = "";
         while (running) {
@@ -723,6 +736,11 @@ final class HiVoVideoPipeline implements VideoSink {
                 return;
             }
             long now = Protocol.nowUs();
+            long recovered = stallRecoveredAtUs;
+            if (recovered != stallSeenUs) {
+                stallSeenUs = recovered;
+                catchupCounter.onStallRecovered(recovered);
+            }
             checkStuck(now);
             String txt = null;
             String name = "";

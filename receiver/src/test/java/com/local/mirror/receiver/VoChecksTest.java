@@ -135,4 +135,42 @@ public class VoChecksTest {
             // 预期
         }
     }
+
+    // ---------------- 联调 O1：断流恢复后的追帧 ----------------
+
+    @Test
+    public void catchupsAfterStallRecoveryAreExcused() {
+        VoChecks.CatchupCounter c = new VoChecks.CatchupCounter();
+        long t = 100000000L;
+        assertFalse(c.record(t));
+        c.onStallRecovered(t + 1000000L);
+        // 现场：恢复后 2、4、6 秒连追三次（发送端补发积压），不该退回
+        assertFalse(c.record(t + 3000000L));
+        assertFalse(c.record(t + 5000000L));
+        assertFalse(c.record(t + 7000000L));
+        // 豁免期（20 秒）过了还要连追三次：照常退回
+        long after = t + 1000000L + VoChecks.STALL_EXCUSE_US;
+        assertFalse(c.record(after));
+        assertFalse(c.record(after + 2000000L));
+        assertTrue(c.record(after + 4000000L));
+    }
+
+    @Test
+    public void stallRecoveryClearsEarlierCatchups() {
+        VoChecks.CatchupCounter c = new VoChecks.CatchupCounter();
+        assertFalse(c.record(0));
+        assertFalse(c.record(1000000L));
+        c.onStallRecovered(2000000L);
+        long after = 2000000L + VoChecks.STALL_EXCUSE_US;
+        assertFalse("断流前的两次不再算", c.record(after));
+        assertFalse(c.record(after + 1000000L));
+        assertTrue(c.record(after + 2000000L));
+    }
+
+    @Test
+    public void stallGapDetection() {
+        assertFalse("第一条数据", VoChecks.resumedAfterStall(0, 5000000L));
+        assertFalse(VoChecks.resumedAfterStall(5000000L, 5000000L + VoChecks.STALL_GAP_US - 1));
+        assertTrue(VoChecks.resumedAfterStall(5000000L, 5000000L + VoChecks.STALL_GAP_US));
+    }
 }

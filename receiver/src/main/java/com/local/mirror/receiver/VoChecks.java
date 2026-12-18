@@ -20,6 +20,10 @@ final class VoChecks {
     /** 追帧退回：DESIGN "20 秒内第 3 次追帧"。 */
     static final long CATCHUP_WINDOW_US = 20000000L;
     static final int CATCHUP_FALLBACK_COUNT = 3;
+    /** 视频数据中断这么久再恢复，算一次断流（联调 O1）。 */
+    static final long STALL_GAP_US = 2000000L;
+    /** 断流恢复后这段时间里的追帧是在消化断流积压，不计入「20 秒 3 次」（联调 O1）。 */
+    static final long STALL_EXCUSE_US = CATCHUP_WINDOW_US;
 
     /**
      * 管线延迟 = 已写给播放器的最新帧 − 正在显示的帧（微秒）。
@@ -40,15 +44,22 @@ final class VoChecks {
         return r < 0 ? r + m : r;
     }
 
-    /** "20 秒内第 3 次追帧就退回"的计数器（只在监控线程里用）。 */
+    /**
+     * "20 秒内第 3 次追帧就退回"的计数器（只在监控线程里用）。
+     * 联调 O1：断流（视频数据 ≥ 2 秒没来）恢复时发送端会一次补发积压的帧，接着几次追帧是在消化这批积压，
+     * 不说明视频层追不上——断流恢复时清掉之前的记录，之后 20 秒内的追帧不计数；豁免期过了还要追帧才照常算。
+     */
     static final class CatchupCounter {
         /** 之前最近的 CATCHUP_FALLBACK_COUNT − 1 次追帧时刻，环形。 */
         private final long[] times = new long[CATCHUP_FALLBACK_COUNT - 1];
         private int idx;
         private int count;
+        /** 这个时刻之前的追帧不计数（0 = 没有豁免）。 */
+        private long excusedUntilUs;
 
         /** 记一次追帧；返回 true 表示连同这次在 20 秒内已有 3 次，应当退回。 */
         boolean record(long nowUs) {
+            if (nowUs < excusedUntilUs) return false;
             boolean full = count >= times.length;
             long oldest = times[idx];
             times[idx] = nowUs;
@@ -56,6 +67,18 @@ final class VoChecks {
             if (!full) count++;
             return full && nowUs - oldest < CATCHUP_WINDOW_US;
         }
+
+        /** 断流后视频数据又来了：之前的追帧记录作废，接下来 {@link #STALL_EXCUSE_US} 内的追帧不计数。 */
+        void onStallRecovered(long nowUs) {
+            count = 0;
+            idx = 0;
+            excusedUntilUs = nowUs + STALL_EXCUSE_US;
+        }
+    }
+
+    /** 上一条视频数据在 lastArrivalUs 到达（0 = 还没有）、这一条在 nowUs：中间是不是断过流（联调 O1）。 */
+    static boolean resumedAfterStall(long lastArrivalUs, long nowUs) {
+        return lastArrivalUs != 0 && nowUs - lastArrivalUs >= STALL_GAP_US;
     }
 
     /** 写给播放器的 write 调用已经持续 writeBeganUs 至今（0 = 当前没在写）：是否算卡住。 */
