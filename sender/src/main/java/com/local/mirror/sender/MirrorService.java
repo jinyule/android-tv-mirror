@@ -218,7 +218,8 @@ public class MirrorService extends Service implements MirrorSession.Callback {
             return START_NOT_STICKY;
         }
         lastEnd = null;
-        MirrorSession s = MirrorSessionAndroid.create(this, projection, target, mode, this);
+        MirrorSession s = MirrorSessionAndroid.create(this, ProjectionCaptureSources.create(this, projection), target,
+                mode, this);
         session = s;
         s.start();
         return START_NOT_STICKY;

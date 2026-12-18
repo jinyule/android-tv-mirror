@@ -232,10 +232,14 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         stop(EndReason.localStop(target, env.nowMs(), detail), Protocol.BYE_USER);
     }
 
-    /** 系统停止了屏幕采集（MediaProjection.Callback.onStop）。 */
-    void onProjectionStopped() {
-        Log.i(TAG, "MediaProjection 被系统停止");
-        stop(EndReason.of(EndReason.Kind.PROJECTION_STOPPED, target, env.nowMs()), Protocol.BYE_PROJECTION_STOPPED);
+    /**
+     * 系统停止了屏幕采集（MediaProjection.Callback.onStop）。
+     *
+     * @param screenOff 当时屏幕已关：按锁屏处理，否则按「在状态栏停止了共享」处理（IMPL-SPEC §6.6）
+     */
+    void onProjectionStopped(boolean screenOff) {
+        Log.i(TAG, "MediaProjection 被系统停止" + (screenOff ? "（屏幕已关）" : ""));
+        stop(EndReason.projectionStopped(target, env.nowMs(), screenOff), Protocol.BYE_PROJECTION_STOPPED);
     }
 
     /** 主动停止：随时生效，正在进行的连接尝试（含候选）会被立即打断。 */

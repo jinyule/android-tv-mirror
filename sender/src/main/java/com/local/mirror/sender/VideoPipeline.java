@@ -1,18 +1,12 @@
 package com.local.mirror.sender;
 
 import android.content.Context;
-import android.hardware.display.DisplayManager;
-import android.hardware.display.VirtualDisplay;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
-import android.media.projection.MediaProjection;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
-import android.util.DisplayMetrics;
-import android.view.Display;
 import android.view.Surface;
 
 import com.local.mirror.proto.KeyValues;
@@ -22,7 +16,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 
 /**
- * 画面采集与编码：MediaProjection → VirtualDisplay → FramePacer（恒定帧率）→ MediaCodec(avc, Surface 输入)。
+ * 画面采集与编码：{@link FrameSource}（默认 MediaProjection → VirtualDisplay）→ FramePacer（恒定帧率）→ MediaCodec(avc, Surface 输入)。
  *
  * <p>编码器只由"镜投-视频编码"线程创建、驱动和释放；其他线程只能通过 volatile 标志
  * 请求改码率、请求同步帧、请求重建（旋转），由编码线程在下一次循环（≤10ms）里执行。
@@ -54,7 +48,8 @@ final class VideoPipeline implements Runnable, VideoSource {
     }
 
     private final Context context;
-    private final MediaProjection projection;
+    /** 画面来源（默认镜像整屏；虚拟屏模式可替换）。 */
+    private final FrameSource source;
     private final ErrorListener errorListener;
     /** 输出去向 + 缓存的格式 / SPS/PPS（检视 m4）。 */
     private final SinkGate gate = new SinkGate();
@@ -67,15 +62,9 @@ final class VideoPipeline implements Runnable, VideoSource {
     private volatile int pendingBitrate = -1;
     private volatile boolean pendingSync;
     private volatile int bitrate;
-    private volatile int srcWidth;
-    private volatile int srcHeight;
     /** 正在编码的源尺寸（编码线程写，兜底检查读）。 */
     private volatile int builtSrcWidth;
     private volatile int builtSrcHeight;
-    /** 自然方向是否竖屏，start() 时由第一次读到的尺寸和旋转确定。只在主线程访问。 */
-    private boolean naturalPortrait = true;
-    private boolean naturalKnown;
-    private volatile int rotationDeg;
     private volatile int encWidth;
     private volatile int encHeight;
     private volatile float fps;
@@ -94,35 +83,18 @@ final class VideoPipeline implements Runnable, VideoSource {
     private volatile long keyFrameIntervalUs = 2_000_000L;
     private Thread thread;
 
-    private final DisplayManager displayManager;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
-        @Override
-        public void onDisplayAdded(int displayId) {
-        }
 
-        @Override
-        public void onDisplayRemoved(int displayId) {
-        }
-
-        @Override
-        public void onDisplayChanged(int displayId) {
-            if (displayId == Display.DEFAULT_DISPLAY) refreshSourceSize("显示变化");
-        }
-    };
-
-    VideoPipeline(Context context, MediaProjection projection, int initialBitrate, ErrorListener errorListener) {
+    VideoPipeline(Context context, FrameSource source, int initialBitrate, ErrorListener errorListener) {
         this.context = context.getApplicationContext();
-        this.projection = projection;
+        this.source = source;
         this.bitrate = initialBitrate;
         this.errorListener = errorListener;
-        this.displayManager = context.getSystemService(DisplayManager.class);
     }
 
     @Override
     public void start() {
-        readDisplay();
-        displayManager.registerDisplayListener(displayListener, mainHandler);
+        source.start(this::refreshSourceSize);
         mainHandler.postDelayed(fallbackCheck, FALLBACK_CHECK_MS);
         thread = new Thread(this, "镜投-视频编码");
         thread.setPriority(Thread.MAX_PRIORITY);
@@ -132,9 +104,8 @@ final class VideoPipeline implements Runnable, VideoSource {
     @Override
     public void stop() {
         stopped = true;
-        displayManager.unregisterDisplayListener(displayListener);
+        source.stop();
         mainHandler.removeCallbacks(fallbackCheck);
-        mainHandler.removeCallbacks(staleRecheck);
         if (thread != null) {
             try {
                 thread.join(2000);
@@ -295,11 +266,6 @@ final class VideoPipeline implements Runnable, VideoSource {
         pendingSync = true;
     }
 
-    /** MediaProjection 回调告知被采集内容尺寸变化（Android 14+）。 */
-    void onCapturedContentResize(int w, int h) {
-        mainHandler.post(() -> refreshSourceSize("采集内容尺寸 " + w + "x" + h));
-    }
-
     int bitrate() {
         return bitrate;
     }
@@ -317,55 +283,6 @@ final class VideoPipeline implements Runnable, VideoSource {
 
     // ---------------- 尺寸 ----------------
 
-    private Display defaultDisplay() {
-        return displayManager.getDisplay(Display.DEFAULT_DISPLAY);
-    }
-
-    /** 读当前显示尺寸和旋转，更新 srcWidth/srcHeight；返回尺寸是否变化。只在主线程调用。 */
-    private boolean readDisplay() {
-        Display d = defaultDisplay();
-        DisplayMetrics m = new DisplayMetrics();
-        d.getRealMetrics(m);
-        int rot = d.getRotation() * 90;
-        if (!naturalKnown) {
-            naturalPortrait = (rot % 180 == 0) == (m.heightPixels >= m.widthPixels);
-            naturalKnown = true;
-        }
-        int[] size = sizeForRotation(m.widthPixels, m.heightPixels, rot, naturalPortrait);
-        if (size[0] != m.widthPixels) {
-            long now = SystemClock.elapsedRealtime();
-            if (staleSinceMs == 0) staleSinceMs = now;
-            if (now - staleSinceMs > STALE_GIVE_UP_MS) {
-                // 持续对不上就不是"还没更新"，而是自然方向判断错了（例如折叠屏换了屏幕）：相信系统给的尺寸。
-                // 已知局限（复检 N8，暂不处理，当前用户不是折叠屏）：内外屏自然方向不同的折叠屏开合后，
-                // 会先按对调后的尺寸编码约 1.5 秒才改判；要根治可在 Display.Mode 物理尺寸变化时重新判定自然方向
-                naturalPortrait = !naturalPortrait;
-                staleSinceMs = 0;
-                size = new int[] {m.widthPixels, m.heightPixels};
-                Log.w(TAG, "显示尺寸与旋转持续不一致，重新判定自然方向为" + (naturalPortrait ? "竖屏" : "横屏"));
-            } else {
-                Log.i(TAG, "显示尺寸还没更新（" + m.widthPixels + "x" + m.heightPixels + "，旋转 " + rot + "°），按旋转推算为 "
-                        + size[0] + "x" + size[1] + "，稍后复查");
-                mainHandler.removeCallbacks(staleRecheck);
-                mainHandler.postDelayed(staleRecheck, STALE_RECHECK_MS);
-            }
-        } else {
-            staleSinceMs = 0;
-        }
-        boolean changed = size[0] != srcWidth || size[1] != srcHeight;
-        srcWidth = size[0];
-        srcHeight = size[1];
-        rotationDeg = rot;
-        return changed;
-    }
-
-    /** 尺寸和旋转对不上时，过一会儿再读一次（系统更新完之后）。 */
-    private static final long STALE_RECHECK_MS = 300;
-    /** 尺寸与旋转对不上持续这么久，就改为相信系统尺寸、重新判定自然方向。 */
-    private static final long STALE_GIVE_UP_MS = 1500;
-    private long staleSinceMs;
-    private final Runnable staleRecheck = () -> refreshSourceSize("复查显示尺寸");
-
     /**
      * 兜底：每秒对比一次当前显示尺寸和正在编码的源尺寸，不一致（又没有待处理的重建）就重建。
      * 正常情况下显示事件会先处理掉；真机日志里出现"兜底发现尺寸变化"就说明有一次转屏事件被漏掉了。
@@ -375,11 +292,11 @@ final class VideoPipeline implements Runnable, VideoSource {
         @Override
         public void run() {
             if (stopped) return;
-            readDisplay();
+            source.refresh();
             int bw = builtSrcWidth, bh = builtSrcHeight;
-            if (fallbackNeedsRebuild(bw, bh, srcWidth, srcHeight, reconfigure)) {
-                Log.i(TAG, "兜底发现尺寸变化：正在按 " + bw + "x" + bh + " 编码，屏幕是 " + srcWidth + "x" + srcHeight
-                        + " 旋转 " + rotationDeg + "°，重建编码器");
+            if (fallbackNeedsRebuild(bw, bh, source.width(), source.height(), reconfigure)) {
+                Log.i(TAG, "兜底发现尺寸变化：正在按 " + bw + "x" + bh + " 编码，屏幕是 " + source.width() + "x"
+                        + source.height() + " 旋转 " + source.rotationDeg() + "°，重建编码器");
                 FramePacer p = pacerRef;
                 if (p != null) p.resetCrop();
                 reconfigure = true;
@@ -390,26 +307,18 @@ final class VideoPipeline implements Runnable, VideoSource {
 
     private void refreshSourceSize(String why) {
         if (stopped) return;
-        if (readDisplay()) {
-            Log.i(TAG, why + "，屏幕变为 " + srcWidth + "x" + srcHeight + " 旋转 " + rotationDeg + "°，重建编码器");
+        if (source.refresh()) {
+            Log.i(TAG, why + "，屏幕变为 " + source.width() + "x" + source.height() + " 旋转 " + source.rotationDeg()
+                    + "°，重建编码器");
             FramePacer p = pacerRef;
             if (p != null) p.resetCrop();
             reconfigure = true;
         }
     }
 
-    /**
-     * 由 getRealMetrics 的宽高和当前旋转得出源尺寸（纯函数，便于单测）。onDisplayChanged 到达时旋转可能已经更新、
-     * 宽高却还是旧的；以前这种情况会判成"没变化"，如果之后没有别的显示事件，这次转屏就漏掉了。
-     *
-     * @param naturalPortrait 自然方向（0°）是否竖屏：手机是，多数平板不是
-     */
+    /** 见 {@link DisplayGeometry#sizeForRotation}（保留给已有单测）。 */
     static int[] sizeForRotation(int w, int h, int rotationDeg, boolean naturalPortrait) {
-        if (w == h) return new int[] {w, h};
-        // 0°/180° 时是自然方向，90°/270° 时和自然方向相反；宽高和旋转对不上说明尺寸还是旧的（系统还没更新），按旋转对调
-        boolean expectPortrait = (rotationDeg % 180 == 0) == naturalPortrait;
-        if ((h > w) != expectPortrait) return new int[] {h, w};
-        return new int[] {w, h};
+        return DisplayGeometry.sizeForRotation(w, h, rotationDeg, naturalPortrait);
     }
 
     /** 兜底检查：显示尺寸和正在编码的源尺寸不一致、又没有待处理的重建时，需要重建。 */
@@ -433,7 +342,6 @@ final class VideoPipeline implements Runnable, VideoSource {
 
     @Override
     public void run() {
-        VirtualDisplay vd = null;
         FramePacer pacer = null;
         int failures = 0;
         int builtW = 0, builtH = 0;
@@ -461,7 +369,8 @@ final class VideoPipeline implements Runnable, VideoSource {
                 }
                 reconfigure = false;
                 int limitsAt = limitsGen;
-                int sw = srcWidth, sh = srcHeight;
+                int sw = source.width(), sh = source.height();
+                int rotationDeg = source.rotationDeg();
                 // 源尺寸变了（旋转）：旧的裁剪区域不再适用，先用完整画面（节拍器那边也会重置检测）
                 float[] crop = autoCrop && sw == builtW && sh == builtH ? pacer.desiredCrop() : BlackBarDetector.FULL;
                 builtW = sw;
@@ -487,13 +396,7 @@ final class VideoPipeline implements Runnable, VideoSource {
                 emitFormat(new KeyValues().put("codec", Protocol.CODEC_AVC).put("width", size[0])
                         .put("height", size[1]).put("fps", fpsNow).put("bitrate", br).put("rotation", rotationDeg));
                 pacer.setOutput(surface, size[0], size[1], fpsNow, lay.texCrop, vdW, vdH);
-                if (vd == null) {
-                    vd = projection.createVirtualDisplay("镜投", vdW, vdH, dpi,
-                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, pacer.inputSurface(), null, null);
-                    if (vd == null) throw new IllegalStateException("createVirtualDisplay 返回 null");
-                } else {
-                    vd.resize(vdW, vdH, dpi);
-                }
+                source.render(pacer.inputSurface(), vdW, vdH, dpi);
                 Log.i(TAG, "编码器启动 " + size[0] + "x" + size[1] + "@" + fpsNow + " 码率 " + br + " 源 " + sw + "x" + sh
                         + " 裁黑边 " + BlackBarDetector.text(crop) + " 填充 " + fitNow + " 纹理区域 "
                         + BlackBarDetector.text(lay.texCrop) + " VirtualDisplay " + vdW + "x" + vdH);
@@ -526,7 +429,7 @@ final class VideoPipeline implements Runnable, VideoSource {
                 if (surface != null) surface.release();
             }
         }
-        if (vd != null) vd.release();
+        source.releaseDisplay();
         pacerRef = null;
         if (pacer != null) pacer.release();
         Log.i(TAG, "编码线程结束");

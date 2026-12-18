@@ -78,6 +78,15 @@ final class EndReason {
         return new EndReason(Kind.LOCAL_STOP, target, null, null, null, 0, null, atMs, detail);
     }
 
+    /** PROJECTION_STOPPED 的 code：停止时屏幕已关（锁屏）。 */
+    static final String CODE_SCREEN_OFF = "screen_off";
+
+    /** 系统停止了屏幕采集；screenOff 时 code = {@link #CODE_SCREEN_OFF}（锁屏），否则为 null（在状态栏停止了共享）。 */
+    static EndReason projectionStopped(Target target, long atMs, boolean screenOff) {
+        return new EndReason(Kind.PROJECTION_STOPPED, target, null, screenOff ? CODE_SCREEN_OFF : null, null, 0, null,
+                atMs, null);
+    }
+
     static EndReason encoderError(Target target, long atMs, String detail) {
         return new EndReason(Kind.ENCODER_ERROR, target, null, null, null, 0, null, atMs, detail);
     }
