@@ -138,6 +138,23 @@ final class MirrorHub {
         return d;
     }
 
+    /**
+     * P8「取消请求」：请求中的手机发来 BYE（新连接的第一条，或在等 HELLO_ACK 的同一条连接上）。
+     * 是正在提示 / 在请求周期里的那台就立即收起提示、结束它的请求周期（不记拒绝），界面跟着刷新。
+     */
+    static void cancelRequest(Session s) {
+        boolean changed = takeover.cancel(s.deviceId, s.remoteIp(), Protocol.nowUs());
+        Log.i(TAG, "#" + s.id + " 手机取消了换手机请求（id=" + s.deviceId + "）"
+                + (changed ? "：收起提示，结束它的请求周期" : "：不是请求中的手机，忽略"));
+        if (!changed) return;
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener l : new ArrayList<Listener>(listeners)) l.onTakeoverPrompt(null);
+            }
+        });
+    }
+
     /** A15：给这台手机成功送达了一次 denied（写出没有异常）。 */
     static void onDenyDelivered(TakeoverPolicy.Decision d) {
         if (d != null && d.denied()) takeover.onDenyDelivered(d.key);

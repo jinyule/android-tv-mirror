@@ -226,6 +226,12 @@ public class MirrorService extends Service implements MirrorHub.Listener {
             session = new Session(s);
             Log.i(TAG, "新连接 #" + session.id + " 来自 " + session.remote());
             session.readHello();
+            if (session.isCancelRequest()) {
+                // P8：来取消换手机请求的连接，处理完直接关
+                MirrorHub.cancelRequest(session);
+                closeQuietly(s);
+                return;
+            }
             if (session.proto() != Protocol.VERSION) {
                 session.rejectHello(tv, MAX_BITRATE, "协议版本不支持: " + session.proto());
                 throw new MessageReader.ProtocolException("协议版本不符 " + session.proto());
@@ -235,6 +241,8 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 Log.i(TAG, "#" + session.id + " " + session.senderName + "（id=" + session.deviceId + "）暂不接受：" + d);
                 // A15：denied 写出没有异常即视为送达，清掉「空闲时也拒绝」标记（写出失败抛异常，标记保留）
                 MirrorHub.reject(session, tv, MAX_BITRATE, d);
+                // P8：手机在等 HELLO_ACK 时已经取消（同一连接上发来了 BYE）
+                if (session.byeAlreadySent()) MirrorHub.cancelRequest(session);
                 closeQuietly(s);
                 return;
             }

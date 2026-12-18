@@ -43,10 +43,13 @@ public class PlayerModelTest {
         assertEquals(Phase.PLAYING, m.phase());
         s = snap(m, 6000);
         assertNull(s.transitionTitle);
+        assertNull("检视 m1：过渡页淡出（300 ms）期间不出按键提示条", s.strip);
+        s = snap(m, 6300);
         assertEquals(StripKind.KEY_HINT, stripKind(s));
         assertTrue(s.strip.keys);
         assertEquals("正在投屏 · 手机A", s.stripTitle());
-        assertNull("5 秒后收起", snap(m, 11000).strip);
+        assertNotNull("淡出结束后完整显示 5 秒", snap(m, 11299).strip);
+        assertNull("5 秒后收起", snap(m, 11300).strip);
         m.onFirstFrame(12000);
         assertNull("首帧只算一次", snap(m, 12000).strip);
     }
@@ -62,7 +65,7 @@ public class PlayerModelTest {
         assertFalse(m.beforeFirstFrame());
         assertTrue(m.gaveUpFirstFrame());
         assertNull(snap(m, 15000).transitionTitle);
-        assertEquals("过渡页收起后照样显示按键提示条", StripKind.KEY_HINT, stripKind(snap(m, 15000)));
+        assertEquals("过渡页收起（淡出 300 ms）后照样显示按键提示条", StripKind.KEY_HINT, stripKind(snap(m, 15300)));
         m.onFirstFrame(16000);
         assertNull("之后首帧来了不再弹第二次", snap(m, 21000).strip);
     }
@@ -102,12 +105,12 @@ public class PlayerModelTest {
         m.tick(4500, 4500);
         assertFalse("首帧前不显示断流", m.stalled());
         m.onFirstFrame(5000);
-        m.tick(5100, 3999);
+        m.tick(5300, 3999);
         assertFalse(m.stalled());
-        assertEquals(StripKind.KEY_HINT, stripKind(snap(m, 5100)));
-        m.tick(5200, 4000);
+        assertEquals(StripKind.KEY_HINT, stripKind(snap(m, 5300)));
+        m.tick(5400, 4000);
         assertTrue(m.stalled());
-        Snapshot s = snap(m, 5200);
+        Snapshot s = snap(m, 5400);
         assertTrue(s.stalled);
         assertEquals("断流提示顶掉按键提示条", StripKind.STALL, stripKind(s));
         assertEquals(Dot.RED, s.strip.dot);
@@ -268,7 +271,7 @@ public class PlayerModelTest {
         PlayerModel m = new PlayerModel();
         m.onSessionStarted("", false, false, 0);
         m.onFirstFrame(0);
-        assertEquals("正在投屏", snap(m, 0).stripTitle());
+        assertEquals("正在投屏", snap(m, 300).stripTitle());
     }
 
     /** A14：结束卡约 2 秒，人话原因 + 手机名；到点回等待页；tv_exit 不显示。 */
@@ -351,13 +354,20 @@ public class PlayerModelTest {
         assertEquals(StripKind.FALLBACK, stripKind(snap(m, 9000)));
     }
 
-    /** A28 c：中途接上声音，提示 2 秒。 */
+    /** A28 c：中途接上声音（电视真的出声的那一刻）提示 2 秒；不可见期间发生、回来已过 2 秒的不补（检视 M3）。 */
     @Test
     public void audioJoined() {
         PlayerModel m = playing(0);
-        m.onAudioJoined(1000);
+        m.onAudioJoined(1000, 1000);
         assertEquals("已接上手机的声音", snap(m, 2999).stripTitle());
         assertNull(snap(m, 3000).strip);
+        // 播放页被屏保盖着时接上的：回来时还在 2 秒内，只显示剩下的时间
+        m.onAudioJoined(5000, 6500);
+        assertEquals("已接上手机的声音", snap(m, 6500).stripTitle());
+        assertNull(snap(m, 7000).strip);
+        // 回来时已过 2 秒：不补
+        m.onAudioJoined(10000, 12000);
+        assertNull(snap(m, 12000).strip);
     }
 
     /** A5：允许 / 拒绝换手机后的字幕条。 */
@@ -463,5 +473,105 @@ public class PlayerModelTest {
         assertEquals("正在接收手机的画面…", snap(m, 0).transitionTitle.text());
         m.onSessionEnded(EndReason.peerBye("user"), "", 100);
         assertEquals("", snap(m, 100).endName);
+    }
+
+    private static Snapshot snapPrompt(PlayerModel m, long now) {
+        // 换手机长条刚出现（整条显示）
+        return m.snapshot(now, new TakeoverPolicy.Prompt(true, "手机B", now * 1000L, -1, now * 1000L, 1), now * 1000L);
+    }
+
+    /** 检视 M1：手机主动改填充只出面板，不把字幕条上还有效的兼容播放提示顶掉。 */
+    @Test
+    public void fitConfirmKeepsFallbackStrip() {
+        PlayerModel m = playing(0);
+        m.onFallback(1000);
+        m.onFitConfirmed(Protocol.FIT_COVER, 1500);
+        Snapshot s = snap(m, 1500);
+        assertTrue(s.fill);
+        assertEquals(StripKind.FALLBACK, stripKind(s));
+        assertEquals(StripKind.FALLBACK, stripKind(snap(m, 4500)));
+        assertFalse("面板 2.5 秒后收起", snap(m, 4500).fill);
+    }
+
+    /** 检视 M1：断流时收到 VIEW——面板收起，确认改成说明条文字；比它早的备注让位，恢复后回到面板。 */
+    @Test
+    public void fitConfirmDuringStallGoesToNote() {
+        PlayerModel m = playing(0);
+        m.tick(5000, 4000);
+        assertTrue(m.stalled());
+        m.onAudioJoined(5100, 5100);
+        assertEquals(StripKind.AUDIO, snap(m, 5100).note.kind);
+        m.onFitConfirmed(Protocol.FIT_COVER, 5200);
+        Snapshot s = snap(m, 5200);
+        assertEquals("断流条仍在", StripKind.STALL, stripKind(s));
+        assertFalse(s.fill);
+        assertEquals(StripKind.FIT, s.note.kind);
+        assertEquals("画面填充：放大铺满", s.noteTitle());
+        assertEquals("手机上改的", s.note.subText());
+        m.tick(5300, 0);
+        s = snap(m, 5300);
+        assertTrue("恢复后回到面板", s.fill);
+        assertEquals("备注位回到还没到期的声音提示", StripKind.AUDIO, s.note == null ? null : s.note.kind);
+    }
+
+    /** 检视 M1 / TV-m1：长条在时确认改用字幕条；比它晚的提示照样顶掉它；长条走后剩余时间回到面板。 */
+    @Test
+    public void fitConfirmUnderPromptUsesStrip() {
+        PlayerModel m = playing(0);
+        m.onFallback(500);
+        m.onFitConfirmed(Protocol.FIT_STRETCH, 1000);
+        Snapshot s = snapPrompt(m, 1000);
+        assertFalse(s.fill);
+        assertEquals(StripKind.FIT, stripKind(s));
+        assertEquals("画面填充：拉伸铺满", s.stripTitle());
+        s = snap(m, 1200);
+        assertTrue("长条收起后回到面板", s.fill);
+        assertEquals("字幕条上的兼容提示还在", StripKind.FALLBACK, stripKind(s));
+        m.onModeConfirmed(Protocol.MODE_QUALITY, 1300);
+        assertEquals("比填充确认晚的模式提示顶掉它", StripKind.MODE, stripKind(snapPrompt(m, 1300)));
+    }
+
+    /** 检视 m5：等确认期间又按回当前模式，分段里那一项画成等确认，不画成已选。 */
+    @Test
+    public void modeSegmentWhenTogglingBack() {
+        PlayerModel m = playing(0);
+        assertEquals(Protocol.MODE_QUALITY, m.requestMode(Protocol.MODE_LOW_LATENCY, 1000));
+        PlayerModel.Strip st = snap(m, 1000).strip;
+        assertTrue(st.seg);
+        assertEquals(Protocol.MODE_LOW_LATENCY, st.segOn);
+        assertEquals(Protocol.MODE_QUALITY, st.segPending);
+        assertEquals(Protocol.MODE_LOW_LATENCY, m.requestMode(Protocol.MODE_LOW_LATENCY, 1500));
+        st = snap(m, 1500).strip;
+        assertTrue(st.seg);
+        assertNull("同一项既是当前又是目标：不画实心", st.segOn);
+        assertEquals(Protocol.MODE_LOW_LATENCY, st.segPending);
+        m.onModeConfirmed(Protocol.MODE_LOW_LATENCY, 2000);
+        st = snap(m, 2000).strip;
+        assertEquals(Protocol.MODE_LOW_LATENCY, st.segOn);
+        assertNull(st.segPending);
+    }
+
+    /** 检视 M4：换了会话（接管）详情立即按新会话重填，不等 1 秒节拍。 */
+    @Test
+    public void statsRefreshFollowsSession() {
+        Object a = new Object();
+        Object b = new Object();
+        StatsLevel d = StatsLevel.DETAIL;
+        assertFalse(PlayerOverlays.statsDue(d, d, a, a, 1500, 1000));
+        assertTrue("换了会话", PlayerOverlays.statsDue(d, d, b, a, 1500, 1000));
+        assertTrue("换了档位", PlayerOverlays.statsDue(StatsLevel.BRIEF, d, a, a, 1500, 1000));
+        assertTrue("满 1 秒", PlayerOverlays.statsDue(d, d, a, a, 2000, 1000));
+    }
+
+    /** 检视 M2：接管后档位保留，但模型按新会话重新开始（过渡页写新手机名）。 */
+    @Test
+    public void takeoverKeepsStatsLevelWithNewName() {
+        PlayerModel m = playing(0);
+        m.cycleStats();
+        m.cycleStats();
+        m.onSessionStarted("手机B", false, false, 1000);
+        Snapshot s = snap(m, 1000);
+        assertEquals(StatsLevel.DETAIL, s.stats);
+        assertEquals("正在接收「手机B」的画面…", s.transitionTitle.text());
     }
 }

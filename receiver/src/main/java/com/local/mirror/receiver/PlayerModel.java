@@ -22,6 +22,8 @@ final class PlayerModel {
     static final long KEY_HINT_MS = 5000;
     /** A11：首帧迟迟不来时补一行说明。 */
     static final long FIRST_FRAME_SLOW_MS = 5000;
+    /** A11 / §2.6：首帧到达后过渡页整页淡出的时长（和 {@link TvTokens.Motion#TRANSITION_OUT_MS} 一致）。 */
+    static final long TRANSITION_FADE_MS = TvTokens.Motion.TRANSITION_OUT_MS;
     /** A11：过渡页最多挡这么久。 */
     static final long FIRST_FRAME_GIVE_UP_MS = 15000;
     /** A11：断线重连成新会话后这么久还没首帧，显示「正在恢复画面…」。 */
@@ -89,11 +91,14 @@ final class PlayerModel {
         final Named title;
         /** 副文，可为 null。 */
         final Named sub;
-        /** 模式分段（A9）：当前模式（实心）和等确认的目标（虚框，可为 null）；不显示分段时 segOn 为 null。 */
+        /** 模式分段（A9）：是否显示；当前模式（实心，可为 null）和等确认的目标（空心描边，可为 null）。 */
+        boolean seg;
         String segOn;
         String segPending;
         /** 按键提示条（A10 / A4）：标题下面一行按键说明（「切到 X」的 X 由界面按会话当前模式填）。 */
         boolean keys;
+        /** 副文里要用窄体等宽数字画的那一段（断流倒数秒，检视 m7），可为 null。 */
+        String subNum;
 
         Strip(StripKind kind, Dot dot, Named title, Named sub) {
             this.kind = kind;
@@ -163,6 +168,8 @@ final class PlayerModel {
     private boolean gaveUpFirstFrame;
     private StatsLevel stats = StatsLevel.OFF;
     private long keyHintUntil;
+    /** A10：首帧后的按键提示条从过渡页淡出结束才开始算 5 秒（检视 m1）；A4 下键手动显示时就是按下那一刻。 */
+    private long keyHintFrom;
     private boolean keyHintShown;
     private boolean stalled;
     private int stallSecondsLeft;
@@ -198,6 +205,11 @@ final class PlayerModel {
     /** 字幕条 / 说明条现在放的是哪一类（后来的顶掉先来的；断流时短提示进说明条）。 */
     private StripKind stripSlot;
     private StripKind noteSlot;
+    /** 事件序号：字幕条 / 说明条最近一次被占用、填充确认到达各是第几号（检视 M1：填充确认在快照时才决定走面板还是文字）。 */
+    private long seq;
+    private long stripSeq;
+    private long noteSeq;
+    private long fitConfirmSeq;
 
     private EndReason endReason;
     private String endName = "";
@@ -282,10 +294,12 @@ final class PlayerModel {
         showKeyHintOnce(now);
     }
 
+    /** A10：新开始的会话第一次出画面，过渡页淡出（{@link #TRANSITION_FADE_MS}）后显示按键提示条 5 秒。 */
     private void showKeyHintOnce(long now) {
         if (keyHintShown) return;
         keyHintShown = true;
-        keyHintUntil = now + KEY_HINT_MS;
+        keyHintFrom = now + TRANSITION_FADE_MS;
+        keyHintUntil = keyHintFrom + KEY_HINT_MS;
         post(StripKind.KEY_HINT);
     }
 
@@ -296,8 +310,10 @@ final class PlayerModel {
     private void post(StripKind k) {
         if (stalled && k != StripKind.STALL && k != StripKind.RECOVERED) {
             noteSlot = k;
+            noteSeq = ++seq;
         } else {
             stripSlot = k;
+            stripSeq = ++seq;
             if (noteSlot == k) noteSlot = null; // 同一类提示不在两处重复
         }
     }
@@ -359,10 +375,14 @@ final class PlayerModel {
         post(StripKind.FALLBACK);
     }
 
-    /** A28 c：会话中途接上了手机的声音，提示 2 秒（T38）。 */
-    void onAudioJoined(long now) {
+    /**
+     * A28 c：会话中途接上了手机的声音（电视真的开始放出声音的那一刻 atMs），提示 2 秒（T38）。
+     * 播放页不可见期间发生、回来时已过 2 秒的不补（检视 M3）。
+     */
+    void onAudioJoined(long atMs, long now) {
         if (phase == Phase.NONE || phase == Phase.END_CARD) return;
-        audioUntil = now + AUDIO_JOINED_MS;
+        if (now - atMs >= AUDIO_JOINED_MS) return;
+        audioUntil = atMs + AUDIO_JOINED_MS;
         post(StripKind.AUDIO);
     }
 
@@ -436,6 +456,7 @@ final class PlayerModel {
     /** A4：下键再看一次按键提示（已经在显示时重新计时 5 秒）。 */
     void showKeyHint(long now) {
         keyHintShown = true;
+        keyHintFrom = now;
         keyHintUntil = now + KEY_HINT_MS;
         post(StripKind.KEY_HINT);
     }
@@ -495,16 +516,19 @@ final class PlayerModel {
         return FIT_ORDER[(i + (forward ? 1 : FIT_ORDER.length - 1)) % FIT_ORDER.length];
     }
 
-    /** 手机回了 VIEW：以手机确认的为准显示实线 2.5 秒（含手机主动修改）。 */
+    /**
+     * 手机回了 VIEW：以手机确认的为准显示 2.5 秒（含手机主动修改）。
+     * 显示在哪由快照时决定（检视 M1）：平常是填充面板，不占字幕条；换手机长条在时（检视 TV-m1）或断流时面板收起，
+     * 改成一行文字放进字幕条 / 说明条——只在那一刻真要显示文字时才算占位，不会把字幕条上还有效的提示顶成空白。
+     */
     void onFitConfirmed(String fit, long now) {
-        // 没有在等确认时收到的 VIEW 是手机端主动改的：换手机长条在时用字幕条代替面板（§6.11 tv_fill_from_phone）
+        // 没有在等确认时收到的 VIEW 是手机端主动改的（§6.11 tv_fill_from_phone 带「手机上改的」）
         fitFromPhone = fitState != Indicator.PENDING;
         fitTarget = null;
         fitShown = fit;
         fitState = Indicator.CONFIRMED;
         fitUntil = now + INDICATOR_MS;
-        // 换手机长条在时面板收起，结果用字幕条报（检视 TV-m1）；不在时字幕条这一类不显示，面板本身就是提示
-        post(StripKind.FIT);
+        fitConfirmSeq = ++seq;
     }
 
     /** A8 规格补充：断流时按左右，立即说明，不发请求。 */
@@ -567,9 +591,18 @@ final class PlayerModel {
         // 检视 TV-m1：换手机长条出现时立即收起按键提示条（填充面板见下），避免底部浮层叠得太高
         if (promptFull) keyHintUntil = 0;
         s.stalled = stalled;
-        s.strip = stalled ? strip(StripKind.STALL, now, promptFull)
-                : stripSlot == null ? null : strip(stripSlot, now, promptFull);
-        s.note = noteSlot == null ? null : strip(noteSlot, now, promptFull);
+        s.strip = stalled ? strip(StripKind.STALL, now)
+                : stripSlot == null ? null : strip(stripSlot, now);
+        s.note = noteSlot == null ? null : strip(noteSlot, now);
+        // 检视 M1：填充确认平常画在面板里；面板收起（长条在 / 断流）时改成文字，比它早的提示才让位
+        if (fitState == Indicator.CONFIRMED && now < fitUntil && (promptFull || stalled)) {
+            Strip text = fitConfirmedStrip();
+            if (stalled) {
+                if (s.note == null || fitConfirmSeq > noteSeq) s.note = text;
+            } else if (s.strip == null || fitConfirmSeq > stripSeq) {
+                s.strip = text;
+            }
+        }
         if (restoring(now)) {
             s.restoring = new Strip(StripKind.RESTORING, Dot.MUTE, null, Named.of(TvText.TV_RESTORING));
         }
@@ -596,10 +629,10 @@ final class PlayerModel {
     static final int PROMPT_COUNTDOWN_STEPS = 8;
 
     /** 字幕条 / 说明条里某一类提示现在该显示的内容；已经到时（或条件不再成立）返回 null。 */
-    private Strip strip(StripKind k, long now, boolean promptFull) {
+    private Strip strip(StripKind k, long now) {
         switch (k) {
             case KEY_HINT: {
-                if (now >= keyHintUntil) return null;
+                if (now >= keyHintUntil || now < keyHintFrom) return null;
                 Named title = senderName.isEmpty() ? Named.of(TvText.TV_HINT_TITLE_NONAME)
                         : new Named(TvText.TV_HINT_TITLE, senderName);
                 Strip st = new Strip(k, Dot.AMBER, title, null);
@@ -609,17 +642,20 @@ final class PlayerModel {
             case MODE:
                 return modeStrip(now);
             case FIT:
-                return fitStrip(now, promptFull);
+                return fitStrip(now);
             case FALLBACK:
                 if (now >= fallbackUntil) return null;
                 return new Strip(k, Dot.INFO, Named.of(TvText.TV_COMPAT), Named.of(TvText.TV_COMPAT_SUB));
             case AUDIO:
                 if (now >= audioUntil) return null;
                 return new Strip(k, Dot.AMBER, Named.of(TvText.TV_AUDIO_JOINED), null);
-            case STALL:
+            case STALL: {
                 if (!stalled) return null;
-                return new Strip(k, Dot.RED, Named.of(TvText.TV_STALL),
+                Strip st = new Strip(k, Dot.RED, Named.of(TvText.TV_STALL),
                         Named.of(TvText.format(TvText.TV_STALL_SUB, stallSecondsLeft)));
+                st.subNum = String.valueOf(stallSecondsLeft);
+                return st;
+            }
             case RECOVERED:
                 if (now >= recoveredUntil) return null;
                 return new Strip(k, Dot.AMBER, Named.of(TvText.TV_RECOVERED), null);
@@ -644,8 +680,10 @@ final class PlayerModel {
                 st = new Strip(StripKind.MODE, Dot.HOLLOW,
                         Named.of(TvText.format(TvText.TV_MODE_PENDING, TvText.modeName(modeShown))),
                         Named.of(TvText.TV_MODE_PENDING_SUB));
-                st.segOn = modeFrom;
+                // 检视 m5：目标和当前是同一项（等确认期间又按回来）时，那一项画成等确认的空心描边，不画成已选
+                st.segOn = modeShown.equals(modeFrom) ? null : modeFrom;
                 st.segPending = modeShown;
+                st.seg = true;
                 return st;
             case CONFIRMED:
                 if (now >= modeUntil) return null;
@@ -653,6 +691,7 @@ final class PlayerModel {
                         Named.of(TvText.format(TvText.TV_MODE_DONE, TvText.modeName(modeShown))),
                         Named.of(TvText.modeDesc(modeShown)));
                 st.segOn = modeShown;
+                st.seg = true;
                 return st;
             case FAILED:
                 if (now >= modeUntil) return null;
@@ -666,16 +705,17 @@ final class PlayerModel {
         }
     }
 
-    private Strip fitStrip(long now, boolean promptFull) {
+    /** 填充确认的文字形式（面板收起时用；§6.11 tv_fill_from_phone，手机端主动改的带「手机上改的」）。 */
+    private Strip fitConfirmedStrip() {
+        return new Strip(StripKind.FIT, Dot.AMBER,
+                Named.of(TvText.format(TvText.TV_FILL_FROM_PHONE, TvText.fitName(fitShown))),
+                fitFromPhone ? Named.of(TvText.TV_FILL_FROM_PHONE_SUB) : null);
+    }
+
+    /** 填充的失败 / 断流说明（字幕条这一类只放这两种；确认见 {@link #fitConfirmedStrip}）。 */
+    private Strip fitStrip(long now) {
         if (now >= fitUntil) return null;
         switch (fitState) {
-            case CONFIRMED:
-                // 换手机长条在时填充面板收起，用字幕条报结果（§6.11 tv_fill_from_phone；检视 TV-m1）；
-                // 手机端主动改的带副文「手机上改的」
-                if (!promptFull) return null;
-                return new Strip(StripKind.FIT, Dot.AMBER,
-                        Named.of(TvText.format(TvText.TV_FILL_FROM_PHONE, TvText.fitName(fitShown))),
-                        fitFromPhone ? Named.of(TvText.TV_FILL_FROM_PHONE_SUB) : null);
             case FAILED:
                 return new Strip(StripKind.FIT, Dot.MUTE, Named.of(TvText.TV_NO_RESPONSE),
                         Named.of(TvText.format(TvText.TV_NO_RESPONSE_FILL, TvText.fitName(fitFrom))));

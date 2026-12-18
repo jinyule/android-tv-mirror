@@ -48,6 +48,17 @@ public class WaitingPageTest {
         assertEquals("2025 年 3 月 2 日", WaitingPage.whenText(at(2025, 3, 2, 10, 0), now, TZ));
     }
 
+    /** 检视 m4：等待页、「上次」和结束卡共用的时间可信判据。 */
+    @Test
+    public void timeTrustedRule() {
+        long ok = at(2026, 12, 18, 8, 0);
+        long build = at(2026, 6, 1, 0, 0);
+        assertTrue(WaitingPage.timeTrusted(true, ok, build));
+        assertFalse("没网", WaitingPage.timeTrusted(false, ok, build));
+        assertFalse("早于编译时间", WaitingPage.timeTrusted(true, at(2026, 5, 1, 0, 0), build));
+        assertFalse("早于 2025 年", WaitingPage.timeTrusted(true, at(2015, 1, 1, 0, 0), 0));
+    }
+
     @Test
     public void untrustedClockOmitsTime() {
         long bad = at(2015, 1, 1, 8, 0);
@@ -63,7 +74,7 @@ public class WaitingPageTest {
     public void listenErrorText() {
         assertTrue(WaitingPage.listenErrorText("监听失败：bind failed: EADDRINUSE (Address already in use)").contains("占用"));
         assertTrue(WaitingPage.listenErrorText("监听失败：Permission denied").contains("权限"));
-        assertEquals("没法开始等待手机连接", WaitingPage.listenErrorText(null));
+        assertEquals(TvText.TV_LISTENFAIL_LEAD_OTHER, WaitingPage.listenErrorText(null));
     }
 
     /** A33：电视名不加「镜投-」前缀；取不到时用厂商 + 型号。 */

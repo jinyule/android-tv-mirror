@@ -22,6 +22,8 @@ final class EndReason {
         PEER_PROJECTION_STOPPED("peer_projection_stopped"),
         PEER_ENCODER_ERROR("peer_encoder_error"),
         PEER_SWITCHED("peer_switched"),
+        /** 对端 BYE vd_lost：虚拟屏模式的后台投屏服务停止了（IMPL-SPEC §12，T50）。 */
+        PEER_VD_LOST("peer_vd_lost"),
         /** 对端 BYE 的其他 / 未知 reason（含老手机将来的新取值）。 */
         PEER_OTHER("peer_other"),
         /** 10 秒没有收到数据（读超时）。 */
@@ -78,6 +80,11 @@ final class EndReason {
         return new EndReason(k, r, r);
     }
 
+    /**
+     * 手机 BYE 的新取值 vd_lost（IMPL-SPEC §12 / §6.12，T50；common 的 Protocol 还没有这个常量，WP-V 合入时可换成 Protocol 里的）。
+     */
+    static final String BYE_VD_LOST = "vd_lost";
+
     /** 收到手机的 BYE。 */
     static EndReason peerBye(String reason) {
         String r = reason == null ? "" : reason;
@@ -86,6 +93,7 @@ final class EndReason {
         else if (Protocol.BYE_PROJECTION_STOPPED.equals(r)) k = Kind.PEER_PROJECTION_STOPPED;
         else if (Protocol.BYE_ENCODER_ERROR.equals(r)) k = Kind.PEER_ENCODER_ERROR;
         else if (Protocol.BYE_SWITCHED.equals(r)) k = Kind.PEER_SWITCHED;
+        else if (BYE_VD_LOST.equals(r)) k = Kind.PEER_VD_LOST;
         else k = Kind.PEER_OTHER;
         return new EndReason(k, "对端结束：" + r, null);
     }
@@ -126,6 +134,7 @@ final class EndReason {
             case PEER_PROJECTION_STOPPED:
             case PEER_ENCODER_ERROR:
             case PEER_SWITCHED:
+            case PEER_VD_LOST:
             case PEER_OTHER:
                 return Category.PEER_END;
             default:
@@ -165,6 +174,8 @@ final class EndReason {
                 return TvText.TV_REASON_ENCODER_ERROR;
             case PEER_SWITCHED:
                 return TvText.TV_REASON_SWITCHED;
+            case PEER_VD_LOST:
+                return TvText.TV_REASON_VD_LOST;
             case TIMEOUT:
             case CONNECTION_ERROR:
                 return TvText.TV_REASON_LOST;

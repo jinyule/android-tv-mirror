@@ -50,6 +50,9 @@ final class TvText {
     static final String TV_BOOTING_LEAD = "接收端正在启动，几秒后就可以投屏";
     static final String TV_LISTENFAIL_EB = "接收端没能启动";
     static final String TV_LISTENFAIL_LEAD = "端口 27183 可能被别的应用占用了；每 2 秒会自动再试一次";
+    /** EXTRA（检视 m3，A17「仍失败时显示新的原因」）：按失败原因分开写。 */
+    static final String TV_LISTENFAIL_LEAD_PERM = "没有权限打开端口 27183；每 2 秒会自动再试一次";
+    static final String TV_LISTENFAIL_LEAD_OTHER = "没法开始等待手机连接；每 2 秒会自动再试一次";
     static final String TV_RETRY = "重试";
     static final String TV_RETRYING = "正在重试…";
     static final String TV_RETRY_HINT = "按 [确认] 立即重试 · 按 [菜单] 看按键说明";
@@ -149,29 +152,34 @@ final class TvText {
     static final String TV_STATS_K_MODE = "模式";
     static final String TV_STATS_K_PICTURE = "画面";
     static final String TV_STATS_K_LATENCY = "延迟";
-    static final String TV_STATS_K_NETWORK = "网络";
+    static final String TV_STATS_K_NET = "网络";
     static final String TV_STATS_K_DROP = "丢帧";
     // 详细档
-    static final String TV_STATS_K_RESOLUTION = "分辨率";
-    static final String TV_STATS_K_NOMINAL = "标称";
-    static final String TV_STATS_K_FPS = "帧率";
-    static final String TV_STATS_K_DECODE = "解码";
-    static final String TV_STATS_K_PIPELINE = "管线";
-    static final String TV_STATS_K_VO = "视频层";
-    static final String TV_STATS_K_BITRATE = "码率";
-    static final String TV_STATS_K_RTT = "往返";
-    static final String TV_STATS_K_BUFFER = "缓冲";
-    static final String TV_STATS_K_FRAMES = "帧数";
-    static final String TV_STATS_K_QUEUE = "队列";
-    static final String TV_STATS_K_AUDIO = "音频";
-    static final String TV_STATS_K_AVSYNC = "音画";
-    static final String TV_STATS_K_AUDIO_CHUNKS = "音频块";
-    static final String TV_STATS_K_BACKLOG = "积压";
-    static final String TV_STATS_K_ENCODER = "编码";
-    /** EXTRA：详细档三列的小标题（原型有、§6 没单列）。 */
-    static final String TV_STATS_G_VIDEO = "画面与解码";
-    static final String TV_STATS_G_NET = "网络";
-    static final String TV_STATS_G_AUDIO = "音频与手机";
+    static final String TV_STATS_KD_RES = "分辨率";
+    static final String TV_STATS_KD_NOMINAL = "标称";
+    static final String TV_STATS_KD_FPS = "帧率";
+    static final String TV_STATS_KD_DECODE = "解码";
+    static final String TV_STATS_KD_PIPELINE = "管线";
+    static final String TV_STATS_KD_VO = "视频层";
+    static final String TV_STATS_KD_RATE = "码率";
+    static final String TV_STATS_KD_RTT = "往返";
+    static final String TV_STATS_KD_BUFFER = "缓冲";
+    static final String TV_STATS_KD_FRAMES = "帧数";
+    static final String TV_STATS_KD_QUEUE = "队列";
+    static final String TV_STATS_KD_AUDIO = "音频";
+    static final String TV_STATS_KD_AV = "音画";
+    static final String TV_STATS_KD_ABLOCK = "音频块";
+    static final String TV_STATS_KD_BACKLOG = "积压";
+    static final String TV_STATS_KD_ENCODE = "编码";
+    // 详细档里和简要档同名的几行，也各自一个 key（§6.13，检视 m8）
+    static final String TV_STATS_KD_LATENCY = "延迟";
+    static final String TV_STATS_KD_DROP = "丢帧";
+    static final String TV_STATS_KD_SOURCE = "来源";
+    static final String TV_STATS_KD_MODE = "模式";
+    /** 详细档三列的小标题（§6.13 tv_stats_col_*）。 */
+    static final String TV_STATS_COL_VIDEO = "画面与解码";
+    static final String TV_STATS_COL_NET = "网络";
+    static final String TV_STATS_COL_AUDIO = "音频与手机";
     static final String TV_STATS_V_PIPELINE = "视频层 · low delay 开";
     static final String TV_STATS_V_PIPELINE_COMPAT = "兼容播放（原因：%1$s）";
     static final String TV_PROMPT_TITLE = "「{phone}」想投屏到这台电视";
@@ -217,15 +225,25 @@ final class TvText {
     static final String TV_REASON_LOST = "和手机的连接断了";
     static final String TV_REASON_OTHER = "手机结束了投屏";
     static final String TV_REASON_TV_EXIT = "电视离开了投屏画面";
+    /** §6.12 / §12：手机 BYE vd_lost（虚拟屏模式的后台投屏服务停止，T50）。 */
+    static final String TV_REASON_VD_LOST = "手机的后台投屏服务停止了";
     /** 检视 TV-m11 / BEHAVIOR-SPEC A11：首帧前 10 秒没有任何数据。 */
     static final String TV_REASON_NO_PICTURE = "没有收到手机的画面";
-    /** EXTRA：BEHAVIOR-SPEC A14 里有、§6.12 没列的几种（电视自己出错、被同一台手机的新连接替换、换手机时连接中断）。 */
+    /** EXTRA：BEHAVIOR-SPEC A14 里有、§6.12 没列的几种（电视自己出错、被同一台手机的新连接替换）；换手机时连接中断已由 §6.12 认领。 */
     static final String TV_REASON_TV_OTHER = "电视结束了投屏";
     static final String TV_REASON_REPLACED = "已换成另一个连接";
     static final String TV_REASON_INTERNAL = "电视这边出了问题，投屏已结束";
     static final String TV_REASON_SWITCH_FAILED = "切换到另一台手机时连接中断，请在手机上重新投屏";
 
     // ---------------- 拼装 ----------------
+
+    /** A17：监听失败的人话原因（原文另外放进技术信息小字）：端口被占用 / 没有权限 / 其他。 */
+    static String listenFailLead(String raw) {
+        String r = raw == null ? "" : raw;
+        if (r.contains("EADDRINUSE") || r.contains("Address already in use")) return TV_LISTENFAIL_LEAD;
+        if (r.contains("EACCES") || r.contains("Permission denied")) return TV_LISTENFAIL_LEAD_PERM;
+        return TV_LISTENFAIL_LEAD_OTHER;
+    }
 
     /** 把 {@code {phone}} 换成手机名（{@code {tv}} 换成电视名）。名字里的字照原样放，不做转义。 */
     static String fill(String template, String phone) {
@@ -243,9 +261,10 @@ final class TvText {
     /** A18「上次」：名字为空用 {@link #TV_WAIT_LAST_NONAME}；时间不可信（when 为 null）省掉「 · 时间」。 */
     static String waitLast(String phone, String reason, String when) {
         boolean noName = phone == null || phone.isEmpty();
-        String t = noName ? TV_WAIT_LAST_NONAME : fill(TV_WAIT_LAST, phone);
+        String t = noName ? TV_WAIT_LAST_NONAME : TV_WAIT_LAST;
         if (when == null) t = t.replace(" · %2$s", "");
-        return format(t, reason, when == null ? "" : when);
+        // 先格式化再填名字（检视 m9：名字里的 % 不能进 String.format）
+        return noName ? format(t, reason, when == null ? "" : when) : fill(format(t, reason, when == null ? "" : when), phone);
     }
 
     /** 结束卡副文模板（名字仍是 {@code {phone}}，由界面截断后填）：名字为空、时间不可信时分别省掉。 */

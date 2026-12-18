@@ -99,7 +99,11 @@ final class TvViews {
         return v;
     }
 
+    /** 样式没变时不重建 drawable（检视 m6：断流条每 250 ms 刷新一次）。 */
     static void setDot(View v, int color, boolean hollow) {
+        Long style = ((long) color << 1) | (hollow ? 1L : 0L);
+        if (style.equals(v.getTag(R.id.tv_dot))) return;
+        v.setTag(R.id.tv_dot, style);
         GradientDrawable d = new GradientDrawable();
         d.setShape(GradientDrawable.OVAL);
         if (hollow) {
@@ -204,6 +208,17 @@ final class TvViews {
         return t;
     }
 
+    /** 固定宽度的键帽（说明面板 T06 的键帽列）：描边框铺满宽度，图标和字作为一组居中。 */
+    static FrameLayout wideKeycap(Context c, String key, int widthPx) {
+        TextView k = keycap(c, key);
+        k.setBackground(null);
+        FrameLayout f = new FrameLayout(c);
+        f.setBackground(round(0, Space.KEYCAP_RADIUS, Space.KEYCAP_STROKE, Colors.KEYCAP_LINE));
+        f.addView(k, new FrameLayout.LayoutParams(WRAP, Space.KEYCAP_H, Gravity.CENTER));
+        f.setMinimumWidth(widthPx);
+        return f;
+    }
+
     static LinearLayout.LayoutParams keycapLp() {
         return new LinearLayout.LayoutParams(WRAP, Space.KEYCAP_H);
     }
@@ -213,12 +228,21 @@ final class TvViews {
      * 键帽和文字之间 12 px。内容没变不重建。
      */
     static LinearLayout keyLine(Context c, String text, int sizePx, int color) {
+        return keyLine(c, text, sizePx, color, 0f);
+    }
+
+    /** 文字段带字距（em，例如底栏标题 LABEL 0.08，检视 m7）。 */
+    static LinearLayout keyLine(Context c, String text, int sizePx, int color, float spacingEm) {
         LinearLayout l = row(c);
-        setKeyLine(l, text, sizePx, color);
+        setKeyLine(l, text, sizePx, color, spacingEm);
         return l;
     }
 
     static void setKeyLine(LinearLayout l, String text, int sizePx, int color) {
+        setKeyLine(l, text, sizePx, color, 0f);
+    }
+
+    static void setKeyLine(LinearLayout l, String text, int sizePx, int color, float spacingEm) {
         if (text.equals(l.getTag())) return;
         l.setTag(text);
         l.removeAllViews();
@@ -232,7 +256,7 @@ final class TvViews {
             String plain = close < 0 ? text.substring(i) : text.substring(i, open);
             String trimmed = plain.trim();
             if (!trimmed.isEmpty()) {
-                TextView t = text(c, sizePx, Fonts.REGULAR, color);
+                TextView t = text(c, sizePx, Fonts.REGULAR, color, spacingEm);
                 t.setSingleLine(true);
                 t.setText(trimmed);
                 l.addView(t, first ? lpWrap() : margins(gapBefore(trimmed), 0, 0, 0));
@@ -329,6 +353,15 @@ final class TvViews {
     }
 
     // ---------------- 浮层显隐（§2.6） ----------------
+
+    /** 立即收起，不播淡出（会话结束 / 换会话 / 过时的换手机提示，检视 M2）。 */
+    static void hideNow(View v) {
+        v.animate().cancel();
+        v.setTag(R.id.tv_anim, null);
+        v.setVisibility(View.GONE);
+        v.setAlpha(1f);
+        v.setTranslationY(0f);
+    }
 
     private static final Object LEAVING = new Object();
 

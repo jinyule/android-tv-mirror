@@ -573,4 +573,61 @@ public class TakeoverPolicyTest {
         assertEquals("另一台手机", TakeoverPolicy.sanitizeName(""));
         assertEquals("手机A", TakeoverPolicy.sanitizeName(" 手机A ", ""));
     }
+
+    /** P8：正在提示的手机取消了请求：提示立即收起、不记拒绝，它和同 IP 的另一台都能马上重新请求。 */
+    @Test
+    public void cancelEndsPromptWithoutDeny() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("B", "手机B", "1.1.1.2", "A", 0));
+        assertTrue(p.promptVisible(1 * S));
+        assertTrue(p.cancel("B", "1.1.1.2", 1 * S));
+        assertFalse("立即收起", p.promptVisible(1 * S));
+        assertEquals("不记拒绝：再来还是要确认", Protocol.REASON_NEED_CONFIRM, p.decide("B", "手机B", "1.1.1.2", "A", 2 * S));
+        assertTrue("重新开一轮提示", p.promptVisible(2 * S));
+        p.cancel("B", "1.1.1.2", 3 * S);
+        assertEquals("同一 IP 的另一台手机不用等 30 秒限频", Protocol.REASON_NEED_CONFIRM,
+                p.decide("C", "手机C", "1.1.1.2", "A", 4 * S));
+        assertEquals("手机C", p.promptName());
+    }
+
+    /** P8：不是请求中的手机发来的取消：什么都不变。 */
+    @Test
+    public void cancelFromOtherPhoneIgnored() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide("B", "手机B", "1.1.1.2", "A", 0);
+        assertFalse(p.cancel("C", "1.1.1.3", 1 * S));
+        assertTrue(p.promptVisible(1 * S));
+        assertEquals("手机B", p.promptName());
+    }
+
+    /** P8：排队（busy）的手机取消后不再算「等待中的手机」，主页键离开时不会被记为拒绝。 */
+    @Test
+    public void cancelledBusyPhoneNotDeniedOnExit() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide("B", "手机B", "1.1.1.2", "A", 0);
+        assertEquals(Protocol.REASON_BUSY, p.decide("C", "手机C", "1.1.1.3", "A", 1 * S));
+        assertTrue(p.cancel("C", "1.1.1.3", 2 * S));
+        java.util.Set<String> denied = p.onTvExit(3 * S);
+        assertTrue(denied.contains(TakeoverPolicy.key("B", "1.1.1.2")));
+        assertFalse(denied.contains(TakeoverPolicy.key("C", "1.1.1.3")));
+    }
+
+    /** P8：老手机没有 id，按来源 IP 认。 */
+    @Test
+    public void cancelWithoutIdMatchesByIp() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide("", "testsender", "1.1.1.2", "A", 0);
+        assertTrue(p.cancel("", "1.1.1.2", 1 * S));
+        assertFalse(p.promptVisible(1 * S));
+    }
+
+    /** P8：批准了还没连上就取消：批准作废，下次再来要重新确认。 */
+    @Test
+    public void cancelDropsUnusedApproval() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide("B", "手机B", "1.1.1.2", "A", 0);
+        assertTrue(p.approve(1 * S));
+        assertTrue(p.cancel("B", "1.1.1.2", 2 * S));
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide("B", "手机B", "1.1.1.2", "A", 3 * S));
+    }
 }

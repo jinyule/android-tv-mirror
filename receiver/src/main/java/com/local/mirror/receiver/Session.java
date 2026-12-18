@@ -100,8 +100,10 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     volatile boolean reconnect;
     /** 收到过 AUDIO_FORMAT。 */
     private volatile boolean audioFormatSeen;
-    /** A28 c：首帧之后才第一次收到 AUDIO_FORMAT（手机中途接上了声音），等播放页取走提示一次。 */
-    private final java.util.concurrent.atomic.AtomicBoolean audioJoined = new java.util.concurrent.atomic.AtomicBoolean();
+    /** A28 c：首帧之后才第一次收到 AUDIO_FORMAT——手机中途打开了声音（只是候选，真的出声才提示，检视 M3）。 */
+    private volatile boolean audioJoinCandidate;
+    /** A28 c：中途接上的声音真的开始播放的时刻（Protocol.nowUs），0 = 没有；播放页取走一次。 */
+    private final java.util.concurrent.atomic.AtomicLong audioJoinedAtUs = new java.util.concurrent.atomic.AtomicLong();
     /** 关闭后管线全部停完（清理线程结束）时计数归零；替换会话时新会话等它（Q1）。 */
     private final CountDownLatch stopped = new CountDownLatch(1);
     private Thread readThread;
@@ -150,9 +152,9 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         MirrorHub.onFirstFrame(this);
     }
 
-    /** A28 c：取走「中途接上了声音」（只返回一次 true）。 */
-    boolean takeAudioJoined() {
-        return audioJoined.getAndSet(false);
+    /** A28 c：取走「中途接上了声音」的时刻（Protocol.nowUs；没有时为 0，只返回一次）。 */
+    long takeAudioJoinedUs() {
+        return audioJoinedAtUs.getAndSet(0);
     }
 
     boolean firstFrameShown() {
@@ -180,6 +182,30 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         return closed;
     }
 
+    /** 握手阶段的输入缓冲（P8：回了 need_confirm / busy 后看手机是否已在同一连接上发来 BYE）。 */
+    private BufferedInputStream bufferedIn;
+    /** P8：这条连接的第一条消息是 BYE，是来取消换手机请求的（没有 HELLO）。 */
+    private boolean cancelRequest;
+
+    /** P8：这条连接是来取消换手机请求的（第一条消息是 BYE）。 */
+    boolean isCancelRequest() {
+        return cancelRequest;
+    }
+
+    /**
+     * P8：回了不接受的 HELLO_ACK 之后，手机已经在同一条连接上发来了 BYE（它在等 HELLO_ACK 时取消了请求）。
+     * 只看已经到达的数据，不等。
+     */
+    boolean byeAlreadySent() {
+        try {
+            if (bufferedIn == null || bufferedIn.available() <= 0) return false;
+            Message m = reader.read(Protocol.MAX_HANDSHAKE_PAYLOAD);
+            return m != null && m.type == Protocol.BYE;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     /** 握手（前导 + HELLO）的绝对截止时间。 */
     static final int HANDSHAKE_DEADLINE_MS = 5000;
 
@@ -189,11 +215,20 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         // 握手总时长按绝对截止时间算（不是单次 read 超时）；HELLO 负载上限 4KB
         deadlineIn = new DeadlineInputStream(socket, socket.getInputStream(),
                 System.currentTimeMillis() + HANDSHAKE_DEADLINE_MS);
-        reader = new MessageReader(new BufferedInputStream(deadlineIn, 64 * 1024));
+        bufferedIn = new BufferedInputStream(deadlineIn, 64 * 1024);
+        reader = new MessageReader(bufferedIn);
         writer = new MessageWriter(new BufferedOutputStream(socket.getOutputStream(), 8 * 1024));
         writer.writePreamble();
         reader.readPreamble();
         Message hello = reader.read(Protocol.MAX_HANDSHAKE_PAYLOAD);
+        if (hello != null && hello.type == Protocol.BYE) {
+            // P8「取消请求」：手机取消 / 停止换手机请求时新开一条连接，第一条就是 BYE（带和 HELLO 相同的 id）
+            KeyValues kv = hello.kv();
+            deviceId = kv.get("id", "");
+            cancelRequest = true;
+            Log.i(TAG, "#" + id + " 取消请求 BYE " + kv);
+            return;
+        }
         if (hello == null || hello.type != Protocol.HELLO) {
             throw new MessageReader.ProtocolException("第一条消息不是 HELLO: " + hello);
         }
@@ -294,6 +329,15 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     }
 
     // ---------------- Host 回调 ----------------
+
+    /** 音频管线第一次真正写出声音（播放线程）。中途接上的声音这时才提示（A28 c，T38）。 */
+    @Override
+    public void onAudioPlaying() {
+        if (!audioJoinCandidate || closed) return;
+        Log.i(TAG, "#" + id + " 会话中途接上了手机的声音");
+        audioJoinedAtUs.set(Protocol.nowUs());
+        MirrorHub.notifyChanged();
+    }
 
     @Override
     public boolean isQualityMode() {
@@ -484,11 +528,11 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                         audio.onFormat(m.kv());
                         if (!audioFormatSeen) {
                             audioFormatSeen = true;
-                            // A28 c：会话已经出过画面才收到第一份音频格式 = 中途接上了声音（电视提示 2 秒，T38）
+                            // A28 c：会话已经出过画面才收到第一份音频格式 = 手机中途打开了声音；
+                            // 只记候选，电视真的放出第一块声音时才提示（检视 M3：手机挂接采集失败、电视建轨失败都不该提示）
                             if (firstFrameShown()) {
-                                Log.i(TAG, "#" + id + " 会话中途接上了手机的声音");
-                                audioJoined.set(true);
-                                MirrorHub.notifyChanged();
+                                Log.i(TAG, "#" + id + " 会话中途收到音频格式，等第一块声音播放");
+                                audioJoinCandidate = true;
                             }
                         }
                         break;

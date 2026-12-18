@@ -54,6 +54,9 @@ final class AudioPipeline {
 
         /** 走 MediaCodec 兜底管线且为 quality 时，视频以音频为主时钟（{@link PlayoutClock#setAudioMap}）。 */
         boolean audioIsMasterClock();
+
+        /** 本条管线第一次把手机的音频真正写进了输出（只回调一次，播放线程里调用；A28 c 检视 M3）。 */
+        void onAudioPlaying();
     }
 
     private static final class Format {
@@ -129,6 +132,9 @@ final class AudioPipeline {
         this.dumpDir = dumpDir;
         this.sinkFactory = sinkFactory;
     }
+
+    /** 已经回调过 {@link Host#onAudioPlaying}（只在播放线程里读写）。 */
+    private boolean playingReported;
 
     void start() {
         running = true;
@@ -552,6 +558,10 @@ final class AudioPipeline {
             }
         } else if (done > 0) {
             writeErrors = 0;
+        }
+        if (done > 0 && !playingReported) {
+            playingReported = true;
+            host.onAudioPlaying();
         }
         if (dump != null) {
             try {

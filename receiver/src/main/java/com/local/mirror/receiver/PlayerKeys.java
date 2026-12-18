@@ -146,4 +146,19 @@ final class PlayerKeys {
                 return Action.PASS;
         }
     }
+
+    /**
+     * 检视 M2：屏幕上画着的换手机提示和实际的提示轮次对不上时，指向提示的键（确认 / 返回）只用来收掉过时的画面，
+     * 不执行任何动作——否则提示刚到期还在淡出时按返回会断开正在投的手机，或新一轮提示还没画出来时按键落到看不见的提示上。
+     *
+     * @param liveVisible 提示此刻是否有效（{@link TakeoverPolicy#promptVisible}）
+     * @param liveCycle   有效提示的轮次
+     * @param drawnCycle  最近一次画出来的提示轮次；-1 表示最近一次画面上没有提示
+     * @param onScreen    提示的长条 / 角卡此刻还在屏幕上（含 150 ms 淡出）
+     */
+    static boolean staleTakeoverKey(Key k, boolean liveVisible, int liveCycle, int drawnCycle, boolean onScreen) {
+        if (k != Key.CONFIRM && k != Key.BACK) return false;
+        if (liveVisible) return drawnCycle != liveCycle;
+        return onScreen;
+    }
 }

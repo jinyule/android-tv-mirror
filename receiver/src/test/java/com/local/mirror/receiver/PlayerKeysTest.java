@@ -112,4 +112,19 @@ public class PlayerKeysTest {
             assertEquals(stats ? Action.CLOSE_STATS : Action.DISCONNECT, PlayerKeys.decide(Key.BACK, st));
         }
     }
+
+    /** 检视 M2：按键只对画出来的那一轮换手机提示生效。 */
+    @Test
+    public void staleTakeoverKeys() {
+        PlayerKeys.Key ok = PlayerKeys.Key.CONFIRM;
+        PlayerKeys.Key back = PlayerKeys.Key.BACK;
+        assertFalse("画的就是这一轮：照常处理", PlayerKeys.staleTakeoverKey(back, true, 3, 3, true));
+        assertTrue("新一轮还没画出来", PlayerKeys.staleTakeoverKey(back, true, 4, 3, true));
+        assertTrue("提示刚出现、还没画", PlayerKeys.staleTakeoverKey(ok, true, 1, -1, false));
+        assertTrue("提示已到期但还在淡出：返回不能断开正在投的手机", PlayerKeys.staleTakeoverKey(back, false, 3, -1, true));
+        assertTrue("提示已到期、画面还没刷新", PlayerKeys.staleTakeoverKey(ok, false, 3, 3, true));
+        assertFalse("画面上已经没有提示：返回照常断开", PlayerKeys.staleTakeoverKey(back, false, 3, -1, false));
+        assertFalse("别的键不受影响", PlayerKeys.staleTakeoverKey(PlayerKeys.Key.UP, true, 4, 3, true));
+        assertFalse(PlayerKeys.staleTakeoverKey(PlayerKeys.Key.MENU, false, 3, -1, true));
+    }
 }

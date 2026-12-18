@@ -127,4 +127,32 @@ public class SessionHandshakeTest {
         assertEquals(Protocol.MODE_QUALITY, s.mode());
         assertEquals(Protocol.FIT_COVER, s.fit());
     }
+
+    /** P8「取消请求」：新连接的第一条是 BYE（带 id），握手读到后标成取消请求，不当协议错误。 */
+    @Test(timeout = 10000)
+    public void firstMessageByeIsCancelRequest() throws Exception {
+        final AtomicReference<Session> got = new AtomicReference<Session>();
+        final AtomicReference<Throwable> error = new AtomicReference<Throwable>();
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Session session = new Session(server.accept());
+                    session.readHello();
+                    got.set(session);
+                } catch (Throwable e) {
+                    error.set(e);
+                }
+            }
+        });
+        t.start();
+        client = new Socket("127.0.0.1", server.getLocalPort());
+        MessageWriter w = new MessageWriter(client.getOutputStream());
+        w.writePreamble();
+        w.write(Message.kv(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_USER).put("id", "phoneB")));
+        t.join(5000);
+        assertNull(error.get());
+        assertTrue(got.get().isCancelRequest());
+        assertEquals("phoneB", got.get().deviceId);
+    }
 }

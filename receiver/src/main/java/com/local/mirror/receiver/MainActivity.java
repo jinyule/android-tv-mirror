@@ -101,7 +101,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         boolean hasNet = !st.ips.isEmpty();
         long wall = System.currentTimeMillis();
         // 检视 TV-m12：时间可信 = 联网，且不早于系统编译时间（也不早于 2025 年）
-        boolean timeTrusted = hasNet && wall >= Math.max(WaitingPage.MIN_TRUSTED_WALL_MS, Build.TIME);
+        boolean timeTrusted = WaitingPage.timeTrusted(hasNet, wall, Build.TIME);
         if (timeTrusted) {
             Calendar cal = Calendar.getInstance();
             cal.setTimeInMillis(wall);

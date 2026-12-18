@@ -389,6 +389,28 @@ final class TakeoverPolicy {
         ipPromptAt.remove(promptIp);
     }
 
+    /**
+     * P8「取消请求」：手机取消 / 停止了这次换手机请求（发来 BYE）。它是正在提示的手机就立即收起提示，
+     * 并结束它的请求周期（busy 记录、没用上的批准都清掉）；不记拒绝。
+     *
+     * @return 是否有状态变了（提示收起、或清掉了它的请求记录）
+     */
+    synchronized boolean cancel(String id, String remoteIp, long nowUs) {
+        expire(nowUs);
+        String key = key(id, remoteIp);
+        boolean changed = false;
+        if (key.equals(promptKey)) {
+            // 请求方自己撤了：这个来源 IP 的限频也一并清掉，同一 IP 后面的另一台手机可以立即弹自己的提示（同 §1.3）
+            clearIpLimit();
+            endPrompt();
+            changed = true;
+        }
+        changed |= seen.remove(key) != null;
+        changed |= approvedUntil.remove(key) != null;
+        lastWaitLeftMs.remove(key);
+        return changed;
+    }
+
     /** 没有当前会话时的 {@link #onTvExit(long, Current)}。 */
     synchronized Set<String> onTvExit(long nowUs) {
         return onTvExit(nowUs, null);

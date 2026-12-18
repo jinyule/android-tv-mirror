@@ -97,6 +97,10 @@ public class AudioPipelineTest {
         public boolean audioIsMasterClock() {
             return false;
         }
+
+        @Override
+        public void onAudioPlaying() {
+        }
     };
 
     private AudioPipeline pipeline;
@@ -198,5 +202,83 @@ public class AudioPipelineTest {
             }
         }, 3000);
         assertTrue("播放线程遇到运行时异常应重建输出继续，而不是退出（创建了 " + f.count() + " 个）", ok);
+    }
+
+    /** 检视 M3：只有真的写出了声音才回调「开始出声」，且只回调一次；建不了输出、格式不支持都不回调。 */
+    @Test
+    public void audioPlayingReportedOnceAfterFirstWrite() throws Exception {
+        final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        AudioPipeline.Host host = new AudioPipeline.Host() {
+            @Override
+            public boolean isQualityMode() {
+                return false;
+            }
+
+            @Override
+            public boolean audioIsMasterClock() {
+                return false;
+            }
+
+            @Override
+            public void onAudioPlaying() {
+                calls.incrementAndGet();
+            }
+        };
+        final FakeFactory f = new FakeFactory();
+        pipeline = new AudioPipeline(host, new Stats(), syncedClock(), null, f);
+        long now = Protocol.nowUs();
+        for (int i = 0; i < 10; i++) pipeline.enqueue(chunk(now + i * 10000L));
+        pipeline.start();
+        assertTrue(waitFor(new java.util.concurrent.Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                FakeSink s = f.get(0);
+                return s != null && s.bytes > 0 && calls.get() > 0;
+            }
+        }, 3000));
+        Thread.sleep(200);
+        assertEquals(1, calls.get());
+    }
+
+    @Test
+    public void noAudioPlayingWhenOutputCannotBeCreatedOrFormatUnsupported() throws Exception {
+        final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        AudioPipeline.Host host = new AudioPipeline.Host() {
+            @Override
+            public boolean isQualityMode() {
+                return false;
+            }
+
+            @Override
+            public boolean audioIsMasterClock() {
+                return false;
+            }
+
+            @Override
+            public void onAudioPlaying() {
+                calls.incrementAndGet();
+            }
+        };
+        AudioSink.Factory none = new AudioSink.Factory() {
+            @Override
+            public AudioSink create(int rate, int channels) {
+                return null; // 电视建轨失败
+            }
+        };
+        pipeline = new AudioPipeline(host, new Stats(), syncedClock(), null, none);
+        long now = Protocol.nowUs();
+        for (int i = 0; i < 5; i++) pipeline.enqueue(chunk(now + i * 10000L));
+        pipeline.start();
+        Thread.sleep(500);
+        assertEquals("建不了输出：不算接上声音", 0, calls.get());
+        pipeline.stop();
+
+        FakeFactory f = new FakeFactory();
+        pipeline = new AudioPipeline(host, new Stats(), syncedClock(), null, f);
+        pipeline.onFormat(new KeyValues().put("encoding", "opus").put("rate", 48000).put("channels", 2));
+        for (int i = 0; i < 5; i++) pipeline.enqueue(chunk(now + i * 10000L));
+        pipeline.start();
+        Thread.sleep(500);
+        assertEquals("格式不支持：不算接上声音", 0, calls.get());
     }
 }

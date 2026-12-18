@@ -2,4 +2,6 @@
 <resources>
     <!-- 浮层显隐动效的状态标记（TvViews.showOverlay） -->
     <item name="tv_anim" type="id" />
+    <!-- 圆点当前样式（TvViews.setDot：样式没变不重建 drawable） -->
+    <item name="tv_dot" type="id" />
 </resources>

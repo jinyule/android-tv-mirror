@@ -40,6 +40,8 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     private boolean started;
     /** 模型当前展示的会话（播放页重建、换手机接管时据此判断是不是新会话）。 */
     private Session shown;
+    /** 最近一次画出来的换手机提示轮次（-1 = 没画）：按键只对画出来的那一轮生效（检视 M2）。 */
+    private int drawnPromptCycle = -1;
 
     /** 屏保盖住播放页后定时检查：屏保走了而播放页没回来，结束投屏（Fable 复检 N6）。 */
     private final Runnable leaveWatcher = new Runnable() {
@@ -119,6 +121,8 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         // R2：不可见时发生了退回，换 SurfaceView 的通知没收到，回来补做
         if (MirrorHub.takeRecreatePending()) recreateSurfaceView();
         if (s.fellBack()) model.onFallback(nowMs());
+        // 检视 M3：不可见期间接上的声音，回来时还在 2 秒内才补提示
+        takeAudioJoined(s);
         handler.removeCallbacks(ticker);
         handler.post(ticker);
     }
@@ -244,7 +248,16 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         if (event.getRepeatCount() != 0) return true;
         long now = nowMs();
         Session s = MirrorHub.current();
-        PlayerKeys.Action a = PlayerKeys.decide(k, model.keyState(MirrorHub.takeoverPromptVisible()));
+        TakeoverPolicy.Prompt live = MirrorHub.takeoverPrompt();
+        if (PlayerKeys.staleTakeoverKey(k, live.visible, live.cycle, drawnPromptCycle, overlays.promptOnScreen())) {
+            // 检视 M2：画面上的提示已经过时（刚到期在淡出，或新一轮还没画出来）：这一下只收掉旧画面，不执行
+            Log.i(TAG, "换手机提示已过时（画的是第 " + drawnPromptCycle + " 轮，现在"
+                    + (live.visible ? "是第 " + live.cycle + " 轮" : "没有提示") + "），这次按键不执行");
+            overlays.hidePromptNow();
+            render();
+            return true;
+        }
+        PlayerKeys.Action a = PlayerKeys.decide(k, model.keyState(live.visible));
         switch (a) {
             case PASS:
                 return super.onKeyDown(keyCode, event);
@@ -338,9 +351,11 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     private void render() {
         long nowUs = Protocol.nowUs();
         long now = nowUs / 1000L;
-        PlayerModel.Snapshot v = model.snapshot(now, MirrorHub.takeoverPrompt(), nowUs);
+        TakeoverPolicy.Prompt p = MirrorHub.takeoverPrompt();
+        PlayerModel.Snapshot v = model.snapshot(now, p, nowUs);
         Session s = MirrorHub.current();
         overlays.bind(v, s != null && !s.isClosed() ? s : null, now, videoW, videoH);
+        drawnPromptCycle = v.prompt ? p.cycle : -1;
     }
 
     // ---------------- 连接事件 ----------------
@@ -365,6 +380,8 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     }
 
     private void startModel(Session s) {
+        // 检视 M2 / M4：换了会话（接管、结束卡期间来了新会话）时旧会话的交互浮层立即收掉，详情按新会话立即重画
+        if (shown != null && shown != s) overlays.onSessionChanged();
         shown = s;
         model.onSessionStarted(displayName(s), s.reconnect, s.firstFrameShown(), nowMs());
     }
@@ -444,7 +461,13 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         // A13：退回兼容播放，同一会话提示一次
         if (s != null && s == shown && s.fellBack()) model.onFallback(nowMs());
         // A28 c：会话中途接上了手机的声音，提示 2 秒
-        if (s != null && s == shown && s.takeAudioJoined()) model.onAudioJoined(nowMs());
+        if (s != null && s == shown) takeAudioJoined(s);
         render();
+    }
+
+    /** 检视 M3：取走会话里「中途接上声音」的事件（电视真的开始出声的时刻），交给模型判断还要不要提示。 */
+    private void takeAudioJoined(Session s) {
+        long atUs = s.takeAudioJoinedUs();
+        if (atUs > 0) model.onAudioJoined(atUs / 1000L, nowMs());
     }
 }

@@ -72,13 +72,16 @@ final class WaitingPage {
         return a.get(Calendar.YEAR) == b.get(Calendar.YEAR) && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR);
     }
 
-    /** A17：监听失败的人话原因（原文另外以小字显示）。 */
+    /** A17：监听失败的人话原因（原文另外以小字显示；文案见 {@link TvText#listenFailLead}，检视 m3）。 */
     static String listenErrorText(String raw) {
-        String r = raw == null ? "" : raw;
-        if (r.contains("EADDRINUSE") || r.contains("Address already in use")) {
-            return "端口被别的程序占用，没法等待手机连接";
-        }
-        if (r.contains("EACCES") || r.contains("Permission denied")) return "没有权限打开端口，没法等待手机连接";
-        return "没法开始等待手机连接";
+        return TvText.listenFailLead(raw);
+    }
+
+    /**
+     * 电视的系统时间可信（检视 TV-m12；等待页时钟、「上次」时间、结束卡时刻共用，检视 m4）：
+     * 联网，且不早于系统编译时间和 {@link #MIN_TRUSTED_WALL_MS}。
+     */
+    static boolean timeTrusted(boolean hasNetwork, long wallMs, long buildTimeMs) {
+        return hasNetwork && wallMs >= Math.max(MIN_TRUSTED_WALL_MS, buildTimeMs);
     }
 }

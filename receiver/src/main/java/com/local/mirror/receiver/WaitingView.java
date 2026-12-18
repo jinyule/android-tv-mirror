@@ -86,6 +86,7 @@ final class WaitingView {
     private final TextView noIpSub;
     private final TextView moreIps;
     private final LinearLayout keysHead;
+    private boolean helpOn;
     private final LinearLayout help;
     private Drawable retryFocus;
     private Drawable retryBusy;
@@ -209,7 +210,7 @@ final class WaitingView {
 
         LinearLayout keys = TvViews.column(c);
         keys.setPadding(0, 0, 0, 12);
-        keysHead = TvViews.keyLine(c, TvText.TV_KEYS_HEAD, Size.KEYS, Colors.TEXT2);
+        keysHead = TvViews.keyLine(c, TvText.TV_KEYS_HEAD, Size.KEYS, Colors.TEXT2, Spacing.LABEL);
         keys.addView(keysHead, TvViews.margins(0, 0, 0, 16));
         keyGrid(c, keys);
         foot.addView(keys, new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM | Gravity.END));
@@ -305,6 +306,30 @@ final class WaitingView {
         retryBusy = busy;
     }
 
+    /**
+     * 说明面板的键帽列（T06，检视 m7）：固定 200 宽；一格里只有一个键时键帽铺满列宽、内容居中；
+     * 「确认」「菜单」两个键上下排、左对齐，间距 4。
+     */
+    private static View keyCell(Context c, String keys) {
+        java.util.List<String> names = new java.util.ArrayList<String>();
+        for (int i = keys.indexOf('['); i >= 0; i = keys.indexOf('[', i + 1)) {
+            names.add(keys.substring(i + 1, keys.indexOf(']', i)));
+        }
+        if (names.size() == 1) {
+            LinearLayout cell = TvViews.column(c);
+            cell.addView(TvViews.wideKeycap(c, names.get(0), Space.MENU_KEY_COL),
+                    new LinearLayout.LayoutParams(MATCH, Space.KEYCAP_H));
+            return cell;
+        }
+        LinearLayout cell = TvViews.column(c);
+        for (int i = 0; i < names.size(); i++) {
+            LinearLayout.LayoutParams p = TvViews.keycapLp();
+            if (i > 0) p.topMargin = 4;
+            cell.addView(TvViews.keycap(c, names.get(i)), p);
+        }
+        return cell;
+    }
+
     private LinearLayout helpPanel(Context c) {
         LinearLayout p = TvViews.column(c);
         p.setBackground(new LayerDrawable(new Drawable[] {panelBg()}));
@@ -313,16 +338,9 @@ final class WaitingView {
         t.setText(TvText.TV_MENU_TITLE);
         p.addView(t, TvViews.margins(0, 0, 0, 34));
         String[][] rows = TvText.TV_MENU_ROWS;
-        LinearLayout[] keyCells = new LinearLayout[rows.length];
-        int keyW = Space.MENU_KEY_COL;
-        for (int i = 0; i < rows.length; i++) {
-            keyCells[i] = TvViews.keyLine(c, rows[i][0], Size.KEYS, Colors.TEXT1);
-            keyCells[i].measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
-            keyW = Math.max(keyW, keyCells[i].getMeasuredWidth());
-        }
         for (int i = 0; i < rows.length; i++) {
             LinearLayout r = TvViews.row(c);
-            r.addView(keyCells[i], new LinearLayout.LayoutParams(keyW, WRAP));
+            r.addView(keyCell(c, rows[i][0]), new LinearLayout.LayoutParams(Space.MENU_KEY_COL, WRAP));
             LinearLayout col = TvViews.column(c);
             TextView a = TvViews.text(c, Size.MENU_ROW, Fonts.REGULAR, Colors.TEXT1);
             a.setText(rows[i][1]);
@@ -356,18 +374,23 @@ final class WaitingView {
 
     // ================= 绑定 =================
 
+    /** 面板在逻辑上开着（关闭时立即为 false，150 ms 淡出期间按键已按关闭后的含义处理，检视 m2）。 */
     boolean helpOpen() {
-        return help.getVisibility() == View.VISIBLE;
+        return helpOn;
     }
 
-    /** A16：面板从右 40 px 平移 + 淡入 200 ms；关闭直接收起（150 ms 淡出）。 */
+    /** A16：面板从右 40 px 平移 + 淡入 200 ms；关闭直接收起（150 ms 淡出）。淡出中又打开：从当前样子接着进场。 */
     void showHelp(boolean on) {
-        if (on == helpOpen()) return;
+        if (on == helpOn) return;
+        helpOn = on;
         help.animate().cancel();
         if (on) {
+            boolean fading = help.getVisibility() == View.VISIBLE;
             help.setVisibility(View.VISIBLE);
-            help.setAlpha(0f);
-            help.setTranslationX(Motion.MENU_IN_DX);
+            if (!fading) {
+                help.setAlpha(0f);
+                help.setTranslationX(Motion.MENU_IN_DX);
+            }
             help.animate().alpha(1f).translationX(0f).setDuration(Motion.MENU_IN_MS)
                     .setInterpolator(new DecelerateInterpolator()).withLayer();
         } else {
@@ -402,7 +425,8 @@ final class WaitingView {
             case LISTEN_FAILED:
                 ebColor = Colors.RED;
                 ebText = TvText.TV_LISTENFAIL_EB;
-                leadText = TvText.TV_LISTENFAIL_LEAD;
+                // A17 / 检视 m3：主文按这一次失败的原因写（端口占用 / 没有权限 / 其他），原文仍在技术信息里
+                leadText = TvText.listenFailLead(st.tech);
                 break;
             case NO_NETWORK:
                 ebColor = Colors.RED;
@@ -429,7 +453,8 @@ final class WaitingView {
             TvViews.setText(step2, TvViews.fitName(step2.getPaint(), TvText.TV_WAIT_STEP2.replace("{tv}", "{phone}"),
                     st.tvName, 0, Space.NAME_MAX_STEP_TV));
         }
-        boolean showLast = waiting && !st.firstTime && st.lastTemplate != null;
+        // A18 / 检视 m4：没网时也保留「上次」（时间已按不可信省掉）
+        boolean showLast = (waiting || noNet) && !st.firstTime && st.lastTemplate != null;
         last.setVisibility(showLast ? View.VISIBLE : View.GONE);
         if (showLast) {
             TvViews.setText(lastText, TvViews.fitName(lastText.getPaint(), st.lastTemplate, st.lastName, 0,

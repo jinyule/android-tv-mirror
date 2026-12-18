@@ -34,18 +34,24 @@ public class TvTextTest {
             "tv_no_response", "tv_no_response_mode", "tv_no_response_fill", "tv_stall_mode", "tv_stall_fill",
             "tv_fill_head", "tv_fill_switch", "tv_fill_sync", "tv_fill_portrait", "tv_fill_169",
             "tv_fill_from_phone", "tv_stats_title", "tv_stats_more", "tv_stats_dev_title", "tv_stats_dev_more",
+            // §6.13：tv_stats_k_* / tv_stats_kd_* 逐个列出（26 个）+ 三列标题（检视 m8）
             "tv_stats_k_source", "tv_stats_k_mode", "tv_stats_k_picture", "tv_stats_k_latency",
-            "tv_stats_k_network", "tv_stats_k_drop", "tv_stats_k_resolution", "tv_stats_k_nominal",
-            "tv_stats_k_fps", "tv_stats_k_decode", "tv_stats_k_pipeline", "tv_stats_k_vo", "tv_stats_k_bitrate",
-            "tv_stats_k_rtt", "tv_stats_k_buffer", "tv_stats_k_frames", "tv_stats_k_queue", "tv_stats_k_audio",
-            "tv_stats_k_avsync", "tv_stats_k_audio_chunks", "tv_stats_k_backlog", "tv_stats_k_encoder",
+            "tv_stats_k_net", "tv_stats_k_drop",
+            "tv_stats_kd_res", "tv_stats_kd_nominal", "tv_stats_kd_fps", "tv_stats_kd_latency", "tv_stats_kd_decode",
+            "tv_stats_kd_pipeline", "tv_stats_kd_vo",
+            "tv_stats_kd_rate", "tv_stats_kd_rtt", "tv_stats_kd_buffer", "tv_stats_kd_frames", "tv_stats_kd_drop",
+            "tv_stats_kd_queue", "tv_stats_kd_source",
+            "tv_stats_kd_audio", "tv_stats_kd_av", "tv_stats_kd_ablock", "tv_stats_kd_backlog", "tv_stats_kd_encode",
+            "tv_stats_kd_mode",
+            "tv_stats_col_video", "tv_stats_col_net", "tv_stats_col_audio",
             "tv_stats_v_pipeline", "tv_prompt_title", "tv_prompt_sub", "tv_prompt_ok", "tv_prompt_back",
             "tv_chip_title", "tv_chip_ok", "tv_chip_back", "tv_prompt_other_key", "tv_allowed", "tv_denied",
             "tv_denied_sub", "tv_compat", "tv_compat_sub", "tv_audio_joined", "tv_stall", "tv_stall_sub",
             "tv_recovered", "tv_end_eb", "tv_end_sub", "tv_end_keys",
             // §6.12
             "tv_reason_tvback", "tv_reason_user", "tv_reason_projection_stopped", "tv_reason_encoder_error",
-            "tv_reason_switched", "tv_reason_lost", "tv_reason_other", "tv_reason_tv_exit");
+            "tv_reason_switched", "tv_reason_lost", "tv_reason_other", "tv_reason_tv_exit",
+            "tv_reason_vd_lost", "tv_reason_switch_failed");
 
     /** 检视 REVIEW-IMPL-SPEC 新增（TV-M1、TV-M2、TV-M4、TV-m11、BO-m1）。 */
     private static final List<String> REVIEW_KEYS = Arrays.asList(
@@ -100,6 +106,47 @@ public class TvTextTest {
         assertEquals("电视离开了投屏画面", get("tv_reason_tv_exit"));
         assertEquals("没有收到手机的画面", get("tv_reason_no_picture"));
         assertEquals("正在恢复画面…", get("tv_restoring"));
+        assertEquals("手机的后台投屏服务停止了", get("tv_reason_vd_lost"));
+        assertEquals("切换到另一台手机时连接中断，请在手机上重新投屏", get("tv_reason_switch_failed"));
+    }
+
+    /** §6.13 统计标签逐条核对（检视 m8：详细档和简要档同名的也各自一个 key）。 */
+    @Test
+    public void statsLabels() throws Exception {
+        String[][] want = {
+                {"tv_stats_k_source", "来源"}, {"tv_stats_k_mode", "模式"}, {"tv_stats_k_picture", "画面"},
+                {"tv_stats_k_latency", "延迟"}, {"tv_stats_k_net", "网络"}, {"tv_stats_k_drop", "丢帧"},
+                {"tv_stats_kd_res", "分辨率"}, {"tv_stats_kd_nominal", "标称"}, {"tv_stats_kd_fps", "帧率"},
+                {"tv_stats_kd_latency", "延迟"}, {"tv_stats_kd_decode", "解码"}, {"tv_stats_kd_pipeline", "管线"},
+                {"tv_stats_kd_vo", "视频层"}, {"tv_stats_kd_rate", "码率"}, {"tv_stats_kd_rtt", "往返"},
+                {"tv_stats_kd_buffer", "缓冲"}, {"tv_stats_kd_frames", "帧数"}, {"tv_stats_kd_drop", "丢帧"},
+                {"tv_stats_kd_queue", "队列"}, {"tv_stats_kd_source", "来源"}, {"tv_stats_kd_audio", "音频"},
+                {"tv_stats_kd_av", "音画"}, {"tv_stats_kd_ablock", "音频块"}, {"tv_stats_kd_backlog", "积压"},
+                {"tv_stats_kd_encode", "编码"}, {"tv_stats_kd_mode", "模式"},
+                {"tv_stats_col_video", "画面与解码"}, {"tv_stats_col_net", "网络"}, {"tv_stats_col_audio", "音频与手机"}};
+        for (String[] kv : want) assertEquals(kv[0], kv[1], get(kv[0]));
+    }
+
+    /** 检视 m9：名字里有 %、%1$s、{phone}、「 · 」时照原样放进去，不进 String.format。 */
+    @Test
+    public void namesAreNotFormatPatterns() {
+        assertEquals("上次：100% · 手机上停止了投屏 · 昨天", TvText.waitLast("100%", TvText.TV_REASON_USER, "昨天"));
+        assertEquals("上次：%1$s · 手机上停止了投屏", TvText.waitLast("%1$s", TvText.TV_REASON_USER, null));
+        assertEquals("上次：a · b · 手机上停止了投屏", TvText.waitLast("a · b", TvText.TV_REASON_USER, null));
+        assertEquals("上次：{phone} · 手机上停止了投屏", TvText.waitLast("{phone}", TvText.TV_REASON_USER, null));
+        assertEquals("上次：手机A · 手机上停止了投屏",
+                WaitingPage.lastLine("手机A", EndReason.Kind.PEER_USER, 0, 0, java.util.TimeZone.getTimeZone("UTC")));
+        assertEquals("上次：50%off · 手机上停止了投屏",
+                WaitingPage.lastLine("50%off", EndReason.Kind.PEER_USER, 0, 0, java.util.TimeZone.getTimeZone("UTC")));
+    }
+
+    /** A17 / 检视 m3：监听失败主文按原因分开写。 */
+    @Test
+    public void listenFailLead() {
+        assertEquals(TvText.TV_LISTENFAIL_LEAD, TvText.listenFailLead("bind failed: EADDRINUSE (Address already in use)"));
+        assertEquals(TvText.TV_LISTENFAIL_LEAD_PERM, TvText.listenFailLead("bind failed: EACCES (Permission denied)"));
+        assertEquals(TvText.TV_LISTENFAIL_LEAD_OTHER, TvText.listenFailLead("java.net.SocketException: boom"));
+        assertEquals(TvText.TV_LISTENFAIL_LEAD_OTHER, TvText.listenFailLead(null));
     }
 
     /** 约定：键帽标记只用遥控器上有的键（C6：没有信息键）；不出现「信息键」；占位符只有 {phone} / {tv} / %n$s / %n$d。 */
@@ -156,5 +203,9 @@ public class TvTextTest {
         assertEquals(TvText.TV_REASON_LOST, EndReason.textOf(EndReason.Kind.TIMEOUT));
         assertEquals(TvText.TV_REASON_LOST, EndReason.textOf(EndReason.Kind.CONNECTION_ERROR));
         assertEquals(TvText.TV_REASON_OTHER, EndReason.textOf(EndReason.Kind.PEER_OTHER));
+        assertEquals(TvText.TV_REASON_VD_LOST, EndReason.peerBye("vd_lost").text());
+        assertEquals(EndReason.Category.PEER_END, EndReason.peerBye("vd_lost").category());
+        assertEquals("持久化代码能还原", EndReason.Kind.PEER_VD_LOST, EndReason.fromCode("peer_vd_lost").kind);
+        assertEquals(TvText.TV_REASON_SWITCH_FAILED, EndReason.textOf(EndReason.Kind.SWITCH_FAILED));
     }
 }
