@@ -44,6 +44,8 @@ final class PlayerOverlays {
 
     // 过渡页（A11）
     private final FrameLayout transition;
+    private final LinearLayout trCol;
+    private final View trBottom;
     private final TextView trTitle;
     private final TextView trSub;
     private final View trFill;
@@ -77,8 +79,8 @@ final class PlayerOverlays {
 
         // ---- 过渡页：不透明铺满，内容居中，底部一行按键说明 ----
         transition = page();
-        LinearLayout trCol = centerColumn(transition);
-        trCol.addView(eyebrow(Colors.AMBER, TvText.TV_RECV_EB));
+        trCol = centerColumn(transition);
+        trCol.addView(eyebrow(Colors.AMBER, TvText.TV_RECV_EB), TvViews.lpWrap());
         trTitle = bigText();
         trCol.addView(trTitle, TvViews.margins(0, 22, 0, 0));
         trSub = TvViews.text(c, Size.CENTER_SUB, Fonts.REGULAR, Colors.TEXT2);
@@ -92,13 +94,20 @@ final class PlayerOverlays {
         LinearLayout.LayoutParams tp = TvViews.lp(Space.PROGRESS_W, Space.PROGRESS_H);
         tp.topMargin = Space.PROGRESS_TOP;
         trCol.addView(track, tp);
-        bottomLine(transition, TvViews.keyLine(c, TvText.TV_RECV_KEYS, Size.KEYS, Colors.TEXT2));
+        trBottom = TvViews.keyLine(c, TvText.TV_RECV_KEYS, Size.KEYS, Colors.TEXT2);
+        bottomLine(transition, trBottom);
+        transition.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                updateTransitionAvoidance();
+            }
+        });
         content.addView(transition, new FrameLayout.LayoutParams(MATCH, MATCH));
 
         // ---- 结束卡 ----
         endCard = page();
         LinearLayout endCol = centerColumn(endCard);
-        endCol.addView(eyebrow(Colors.TEXT2, TvText.TV_END_EB));
+        endCol.addView(eyebrow(Colors.TEXT2, TvText.TV_END_EB), TvViews.lpWrap());
         endBig = bigText();
         endCol.addView(endBig, TvViews.margins(0, 22, 0, 0));
         endSub = TvViews.text(c, Size.CENTER_SUB, Fonts.REGULAR, Colors.TEXT2);
@@ -125,7 +134,12 @@ final class PlayerOverlays {
         phint.addView(TvViews.dot(c, Colors.TEXT2, false), TvViews.lp(Space.DOT, Space.DOT));
         phint.addView(TvViews.keyLine(c, TvText.TV_PROMPT_OTHER_KEY, Size.KEYS, Colors.TEXT1),
                 TvViews.margins(14, 0, 0, 0));
-        layer.set(strip, note, restoring, fill, statsBrief, statsDetail, prompt, chip, phint);
+        layer.set(strip, note, restoring, fill, statsBrief, statsDetail, prompt, chip, phint, new Runnable() {
+            @Override
+            public void run() {
+                updateTransitionAvoidance();
+            }
+        });
         content.addView(layer, new FrameLayout.LayoutParams(MATCH, MATCH));
     }
 
@@ -194,6 +208,7 @@ final class PlayerOverlays {
         chip.bind(v, prompt.getVisibility() == View.VISIBLE);
         TvViews.showOverlay(phint, v.prompt && v.promptBlocked);
         layer.setDetailOpen(v.stats == PlayerModel.StatsLevel.DETAIL);
+        updateTransitionAvoidance();
     }
 
     /** 换手机提示的长条 / 角卡此刻还在屏幕上（含淡出中）。 */
@@ -301,6 +316,35 @@ final class PlayerOverlays {
         return level != lastLevel || session != lastSession || now - lastAt >= STATS_REFRESH_MS;
     }
 
+    /**
+     * 详细统计面板开着时，过渡页居中内容块向下避让（dev-verify-3 问题 8，T35）：
+     * 在「详细统计底边 + 间距」与「底部按键说明顶边 − 间距」之间重新垂直居中；
+     * 本来就不遮挡则返回 0，且不会压到底部按键说明。
+     */
+    static int transitionAvoidOffset(int stageH, int colH, int statsBottom, int bottomLineTop, int gap) {
+        if (statsBottom <= 0 || colH <= 0) return 0;
+        int centeredTop = (stageH - colH) / 2;
+        int minTop = statsBottom + gap;
+        if (centeredTop >= minTop) return 0;
+        int maxBottom = bottomLineTop - gap;
+        int avail = maxBottom - minTop;
+        int targetTop = avail >= colH ? minTop + (avail - colH) / 2 : Math.max(minTop, maxBottom - colH);
+        return Math.max(0, targetTop - centeredTop);
+    }
+
+    private void updateTransitionAvoidance() {
+        int dy = 0;
+        if (statsLevel == PlayerModel.StatsLevel.DETAIL && statsDetail.getVisibility() != View.GONE
+                && transition.getVisibility() == View.VISIBLE) {
+            int statsBottom = Space.SAFE_Y + statsDetail.getMeasuredHeight();
+            int bottomH = trBottom.getMeasuredHeight() > 0 ? trBottom.getMeasuredHeight() : Space.KEYCAP_H;
+            int bottomLineTop = TvTokens.STAGE_H - Space.OVERLAY_BOTTOM - bottomH;
+            dy = transitionAvoidOffset(TvTokens.STAGE_H, trCol.getMeasuredHeight(), statsBottom, bottomLineTop,
+                    Space.OVERLAY_GAP);
+        }
+        if (trCol.getTranslationY() != dy) trCol.setTranslationY(dy);
+    }
+
     /** 数字段换成窄体（只换给定的那一段，名字里的数字不动）。 */
     static CharSequence numTail(String text, String tail, int numSizePx) {
         int i = tail == null || tail.isEmpty() ? -1 : text.lastIndexOf(tail);
@@ -327,13 +371,16 @@ final class PlayerOverlays {
         private View chip;
         private View phint;
         private boolean detailOpen;
+        private Runnable onLayoutDone;
 
         OverlayLayer(Context c) {
             super(c);
+            setClipChildren(false);
+            setClipToPadding(false);
         }
 
         void set(StripView strip, StripView note, StripView restoring, View fill, View statsBrief,
-                 View statsDetail, View prompt, View chip, View phint) {
+                 View statsDetail, View prompt, View chip, View phint, Runnable onLayoutDone) {
             this.strip = strip;
             this.note = note;
             this.restoring = restoring;
@@ -343,9 +390,10 @@ final class PlayerOverlays {
             this.prompt = prompt;
             this.chip = chip;
             this.phint = phint;
+            this.onLayoutDone = onLayoutDone;
             for (View v : new View[] {statsDetail, statsBrief, fill, strip, note, restoring, prompt, chip, phint}) {
                 v.setVisibility(GONE);
-                addView(v);
+                addView(v, new ViewGroup.LayoutParams(WRAP, WRAP));
             }
         }
 
@@ -405,6 +453,7 @@ final class PlayerOverlays {
                             chipTop + chip.getMeasuredHeight() + Space.PHINT_BELOW_CHIP);
                 }
             }
+            if (onLayoutDone != null) onLayoutDone.run();
         }
 
         private static void place(View v, int x, int y) {
@@ -445,7 +494,7 @@ final class PlayerOverlays {
             addView(icon, ip);
             LinearLayout col = TvViews.column(c);
             title = TvViews.line(c, Size.STRIP_TITLE, Fonts.BOLD, Colors.TEXT1, TvTokens.Spacing.STRIP_TITLE);
-            col.addView(title);
+            col.addView(title, TvViews.lpWrap());
             sub = TvViews.line(c, Size.STRIP_SUB, Fonts.REGULAR, Colors.SUB, 0f);
             TvViews.tabular(sub);
             col.addView(sub, TvViews.margins(0, 4, 0, 0));
@@ -457,7 +506,7 @@ final class PlayerOverlays {
             seg.setBackground(TvViews.round(0, Space.SEG_RADIUS, Space.SEG_STROKE, Colors.SEG_LINE));
             segLow = segItem(c, TvText.TV_SEG_LOW);
             segQuality = segItem(c, TvText.TV_SEG_QUALITY);
-            seg.addView(segLow);
+            seg.addView(segLow, TvViews.lpWrap());
             seg.addView(segQuality, TvViews.margins(Space.SEG_PAD, 0, 0, 0));
             addView(seg, TvViews.margins(Space.STRIP_GAP, 0, 0, 0));
             setVisibility(GONE);
@@ -596,16 +645,20 @@ final class PlayerOverlays {
             setPadding(Space.FILL_PAD_H, Space.FILL_PAD_TOP, Space.FILL_PAD_H, Space.FILL_PAD_BOTTOM);
             setBackground(TvViews.round(Colors.PANEL_BG86, Space.FILL_RADIUS, Space.RING, Colors.OVERLAY_RING));
             setClipChildren(false);
+            setClipToPadding(false);
             LinearLayout head = TvViews.row(c);
             TextView t = TvViews.text(c, Size.PANEL_HEAD, Fonts.BOLD, Colors.TEXT1, TvTokens.Spacing.PANEL_HEAD);
             t.setText(TvText.TV_FILL_HEAD);
             head.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
             switchHint = TvViews.keyLine(c, TvText.TV_FILL_SWITCH, Size.KEYS, Colors.TEXT2);
-            head.addView(switchHint);
-            addView(head, TvViews.margins(0, 0, 0, 14));
+            head.addView(switchHint, TvViews.lpWrap());
+            LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(MATCH, WRAP);
+            hp.bottomMargin = 14;
+            addView(head, hp);
 
             options = TvViews.row(c);
             options.setClipChildren(false);
+            options.setClipToPadding(false);
             for (int i = 0; i < 3; i++) {
                 String fit = PlayerModel.FIT_ORDER[i];
                 LinearLayout o = TvViews.column(c);
@@ -616,7 +669,7 @@ final class PlayerOverlays {
                 o.addView(ill, TvViews.margins(0, 0, 0, 10));
                 TextView name = TvViews.text(c, Size.FILL_OPT, Fonts.BOLD, Colors.BODY);
                 name.setText(TvText.fitName(fit));
-                o.addView(name);
+                o.addView(name, TvViews.lpWrap());
                 TextView sub = TvViews.text(c, Size.FILL_OPT_SUB, Fonts.REGULAR, Colors.TEXT2);
                 sub.setText(TvText.fitSub(fit));
                 o.addView(sub, TvViews.margins(0, 4, 0, 0));
@@ -627,14 +680,14 @@ final class PlayerOverlays {
                 opts[i] = o;
                 optNames[i] = name;
             }
-            addView(options);
+            addView(options, new LinearLayout.LayoutParams(MATCH, WRAP));
 
             current = TvViews.row(c);
             current.setPadding(18, 12, 18, 12);
             currentFrame = new TvViews.OptionFrame();
             current.setBackground(currentFrame);
             currentIll = new TvViews.FitIllustration(c, Space.FIT_ILL_SCALE_SMALL);
-            current.addView(currentIll);
+            current.addView(currentIll, TvViews.lpWrap());
             currentName = TvViews.text(c, Size.FILL_OPT, Fonts.BOLD, Colors.AMBER);
             current.addView(currentName, TvViews.margins(20, 0, 0, 0));
             addView(current, TvViews.lpWrap());
@@ -708,10 +761,12 @@ final class PlayerOverlays {
             LinearLayout head = TvViews.row(c);
             TextView t = TvViews.text(c, Size.STATS_TITLE, Fonts.BOLD, Colors.TEXT1, TvTokens.Spacing.STATS_TITLE);
             t.setText(detail ? TvText.TV_STATS_DEV_TITLE : TvText.TV_STATS_TITLE);
-            head.addView(t, detail ? new LinearLayout.LayoutParams(0, WRAP, 1f) : TvViews.lpWrap());
+            head.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
             head.addView(TvViews.keyLine(c, detail ? TvText.TV_STATS_DEV_MORE : TvText.TV_STATS_MORE,
                     detail ? Size.STATS_DEV : Size.KEYS, Colors.TEXT2), TvViews.margins(40, 0, 0, 0));
-            addView(head, TvViews.margins(0, 0, 0, 18));
+            LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(MATCH, WRAP);
+            hp.bottomMargin = 18;
+            addView(head, hp);
             if (detail) {
                 LinearLayout grid = TvViews.row(c);
                 grid.setGravity(Gravity.TOP);
@@ -732,7 +787,9 @@ final class PlayerOverlays {
                             TvTokens.Spacing.STATS_GROUP);
                     gh.setText(groups[g][0]);
                     col.addView(gh, TvViews.margins(0, 0, 0, 10));
-                    for (int k = 1; k < groups[g].length; k++) col.addView(row(c, groups[g][k], g + ":"));
+                    for (int k = 1; k < groups[g].length; k++) {
+                        col.addView(row(c, groups[g][k], g + ":"), TvViews.margins(0, 0, 0, 4));
+                    }
                     LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                             Space.STATS_DEV_LABEL_W + Space.STATS_LABEL_GAP + Space.STATS_DEV_VALUE_W, WRAP);
                     if (g > 0) p.leftMargin = Space.STATS_COL_GAP;
@@ -744,7 +801,7 @@ final class PlayerOverlays {
                 cols = null;
                 String[] keys = {TvText.TV_STATS_K_SOURCE, TvText.TV_STATS_K_MODE, TvText.TV_STATS_K_PICTURE,
                         TvText.TV_STATS_K_LATENCY, TvText.TV_STATS_K_NET, TvText.TV_STATS_K_DROP};
-                for (String k : keys) addView(row(c, k, ""));
+                for (String k : keys) addView(row(c, k, ""), TvViews.margins(0, 0, 0, 8));
             }
             setVisibility(GONE);
         }
@@ -774,9 +831,6 @@ final class PlayerOverlays {
             vp.leftMargin = Space.STATS_LABEL_GAP;
             r.addView(v, vp);
             values.put(keyPrefix + label, v);
-            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(WRAP, WRAP);
-            rp.bottomMargin = detail ? 4 : 8;
-            r.setLayoutParams(rp);
             return r;
         }
 
@@ -895,7 +949,7 @@ final class PlayerOverlays {
             row.addView(box, TvViews.lp(Space.PROMPT_ICON_BOX, Space.PROMPT_ICON_BOX));
             LinearLayout texts = TvViews.column(c);
             title = TvViews.line(c, Size.PROMPT_TITLE, Fonts.BOLD, Colors.TEXT1, 0f);
-            texts.addView(title);
+            texts.addView(title, TvViews.lpWrap());
             sub = TvViews.line(c, Size.PROMPT_SUB, Fonts.REGULAR, Colors.SUB, 0f);
             TvViews.tabular(sub);
             texts.addView(sub, TvViews.margins(0, 10, 0, 0));
@@ -904,10 +958,11 @@ final class PlayerOverlays {
             tp.rightMargin = Space.PROMPT_GAP;
             row.addView(texts, tp);
             keyCol = TvViews.column(c);
-            keyCol.addView(TvViews.keyLine(c, TvText.K_OK + " " + TvText.TV_PROMPT_OK, Size.KEYS, Colors.TEXT1));
+            keyCol.addView(TvViews.keyLine(c, TvText.K_OK + " " + TvText.TV_PROMPT_OK, Size.KEYS, Colors.TEXT1),
+                    TvViews.lpWrap());
             keyCol.addView(TvViews.keyLine(c, TvText.K_BACK + " " + TvText.TV_PROMPT_BACK, Size.KEYS, Colors.TEXT1),
                     TvViews.margins(0, 14, 0, 0));
-            row.addView(keyCol);
+            row.addView(keyCol, TvViews.lpWrap());
             addView(row, new FrameLayout.LayoutParams(MATCH, WRAP));
             countdown = new View(c);
             countdown.setBackgroundColor(Colors.AMBER);
@@ -954,7 +1009,7 @@ final class PlayerOverlays {
             setBackground(TvViews.round(Colors.CHIP_BG, Space.CHIP_RADIUS, Space.PROMPT_RING, Colors.PROMPT_RING));
             title = TvViews.line(c, Size.CHIP_TITLE, Fonts.BOLD, Colors.TEXT1, 0f);
             TvViews.tabular(title);
-            addView(title);
+            addView(title, TvViews.lpWrap());
             keys = TvViews.row(c);
             addView(keys, TvViews.margins(0, 12, 0, 0));
             keyPaint = TvViews.text(c, Size.KEYS, Fonts.REGULAR, Colors.BODY).getPaint();
@@ -979,7 +1034,7 @@ final class PlayerOverlays {
             if (!ok.equals(keys.getTag())) {
                 keys.setTag(ok);
                 keys.removeAllViews();
-                keys.addView(TvViews.keyLine(getContext(), ok, Size.KEYS, Colors.BODY));
+                keys.addView(TvViews.keyLine(getContext(), ok, Size.KEYS, Colors.BODY), TvViews.lpWrap());
                 keys.addView(TvViews.keyLine(getContext(), TvText.K_BACK + " " + TvText.TV_CHIP_BACK, Size.KEYS,
                         Colors.BODY), TvViews.margins(26, 0, 0, 0));
             }

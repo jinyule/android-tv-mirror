@@ -83,7 +83,8 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         // 1920 × 1080 舞台：浮层按 px 排，非 1080p 屏整体缩放（IMPL-SPEC §1.2）；SurfaceView 不放进舞台
         overlays = new PlayerOverlays(this);
         TvViews.Stage stage = new TvViews.Stage(this);
-        stage.addView(overlays.content);
+        stage.addView(overlays.content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         root.addView(stage, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
