@@ -56,7 +56,7 @@ final class WaitingPage {
         Calendar today = Calendar.getInstance(tz, Locale.US);
         today.setTimeInMillis(nowWallMs);
         if (sameDay(end, today)) {
-            return String.format(Locale.US, "今天 %d:%02d", end.get(Calendar.HOUR_OF_DAY), end.get(Calendar.MINUTE));
+            return String.format(Locale.US, "今天 %02d:%02d", end.get(Calendar.HOUR_OF_DAY), end.get(Calendar.MINUTE));
         }
         Calendar yesterday = (Calendar) today.clone();
         yesterday.add(Calendar.DAY_OF_MONTH, -1);

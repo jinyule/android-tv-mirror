@@ -43,7 +43,12 @@ public class WaitingPageTest {
                 WaitingPage.lastLine("手机A", EndReason.Kind.TIMEOUT, at(2026, 12, 17, 23, 59), now, TZ));
         assertEquals("上次：手机A · 手机锁屏或停止了屏幕共享 · 12 月 16 日",
                 WaitingPage.lastLine("手机A", EndReason.Kind.PEER_PROJECTION_STOPPED, at(2026, 12, 16, 8, 5), now, TZ));
-        assertEquals("今天 9:05", WaitingPage.whenText(at(2027, 1, 1, 9, 5), at(2027, 1, 1, 10, 0), TZ));
+        assertEquals("dev-verify-3 附记 1：今天时间统一用 HH:mm",
+                "今天 09:05", WaitingPage.whenText(at(2027, 1, 1, 9, 5), at(2027, 1, 1, 10, 0), TZ));
+        assertEquals("凌晨 1 点补零",
+                "今天 01:22", WaitingPage.whenText(at(2026, 12, 19, 1, 22), at(2026, 12, 19, 1, 30), TZ));
+        assertEquals("零点补零",
+                "今天 00:05", WaitingPage.whenText(at(2026, 12, 19, 0, 5), at(2026, 12, 19, 0, 10), TZ));
         assertEquals("跨年的昨天", "昨天", WaitingPage.whenText(at(2026, 12, 31, 20, 0), at(2027, 1, 1, 10, 0), TZ));
         assertEquals("2025 年 3 月 2 日", WaitingPage.whenText(at(2025, 3, 2, 10, 0), now, TZ));
     }

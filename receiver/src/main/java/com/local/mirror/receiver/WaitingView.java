@@ -117,7 +117,7 @@ final class WaitingView {
         clock = TvViews.text(c, Size.CLOCK, Fonts.NUM, Colors.TEXT1, Spacing.CLOCK);
         TvViews.lineHeight(clock, TvTokens.LineHeight.CLOCK);
         TvViews.tabular(clock);
-        cb.addView(clock);
+        cb.addView(clock, TvViews.lpWrap());
         date = TvViews.text(c, Size.DATE, Fonts.REGULAR, Colors.TEXT2, Spacing.DATE);
         TvViews.tabular(date);
         cb.addView(date, TvViews.margins(0, 6, 0, 0));
@@ -131,7 +131,7 @@ final class WaitingView {
         eb.addView(eyebrowDot, TvViews.lp(Space.DOT, Space.DOT));
         eyebrow = TvViews.text(c, Size.EYEBROW, Fonts.BOLD, Colors.AMBER, Spacing.EYEBROW);
         eb.addView(eyebrow, TvViews.margins(14, 0, 0, 0));
-        title.addView(eb);
+        title.addView(eb, TvViews.lpWrap());
         tvName = TvViews.text(c, Size.TV_NAME, Fonts.BOLD, Colors.TEXT1, Spacing.TV_NAME);
         tvName.setMaxWidth(Space.TV_NAME_MAX_W);
         title.addView(tvName, TvViews.margins(0, 18, 0, 0));
@@ -140,20 +140,20 @@ final class WaitingView {
 
         steps = TvViews.row(c);
         steps.setGravity(Gravity.TOP);
-        steps.addView(step(c, "01", TvText.TV_WAIT_STEP1, TvText.TV_WAIT_STEP1_SUB, null));
+        steps.addView(step(c, "01", TvText.TV_WAIT_STEP1, TvText.TV_WAIT_STEP1_SUB, null), TvViews.lpWrap());
         step2 = TvViews.text(c, Size.STEP, Fonts.REGULAR, Colors.TEXT1);
         steps.addView(step(c, "02", null, TvText.TV_WAIT_STEP2_SUB, step2), TvViews.margins(Space.STEP_GAP, 0, 0, 0));
         steps.addView(step(c, "03", TvText.TV_WAIT_STEP3, TvText.TV_WAIT_STEP3_SUB, null),
                 TvViews.margins(Space.STEP_GAP, 0, 0, 0));
         title.addView(steps, TvViews.margins(0, 40, 0, 0));
         screensaver = TvViews.row(c);
-        screensaver.addView(infoIcon(c));
+        screensaver.addView(infoIcon(c), TvViews.lp(Space.INFO_ICON, Space.INFO_ICON));
         screensaver.addView(TvViews.keyLine(c, TvText.TV_WAIT_FIRST_SCREENSAVER, Size.LAST, Colors.TEXT2),
                 TvViews.margins(14, 0, 0, 0));
         title.addView(screensaver, TvViews.margins(0, 22, 0, 0));
 
         last = TvViews.row(c);
-        last.addView(infoIcon(c));
+        last.addView(infoIcon(c), TvViews.lp(Space.INFO_ICON, Space.INFO_ICON));
         lastText = TvViews.text(c, Size.LAST, Fonts.REGULAR, Colors.TEXT2);
         TvViews.tabular(lastText);
         last.addView(lastText, TvViews.margins(14, 0, 0, 0));
@@ -189,7 +189,7 @@ final class WaitingView {
         foot.addView(divider, new FrameLayout.LayoutParams(MATCH, 1, Gravity.TOP));
         LinearLayout ipb = TvViews.column(c);
         ipLabel = TvViews.text(c, Size.LABEL, Fonts.REGULAR, Colors.TEXT2, Spacing.LABEL);
-        ipb.addView(ipLabel);
+        ipb.addView(ipLabel, TvViews.lpWrap());
         ip = TvViews.text(c, Size.IP, Fonts.NUM, Colors.AMBER, Spacing.IP);
         TvViews.lineHeight(ip, TvTokens.LineHeight.IP);
         TvViews.tabular(ip);
@@ -225,7 +225,6 @@ final class WaitingView {
     private View infoIcon(Context c) {
         ImageView i = new ImageView(c);
         i.setImageDrawable(TvViews.icon(c, R.drawable.ic_tv_info, Space.INFO_ICON, Colors.TEXT2));
-        i.setLayoutParams(TvViews.lp(Space.INFO_ICON, Space.INFO_ICON));
         return i;
     }
 
@@ -235,15 +234,15 @@ final class WaitingView {
         TextView n = TvViews.text(c, Size.STEP_NUM, Fonts.NUM, Colors.AMBER);
         TvViews.lineHeight(n, 1.0f);
         n.setText(num);
-        r.addView(n);
+        r.addView(n, TvViews.lpWrap());
         LinearLayout col = TvViews.column(c);
         TextView t = textView != null ? textView : TvViews.text(c, Size.STEP, Fonts.REGULAR, Colors.TEXT1);
         TvViews.lineHeight(t, TvTokens.LineHeight.STEP);
         if (text != null) t.setText(text);
-        col.addView(t);
+        col.addView(t, TvViews.lpWrap());
         TextView s = TvViews.text(c, Size.STEP_SUB, Fonts.REGULAR, Colors.TEXT2);
         s.setText(sub);
-        col.addView(s);
+        col.addView(s, TvViews.lpWrap());
         LinearLayout.LayoutParams p = TvViews.lpWrap();
         p.leftMargin = 18;
         r.addView(col, p);
@@ -276,7 +275,8 @@ final class WaitingView {
             for (int k = 0; k < 2; k++) {
                 LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(capW[k], Space.KEYCAP_H);
                 if (k > 0) cp.leftMargin = 18 + 22;
-                row.addView(caps[r][k], cp);
+                // 同列等宽拉宽时包进 wideKeycap，使无字图标键帽（[◀▶]/[▲]）居中（dev-verify-3 问题 7）
+                row.addView(TvViews.wrapWideKeycap(c, caps[r][k], capW[k]), cp);
                 LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(textW[k], WRAP);
                 tp.leftMargin = 18;
                 row.addView(texts[r][k], tp);
@@ -344,11 +344,11 @@ final class WaitingView {
             LinearLayout col = TvViews.column(c);
             TextView a = TvViews.text(c, Size.MENU_ROW, Fonts.REGULAR, Colors.TEXT1);
             a.setText(rows[i][1]);
-            col.addView(a);
+            col.addView(a, TvViews.lpWrap());
             if (rows[i][2] != null) {
                 TextView b = TvViews.text(c, Size.MENU_SUB, Fonts.REGULAR, Colors.TEXT2);
                 b.setText(rows[i][2]);
-                col.addView(b);
+                col.addView(b, TvViews.lpWrap());
             }
             r.addView(col, new LinearLayout.LayoutParams(0, WRAP, 1f));
             ((LinearLayout.LayoutParams) col.getLayoutParams()).leftMargin = Space.MENU_COL_GAP;
@@ -356,7 +356,7 @@ final class WaitingView {
         }
         View spacer = new View(c);
         p.addView(spacer, new LinearLayout.LayoutParams(MATCH, 0, 1f));
-        p.addView(TvViews.keyLine(c, TvText.TV_MENU_CLOSE, Size.KEYS, Colors.TEXT2));
+        p.addView(TvViews.keyLine(c, TvText.TV_MENU_CLOSE, Size.KEYS, Colors.TEXT2), TvViews.lpWrap());
         p.setVisibility(View.GONE);
         return p;
     }
@@ -493,7 +493,7 @@ final class WaitingView {
         }
         // 检视 TV-M4：监听失败时确认 = 重试，底栏改说「按 菜单 看全部」
         TvViews.setKeyLine(keysHead, failed ? TvText.TV_KEYS_HEAD_MENU : TvText.TV_KEYS_HEAD, Size.KEYS,
-                Colors.TEXT2);
+                Colors.TEXT2, Spacing.LABEL);
     }
 
     /** 电视名：先 96 px，放不下 1728 降到 72 px，还放不下末尾省略（§11.1）。 */

@@ -6,6 +6,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.view.KeyEvent;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
 
 import java.util.Calendar;
 import java.util.Locale;
@@ -38,7 +40,8 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         view = new WaitingView(this);
         TvViews.Stage stage = new TvViews.Stage(this);
         stage.setBackgroundColor(TvTokens.Colors.PAGE_BG);
-        stage.addView(view.content);
+        stage.addView(view.content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(stage);
     }
 

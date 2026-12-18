@@ -208,9 +208,13 @@ final class TvViews {
         return t;
     }
 
-    /** 固定宽度的键帽（说明面板 T06 的键帽列）：描边框铺满宽度，图标和字作为一组居中。 */
+    /** 固定宽度的键帽（说明面板 T06 与等待页底栏图例）：描边框铺满宽度，图标和字作为一组居中。 */
     static FrameLayout wideKeycap(Context c, String key, int widthPx) {
-        TextView k = keycap(c, key);
+        return wrapWideKeycap(c, keycap(c, key), widthPx);
+    }
+
+    /** 把已建好的键帽文字视图包进固定宽描边框，使无字图标键帽被拉宽时图标仍居中（dev-verify-3 问题 7）。 */
+    static FrameLayout wrapWideKeycap(Context c, TextView k, int widthPx) {
         k.setBackground(null);
         FrameLayout f = new FrameLayout(c);
         f.setBackground(round(0, Space.KEYCAP_RADIUS, Space.KEYCAP_STROKE, Colors.KEYCAP_LINE));
