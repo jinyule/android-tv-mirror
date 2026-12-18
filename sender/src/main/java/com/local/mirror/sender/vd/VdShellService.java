@@ -1,6 +1,7 @@
 package com.local.mirror.sender.vd;
 
 import android.content.Context;
+import android.os.Binder;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
@@ -186,10 +187,14 @@ public final class VdShellService extends IVdService.Stub {
                 throw toRemote(VdError.AUDIO_PIPE_BROKEN, e);
             }
             ShellAudio a = new ShellAudio(env.context, uid, own, this::onAudioStopped);
+            // AudioPolicy 在本进程检查 Binder 调用者权限，采音应以 UserService 的 shell 身份执行。
+            long identity = Binder.clearCallingIdentity();
             try {
                 a.start();
             } catch (VdError.VdException e) {
                 throw toRemote(e);
+            } finally {
+                Binder.restoreCallingIdentity(identity);
             }
             audio = a;
             audioUid = uid;
