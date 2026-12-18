@@ -108,6 +108,71 @@ enum ConnectFailure {
                 waitedMs / 1000, RetryPolicy.RECONNECT_BUDGET_MS / 1000, host, port);
     }
 
+    /** 结构化结束原因 → 给用户看的一句话（A25–A27、A31 结果卡 / 结果通知共用）。 */
+    static String endText(EndReason r) {
+        if (r == null) return "";
+        String tv = r.target == null ? "电视" : "「" + r.target.name + "」";
+        switch (r.kind) {
+            case LOCAL_STOP:
+                return "已停止投屏";
+            case TV_ENDED:
+                return tvEndedText(r.code, tv);
+            case REPLACED:
+                return "已被另一台手机接管投屏";
+            case DENIED:
+                if (EndReason.DENY_SCOPE_IDLE.equals(r.denyScope)) {
+                    return "电视那边离开了投屏，这次没有接入；需要时再点开始";
+                }
+                return "电视拒绝了这次投屏";
+            case REJECTED:
+                return rejectedText(r.code);
+            case FIRST_TIMEOUT:
+                return giveUpReason(true, r.failure == null ? UNREACHABLE : r.failure);
+            case RECONNECT_FAILED:
+                return giveUpReason(false, r.failure == null ? UNREACHABLE : r.failure);
+            case PROJECTION_STOPPED:
+                // C1 真机确认：锁屏会立即停止投屏
+                return "手机锁屏或停止了屏幕共享，系统结束了这次投屏（重新投屏要再次授权）";
+            case ENCODER_ERROR:
+                return "手机编码出错，投屏已停止";
+            case SWITCH_FAILED_OLD_LOST: {
+                String y = r.other == null ? "新的电视" : "「" + r.other.name + "」";
+                return "和" + tv + "的连接断了，" + y + "也没有接上";
+            }
+            case NO_CAPTURE_GRANT:
+                return "没有获得屏幕采集授权";
+            case SERVICE_DESTROYED:
+                return "投屏服务被系统结束";
+            default:
+                return "投屏已结束";
+        }
+    }
+
+    private static String tvEndedText(String code, String tv) {
+        if (code == null || code.isEmpty() || Protocol.BYE_USER.equals(code)) return tv + "上结束了投屏";
+        if (Protocol.BYE_TV_EXIT.equals(code)) return tv + "离开了投屏画面（按了主页键等）";
+        return "电视端结束投屏（" + code + "）";
+    }
+
+    /** A26：被拒后的倒数行，倒数结束或 idle 时返回 null。 */
+    static String denyCountdownLine(EndReason r, long nowMs) {
+        long left = r == null ? 0 : r.denyLeftSec(nowMs);
+        if (left <= 0) return null;
+        return "约 " + left + " 秒内再请求还会被拒；对方停止投屏后可以直接连";
+    }
+
+    /** A20：候选电视终止性拒绝（denied 等）时的轻提示。 */
+    static String switchRejectedText(Target to, EndReason r, Target current) {
+        String line = (r.kind == EndReason.Kind.DENIED && EndReason.DENY_SCOPE_IDLE.equals(r.denyScope))
+                ? to.name + " 那边离开了投屏，没有接入" : to.name + " 拒绝了";
+        return line + "，仍在投 " + current.name;
+    }
+
+    /** A20：候选电视等满预算仍没接上时的轻提示。 */
+    static String switchGiveUpText(Target to, ConnectFailure last, Target current) {
+        return "连不上 " + to.name + "（" + (last == null ? UNREACHABLE : last).hint() + "），仍在投 " + current.name;
+    }
+
     /** 预算用完、结束投屏时的原因。 */
     static String giveUpReason(boolean firstConnection, ConnectFailure last) {
         String head = firstConnection

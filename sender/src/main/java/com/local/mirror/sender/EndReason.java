@@ -1,0 +1,128 @@
+package com.local.mirror.sender;
+
+import com.local.mirror.proto.Protocol;
+
+/**
+ * 会话结束的结构化原因（BEHAVIOR-SPEC §4）。界面文字由 {@link ConnectFailure#endText} 统一生成，
+ * 首页结果卡（A25–A27）、结果通知（A31）都从这里派生。不可变。
+ */
+final class EndReason {
+    enum Kind {
+        /** 本机用户停止（界面按钮、通知「停止」、开始了新的投屏）。A25：只弹轻提示，不留结果卡 / 结果通知。 */
+        LOCAL_STOP,
+        /** 电视端结束：BYE user / tv_exit / 其他未知取值（code 是原始 reason）。 */
+        TV_ENDED,
+        /** 电视端 BYE replaced：被另一台手机接管。 */
+        REPLACED,
+        /** HELLO_ACK denied（A26：retryAfterMs、denyScope）。 */
+        DENIED,
+        /** 其他终止性拒绝（协议版本不一致、未知拒绝原因；code 是原始 reason）。 */
+        REJECTED,
+        /** 首次连接等满预算（120 秒）仍没连上（failure 是最后一次的分类）。 */
+        FIRST_TIMEOUT,
+        /** 断线后重连预算（30 秒）用完。 */
+        RECONNECT_FAILED,
+        /** 系统停止了屏幕采集（锁屏、通知栏里停止等，C1：锁屏会立即停止）。 */
+        PROJECTION_STOPPED,
+        /** 编码出错（A27：可用 720p 重试）。detail 是原始错误。 */
+        ENCODER_ERROR,
+        /** A20：切换中旧电视已断（重连预算用完），新电视也没接上。target = 旧电视，other = 新电视。 */
+        SWITCH_FAILED_OLD_LOST,
+        /** 没有拿到 MediaProjection（授权被拒或系统返回失败）。 */
+        NO_CAPTURE_GRANT,
+        /** 前台服务被系统销毁。 */
+        SERVICE_DESTROYED,
+    }
+
+    static final String DENY_SCOPE_BUSY = Protocol.DENY_SCOPE_BUSY;
+    static final String DENY_SCOPE_IDLE = Protocol.DENY_SCOPE_IDLE;
+    /** 老电视不带 retryAfterMs 时按 60 秒倒数（A26）。 */
+    static final long DEFAULT_RETRY_AFTER_MS = Protocol.LEGACY_DENY_RETRY_AFTER_MS;
+
+    final Kind kind;
+    /** 结束时投的那台电视（可能为 null：还没开始就失败）。 */
+    final Target target;
+    /** A20 切换失败时的新电视。 */
+    final Target other;
+    /** 原始 BYE / 拒绝 reason。 */
+    final String code;
+    /** 等待 / 重连超时时最后一次失败的分类。 */
+    final ConnectFailure failure;
+    /** DENIED：距离「再请求不会被直接拒绝」还有多少毫秒（收到时刻起算）。 */
+    final long retryAfterMs;
+    /** DENIED：busy / idle。 */
+    final String denyScope;
+    /** 结束时刻（单调时钟毫秒，倒数用）。 */
+    final long atMs;
+    /** 原始错误描述（只进日志 / 详细信息）。 */
+    final String detail;
+
+    private EndReason(Kind kind, Target target, Target other, String code, ConnectFailure failure, long retryAfterMs,
+                      String denyScope, long atMs, String detail) {
+        this.kind = kind;
+        this.target = target;
+        this.other = other;
+        this.code = code;
+        this.failure = failure;
+        this.retryAfterMs = retryAfterMs;
+        this.denyScope = denyScope;
+        this.atMs = atMs;
+        this.detail = detail;
+    }
+
+    static EndReason of(Kind kind, Target target, long atMs) {
+        return new EndReason(kind, target, null, null, null, 0, null, atMs, null);
+    }
+
+    static EndReason localStop(Target target, long atMs, String detail) {
+        return new EndReason(Kind.LOCAL_STOP, target, null, null, null, 0, null, atMs, detail);
+    }
+
+    static EndReason encoderError(Target target, long atMs, String detail) {
+        return new EndReason(Kind.ENCODER_ERROR, target, null, null, null, 0, null, atMs, detail);
+    }
+
+    static EndReason timeout(boolean firstConnection, Target target, ConnectFailure last, long atMs) {
+        return new EndReason(firstConnection ? Kind.FIRST_TIMEOUT : Kind.RECONNECT_FAILED, target, null, null, last, 0,
+                null, atMs, null);
+    }
+
+    /** 电视端 BYE：replaced → REPLACED，其他（user、tv_exit、空、未知取值）→ TV_ENDED。 */
+    static EndReason bye(String reason, Target target, long atMs) {
+        Kind k = Protocol.BYE_REPLACED.equals(reason) ? Kind.REPLACED : Kind.TV_ENDED;
+        return new EndReason(k, target, null, reason, null, 0, null, atMs, null);
+    }
+
+    /** 终止性拒绝：denied → DENIED（字段缺省按 busy + 60 秒，未知 scope 按 busy），其他 → REJECTED。 */
+    static EndReason rejected(Connection.RejectedException e, Target target, long atMs) {
+        if (Protocol.REASON_DENIED.equals(e.reason)) {
+            String scope = DENY_SCOPE_IDLE.equals(e.denyScope) ? DENY_SCOPE_IDLE : DENY_SCOPE_BUSY;
+            long after = e.retryAfterMs >= 0 ? Math.min(e.retryAfterMs, DEFAULT_RETRY_AFTER_MS) : DEFAULT_RETRY_AFTER_MS;
+            if (DENY_SCOPE_IDLE.equals(scope)) after = 0;
+            return new EndReason(Kind.DENIED, target, null, e.reason, null, after, scope, atMs, null);
+        }
+        return new EndReason(Kind.REJECTED, target, null, e.reason, null, 0, null, atMs, null);
+    }
+
+    static EndReason switchFailedOldLost(Target oldTv, Target newTv, ConnectFailure last, long atMs) {
+        return new EndReason(Kind.SWITCH_FAILED_OLD_LOST, oldTv, newTv, null, last, 0, null, atMs, null);
+    }
+
+    /** A25 / A31：是不是本机用户自己停的（只弹轻提示，不留结果卡、不发结果通知）。 */
+    boolean byLocalUser() {
+        return kind == Kind.LOCAL_STOP;
+    }
+
+    /** A26：被拒后还剩多少秒（向上取整），0 表示倒数已结束或不倒数（idle）。 */
+    long denyLeftSec(long nowMs) {
+        if (kind != Kind.DENIED || DENY_SCOPE_IDLE.equals(denyScope)) return 0;
+        long left = retryAfterMs - Math.max(0, nowMs - atMs);
+        return left <= 0 ? 0 : (left + 999) / 1000;
+    }
+
+    @Override
+    public String toString() {
+        return kind + (code != null ? "(" + code + ")" : "") + (failure != null ? "[" + failure + "]" : "")
+                + (target != null ? " @" + target : "");
+    }
+}

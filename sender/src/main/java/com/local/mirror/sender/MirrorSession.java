@@ -1,214 +1,445 @@
 package com.local.mirror.sender;
 
-import android.content.Context;
-import android.media.projection.MediaProjection;
-import android.os.Build;
-import android.os.Handler;
-import android.os.HandlerThread;
-import android.os.SystemClock;
-import android.provider.Settings;
-
 import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Protocol;
+import com.local.mirror.proto.ProtocolFields;
 
 import java.io.IOException;
 import java.net.Socket;
 import java.util.Locale;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
- * 一次投屏会话：持有 MediaProjection、视频/音频管线和当前连接，负责连接等待和断线重连（见 {@link RetryPolicy}）。
- * 连接的建立、切换、关闭都在"镜投-控制"线程上串行执行。等待期间不启动编码器和声音采集（连上才启动）。
+ * 一次投屏会话：持有采集（视频 / 声音）和当前连接，负责连接等待、断线重连（{@link RetryPolicy}）和投屏中切换电视（A20）。
+ *
+ * <p>线程：
+ * <ul>
+ *   <li>「镜投-控制」：连接的建立、提交、关闭和所有状态变化都在这里串行执行（当前电视的连接尝试也在这里同步握手）。</li>
+ *   <li>「镜投-切换」：A20 候选电视的连接尝试（同步握手最长约 8 秒，不能卡住控制线程）。握手成功后 post 回控制线程提交。</li>
+ * </ul>
+ *
+ * <p>Android 依赖都经 {@link Env}（实现见 {@link MirrorSessionAndroid}），单测用假实现在 JVM 上跑双假接收端。
+ * 状态只通过 {@link #status()} 快照对外，变化时回调 {@link Callback#onStateChanged}。
  */
 final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorListener {
     private static final String TAG = "镜投.会话";
 
     interface Callback {
-        void onSessionEnded(MirrorSession s, String reason);
+        /** 状态有变化（任意线程调用，实现要自己切线程、可合并）。 */
+        void onStateChanged(MirrorSession s);
+
+        /** 会话结束（控制线程上调用一次）。 */
+        void onSessionEnded(MirrorSession s, EndReason reason);
     }
 
-    enum State { CONNECTING, CONNECTED, RECONNECTING, STOPPED }
+    /** 会话用到的外部环境。 */
+    interface Env {
+        /** 单调时钟毫秒。 */
+        long nowMs();
 
-    private final Context context;
-    private final MediaProjection projection;
-    final String host;
-    final int port;
-    private final Callback callback;
-    private final HandlerThread ctlThread = new HandlerThread("镜投-控制");
-    private final Handler ctl;
+        /** 墙钟毫秒（通知计时）。 */
+        long wallMs();
 
-    private volatile String mode;
-    private volatile State state = State.CONNECTING;
-    private volatile String detail = "";
-    private volatile Connection current;
-    private volatile VideoPipeline video;
-    /** 当前连接的电视端能力（HELLO_ACK，收到 CAPS 后替换），只在控制线程访问。 */
-    private KeyValues caps = new KeyValues();
-    private volatile boolean autoCrop = true;
-    /** 画面填充方式（Protocol.FIT_*），持久化在 DeviceHistory。 */
-    private volatile String fit;
-    /** 用户选的清晰度：1080（默认）或 720。 */
-    private volatile int resolution = 1080;
-    /** 声音采集：start() 时创建，第一次连上才启动，结束时释放。只在控制线程上改。 */
-    private volatile AudioSlot audio = new AudioSlot(null);
-    /** 连接等待/重连的时间预算，start() 时创建。 */
-    private volatile RetryPolicy retry;
-    /** 正在连接/握手的 Socket：用户点"停止"时关掉它，立即打断等待。 */
-    private volatile Socket pendingSocket;
-    private volatile boolean stopped;
-    private volatile String endReason;
+        /** HELLO 的基础字段：proto、name、model、sdk、id。 */
+        KeyValues helloBase();
 
-    private final MediaProjection.Callback projectionCallback = new MediaProjection.Callback() {
-        @Override
-        public void onStop() {
-            Log.i(TAG, "MediaProjection 被系统停止");
-            stop("屏幕采集已被系统停止", "projection_stopped");
+        VideoSource createVideo(int initialBitrate, VideoPipeline.ErrorListener errors);
+
+        /** 新建声音采集对象；没有权限或失败返回 null。 */
+        AudioSlot.Capture createAudio();
+
+        boolean hasAudioPermission();
+
+        void saveFit(String fit);
+
+        /** 写入「最近使用」（放到最前）。 */
+        void remember(Target t);
+
+        /** 用电视回的名字更新历史里这一条的名字（不改顺序，A22 / D14）。 */
+        void rename(Target t);
+
+        /** 注销 MediaProjection 回调并停止投屏（会话结束时调用一次）。 */
+        void releaseProjection();
+    }
+
+    /** 轻提示（A20 切换结果、A28 c 声音），seq 递增，界面看到新的 seq 才显示。 */
+    static final class Notice {
+        final int seq;
+        final String text;
+
+        Notice(int seq, String text) {
+            this.seq = seq;
+            this.text = text;
         }
+    }
 
-        @Override
-        public void onCapturedContentResize(int width, int height) {
-            VideoPipeline v = video;
-            if (v != null) v.onCapturedContentResize(width, height);
+    /** A20 的一次切换（候选电视）。 */
+    private static final class Switch {
+        final int gen;
+        final Target to;
+        final RetryPolicy retry;
+        /** 候选正在握手的 Socket（取消 / 停止时在调用线程上直接关）。 */
+        volatile Socket socket;
+        /** 已握手成功、等提交的候选连接：只在控制线程上判断和清空（n1）。 */
+        Connection candidateConn;
+        volatile ConnectFailure lastFailure;
+        volatile boolean cancelled;
+        /** 旧电视没了（只剩候选，n3 / n4）。 */
+        volatile boolean oldGone;
+        /** 旧电视没了时，候选也失败的话会话按这个原因结束。 */
+        volatile EndReason oldGoneReason;
+
+        Switch(int gen, Target to, RetryPolicy retry) {
+            this.gen = gen;
+            this.to = to;
+            this.retry = retry;
         }
-    };
+    }
 
-    /** 拥塞控制的动作落到视频管线上。 */
-    private final CongestionController.Actions ccActions = new CongestionController.Actions() {
+    /** 每次连接尝试一份：拥塞控制对编码器的操作只在「所属连接 == current」时生效（A20.4 硬约束 1）。 */
+    private final class ConnActions implements CongestionController.Actions {
+        volatile Connection owner;
+
         @Override
         public void setVideoBitrate(int bps) {
-            VideoPipeline v = video;
-            if (v != null) v.setBitrate(bps);
+            Connection o = owner;
+            VideoSource v = video;
+            if (o != null && o == current && v != null) v.setBitrate(bps);
         }
 
         @Override
         public void requestKeyFrame() {
-            VideoPipeline v = video;
-            if (v != null) v.requestKeyFrame();
+            Connection o = owner;
+            VideoSource v = video;
+            if (o != null && o == current && v != null) v.requestKeyFrame();
         }
 
         @Override
         public void onEvent(String msg) {
-            Log.i(TAG, msg);
+            Connection o = owner;
+            Log.i(TAG, (o != null && o == current ? "" : "[非当前连接] ") + msg);
         }
-    };
+    }
 
-    MirrorSession(Context context, MediaProjection projection, String host, int port, String mode, int resolution,
-                  boolean autoCrop, Callback callback) {
-        this.context = context.getApplicationContext();
-        this.autoCrop = autoCrop;
-        this.resolution = resolution == 720 ? 720 : 1080;
-        this.fit = DeviceHistory.loadFit(context);
-        this.projection = projection;
-        this.host = host;
-        this.port = port;
+    private final Env env;
+    private final Callback callback;
+    private final ScheduledThreadPoolExecutor ctl = executor("镜投-控制");
+    private final ScheduledThreadPoolExecutor swExec = executor("镜投-切换");
+
+    /** 当前（旧）电视。 */
+    private volatile Target target;
+    private volatile String mode;
+    private volatile String fit;
+    private volatile int resolution;
+    private volatile boolean autoCrop;
+    private volatile Connection current;
+    private volatile VideoSource video;
+    /** 当前连接的电视端能力（HELLO_ACK，收到 CAPS 后替换），只在控制线程访问。 */
+    private KeyValues caps = new KeyValues();
+    /** A13：当前连接的电视管线（HELLO_ACK / CAPS 的 pipeline，老电视为 null）。只在控制线程访问。 */
+    private String pipeline;
+    /** A13：电视在这条连接中途改用了兼容播放（新连接清除）。 */
+    private volatile boolean compatPlayback;
+    private volatile AudioSlot audio = new AudioSlot(null);
+    /** A28 c：会话开始时因为没有权限而无声。 */
+    private volatile boolean silentForNoPermission;
+    /** A28 c：本次会话只试一次。 */
+    private volatile boolean audioRetryTried;
+    /** 当前电视的等待 / 重连预算。 */
+    private volatile RetryPolicy retry;
+    private volatile ConnectFailure lastFailure;
+    /** 当前电视正在连接 / 握手的 Socket：停止时、候选被接受时（n2）关掉它，立即打断等待。 */
+    private volatile Socket pendingSocket;
+    /** n2：候选已握手成功，当前电视正在进行的那次尝试作废（不记失败、不排重试）。 */
+    private volatile boolean xSuperseded;
+    /** 当前电视的连接尝试代次：提交切换 / 改目标后旧的尝试结果作废。只在控制线程访问。 */
+    private int linkGen;
+    private ScheduledFuture<?> connectFuture;
+    /** A20.1「X 还在首次连接时改投 Y」：连上后写入历史。 */
+    private volatile boolean rememberOnConnect;
+    private volatile Switch sw;
+    private volatile int switchGen;
+    private volatile boolean stopped;
+    private volatile boolean ended;
+    private volatile EndReason endReason;
+    private volatile long castingSinceWallMs;
+    private volatile Notice notice;
+    private int noticeSeq;
+    private boolean projectionReleased;
+
+    /** 单测钩子：候选握手成功、post 提交之前在「镜投-切换」线程上调用。 */
+    volatile Consumer<Connection> testBeforeCandidateAccepted;
+
+    MirrorSession(Env env, Target target, String mode, String fit, int resolution, boolean autoCrop, Callback callback) {
+        this.env = env;
+        this.target = target;
         this.mode = mode;
+        this.fit = DeviceHistory.normalizeFit(fit);
+        this.resolution = resolution == 720 ? 720 : 1080;
+        this.autoCrop = autoCrop;
         this.callback = callback;
-        ctlThread.start();
-        ctl = new Handler(ctlThread.getLooper());
+    }
+
+    private static ScheduledThreadPoolExecutor executor(String name) {
+        ScheduledThreadPoolExecutor e = new ScheduledThreadPoolExecutor(1, r -> {
+            Thread t = new Thread(r, name);
+            t.setDaemon(true);
+            return t;
+        });
+        e.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        e.setRemoveOnCancelPolicy(true);
+        return e;
     }
 
     void start() {
-        // Android 14+ 要求 createVirtualDisplay 之前先注册回调
-        projection.registerCallback(projectionCallback, ctl);
-        audio = new AudioSlot(AudioPipeline.create(context, projection));
-        retry = new RetryPolicy(SystemClock.elapsedRealtime());
-        ctl.post(this::connect);
+        AudioSlot.Capture cap = env.createAudio();
+        silentForNoPermission = cap == null && !env.hasAudioPermission();
+        audio = new AudioSlot(cap);
+        retry = new RetryPolicy(env.nowMs());
+        post(() -> connect(linkGen));
+        changed();
     }
 
-    /** 用户或系统主动停止：随时生效，正在进行的连接尝试会被立即打断。 */
-    void stop(String reason, String byeReason) {
+    // ---------------- 对外操作（任意线程） ----------------
+
+    /** 本机用户停止（界面 / 通知）。 */
+    void stopByUser(String detail) {
+        stop(EndReason.localStop(target, env.nowMs(), detail), Protocol.BYE_USER);
+    }
+
+    /** 系统停止了屏幕采集（MediaProjection.Callback.onStop）。 */
+    void onProjectionStopped() {
+        Log.i(TAG, "MediaProjection 被系统停止");
+        stop(EndReason.of(EndReason.Kind.PROJECTION_STOPPED, target, env.nowMs()), Protocol.BYE_PROJECTION_STOPPED);
+    }
+
+    /** 主动停止：随时生效，正在进行的连接尝试（含候选）会被立即打断。 */
+    void stop(EndReason reason, String byeReason) {
         if (stopped) return;
         stopped = true;
-        Socket ps = pendingSocket;
-        if (ps != null) {
-            try {
-                ps.close();
-            } catch (IOException ignored) {
-            }
+        closeQuietly(pendingSocket);
+        Switch s = sw;
+        if (s != null) {
+            s.cancelled = true;
+            closeQuietly(s.socket);
         }
-        ctl.post(() -> shutdown(reason, byeReason));
+        if (!post(() -> shutdown(reason, byeReason))) shutdown(reason, byeReason);
     }
 
-    /** 本端切换模式（界面操作）。 */
     void setMode(String newMode) {
-        ctl.post(() -> applyMode(newMode, true));
+        post(() -> applyMode(newMode, true));
+    }
+
+    void setFit(String f) {
+        post(() -> applyFit(f, true));
+    }
+
+    void setResolution(int res) {
+        post(() -> applyResolution(res == 720 ? 720 : 1080));
+    }
+
+    void setAutoCrop(boolean on) {
+        autoCrop = on;
+        VideoSource v = video;
+        if (v != null) v.setAutoCrop(on);
     }
 
     String mode() {
         return mode;
     }
 
-    /** 本端（界面）修改画面填充方式。 */
-    void setFit(String f) {
-        ctl.post(() -> applyFit(f, true));
-    }
-
     String fit() {
         return fit;
-    }
-
-    /** 界面上的"清晰度"（1080/720）：投屏中修改立即重建编码器。 */
-    void setResolution(int res) {
-        ctl.post(() -> applyResolution(res == 720 ? 720 : 1080));
     }
 
     int resolution() {
         return resolution;
     }
 
-    /** 界面开关"自动裁掉黑边"。 */
-    void setAutoCrop(boolean on) {
-        autoCrop = on;
-        VideoPipeline v = video;
-        if (v != null) v.setAutoCrop(on);
+    Target target() {
+        return target;
     }
 
-    State state() {
-        return state;
+    boolean audioRetryTried() {
+        return audioRetryTried;
     }
 
-    String endReason() {
-        return endReason;
+    Notice notice() {
+        return notice;
+    }
+
+    /**
+     * A20：切换到另一台电视。当前还在首次连接（电视上还没有画面）→ 放弃当前目标、改连 to；
+     * 已连接 / 重连中 → 先连新、接上再断旧。选中的就是当前电视 → 什么都不做。
+     */
+    void switchTo(Target to) {
+        if (stopped || to == null) return;
+        Switch old = sw;
+        if (old != null && !old.to.sameAddress(to)) {
+            // 改投 Z：在调用线程上直接关 Y 的握手（控制线程可能阻塞在 X 的 open 里，n2）
+            old.cancelled = true;
+            closeQuietly(old.socket);
+        }
+        RetryPolicy rp = retry;
+        if (current == null && rp != null && rp.firstConnection() && !to.sameAddress(target)) {
+            // X 还在首次连接：放弃 X 正在进行的握手（返回后按「已被取代」处理，不记失败、不排重试）
+            xSuperseded = true;
+            closeQuietly(pendingSocket);
+        }
+        post(() -> doSwitchTo(to));
+    }
+
+    /** A20：取消切换（只剩候选时 = 停止投屏，n4）。 */
+    void cancelSwitch() {
+        Switch s = sw;
+        if (s == null) return;
+        if (s.oldGone) {
+            // 只剩候选：取消 = 结束会话，原因用旧电视那边的
+            s.cancelled = true;
+            closeQuietly(s.socket);
+            stop(s.oldGoneReason, Protocol.BYE_USER);
+            return;
+        }
+        s.cancelled = true;
+        closeQuietly(s.socket);
+        post(() -> endSwitch(s, null, "已取消切换，仍在投 " + target.name));
+    }
+
+    /** A28 c：中途接上声音（会话开始时没有权限、本次没试过才会真的去试）。 */
+    void enableAudio() {
+        if (stopped || !silentForNoPermission || audioRetryTried) return;
+        post(this::doEnableAudio);
+    }
+
+    // ---------------- 状态 ----------------
+
+    SessionStatus.Phase phase() {
+        if (ended) return SessionStatus.Phase.STOPPED;
+        if (current != null) return SessionStatus.Phase.CONNECTED;
+        RetryPolicy rp = retry;
+        if (rp == null || rp.firstConnection()) return waitPhase(lastFailure);
+        return SessionStatus.Phase.RECONNECTING;
+    }
+
+    private static SessionStatus.Phase waitPhase(ConnectFailure f) {
+        if (f == ConnectFailure.NEED_CONFIRM) return SessionStatus.Phase.WAIT_CONFIRM;
+        if (f == ConnectFailure.BUSY) return SessionStatus.Phase.BUSY;
+        return SessionStatus.Phase.CONNECTING;
+    }
+
+    SessionStatus status() {
+        long now = env.nowMs();
+        SessionStatus.Phase p = phase();
+        RetryPolicy rp = retry;
+        long waited = rp == null ? 0 : rp.waitedMs(now);
+        long budget = rp == null ? RetryPolicy.FIRST_BUDGET_MS : rp.budgetMs();
+        SessionStatus.Switching sws = null;
+        Switch s = sw;
+        if (s != null && p != SessionStatus.Phase.STOPPED) {
+            SessionStatus.Old old = s.oldGone ? SessionStatus.Old.GONE
+                    : p == SessionStatus.Phase.CONNECTED ? SessionStatus.Old.CASTING : SessionStatus.Old.RECONNECTING;
+            sws = new SessionStatus.Switching(s.to, waitPhase(s.lastFailure), s.retry.waitedMs(now),
+                    s.retry.budgetMs(), s.lastFailure, old);
+        }
+        SessionStatus.Audio a = audio.available() ? SessionStatus.Audio.ON
+                : silentForNoPermission ? SessionStatus.Audio.NO_PERMISSION : SessionStatus.Audio.UNAVAILABLE;
+        return new SessionStatus(p, target, waited, budget, lastFailure, sws, mode, fit, resolution, a,
+                castingSinceWallMs, compatPlayback, endReason);
+    }
+
+    private void changed() {
+        try {
+            callback.onStateChanged(this);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "状态回调出错", e);
+        }
+    }
+
+    private void notice(String text) {
+        Log.i(TAG, "提示：" + text);
+        notice = new Notice(++noticeSeq, text);
+        changed();
     }
 
     // ---------------- 控制线程 ----------------
 
-    private KeyValues hello() {
-        String name = Settings.Global.getString(context.getContentResolver(), Settings.Global.DEVICE_NAME);
-        if (name == null || name.isEmpty()) name = Build.MODEL;
-        return new KeyValues().put("proto", Protocol.VERSION).put("name", name).put("model", Build.MODEL)
-                .put("sdk", Build.VERSION.SDK_INT).put("mode", mode).put("fit", fit)
-                // 持久随机标识：电视按它区分"同一台手机断线重连"和"换了一台手机"（后者要在电视上确认）
-                .put("id", DeviceHistory.deviceId(context));
+    private boolean post(Runnable r) {
+        try {
+            ctl.execute(guard(r));
+            return true;
+        } catch (RejectedExecutionException e) {
+            return false;
+        }
     }
 
-    private void connect() {
-        if (stopped) return;
+    private static Runnable guard(Runnable r) {
+        return () -> {
+            try {
+                r.run();
+            } catch (RuntimeException e) {
+                Log.e(TAG, "控制线程任务出错", e);
+            }
+        };
+    }
+
+    private void scheduleConnect(long delayMs) {
+        if (connectFuture != null) connectFuture.cancel(false);
+        final int gen = linkGen;
+        try {
+            connectFuture = ctl.schedule(guard(() -> connect(gen)), Math.max(0, delayMs), TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ignored) {
+        }
+    }
+
+    private KeyValues hello(String m, String f, RetryPolicy rp) {
+        long now = env.nowMs();
+        long waited = rp.waitedMs(now);
+        // 持久随机标识 id 在 helloBase 里：电视按它区分"同一台手机断线重连"和"换了一台手机"
+        KeyValues kv = env.helloBase().put("mode", m).put("fit", f);
+        // A6 / P1：本轮等待已过去多久、预算还剩多久（相对时长，电视换算成本地时钟；切换从开始切换算）
+        return ProtocolFields.putWait(kv, waited, rp.budgetMs() - waited);
+    }
+
+    /** 当前电视的一次连接尝试（同步握手，在控制线程上）。 */
+    private void connect(int gen) {
+        if (stopped || gen != linkGen || current != null) return;
         RetryPolicy rp = retry;
-        long now = SystemClock.elapsedRealtime();
-        state = rp.firstConnection() ? State.CONNECTING : State.RECONNECTING;
+        Target t = target;
+        long now = env.nowMs();
         rp.onAttemptStart(now);
-        Connection c;
         Socket sock = new Socket();
         pendingSocket = sock;
+        ConnActions acts = new ConnActions();
+        String hm = mode;
+        String hf = fit;
+        Connection c;
         try {
-            if (stopped) return;
-            Log.i(TAG, "连接 " + host + ":" + port + (rp.firstConnection() ? "（首次连接" : "（断线重连")
-                    + "，已等 " + rp.waitedMs(now) / 1000 + " 秒，第 " + (rp.attempts() + 1) + " 次）");
-            c = Connection.open(sock, host, port, hello(), mode, resolution, audio.available(), ccActions, this);
+            if (stopped || xSuperseded) return;
+            Log.i(TAG, "连接 " + t + (rp.firstConnection() ? "（首次连接" : "（断线重连") + "，已等 "
+                    + rp.waitedMs(now) / 1000 + " 秒，第 " + (rp.attempts() + 1) + " 次）");
+            c = Connection.open(sock, t.host, t.port, hello(hm, hf, rp), hm, resolution, audio.available(), acts, this);
         } catch (Connection.RejectedException e) {
+            if (stopped || xSuperseded || gen != linkGen) return;
             ConnectFailure f = ConnectFailure.classify(e);
-            if (f != null && !stopped) {
-                // need_confirm：电视正在投另一台手机，等电视上按确认键；busy：电视正为另一台手机显示提示。
-                // 都约每 1 秒再请求一次，界面显示 f.hint()
+            if (f != null) {
+                // need_confirm：电视正在投另一台手机，等电视上按确认键；busy：电视正为另一台手机显示提示。都约每 1 秒再请求一次
                 Log.i(TAG, "电视端暂不接受（" + e.reason + "）");
                 onConnectFailed(f);
             } else {
                 Log.i(TAG, "电视端拒绝连接: " + e.reason);
-                shutdown(ConnectFailure.rejectedText(e.reason), null);
+                onCurrentEnded(EndReason.rejected(e, t, env.nowMs()));
             }
             return;
         } catch (Exception e) {
-            if (stopped) return;
+            if (stopped || gen != linkGen) return;
+            if (xSuperseded) {
+                Log.i(TAG, "当前电视的这次连接被切换取代，不记失败: " + e);
+                return;
+            }
             // 异常原文只进日志，界面用分类后的中文提示
             ConnectFailure f = ConnectFailure.classify(e);
             Log.w(TAG, "连接失败（" + f + "）: " + e);
@@ -217,33 +448,64 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         } finally {
             pendingSocket = null;
         }
-        if (stopped) {
-            c.close("user", 500);
+        acts.owner = c;
+        if (stopped || gen != linkGen) {
+            c.closeAsync(Protocol.BYE_USER, 500);
             return;
         }
-        onConnected(c);
+        onConnected(c, hm, hf);
     }
 
     private void onConnectFailed(ConnectFailure f) {
         RetryPolicy rp = retry;
-        long now = SystemClock.elapsedRealtime();
-        detail = f.hint();
+        long now = env.nowMs();
+        lastFailure = f;
         long delay = rp.onFailure(now, f);
         if (delay < 0) {
-            shutdown(ConnectFailure.giveUpReason(rp.firstConnection(), f), null);
+            onCurrentEnded(EndReason.timeout(rp.firstConnection(), target, f, now));
             return;
         }
         Log.i(TAG, (rp.firstConnection() ? "等待电视就绪" : "重连") + "：已等 " + rp.waitedMs(now) / 1000 + " 秒，"
                 + delay + "ms 后再试");
-        ctl.postDelayed(this::connect, delay);
+        scheduleConnect(delay);
+        changed();
     }
 
-    private void onConnected(Connection c) {
-        Log.i(TAG, "已连接，HELLO_ACK " + c.helloAck);
+    /**
+     * 当前电视没了（终止性拒绝、预算用完、发来 BYE）。切换中 → 只剩候选（n3），候选也失败时按 reason 结束；
+     * 否则直接结束会话。
+     */
+    private void onCurrentEnded(EndReason reason) {
+        Switch s = sw;
+        if (s != null && !stopped) {
+            if (connectFuture != null) connectFuture.cancel(false);
+            linkGen++;
+            s.oldGoneReason = reason.kind == EndReason.Kind.RECONNECT_FAILED
+                    ? EndReason.switchFailedOldLost(target, s.to, reason.failure, reason.atMs) : reason;
+            s.oldGone = true;
+            Log.i(TAG, "切换中旧电视结束（" + reason + "），只剩 " + s.to);
+            changed();
+            return;
+        }
+        shutdown(reason, null);
+    }
+
+    private void onConnected(Connection c, String helloMode, String helloFit) {
+        Log.i(TAG, "已连接 " + target + "，HELLO_ACK " + c.helloAck);
         current = c;
-        retry.onConnected(SystemClock.elapsedRealtime());
-        state = State.CONNECTED;
-        detail = "";
+        retry.onConnected(env.nowMs());
+        lastFailure = null;
+        if (castingSinceWallMs == 0) castingSinceWallMs = env.wallMs();
+        // A22 / D14：用电视回的名字（去前缀）回填
+        String ackName = DeviceHistory.displayName(c.helloAck.get("name", null));
+        if (ackName != null && !ackName.equals(target.name)) {
+            target = target.withName(ackName);
+            if (!rememberOnConnect) env.rename(target);
+        }
+        if (rememberOnConnect) {
+            rememberOnConnect = false;
+            env.remember(target);
+        }
         c.setStatsSource(this::fillStats);
         final Connection conn = c;
         VideoPipeline.Sink sink = new VideoPipeline.Sink() {
@@ -258,17 +520,24 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
                 conn.sendVideo(data, flags, ptsUs);
             }
         };
+        // A20.4 硬约束 3：声音状态按此刻对齐（握手时取的 audioOn 可能已过时）
+        c.cc.setAudioOn(audio.available());
         if (audio.available()) {
             c.sendAudioFormat(AudioPipeline.format());
-            if (!audio.attach(c::sendAudio)) Log.w(TAG, "启动声音采集失败，只投画面（已释放 AudioRecord）", audio.startError());
+            if (!audio.attach(c::sendAudio)) {
+                Log.w(TAG, "启动声音采集失败，只投画面（已释放 AudioRecord）", audio.startError());
+                c.cc.setAudioOn(false);
+            }
         }
         // 电视端能力：按当前模式取 maxFps.<mode> / maxSize.<mode>，见 Caps
         caps = c.helloAck;
+        pipeline = ProtocolFields.pipeline(caps);
+        compatPlayback = false;
         Caps cur = Caps.forMode(caps, mode, resolution);
         Log.i(TAG, "当前模式 " + mode + " 的能力 " + cur);
-        VideoPipeline v = video;
+        VideoSource v = video;
         if (v == null) {
-            v = new VideoPipeline(context, projection, c.cc.bitrate(), this);
+            v = env.createVideo(c.cc.bitrate(), this);
             video = v;
             v.setAutoCrop(autoCrop);
             v.setFit(fit);
@@ -279,11 +548,18 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         } else {
             v.setLimits(cur.fps, cur.boxLong, cur.boxShort);
             v.setKeyFrameInterval(keyFrameIntervalUs(mode));
+            // 编码器码率对齐到这条连接的控制器（A20.4 硬约束 1）
             v.setBitrate(c.cc.bitrate());
             v.attach(sink);
         }
-        // 模式以本端为准：如果 HELLO 之后本端又切过模式，这里同步一次
+        // 模式以本端为准：HELLO 之后本端又切过模式，同步本端拥塞控制，并给电视补发 MODE / VIEW（A20.4 硬约束 2）
         if (!mode.equals(c.cc.mode())) c.cc.setMode(mode, Protocol.nowUs());
+        if (!mode.equals(helloMode)) c.sendMode(mode);
+        if (!fit.equals(helloFit)) c.sendView(fit);
+        // 提交前（或回调先于 current 赋值）收到的 CAPS 不丢
+        KeyValues lc = c.lastCaps();
+        if (lc != null) applyCaps(c, lc);
+        changed();
     }
 
     static long keyFrameIntervalUs(String mode) {
@@ -293,7 +569,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     private void detach(Connection c) {
         if (current != c) return;
         current = null;
-        VideoPipeline v = video;
+        VideoSource v = video;
         if (v != null) v.attach(null);
         audio.detach();
     }
@@ -306,7 +582,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         Log.i(TAG, (local ? "本端" : "电视端请求") + "切换模式: " + mode + " → " + newMode);
         Caps before = Caps.forMode(caps, mode, resolution);
         mode = newMode;
-        VideoPipeline v = video;
+        VideoSource v = video;
         if (v != null) v.setKeyFrameInterval(keyFrameIntervalUs(newMode));
         Connection c = current;
         if (c != null) {
@@ -321,6 +597,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
                 v.setLimits(after.fps, after.boxLong, after.boxShort);
             }
         }
+        changed();
     }
 
     private void applyFit(String f, boolean local) {
@@ -330,12 +607,13 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         }
         Log.i(TAG, (local ? "本端" : "电视端请求") + "画面填充: " + fit + " → " + f);
         fit = f;
-        DeviceHistory.saveFit(context, f);
-        VideoPipeline v = video;
+        env.saveFit(f);
+        VideoSource v = video;
         if (v != null) v.setFit(f);
         // 本端是权威：应用、保存后回发 VIEW 确认（本端修改时就是通知）
         Connection c = current;
         if (c != null) c.sendView(f);
+        changed();
     }
 
     private void applyResolution(int res) {
@@ -349,46 +627,319 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             int[] bps = Caps.defaultBitrates(caps, res);
             c.cc.setCaps(caps.getLong("maxBitrate", 0), bps[0], bps[1], Protocol.nowUs());
         }
-        VideoPipeline v = video;
+        VideoSource v = video;
         if (v != null) v.setLimits(after.fps, after.boxLong, after.boxShort);
+        changed();
     }
 
     private void applyCaps(Connection c, KeyValues kv) {
         // CAPS 整体替换能力字段（只给了 maxFps/maxSize 时不能沿用旧的分模式字段）；没给 maxBitrate 时沿用旧值
         KeyValues next = KeyValues.decode(kv.encode());
         if (!next.has("maxBitrate") && caps.has("maxBitrate")) next.put("maxBitrate", caps.get("maxBitrate", ""));
+        if (Caps.fellBackToCodec(caps, pipeline, kv, mode) && !compatPlayback) {
+            Log.i(TAG, "电视改用了兼容播放（A13）");
+            compatPlayback = true;
+            changed();
+        }
+        String p = ProtocolFields.pipeline(kv);
+        if (p != null) pipeline = p;
         Caps before = Caps.forMode(caps, mode, resolution);
         caps = next;
         Caps after = Caps.forMode(caps, mode, resolution);
         Log.i(TAG, "电视端能力变化 " + kv + "，当前模式 " + before + " → " + after);
         int[] bps = Caps.defaultBitrates(caps, resolution);
         c.cc.setCaps(caps.getLong("maxBitrate", 0), bps[0], bps[1], Protocol.nowUs());
-        VideoPipeline v = video;
+        VideoSource v = video;
         if (v != null) v.setLimits(after.fps, after.boxLong, after.boxShort);
     }
 
-    private void shutdown(String reason, String byeReason) {
+    private void doEnableAudio() {
+        // 先判 stopped：排在 shutdown 之后执行会新建一个没人释放的 AudioRecord（A28 c）
+        if (stopped || !silentForNoPermission || audioRetryTried) return;
+        audioRetryTried = true;
+        AudioSlot.Capture cap = env.createAudio();
+        if (cap == null || !audio.install(cap)) {
+            if (cap != null) cap.stop();
+            notice("这次没能接上声音，下次投屏起会有声音");
+            return;
+        }
+        silentForNoPermission = false;
+        Connection c = current;
+        if (c != null) {
+            // 给音频预留码率 → AUDIO_FORMAT → 接上采集（电视在第一块音频到达时才建 AudioTrack）
+            c.cc.setAudioOn(true);
+            c.sendAudioFormat(AudioPipeline.format());
+            if (!audio.attach(c::sendAudio)) {
+                Log.w(TAG, "中途启动声音采集失败", audio.startError());
+                c.cc.setAudioOn(false);
+                notice("这次没能接上声音，下次投屏起会有声音");
+                return;
+            }
+        }
+        // 没有连接（重连中 / 切换提交前）时由 onConnected 按现有逻辑补发
+        notice("已接上声音");
+    }
+
+    // ---------------- A20 切换 ----------------
+
+    private void doSwitchTo(Target to) {
+        if (stopped) return;
+        if (to.sameAddress(target)) {
+            Log.i(TAG, "选中的就是当前电视，不切换");
+            xSuperseded = false;
+            return;
+        }
+        if (current == null && retry.firstConnection()) {
+            // A20.1：X 还在首次连接（电视上还没有画面）→ 放弃 X，改连 Y
+            Log.i(TAG, "首次连接中改投 " + to + "，放弃 " + target);
+            linkGen++;
+            if (connectFuture != null) connectFuture.cancel(false);
+            xSuperseded = false;
+            target = to;
+            retry = new RetryPolicy(env.nowMs());
+            lastFailure = null;
+            rememberOnConnect = true;
+            scheduleConnect(0);
+            changed();
+            return;
+        }
+        xSuperseded = false;
+        Switch old = sw;
+        boolean oldGone = false;
+        EndReason oldGoneReason = null;
+        if (old != null) {
+            if (old.to.sameAddress(to)) return;
+            oldGone = old.oldGone;
+            oldGoneReason = old.oldGoneReason;
+            abandon(old);
+        }
+        Switch s = new Switch(++switchGen, to, new RetryPolicy(env.nowMs()));
+        s.oldGone = oldGone;
+        s.oldGoneReason = oldGoneReason;
+        sw = s;
+        Log.i(TAG, "开始切换：" + target + " → " + to);
+        try {
+            swExec.execute(guard(() -> candidateAttempt(s)));
+        } catch (RejectedExecutionException ignored) {
+        }
+        changed();
+    }
+
+    /** 关掉候选（握手中 → 关 socket；已握手 → BYE user 后关），并让排队的提交作废。控制线程。 */
+    private void abandon(Switch s) {
+        s.cancelled = true;
+        if (sw == s) sw = null;
+        switchGen++;
+        closeQuietly(s.socket);
+        Connection c = s.candidateConn;
+        s.candidateConn = null;
+        if (c != null) c.closeAsync(Protocol.BYE_USER, 300);
+    }
+
+    /** 候选的一次连接尝试（「镜投-切换」线程）。 */
+    private void candidateAttempt(Switch s) {
+        if (stopped || s.cancelled || s.gen != switchGen) return;
+        s.retry.onAttemptStart(env.nowMs());
+        Socket sock = new Socket();
+        s.socket = sock;
+        if (stopped || s.cancelled) {
+            closeQuietly(sock);
+            return;
+        }
+        ConnActions acts = new ConnActions();
+        String hm = mode;
+        String hf = fit;
+        Connection c;
+        try {
+            Log.i(TAG, "切换：连接 " + s.to + "，已等 " + s.retry.waitedMs(env.nowMs()) / 1000 + " 秒，第 "
+                    + (s.retry.attempts() + 1) + " 次");
+            c = Connection.open(sock, s.to.host, s.to.port, hello(hm, hf, s.retry), hm, resolution, audio.available(),
+                    acts, this);
+        } catch (Connection.RejectedException e) {
+            if (stopped || s.cancelled) return;
+            ConnectFailure f = ConnectFailure.classify(e);
+            if (f != null) {
+                candidateFailed(s, f);
+            } else {
+                Log.i(TAG, "切换：" + s.to + " 拒绝: " + e.reason);
+                EndReason r = EndReason.rejected(e, s.to, env.nowMs());
+                post(() -> endSwitch(s, r, ConnectFailure.switchRejectedText(s.to, r, target)));
+            }
+            return;
+        } catch (Exception e) {
+            if (stopped || s.cancelled) return;
+            ConnectFailure f = ConnectFailure.classify(e);
+            Log.w(TAG, "切换：连接 " + s.to + " 失败（" + f + "）: " + e);
+            candidateFailed(s, f);
+            return;
+        } finally {
+            s.socket = null;
+        }
+        acts.owner = c;
+        Consumer<Connection> hook = testBeforeCandidateAccepted;
+        if (hook != null) hook.accept(c);
+        // n2：当前电视正在握手（控制线程阻塞在它的 open 里）就让它立即返回，返回后不记失败、不排重试
+        xSuperseded = true;
+        closeQuietly(pendingSocket);
+        if (!post(() -> candidateAccepted(s, c, hm, hf))) c.closeAsync(Protocol.BYE_USER, 300);
+    }
+
+    /** 候选这次尝试失败（可重试的分类）：按候选预算排下一次，预算用完则切换终止。任意线程。 */
+    private void candidateFailed(Switch s, ConnectFailure f) {
+        if (stopped || s.cancelled || s.gen != switchGen) return;
+        s.lastFailure = f;
+        long delay = s.retry.onFailure(env.nowMs(), f);
+        if (delay < 0) {
+            post(() -> endSwitch(s, null, ConnectFailure.switchGiveUpText(s.to, f, target)));
+            return;
+        }
+        changed();
+        try {
+            swExec.schedule(guard(() -> candidateAttempt(s)), delay, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ignored) {
+        }
+    }
+
+    /** 控制线程：候选握手成功（A20.5 第 0 步检查 + 提交）。 */
+    private void candidateAccepted(Switch s, Connection c, String hm, String hf) {
+        // 0a：会话已停止 / 切换已取消 / 改投了别的 → 只关 C
+        if (stopped || s.cancelled || s.gen != switchGen || sw != s) {
+            Log.i(TAG, "切换：候选握手成功但切换已终止，关掉它");
+            c.closeAsync(Protocol.BYE_USER, 300);
+            afterNoCommit();
+            return;
+        }
+        s.candidateConn = c;
+        // 0b：C 的断开 / BYE 回调早于这里到达、已被丢弃 → 按候选失败处理一次（n1）
+        if (c.isClosed()) {
+            s.candidateConn = null;
+            afterNoCommit();
+            String bye = c.remoteByeReason();
+            if (bye != null) {
+                onCandidateBye(s, bye);
+            } else {
+                Log.i(TAG, "切换：候选连接在提交前断开: " + c.lostCause());
+                candidateFailed(s, failureOf(c.lostCause()));
+            }
+            return;
+        }
+        commitSwitch(s, c, hm, hf);
+    }
+
+    private static ConnectFailure failureOf(Exception e) {
+        ConnectFailure f = e == null ? null : ConnectFailure.classify(e);
+        return f == null ? ConnectFailure.HANDSHAKE : f;
+    }
+
+    /** 提交没发生：清掉 xSuperseded，当前电视在预算内就立即重排一次重连（n2）。 */
+    private void afterNoCommit() {
+        if (!xSuperseded) return;
+        xSuperseded = false;
+        Switch s = sw;
+        if (stopped || current != null || (s != null && s.oldGone)) return;
+        RetryPolicy rp = retry;
+        if (rp.waitedMs(env.nowMs()) < rp.budgetMs()) {
+            Log.i(TAG, "切换没有提交，立即重排当前电视的重连");
+            scheduleConnect(0);
+        } else {
+            onCurrentEnded(EndReason.timeout(rp.firstConnection(), target,
+                    lastFailure == null ? ConnectFailure.UNREACHABLE : lastFailure, env.nowMs()));
+        }
+    }
+
+    /** A20.5 第 1–4 步。控制线程。 */
+    private void commitSwitch(Switch s, Connection c, String hm, String hf) {
+        Log.i(TAG, "切换提交：" + target + " → " + s.to);
+        // 1. 取消旧电视的重连（正在进行的那次已被关了 socket）
+        linkGen++;
+        if (connectFuture != null) connectFuture.cancel(false);
+        xSuperseded = false;
+        // 2. 摘下旧电视（编码、采集都不停），BYE switched 放后台写
+        Connection x = current;
+        if (x != null) {
+            detach(x);
+            x.closeAsync(Protocol.BYE_SWITCHED, 300);
+        }
+        // 3. 目标换成新电视
+        Target old = target;
+        target = s.to;
+        retry = s.retry;
+        s.candidateConn = null;
+        sw = null;
+        switchGen++;
+        // 4. 接上新连接：补发格式 / SPS/PPS / 关键帧，补发 MODE / VIEW，声音按当前状态
+        onConnected(c, hm, hf);
+        // 切换成功写入历史（名字已用 HELLO_ACK 回填，A20.5 第 3 步）
+        env.remember(target);
+        notice("已切换到 " + target.name + "（" + old.name + " 已断开）");
+    }
+
+    /** 候选在提交前收到 BYE（Y 上按了返回 / 主页，或被别的手机顶掉）：切换终止。控制线程。 */
+    private void onCandidateBye(Switch s, String reason) {
+        Log.i(TAG, "切换：" + s.to + " 在接上前结束了连接（" + reason + "）");
+        endSwitch(s, null, s.to.name + " 结束了这次投屏，仍在投 " + target.name);
+    }
+
+    /**
+     * 切换终止（拒绝 / 预算用完 / 取消 / Y 的 BYE）：关候选，switchGen++。旧电视还在 → 轻提示；
+     * 只剩候选 → 会话结束，原因用旧电视那边的（n3 / n4）。控制线程。
+     */
+    private void endSwitch(Switch s, EndReason candidateReason, String noticeText) {
+        if (sw != s) return;
+        abandon(s);
+        afterNoCommit();
+        if (s.oldGone) {
+            EndReason r = s.oldGoneReason;
+            if (r == null) r = candidateReason;
+            shutdown(r, null);
+            return;
+        }
+        notice(noticeText);
+    }
+
+    // ---------------- 结束 ----------------
+
+    private void shutdown(EndReason reason, String byeReason) {
         stopped = true;
-        if (state == State.STOPPED) return;
+        if (ended) return;
+        ended = true;
         Log.i(TAG, "结束投屏: " + reason);
+        Switch s = sw;
+        if (s != null) abandon(s);
+        if (connectFuture != null) connectFuture.cancel(false);
         Connection c = current;
         if (c != null) {
             detach(c);
             c.close(byeReason, 800);
         }
-        VideoPipeline v = video;
+        VideoSource v = video;
         if (v != null) v.stop();
         // 没启动过（从未连上、等待中停止）也要释放 AudioRecord
         audio.release();
-        try {
-            projection.unregisterCallback(projectionCallback);
-            projection.stop();
-        } catch (Exception ignored) {
+        if (!projectionReleased) {
+            projectionReleased = true;
+            try {
+                env.releaseProjection();
+            } catch (RuntimeException ignored) {
+            }
         }
         endReason = reason;
-        state = State.STOPPED;
-        callback.onSessionEnded(this, reason);
-        ctlThread.quitSafely();
+        try {
+            callback.onSessionEnded(this, reason);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "结束回调出错", e);
+        }
+        changed();
+        ctl.shutdown();
+        swExec.shutdownNow();
+    }
+
+    private static void closeQuietly(Socket s) {
+        if (s == null) return;
+        try {
+            s.close();
+        } catch (IOException ignored) {
+        }
     }
 
     // ---------------- Connection.Listener（读线程回调，转到控制线程） ----------------
@@ -396,66 +947,82 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     @Override
     public void onKeyFrameRequest(Connection c) {
         Log.i(TAG, "电视端请求关键帧");
-        VideoPipeline v = video;
+        VideoSource v = video;
         if (v != null && c == current) v.requestKeyFrame();
     }
 
     @Override
     public void onModeRequest(Connection c, String newMode) {
-        ctl.post(() -> {
+        post(() -> {
             if (c == current) applyMode(newMode, false);
         });
     }
 
     @Override
     public void onViewRequest(Connection c, String f) {
-        ctl.post(() -> {
+        post(() -> {
             if (c == current) applyFit(f, false);
         });
     }
 
     @Override
     public void onCaps(Connection c, KeyValues kv) {
-        ctl.post(() -> {
+        // 候选的 CAPS 由 Connection.lastCaps 记下，提交时补用
+        post(() -> {
             if (c == current) applyCaps(c, kv);
         });
     }
 
     @Override
     public void onRemoteBye(Connection c, String reason) {
-        ctl.post(() -> {
-            if (c != current) return;
-            detach(c);
-            // 电视端主动结束（replaced/user/tv_exit……）都是终止，不重连
-            Log.i(TAG, "电视端 BYE: " + reason);
-            shutdown(ConnectFailure.byeText(reason), null);
+        post(() -> {
+            if (c == current) {
+                detach(c);
+                // 电视端主动结束（replaced/user/tv_exit……）都是终止，不重连；切换中 → 只剩候选（n3）
+                Log.i(TAG, "电视端 BYE: " + reason);
+                onCurrentEnded(EndReason.bye(reason, target, env.nowMs()));
+                return;
+            }
+            Switch s = sw;
+            if (s != null && c == s.candidateConn) {
+                s.candidateConn = null;
+                onCandidateBye(s, reason);
+            }
         });
     }
 
     @Override
     public void onLost(Connection c, Exception e) {
-        ctl.post(() -> {
-            if (c != current) return;
-            detach(c);
-            c.close(null, 0);
-            if (stopped) return;
-            Log.i(TAG, "连接断开: " + e);
-            state = State.RECONNECTING;
-            detail = "连接已断开，正在重连";
-            long delay = retry.onLost(SystemClock.elapsedRealtime());
-            ctl.postDelayed(this::connect, delay);
+        post(() -> {
+            if (c == current) {
+                detach(c);
+                c.close(null, 0);
+                if (stopped) return;
+                Log.i(TAG, "连接断开: " + e);
+                lastFailure = null;
+                long delay = retry.onLost(env.nowMs());
+                scheduleConnect(delay);
+                changed();
+                return;
+            }
+            Switch s = sw;
+            if (s != null && c == s.candidateConn) {
+                // 每个候选的失败只处理一次：先置空，排队的提交在第 0 步 a 放弃（n1）
+                s.candidateConn = null;
+                candidateFailed(s, failureOf(e));
+            }
         });
     }
 
     @Override
     public void onVideoError(String msg) {
-        stop(msg, "encoder_error");
+        stop(EndReason.encoderError(target, env.nowMs(), msg), Protocol.BYE_ENCODER_ERROR);
     }
 
     // ---------------- 统计 ----------------
 
     private void fillStats(KeyValues kv) {
-        VideoPipeline v = video;
+        VideoSource v = video;
         if (v != null) {
             kv.put("fps", String.format(Locale.ROOT, "%.1f", v.fps()));
             kv.put("size", v.sizeText());
@@ -463,45 +1030,19 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         kv.put("audio", audio.available() ? 1 : 0);
     }
 
-    static String fitText(String fit) {
-        if (Protocol.FIT_COVER.equals(fit)) return "放大铺满";
-        if (Protocol.FIT_STRETCH.equals(fit)) return "拉伸铺满";
-        return "完整显示";
+    /** 开发者统计行（首页小字），没有连接时为空串。 */
+    String statsText() {
+        Connection c = current;
+        VideoSource v = video;
+        if (c == null || v == null) return "";
+        CongestionController.Snapshot s = c.cc.snapshot();
+        return String.format(Locale.ROOT, "%s %.0ffps 目标 %.1fMbps 实发 %.1fMbps\nRTT %dms 积压 %dms%s 丢帧 %d",
+                v.sizeText(), v.fps(), s.bitrate / 1e6, c.sendBps() / 1e6, c.bestRttMs(), s.netDelayMs,
+                s.congested ? "（拥塞）" : "", s.droppedVideo);
     }
 
-    /** 界面上显示的多行状态。 */
-    String statusText() {
-        StringBuilder sb = new StringBuilder();
-        switch (state) {
-            case CONNECTING:
-                RetryPolicy rp = retry;
-                if (rp == null || rp.attempts() == 0) {
-                    sb.append("正在连接 ").append(host).append(':').append(port);
-                } else {
-                    // 首次连接等待中（电视刚开机等）：已等时长 + 原因
-                    sb.append(ConnectFailure.waitingLine(rp.waitedMs(SystemClock.elapsedRealtime())));
-                    if (!detail.isEmpty()) sb.append("\n").append(detail);
-                }
-                break;
-            case CONNECTED: sb.append("已连接 ").append(host).append(':').append(port); break;
-            case RECONNECTING:
-                sb.append(ConnectFailure.reconnectingLine(retry.waitedMs(SystemClock.elapsedRealtime()), host, port));
-                if (!detail.isEmpty()) sb.append("\n").append(detail);
-                break;
-            case STOPPED: sb.append("已停止：").append(endReason); break;
-        }
-        sb.append("\n模式：").append(Protocol.MODE_QUALITY.equals(mode) ? "高画质" : "低延迟")
-                .append("，").append(resolution).append("p，").append(fitText(fit));
-        sb.append(audio.available() ? "，有声音" : "，无声音");
-        Connection c = current;
-        VideoPipeline v = video;
-        if (c != null && v != null) {
-            CongestionController.Snapshot s = c.cc.snapshot();
-            sb.append(String.format(Locale.ROOT,
-                    "\n%s %.0ffps 目标 %.1fMbps 实发 %.1fMbps\nRTT %dms 积压 %dms%s 丢帧 %d",
-                    v.sizeText(), v.fps(), s.bitrate / 1e6, c.sendBps() / 1e6, c.bestRttMs(), s.netDelayMs,
-                    s.congested ? "（拥塞）" : "", s.droppedVideo));
-        }
-        return sb.toString();
+    /** 单测用：当前连接。 */
+    Connection currentConnection() {
+        return current;
     }
 }

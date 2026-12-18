@@ -30,7 +30,7 @@ import java.nio.ByteBuffer;
  * <p>Android 14+ 同一个 MediaProjection 只能 createVirtualDisplay 一次，所以旋转、重连都不重建
  * VirtualDisplay，只 resize + setSurface 换到新编码器上。
  */
-final class VideoPipeline implements Runnable {
+final class VideoPipeline implements Runnable, VideoSource {
     private static final String TAG = "镜投.视频";
     /** HELLO_ACK 没给 maxSize/maxFps 时的缺省值（DESIGN 第 5 节）。 */
     static final int DEFAULT_BOX_LONG = 1920;
@@ -118,7 +118,8 @@ final class VideoPipeline implements Runnable {
         this.displayManager = context.getSystemService(DisplayManager.class);
     }
 
-    void start() {
+    @Override
+    public void start() {
         readDisplay();
         displayManager.registerDisplayListener(displayListener, mainHandler);
         mainHandler.postDelayed(fallbackCheck, FALLBACK_CHECK_MS);
@@ -127,7 +128,8 @@ final class VideoPipeline implements Runnable {
         thread.start();
     }
 
-    void stop() {
+    @Override
+    public void stop() {
         stopped = true;
         displayManager.unregisterDisplayListener(displayListener);
         mainHandler.removeCallbacks(fallbackCheck);
@@ -142,7 +144,8 @@ final class VideoPipeline implements Runnable {
     }
 
     /** 接上（或断开，传 null）输出去向；接上时先补发当前格式和 SPS/PPS，再请求同步帧。 */
-    void attach(Sink s) {
+    @Override
+    public void attach(Sink s) {
         synchronized (sinkLock) {
             sink = s;
             if (s != null) {
@@ -154,7 +157,8 @@ final class VideoPipeline implements Runnable {
     }
 
     /** 按电视端能力（HELLO_ACK.maxFps / maxSize）限制编码参数；变化时重建编码器。 */
-    void setLimits(int maxFps, int maxLong, int maxShort) {
+    @Override
+    public void setLimits(int maxFps, int maxLong, int maxShort) {
         int f = Math.max(1, Math.min(MAX_FPS, maxFps));
         boolean changed = f != targetFps || maxLong != boxLong || maxShort != boxShort;
         targetFps = f;
@@ -167,7 +171,8 @@ final class VideoPipeline implements Runnable {
     }
 
     /** 界面开关"自动裁掉黑边"：关闭时立即回到完整画面（节拍器通知后重建编码器）。 */
-    void setAutoCrop(boolean on) {
+    @Override
+    public void setAutoCrop(boolean on) {
         if (autoCrop == on) return;
         autoCrop = on;
         Log.i(TAG, "自动裁黑边：" + (on ? "开" : "关"));
@@ -176,7 +181,8 @@ final class VideoPipeline implements Runnable {
     }
 
     /** 画面填充方式：只有输出布局真的变了（横屏且不是 16:9）才重建编码器。 */
-    void setFit(String f) {
+    @Override
+    public void setFit(String f) {
         if (!Protocol.FIT_COVER.equals(f) && !Protocol.FIT_STRETCH.equals(f)) f = Protocol.FIT_CONTAIN;
         if (f.equals(fit)) return;
         fit = f;
@@ -275,15 +281,18 @@ final class VideoPipeline implements Runnable {
     }
 
     /** low_latency 1s，quality 2s。 */
-    void setKeyFrameInterval(long us) {
+    @Override
+    public void setKeyFrameInterval(long us) {
         keyFrameIntervalUs = us;
     }
 
-    void setBitrate(int bps) {
+    @Override
+    public void setBitrate(int bps) {
         pendingBitrate = bps;
     }
 
-    void requestKeyFrame() {
+    @Override
+    public void requestKeyFrame() {
         pendingSync = true;
     }
 
@@ -296,11 +305,13 @@ final class VideoPipeline implements Runnable {
         return bitrate;
     }
 
-    float fps() {
+    @Override
+    public float fps() {
         return fps;
     }
 
-    String sizeText() {
+    @Override
+    public String sizeText() {
         if (encWidth <= 0) return "-";
         return encWidth + "x" + encHeight + (BlackBarDetector.isFull(activeCrop) ? "" : "（已裁黑边）");
     }

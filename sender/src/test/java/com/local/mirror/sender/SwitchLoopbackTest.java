@@ -1,0 +1,955 @@
+package com.local.mirror.sender;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import com.local.mirror.proto.KeyValues;
+import com.local.mirror.proto.Message;
+import com.local.mirror.proto.MessageReader;
+import com.local.mirror.proto.MessageWriter;
+import com.local.mirror.proto.Protocol;
+import com.local.mirror.proto.ProtocolFields;
+
+import org.junit.After;
+import org.junit.Test;
+
+import java.io.BufferedOutputStream;
+import java.io.Closeable;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+
+/**
+ * A20 投屏中切换电视：在 127.0.0.1 上起两个假接收端（X = 正在投的电视，Y = 要切到的电视），用假编码器和假环境
+ * 跑真实的 {@link MirrorSession} + {@link Connection}（BEHAVIOR-SPEC A20.6 测试 1–9），另含首次连接中改投、
+ * A28 c 中途接上声音、§4 结构化结束原因、A6 HELLO 已等时长。
+ */
+public class SwitchLoopbackTest {
+    private final List<Closeable> closeables = new ArrayList<>();
+    private MirrorSession session;
+    private FakeEnv env;
+    private final Recorder cb = new Recorder();
+
+    @After
+    public void tearDown() throws IOException {
+        if (session != null) session.stopByUser("测试结束");
+        for (Closeable c : closeables) c.close();
+        if (env != null) env.video.stop();
+    }
+
+    // ---------------- 假电视 ----------------
+
+    enum Policy { ACCEPT, NEED_CONFIRM, DENIED, STALL, ACCEPT_THEN_CLOSE, ACCEPT_THEN_BYE, HOLD }
+
+    /** 假电视的一条连接。 */
+    static final class TvConn {
+        final Socket socket;
+        final MessageWriter w;
+        final Message hello;
+        final List<Message> in = new CopyOnWriteArrayList<>();
+        volatile boolean accepted;
+        volatile boolean reports = true;
+        volatile boolean closedByPeer;
+
+        TvConn(Socket socket, MessageWriter w, Message hello) {
+            this.socket = socket;
+            this.w = w;
+            this.hello = hello;
+        }
+
+        int count(int type) {
+            int n = 0;
+            for (Message m : in) if (m.type == type) n++;
+            return n;
+        }
+
+        Message first(int type) {
+            for (Message m : in) if (m.type == type) return m;
+            return null;
+        }
+
+        String byeReason() {
+            Message m = first(Protocol.BYE);
+            return m == null ? null : m.kv().get("reason", "");
+        }
+
+        void send(Message m) throws IOException {
+            w.write(m);
+        }
+
+        void close() throws IOException {
+            socket.close();
+        }
+    }
+
+    final class FakeTv implements Closeable {
+        final String name;
+        final ServerSocket server;
+        final ArrayDeque<Policy> script = new ArrayDeque<>();
+        volatile Policy policy = Policy.ACCEPT;
+        final List<TvConn> conns = new CopyOnWriteArrayList<>();
+        final AtomicInteger hellos = new AtomicInteger();
+        final List<Long> helloTimes = Collections.synchronizedList(new ArrayList<>());
+        volatile CountDownLatch hold = new CountDownLatch(1);
+        volatile boolean closed;
+
+        FakeTv(String name) throws IOException {
+            this.name = name;
+            server = new ServerSocket(0, 8, InetAddress.getLoopbackAddress());
+            closeables.add(this);
+            Thread t = new Thread(this::acceptLoop, "假电视-" + name);
+            t.setDaemon(true);
+            t.start();
+        }
+
+        int port() {
+            return server.getLocalPort();
+        }
+
+        Target target() {
+            return Target.of(name, "127.0.0.1", port());
+        }
+
+        synchronized Policy nextPolicy() {
+            Policy p = script.pollFirst();
+            return p != null ? p : policy;
+        }
+
+        private void acceptLoop() {
+            while (!closed) {
+                try {
+                    Socket s = server.accept();
+                    Thread t = new Thread(() -> handle(s), "假电视-" + name + "-连接");
+                    t.setDaemon(true);
+                    t.start();
+                } catch (IOException e) {
+                    return;
+                }
+            }
+        }
+
+        private void handle(Socket s) {
+            try {
+                MessageReader r = new MessageReader(s.getInputStream());
+                MessageWriter w = new MessageWriter(new BufferedOutputStream(s.getOutputStream()) {
+                    @Override
+                    public synchronized void write(byte[] b, int off, int len) throws IOException {
+                        super.write(b, off, len);
+                        flush();
+                    }
+                });
+                r.readPreamble();
+                Message hello = r.read();
+                hellos.incrementAndGet();
+                helloTimes.add(System.nanoTime());
+                TvConn c = new TvConn(s, w, hello);
+                conns.add(c);
+                Policy p = nextPolicy();
+                if (p == Policy.HOLD) {
+                    hold.await(20, TimeUnit.SECONDS);
+                    p = Policy.ACCEPT;
+                }
+                switch (p) {
+                    case NEED_CONFIRM:
+                        w.writePreamble();
+                        w.write(Message.kv(Protocol.HELLO_ACK, reject(Protocol.REASON_NEED_CONFIRM)));
+                        s.close();
+                        return;
+                    case DENIED:
+                        w.writePreamble();
+                        w.write(Message.kv(Protocol.HELLO_ACK, ProtocolFields.putDeny(reject(Protocol.REASON_DENIED),
+                                Protocol.DENY_SCOPE_BUSY, 30_000)));
+                        s.close();
+                        return;
+                    case STALL:
+                        // 读了 HELLO 却一直不回（接收端卡住）：手机 5 秒读超时
+                        while (s.getInputStream().read() >= 0) {
+                            // 丢弃
+                        }
+                        return;
+                    case ACCEPT_THEN_CLOSE:
+                        w.writePreamble();
+                        w.write(Message.kv(Protocol.HELLO_ACK, ack()));
+                        s.close();
+                        return;
+                    case ACCEPT_THEN_BYE:
+                        w.writePreamble();
+                        w.write(Message.kv(Protocol.HELLO_ACK, ack()));
+                        w.write(Message.kv(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_USER)));
+                        Thread.sleep(300);
+                        s.close();
+                        return;
+                    default:
+                        break;
+                }
+                w.writePreamble();
+                w.write(Message.kv(Protocol.HELLO_ACK, ack()));
+                c.accepted = true;
+                Thread reporter = new Thread(() -> {
+                    try {
+                        while (!s.isClosed()) {
+                            Thread.sleep(100);
+                            if (c.reports) {
+                                w.write(Message.kv(Protocol.RECV_REPORT, new KeyValues().put("bytes", r.bytesRead())));
+                            }
+                        }
+                    } catch (IOException | InterruptedException ignored) {
+                    }
+                }, "假电视-报告");
+                reporter.setDaemon(true);
+                reporter.start();
+                Message m;
+                while ((m = r.read()) != null) {
+                    c.in.add(m);
+                    if (m.type == Protocol.BYE) break;
+                }
+                c.closedByPeer = true;
+                s.close();
+            } catch (IOException | InterruptedException e) {
+                try {
+                    s.close();
+                } catch (IOException ignored) {
+                }
+            }
+        }
+
+        KeyValues ack() {
+            return new KeyValues().put("proto", Protocol.VERSION).put("accepted", 1).put("name", "镜投-" + name)
+                    .put("maxFps", 60).put("maxSize", "1920x1080").put("maxBitrate", 20_000_000);
+        }
+
+        KeyValues reject(String reason) {
+            return new KeyValues().put("proto", Protocol.VERSION).put("accepted", 0).put("reason", reason)
+                    .put("name", name);
+        }
+
+        /** 最近一条已接受的连接。 */
+        TvConn accepted() {
+            for (int i = conns.size() - 1; i >= 0; i--) {
+                if (conns.get(i).accepted) return conns.get(i);
+            }
+            return null;
+        }
+
+        int acceptedCount() {
+            int n = 0;
+            for (TvConn c : conns) if (c.accepted) n++;
+            return n;
+        }
+
+        @Override
+        public void close() throws IOException {
+            closed = true;
+            hold.countDown();
+            server.close();
+            for (TvConn c : conns) c.close();
+        }
+    }
+
+    // ---------------- 假编码器 / 假环境 ----------------
+
+    static final byte[] CONFIG = {0, 0, 0, 1, 0x67, 1, 2, 3};
+
+    static final class FakeVideo implements VideoSource {
+        private VideoPipeline.Sink sink;
+        volatile int bitrate;
+        volatile boolean pendingKey;
+        volatile boolean stopped;
+        final List<Integer> bitrates = new CopyOnWriteArrayList<>();
+
+        @Override
+        public synchronized void attach(VideoPipeline.Sink s) {
+            sink = s;
+            if (s != null) {
+                s.onVideoFormat(new KeyValues().put("codec", Protocol.CODEC_AVC).put("width", 1920).put("height", 1080));
+                s.onVideoData(CONFIG, Protocol.FLAG_CODEC_CONFIG, 0);
+                pendingKey = true;
+            }
+        }
+
+        @Override
+        public void setLimits(int maxFps, int maxLong, int maxShort) {
+        }
+
+        @Override
+        public void setKeyFrameInterval(long us) {
+        }
+
+        @Override
+        public void setBitrate(int bps) {
+            bitrate = bps;
+            bitrates.add(bps);
+        }
+
+        @Override
+        public void requestKeyFrame() {
+            pendingKey = true;
+        }
+
+        @Override
+        public void setFit(String fit) {
+        }
+
+        @Override
+        public void setAutoCrop(boolean on) {
+        }
+
+        @Override
+        public void start() {
+            Thread t = new Thread(() -> {
+                while (!stopped) {
+                    synchronized (this) {
+                        if (sink != null) {
+                            int flags = pendingKey ? Protocol.FLAG_KEY_FRAME : 0;
+                            pendingKey = false;
+                            sink.onVideoData(new byte[2000], flags, Protocol.nowUs());
+                        }
+                    }
+                    try {
+                        Thread.sleep(20);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+            }, "假编码器");
+            t.setDaemon(true);
+            t.start();
+        }
+
+        @Override
+        public void stop() {
+            stopped = true;
+        }
+
+        @Override
+        public float fps() {
+            return 50;
+        }
+
+        @Override
+        public String sizeText() {
+            return "1920x1080";
+        }
+    }
+
+    static final class FakeCapture implements AudioSlot.Capture {
+        volatile AudioPipeline.Sink sink;
+        volatile int starts;
+        volatile int stops;
+
+        @Override
+        public void setSink(AudioPipeline.Sink s) {
+            sink = s;
+        }
+
+        @Override
+        public void start() {
+            starts++;
+            Thread t = new Thread(() -> {
+                for (int i = 0; i < 50 && stops == 0; i++) {
+                    AudioPipeline.Sink s = sink;
+                    if (s != null) s.onAudio(new byte[AudioPipeline.BLOCK_BYTES], Protocol.nowUs());
+                    try {
+                        Thread.sleep(10);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+        }
+
+        @Override
+        public void stop() {
+            stops++;
+        }
+    }
+
+    static final class FakeEnv implements MirrorSession.Env {
+        final FakeVideo video = new FakeVideo();
+        final long t0 = System.nanoTime();
+        volatile boolean audioPermission;
+        volatile FakeCapture nextCapture;
+        final AtomicInteger createAudioCalls = new AtomicInteger();
+        final List<String> remembered = new CopyOnWriteArrayList<>();
+        volatile boolean released;
+
+        @Override
+        public long nowMs() {
+            return 1_000_000 + (System.nanoTime() - t0) / 1_000_000;
+        }
+
+        @Override
+        public long wallMs() {
+            return System.currentTimeMillis();
+        }
+
+        @Override
+        public KeyValues helloBase() {
+            return new KeyValues().put("proto", Protocol.VERSION).put("name", "测试手机")
+                    .put("id", "00000000-0000-0000-0000-000000000001");
+        }
+
+        @Override
+        public VideoSource createVideo(int initialBitrate, VideoPipeline.ErrorListener errors) {
+            video.bitrate = initialBitrate;
+            return video;
+        }
+
+        @Override
+        public AudioSlot.Capture createAudio() {
+            createAudioCalls.incrementAndGet();
+            return audioPermission ? nextCapture : null;
+        }
+
+        @Override
+        public boolean hasAudioPermission() {
+            return audioPermission;
+        }
+
+        @Override
+        public void saveFit(String fit) {
+        }
+
+        @Override
+        public void remember(Target t) {
+            remembered.add(t.host + ":" + t.port + "=" + t.name);
+        }
+
+        @Override
+        public void rename(Target t) {
+        }
+
+        @Override
+        public void releaseProjection() {
+            released = true;
+        }
+    }
+
+    static final class Recorder implements MirrorSession.Callback {
+        volatile EndReason ended;
+        final CountDownLatch endLatch = new CountDownLatch(1);
+
+        @Override
+        public void onStateChanged(MirrorSession s) {
+        }
+
+        @Override
+        public void onSessionEnded(MirrorSession s, EndReason reason) {
+            ended = reason;
+            endLatch.countDown();
+        }
+    }
+
+    // ---------------- 工具 ----------------
+
+    private static void await(String what, long timeoutMs, BooleanSupplier cond) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (!cond.getAsBoolean()) {
+            if (System.currentTimeMillis() > deadline) throw new AssertionError("等待超时：" + what);
+            Thread.sleep(20);
+        }
+    }
+
+    private MirrorSession startOn(FakeTv x) {
+        env = new FakeEnv();
+        session = new MirrorSession(env, x.target(), Protocol.MODE_LOW_LATENCY, Protocol.FIT_CONTAIN, 1080, true, cb);
+        session.start();
+        return session;
+    }
+
+    /** 开始投 X，等到 X 收到画面。 */
+    private TvConn castOn(FakeTv x) throws InterruptedException {
+        startOn(x);
+        await("X 接受", 5000, () -> x.accepted() != null);
+        TvConn xc = x.accepted();
+        await("X 收到画面", 5000, () -> xc.count(Protocol.VIDEO_DATA) > 3);
+        await("状态变成已连接", 2000, () -> session.status().phase == SessionStatus.Phase.CONNECTED);
+        return xc;
+    }
+
+    /** X 在 ms 毫秒内继续收到画面。 */
+    private static void assertStillReceiving(TvConn c, long ms) throws InterruptedException {
+        int before = c.count(Protocol.VIDEO_DATA);
+        Thread.sleep(ms);
+        assertTrue("X 应继续收到画面", c.count(Protocol.VIDEO_DATA) > before);
+    }
+
+    // ---------------- A20.6 测试 1–9 ----------------
+
+    /** 1：Y 接受前 X 一直收到帧；Y 接受后 X 收到 BYE switched；Y 先收到 VIDEO_FORMAT → CODEC_CONFIG → 关键帧。 */
+    @Test
+    public void switchMakesBeforeBreak() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        y.policy = Policy.HOLD;
+        session.switchTo(y.target());
+        await("Y 收到 HELLO", 3000, () -> y.hellos.get() == 1);
+        assertNotNull(session.status().switching);
+        assertEquals(SessionStatus.Old.CASTING, session.status().switching.old);
+        assertStillReceiving(xc, 400);
+        assertNull("Y 接受前 X 不能收到 BYE", xc.byeReason());
+
+        y.hold.countDown();
+        await("X 收到 BYE", 3000, () -> xc.byeReason() != null);
+        assertEquals(Protocol.BYE_SWITCHED, xc.byeReason());
+        TvConn yc = y.accepted();
+        assertNotNull(yc);
+        await("Y 收到关键帧", 3000, () -> {
+            for (Message m : yc.in) if (m.type == Protocol.VIDEO_DATA && m.hasFlag(Protocol.FLAG_KEY_FRAME)) return true;
+            return false;
+        });
+        List<Message> video = new ArrayList<>();
+        for (Message m : yc.in) if (m.type == Protocol.VIDEO_FORMAT || m.type == Protocol.VIDEO_DATA) video.add(m);
+        assertEquals("Y 先收到 VIDEO_FORMAT", Protocol.VIDEO_FORMAT, video.get(0).type);
+        assertTrue("再收到 CODEC_CONFIG", video.get(1).hasFlag(Protocol.FLAG_CODEC_CONFIG));
+        assertTrue("然后第一帧就是关键帧", video.get(2).hasFlag(Protocol.FLAG_KEY_FRAME));
+
+        SessionStatus st = session.status();
+        assertEquals(SessionStatus.Phase.CONNECTED, st.phase);
+        assertNull(st.switching);
+        assertTrue(st.target.sameAddress(y.target()));
+        assertEquals("名字去掉前缀", "Y", st.target.name);
+        assertTrue("切换成功写入历史", env.remembered.contains("127.0.0.1:" + y.port() + "=Y"));
+        assertNotNull(session.notice());
+        assertTrue(session.notice().text.contains("已切换到 Y"));
+    }
+
+    /** 2a：Y 回 need_confirm 时 X 不受影响；随后 Y 拒绝（denied）→ 切换终止，仍投 X。 */
+    @Test
+    public void candidateNeedConfirmThenDeniedLeavesXAlone() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        y.policy = Policy.NEED_CONFIRM;
+        session.switchTo(y.target());
+        await("Y 收到第二次请求（约每秒一次）", 4000, () -> y.hellos.get() >= 2);
+        SessionStatus st = session.status();
+        assertNotNull(st.switching);
+        assertEquals(SessionStatus.Phase.WAIT_CONFIRM, st.switching.phase);
+        assertTrue(SessionUi.homeStatus(st).contains("请在 「Y」 上按确认键"));
+        assertStillReceiving(xc, 300);
+
+        y.policy = Policy.DENIED;
+        await("切换终止", 4000, () -> session.status().switching == null);
+        assertTrue(session.notice().text, session.notice().text.contains("Y 拒绝了，仍在投 X"));
+        assertNull(xc.byeReason());
+        assertStillReceiving(xc, 300);
+        assertEquals(SessionStatus.Phase.CONNECTED, session.status().phase);
+        assertTrue(session.status().target.sameAddress(x.target()));
+    }
+
+    /** 2b：Y 不可达时 X 不受影响；取消切换后仍投 X。 */
+    @Test
+    public void candidateUnreachableThenCancel() throws Exception {
+        FakeTv x = new FakeTv("X");
+        TvConn xc = castOn(x);
+        int deadPort;
+        try (ServerSocket tmp = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            deadPort = tmp.getLocalPort();
+        }
+        session.switchTo(Target.of("Z", "127.0.0.1", deadPort));
+        await("候选第一次失败", 3000, () -> {
+            SessionStatus.Switching s = session.status().switching;
+            return s != null && s.failure == ConnectFailure.RECEIVER_NOT_RUNNING;
+        });
+        assertStillReceiving(xc, 300);
+        session.cancelSwitch();
+        await("取消后切换结束", 2000, () -> session.status().switching == null);
+        assertTrue(session.notice().text.contains("已取消切换"));
+        assertNull(xc.byeReason());
+        assertStillReceiving(xc, 300);
+    }
+
+    /** 3（M1）：Y 接受后立刻发 BYE（提交前已关闭）→ X 没有收到 BYE、仍在收帧，会话没卡在死连接上。 */
+    @Test
+    public void candidateByeBeforeCommitKeepsX() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        y.policy = Policy.ACCEPT_THEN_BYE;
+        session.testBeforeCandidateAccepted = c -> {
+            long deadline = System.currentTimeMillis() + 2000;
+            while (!c.isClosed() && System.currentTimeMillis() < deadline) {
+                try {
+                    Thread.sleep(10);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        };
+        session.switchTo(y.target());
+        await("切换终止", 4000, () -> session.status().switching == null && session.notice() != null);
+        assertTrue(session.notice().text, session.notice().text.contains("Y 结束了这次投屏，仍在投 X"));
+        assertNull("X 不能收到 BYE", xc.byeReason());
+        assertStillReceiving(xc, 400);
+        assertEquals(SessionStatus.Phase.CONNECTED, session.status().phase);
+        assertTrue(session.status().target.sameAddress(x.target()));
+        assertEquals("Y 结束后不再重试", 1, y.hellos.get());
+    }
+
+    /** 4（M2）：X 停发 RECV_REPORT（拥塞），切换后编码器码率等于 Y 控制器的码率，不被 X 的拥塞动作改掉。 */
+    @Test
+    public void oldConnectionCongestionCannotTouchEncoderAfterSwitch() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        Connection xConn = session.currentConnection();
+        xc.reports = false;
+        // 报告中断超过 500ms，X 的控制器进入拥塞（会下调码率 / 停发视频）
+        Thread.sleep(800);
+        y.policy = Policy.HOLD;
+        session.switchTo(y.target());
+        await("Y 收到 HELLO", 3000, () -> y.hellos.get() == 1);
+        y.hold.countDown();
+        await("切换提交", 3000, () -> xc.byeReason() != null);
+        Connection yConn = session.currentConnection();
+        assertNotNull(yConn);
+        assertTrue(yConn != xConn);
+        // X 的写线程最多还活 300ms：这期间 X 的控制器再下调码率也不能作用到编码器
+        xConn.cc.setCaps(1_500_000, 1_000_000, 1_000_000, Protocol.nowUs());
+        Thread.sleep(500);
+        assertEquals("编码器码率应等于 Y 控制器的码率", yConn.cc.bitrate(), env.video.bitrate);
+        assertTrue("Y 的码率不应被 X 拖住", env.video.bitrate > 1_500_000);
+    }
+
+    /** 5a（M3）：切换中 X 断线 → 照常重连；X 重连回来后 Y 再接受 → X 收到 BYE switched。 */
+    @Test
+    public void xReconnectsDuringSwitchThenYAccepts() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        y.policy = Policy.NEED_CONFIRM;
+        session.switchTo(y.target());
+        await("Y 收到请求", 3000, () -> y.hellos.get() >= 1);
+        xc.close();
+        await("X 断线进入重连", 3000, () -> session.status().phase == SessionStatus.Phase.RECONNECTING);
+        assertEquals(SessionStatus.Old.RECONNECTING, session.status().switching.old);
+        assertTrue(SessionUi.homeStatus(session.status()).contains("的连接断了，正在重连；同时在切换到"));
+        await("X 重连回来", 5000, () -> x.acceptedCount() == 2);
+        TvConn xc2 = x.accepted();
+        await("X 新连接收到画面", 3000, () -> xc2.count(Protocol.VIDEO_DATA) > 3);
+        assertEquals(SessionStatus.Old.CASTING, session.status().switching.old);
+        y.policy = Policy.ACCEPT;
+        await("X 新连接收到 BYE switched", 5000, () -> xc2.byeReason() != null);
+        assertEquals(Protocol.BYE_SWITCHED, xc2.byeReason());
+        assertTrue(session.status().target.sameAddress(y.target()));
+    }
+
+    /** 5b（M3）：切换中 X 断线并重连回来，Y 拒绝 → 仍投 X。 */
+    @Test
+    public void xReconnectsDuringSwitchThenYDenied() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        y.policy = Policy.NEED_CONFIRM;
+        session.switchTo(y.target());
+        await("Y 收到请求", 3000, () -> y.hellos.get() >= 1);
+        xc.close();
+        await("X 重连回来", 5000, () -> x.acceptedCount() == 2);
+        TvConn xc2 = x.accepted();
+        y.policy = Policy.DENIED;
+        await("切换终止", 5000, () -> session.status().switching == null);
+        assertStillReceiving(xc2, 400);
+        assertNull(xc2.byeReason());
+        assertEquals(SessionStatus.Phase.CONNECTED, session.status().phase);
+        assertTrue(session.status().target.sameAddress(x.target()));
+    }
+
+    /** 6（m1 / n3）：切换中 X 发来 BYE replaced → 只剩 Y；Y 被接受 → 切换成功、会话不结束。 */
+    @Test
+    public void xReplacedDuringSwitchThenYAccepts() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        y.policy = Policy.HOLD;
+        session.switchTo(y.target());
+        await("Y 收到 HELLO", 3000, () -> y.hellos.get() == 1);
+        xc.send(Message.kv(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_REPLACED)));
+        await("只剩 Y", 3000, () -> {
+            SessionStatus.Switching s = session.status().switching;
+            return s != null && s.old == SessionStatus.Old.GONE;
+        });
+        assertTrue(session.status().running());
+        assertTrue("只剩候选时主按钮是停止投屏", session.status().onlyCandidateLeft());
+        assertEquals("停止投屏", SessionUi.runningPrimaryLabel(session.status()));
+        y.hold.countDown();
+        await("切换成功", 3000, () -> session.status().phase == SessionStatus.Phase.CONNECTED
+                && session.status().target.sameAddress(y.target()));
+        assertNull(cb.ended);
+        assertNull("X 已结束，不再发 BYE", xc.byeReason());
+    }
+
+    /** 6b（n3）：切换中 X 发来 BYE replaced，Y 拒绝 → 会话结束，原因用 X 的 BYE（被接管）。 */
+    @Test
+    public void xReplacedDuringSwitchThenYDeniedEndsWithXReason() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        y.policy = Policy.NEED_CONFIRM;
+        session.switchTo(y.target());
+        await("Y 收到请求", 3000, () -> y.hellos.get() >= 1);
+        xc.send(Message.kv(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_REPLACED)));
+        await("只剩 Y", 3000, () -> session.status().onlyCandidateLeft());
+        y.policy = Policy.DENIED;
+        assertTrue("会话结束", cb.endLatch.await(5, TimeUnit.SECONDS));
+        assertEquals(EndReason.Kind.REPLACED, cb.ended.kind);
+        assertTrue(env.released);
+    }
+
+    /** 7（m3）：握手期间改模式 → Y 收到补发的 MODE。 */
+    @Test
+    public void modeChangedDuringHandshakeIsResent() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        y.policy = Policy.HOLD;
+        session.switchTo(y.target());
+        await("Y 收到 HELLO", 3000, () -> y.hellos.get() == 1);
+        assertEquals(Protocol.MODE_LOW_LATENCY, y.conns.get(0).hello.kv().get("mode", ""));
+        session.setMode(Protocol.MODE_QUALITY);
+        await("X 收到 MODE", 2000, () -> xc.count(Protocol.MODE) > 0);
+        y.hold.countDown();
+        await("Y 收到补发的 MODE", 3000, () -> y.accepted() != null && y.accepted().count(Protocol.MODE) > 0);
+        assertEquals(Protocol.MODE_QUALITY, y.accepted().first(Protocol.MODE).kv().get("mode", ""));
+        assertEquals(0, y.accepted().count(Protocol.VIEW));
+    }
+
+    /** 8（n1）：同一个候选 C 断开（onLost 和提交第 0 步都能看到）→ 只起一条重试链。 */
+    @Test
+    public void lostCandidateRetriesOnce() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        castOn(x);
+        y.script.add(Policy.ACCEPT_THEN_CLOSE);
+        y.policy = Policy.NEED_CONFIRM;
+        CountDownLatch closedSeen = new CountDownLatch(1);
+        session.testBeforeCandidateAccepted = c -> {
+            long deadline = System.currentTimeMillis() + 2000;
+            while (!c.isClosed() && System.currentTimeMillis() < deadline) {
+                try {
+                    Thread.sleep(10);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+            // 让读线程的 onLost 也先排进控制线程
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException ignored) {
+            }
+            closedSeen.countDown();
+        };
+        session.switchTo(y.target());
+        assertTrue(closedSeen.await(4, TimeUnit.SECONDS));
+        long t0 = System.nanoTime();
+        Thread.sleep(3200);
+        int n = 0;
+        synchronized (y.helloTimes) {
+            for (long t : y.helloTimes) if (t > t0) n++;
+        }
+        // 一条链：约 2 秒后第一次重试，之后 need_confirm 约每秒一次 → 3.2 秒内 2 次；两条链会翻倍
+        assertTrue("3.2 秒内的重试次数 " + n + " 说明起了多条重试链", n >= 1 && n <= 3);
+        assertNotNull(session.status().switching);
+    }
+
+    /** 9（n2）：X 重连握手卡住时 Y 接受 → 提交在 1 秒内完成，不等 X 的 3 + 5 秒。 */
+    @Test
+    public void commitDoesNotWaitForStuckXHandshake() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        y.policy = Policy.HOLD;
+        session.switchTo(y.target());
+        await("Y 收到 HELLO", 3000, () -> y.hellos.get() == 1);
+        x.policy = Policy.STALL;
+        xc.close();
+        await("X 的重连握手卡住", 4000, () -> x.hellos.get() == 2);
+        Thread.sleep(200);
+        long t0 = System.nanoTime();
+        y.hold.countDown();
+        await("Y 收到画面", 3000, () -> y.accepted() != null && y.accepted().count(Protocol.VIDEO_FORMAT) > 0);
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        assertTrue("提交用了 " + ms + "ms", ms < 1000);
+        assertTrue(session.status().target.sameAddress(y.target()));
+        Thread.sleep(300);
+        assertEquals("X 不再重连", 2, x.hellos.get());
+    }
+
+    /** 9b（n2）：提交最终没发生（Y 提交前结束）→ X 被打断的重连立即重排，不等握手超时。 */
+    @Test
+    public void abandonedCommitReschedulesXImmediately() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        y.policy = Policy.HOLD;
+        session.switchTo(y.target());
+        await("Y 收到 HELLO", 3000, () -> y.hellos.get() == 1);
+        x.policy = Policy.STALL;
+        xc.close();
+        await("X 的重连握手卡住", 4000, () -> x.hellos.get() == 2);
+        x.policy = Policy.ACCEPT;
+        // Y 接受后立刻发 BYE，且让 C 在提交前已关闭
+        session.testBeforeCandidateAccepted = c -> {
+            try {
+                long until = System.currentTimeMillis() + 2000;
+                while (y.accepted() == null && System.currentTimeMillis() < until) Thread.sleep(5);
+                y.accepted().send(Message.kv(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_USER)));
+            } catch (IOException | InterruptedException ignored) {
+            }
+            long deadline = System.currentTimeMillis() + 2000;
+            while (!c.isClosed() && System.currentTimeMillis() < deadline) {
+                try {
+                    Thread.sleep(10);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        };
+        long t0 = System.nanoTime();
+        y.hold.countDown();
+        await("X 立即重连上", 2500, () -> x.acceptedCount() == 2);
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        assertTrue("X 重连用了 " + ms + "ms（握手超时要 5 秒）", ms < 2000);
+        await("切换终止", 2000, () -> session.status().switching == null);
+        assertTrue(session.status().target.sameAddress(x.target()));
+    }
+
+    // ---------------- 其他 ----------------
+
+    /** A20.1：X 还在首次连接（等确认）时改投 Y → 放弃 X，连上 Y 后写历史。 */
+    @Test
+    public void retargetDuringFirstConnection() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        x.policy = Policy.NEED_CONFIRM;
+        startOn(x);
+        await("X 等确认", 4000, () -> session.status().phase == SessionStatus.Phase.WAIT_CONFIRM);
+        assertTrue(session.status().firstConnection());
+        assertTrue(SessionUi.switchQuestion(session.status(), y.target()).startsWith("正在连接 「X」，改为投到 「Y」"));
+        session.switchTo(y.target());
+        await("连上 Y", 4000, () -> session.status().phase == SessionStatus.Phase.CONNECTED);
+        assertTrue(session.status().target.sameAddress(y.target()));
+        int xHellos = x.hellos.get();
+        Thread.sleep(1500);
+        assertEquals("放弃 X 后不再请求 X", xHellos, x.hellos.get());
+        assertTrue(env.remembered.contains("127.0.0.1:" + y.port() + "=Y"));
+    }
+
+    /** A28 c：开始时没有录音权限，中途授权后接上声音；只试一次。 */
+    @Test
+    public void enableAudioMidSession() throws Exception {
+        FakeTv x = new FakeTv("X");
+        TvConn xc = castOn(x);
+        assertEquals(SessionStatus.Audio.NO_PERMISSION, session.status().audio);
+        assertEquals(0, xc.count(Protocol.AUDIO_FORMAT));
+        assertFalse(session.currentConnection().cc.audioOn());
+        env.audioPermission = true;
+        FakeCapture cap = new FakeCapture();
+        env.nextCapture = cap;
+        int calls = env.createAudioCalls.get();
+        session.enableAudio();
+        await("X 收到中途的 AUDIO_FORMAT 和声音", 3000, () -> xc.count(Protocol.AUDIO_DATA) > 0);
+        assertEquals(1, xc.count(Protocol.AUDIO_FORMAT));
+        assertEquals(SessionStatus.Audio.ON, session.status().audio);
+        assertTrue("给音频预留码率", session.currentConnection().cc.audioOn());
+        assertEquals("已接上声音", session.notice().text);
+        session.enableAudio();
+        Thread.sleep(200);
+        assertEquals("只试一次", calls + 1, env.createAudioCalls.get());
+        session.stopByUser("测试");
+        session = null;
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        assertEquals("会话结束释放中途接上的采集", 1, cap.stops);
+    }
+
+    /** A28 c：会话已停止后不再新建采集对象（先判 stopped）。 */
+    @Test
+    public void enableAudioAfterStopDoesNothing() throws Exception {
+        FakeTv x = new FakeTv("X");
+        castOn(x);
+        env.audioPermission = true;
+        env.nextCapture = new FakeCapture();
+        int calls = env.createAudioCalls.get();
+        session.stopByUser("测试");
+        session.enableAudio();
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        Thread.sleep(200);
+        assertEquals(calls, env.createAudioCalls.get());
+        session = null;
+    }
+
+    /** §4：电视端 BYE user → 结构化结束原因 TV_ENDED。 */
+    @Test
+    public void tvByeEndsWithStructuredReason() throws Exception {
+        FakeTv x = new FakeTv("X");
+        TvConn xc = castOn(x);
+        xc.send(Message.kv(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_USER)));
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        assertEquals(EndReason.Kind.TV_ENDED, cb.ended.kind);
+        assertEquals(Protocol.BYE_USER, cb.ended.code);
+        assertFalse(cb.ended.byLocalUser());
+        assertEquals(SessionStatus.Phase.STOPPED, session.status().phase);
+        session = null;
+    }
+
+    /** §4 / A26：首次连接被拒（denied 带 retryAfterMs / denyScope）→ DENIED 带字段。 */
+    @Test
+    public void deniedEndsWithRetryAfter() throws Exception {
+        FakeTv x = new FakeTv("X");
+        x.policy = Policy.DENIED;
+        startOn(x);
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        assertEquals(EndReason.Kind.DENIED, cb.ended.kind);
+        assertEquals(Protocol.DENY_SCOPE_BUSY, cb.ended.denyScope);
+        assertEquals(30_000, cb.ended.retryAfterMs);
+        assertEquals(30, cb.ended.denyLeftSec(cb.ended.atMs));
+        session = null;
+    }
+
+    /** §4 / A25：本机停止 → LOCAL_STOP，电视收到 BYE user。 */
+    @Test
+    public void localStopIsByLocalUser() throws Exception {
+        FakeTv x = new FakeTv("X");
+        TvConn xc = castOn(x);
+        session.stopByUser("测试");
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        assertTrue(cb.ended.byLocalUser());
+        await("电视收到 BYE", 2000, () -> xc.byeReason() != null);
+        assertEquals(Protocol.BYE_USER, xc.byeReason());
+        assertNull(SessionUi.resultCard(cb.ended, 1080, 0));
+        session = null;
+    }
+
+    /** A6 / P1：HELLO 带本轮已等时长和剩余预算。 */
+    @Test
+    public void helloCarriesWaitFields() throws Exception {
+        FakeTv x = new FakeTv("X");
+        x.script.add(Policy.NEED_CONFIRM);
+        startOn(x);
+        await("第二次请求", 4000, () -> x.hellos.get() >= 2);
+        KeyValues h1 = x.conns.get(0).hello.kv();
+        KeyValues h2 = x.conns.get(1).hello.kv();
+        long w1 = ProtocolFields.waitMs(h1);
+        long w2 = ProtocolFields.waitMs(h2);
+        assertTrue(w1 >= 0 && w1 < 500);
+        assertTrue("第二次请求的已等时长应更长", w2 > w1 + 500);
+        long l2 = ProtocolFields.waitLeftMs(h2);
+        assertTrue(l2 > 100_000 && l2 <= RetryPolicy.FIRST_BUDGET_MS - w2 + 50);
+    }
+}
