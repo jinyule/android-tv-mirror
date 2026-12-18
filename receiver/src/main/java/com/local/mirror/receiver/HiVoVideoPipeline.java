@@ -768,7 +768,7 @@ final class HiVoVideoPipeline implements VideoSink {
             if (lastCfg >= 0 && cfg >= lastCfg && under >= lastUnder) {
                 long dCfg = cfg - lastCfg;
                 double dt = (now - lastSampleUs) / 1e6;
-                stats.rendered.addAndGet(dCfg);
+                stats.addShown(dCfg);
                 double rep = (under - lastUnder) / dt;
                 repEma = repEma == 0 ? rep : repEma + (rep - repEma) * 0.25;
                 repeatFps = repEma;

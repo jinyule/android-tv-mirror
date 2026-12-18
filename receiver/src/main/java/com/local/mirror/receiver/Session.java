@@ -9,6 +9,7 @@ import com.local.mirror.proto.Message;
 import com.local.mirror.proto.MessageReader;
 import com.local.mirror.proto.MessageWriter;
 import com.local.mirror.proto.Protocol;
+import com.local.mirror.proto.ProtocolFields;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -70,6 +71,9 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private int proto = -1;
     volatile String senderName = "";
     volatile String senderModel = "";
+    /** A6 / P1：HELLO 里手机本轮已等 / 预算还剩的毫秒数（已钳范围）；没带为 {@link ProtocolFields#ABSENT}。 */
+    volatile long waitMs = ProtocolFields.ABSENT;
+    volatile long waitLeftMs = ProtocolFields.ABSENT;
     private volatile String mode = Protocol.MODE_LOW_LATENCY;
     volatile long connectedAtUs;
     private volatile long bytesRead;
@@ -85,7 +89,13 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private long lastKeyframeRequestUs;
 
     private volatile boolean closed;
-    private volatile String closeReason;
+    private volatile EndReason endReason;
+    /** 最近一次收到手机任何消息的时刻（A12 断流提示用）；会话开始时置为开始时刻。 */
+    private volatile long lastRecvUs;
+    /** 首帧已显示（A11），每个会话只通知一次。 */
+    private final java.util.concurrent.atomic.AtomicBoolean firstFrame = new java.util.concurrent.atomic.AtomicBoolean();
+    /** 同一台手机断线重连成的新会话（A10 判定，MirrorHub.activate 在启动前设置）。 */
+    volatile boolean reconnect;
     /** 关闭后管线全部停完（清理线程结束）时计数归零；替换会话时新会话等它（Q1）。 */
     private final CountDownLatch stopped = new CountDownLatch(1);
     private Thread readThread;
@@ -119,6 +129,28 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
             Log.i(TAG, "#" + id + " debug.mirror.vo=0：使用 MediaCodec 管线");
         }
         this.audio = new AudioPipeline(this, stats, clock, MirrorHub.filesDir());
+        stats.setFirstShownListener(new Runnable() {
+            @Override
+            public void run() {
+                onFirstFrameShown();
+            }
+        });
+    }
+
+    /** 两条管线第一次真正显示一帧（MediaCodec：releaseOutputBuffer(render=true)；视频层：/proc/msp 显示帧计数首次增加）。 */
+    private void onFirstFrameShown() {
+        if (!firstFrame.compareAndSet(false, true)) return;
+        Log.i(TAG, "#" + id + " 首帧已显示（连上后 " + (Protocol.nowUs() - connectedAtUs) / 1000 + "ms）");
+        MirrorHub.onFirstFrame(this);
+    }
+
+    boolean firstFrameShown() {
+        return firstFrame.get();
+    }
+
+    /** 最近一次收到手机消息的时刻（Protocol.nowUs 时钟）。 */
+    long lastRecvUs() {
+        return lastRecvUs;
     }
 
     String remote() {
@@ -163,6 +195,13 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         mode = Protocol.MODE_QUALITY.equals(m) ? Protocol.MODE_QUALITY : Protocol.MODE_LOW_LATENCY;
         fit = normalizeFit(kv.get("fit", Protocol.FIT_CONTAIN));
         proto = kv.getInt("proto", -1);
+        waitMs = ProtocolFields.waitMs(kv);
+        waitLeftMs = ProtocolFields.waitLeftMs(kv);
+    }
+
+    /** 换手机判定用的请求（A6：带 HELLO 的 waitMs / waitLeftMs）。 */
+    TakeoverPolicy.Request takeoverRequest() {
+        return new TakeoverPolicy.Request(deviceId, senderName, remoteIp(), waitMs, waitLeftMs);
     }
 
     /** HELLO 里的协议版本。 */
@@ -170,27 +209,40 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         return proto;
     }
 
-    private KeyValues ackFields(String deviceName, String screen, String decoders) {
-        return capabilities(hiVo != null)
+    /** HELLO_ACK 的公共字段：能力（含 P3 pipeline）、电视名（A33 不带前缀）、P6 tvId（可选）。 */
+    private KeyValues ackFields(TvIdentity tv) {
+        KeyValues kv = capabilities(hiVo != null)
                 .put("proto", Protocol.VERSION)
-                .put("name", deviceName)
-                .put("screen", screen)
-                .put("decoders", decoders);
+                .put("name", tv.name)
+                .put("screen", tv.screen)
+                .put("decoders", tv.decoders);
+        return ProtocolFields.putTvId(kv, tv.tvId);
     }
 
     /** 回 HELLO_ACK accepted=1，进入会话（读超时改成会话的 10 秒）。 */
-    void acceptHello(String deviceName, String screen, String decoders, long maxBitrate) throws IOException {
+    void acceptHello(TvIdentity tv, long maxBitrate) throws IOException {
         this.maxBitrate = maxBitrate;
-        writer.write(Message.kv(Protocol.HELLO_ACK, ackFields(deviceName, screen, decoders).put("accepted", 1)));
+        writer.write(Message.kv(Protocol.HELLO_ACK, ackFields(tv).put("accepted", 1)));
         deadlineIn.disarm(READ_TIMEOUT_MS);
         connectedAtUs = Protocol.nowUs();
+        lastRecvUs = connectedAtUs;
     }
 
     /** 回 HELLO_ACK accepted=0 reason=...（调用方随后关 socket）。 */
-    void rejectHello(String deviceName, String screen, String decoders, long maxBitrate, String reason) throws IOException {
+    void rejectHello(TvIdentity tv, long maxBitrate, String reason) throws IOException {
         this.maxBitrate = maxBitrate;
-        writer.write(Message.kv(Protocol.HELLO_ACK,
-                ackFields(deviceName, screen, decoders).put("accepted", 0).put("reason", reason)));
+        writer.write(Message.kv(Protocol.HELLO_ACK, ackFields(tv).put("accepted", 0).put("reason", reason)));
+    }
+
+    /**
+     * 按换手机判定结果回 HELLO_ACK accepted=0（调用方随后关 socket）。A26 / P4：每一个 denied 都带
+     * denyScope + retryAfterMs。写出没有异常即视为送达（A15 据此清「空闲时也拒绝」标记）。
+     */
+    void rejectHello(TvIdentity tv, long maxBitrate, TakeoverPolicy.Decision d) throws IOException {
+        this.maxBitrate = maxBitrate;
+        KeyValues kv = ackFields(tv).put("accepted", 0).put("reason", d.reason);
+        if (d.denied()) ProtocolFields.putDeny(kv, d.denyScope, d.retryAfterMs);
+        writer.write(Message.kv(Protocol.HELLO_ACK, kv));
     }
 
     /**
@@ -198,7 +250,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
      * 启动过程中到来的 close 等启动完成后再清理，不会漏停。
      */
     synchronized boolean start(Surface surface) {
-        if (closeReason != null) return false;
+        if (endReason != null) return false;
+        lastRecvUs = Protocol.nowUs();
         video.setSurface(surface);
         video.start();
         audio.start();
@@ -238,12 +291,12 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
 
     /**
      * 能力字段（HELLO_ACK / CAPS 共用）：maxFps/maxSize（兼容旧发送端）+ 分模式的 maxFps.&lt;mode&gt;/maxSize.&lt;mode&gt;。
-     * 视频层管线两种模式都是 60fps/1920x1080；MediaCodec 管线都是 30fps/1920x1080。
+     * 视频层管线两种模式都是 60fps/1920x1080；MediaCodec 管线都是 30fps/1920x1080。另带 pipeline=vo|codec（P3）。
      */
     private KeyValues capabilities(boolean videoLayer) {
         int fps = videoLayer ? VO_MAX_FPS : MAX_FPS;
         String size = videoLayer ? VO_MAX_SIZE : MAX_SIZE;
-        return new KeyValues()
+        KeyValues kv = new KeyValues()
                 .put("maxBitrate", maxBitrate)
                 .put("maxFps", fps)
                 .put("maxSize", size)
@@ -251,6 +304,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                 .put("maxSize." + Protocol.MODE_LOW_LATENCY, size)
                 .put("maxFps." + Protocol.MODE_QUALITY, fps)
                 .put("maxSize." + Protocol.MODE_QUALITY, size);
+        // A13 / P3：显式写当前管线，手机据此判断「电视改用了兼容播放」
+        return ProtocolFields.putPipeline(kv, videoLayer ? Protocol.PIPELINE_VO : Protocol.PIPELINE_CODEC);
     }
 
     @Override
@@ -298,7 +353,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         // R1：和 close() 互斥地换引用。会话已在关闭时，清理线程拿到的是旧管线，新管线只能由这里停
         boolean closedMeanwhile;
         synchronized (this) {
-            closedMeanwhile = closeReason != null;
+            closedMeanwhile = endReason != null;
             if (!closedMeanwhile) {
                 video = mc;
                 hiVo = null;
@@ -352,9 +407,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         MirrorHub.onVideoSize(this, width, height);
     }
 
-    /** 遥控器请求切换模式：只发请求，等手机回 MODE 才真正切换。 */
-    void requestModeToggle() {
-        String target = isQualityMode() ? Protocol.MODE_LOW_LATENCY : Protocol.MODE_QUALITY;
+    /** 遥控器请求切换模式（目标由播放页按 A9 规则算出）：只发请求，等手机回 MODE 才真正切换。 */
+    void requestMode(String target) {
         synchronized (ctlLock) {
             wantMode = target;
             ctlLock.notifyAll();
@@ -371,29 +425,27 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         return Protocol.FIT_CONTAIN;
     }
 
-    /** 遥控器左右键：按 contain → cover → stretch 循环（左键反向），只发请求，等手机回 VIEW 才算生效。 */
-    void requestViewCycle(boolean forward) {
-        String[] order = {Protocol.FIT_CONTAIN, Protocol.FIT_COVER, Protocol.FIT_STRETCH};
-        int i = 0;
-        for (int k = 0; k < order.length; k++) if (order[k].equals(fit)) i = k;
-        String target = order[(i + (forward ? 1 : order.length - 1)) % order.length];
+    /** 遥控器左右键请求画面填充方式（目标由播放页按 A8 规则算出）：只发请求，等手机回 VIEW 才算生效。 */
+    void requestView(String target) {
+        String f = normalizeFit(target);
         synchronized (ctlLock) {
-            wantView = target;
+            wantView = f;
             ctlLock.notifyAll();
         }
-        Log.i(TAG, "#" + id + " 请求画面填充方式 → " + target);
+        Log.i(TAG, "#" + id + " 请求画面填充方式 → " + f);
     }
 
     // ---------------- 读线程 ----------------
 
     private void readLoop() {
-        String reason = "对端断开";
+        EndReason reason = EndReason.connectionError("对端断开");
         try {
             while (!closed) {
                 Message m = reader.read();
                 long now = Protocol.nowUs();
                 bytesRead = reader.bytesRead();
                 if (m == null) break;
+                lastRecvUs = now;
                 switch (m.type) {
                     case Protocol.VIDEO_FORMAT:
                         lastVideoFormat = m.kv();
@@ -436,6 +488,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                         if (Protocol.MODE_QUALITY.equals(newMode) || Protocol.MODE_LOW_LATENCY.equals(newMode)) {
                             if (!newMode.equals(mode)) Log.i(TAG, "#" + id + " 模式切换为 " + newMode);
                             mode = newMode;
+                            MirrorHub.onModeConfirmed(this, newMode);
                             MirrorHub.notifyChanged();
                         }
                         break;
@@ -448,10 +501,10 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                         break;
                     }
                     case Protocol.STATS:
-                        stats.senderStats = m.kv().toString();
+                        stats.senderStats = m.kv();
                         break;
                     case Protocol.BYE:
-                        reason = "对端结束：" + m.kv().get("reason", "");
+                        reason = EndReason.peerBye(m.kv().get("reason", ""));
                         closed = true;
                         break;
                     default:
@@ -460,15 +513,15 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                 }
             }
         } catch (SocketTimeoutException e) {
-            reason = READ_TIMEOUT_MS / 1000 + " 秒没有收到数据";
+            reason = EndReason.timeout(READ_TIMEOUT_MS / 1000);
         } catch (IOException e) {
-            if (!closed) reason = "连接出错：" + e.getMessage();
+            if (!closed) reason = EndReason.connectionError("连接出错：" + e.getMessage());
         } catch (RuntimeException e) {
             Log.e(TAG, "#" + id + " 读线程异常", e);
-            reason = "内部错误：" + e;
+            reason = EndReason.internal("内部错误：" + e);
         } catch (OutOfMemoryError e) {
             // 只关这一条连接，不让进程崩溃（DESIGN 第 7 节）
-            reason = "内存不足";
+            reason = EndReason.internal("内存不足");
         }
         close(reason, false);
     }
@@ -540,12 +593,12 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
             }
         } catch (InterruptedException ignored) {
         } catch (IOException e) {
-            close("发送失败：" + e.getMessage(), false);
+            close(EndReason.connectionError("发送失败：" + e.getMessage()), false);
         } catch (RuntimeException e) {
             Log.e(TAG, "#" + id + " 控制线程异常", e);
-            close("内部错误：" + e, false);
+            close(EndReason.internal("内部错误：" + e), false);
         } catch (OutOfMemoryError e) {
-            close("内存不足", false);
+            close(EndReason.internal("内存不足"), false);
         }
     }
 
@@ -635,16 +688,21 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
 
     // ---------------- 结束 ----------------
 
-    /** 关闭连接。sendBye 为 true 时先发 BYE（如被新连接替换、用户按返回）。可重复调用。 */
+    /** 电视主动关闭连接：reason 是 BYE reason（user / tv_exit / replaced / 其他文字）。可重复调用。 */
     void close(String reason, boolean sendBye) {
+        close(EndReason.tvClose(reason), sendBye);
+    }
+
+    /** 关闭连接。sendBye 为 true 时先发 BYE（如被新连接替换、用户按返回）。可重复调用，以第一次的原因为准。 */
+    void close(EndReason reason, boolean sendBye) {
         synchronized (this) {
-            if (closeReason != null) return;
-            closeReason = reason;
+            if (endReason != null) return;
+            endReason = reason;
             closed = true;
         }
         Log.i(TAG, "#" + id + " 关闭：" + reason);
         if (sendBye && writer != null) {
-            final String r = reason;
+            final String r = reason.byeReason != null ? reason.byeReason : reason.detail;
             // 在独立线程里发 BYE，避免调用方（可能是 UI 线程）被网络阻塞
             Thread t = new Thread(new Runnable() {
                 @Override
@@ -677,13 +735,20 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                 } finally {
                     stopped.countDown();
                 }
-                MirrorHub.onSessionEnded(Session.this, closeReason);
+                MirrorHub.onSessionEnded(Session.this, endReason);
             }
         }, "镜投-清理#" + id).start();
     }
 
+    /** 日志用的结束原因原文；还没结束时为 null。 */
     String closeReason() {
-        return closeReason;
+        EndReason r = endReason;
+        return r == null ? null : r.detail;
+    }
+
+    /** 结构化的结束原因；还没结束时为 null。 */
+    EndReason endReason() {
+        return endReason;
     }
 
     private void closeSocket() {

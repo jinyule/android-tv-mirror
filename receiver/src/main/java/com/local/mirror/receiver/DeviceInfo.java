@@ -1,6 +1,7 @@
 package com.local.mirror.receiver;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Point;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
@@ -9,11 +10,14 @@ import android.provider.Settings;
 import android.view.Display;
 import android.view.WindowManager;
 
+import com.local.mirror.proto.ProtocolFields;
+
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.UUID;
 
 /** 本机信息：设备名、IP、屏幕、可用硬件解码器。 */
 final class DeviceInfo {
@@ -34,6 +38,22 @@ final class DeviceInfo {
         String n = deviceName;
         if (n == null || n.trim().isEmpty()) n = fallback;
         return n == null ? "" : n.trim();
+    }
+
+    private static final String PREFS = "tv_identity";
+    private static final String KEY_TV_ID = "tvId";
+
+    /**
+     * P6：电视首次启动生成的持久 UUID（存在 SharedPreferences，清数据 / 重装才变）。
+     * 手机据此在电视换 IP 后仍认得是同一台（A19 / A21 / A33）。
+     */
+    static synchronized String tvId(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String id = sp.getString(KEY_TV_ID, null);
+        if (ProtocolFields.isValidTvId(id)) return id;
+        id = UUID.randomUUID().toString();
+        sp.edit().putString(KEY_TV_ID, id).apply();
+        return id;
     }
 
     /** 本机 IPv4 地址（优先 wlan/eth），可能有多个；没有时返回空列表。 */

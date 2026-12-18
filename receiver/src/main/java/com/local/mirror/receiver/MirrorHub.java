@@ -24,7 +24,13 @@ final class MirrorHub {
         void onSessionStarted(Session s);
 
         /** 当前连接结束且没有新连接接替。 */
-        void onSessionEnded(Session s, String reason);
+        void onSessionEnded(Session s, EndReason reason);
+
+        /** 当前会话第一次真正显示出画面（A11）。 */
+        void onFirstFrame(Session s);
+
+        /** 手机回了 MODE（遥控器请求的确认，或手机端主动切换，A9）。 */
+        void onModeConfirmed(String mode);
 
         void onVideoSize(int width, int height);
 
@@ -43,8 +49,6 @@ final class MirrorHub {
 
     /** 替换旧会话时最多等它的管线停多久。 */
     static final long REPLACE_WAIT_MS = 2000;
-    /** 换手机时旧连接已断开、新手机却没能连上：显示在等待页的"上次断开"里。 */
-    static final String END_SWITCH_FAILED = "切换到另一台手机时连接中断，请在手机上重新投屏";
     /** 新连接等待"待接管"槽位最多多久（略长于 {@link #REPLACE_WAIT_MS}）。 */
     static final long ADMIT_WAIT_MS = 3000;
 
@@ -57,7 +61,10 @@ final class MirrorHub {
     private static final TakeoverPolicy takeover = new TakeoverPolicy();
     /** 需要换 SurfaceView 的会话（播放页不在前台时先记下，回到前台再做）。 */
     private static Session recreatePending;
-    private static volatile String lastEndReason = "";
+    /** 上一个结束的会话（A10 / A11「断线重连」判定）：id、结束时刻、结束原因。 */
+    private static String lastEndId;
+    private static long lastEndUs;
+    private static EndReason lastEnd;
     private static volatile java.io.File filesDir;
 
     private MirrorHub() {}
@@ -75,8 +82,9 @@ final class MirrorHub {
         return filesDir;
     }
 
-    static String lastEndReason() {
-        return lastEndReason;
+    /** 最近一次通知界面的结束原因（没有时为 null）。 */
+    static synchronized EndReason lastEnd() {
+        return lastEnd;
     }
 
     /** 主线程调用。 */
@@ -93,10 +101,11 @@ final class MirrorHub {
      * {@link #current} 仍是旧会话，等 {@link #activate} 把旧会话停完再换（Fable 复检 N1：以前这里就把 current
      * 换成还没启动的新会话，接管期间遥控器的返回/离开、Surface 回调都落在新会话上，旧会话的结束通知也被吞掉）。
      * 返回 null 表示接受，之后同一线程必须调 {@link #activate} 或 {@link #cancelAdmit}；
-     * 不接受时返回 HELLO_ACK 的 reason。槽位被占超过 {@link #ADMIT_WAIT_MS} 抛 IOException（只关这条连接，手机会重试）。
+     * 不接受时返回的结果里带 HELLO_ACK 的 reason（denied 时另带 denyScope / retryAfterMs，A26）。
+     * 槽位被占超过 {@link #ADMIT_WAIT_MS} 抛 IOException（只关这条连接，手机会重试）。
      */
-    static String admit(Session s) throws IOException {
-        String refuse;
+    static TakeoverPolicy.Decision admit(Session s) throws IOException {
+        TakeoverPolicy.Decision d;
         synchronized (MirrorHub.class) {
             long deadline = System.currentTimeMillis() + ADMIT_WAIT_MS;
             while (pending != null) {
@@ -111,13 +120,13 @@ final class MirrorHub {
             }
             Session cur = current;
             String curId = cur == null || cur.isClosed() ? null : cur.deviceId;
-            refuse = takeover.decide(s.deviceId, s.senderName, s.remoteIp(), curId, Protocol.nowUs());
-            if (refuse == null) {
+            d = takeover.decide(s.takeoverRequest(), curId, Protocol.nowUs());
+            if (d.accepted()) {
                 s.replacing = cur;
                 pending = s;
             }
         }
-        if (Protocol.REASON_NEED_CONFIRM.equals(refuse) && takeover.promptVisible(Protocol.nowUs())) {
+        if (Protocol.REASON_NEED_CONFIRM.equals(d.reason) && takeover.promptVisible(Protocol.nowUs())) {
             final String name = takeover.promptName();
             main.post(new Runnable() {
                 @Override
@@ -126,7 +135,12 @@ final class MirrorHub {
                 }
             });
         }
-        return refuse;
+        return d;
+    }
+
+    /** A15：给这台手机成功送达了一次 denied（写出没有异常）。 */
+    static void onDenyDelivered(TakeoverPolicy.Decision d) {
+        if (d != null && d.denied()) takeover.onDenyDelivered(d.key);
     }
 
     /** admit 之后 HELLO_ACK 没发出去：让出待接管槽位，退还这次用掉的电视端批准（Fable 复检 N5）。 */
@@ -144,7 +158,7 @@ final class MirrorHub {
         takeover.refund(s.deviceId, s.remoteIp(), Protocol.nowUs());
         if (oldEndedSilently) {
             // 旧会话在这期间自己结束了，它的结束通知因为正在被接管而没发给界面，这里补上
-            notifyEnded(old, old.closeReason());
+            notifyEnded(old, old.endReason());
         }
     }
 
@@ -156,7 +170,8 @@ final class MirrorHub {
         final Session old = s.replacing;
         boolean started = false;
         try {
-            if (old != null) {
+            // A15 / n7：新会话在接管前已被关掉（主页键离开）就不再动旧会话，旧会话按离开自己结束
+            if (old != null && !s.isClosed()) {
                 Log.i(TAG, "新连接 #" + s.id + " 替换旧连接 #" + old.id);
                 old.close(Protocol.BYE_REPLACED, true);
                 if (!old.awaitStopped(REPLACE_WAIT_MS)) {
@@ -167,6 +182,7 @@ final class MirrorHub {
                 if (s.isClosed()) {
                     Log.i(TAG, "新连接 #" + s.id + " 在启动前已断开");
                 } else {
+                    s.reconnect = isReconnect(s, old, Protocol.nowUs());
                     current = s;
                     started = s.start(surface);
                     if (!started && current == s) current = null;
@@ -183,7 +199,11 @@ final class MirrorHub {
                 }
                 oldEndedSilently = !started && old != null && current == null;
             }
-            if (oldEndedSilently) notifyEnded(old, END_SWITCH_FAILED);
+            if (oldEndedSilently) {
+                // 旧会话是被这次替换关掉的：按「切换失败」；它自己先结束了（含主页键离开）就用它自己的原因
+                EndReason r = old.endReason();
+                notifyEnded(old, r == null || r.kind == EndReason.Kind.REPLACED ? EndReason.switchFailed() : r);
+            }
         }
         if (!started) return;
         main.post(new Runnable() {
@@ -194,9 +214,50 @@ final class MirrorHub {
         });
     }
 
+    /**
+     * A10「断线重连」：替换的是同 id 的旧会话时，旧会话被这次替换关掉（replaced）或自己断线结束都算；
+     * 没有旧会话时看上一个结束的会话（同 id、30 秒内、断线类结束）。在 MirrorHub 锁内调用。
+     */
+    private static boolean isReconnect(Session s, Session old, long nowUs) {
+        if (old != null) {
+            EndReason r = old.endReason();
+            return EndReason.isReconnect(s.deviceId, old.deviceId,
+                    r == null ? EndReason.Kind.REPLACED : r.kind, nowUs, nowUs);
+        }
+        return EndReason.isReconnect(s.deviceId, lastEndId, lastEnd == null ? null : lastEnd.kind, lastEndUs, nowUs);
+    }
+
+    /**
+     * A15：播放页因离开而结束（所有 tv_exit）。必须在 {@link #disconnectCurrent} 之前调用（先记拒绝，再断开）：
+     * 正在提示的、排队中（busy）的、已批准还没连上的手机都记为拒绝；正在接管中的会话（pending）当场按
+     * BYE tv_exit 关掉，不再 activate（复检 n7）。主线程调用。
+     */
+    static void onTvExit() {
+        java.util.Set<String> keys = takeover.onTvExit(Protocol.nowUs());
+        if (!keys.isEmpty()) Log.i(TAG, "离开播放页：把等待中的手机记为拒绝 " + keys);
+        Session p;
+        synchronized (MirrorHub.class) {
+            p = pending;
+        }
+        if (p != null) {
+            Log.i(TAG, "离开播放页：关掉正在接管的连接 #" + p.id);
+            p.close(Protocol.BYE_TV_EXIT, true);
+        }
+    }
+
+    /** 换手机提示的界面快照（A6 / A7）。 */
+    static TakeoverPolicy.Prompt takeoverPrompt() {
+        return takeover.prompt(Protocol.nowUs());
+    }
+
     /** 单元测试用：清掉换手机的提示/批准/拒绝/限频状态（测试都从 127.0.0.1 连，会互相触发同 IP 限频）。 */
     static void resetTakeoverForTest() {
         takeover.reset();
+        synchronized (MirrorHub.class) {
+            lastEndId = null;
+            lastEndUs = 0;
+            lastEnd = null;
+        }
     }
 
     /** 换手机的确认提示是否在显示。 */
@@ -222,18 +283,23 @@ final class MirrorHub {
         return ok;
     }
 
-    static void onSessionEnded(final Session s, final String reason) {
+    static void onSessionEnded(final Session s, final EndReason reason) {
         synchronized (MirrorHub.class) {
             if (current != s) return; // 已被替换，不通知界面
             current = null;
+            lastEndId = s.deviceId;
+            lastEndUs = Protocol.nowUs();
+            lastEnd = reason;
             // 正在被新连接接管：不通知界面（避免播放页闪回等待页再回来），由 activate/cancelAdmit 收尾
             if (pending != null && pending.replacing == s) return;
         }
         notifyEnded(s, reason);
     }
 
-    private static void notifyEnded(final Session s, final String reason) {
-        lastEndReason = reason == null ? "" : reason;
+    private static void notifyEnded(final Session s, final EndReason reason) {
+        synchronized (MirrorHub.class) {
+            lastEnd = reason;
+        }
         main.post(new Runnable() {
             @Override
             public void run() {
@@ -279,6 +345,27 @@ final class MirrorHub {
             public void run() {
                 if (current() != s) return;
                 for (Listener l : new ArrayList<Listener>(listeners)) l.onVideoSize(w, h);
+            }
+        });
+    }
+
+    /** A11：首帧已显示（管线线程调用），转到主线程。 */
+    static void onFirstFrame(final Session s) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (current() != s) return;
+                for (Listener l : new ArrayList<Listener>(listeners)) l.onFirstFrame(s);
+            }
+        });
+    }
+
+    static void onModeConfirmed(final Session s, final String mode) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (current() != s) return;
+                for (Listener l : new ArrayList<Listener>(listeners)) l.onModeConfirmed(mode);
             }
         });
     }

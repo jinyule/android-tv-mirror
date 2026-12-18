@@ -1,5 +1,8 @@
 package com.local.mirror.receiver;
 
+import com.local.mirror.proto.KeyValues;
+
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** 一个连接的统计计数，多线程更新；叠加层和 RECV_REPORT 读取。 */
@@ -37,7 +40,11 @@ final class Stats {
     volatile String codec = "";
     volatile int senderFps;
     volatile long senderBitrate;
-    volatile String senderStats = "";
+    /** 手机最近一次 STATS（A3 详细档拆成字段显示）。 */
+    volatile KeyValues senderStats = new KeyValues();
+    /** 首帧已显示的回调（A11），只触发一次。 */
+    private volatile Runnable firstShownListener;
+    private final AtomicBoolean firstShown = new AtomicBoolean();
 
     // 每秒由控制线程刷新的速率
     volatile double renderFps;
@@ -62,8 +69,31 @@ final class Stats {
     private long lastBytes;
     private double latencyEma = -1;
 
-    synchronized void onRendered(long ptsUs, long latencyUs) {
+    void setFirstShownListener(Runnable r) {
+        firstShownListener = r;
+    }
+
+    /** 视频层管线：/proc/msp 显示帧计数增加了 n 帧。 */
+    void addShown(long n) {
+        if (n <= 0) return;
+        rendered.addAndGet(n);
+        markShown();
+    }
+
+    private void markShown() {
+        if (firstShown.get() || !firstShown.compareAndSet(false, true)) return;
+        Runnable r = firstShownListener;
+        if (r != null) r.run();
+    }
+
+    /** MediaCodec 管线：一帧交给 Surface 显示（releaseOutputBuffer render=true）。 */
+    void onRendered(long ptsUs, long latencyUs) {
         rendered.incrementAndGet();
+        markShown();
+        onRenderedLatency(ptsUs, latencyUs);
+    }
+
+    private synchronized void onRenderedLatency(long ptsUs, long latencyUs) {
         lastRenderedPts = ptsUs;
         if (latencyUs >= 0) {
             double ms = latencyUs / 1000.0;

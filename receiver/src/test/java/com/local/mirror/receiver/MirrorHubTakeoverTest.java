@@ -7,6 +7,7 @@ import com.local.mirror.proto.Message;
 import com.local.mirror.proto.MessageReader;
 import com.local.mirror.proto.MessageWriter;
 import com.local.mirror.proto.Protocol;
+import com.local.mirror.proto.ProtocolFields;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -42,27 +43,36 @@ public class MirrorHubTakeoverTest {
 
     /** 手机端：连上、发前导和 HELLO，返回读 HELLO_ACK 用的 reader（读之前要先让电视端握手）。 */
     private MessageReader phone(String id, String name) throws IOException {
+        return phone(id, name, null);
+    }
+
+    /** extra：HELLO 里另带的字段（如 waitMs / waitLeftMs）。 */
+    private MessageReader phone(String id, String name, KeyValues extra) throws IOException {
         Socket c = new Socket("127.0.0.1", server.getLocalPort());
         clients.add(c);
         MessageWriter w = new MessageWriter(c.getOutputStream());
         w.writePreamble();
         KeyValues kv = new KeyValues().put("proto", Protocol.VERSION).put("name", name);
         if (id != null) kv.put("id", id);
+        if (extra != null) for (java.util.Map.Entry<String, String> e : extra.asMap().entrySet()) kv.put(e.getKey(), e.getValue());
         w.write(Message.kv(Protocol.HELLO, kv));
         return new MessageReader(c.getInputStream());
     }
 
     /** 电视端：和 MirrorService.handleConnection 相同的流程；被拒时返回 null。 */
+    private static final TvIdentity TV = new TvIdentity("电视", "1920x1080", "avc", "tv-test-1");
+
     private Session tvAccept() throws IOException {
         Session s = new Session(server.accept());
         sessions.add(s);
         s.readHello();
-        String refuse = MirrorHub.admit(s);
-        if (refuse != null) {
-            s.rejectHello("电视", "1920x1080", "avc", 1000000, refuse);
+        TakeoverPolicy.Decision d = MirrorHub.admit(s);
+        if (!d.accepted()) {
+            s.rejectHello(TV, 1000000, d);
+            MirrorHub.onDenyDelivered(d);
             return null;
         }
-        s.acceptHello("电视", "1920x1080", "avc", 1000000);
+        s.acceptHello(TV, 1000000);
         MirrorHub.activate(s);
         return s;
     }
@@ -151,7 +161,7 @@ public class MirrorHubTakeoverTest {
         Session sd = new Session(server.accept());
         sessions.add(sd);
         sd.readHello();
-        assertNull(MirrorHub.admit(sd));
+        assertTrue(MirrorHub.admit(sd).accepted());
         assertSame("admit 不应提前把 current 换成未启动的新会话", sa, MirrorHub.current());
         // HELLO_ACK 发送失败
         MirrorHub.cancelAdmit(sd);
@@ -165,5 +175,159 @@ public class MirrorHubTakeoverTest {
         assertEquals(1, next(d3, Protocol.HELLO_ACK).kv().getInt("accepted", -1));
         assertSame(sd3, MirrorHub.current());
         assertTrue(sa.isClosed());
+    }
+
+    // ---------------- UI 重设计第 1 轮（BEHAVIOR-SPEC A10、A13、A15、A26、P3、P6） ----------------
+
+    /** P3 / P6：HELLO_ACK 带 pipeline 和 tvId；A33：名字原样（不加前缀）。 */
+    @Test(timeout = 20000)
+    public void helloAckCarriesPipelineAndTvId() throws Exception {
+        MessageReader a = phone("P1", "手机P");
+        assertNotNull(tvAccept());
+        KeyValues ack = next(a, Protocol.HELLO_ACK).kv();
+        String pipeline = ProtocolFields.pipeline(ack);
+        assertTrue("pipeline 必须是 vo 或 codec，实际 " + pipeline,
+                Protocol.PIPELINE_VO.equals(pipeline) || Protocol.PIPELINE_CODEC.equals(pipeline));
+        assertEquals("tv-test-1", ProtocolFields.tvId(ack));
+        assertEquals("电视", ack.get("name", ""));
+    }
+
+    /** A26 / P4：按返回拒绝后的 denied 带 denyScope=busy 和 60 秒窗口的剩余。 */
+    @Test(timeout = 20000)
+    public void deniedAckCarriesScopeAndRetryAfter() throws Exception {
+        MessageReader a = phone("Q1", "手机A");
+        assertNotNull(tvAccept());
+        next(a, Protocol.HELLO_ACK);
+        MessageReader c = phone("Q2", "手机C");
+        assertNull(tvAccept());
+        next(c, Protocol.HELLO_ACK);
+        assertTrue(MirrorHub.denyTakeover());
+        MessageReader c2 = phone("Q2", "手机C");
+        assertNull(tvAccept());
+        KeyValues ack = next(c2, Protocol.HELLO_ACK).kv();
+        assertEquals(Protocol.REASON_DENIED, ack.get("reason", ""));
+        ProtocolFields.Denial d = ProtocolFields.denial(ack);
+        assertFalse("新电视一定带字段", d.legacy);
+        assertEquals(Protocol.DENY_SCOPE_BUSY, d.scope);
+        assertTrue("剩余应接近 60 秒，实际 " + d.retryAfterMs, d.retryAfterMs > 55000 && d.retryAfterMs <= 60000);
+    }
+
+    /**
+     * A15：主页键离开时正在提示的手机记为拒绝；电视空闲后它的下一次请求收到 denied（idle，retryAfterMs=0），
+     * 送达一次后清除，再请求就直接接受。
+     */
+    @Test(timeout = 20000)
+    public void tvExitDeniesPromptedPhoneOnceWhileIdle() throws Exception {
+        MessageReader a = phone("R1", "手机A");
+        Session sa = tvAccept();
+        assertNotNull(sa);
+        next(a, Protocol.HELLO_ACK);
+        MessageReader b = phone("R2", "手机B");
+        assertNull(tvAccept());
+        next(b, Protocol.HELLO_ACK);
+        assertTrue(MirrorHub.takeoverPromptVisible());
+
+        // 播放页 exitPlayer 的顺序：先记拒绝，再断开
+        MirrorHub.onTvExit();
+        MirrorHub.disconnectCurrent(Protocol.BYE_TV_EXIT);
+        assertTrue(sa.awaitStopped(3000));
+        waitForNoCurrent();
+        assertFalse("提示随之收起", MirrorHub.takeoverPromptVisible());
+
+        MessageReader b2 = phone("R2", "手机B");
+        assertNull("电视空闲也拒绝", tvAccept());
+        KeyValues ack = next(b2, Protocol.HELLO_ACK).kv();
+        assertEquals(Protocol.REASON_DENIED, ack.get("reason", ""));
+        ProtocolFields.Denial d = ProtocolFields.denial(ack);
+        assertTrue(d.isIdle());
+        assertEquals(0, d.retryAfterMs);
+
+        MessageReader b3 = phone("R2", "手机B");
+        assertNotNull("送达一次后清除，电视空闲时直接接受", tvAccept());
+        assertEquals(1, next(b3, Protocol.HELLO_ACK).kv().getInt("accepted", -1));
+    }
+
+    /** A15 / 复检 n7：已批准、正在接管（pending）的会话在离开时当场关掉，不再 activate。 */
+    @Test(timeout = 20000)
+    public void tvExitClosesPendingTakeover() throws Exception {
+        MessageReader a = phone("S1", "手机A");
+        Session sa = tvAccept();
+        assertNotNull(sa);
+        next(a, Protocol.HELLO_ACK);
+        MessageReader b = phone("S2", "手机B");
+        assertNull(tvAccept());
+        next(b, Protocol.HELLO_ACK);
+        assertTrue(MirrorHub.approveTakeover());
+
+        MessageReader b2 = phone("S2", "手机B");
+        Session sb = new Session(server.accept());
+        sessions.add(sb);
+        sb.readHello();
+        assertTrue(MirrorHub.admit(sb).accepted());
+        sb.acceptHello(TV, 1000000);
+        // 这时按了主页键
+        MirrorHub.onTvExit();
+        MirrorHub.disconnectCurrent(Protocol.BYE_TV_EXIT);
+        assertTrue("正在接管的会话被关掉", sb.isClosed());
+        assertEquals(EndReason.Kind.TV_EXIT, sb.endReason().kind);
+        MirrorHub.activate(sb);
+        assertTrue(sa.awaitStopped(3000));
+        waitForNoCurrent();
+        assertNull("不再 activate，播放页不会被拉回来", MirrorHub.current());
+        assertEquals("旧会话的结束原因仍是离开", EndReason.Kind.TV_EXIT, MirrorHub.lastEnd().kind);
+        next(b2, Protocol.HELLO_ACK);
+        assertEquals(Protocol.BYE_TV_EXIT, next(b2, Protocol.BYE).kv().get("reason", ""));
+
+        MessageReader b3 = phone("S2", "手机B");
+        assertNull("批准作废，记为拒绝", tvAccept());
+        assertTrue(ProtocolFields.denial(next(b3, Protocol.HELLO_ACK).kv()).isIdle());
+    }
+
+    /** A10：同 id 新连接替换旧会话算断线重连；换手机接管不算；电视按返回结束后再连不算。 */
+    @Test(timeout = 20000)
+    public void reconnectFlag() throws Exception {
+        MessageReader a = phone("T1", "手机A");
+        Session s1 = tvAccept();
+        assertNotNull(s1);
+        assertFalse("第一次连接不算重连", s1.reconnect);
+        next(a, Protocol.HELLO_ACK);
+
+        MessageReader a2 = phone("T1", "手机A");
+        Session s2 = tvAccept();
+        assertNotNull(s2);
+        assertTrue("同 id 替换旧会话 = 断线重连", s2.reconnect);
+        next(a2, Protocol.HELLO_ACK);
+
+        MirrorHub.disconnectCurrent(Protocol.BYE_USER);
+        assertTrue(s2.awaitStopped(3000));
+        waitForNoCurrent();
+        MessageReader a3 = phone("T1", "手机A");
+        Session s3 = tvAccept();
+        assertNotNull(s3);
+        assertFalse("上一会话是电视按返回结束的，不算重连", s3.reconnect);
+        next(a3, Protocol.HELLO_ACK);
+    }
+
+    /** A6：HELLO 带的 waitMs 决定提示上的「已请求」起点。 */
+    @Test(timeout = 20000)
+    public void helloWaitFieldsDrivePromptStart() throws Exception {
+        MessageReader a = phone("U1", "手机A");
+        assertNotNull(tvAccept());
+        next(a, Protocol.HELLO_ACK);
+        KeyValues wait = ProtocolFields.putWait(new KeyValues(), 14000, 100000);
+        MessageReader b = phone("U2", "手机B", wait);
+        long before = Protocol.nowUs();
+        assertNull(tvAccept());
+        next(b, Protocol.HELLO_ACK);
+        TakeoverPolicy.Prompt p = MirrorHub.takeoverPrompt();
+        assertTrue(p.visible);
+        long elapsedMs = (Protocol.nowUs() - p.startUs) / 1000;
+        assertTrue("已请求应约 14 秒，实际 " + elapsedMs, elapsedMs >= 14000 && elapsedMs < 14000 + (Protocol.nowUs() - before) / 1000 + 50);
+        assertTrue("有截止时刻", p.deadlineUs > 0);
+    }
+
+    private static void waitForNoCurrent() throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 3000;
+        while (MirrorHub.current() != null && System.currentTimeMillis() < deadline) Thread.sleep(10);
     }
 }

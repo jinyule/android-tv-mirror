@@ -32,13 +32,16 @@ public class MirrorService extends Service implements MirrorHub.Listener {
 
     private static volatile boolean listening;
     private static volatile String listenError = "";
+    /** 每次监听失败加一（A17：界面据此知道「重试之后仍失败」）。 */
+    private static volatile int listenFailures;
+    /** A17：立即重试——打断监听失败后的 2 秒等待。 */
+    private static final Object retryLock = new Object();
+    private static boolean retryNow;
 
     private volatile boolean running;
     private ServerSocket serverSocket;
     private DatagramSocket udpSocket;
-    private String deviceName;
-    private String screen;
-    private String decoders;
+    private TvIdentity tv;
 
     static void start(Context ctx) {
         ctx.startService(new Intent(ctx, MirrorService.class));
@@ -52,14 +55,29 @@ public class MirrorService extends Service implements MirrorHub.Listener {
         return listenError;
     }
 
+    static int listenFailures() {
+        return listenFailures;
+    }
+
+    /**
+     * A17：等待页上按确认重试。服务不在了就重新拉起；在的话打断 2 秒等待，立即重新绑定端口。
+     * 自动重试（每 2 秒）保留。
+     */
+    static void retryListenNow(Context ctx) {
+        start(ctx);
+        synchronized (retryLock) {
+            retryNow = true;
+            retryLock.notifyAll();
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
         MirrorHub.setFilesDir(getFilesDir());
-        deviceName = DeviceInfo.deviceName(this);
-        screen = DeviceInfo.screen(this);
-        decoders = DeviceInfo.decoders();
-        Log.i(TAG, "服务启动 name=" + deviceName + " screen=" + screen + " decoders=" + decoders);
+        tv = new TvIdentity(DeviceInfo.deviceName(this), DeviceInfo.screen(this), DeviceInfo.decoders(),
+                DeviceInfo.tvId(this));
+        Log.i(TAG, "服务启动 name=" + tv.name + " screen=" + tv.screen + " decoders=" + tv.decoders + " tvId=" + tv.tvId);
         startForeground(NOTIFICATION_ID, buildNotification());
         MirrorHub.addListener(this);
         running = true;
@@ -142,6 +160,9 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 serverSocket = ss;
                 listening = true;
                 listenError = "";
+                synchronized (retryLock) {
+                    retryNow = false;
+                }
                 Log.i(TAG, "TCP 监听 " + Protocol.DEFAULT_PORT);
                 MirrorHub.notifyChanged();
                 while (running) {
@@ -163,15 +184,35 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 listening = false;
                 if (!running) break;
                 listenError = "监听失败：" + e.getMessage();
+                listenFailures++;
                 Log.e(TAG, "TCP 监听出错，2 秒后重试", e);
                 MirrorHub.notifyChanged();
                 // 关本次新建的 ss（bind 失败时它还没赋给 serverSocket，以前会泄漏）
                 closeQuietly(ss);
                 if (serverSocket == ss) serverSocket = null;
-                sleepQuietly(2000);
+                waitForRetry(2000);
             }
         }
         listening = false;
+    }
+
+    /** 监听失败后等 ms 毫秒再重试；等待页按了「重试」（{@link #retryListenNow}）就立即返回。 */
+    private static void waitForRetry(long ms) {
+        long deadline = System.currentTimeMillis() + ms;
+        synchronized (retryLock) {
+            while (!retryNow) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) break;
+                try {
+                    retryLock.wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            if (retryNow) Log.i(TAG, "等待页要求立即重试监听");
+            retryNow = false;
+        }
     }
 
     /**
@@ -186,18 +227,20 @@ public class MirrorService extends Service implements MirrorHub.Listener {
             Log.i(TAG, "新连接 #" + session.id + " 来自 " + session.remote());
             session.readHello();
             if (session.proto() != Protocol.VERSION) {
-                session.rejectHello(deviceName, screen, decoders, MAX_BITRATE, "协议版本不支持: " + session.proto());
+                session.rejectHello(tv, MAX_BITRATE, "协议版本不支持: " + session.proto());
                 throw new MessageReader.ProtocolException("协议版本不符 " + session.proto());
             }
-            String refuse = MirrorHub.admit(session);
-            if (refuse != null) {
-                Log.i(TAG, "#" + session.id + " " + session.senderName + "（id=" + session.deviceId + "）暂不接受：" + refuse);
-                session.rejectHello(deviceName, screen, decoders, MAX_BITRATE, refuse);
+            TakeoverPolicy.Decision d = MirrorHub.admit(session);
+            if (!d.accepted()) {
+                Log.i(TAG, "#" + session.id + " " + session.senderName + "（id=" + session.deviceId + "）暂不接受：" + d);
+                session.rejectHello(tv, MAX_BITRATE, d);
+                // A15：denied 写出没有异常即视为送达，清掉「空闲时也拒绝」标记
+                MirrorHub.onDenyDelivered(d);
                 closeQuietly(s);
                 return;
             }
             admitted = true;
-            session.acceptHello(deviceName, screen, decoders, MAX_BITRATE);
+            session.acceptHello(tv, MAX_BITRATE);
         } catch (IOException e) {
             failHandshake(session, s, admitted, e.toString());
             return;
@@ -242,7 +285,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 ds.bind(new InetSocketAddress(Protocol.DISCOVERY_PORT));
                 udpSocket = ds;
                 Log.i(TAG, "UDP 发现监听 " + Protocol.DISCOVERY_PORT);
-                byte[] resp = Discovery.buildResponse(deviceName, Protocol.DEFAULT_PORT);
+                byte[] resp = Discovery.buildResponse(tv.name, Protocol.DEFAULT_PORT, tv.tvId);
                 while (running) {
                     DatagramPacket p = new DatagramPacket(buf, buf.length);
                     ds.receive(p);
@@ -269,8 +312,19 @@ public class MirrorService extends Service implements MirrorHub.Listener {
     }
 
     @Override
-    public void onSessionEnded(Session s, String reason) {
-        // 播放页自己监听并回到等待页
+    public void onSessionEnded(Session s, EndReason reason) {
+        // 播放页自己监听并回到等待页；这里只记 A18 的「上次」
+        CastHistory.recordEnd(this, TakeoverPolicy.sanitizeName(s.senderName), reason, System.currentTimeMillis());
+    }
+
+    @Override
+    public void onFirstFrame(Session s) {
+        // A18：第一次出首帧后才算「投过」
+        CastHistory.markEverCast(this);
+    }
+
+    @Override
+    public void onModeConfirmed(String mode) {
     }
 
     @Override

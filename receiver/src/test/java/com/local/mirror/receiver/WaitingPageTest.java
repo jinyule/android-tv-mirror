@@ -1,0 +1,85 @@
+package com.local.mirror.receiver;
+
+import static org.junit.Assert.*;
+
+import com.local.mirror.receiver.PlayerKeys.Key;
+import com.local.mirror.receiver.WaitingPage.Action;
+import java.util.Calendar;
+import java.util.TimeZone;
+import org.junit.Test;
+
+/** 等待页 A16 / A17 / A18，以及 A33 电视名。 */
+public class WaitingPageTest {
+    private static final TimeZone TZ = TimeZone.getTimeZone("Asia/Shanghai");
+
+    private static long at(int y, int mo, int d, int h, int mi) {
+        Calendar c = Calendar.getInstance(TZ);
+        c.clear();
+        c.set(y, mo - 1, d, h, mi);
+        return c.getTimeInMillis();
+    }
+
+    @Test
+    public void keys() {
+        assertEquals(Action.OPEN_HELP, WaitingPage.decide(Key.CONFIRM, false, false));
+        assertEquals(Action.OPEN_HELP, WaitingPage.decide(Key.MENU, false, false));
+        assertEquals("面板关着时返回离开等待页", Action.PASS, WaitingPage.decide(Key.BACK, false, false));
+        assertEquals(Action.PASS, WaitingPage.decide(Key.UP, false, false));
+        for (Key k : new Key[] {Key.BACK, Key.CONFIRM, Key.MENU}) {
+            assertEquals(Action.CLOSE_HELP, WaitingPage.decide(k, true, false));
+            assertEquals(Action.CLOSE_HELP, WaitingPage.decide(k, true, true));
+        }
+        assertEquals(Action.PASS, WaitingPage.decide(Key.DOWN, true, false));
+        assertEquals("A17：监听失败时确认 = 重试", Action.RETRY, WaitingPage.decide(Key.CONFIRM, false, true));
+        assertEquals("监听失败时菜单仍打开说明", Action.OPEN_HELP, WaitingPage.decide(Key.MENU, false, true));
+    }
+
+    @Test
+    public void lastLineWithTime() {
+        long now = at(2026, 12, 18, 22, 0);
+        assertEquals("上次：手机A · 手机上停止了投屏 · 今天 21:30",
+                WaitingPage.lastLine("手机A", EndReason.Kind.PEER_USER, at(2026, 12, 18, 21, 30), now, TZ));
+        assertEquals("上次：手机A · 和手机的连接断了 · 昨天",
+                WaitingPage.lastLine("手机A", EndReason.Kind.TIMEOUT, at(2026, 12, 17, 23, 59), now, TZ));
+        assertEquals("上次：手机A · 手机锁屏或停止了屏幕共享 · 12 月 16 日",
+                WaitingPage.lastLine("手机A", EndReason.Kind.PEER_PROJECTION_STOPPED, at(2026, 12, 16, 8, 5), now, TZ));
+        assertEquals("今天 9:05", WaitingPage.whenText(at(2027, 1, 1, 9, 5), at(2027, 1, 1, 10, 0), TZ));
+        assertEquals("跨年的昨天", "昨天", WaitingPage.whenText(at(2026, 12, 31, 20, 0), at(2027, 1, 1, 10, 0), TZ));
+        assertEquals("2025 年 3 月 2 日", WaitingPage.whenText(at(2025, 3, 2, 10, 0), now, TZ));
+    }
+
+    @Test
+    public void untrustedClockOmitsTime() {
+        long bad = at(2015, 1, 1, 8, 0);
+        assertEquals("上次：手机A · 手机上停止了投屏",
+                WaitingPage.lastLine("手机A", EndReason.Kind.PEER_USER, bad, bad + 60000, TZ));
+        assertNull("现在的时间不可信", WaitingPage.whenText(at(2026, 12, 18, 8, 0), bad, TZ));
+        assertNull("结束时间在未来（时钟往回跳了）",
+                WaitingPage.whenText(at(2026, 12, 18, 8, 0), at(2026, 12, 18, 7, 0), TZ));
+        assertEquals("没有名字时只写原因", "上次：手机结束了投屏", WaitingPage.lastLine("", null, bad, bad, TZ));
+    }
+
+    @Test
+    public void listenErrorText() {
+        assertTrue(WaitingPage.listenErrorText("监听失败：bind failed: EADDRINUSE (Address already in use)").contains("占用"));
+        assertTrue(WaitingPage.listenErrorText("监听失败：Permission denied").contains("权限"));
+        assertEquals("没法开始等待手机连接", WaitingPage.listenErrorText(null));
+    }
+
+    /** A33：电视名不加「镜投-」前缀；取不到时用厂商 + 型号。 */
+    @Test
+    public void tvNameHasNoPrefix() {
+        assertEquals("客厅电视", DeviceInfo.displayName(" 客厅电视 ", "Coocaa 8H84"));
+        assertEquals("Coocaa 8H84", DeviceInfo.displayName(null, "Coocaa 8H84"));
+        assertEquals("Coocaa 8H84", DeviceInfo.displayName("  ", "Coocaa 8H84"));
+        assertFalse(DeviceInfo.displayName("客厅电视", "x").startsWith("镜投-"));
+    }
+
+    /** A16：说明面板不列信息键，菜单写作齿轮。 */
+    @Test
+    public void helpTextFollowsRemote() {
+        String t = MainActivity.helpText();
+        assertFalse(t.contains("信息"));
+        assertTrue(t.contains("齿轮"));
+    }
+}
