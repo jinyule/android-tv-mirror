@@ -19,16 +19,21 @@ import java.util.Collections;
 final class DeviceInfo {
     private DeviceInfo() {}
 
+    /** 电视名（A33：不再加「镜投-」前缀）：系统设置里的设备名，取不到时用厂商 + 型号。 */
     static String deviceName(Context ctx) {
         String n = null;
         try {
             n = Settings.Global.getString(ctx.getContentResolver(), "device_name");
         } catch (Exception ignored) {
         }
-        if (n == null || n.trim().isEmpty()) {
-            n = Build.MANUFACTURER + " " + Build.MODEL;
-        }
-        return "镜投-" + n.trim();
+        return displayName(n, Build.MANUFACTURER + " " + Build.MODEL);
+    }
+
+    /** 纯逻辑（便于单测）：设备名为空时退回厂商 + 型号，去首尾空白。 */
+    static String displayName(String deviceName, String fallback) {
+        String n = deviceName;
+        if (n == null || n.trim().isEmpty()) n = fallback;
+        return n == null ? "" : n.trim();
     }
 
     /** 本机 IPv4 地址（优先 wlan/eth），可能有多个；没有时返回空列表。 */
