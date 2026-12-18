@@ -200,7 +200,8 @@ final class PlayerModel {
     /**
      * 首帧自动按键提示条（T11）在等字幕条空出来（A10、A13，REVIEW-unreviewed-1 m4）：首帧前退回兼容播放时，
      * 兼容提示（T22）先播满；期间被别的提示、断流、换手机长条、填充面板打断也不取消，继续往后推，
-     * 等字幕条空出来再完整播 5 秒。整次投屏只自动播这一次；用户按下键（A4）手动看过就不再补播。
+     * 等字幕条空出来再完整播 5 秒。整次投屏只自动播这一次；顺延期间用户按了遥控器上任意键（{@link #onRemoteKey}），
+     * 说明已经在用遥控器了，就不再补播。
      * 由 {@link #tick} 推进，{@link #snapshot} 只读。
      */
     private boolean keyHintDeferredAfterFallback;
@@ -529,6 +530,15 @@ final class PlayerModel {
 
     void closeStats() {
         stats = StatsLevel.OFF;
+    }
+
+    /**
+     * 播放页收到一次遥控器按键（第一次按下，长按连发不算；音量等不归播放页的键不算）。
+     * 顺延中的首帧自动按键提示条（T11）就此作废：用户已经在用遥控器了（REVIEW-unreviewed-1 m4，协调者定）。
+     * 只取消补播，按键本身照常由调用方按 {@link PlayerKeys#decide} 处理（返回键结束投屏等不受影响）。
+     */
+    void onRemoteKey(PlayerKeys.Key k) {
+        if (k != PlayerKeys.Key.OTHER) keyHintDeferredAfterFallback = false;
     }
 
     /** A4：下键再显示 5 秒（已在显示时重新计时 5 秒）。用户主动按键立即生效，不再顺延。 */

@@ -247,6 +247,8 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         if (k == PlayerKeys.Key.OTHER) return super.onKeyDown(keyCode, event);
         // 长按不连发，只认第一次按下（和现状一致）
         if (event.getRepeatCount() != 0) return true;
+        // m4：顺延中的首帧按键提示条（T11）不再补播，按键本身照常处理
+        model.onRemoteKey(k);
         long now = nowMs();
         Session s = MirrorHub.current();
         TakeoverPolicy.Prompt live = MirrorHub.takeoverPrompt();

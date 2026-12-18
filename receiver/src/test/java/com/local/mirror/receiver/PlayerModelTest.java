@@ -688,14 +688,16 @@ public class PlayerModelTest {
         assertEquals(StripKind.KEY_HINT, stripKind(s));
     }
 
-    /** REVIEW-unreviewed-1 m4：T22 期间开了填充面板，T11 等面板收起。 */
+    /** REVIEW-unreviewed-1 m4：手机端改了填充（面板显示到 8500，比 T22 晚结束），T11 等面板收起。 */
     @Test
     public void deferredKeyHintWaitsOutFillPanel() {
         PlayerModel m = deferredKeyHint();
-        m.requestFit(true, Protocol.FIT_CONTAIN, 3000);
-        m.onFitConfirmed(Protocol.FIT_COVER, 3500);
-        assertTrue(tickSnap(m, 3500).fill);
-        assertKeyHintPlaysOnceFrom(m, 3500 + PlayerModel.INDICATOR_MS);
+        m.onFitConfirmed(Protocol.FIT_COVER, 6000);
+        assertTrue(tickSnap(m, 6000).fill);
+        Snapshot s = tickSnap(m, 7300);
+        assertTrue("T22 到时了，面板还在", s.fill);
+        assertNull(s.strip);
+        assertKeyHintPlaysOnceFrom(m, 6000 + PlayerModel.INDICATOR_MS);
     }
 
     /** REVIEW-unreviewed-1 m4：几种打断接连出现也只是继续往后推，最后仍播一次。 */
@@ -720,6 +722,56 @@ public class PlayerModelTest {
         assertEquals("手动下键立即生效", StripKind.KEY_HINT, stripKind(tickSnap(manual, 3000)));
         assertNull("5 秒后结束，不再顺延", tickSnap(manual, 8000).strip);
         assertNull(tickSnap(manual, 20000).strip);
+    }
+
+    /**
+     * REVIEW-unreviewed-1 m4（协调者定）：顺延期间按了遥控器上任意键（确认、菜单、左右、上、下、返回、信息），
+     * 说明用户已经在用遥控器，T11 不再补播；音量等不归播放页的键不算。
+     */
+    @Test
+    public void deferredKeyHintDroppedAfterAnyRemoteKey() {
+        for (PlayerKeys.Key k : PlayerKeys.Key.values()) {
+            if (k == PlayerKeys.Key.OTHER) continue;
+            PlayerModel m = deferredKeyHint();
+            m.onRemoteKey(k);
+            for (long t = 2500; t <= 30000; t += 250) {
+                assertNotEquals(k + " 之后不补播", StripKind.KEY_HINT, stripKind(tickSnap(m, t)));
+            }
+        }
+        // 遥控器切模式：按键先作废顺延，模式提示播完后也不补播
+        PlayerModel mode = deferredKeyHint();
+        mode.onRemoteKey(PlayerKeys.Key.CONFIRM);
+        mode.requestMode(Protocol.MODE_LOW_LATENCY, 3000);
+        mode.onModeConfirmed(Protocol.MODE_QUALITY, 3200);
+        assertEquals(StripKind.MODE, stripKind(tickSnap(mode, 3200)));
+        assertNull(tickSnap(mode, 3200 + PlayerModel.INDICATOR_MS).strip);
+        assertNull(tickSnap(mode, 20000).strip);
+        // 断流后才按的键（顺延已经推到断流之后）同样作废
+        PlayerModel stall = deferredKeyHint();
+        stall.tick(7000, PlayerModel.STALL_AFTER_MS);
+        stall.onRemoteKey(PlayerKeys.Key.LEFT);
+        stall.fitBlocked(7000);
+        stall.tick(9000, 0);
+        assertNull(tickSnap(stall, 9000 + PlayerModel.RECOVERED_MS + 3000).strip);
+    }
+
+    /** 不归播放页的键（音量等）不算用户在用遥控器，T11 照常补播。 */
+    @Test
+    public void deferredKeyHintKeptAfterOtherKey() {
+        PlayerModel m = deferredKeyHint();
+        m.onRemoteKey(PlayerKeys.Key.OTHER);
+        assertKeyHintPlaysOnceFrom(m, 7300);
+    }
+
+    /** 顺延以外按键不影响首帧自动按键提示条：过渡页上按上键开统计，首帧后照常播 T11。 */
+    @Test
+    public void remoteKeyBeforeFirstFrameKeepsNormalKeyHint() {
+        PlayerModel m = new PlayerModel();
+        m.onSessionStarted("手机A", false, false, 0);
+        m.onRemoteKey(PlayerKeys.Key.UP);
+        m.cycleStats();
+        m.onFirstFrame(1000);
+        assertEquals(StripKind.KEY_HINT, stripKind(tickSnap(m, 1300)));
     }
 
     /** 顺延期间会话结束、换成新会话：旧会话的顺延作废，不带到新会话上。 */
