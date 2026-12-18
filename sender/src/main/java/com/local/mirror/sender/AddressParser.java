@@ -58,21 +58,22 @@ final class AddressParser {
 
     static Result parse(String input) {
         String text = toHalfWidth(input == null ? "" : input).trim();
-        if (text.isEmpty()) return Result.error("请输入电视的地址，例如 192.168.1.11", text);
+        if (text.isEmpty()) return Result.error(Copy.P_ADDR_ERR_EMPTY, text);
         for (int i = 0; i < text.length(); i++) {
-            if (Character.isWhitespace(text.charAt(i))) return Result.error("地址中间不能有空格", text);
+            if (Character.isWhitespace(text.charAt(i))) return Result.error(Copy.P_ADDR_ERR_SPACE, text);
         }
         String host = text;
         int port = Protocol.DEFAULT_PORT;
         int first = text.indexOf(':');
         if (first >= 0) {
-            if (text.indexOf(':', first + 1) >= 0) return Result.error("暂不支持 IPv6 地址", text);
+            if (text.indexOf(':', first + 1) >= 0) return Result.error(Copy.P_ADDR_ERR_IPV6, text);
             host = text.substring(0, first);
             String p = text.substring(first + 1);
             port = parsePort(p);
-            if (port < 0) return Result.error("端口不对：要写 1–65535 之间的数字，例如 192.168.1.11:27183", text);
+            if (port < 0) return Result.error(Copy.P_ADDR_ERR_PORT, text);
         }
-        if (host.isEmpty()) return Result.error("冒号前面要写电视的地址", text);
+        if (host.isEmpty()) return Result.error(Copy.P_ADDR_ERR_HOST_EMPTY, text);
+        if (!isHostChars(host)) return Result.error(Copy.P_ADDR_ERR_CHARS, text);
         if (isNumericHost(host)) {
             String err = checkIpv4(host);
             if (err != null) return Result.error(err, text);
@@ -112,6 +113,17 @@ final class AddressParser {
         return h != null && !h.isEmpty() && isNumericHost(h) && checkIpv4(h) == null && canonicalIpv4(h).equals(h);
     }
 
+    /** 主机名只认字母、数字、点、连字符、下划线（IMPL-SPEC p_addr_err_chars）。 */
+    private static boolean isHostChars(String h) {
+        for (int i = 0; i < h.length(); i++) {
+            char c = h.charAt(i);
+            boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.'
+                    || c == '-' || c == '_';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
     private static boolean isNumericHost(String h) {
         for (int i = 0; i < h.length(); i++) {
             char c = h.charAt(i);
@@ -123,11 +135,11 @@ final class AddressParser {
     /** 纯数字和点的 host：必须是合法 IPv4，返回错误说明，合法时返回 null。 */
     private static String checkIpv4(String h) {
         String[] parts = h.split("\\.", -1);
-        if (parts.length != 4) return "IP 地址要正好 4 段（像 192.168.1.11），现在是 " + parts.length + " 段";
+        if (parts.length != 4) return Copy.f(Copy.P_ADDR_ERR_PARTS, parts.length);
         for (int i = 0; i < 4; i++) {
             String p = parts[i];
-            if (p.isEmpty()) return "IP 地址第 " + (i + 1) + " 段是空的";
-            if (p.length() > 3 || Integer.parseInt(p) > 255) return "IP 地址第 " + (i + 1) + " 段超过 255";
+            if (p.isEmpty()) return Copy.f(Copy.P_ADDR_ERR_PART_EMPTY, i + 1);
+            if (p.length() > 3 || Integer.parseInt(p) > 255) return Copy.f(Copy.P_ADDR_ERR_PART_RANGE, i + 1);
         }
         return null;
     }

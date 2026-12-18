@@ -32,6 +32,10 @@ final class EndReason {
         NO_CAPTURE_GRANT,
         /** 前台服务被系统销毁。 */
         SERVICE_DESTROYED,
+        /** 用户在系统录屏授权弹窗里点了取消（还没有会话，由首页记录，IMPL-SPEC P13）。 */
+        AUTH_CANCELLED,
+        /** 授权回来时投屏目标丢失（兜底，IMPL-SPEC P14）。 */
+        TARGET_LOST,
     }
 
     static final String DENY_SCOPE_BUSY = Protocol.DENY_SCOPE_BUSY;
@@ -75,7 +79,15 @@ final class EndReason {
     }
 
     static EndReason localStop(Target target, long atMs, String detail) {
-        return new EndReason(Kind.LOCAL_STOP, target, null, null, null, 0, null, atMs, detail);
+        return localStop(target, atMs, detail, false);
+    }
+
+    /** LOCAL_STOP 的 code：还没投上（首次连接中）就停了 = 取消（轻提示「已取消投屏」）。 */
+    static final String CODE_BEFORE_CAST = "before_cast";
+
+    static EndReason localStop(Target target, long atMs, String detail, boolean beforeCast) {
+        return new EndReason(Kind.LOCAL_STOP, target, null, beforeCast ? CODE_BEFORE_CAST : null, null, 0, null, atMs,
+                detail);
     }
 
     /** PROJECTION_STOPPED 的 code：停止时屏幕已关（锁屏）。 */

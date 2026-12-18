@@ -396,7 +396,7 @@ final class VideoPipeline implements Runnable, VideoSource {
                 emitFormat(new KeyValues().put("codec", Protocol.CODEC_AVC).put("width", size[0])
                         .put("height", size[1]).put("fps", fpsNow).put("bitrate", br).put("rotation", rotationDeg));
                 pacer.setOutput(surface, size[0], size[1], fpsNow, lay.texCrop, vdW, vdH);
-                source.render(pacer.inputSurface(), vdW, vdH, dpi);
+                source.bind(pacer.inputSurface(), vdW, vdH, dpi);
                 Log.i(TAG, "编码器启动 " + size[0] + "x" + size[1] + "@" + fpsNow + " 码率 " + br + " 源 " + sw + "x" + sh
                         + " 裁黑边 " + BlackBarDetector.text(crop) + " 填充 " + fitNow + " 纹理区域 "
                         + BlackBarDetector.text(lay.texCrop) + " VirtualDisplay " + vdW + "x" + vdH);
@@ -429,7 +429,7 @@ final class VideoPipeline implements Runnable, VideoSource {
                 if (surface != null) surface.release();
             }
         }
-        source.releaseDisplay();
+        source.release();
         pacerRef = null;
         if (pacer != null) pacer.release();
         Log.i(TAG, "编码线程结束");

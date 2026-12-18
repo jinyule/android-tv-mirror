@@ -539,7 +539,7 @@ public class SwitchLoopbackTest {
         assertEquals("名字去掉前缀", "Y", st.target.name);
         assertTrue("切换成功写入历史", env.remembered.contains("127.0.0.1:" + y.port() + "=Y"));
         assertNotNull(session.notice());
-        assertTrue(session.notice().text.contains("已切换到 Y"));
+        assertTrue(session.notice().text.equals("已切换到「Y」"));
     }
 
     /** 2a：Y 回 need_confirm 时 X 不受影响；随后 Y 拒绝（denied）→ 切换终止，仍投 X。 */
@@ -554,12 +554,13 @@ public class SwitchLoopbackTest {
         SessionStatus st = session.status();
         assertNotNull(st.switching);
         assertEquals(SessionStatus.Phase.WAIT_CONFIRM, st.switching.phase);
-        assertTrue(SessionUi.homeStatus(st).contains("请在 「Y」 上按确认键"));
+        assertEquals("请在「Y」上按确认键", SessionUi.switchCard(st).title);
         assertStillReceiving(xc, 300);
 
         y.policy = Policy.DENIED;
         await("切换终止", 4000, () -> session.status().switching == null);
-        assertTrue(session.notice().text, session.notice().text.contains("Y 拒绝了，仍在投 X"));
+        assertTrue(session.notice().text, session.notice().text.equals("「Y」拒绝了，仍在投「X」"));
+        assertEquals(MirrorSession.Notice.Kind.FAIL, session.notice().kind);
         assertNull(xc.byeReason());
         assertStillReceiving(xc, 300);
         assertEquals(SessionStatus.Phase.CONNECTED, session.status().phase);
@@ -583,7 +584,7 @@ public class SwitchLoopbackTest {
         assertStillReceiving(xc, 300);
         session.cancelSwitch();
         await("取消后切换结束", 2000, () -> session.status().switching == null);
-        assertTrue(session.notice().text.contains("已取消切换"));
+        assertTrue(session.notice().text.equals("已取消切换，仍在投「X」"));
         assertNull(xc.byeReason());
         assertStillReceiving(xc, 300);
     }
@@ -607,7 +608,7 @@ public class SwitchLoopbackTest {
         };
         session.switchTo(y.target());
         await("切换终止", 4000, () -> session.status().switching == null && session.notice() != null);
-        assertTrue(session.notice().text, session.notice().text.contains("Y 结束了这次投屏，仍在投 X"));
+        assertTrue(session.notice().text, session.notice().text.equals("「Y」结束了这次投屏，仍在投「X」"));
         assertNull("X 不能收到 BYE", xc.byeReason());
         assertStillReceiving(xc, 400);
         assertEquals(SessionStatus.Phase.CONNECTED, session.status().phase);
@@ -652,7 +653,7 @@ public class SwitchLoopbackTest {
         xc.close();
         await("X 断线进入重连", 3000, () -> session.status().phase == SessionStatus.Phase.RECONNECTING);
         assertEquals(SessionStatus.Old.RECONNECTING, session.status().switching.old);
-        assertTrue(SessionUi.homeStatus(session.status()).contains("的连接断了，正在重连；同时在切换到"));
+        assertTrue(SessionUi.switchCard(session.status()).sub.contains("的连接断了，正在重连；同时在切换到"));
         await("X 重连回来", 5000, () -> x.acceptedCount() == 2);
         TvConn xc2 = x.accepted();
         await("X 新连接收到画面", 3000, () -> xc2.count(Protocol.VIDEO_DATA) > 3);
@@ -699,7 +700,7 @@ public class SwitchLoopbackTest {
         });
         assertTrue(session.status().running());
         assertTrue("只剩候选时主按钮是停止投屏", session.status().onlyCandidateLeft());
-        assertEquals("停止投屏", SessionUi.runningPrimaryLabel(session.status()));
+        assertEquals("停止投屏", SessionUi.switchCard(session.status()).button);
         y.hold.countDown();
         await("切换成功", 3000, () -> session.status().phase == SessionStatus.Phase.CONNECTED
                 && session.status().target.sameAddress(y.target()));
@@ -853,7 +854,7 @@ public class SwitchLoopbackTest {
         startOn(x);
         await("X 等确认", 4000, () -> session.status().phase == SessionStatus.Phase.WAIT_CONFIRM);
         assertTrue(session.status().firstConnection());
-        assertTrue(SessionUi.switchQuestion(session.status(), y.target()).startsWith("正在连接 「X」，改为投到 「Y」"));
+        assertEquals("改为投到「Y」？", SessionUi.ask(session.status(), y.target()).title);
         session.switchTo(y.target());
         await("连上 Y", 4000, () -> session.status().phase == SessionStatus.Phase.CONNECTED);
         assertTrue(session.status().target.sameAddress(y.target()));
@@ -881,6 +882,7 @@ public class SwitchLoopbackTest {
         assertEquals(SessionStatus.Audio.ON, session.status().audio);
         assertTrue("给音频预留码率", session.currentConnection().cc.audioOn());
         assertEquals("已接上声音", session.notice().text);
+        assertEquals(MirrorSession.Notice.Kind.AUDIO_JOINED, session.notice().kind);
         session.enableAudio();
         Thread.sleep(200);
         assertEquals("只试一次", calls + 1, env.createAudioCalls.get());
@@ -1086,7 +1088,7 @@ public class SwitchLoopbackTest {
         await("Y 收到请求", 3000, () -> y.hellos.get() >= 2);
         session.switchTo(x.target());
         await("切换取消", 2000, () -> session.status().switching == null);
-        assertTrue(session.notice().text, session.notice().text.contains("已取消切换"));
+        assertTrue(session.notice().text, session.notice().text.equals("已取消切换，仍在投「X」"));
         int n = y.hellos.get();
         Thread.sleep(1500);
         assertTrue("取消后不再请求 Y: " + n + " -> " + y.hellos.get(), y.hellos.get() <= n + 1);
@@ -1116,7 +1118,7 @@ public class SwitchLoopbackTest {
         Thread.sleep(1500);
         assertEquals("不再请求 Y", n, y.hellos.get());
         assertEquals(2, x.acceptedCount());
-        assertTrue(session.notice().text, session.notice().text.contains("已重新连上 X"));
+        assertTrue(session.notice().text, session.notice().text.equals("已重新连上「X」"));
     }
 
     /** 检视 P8：握手期间改填充 → Y 收到补发的 VIEW。 */
@@ -1192,7 +1194,7 @@ public class SwitchLoopbackTest {
                 && session.status().switching == null);
         List<MirrorSession.Notice> all = session.notices(0, 5000);
         assertEquals(1, all.size());
-        assertTrue(all.get(0).text.contains("已切换到 Y"));
+        assertTrue(all.get(0).text.equals("已切换到「Y」"));
         assertTrue(session.notices(session.lastNoticeSeq(), 5000).isEmpty());
         Thread.sleep(50);
         assertTrue("旧提示不再显示", session.notices(0, 10).isEmpty());

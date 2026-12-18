@@ -163,14 +163,19 @@ enum ConnectFailure {
 
     /** A20：候选电视终止性拒绝（denied 等）时的轻提示。 */
     static String switchRejectedText(Target to, EndReason r, Target current) {
-        String line = (r.kind == EndReason.Kind.DENIED && EndReason.DENY_SCOPE_IDLE.equals(r.denyScope))
-                ? to.name + " 那边离开了投屏，没有接入" : to.name + " 拒绝了";
-        return line + "，仍在投 " + current.name;
+        if (r.kind == EndReason.Kind.DENIED && EndReason.DENY_SCOPE_IDLE.equals(r.denyScope)) {
+            return Copy.f(Copy.P_SNACK_SW_DENIED_IDLE, Copy.q(to), Copy.q(current));
+        }
+        if (r.kind == EndReason.Kind.REJECTED) {
+            return Copy.f(Copy.P_SNACK_SW_TIMEOUT, Copy.q(to), Copy.q(current),
+                    SessionUi.isVersionReject(r.code) ? Copy.P_SHORT_VERSION : r.code);
+        }
+        return Copy.f(Copy.P_SNACK_SW_DENIED, Copy.q(to), Copy.q(current));
     }
 
     /** A20：候选电视等满预算仍没接上时的轻提示。 */
     static String switchGiveUpText(Target to, ConnectFailure last, Target current) {
-        return "连不上 " + to.name + "（" + (last == null ? UNREACHABLE : last).hint() + "），仍在投 " + current.name;
+        return Copy.f(Copy.P_SNACK_SW_TIMEOUT, Copy.q(to), Copy.q(current), Copy.shortText(last));
     }
 
     /** 预算用完、结束投屏时的原因。 */

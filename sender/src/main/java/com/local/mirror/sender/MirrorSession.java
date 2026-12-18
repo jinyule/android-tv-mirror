@@ -71,15 +71,29 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
 
     /** 轻提示（A20 切换结果、A28 c 声音），seq 递增，界面看到新的 seq 才显示。 */
     static final class Notice {
+        /** 界面怎么显示（IMPL-SPEC §3.1.7 / §3.1.9）。 */
+        enum Kind {
+            /** 普通轻提示，3 秒。 */
+            INFO,
+            /** 失败类轻提示，4 秒。 */
+            FAIL,
+            /** A28 c「已接上声音」：常驻行 ok 变体，3 秒。 */
+            AUDIO_JOINED,
+            /** A28 c 没能接上声音：常驻行（状态里是 {@link SessionStatus.Audio#JOIN_FAILED}）。 */
+            AUDIO_FAILED,
+        }
+
         final int seq;
         final String text;
         /** 产生时刻（Env.nowMs），界面只显示近几秒内的（检视 m6）。 */
         final long atMs;
+        final Kind kind;
 
-        Notice(int seq, String text, long atMs) {
+        Notice(int seq, String text, long atMs, Kind kind) {
             this.seq = seq;
             this.text = text;
             this.atMs = atMs;
+            this.kind = kind;
         }
     }
 
@@ -229,7 +243,15 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
 
     /** 本机用户停止（界面 / 通知）。 */
     void stopByUser(String detail) {
-        stop(EndReason.localStop(target, env.nowMs(), detail), Protocol.BYE_USER);
+        Switch s0 = sw;
+        if (s0 != null && s0.oldGone) {
+            // 只剩候选时「停止投屏」= 取消切换，结束原因用旧电视那边的（n4；检视 PH-M6：出结果卡、不出「已停止投屏」）
+            cancelSwitch();
+            return;
+        }
+        // IMPL-SPEC §6.7：还没投上（首次连接中）点取消 →「已取消投屏」，投上过 →「已停止投屏」
+        EndReason r = EndReason.localStop(target, env.nowMs(), detail, castingSinceWallMs == 0);
+        stop(r, Protocol.BYE_USER);
     }
 
     /**
@@ -363,7 +385,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         }
         s.cancelled = true;
         closeQuietly(s.socket);
-        post(() -> endSwitch(s, null, "已取消切换，仍在投 " + target.name));
+        post(() -> endSwitch(s, null, Notice.Kind.INFO, Copy.f(Copy.P_SNACK_SW_CANCEL, Copy.q(target))));
     }
 
     /** A28 c：中途接上声音（会话开始时没有权限、本次没试过才会真的去试）。 */
@@ -399,13 +421,17 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         if (s != null && p != SessionStatus.Phase.STOPPED) {
             SessionStatus.Old old = s.oldGone ? SessionStatus.Old.GONE
                     : p == SessionStatus.Phase.CONNECTED ? SessionStatus.Old.CASTING : SessionStatus.Old.RECONNECTING;
+            EndReason gone = s.oldGoneReason;
+            boolean endedByTv = gone != null && gone.kind != EndReason.Kind.SWITCH_FAILED_OLD_LOST
+                    && gone.kind != EndReason.Kind.RECONNECT_FAILED;
             sws = new SessionStatus.Switching(s.to, waitPhase(s.lastFailure), s.retry.waitedMs(now),
-                    s.retry.budgetMs(), s.lastFailure, old);
+                    s.retry.budgetMs(), s.lastFailure, old, s.oldGone && endedByTv);
         }
         SessionStatus.Audio a = audio.available() ? SessionStatus.Audio.ON
-                : silentForNoPermission ? SessionStatus.Audio.NO_PERMISSION : SessionStatus.Audio.UNAVAILABLE;
+                : !silentForNoPermission ? SessionStatus.Audio.UNAVAILABLE
+                : audioRetryTried ? SessionStatus.Audio.JOIN_FAILED : SessionStatus.Audio.NO_PERMISSION;
         return new SessionStatus(p, target, waited, budget, lastFailure, sws, mode, fit, resolution, a,
-                castingSinceWallMs, compatPlayback, endReason);
+                castingSinceWallMs, compatPlayback, endReason, targetFps());
     }
 
     private void changed() {
@@ -417,8 +443,12 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     }
 
     private void notice(String text) {
+        notice(Notice.Kind.INFO, text);
+    }
+
+    private void notice(Notice.Kind kind, String text) {
         Log.i(TAG, "提示：" + text);
-        Notice n = new Notice(++noticeSeq, text, env.nowMs());
+        Notice n = new Notice(++noticeSeq, text, env.nowMs(), kind);
         synchronized (recentNotices) {
             recentNotices.addLast(n);
             while (recentNotices.size() > 5) recentNotices.removeFirst();
@@ -725,7 +755,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         AudioSlot.Capture cap = env.createAudio();
         if (cap == null || !audio.install(cap)) {
             if (cap != null) cap.stop();
-            notice("这次没能接上声音，下次投屏起会有声音");
+            notice(Notice.Kind.AUDIO_FAILED, Copy.P_AUDIO_JOIN_FAILED);
             return;
         }
         silentForNoPermission = false;
@@ -737,12 +767,12 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             if (!audio.attach(c::sendAudio)) {
                 Log.w(TAG, "中途启动声音采集失败", audio.startError());
                 c.cc.setAudioOn(false);
-                notice("这次没能接上声音，下次投屏起会有声音");
+                notice(Notice.Kind.AUDIO_FAILED, Copy.P_AUDIO_JOIN_FAILED);
                 return;
             }
         }
         // 没有连接（重连中 / 切换提交前）时由 onConnected 按现有逻辑补发
-        notice("已接上声音");
+        notice(Notice.Kind.AUDIO_JOINED, Copy.P_AUDIO_JOINED);
     }
 
     // ---------------- A20 切换 ----------------
@@ -758,7 +788,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             Switch cur = sw;
             if (cur != null && !cur.oldGone) {
                 Log.i(TAG, "切换途中选回了当前电视，取消切换");
-                endSwitch(cur, null, "已取消切换，仍在投 " + target.name);
+                endSwitch(cur, null, Notice.Kind.INFO, Copy.f(Copy.P_SNACK_SW_CANCEL, Copy.q(target)));
             } else {
                 Log.i(TAG, "选中的就是当前电视，不切换");
             }
@@ -840,7 +870,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             } else {
                 Log.i(TAG, "切换：" + s.to + " 拒绝: " + e.reason);
                 EndReason r = EndReason.rejected(e, s.to, env.nowMs());
-                post(() -> endSwitch(s, r, ConnectFailure.switchRejectedText(s.to, r, target)));
+                post(() -> endSwitch(s, r, Notice.Kind.FAIL, ConnectFailure.switchRejectedText(s.to, r, target)));
             }
             return;
         } catch (Exception e) {
@@ -867,7 +897,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         s.lastFailure = f;
         long delay = s.retry.onFailure(env.nowMs(), f);
         if (delay < 0) {
-            post(() -> endSwitch(s, null, ConnectFailure.switchGiveUpText(s.to, f, target)));
+            post(() -> endSwitch(s, null, Notice.Kind.FAIL, ConnectFailure.switchGiveUpText(s.to, f, target)));
             return;
         }
         changed();
@@ -962,21 +992,20 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         onConnected(c, hm, hf);
         // 切换成功写入历史（名字已用 HELLO_ACK 回填，A20.5 第 3 步）
         env.remember(target, targetTvId);
-        if (old.sameAddress(target)) notice("已重新连上 " + target.name);
-        else notice("已切换到 " + target.name + "（" + old.name + " 已断开）");
+        notice(Copy.f(old.sameAddress(target) ? Copy.P_SNACK_BACK : Copy.P_SNACK_SWITCHED, Copy.q(target)));
     }
 
     /** 候选在提交前收到 BYE（Y 上按了返回 / 主页，或被别的手机顶掉）：切换终止。控制线程。 */
     private void onCandidateBye(Switch s, String reason) {
         Log.i(TAG, "切换：" + s.to + " 在接上前结束了连接（" + reason + "）");
-        endSwitch(s, null, s.to.name + " 结束了这次投屏，仍在投 " + target.name);
+        endSwitch(s, null, Notice.Kind.FAIL, Copy.f(Copy.P_SNACK_SW_BYE, Copy.q(s.to), Copy.q(target)));
     }
 
     /**
      * 切换终止（拒绝 / 预算用完 / 取消 / Y 的 BYE）：关候选，switchGen++。旧电视还在 → 轻提示；
      * 只剩候选 → 会话结束，原因用旧电视那边的（n3 / n4）。控制线程。
      */
-    private void endSwitch(Switch s, EndReason candidateReason, String noticeText) {
+    private void endSwitch(Switch s, EndReason candidateReason, Notice.Kind noticeKind, String noticeText) {
         if (sw != s) return;
         abandon(s);
         if (s.oldGone) {
@@ -988,7 +1017,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         afterNoCommit(s);
         // 检视 m14：旧电视的预算恰好也用完了 → 会话已按「切换失败且旧电视已断」结束，不再提示「仍在投 X」
         if (ended) return;
-        notice(noticeText);
+        notice(noticeKind, noticeText);
     }
 
     // ---------------- 结束 ----------------
@@ -1122,6 +1151,49 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             kv.put("size", v.sizeText());
         }
         kv.put("audio", audio.available() ? 1 : 0);
+    }
+
+    /** 当前模式下的目标帧率（银幕卡标签「60 帧」，兼容播放时 30）。 */
+    int targetFps() {
+        try {
+            return Caps.forMode(caps, mode, resolution).fps;
+        } catch (RuntimeException e) {
+            return 0;
+        }
+    }
+
+    /** 连接详情（IMPL-SPEC §6.7 p_kv_*）的一次快照；没有连接时返回 null。 */
+    Stats stats() {
+        Connection c = current;
+        VideoSource v = video;
+        if (c == null || v == null) return null;
+        CongestionController.Snapshot s = c.cc.snapshot();
+        return new Stats(v.sizeText(), Math.round(v.fps()), s.bitrate, c.sendBps(), c.bestRttMs(), s.netDelayMs,
+                s.congested, s.droppedVideo);
+    }
+
+    /** 连接详情快照（不可变）。 */
+    static final class Stats {
+        final String size;
+        final int fps;
+        final long targetBps;
+        final double sendBps;
+        final long rttMs;
+        final long queueMs;
+        final boolean congested;
+        final long dropped;
+
+        Stats(String size, int fps, long targetBps, double sendBps, long rttMs, long queueMs, boolean congested,
+              long dropped) {
+            this.size = size;
+            this.fps = fps;
+            this.targetBps = targetBps;
+            this.sendBps = sendBps;
+            this.rttMs = rttMs;
+            this.queueMs = queueMs;
+            this.congested = congested;
+            this.dropped = dropped;
+        }
     }
 
     /** 开发者统计行（首页小字），没有连接时为空串。 */

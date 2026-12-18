@@ -95,7 +95,7 @@ final class ProjectionFrameSource implements FrameSource {
     }
 
     @Override
-    public void render(Surface surface, int width, int height, int densityDpi) {
+    public int bind(Surface surface, int width, int height, int densityDpi) {
         if (vd == null) {
             vd = projection.createVirtualDisplay("镜投", width, height, densityDpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null);
@@ -103,6 +103,8 @@ final class ProjectionFrameSource implements FrameSource {
         } else {
             vd.resize(width, height, densityDpi);
         }
+        Display d = vd.getDisplay();
+        return d == null ? -1 : d.getDisplayId();
     }
 
     @Override
@@ -113,7 +115,7 @@ final class ProjectionFrameSource implements FrameSource {
     }
 
     @Override
-    public void releaseDisplay() {
+    public void release() {
         if (vd != null) {
             vd.release();
             vd = null;

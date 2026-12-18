@@ -111,8 +111,8 @@ final class ProjectionCaptureSources implements CaptureSources {
     }
 
     @Override
-    public PcmSource createPcmSource() {
-        return PlaybackCapturePcmSource.create(context, projection);
+    public AudioSlot.Capture createAudio() {
+        return AudioPipeline.create(PlaybackCapturePcmSource.create(context, projection));
     }
 
     @Override

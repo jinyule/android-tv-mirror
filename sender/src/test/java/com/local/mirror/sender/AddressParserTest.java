@@ -84,6 +84,10 @@ public class AddressParserTest {
         assertTrue(err("192.168.1.11:1:2").contains("IPv6"));
         assertTrue(err(":27183").contains("冒号前面"));
         assertTrue(err("192.168. 1.11").contains("空格"));
+        // IMPL-SPEC p_addr_err_chars：中文、斜杠等不认识的字符
+        assertEquals(Copy.P_ADDR_ERR_CHARS, err("客厅电视"));
+        assertEquals(Copy.P_ADDR_ERR_CHARS, err("http//192.168.1.11"));
+        assertEquals(Copy.P_ADDR_ERR_EMPTY, err(""));
     }
 
     /** 检视 m9：带前导零的 IPv4 规范化成系统认得的写法，存的「上次手填」也是规范化后的。 */

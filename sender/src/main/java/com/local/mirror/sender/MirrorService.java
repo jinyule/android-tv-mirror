@@ -361,13 +361,14 @@ public class MirrorService extends Service implements MirrorSession.Callback {
 
     /** A31：异常结束时另发一条普通通知（单独渠道、可划掉、点开回首页、不自动开始）。 */
     private void postResultNotification(EndReason reason) {
-        String text = SessionUi.resultNotificationText(reason);
-        if (text == null) return;
+        String[] tb = SessionUi.resultNotification(reason);
+        if (tb == null) return;
+        String text = tb[1];
         NotificationManager nm = getSystemService(NotificationManager.class);
         ensureChannels(nm);
         Notification n = new Notification.Builder(this, RESULT_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_upload)
-                .setContentTitle("投屏已结束")
+                .setContentTitle(tb[0])
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setAutoCancel(true)

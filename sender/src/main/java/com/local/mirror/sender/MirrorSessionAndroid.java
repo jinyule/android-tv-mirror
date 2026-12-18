@@ -56,7 +56,7 @@ final class MirrorSessionAndroid implements MirrorSession.Env {
 
     @Override
     public AudioSlot.Capture createAudio() {
-        return AudioPipeline.create(sources.createPcmSource());
+        return sources.createAudio();
     }
 
     @Override

@@ -535,7 +535,8 @@ public class MainActivity extends Activity {
         showNotices(s);
         if (st != null) {
             String stats = s.statsText();
-            statusView.setText(SessionUi.homeStatus(st) + (stats.isEmpty() ? "" : "\n" + stats));
+            SessionUi.Screen scr = SessionUi.sessionScreen(st, System.currentTimeMillis());
+            statusView.setText(scr.eyebrow + "\n" + scr.title + (scr.sub == null ? "" : "\n" + scr.sub) + (stats.isEmpty() ? "" : "\n" + stats));
             boolean q = Protocol.MODE_QUALITY.equals(st.mode);
             if (q != qualityButton.isChecked()) {
                 // 电视端 / 通知切换了模式，同步界面
@@ -550,16 +551,16 @@ public class MainActivity extends Activity {
                 fitButton(st.fit).setChecked(true);
                 updatingFit = false;
             }
-            primaryButton.setText(SessionUi.runningPrimaryLabel(st));
+            primaryButton.setText(SessionUi.sessionDock(st).label);
             primaryButton.setEnabled(true);
             secondaryStopButton.setVisibility(st.switching != null && !st.onlyCandidateLeft() ? View.VISIBLE : View.GONE);
             audioRow.setVisibility(st.audio == SessionStatus.Audio.NO_PERMISSION && !s.audioRetryTried()
                     ? View.VISIBLE : View.GONE);
             resultBox.setVisibility(View.GONE);
         } else {
-            statusView.setText(SessionUi.homeStatus(null));
+            statusView.setText("");
             TvList.Item sel = selected(items());
-            primaryButton.setText(SessionUi.idlePrimaryLabel(sel == null ? null : sel.target));
+            primaryButton.setText(sel == null ? Copy.P_CTA_START : Copy.P_CTA_START + " · " + sel.target.name);
             primaryButton.setEnabled(sel != null);
             secondaryStopButton.setVisibility(View.GONE);
             audioRow.setVisibility(View.GONE);
@@ -588,7 +589,7 @@ public class MainActivity extends Activity {
         EndReason end = MirrorService.lastEnd();
         if (end != null && end != seenEnd) {
             seenEnd = end;
-            if (end.byLocalUser()) Toast.makeText(this, SessionUi.LOCAL_STOP_TOAST, Toast.LENGTH_LONG).show();
+            if (end.byLocalUser()) Toast.makeText(this, SessionUi.localStopSnack(end), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -602,7 +603,7 @@ public class MainActivity extends Activity {
         }
         String text = card.title + "\n" + card.body + (card.extra == null ? "" : "\n" + card.extra);
         resultText.setText(text);
-        String label = card.actionLabel();
+        String label = card.buttons.isEmpty() ? null : card.buttons.get(0).label;
         resultAction.setVisibility(label == null || end.target == null ? View.GONE : View.VISIBLE);
         if (label != null) resultAction.setText(label);
         resultBox.setVisibility(View.VISIBLE);
@@ -613,7 +614,7 @@ public class MainActivity extends Activity {
         EndReason end = MirrorService.lastEnd();
         SessionUi.Card card = SessionUi.resultCard(end, DeviceHistory.loadResolution(this), SystemClock.elapsedRealtime());
         if (card == null || end.target == null) return;
-        if (card.action == SessionUi.CardAction.RETRY_720) {
+        if (card.firstAction() == SessionUi.CardAction.RETRY_720) {
             res720Button.setChecked(true); // 监听器保存 720
             DeviceHistory.saveResolution(this, 720);
         }
@@ -645,7 +646,7 @@ public class MainActivity extends Activity {
         }
         if (isCurrentTv(to, null, st)) return;
         new AlertDialog.Builder(this)
-                .setMessage(SessionUi.switchQuestion(st, to))
+                .setMessage(SessionUi.ask(st, to).title)
                 .setPositiveButton(st.firstConnection() ? "改投" : "切换", (d, w) -> {
                     MirrorService.switchTo(to);
                     expanded = false;
