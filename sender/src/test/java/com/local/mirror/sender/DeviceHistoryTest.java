@@ -1,6 +1,7 @@
 package com.local.mirror.sender;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
@@ -152,5 +153,59 @@ public class DeviceHistoryTest {
         assertEquals(ID_B, entries.get(0).tvId);
         assertEquals(27183, entries.get(1).port);
         assertEquals(ID_A, entries.get(1).tvId);
+    }
+
+    /** 检视 m1 第 1 种情况：老历史（没有 tvId）用的是别的端口，同 host 只有这一条 → 按 host 补上 tvId，端口跟随应答。 */
+    @Test
+    public void legacyEntryOnOtherPortLearnsTvIdAndFollowsReplyPort() {
+        String raw = DeviceHistory.merge("", "客厅", "192.168.1.96", 5555);
+        String after = DeviceHistory.applyDiscovery(raw, "192.168.1.96", 27183, ID_A, "镜投-客厅电视");
+        List<DeviceHistory.Entry> l = DeviceHistory.parse(after);
+        assertEquals(1, l.size());
+        assertEquals(ID_A, l.get(0).tvId);
+        assertEquals(27183, l.get(0).port);
+        assertEquals("客厅电视", l.get(0).name);
+        // 列表里只出现一次，且在场
+        List<TvList.Item> items = TvList.merge(l, new java.util.ArrayList<>(java.util.Arrays.asList(
+                new DeviceDiscovery.Found("镜投-客厅电视", "192.168.1.96", 27183, ID_A))));
+        assertEquals(1, items.size());
+        assertTrue(items.get(0).found);
+    }
+
+    /** 同 host 有两条没有 tvId 的历史（多个端口）时不猜，只按精确端口匹配。 */
+    @Test
+    public void legacyHostAmbiguousIsNotGuessed() {
+        String raw = DeviceHistory.merge("", "甲", "192.0.2.40", 27185);
+        raw = DeviceHistory.merge(raw, "乙", "192.0.2.40", 27187);
+        assertEquals(raw, DeviceHistory.applyDiscovery(raw, "192.0.2.40", 27183, ID_A, "丙"));
+    }
+
+    /** 检视 m1 第 2 种情况（协调者定论「端口跟随电视应答」）：投屏成功用的转发端口被应答里的端口取代。 */
+    @Test
+    public void knownTvIdOnRelayPortFollowsReplyPort() {
+        String raw = DeviceHistory.merge("", "客厅", "192.168.1.96", 5555);
+        raw = DeviceHistory.applyDiscovery(raw, "192.168.1.96", 5555, ID_A, null);   // 等同 learnTvId
+        assertEquals(5555, DeviceHistory.parse(raw).get(0).port);
+        raw = DeviceHistory.applyDiscovery(raw, "192.168.1.96", 27183, ID_A, "镜投-客厅电视");
+        assertEquals(27183, DeviceHistory.parse(raw).get(0).port);
+        assertEquals(1, DeviceHistory.parse(raw).size());
+    }
+
+    /** 手填的地址（用户输入的 host:port）不被发现结果改写，只补 tvId 和名字。 */
+    @Test
+    public void manualAddressIsNotRewritten() {
+        String pinned = Target.key("192.168.1.96", 5555);
+        String raw = DeviceHistory.merge("", "192.168.1.96", "192.168.1.96", 5555);
+        raw = DeviceHistory.applyDiscovery(raw, "192.168.1.96", 27183, ID_A, "镜投-客厅电视", pinned);
+        DeviceHistory.Entry e = DeviceHistory.parse(raw).get(0);
+        assertEquals(5555, e.port);
+        assertEquals(ID_A, e.tvId);
+        assertEquals("客厅电视", e.name);
+        // 列表里同样保留手填的端口，按 tvId 标在场
+        List<TvList.Item> items = TvList.merge(DeviceHistory.parse(raw), new java.util.ArrayList<>(
+                java.util.Arrays.asList(new DeviceDiscovery.Found("客厅电视", "192.168.1.96", 27183, ID_A))), pinned);
+        assertEquals(1, items.size());
+        assertEquals(5555, items.get(0).target.port);
+        assertTrue(items.get(0).found);
     }
 }

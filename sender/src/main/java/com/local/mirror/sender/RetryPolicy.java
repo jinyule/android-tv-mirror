@@ -32,6 +32,8 @@ final class RetryPolicy {
     private volatile long waitStartMs;
     private volatile long attemptStartMs;
     private volatile int attempts;
+    /** 暂停计时的时刻（0 = 没暂停）。 */
+    private volatile long pausedAtMs;
     private enum Confirmation { NONE, WAITING, WITHDRAWN, SENT }
     private Confirmation confirmation = Confirmation.NONE;
 
@@ -69,9 +71,22 @@ final class RetryPolicy {
         return everConnected ? RECONNECT_BUDGET_MS : FIRST_BUDGET_MS;
     }
 
-    /** 当前这轮等待（首次连接从投屏开始算，重连从断线算）已经过去的时间。 */
+    /** 当前这轮等待（首次连接从投屏开始算，重连从断线算）已经过去的时间；暂停期间不增长。 */
     long waitedMs(long nowMs) {
-        return Math.max(0, nowMs - waitStartMs);
+        long paused = pausedAtMs;
+        return Math.max(0, (paused != 0 ? paused : nowMs) - waitStartMs);
+    }
+
+    /**
+     * 检视 m2：暂停这轮计时（Android 11–12 虚拟屏关着时不重连，也不把等待时间算进去）。
+     * 下一次 {@link #onLost} 重新开始一轮并解除暂停。
+     */
+    void pause(long nowMs) {
+        if (pausedAtMs == 0) pausedAtMs = Math.max(1, nowMs);
+    }
+
+    boolean paused() {
+        return pausedAtMs != 0;
     }
 
     /** 当前这轮等待里已失败的次数。 */
@@ -85,6 +100,7 @@ final class RetryPolicy {
 
     void onConnected(long nowMs) {
         everConnected = true;
+        pausedAtMs = 0;
         attempts = 0;
         // P8：连上后电视上的确认提示已经没了，下一轮（断线重连）的等确认从头算（检视 m7）
         synchronized (this) {
@@ -94,6 +110,7 @@ final class RetryPolicy {
 
     /** 投屏中断线：开始新一轮（重连）等待，返回第一次重连前要等的毫秒数。 */
     long onLost(long nowMs) {
+        pausedAtMs = 0;
         waitStartMs = nowMs;
         attemptStartMs = nowMs;
         attempts = 0;

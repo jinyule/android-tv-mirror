@@ -6,7 +6,8 @@ import java.util.List;
 /**
  * 首页电视列表（A19 / A21，纯 Java 便于单测）：把「最近使用」和这次搜索结果合并成一张表，并决定默认选中哪一台。
  * <ul>
- *   <li>按 tvId 或精确 host:port 合并。旧版无 tvId 且 host 唯一时，按 A19 沿用历史转发端口。</li>
+ *   <li>按 tvId 或精确 host:port 合并；历史没有 tvId 且同 host 只有一条时按 host 合并。带 tvId 的应答：地址、端口跟随应答
+ *       （手填地址除外）；老电视沿用历史端口（检视 m1 定论）。</li>
  *   <li>选中：用户手动选过 → 它（没应答也留在列表里，见 {@link #keepManual}）；否则有历史 → 历史第一条（上次用过，不管在不在场）；
  *       没有历史时只搜到一台 → 它；其他情况不选。</li>
  * </ul>
@@ -35,15 +36,24 @@ final class TvList {
     }
 
     static List<Item> merge(List<DeviceHistory.Entry> history, List<DeviceDiscovery.Found> found) {
+        return merge(history, found, null);
+    }
+
+    /**
+     * @param pinnedKey 上次手填的地址（{@link DeviceHistory#manualKey}），这一条在场照常标，但地址不跟着应答改
+     */
+    static List<Item> merge(List<DeviceHistory.Entry> history, List<DeviceDiscovery.Found> found, String pinnedKey) {
         List<Item> out = new ArrayList<>();
         List<DeviceDiscovery.Found> rest = new ArrayList<>(found);
         for (DeviceHistory.Entry e : history) {
             DeviceDiscovery.Found match = find(e, history, found, rest);
             if (match != null) {
                 rest.remove(match);
-                boolean identified = match.tvId != null;
-                out.add(new Item(Target.of(match.name, match.host, identified ? match.port : e.port),
-                        identified ? match.tvId : e.tvId, true, true));
+                // 检视 m1 定论：端口跟随电视应答（带 tvId 的电视自报监听端口）；老电视（没有 tvId）沿用历史端口；
+                // 手填的地址不改
+                boolean follow = match.tvId != null && !e.target().key().equals(pinnedKey);
+                out.add(new Item(Target.of(match.name, follow ? match.host : e.host, follow ? match.port : e.port),
+                        match.tvId != null ? match.tvId : e.tvId, true, true));
             } else {
                 out.add(new Item(e.target(), e.tvId, true, false));
             }
@@ -59,18 +69,24 @@ final class TvList {
         if (entry.tvId != null) {
             for (DeviceDiscovery.Found f : remaining) if (entry.tvId.equals(f.tvId)) return f;
         }
-        DeviceDiscovery.Found legacy = null;
+        DeviceDiscovery.Found sameHost = null;
         for (DeviceDiscovery.Found f : remaining) {
             if (!entry.host.equalsIgnoreCase(f.host)) continue;
             if (f.port == entry.port && (entry.tvId == null || f.tvId == null)) return f;
-            if (f.tvId == null && entry.tvId == null) legacy = f;
+            if (entry.tvId == null && (f.tvId == null || !ownedByHistory(history, f.tvId))) sameHost = f;
         }
-        if (legacy != null
+        // 同 host 的历史只有一条、应答也只有一条：按 host 视为同一台（A19 单播细节；检视 m1 第 1 种情况）
+        if (sameHost != null
                 && history.stream().filter(e -> entry.host.equalsIgnoreCase(e.host)).count() == 1
                 && found.stream().filter(f -> entry.host.equalsIgnoreCase(f.host)).count() == 1) {
-            return legacy;
+            return sameHost;
         }
         return null;
+    }
+
+    private static boolean ownedByHistory(List<DeviceHistory.Entry> history, String tvId) {
+        for (DeviceHistory.Entry e : history) if (tvId.equals(e.tvId)) return true;
+        return false;
     }
 
     /** 默认选中（A19）；manualKey 是用户手动选中的 {@link Target#key()}，没有时为 null。 */

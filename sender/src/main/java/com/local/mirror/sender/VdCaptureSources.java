@@ -50,7 +50,7 @@ final class VdCaptureSources implements CaptureSources, MirrorSession.VdSource, 
      * 先重新注册再移任务。只在控制线程（operations 锁内）读写。
      */
     private boolean audioReleasedForPhone;
-    private boolean retried;
+    private final RebindBudget rebinds = new RebindBudget();
     private boolean portrait;
     private volatile long blackSinceNs;
     private Surface encoderInput;
@@ -200,7 +200,6 @@ final class VdCaptureSources implements CaptureSources, MirrorSession.VdSource, 
                 if (encoderInput != null) {
                     try {
                         bindAndLaunch();
-                        retried = false;
                         session.onVdRecovered();
                     } catch (VdError.VdException e) {
                         handleFailure(e.error);
@@ -210,13 +209,29 @@ final class VdCaptureSources implements CaptureSources, MirrorSession.VdSource, 
         }
     }
 
-    static boolean canRebind(boolean attempted, VdError error) { return !attempted && error.retryable; }
+    /**
+     * 检视 m7 定论：UserService 断开后自动重绑，同一会话 60 秒内最多 1 次、整个会话最多 3 次；超出（含重绑本身
+     * 又失败）就结束投屏（vd_lost）。OEM 反复清理后台时不会无限循环「重绑 → 在新屏上重开 App」。
+     */
+    static final class RebindBudget {
+        static final long WINDOW_MS = 60_000;
+        static final int MAX_PER_SESSION = 3;
+        private long lastMs = -1;
+        private int used;
+
+        boolean tryUse(long nowMs) {
+            if (used >= MAX_PER_SESSION || lastMs >= 0 && nowMs - lastMs < WINDOW_MS) return false;
+            used++;
+            lastMs = nowMs;
+            return true;
+        }
+    }
 
     private void handleFailure(VdError error) {
         synchronized (operations) {
             if (closed) return;
-            if (canRebind(retried, error)) {
-                retried = true;
+            if (error.retryable && rebinds.tryUse(android.os.SystemClock.elapsedRealtime())) {
+                Log.i(TAG, "后台服务断开（" + error + "），自动重绑");
                 recovering = true;
                 resetAppState();
                 source.resetService();
@@ -333,7 +348,12 @@ final class VdCaptureSources implements CaptureSources, MirrorSession.VdSource, 
     void select(VdUi.App next, boolean moveBack) {
         handler.post(() -> {
             synchronized (operations) {
-                if (closed || recovering || source.touchMapper() == null) return;
+                if (closed) return;
+                if (recovering || source.touchMapper() == null) {
+                    // 检视 m8 定论：重绑中或还没有虚拟屏时不排队，给轻提示
+                    session.captureNotice(Copy.VD_SNACK_BUSY, false);
+                    return;
+                }
                 VdUi.App old = app;
                 boolean swap = !next.pkg.equals(old.pkg);
                 // 旧 App 在手机上（V27）：parkApp 不暂停它、也不移动它；声音已经回到手机

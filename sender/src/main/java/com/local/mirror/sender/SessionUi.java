@@ -1,6 +1,7 @@
 package com.local.mirror.sender;
 
 import com.local.mirror.proto.Protocol;
+import com.local.mirror.sender.vd.ShizukuStatus;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -440,6 +441,11 @@ final class SessionUi {
 
     /** 结束结果卡（IMPL-SPEC §6.6）；本机用户停止返回 null（A25）。 */
     static Card resultCard(EndReason r, int currentResolution, long nowMs) {
+        return resultCard(r, currentResolution, nowMs, ShizukuStatus.MIN_SDK);
+    }
+
+    /** @param sdk 手机系统版本：Android 10 及以下锁屏结果卡不出「锁屏也不停的投法」（检视 m9，单独投不可用） */
+    static Card resultCard(EndReason r, int currentResolution, long nowMs, int sdk) {
         if (r == null || r.byLocalUser()) return null;
         switch (r.kind) {
             case AUTH_CANCELLED:
@@ -517,8 +523,8 @@ final class SessionUi {
             case PROJECTION_STOPPED:
                 if (EndReason.CODE_SCREEN_OFF.equals(r.code)) {
                     return new Card(Copy.P_END_LOCK_EB, CardTone.END, CardKind.NEUTRAL, "lock", Copy.P_END_LOCK_T,
-                            Copy.P_END_LOCK_B, null, null,
-                            buttons(new CardButton(Copy.VD_LOCK_CTA, CardAction.VD_SHOW_OPTIONS)), false);
+                            Copy.P_END_LOCK_B, null, null, VdUi.supported(sdk)
+                            ? buttons(new CardButton(Copy.VD_LOCK_CTA, CardAction.VD_SHOW_OPTIONS)) : buttons(), false);
                 }
                 return card(Copy.P_END_SHARE_STOPPED_T, CardTone.END, CardKind.NEUTRAL, "info",
                         Copy.P_END_SHARE_STOPPED_T, Copy.P_END_SHARE_STOPPED_B);
@@ -902,8 +908,9 @@ final class SessionUi {
     }
 
     static String pictureDetails(String size, int fps) {
-        String text = size.replaceFirst("(\\d+)x(\\d+)", "$1×$2").replace(" (已裁黑边)", "（已裁黑边）")
-                .replace("(已裁黑边)", "（已裁黑边）");
+        // VideoPipeline.sizeText() 已经带 P_SIZE_CROPPED；半角括号的旧写法（检视 P3）照样换成全角
+        String text = size.replaceFirst("(\\d+)x(\\d+)", "$1×$2").replace(" (已裁黑边)", Copy.P_SIZE_CROPPED)
+                .replace("(已裁黑边)", Copy.P_SIZE_CROPPED);
         return Copy.f(Copy.P_KV_PICTURE_V, text, fps);
     }
 
@@ -959,7 +966,7 @@ final class SessionUi {
         switch (a) {
             case VD_PAUSE: return Copy.N_ACT_VD_PAUSE;
             case VD_PLAY: return Copy.N_ACT_VD_PLAY;
-            case VD_TOGGLE: return Copy.VD_BAR_PP;
+            case VD_TOGGLE: return Copy.N_ACT_VD_PP;
             case CANCEL:
                 return Copy.N_ACT_CANCEL;
             case MODE:
@@ -1050,7 +1057,7 @@ final class SessionUi {
 
     /** A31 结果通知：{标题, 正文}；本机停止返回 null（不发）。 */
     static String[] resultNotification(EndReason r) {
-        Card c = resultCard(r, 1080, 0);
+        Card c = resultCard(r, 1080, 0, android.os.Build.VERSION.SDK_INT);
         if (c == null) return null;
         String body = c.title;
         if (r.kind == EndReason.Kind.TV_ENDED && r.target != null) {

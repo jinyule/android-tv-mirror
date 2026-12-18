@@ -1457,6 +1457,40 @@ public class SwitchLoopbackTest {
         assertEquals(1, env.createAudioCalls.get());
     }
 
+    /** 检视 m2：虚拟屏关着时暂停计时、不重连，「已等」不增长。 */
+    @Test
+    public void displayOffPausesReconnectClock() throws Exception {
+        FakeTv x = new FakeTv("X");
+        castVdOn(x);
+        session.onVdDisplayPowerChanged(false);
+        await("进入重连中", 3000, () -> session.phase() == SessionStatus.Phase.RECONNECTING);
+        long first = session.status().waitedMs;
+        Thread.sleep(1500);
+        assertEquals("关屏期间不累计等待", first, session.status().waitedMs);
+        assertEquals("关屏期间不重连", 1, x.hellos.get());
+    }
+
+    /** 检视 m2：首次连上之前收到 OFF → 连上后按关屏处理（断开、进重连、计时暂停），ON 后重新连上。 */
+    @Test
+    public void displayOffBeforeFirstCastAppliesAfterConnect() throws Exception {
+        FakeTv x = new FakeTv("X");
+        x.policy = Policy.HOLD;
+        startVdOn(x);
+        await("X 收到 HELLO", 3000, () -> x.hellos.get() == 1);
+        session.onVdDisplayPowerChanged(false);
+        Thread.sleep(100);
+        x.hold.countDown();
+        await("连上后按关屏进重连", 5000, () -> x.acceptedCount() == 1
+                && session.phase() == SessionStatus.Phase.RECONNECTING);
+        long first = session.status().waitedMs;
+        Thread.sleep(1200);
+        assertEquals(first, session.status().waitedMs);
+        assertEquals(1, x.hellos.get());
+        session.onVdDisplayPowerChanged(true);
+        await("唤醒后重新连上", 5000, () -> x.hellos.get() == 2
+                && session.phase() == SessionStatus.Phase.CONNECTED);
+    }
+
     // ---------------- 检视 M5：单独投 App 的会话级路径 ----------------
 
     private final List<String> vdOrder = new CopyOnWriteArrayList<>();

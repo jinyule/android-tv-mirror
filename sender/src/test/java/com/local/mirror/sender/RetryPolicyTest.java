@@ -200,4 +200,19 @@ public class RetryPolicyTest {
         assertTrue(r[0] >= 29_000 && r[0] <= 31_000);
         assertTrue("间隔过大 " + r[2], r[2] <= 1100);
     }
+
+    /** 检视 m2：暂停期间「已等」不增长；下一轮 onLost 解除暂停、从头算。 */
+    @Test
+    public void pauseFreezesWaited() {
+        RetryPolicy p = new RetryPolicy(1000);
+        p.onConnected(1000);
+        p.onLost(2000);
+        p.pause(2500);
+        assertEquals(500, p.waitedMs(2500));
+        assertEquals(500, p.waitedMs(97_000));
+        assertTrue(p.paused());
+        p.onLost(100_000);
+        assertFalse(p.paused());
+        assertEquals(1000, p.waitedMs(101_000));
+    }
 }

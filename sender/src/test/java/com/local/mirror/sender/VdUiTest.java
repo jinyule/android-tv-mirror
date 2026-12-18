@@ -88,11 +88,17 @@ public class VdUiTest {
         assertTrue(TestExtras.VdCase.V29.live().controls());
     }
 
-    @Test public void rebindAttemptsAreBoundedAndRequireRecoverableError() {
-        com.local.mirror.sender.vd.VdError gone = com.local.mirror.sender.vd.VdError.SERVICE_DIED;
-        assertTrue(VdCaptureSources.canRebind(false, gone));
-        assertFalse(VdCaptureSources.canRebind(true, gone));
-        assertFalse(VdCaptureSources.canRebind(false, com.local.mirror.sender.vd.VdError.NO_PERMISSION));
+    /** 检视 m7 定论：60 秒内最多重绑 1 次（重绑本身又失败也算在内），整个会话最多 3 次。 */
+    @Test public void rebindAttemptsAreBounded() {
+        assertTrue(com.local.mirror.sender.vd.VdError.SERVICE_DIED.retryable);
+        assertFalse(com.local.mirror.sender.vd.VdError.NO_PERMISSION.retryable);
+        VdCaptureSources.RebindBudget b = new VdCaptureSources.RebindBudget();
+        assertTrue(b.tryUse(0));
+        assertFalse("重绑后马上又断（重绑失败）→ vd_lost", b.tryUse(5_000));
+        assertFalse(b.tryUse(59_999));
+        assertTrue(b.tryUse(60_000));
+        assertTrue(b.tryUse(130_000));
+        assertFalse("整个会话最多 3 次", b.tryUse(500_000));
     }
 
     @Test public void serviceLossAndScreenLockHaveExplicitActions() {
@@ -102,6 +108,44 @@ public class VdUiTest {
         assertEquals(SessionUi.CardAction.VD_REACTIVATE, result.firstAction());
         assertEquals(SessionUi.CardAction.VD_USE_SCREEN, result.buttons.get(1).action);
         EndReason lock = EndReason.projectionStopped(TestExtras.TV, 4, true);
-        assertEquals(SessionUi.CardAction.VD_SHOW_OPTIONS, SessionUi.resultCard(lock, 1080, 4).firstAction());
+        assertEquals(SessionUi.CardAction.VD_SHOW_OPTIONS, SessionUi.resultCard(lock, 1080, 4, 33).firstAction());
+        // 检视 m9：Android 10 及以下没有可用的去向，不出这个按钮
+        assertTrue(SessionUi.resultCard(lock, 1080, 4, 29).buttons.isEmpty());
+        assertEquals(Copy.P_END_LOCK_T, SessionUi.resultCard(lock, 1080, 4, 29).title);
+    }
+
+    /** 检视 m4 定论：首页行和操作坞的未就绪提示按 Shizuku 状态区分。 */
+    @Test public void notReadyHintsFollowShizukuStatus() {
+        assertEquals(Copy.VD_ROW_APP_SETUP, VdUi.rowSub(34, ShizukuStatus.NOT_INSTALLED, true));
+        assertEquals(Copy.VD_ROW_APP_SETUP, VdUi.rowSub(34, ShizukuStatus.NOT_RUNNING, false));
+        assertEquals(Copy.VD_ROW_APP_REACT, VdUi.rowSub(34, ShizukuStatus.NOT_RUNNING, true));
+        assertEquals(Copy.VD_ROW_APP_UNAUTH, VdUi.rowSub(34, ShizukuStatus.NEED_PERMISSION, true));
+        assertEquals(Copy.VD_ROW_APP_UNAUTH, VdUi.rowSub(34, ShizukuStatus.PERMISSION_DENIED, true));
+        assertEquals(Copy.VD_ROW_APP_OLDSHIZUKU, VdUi.rowSub(34, ShizukuStatus.SERVER_TOO_OLD, true));
+        assertEquals(Copy.VD_ROW_APP_SUB, VdUi.rowSub(34, ShizukuStatus.READY, true));
+        assertEquals(Copy.VD_ROW_APP_SUB_A12, VdUi.rowSub(31, ShizukuStatus.CONNECTING, true));
+        assertEquals(Copy.VD_DOCK_PRE_SETUP, VdUi.dock(34, ShizukuStatus.NOT_INSTALLED, false));
+        assertEquals(Copy.VD_DOCK_PRE_REACT, VdUi.dock(34, ShizukuStatus.NOT_RUNNING, true));
+        assertEquals(Copy.VD_DOCK_PRE_UNAUTH, VdUi.dock(34, ShizukuStatus.PERMISSION_DENIED, true));
+        assertEquals(Copy.VD_DOCK_PRE_OLDSHIZUKU, VdUi.dock(34, ShizukuStatus.SERVER_TOO_OLD, true));
+        assertEquals(Copy.VD_DOCK_PRE, VdUi.dock(34, ShizukuStatus.READY, true));
+        // 提示和点开始后进的页面一致
+        assertEquals(VdUi.Start.REACTIVATE, VdUi.start(true, 34, ShizukuStatus.NOT_RUNNING, true, true));
+        assertEquals(VdUi.Start.SETUP, VdUi.start(true, 34, ShizukuStatus.PERMISSION_DENIED, true, true));
+    }
+
+    /** 检视 m3：文案里 **…** 标加粗，去掉标记后的文字和规格一致。 */
+    @Test public void boldMarkersInCopy() {
+        VdUi.Marked m = VdUi.marked(Copy.VD_SETUP_LEAD);
+        assertFalse(m.text.contains("*"));
+        assertEquals(4, m.bold.length);
+        assertEquals("Shizuku", m.text.substring(m.bold[0], m.bold[1]));
+        assertEquals("第一次约 5 分钟", m.text.substring(m.bold[2], m.bold[3]));
+        VdUi.Marked r = VdUi.marked(Copy.VD_REACT_LEAD);
+        assertEquals("每次重启都要重新激活一次", r.text.substring(r.bold[0], r.bold[1]));
+        VdUi.Marked plain = VdUi.marked(Copy.VD_OLD_LEAD);
+        assertEquals(Copy.VD_OLD_LEAD, plain.text);
+        assertEquals(0, plain.bold.length);
+        assertEquals("12 月 16 日", Copy.f(Copy.VD_APPS_RECENT_DATE, 12, 16));
     }
 }

@@ -135,7 +135,7 @@ final class DeviceHistory {
     static void onDiscovered(Context ctx, String host, int port, String tvId, String name) {
         synchronized (DeviceHistory.class) {
             String raw = prefs(ctx).getString(KEY, "");
-            String next = applyDiscovery(raw, host, port, tvId, name);
+            String next = applyDiscovery(raw, host, port, tvId, name, manualKey(ctx));
             if (!next.equals(raw)) prefs(ctx).edit().putString(KEY, next).apply();
         }
     }
@@ -186,29 +186,62 @@ final class DeviceHistory {
         return changed ? format(list) : raw;
     }
 
-    /**
-     * P6：已知 tvId 的设备跟随新地址（含端口）。同端点出现新 tvId 时以应答为准。
-     * 其他端口上的历史条目各自保留，只有已知是同一 tvId 才合并。
-     */
     static String applyDiscovery(String raw, String host, int port, String tvId, String name) {
+        return applyDiscovery(raw, host, port, tvId, name, null);
+    }
+
+    /**
+     * P6 / A19「端口跟随电视应答」（检视 m1 定论）：电视应答（发现应答或 HELLO_ACK）里带 tvId 时更新历史。
+     * <ul>
+     *   <li>有 tvId 的条目按 tvId 匹配；没有时按精确 host:port；都没有、而同 host 的历史只有一条且它没有 tvId →
+     *       按 host 匹配并补上 tvId（老历史用的是别的端口时不再出两条）。</li>
+     *   <li>匹配上后地址和端口改为应答里电视自报的。中转 / 端口转发只是开发场景，不为它保留历史端口。</li>
+     *   <li>例外：用户手填的地址（pinnedKey = 上次手填的 host:port）不被改写，只补 tvId 和名字。</li>
+     *   <li>同端点出现新 tvId 时以应答为准；按 tvId 匹配到别的条目时，原来占着这个端点的条目删掉。</li>
+     * </ul>
+     */
+    static String applyDiscovery(String raw, String host, int port, String tvId, String name, String pinnedKey) {
         if (host == null || port <= 0 || port > 65535 || !ProtocolFields.isValidTvId(tvId)) return raw;
         String n = displayName(name);
         List<Entry> list = parse(raw);
         int byAddress = -1;
         int byId = -1;
+        int sameHost = -1;
+        int sameHostCount = 0;
         for (int i = 0; i < list.size(); i++) {
             Entry e = list.get(i);
-            if (byAddress < 0 && e.host.equalsIgnoreCase(host) && e.port == port) byAddress = i;
+            boolean hostMatch = e.host.equalsIgnoreCase(host);
+            if (hostMatch) {
+                sameHostCount++;
+                sameHost = i;
+            }
+            if (byAddress < 0 && hostMatch && e.port == port) byAddress = i;
             if (byId < 0 && tvId.equals(e.tvId)) byId = i;
         }
-        int match = byId >= 0 ? byId : byAddress;
+        int legacy = sameHostCount == 1 && list.get(sameHost).tvId == null ? sameHost : -1;
+        int match = byId >= 0 ? byId : byAddress >= 0 ? byAddress : legacy;
         if (match < 0) return raw;
         Entry e = list.get(match);
-        String nextName = n == null ? e.name : n;
-        if (byId == byAddress && nextName.equals(e.name)) return raw;
-        list.set(match, new Entry(nextName, host, port, tvId));
-        if (byId >= 0 && byAddress >= 0 && byId != byAddress) list.remove(byAddress);
+        boolean pinned = pinnedKey != null && pinnedKey.equals(Target.key(e.host, e.port));
+        Entry next = new Entry(n == null ? e.name : n, pinned ? e.host : host, pinned ? e.port : port, tvId);
+        boolean dropOther = byId >= 0 && byAddress >= 0 && byId != byAddress;
+        if (!dropOther && same(e, next)) return raw;
+        list.set(match, next);
+        if (dropOther) list.remove(byAddress);
         return format(list);
+    }
+
+    private static boolean same(Entry a, Entry b) {
+        return a.name.equals(b.name) && a.host.equals(b.host) && a.port == b.port
+                && (a.tvId == null ? b.tvId == null : a.tvId.equals(b.tvId));
+    }
+
+    /** 检视 m1：上次手填的地址（host:port 键），发现结果不改写它；没有手填过或解析不了时为 null。 */
+    static String manualKey(Context ctx) {
+        String text = loadManualAddress(ctx);
+        if (text == null || text.isEmpty()) return null;
+        AddressParser.Result r = AddressParser.parse(text);
+        return r.ok() ? Target.key(r.host, r.port) : null;
     }
 
     static String loadMode(Context ctx, String def) {

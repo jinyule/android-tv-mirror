@@ -35,7 +35,6 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 
 /** 选投屏内容、设置 Shizuku 和选 App。 */
@@ -44,7 +43,6 @@ final class VdPages {
     private static final int REQ_SHIZUKU = 42;
     private static final String SHIZUKU_SITE = "https://shizuku.rikka.app/download/";
     private static final String PAIRED = "visited_pairing";
-    private static final DateTimeFormatter MONTH_DAY = DateTimeFormatter.ofPattern("M 月 d 日", Locale.SIMPLIFIED_CHINESE);
     private enum Page { NONE, SETUP, REACTIVATE, APPS, LIVE_APPS }
 
     private final MainActivity activity;
@@ -69,11 +67,42 @@ final class VdPages {
     ShizukuStatus status() { return test == null ? shizuku.status() : test.shizuku(); }
     boolean wasReady() { return test == null ? VdUi.wasReady(activity) : test == TestExtras.VdCase.V04 || test == TestExtras.VdCase.V11; }
     boolean single() { return test == null ? VdUi.single(activity) : test.single(); }
-    VdUi.App selected() { return test == null ? VdUi.selected(activity) : test.single() ? TestExtras.APP : null; }
+    /**
+     * 检视 m6：已选 App 的名字缓存起来（首页每 500 ms 刷新一次，不能每次都查 PackageManager）；
+     * 选择变了或回到前台（可能卸载 / 改名过）时重新读。
+     */
+    VdUi.App selected() {
+        if (test != null) return test.single() ? TestExtras.APP : null;
+        String pkg = VdUi.selectedPackage(activity);
+        if (!selectedLoaded || !java.util.Objects.equals(pkg, selectedPkg)) {
+            selectedPkg = pkg;
+            selectedApp = VdUi.selected(activity);
+            selectedLoaded = true;
+        }
+        return selectedApp;
+    }
+
+    private String selectedPkg;
+    private VdUi.App selectedApp;
+    private boolean selectedLoaded;
+    /** 检视 m6：App 图标按包名缓存（选 App 页每输入一个字就重画整个列表），回到前台时清空。 */
+    private final java.util.Map<String, android.graphics.drawable.Drawable.ConstantState> icons = new java.util.HashMap<>();
+
+    private android.graphics.drawable.Drawable appIcon(String pkg)
+            throws android.content.pm.PackageManager.NameNotFoundException {
+        android.graphics.drawable.Drawable.ConstantState cached = icons.get(pkg);
+        if (cached != null) return cached.newDrawable(activity.getResources());
+        android.graphics.drawable.Drawable d = activity.getPackageManager().getApplicationIcon(pkg);
+        android.graphics.drawable.Drawable.ConstantState state = d.getConstantState();
+        if (state != null) icons.put(pkg, state);
+        return d;
+    }
     boolean open() { return page != Page.NONE; }
 
     void resume() {
         resumed = true;
+        selectedLoaded = false;
+        icons.clear();
         shizuku.addListener(listener);
         if (test == null) shizuku.refreshPermission();
         statusChanged();
@@ -242,7 +271,7 @@ final class VdPages {
         if (app == null) return box;
         try {
             ImageView image = new ImageView(activity);
-            image.setImageDrawable(activity.getPackageManager().getApplicationIcon(app.pkg));
+            image.setImageDrawable(appIcon(app.pkg));
             image.setScaleType(ImageView.ScaleType.FIT_CENTER);
             box.removeAllViews();
             box.setClipToOutline(true);
@@ -318,7 +347,7 @@ final class VdPages {
             return;
         }
         if (react) {
-            content.addView(lead(Copy.VD_REACT_LEAD, "每次重启都要重新激活一次"), PhoneUi.fillW());
+            content.addView(lead(Copy.VD_REACT_LEAD), PhoneUi.fillW());
             LinearLayout steps = ui.group();
             steps.addView(step(1, current, false, Copy.VD_REACT1_TITLE, Copy.VD_REACT1_BODY, Copy.VD_REACT1_PATH,
                     null, Copy.VD_REACT1_BTN, () -> developerSettings(false)));
@@ -340,7 +369,7 @@ final class VdPages {
             content.addView(ui.tip("shield", Copy.VD_OK_SCOPE), ui.topMargin(PhoneUi.fillW(), 12));
             return;
         }
-        content.addView(lead(Copy.VD_SETUP_LEAD, "Shizuku", "第一次约 5 分钟"), PhoneUi.fillW());
+        content.addView(lead(Copy.VD_SETUP_LEAD), PhoneUi.fillW());
         LinearLayout steps = ui.group();
         steps.addView(step(1, current, false, Copy.VD_STEP1_TITLE, Copy.VD_STEP1_BODY,
                 null, null, Copy.VD_STEP1_BTN, this::download));
@@ -362,14 +391,15 @@ final class VdPages {
         content.addView(ui.tip("shield", Copy.VD_SETUP_SCOPE), ui.topMargin(PhoneUi.fillW(), 10));
     }
 
-    private TextView lead(String value, String... bold) {
-        SpannableString text = new SpannableString(value);
-        for (String words : bold) {
-            int at = value.indexOf(words);
-            if (at >= 0) {
-                text.setSpan(new StyleSpan(Typeface.BOLD), at, at + words.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-                text.setSpan(new ForegroundColorSpan(ui.c.text1), at, at + words.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-            }
+    /** 引导段：文案里 **…** 的部分加粗、用 text1（检视 m3）。 */
+    private TextView lead(String value) {
+        VdUi.Marked marked = VdUi.marked(value);
+        SpannableString text = new SpannableString(marked.text);
+        for (int i = 0; i + 1 < marked.bold.length; i += 2) {
+            int from = marked.bold[i];
+            int to = marked.bold[i + 1];
+            text.setSpan(new StyleSpan(Typeface.BOLD), from, to, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            text.setSpan(new ForegroundColorSpan(ui.c.text1), from, to, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         return ui.text(text, PhoneType.TIPS_ITEM, ui.c.text2);
     }
@@ -472,7 +502,7 @@ final class VdPages {
         root.setBackgroundColor(ui.c.bg);
         LinearLayout top = ui.hbox();
         FrameLayout back = new FrameLayout(activity);
-        back.setContentDescription(Copy.VD_BAR_BACK);
+        back.setContentDescription(Copy.VD_PAGE_BACK);
         back.addView(ui.icon("arrowl", 22, ui.c.text1), new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
         ui.clickable(back, ui.rect(0, 24), 24, v -> back());
         top.addView(back, PhoneUi.lp(ui.dp(48), ui.dp(48)));
@@ -616,7 +646,7 @@ final class VdPages {
         if (when.toLocalDate().equals(today)) return Copy.f(Copy.VD_APPS_RECENT_TODAY,
                 when.format(DateTimeFormatter.ofPattern("HH:mm")));
         if (when.toLocalDate().equals(today.minusDays(1))) return Copy.VD_APPS_RECENT_YESTERDAY;
-        return when.format(MONTH_DAY);
+        return Copy.f(Copy.VD_APPS_RECENT_DATE, when.getMonthValue(), when.getDayOfMonth());
     }
 
     private static int contains(String value, String needle) {

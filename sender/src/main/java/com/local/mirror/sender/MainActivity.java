@@ -34,6 +34,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.local.mirror.proto.Protocol;
+import com.local.mirror.sender.vd.ShizukuStatus;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -530,7 +531,7 @@ public class MainActivity extends Activity {
             return new ArrayList<>(Arrays.asList(new TvList.Item(TestExtras.TV, null, true, true),
                     new TvList.Item(TestExtras.TV2, null, false, true)));
         }
-        List<TvList.Item> list = TvList.merge(DeviceHistory.load(this), lastFound);
+        List<TvList.Item> list = TvList.merge(DeviceHistory.load(this), lastFound, DeviceHistory.manualKey(this));
         if (extraTarget != null && !TvList.contains(list, extraTarget.key())) {
             list.add(new TvList.Item(extraTarget, null, false, false));
         }
@@ -708,7 +709,7 @@ public class MainActivity extends Activity {
         EndReason end = vdTest == null ? MirrorService.lastEnd() : vdTestEnd;
         boolean dismissed = vdTest == null && MirrorService.lastEndDismissed();
         SessionUi.Card result = running || pendingHost != null || dismissed ? null
-                : SessionUi.resultCard(end, resolution, SystemClock.elapsedRealtime());
+                : SessionUi.resultCard(end, resolution, SystemClock.elapsedRealtime(), vdPages.sdk());
         if (running) {
             SessionUi.Screen card = SessionUi.sessionScreen(status, System.currentTimeMillis());
             if (vdLive != null && status.phase == SessionStatus.Phase.CONNECTING)
@@ -737,7 +738,7 @@ public class MainActivity extends Activity {
             screen.bind(SessionUi.homeScreen(home));
             SessionUi.Dock dock = SessionUi.homeDock(home);
             if (dock.action == SessionUi.DockAction.START && vdPages.single() && !dock.pre.isEmpty()) {
-                dock = new SessionUi.Dock(VdUi.dock(vdPages.sdk(), vdPages.status().ready()),
+                dock = new SessionUi.Dock(VdUi.dock(vdPages.sdk(), vdPages.status(), vdPages.wasReady()),
                         dock.label, dock.name, dock.variant, dock.action);
             }
             renderDock(dock);
@@ -1242,17 +1243,21 @@ public class MainActivity extends Activity {
         if (!visible) return;
         VdUi.App app = vdPages.selected();
         boolean single = vdPages.single();
-        boolean ready = vdPages.status().ready();
+        ShizukuStatus shizuku = vdPages.status();
+        boolean wasReady = vdPages.wasReady();
+        boolean ready = !VdUi.needsShizuku(shizuku);
         int sdk = vdPages.sdk();
-        List<Object> key = Arrays.asList(single, app == null ? null : app.pkg, app == null ? null : app.label, ready, sdk);
+        List<Object> key = Arrays.asList(single, app == null ? null : app.pkg, app == null ? null : app.label,
+                shizuku, wasReady, sdk);
         if (key.equals(vdChoiceKey)) return;
         vdChoiceKey = key;
         vdChoice.removeAllViews();
         vdChoice.addView(ui.sectionHeader(Copy.VD_SECTION, null));
         LinearLayout group = ui.group();
-        String title = !single ? Copy.VD_ROW_SCREEN : app == null ? Copy.VD_OPT_APP : Copy.f(Copy.VD_ROW_APP, app.label);
+        String title = !single ? Copy.VD_ROW_SCREEN : app == null ? Copy.VD_ROW_APP_NONE
+                : Copy.f(Copy.VD_ROW_APP, app.label);
         String sub = !single ? Copy.VD_ROW_SCREEN_SUB : app == null && ready ? Copy.VD_NO_SELECTED_APP
-                : VdUi.rowSub(sdk, ready);
+                : VdUi.rowSub(sdk, shizuku, wasReady);
         View icon = single && app == null ? ui.iconBox("vd", false, false) : vdPages.icon(single ? app : null, false);
         LinearLayout row = ui.row(icon, title, sub, ui.chevron(false), false, v -> showVdOptions());
         if (single && !ready) {

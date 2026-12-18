@@ -27,7 +27,8 @@ public class TvListTest {
 
     @Test
     public void mergeByHostNotPort() {
-        // 历史里用的是中转端口，搜到的是电视本身的 27183：按 host 视为同一台，只出现一次
+        // 历史里用的是中转端口，搜到的是老电视（没有 tvId）的 27183：按 host 视为同一台，只出现一次。
+        // 检视 m1 定论：带 tvId 的应答端口跟随应答（见 tvIdReplyPortReplacesLegacyPort）；老电视没有身份，沿用历史端口
         List<TvList.Item> l = TvList.merge(
                 hist(new DeviceHistory.Entry("客厅", "192.168.1.96", 5555)),
                 found(new DeviceDiscovery.Found("镜投-客厅电视", "192.168.1.96", 27183, null)));
@@ -35,7 +36,7 @@ public class TvListTest {
         assertTrue(l.get(0).found);
         assertTrue(l.get(0).inHistory);
         assertEquals("名字用应答里的（去前缀）", "客厅电视", l.get(0).target.name);
-        assertEquals("端口沿用历史", 5555, l.get(0).target.port);
+        assertEquals("老电视沿用历史端口", 5555, l.get(0).target.port);
     }
 
     @Test
@@ -155,5 +156,30 @@ public class TvListTest {
                 found(new DeviceDiscovery.Found("乙", "192.0.2.40", 27183, null)));
         assertFalse(l.get(0).found);
         assertTrue(l.get(1).found);
+    }
+
+    /** 检视 m1：老历史没有 tvId、同 host 只有一条，应答带 tvId → 同一台，端口跟随应答。 */
+    @Test
+    public void tvIdReplyPortReplacesLegacyPort() {
+        List<TvList.Item> l = TvList.merge(
+                hist(new DeviceHistory.Entry("客厅", "192.168.1.96", 5555)),
+                found(new DeviceDiscovery.Found("镜投-客厅电视", "192.168.1.96", 27183, ID_A)));
+        assertEquals(1, l.size());
+        assertTrue(l.get(0).found);
+        assertEquals(27183, l.get(0).target.port);
+        assertEquals(ID_A, l.get(0).tvId);
+    }
+
+    /** 应答的 tvId 属于历史里另一条时，没有 tvId 的同 host 条目不抢它。 */
+    @Test
+    public void legacyEntryDoesNotStealKnownTvId() {
+        List<TvList.Item> l = TvList.merge(
+                hist(new DeviceHistory.Entry("旧", "192.0.2.40", 5555),
+                        new DeviceHistory.Entry("甲", "192.0.2.41", 27183, ID_A)),
+                found(new DeviceDiscovery.Found("甲", "192.0.2.40", 27183, ID_A)));
+        assertEquals(2, l.size());
+        assertFalse(l.get(0).found);
+        assertTrue(l.get(1).found);
+        assertEquals("192.0.2.40", l.get(1).target.host);
     }
 }

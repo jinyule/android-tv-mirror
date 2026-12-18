@@ -32,9 +32,17 @@ final class Copy {
     static final String VD_ROW_APP_SUB = "手机照常用，锁屏也不停";
     static final String VD_ROW_APP_SUB_A12 = "手机照常用（这台手机锁屏可能会停）";
     static final String VD_ROW_APP_REACT = "Shizuku 没在运行，要重新激活";
+    /** 检视 m4 定论：首页行副文按 Shizuku 状态区分。 */
+    static final String VD_ROW_APP_SETUP = "第一次要设置，约 5 分钟";
+    static final String VD_ROW_APP_UNAUTH = "还差一步：允许镜投使用 Shizuku";
+    static final String VD_ROW_APP_OLDSHIZUKU = "Shizuku 版本太旧，要先更新";
     static final String VD_DOCK_PRE = "不需要允许录屏 · 手机照常用，锁屏也不停";
     static final String VD_DOCK_PRE_A12 = "不需要允许录屏 · 手机照常用";
     static final String VD_DOCK_PRE_REACT = "Shizuku 没在运行，要先重新激活";
+    /** 检视 m4 定论：操作坞说明按 Shizuku 状态区分。 */
+    static final String VD_DOCK_PRE_SETUP = "第一次要先设置 Shizuku，约 5 分钟";
+    static final String VD_DOCK_PRE_UNAUTH = "还差一步：要先允许镜投使用 Shizuku";
+    static final String VD_DOCK_PRE_OLDSHIZUKU = "Shizuku 版本太旧，要先更新";
     static final String VD_CONNECTING_SUB = "连上后在后台打开「%1$s」";
     static final String VD_SHEET_TITLE = "投什么";
     static final String VD_SHEET_DESC = "下次点「开始投屏」时按这里的选择。";
@@ -56,7 +64,7 @@ final class Copy {
     static final String VD_HELP_TIP = "在首页「投什么」里选「单独投一个 App」（需要 Shizuku；Android 13 及以上锁屏不停）。";
     static final String VD_LOCK_CTA = "锁屏也不停的投法";
     static final String VD_SETUP_TITLE = "设置「单独投一个 App」";
-    static final String VD_SETUP_LEAD = "镜投要借助 Shizuku（免费、开源）在手机后台开一块看不见的屏幕，视频 App 在那里播放，画面和声音投到电视。第一次约 5 分钟，以后不用再设置。";
+    static final String VD_SETUP_LEAD = "镜投要借助 **Shizuku**（免费、开源）在手机后台开一块看不见的屏幕，视频 App 在那里播放，画面和声音投到电视。**第一次约 5 分钟**，以后不用再设置。";
     static final String VD_STEP1_TITLE = "安装 Shizuku";
     static final String VD_STEP1_BODY = "从应用商店搜「Shizuku」，或者到它的官网下载。";
     static final String VD_STEP1_BTN = "去下载 Shizuku";
@@ -83,7 +91,7 @@ final class Copy {
     static final String VD_OK_BODY = "以后每次投屏都不用再设置。手机重启后要重新激活一次（约 30 秒），到时镜投会提醒你。";
     static final String VD_OK_SCOPE = "镜投用 Shizuku 只做四件事：在后台开一块看不见的屏幕、在里面打开你选的 App、把这个 App 的声音转到电视、把你在预览上的点按传过去。";
     static final String VD_REACT_TITLE = "重新激活 Shizuku";
-    static final String VD_REACT_LEAD = "手机重启后，Shizuku 会停下来，每次重启都要重新激活一次（安卓系统的限制）；被系统清理后台时也一样。配对不用再做。";
+    static final String VD_REACT_LEAD = "手机重启后，Shizuku 会停下来，**每次重启都要重新激活一次**（安卓系统的限制）；被系统清理后台时也一样。配对不用再做。";
     static final String VD_REACT1_TITLE = "打开「无线调试」";
     static final String VD_REACT1_BODY = "手机要连着 Wi‑Fi。";
     static final String VD_REACT1_BTN = "打开开发者选项";
@@ -117,6 +125,8 @@ final class Copy {
     static final String VD_APPS_TIP_LIVE = "换了以后，电视上马上换成新的 App。";
     static final String VD_APPS_RECENT_TODAY = "今天 %1$s";
     static final String VD_APPS_RECENT_YESTERDAY = "昨天";
+    /** 检视 m3：更早的日期（同 §6 tv_wait_last 的「12 月 16 日」）。 */
+    static final String VD_APPS_RECENT_DATE = "%1$d 月 %2$d 日";
     static final String VD_PREV_HINT = "在这里点一个视频";
     static final String VD_PREV_HINT_PORT = "点「全屏操作」放大后更好点";
     static final String VD_PREV_NONE = "这台手机不支持实时预览（要 Android 14 及以上）\n看着电视在这里点按、滑动，一样能操作";
@@ -129,6 +139,10 @@ final class Copy {
     static final String VD_BAR_PAUSE = "暂停";
     static final String VD_BAR_PLAY = "播放";
     static final String VD_BAR_PP = "播放 / 暂停";
+    /** 检视 m3：一条文案一个 key——通知按钮（播放状态未知）、二级页顶栏返回的无障碍描述、首页没选 App 时的行标题。 */
+    static final String N_ACT_VD_PP = "播放 / 暂停";
+    static final String VD_PAGE_BACK = "返回";
+    static final String VD_ROW_APP_NONE = "单独投一个 App";
     static final String VD_BAR_FULL = "全屏操作";
     static final String VD_BAR_TOPHONE = "移回手机";
     static final String VD_FULL_EXIT = "退出全屏";
@@ -139,6 +153,8 @@ final class Copy {
     static final String VD_A12_LOCK = "这台手机是 Android %1$d：锁屏后投屏可能会停（Android 13 起才不停）";
     static final String VD_AUDIO_PHONE = "「%1$s」的声音转不到电视，这次从手机外放";
     static final String VD_SIZE_PORT = "（App 是竖屏，两边补黑）";
+    /** 检视 m3：连接详情「画面」值后缀（裁过黑边时，VideoPipeline.sizeText）。 */
+    static final String P_SIZE_CROPPED = "（已裁黑边）";
     static final String VD_TIP_CASTING = "锁屏也不会停。手机上的其他画面和通知不会投到电视；「%1$s」在后台播放，手机照常用。";
     static final String VD_TIP_CASTING_A12 = "手机上的其他画面和通知不会投到电视；「%1$s」在后台播放，手机照常用。";
     static final String VD_BLACK_TITLE = "这个画面受保护，投不出去";
@@ -165,6 +181,8 @@ final class Copy {
     static final String VD_END_LOST_ACT_SCREEN = "改投整个屏幕";
     static final String VD_APP_ACTION_FAILED = "没能在电视上打开这个 App，请再试一次。";
     static final String VD_NO_SELECTED_APP = "点这里选择要投的 App";
+    /** 检视 m8 定论：重绑中或还没有虚拟屏时点「重新打开 / 放回电视 / 换 App」。 */
+    static final String VD_SNACK_BUSY = "正在恢复后台投屏，请稍后再试";
     static final String N_VD_CASTING_BODY = "单独投「%1$s」· %2$s模式";
     static final String N_ACT_VD_PAUSE = "暂停";
     static final String N_ACT_VD_PLAY = "播放";

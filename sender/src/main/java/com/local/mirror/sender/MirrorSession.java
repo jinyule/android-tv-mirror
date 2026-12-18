@@ -189,6 +189,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     /** A13：电视在这条连接中途改用了兼容播放（新连接清除）。 */
     private volatile boolean compatPlayback;
     private boolean vdDisplayOff;
+    /** 检视 m2：首次连上之前收到的虚拟屏电源状态（true = 关），连上后按它处理。只在控制线程访问。 */
+    private boolean vdOffBeforeCast;
     private volatile AudioSlot audio = new AudioSlot(null);
     /** A28 c：会话开始时因为没有权限而无声。 */
     private volatile boolean silentForNoPermission;
@@ -353,26 +355,42 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         if (v != null) v.onContentGeometryChanged();
     }
 
+    /**
+     * Android 11–12 不可信虚拟屏随锁屏关闭（V30，IMPL-SPEC §12.4 C1）：OFF → 断开当前连接、进「重连中」并暂停计时
+     * （检视 m2 定论：OFF 期间不累计「已等 N 秒」、不发起重连）；ON → 重新开始一轮重连。首次连上之前的 OFF
+     * 先记下，连上后按 OFF 处理。
+     */
     void onVdDisplayPowerChanged(boolean on) {
         post(() -> {
-            boolean off = !on;
-            if (stopped || off == vdDisplayOff || castingSinceWallMs == 0) return;
-            vdDisplayOff = off;
-            if (!on) {
-                Connection active = current;
-                if (active != null) {
-                    detach(active);
-                    active.close(null, 0);
-                }
-                if (connectFuture != null) connectFuture.cancel(false);
-                retry.onLost(env.nowMs());
-                lastFailure = null;
-            } else if (current == null) {
-                retry.onLost(env.nowMs());
-                scheduleConnect(0);
+            if (stopped) return;
+            if (castingSinceWallMs == 0) {
+                vdOffBeforeCast = !on;
+                return;
             }
-            changed();
+            applyVdDisplayPower(!on);
         });
+    }
+
+    /** 控制线程。 */
+    private void applyVdDisplayPower(boolean off) {
+        if (off == vdDisplayOff) return;
+        vdDisplayOff = off;
+        long now = env.nowMs();
+        if (off) {
+            Connection active = current;
+            if (active != null) {
+                detach(active);
+                active.close(null, 0);
+            }
+            if (connectFuture != null) connectFuture.cancel(false);
+            retry.onLost(now);
+            retry.pause(now);
+            lastFailure = null;
+        } else if (current == null) {
+            retry.onLost(now);
+            scheduleConnect(0);
+        }
+        changed();
     }
 
     void captureChanged() { changed(); }
@@ -794,6 +812,11 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         KeyValues lc = c.lastCaps();
         if (lc != null) applyCaps(c, lc);
         changed();
+        if (vdOffBeforeCast) {
+            vdOffBeforeCast = false;
+            Log.i(TAG, "首次连上之前虚拟屏已关，按关屏处理");
+            applyVdDisplayPower(true);
+        }
     }
 
     static long keyFrameIntervalUs(String mode) {

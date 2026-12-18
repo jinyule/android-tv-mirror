@@ -286,7 +286,7 @@ final class VideoPipeline implements Runnable, VideoSource {
     @Override
     public String sizeText() {
         if (encWidth <= 0) return "-";
-        return encWidth + "x" + encHeight + (BlackBarDetector.isFull(activeCrop) ? "" : "（已裁黑边）");
+        return encWidth + "x" + encHeight + (BlackBarDetector.isFull(activeCrop) ? "" : Copy.P_SIZE_CROPPED);
     }
 
     // ---------------- 尺寸 ----------------

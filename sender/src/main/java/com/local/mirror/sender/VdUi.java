@@ -124,12 +124,77 @@ final class VdUi {
         }
     }
 
-    static String rowSub(int sdk, boolean ready) {
-        return !ready ? Copy.VD_ROW_APP_REACT : lockMayStop(sdk) ? Copy.VD_ROW_APP_SUB_A12 : Copy.VD_ROW_APP_SUB;
+    /** 首页「投什么」行和操作坞要不要提示先处理 Shizuku（连接中是一瞬间的状态，不提示）。 */
+    static boolean needsShizuku(ShizukuStatus status) {
+        return !status.ready() && status != ShizukuStatus.CONNECTING;
     }
 
-    static String dock(int sdk, boolean ready) {
-        return !ready ? Copy.VD_DOCK_PRE_REACT : lockMayStop(sdk) ? Copy.VD_DOCK_PRE_A12 : Copy.VD_DOCK_PRE;
+    /** 检视 m4 定论：未就绪的提示按 Shizuku 状态区分（点开始时进的页面和提示一致，见 {@link #start}）。 */
+    static String rowSub(int sdk, ShizukuStatus status, boolean wasReady) {
+        switch (notReady(status, wasReady)) {
+            case REACTIVATE: return Copy.VD_ROW_APP_REACT;
+            case UNAUTH: return Copy.VD_ROW_APP_UNAUTH;
+            case OLD_SHIZUKU: return Copy.VD_ROW_APP_OLDSHIZUKU;
+            case SETUP: return Copy.VD_ROW_APP_SETUP;
+            default: return lockMayStop(sdk) ? Copy.VD_ROW_APP_SUB_A12 : Copy.VD_ROW_APP_SUB;
+        }
+    }
+
+    static String dock(int sdk, ShizukuStatus status, boolean wasReady) {
+        switch (notReady(status, wasReady)) {
+            case REACTIVATE: return Copy.VD_DOCK_PRE_REACT;
+            case UNAUTH: return Copy.VD_DOCK_PRE_UNAUTH;
+            case OLD_SHIZUKU: return Copy.VD_DOCK_PRE_OLDSHIZUKU;
+            case SETUP: return Copy.VD_DOCK_PRE_SETUP;
+            default: return lockMayStop(sdk) ? Copy.VD_DOCK_PRE_A12 : Copy.VD_DOCK_PRE;
+        }
+    }
+
+    private enum NotReady { NONE, SETUP, REACTIVATE, UNAUTH, OLD_SHIZUKU }
+
+    private static NotReady notReady(ShizukuStatus status, boolean wasReady) {
+        if (!needsShizuku(status)) return NotReady.NONE;
+        switch (status) {
+            case NOT_RUNNING: return wasReady ? NotReady.REACTIVATE : NotReady.SETUP;
+            case NEED_PERMISSION:
+            case PERMISSION_DENIED: return NotReady.UNAUTH;
+            case SERVER_TOO_OLD: return NotReady.OLD_SHIZUKU;
+            default: return NotReady.SETUP;
+        }
+    }
+
+    /** 检视 m3：文案里用 **…** 标加粗（文案改了加粗不会悄悄消失）。返回去掉标记的文字和加粗区间。 */
+    static final class Marked {
+        final String text;
+        /** 成对的 [开始, 结束)。 */
+        final int[] bold;
+
+        Marked(String text, int[] bold) {
+            this.text = text;
+            this.bold = bold;
+        }
+    }
+
+    static Marked marked(String value) {
+        StringBuilder sb = new StringBuilder();
+        List<Integer> ranges = new ArrayList<>();
+        int i = 0;
+        while (true) {
+            int open = value.indexOf("**", i);
+            int close = open < 0 ? -1 : value.indexOf("**", open + 2);
+            if (close < 0) {
+                sb.append(value, i, value.length());
+                break;
+            }
+            sb.append(value, i, open);
+            ranges.add(sb.length());
+            sb.append(value, open + 2, close);
+            ranges.add(sb.length());
+            i = close + 2;
+        }
+        int[] bold = new int[ranges.size()];
+        for (int k = 0; k < bold.length; k++) bold[k] = ranges.get(k);
+        return new Marked(sb.toString(), bold);
     }
 
     static String optionState(int sdk, ShizukuStatus status, boolean wasReady, App app) {
@@ -193,8 +258,10 @@ final class VdUi {
         prefs(context).edit().putString(SELECTED, pkg).apply();
     }
 
+    static String selectedPackage(Context context) { return prefs(context).getString(SELECTED, null); }
+
     static App selected(Context context) {
-        String pkg = prefs(context).getString(SELECTED, null);
+        String pkg = selectedPackage(context);
         if (pkg == null) return null;
         PackageManager pm = context.getPackageManager();
         if (pm.getLaunchIntentForPackage(pkg) == null) return null;
