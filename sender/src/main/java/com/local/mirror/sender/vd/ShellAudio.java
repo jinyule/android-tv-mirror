@@ -1,0 +1,231 @@
+package com.local.mirror.sender.vd;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioRecord;
+import android.media.AudioTimestamp;
+import android.os.ParcelFileDescriptor;
+import android.util.Log;
+
+import java.io.BufferedOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.lang.reflect.Method;
+
+/**
+ * shell 进程里按 UID 的音频回环采集（调研 §1.4）：隐藏 API AudioPolicy + AudioMix(ROUTE_FLAG_LOOP_BACK) +
+ * RULE_MATCH_UID，需要 MODIFY_AUDIO_ROUTING（shell 有）。只有目标 App 的声音进采集、手机不外放；用户在手机上
+ * 用的其他 App 照常从手机出声。写法参照 scrcpy AudioPlaybackCapture（Apache-2.0），把按 usage 匹配改成按 UID。
+ *
+ * <p>撤销策略时正在播放的音轨会落回手机扬声器（调研 §5），所以调用方要先暂停 / 销毁虚拟屏再 {@link #stop}。
+ */
+@SuppressLint({"PrivateApi", "DiscouragedPrivateApi", "BlockedPrivateApi", "SoonBlockedPrivateApi"})
+final class ShellAudio implements Runnable {
+    private static final String TAG = "镜投.虚拟屏服务";
+
+    interface StopListener {
+        void onAudioStopped(VdError error, String detail);
+    }
+
+    private final Context ctx;
+    private final int uid;
+    private final OutputStream out;
+    private final ParcelFileDescriptor sink;
+    private final StopListener stopListener;
+    private Object policy;
+    private Class<?> policyClass;
+    private AudioRecord record;
+    private Thread thread;
+    private volatile boolean stopped;
+
+    ShellAudio(Context shellContext, int uid, ParcelFileDescriptor sink, StopListener stopListener) {
+        this.ctx = shellContext;
+        this.uid = uid;
+        this.sink = sink;
+        this.out = new BufferedOutputStream(new ParcelFileDescriptor.AutoCloseOutputStream(sink), 8 * 1024);
+        this.stopListener = stopListener;
+    }
+
+    static AudioFormat format() {
+        return new AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(PcmFraming.RATE)
+                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                .build();
+    }
+
+    void start() throws VdError.VdException {
+        Object mix;
+        try {
+            Class<?> ruleClass = Class.forName("android.media.audiopolicy.AudioMixingRule");
+            Class<?> ruleBuilderClass = Class.forName("android.media.audiopolicy.AudioMixingRule$Builder");
+            Object rb = ruleBuilderClass.getConstructor().newInstance();
+            int rolePlayers = ruleClass.getField("MIX_ROLE_PLAYERS").getInt(null);
+            ruleBuilderClass.getMethod("setTargetMixRole", int.class).invoke(rb, rolePlayers);
+            int matchUid = ruleClass.getField("RULE_MATCH_UID").getInt(null);
+            ruleBuilderClass.getMethod("addMixRule", int.class, Object.class).invoke(rb, matchUid, uid);
+            Object rule = ruleBuilderClass.getMethod("build").invoke(rb);
+
+            Class<?> mixClass = Class.forName("android.media.audiopolicy.AudioMix");
+            Class<?> mixBuilderClass = Class.forName("android.media.audiopolicy.AudioMix$Builder");
+            Object mb = mixBuilderClass.getConstructor(ruleClass).newInstance(rule);
+            mixBuilderClass.getMethod("setFormat", AudioFormat.class).invoke(mb, format());
+            int loopBack = mixClass.getField("ROUTE_FLAG_LOOP_BACK").getInt(null);
+            mixBuilderClass.getMethod("setRouteFlags", int.class).invoke(mb, loopBack);
+            mix = mixBuilderClass.getMethod("build").invoke(mb);
+
+            policyClass = Class.forName("android.media.audiopolicy.AudioPolicy");
+            Class<?> policyBuilderClass = Class.forName("android.media.audiopolicy.AudioPolicy$Builder");
+            Object pb = policyBuilderClass.getConstructor(Context.class).newInstance(ctx);
+            policyBuilderClass.getMethod("addMix", mixClass).invoke(pb, mix);
+            policy = policyBuilderClass.getMethod("build").invoke(pb);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            close();
+            throw new VdError.VdException(VdError.classify(e) == VdError.HIDDEN_API ? VdError.AUDIO_UNSUPPORTED
+                    : VdError.AUDIO_POLICY_FAILED, "构造策略：" + e, e);
+        }
+        int r = register();
+        if (r != 0) {
+            policy = null;
+            close();
+            throw new VdError.VdException(VdError.AUDIO_POLICY_FAILED, "registerAudioPolicy 返回 " + r);
+        }
+        try {
+            Method sinkMethod = policyClass.getMethod("createAudioRecordSink", mix.getClass());
+            record = (AudioRecord) sinkMethod.invoke(policy, mix);
+            if (record == null || record.getState() != AudioRecord.STATE_INITIALIZED) {
+                throw new IllegalStateException("AudioRecord 未初始化");
+            }
+            record.startRecording();
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            stop();
+            throw new VdError.VdException(VdError.AUDIO_RECORD_FAILED, e.toString(), e);
+        }
+        thread = new Thread(this, "镜投-虚拟屏采音");
+        thread.setPriority(Thread.MAX_PRIORITY);
+        thread.start();
+        Log.i(TAG, "按 uid " + uid + " 的回环采集已开始");
+    }
+
+    /** 优先用 AudioManager.registerAudioPolicyStatic（13+），没有再用实例方法 registerAudioPolicy（SystemApi）。 */
+    private int register() throws VdError.VdException {
+        try {
+            Method m = AudioManager.class.getDeclaredMethod("registerAudioPolicyStatic", policyClass);
+            m.setAccessible(true);
+            return (int) m.invoke(null, policy);
+        } catch (NoSuchMethodException e) {
+            Log.i(TAG, "没有 registerAudioPolicyStatic，改用实例方法");
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throw new VdError.VdException(VdError.AUDIO_POLICY_FAILED, e.toString(), e);
+        }
+        try {
+            AudioManager am = ctx.getSystemService(AudioManager.class);
+            Method m = AudioManager.class.getMethod("registerAudioPolicy", policyClass);
+            return (int) m.invoke(am, policy);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throw new VdError.VdException(VdError.classify(e) == VdError.HIDDEN_API ? VdError.AUDIO_UNSUPPORTED
+                    : VdError.AUDIO_POLICY_FAILED, e.toString(), e);
+        }
+    }
+
+    @Override
+    public void run() {
+        AudioTimestamp ts = new AudioTimestamp();
+        byte[] block = new byte[PcmFraming.BLOCK_BYTES];
+        long framesRead = 0;
+        long lastTsQueryNs = 0;
+        boolean haveTs = false;
+        VdError err = null;
+        String detail = null;
+        try {
+            while (!stopped) {
+                int off = 0;
+                while (off < block.length && !stopped) {
+                    int n = record.read(block, off, block.length - off, AudioRecord.READ_BLOCKING);
+                    if (n < 0) throw new IOException("AudioRecord.read 返回 " + n);
+                    off += n;
+                }
+                if (stopped) break;
+                long nowNs = System.nanoTime();
+                if (nowNs - lastTsQueryNs > 200_000_000L) {
+                    haveTs = record.getTimestamp(ts, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS;
+                    lastTsQueryNs = nowNs;
+                }
+                long ptsUs = haveTs
+                        ? (ts.nanoTime + (framesRead - ts.framePosition) * 1_000_000_000L / PcmFraming.RATE) / 1000
+                        : nowNs / 1000 - 10_000;
+                framesRead += PcmFraming.BLOCK_FRAMES;
+                PcmFraming.write(out, block, block.length, ptsUs);
+                out.flush();
+            }
+        } catch (IOException e) {
+            if (!stopped) {
+                // 管道断了多半是 App 那头关了读端（App 退出）
+                err = e.getMessage() != null && e.getMessage().startsWith("AudioRecord")
+                        ? VdError.AUDIO_RECORD_FAILED : VdError.AUDIO_PIPE_BROKEN;
+                detail = e.toString();
+            }
+        } catch (RuntimeException e) {
+            if (!stopped) {
+                err = VdError.AUDIO_RECORD_FAILED;
+                detail = e.toString();
+            }
+        }
+        if (err != null) {
+            Log.w(TAG, "采音线程出错：" + detail);
+            stopListener.onAudioStopped(err, detail);
+        }
+    }
+
+    /** 停止并撤销策略（调用方保证此前已暂停 / 移走播放）。 */
+    void stop() {
+        stopped = true;
+        AudioRecord r = record;
+        record = null;
+        if (r != null) {
+            try {
+                r.stop();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        Thread t = thread;
+        if (t != null && t != Thread.currentThread()) {
+            try {
+                t.join(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (r != null) r.release();
+        if (policy != null) {
+            try {
+                Method m = AudioManager.class.getDeclaredMethod("unregisterAudioPolicyAsyncStatic", policyClass);
+                m.setAccessible(true);
+                m.invoke(null, policy);
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                try {
+                    AudioManager am = ctx.getSystemService(AudioManager.class);
+                    AudioManager.class.getMethod("unregisterAudioPolicyAsync", policyClass).invoke(am, policy);
+                } catch (ReflectiveOperationException | RuntimeException e2) {
+                    Log.w(TAG, "撤销音频策略失败", e2);
+                }
+            }
+            policy = null;
+            Log.i(TAG, "已撤销 uid " + uid + " 的音频策略");
+        }
+        close();
+    }
+
+    private void close() {
+        try {
+            out.close();
+        } catch (IOException ignored) {
+        }
+        try {
+            sink.close();
+        } catch (IOException ignored) {
+        }
+    }
+}
