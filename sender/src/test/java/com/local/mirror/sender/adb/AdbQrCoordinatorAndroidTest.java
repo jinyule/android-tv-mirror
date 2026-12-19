@@ -273,6 +273,73 @@ public class AdbQrCoordinatorAndroidTest {
         assertNull(c.qrLink());
     }
 
+    /**
+     * 引擎收到的每次回报带的 qrPaired（包住真引擎，其余照常转给它）。返回值 run 一下就把真引擎装回去。
+     */
+    private static Runnable recordQrPaired(List<Boolean> out) throws Exception {
+        VdBuiltinActions real = VdBuiltin.get(ctx);
+        Class<?> reports = Class.forName("com.local.mirror.sender.vd.builtin.VdBuiltin$Reports");
+        Object proxy = java.lang.reflect.Proxy.newProxyInstance(reports.getClassLoader(),
+                new Class<?>[] {VdBuiltinActions.class, reports}, (self, m, args) -> {
+                    if (m.getName().equals("update") && args != null && args.length == 2) out.add((Boolean) args[1]);
+                    m.setAccessible(true);
+                    try {
+                        return m.invoke(real, args);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        org.robolectric.util.ReflectionHelpers.setStaticField(VdBuiltin.class, "instance", proxy);
+        return () -> org.robolectric.util.ReflectionHelpers.setStaticField(VdBuiltin.class, "instance", real);
+    }
+
+    /** 二维码配到 PAIRING 那一步（后台寻找找到自己的服务）。 */
+    private void reachQrPairing() throws Exception {
+        showQr(300_000L);
+        finder.scanned = 40001;
+        for (int i = 0; i < 100 && c.session().phase != AdbPairingSession.Phase.PAIRING; i++) Thread.sleep(20);
+        idle();
+        assertEquals(AdbPairingSession.Phase.PAIRING, c.session().phase);
+    }
+
+    /** 今晚热修 M1：二维码这一轮配好（PAIRING → PREPARING）时，回报给引擎的 qrPaired 是 true（第一次准备按前台预算）。 */
+    @Test public void qrSuccessReportsQrPairedToEngine() throws Exception {
+        reachQrPairing();
+        List<Boolean> seen = new CopyOnWriteArrayList<>();
+        Runnable restore = recordQrPaired(seen);
+        try {
+            AdbIdentitySource.PairingKey key = AndroidAdb.pairingKey(AdbSeamAccess.appOf(c));
+            assertTrue(AdbSeamAccess.deliverSuccess(c, c.session().id, AdbSeamAccess.pairGen(c), key));
+            idle();
+        } finally {
+            restore.run();
+        }
+        assertEquals(AdbPairingSession.Phase.PREPARING, c.session().phase);
+        assertTrue("配好那次回报带 qrPaired：" + seen, seen.contains(Boolean.TRUE));
+    }
+
+    /**
+     * 今晚复检 M3 × 热修 M1：解除配对已经开始（引擎 unpair 一开头，还没封住）时二维码这一轮恰好配上：
+     * 不带 qrPaired，引擎不按前台预算绕过闸门去起助手（和填码那条 successCurrentLocked 的规则一致）。
+     */
+    @Test public void qrSuccessDuringUnpairDoesNotReportQrPaired() throws Exception {
+        reachQrPairing();
+        List<Boolean> seen = new CopyOnWriteArrayList<>();
+        Runnable restore = recordQrPaired(seen);
+        AdbPairingCoordinator.Unpairing h = c.beginUnpairing();
+        try {
+            AdbIdentitySource.PairingKey key = AndroidAdb.pairingKey(AdbSeamAccess.appOf(c));
+            AdbSeamAccess.deliverSuccess(c, c.session().id, AdbSeamAccess.pairGen(c), key);
+            idle();
+        } finally {
+            restore.run();
+            runOffMain(h::seal);
+            runOffMain(h::close);
+            idle();
+        }
+        assertFalse("解除中配上的不带 qrPaired：" + seen, seen.contains(Boolean.TRUE));
+    }
+
     @Test public void timeoutHidesAndCancelsN11AtTheSameDeadline() {
         FakeTv tv = showQr(300_000L);
         ShadowLooper.idleMainLooper(299, TimeUnit.SECONDS);
@@ -519,7 +586,20 @@ public class AdbQrCoordinatorAndroidTest {
             Thread.sleep(20);
             idle();
         }
+        settled();
         assertEquals(String.valueOf(c.session()), phase, c.session().phase);
+    }
+
+    /**
+     * 等配对线程把这次改状态做完：applyLocked 先发布会话、再在同一把锁里换通知，只看到新阶段就断言通知会偶发看到旧的
+     * （合并 qr-fix3 时在 p1-int 上撞到过：peerClosingBeforeKeyExchangeIsHijack 看到「正在配对…」）。
+     */
+    private void settled() {
+        synchronized (c) {
+            // 只为等锁放开
+            c.session();
+        }
+        idle();
     }
 
     /** 冻住协调者的计时线程（模拟镜投被冻住：到点检查不跑）；返回放开用的 latch。 */
@@ -541,6 +621,10 @@ public class AdbQrCoordinatorAndroidTest {
     /** 不跑计时器，只等会话变成 {@code phase}（模拟计时器被冻住、到点检查还没跑）。 */
     private void awaitPhaseNoTimer(AdbPairingSession.Phase phase) throws InterruptedException {
         for (int i = 0; i < 250 && c.session().phase != phase; i++) Thread.sleep(20);
+        synchronized (c) {
+            // 等这次改状态（发布会话 + 换通知）在锁里做完；不 idle（计时线程是冻住的）
+            c.session();
+        }
         assertEquals(String.valueOf(c.session()), phase, c.session().phase);
     }
 
