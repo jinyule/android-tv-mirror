@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- 纯静态页：不加载任何外部资源，也不向任何地方发请求。电视上的参数在 # 后面，浏览器本来就不会发给服务器。 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>镜投 · 添加电视</title>
+<style>
+  :root {
+    --bg: #f6f4f0; --card: #ffffff; --text: #1b1a18; --sub: #5f5b55; --line: #e4dfd7;
+    --accent: #e8a23a; --accent-text: #1b1a18; --link: #8a5a12;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d0d0f; --card: #18181b; --text: #f2eee8; --sub: #a9a39a; --line: #2a2a2e;
+      --accent: #f0b04a; --accent-text: #141416; --link: #f0b04a;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 17px/1.6 -apple-system, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  }
+  main { max-width: 520px; margin: 0 auto; padding: 32px 20px 48px; }
+  h1 { font-size: 26px; line-height: 1.3; margin: 0 0 6px; }
+  .brand { color: var(--sub); font-size: 15px; margin-bottom: 20px; letter-spacing: .05em; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+    padding: 20px; margin: 16px 0;
+  }
+  .tv { font-size: 15px; color: var(--sub); margin: 0 0 4px; }
+  .tv-name { font-size: 22px; font-weight: 600; margin: 0 0 16px; word-break: break-all; }
+  .btn {
+    display: block; width: 100%; text-align: center; text-decoration: none;
+    background: var(--accent); color: var(--accent-text); font-size: 20px; font-weight: 600;
+    border-radius: 14px; padding: 16px 12px; border: 0;
+  }
+  .btn:active { opacity: .85; }
+  .alt { margin: 14px 0 0; font-size: 15px; color: var(--sub); text-align: center; }
+  a { color: var(--link); }
+  h2 { font-size: 18px; margin: 0 0 8px; }
+  ol, ul { margin: 0; padding-left: 1.3em; }
+  li { margin: 4px 0; }
+  .note { font-size: 15px; color: var(--sub); }
+  .wx {
+    border-color: var(--accent); font-size: 16px;
+  }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand">镜投 · 安卓手机投屏到电视</div>
+
+  <!-- 扫电视上的码进来（网址 # 后面带着电视的信息） -->
+  <section id="found" hidden>
+    <h1>找到一台电视</h1>
+    <div class="card">
+      <p class="tv">在手机「镜投」里添加</p>
+      <p class="tv-name" id="tv-name">这台电视</p>
+      <a class="btn" id="open" href="#">用镜投打开</a>
+      <p class="alt">没反应？<a id="open-alt" href="#">点这里再试一次</a></p>
+    </div>
+
+    <div class="card wx" id="wechat" hidden>
+      <h2>在微信里打不开镜投</h2>
+      <p class="note" style="margin:0">点右上角「…」，选「在浏览器打开」，再点「用镜投打开」。也可以直接打开镜投，点「扫码」扫电视上的码。</p>
+    </div>
+
+    <div class="card">
+      <h2>打开以后</h2>
+      <p class="note" style="margin:0">镜投会记住这台电视并选中它，回到首页点「开始投屏」就行。手机要和电视连同一个网络。</p>
+    </div>
+  </section>
+
+  <!-- 网址不完整，或者直接打开了这一页 -->
+  <section id="plain" hidden>
+    <h1 id="plain-title">用手机投屏到电视</h1>
+    <div class="card">
+      <p class="note" id="plain-text" style="margin:0">在电视上打开「镜投接收端」，用手机相机或「镜投」扫等待页上的二维码，就能找到这台电视。</p>
+    </div>
+  </section>
+
+  <div class="card">
+    <h2>手机上还没有镜投？</h2>
+    <ol class="note">
+      <li>到 <a href="https://github.com/jinyule/android-tv-mirror/releases/latest" rel="noreferrer">镜投的下载页</a> 下载「镜投」手机端安装包（APK），装好。</li>
+      <li>再扫一次电视上的二维码，或者打开镜投点「扫码」。</li>
+    </ol>
+    <p class="note" style="margin:10px 0 0">手机要求安卓 10 或更新的版本。电视端（镜投接收端）也在同一个下载页。</p>
+  </div>
+
+  <p class="note" style="text-align:center">这一页不联网收集任何信息：电视的地址只在你的手机里用。</p>
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var PKG = 'com.local.mirror.sender';
+  var DOWNLOAD = 'https://github.com/jinyule/android-tv-mirror/releases/latest';
+
+  function show(id) { document.getElementById(id).hidden = false; }
+
+  // 参数：# 后面，只允许网址安全的字符（和电视生成的一样），不认识的一律当作不完整
+  var raw = (location.hash || '').replace(/^#/, '');
+  var cut = raw.indexOf('#');
+  if (cut >= 0) raw = raw.substring(0, cut);
+  var params = {};
+  var ok = raw.length > 0 && raw.length <= 400 && /^[A-Za-z0-9._~%,=&+-]+$/.test(raw);
+  if (ok) {
+    raw.split('&').forEach(function (kv) {
+      if (!kv) return;
+      var i = kv.indexOf('=');
+      var k = i < 0 ? kv : kv.substring(0, i);
+      if (!(k in params)) params[k] = i < 0 ? '' : kv.substring(i + 1);
+    });
+    ok = params.v === '1'
+      && /^\d{1,3}(\.\d{1,3}){3}(,\d{1,3}(\.\d{1,3}){3}){0,3}$/.test(params.h || '')
+      && /^\d{1,5}$/.test(params.p || '');
+  }
+
+  if (!ok) {
+    if (raw.length > 0) {
+      document.getElementById('plain-title').textContent = '这个码打不开';
+      document.getElementById('plain-text').textContent =
+        params.v && params.v !== '1'
+          ? '这个码比较新，先把手机上的镜投更新到最新版，再打开镜投点「扫码」扫电视上的码。'
+          : '网址不完整。请打开手机上的镜投，点「扫码」直接扫电视上的二维码。';
+    }
+    show('plain');
+    return;
+  }
+
+  // 电视名只用来显示（textContent，不当 HTML）
+  if (params.n) {
+    try {
+      var name = decodeURIComponent(params.n.replace(/\+/g, ' ')).replace(/[\u0000-\u001f\u007f]/g, '').trim();
+      if (name) document.getElementById('tv-name').textContent = name.length > 24 ? name.substring(0, 24) : name;
+    } catch (e) { /* 名字坏了就显示「这台电视」 */ }
+  }
+
+  // 「用镜投打开」：Chrome 等支持 intent:// 的浏览器直接拉起镜投；没装时浏览器自己跳到下载页。
+  // 参数原样搬到 jingtou://tv? 后面（镜投两种都认）。
+  var appLink = 'jingtou://tv?' + raw;
+  var intentLink = 'intent://tv?' + raw + '#Intent;scheme=jingtou;package=' + PKG
+    + ';S.browser_fallback_url=' + encodeURIComponent(DOWNLOAD) + ';end';
+  var ua = navigator.userAgent || '';
+  var isAndroid = /Android/i.test(ua);
+  var open = document.getElementById('open');
+  var alt = document.getElementById('open-alt');
+  open.href = isAndroid ? intentLink : appLink;
+  alt.href = appLink;
+  if (/MicroMessenger/i.test(ua)) show('wechat');
+  show('found');
+})();
+</script>
+</body>
+</html>
