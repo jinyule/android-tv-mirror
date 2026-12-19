@@ -367,6 +367,7 @@ public class MainActivity extends Activity {
         }
         // A21：距离上一次开始搜索超过 10 秒就自动搜一次（授权 / 权限对话框、通知栏回来都会触发 onResume）
         if (vdTest == null && SystemClock.elapsedRealtime() - lastDiscoverStartMs > AUTO_DISCOVER_THROTTLE_MS) discover();
+        if (vdTest == null) takeScanned();
         vdPages.resume();
         vdHelper.resume();
         // A28 c：从设置 / 权限对话框回来，已授权录音 → 本次中途接上声音（只试一次，由会话判定）
@@ -584,6 +585,8 @@ public class MainActivity extends Activity {
         if (extraTarget != null && !TvList.contains(list, extraTarget.key())) {
             list.add(new TvList.Item(extraTarget, null, false, false));
         }
+        // WP-SCAN：扫码添加、搜索没听到的电视
+        ScanAdded.addTo(list, lastDiscoverStartMs);
         TvList.Item m = TvList.keepManual(list, manualItem);
         if (m != null) manualItem = m;
         return list;
@@ -638,12 +641,13 @@ public class MainActivity extends Activity {
                 return;
             }
         }
-        TextView search = ui.link(discovering ? Copy.P_SEARCHING : Copy.P_SEARCH, "refresh", !discovering && !noNetwork,
-                discovering, v -> discover());
+        // WP-SCAN：「搜索 / 扫码」切换（代替原来的「重新搜索」链接）；搜不到时空态把扫码放在第一条并给按钮
+        View search = ScanToggle.header(ui, discovering, !noNetwork, v -> discover(), v -> openScan());
         tvSection.addView(ui.sectionHeader(Copy.P_SECTION_TV, search));
         if (list.isEmpty() || noNetwork) {
-            String message = noNetwork ? Copy.P_LIST_NONET : discovering ? Copy.P_LIST_SEARCHING : Copy.P_LIST_EMPTY;
+            String message = noNetwork ? Copy.P_LIST_NONET : discovering ? Copy.P_LIST_SEARCHING : CopyScan.SC_LIST_EMPTY;
             tvSection.addView(ui.empty(message));
+            if (!noNetwork && !discovering) tvSection.addView(ScanToggle.emptyButton(ui, v -> openScan()));
         }
         addTvRows(group, list, selected, status);
         group.addView(ui.row(ui.iconBox("plus", false, true), Copy.P_MANUAL_ROW, Copy.P_MANUAL_ROW_SUB,
@@ -698,6 +702,26 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** WP-SCAN：打开扫码页。 */
+    private void openScan() {
+        try {
+            startActivity(new Intent(this, ScanActivity.class));
+        } catch (ActivityNotFoundException e) {
+            Log.w(TAG, "打不开扫码页: " + e);
+        }
+    }
+
+    /** WP-SCAN：扫码页（或深链）刚加了一台电视 → 选中它，提示一下。 */
+    private void takeScanned() {
+        TvList.Item scanned = ScanAdded.takeSelection(items());
+        if (scanned == null) return;
+        manualItem = scanned;
+        renderedListKey = null;
+        String name = ScanAdded.takeAddedName();
+        if (name != null) showSnack(Copy.f(CopyScan.SC_ADDED, name), "check", 4000);
+        refreshStatus();
+    }
+
     /** A21：同一时刻最多一个搜索；代次号丢弃过期结果；开始时不清空上一次的结果。 */
     private void discover() {
         if (discovering) return;
@@ -715,6 +739,8 @@ public class MainActivity extends Activity {
         for (DeviceHistory.Entry e : DeviceHistory.load(this)) {
             if (!hosts.contains(e.host)) hosts.add(e.host);
         }
+        // WP-SCAN：扫码添加的电视也单播一次（跨网段时广播听不到）
+        for (String h : ScanAdded.hosts()) if (!hosts.contains(h)) hosts.add(h);
         final android.content.Context app = getApplicationContext();
         new Thread(() -> {
             List<DeviceDiscovery.Found> found = DeviceDiscovery.discover(app, DISCOVER_WINDOW_MS, hosts);

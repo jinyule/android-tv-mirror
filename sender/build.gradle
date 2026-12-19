@@ -40,6 +40,8 @@ android {
 
 dependencies {
     implementation project(':common')
+    // WP-SCAN：扫码添加电视的二维码解码（ZXing core，Apache-2.0，纯 Java；不依赖 Google Play 服务和 AndroidX）
+    implementation 'com.google.zxing:core:3.5.4'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.17'
     // WP-POC-inapp-adb：JVM 单测里的 TLS 1.3 和导出密钥（与安卓平台同源的 Conscrypt），只用于测试，不进 APK

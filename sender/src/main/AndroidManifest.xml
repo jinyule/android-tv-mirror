@@ -14,6 +14,12 @@
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
     <!-- P1-ENG-A：开机 / 更新后准备镜投助手（IMPL-SPEC §12.10.13 #28）；静默续期定时任务开机后保留（#29） -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- WP-SCAN 段落开始：扫码添加电视用相机（只在扫码页打开）；没有相机的手机也能装，改用搜索 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
+    <!-- WP-SCAN 段落结束 -->
     <!-- P1-ENG-B：需要时自动打开「无线调试」（IMPL-SPEC §12.10.2 autoOn）。普通 App 拿不到，
          由镜投助手经 pm grant 授予（「重启后自动准备」开着时，ENG-A）；pm grant 要求清单里先声明 -->
     <uses-permission
@@ -49,6 +55,23 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- WP-SCAN 段落开始：扫码页；系统相机扫到电视上的 jingtou://tv?... 也拉起这里（能不能拉起看系统相机，真机确认） -->
+        <activity
+            android:name=".ScanActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="jingtou"
+                    android:host="tv" />
+            </intent-filter>
+        </activity>
+        <!-- WP-SCAN 段落结束 -->
 
         <service
             android:name=".MirrorService"
