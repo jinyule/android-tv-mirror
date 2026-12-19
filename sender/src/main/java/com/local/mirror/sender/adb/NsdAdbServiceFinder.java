@@ -54,14 +54,57 @@ public final class NsdAdbServiceFinder implements AdbServiceFinder {
     private static final long WAIT_PREVIOUS_MS = 3_000;
     private static final NsdServiceInfo STOP = new NsdServiceInfo();
 
-    private final NsdManager nsd;
-    /** 停止发现不会停止解析；同一时间只解析一条。 */
-    private final Object resolveLock = new Object();
+    /** 系统 mDNS 的那几个调用（单测换成假的）。 */
+    interface Nsd {
+        void discoverServices(String type, NsdManager.DiscoveryListener l);
+
+        void stopServiceDiscovery(NsdManager.DiscoveryListener l);
+
+        void resolveService(NsdServiceInfo info, NsdManager.ResolveListener l);
+
+        /** API 34 起才有；没有时返回 false（解析停不掉）。 */
+        boolean stopServiceResolution(NsdManager.ResolveListener l);
+    }
+
+    private final Nsd nsd;
+    /** 停止发现不会停止解析；同一时间只解析一条。等它也按调用方的截止时间（复检 M1）。 */
+    private final java.util.concurrent.locks.ReentrantLock resolveLock = new java.util.concurrent.locks.ReentrantLock();
     /** 旧系统上超时没回调的那次解析（受 resolveLock 保护）。 */
     private CountDownLatch pendingResolve;
 
     public NsdAdbServiceFinder(Context context) {
-        nsd = context.getApplicationContext().getSystemService(NsdManager.class);
+        this(system(context.getApplicationContext().getSystemService(NsdManager.class)));
+    }
+
+    NsdAdbServiceFinder(Nsd nsd) {
+        this.nsd = nsd;
+    }
+
+    private static Nsd system(NsdManager m) {
+        return new Nsd() {
+            @Override
+            public void discoverServices(String type, NsdManager.DiscoveryListener l) {
+                m.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, l);
+            }
+
+            @Override
+            public void stopServiceDiscovery(NsdManager.DiscoveryListener l) {
+                m.stopServiceDiscovery(l);
+            }
+
+            @Override
+            @SuppressWarnings("deprecation") // resolveService 在 API 34 起有新接口；minSdk 29 仍用旧的
+            public void resolveService(NsdServiceInfo info, NsdManager.ResolveListener l) {
+                m.resolveService(info, l);
+            }
+
+            @Override
+            public boolean stopServiceResolution(NsdManager.ResolveListener l) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false;
+                m.stopServiceResolution(l);
+                return true;
+            }
+        };
     }
 
     @Override
@@ -115,7 +158,7 @@ public final class NsdAdbServiceFinder implements AdbServiceFinder {
             public void onStopDiscoveryFailed(String type, int errorCode) {
             }
         };
-        nsd.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener);
+        nsd.discoverServices(serviceType, listener);
         LinkedHashSet<Integer> ports = new LinkedHashSet<>();
         java.util.Set<String> reported = new java.util.HashSet<>();
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
@@ -131,7 +174,7 @@ public final class NsdAdbServiceFinder implements AdbServiceFinder {
                 if (!f.mine) {
                     // 陌生服务：只为了报告；是本机的才报，每个名字一次（服务名不是秘密）
                     String n = info.getServiceName();
-                    if (n != null && reported.add(n) && resolve(info) != null) {
+                    if (n != null && reported.add(n) && resolve(info, deadline) != null) {
                         try {
                             others.onOther(n);
                         } catch (RuntimeException e) {
@@ -140,7 +183,7 @@ public final class NsdAdbServiceFinder implements AdbServiceFinder {
                     }
                     continue;
                 }
-                Integer port = resolve(info);
+                Integer port = resolve(info, deadline);
                 if (port != null) {
                     ports.add(port);
                     if (settleUntil == Long.MAX_VALUE) settleUntil = SystemClock.elapsedRealtime() + SETTLE_MS;
@@ -175,17 +218,23 @@ public final class NsdAdbServiceFinder implements AdbServiceFinder {
         }
     }
 
-    /** 解析一条服务，是本机的就给出端口；解析失败或不是本机为 null。 */
-    @SuppressWarnings("deprecation") // resolveService/getHost 在 API 34 起有新接口；minSdk 29 仍用旧的
-    private Integer resolve(NsdServiceInfo info) throws InterruptedException {
-        synchronized (resolveLock) {
+    /**
+     * 解析一条服务，是本机的就给出端口；解析失败、不是本机或到了截止时间为 null。复检 M1：等别的解析让出、等上一次没回调的
+     * 解析、等这一次的回调，都不超过 {@code deadline}（elapsedRealtime，和整次寻找同一个），不各自按固定时长重新计时。
+     */
+    private Integer resolve(NsdServiceInfo info, long deadline) throws InterruptedException {
+        if (!resolveLock.tryLock(left(deadline), TimeUnit.MILLISECONDS)) return null;
+        try {
             boolean canStop = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
             if (pendingResolve != null) {
-                if (!pendingResolve.await(WAIT_PREVIOUS_MS, TimeUnit.MILLISECONDS)) {
+                long wait = Math.min(WAIT_PREVIOUS_MS, left(deadline));
+                if (!pendingResolve.await(wait, TimeUnit.MILLISECONDS)) {
+                    if (left(deadline) <= 0) return null; // 时间到了，上一次的留着给下一次等
                     AdbLog.w(TAG, "上一次 mDNS 解析还没回调，照样解析这一条（可能报 ALREADY_ACTIVE）");
                 }
                 pendingResolve = null;
             }
+            if (left(deadline) <= 0) return null;
             CountDownLatch done = new CountDownLatch(1);
             AtomicReference<Integer> result = new AtomicReference<>();
             NsdManager.ResolveListener listener = new NsdManager.ResolveListener() {
@@ -196,6 +245,7 @@ public final class NsdAdbServiceFinder implements AdbServiceFinder {
                 }
 
                 @Override
+                @SuppressWarnings("deprecation") // getHost 在 API 34 起有新接口；minSdk 29 仍用旧的
                 public void onServiceResolved(NsdServiceInfo i) {
                     if (isLocal(i.getHost())) result.set(i.getPort());
                     done.countDown();
@@ -207,18 +257,25 @@ public final class NsdAdbServiceFinder implements AdbServiceFinder {
                 AdbLog.w(TAG, "解析 mDNS 服务失败", e);
                 return null;
             }
-            if (!done.await(canStop ? RESOLVE_MS : RESOLVE_MS_LEGACY, TimeUnit.MILLISECONDS)) {
+            long wait = Math.min(canStop ? RESOLVE_MS : RESOLVE_MS_LEGACY, left(deadline));
+            if (!done.await(wait, TimeUnit.MILLISECONDS)) {
+                boolean stopped = false;
                 if (canStop) {
                     try {
-                        nsd.stopServiceResolution(listener);
+                        stopped = nsd.stopServiceResolution(listener);
                     } catch (RuntimeException ignored) {
                     }
-                } else {
-                    pendingResolve = done;
                 }
+                if (!stopped) pendingResolve = done;
             }
             return result.get();
+        } finally {
+            resolveLock.unlock();
         }
+    }
+
+    private static long left(long deadline) {
+        return Math.max(0, deadline - SystemClock.elapsedRealtime());
     }
 
     static boolean isLocal(InetAddress host) {

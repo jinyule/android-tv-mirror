@@ -128,14 +128,35 @@ public final class AndroidAdb {
 
     /** 删除钥匙、已配对标记和端口缓存（「忘记配对」用）；设备那边的授权记录要由用户在系统设置里撤销。 */
     public static void forget(Context context) {
-        identities(context).forget();
-        // 同步写：之后马上会结束配对会话、收回授权，标记不能晚于钥匙落盘（检视 A6）
-        if (!prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PAIRED_SESSION).remove(KEY_PORT).commit()) {
-            AdbLog.w(TAG, "已配对标记没清掉");
+        // 复检 m1：和连 adbd 的握手串行。连接器整轮候选遍历都拿着这把锁（取锁时查过已配对），解除插不进候选之间，
+        // 清掉钥匙之后不会再用先前装入的身份去握手；正在进行的那次握手做完才清
+        java.util.concurrent.locks.ReentrantLock lock = handshakeLock;
+        boolean locked = false;
+        try {
+            locked = lock.tryLock(FORGET_LOCK_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+            if (!locked) AdbLog.w(TAG, "等了 " + FORGET_LOCK_WAIT_MS / 1000 + " 秒还在握手，照样清钥匙");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            AdbLog.w(TAG, "等握手锁被打断，照样清钥匙");
         }
-        // 集成复检 F9：钥匙和标记都清了，「解除中」到此结束，推迟的开始配对接着做
-        AdbPairingCoordinator.onForgotten();
+        try {
+            identities(context).forget();
+            // 同步写：之后马上会结束配对会话、收回授权，标记不能晚于钥匙落盘（检视 A6）
+            if (!prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PAIRED_SESSION).remove(KEY_PORT).commit()) {
+                AdbLog.w(TAG, "已配对标记没清掉");
+            }
+        } finally {
+            if (locked) lock.unlock();
+        }
+        // 复检 M3：「解除中」不在这里结束，由解除配对做完（引擎 finally 里 close）时结束
     }
+
+    /** 清钥匙最多等正在进行的握手这么久（一轮连接有自己的截止时间，正常远小于这个）。 */
+    static final long FORGET_LOCK_WAIT_MS = 15_000L;
+
+    /** 和 adbd 握手共用的锁（ENG-A 的 VdBuiltinLocks.HANDSHAKE；单测可换）。 */
+    static volatile java.util.concurrent.locks.ReentrantLock handshakeLock =
+            com.local.mirror.sender.vd.builtin.VdBuiltinLocks.HANDSHAKE;
 
     public static boolean paired(Context context) {
         return prefs(context).getBoolean(KEY_PAIRED, false);

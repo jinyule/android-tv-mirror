@@ -149,17 +149,16 @@ public final class AdbPairingCoordinator {
     /** 剩下的时间不到这么久就不再重新找端口。 */
     static final long MIN_REFIND_MS = 500L;
     /**
-     * 解除配对的「解除中」最多挂这么久（兜底；正常在 {@link AndroidAdb#forget} 或 {@link Unpairing#close} 时就结束了）。
-     * 解除要经助手收回（准备助手最多 15 秒）再停助手，留足余量。
-     */
-    static final long UNPAIR_HOLD_MAX_MS = 60_000L;
-
-    /**
-     * 「解除中」（集成复检 F9）：{@link #onUnpaired} 返回；在它结束之前不开新的配对会话（开始推迟到结束后再做，填码不收），
-     * 免得钥匙和已配对标记清掉之后还留着一个新开的会话。{@link AndroidAdb#forget} 做完时自动结束；
-     * 解除配对出错没走到那一步时由调用方 close（可以重复调），都没有的话 {@link #UNPAIR_HOLD_MAX_MS} 后自动结束。
+     * 「解除中」（集成复检 F9、今晚复检 M3）：{@link #beginUnpairing} 返回（解除一开始就同步调，不拿协调者的锁）；
+     * 在它结束之前不开新的配对会话（开始推迟到结束后再做，填码不收），免得钥匙和已配对标记清掉之后还留着一个新开的会话。
+     * {@link #seal} 封住会话和在途的配对结果；整个解除（收回、停助手、清钥匙、清引擎记录）做完、调用方在 finally 里
+     * {@link #close} 时才结束（可以重复调）。清钥匙（{@link AndroidAdb#forget}）不结束它，也没有到点自动放行：
+     * 解除卡住时不能让新会话先开起来。
      */
     public interface Unpairing extends AutoCloseable {
+        /** 封住：结束会话、撤二维码、在途的配对结果作废、清「这个 Wi‑Fi 没被允许」的记录。同步，别在主线程；重复调只做一次。 */
+        void seal();
+
         @Override
         void close();
     }
@@ -187,7 +186,7 @@ public final class AdbPairingCoordinator {
     private final ExecutorService worker;
     private final AdbServiceFinder finder;
     /** 等上一次寻找注销系统监听后再查（配对时取消的后台寻找也算）。 */
-    private final Object findLock = new Object();
+    private final java.util.concurrent.locks.ReentrantLock findLock = new java.util.concurrent.locks.ReentrantLock();
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
     private final Runnable deadlineCheck = this::checkDeadline;
     private final Runnable wifiCheck = this::checkWifi;
@@ -214,8 +213,23 @@ public final class AdbPairingCoordinator {
      * 见到一次不是失败的阶段（准备中、空闲、就绪）才算换了新一轮，之后的失败才是这次的、才发 N9。
      */
     private boolean helperFresh = true;
-    /** 正在进行的解除配对（{@link Unpairing} 还没结束的个数）。 */
+    /**
+     * 这次进准备中（配对成功）的时刻（elapsedRealtime）：引擎快照带着这一轮助手的开始时刻时，早于它的那一轮的失败
+     * 都是旧的，不发 N9（今晚复检 M7；没带时退回 {@link #helperFresh} 按到达顺序猜）。
+     */
+    private long pairedAt;
+    /** 最近一次配对成功时的会话号和配对代次：起助手前核对还是这次成功（今晚复检 M3）。 */
+    private int successSession = -1;
+    private int successGen = -1;
+    /**
+     * 入口代次：开始、二维码开始、填码、停止每做一次加一。解除做完时排进配对线程的回放带着排的时候的值，
+     * 轮到时对不上（中间用户又点过停止或别的）就作废（今晚复检 M3）。
+     */
+    private long entryGen;
+
+    /** 正在进行的解除配对（{@link Unpairing} 还没结束的个数）：受 {@link #holdLock} 保护，开始解除时不用等协调者的锁。 */
     private int unpairing;
+    private final Object holdLock = new Object();
 
     /** 有推迟到解除做完的二维码配对（单测用）。 */
     synchronized boolean qrDeferred() {
@@ -272,7 +286,7 @@ public final class AdbPairingCoordinator {
         AdbPairingHelperBridge b = bridgeOverride;
         bridge = b != null ? b : AdbPairingHelperBridge.standard(app);
         // 集成复检 F10：引擎在主线程上回调，这里只投递到配对线程，拿锁、落盘、发通知都在那边做
-        bridge.setListener(st -> timer.post(() -> onHelperStage(st)));
+        bridge.setListener((st, round) -> timer.post(() -> onHelperStage(st, round)));
         // 读回持久化的会话放到配对线程（构造可能发生在主线程上；检视 A7）；在那之前先到的调用会当场补做
         timer.post(this::ensureRestored);
     }
@@ -434,6 +448,11 @@ public final class AdbPairingCoordinator {
     }
 
     private void beginNow() {
+        beginNow(-1);
+    }
+
+    /** {@code replay} 是解除做完时排回放的入口代次；用户直接点的是 -1。 */
+    private void beginNow(long replay) {
         if (!AndroidAdb.supported()) {
             AdbLog.w(TAG, "系统是 Android " + Build.VERSION.RELEASE + "（API " + Build.VERSION.SDK_INT
                     + "），内置配对需要 Android 12（API 31）及以上");
@@ -444,7 +463,9 @@ public final class AdbPairingCoordinator {
         notifNow = notif;
         synchronized (this) {
             ensureRestoredLocked();
-            if (unpairing > 0) {
+            if (staleReplayLocked(replay)) return;
+            entryGen++;
+            if (unpairingNow()) {
                 // 集成复检 F9：正在解除配对，等解除做完（钥匙和标记清掉）再开始
                 AdbLog.i(TAG, "正在解除配对，开始配对推迟到解除做完");
                 beginAfterUnpair = true;
@@ -549,7 +570,8 @@ public final class AdbPairingCoordinator {
                 AdbLog.w(TAG, "收到配对码，但系统低于 Android 12，不配对");
                 return null;
             }
-            if (unpairing > 0) {
+            entryGen++;
+            if (unpairingNow()) {
                 // 集成复检 F9：解除配对中，不开新的配对（通知已经撤了，填码多半来自解除前的那条）
                 AdbLog.i(TAG, "正在解除配对，这次填码不收");
                 return null;
@@ -613,6 +635,7 @@ public final class AdbPairingCoordinator {
         synchronized (this) {
             ensureRestoredLocked();
             if (session.phase.open() || pairing != null) AdbLog.i(TAG, "停止配对");
+            entryGen++;
             beginAfterUnpair = false;
             if (qrAfterUnpair != null) {
                 // 推迟着的二维码配对不做了；引擎快照里乐观写上的「等电视」改回当前会话（applyLocked 看会话没变不会回报）
@@ -650,75 +673,93 @@ public final class AdbPairingCoordinator {
      * 不再写已配对标记），结束会话，并清掉「这个 Wi‑Fi 没被允许」的记录（检视 A6）。
      * 在 {@link AndroidAdb#forget} 之前调最稳；之后调也不会把标记写回来（钥匙代次挡着）。
      *
-     * <p>集成复检 F9：返回「解除中」，到 {@link AndroidAdb#forget} 做完为止不开新会话（开始推迟、填码不收）；
-     * 解除出错没走到 forget 时调用方 close 它（建议放在 finally 里），见 {@link Unpairing}。
+     * <p>集成复检 F9：返回「解除中」，close 之前不开新会话（开始推迟、填码不收）；调用方在整个解除做完后 close
+     * （放在 finally 里），见 {@link Unpairing}。兼容旧接口：等于 {@link #beginUnpairing} 再 {@link Unpairing#seal}；
+     * 今晚复检 M3 起引擎应在解除一开头调 {@link #beginUnpairing}，到封住那一步再 seal。
      */
     public Unpairing onUnpaired() {
-        Unpairing h;
-        synchronized (this) {
-            ensureRestoredLocked();
-            AdbLog.i(TAG, "解除配对：封住配对会话和在途的配对结果；解除做完之前不开新会话");
-            unpairing++;
-            h = new Hold();
-            endQrLocked(Protocol.PAIR_QR_WHY_CANCEL);
-            stopWorkLocked();
-            applyLocked(session.cancel(clock()), false);
-        }
-        WirelessDebugSwitch.get(app).policy().clearAll();
+        Unpairing h = beginUnpairing();
+        h.seal();
         return h;
     }
 
-    /** 正在解除配对（{@link #onUnpaired} 之后、解除做完之前）。任何线程。 */
-    public synchronized boolean unpairing() {
-        return unpairing > 0;
-    }
-
-    /** {@link AndroidAdb#forget} 做完了（钥匙、已配对标记都清了）：所有「解除中」结束。 */
-    static void onForgotten() {
-        AdbPairingCoordinator c = instance;
-        if (c == null) return;
-        List<Hold> all;
-        synchronized (c) {
-            all = new ArrayList<>(c.holds);
+    /**
+     * 今晚复检 M3：开始解除配对（引擎 unpair 一开头同步调，在它自己的「解除中」之前）：从这里起不开新会话、不收填码，
+     * 直到返回的 {@link Unpairing} close。只记个数，不拿协调者的锁（主线程上调也不会等配对线程），不封会话——封住用
+     * {@link Unpairing#seal}。
+     */
+    public Unpairing beginUnpairing() {
+        Hold h = new Hold();
+        synchronized (holdLock) {
+            unpairing++;
         }
-        for (Hold h : all) h.close();
+        AdbLog.i(TAG, "开始解除配对：解除做完之前不开新会话、不收填码");
+        return h;
     }
 
-    /** 还没结束的「解除中」（受 this 锁保护）。 */
-    private final List<Hold> holds = new ArrayList<>();
+    /** 正在解除配对（{@link #beginUnpairing} 之后、close 之前）。任何线程。 */
+    public boolean unpairing() {
+        return unpairingNow();
+    }
+
+    private boolean unpairingNow() {
+        synchronized (holdLock) {
+            return unpairing > 0;
+        }
+    }
 
     private final class Hold implements Unpairing {
+        /** 受 holdLock 保护。 */
         private boolean closed;
-        private final Runnable guard = () -> {
-            AdbLog.w(TAG, "解除配对 " + UNPAIR_HOLD_MAX_MS / 1000 + " 秒还没做完，不再挡着新的配对");
-            close();
-        };
+        /** 受协调者锁保护。 */
+        private boolean sealed;
 
-        Hold() {
-            holds.add(this);
-            timer.postDelayed(guard, UNPAIR_HOLD_MAX_MS);
+        @Override
+        public void seal() {
+            synchronized (AdbPairingCoordinator.this) {
+                synchronized (holdLock) {
+                    if (closed) return;
+                }
+                if (sealed) return;
+                sealed = true;
+                ensureRestoredLocked();
+                AdbLog.i(TAG, "解除配对：封住配对会话和在途的配对结果");
+                endQrLocked(Protocol.PAIR_QR_WHY_CANCEL);
+                stopWorkLocked();
+                applyLocked(session.cancel(clock()), false);
+            }
+            WirelessDebugSwitch.get(app).policy().clearAll();
         }
 
         @Override
         public void close() {
             synchronized (AdbPairingCoordinator.this) {
-                if (closed) return;
-                closed = true;
-                holds.remove(this);
-                timer.removeCallbacks(guard);
-                if (--unpairing > 0) return;
+                synchronized (holdLock) {
+                    if (closed) return;
+                    closed = true;
+                    if (--unpairing > 0) return;
+                }
                 AdbLog.i(TAG, "解除配对做完了" + (beginAfterUnpair || qrAfterUnpair != null ? "，接着开始推迟的那次配对" : ""));
+                // 回放带上此刻的入口代次：轮到时中间用户又点过停止、开始或填码，就作废（今晚复检 M3）
+                long g = entryGen;
                 if (beginAfterUnpair) {
                     beginAfterUnpair = false;
-                    timer.post(AdbPairingCoordinator.this::beginNow);
+                    timer.post(() -> beginNow(g));
                 }
                 VdBuiltinActions.QrTarget qt = qrAfterUnpair;
                 if (qt != null) {
                     qrAfterUnpair = null;
-                    timer.post(() -> beginQrNow(qt));
+                    timer.post(() -> beginQrNow(qt, g));
                 }
             }
         }
+    }
+
+    /** 解除做完后排的回放轮到时，入口代次变了（中间用户又点过别的）：作废。锁内；{@code replay < 0} 是用户直接点的。 */
+    private boolean staleReplayLocked(long replay) {
+        if (replay < 0 || replay == entryGen) return false;
+        AdbLog.i(TAG, "解除做完后推迟的那次配对还没开始，用户又点过别的：不再做");
+        return true;
     }
 
     /**
@@ -751,33 +792,43 @@ public final class AdbPairingCoordinator {
      */
     public AdbPairingHelperBridge.Stage startHelperAfterPairing(long leftMs) throws InterruptedException {
         long t0 = now();
-        AdbPairingHelperBridge.Stage st;
-        // 集成复检 F5：引擎给回的窗口在广播结束（这里返回）时撤掉，排着的步骤不再开始
-        try (VdBuiltin.Window w = bridge.startAfterPairing(leftMs)) {
-            st = waitForHelperStage(t0, leftMs);
+        AdbPairingHelperBridge.Observed o;
+        VdBuiltin.Window window;
+        // 今晚复检 M3：起助手和停止、解除的封住在同一把锁里排先后；配上之后已经停了、解除了或又开了新会话，就不起、不回报
+        synchronized (this) {
+            if (!successCurrentLocked()) {
+                AdbLog.i(TAG, "填码广播里准备助手：这次配对成功已经不算数了（停止、解除或换了会话），不起");
+                return AdbPairingHelperBridge.Stage.IDLE;
+            }
+            window = bridge.startAfterPairing(leftMs);
         }
-        AdbLog.i(TAG, "填码广播里准备助手：" + st + "，用了 " + sec(now() - t0) + " 秒（给了 " + sec(leftMs) + " 秒）");
-        onHelperStage(st);
-        return st;
+        // 集成复检 F5：引擎给回的窗口在广播结束（这里返回）时撤掉，排着的步骤不再开始
+        try (VdBuiltin.Window w = window) {
+            o = waitForHelperStage(t0, leftMs);
+        }
+        AdbLog.i(TAG, "填码广播里准备助手：" + o.stage + "，用了 " + sec(now() - t0) + " 秒（给了 " + sec(leftMs) + " 秒）");
+        onHelperStage(o.stage, o.roundStartedAt);
+        return o.stage;
     }
 
     /** 二维码成功的状态回报已触发准备；通知广播只在自己的时限内等结果。 */
     AdbPairingHelperBridge.Stage awaitQrHelper(long leftMs) throws InterruptedException {
-        AdbPairingHelperBridge.Stage st = waitForHelperStage(now(), leftMs);
-        onHelperStage(st);
-        return st;
+        AdbPairingHelperBridge.Observed o = waitForHelperStage(now(), leftMs);
+        onHelperStage(o.stage, o.roundStartedAt);
+        return o.stage;
     }
 
-    private AdbPairingHelperBridge.Stage waitForHelperStage(long t0, long leftMs) throws InterruptedException {
-        AdbPairingHelperBridge.Stage st = bridge.stage();
-        // 配对成功前那一轮的失败（引擎还没清）不算结果，接着等（走查 WALK-P1 #11）
-        while (!(currentStage(st) && (st == AdbPairingHelperBridge.Stage.READY || failure(st)))) {
+    private AdbPairingHelperBridge.Observed waitForHelperStage(long t0, long leftMs) throws InterruptedException {
+        AdbPairingHelperBridge.Observed o = bridge.observe();
+        // 配对成功前那一轮的失败（引擎还没清）不算结果，接着等（走查 WALK-P1 #11；今晚复检 M7 按这一轮的开始时刻认）
+        while (!(currentStage(o.stage, o.roundStartedAt)
+                && (o.stage == AdbPairingHelperBridge.Stage.READY || failure(o.stage)))) {
             long left = leftMs - (now() - t0);
             if (left <= 0) break;
             Thread.sleep(Math.min(100, left));
-            st = bridge.stage();
+            o = bridge.observe();
         }
-        return st;
+        return o;
     }
 
     // —— 二维码模式（DESIGN-qr-pairing §5、§6） ——
@@ -792,6 +843,11 @@ public final class AdbPairingCoordinator {
     }
 
     private void beginQrNow(VdBuiltinActions.QrTarget t) {
+        beginQrNow(t, -1);
+    }
+
+    /** 同 {@link #beginNow(long)}。 */
+    private void beginQrNow(VdBuiltinActions.QrTarget t, long replay) {
         if (!AndroidAdb.supported()) {
             AdbLog.w(TAG, "系统低于 Android 12，不做二维码配对");
             return;
@@ -801,9 +857,11 @@ public final class AdbPairingCoordinator {
         notifNow = notif;
         synchronized (this) {
             ensureRestoredLocked();
-            if (unpairing > 0) {
+            if (staleReplayLocked(replay)) return;
+            entryGen++;
+            if (unpairingNow()) {
                 // 今晚总集成接缝（集成复检 F9 同一条规则）：解除配对没做完时不连电视出码，做完再开始；
-                // 引擎快照保持「等电视」（V63），解除很快（最多 UNPAIR_HOLD_MAX_MS）
+                // 引擎快照保持「等电视」（V63），解除做完（引擎 finally 里 close）时开始
                 AdbLog.i(TAG, "正在解除配对，二维码配对推迟到解除做完");
                 qrAfterUnpair = t;
                 beginAfterUnpair = false;
@@ -925,10 +983,8 @@ public final class AdbPairingCoordinator {
 
     /** 按名字找自己的服务；名字对不上的本机服务报陌生（§8.3）。 */
     private List<Integer> findQr(int s, String service, long timeoutMs) throws InterruptedException {
-        synchronized (findLock) {
-            List<Integer> ports = finder.findByName(AdbServiceFinder.PAIRING, service, timeoutMs, name -> onQrOther(s, service, name));
-            return ports == null ? Collections.emptyList() : ports;
-        }
+        return withFindLock(timeoutMs, left -> finder.findByName(AdbServiceFinder.PAIRING, service, left,
+                name -> onQrOther(s, service, name)));
     }
 
     /** 配对中途再找自己的服务：过了显示截止不找（也不算服务没了），最多找到截止为止（复检 M5）。 */
@@ -1268,6 +1324,7 @@ public final class AdbPairingCoordinator {
         if (next.phase == AdbPairingSession.Phase.PREPARING && (prev == null
                 || (prev.phase != AdbPairingSession.Phase.PREPARING && prev.phase != AdbPairingSession.Phase.PROBLEM))) {
             helperFresh = false;
+            pairedAt = now();
         }
         if (!next.equals(prev)) persistLocked(next);
         if (!next.equals(prev)) AdbLog.i(TAG, "会话：" + prev + " → " + next);
@@ -1299,8 +1356,10 @@ public final class AdbPairingCoordinator {
         if (prev == null || next.phase != prev.phase || next.failure != prev.failure
                 || !java.util.Objects.equals(next.qr, prev.qr) || next.locked != prev.locked) {
             AdbPairingSnapshot snap = new AdbPairingSnapshot(next, now(), null, AdbPairingKeepAlive.running());
+            // 今晚热修 M1：二维码这一轮刚配好，引擎第一次准备按前台预算；今晚复检 M3：解除配对中配上的不算（同 successCurrentLocked）
             boolean qrPaired = next.isQr() && next.phase == AdbPairingSession.Phase.PREPARING
-                    && prev != null && prev.id == next.id && prev.phase == AdbPairingSession.Phase.PAIRING;
+                    && prev != null && prev.id == next.id && prev.phase == AdbPairingSession.Phase.PAIRING
+                    && !unpairingNow();
             report(snap, qrPaired);
             main.post(() -> {
                 AdbPairingSnapshot full = snapshot();
@@ -1342,6 +1401,7 @@ public final class AdbPairingCoordinator {
             published = next;
             // 进程重启后接着准备：同样等见到引擎的新一轮再认失败
             helperFresh = next.phase != AdbPairingSession.Phase.PREPARING;
+            pairedAt = next.changedAt;
             if (!next.equals(saved)) persistLocked(next);
             // 只补发会话里的那几条；结果（N8、N9）和失败不补发，免得每次进程起来都再出一次
             if (notice != null && next.phase.open()) showLocked(notice, false);
@@ -1397,12 +1457,13 @@ public final class AdbPairingCoordinator {
         if (!e.commit()) AdbLog.w(TAG, "配对会话没写进去");
     }
 
-    private void onHelperStage(AdbPairingHelperBridge.Stage st) {
+    /** @param round 这一轮助手准备开始的时刻（elapsedRealtime）；引擎没带时为 0。 */
+    private void onHelperStage(AdbPairingHelperBridge.Stage st, long round) {
         synchronized (this) {
             ensureRestoredLocked();
             AdbPairingSession.Phase p = session.phase;
             if (p != AdbPairingSession.Phase.PREPARING && p != AdbPairingSession.Phase.PROBLEM) return;
-            if (!currentStageLocked(st)) {
+            if (!currentStageLocked(st, round)) {
                 AdbLog.i(TAG, "助手阶段 " + st + " 是配对成功前那一轮的（引擎还没清），不当成这次的失败");
                 return;
             }
@@ -1433,18 +1494,29 @@ public final class AdbPairingCoordinator {
     }
 
     /**
-     * 这个助手阶段算不算这次的（锁内）：准备中还没见过引擎的新一轮时，失败是旧的，不算；见到不是失败的阶段就记下换了新一轮。
-     * 不在准备中时都算。
+     * 这个助手阶段算不算这次的（锁内）。不在准备中时都算；不是失败的阶段都算（并记下见过新一轮）。
+     * 失败：引擎带了这一轮的开始时刻（{@code round > 0}）就按归属认——这一轮在配对成功之后才开始的才算（今晚复检 M7：
+     * 排在后面的旧 IDLE 不会让旧 REVOKED 被当成这次的；新一轮在预检就失败、中间的准备中被合并掉时照样认）；
+     * 没带时退回按到达顺序猜：见过新一轮之后的失败才算（走查 WALK-P1 #11）。
      */
-    private boolean currentStageLocked(AdbPairingHelperBridge.Stage st) {
+    private boolean currentStageLocked(AdbPairingHelperBridge.Stage st, long round) {
         if (session.phase != AdbPairingSession.Phase.PREPARING) return true;
-        if (failure(st)) return helperFresh;
-        helperFresh = true;
-        return true;
+        if (!failure(st)) {
+            helperFresh = true;
+            return true;
+        }
+        if (round > 0) return round >= pairedAt;
+        return helperFresh;
     }
 
-    private synchronized boolean currentStage(AdbPairingHelperBridge.Stage st) {
-        return currentStageLocked(st);
+    private synchronized boolean currentStage(AdbPairingHelperBridge.Stage st, long round) {
+        return currentStageLocked(st, round);
+    }
+
+    /** 这次配对成功还算数：会话还在准备中、会话号和代次都还是成功时的、没在解除配对（今晚复检 M3）。锁内。 */
+    private boolean successCurrentLocked() {
+        return session.phase == AdbPairingSession.Phase.PREPARING && session.id == successSession
+                && pairGen == successGen && !unpairingNow();
     }
 
     private void startDiscoveryLocked() {
@@ -1511,9 +1583,31 @@ public final class AdbPairingCoordinator {
     }
 
     private List<Integer> find(long timeoutMs) throws InterruptedException {
-        synchronized (findLock) {
-            List<Integer> ports = portSource.find(finder, timeoutMs);
+        return withFindLock(timeoutMs, left -> portSource.find(finder, left));
+    }
+
+    /** 在 findLock 里找一次（包内可见给单测）。 */
+    interface Search {
+        List<Integer> run(long timeoutMs) throws InterruptedException;
+    }
+
+    /**
+     * 复检 M1：等上一次寻找注销系统监听（findLock）也算在这次的时长里：从调用时起最多 {@code timeoutMs}，等锁花掉的从找的时长里
+     * 扣掉，等不到锁或扣完了就当没找到，不在锁后按锁前算的时长再找一整段。
+     */
+    List<Integer> withFindLock(long timeoutMs, Search search) throws InterruptedException {
+        long end = now() + Math.max(0, timeoutMs);
+        if (!findLock.tryLock(Math.max(0, timeoutMs), java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            AdbLog.i(TAG, "等上一次寻找让出用完了这次的 " + timeoutMs + " ms，不再找");
+            return Collections.emptyList();
+        }
+        try {
+            long left = end - now();
+            if (left <= 0) return Collections.emptyList();
+            List<Integer> ports = search.run(left);
             return ports == null ? Collections.emptyList() : ports;
+        } finally {
+            findLock.unlock();
         }
     }
 
@@ -1618,7 +1712,7 @@ public final class AdbPairingCoordinator {
                 AdbLog.i(TAG, "再找到 " + (again.isEmpty() ? "无" : again.toString()) + "（找了 " + sec(now() - a) + " 秒）");
                 return again;
             }, REFIND_MS);
-            return onPairResult(s, pg, key, r, t0, startHelper);
+            return onPairResult(s, pg, key, r, t0, startHelper, deadline);
         } catch (InterruptedException e) {
             AdbLog.i(TAG, "配对被停止（距填码 " + sec(now() - t0) + " 秒）"
                     + (e instanceof Abandoned || e instanceof QrExpired ? "：" + e.getMessage() : ""));
@@ -1677,6 +1771,12 @@ public final class AdbPairingCoordinator {
 
     /** 配对结果；返回是否算配好（代次对不上、钥匙没提交成的不算）。包内可见给单测。 */
     boolean onPairResult(int s, int pg, AdbIdentitySource.PairingKey key, Fallback.Result r, long t0, boolean startHelper) {
+        return onPairResult(s, pg, key, r, t0, startHelper, AdbPairingDeadline.NONE);
+    }
+
+    /** 同上；{@code deadline} 是这次配对的截止时间，成功也要在截止前才提交（复检 M1）。 */
+    boolean onPairResult(int s, int pg, AdbIdentitySource.PairingKey key, Fallback.Result r, long t0, boolean startHelper,
+            AdbPairingDeadline deadline) {
         long took = now() - t0;
         String tried = "试过端口 " + r.tried + (r.searchedAgain ? "，含再找" : "");
         synchronized (this) {
@@ -1687,19 +1787,27 @@ public final class AdbPairingCoordinator {
                 AdbLog.i(TAG, "配对结果晚到（会话或代次已变），丢掉");
                 return false;
             }
+            if (deadline != null && deadline.over()) {
+                // 复检 M1：协议成功时已经过了截止时间（广播那边还没来得及撤）：不提交，和到点没配完一样结算，
+                // 免得广播已经结束、镜投随时被冻的时候才写标记、起助手（设备那边多认一把钥匙无害，换新码再填会重试）
+                AdbLog.i(TAG, "配对结果在截止时间之后才回来（" + deadline + "），不提交，按没配上结算");
+                settleOutOfTimeLocked();
+                return false;
+            }
             if (r.kind == Fallback.Kind.SUCCESS && !AndroidAdb.commitPairing(app, key, s)) {
                 // 解除过配对（钥匙代次变了）、新钥匙存不下或已配对标记没落盘（集成复检 F13）：不算配好，换新码再填会重试
                 r = new Fallback.Result(Fallback.Kind.FAILED, r.port, null, r.tried, r.searchedAgain);
             }
             settleLocked(s, r);
+            if (r.kind == Fallback.Kind.SUCCESS) {
+                successSession = s;
+                successGen = pairGen;
+                // 页面里手填：镜投在前台，直接准备助手。今晚复检 M3：在锁里起，和停止、解除的封住排好先后
+                if (startHelper && successCurrentLocked()) bridge.startAfterPairing(AdbPairingHelperBridge.FOREGROUND);
+            }
         }
         AdbPairingEnv.refresh(app);
-        boolean ok = r.kind == Fallback.Kind.SUCCESS;
-        if (ok && startHelper) {
-            // 页面里手填：镜投在前台，直接准备助手
-            bridge.startAfterPairing(AdbPairingHelperBridge.FOREGROUND);
-        }
-        return ok;
+        return r.kind == Fallback.Kind.SUCCESS;
     }
 
     /** 按结果换上新的会话、清掉这次配对（锁内；调用方已核对会话和代次）。 */
