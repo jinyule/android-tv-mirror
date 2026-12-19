@@ -401,4 +401,84 @@ public class AdbQrCoordinatorAndroidTest {
         assertTrue(snap.qrForeign);
         assertTrue(snap.qrLocked);
     }
+
+    // —— 今晚总集成接缝：二维码会话遇到「解除配对」（集成复检 F9 的解除中）和「停止」 ——
+
+    /** 解除配对时二维码会话开着：电视撤码（cancel）、N11 撤掉、会话结束；解除做完之前再点二维码配对不连电视，做完才开始。 */
+    @Test public void unpairEndsQrSessionAndDefersNewQrUntilForgotten() {
+        FakeTv tv = showQr(300_000L);
+        AdbPairingCoordinator.Unpairing[] h = new AdbPairingCoordinator.Unpairing[1];
+        runOffMain(() -> h[0] = c.onUnpaired());
+        idle();
+        assertEquals(Collections.singletonList(Protocol.PAIR_QR_WHY_CANCEL), tv.hides);
+        assertNull("N11 撤掉", notification());
+        assertFalse(c.session().phase.open());
+        assertFalse("解除时密码清零", c.qrPasswordHeld());
+        assertTrue(c.unpairing());
+
+        int opened = tvs.opened.size();
+        runOffMain(() -> c.beginQr(target()));
+        idle();
+        assertTrue(c.qrDeferred());
+        assertEquals("解除中不连电视出码", opened, tvs.opened.size());
+        assertFalse(c.session().phase.open());
+
+        // 解除做完（AndroidAdb.forget 之后）：接着开始推迟的那次
+        AdbPairingCoordinator.onForgotten();
+        idle();
+        assertFalse(c.qrDeferred());
+        assertEquals(opened + 1, tvs.opened.size());
+        assertEquals(AdbPairingSession.Phase.TV_PENDING, c.session().phase);
+        h[0].close();
+    }
+
+    /** 解除中点了二维码配对、又点了停止：推迟的不做了，引擎快照里乐观写上的「等电视」改回没有会话。 */
+    @Test public void stopWhileQrDeferredDropsItAndClearsEngineSnapshot() throws Exception {
+        AdbPairingCoordinator.Unpairing[] h = new AdbPairingCoordinator.Unpairing[1];
+        runOffMain(() -> h[0] = c.onUnpaired());
+        idle();
+        int opened = tvs.opened.size();
+        // 走引擎入口（界面就是这么调的）：快照马上是 TV_PENDING，配对线程上推迟
+        VdBuiltin.get(ctx).beginQrPairing(target());
+        for (int i = 0; i < 100 && !c.qrDeferred(); i++) Thread.sleep(20);
+        assertTrue(c.qrDeferred());
+        assertEquals(VdBuiltinSnapshot.PairSession.TV_PENDING, awaitSnapshot(VdBuiltinSnapshot.PairSession.TV_PENDING));
+
+        runOffMain(c::end);
+        idle();
+        assertFalse(c.qrDeferred());
+        assertEquals(VdBuiltinSnapshot.PairSession.NONE, awaitSnapshot(VdBuiltinSnapshot.PairSession.NONE));
+
+        h[0].close();
+        idle();
+        assertEquals("停止以后解除做完也不再开始", opened, tvs.opened.size());
+        assertFalse(c.session().phase.open());
+    }
+
+    /** 解除中先点二维码、再点配对码：只留最后一次（配对码），二维码不做。 */
+    @Test public void laterCodeBeginReplacesDeferredQr() {
+        AdbPairingCoordinator.Unpairing[] h = new AdbPairingCoordinator.Unpairing[1];
+        runOffMain(() -> h[0] = c.onUnpaired());
+        idle();
+        int opened = tvs.opened.size();
+        runOffMain(() -> c.beginQr(target()));
+        assertTrue(c.qrDeferred());
+        runOffMain(c::begin);
+        assertFalse(c.qrDeferred());
+        h[0].close();
+        idle();
+        assertEquals(opened, tvs.opened.size());
+        assertFalse(c.session().isQr());
+    }
+
+    /** 引擎快照在自己的线程上拼（集成检视 A7）：等到会话是 want 或 2 秒。 */
+    private static VdBuiltinSnapshot.PairSession awaitSnapshot(VdBuiltinSnapshot.PairSession want) throws InterruptedException {
+        VdBuiltinSnapshot.PairSession got = VdBuiltin.get(ctx).snapshot().pairSession;
+        for (int i = 0; i < 100 && got != want; i++) {
+            Thread.sleep(20);
+            ShadowLooper.idleMainLooper();
+            got = VdBuiltin.get(ctx).snapshot().pairSession;
+        }
+        return got;
+    }
 }

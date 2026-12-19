@@ -209,8 +209,18 @@ public final class AdbPairingCoordinator {
     private boolean helperFresh = true;
     /** 正在进行的解除配对（{@link Unpairing} 还没结束的个数）。 */
     private int unpairing;
+
+    /** 有推迟到解除做完的二维码配对（单测用）。 */
+    synchronized boolean qrDeferred() {
+        return qrAfterUnpair != null;
+    }
     /** 解除中点了开始：结束后再开始。 */
     private boolean beginAfterUnpair;
+    /**
+     * 解除中点了二维码配对（今晚总集成接缝：F9 的「解除中推迟开始」也管二维码）：解除做完再开始，不在解除中连电视出码。
+     * 和 {@link #beginAfterUnpair} 只留最后一次点的那个。
+     */
+    private VdBuiltinActions.QrTarget qrAfterUnpair;
     private long submittedAt;
     private long foundAt;
     /** 已找到的配对端口，先找到的在前；码错后只剩应答过的那个。 */
@@ -425,6 +435,11 @@ public final class AdbPairingCoordinator {
                 // 集成复检 F9：正在解除配对，等解除做完（钥匙和标记清掉）再开始
                 AdbLog.i(TAG, "正在解除配对，开始配对推迟到解除做完");
                 beginAfterUnpair = true;
+                if (qrAfterUnpair != null) {
+                    // 之前推迟的是二维码：改成配对码，引擎快照里乐观写上的「等电视」要改回来
+                    qrAfterUnpair = null;
+                    report(new AdbPairingSnapshot(session, now(), null, AdbPairingKeepAlive.running()));
+                }
                 return;
             }
             if (session.isQr() && session.phase.open()) {
@@ -586,6 +601,11 @@ public final class AdbPairingCoordinator {
             ensureRestoredLocked();
             if (session.phase.open() || pairing != null) AdbLog.i(TAG, "停止配对");
             beginAfterUnpair = false;
+            if (qrAfterUnpair != null) {
+                // 推迟着的二维码配对不做了；引擎快照里乐观写上的「等电视」改回当前会话（applyLocked 看会话没变不会回报）
+                qrAfterUnpair = null;
+                report(new AdbPairingSnapshot(session, now(), null, AdbPairingKeepAlive.running()));
+            }
             // 二维码模式（§6「用户取消」）：先让电视撤码，再撤 N11
             endQrLocked(Protocol.PAIR_QR_WHY_CANCEL);
             stopWorkLocked();
@@ -674,10 +694,15 @@ public final class AdbPairingCoordinator {
                 holds.remove(this);
                 timer.removeCallbacks(guard);
                 if (--unpairing > 0) return;
-                AdbLog.i(TAG, "解除配对做完了" + (beginAfterUnpair ? "，接着开始推迟的那次配对" : ""));
+                AdbLog.i(TAG, "解除配对做完了" + (beginAfterUnpair || qrAfterUnpair != null ? "，接着开始推迟的那次配对" : ""));
                 if (beginAfterUnpair) {
                     beginAfterUnpair = false;
                     timer.post(AdbPairingCoordinator.this::beginNow);
+                }
+                VdBuiltinActions.QrTarget qt = qrAfterUnpair;
+                if (qt != null) {
+                    qrAfterUnpair = null;
+                    timer.post(() -> beginQrNow(qt));
                 }
             }
         }
@@ -751,6 +776,14 @@ public final class AdbPairingCoordinator {
         notifNow = notif;
         synchronized (this) {
             ensureRestoredLocked();
+            if (unpairing > 0) {
+                // 今晚总集成接缝（集成复检 F9 同一条规则）：解除配对没做完时不连电视出码，做完再开始；
+                // 引擎快照保持「等电视」（V63），解除很快（最多 UNPAIR_HOLD_MAX_MS）
+                AdbLog.i(TAG, "正在解除配对，二维码配对推迟到解除做完");
+                qrAfterUnpair = t;
+                beginAfterUnpair = false;
+                return;
+            }
             if (session.phase.open() || pairing != null) {
                 AdbLog.i(TAG, "开始二维码配对：先结束开着的会话");
                 endQrLocked(Protocol.PAIR_QR_WHY_CANCEL);
