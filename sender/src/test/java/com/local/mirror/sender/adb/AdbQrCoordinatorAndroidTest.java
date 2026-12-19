@@ -97,6 +97,10 @@ public class AdbQrCoordinatorAndroidTest {
     static final class FakeFinder implements AdbServiceFinder {
         volatile Integer scanned;
         volatile String foreign;
+        /** 不为 null 时只有这个线程找得到（别让后台寻找抢在「我已扫码」前面）。 */
+        volatile Thread only;
+        /** 不为 null 时：这次找到前先把钟拨过去这么久（找的过程跨过了显示截止）。 */
+        volatile java.time.Duration lateBy;
 
         @Override
         public List<Integer> findPorts(String serviceType, long timeoutMs) {
@@ -109,7 +113,13 @@ public class AdbQrCoordinatorAndroidTest {
             String f = foreign;
             if (f != null && others != null) others.onOther(f);
             Integer p = scanned;
-            if (p != null) return Collections.singletonList(p);
+            Thread o = only;
+            if (p != null && (o == null || o == Thread.currentThread())) {
+                java.time.Duration late = lateBy;
+                lateBy = null;
+                if (late != null) org.robolectric.shadows.ShadowSystemClock.advanceBy(late);
+                return Collections.singletonList(p);
+            }
             Thread.sleep(20); // 真时间：别让后台寻找空转
             return Collections.emptyList();
         }
@@ -121,9 +131,15 @@ public class AdbQrCoordinatorAndroidTest {
     private AdbPairingCoordinator c;
     private Runnable restoreKeys;
     private CountDownLatch keyRelease;
+    private AdbPairingCoordinator.Handshake oldHandshake;
+    private AdbPairingCoordinator.PortPairer oldPairer;
+    private AdbPairingCoordinator.PairingKeys oldKeys;
 
     @Before public void setUp() {
         ctx = RuntimeEnvironment.getApplication();
+        oldHandshake = AdbPairingCoordinator.handshake;
+        oldPairer = AdbPairingCoordinator.portPairer;
+        oldKeys = AdbPairingCoordinator.pairingKeys;
         Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
         tvs = new FakeTvs();
         finder = new FakeFinder();
@@ -154,6 +170,9 @@ public class AdbQrCoordinatorAndroidTest {
         AdbPairingCoordinator.qrDisplays = AdbQrTvLink.FACTORY;
         AdbPairingCoordinator.finderOverride = null;
         AdbPairingCoordinator.wifiProbe = WirelessDebugSwitch::onWifi;
+        AdbPairingCoordinator.handshake = oldHandshake;
+        AdbPairingCoordinator.portPairer = oldPairer;
+        AdbPairingCoordinator.pairingKeys = oldKeys;
         AdbSeamAccess.dropCoordinator();
     }
 
@@ -214,8 +233,10 @@ public class AdbQrCoordinatorAndroidTest {
         assertEquals(2, n.actions.length);
         assertEquals(CopyPairNotif.N_PAIR_QR_TOCODE, n.actions[0].title.toString());
         assertEquals(CopyPairNotif.N_PAIR_CANCEL, n.actions[1].title.toString());
-        // Intent 里没有秘密
-        assertNull(Shadows.shadowOf(n.contentIntent).getSavedIntent().getExtras());
+        // Intent 里没有秘密：只有会话号（复检 m5）
+        android.os.Bundle extras = Shadows.shadowOf(n.contentIntent).getSavedIntent().getExtras();
+        assertEquals(Collections.singleton(AdbPairingNotifier.EXTRA_SESSION), extras.keySet());
+        assertEquals(c.session().id, extras.getInt(AdbPairingNotifier.EXTRA_SESSION));
         // 回到页面不延长（二维码模式不滑动）
         long until = c.session().until;
         ShadowLooper.idleMainLooper(30, TimeUnit.SECONDS);
@@ -480,5 +501,317 @@ public class AdbQrCoordinatorAndroidTest {
             got = VdBuiltin.get(ctx).snapshot().pairSession;
         }
         return got;
+    }
+
+    // —— 复检 REVIEW-tonight-engine：M5、M6、m5、m6 ——
+
+    /** 真的配一次：真钥匙、握手锁直接跑、配对层连本机假配对服务（单下握手最多 2 秒）。 */
+    private void useRealPairing() {
+        AdbPairingCoordinator.pairingKeys = AndroidAdb::pairingKey;
+        AdbPairingCoordinator.handshake = body -> body.call();
+        AdbPairingCoordinator.portPairer = (identity, port, code, t, d) ->
+                new AdbPairing(TestTls.tls(TestTls.CLIENT)).pair("127.0.0.1", port, code, Math.min(t, 2_000), d);
+    }
+
+    private void awaitPhase(AdbPairingSession.Phase phase) throws InterruptedException {
+        for (int i = 0; i < 250 && c.session().phase != phase; i++) {
+            Thread.sleep(20);
+            idle();
+        }
+        assertEquals(String.valueOf(c.session()), phase, c.session().phase);
+    }
+
+    /** 冻住协调者的计时线程（模拟镜投被冻住：到点检查不跑）；返回放开用的 latch。 */
+    private CountDownLatch freezeTimer() throws InterruptedException {
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch blocked = new CountDownLatch(1);
+        c.timerForTest().post(() -> {
+            blocked.countDown();
+            try {
+                release.await(20, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                // 放开
+            }
+        });
+        assertTrue(blocked.await(5, TimeUnit.SECONDS));
+        return release;
+    }
+
+    /** 不跑计时器，只等会话变成 {@code phase}（模拟计时器被冻住、到点检查还没跑）。 */
+    private void awaitPhaseNoTimer(AdbPairingSession.Phase phase) throws InterruptedException {
+        for (int i = 0; i < 250 && c.session().phase != phase; i++) Thread.sleep(20);
+        assertEquals(String.valueOf(c.session()), phase, c.session().phase);
+    }
+
+    /** M6：找到了自己的服务，连上后对方在密钥交换完成前就关了 → 可能被抢先（N12 hijack），不是普通的没配上。 */
+    @Test public void peerClosingBeforeKeyExchangeIsHijack() throws Exception {
+        FakeTv tv = showQr(300_000L);
+        useRealPairing();
+        try (TestTls.FakePairingServer server = new TestTls.FakePairingServer("x", TestTls.FakePairingServer.Behavior.CLOSE_BEFORE_SPAKE)) {
+            finder.scanned = server.port();
+            awaitPhase(AdbPairingSession.Phase.FAILED);
+        }
+        assertEquals(AdbPairingFailure.QR_HIJACK, c.session().failure);
+        assertEquals(CopyPairNotif.N_PAIR_QR_HIJACK_TITLE, String.valueOf(currentTitle()));
+        assertEquals(Collections.singletonList(Protocol.PAIR_QR_WHY_FAILED), tv.hides);
+        assertEquals(VdBuiltinSnapshot.PairError.QR_HIJACK, VdBuiltin.get(ctx).snapshot().pairError);
+    }
+
+    /** M6：TCP 接受后立即关（TLS 之前）→ 可能被抢先。 */
+    @Test public void peerClosingDuringTlsIsHijack() throws Exception {
+        showQr(300_000L);
+        useRealPairing();
+        try (TestTls.FakePairingServer server = new TestTls.FakePairingServer("x", TestTls.FakePairingServer.Behavior.CLOSE_BEFORE_TLS)) {
+            finder.scanned = server.port();
+            awaitPhase(AdbPairingSession.Phase.FAILED);
+        }
+        assertEquals(AdbPairingFailure.QR_HIJACK, c.session().failure);
+    }
+
+    /** M6：自己的服务端口连不上 → 可能被抢先（原来就对；守住）。 */
+    @Test public void refusedOwnServiceIsHijack() throws Exception {
+        showQr(300_000L);
+        useRealPairing();
+        try (java.net.ServerSocket s = new java.net.ServerSocket(0)) {
+            finder.scanned = s.getLocalPort();
+        }
+        awaitPhase(AdbPairingSession.Phase.FAILED);
+        assertEquals(AdbPairingFailure.QR_HIJACK, c.session().failure);
+    }
+
+    /** M6 误报：握手退避中（本地一个 socket 都没开）→ 普通的没配上（N12 failed），不报抢先。 */
+    @Test public void localHandshakeBackoffIsNotHijack() throws Exception {
+        FakeTv tv = showQr(300_000L);
+        useRealPairing();
+        java.util.concurrent.atomic.AtomicInteger bodies = new java.util.concurrent.atomic.AtomicInteger();
+        AdbPairingCoordinator.handshake = body -> {
+            // 同 VdBuiltin.withAdbdHandshake：退避还要很久，直接抛连接失败，不跑配对
+            throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, "握手退避中（还要 30000 ms），这次不握手");
+        };
+        AdbPairingCoordinator.portPairer = (identity, port, code, t, d) -> bodies.incrementAndGet();
+        finder.scanned = 40020;
+        awaitPhase(AdbPairingSession.Phase.FAILED);
+        assertEquals(0, bodies.get());
+        assertEquals(AdbPairingFailure.QR_FAILED, c.session().failure);
+        assertEquals(CopyPairNotif.N_PAIR_QR_FAILED_TITLE, String.valueOf(currentTitle()));
+        assertEquals(Collections.singletonList(Protocol.PAIR_QR_WHY_FAILED), tv.hides);
+    }
+
+    /** M6 误报：对端不说话（超时）→ 普通的没配上。 */
+    @Test public void silentPeerIsNotHijack() throws Exception {
+        showQr(300_000L);
+        useRealPairing();
+        AdbPairingCoordinator.portPairer = (identity, port, code, t, d) ->
+                new AdbPairing(TestTls.tls(TestTls.CLIENT)).pair("127.0.0.1", port, code, 500, d);
+        try (TestTls.FakePairingServer server = new TestTls.FakePairingServer("x", TestTls.FakePairingServer.Behavior.STALL_BEFORE_SPAKE)) {
+            finder.scanned = server.port();
+            awaitPhase(AdbPairingSession.Phase.FAILED);
+        }
+        assertEquals(AdbPairingFailure.QR_FAILED, c.session().failure);
+    }
+
+    /** M5：寻找跨过了显示截止才找到自己的服务（计时器被冻住还没作废）：不用旧密码开始配对，按超时作废。 */
+    @Test public void foundAfterDeadlineDoesNotStartPairing() throws Exception {
+        FakeTv tv = showQr(10_000L);
+        java.util.concurrent.atomic.AtomicInteger pairs = new java.util.concurrent.atomic.AtomicInteger();
+        AdbPairingCoordinator.pairingKeys = AndroidAdb::pairingKey;
+        AdbPairingCoordinator.handshake = body -> body.call();
+        AdbPairingCoordinator.portPairer = (identity, port, code, t, d) -> pairs.incrementAndGet();
+        CountDownLatch frozen = freezeTimer();
+        try {
+            // 后台寻找这一轮是截止前开始的，找到时已经过了截止
+            finder.lateBy = java.time.Duration.ofSeconds(11);
+            finder.scanned = 40021;
+            for (int i = 0; i < 250 && c.session().phase == AdbPairingSession.Phase.WAITING; i++) Thread.sleep(20);
+            for (int i = 0; i < 100 && pairs.get() == 0 && c.session().phase == AdbPairingSession.Phase.PAIRING; i++) Thread.sleep(20);
+        } finally {
+            frozen.countDown();
+        }
+        assertEquals(String.valueOf(c.session()), AdbPairingSession.Phase.FAILED, c.session().phase);
+        assertEquals(AdbPairingFailure.TIMEOUT, c.session().failure);
+        assertEquals(0, pairs.get());
+        assertEquals(Collections.singletonList(Protocol.PAIR_QR_WHY_TIMEOUT), tv.hides);
+        assertFalse(c.qrPasswordHeld());
+    }
+
+    /** M5：过了显示期才点「我已扫码」：不找、不配，按超时作废。 */
+    @Test public void kickAfterDeadlineDoesNotPair() throws Exception {
+        FakeTv tv = showQr(10_000L);
+        AdbPairingCoordinator.pairingKeys = AndroidAdb::pairingKey;
+        AdbPairingCoordinator.handshake = body -> body.call();
+        java.util.concurrent.atomic.AtomicInteger pairs = new java.util.concurrent.atomic.AtomicInteger();
+        AdbPairingCoordinator.portPairer = (identity, port, code, t, d) -> pairs.incrementAndGet();
+        List<Future<Boolean>> got = new ArrayList<>();
+        int id = c.session().id;
+        Thread kick = new Thread(() -> got.add(c.kickQr(id,
+                new AdbPairingDeadline(android.os.SystemClock.elapsedRealtime() + AdbQrPairReceiver.HOLD_MS))));
+        finder.only = kick;
+        finder.scanned = 40022;
+        CountDownLatch frozen = freezeTimer();
+        try {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11));
+            kick.start();
+            kick.join(5_000);
+            for (int i = 0; i < 100 && pairs.get() == 0 && c.session().phase == AdbPairingSession.Phase.PAIRING; i++) Thread.sleep(20);
+        } finally {
+            frozen.countDown();
+        }
+        assertNull(got.get(0));
+        assertEquals(0, pairs.get());
+        assertEquals(AdbPairingSession.Phase.FAILED, c.session().phase);
+        assertEquals(AdbPairingFailure.TIMEOUT, c.session().failure);
+        assertTrue(tv.hides.contains(Protocol.PAIR_QR_WHY_TIMEOUT));
+    }
+
+    /** M5：到点时这次配对还在排握手锁（一下握手都没开始）：当场作废，不再开始，排锁的线程被打断。 */
+    @Test public void deadlineWhileWaitingForHandshakeLockExpiresNow() throws Exception {
+        FakeTv tv = showQr(10_000L);
+        AdbPairingCoordinator.pairingKeys = AndroidAdb::pairingKey;
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger pairs = new java.util.concurrent.atomic.AtomicInteger();
+        AdbPairingCoordinator.handshake = body -> {
+            entered.countDown();
+            try {
+                new CountDownLatch(1).await(30, TimeUnit.SECONDS); // 别人一直拿着握手锁
+            } catch (InterruptedException e) {
+                interrupted.countDown();
+                throw e;
+            }
+            body.call();
+        };
+        AdbPairingCoordinator.portPairer = (identity, port, code, t, d) -> pairs.incrementAndGet();
+        finder.scanned = 40023;
+        assertTrue(entered.await(5, TimeUnit.SECONDS));
+        assertEquals(AdbPairingSession.Phase.PAIRING, c.session().phase);
+        ShadowLooper.idleMainLooper(11, TimeUnit.SECONDS);
+        idle();
+        assertEquals(AdbPairingSession.Phase.FAILED, c.session().phase);
+        assertEquals(AdbPairingFailure.TIMEOUT, c.session().failure);
+        assertTrue(tv.hides.contains(Protocol.PAIR_QR_WHY_TIMEOUT));
+        assertTrue("排锁的配对被撤掉", interrupted.await(2, TimeUnit.SECONDS));
+        assertEquals(0, pairs.get());
+        assertNull("N11 撤掉", notification());
+    }
+
+    /** 假的一下握手：把一个「连接」登记到截止时间上，一直卡着，直到连接被关。 */
+    private static AdbPairingCoordinator.PortPairer stuckPairer(CountDownLatch entered, CountDownLatch closed) {
+        return (identity, port, code, t, d) -> {
+            java.io.Closeable conn = closed::countDown;
+            if (!d.register(conn)) throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, "已撤");
+            entered.countDown();
+            try {
+                if (!closed.await(30, TimeUnit.SECONDS)) throw new AdbPairingException(AdbPairingException.Reason.PROTOCOL, "超时");
+            } catch (InterruptedException e) {
+                // 阻塞 I/O 不理中断：只有关连接才能让它停（复检 M5）
+            } finally {
+                d.unregister(conn);
+            }
+            throw new AdbPairingException(AdbPairingException.Reason.PROTOCOL, "连接被关");
+        };
+    }
+
+    /** M5：截止前已经开始的那一下握手，到点后最多再给 15 秒；还没结果就撤掉连接、按没配上结算。 */
+    @Test public void handshakeStartedBeforeDeadlineGetsBoundedFinish() throws Exception {
+        FakeTv tv = showQr(10_000L);
+        AdbPairingCoordinator.pairingKeys = AndroidAdb::pairingKey;
+        AdbPairingCoordinator.handshake = body -> body.call();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch closed = new CountDownLatch(1);
+        AdbPairingCoordinator.portPairer = stuckPairer(entered, closed);
+        finder.scanned = 40024;
+        assertTrue(entered.await(5, TimeUnit.SECONDS));
+        ShadowLooper.idleMainLooper(11, TimeUnit.SECONDS);
+        idle();
+        assertEquals("显示截止到了，开始了的这一下不打断", AdbPairingSession.Phase.PAIRING, c.session().phase);
+        assertEquals(1, closed.getCount());
+        ShadowLooper.idleMainLooper(AdbPairingCoordinator.QR_FINISH_MS / 1000 + 1, TimeUnit.SECONDS);
+        idle();
+        assertEquals(AdbPairingSession.Phase.FAILED, c.session().phase);
+        assertEquals(AdbPairingFailure.QR_FAILED, c.session().failure);
+        assertTrue("收尾时间到了：连接撤掉", closed.await(2, TimeUnit.SECONDS));
+        assertTrue(tv.hides.contains(Protocol.PAIR_QR_WHY_FAILED));
+    }
+
+    /** M5：页面上停止（前台取消）时正在握手：连接马上关掉，不只是中断线程。 */
+    @Test public void cancelClosesInFlightHandshake() throws Exception {
+        FakeTv tv = showQr(300_000L);
+        AdbPairingCoordinator.pairingKeys = AndroidAdb::pairingKey;
+        AdbPairingCoordinator.handshake = body -> body.call();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch closed = new CountDownLatch(1);
+        AdbPairingCoordinator.portPairer = stuckPairer(entered, closed);
+        finder.scanned = 40025;
+        assertTrue(entered.await(5, TimeUnit.SECONDS));
+        runOffMain(() -> c.end());
+        idle();
+        assertTrue("取消时在途握手的连接关掉", closed.await(2, TimeUnit.SECONDS));
+        assertEquals(AdbPairingSession.Phase.IDLE, c.session().phase);
+        assertEquals(Collections.singletonList(Protocol.PAIR_QR_WHY_CANCEL), tv.hides);
+    }
+
+    /** m6：配对线程卡住（不理中断）时撤掉这次配对：配对用的密码副本当场清零，不等线程回来。 */
+    @Test public void secretCopyIsWipedWhenPairingIsCancelled() throws Exception {
+        showQr(300_000L);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AdbPairingCoordinator.pairingKeys = app -> {
+            entered.countDown();
+            while (true) {
+                try {
+                    release.await();
+                    break;
+                } catch (InterruptedException ignored) {
+                    // 卡住的读写不理中断
+                }
+            }
+            throw new java.io.IOException("模拟：钥匙准备失败");
+        };
+        finder.scanned = 40026;
+        assertTrue(entered.await(5, TimeUnit.SECONDS));
+        char[] secret = c.qrSecretForTest();
+        assertNotNull(secret);
+        assertTrue("配对中副本还在", new String(secret).trim().length() == 12);
+        runOffMain(() -> c.end());
+        idle();
+        for (char ch : secret) assertEquals("撤掉配对时副本清零", 0, ch);
+        release.countDown();
+    }
+
+    /** m5：旧 N11 的三个动作带着旧会话号，落到新开的二维码会话上时不动它。 */
+    @Test public void staleN11ActionsDoNotTouchNewSession() throws Exception {
+        showQr(300_000L);
+        int old = c.session().id;
+        Notification n = notification();
+        android.content.Intent kick = Shadows.shadowOf(n.contentIntent).getSavedIntent();
+        android.content.Intent toCode = Shadows.shadowOf(n.actions[0].actionIntent).getSavedIntent();
+        android.content.Intent cancel = Shadows.shadowOf(n.actions[1].actionIntent).getSavedIntent();
+        for (android.content.Intent i : new android.content.Intent[] {kick, toCode, cancel}) {
+            assertEquals("动作带着发通知时的会话号", old, i.getIntExtra(AdbPairingNotifier.EXTRA_SESSION, -1));
+        }
+        FakeTv tv2 = showQr(300_000L);
+        int now = c.session().id;
+        assertTrue(now != old);
+        // 新会话的 N11 是另一套 PendingIntent（旧的那套里的会话号不会被改写）
+        Notification n2 = notification();
+        assertEquals(now, Shadows.shadowOf(n2.actions[1].actionIntent).getSavedIntent().getIntExtra(AdbPairingNotifier.EXTRA_SESSION, -1));
+        assertEquals(old, cancel.getIntExtra(AdbPairingNotifier.EXTRA_SESSION, -1));
+        finder.scanned = null;
+        long t0 = android.os.SystemClock.elapsedRealtime();
+        runOffMain(() -> AdbQrPairReceiver.handle(ctx, cancel, t0));
+        runOffMain(() -> AdbQrPairReceiver.handle(ctx, toCode, t0));
+        runOffMain(() -> AdbQrPairReceiver.handle(ctx, kick, t0));
+        idle();
+        assertEquals(now, c.session().id);
+        assertTrue(c.session().isQr());
+        assertEquals(AdbPairingSession.Phase.WAITING, c.session().phase);
+        assertEquals(0, c.session().qr.kicks);
+        assertTrue("新会话的码没被撤", tv2.hides.isEmpty());
+        // 新通知自己的「不配了」照常生效
+        android.content.Intent cancel2 = Shadows.shadowOf(n2.actions[1].actionIntent).getSavedIntent();
+        runOffMain(() -> AdbQrPairReceiver.handle(ctx, cancel2, t0));
+        idle();
+        assertEquals(AdbPairingSession.Phase.IDLE, c.session().phase);
+        assertEquals(Collections.singletonList(Protocol.PAIR_QR_WHY_CANCEL), tv2.hides);
     }
 }

@@ -69,7 +69,15 @@ final class TestTls {
 
     /** 进程内的假配对服务端，按设备端的流程走一遍。 */
     static final class FakePairingServer implements AutoCloseable {
-        enum Behavior { NORMAL, BAD_HEADER_VERSION, WRONG_TYPE, CLOSE_AFTER_SPAKE, STALL_AFTER_SPAKE }
+        enum Behavior {
+            NORMAL, BAD_HEADER_VERSION, WRONG_TYPE, CLOSE_AFTER_SPAKE, STALL_AFTER_SPAKE,
+            /** TCP 接受后立即关（TLS 之前；复检 M6：服务已被别人用掉的样子）。 */
+            CLOSE_BEFORE_TLS,
+            /** TLS 做完、收下客户端的 SPAKE2 后不回就关（复检 M6：密钥交换完成前断开）。 */
+            CLOSE_BEFORE_SPAKE,
+            /** TLS 做完、收下客户端的 SPAKE2 后不说话（超时；不是断开）。 */
+            STALL_BEFORE_SPAKE,
+        }
 
         private final String code;
         private final Behavior behavior;
@@ -104,6 +112,7 @@ final class TestTls {
         }
 
         private void serve(Socket plain) throws Exception {
+            if (behavior == Behavior.CLOSE_BEFORE_TLS) return;
             try (SSLSocket s = tls.wrap(plain, new InetSocketAddress(plain.getLocalAddress(), port()), false)) {
                 clientCertKey = ((X509Certificate) s.getSession().getPeerCertificates()[0]).getPublicKey().getEncoded();
                 byte[] exported = tls.exportKeyingMaterial(s, AdbPairing.EXPORT_LABEL, AdbPairing.EXPORT_LENGTH);
@@ -114,6 +123,12 @@ final class TestTls {
                 DataInputStream input = new DataInputStream(s.getInputStream());
                 OutputStream out = s.getOutputStream();
                 byte[] clientMsg = AdbPairing.readPacket(input, AdbPairing.TYPE_SPAKE2);
+                if (behavior == Behavior.CLOSE_BEFORE_SPAKE) return;
+                if (behavior == Behavior.STALL_BEFORE_SPAKE) {
+                    //noinspection ResultOfMethodCallIgnored
+                    s.getInputStream().read();
+                    return;
+                }
                 switch (behavior) {
                     case BAD_HEADER_VERSION:
                         byte[] bad = new byte[6 + 32];
