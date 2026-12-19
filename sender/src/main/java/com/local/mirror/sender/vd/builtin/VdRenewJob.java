@@ -37,24 +37,37 @@ public final class VdRenewJob extends JobService {
         }
     }
 
+    /** 每个正在跑的任务的凭据（onStopJob 时撤销，集成检视 A3）。 */
+    private final java.util.Map<JobParameters, AdbdGate.Ticket> tickets = new java.util.concurrent.ConcurrentHashMap<>();
+
     @Override
     public boolean onStartJob(JobParameters params) {
         Context app = getApplicationContext();
+        long until = SystemClock.elapsedRealtime() + WINDOW_MS;
         new Thread(() -> {
+            AdbdGate.Ticket t = null;
             try {
                 VdBuiltin.get(app);
-                VdBuiltinEngine.get(app).renewInWindow(SystemClock.elapsedRealtime() + WINDOW_MS);
+                VdBuiltinEngine engine = VdBuiltinEngine.get(app);
+                t = engine.openWindow("续期任务", until);
+                tickets.put(params, t);
+                engine.renewWithin(t);
             } catch (RuntimeException e) {
                 AdbLog.w(TAG, "续期检查出错", e);
             } finally {
+                AdbdGate.Ticket done = tickets.remove(params);
+                if (done != null) VdBuiltinEngine.get(app).closeWindow(done);
                 jobFinished(params, false);
             }
         }, "镜投-续期").start();
         return true;
     }
 
+    /** 系统要停这个任务（可能马上冻住镜投）：撤销凭据，排着的等待和后续候选不再开始。 */
     @Override
     public boolean onStopJob(JobParameters params) {
+        AdbdGate.Ticket t = tickets.remove(params);
+        if (t != null) VdBuiltinEngine.get(getApplicationContext()).closeWindow(t);
         return false;
     }
 }

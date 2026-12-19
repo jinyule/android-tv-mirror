@@ -48,9 +48,10 @@ public final class VdHelperProvider extends ContentProvider {
 
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
-        if (!VdHelperHandoff.METHOD_ATTACH.equals(method)) return null;
         Context ctx = getContext();
         if (ctx == null) return null;
+        if (VdHelperHandoff.METHOD_VERIFY.equals(method)) return VdHelperHub.get(ctx).verify(arg, Binder.getCallingUid());
+        if (!VdHelperHandoff.METHOD_ATTACH.equals(method)) return null;
         return VdHelperHub.get(ctx).offer(extras, Binder.getCallingUid(), Binder.getCallingPid());
     }
 

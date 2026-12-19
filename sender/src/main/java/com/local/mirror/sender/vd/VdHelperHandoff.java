@@ -38,6 +38,8 @@ public final class VdHelperHandoff {
     public static final int ROOT_UID = 0;
     static final int PER_USER_RANGE = 100_000;
     public static final String METHOD_ATTACH = "attach";
+    /** 集成检视 A1：对端确认（shell 里 {@code content call} 回调，交回一次性确认口令）。 */
+    public static final String METHOD_VERIFY = "verify";
     public static final String HELPER_CLASS = "com.local.mirror.sender.vd.VdHelperMain";
 
     // 助手 → 镜投
@@ -59,6 +61,16 @@ public final class VdHelperHandoff {
     /** 交接用的 provider（清单里登记的是 {@code ${applicationId}.vdhelper}）。 */
     public static String authority(String packageName) {
         return packageName + ".vdhelper";
+    }
+
+    /**
+     * 对端确认命令（集成检视 A1）：在 adb 连接上执行，以 shell 身份回调镜投的 provider 交回确认口令。token 只含十六进制，
+     * 不经过任何拼接风险。
+     */
+    public static String verifyCommand(String packageName, int userId, String token) {
+        if (token == null || !token.matches("[0-9a-f]{16,128}")) throw new IllegalArgumentException("确认口令格式不对");
+        return "content call --user " + userId + " --uri content://" + authority(packageName) + " --method "
+                + METHOD_VERIFY + " --arg " + token;
     }
 
     /** 助手的进程名（app_process 的 --nice-name）；同时用来认出旧的助手实例。 */
@@ -200,6 +212,8 @@ public final class VdHelperHandoff {
         BINDER_ELSEWHERE,
         /** Binder 的接口版本和本 APK 的 VdShellService.VERSION 不一致。 */
         WRONG_VERSION,
+        /** 镜投不要这个助手了：用户停了、这一代已作废，或已有助手（集成检视 A6）。助手收到后退出。 */
+        NOT_WANTED,
     }
 
     /** 不碰 Binder 就能做的检查；通过返回 null。口令另由 {@link VdHelperNonces} 核对。 */

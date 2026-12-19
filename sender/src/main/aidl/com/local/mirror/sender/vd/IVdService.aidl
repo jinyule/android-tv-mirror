@@ -85,6 +85,14 @@ interface IVdService {
     /** #24：打开（true）/ 关掉（false）无线调试（settings put global adb_wifi_enabled 1/0），读回核对。返回是否成功。 */
     boolean setWirelessDebugging(boolean on) = 24;
 
+    /**
+     * 镜投助手：开一次投屏会话（集成检视 A5），登记回调并返回会话号。之前的会话先收尾。
+     */
+    int openSession(IVdCallback cb) = 25;
+
+    /** 收这次会话（同 endSession），会话号不是当前的就不动（旧会话迟到的收尾清不掉下一次投屏）。 */
+    void closeSession(int session) = 26;
+
     /** Shizuku 约定的销毁事务（16777115 = FIRST_CALL_TRANSACTION + 16777114）：收尾后退出进程。 */
     void destroy() = 16777114;
 }

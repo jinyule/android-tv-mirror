@@ -141,6 +141,8 @@ public final class HelperRound {
     private Phase phase = Phase.IDLE;
     private int attempt;
     private final int[] counts = new int[FailCause.values().length];
+    /** 每种原因最近一次出现是第几次失败（并列时取最近的）。 */
+    private final int[] lastSeen = new int[FailCause.values().length];
     private int failures;
     private FailCause lastCause = FailCause.NONE;
     private FailCause roundCause = FailCause.NONE;
@@ -212,6 +214,7 @@ public final class HelperRound {
         attempt = 1;
         failures = 0;
         java.util.Arrays.fill(counts, 0);
+        java.util.Arrays.fill(lastSeen, 0);
         lastCause = FailCause.NONE;
         roundCause = FailCause.NONE;
         confirmAt = -1;
@@ -321,6 +324,7 @@ public final class HelperRound {
     private Decision failLocked(FailCause cause) {
         failures++;
         counts[cause.ordinal()]++;
+        lastSeen[cause.ordinal()] = failures;
         lastCause = cause;
         confirmAt = -1;
         holdUntil = -1;
@@ -390,21 +394,21 @@ public final class HelperRound {
     }
 
     /**
-     * 这一轮的主因：一半以上是「起来又停了」就是它（V49 用 vd_hs4_failed_stopped）；否则取次数最多的，
-     * 一样多时取最近一次的。
+     * 这一轮的主因：「起来又停了」只有<b>过半</b>时才是它（V49 用 vd_hs4_failed_stopped，集成检视 a3）；否则在其余原因里
+     * 取次数最多的，并列时取最近出现的。只有「起来又停了」又没过半是不可能的（那就是 100%）。
      */
     synchronized FailCause mainCause() {
         if (failures == 0) return FailCause.NONE;
         if (counts[FailCause.STOPPED_AGAIN.ordinal()] * 2 > failures) return FailCause.STOPPED_AGAIN;
-        FailCause best = lastCause;
-        int bestN = counts[lastCause.ordinal()];
+        FailCause best = FailCause.NONE;
         for (FailCause c : FailCause.values()) {
-            if (counts[c.ordinal()] > bestN) {
+            if (c == FailCause.NONE || c == FailCause.STOPPED_AGAIN || counts[c.ordinal()] == 0) continue;
+            if (best == FailCause.NONE || counts[c.ordinal()] > counts[best.ordinal()]
+                    || (counts[c.ordinal()] == counts[best.ordinal()] && lastSeen[c.ordinal()] > lastSeen[best.ordinal()])) {
                 best = c;
-                bestN = counts[c.ordinal()];
             }
         }
-        return best;
+        return best == FailCause.NONE ? FailCause.STOPPED_AGAIN : best;
     }
 
     @Override

@@ -22,12 +22,14 @@ public final class VdBootReceiver extends BroadcastReceiver {
         else if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) trigger = VdBuiltinSnapshot.BootTrigger.PACKAGE_REPLACED;
         else return;
         Context app = context.getApplicationContext();
+        // 50 秒从广播入口算起（集成检视 A3）
+        long receivedAt = android.os.SystemClock.elapsedRealtime();
         PendingResult pending = goAsync();
         AdbLog.i(TAG, "收到 " + trigger);
         new Thread(() -> {
             try {
                 VdBuiltin.get(app);
-                VdBuiltinEngine.get(app).recoverAfterBoot(trigger);
+                VdBuiltinEngine.get(app).recoverAfterBoot(trigger, receivedAt);
             } catch (RuntimeException e) {
                 AdbLog.w(TAG, "开机恢复出错", e);
             } finally {

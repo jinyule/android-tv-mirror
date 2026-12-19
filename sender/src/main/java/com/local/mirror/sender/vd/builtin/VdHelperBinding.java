@@ -21,12 +21,14 @@ import com.local.mirror.sender.vd.VdServiceConnector;
  * 重绑 = 新建一个本类再 bind：引擎在投屏中会立刻重启助手（看门狗 RESTART_NOW），这里等它就绪；超出或失败 → 结束投屏，
  * 快照 {@code castViaHelper} 为真，界面用 V59。
  *
- * <p>解绑不让助手退出：只调 {@link IVdService#endSession()} 收尾这次投屏（常驻，设计决策 9）。
+ * <p>解绑不让助手退出：只调 {@link IVdService#closeSession(int)} 收尾这次投屏（常驻，设计决策 9；带会话号，集成检视 A5）。
  */
 public final class VdHelperBinding implements VdServiceBinding {
     private static final String TAG = "镜投.助手投屏";
     /** 等助手就绪的上限：一般已经就绪；投屏中重启一次约 5 秒，留一轮的余量。 */
     static final long READY_WAIT_MS = 45_000;
+    /** 选路时等第一次快照的上限（只在进程刚起来时会等）。 */
+    static final long CHOOSE_WAIT_MS = 1_000;
 
     /**
      * 选路：内置可用且已配对时，助手就绪或 Shizuku 不就绪 → 用镜投助手；否则返回 null（调用方走 Shizuku，或按原规则报错）。
@@ -35,7 +37,8 @@ public final class VdHelperBinding implements VdServiceBinding {
         Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         VdBuiltin.get(app);
         VdBuiltinEngine engine = VdBuiltinEngine.get(app);
-        VdBuiltinSnapshot s = engine.snapshot();
+        // 集成检视 A7：快照在后台线程拼；冷启动刚建引擎时第一次还没拼好，最多等一小会儿拿真实值
+        VdBuiltinSnapshot s = engine.snapshotAwaitingFirst(CHOOSE_WAIT_MS);
         boolean usable = AndroidAdb.supported() && AndroidAdb.paired(app) && !s.romBlocked && !s.noWd
                 && s.pairing == VdBuiltinSnapshot.Pairing.PAIRED;
         if (usable && (s.ready() || !shizukuReady)) return new VdHelperBinding(engine);
@@ -45,10 +48,22 @@ public final class VdHelperBinding implements VdServiceBinding {
 
     private final VdBuiltinEngine engine;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private volatile boolean finished;
+    /** 发布 / 停止 / 掉线的原子转换（集成检视 A5）。 */
+    private final CastLease<Session> lease = new CastLease<>();
     private volatile boolean leased;
-    private volatile IVdService service;
-    private volatile IBinder.DeathRecipient death;
+
+    /** 已发布的一次会话：服务、我们登记的死亡监听、服务端给的会话号。 */
+    private static final class Session {
+        final IVdService service;
+        final IBinder.DeathRecipient death;
+        final int id;
+
+        Session(IVdService service, IBinder.DeathRecipient death, int id) {
+            this.service = service;
+            this.death = death;
+            this.id = id;
+        }
+    }
 
     VdHelperBinding(VdBuiltinEngine engine) {
         this.engine = engine;
@@ -67,14 +82,14 @@ public final class VdHelperBinding implements VdServiceBinding {
     private void await(VdServiceConnector.Callback cb, IVdCallback vdCallback) {
         long end = SystemClock.elapsedRealtime() + READY_WAIT_MS;
         IVdService s = null;
-        while (!finished && SystemClock.elapsedRealtime() < end) {
+        while (!lease.finished() && SystemClock.elapsedRealtime() < end) {
             s = engine.connector().service();
             if (s != null) break;
             HelperRound r = engine.connector().round();
             if (r.phase() == HelperRound.Phase.FAILED) break;
             SystemClock.sleep(150);
         }
-        if (finished) return;
+        if (lease.finished()) return;
         if (s == null) {
             AdbLog.w(TAG, "镜投助手没准备好：" + engine.snapshot().failCause);
             disconnect(cb, VdError.SERVICE_TIMEOUT);
@@ -85,59 +100,67 @@ public final class VdHelperBinding implements VdServiceBinding {
             AdbLog.w(TAG, "投屏中镜投助手断开");
             disconnect(cb, VdError.SERVICE_DIED);
         };
+        int id;
         try {
             svc.asBinder().linkToDeath(d, 0);
-            svc.setCallback(vdCallback, null);
         } catch (RemoteException | RuntimeException e) {
             disconnect(cb, VdError.classify(e));
             return;
         }
-        death = d;
-        service = svc;
-        if (finished) return;
-        AdbLog.i(TAG, "单独投走镜投助手");
+        try {
+            // 集成检视 A5：带会话号登记，收尾只收自己这一次
+            id = svc.openSession(vdCallback);
+        } catch (RemoteException | RuntimeException e) {
+            unlink(svc, d);
+            disconnect(cb, VdError.classify(e));
+            return;
+        }
+        Session session = new Session(svc, d, id);
+        if (!lease.publish(session)) {
+            // 登记之后、发布之前被停了：这次会话由我们自己收
+            AdbLog.i(TAG, "开会话时投屏已经停了，收掉会话 " + id);
+            closeAsync(session);
+            return;
+        }
+        AdbLog.i(TAG, "单独投走镜投助手（会话 " + id + "）");
         main.post(() -> {
-            if (!finished) cb.onServiceConnected(svc);
+            if (!lease.finished()) cb.onServiceConnected(svc);
         });
     }
 
     private void disconnect(VdServiceConnector.Callback cb, VdError why) {
-        if (finished) return;
-        finished = true;
-        unlink();
+        if (lease.finished()) return;
+        Session s = lease.finish();
+        if (s != null) unlink(s.service, s.death);
         release();
         main.post(() -> cb.onServiceDisconnected(why));
     }
 
     @Override
     public void unbind() {
-        finished = true;
-        unlink();
-        IVdService s = service;
-        service = null;
-        if (s != null) {
-            Thread t = new Thread(() -> {
-                try {
-                    s.endSession();
-                } catch (RemoteException | RuntimeException e) {
-                    AdbLog.i(TAG, "收尾时助手已不在：" + e.getClass().getSimpleName());
-                }
-            }, "镜投-助手收尾");
-            t.setDaemon(true);
-            t.start();
-        }
+        Session s = lease.finish();
+        if (s != null) closeAsync(s);
         release();
     }
 
-    private void unlink() {
-        IVdService s = service;
-        IBinder.DeathRecipient d = death;
-        death = null;
-        if (s != null && d != null) {
+    /** 收尾这次会话（另起线程，不堵调用方）：先解掉死亡监听，再带会话号收尾。 */
+    private static void closeAsync(Session s) {
+        unlink(s.service, s.death);
+        Thread t = new Thread(() -> {
             try {
-                s.asBinder().unlinkToDeath(d, 0);
-            } catch (RuntimeException ignored) {
+                s.service.closeSession(s.id);
+            } catch (RemoteException | RuntimeException e) {
+                AdbLog.i(TAG, "收尾时助手已不在：" + e.getClass().getSimpleName());
             }
+        }, "镜投-助手收尾");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void unlink(IVdService s, IBinder.DeathRecipient d) {
+        try {
+            s.asBinder().unlinkToDeath(d, 0);
+        } catch (RuntimeException ignored) {
         }
     }
 

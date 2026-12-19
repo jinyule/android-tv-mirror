@@ -1,0 +1,42 @@
+package com.local.mirror.sender.vd.builtin;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** 集成检视 A6：解除配对先封住配对结果，再收回、停助手，最后清钥匙和记录。 */
+public class VdBuiltinUnpairTest {
+    private final List<String> order = new ArrayList<>();
+
+    private VdBuiltinEngine.UnpairSteps steps(boolean revokeThrows) {
+        return new VdBuiltinEngine.UnpairSteps() {
+            @Override public void seal() { order.add("seal"); }
+
+            @Override
+            public boolean revoke() {
+                order.add("revoke");
+                if (revokeThrows) throw new IllegalStateException("助手出错");
+                return false;
+            }
+
+            @Override public void stop() { order.add("stop"); }
+            @Override public void forget() { order.add("forget"); }
+        };
+    }
+
+    @Test
+    public void sealsFirstAndForgetsLast() {
+        VdBuiltinEngine.unpairSteps(steps(false));
+        assertEquals(List.of("seal", "revoke", "stop", "forget"), order);
+    }
+
+    @Test
+    public void revokeFailureStillStopsAndForgets() {
+        assertTrue(VdBuiltinEngine.unpairSteps(steps(true)));
+        assertEquals(List.of("seal", "revoke", "stop", "forget"), order);
+    }
+}

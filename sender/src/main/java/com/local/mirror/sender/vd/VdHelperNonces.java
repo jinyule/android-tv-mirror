@@ -95,6 +95,22 @@ public final class VdHelperNonces {
         return same(nonce, s.resume) | same(nonce, launch);
     }
 
+    /** 口令是哪一种（集成检视 A4：启动口令和 resume 口令分开认）；都不对返回 null。 */
+    public synchronized Boolean isResume(String nonce) {
+        if (nonce == null) return null;
+        Slots s = store.load();
+        if (same(nonce, s.resume)) return Boolean.TRUE;
+        long age = clock.getAsLong() - s.launchAt;
+        String launch = age >= 0 && age <= LAUNCH_TTL_MS ? s.launch : null;
+        return same(nonce, launch) ? Boolean.FALSE : null;
+    }
+
+    /** 换发出去的 resume 口令没送到（连接器不收这次交接）：作废它，免得下次白等宽限。只在它仍是当前那枚时动。 */
+    public synchronized void revokeResume(String next) {
+        Slots s = store.load();
+        if (next != null && same(next, s.resume)) store.save(new Slots(null, s.launch, s.launchAt));
+    }
+
     /** 口令对就用掉它（几枚一起作废）并返回换发的新 resume 口令，不对返回 null。 */
     public synchronized String accept(String nonce) {
         if (!matches(nonce)) return null;

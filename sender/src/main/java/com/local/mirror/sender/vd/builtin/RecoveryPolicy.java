@@ -99,13 +99,29 @@ public final class RecoveryPolicy {
     // ---- 选路输入：这台手机有没有无线调试（P12）、ROM 名单 ----
 
     /**
-     * 照 Mika {@code WirelessDebuggingAvailability} 的思路：原版安卓 11 起开机时总会把 {@code adb_wifi_enabled} 写成 0 或 1，
-     * 一直读不到说明系统没带无线调试；华为 / 荣耀保留这个键却删掉了入口和网络确认框，关着时也按没有算，开着就照常当有。
+     * 这台手机有没有无线调试（P12；集成检视 M1）。照 Mika {@code WirelessDebuggingAvailability}：两条同时成立才算没有——
+     * 解析不到无线调试设置页，并且 {@code adb_wifi_enabled} 这个键不存在。
+     * <ul>
+     * <li>键的值是 0 只说明此刻关着（原版安卓开机、断开 Wi‑Fi 时都会写 0），不算没有，走「要打开无线调试」；</li>
+     * <li>读的时候抛异常（targetSdk 高时读隐藏键可能被拒）记为「不知道」，也不算没有；</li>
+     * <li>不再按厂商（华为 / 荣耀）判断：有没有看设置页解析不解析得到。</li>
+     * </ul>
+     *
+     * @param adbWifiEnabled 读到的值；键不存在时为 null
+     * @param readFailed 读取抛了异常（这时 {@code adbWifiEnabled} 不作数）
+     * @param canResolveWdPage 解析得到无线调试设置页（{@code Settings$WirelessDebuggingActivity}，或开发者选项里那一项）
      */
+    public static boolean noWirelessDebugging(String adbWifiEnabled, boolean readFailed, boolean canResolveWdPage) {
+        return !canResolveWdPage && !readFailed && adbWifiEnabled == null;
+    }
+
+    /**
+     * 过渡：引擎改调 {@link #noWirelessDebugging(String, boolean, boolean)} 之前（ENG-A 在 VdBuiltinEngine.build 里加
+     * try/catch 并传入能不能解析到设置页）。不知道设置页在不在，按「在」算，所以总是 false（宁可让用户去打开，也不把单独投整个置灰）。
+     */
+    @Deprecated
     public static boolean noWirelessDebugging(String adbWifiEnabled, String manufacturer) {
-        boolean vendorRemovesIt = manufacturer != null
-                && (manufacturer.equalsIgnoreCase("HUAWEI") || manufacturer.equalsIgnoreCase("HONOR"));
-        return adbWifiEnabled == null || (!adbWifiEnabled.trim().equals("1") && vendorRemovesIt);
+        return noWirelessDebugging(adbWifiEnabled, false, true);
     }
 
     /** POC 结论写死的「内置助手不可用」名单（§12.10.14 R1 兜底）。POC-2 出结论前为空。 */

@@ -96,21 +96,33 @@ public final class AdbTls {
         return wrap(plain, target, true);
     }
 
-    /** 在已有连接上做 TLS 握手；client = false 只给测试里的假服务端用。 */
+    /**
+     * 在已有连接上做 TLS 握手；client = false 只给测试里的假服务端用。集成检视 a5：从拿到原始 socket 到 TLS socket 接手，
+     * 任何一步失败（建 TLS context、createSocket、握手）都关掉连接，抛出第一个异常。
+     */
     public SSLSocket wrap(Socket plain, InetSocketAddress target, boolean client) throws IOException {
-        if (target.getAddress() == null) throw new IllegalArgumentException("ADB address must be resolved");
-        String host = target.getAddress().getHostAddress();
-        SSLSocket s = (SSLSocket) context().getSocketFactory().createSocket(plain, host, target.getPort(), true);
+        SSLSocket s = null;
         try {
+            if (target.getAddress() == null) throw new IllegalArgumentException("ADB address must be resolved");
+            String host = target.getAddress().getHostAddress();
+            s = (SSLSocket) context().getSocketFactory().createSocket(plain, host, target.getPort(), true);
             s.setEnabledProtocols(new String[] {"TLSv1.3"});
             s.setUseClientMode(client);
             if (!client) s.setNeedClientAuth(true);
             s.startHandshake();
+            return s;
         } catch (IOException | RuntimeException e) {
-            s.close();
+            closeQuietly(s != null ? s : plain, e);
             throw e;
         }
-        return s;
+    }
+
+    private static void closeQuietly(Socket socket, Throwable first) {
+        try {
+            socket.close();
+        } catch (IOException | RuntimeException c) {
+            first.addSuppressed(c);
+        }
     }
 
     public byte[] exportKeyingMaterial(SSLSocket socket, String label, int length) throws SSLException {

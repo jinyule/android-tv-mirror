@@ -170,6 +170,8 @@ public final class VdBuiltinSnapshot {
         OK,
         /** 连不上 / 被拒。 */
         FAILED,
+        /** 这次没去连（窗口不够、握手退避中），不算失败，不节流（集成检视 a2）。 */
+        DEFERRED,
     }
 
     // ===== 字段 =====

@@ -30,16 +30,36 @@ public final class AdbConnectionException extends IOException {
         /** 设备不认这把钥匙（没配对、被撤销或授权过期），要重新配对。 */
         UNAUTHORIZED,
         PROTOCOL,
+        /**
+         * 还没开始握手就被调用方的闸门拦下（退避中、窗口不够、凭据被撤销；集成检视 A2、A3）。不是这个端口的问题，
+         * 不再试别的候选。
+         */
+        ABORTED,
     }
 
     public final Reason reason;
+    /**
+     * UNAUTHORIZED 时：对方在 TLS 里明确拒绝了我们的证书（收到 TLS 告警），而不是含糊地断开。明确拒绝时不再探测别的候选
+     * （集成检视 A2）。
+     */
+    public final boolean definite;
 
     public AdbConnectionException(Reason reason, String message) {
         this(reason, message, null);
     }
 
     public AdbConnectionException(Reason reason, String message, Throwable cause) {
+        this(reason, message, cause, false);
+    }
+
+    public AdbConnectionException(Reason reason, String message, Throwable cause, boolean definite) {
         super(message, cause);
         this.reason = reason;
+        this.definite = definite;
+    }
+
+    /** 这一次失败是不是一次实际开始了的握手失败（要记进退避）。 */
+    public boolean handshakeFailure() {
+        return reason == Reason.TLS_FAILED || reason == Reason.PROTOCOL || reason == Reason.UNAUTHORIZED;
     }
 }

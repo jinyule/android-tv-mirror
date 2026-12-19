@@ -134,4 +134,42 @@ public class ShellOpsTest {
         assertFalse(ops.setWirelessDebugging(true));
         assertFalse(ops.setWirelessDebugging(false));
     }
+
+    // ---- 集成检视 A10：真进程（宿主机的 sh / sleep） ----
+
+    @Test
+    public void hungProcessIsKilledAtDeadline() throws Exception {
+        long t0 = System.nanoTime();
+        ShellOps.Result r = ShellOps.run(Arrays.asList("sleep", "5"), 200);
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        assertTrue(r.timedOut());
+        assertFalse(ShellOps.succeeded(r));
+        assertTrue("用了 " + ms + " ms", ms < 2_000);
+    }
+
+    @Test
+    public void grandchildHoldingPipeDoesNotBlock() throws Exception {
+        long t0 = System.nanoTime();
+        ShellOps.Result r = ShellOps.run(Arrays.asList("sh", "-c", "(sleep 3 &); echo hi"), 5_000);
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        assertEquals(0, r.exit);
+        assertTrue(r.out.startsWith("hi"));
+        assertTrue("用了 " + ms + " ms", ms < 2_000);
+    }
+
+    @Test
+    public void outputIsCappedButFullyDrained() throws Exception {
+        ShellOps.Result r = ShellOps.run(Arrays.asList("sh", "-c", "head -c 200000 /dev/zero | tr '\\0' a"), 5_000);
+        assertEquals(0, r.exit);
+        assertEquals(ShellOps.OUTPUT_CAP, r.out.length());
+    }
+
+    @Test
+    public void timeoutResultIsFailureForEveryAction() throws Exception {
+        Fake f = new Fake().reply(ShellOps.Result.TIMED_OUT, "").reply(ShellOps.Result.TIMED_OUT, "not in");
+        ShellOps ops = new ShellOps(f, PKG);
+        assertFalse(ops.setSecureSettingsGrant(true));
+        // 移出白名单的「not in」容错不能吞掉超时
+        assertFalse(ops.setIdleWhitelist(false));
+    }
 }

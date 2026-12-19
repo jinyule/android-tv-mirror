@@ -45,6 +45,7 @@ public final class AndroidAdb {
     private static final String WRAP_ALIAS = "jingtou_adb_key_wrap";
     private static final String PREFS = "adb_builtin";
     private static final String KEY_PAIRED = "paired";
+    private static final String KEY_PAIRED_SESSION = "paired_session";
     private static final String KEY_PORT = "port";
     /** 安卓原版 adbd 把无线调试的连接端口写在这个系统属性里。 */
     private static final String TLS_PORT_PROPERTY = "service.adb.tls.port";
@@ -102,11 +103,25 @@ public final class AndroidAdb {
     /** 删除钥匙、已配对标记和端口缓存（「忘记配对」用）；设备那边的授权记录要由用户在系统设置里撤销。 */
     public static void forget(Context context) {
         identities(context).forget();
-        prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PORT).apply();
+        prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PAIRED_SESSION).remove(KEY_PORT).apply();
     }
 
     public static boolean paired(Context context) {
         return prefs(context).getBoolean(KEY_PAIRED, false);
+    }
+
+    /**
+     * 配对成功：已配对标记和「是哪次配对会话写的」一起同步写（集成检视 a4：会话推进前被杀，恢复时凭会话号认这次成功）。
+     */
+    public static void setPairedFor(Context context, int sessionId) {
+        if (!prefs(context).edit().putBoolean(KEY_PAIRED, true).putInt(KEY_PAIRED_SESSION, sessionId).commit()) {
+            AdbLog.w(TAG, "已配对标记没写进去");
+        }
+    }
+
+    /** 写已配对标记的那次配对会话；没有为 -1。 */
+    public static int pairedSession(Context context) {
+        return prefs(context).getInt(KEY_PAIRED_SESSION, -1);
     }
 
     /** 同步写（commit）：配对成功后进程随时可能被冻住或杀掉，apply 可能还没落盘（检视 REVIEW-p1-base-poc M9）。 */
@@ -143,16 +158,45 @@ public final class AndroidAdb {
         }
     }
 
-    /** 一步到位：按 AdbConnectPort 找端口并连上本机 adbd（阻塞，别在主线程）。 */
-    public static AdbConnection connect(Context context, AdbServiceFinder finder, Supplier<Integer> manualPort, int timeoutMs)
-            throws AdbConnectionException, AdbKeyUnreadableException, InterruptedException {
+    /**
+     * 连接过程中每个候选的把关（集成检视 A2、A3）：TCP 连上后、握手前问一次（拦下就抛
+     * {@link AdbConnectionException.Reason#ABORTED}）；每次失败马上回报，由调用方按类别记账。
+     */
+    public interface ConnectGuard {
+        void beforeHandshake(int port, AdbConnectPort.Source source) throws AdbConnectionException;
+
+        void onFailure(int port, AdbConnectPort.Source source, AdbConnectionException e);
+    }
+
+    /** 连上的结果：连接本身 + 端口 + 端口从哪来的（集成检视 A1 判断要不要另行确认对端）。 */
+    public static final class Connected {
+        public final AdbConnection connection;
+        public final int port;
+        public final AdbConnectPort.Source source;
+
+        Connected(AdbConnection connection, int port, AdbConnectPort.Source source) {
+            this.connection = connection;
+            this.port = port;
+            this.source = source;
+        }
+    }
+
+    /** 一步到位：按 AdbConnectPort 找端口并连上本机 adbd（阻塞，别在主线程）。guard 可为 null。 */
+    public static Connected connect(Context context, AdbServiceFinder finder, Supplier<Integer> manualPort, int timeoutMs,
+            ConnectGuard guard) throws AdbConnectionException, AdbKeyUnreadableException, InterruptedException {
         AdbTls tls = tls(identity(context));
         AdbConnectPort port = new AdbConnectPort(AndroidAdb::tlsPortProperty, finder, portCache(context),
                 manualPort != null ? manualPort : () -> null);
-        return port.connect((host, p) -> {
-            AdbConnection c = AdbConnection.open(host, p, tls, timeoutMs);
-            AdbLog.i(TAG, "已连上本机 adbd，端口 " + p);
-            return c;
+        return port.connect((host, p, source) -> {
+            try {
+                AdbConnection c = AdbConnection.open(host, p, tls, timeoutMs,
+                        guard == null ? null : () -> guard.beforeHandshake(p, source));
+                AdbLog.i(TAG, "已连上本机 adbd，端口 " + p + "（" + source + "）");
+                return new Connected(c, p, source);
+            } catch (AdbConnectionException e) {
+                if (guard != null && e.reason != AdbConnectionException.Reason.ABORTED) guard.onFailure(p, source, e);
+                throw e;
+            }
         });
     }
 

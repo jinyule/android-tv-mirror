@@ -286,8 +286,28 @@ public final class AdbConnection implements Closeable {
         }
     }
 
+    /**
+     * TCP 连上以后、开始握手之前调一次（集成检视 A2、A3）：调用方在这里复核退避和剩余时间，不行就抛
+     * {@link AdbConnectionException.Reason#ABORTED}，这次不握手。
+     */
+    public interface HandshakeHook {
+        void beforeHandshake() throws AdbConnectionException;
+    }
+
+    /** 对端（adbd）的 TLS 证书 SHA-256（小写十六进制）；拿不到时 null。集成检视 A1 用它固定对端。 */
+    public String peerCertSha256() {
+        return peerCert;
+    }
+
+    private volatile String peerCert;
+
     /** 连上本机 host:port 的 adbd（无线调试端口，走 TLS）。校验结果同时就是实际连接地址，不再解析原 host。 */
     public static AdbConnection open(String host, int port, AdbTls tls, int timeoutMs) throws AdbConnectionException {
+        return open(host, port, tls, timeoutMs, null);
+    }
+
+    public static AdbConnection open(String host, int port, AdbTls tls, int timeoutMs, HandshakeHook hook)
+            throws AdbConnectionException {
         InetSocketAddress target = AdbHosts.ownSocketAddress(host, port);
         if (target == null) {
             throw new AdbConnectionException(AdbConnectionException.Reason.NOT_LOCAL,
@@ -301,6 +321,14 @@ public final class AdbConnection implements Closeable {
         } catch (IOException e) {
             closeQuietly(plain);
             throw new AdbConnectionException(AdbConnectionException.Reason.CONNECT_FAILED, "cannot connect to " + host + ":" + port, e);
+        }
+        if (hook != null) {
+            try {
+                hook.beforeHandshake();
+            } catch (AdbConnectionException | RuntimeException e) {
+                closeQuietly(plain);
+                throw e;
+            }
         }
         try {
             return handshake(plain, target, tls, timeoutMs);
@@ -359,8 +387,9 @@ public final class AdbConnection implements Closeable {
         try {
             cnxn = AdbMessage.read(in);
         } catch (SSLException e) {
+            // 收到 TLS 告警：对方明确拒绝了这张证书
             throw new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED,
-                    "TLS rejected our certificate (key not paired, or another service took the handshake)", e);
+                    "TLS rejected our certificate (key not paired, or another service took the handshake)", e, true);
         } catch (SocketTimeoutException e) {
             throw new AdbConnectionException(AdbConnectionException.Reason.PROTOCOL, "no CNXN from device", e);
         } catch (IOException e) {
@@ -372,7 +401,22 @@ public final class AdbConnection implements Closeable {
         if (cnxn.command != AdbMessage.CNXN) {
             throw new AdbConnectionException(AdbConnectionException.Reason.PROTOCOL, "expected CNXN, got " + cnxn);
         }
-        return finish(ssl, in, ssl.getOutputStream(), cnxn, timeoutMs);
+        AdbConnection c = finish(ssl, in, ssl.getOutputStream(), cnxn, timeoutMs);
+        c.peerCert = peerFingerprint(ssl);
+        return c;
+    }
+
+    static String peerFingerprint(SSLSocket ssl) {
+        try {
+            java.security.cert.Certificate[] chain = ssl.getSession().getPeerCertificates();
+            if (chain == null || chain.length == 0) return null;
+            byte[] d = java.security.MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded());
+            StringBuilder sb = new StringBuilder(d.length * 2);
+            for (byte b : d) sb.append(String.format(java.util.Locale.ROOT, "%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static AdbConnection finish(Socket socket, DataInputStream in, OutputStream out, AdbMessage cnxn, int timeoutMs)

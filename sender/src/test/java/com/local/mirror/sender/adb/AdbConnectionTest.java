@@ -21,6 +21,7 @@ package com.local.mirror.sender.adb;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
@@ -130,6 +131,37 @@ public class AdbConnectionTest {
             AdbConnectionException e = assertThrows(AdbConnectionException.class,
                     () -> AdbConnection.open("127.0.0.1", d.port(), tls, 10_000));
             assertEquals(AdbConnectionException.Reason.UNAUTHORIZED, e.reason);
+        }
+    }
+
+    /** 集成检视 A2、A3：TCP 连上后、握手前调用方的闸门可以拦下，这时一个 adb 包都不发。 */
+    @Test
+    public void handshakeHookCanAbortBeforeAnyHandshake() throws Exception {
+        try (TestTls.FakeAdbd d = new TestTls.FakeAdbd(ME)) {
+            int[] asked = {0};
+            AdbConnectionException e = assertThrows(AdbConnectionException.class,
+                    () -> AdbConnection.open("127.0.0.1", d.port(), tls, 10_000, () -> {
+                        asked[0]++;
+                        throw new AdbConnectionException(AdbConnectionException.Reason.ABORTED, "backoff");
+                    }));
+            assertEquals(AdbConnectionException.Reason.ABORTED, e.reason);
+            assertEquals(1, asked[0]);
+            Thread.sleep(100);
+            assertTrue(d.received.isEmpty());
+        }
+    }
+
+    /** 集成检视 A1：连上后能拿到对端证书指纹，同一个 adbd 两次一样。 */
+    @Test
+    public void peerCertificateFingerprintIsStable() throws Exception {
+        try (TestTls.FakeAdbd d = new TestTls.FakeAdbd(ME)) {
+            String a;
+            try (AdbConnection c = AdbConnection.open("127.0.0.1", d.port(), tls, 10_000, () -> { })) {
+                a = c.peerCertSha256();
+            }
+            assertNotNull(a);
+            assertEquals(64, a.length());
+            d.awaitSessionEnd();
         }
     }
 
@@ -265,23 +297,27 @@ public class AdbConnectionTest {
         MemCache cache = new MemCache();
         cache.port = 1002;
         List<Integer> tried = new ArrayList<>();
-        AdbConnectPort cp = new AdbConnectPort(() -> 1001, finder(1003, 1001, 1004), cache, () -> 1005, 10, 0);
-        String r = cp.connect((host, port) -> {
+        List<AdbConnectPort.Source> sources = new ArrayList<>();
+        AdbConnectPort cp = new AdbConnectPort(() -> 1001, finder(1003, 1001, 1004), cache, () -> 1005, 10);
+        String r = cp.connect((host, port, source) -> {
             assertEquals(AdbConnectPort.LOCALHOST, host);
             tried.add(port);
+            sources.add(source);
             if (port == 1005) return "ok";
             throw new AdbConnectionException(AdbConnectionException.Reason.CONNECT_FAILED, "no");
         });
         assertEquals("ok", r);
         assertEquals(Arrays.asList(1001, 1002, 1003, 1004, 1005), tried);
+        assertEquals(Arrays.asList(AdbConnectPort.Source.PROPERTY, AdbConnectPort.Source.CACHE, AdbConnectPort.Source.MDNS,
+                AdbConnectPort.Source.MDNS, AdbConnectPort.Source.MANUAL), sources);
         assertEquals(Integer.valueOf(1005), cache.port);
     }
 
     @Test
     public void connectPortDoesNotRetryUnauthorizedOnSamePortButReportsIt() throws Exception {
         List<Integer> tried = new ArrayList<>();
-        AdbConnectPort cp = new AdbConnectPort(() -> null, finder(2001, 2002), new MemCache(), () -> null, 10, 0);
-        AdbConnectionException e = assertThrows(AdbConnectionException.class, () -> cp.connect((host, port) -> {
+        AdbConnectPort cp = new AdbConnectPort(() -> null, finder(2001, 2002), new MemCache(), () -> null, 10);
+        AdbConnectionException e = assertThrows(AdbConnectionException.class, () -> cp.connect((host, port, src) -> {
             tried.add(port);
             if (port == 2001) throw new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED, "rejected");
             throw new AdbConnectionException(AdbConnectionException.Reason.CONNECT_FAILED, "closed");
@@ -290,23 +326,58 @@ public class AdbConnectionTest {
         assertEquals(Arrays.asList(2001, 2002), tried);
     }
 
+    /** 集成检视 A2：同一端口 TLS 失败不再立刻重握，接着试下一个候选（是否握手由调用方的闸门定）。 */
     @Test
-    public void connectPortSecondTlsAttemptCanSucceed() throws Exception {
-        int[] calls = {0};
-        AdbConnectPort cp = new AdbConnectPort(() -> 3001, finder(), new MemCache(), () -> null, 10, 0);
-        String r = cp.connect((host, port) -> {
-            if (calls[0]++ == 0) throw new AdbConnectionException(AdbConnectionException.Reason.TLS_FAILED, "other service");
+    public void connectPortDoesNotRetryTlsFailureOnSamePort() throws Exception {
+        List<Integer> tried = new ArrayList<>();
+        AdbConnectPort cp = new AdbConnectPort(() -> 3001, finder(3002), new MemCache(), () -> null, 10);
+        String r = cp.connect((host, port, src) -> {
+            tried.add(port);
+            if (port == 3001) throw new AdbConnectionException(AdbConnectionException.Reason.TLS_FAILED, "other service");
             return "ok";
         });
         assertEquals("ok", r);
-        assertEquals(2, calls[0]);
+        assertEquals(Arrays.asList(3001, 3002), tried);
+    }
+
+    /** 集成检视 A2：对方明确拒绝证书时不再探测别的候选；闸门拦下也立刻停。 */
+    @Test
+    public void connectPortStopsOnDefiniteRejectionOrAbort() throws Exception {
+        List<Integer> tried = new ArrayList<>();
+        AdbConnectPort cp = new AdbConnectPort(() -> 5001, finder(5002), new MemCache(), () -> 5003, 10);
+        AdbConnectionException e = assertThrows(AdbConnectionException.class, () -> cp.connect((h, port, src) -> {
+            tried.add(port);
+            throw new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED, "alert", null, true);
+        }));
+        assertEquals(AdbConnectionException.Reason.UNAUTHORIZED, e.reason);
+        assertTrue(e.definite);
+        assertEquals(Collections.singletonList(5001), tried);
+
+        tried.clear();
+        AdbConnectionException a = assertThrows(AdbConnectionException.class, () -> cp.connect((h, port, src) -> {
+            tried.add(port);
+            if (port == 5001) throw new AdbConnectionException(AdbConnectionException.Reason.CONNECT_FAILED, "refused");
+            throw new AdbConnectionException(AdbConnectionException.Reason.ABORTED, "backoff");
+        }));
+        assertEquals(AdbConnectionException.Reason.ABORTED, a.reason);
+        assertEquals(Arrays.asList(5001, 5002), tried);
+    }
+
+    @Test
+    public void handshakeFailureCategories() {
+        assertTrue(new AdbConnectionException(AdbConnectionException.Reason.TLS_FAILED, "").handshakeFailure());
+        assertTrue(new AdbConnectionException(AdbConnectionException.Reason.PROTOCOL, "").handshakeFailure());
+        assertTrue(new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED, "").handshakeFailure());
+        assertFalse(new AdbConnectionException(AdbConnectionException.Reason.CONNECT_FAILED, "").handshakeFailure());
+        assertFalse(new AdbConnectionException(AdbConnectionException.Reason.ABORTED, "").handshakeFailure());
+        assertFalse(new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED, "").definite);
     }
 
     @Test
     public void connectPortNotLocalStopsImmediatelyAndNothingFoundIsConnectFailed() throws Exception {
-        AdbConnectPort cp = new AdbConnectPort(() -> 4001, finder(4002), new MemCache(), () -> null, 10, 0);
+        AdbConnectPort cp = new AdbConnectPort(() -> 4001, finder(4002), new MemCache(), () -> null, 10);
         List<Integer> tried = new ArrayList<>();
-        AdbConnectionException e = assertThrows(AdbConnectionException.class, () -> cp.connect((h, p) -> {
+        AdbConnectionException e = assertThrows(AdbConnectionException.class, () -> cp.connect((h, p, src) -> {
             tried.add(p);
             throw new AdbConnectionException(AdbConnectionException.Reason.NOT_LOCAL, "x");
         }));
@@ -315,8 +386,8 @@ public class AdbConnectionTest {
 
         AdbConnectPort none = new AdbConnectPort(() -> null, (t, ms) -> {
             throw new IllegalStateException("mdns unavailable");
-        }, new MemCache(), () -> 0, 10, 0);
-        AdbConnectionException e2 = assertThrows(AdbConnectionException.class, () -> none.connect((h, p) -> "never"));
+        }, new MemCache(), () -> 0, 10);
+        AdbConnectionException e2 = assertThrows(AdbConnectionException.class, () -> none.connect((h, p, src) -> "never"));
         assertEquals(AdbConnectionException.Reason.CONNECT_FAILED, e2.reason);
     }
 

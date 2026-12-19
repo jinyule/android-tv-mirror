@@ -173,6 +173,19 @@ public class HelperRoundTest {
         assertEquals(FailCause.NO_HANDOFF, x.mainCause());
     }
 
+    /** 集成检视 a3：两次「起来又停了」没过半，即使它是最近一次，也不当主因。 */
+    @Test
+    public void stoppedAgainNeedsMajorityEvenWhenLatest() {
+        assertEquals(FailCause.CONNECT_FAILED, roundOf(FailCause.CONNECT_FAILED, FailCause.NO_HANDOFF,
+                FailCause.STOPPED_AGAIN, FailCause.CONNECT_FAILED, FailCause.STOPPED_AGAIN));
+        // 并列：其余原因里取最近出现的
+        assertEquals(FailCause.OTHER, roundOf(FailCause.STOPPED_AGAIN, FailCause.CONNECT_FAILED,
+                FailCause.NO_HANDOFF, FailCause.STOPPED_AGAIN, FailCause.OTHER));
+        // 过半才是它
+        assertEquals(FailCause.STOPPED_AGAIN, roundOf(FailCause.STOPPED_AGAIN, FailCause.CONNECT_FAILED,
+                FailCause.STOPPED_AGAIN, FailCause.NO_HANDOFF, FailCause.STOPPED_AGAIN));
+    }
+
     private static FailCause roundOf(FailCause... seq) {
         HelperRound x = new HelperRound();
         int g = x.begin(false);

@@ -47,7 +47,11 @@ public final class VdHelperHub {
 
     /** 交接结果的去处（正式是连接器；单测换成假的）。 */
     interface Sink {
-        void onHandoff(IVdService service, int pid, int uid);
+        /**
+         * 核对通过的一次交接。resumed：用的是 resume 口令（镜投重启后助手主动来）还是启动口令。返回 false = 不收
+         * （集成检视 A6：用户停了、这一代已作废、已有助手），hub 回拒绝，助手退出。
+         */
+        boolean onHandoff(IVdService service, int pid, int uid, boolean resumed);
     }
 
     /** 调对方 Binder 拿身份（单测可替换）。 */
@@ -118,6 +122,7 @@ public final class VdHelperHub {
     public Bundle offer(Bundle extras, int callingUid, int callingPid) {
         IBinder binder = extras == null ? null : extras.getBinder(VdHelperHandoff.KEY_BINDER);
         String nonce = extras == null ? null : extras.getString(VdHelperHandoff.KEY_NONCE);
+        Boolean resumed;
         synchronized (this) {
             VdHelperHandoff.Reject why = VdHelperHandoff.check(callingUid, callingPid,
                     extras == null ? -1 : extras.getInt(VdHelperHandoff.KEY_UID, -1),
@@ -126,7 +131,8 @@ public final class VdHelperHub {
                     appApk, binder != null);
             if (why != null) return reject(callingUid, callingPid, why);
             // 口令不对就不碰对方给的 Binder
-            if (!nonces.matches(nonce)) return reject(callingUid, callingPid, VdHelperHandoff.Reject.BAD_NONCE);
+            resumed = nonces.isResume(nonce);
+            if (resumed == null) return reject(callingUid, callingPid, VdHelperHandoff.Reject.BAD_NONCE);
         }
         IVdService service = IVdService.Stub.asInterface(binder);
         int[] id = probe.identity(service);
@@ -139,13 +145,57 @@ public final class VdHelperHub {
             next = nonces.accept(nonce);
         }
         if (next == null) return reject(callingUid, callingPid, VdHelperHandoff.Reject.BAD_NONCE);
+        // 集成检视 A6：连接器还要这一代才回成功（先问连接器，再回复）
+        if (!sink().onHandoff(service, callingPid, callingUid, resumed)) {
+            synchronized (this) {
+                nonces.revokeResume(next);
+            }
+            return reject(callingUid, callingPid, VdHelperHandoff.Reject.NOT_WANTED);
+        }
         Bundle reply = new Bundle();
         reply.putBoolean(VdHelperHandoff.KEY_ACCEPTED, true);
         reply.putString(VdHelperHandoff.KEY_NEXT, next);
         reply.putBinder(VdHelperHandoff.KEY_TOKEN, token);
-        AdbLog.i(TAG, "收下助手：pid " + callingPid + " uid " + callingUid);
-        sink().onHandoff(service, callingPid, callingUid);
+        AdbLog.i(TAG, "收下助手：pid " + callingPid + " uid " + callingUid + (resumed ? "（重新交接）" : ""));
         return reply;
+    }
+
+    // ---- 集成检视 A1：对端确认 ----
+
+    /** 确认口令的有效期。 */
+    static final long CHALLENGE_TTL_MS = 15_000;
+    private final java.util.Map<String, Long> challenges = new java.util.HashMap<>();
+    private final java.util.Set<String> answered = new java.util.HashSet<>();
+
+    /** 发一枚确认口令（16 字节随机数的十六进制）。 */
+    public synchronized String issueChallenge() {
+        long now = SystemClock.elapsedRealtime();
+        challenges.values().removeIf(at -> now - at > CHALLENGE_TTL_MS || now < at);
+        byte[] b = new byte[16];
+        new java.security.SecureRandom().nextBytes(b);
+        String t = VdHelperHandoff.hex(b);
+        challenges.put(t, now);
+        return t;
+    }
+
+    /** provider 的 verify：只认 shell 身份（uid 2000）、口令在有效期内且只用一次。 */
+    public Bundle verify(String token, int callingUid) {
+        boolean ok;
+        synchronized (this) {
+            Long at = token == null ? null : challenges.remove(token);
+            long now = SystemClock.elapsedRealtime();
+            ok = at != null && callingUid == VdHelperHandoff.SHELL_UID && now >= at && now - at <= CHALLENGE_TTL_MS;
+            if (ok) answered.add(token);
+        }
+        AdbLog.i(TAG, "对端确认：uid " + callingUid + (ok ? "，通过" : "，不通过"));
+        Bundle b = new Bundle();
+        b.putBoolean(VdHelperHandoff.KEY_ACCEPTED, ok);
+        return b;
+    }
+
+    /** 这枚确认口令有没有被 shell 答上（查一次就用掉）。 */
+    public synchronized boolean challengeAnswered(String token) {
+        return token != null && answered.remove(token);
     }
 
     private static Bundle reject(int callingUid, int callingPid, VdHelperHandoff.Reject why) {

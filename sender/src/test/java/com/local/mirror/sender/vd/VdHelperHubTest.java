@@ -44,6 +44,8 @@ public class VdHelperHubTest {
     private final AtomicInteger seq = new AtomicInteger();
     private final VdHelperNonces nonces = new VdHelperNonces(new MemStore(), now::get, () -> "n" + seq.incrementAndGet());
     private final List<Integer> handed = new ArrayList<>();
+    private final List<Boolean> kinds = new ArrayList<>();
+    private volatile boolean wanted = true;
     private int[] identity = {VdShellService.VERSION, SHELL, PID};
     private int probes;
     private Runnable duringProbe;
@@ -57,7 +59,11 @@ public class VdHelperHubTest {
                 assertFalse(Thread.holdsLock(hub));
                 if (duringProbe != null) duringProbe.run();
                 return identity;
-            }, (service, pid, uid) -> handed.add(pid), APK);
+            }, (service, pid, uid, resumed) -> {
+                handed.add(pid);
+                kinds.add(resumed);
+                return wanted;
+            }, APK);
         }
         return hub;
     }
@@ -152,5 +158,59 @@ public class VdHelperHubTest {
         hub().forget();
         assertFalse(hub().mayResume());
         assertEquals("BAD_NONCE", reason(hub().offer(offer(next, SHELL, PID, APK, true), SHELL, PID)));
+    }
+
+    // ---- 集成检视 A4、A6：口令种类、连接器不收 ----
+
+    @Test
+    public void tellsSinkWhetherHandoffIsResumed() {
+        String n = hub().issueLaunchNonce();
+        String next = hub().offer(offer(n, SHELL, PID, APK, true), SHELL, PID).getString(VdHelperHandoff.KEY_NEXT);
+        hub().offer(offer(next, SHELL, PID, APK, true), SHELL, PID);
+        assertEquals(2, kinds.size());
+        assertFalse(kinds.get(0));
+        assertTrue(kinds.get(1));
+    }
+
+    @Test
+    public void sinkRefusalRejectsAndRevokesTheRotatedNonce() {
+        String n = hub().issueLaunchNonce();
+        wanted = false;
+        assertEquals("NOT_WANTED", reason(hub().offer(offer(n, SHELL, PID, APK, true), SHELL, PID)));
+        // 换发的 resume 口令没送到，作废：不会让下次白等宽限
+        assertFalse(hub().mayResume());
+        // 启动口令已用掉
+        wanted = true;
+        assertEquals("BAD_NONCE", reason(hub().offer(offer(n, SHELL, PID, APK, true), SHELL, PID)));
+    }
+
+    // ---- 集成检视 A1：对端确认 ----
+
+    @Test
+    public void challengeOnlyAcceptsShellOnceAndIsReadOnce() {
+        String t = hub().issueChallenge();
+        assertTrue(t.matches("[0-9a-f]{32}"));
+        assertFalse(hub().challengeAnswered(t));
+        // 非 shell 调用不算，且口令随之作废
+        assertFalse(hub().verify(t, 10123).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
+        assertFalse(hub().verify(t, SHELL).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
+        assertFalse(hub().challengeAnswered(t));
+        String u = hub().issueChallenge();
+        assertFalse(hub().verify("bogus", SHELL).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
+        assertTrue(hub().verify(u, SHELL).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
+        assertTrue(hub().challengeAnswered(u));
+        assertFalse(hub().challengeAnswered(u));
+        assertFalse(hub().verify(u, SHELL).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
+    }
+
+    @Test
+    public void verifyCommandOnlyTakesHexTokens() {
+        assertEquals("content call --user 0 --uri content://com.x.vdhelper --method verify --arg 0123456789abcdef",
+                VdHelperHandoff.verifyCommand("com.x", 0, "0123456789abcdef"));
+        try {
+            VdHelperHandoff.verifyCommand("com.x", 0, "abc; rm -rf /");
+            throw new AssertionError("不该放行");
+        } catch (IllegalArgumentException expected) {
+        }
     }
 }

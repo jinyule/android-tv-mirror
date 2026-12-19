@@ -29,7 +29,7 @@ import java.util.List;
 public final class VdShellService extends IVdService.Stub {
     private static final String TAG = "镜投.虚拟屏服务";
     /** 接口版本：IVdService 有不兼容改动时加一。 */
-    public static final int VERSION = 5;
+    public static final int VERSION = 6;
 
     private final Object lock = new Object();
     private final int appUid;
@@ -48,7 +48,9 @@ public final class VdShellService extends IVdService.Stub {
     };
     /** 真机走查 §6.3 第 2 条：镜投主进程死了（覆盖安装、强制停止）→ 马上按 StopPlan 收尾（先暂停再撤策略）。 */
     private IBinder clientBinder;
-    private final IBinder.DeathRecipient clientDeath = this::onClientDied;
+    /** 当前客户端 Binder 上登记的死亡监听（每个会话一个，带着自己的会话号，集成检视 A5）。 */
+    private IBinder.DeathRecipient clientDeath;
+    private final VdSessions sessions = new VdSessions();
     private String lastApp;
     private String activePackage;
     private long launchedAt;
@@ -171,22 +173,54 @@ public final class VdShellService extends IVdService.Stub {
                 if (shizukuServer != null) shizukuServer.unlinkToDeath(shizukuDeath, 0);
                 shizukuServer = server;
             }
-            IBinder client = cb == null ? null : cb.asBinder();
-            if (client != clientBinder) {
-                if (clientBinder != null) clientBinder.unlinkToDeath(clientDeath, 0);
-                clientBinder = null;
-                if (client != null) {
-                    try {
-                        client.linkToDeath(clientDeath, 0);
-                        clientBinder = client;
-                    } catch (RemoteException e) {
-                        Log.w(TAG, "镜投主进程在登记回调时已经退出");
-                        main.post(this::onClientGone);
-                    }
-                }
-            }
-            callback = cb;
+            openSessionLocked(cb);
         }
+    }
+
+    /**
+     * 镜投助手：开一次投屏会话（集成检视 A5）。之前的会话（上一次投屏没收尾、或收尾还在路上）先收尾，再登记这次的回调。
+     * 返回会话号，收尾时用 {@link #closeSession(int)} 带回来。
+     */
+    @Override
+    public int openSession(IVdCallback cb) {
+        synchronized (lock) {
+            if (sessions.current() != 0) {
+                Log.i(TAG, "开新会话前先收掉上一次（会话 " + sessions.current() + "）");
+                cleanupLocked();
+            }
+            return openSessionLocked(cb);
+        }
+    }
+
+    /** 持 lock：换成新会话，客户端 Binder 上登记带会话号的死亡监听。 */
+    private int openSessionLocked(IVdCallback cb) {
+        unlinkClientLocked();
+        IBinder client = cb == null ? null : cb.asBinder();
+        int session = sessions.open(client);
+        callback = cb;
+        if (client != null) {
+            IBinder.DeathRecipient d = () -> onClientDied(session, client);
+            try {
+                client.linkToDeath(d, 0);
+                clientBinder = client;
+                clientDeath = d;
+            } catch (RemoteException e) {
+                Log.w(TAG, "镜投主进程在登记回调时已经退出");
+                main.post(() -> onClientGone(session, client));
+            }
+        }
+        return session;
+    }
+
+    private void unlinkClientLocked() {
+        if (clientBinder != null && clientDeath != null) {
+            try {
+                clientBinder.unlinkToDeath(clientDeath, 0);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        clientBinder = null;
+        clientDeath = null;
     }
 
     @Override
@@ -438,14 +472,24 @@ public final class VdShellService extends IVdService.Stub {
         }
     }
 
-    private void onClientDied() {
-        Log.w(TAG, "镜投主进程退出，按 暂停 → 释放虚拟屏 → 撤策略 收尾" + (resident ? "（镜投助手：收尾后留着）" : ""));
-        main.post(this::onClientGone);
+    private void onClientDied(int session, IBinder client) {
+        Log.w(TAG, "镜投主进程退出（会话 " + session + "），按 暂停 → 释放虚拟屏 → 撤策略 收尾"
+                + (resident ? "（镜投助手：收尾后留着）" : ""));
+        main.post(() -> onClientGone(session, client));
     }
 
-    /** 客户端没了：Shizuku 路径收尾退出；镜投助手只收尾、进程留着（设计决策 9）。 */
-    private void onClientGone() {
-        if (resident) endSession();
+    /**
+     * 客户端没了：Shizuku 路径收尾退出；镜投助手只收尾、进程留着（设计决策 9）。只认仍是当前会话的那个客户端
+     * （集成检视 A5：旧客户端迟到的死亡通知、采音兜底清不掉下一次投屏）。
+     */
+    private void onClientGone(int session, IBinder client) {
+        synchronized (lock) {
+            if (!sessions.isCurrentClient(session, client)) {
+                Log.i(TAG, "旧会话 " + session + " 的客户端没了，当前是会话 " + sessions.current() + "，不动");
+                return;
+            }
+        }
+        if (resident) closeSession(session);
         else destroy();
     }
 
@@ -454,9 +498,15 @@ public final class VdShellService extends IVdService.Stub {
             // 真机走查 §6.3 第 2 条 / 复检 r1：主进程被杀时管道先断、死亡通知后到。先可靠地确认主进程死没死
             // （pingBinder，必要时 300 ms 后再探），死了就保留策略（声音进回环后没人读），由死亡回调或 Shizuku 的
             // destroy 按 StopPlan 先暂停再撤；3 秒内都没等到就自己收尾。
+            int session;
+            IBinder client;
+            synchronized (lock) {
+                session = sessions.current();
+                client = clientBinder;
+            }
             PipeBreakCheck.onPipeBroken(this::clientAlive, main::postDelayed, () -> {
                 Log.w(TAG, "采音管道断开且镜投已退出，保留音频策略，等收尾时先暂停再撤销");
-                main.postDelayed(this::onClientGone, 10L * StopPlan.SETTLE_MS);
+                main.postDelayed(() -> onClientGone(session, client), 10L * StopPlan.SETTLE_MS);
             }, () -> stopAudioAfterFailure(generation, err, detail));
             return;
         }
@@ -594,22 +644,32 @@ public final class VdShellService extends IVdService.Stub {
         main.removeCallbacks(watchApp);
     }
 
-    /** 镜投助手：这次投屏收尾，回调清掉，进程留着（常驻）。Shizuku 路径也能调，效果同收尾不退出。 */
+    /** 收当前会话（旧接口，没有会话号）。镜投自己已改用 {@link #closeSession(int)}。 */
     @Override
     public void endSession() {
-        Log.i(TAG, "收到 endSession，收尾后留着");
         synchronized (lock) {
-            cleanupLocked();
-            if (clientBinder != null) {
-                try {
-                    clientBinder.unlinkToDeath(clientDeath, 0);
-                } catch (RuntimeException ignored) {
-                }
-                clientBinder = null;
-            }
-            callback = null;
-            lastApp = null;
+            closeSessionLocked(sessions.current(), "endSession");
         }
+    }
+
+    /** 镜投助手：这次投屏收尾，回调清掉，进程留着（常驻）。会话号不是当前的（旧会话迟到的收尾）不动（集成检视 A5）。 */
+    @Override
+    public void closeSession(int session) {
+        synchronized (lock) {
+            closeSessionLocked(session, "closeSession");
+        }
+    }
+
+    private void closeSessionLocked(int session, String why) {
+        if (!sessions.close(session)) {
+            Log.i(TAG, "收到 " + why + "（会话 " + session + "），当前是会话 " + sessions.current() + "，不动");
+            return;
+        }
+        Log.i(TAG, "收到 " + why + "（会话 " + session + "），收尾后留着");
+        cleanupLocked();
+        unlinkClientLocked();
+        callback = null;
+        lastApp = null;
     }
 
     @Override

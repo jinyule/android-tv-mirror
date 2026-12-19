@@ -474,7 +474,9 @@ public final class AdbPairingCoordinator {
         Map<String, String> m = new HashMap<>();
         for (Map.Entry<String, ?> e : p.getAll().entrySet()) m.put(e.getKey(), String.valueOf(e.getValue()));
         AdbPairingSession saved = AdbPairingSession.fromMap(m);
-        AdbPairingSession next = saved.restore(clock(), false);
+        // 集成检视 a4：中途被杀时，已配对标记是这次会话写的就按配上了接着走
+        AdbPairingSession next = saved.restore(clock(),
+                AdbPairingSession.pairedDuring(saved, AndroidAdb.paired(app), AndroidAdb.pairedSession(app)));
         synchronized (this) {
             session = saved;
             AdbLog.i(TAG, "恢复配对会话：" + saved + (next.equals(saved) ? "" : " → " + next));
@@ -667,7 +669,7 @@ public final class AdbPairingCoordinator {
         String tried = "试过端口 " + r.tried + (r.searchedAgain ? "，含再找" : "");
         if (r.kind == Fallback.Kind.SUCCESS) {
             // 对方已经认下了钥匙：不管这期间有没有点停止，都记为已配对（同步写）
-            AndroidAdb.setPaired(app, true);
+            AndroidAdb.setPairedFor(app, s);
         }
         synchronized (this) {
             AdbLog.i(TAG, "配对结果 " + r.kind + "（端口 " + r.port + (r.reason != null ? "，" + r.reason : "") + "），填码后 "

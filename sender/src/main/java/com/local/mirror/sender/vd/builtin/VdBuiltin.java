@@ -105,17 +105,44 @@ public final class VdBuiltin {
         return sessions;
     }
 
+    /** 配对握手前等退避最多等多久；再长就这次不握手（报连接失败，由配对流程照常处理）。 */
+    static final long PAIR_BACKOFF_WAIT_MS = 5_000;
+
     /**
      * ENG-B：配对的 TLS 握手经这里串行（检视 M6），和启动助手、静默续期不同时握手。body 在调用方线程上跑；
      * 等锁期间线程被中断时抛 InterruptedException。
+     *
+     * <p>集成检视 A2：和启动、续期共用同一个闸门。取得锁之后如果还在握手退避中，最多等 {@link #PAIR_BACKOFF_WAIT_MS}，
+     * 还不行就抛 {@code AdbPairingException(CONNECT_FAILED)}；body 抛 TLS 失败、协议错误时记进共享退避，码填错
+     * （WRONG_CODE）、端口连不上不记。配对是用户在前台（或填码广播里）发起的，不按窗口拦。
      */
     public static <T> T withAdbdHandshake(Callable<T> body) throws Exception {
         VdBuiltinLocks.HANDSHAKE.lockInterruptibly();
         try {
-            return body.call();
+            long left = VdBuiltinLocks.GATE.backoffLeft(android.os.SystemClock.elapsedRealtime());
+            if (left > PAIR_BACKOFF_WAIT_MS) {
+                throw new com.local.mirror.sender.adb.AdbPairingException(
+                        com.local.mirror.sender.adb.AdbPairingException.Reason.CONNECT_FAILED,
+                        "握手退避中（还要 " + left + " ms），这次不握手");
+            }
+            if (left > 0) Thread.sleep(left);
+            try {
+                return body.call();
+            } catch (com.local.mirror.sender.adb.AdbPairingException e) {
+                if (pairingHandshakeFailure(e.reason)) {
+                    VdBuiltinLocks.GATE.onHandshakeFailed(android.os.SystemClock.elapsedRealtime());
+                }
+                throw e;
+            }
         } finally {
             VdBuiltinLocks.HANDSHAKE.unlock();
         }
+    }
+
+    /** 配对失败里哪些算一次握手失败（要记进共享退避）。 */
+    static boolean pairingHandshakeFailure(com.local.mirror.sender.adb.AdbPairingException.Reason r) {
+        return r == com.local.mirror.sender.adb.AdbPairingException.Reason.TLS_FAILED
+                || r == com.local.mirror.sender.adb.AdbPairingException.Reason.PROTOCOL;
     }
 
     /**
@@ -124,14 +151,24 @@ public final class VdBuiltin {
      * 就记一个待办，等用户回到镜投（首次设置页 onResume 调 {@code prepare(SETUP)}）时再起，那是正常路径。
      * 立即返回；结果看快照。
      */
-    public static void prepareWithin(Context context, long untilElapsedRealtime) {
+    public static Window prepareWithin(Context context, long untilElapsedRealtime) {
         VdBuiltinActions a = get(context);
-        if (a instanceof WindowedStart) ((WindowedStart) a).prepareWithin(untilElapsedRealtime);
+        if (a instanceof WindowedStart) return ((WindowedStart) a).prepareWithin(untilElapsedRealtime);
+        return () -> { };
+    }
+
+    /**
+     * 一次唤醒给的窗口（集成检视 A3）：绝对截止时间到了自动失效；调用方的广播 / 任务提前结束时调 {@link #close()} 撤销，
+     * 排着的等待和后续候选不再开始。不调也行（到点自动失效）。
+     */
+    public interface Window extends AutoCloseable {
+        @Override
+        void close();
     }
 
     /** 引擎实现：在给定窗口内启动。 */
     interface WindowedStart {
-        void prepareWithin(long untilElapsedRealtime);
+        Window prepareWithin(long untilElapsedRealtime);
     }
 
     /** ENG-B：配对会话子状态变了（任何线程）。 */
