@@ -126,13 +126,12 @@ final class PhonePanels {
         private final LinearLayout[] resolutions;
         private final LinearLayout[] fills;
         private final LinearLayout crop;
-        private final LinearLayout capsule;
         private int lastResolution;
         private String lastFit;
         private Boolean lastCrop;
 
         Picture(PhoneUi ui, IntConsumer onResolution, Consumer<String> onFit, Runnable onCrop,
-                Runnable onCapsule, Runnable onDone) {
+                Runnable onDone) {
             this.ui = ui;
             view = ui.vbox();
             description = ui.text("", PhoneType.SHEET_DESC, ui.c.text2);
@@ -170,13 +169,10 @@ final class PhonePanels {
                 }
             });
             view.addView(crop, ui.topMargin(PhoneUi.fillW(), 14));
-            capsule = toggleRow(Copy.P_SETTINGS_CAPSULE, Copy.P_SETTINGS_CAPSULE_SUB, onCapsule);
-            capsule.addView(ui.toggle(false));
-            view.addView(capsule, ui.topMargin(PhoneUi.fillW(), 10));
             view.addView(ui.btn2(Copy.P_SETTINGS_DONE, true, v -> onDone.run()));
         }
 
-        void bind(boolean running, int resolution, String fit, boolean autoCrop, boolean showCapsule) {
+        void bind(boolean running, int resolution, String fit, boolean autoCrop) {
             PhoneUi.updateText(description, running ? Copy.P_SETTINGS_DESC_LIVE : Copy.P_SETTINGS_DESC_IDLE);
             if (lastResolution != resolution) {
                 lastResolution = resolution;
@@ -193,7 +189,6 @@ final class PhonePanels {
                 crop.addView(ui.toggle(autoCrop));
                 crop.setSelected(autoCrop);
             }
-            capsule.setVisibility(showCapsule ? View.VISIBLE : View.GONE);
         }
 
         private void addHeading(String title) {

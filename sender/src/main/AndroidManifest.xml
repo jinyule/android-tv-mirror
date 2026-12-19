@@ -9,8 +9,6 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- A32：申请 Live Update 胶囊（Android 16 QPR2 起的非运行时权限；低版本系统忽略） -->
-    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- WP-V 虚拟屏模式：声明后 Shizuku 服务端才会把 binder 送给本 App（Shizuku-API 的 provider 清单同款） -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 

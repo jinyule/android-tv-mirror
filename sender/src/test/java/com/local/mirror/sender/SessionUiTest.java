@@ -41,7 +41,6 @@ public class SessionUiTest {
                 null));
         assertEquals("正在连接「客厅」", n.title);
         assertEquals("已等 0:14（最多 2 分钟） · 接收端还在启动", n.text);
-        assertEquals("等电视", n.shortCritical);
         assertEquals(Arrays.asList(SessionUi.NotifAction.CANCEL), n.actions);
         assertEquals("取消", SessionUi.actionLabel(SessionUi.NotifAction.CANCEL, null));
         assertTrue(n.ticking);
@@ -56,7 +55,6 @@ public class SessionUiTest {
         SessionUi.Notif n = SessionUi.notification(st(SessionStatus.Phase.WAIT_CONFIRM, ConnectFailure.NEED_CONFIRM, null));
         assertEquals("等「客厅」上确认", n.title);
         assertEquals("请在电视上按确认键 · 已等 0:14", n.text);
-        assertEquals("等确认", n.shortCritical);
         n = SessionUi.notification(st(SessionStatus.Phase.BUSY, ConnectFailure.BUSY, null));
         assertEquals("电视正在处理另一台手机的请求 · 已等 0:14", n.text);
     }
@@ -67,7 +65,6 @@ public class SessionUiTest {
         assertEquals("正在投屏到「客厅」", n.title);
         assertEquals("跟手模式", n.text);
         assertEquals(Arrays.asList(SessionUi.NotifAction.STOP, SessionUi.NotifAction.MODE), n.actions);
-        assertNull("投屏中胶囊显示计时", n.shortCritical);
         assertEquals("切到观影", SessionUi.actionLabel(SessionUi.NotifAction.MODE, n.modeTarget));
         assertEquals("停止投屏", SessionUi.actionLabel(SessionUi.NotifAction.STOP, null));
         assertTrue(n.chronometerSinceWallMs > 0);
@@ -83,7 +80,6 @@ public class SessionUiTest {
         SessionUi.Notif n = SessionUi.notification(st(SessionStatus.Phase.RECONNECTING, null, null));
         assertEquals("和「客厅」的连接断了，正在重连", n.title);
         assertEquals("已 14 秒（最多 30 秒）", n.text);
-        assertEquals("重连中", n.shortCritical);
         assertEquals(Arrays.asList(SessionUi.NotifAction.STOP), n.actions);
     }
 
@@ -95,7 +91,7 @@ public class SessionUiTest {
         SessionUi.Notif n = SessionUi.notification(s);
         assertEquals("正在切换到「卧室」", n.title);
         assertEquals("仍在投「客厅」", n.text);
-        assertNull("检视 PH-m1：还在投 X 时胶囊继续计时", n.shortCritical);
+        assertTrue("检视 PH-m1：还在投 X 时通知继续显示投屏时长", n.chronometerSinceWallMs > 0);
         assertEquals(Arrays.asList(SessionUi.NotifAction.CANCEL_SWITCH, SessionUi.NotifAction.STOP), n.actions);
         SessionUi.SwitchCard c = SessionUi.switchCard(s);
         assertEquals("等对方电视确认", c.eyebrow);
@@ -121,7 +117,7 @@ public class SessionUiTest {
         SessionStatus g = st(SessionStatus.Phase.RECONNECTING, null, lost);
         assertEquals(Arrays.asList(SessionUi.NotifAction.STOP), SessionUi.notification(g).actions);
         assertEquals("「客厅」已断开，正在等「卧室」", SessionUi.notification(g).text);
-        assertEquals("切换中", SessionUi.notification(g).shortCritical);
+        assertEquals("只剩候选时不计时", 0, SessionUi.notification(g).chronometerSinceWallMs);
         c = SessionUi.switchCard(g);
         assertEquals("停止投屏", c.button);
         assertEquals(SessionUi.SwitchAction.STOP, c.action);

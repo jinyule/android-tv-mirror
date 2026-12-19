@@ -624,8 +624,6 @@ final class Copy {
     static final String P_SETTINGS_CROP = "自动裁黑边";
     static final String P_SETTINGS_CROP_DESC = "只对横屏画面有效：去掉片源自带的上下黑边";
     static final String P_SETTINGS_DONE = "完成";
-    static final String P_SETTINGS_CAPSULE = "状态栏胶囊";
-    static final String P_SETTINGS_CAPSULE_SUB = "未开启 · 去开启";
     static final String P_SETTINGS_UNAVAILABLE = "请在系统设置里开启";
     static final String P_HELP_LOCK = "锁屏会停止投屏";
     static final String P_HELP_LOCK_SUB = "手机一锁屏，系统就会停止屏幕共享，电视回到等待页。看的时候别锁屏；切到别的 App 不会断。";
@@ -673,8 +671,4 @@ final class Copy {
     static final String N_ACT_SW_CANCEL = "取消切换";
     static final String N_ACT_TO_LOW = "切到跟手";
     static final String N_ACT_TO_QUALITY = "切到观影";
-    static final String N_CAP_WAIT = "等电视";
-    static final String N_CAP_CONFIRM = "等确认";
-    static final String N_CAP_RECON = "重连中";
-    static final String N_CAP_SWITCH = "切换中";
 }

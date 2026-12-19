@@ -21,7 +21,7 @@ import com.local.mirror.proto.Protocol;
 
 /**
  * 前台服务（整屏 mediaProjection，独立屏 connectedDevice）：持有投屏会话；通知随会话状态更新（A29），投屏中带切模式按钮（A30），
- * 异常结束时另留一条结果通知（A31），进行中的状态申请 Live Update 胶囊（A32）。
+ * 异常结束时另留一条结果通知（A31）；通知是普通前台通知，不申请状态栏提升（A32 用户决定去掉）。
  * 界面通过静态方法查询状态（同进程，足够简单）。
  */
 public class MirrorService extends Service implements MirrorSession.Callback {
@@ -38,7 +38,6 @@ public class MirrorService extends Service implements MirrorSession.Callback {
     private static final int VD_TEST_NOTIFICATION_ID = 23;
     static final String ACTION_MODE = "com.local.mirror.sender.MODE";
     static final String ACTION_CANCEL_SWITCH = "com.local.mirror.sender.CANCEL_SWITCH";
-    static final String ACTION_NOTIFICATION_DELETED = "com.local.mirror.sender.NOTIFICATION_DELETED";
     static final String EXTRA_HOST = "host";
     static final String EXTRA_PORT = "port";
     static final String EXTRA_NAME = "name";
@@ -50,11 +49,6 @@ public class MirrorService extends Service implements MirrorSession.Callback {
     private static final String RESULT_CHANNEL_ID = "mirror_result";
     private static final int NOTIFICATION_ID = 1;
     private static final int RESULT_NOTIFICATION_ID = 2;
-    /**
-     * A32：Notification.EXTRA_REQUEST_PROMOTED_ONGOING（36.1 API，等价于 Builder#setRequestPromotedOngoing(true)）。
-     * compileSdk 36 里没有这个常量，用字面量（BEHAVIOR-SPEC A32，不升 compileSdk）。
-     */
-    static final String EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing";
     /** 通知最快每秒刷新一次（状态变化时立即）。 */
     private static final long TICK_MS = 1000;
 
@@ -69,8 +63,6 @@ public class MirrorService extends Service implements MirrorSession.Callback {
     private long lastUpdateMs;
     private SessionStatus.Phase lastPhase;
     private boolean lastSwitching;
-    /** A32：用户在通知栏把胶囊划掉后，本次会话内不再申请提升。 */
-    private boolean promotionDismissed;
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -221,12 +213,6 @@ public class MirrorService extends Service implements MirrorSession.Callback {
             if (session == null) stopSelf();
             return START_NOT_STICKY;
         }
-        if (ACTION_NOTIFICATION_DELETED.equals(action)) {
-            // A32：用户划掉了通知（胶囊），本次会话内不再申请提升
-            promotionDismissed = true;
-            if (session == null) stopSelf();
-            return START_NOT_STICKY;
-        }
         if (!ACTION_START.equals(action)) {
             if (session == null) stopSelf();
             return START_NOT_STICKY;
@@ -255,7 +241,6 @@ public class MirrorService extends Service implements MirrorSession.Callback {
         // 下一次开始投屏时撤掉上次的结果通知和结果卡（A31、A25）
         getSystemService(NotificationManager.class).cancel(RESULT_NOTIFICATION_ID);
         lastEndDismissed = true;
-        promotionDismissed = false;
         lastPhase = null;
 
         // 整屏须先进入 mediaProjection 类型的前台状态。独立屏只连电视，不使用 MediaProjection。
@@ -415,8 +400,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
                 .setStyle(new Notification.BigTextStyle().bigText(n.text))
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .setContentIntent(openAppIntent())
-                .setDeleteIntent(fixture ? null : serviceIntent(5, ACTION_NOTIFICATION_DELETED, null));
+                .setContentIntent(openAppIntent());
         if (n.progressMax > 0) b.setProgress(n.progressMax, n.progress, n.progressIndeterminate);
         if (n.chronometerSinceWallMs > 0) {
             b.setWhen(n.chronometerSinceWallMs).setShowWhen(true).setUsesChronometer(true);
@@ -443,11 +427,6 @@ public class MirrorService extends Service implements MirrorSession.Callback {
             }
             b.addAction(new Notification.Action.Builder(null, SessionUi.actionLabel(a, n.modeTarget),
                     fixture ? openAppIntent() : pi).build());
-        }
-        if (Build.VERSION.SDK_INT >= 36) {
-            // A32：申请 Live Update 胶囊。不支持 / 用户关掉 / OEM 不认时系统自动当普通通知显示，代码不分支
-            if (!promotionDismissed) b.getExtras().putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true);
-            if (n.shortCritical != null) b.setShortCriticalText(n.shortCritical);
         }
         return b.build();
     }

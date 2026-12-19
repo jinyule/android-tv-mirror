@@ -925,7 +925,7 @@ final class SessionUi {
         return Copy.f(Copy.P_KV_PICTURE_V, text, fps);
     }
 
-    // ---------------- 投屏中通知（A29 / A30 / A32，IMPL-SPEC §3.3、§6.9） ----------------
+    // ---------------- 投屏中通知（A29 / A30，IMPL-SPEC §3.3、§6.9） ----------------
 
     enum NotifAction {
         /** 连接中 / 等确认：取消 = 停止。 */
@@ -940,8 +940,6 @@ final class SessionUi {
     static final class Notif {
         final String title;
         final String text;
-        /** A32 胶囊短文字（≤7 字），投屏中为 null（胶囊显示计时）。 */
-        final String shortCritical;
         /** 投屏中：setWhen + setUsesChronometer 的起点（墙钟），0 表示不计时。 */
         final long chronometerSinceWallMs;
         final List<NotifAction> actions;
@@ -953,16 +951,15 @@ final class SessionUi {
         final int progress;
         final boolean progressIndeterminate;
 
-        Notif(String title, String text, String shortCritical, long chronometerSinceWallMs, List<NotifAction> actions,
+        Notif(String title, String text, long chronometerSinceWallMs, List<NotifAction> actions,
               String modeTarget, boolean ticking) {
-            this(title, text, shortCritical, chronometerSinceWallMs, actions, modeTarget, ticking, 0, 0, false);
+            this(title, text, chronometerSinceWallMs, actions, modeTarget, ticking, 0, 0, false);
         }
 
-        Notif(String title, String text, String shortCritical, long chronometerSinceWallMs, List<NotifAction> actions,
+        Notif(String title, String text, long chronometerSinceWallMs, List<NotifAction> actions,
               String modeTarget, boolean ticking, int progressMax, int progress, boolean progressIndeterminate) {
             this.title = title;
             this.text = text;
-            this.shortCritical = shortCritical;
             this.chronometerSinceWallMs = chronometerSinceWallMs;
             this.actions = Collections.unmodifiableList(actions);
             this.modeTarget = modeTarget;
@@ -1013,10 +1010,9 @@ final class SessionUi {
             }
             if (!only) acts.add(NotifAction.CANCEL_SWITCH);
             acts.add(NotifAction.STOP);
-            // 检视 PH-m1：还在投 X 时胶囊继续显示计时（A20.5），只剩 Y 时才用「切换中」
+            // 检视 PH-m1：还在投 X 时通知继续显示投屏时长（A20.5），只剩 Y 时不计时
             boolean timer = !only && st.castingSinceWallMs > 0;
-            return new Notif(title, text, timer ? null : Copy.N_CAP_SWITCH,
-                    timer ? st.castingSinceWallMs : 0, acts, null, true);
+            return new Notif(title, text, timer ? st.castingSinceWallMs : 0, acts, null, true);
         }
         switch (st.phase) {
             case CONNECTING: {
@@ -1027,20 +1023,20 @@ final class SessionUi {
                 acts.add(NotifAction.CANCEL);
                 boolean ind = st.waitedMs < INDETERMINATE_MS;
                 return new Notif(Copy.f(Copy.N_CONNECTING_TITLE, x),
-                        Copy.f(Copy.N_CONNECTING_BODY, mmss(st.waitedMs), suffix), Copy.N_CAP_WAIT, 0, acts, null, true,
+                        Copy.f(Copy.N_CONNECTING_BODY, mmss(st.waitedMs), suffix), 0, acts, null, true,
                         (int) (st.budgetMs / 1000), ind ? 0 : (int) (st.waitedMs / 1000), ind);
             }
             case WAIT_CONFIRM:
             case BUSY: {
                 acts.add(NotifAction.CANCEL);
                 String body = st.phase == SessionStatus.Phase.BUSY ? Copy.N_CONFIRM_BODY_BUSY : Copy.N_CONFIRM_BODY;
-                return new Notif(Copy.f(Copy.N_CONFIRM_TITLE, x), Copy.f(body, mmss(st.waitedMs)), Copy.N_CAP_CONFIRM,
+                return new Notif(Copy.f(Copy.N_CONFIRM_TITLE, x), Copy.f(body, mmss(st.waitedMs)),
                         0, acts, null, true);
             }
             case RECONNECTING:
                 acts.add(NotifAction.STOP);
                 return new Notif(Copy.f(Copy.N_RECON_TITLE, x), Copy.f(Copy.N_RECON_BODY,
-                        (int) Math.min(st.waitedMs / 1000, st.budgetMs / 1000)), Copy.N_CAP_RECON, 0, acts, null, true);
+                        (int) Math.min(st.waitedMs / 1000, st.budgetMs / 1000)), 0, acts, null, true);
             case CONNECTED:
             default: {
                 StringBuilder tail = new StringBuilder();
@@ -1055,13 +1051,13 @@ final class SessionUi {
                     acts.add(NotifAction.MODE);
                     return new Notif(Copy.f(Copy.N_CASTING_TITLE, x),
                             Copy.f(Copy.N_VD_CASTING_BODY, live.app.label, modeName(st.mode)) + tail,
-                            null, st.castingSinceWallMs, acts, otherMode(st.mode), false);
+                            st.castingSinceWallMs, acts, otherMode(st.mode), false);
                 }
                 if (st.audio != SessionStatus.Audio.ON) tail.append(Copy.N_CASTING_SILENT);
                 acts.add(NotifAction.STOP);
                 acts.add(NotifAction.MODE);
                 return new Notif(Copy.f(Copy.N_CASTING_TITLE, x), Copy.f(Copy.N_CASTING_BODY, modeName(st.mode), tail),
-                        null, st.castingSinceWallMs, acts, otherMode(st.mode), false);
+                        st.castingSinceWallMs, acts, otherMode(st.mode), false);
             }
         }
     }

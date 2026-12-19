@@ -803,7 +803,7 @@ public class MainActivity extends Activity {
         renderDetails(casting && session != null ? session.stats() : null, casting && status.compatPlayback, resolution);
         if (casting) renderCastTip(vdCasting ? vdLive : null);
         refreshVdOptions();
-        if (picture != null) picture.bind(running, resolution, fit, crop, showCapsuleSetting());
+        if (picture != null) picture.bind(running, resolution, fit, crop);
         if (vdTest == null) showNotices(session);
     }
 
@@ -1159,7 +1159,7 @@ public class MainActivity extends Activity {
     private void showPictureSettings() {
         if (sheet != null) return;
         picture = new PhonePanels.Picture(ui, this::chooseResolution, this::chooseFit,
-                () -> chooseCrop(!DeviceHistory.loadAutoCrop(this)), this::openCapsuleSettings, this::closeSheet);
+                () -> chooseCrop(!DeviceHistory.loadAutoCrop(this)), this::closeSheet);
         refreshStatus();
         trackSheet(Panel.PICTURE, Overlays.sheet(this, ui, Copy.P_SETTINGS_TITLE, null, picture.view));
     }
@@ -1180,21 +1180,6 @@ public class MainActivity extends Activity {
 
     private boolean areNotificationsEnabled() {
         return getSystemService(NotificationManager.class).areNotificationsEnabled();
-    }
-
-    private boolean showCapsuleSetting() {
-        return Build.VERSION.SDK_INT >= 36
-                && !getSystemService(NotificationManager.class).canPostPromotedNotifications();
-    }
-
-    private void openCapsuleSettings() {
-        if (Build.VERSION.SDK_INT < 36) return;
-        try {
-            startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
-        } catch (ActivityNotFoundException ignored) {
-            openNotificationSettings();
-        }
     }
 
     private void openNotificationSettings() {
