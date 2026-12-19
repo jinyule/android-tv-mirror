@@ -1501,7 +1501,9 @@ public class SwitchLoopbackTest {
         FakeTv x = new FakeTv("X");
         castVdOn(x);
         session.onVdDisplayPowerChanged(false);
-        await("进入重连中", 3000, () -> session.phase() == SessionStatus.Phase.RECONNECTING);
+        // 断开旧连接和暂停计时都在控制线程上做，中间有一小段「已进重连、还没暂停」：等计时停住再取值
+        await("进入重连中并暂停计时", 3000, () -> session.phase() == SessionStatus.Phase.RECONNECTING
+                && session.status().waitedMs == 0);
         long first = session.status().waitedMs;
         Thread.sleep(1500);
         assertEquals("关屏期间不累计等待", first, session.status().waitedMs);

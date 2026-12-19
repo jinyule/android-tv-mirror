@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
@@ -19,12 +20,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
-import android.text.SpannableString;
-import android.text.Spanned;
 import android.text.TextPaint;
 import android.text.TextUtils;
-import android.text.style.ForegroundColorSpan;
-import android.text.style.ImageSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -837,25 +834,6 @@ public class MainActivity extends Activity {
         dockKey = key;
         PhoneUi.updateText(dockPre, dock.pre);
         dockPre.setVisibility(dock.pre.isEmpty() ? View.GONE : View.VISIBLE);
-        String label = dock.label;
-        CharSequence content = label;
-        if (dock.name != null) {
-            int width = primary.getWidth() > 0 ? primary.getWidth()
-                    : getResources().getDisplayMetrics().widthPixels - ui.dp(40);
-            TextPaint paint = primary.getPaint();
-            // ImageSpan 占 18dp，后面的空格按 ScaleXSpan(2f) 计入。
-            float prefix = ui.dp(18) + paint.measureText(" ") * 2 + paint.measureText(label + " · ");
-            float available = Math.max(0, width - primary.getPaddingLeft() - primary.getPaddingRight()
-                    - prefix - ui.dp(2));
-            CharSequence name = TextUtils.ellipsize(dock.name, paint, Math.min(available, ui.dp(190)),
-                    TextUtils.TruncateAt.END);
-            if (name.length() > 0) {
-                SpannableString decorated = new SpannableString(label + " · " + name);
-                decorated.setSpan(new ForegroundColorSpan(PhoneColors.alpha(ui.c.ink, 0.55f)), label.length(),
-                        label.length() + 3, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                content = decorated;
-            }
-        }
         if (dock.variant != renderedDock) {
             renderedDock = dock.variant;
             boolean start = dock.variant == SessionUi.DockVariant.PRIMARY;
@@ -874,14 +852,15 @@ public class MainActivity extends Activity {
             primaryIcon = start ? "play" : stop ? "stop" : null;
             primary.setEnabled(dock.action != SessionUi.DockAction.NONE);
         }
-        if (primaryIcon != null) {
-            SpannableString withIcon = new SpannableString("  " + content);
-            TextUtils.copySpansFrom(new SpannableString(content), 0, content.length(), Object.class, withIcon, 2);
-            withIcon.setSpan(new ImageSpan(ui.iconDrawable(primaryIcon, "stop".equals(primaryIcon) ? 16 : 18,
-                    primary.getCurrentTextColor()), ImageSpan.ALIGN_CENTER), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            withIcon.setSpan(new android.text.style.ScaleXSpan(2f), 1, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            content = withIcon;
-        }
+        String label = dock.label;
+        int width = primary.getWidth() > 0 ? primary.getWidth()
+                : getResources().getDisplayMetrics().widthPixels - ui.dp(40);
+        // 留 2dp 余量给省略号等字形的墨迹
+        float maxWidth = Math.max(0, width - primary.getPaddingLeft() - primary.getPaddingRight() - ui.dp(2));
+        Drawable icon = primaryIcon == null ? null
+                : ui.iconDrawable(primaryIcon, "stop".equals(primaryIcon) ? 16 : 18, primary.getCurrentTextColor());
+        CharSequence content = PhoneUi.dockText(primary.getPaint(), label, dock.name,
+                PhoneColors.alpha(ui.c.ink, 0.55f), icon, maxWidth, ui.dp(190));
         if (!TextUtils.equals(primary.getText(), content)) primary.setText(content);
         primary.setContentDescription(dock.name == null ? label : label + " · " + dock.name);
     }

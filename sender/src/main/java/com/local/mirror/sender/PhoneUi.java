@@ -721,6 +721,55 @@ final class PhoneUi {
         return f;
     }
 
+    /**
+     * 底部主按钮的文字：「[图标] 标签 · 电视名」，电视名放不下就截短加「…」。
+     *
+     * <p>按整行最终文字量宽（图标、放宽的空格、字距、省略号都在里面），超了再截短名字。主按钮是单行横向滚动的，
+     * 系统不会替它再截一次：文字比按钮内容区宽就从左边排起，右边被内边距裁掉（dev-verify-4 §8.3，「Living Room T··」）。
+     * 以前按「标签」「名字」分开量再相加，比整行实际宽度少几 dp，所以会超。
+     *
+     * @param name 电视名，null 表示只显示标签
+     * @param icon 已设好大小的图标，null 表示没有
+     * @param maxWidth 按钮内容区宽度（已减去内边距和安全余量）
+     * @param nameCap 电视名最多占多宽
+     */
+    static CharSequence dockText(android.text.TextPaint paint, String label, String name, int separatorColor,
+            Drawable icon, float maxWidth, float nameCap) {
+        if (name == null || name.isEmpty()) return dockLine(label, null, separatorColor, icon);
+        CharSequence prefix = dockLine(label, "", separatorColor, icon);
+        float budget = Math.min(nameCap, maxWidth - android.text.Layout.getDesiredWidth(prefix, paint));
+        // 每轮按超出的量收紧预算；截短只会让行变窄，几轮内就收敛
+        for (int round = 0; round < 8 && budget > 0; round++) {
+            CharSequence shown = android.text.TextUtils.ellipsize(name, paint, budget,
+                    android.text.TextUtils.TruncateAt.END);
+            if (shown.length() == 0) break;
+            CharSequence line = dockLine(label, shown, separatorColor, icon);
+            float over = android.text.Layout.getDesiredWidth(line, paint) - maxWidth;
+            if (over <= 0) return line;
+            budget -= Math.max(1f, over);
+        }
+        // 连一个字加省略号都放不下：只显示标签（完整名字在读屏说明里）
+        return dockLine(label, null, separatorColor, icon);
+    }
+
+    private static CharSequence dockLine(String label, CharSequence name, int separatorColor, Drawable icon) {
+        SpannableStringBuilder b = new SpannableStringBuilder();
+        if (icon != null) {
+            b.append("  ");
+            b.setSpan(new android.text.style.ImageSpan(icon, android.text.style.ImageSpan.ALIGN_CENTER), 0, 1,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            b.setSpan(new android.text.style.ScaleXSpan(2f), 1, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        b.append(label);
+        if (name != null) {
+            int at = b.length();
+            b.append(" · ");
+            b.setSpan(new ForegroundColorSpan(separatorColor), at, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            b.append(name);
+        }
+        return b;
+    }
+
     /** 按下缩到 0.98（主按钮，100ms）。 */
     @SuppressLint("ClickableViewAccessibility") // 返回 false，TextView 仍用自己的点击与无障碍动作。
     static void pressScale(View v) {
