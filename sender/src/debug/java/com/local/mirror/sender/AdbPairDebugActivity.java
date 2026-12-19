@@ -25,6 +25,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.local.mirror.proto.Protocol;
 import com.local.mirror.sender.adb.AdbKeyUnreadableException;
 import com.local.mirror.sender.adb.AdbLog;
 import com.local.mirror.sender.adb.AdbPairingCoordinator;
@@ -32,6 +33,7 @@ import com.local.mirror.sender.adb.AndroidAdb;
 import com.local.mirror.sender.adb.PairingCode;
 import com.local.mirror.sender.vd.IVdService;
 import com.local.mirror.sender.vd.VdHelperConnector;
+import com.local.mirror.sender.vd.builtin.VdBuiltin;
 
 import java.io.IOException;
 import java.util.Locale;
@@ -141,6 +143,13 @@ public final class AdbPairDebugActivity extends Activity
         root.addView(row(button("配对", v -> manualPair()), button("忘记配对", v -> forget())));
         pairText = selectable();
         root.addView(pairText);
+
+        // —— 二维码配对（DESIGN-qr-pairing §10.3；电视地址用 adb 动作 qr_begin 的 --es host 指定，按钮用最近一次的） ——
+        root.addView(section("二维码配对"));
+        root.addView(row(button("电视显示二维码", v -> qrBegin(lastQrHost, lastQrPort, "调试电视")),
+                button("我已扫码", v -> VdBuiltin.get(this).kickQrPairing())));
+        root.addView(row(button("改用配对码", v -> VdBuiltin.get(this).switchToCodePairing()),
+                button("停止（撤码）", v -> endPair())));
 
         // —— 助手 ——
         root.addView(section("shell 助手"));
@@ -269,6 +278,22 @@ public final class AdbPairDebugActivity extends Activity
             case "end_pair":
                 endPair();
                 break;
+            case "qr_begin": {
+                // --es host 10.0.0.96 [--ei port 27183] [--es tv 示例电视]
+                String host = i.getStringExtra("host");
+                qrBegin(host != null ? host : lastQrHost, i.getIntExtra("port", Protocol.DEFAULT_PORT),
+                        i.getStringExtra("tv") != null ? i.getStringExtra("tv") : "调试电视");
+                break;
+            }
+            case "qr_kick":
+                VdBuiltin.get(this).kickQrPairing();
+                break;
+            case "qr_tocode":
+                VdBuiltin.get(this).switchToCodePairing();
+                break;
+            case "qr_end":
+                endPair();
+                break;
             case "read_timeout":
                 runExec("read_timeout", "读授权超时设置");
                 break;
@@ -296,11 +321,29 @@ public final class AdbPairDebugActivity extends Activity
             }
             default:
                 AdbLog.w(TAG, "不认识的动作：" + action + "（可用 start_helper、stop_helper、loop10、status、begin_pair、end_pair、"
-                        + "read_timeout、dumpsys_adb、id、keepalive、variant）");
+                        + "read_timeout、dumpsys_adb、id、keepalive、variant、qr_begin、qr_kick、qr_tocode、qr_end）");
         }
     }
 
     // —— 配对 ——
+
+    private String lastQrHost = "10.0.0.96";
+    private int lastQrPort = Protocol.DEFAULT_PORT;
+
+    /** 二维码配对：请这台电视显示二维码（服务名、密码只在协调者内存里，不在这里显示）。 */
+    private void qrBegin(String host, int port, String tv) {
+        if (host == null || host.trim().isEmpty()) {
+            AdbLog.w(TAG, "qr_begin 要带 --es host <电视地址>");
+            return;
+        }
+        lastQrHost = host.trim();
+        lastQrPort = port;
+        com.local.mirror.proto.KeyValues hello = MirrorSessionAndroid.helloBase(this);
+        VdBuiltin.get(this).beginQrPairing(new com.local.mirror.sender.vd.builtin.VdBuiltinActions.QrTarget(
+                lastQrHost, port, tv, "", hello.get("name", ""), hello.get("id", "")));
+        AdbLog.i(TAG, "已请 " + lastQrHost + ":" + port + " 显示二维码");
+        refreshPair();
+    }
 
     private void beginPair() {
         pairing.begin();

@@ -33,8 +33,8 @@ import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -66,11 +66,31 @@ public final class NsdAdbServiceFinder implements AdbServiceFinder {
 
     @Override
     public List<Integer> findPorts(String serviceType, long timeoutMs) throws InterruptedException {
-        LinkedBlockingQueue<NsdServiceInfo> services = new LinkedBlockingQueue<>();
+        return find(serviceType, timeoutMs, null, null);
+    }
+
+    /**
+     * 二维码配对：只认名字对得上的本机服务；名字对不上、但地址是本机的报给 {@code others}（每个名字只报一次）。
+     * 名字对得上的优先解析（排在陌生服务前面）。
+     */
+    @Override
+    public List<Integer> findByName(String serviceType, String name, long timeoutMs, OtherListener others)
+            throws InterruptedException {
+        if (name == null || name.isEmpty()) return java.util.Collections.emptyList();
+        return find(serviceType, timeoutMs, name, others);
+    }
+
+    /** {@code wanted} 为 null：所有本机服务（配对码方式）；否则只要名字对得上的。 */
+    private List<Integer> find(String serviceType, long timeoutMs, String wanted, OtherListener others)
+            throws InterruptedException {
+        java.util.concurrent.PriorityBlockingQueue<Found> services = new java.util.concurrent.PriorityBlockingQueue<>();
+        AtomicInteger order = new AtomicInteger();
         NsdManager.DiscoveryListener listener = new NsdManager.DiscoveryListener() {
             @Override
             public void onServiceFound(NsdServiceInfo info) {
-                services.add(info);
+                boolean mine = wanted == null || AdbQrPayload.matches(info.getServiceName(), wanted);
+                if (!mine && others == null) return;
+                services.add(new Found(info, mine, order.incrementAndGet()));
             }
 
             @Override
@@ -88,7 +108,7 @@ public final class NsdAdbServiceFinder implements AdbServiceFinder {
             @Override
             public void onStartDiscoveryFailed(String type, int errorCode) {
                 AdbLog.w(TAG, "mDNS 发现启动失败 " + type + " 错误 " + errorCode);
-                services.add(STOP);
+                services.add(new Found(STOP, true, -1));
             }
 
             @Override
@@ -97,6 +117,7 @@ public final class NsdAdbServiceFinder implements AdbServiceFinder {
         };
         nsd.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener);
         LinkedHashSet<Integer> ports = new LinkedHashSet<>();
+        java.util.Set<String> reported = new java.util.HashSet<>();
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
         long settleUntil = Long.MAX_VALUE;
         try {
@@ -104,8 +125,21 @@ public final class NsdAdbServiceFinder implements AdbServiceFinder {
                 long now = SystemClock.elapsedRealtime();
                 long until = Math.min(deadline, settleUntil);
                 if (now >= until) break;
-                NsdServiceInfo info = services.poll(until - now, TimeUnit.MILLISECONDS);
-                if (info == null || info == STOP) break;
+                Found f = services.poll(until - now, TimeUnit.MILLISECONDS);
+                if (f == null || f.info == STOP) break;
+                NsdServiceInfo info = f.info;
+                if (!f.mine) {
+                    // 陌生服务：只为了报告；是本机的才报，每个名字一次（服务名不是秘密）
+                    String n = info.getServiceName();
+                    if (n != null && reported.add(n) && resolve(info) != null) {
+                        try {
+                            others.onOther(n);
+                        } catch (RuntimeException e) {
+                            AdbLog.w(TAG, "报告陌生配对服务出错", e);
+                        }
+                    }
+                    continue;
+                }
                 Integer port = resolve(info);
                 if (port != null) {
                     ports.add(port);
@@ -120,6 +154,25 @@ public final class NsdAdbServiceFinder implements AdbServiceFinder {
             }
         }
         return new ArrayList<>(ports);
+    }
+
+    /** 发现的一条：名字对得上的排前面，其余按先后。 */
+    private static final class Found implements Comparable<Found> {
+        final NsdServiceInfo info;
+        final boolean mine;
+        final int seq;
+
+        Found(NsdServiceInfo info, boolean mine, int seq) {
+            this.info = info;
+            this.mine = mine;
+            this.seq = seq;
+        }
+
+        @Override
+        public int compareTo(Found o) {
+            if (mine != o.mine) return mine ? -1 : 1;
+            return Integer.compare(seq, o.seq);
+        }
     }
 
     /** 解析一条服务，是本机的就给出端口；解析失败或不是本机为 null。 */

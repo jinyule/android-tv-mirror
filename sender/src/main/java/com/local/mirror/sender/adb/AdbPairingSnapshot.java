@@ -20,6 +20,10 @@ public final class AdbPairingSnapshot {
     public final AdbPairingNotifCheck.Result notif;
     /** 防冻结前台服务此刻是否开着（真机试验用，界面不显示）。 */
     public final boolean keepAlive;
+    /** 二维码模式的字段（不含密码）；配对码模式为 null。 */
+    public final AdbPairingSession.Qr qr;
+    /** 二维码模式：会话中锁过屏（V64 locked）。 */
+    public final boolean locked;
 
     public AdbPairingSnapshot(AdbPairingSession s, long elapsed, AdbPairingNotifCheck.Result notif, boolean keepAlive) {
         this.sessionId = s.id;
@@ -28,6 +32,8 @@ public final class AdbPairingSnapshot {
         this.windowLeftMs = s.windowLeft(elapsed);
         this.notif = notif == null ? AdbPairingNotifCheck.Result.OK : notif;
         this.keepAlive = keepAlive;
+        this.qr = s.qr;
+        this.locked = s.locked;
     }
 
     /** 会话开着（通知里的输入框在）。页面返回不取消会话。 */
@@ -41,6 +47,7 @@ public final class AdbPairingSnapshot {
      * V46 只在没有会话、或会话因 P5 结束时由这里给；会话中通知被调低（P5c）的提醒卡由页面叠加。
      */
     public String pageState() {
+        if (qr != null) return qrPageState();
         switch (phase) {
             case WAITING:
             case FOUND:
@@ -65,6 +72,33 @@ public final class AdbPairingSnapshot {
         }
     }
 
+    /**
+     * 二维码版（DESIGN-qr-pairing §3.2、§3.9）：V62 还没开始 / V63 正在让电视显示 / V64 等扫码 / V65 正在配对 /
+     * V66 出错 / V46 通知不能用；配好以后同配对码版。
+     */
+    private String qrPageState() {
+        switch (phase) {
+            case TV_PENDING:
+                return "V63";
+            case WAITING:
+                return "V64";
+            case PAIRING:
+                return "V65";
+            case PREPARING:
+                return "V48";
+            case PROBLEM:
+                return "V49";
+            case DONE:
+                return "V10";
+            case FAILED:
+                if (failure == AdbPairingFailure.NOTIF_PERMISSION || failure == AdbPairingFailure.NOTIF_OFF) return "V46";
+                return "V66";
+            case IDLE:
+            default:
+                return "V62";
+        }
+    }
+
     /** {@link #pageState} 的变体（V45：code / window / locked / timeout / nowifi / unknown；V46：perm / off / low；V49：stopped）。 */
     public String pageReason() {
         String st = pageState();
@@ -73,6 +107,16 @@ public final class AdbPairingSnapshot {
             return f == null ? "perm" : f.pageReason;
         }
         if ("V45".equals(st)) return failure != null && failure.pageReason != null ? failure.pageReason : "unknown";
+        if ("V66".equals(st)) {
+            // timeout / nowifi 复用配对码版的名字；其余是 QR_* 自己的（tvoff / tvold / tvbusy / tvclosed / failed / hijack）
+            if (failure == null || failure.pageReason == null || failure == AdbPairingFailure.UNKNOWN) return "failed";
+            return failure.pageReason;
+        }
+        if ("V64".equals(st)) {
+            if (locked) return "locked";
+            if (qr != null && qr.foreign) return "foreign";
+            return null;
+        }
         if ("V49".equals(st)) return failure == AdbPairingFailure.HELPER_STOPPED ? "stopped" : null;
         return null;
     }
@@ -85,6 +129,11 @@ public final class AdbPairingSnapshot {
         return !open();
     }
 
+    /** 引擎快照的模式。 */
+    public VdBuiltinSnapshot.PairMode engineMode() {
+        return qr != null ? VdBuiltinSnapshot.PairMode.QR : VdBuiltinSnapshot.PairMode.CODE;
+    }
+
     // —— 回报给引擎快照（ENG-A 0ac60a5 的 VdBuiltinSnapshot.PairSession / PairError） ——
 
     /**
@@ -93,6 +142,25 @@ public final class AdbPairingSnapshot {
      * 因为通知不能用（P5a、P5b）而没开始的回报 ERROR + NOTIF_PERMISSION / NOTIF_OFF（V46；ENG-A b6afc02）。
      */
     public VdBuiltinSnapshot.PairSession enginePhase() {
+        if (qr != null) {
+            switch (phase) {
+                case TV_PENDING:
+                    return VdBuiltinSnapshot.PairSession.TV_PENDING;
+                case WAITING:
+                    return VdBuiltinSnapshot.PairSession.WAITING; // 「没找到」只换通知文案，页面照旧 V64
+                case PAIRING:
+                    return VdBuiltinSnapshot.PairSession.WORKING;
+                case PREPARING:
+                case DONE:
+                case PROBLEM:
+                    return VdBuiltinSnapshot.PairSession.PAIRED;
+                case FAILED:
+                    return VdBuiltinSnapshot.PairSession.ERROR;
+                case IDLE:
+                default:
+                    return VdBuiltinSnapshot.PairSession.NONE;
+            }
+        }
         switch (phase) {
             case WAITING:
             case FOUND:
@@ -117,7 +185,20 @@ public final class AdbPairingSnapshot {
 
     public VdBuiltinSnapshot.PairError engineError() {
         if (phase.paired() || failure == null) return VdBuiltinSnapshot.PairError.NONE;
+        if (qr != null && phase != AdbPairingSession.Phase.FAILED) return VdBuiltinSnapshot.PairError.NONE;
         switch (failure) {
+            case QR_TV_UNREACHABLE:
+                return VdBuiltinSnapshot.PairError.QR_TV_UNREACHABLE;
+            case QR_TV_UNSUPPORTED:
+                return VdBuiltinSnapshot.PairError.QR_TV_UNSUPPORTED;
+            case QR_TV_BUSY:
+                return VdBuiltinSnapshot.PairError.QR_TV_BUSY;
+            case QR_TV_CLOSED:
+                return VdBuiltinSnapshot.PairError.QR_TV_CLOSED;
+            case QR_FAILED:
+                return VdBuiltinSnapshot.PairError.QR_FAILED;
+            case QR_HIJACK:
+                return VdBuiltinSnapshot.PairError.QR_HIJACK;
             case BAD_FORMAT:
                 return VdBuiltinSnapshot.PairError.BAD_FORMAT;
             case WRONG_CODE:

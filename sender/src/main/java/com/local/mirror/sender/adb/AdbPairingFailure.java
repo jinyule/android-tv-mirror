@@ -55,6 +55,24 @@ public enum AdbPairingFailure {
     GRANT_REFUSED("P14", false, null),
     /** 连上了配对服务但没配成（握手失败、对方中途断开、钥匙临时准备不出）：输入框保留，换新码再填。 */
     PAIR_FAILED("P2", false, "unknown"),
+    // —— 二维码配对（DESIGN-qr-pairing §5.3；页面 V66 的变体名）——
+
+    /** P15 连不上电视 / 电视 5 秒没回包。 */
+    QR_TV_UNREACHABLE("P15", true, "tvoff"),
+    /** P15 电视的接收端是旧版本（连上后没回包就断开 / refused version / bad）。 */
+    QR_TV_UNSUPPORTED("P15", true, "tvold"),
+    /** P15 电视忙（另一台手机的码、换手机请求、限频、页面拉不起来）。 */
+    QR_TV_BUSY("P15", true, "tvbusy"),
+    /** P16 电视上的二维码被关掉（返回键、切走、连接断开、醒着时 2 次 PING 没回）。 */
+    QR_TV_CLOSED("P16", true, "tvclosed"),
+    /** P17 扫到了、找到了自己的服务但没配上；或进程被杀后接不下去。 */
+    QR_FAILED("P17", true, "failed"),
+    /** P18 疑似被抢先：服务连不上 / 握手前被关 / 连上前消失 / 密码不对。 */
+    QR_HIJACK("P18", true, "hijack"),
+    /**
+     * 二维码会话中点了「我已扫码」但 5 秒内没找到自己的服务：不结束会话，N11 换 retry 文案（页面不单独显示）。
+     */
+    QR_NOT_FOUND("P17", false, null),
     /** 其他：重新开始配对。 */
     UNKNOWN("-", true, "unknown");
 
@@ -141,6 +159,33 @@ public enum AdbPairingFailure {
             default:
                 return WIRELESS_OFF;
         }
+    }
+
+    /** 二维码模式下配对（找到自己的服务以后）的失败（§5.2 PAIRING 行）：成功返回 null。 */
+    public static AdbPairingFailure ofQrPairing(AdbPairingCoordinator.Fallback.Kind kind) {
+        if (kind == null) return QR_FAILED;
+        switch (kind) {
+            case SUCCESS:
+                return null;
+            case WRONG_CODE: // 密码是自己生成的，不会错：只可能是二维码被换掉
+            case NOT_FOUND: // 端口连不上 / 服务在连上前消失
+                return QR_HIJACK;
+            case FAILED:
+            default:
+                return QR_FAILED;
+        }
+    }
+
+    /**
+     * 电视回 {@code refused} 的原因 → 失败（§5.2）：busy / prompt / rate / error → 忙；version / bad → 旧版本
+     * （手机发的字段电视不认，多半是版本不一致）。
+     */
+    public static AdbPairingFailure ofQrRefused(String why) {
+        if (com.local.mirror.proto.Protocol.PAIR_QR_WHY_VERSION.equals(why)
+                || com.local.mirror.proto.Protocol.PAIR_QR_WHY_BAD.equals(why)) {
+            return QR_TV_UNSUPPORTED;
+        }
+        return QR_TV_BUSY;
     }
 
     /** 持久化用的名字；读不出的旧值返回 null。 */
