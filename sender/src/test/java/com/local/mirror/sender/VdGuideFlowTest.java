@@ -325,6 +325,41 @@ public class VdGuideFlowTest {
         assertFalse(shows(Copy.VD_SNACK_REACTIVATED));
     }
 
+    /**
+     * 二次复检 R3：服务端 binder 线程忙、到点探活的 ping 迟迟不回时，主线程照常处理返回；
+     * 结果回来时页面已经关了，什么都不做（不提示已重新激活）。同一代的到点探活和界面探活合并成一次 ping。
+     */
+    @Test public void blockedProbeDoesNotBlockMainThread() throws Exception {
+        java.util.concurrent.ExecutorService exec = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            ShizukuTestHooks.probeOn(client, exec);
+            VdUi.markReady(RuntimeEnvironment.getApplication());
+            launch();
+            call(pages(), "reactivate");
+            FakeShizukuBinder b = new FakeShizukuBinder();
+            b.pingGate = new java.util.concurrent.CountDownLatch(1);
+            ShizukuTestHooks.deliver(client, b);
+            ShizukuTestHooks.bind(client, true);
+            now[0] += ShizukuStartWatch.CONFIRM_MS;
+            ShadowLooper.idleMainLooper(ShizukuStartWatch.CONFIRM_MS, TimeUnit.MILLISECONDS);
+            assertTrue("后台探活已经卡在 ping 上", b.pingStarted.await(5, TimeUnit.SECONDS));
+            assertEquals("REACTIVATE", page());
+            assertTrue(shows(Copy.VD_START_CONFIRMING));
+            // 主线程没被卡住：按返回马上关页
+            controller.get().onBackPressed();
+            ShadowLooper.idleMainLooper();
+            assertEquals("NONE", page());
+            b.pingGate.countDown();
+            exec.submit(() -> { }).get(5, TimeUnit.SECONDS);
+            ShadowLooper.idleMainLooper();
+            assertEquals("NONE", page());
+            assertFalse(shows(Copy.VD_SNACK_REACTIVATED));
+            assertEquals(1, b.pings.get());
+        } finally {
+            exec.shutdownNow();
+        }
+    }
+
     /** 复检 m1：「又停了」10 分钟后过期，页面按时醒来换回普通说明。 */
     @Test public void stoppedAgainExpiresOnScreen() {
         VdUi.markReady(RuntimeEnvironment.getApplication());

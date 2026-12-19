@@ -38,7 +38,8 @@ public class ShizukuStartWatchTest {
         // 复检 R1：到点只说明该探活了，ping 通了才算成功
         assertEquals(Phase.CONFIRMING, w.phase(4_000 + CONFIRM_MS));
         assertTrue(w.confirmDue(4_000 + CONFIRM_MS));
-        assertEquals(1, w.recheckIn(4_000 + CONFIRM_MS));
+        // 探活结果经监听回来；这里只是兜底，不每 1 ms 醒一次（复检 R3）
+        assertEquals(ShizukuStartWatch.PROBE_RETRY_MS, w.recheckIn(4_000 + CONFIRM_MS));
         assertTrue(w.confirm(4_000 + CONFIRM_MS));
         assertEquals(Phase.STABLE, w.phase(4_000 + CONFIRM_MS));
         assertFalse(w.confirmDue(4_000 + CONFIRM_MS));
@@ -76,6 +77,34 @@ public class ShizukuStartWatchTest {
         w.received(12_000);
         w.confirm(12_000 + CONFIRM_MS);
         assertEquals(Phase.STABLE, w.phase(12_000 + CONFIRM_MS));
+    }
+
+    /**
+     * 二次复检 m1 残留：过期以后中间没人读阶段，新 binder 先到又很快退出——先按事件时间结算过期，
+     * 旧的尝试次数不能续到新一轮（之后超时不会提前强调「重新配对」）。
+     */
+    @Test
+    public void expiryIsSettledBeforeNewEventsWithoutReads() {
+        ShizukuStartWatch w = new ShizukuStartWatch();
+        w.tryStart(0);
+        w.tryStart(1_000);
+        w.received(2_000);
+        w.died(3_000);
+        // 10 分钟后：中间没有 phase() / tryStart() 读取
+        long t = 3_000 + TRY_TTL_MS + 60_000;
+        w.received(t);
+        w.died(t + 1_000);
+        assertEquals(Phase.STOPPED_AGAIN, w.phase(t + 1_000));
+        assertEquals(0, w.tries());
+        w.tryStart(t + 2_000);
+        assertEquals(1, w.tries());
+        // 「没启动起来」过期后同样：先来一个死亡事件也不续旧次数
+        ShizukuStartWatch n = new ShizukuStartWatch();
+        n.tryStart(0);
+        n.tryStart(1);
+        n.died(1 + TRY_TTL_MS);
+        n.tryStart(2 + TRY_TTL_MS);
+        assertEquals(1, n.tries());
     }
 
     /** 复检 m1：「又停了」超过 10 分钟就过期，不再显示；再点启动从 1 次数起。 */

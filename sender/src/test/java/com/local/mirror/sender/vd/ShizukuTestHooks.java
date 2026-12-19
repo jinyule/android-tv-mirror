@@ -17,7 +17,14 @@ public final class ShizukuTestHooks {
     public static ShizukuClient client(Context context, LongSupplier clock) {
         ShizukuClient c = ShizukuClient.get(context);
         c.setClock(clock);
+        // 默认在调用线程上同步探活，结果照常经主线程监听回来（和线上一样不立刻改调用方手里的快照）
+        c.setProbeExecutor(Runnable::run);
         return c;
+    }
+
+    /** 换探活线程（复检 R3 的阻塞用例用真的后台线程）。 */
+    public static void probeOn(ShizukuClient c, java.util.concurrent.Executor e) {
+        c.setProbeExecutor(e);
     }
 
     public static void deliver(ShizukuClient c, IBinder b) {

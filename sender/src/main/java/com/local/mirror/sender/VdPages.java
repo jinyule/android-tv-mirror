@@ -180,10 +180,10 @@ final class VdPages {
         clearIconCache();
         shizuku.addListener(listener);
         if (test == null) {
-            // B7：回到前台复查一次（binder 断了但死亡通知没送到时按断开处理），再记下回到前台的时间
+            // B7：回到前台复查一次（binder 断了但死亡通知没送到时按断开处理，顺带刷新授权），再记下回到前台的时间。
+            // 复查在后台线程做，结果经监听回来（复检 R3）
             shizuku.recheck();
             shizuku.watch().resumed(shizuku.now());
-            shizuku.refreshPermission();
         }
         statusChanged();
     }
@@ -512,18 +512,18 @@ final class VdPages {
      */
     private void statusChanged() {
         ShizukuClient.Snapshot s = snapshot();
-        // 复检 R1：确认到点，或引导页马上要按「激活成功」收尾时，先对这一代 binder 主动探活再下结论
-        // （死亡通知可能还没到，本地记录仍是活的）。探活失败 = 又停了，页面留在启动那一步给重试
-        if (test == null && (s.confirmDue || guide() && VdUi.activated(s.status, s.phase))) {
-            shizuku.verify(s.gen);
-            s = snapshot();
-        }
         // B7：收到 binder 后稳定了才算激活过（刚启动又停了的不算）
         if (test == null && VdUi.activated(s.status, s.phase)) {
             VdUi.markReady(activity);
             activity.getPreferences(0).edit().putBoolean(PAIRED, true).apply();
         }
         if (!resumed) return;
+        // 复检 R1 / R3：确认到点，或引导页马上要按「激活成功」收尾、而最新事件之后还没探活过时，请后台探活；
+        // 这一次先不下结论，结果经监听回到这里，再按那时的页面和续投目标处理（页面关了就什么都不做）。
+        // 探活失败 = 又停了，页面留在启动那一步给重试
+        if (test == null && (s.confirmDue || guide() && VdUi.activated(s.status, s.phase) && !s.verified)) {
+            shizuku.requestProbe(s.gen);
+        }
         scheduleTick(s);
         if (page == Page.PAIR && test == null && VdUi.leavePair(s.received, pairMark)
                 && (pairParent == Page.SETUP || pairParent == Page.REACTIVATE)) {
@@ -534,7 +534,8 @@ final class VdPages {
             drawnState = null;
         }
         if (page == Page.SETUP || page == Page.REACTIVATE) {
-            if (test == null && VdUi.activated(s.status, s.phase) && (next != null || page == Page.REACTIVATE)) {
+            if (test == null && VdUi.activated(s.status, s.phase) && s.verified
+                    && (next != null || page == Page.REACTIVATE)) {
                 Target continuation = next;
                 boolean react = page == Page.REACTIVATE;
                 boolean pick = fromOptions && selected() == null;

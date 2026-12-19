@@ -27,6 +27,12 @@ public final class FakeShizukuBinder implements IBinder {
     private final List<DeathRecipient> ever = new ArrayList<>();
     /** 服务端对授权查询（checkSelfPermission）的回答；回前台时镜投会重新查一次。 */
     public boolean granted = true;
+    /** ping 的次数（看同一代的探活有没有合并）。 */
+    public final java.util.concurrent.atomic.AtomicInteger pings = new java.util.concurrent.atomic.AtomicInteger();
+    /** 不为 null 时 ping 卡在这里，直到放行（模拟服务端 binder 线程忙，复检 R3）。 */
+    public volatile java.util.concurrent.CountDownLatch pingGate;
+    /** 已经有 ping 卡住了。 */
+    public final java.util.concurrent.CountDownLatch pingStarted = new java.util.concurrent.CountDownLatch(1);
     /** ping 时先执行（模拟 ping 进行中另一个线程换了 binder）。 */
     public Runnable onPing;
 
@@ -59,6 +65,17 @@ public final class FakeShizukuBinder implements IBinder {
     @Override public String getInterfaceDescriptor() { return "moe.shizuku.server.IShizukuService"; }
 
     @Override public boolean pingBinder() {
+        pings.incrementAndGet();
+        java.util.concurrent.CountDownLatch gate = pingGate;
+        if (gate != null) {
+            pingStarted.countDown();
+            try {
+                if (!gate.await(10, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("ping 一直没放行");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
         if (onPing != null) onPing.run();
         return alive;
     }

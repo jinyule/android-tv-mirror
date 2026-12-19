@@ -32,6 +32,7 @@ public class ShizukuClientRaceTest {
         Context context = RuntimeEnvironment.getApplication();
         client = ShizukuClient.get(context);
         client.setClock(() -> now[0]);
+        client.setProbeExecutor(Runnable::run);
     }
 
     @After public void tearDown() {
@@ -147,6 +148,36 @@ public class ShizukuClientRaceTest {
         now[0] += 60_000;
         b.kill();
         assertEquals(ShizukuStartWatch.Phase.NONE, snap().phase);
+    }
+
+    /** 二次复检 R3：同一代在途的探活合并成一次 ping；在途期间又来了事件，跑完再补一次。 */
+    @Test public void probesOfOneGenerationAreMerged() throws Exception {
+        java.util.concurrent.ExecutorService exec = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            client.setProbeExecutor(exec);
+            FakeShizukuBinder a = new FakeShizukuBinder();
+            client.onBinderReceived(a);
+            ShizukuTestHooks.bind(client, true);
+            now[0] += ShizukuStartWatch.CONFIRM_MS;
+            a.pingGate = new java.util.concurrent.CountDownLatch(1);
+            int g = snap().gen;
+            client.requestProbe(g);
+            assertTrue(a.pingStarted.await(5, TimeUnit.SECONDS));
+            client.requestProbe(g);
+            client.requestProbe(g);
+            assertEquals(1, a.pings.get());
+            // 在途期间来了一个事件（回到前台复查）：这次结果不能当「最新事件之后活着」，跑完补一次
+            client.recheck();
+            a.pingGate.countDown();
+            exec.submit(() -> { }).get(5, TimeUnit.SECONDS);
+            exec.submit(() -> { }).get(5, TimeUnit.SECONDS);
+            assertEquals(2, a.pings.get());
+            ShizukuClient.Snapshot s = snap();
+            assertEquals(ShizukuStartWatch.Phase.STABLE, s.phase);
+            assertTrue(s.verified);
+        } finally {
+            exec.shutdownNow();
+        }
     }
 
     /** 复检 R1：探活期间换了代次——A 的 ping 通不能替 B 确认，A 的 ping 不通也不能清掉 B。 */

@@ -71,6 +71,22 @@ public final class ShizukuClient {
      */
     private final Object lock = new Object();
     private int gen;
+    /*
+     * 复检 R3：探活（ping + 刷新授权）是同步 IPC，一律放到后台线程 probeExec 做，主线程只通过监听回调消费结果。
+     * 同一代在途的探活合并（probing）；在途期间又有新事件时，跑完再补一次（probeAgain）。
+     * epoch：binder 收到 / 断开、握手、授权结果、回到前台复查，每来一个事件加一。verifiedEpoch = 最近一次探活成功时的
+     * epoch——两者相等，说明「最新事件之后服务端确实还活着」，引导页才能按激活成功收尾（复检 R1 的提交前探活）。
+     */
+    private long epoch;
+    private long verifiedEpoch = -1;
+    private int probing = -1;
+    private long probingEpoch;
+    private boolean probeAgain;
+    private volatile java.util.concurrent.Executor probeExec = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "镜投-Shizuku探活");
+        t.setDaemon(true);
+        return t;
+    });
     private IBinder binder;
     private IShizukuService service;
     private IBinder.DeathRecipient death;
@@ -94,6 +110,9 @@ public final class ShizukuClient {
     /** 单测用：换时钟。 */
     void setClock(java.util.function.LongSupplier c) { clock = c; }
 
+    /** 单测用：换探活线程（同步执行，或会阻塞的真线程）。 */
+    void setProbeExecutor(java.util.concurrent.Executor e) { probeExec = e; }
+
     /** 当前 binder 代次（单测用）。 */
     int generation() {
         synchronized (lock) {
@@ -115,16 +134,18 @@ public final class ShizukuClient {
         public final int received;
         /** 这份快照所属的 binder 代次（探活时带上，复检 R1）。 */
         public final int gen;
-        /** 当前 binder 收到满 2.5 秒、还没 ping 确认过：先 {@link #verify(int)} 再下结论。 */
+        /** 当前 binder 收到满 2.5 秒、还没 ping 确认过：先 {@link #requestProbe(int)} 再下结论。 */
         public final boolean confirmDue;
+        /** 最近一个事件之后，对当前 binder 的探活成功过（复检 R1 / R3：引导页按激活成功收尾的前提）。 */
+        public final boolean verified;
 
         public Snapshot(long at, ShizukuStatus status, ShizukuStartWatch.Phase phase, long recheckIn, int tries,
                         int received) {
-            this(at, status, phase, recheckIn, tries, received, 0, false);
+            this(at, status, phase, recheckIn, tries, received, 0, false, false);
         }
 
         public Snapshot(long at, ShizukuStatus status, ShizukuStartWatch.Phase phase, long recheckIn, int tries,
-                        int received, int gen, boolean confirmDue) {
+                        int received, int gen, boolean confirmDue, boolean verified) {
             this.at = at;
             this.status = status;
             this.phase = phase;
@@ -133,6 +154,7 @@ public final class ShizukuClient {
             this.received = received;
             this.gen = gen;
             this.confirmDue = confirmDue;
+            this.verified = verified;
         }
     }
 
@@ -172,6 +194,7 @@ public final class ShizukuClient {
             granted = data.getBoolean(BIND_PERMISSION_GRANTED, false);
             denyForever = data.getBoolean(BIND_SHOULD_SHOW_RATIONALE, false);
             attach = ShizukuStatus.ATTACH_OK;
+            epoch++;
             Log.i(TAG, "握手完成：服务端 v" + serverVersion + "." + serverPatch + " uid " + serverUid + " 已授权 " + granted);
         }
         notifyListeners();
@@ -184,6 +207,7 @@ public final class ShizukuClient {
             if (owner != gen) return;
             lastPermissionDenied = !allowed;
             granted = allowed;
+            epoch++;
             s = service;
         }
         Log.i(TAG, "授权结果：" + (allowed ? "允许" : "拒绝"));
@@ -227,7 +251,12 @@ public final class ShizukuClient {
 
     /** 单测用：丢掉进程级单例。 */
     static void resetForTest() {
-        if (instance != null) instance.main.removeCallbacksAndMessages(null);
+        if (instance != null) {
+            instance.main.removeCallbacksAndMessages(null);
+            synchronized (instance.lock) {
+                instance.gen++; // 后台还在跑的探活回来后核对代次，什么都不写
+            }
+        }
         instance = null;
     }
 
@@ -280,11 +309,13 @@ public final class ShizukuClient {
             service = IShizukuService.Stub.asInterface(b);
             resetLocked();
             watch.received(now());
+            epoch++;
             g = gen;
             s = service;
             stub = new Application(g);
         }
-        // 复检 R1：到 2.5 秒自己探活一次（界面不在前台、用户还在 Shizuku 里时也要有结论）
+        // 复检 R1：到 2.5 秒自己探活一次（界面不在前台、用户还在 Shizuku 里时也要有结论）。主线程上只是排一个
+        // 不做 IPC 的定时，到点把探活交给后台线程（复检 R3）
         main.postDelayed(() -> confirmWhenDue(g), ShizukuStartWatch.CONFIRM_MS);
         Log.i(TAG, "收到 Shizuku binder（代次 " + g + "），开始握手");
         Bundle args = new Bundle();
@@ -314,6 +345,7 @@ public final class ShizukuClient {
             death = null;
             resetLocked();
             watch.died(now());
+            epoch++;
         }
         notifyListeners();
     }
@@ -337,29 +369,67 @@ public final class ShizukuClient {
     }
 
     /**
-     * 回到前台时复查（B7）：binder 还在但 ping 不通（死亡通知没送到，比如镜投进程被冻结过）就按断开处理。
-     * ping 在锁外做，只处理 ping 时的那个代次（检视 M1：ping 旧 binder 失败不能清掉已经换上的新 binder）。
+     * 回到前台时复查（B7）：binder 还在但 ping 不通（死亡通知没送到，比如镜投进程被冻结过）就按断开处理；顺带刷新
+     * 授权（从 Shizuku 的「应用管理」回来）。回到前台本身算一个事件：之前的探活结果不能再当作收尾依据。
+     * 探活在后台线程做，不阻塞主线程（复检 R3）；ping 只处理发起时的那个代次（检视 M1）。
      */
     public void recheck() {
-        IBinder b;
         int g;
         synchronized (lock) {
-            b = binder;
+            epoch++;
+            if (binder == null) return;
             g = gen;
         }
-        if (b != null && !b.pingBinder()) onBinderDied(g, "回到前台复查时 binder 已经不通");
+        requestProbe(g);
     }
 
     /**
-     * 对代次 {@code g} 的 binder 主动探活（复检 R1）：ping 在锁外做；不通就按这一代断开处理（没确认过 = 又停了），
-     * 通了且已到 2.5 秒就记为确认。探活期间换了代次，结果一概不用。返回：这一代现在还是当前代次且 ping 通。
-     * 提交「激活成功」之前调用，不能只看本地的存活记录（死亡通知可能还没到）。
+     * 请后台线程对代次 {@code g} 的 binder 探活一次（复检 R3）：ping 通了且已满 2.5 秒记为确认，并记下
+     * 「最新事件之后活着」；不通按这一代断开处理（没确认过 = 又停了）。同一代在途的探活合并，在途期间又来了新事件就
+     * 跑完再补一次。结果通过监听回调交给主线程；代次已经变了的结果一概不用。
      */
-    public boolean verify(int g) {
+    public void requestProbe(int g) {
+        synchronized (lock) {
+            if (g != gen || binder == null) return;
+            if (probing == g) {
+                if (probingEpoch != epoch) probeAgain = true;
+                return;
+            }
+            probing = g;
+            probingEpoch = epoch;
+            probeAgain = false;
+        }
+        probeExec.execute(() -> runProbe(g));
+    }
+
+    private void runProbe(int g) {
+        try {
+            verify(g);
+        } finally {
+            boolean again;
+            synchronized (lock) {
+                again = probing == g && probeAgain && g == gen && binder != null;
+                if (probing == g) probing = -1;
+                probeAgain = false;
+            }
+            if (again) requestProbe(g);
+        }
+    }
+
+    /**
+     * 同步探活一次（在调用线程上做 IPC：线上只由 {@link #runProbe} 在后台线程调；单测直接调）。ping 在锁外做；
+     * 不通就按这一代断开处理；通了就刷新授权、到点的话记为确认，并记下探活时的事件纪元。探活期间换了代次，结果一概
+     * 不用。返回：这一代现在还是当前代次且 ping 通。
+     */
+    boolean verify(int g) {
         IBinder b;
+        IShizukuService s;
+        long stamp;
         synchronized (lock) {
             if (g != gen || binder == null) return false;
             b = binder;
+            s = attach == ShizukuStatus.ATTACH_OK ? service : null;
+            stamp = epoch;
         }
         boolean ok;
         try {
@@ -368,19 +438,21 @@ public final class ShizukuClient {
             ok = false;
         }
         if (!ok) {
-            onBinderDied(g, "确认时 ping 不通");
+            onBinderDied(g, "探活时 ping 不通");
             return false;
         }
-        boolean changed;
+        if (s != null) refreshPermission(g, s);
         synchronized (lock) {
             if (g != gen) return false;
-            changed = watch.confirm(now());
+            watch.confirm(now());
+            // 探活期间又来了事件（握手、授权结果…）就不算「最新事件之后活着」，由调用方再探一次
+            if (stamp == epoch) verifiedEpoch = stamp;
         }
-        if (changed) notifyListeners();
+        notifyListeners();
         return true;
     }
 
-    /** 到点确认：还没到就按剩下的时间再排（单测换了时钟时会出现），已确认 / 换代就不做。 */
+    /** 到点确认：还没到就按剩下的时间再排（单测换了时钟时会出现），已确认 / 换代就不做。主线程上不做 IPC。 */
     private void confirmWhenDue(int g) {
         long wait;
         synchronized (lock) {
@@ -392,7 +464,7 @@ public final class ShizukuClient {
             main.postDelayed(() -> confirmWhenDue(g), wait);
             return;
         }
-        verify(g);
+        requestProbe(g);
     }
 
     /** 手机上装了 Shizuku 管理器（需要清单里的 queries 声明）。 */
@@ -427,7 +499,7 @@ public final class ShizukuClient {
                     serverVersion, granted, denyForever);
             ShizukuStartWatch.Phase phase = watch.phase(at);
             return new Snapshot(at, st, phase, watch.recheckIn(at), watch.tries(), watch.receivedCount(), gen,
-                    watch.confirmDue(at));
+                    watch.confirmDue(at), binder != null && verifiedEpoch == epoch);
         }
     }
 
@@ -447,16 +519,11 @@ public final class ShizukuClient {
         }
     }
 
-    /** 从 Shizuku 的「应用管理」回来时刷新手动授权的结果。 */
-    public void refreshPermission() {
-        IShizukuService current;
-        int g;
-        synchronized (lock) {
-            if (attach != ShizukuStatus.ATTACH_OK) return;
-            current = service;
-            g = gen;
-        }
-        if (current == null) return;
+    /**
+     * 刷新手动授权的结果（从 Shizuku 的「应用管理」回来）。同步 IPC，只在后台探活里调（复检 R3）；回写前核对代次。
+     * 这是探活的一部分，不算新事件（不加 epoch）。
+     */
+    private void refreshPermission(int g, IShizukuService current) {
         try {
             boolean allowed = current.checkSelfPermission();
             boolean denied = !allowed && current.shouldShowRequestPermissionRationale();

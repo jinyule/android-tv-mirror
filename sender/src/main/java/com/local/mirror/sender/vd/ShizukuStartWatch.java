@@ -33,6 +33,10 @@ public final class ShizukuStartWatch {
     public static final long RESUME_GRACE_MS = 1_500;
     /** 一次尝试的有效期：超过就当没试过（检视 m1：离开很久再回来不显示旧结论）。 */
     public static final long TRY_TTL_MS = 10 * 60_000;
+    /**
+     * 确认已到点、探活结果还没回来时多久再看一次（兜底；结果回来会经监听立即更新，复检 R3：不再每 1 ms 醒一次）。
+     */
+    public static final long PROBE_RETRY_MS = 1_000;
 
     public enum Phase {
         /** 没在启动流程里（还没从镜投去点过启动，或者上一次已经有结论并被清掉）。 */
@@ -108,6 +112,8 @@ public final class ShizukuStartWatch {
 
     /** 收到（新的）Shizuku binder。 */
     public synchronized void received(long now) {
+        // 复检 m1 残留：先按事件时间结算过期（期间可能一直没人读阶段），旧的尝试次数不能续到新一轮
+        expire(now);
         alive = true;
         confirmed = false;
         binderAt = now;
@@ -136,6 +142,7 @@ public final class ShizukuStartWatch {
 
     /** binder 断开（服务端退出，或回到前台复查 / 到点确认时 ping 不通）。 */
     public synchronized void died(long now) {
+        expire(now);
         if (!alive) return;
         // 确认之前断开 = 又停了（死亡通知可能晚于 2.5 秒才到，所以不按时间判断，复检 R1）；
         // 确认过以后再断开（手机重启、被清理）是另一回事，不算这次启动的结论
@@ -177,12 +184,15 @@ public final class ShizukuStartWatch {
 
     /**
      * 不来新事件时，阶段最早在多少毫秒后可能变（界面据此安排下一次重画）；不会再变时返回 -1。至少返回 1。
-     * 确认中已到点时返回 1：界面醒来后看到 {@link #confirmDue} 就去探活。
+     * 确认中已到点时返回 {@link #PROBE_RETRY_MS}：界面看到 {@link #confirmDue} 就请后台探活，结果回来经监听更新，
+     * 这里只是兜底。
      */
     public synchronized long recheckIn(long now) {
         switch (phase(now)) {
-            case CONFIRMING:
-                return Math.max(1, binderAt + CONFIRM_MS - now);
+            case CONFIRMING: {
+                long left = binderAt + CONFIRM_MS - now;
+                return left > 0 ? left : PROBE_RETRY_MS;
+            }
             case STOPPED_AGAIN:
                 return Math.max(1, dropAt + TRY_TTL_MS - now);
             case WAITING: {
