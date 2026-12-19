@@ -235,6 +235,10 @@ final class VdBuiltinUi {
         void prepare(VdBuiltinActions.Trigger why);
         /** 回到配对那一步时调：10 分钟滑动窗口重新计时（P4）。 */
         void touchPairing();
+        /** 离开内置页：看过的配对结果（成功、失败）清掉，下次进第 3 步不再显示旧结论（检视 m1）。 */
+        void acknowledgePairing();
+        /** 持久化的配对会话读回来以后在主线程上执行（冷启动时点通知回到镜投用；检视 M3）。 */
+        void whenPairingRestored(Runnable r);
     }
 
     /**
@@ -294,6 +298,12 @@ final class VdBuiltinUi {
         @Override public void submitCode(String code, Integer port) { actions.submitPairingCode(code, port); }
         @Override public void prepare(VdBuiltinActions.Trigger why) { actions.prepare(why); }
         @Override public void touchPairing() { actions.touchPairing(); }
+        @Override public void acknowledgePairing() {
+            com.local.mirror.sender.adb.AdbPairingCoordinator.get(activity).acknowledge();
+        }
+        @Override public void whenPairingRestored(Runnable r) {
+            com.local.mirror.sender.adb.AdbPairingCoordinator.get(activity).whenRestored(r);
+        }
     }
 
     static Notif notif(VdBuiltinSnapshot.NotifUsable n) {
@@ -388,7 +398,7 @@ final class VdBuiltinUi {
     /** 假引擎：debug 夹具和界面单测用。状态由调用方直接设；动作只记次数，不推进状态。 */
     static final class Fake implements Engine {
         State state;
-        int starts, cancels, prepares, touches;
+        int starts, cancels, prepares, touches, acks;
         VdBuiltinActions.Trigger lastTrigger;
         String lastCode;
         Integer lastPort;
@@ -416,6 +426,8 @@ final class VdBuiltinUi {
             lastTrigger = why;
         }
         @Override public void touchPairing() { touches++; }
+        @Override public void acknowledgePairing() { acks++; }
+        @Override public void whenPairingRestored(Runnable r) { r.run(); }
     }
 
     /**

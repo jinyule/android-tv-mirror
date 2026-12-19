@@ -36,6 +36,12 @@ public final class AdbPairingEnv {
         t.start();
         handler = new Handler(t.getLooper());
         VdBuiltin.setWirelessAutoOn(timeoutMs -> enableWireless(app));
+        // 注册网络回调是跨进程调用：放到后台线程（install 可能在主线程上被调；检视 A7）
+        handler.post(() -> watchNetwork(app));
+        refresh(app);
+    }
+
+    private static void watchNetwork(Context app) {
         ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
         if (cm != null) {
             try {
@@ -55,7 +61,6 @@ public final class AdbPairingEnv {
                 AdbLog.w(TAG, "监听网络变化失败", e);
             }
         }
-        refresh(app);
     }
 
     private static void onNetwork(Context app) {

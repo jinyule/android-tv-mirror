@@ -50,12 +50,24 @@ public final class AdbKeyUnreadableException extends Exception {
             if (c instanceof javax.crypto.AEADBadTagException
                     || n.equals("android.security.keystore.KeyPermanentlyInvalidatedException")
                     || c instanceof java.security.UnrecoverableKeyException
-                    || c instanceof TruncatedKeyFile) return false;
+                    || c instanceof TruncatedKeyFile || c instanceof KeyMissing) return false;
             if (c instanceof java.security.KeyStoreException || c instanceof java.security.ProviderException
                     || n.equals("android.security.KeyStoreException")) return true;
             if (c instanceof java.io.IOException && c.getCause() == null) return true;
         }
         return false;
+    }
+
+    /** 连接时一把钥匙都没存（已配对标记在、文件却没了）：永久，要重新配对，不临时造一把去握手（检视 A8）。 */
+    public static final class KeyMissing extends java.io.IOException {
+        public KeyMissing() {
+            super("adb key file is missing");
+        }
+    }
+
+    /** 是不是「没有钥匙」（而不是读不出）。 */
+    public boolean missing() {
+        return getCause() instanceof KeyMissing;
     }
 
     /** 钥匙文件为空或被截断（永久）。 */

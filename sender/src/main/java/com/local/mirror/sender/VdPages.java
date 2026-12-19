@@ -226,15 +226,34 @@ final class VdPages {
         }
     }
 
-    /** 点填码通知回到镜投：已经在首次设置 / 重新配对页就留在原页，否则按选路打开（配好的也当重新配对）。 */
+    /**
+     * 点配对通知回到镜投（冷启动时等配对会话读回来再定）：已经在首次设置 / 重新配对页就留在原页；
+     * 会话还开着（或刚出错）→ 回到配对那一步（已配对的当重新配对）；会话已经结束（多半是 N7–N9：配好了）→ 按选路走，
+     * 不当重新配对：准备中 / 要启动停在首次设置第 4 步，助手没起来进 V49，已就绪只给轻提示（检视 M3）。
+     */
     void openFromPairingNotif() {
+        if (sdk() < 31) return;
+        engine().whenPairingRestored(this::openFromPairingNotifNow);
+    }
+
+    private void openFromPairingNotifNow() {
         Route r = route();
-        if (sdk() < 31 || !builtinUi(r)) return;
+        if (!builtinUi(r)) return;
         if (page == Page.BUILTIN && builtin.flow != null && builtin.flow.endsWithDone()) {
             refreshBuiltin();
             return;
         }
-        openBuiltinSetup(r != Route.SETUP);
+        VdBuiltinUi.Pair pair = engine().state().pair;
+        if (pair.live() || pair.error()) {
+            openBuiltinSetup(r != Route.SETUP);
+            return;
+        }
+        if (r == Route.READY_HELPER) {
+            activity.showSnack(CopyVdSetup.VD_HR_SNACK_READY, "check", 3000);
+            activity.refreshStatus();
+            return;
+        }
+        openBuiltinSetup(false);
     }
 
     /** V47 手动填码面板。 */
@@ -428,6 +447,8 @@ final class VdPages {
             out.putString("vdFlow", builtin.flow.name());
             out.putBoolean("vdWdAck", builtin.wdAck);
             out.putBoolean("vdRepairAgain", builtin.repairAgain);
+            // 检视 M3「相关」：和 repairAgain 一起存，配对期间被回收后恢复，配好了也能清掉 repairAgain
+            out.putBoolean("vdRepairSeen", builtin.repairSessionSeen);
         }
         if (prepTarget != null) {
             out.putString("vdPrepHost", prepTarget.host);
@@ -469,6 +490,7 @@ final class VdPages {
             builtin.open(VdSetupFlow.Flow.valueOf(flow));
             builtin.wdAck = state.getBoolean("vdWdAck");
             builtin.repairAgain = state.getBoolean("vdRepairAgain");
+            builtin.repairSessionSeen = state.getBoolean("vdRepairSeen");
             builtin.render(builtinModel());
             return;
         }
@@ -567,7 +589,11 @@ final class VdPages {
         }
         // 检视 m1：离开引导，这次启动尝试作废（再进来不显示旧结论）
         if (test == null && guide()) shizuku.watch().cancelTry();
-        if (page == Page.BUILTIN) builtin.forget();
+        if (page == Page.BUILTIN) {
+            builtin.forget();
+            // 检视 m1：离开内置页，看过的配对结果清掉（会话开着、正在准备助手时不动）
+            engine().acknowledgePairing();
+        }
         page = Page.NONE;
         pairParent = Page.NONE;
         main.removeCallbacks(tick);

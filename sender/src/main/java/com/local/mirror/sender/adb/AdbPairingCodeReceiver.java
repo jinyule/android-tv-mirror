@@ -45,59 +45,73 @@ import java.util.concurrent.TimeoutException;
 public final class AdbPairingCodeReceiver extends BroadcastReceiver {
     private static final String TAG = "镜投.配对";
     /**
-     * 整个广播最多挂这么久：前台广播 10 秒不结束就算无响应（ANR），后台广播更宽，按紧的留余量。
-     * 配对（每个端口最多 5 秒，含再找 5 秒）+ 起助手（约 4～5 秒）都在这里面。
+     * 整个广播最多挂这么久（§12.10.5、BEHAVIOR §3A.3：最多 8 秒；检视 m3）：前台广播 10 秒不结束就算无响应（ANR），
+     * 留 2 秒余量。从收到广播起算（含建协调者、落盘），配对（每个端口最多 5 秒，含再找 5 秒）+ 起助手都在这里面。
      */
-    static final long HOLD_MS = 9_000L;
+    static final long HOLD_MS = 8_000L;
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        AdbPairingCoordinator coordinator = AdbPairingCoordinator.install(context);
+        // 先挂起广播、记下起点，其余（建协调者、落盘、发通知、读系统服务）都到后台线程去做，不占主线程（检视 A7）
+        long t0 = SystemClock.elapsedRealtime();
+        PendingResult pending = goAsync();
+        Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        Thread waiter = new Thread(() -> {
+            String how = null;
+            try {
+                how = handle(app, intent, t0);
+            } catch (RuntimeException e) {
+                how = "出错：" + e;
+                AdbLog.w(TAG, "处理配对通知的广播出错", e);
+            } finally {
+                pending.finish();
+            }
+            if (how != null) {
+                AdbLog.i(TAG, "填码广播挂了 " + AdbPairingCoordinator.sec(SystemClock.elapsedRealtime() - t0) + " 秒后结束：" + how);
+            }
+        }, "镜投-填码广播");
+        waiter.setDaemon(true);
+        waiter.start();
+    }
+
+    /** 在后台线程上处理；返回记日志用的结局（null = 不用记）。 */
+    static String handle(Context app, Intent intent, long t0) {
+        AdbPairingCoordinator coordinator = AdbPairingCoordinator.install(app);
         if (AdbPairingNotifier.ACTION_CANCEL.equals(intent.getAction())) {
             AdbLog.i(TAG, "通知上点了「不配了」");
             coordinator.end();
-            return;
+            return null;
         }
         Bundle results = RemoteInput.getResultsFromIntent(intent);
         CharSequence code = results == null ? null : results.getCharSequence(AdbPairingNotifier.KEY_CODE);
         if (code == null) {
             AdbLog.w(TAG, "通知输入框的广播里没有配对码");
-            return;
+            return null;
         }
         int p = intent.getIntExtra(AdbPairingNotifier.EXTRA_PORT, -1);
         Integer port = p > 0 ? p : null;
         int sid = intent.getIntExtra(AdbPairingNotifier.EXTRA_SESSION, -1);
         AdbLog.i(TAG, "通知输入框收到配对码（" + (port != null ? "带端口 " + port : "没带端口") + "，会话 " + sid + "）");
-        long t0 = SystemClock.elapsedRealtime();
         Future<Boolean> job = coordinator.submit(code.toString(), port, sid, true);
-        if (job == null) return;
-        PendingResult pending = goAsync();
-        Thread waiter = new Thread(() -> {
-            String how;
-            try {
-                Boolean ok = job.get(HOLD_MS, TimeUnit.MILLISECONDS);
-                if (Boolean.TRUE.equals(ok)) {
-                    long left = HOLD_MS - (SystemClock.elapsedRealtime() - t0);
-                    AdbPairingHelperBridge.Stage st = coordinator.startHelperAfterPairing(left);
-                    how = "配对成功，助手 " + st;
-                } else {
-                    how = "配对没成功";
-                }
-            } catch (TimeoutException e) {
-                how = "等满 " + HOLD_MS / 1000 + " 秒还没配完，先结束广播（配对在后台继续）";
-            } catch (CancellationException e) {
-                how = "配对被停止";
-            } catch (ExecutionException e) {
-                how = "配对出错：" + e.getCause();
-            } catch (InterruptedException e) {
-                how = "等待被打断";
-                Thread.currentThread().interrupt();
-            } finally {
-                pending.finish();
+        if (job == null) return null;
+        try {
+            long left = HOLD_MS - (SystemClock.elapsedRealtime() - t0);
+            Boolean ok = job.get(Math.max(0, left), TimeUnit.MILLISECONDS);
+            if (Boolean.TRUE.equals(ok)) {
+                left = HOLD_MS - (SystemClock.elapsedRealtime() - t0);
+                AdbPairingHelperBridge.Stage st = coordinator.startHelperAfterPairing(left);
+                return "配对成功，助手 " + st;
             }
-            AdbLog.i(TAG, "填码广播挂了 " + AdbPairingCoordinator.sec(SystemClock.elapsedRealtime() - t0) + " 秒后结束：" + how);
-        }, "镜投-填码广播");
-        waiter.setDaemon(true);
-        waiter.start();
+            return "配对没成功";
+        } catch (TimeoutException e) {
+            return "等满 " + HOLD_MS / 1000 + " 秒还没配完，先结束广播（配对在后台继续）";
+        } catch (CancellationException e) {
+            return "配对被停止";
+        } catch (ExecutionException e) {
+            return "配对出错：" + e.getCause();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "等待被打断";
+        }
     }
 }

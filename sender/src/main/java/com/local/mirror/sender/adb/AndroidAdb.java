@@ -81,18 +81,28 @@ public final class AndroidAdb {
         }
     }
 
-    /** 连接用的身份；存着的钥匙读不出时抛 AdbKeyUnreadableException（不悄悄换钥匙：设备只认配对时那一把）。 */
+    /**
+     * 连接用的身份：只认存着的那把。没有（{@link AdbKeyUnreadableException#missing()}）或读不出都抛，
+     * 不悄悄换钥匙、也不临时造一把（设备只认配对时那一把；检视 A8）。
+     */
     public static AdbIdentity identity(Context context) throws AdbKeyUnreadableException {
-        try {
-            return identities(context).forConnect();
-        } catch (IOException e) {
-            throw new AdbKeyUnreadableException("cannot store a new adb key", e);
-        }
+        return identities(context).forConnect();
     }
 
-    /** 配对用的身份：存着的钥匙读不出时换一把新的。 */
-    public static AdbIdentity pairingIdentity(Context context) throws IOException {
+    /**
+     * 配对用的钥匙（会阻塞）：暂时读不出抛 AdbKeyUnreadableException，旧钥匙不动；永久读不出给一把只在内存里的新钥匙，
+     * 配对成功后 {@link #commitPairing} 才替换旧的（检视 A8）。
+     */
+    public static AdbIdentitySource.PairingKey pairingKey(Context context) throws AdbKeyUnreadableException, IOException {
         return identities(context).forPairing();
+    }
+
+    /**
+     * 配对协议成功后提交钥匙并同步写已配对标记（和 {@link #forget} 互斥）。取钥匙之后解除过配对、或新钥匙存不下，
+     * 返回 false，不写标记（检视 A6、A8）。
+     */
+    public static boolean commitPairing(Context context, AdbIdentitySource.PairingKey key) {
+        return identities(context).commitPairing(key, () -> setPaired(context, true));
     }
 
     public static AdbTls tls(AdbIdentity identity) {
@@ -102,7 +112,8 @@ public final class AndroidAdb {
     /** 删除钥匙、已配对标记和端口缓存（「忘记配对」用）；设备那边的授权记录要由用户在系统设置里撤销。 */
     public static void forget(Context context) {
         identities(context).forget();
-        prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PORT).apply();
+        // 同步写：之后马上会结束配对会话、收回授权，标记不能晚于钥匙落盘（检视 A6）
+        if (!prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PORT).commit()) AdbLog.w(TAG, "已配对标记没清掉");
     }
 
     public static boolean paired(Context context) {

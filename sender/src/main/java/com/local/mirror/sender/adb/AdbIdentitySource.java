@@ -23,8 +23,13 @@ import java.io.IOException;
 
 /**
  * 一个进程里的 adb 身份只有一份：配对和连接拿到的一定是同一把钥匙，不会因为某次读失败各用各的。
- * 只有配对（{@link #forPairing()}）会在存着的钥匙读不出时换一把新的（配对本来就会把新钥匙交给设备）；
- * 连接（{@link #forConnect()}）遇到读不出就抛 {@link AdbKeyUnreadableException}，界面据此请用户重新配对。
+ * <ul>
+ * <li>连接（{@link #forConnect()}）只认存着的那把：没有就抛 {@link AdbKeyUnreadableException.KeyMissing}，
+ * 读不出就抛 {@link AdbKeyUnreadableException}（暂时的 / 永久的分开），都不会临时造一把未配对的钥匙去握手（检视 A8）。</li>
+ * <li>配对（{@link #forPairing()}）：存着的读得出就用它；一把都没有就新建并存下；暂时读不出就抛（不动旧钥匙，稍后再试）；
+ * 永久读不出才新造一把，<b>只放在内存里</b>，配对协议成功、{@link #commitPairing} 时才替换旧文件（检视 A8）。</li>
+ * <li>{@link #forget} 让代次加一：之前取的配对钥匙提交不了，解除配对后不会被晚到的配对结果写回（检视 A6）。</li>
+ * </ul>
  */
 public final class AdbIdentitySource {
     public enum State {
@@ -32,17 +37,36 @@ public final class AdbIdentitySource {
         NOT_LOADED,
         /** 读回了已存的那把。 */
         LOADED,
-        /** 之前没有（或配对时换掉了读不出的那把），新建了一把并存下。 */
+        /** 之前没有（或配对成功后换掉了读不出的那把），新建了一把并存下。 */
         CREATED,
         /** 存着一把却读不出来：要重新配对。 */
         UNREADABLE,
+    }
+
+    /** 配对用的钥匙和取的时候的代次；配对成功后凭它 {@link #commitPairing}。 */
+    public static final class PairingKey {
+        public final AdbIdentity identity;
+        final long epoch;
+        /** 新造的、还没存下（存着的那把永久读不出）：提交时才替换旧文件。 */
+        public final boolean fresh;
+
+        PairingKey(AdbIdentity identity, long epoch, boolean fresh) {
+            this.identity = identity;
+            this.epoch = epoch;
+            this.fresh = fresh;
+        }
     }
 
     private static final String TAG = "镜投.adb钥匙";
 
     private final AdbKeyStore store;
     private final String name;
+    /** 存着、读得出（或配对成功后刚存下）的那把。 */
     private AdbIdentity cached;
+    /** 存着的那把永久读不出时给配对新造的一把：配对成功前不写盘、不覆盖旧文件。 */
+    private AdbIdentity pending;
+    /** 解除配对一次加一。 */
+    private long epoch;
     private volatile State state = State.NOT_LOADED;
     private volatile String problem;
 
@@ -60,39 +84,91 @@ public final class AdbIdentitySource {
         return problem;
     }
 
-    /** 连接用：已存的那把；一把都没有就新建并存下；存着却读不出就抛，不覆盖。 */
-    public synchronized AdbIdentity forConnect() throws AdbKeyUnreadableException, IOException {
-        return cached != null ? cached : load();
+    public synchronized long epoch() {
+        return epoch;
     }
 
-    /** 配对用：和 forConnect 同一把；只有存着的读不出时，在这里换一把新的存下（随后的配对会把它交给设备）。 */
-    public synchronized AdbIdentity forPairing() throws IOException {
+    /** 连接用：只认存着的那把；没有、读不出都抛，不新建、不覆盖。 */
+    public synchronized AdbIdentity forConnect() throws AdbKeyUnreadableException {
         if (cached != null) return cached;
+        AdbIdentity id = load();
+        if (id == null) {
+            throw new AdbKeyUnreadableException("no stored adb key", new AdbKeyUnreadableException.KeyMissing(), false);
+        }
+        return id;
+    }
+
+    /**
+     * 配对用（会阻塞：第一次可能要生成 RSA-2048）。暂时读不出抛 {@link AdbKeyUnreadableException}（temporary），
+     * 旧钥匙原样留着；写新钥匙失败抛 IOException。
+     */
+    public synchronized PairingKey forPairing() throws AdbKeyUnreadableException, IOException {
+        if (cached != null) return new PairingKey(cached, epoch, false);
+        if (pending != null) return new PairingKey(pending, epoch, true);
         try {
-            return load();
+            AdbIdentity id = load();
+            if (id != null) return new PairingKey(id, epoch, false);
+            // 一把都没有：新建并存下（没有旧钥匙可丢）
+            return new PairingKey(create(), epoch, false);
         } catch (AdbKeyUnreadableException e) {
-            AdbLog.w(TAG, "存着的 adb 钥匙读不出，配对时换一把新的", e);
-            store.clear();
-            return create();
+            if (e.temporary) {
+                AdbLog.w(TAG, "存着的 adb 钥匙暂时读不出，不换钥匙，稍后再试", e);
+                throw e;
+            }
+            AdbLog.w(TAG, "存着的 adb 钥匙读不出，这次配对用一把新的（配对成功后才替换旧的）", e);
+            pending = AdbIdentity.generate(name);
+            return new PairingKey(pending, epoch, true);
         }
     }
 
-    /** 解除配对：钥匙和缓存一起删掉，下次配对用新钥匙。 */
+    /**
+     * 配对协议成功后提交：取钥匙之后解除过配对（代次变了）就不提交，返回 false；新造的那把这时才写盘替换旧文件，
+     * 写不进去也返回 false。提交成功后在同一把锁里执行 {@code markPaired}（写已配对标记），和 {@link #forget} 互斥。
+     */
+    public synchronized boolean commitPairing(PairingKey key, Runnable markPaired) {
+        if (key == null || key.epoch != epoch) {
+            AdbLog.w(TAG, "配对钥匙是解除配对前取的，丢掉这次配对结果");
+            return false;
+        }
+        if (key.identity == pending) {
+            try {
+                store.clear();
+                store.write(pending.keyPair().getPrivate().getEncoded());
+            } catch (IOException e) {
+                AdbLog.w(TAG, "配对成功了，但新钥匙没存下（要重新配对）", e);
+                return false;
+            }
+            cached = pending;
+            pending = null;
+            state = State.CREATED;
+            problem = null;
+        } else if (key.identity != cached) {
+            AdbLog.w(TAG, "配对钥匙已经不是现在这把，丢掉这次配对结果");
+            return false;
+        }
+        if (markPaired != null) markPaired.run();
+        return true;
+    }
+
+    /** 解除配对：钥匙和缓存一起删掉，代次加一，下次配对用新钥匙。 */
     public synchronized void forget() {
+        epoch++;
         cached = null;
+        pending = null;
         store.clear();
         state = State.NOT_LOADED;
         problem = null;
     }
 
-    private AdbIdentity load() throws AdbKeyUnreadableException, IOException {
+    /** 读存着的那把；没有返回 null。 */
+    private AdbIdentity load() throws AdbKeyUnreadableException {
         byte[] bytes;
         try {
             bytes = store.read();
         } catch (AdbKeyUnreadableException e) {
             throw unreadable(e);
         }
-        if (bytes == null) return create();
+        if (bytes == null) return null;
         AdbIdentity id;
         try {
             id = AdbIdentity.fromPkcs8(bytes, name);
@@ -122,7 +198,7 @@ public final class AdbIdentitySource {
             sb.append(t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
         }
         problem = sb.length() > 200 ? sb.substring(0, 200) : sb.toString();
-        AdbLog.w(TAG, "存着的 adb 钥匙读不出，需要重新配对", e);
+        AdbLog.w(TAG, "存着的 adb 钥匙读不出" + (e.temporary ? "（暂时）" : "，需要重新配对"), e);
         return e;
     }
 }

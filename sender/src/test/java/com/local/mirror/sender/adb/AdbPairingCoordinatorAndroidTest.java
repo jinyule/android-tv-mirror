@@ -1,8 +1,11 @@
 package com.local.mirror.sender.adb;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
@@ -24,6 +27,10 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 协调者在真框架上的冒烟（Robolectric）：入口只建一份并接进引擎、填错格式时通知原地提示并持久化、「不配了」撤掉通知、
@@ -32,7 +39,7 @@ import java.util.Map;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 36)
 public class AdbPairingCoordinatorAndroidTest {
-    @Test public void singleInstanceWiredIntoEngineAndBadFormatFlow() {
+    @Test public void singleInstanceWiredIntoEngineAndBadFormatFlow() throws Exception {
         Context ctx = RuntimeEnvironment.getApplication();
         // 引擎入口第一次起来时反射调 install；之后 get 拿到的是同一份
         VdBuiltin.get(ctx);
@@ -40,8 +47,9 @@ public class AdbPairingCoordinatorAndroidTest {
         assertSame(c, AdbPairingCoordinator.install(ctx));
         assertSame(c, AdbPairingCoordinator.get(ctx));
 
-        // 没有会话时在通知里填了不是 6 位的：开一个会话、原地提示
+        // 没有会话时在通知里填了不是 6 位的：开一个会话、原地提示（主线程上调：转到配对线程做，检视 A7）
         assertNull(c.submit("12", null, null, true));
+        idleAll();
         AdbPairingSession s = c.session();
         assertEquals(AdbPairingSession.Phase.WAITING, s.phase);
         assertEquals(AdbPairingFailure.BAD_FORMAT, s.failure);
@@ -67,22 +75,100 @@ public class AdbPairingCoordinatorAndroidTest {
         assertEquals(VdBuiltinSnapshot.PairSession.WAITING, snap.pairSession);
         assertEquals(VdBuiltinSnapshot.PairError.BAD_FORMAT, snap.pairError);
 
-        // 页面回来：窗口重新计时
+        // 页面回来：窗口重新计时；通知内容没变也悄悄重发，系统按新的剩余时间撤（检视 M4）
         long before = c.session().until;
+        ShadowLooper.idleMainLooper(5, TimeUnit.MINUTES);
         c.touch();
-        assertTrue(c.session().until >= before);
+        idleAll();
+        assertTrue(c.session().until >= before + 5 * 60_000L);
+        Notification extended = org.robolectric.Shadows.shadowOf(nm).getNotification(AdbPairingNotifier.ID);
+        assertNotSame(n, extended);
+        long left = c.session().windowLeft(android.os.SystemClock.elapsedRealtime());
+        assertTrue(extended.getTimeoutAfter() > 9 * 60_000L && extended.getTimeoutAfter() <= left);
 
         // 会话中锁屏（POC 第二段：锁屏时系统关掉配对码弹框）：协调者收到 ACTION_SCREEN_OFF，记下来并持久化
         ctx.sendBroadcast(new Intent(Intent.ACTION_SCREEN_OFF));
-        for (Looper l : ShadowLooper.getAllLoopers()) org.robolectric.Shadows.shadowOf(l).idle();
+        idleAll();
         assertTrue(c.session().locked);
         assertEquals("1", ctx.getSharedPreferences("adb_pairing_session", Context.MODE_PRIVATE).getAll().get("locked"));
 
         // 「不配了」
         c.end();
+        idleAll();
         assertEquals(AdbPairingSession.Phase.IDLE, c.session().phase);
         assertNull(org.robolectric.Shadows.shadowOf(nm).getNotification(AdbPairingNotifier.ID));
         ShadowLooper.idleMainLooper();
         assertEquals(VdBuiltinSnapshot.PairSession.NONE, VdBuiltin.get(ctx).snapshot().pairSession);
+        // 检视 m1：没开始成的结果（Robolectric 里没连 Wi‑Fi → P6）在进程里放满 10 分钟就清掉
+        c.begin();
+        idleAll();
+        assertEquals(AdbPairingSession.Phase.FAILED, c.session().phase);
+        ShadowLooper.idleMainLooper(AdbPairingCoordinator.RESULT_KEEP_MS - 60_000L, TimeUnit.MILLISECONDS);
+        idleAll();
+        assertEquals(AdbPairingSession.Phase.FAILED, c.session().phase);
+        ShadowLooper.idleMainLooper(61_000L, TimeUnit.MILLISECONDS);
+        idleAll();
+        assertEquals(AdbPairingSession.Phase.IDLE, c.session().phase);
+
+        lateResultAfterUnpairIsDropped(ctx, c);
+    }
+
+    /**
+     * 检视 A6：填码后配对还在途时解除配对，晚到的结果丢掉（会话不会被写回「等填码 / 没配上」，也不写已配对标记）。
+     * 拿钥匙那一步卡住来模拟「在途」。
+     */
+    private static void lateResultAfterUnpairIsDropped(Context ctx, AdbPairingCoordinator c) throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AdbPairingCoordinator.PairingKeys old = AdbPairingCoordinator.pairingKeys;
+        AdbPairingCoordinator.pairingKeys = app -> {
+            entered.countDown();
+            try {
+                release.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            throw new java.io.IOException("模拟：钥匙准备失败");
+        };
+        try {
+            Future<Boolean>[] job = new Future[1];
+            // 从后台线程填码（同填码广播）：当场开始配对
+            Thread t = new Thread(() -> job[0] = c.submit("123456", null, null, true));
+            t.start();
+            t.join();
+            assertNotNull(job[0]);
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            assertEquals(AdbPairingSession.Phase.PAIRING, c.session().phase);
+            int id = c.session().id;
+            int gen = c.pairGen();
+
+            Thread u = new Thread(c::onUnpaired);
+            u.start();
+            u.join();
+            assertEquals(AdbPairingSession.Phase.IDLE, c.session().phase);
+
+            // 解除配对取消了在途的配对；配对线程随后报上来的结果代次对不上，丢掉
+            release.countDown();
+            assertThrows(CancellationException.class, () -> job[0].get(5, TimeUnit.SECONDS));
+            Thread.sleep(200);
+            idleAll();
+            assertEquals(AdbPairingSession.Phase.IDLE, c.session().phase);
+            assertEquals(id, c.session().id);
+            assertNull(c.session().failure);
+            assertFalse(AndroidAdb.paired(ctx));
+            // 晚到的「成功」（对方认下了钥匙，但这期间解除了配对）：也丢掉，不把已配对标记写回来
+            AdbPairingCoordinator.Fallback.Result ok = new AdbPairingCoordinator.Fallback.Result(
+                    AdbPairingCoordinator.Fallback.Kind.SUCCESS, 40001, null, java.util.Collections.singletonList(40001), false);
+            assertFalse(c.onPairResult(id, gen, null, ok, android.os.SystemClock.elapsedRealtime(), false));
+            idleAll();
+            assertFalse(AndroidAdb.paired(ctx));
+            assertEquals(AdbPairingSession.Phase.IDLE, c.session().phase);
+        } finally {
+            AdbPairingCoordinator.pairingKeys = old;
+        }
+    }
+
+    private static void idleAll() {
+        for (Looper l : ShadowLooper.getAllLoopers()) org.robolectric.Shadows.shadowOf(l).idle();
     }
 }

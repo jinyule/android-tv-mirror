@@ -412,6 +412,75 @@ public class VdSetupPagesTest {
         assertTrue(texts(a).contains(CopyVdSetup.VD_HP_WAITING));
     }
 
+    private void openFromNotif(MainActivity a) {
+        controller.newIntent(new Intent(a, MainActivity.class)
+                .putExtra(com.local.mirror.sender.adb.AdbPairingNotifier.EXTRA_OPEN_PAIRING, true));
+        ShadowLooper.idleMainLooper();
+    }
+
+    /** 检视 M3：会话已经结束（N7、N8、N9：配好了）时点通知，按选路走，不落到「重新配对」。 */
+    @Test public void pairingNotificationAfterPairingFollowsRoute() {
+        // N7：配好了、正在准备 → 首次设置页（第 3 步已打勾，停在第 4 步）
+        MainActivity a = real(new VdBuiltinUi.Builder().paired(true).helper(Helper.PREPARING).build(), GOOD, true);
+        openFromNotif(a);
+        assertEquals("BUILTIN", page(a));
+        assertEquals(VdSetupFlow.Flow.SETUP, pages(a).builtin.flow);
+        assertFalse(pages(a).builtin.repairAgain);
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HS4_WORKING));
+        // N9：助手没起来 → V49
+        tearDown();
+        VdBuiltinUi.override = true;
+        a = real(new VdBuiltinUi.Builder().paired(true).helper(Helper.FAILED).build(), GOOD, true);
+        openFromNotif(a);
+        assertEquals(VdSetupFlow.Flow.FAILED, pages(a).builtin.flow);
+        assertFalse(pages(a).builtin.repairAgain);
+        // N8：已就绪 → 留在首页，轻提示
+        tearDown();
+        VdBuiltinUi.override = true;
+        a = real(new VdBuiltinUi.Builder().paired(true).helper(Helper.READY).build(), GOOD, true);
+        openFromNotif(a);
+        assertEquals("NONE", page(a));
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HR_SNACK_READY));
+        // 已配对、会话出错还开着（重新配对中码错了）→ 照旧当重新配对
+        tearDown();
+        VdBuiltinUi.override = true;
+        a = real(new VdBuiltinUi.Builder().paired(true).helper(Helper.READY).pair(Pair.ERR_CODE).build(), GOOD, true);
+        openFromNotif(a);
+        assertEquals(VdSetupFlow.Flow.REPAIR, pages(a).builtin.flow);
+        assertTrue(pages(a).builtin.repairAgain);
+    }
+
+    /** 检视 M3「相关」：repairSessionSeen 和 repairAgain 一起存、一起恢复。 */
+    @Test public void repairStateSurvivesSaveAndRestore() {
+        MainActivity a = real(new VdBuiltinUi.Builder().paired(true).helper(Helper.READY).pair(Pair.WAITING).build(), GOOD, true);
+        openFromNotif(a);
+        assertTrue(pages(a).builtin.repairAgain);
+        assertTrue(pages(a).builtin.repairSessionSeen);
+        android.os.Bundle out = new android.os.Bundle();
+        pages(a).save(out);
+        pages(a).builtin.repairSessionSeen = false;
+        pages(a).builtin.repairAgain = false;
+        pages(a).restore(out);
+        assertTrue(pages(a).builtin.repairAgain);
+        assertTrue(pages(a).builtin.repairSessionSeen);
+        // 恢复后配好了（会话结束、助手不失败）：repairAgain 清掉，不停在 V41
+        set(new VdBuiltinUi.Builder().paired(true).helper(Helper.PREPARING).build());
+        assertFalse(pages(a).builtin.repairAgain);
+    }
+
+    /** 检视 m1：离开内置页时清掉看过的配对结果。 */
+    @Test public void leavingBuiltinPageAcknowledgesPairingResult() {
+        MainActivity a = real(new VdBuiltinUi.Builder().pair(Pair.ERR_TIMEOUT).build(), GOOD, true);
+        openFromNotif(a);
+        assertEquals("BUILTIN", page(a));
+        assertEquals(0, engine.acks);
+        pages(a).close();
+        assertEquals(1, engine.acks);
+        // 不在内置页时关页不调
+        pages(a).close();
+        assertEquals(1, engine.acks);
+    }
+
     @Test public void panelUsesRouteTexts() {
         MainActivity a = real(new VdBuiltinUi.Builder().paired(true).revoked(true).build(), GOOD, true);
         a.showVdOptions();

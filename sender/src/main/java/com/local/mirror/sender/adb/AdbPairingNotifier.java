@@ -110,12 +110,19 @@ public final class AdbPairingNotifier {
      * @param alert 这一次要不要响（同一条重发、进程重启后补发时不响；再提醒时响）
      */
     public static void show(Context context, AdbPairingNotice notice, int sessionId, boolean alert) {
+        show(context, notice, sessionId, alert, notice != null ? notice.timeoutMs() : 0);
+    }
+
+    /**
+     * @param timeoutMs 系统多久后自动撤掉（0 = 不撤）。带输入框的由协调者按会话剩下的窗口给（窗口会滑动延长；检视 M4）
+     */
+    public static void show(Context context, AdbPairingNotice notice, int sessionId, boolean alert, long timeoutMs) {
         if (notice == null) {
             cancel(context);
             return;
         }
         NotificationManager nm = context.getSystemService(NotificationManager.class);
-        Notification n = build(context, notice, sessionId, alert);
+        Notification n = build(context, notice, sessionId, alert, timeoutMs);
         current = n;
         try {
             nm.notify(ID, n);
@@ -128,6 +135,10 @@ public final class AdbPairingNotifier {
     }
 
     static Notification build(Context context, AdbPairingNotice notice, int sessionId, boolean alert) {
+        return build(context, notice, sessionId, alert, notice.timeoutMs());
+    }
+
+    static Notification build(Context context, AdbPairingNotice notice, int sessionId, boolean alert, long timeoutMs) {
         Notification.Builder b = new Notification.Builder(context, channelId(context))
                 .setSmallIcon(R.drawable.ic_notify)
                 .setCategory(Notification.CATEGORY_STATUS)
@@ -139,8 +150,7 @@ public final class AdbPairingNotifier {
                 .setShowWhen(false);
         String text = notice.text();
         if (text != null) b.setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text));
-        long timeout = notice.timeoutMs();
-        if (timeout > 0) b.setTimeoutAfter(timeout);
+        if (timeoutMs > 0) b.setTimeoutAfter(timeoutMs);
         if (notice.hasInput()) {
             b.addAction(codeAction(context, notice, sessionId));
             b.addAction(new Notification.Action.Builder(Icon.createWithResource(context, R.drawable.ic_notify),
