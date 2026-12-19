@@ -294,6 +294,11 @@ final class QrPairHub {
         ui = l;
     }
 
+    /** 页面销毁时调用；已经换成新页面实例的监听不动。 */
+    synchronized void clearUiListener(UiListener l) {
+        if (ui == l) ui = null;
+    }
+
     /** 当前该显示什么。 */
     synchronized View view() {
         return view;

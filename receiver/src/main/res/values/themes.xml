@@ -2,4 +2,14 @@
 <resources>
     <!-- Android 4.4（API 19）没有 Material 主题，用 Holo 全屏；界面颜色、字体都由代码自己设，主题只管去掉标题栏和状态栏 -->
     <style name="TvTheme" parent="@android:style/Theme.Holo.NoActionBar.Fullscreen" />
+
+    <!--
+        二维码配对页（DESIGN-qr-pairing §4.1）：半透明，盖在等待页 / 播放页上只让下面 onPause（投屏不断）。
+        用点号继承 TvTheme：4.4 上是 Holo 全屏、5.0+ 是 values-v21 里的 Material 全屏，两边只多下面三项。
+    -->
+    <style name="TvTheme.Translucent">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>

@@ -14,4 +14,8 @@
     <issue id="UnusedAttribute">
         <ignore regexp="banner" />
     </issue>
+    <!-- 二维码编码器是原样照搬的第三方源码（Nayuki v1.8.0，THIRD_PARTY_NOTICES 第 6 项），不改代码，只按路径忽略它的风格提示 -->
+    <issue id="DefaultLocale">
+        <ignore path="src/main/java/io/nayuki/**" />
+    </issue>
 </lint>

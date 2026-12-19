@@ -17,8 +17,8 @@ import java.util.concurrent.TimeUnit;
 /** {@link QrPairHub} 在真机上的依赖：elapsedRealtime、MirrorHub 的状态、拉起二维码页、单线程计时器、主线程。 */
 final class QrPairEnv implements QrPairHub.Env {
     private static final String TAG = "QrPairEnv";
-    /** 二维码页（DESIGN-qr-pairing §4.1）。按名字引用：清单里没注册时 {@link #uiAvailable} 为 false，电视不宣称能显示二维码。 */
-    static final String ACTIVITY = "com.local.mirror.receiver.QrPairActivity";
+    /** 二维码页（DESIGN-qr-pairing §4.1）。清单里没注册（或被停用）时 {@link #uiAvailable} 为 false，电视不宣称能显示二维码。 */
+    static final String ACTIVITY = QrPairActivity.class.getName();
 
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
