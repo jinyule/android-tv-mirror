@@ -401,4 +401,19 @@ public class AdbPairingSessionTest {
         assertEquals(Phase.WAITING, old.phase);
         assertFalse(old.locked);
     }
+
+    /** 集成检视 a4：配对中途被杀，已配对标记是这次会话写的才按配上了接着走；旧标记不算。 */
+    @Test public void killedMidPairingCountsOnlyThisSessionsPairedFlag() {
+        AdbPairingSession s = started(0).submitted(at(1_000), true);
+        assertEquals(Phase.PAIRING, s.phase);
+        assertTrue(AdbPairingSession.pairedDuring(s, true, s.id));
+        // 重配：标记是上一次会话留下的
+        assertFalse(AdbPairingSession.pairedDuring(s, true, s.id - 1));
+        assertFalse(AdbPairingSession.pairedDuring(s, true, -1));
+        assertFalse(AdbPairingSession.pairedDuring(s, false, s.id));
+        // 不在配对中：不适用
+        assertFalse(AdbPairingSession.pairedDuring(started(0), true, started(0).id));
+        assertEquals(Phase.PREPARING, s.restore(at(2_000), AdbPairingSession.pairedDuring(s, true, s.id)).phase);
+        assertFalse(s.restore(at(2_000), AdbPairingSession.pairedDuring(s, true, s.id - 1)).phase == Phase.PREPARING);
+    }
 }

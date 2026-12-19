@@ -45,6 +45,7 @@ public final class AndroidAdb {
     private static final String WRAP_ALIAS = "jingtou_adb_key_wrap";
     private static final String PREFS = "adb_builtin";
     private static final String KEY_PAIRED = "paired";
+    private static final String KEY_PAIRED_SESSION = "paired_session";
     private static final String KEY_PORT = "port";
     /** 安卓原版 adbd 把无线调试的连接端口写在这个系统属性里。 */
     private static final String TLS_PORT_PROPERTY = "service.adb.tls.port";
@@ -102,11 +103,25 @@ public final class AndroidAdb {
     /** 删除钥匙、已配对标记和端口缓存（「忘记配对」用）；设备那边的授权记录要由用户在系统设置里撤销。 */
     public static void forget(Context context) {
         identities(context).forget();
-        prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PORT).apply();
+        prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PAIRED_SESSION).remove(KEY_PORT).apply();
     }
 
     public static boolean paired(Context context) {
         return prefs(context).getBoolean(KEY_PAIRED, false);
+    }
+
+    /**
+     * 配对成功：已配对标记和「是哪次配对会话写的」一起同步写（集成检视 a4：会话推进前被杀，恢复时凭会话号认这次成功）。
+     */
+    public static void setPairedFor(Context context, int sessionId) {
+        if (!prefs(context).edit().putBoolean(KEY_PAIRED, true).putInt(KEY_PAIRED_SESSION, sessionId).commit()) {
+            AdbLog.w(TAG, "已配对标记没写进去");
+        }
+    }
+
+    /** 写已配对标记的那次配对会话；没有为 -1。 */
+    public static int pairedSession(Context context) {
+        return prefs(context).getInt(KEY_PAIRED_SESSION, -1);
     }
 
     /** 同步写（commit）：配对成功后进程随时可能被冻住或杀掉，apply 可能还没落盘（检视 REVIEW-p1-base-poc M9）。 */

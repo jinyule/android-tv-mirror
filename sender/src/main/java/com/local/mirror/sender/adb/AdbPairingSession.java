@@ -195,6 +195,14 @@ public final class AdbPairingSession {
         return with(Phase.WAITING, f, null, until, c, false);
     }
 
+    /**
+     * 进程重启后判断「中途被杀的那次配对其实成了」（集成检视 a4）：已配对标记是<b>这次会话</b>写的才算，
+     * 重配时不能凭旧的已配对标记判成功。
+     */
+    public static boolean pairedDuring(AdbPairingSession saved, boolean paired, int pairedSessionId) {
+        return saved.phase == Phase.PAIRING && paired && pairedSessionId == saved.id;
+    }
+
     /** 配对被打断（镜投在配对中途被杀，回来时结果不知道）：已配上的按已配上算，否则回到等填码，不报错。 */
     public AdbPairingSession interrupted(Clock c, boolean pairedMeanwhile) {
         if (phase != Phase.PAIRING) return this;
