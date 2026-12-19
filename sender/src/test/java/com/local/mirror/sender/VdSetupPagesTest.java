@@ -13,7 +13,6 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
-import android.net.ConnectivityManager;
 import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
@@ -41,7 +40,6 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowDialog;
 import org.robolectric.shadows.ShadowLooper;
-import org.robolectric.util.ReflectionHelpers;
 
 /**
  * Android 12+ 内置路径的页面（Robolectric，真 MainActivity）：
@@ -58,10 +56,8 @@ public class VdSetupPagesTest {
 
     @Before public void setUp() {
         VdBuiltinUi.override = true;
-        // 按测试提供的发现结果走，避免回前台时真的向局域网广播。
-        shadowOf(RuntimeEnvironment.getApplication().getSystemService(ConnectivityManager.class))
-                .setActiveNetworkInfo(null);
-        ReflectionHelpers.setStaticField(MainActivity.class, "lastFound", List.of());
+        // 搜电视走 HermeticTestApp 装好的 FakeLan（默认谁都搜不到，每个测试前清掉进程级的搜索结果）；
+        // 要搜到什么用 FakeLan.get().answer(...)，要在页面打开后送达一轮结果就直接 finishDiscovery(...)。
     }
 
     @After public void tearDown() {
@@ -70,7 +66,6 @@ public class VdSetupPagesTest {
             controller.pause().stop().destroy();
         }
         VdBuiltinUi.override = null;
-        ReflectionHelpers.setStaticField(MainActivity.class, "lastFound", List.of());
     }
 
     private MainActivity launch(Intent intent) {
@@ -477,6 +472,45 @@ public class VdSetupPagesTest {
         ShadowLooper.idleMainLooper();
         assertEquals("123456", engine.lastCode);
         assertNull(engine.lastPort);
+    }
+
+    /** test-hermetic：第 3 步跟着搜到的电视走——搜到支持 pairQr 的电视时是二维码版（V62），写着码会显示在哪台上。 */
+    @Test public void step3IsQrVersionWhenQrTvFound() {
+        FakeLan.get().answer(new DeviceDiscovery.Found("示例电视", "10.0.0.98", 27183,
+                "3f2a9c1e-7b4d-4e8a-9f00-1234567890ab", 1));
+        MainActivity a = real(paired().helper(Helper.READY).build(), GOOD, true);
+        assertTrue("回前台搜过一轮", FakeLan.get().searches() >= 1);
+        pages(a).openBuiltinSetup(true);
+        ShadowLooper.idleMainLooper();
+        assertEquals(VdSetupFlow.Flow.REPAIR, pages(a).builtin.flow);
+        String shown = texts(a);
+        assertTrue("二维码版", shown.contains(CopyVdSetup.VD_HQ_BTN));
+        assertTrue("码显示在搜到的那台上", shown.contains(Copy.f(CopyVdSetup.VD_HQ_TV, "示例电视")));
+        assertFalse("不是配对码版", shown.contains(CopyVdSetup.VD_HS3_BTN));
+        assertFalse(shown.contains(CopyVdSetup.VD_HP_QR_NONE));
+    }
+
+    /** test-hermetic：搜不到电视时，第 3 步是配对码版，下面一行「没找到能显示二维码的电视」。 */
+    @Test public void step3IsCodeVersionWithQrNoneWhenNothingFound() {
+        checkCodeVersionWithQrNone();
+    }
+
+    /** test-hermetic：只搜到不支持 pairQr 的老电视时，同样是配对码版加「没找到能显示二维码的电视」。 */
+    @Test public void step3IsCodeVersionWithQrNoneWhenOnlyOldTvFound() {
+        FakeLan.get().answer(new DeviceDiscovery.Found("老电视", "10.0.0.97", 27183, null, 0));
+        checkCodeVersionWithQrNone();
+    }
+
+    private void checkCodeVersionWithQrNone() {
+        MainActivity a = real(paired().helper(Helper.READY).build(), GOOD, true);
+        assertTrue("搜过，只是没有能显示二维码的", FakeLan.get().searches() >= 1);
+        pages(a).openBuiltinSetup(true);
+        ShadowLooper.idleMainLooper();
+        assertEquals(VdSetupFlow.Flow.REPAIR, pages(a).builtin.flow);
+        String shown = texts(a);
+        assertTrue("配对码版", shown.contains(CopyVdSetup.VD_HS3_BTN));
+        assertTrue(shown.contains(CopyVdSetup.VD_HP_QR_NONE));
+        assertFalse(shown.contains(CopyVdSetup.VD_HQ_BTN));
     }
 
     @Test public void helperSettingsEntryOpensRepair() {
