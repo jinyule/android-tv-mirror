@@ -36,7 +36,7 @@ final class VdSetupFixtures {
             case V38: return new String[] {"", "wifi", "repair", "dev", "failed"};
             case V39: return new String[] {"", "shizuku"};
             case V40: return new String[] {"", "nowifi", "unread"};
-            case V45: return new String[] {"", "window", "timeout", "nowifi", "unknown"};
+            case V45: return new String[] {"", "window", "locked", "timeout", "nowifi", "unknown"};
             case V46: return new String[] {"", "off", "low"};
             case V47: return new String[] {"", "port"};
             case V48: return new String[] {"", "retry", "confirm"};
@@ -104,6 +104,7 @@ final class VdSetupFixtures {
             case V45:
                 switch (r) {
                     case "window": return pairing(Pair.ERR_WINDOW, Notif.OK);
+                    case "locked": return pairing(Pair.ERR_LOCKED, Notif.OK);
                     case "timeout": return pairing(Pair.ERR_TIMEOUT, Notif.OK);
                     case "nowifi": return pairing(Pair.ERR_NOWIFI, Notif.OK);
                     case "unknown": return pairing(Pair.ERR_UNKNOWN, Notif.OK);

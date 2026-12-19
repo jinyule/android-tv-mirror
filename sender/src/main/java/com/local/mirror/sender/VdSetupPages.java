@@ -41,7 +41,6 @@ import java.util.function.Consumer;
  */
 final class VdSetupPages {
     /** 配对码频道（ENG-B 的 n_pair_channel；P5b 时打开它的设置页）。 */
-    static final String PAIR_CHANNEL = "pairing_code";
     static final int REQ_PAIR_NOTIF = 44;
 
     /** 指向 UI-B 页面（V54 同意面板、V55 设置页、V58、V61）的入口；UI-B 合并时在 {@link MainActivity} 里换成真实现。 */
@@ -510,7 +509,8 @@ final class VdSetupPages {
             default: {
                 boolean appOn = activity.getSystemService(android.app.NotificationManager.class).areNotificationsEnabled();
                 Intent channel = new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, pkg).putExtra(Settings.EXTRA_CHANNEL_ID, PAIR_CHANNEL);
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, pkg).putExtra(Settings.EXTRA_CHANNEL_ID,
+                        com.local.mirror.sender.adb.AdbPairingNotifier.channelId(activity));
                 if (appOn) host.settings(channel, app);
                 else host.settings(app);
                 break;

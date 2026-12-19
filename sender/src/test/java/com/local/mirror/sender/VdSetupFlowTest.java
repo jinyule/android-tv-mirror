@@ -133,7 +133,7 @@ public class VdSetupFlowTest {
         assertNull(VdSetupFlow.pairButton(Pair.WORKING));
         assertFalse(VdSetupFlow.pairReopen(Pair.WORKING));
         // P2 / P3：会话还在，给「再打开无线调试」，不重开会话
-        for (Pair p : new Pair[] {Pair.ERR_CODE, Pair.ERR_WINDOW}) {
+        for (Pair p : new Pair[] {Pair.ERR_CODE, Pair.ERR_WINDOW, Pair.ERR_LOCKED}) {
             assertNull(VdSetupFlow.pairButton(p));
             assertTrue(VdSetupFlow.pairReopen(p));
             assertEquals(VdSetupFlow.Mark.ERROR, VdSetupFlow.pairMark(p));
@@ -269,6 +269,11 @@ public class VdSetupFlowTest {
         assertEquals(Pair.ERR_CODE, VdBuiltinUi.pair(VdBuiltinSnapshot.PairSession.ERROR, VdBuiltinSnapshot.PairError.BAD_CODE));
         assertEquals(Pair.ERR_WINDOW, VdBuiltinUi.pair(VdBuiltinSnapshot.PairSession.ERROR, VdBuiltinSnapshot.PairError.NO_WINDOW));
         assertEquals(Pair.ERR_TIMEOUT, VdBuiltinUi.pair(VdBuiltinSnapshot.PairSession.ERROR, VdBuiltinSnapshot.PairError.TIMEOUT));
+        // 锁屏：ENG-A 加 SCREEN_LOCKED 之前借 NO_WINDOW + ENG-B 页面变体 locked；锁屏不问端口
+        assertEquals(Pair.ERR_LOCKED, VdBuiltinUi.pair(VdBuiltinSnapshot.PairSession.ERROR,
+                VdBuiltinSnapshot.PairError.NO_WINDOW, true));
+        assertEquals(VdSetupFlow.pairStatus(Pair.ERR_LOCKED), CopyVdSetup.VD_HP_ERR_LOCKED);
+        assertTrue(VdSetupFlow.pairReopen(Pair.ERR_LOCKED));
         assertEquals(Pair.ERR_NOWIFI, VdBuiltinUi.pair(VdBuiltinSnapshot.PairSession.ERROR, VdBuiltinSnapshot.PairError.NO_WIFI));
         assertEquals(Pair.ERR_UNKNOWN, VdBuiltinUi.pair(VdBuiltinSnapshot.PairSession.ERROR, VdBuiltinSnapshot.PairError.UNKNOWN));
         assertEquals(Pair.WAITING, VdBuiltinUi.pair(VdBuiltinSnapshot.PairSession.ERROR, VdBuiltinSnapshot.PairError.BAD_FORMAT));

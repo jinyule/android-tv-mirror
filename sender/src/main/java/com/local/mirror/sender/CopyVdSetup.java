@@ -62,6 +62,8 @@ final class CopyVdSetup {
     static final String VD_HP_WORKING = "正在配对…";
     static final String VD_HP_ERR_CODE = "配对码不对，或者已经失效了。回到「无线调试」重新点「使用配对码配对设备」，在通知里填新的 6 位数字。";
     static final String VD_HP_ERR_WINDOW = "没找到配对码弹框。填码时那个框要一直开着：回到「无线调试」重新点「使用配对码配对设备」，框开着时再填。";
+    /** P3 变体 locked（POC 实测：一锁屏系统就关掉配对码弹框）。 */
+    static final String VD_HP_ERR_LOCKED = "锁屏后配对码弹框关掉了。解锁后回到「无线调试」重新点「使用配对码配对设备」，框开着时在通知里填。";
     static final String VD_HP_ERR_TIMEOUT = "等了 10 分钟还没配好，镜投先停下了。准备好了再点「重新开始配对」。";
     static final String VD_HP_ERR_NOWIFI = "手机断开了 Wi‑Fi，配对停下了。连上 Wi‑Fi 后点「重新开始配对」。";
     static final String VD_HP_ERR_UNKNOWN = "这次没配上。点「重新开始配对」再试一次。";

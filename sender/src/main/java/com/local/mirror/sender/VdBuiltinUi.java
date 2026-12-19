@@ -31,6 +31,8 @@ final class VdBuiltinUi {
         ERR_CODE,
         /** P3 填码后 5 秒内找不到弹框；会话还在。 */
         ERR_WINDOW,
+        /** P3 变体 locked：配对时锁了屏，系统关掉了配对码弹框（POC 实测）；会话还在，要重新打开弹框。 */
+        ERR_LOCKED,
         /** P4 10 分钟没成功，会话已结束。 */
         ERR_TIMEOUT,
         /** P6 会话中断了 Wi‑Fi，会话已结束。 */
@@ -41,7 +43,8 @@ final class VdBuiltinUi {
         boolean error() { return ordinal() >= ERR_CODE.ordinal(); }
 
         /** 会话还开着（通知还在，可以接着在原通知里填）。 */
-        boolean live() { return this == WAITING || this == FOUND || this == WORKING || this == ERR_CODE || this == ERR_WINDOW; }
+        boolean live() { return this == WAITING || this == FOUND || this == WORKING || this == ERR_CODE || this == ERR_WINDOW
+                || this == ERR_LOCKED; }
     }
 
     /** 镜投助手（#23）。 */
@@ -246,20 +249,32 @@ final class VdBuiltinUi {
 
     /** 正式实现：读 ENG-A 的快照、调它的动作；通知能不能用（#26）先由界面自己读（ENG-B 给了以后换成它的）。 */
     static final class Real implements Engine {
-        private final android.content.Context app;
+        private final android.app.Activity activity;
         private final VdBuiltinActions actions;
         private final java.util.Map<Runnable, VdBuiltinActions.Listener> wrapped = new java.util.HashMap<>();
 
-        Real(android.content.Context context) {
-            app = context.getApplicationContext();
-            actions = com.local.mirror.sender.vd.builtin.VdBuiltin.get(app);
+        Real(android.app.Activity activity) {
+            this.activity = activity;
+            actions = com.local.mirror.sender.vd.builtin.VdBuiltin.get(activity.getApplicationContext());
         }
 
         @Override public boolean available() { return enabled(); }
         @Override public State state() {
             VdBuiltinSnapshot snap = actions.snapshot();
-            // ENG-B 还没回报时界面自己读（P5 的「永久拒绝」只有 ENG-B 记了问过没有才分得出）
-            return from(snap, snap.notifUsable == VdBuiltinSnapshot.NotifUsable.UNKNOWN ? notif(app) : null);
+            // 快照里还没有（ENG-B 在后台读完才回报）时，用 ENG-B 的检查直接读一次（只读不回报，免得回报又触发重画）
+            return from(snap, snap.notifUsable == VdBuiltinSnapshot.NotifUsable.UNKNOWN
+                    ? notif(com.local.mirror.sender.adb.AdbPairingNotifCheck.read(activity)) : null, locked(snap));
+        }
+
+        private boolean locked(VdBuiltinSnapshot snap) {
+            if (snap.pairSession != VdBuiltinSnapshot.PairSession.ERROR
+                    || snap.pairError != VdBuiltinSnapshot.PairError.NO_WINDOW) return false;
+            try {
+                return "locked".equals(com.local.mirror.sender.adb.AdbPairingCoordinator.get(activity)
+                        .snapshot().pageReason());
+            } catch (RuntimeException e) {
+                return false;
+            }
         }
 
         @Override public void addListener(Runnable l) {
@@ -292,20 +307,24 @@ final class VdBuiltinUi {
     }
 
     /** 通知能不能用（§12.10.6 P5）：权限 → App 通知总开关 → 「配对码」频道的重要程度。 */
-    static Notif notif(android.content.Context c) {
-        if (android.os.Build.VERSION.SDK_INT >= 33 && c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                != android.content.pm.PackageManager.PERMISSION_GRANTED) return Notif.PERM;
-        android.app.NotificationManager nm = c.getSystemService(android.app.NotificationManager.class);
-        if (nm == null) return Notif.OK;
-        if (!nm.areNotificationsEnabled()) return Notif.OFF;
-        android.app.NotificationChannel ch = nm.getNotificationChannel(VdSetupPages.PAIR_CHANNEL);
-        if (ch == null) return Notif.OK;
-        if (ch.getImportance() == android.app.NotificationManager.IMPORTANCE_NONE) return Notif.OFF;
-        return ch.getImportance() < android.app.NotificationManager.IMPORTANCE_HIGH ? Notif.LOW : Notif.OK;
+    /** ENG-B 的通知检查结果 → 界面（P5a / P5b / P5c）。 */
+    static Notif notif(com.local.mirror.sender.adb.AdbPairingNotifCheck.Result r) {
+        switch (r) {
+            case NO_PERMISSION: return Notif.PERM;
+            case PERMISSION_BLOCKED: return Notif.PERM_DENIED;
+            case OFF: return Notif.OFF;
+            case LOW: return Notif.LOW;
+            default: return Notif.OK;
+        }
     }
 
     /** ENG-A 快照 → 界面状态。{@code ownNotif} 非 null 时盖过快照里的通知状态（ENG-B 还没回报时界面自己读的）。 */
-    static State from(VdBuiltinSnapshot snap, Notif ownNotif) {
+    static State from(VdBuiltinSnapshot snap, Notif ownNotif) { return from(snap, ownNotif, false); }
+
+    /**
+     * @param locked ENG-B 的页面变体是 locked（ENG-A 加 PairError.SCREEN_LOCKED 之前，锁屏借 ERROR + NO_WINDOW 回报）
+     */
+    static State from(VdBuiltinSnapshot snap, Notif ownNotif, boolean locked) {
         Notif notif = ownNotif != null ? ownNotif : notif(snap.notifUsable);
         // 开始配对时通知不能用，会话报 P5：页面按通知状态显示 V46，第 3 步回到「还没开始」
         if (snap.pairSession == VdBuiltinSnapshot.PairSession.ERROR) {
@@ -313,10 +332,9 @@ final class VdBuiltinUi {
             if (snap.pairError == VdBuiltinSnapshot.PairError.NOTIF_OFF && notif == Notif.OK) notif = Notif.OFF;
         }
         Builder b = new Builder().paired(snap.paired()).keyBad(snap.keyBad()).revoked(snap.revoked())
-                .pair(pair(snap.pairSession, snap.pairError)).notif(notif)
-                // P3 找不到弹框之后，手动填码面板多出端口框（V47 变体 port）
-                .askPort(snap.pairSession == VdBuiltinSnapshot.PairSession.ERROR
-                        && snap.pairError == VdBuiltinSnapshot.PairError.NO_WINDOW)
+                .pair(pair(snap.pairSession, snap.pairError, locked)).notif(notif)
+                // P3 找不到弹框之后，手动填码面板多出端口框（V47 变体 port）；锁屏那种要重新打开弹框，不问端口
+                .askPort(pair(snap.pairSession, snap.pairError, locked) == Pair.ERR_WINDOW)
                 .autoOn(snap.canAutoEnableWireless())
                 .noWd(snap.noWd).romBlocked(snap.romBlocked).notAllowed(snap.notAllowed)
                 .hotspot(snap.hotspot == VdBuiltinSnapshot.Tri.ON ? Boolean.TRUE
@@ -337,6 +355,15 @@ final class VdBuiltinUi {
     }
 
     static Pair pair(VdBuiltinSnapshot.PairSession session, VdBuiltinSnapshot.PairError error) {
+        return pair(session, error, false);
+    }
+
+    static Pair pair(VdBuiltinSnapshot.PairSession session, VdBuiltinSnapshot.PairError error, boolean locked) {
+        if (session == VdBuiltinSnapshot.PairSession.ERROR) {
+            // ENG-A 加了 SCREEN_LOCKED 以后按它（按名字比，接口还没加时也能编译）；之前看 ENG-B 的页面变体
+            if ("SCREEN_LOCKED".equals(error.name())) return Pair.ERR_LOCKED;
+            if (locked && error == VdBuiltinSnapshot.PairError.NO_WINDOW) return Pair.ERR_LOCKED;
+        }
         switch (session) {
             case WAITING: return Pair.WAITING;
             case FOUND: return Pair.FOUND;

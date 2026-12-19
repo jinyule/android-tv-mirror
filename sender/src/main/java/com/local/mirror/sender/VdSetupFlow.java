@@ -200,6 +200,7 @@ final class VdSetupFlow {
             case WORKING: return CopyVdSetup.VD_HP_WORKING;
             case ERR_CODE: return CopyVdSetup.VD_HP_ERR_CODE;
             case ERR_WINDOW: return CopyVdSetup.VD_HP_ERR_WINDOW;
+            case ERR_LOCKED: return CopyVdSetup.VD_HP_ERR_LOCKED;
             case ERR_TIMEOUT: return CopyVdSetup.VD_HP_ERR_TIMEOUT;
             case ERR_NOWIFI: return CopyVdSetup.VD_HP_ERR_NOWIFI;
             case ERR_UNKNOWN: return CopyVdSetup.VD_HP_ERR_UNKNOWN;
@@ -235,7 +236,8 @@ final class VdSetupFlow {
     }
 
     static boolean pairReopen(Pair p) {
-        return p == Pair.WAITING || p == Pair.FOUND || p == Pair.ERR_CODE || p == Pair.ERR_WINDOW;
+        return p == Pair.WAITING || p == Pair.FOUND || p == Pair.ERR_CODE || p == Pair.ERR_WINDOW
+                || p == Pair.ERR_LOCKED;
     }
 
     /** V46 提醒卡正文；通知能用时 null。 */

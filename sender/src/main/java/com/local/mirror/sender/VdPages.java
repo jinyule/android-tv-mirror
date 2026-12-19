@@ -209,6 +209,17 @@ final class VdPages {
         }
     }
 
+    /** 点填码通知回到镜投：已经在首次设置 / 重新配对页就留在原页，否则按选路打开（配好的也当重新配对）。 */
+    void openFromPairingNotif() {
+        Route r = route();
+        if (sdk() < 31 || !builtinUi(r)) return;
+        if (page == Page.BUILTIN && builtin.flow != null && builtin.flow.endsWithDone()) {
+            refreshBuiltin();
+            return;
+        }
+        openBuiltinSetup(r != Route.SETUP);
+    }
+
     /** V47 手动填码面板。 */
     void openManual() {
         VdBuiltinUi.State s = engine().state();
@@ -216,7 +227,10 @@ final class VdPages {
     }
 
     void permissionResult(int requestCode, boolean granted) {
-        if (requestCode == VdSetupPages.REQ_PAIR_NOTIF) builtin.permissionResult(granted);
+        if (requestCode != VdSetupPages.REQ_PAIR_NOTIF) return;
+        // ENG-B 靠这个分出「被永久拒绝」（P5a：之后按钮改成打开通知设置）
+        if (test == null) com.local.mirror.sender.adb.AdbPairingNotifCheck.markAsked(activity);
+        builtin.permissionResult(granted);
     }
 
     /** 内置页做完（V10 主按钮 / 恢复页全部做完）：关页，从「开始投屏」进来的接着开始。 */
@@ -358,6 +372,10 @@ final class VdPages {
         shizuku.addListener(listener);
         engine().addListener(engineListener);
         autoPrepared = null;
+        if (test == null && !(real instanceof VdBuiltinUi.Fake) && sdk() >= 31 && VdBuiltinUi.enabled()) {
+            // 通知能不能用：带 Activity 读一次并回报引擎（P5a 永久拒绝要 Activity 才分得出）
+            com.local.mirror.sender.adb.AdbPairingEnv.refreshNotif(activity);
+        }
         if (test == null && single()) autoPrepare(route(), VdBuiltinActions.Trigger.FOREGROUND);
         // 回到配对那一步：10 分钟滑动窗口重新计时（§12.10.6 P4）
         if (test == null && page == Page.BUILTIN && builtin.flow != null

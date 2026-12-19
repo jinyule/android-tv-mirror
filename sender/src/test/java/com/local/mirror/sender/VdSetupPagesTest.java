@@ -119,6 +119,7 @@ public class VdSetupPagesTest {
         m.put("V44", new String[] {CopyVdSetup.VD_HP_WORKING});
         m.put("V45", new String[] {CopyVdSetup.VD_HP_ERR_CODE, CopyVdSetup.VD_HS3_REOPEN, plain(CopyVdSetup.VD_HP_HELP_NONOTIF)});
         m.put("V45/window", new String[] {CopyVdSetup.VD_HP_ERR_WINDOW});
+        m.put("V45/locked", new String[] {CopyVdSetup.VD_HP_ERR_LOCKED, CopyVdSetup.VD_HS3_REOPEN});
         m.put("V45/timeout", new String[] {CopyVdSetup.VD_HP_ERR_TIMEOUT, CopyVdSetup.VD_HS3_BTN_AGAIN});
         m.put("V45/nowifi", new String[] {CopyVdSetup.VD_HP_ERR_NOWIFI});
         m.put("V45/unknown", new String[] {CopyVdSetup.VD_HP_ERR_UNKNOWN});
@@ -389,6 +390,26 @@ public class VdSetupPagesTest {
         pages(a).openBuiltinSetup(false);
         ShadowLooper.idleMainLooper();
         assertEquals(VdSetupFlow.Flow.SETUP, pages(a).builtin.flow);
+    }
+
+    @Test public void pairingNotificationOpensPairStep() {
+        MainActivity a = real(new VdBuiltinUi.Builder().pair(Pair.WAITING).build(), GOOD, true);
+        assertEquals("NONE", page(a));
+        controller.newIntent(new Intent(a, MainActivity.class)
+                .putExtra(com.local.mirror.sender.adb.AdbPairingNotifier.EXTRA_OPEN_PAIRING, true));
+        ShadowLooper.idleMainLooper();
+        assertEquals("BUILTIN", page(a));
+        assertEquals(VdSetupFlow.Flow.SETUP, pages(a).builtin.flow);
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HP_WAITING));
+        // 已经配好的：当作重新配对
+        tearDown();
+        VdBuiltinUi.override = true;
+        a = real(new VdBuiltinUi.Builder().paired(true).helper(Helper.READY).pair(Pair.WAITING).build(), GOOD, true);
+        controller.newIntent(new Intent(a, MainActivity.class)
+                .putExtra(com.local.mirror.sender.adb.AdbPairingNotifier.EXTRA_OPEN_PAIRING, true));
+        ShadowLooper.idleMainLooper();
+        assertEquals(VdSetupFlow.Flow.REPAIR, pages(a).builtin.flow);
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HP_WAITING));
     }
 
     @Test public void panelUsesRouteTexts() {

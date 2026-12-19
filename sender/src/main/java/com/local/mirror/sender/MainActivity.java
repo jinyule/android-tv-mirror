@@ -1524,8 +1524,22 @@ public class MainActivity extends Activity {
 
     // ---------------- 启动流程 ----------------
 
+    /** 点镜投的填码通知回来（ENG-B 带 EXTRA_OPEN_PAIRING）：打开首次设置 / 重新配对页，停在配对那一步。 */
+    private boolean openPairingFromNotif(Intent intent) {
+        boolean open;
+        try {
+            open = intent.getBooleanExtra(com.local.mirror.sender.adb.AdbPairingNotifier.EXTRA_OPEN_PAIRING, false);
+        } catch (RuntimeException e) {
+            return false; // 外部传来解不开的 extra：当普通启动
+        }
+        if (!open) return false;
+        vdPages.openFromPairingNotif();
+        return true;
+    }
+
     private void handleIntent(Intent intent) {
         if (intent == null) return;
+        if (openPairingFromNotif(intent)) return;
         // 本页是导出的启动页：联调用的 extra 只在 debug 构建里处理，防止其他应用停止投屏或拉起授权流程
         if (!TestExtras.enabled(getApplicationInfo().flags)) return;
         if (intent.getBooleanExtra("break_scan", false)) {
