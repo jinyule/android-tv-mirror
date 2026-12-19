@@ -292,7 +292,7 @@ public class VdHelperUiTest {
 
     /**
      * 协调者裁定（V61）：助手会做的事全部列出——虚拟屏和声音、自动准备的两项授权、同意后才改授权超时；
-     * 「怎么关掉」按实际行为写：关掉无线调试只是以后起不来，正在运行的要停止或重启手机。
+     * 「怎么关掉」按实际行为写：关掉无线调试以后起不来，正在运行的不一定跟着停（看 USB 调试开没开），要停就点停止或重启手机。
      */
     @Test public void privacyListsEverythingAndTellsTruthAboutOff() {
         String does = CopyVdHelper.VD_HX_DOES;
@@ -309,7 +309,9 @@ public class VdHelperUiTest {
         String off = CopyVdHelper.VD_HX_OFF;
         assertTrue(off.contains("重启手机"));
         assertTrue(off.contains("不能再启动它"));
-        assertTrue(off.contains("正在运行的不会跟着停"));
+        assertTrue("USB 调试关着时会被连带清掉，不能说死", off.contains("正在运行的不一定跟着停"));
+        assertTrue("V59 原因不武断", CopyVdHelper.VD_HR_END_BODY.startsWith("可能是"));
+        assertTrue(CopyVdHelper.VD_HR_END_BODY.contains("开发者选项"));
     }
 
     /** 占位格式和 Copy.f 一致。 */

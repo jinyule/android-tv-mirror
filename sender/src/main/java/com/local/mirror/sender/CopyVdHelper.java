@@ -120,16 +120,16 @@ final class CopyVdHelper {
             + "别的 App 找它一概不理；每次启动都要对上镜投给的一次性暗号；它还会核对镜投的签名，镜投被换成别的 App，"
             + "它就自己退出。";
     static final String VD_HX_OFF_TITLE = "怎么关掉";
-    /** 协调者裁定：关掉「无线调试」不会让正在运行的助手退出，按实际行为写。 */
+    /** 协调者裁定：关掉「无线调试」时，USB 调试开着则助手不受影响、关着则 adbd 停掉连带清掉助手，所以写「不一定跟着停」。 */
     static final String VD_HX_OFF = "在「镜投助手设置」里点「停止镜投助手」，或者重启手机，它就停了；点「解除配对」，配对和给过的授权一起收回。\n"
             + "关掉「无线调试」，或者在「无线调试 › 已配对的设备」里删掉名字以 jingtou 开头的那一条（jingtou 是「镜投」的拼音），"
-            + "镜投就不能再启动它；但正在运行的不会跟着停，还是要点「停止镜投助手」或者重启手机。";
+            + "镜投就不能再启动它；但正在运行的不一定跟着停，要确保停下，请点「停止镜投助手」或者重启手机。";
     static final String VD_HX_CLOSE = "知道了";
 
     // ---------------- 投屏中镜投助手停了（V59，§12.10.7；眉题沿用 Copy.VD_END_LOST_EB） ----------------
 
     static final String VD_HR_END_TITLE = "镜投助手停了，投屏结束了";
-    static final String VD_HR_END_BODY = "可能是系统清理了后台、关掉了「无线调试」，或者断开了 Wi‑Fi。点「重新准备」，"
+    static final String VD_HR_END_BODY = "可能是系统清理了后台、关掉了「无线调试」或开发者选项，或者断开了 Wi‑Fi。点「重新准备」，"
             + "镜投会自己再启动它。";
     static final String VD_HR_END_ACT = "重新准备";
 }
