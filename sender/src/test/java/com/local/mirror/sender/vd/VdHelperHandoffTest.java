@@ -2,6 +2,7 @@ package com.local.mirror.sender.vd;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -37,9 +38,10 @@ public class VdHelperHandoffTest {
     public void nohupVariantInsertsNohupBeforeSetsid() {
         String cmd = VdHelperHandoff.command(VdHelperHandoff.Variant.NOHUP, APK, PKG, 1, "p");
         assertTrue(cmd.contains("CLASSPATH='" + APK + "' nohup setsid app_process"));
-        assertEquals(0, VdHelperHandoff.Variant.NOHUP.holdBeforeCloseMs);
-        assertEquals(2_000, VdHelperHandoff.Variant.MIKA_HOLD_2S.holdBeforeCloseMs);
-        assertTrue(VdHelperHandoff.Variant.NOHUP_HOLD_2S.nohup);
+        assertTrue(VdHelperHandoff.Variant.NOHUP.verifyBeforeClose);
+        assertTrue(VdHelperHandoff.Variant.MIKA.verifyBeforeClose);
+        assertFalse(VdHelperHandoff.Variant.MIKA_CLOSE_ON_HANDOFF.verifyBeforeClose);
+        assertFalse(VdHelperHandoff.Variant.MIKA_CLOSE_ON_HANDOFF.nohup);
     }
 
     @Test

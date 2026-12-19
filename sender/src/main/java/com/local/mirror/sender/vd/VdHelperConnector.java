@@ -395,9 +395,15 @@ public final class VdHelperConnector {
                 AdbLog.i(TAG, tag + "：exec 已开、口令已写，用时 " + (nonceAt - t0 - connectMs) + " ms");
                 if (!setStateIf(g, State.WAITING_HANDOFF, tag + "：等交接（最多 " + HANDOFF_WAIT_MS / 1000 + " 秒）")) return;
                 h = awaitHandoff(g, seqBefore, s);
-                if (h != null && variant.holdBeforeCloseMs > 0) {
-                    AdbLog.i(TAG, tag + "：交接到手，关流前再等 " + variant.holdBeforeCloseMs + " ms");
-                    Thread.sleep(variant.holdBeforeCloseMs);
+                if (h != null && variant.verifyBeforeClose) {
+                    // EXP-R1：流留到「交接到手 + 活过 3 秒」再关
+                    AdbLog.i(TAG, tag + "：收到交接 pid " + h.pid + "，交接用时 " + (h.at - nonceAt) + " ms，流开着核对 "
+                            + SETTLE_MS / 1000 + " 秒");
+                    if (!setStateIf(g, State.VERIFYING, tag + "：交接到手，流开着核对 " + SETTLE_MS / 1000 + " 秒")) return;
+                    if (!verify(g, h.service)) {
+                        if (current(g)) fail(g, true, "交接后流还开着，" + SETTLE_MS / 1000 + " 秒内助手就死了");
+                        return;
+                    }
                 }
             } finally {
                 // 关掉整条连接（sh 随之结束，助手已 setsid 另起会话）
@@ -410,14 +416,15 @@ public final class VdHelperConnector {
                 return;
             }
             long handoffMs = h.at - nonceAt;
-            AdbLog.i(TAG, tag + "：收到交接 pid " + h.pid + " uid " + h.uid + "，交接用时 " + handoffMs + " ms，已关流");
-            if (!setStateIf(g, State.VERIFYING, tag + "：交接到手，关流后核对 " + SETTLE_MS / 1000 + " 秒")) return;
+            AdbLog.i(TAG, tag + "：收到交接 pid " + h.pid + " uid " + h.uid + "，交接用时 " + handoffMs + " ms，已关流（" + variant + "）");
+            if (!setStateIf(g, State.VERIFYING, tag + "：已关流，关流后核对 " + SETTLE_MS / 1000 + " 秒")) return;
             if (!verify(g, h.service)) {
                 if (current(g)) fail(g, true, "交接后 " + SETTLE_MS / 1000 + " 秒内助手死亡（关流时被清理？）");
                 return;
             }
             ready(g, h, "连 adbd " + connectMs + " ms，交接 " + handoffMs + " ms，总用时 "
-                    + (SystemClock.elapsedRealtime() - t0) + " ms（含核对 " + SETTLE_MS / 1000 + " 秒）");
+                    + (SystemClock.elapsedRealtime() - t0) + " ms（含核对 " + (variant.verifyBeforeClose ? 2 : 1) + "×"
+                    + SETTLE_MS / 1000 + " 秒）");
         } catch (AdbConnectionException e) {
             switch (e.reason) {
                 case UNAUTHORIZED:

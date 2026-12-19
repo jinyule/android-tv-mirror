@@ -67,26 +67,24 @@ public final class VdHelperHandoff {
     }
 
     /**
-     * 启动命令的变体。另一个 worker 在测 OriginOS 会不会杀 setsid 起来的进程，结论可能要求加 nohup、
-     * 或者交接后关流前多等一会儿；改 {@link #DEFAULT_VARIANT} 一处即可。
+     * 启动命令的变体。EXP-R1 实测：Mika 形态（setsid + {@code read _} 把流留到交接之后）20/20 存活，
+     * nohup、多等几秒都没有额外好处；推荐「交接到手、流开着再活 3 秒，才关流」。改 {@link #DEFAULT_VARIANT} 一处即可。
      */
     public enum Variant {
-        /** 与 Mika 相同：setsid 另起会话，交接到手马上关流。 */
-        MIKA(false, 0),
-        /** setsid 前再加 nohup（忽略关流时的挂断信号）。 */
-        NOHUP(true, 0),
-        /** 与 Mika 相同，但交接到手后再等 2 秒才关流。 */
-        MIKA_HOLD_2S(false, 2_000),
-        /** nohup + 关流前多等 2 秒。 */
-        NOHUP_HOLD_2S(true, 2_000);
+        /** Mika 形态（EXP-R1 推荐）：交接到手后流先开着核对 3 秒，助手没死才关流。 */
+        MIKA(false, true),
+        /** 对照：Mika 命令，但交接一到手就关流（POC 第一版的做法）。 */
+        MIKA_CLOSE_ON_HANDOFF(false, false),
+        /** 对照：setsid 前再加 nohup，其余同 {@link #MIKA}。 */
+        NOHUP(true, true);
 
         public final boolean nohup;
-        /** 收到交接后、关掉 adb 连接前再等多久（毫秒），由 {@link VdHelperConnector} 执行。 */
-        public final long holdBeforeCloseMs;
+        /** 交接到手后，是否在关 adb 连接之前先核对助手活过 {@link VdHelperConnector#SETTLE_MS}。 */
+        public final boolean verifyBeforeClose;
 
-        Variant(boolean nohup, long holdBeforeCloseMs) {
+        Variant(boolean nohup, boolean verifyBeforeClose) {
             this.nohup = nohup;
-            this.holdBeforeCloseMs = holdBeforeCloseMs;
+            this.verifyBeforeClose = verifyBeforeClose;
         }
     }
 
