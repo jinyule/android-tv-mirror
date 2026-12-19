@@ -51,7 +51,8 @@ final class CopyVdSetup {
     static final String VD_HS4_RETRY = "再试一次";
     static final String VD_HS4_REPAIR = "重新配对";
     static final String VD_HS_WHY = "为什么要这么做：安卓不允许普通 App 在后台打开别的 App 的画面，只有「调试」身份可以。镜投借「无线调试」拿到这个身份，交给它自带的「镜投助手」。";
-    static final String VD_HS_SCOPE = "镜投助手只做四件事：开后台屏幕、在里面打开你选的 App、把这个 App 的声音转到电视、把你在预览上的点按传过去。";
+    /** 限定在「投屏时」，其余用途指向 V61（协调者 12-19：和 V61「它会做什么」一致）。 */
+    static final String VD_HS_SCOPE = "投屏时，镜投助手只做四件事：开后台屏幕、在里面打开你选的 App、把这个 App 的声音转到电视、把你在预览上的点按传过去。其他用到它的地方，都写在「它是什么、安全吗」里。";
     static final String VD_HS_OK_BODY = "以后每次投屏都不用再设置。手机重启后，镜投会自己打开「无线调试」、准备好镜投助手；偶尔要你点一下，到时镜投会提醒。";
     static final String VD_HS_OK_AUTO = "为了能自己恢复，镜投打开了两项：需要时自动打开「无线调试」、镜投助手不被省电清理。可以在「镜投助手设置」里关掉。";
     static final String VD_HS_OK_AUTO_REFUSED = "这台手机不让镜投自动打开「无线调试」，所以重启后要你打开一次，到时镜投会提醒。";

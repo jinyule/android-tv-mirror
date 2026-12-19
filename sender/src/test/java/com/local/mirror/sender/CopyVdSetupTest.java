@@ -128,4 +128,10 @@ public class CopyVdSetupTest {
         assertTrue(Copy.VD_OPT_APP_DESC.contains("Shizuku"));
         assertTrue(Copy.VD_HELP_TIP.contains("Shizuku"));
     }
+
+    /** 成功页的范围说明限定在「投屏时」，其余用途指向 V61 的入口（和 V61「它会做什么」一致，协调者 12-19）。 */
+    @Test public void scopeLimitedToCastAndPointsToPrivacy() {
+        assertTrue(CopyVdSetup.VD_HS_SCOPE.startsWith("投屏时"));
+        assertTrue(CopyVdSetup.VD_HS_SCOPE.contains("「" + CopyVdHelper.VD_HX_LINK + "」"));
+    }
 }
