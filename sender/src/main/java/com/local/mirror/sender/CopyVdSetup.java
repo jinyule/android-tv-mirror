@@ -145,6 +145,7 @@ final class CopyVdSetup {
     static final String VD_HQ_PIP_WORKING = "扫到了，正在配对…";
     static final String VD_HQ_PIP_DONE = "配好了";
     static final String VD_HQ_PIP_BACK = "正在回到镜投…";
+    static final String VD_HQ_PIP_TAP_BACK = "点开小窗回到镜投";
     static final String VD_HQ_PIP_FAILED = "没配上";
     static final String VD_HQ_PIP_OPEN = "点开小窗看看怎么办";
     static final String VD_HQ_HELP_NOENTRY = "**找不到「使用二维码配对设备」**：它在「无线调试」那一页里，要先打开「无线调试」开关才会出现。有的手机没有这一项，改用配对码就行。";

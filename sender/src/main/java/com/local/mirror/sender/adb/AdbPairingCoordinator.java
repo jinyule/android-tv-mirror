@@ -741,17 +741,29 @@ public final class AdbPairingCoordinator {
         AdbPairingHelperBridge.Stage st;
         // 集成复检 F5：引擎给回的窗口在广播结束（这里返回）时撤掉，排着的步骤不再开始
         try (VdBuiltin.Window w = bridge.startAfterPairing(leftMs)) {
-            st = bridge.stage();
-            // 配对成功前那一轮的失败（引擎还没清）不算结果，接着等（走查 WALK-P1 #11）
-            while (!(currentStage(st) && (st == AdbPairingHelperBridge.Stage.READY || failure(st)))) {
-                long left = leftMs - (now() - t0);
-                if (left <= 0) break;
-                Thread.sleep(Math.min(100, left));
-                st = bridge.stage();
-            }
+            st = waitForHelperStage(t0, leftMs);
         }
         AdbLog.i(TAG, "填码广播里准备助手：" + st + "，用了 " + sec(now() - t0) + " 秒（给了 " + sec(leftMs) + " 秒）");
         onHelperStage(st);
+        return st;
+    }
+
+    /** 二维码成功的状态回报已触发准备；通知广播只在自己的时限内等结果。 */
+    AdbPairingHelperBridge.Stage awaitQrHelper(long leftMs) throws InterruptedException {
+        AdbPairingHelperBridge.Stage st = waitForHelperStage(now(), leftMs);
+        onHelperStage(st);
+        return st;
+    }
+
+    private AdbPairingHelperBridge.Stage waitForHelperStage(long t0, long leftMs) throws InterruptedException {
+        AdbPairingHelperBridge.Stage st = bridge.stage();
+        // 配对成功前那一轮的失败（引擎还没清）不算结果，接着等（走查 WALK-P1 #11）
+        while (!(currentStage(st) && (st == AdbPairingHelperBridge.Stage.READY || failure(st)))) {
+            long left = leftMs - (now() - t0);
+            if (left <= 0) break;
+            Thread.sleep(Math.min(100, left));
+            st = bridge.stage();
+        }
         return st;
     }
 
@@ -950,7 +962,7 @@ public final class AdbPairingCoordinator {
         String service = next.qr.service;
         int timeout = background ? BACKGROUND_PAIR_TIMEOUT_MS : 15_000;
         List<Integer> candidates = Fallback.candidates(null, ports);
-        FutureTask<Boolean> task = new FutureTask<>(() -> pairNow(s, pg, secret, candidates, t0, timeout, !background,
+        FutureTask<Boolean> task = new FutureTask<>(() -> pairNow(s, pg, secret, candidates, t0, timeout, false,
                 deadline, ms -> findQr(s, service, ms)));
         pairing = task;
         pairingDeadline = deadline;
@@ -1130,7 +1142,9 @@ public final class AdbPairingCoordinator {
         if (prev == null || next.phase != prev.phase || next.failure != prev.failure
                 || !java.util.Objects.equals(next.qr, prev.qr) || next.locked != prev.locked) {
             AdbPairingSnapshot snap = new AdbPairingSnapshot(next, now(), null, AdbPairingKeepAlive.running());
-            report(snap);
+            boolean qrPaired = next.isQr() && next.phase == AdbPairingSession.Phase.PREPARING
+                    && prev != null && prev.id == next.id && prev.phase == AdbPairingSession.Phase.PAIRING;
+            report(snap, qrPaired);
             main.post(() -> {
                 AdbPairingSnapshot full = snapshot();
                 for (Listener l : listeners) l.onPairing(full);
@@ -1140,11 +1154,15 @@ public final class AdbPairingCoordinator {
 
     /** 回报引擎快照（含二维码字段；C2 的 VdBuiltinSnapshot）。 */
     private void report(AdbPairingSnapshot snap) {
+        report(snap, false);
+    }
+
+    private void report(AdbPairingSnapshot snap, boolean qrPaired) {
         AdbPairingSession.Qr q = snap.qr;
         boolean open = snap.phase.open();
         VdBuiltin.reportPairing(app, snap.enginePhase(), snap.engineError(), snap.engineMode(),
                 q == null ? "" : q.tvName, q == null || !open ? 0 : q.deadline, q == null ? 0 : q.kicks,
-                q != null && open && q.pip, q != null && open && q.foreign, q != null && open && snap.locked);
+                q != null && open && q.pip, q != null && open && q.foreign, q != null && open && snap.locked, qrPaired);
     }
 
     /** 读回持久化的会话（配对线程上，或第一个改状态的调用里；锁内）。 */

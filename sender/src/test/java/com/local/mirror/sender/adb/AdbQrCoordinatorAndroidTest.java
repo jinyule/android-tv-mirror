@@ -233,6 +233,7 @@ public class AdbQrCoordinatorAndroidTest {
 
     @Test public void pairedHidesFirstThenSwapsNoticeAndWipesPassword() throws Exception {
         FakeTv tv = showQr(300_000L);
+        ShadowLooper.idleMainLooper(22, TimeUnit.SECONDS);
         finder.scanned = 40001;
         // 后台寻找找到自己的服务 → 正在配对（N6）
         for (int i = 0; i < 100 && c.session().phase != AdbPairingSession.Phase.PAIRING; i++) Thread.sleep(20);
