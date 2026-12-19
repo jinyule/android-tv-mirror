@@ -290,6 +290,28 @@ public class VdHelperUiTest {
         assertFalse(CopyVdHelper.VD_HX_OFF.contains("删掉「镜投」"));
     }
 
+    /**
+     * 协调者裁定（V61）：助手会做的事全部列出——虚拟屏和声音、自动准备的两项授权、同意后才改授权超时；
+     * 「怎么关掉」按实际行为写：关掉无线调试只是以后起不来，正在运行的要停止或重启手机。
+     */
+    @Test public void privacyListsEverythingAndTellsTruthAboutOff() {
+        String does = CopyVdHelper.VD_HX_DOES;
+        assertTrue(does.contains("开后台屏幕"));
+        assertTrue(does.contains("声音转到电视"));
+        assertTrue(does.contains("点按"));
+        assertTrue(does.contains("「重启后自动准备」"));
+        assertTrue(does.contains("「修改安全设置」的权限"));
+        assertTrue(does.contains("省电白名单"));
+        assertTrue(does.contains("只有你同意了「不让配对过期」"));
+        assertTrue(does.contains("「授权超时」"));
+        assertFalse("不再说「两件小事」", CopyVdHelper.VD_HX_SAFE.contains("两件"));
+        assertFalse(CopyVdHelper.VD_HX_SAFE.contains("四件"));
+        String off = CopyVdHelper.VD_HX_OFF;
+        assertTrue(off.contains("重启手机"));
+        assertTrue(off.contains("不能再启动它"));
+        assertTrue(off.contains("正在运行的不会跟着停"));
+    }
+
     /** 占位格式和 Copy.f 一致。 */
     @Test public void placeholders() throws IllegalAccessException {
         for (Map.Entry<String, String> e : copy().entrySet()) {

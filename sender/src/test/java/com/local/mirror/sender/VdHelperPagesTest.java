@@ -204,6 +204,7 @@ public class VdHelperPagesTest {
         assertNotNull("转圈", find(root, CopyVdHelper.VD_HC_WORKING));
         idle(600);
         assertEquals(VdBuiltinSnapshot.NoExpiry.ON_BY_MIRROR, snapshot().noExpiry);
+        assertTrue("同意后才改", ((VdHelperFake) helper().actions()).log.contains("expiry0"));
         assertTrue(shows(CopyVdHelper.VD_HC_SNACK_ON));
         idle(500);
         assertNull(dialogWith(CopyVdHelper.VD_HC_CHECK));
@@ -219,6 +220,7 @@ public class VdHelperPagesTest {
         idle(500);
         assertNull(dialogWith(CopyVdHelper.VD_HC_CHECK));
         assertEquals(VdBuiltinSnapshot.NoExpiry.OFF, snapshot().noExpiry);
+        assertFalse("V61：没同意就不改授权超时", ((VdHelperFake) helper().actions()).log.contains("expiry0"));
         assertTrue(shows(CopyVdHelper.VD_HM_EXPIRE_SUB_OFF));
     }
 
@@ -322,6 +324,7 @@ public class VdHelperPagesTest {
         Dialog d = dialogWith(CopyVdHelper.VD_HX_SAFE_TITLE);
         assertNotNull("V61 是面板", d);
         assertNotNull(find(d.getWindow().getDecorView(), CopyVdHelper.VD_HX_TITLE));
+        assertNotNull(find(d.getWindow().getDecorView(), CopyVdHelper.VD_HX_DOES_TITLE));
         assertNotNull(find(d.getWindow().getDecorView(), CopyVdHelper.VD_HX_OFF_TITLE));
         click(d.getWindow().getDecorView(), CopyVdHelper.VD_HX_CLOSE);
         idle(500);

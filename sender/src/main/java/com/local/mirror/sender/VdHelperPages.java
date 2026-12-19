@@ -133,6 +133,7 @@ final class VdHelperPages {
         if (privacy != null) return;
         LinearLayout body = ui.vbox();
         section(body, CopyVdHelper.VD_HX_WHAT_TITLE, CopyVdHelper.VD_HX_WHAT, 0);
+        section(body, CopyVdHelper.VD_HX_DOES_TITLE, CopyVdHelper.VD_HX_DOES, 14);
         section(body, CopyVdHelper.VD_HX_SAFE_TITLE, CopyVdHelper.VD_HX_SAFE, 14);
         section(body, CopyVdHelper.VD_HX_OFF_TITLE, CopyVdHelper.VD_HX_OFF, 14);
         body.addView(ui.btn2(CopyVdHelper.VD_HX_CLOSE, false, v -> Overlays.dismissAnimated(privacy)),

@@ -9,7 +9,9 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.ScrollView;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -53,6 +55,8 @@ public class VdHelperShotsTest {
             {"V60", "working", "vd-in-notification"}, {"V60", "done", "vd-in-notification"},
             {"V60", "problem", "vd-in-notification"},
             {"V61", null, "vd-in-privacy"},
+            // 面板比屏幕高：另出一张滚到底的（变体 end 只在这里用，不传给夹具）
+            {"V61", "end", "vd-in-privacy"},
             // 入口：「投什么」面板里的文字链接（V01 面板）
             {"V01", null, "vd-in-entry"},
     };
@@ -73,14 +77,15 @@ public class VdHelperShotsTest {
         if (night) RuntimeEnvironment.setQualifiers("+night");
         for (String[] c : CASES) {
             Intent intent = new Intent().putExtra("vd_state", c[0]);
-            if (c[1] != null) intent.putExtra("vd_reason", c[1]);
+            boolean scrollEnd = "end".equals(c[1]);
+            if (c[1] != null && !scrollEnd) intent.putExtra("vd_reason", c[1]);
             ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class, intent);
             controller.get().getApplicationInfo().flags |= ApplicationInfo.FLAG_DEBUGGABLE;
             controller.setup();
             // 面板入场动画、轻提示都走完（不超过 3 秒的轻提示时长）
             ShadowLooper.idleMainLooper(400, TimeUnit.MILLISECONDS);
             String name = c[2] + (c[1] == null ? "" : "-" + c[1]) + (night ? "-night" : "-day") + ".png";
-            write(render(controller.get()), new File(out, name));
+            write(render(controller.get(), scrollEnd), new File(out, name));
             controller.pause().stop().destroy();
             for (Dialog d : ShadowDialog.getShownDialogs()) if (d.isShowing()) d.dismiss();
             ShadowLooper.idleMainLooper();
@@ -88,7 +93,7 @@ public class VdHelperShotsTest {
     }
 
     /** 活动窗口 + 上面所有对话框窗口（按打开顺序叠，遮罩按各自的 dimAmount）。 */
-    private static Bitmap render(MainActivity a) {
+    private static Bitmap render(MainActivity a, boolean scrollEnd) {
         View decor = a.getWindow().getDecorView();
         int w = decor.getWidth();
         int h = decor.getHeight();
@@ -109,9 +114,20 @@ public class VdHelperShotsTest {
             }
             View dv = d.getWindow().getDecorView();
             layout(dv, w, h);
+            if (scrollEnd) scrollToEnd(dv);
             dv.draw(canvas);
         }
         return bmp;
+    }
+
+    private static void scrollToEnd(View v) {
+        if (v instanceof ScrollView) {
+            ScrollView sv = (ScrollView) v;
+            if (sv.getChildCount() > 0) sv.scrollTo(0, sv.getChildAt(0).getHeight());
+        } else if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) scrollToEnd(g.getChildAt(i));
+        }
     }
 
     private static void layout(View v, int w, int h) {
