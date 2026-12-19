@@ -1,0 +1,28 @@
+以下文件原样照搬自 QR Code generator（Nayuki，https://github.com/nayuki/QR-Code-generator，标签 v1.8.0，提交 720f62bddb7226106071d4728c292cb1df519ceb），没有修改，按其 MIT 许可证保留文件头的版权和许可证注释：
+  src/main/java/io/nayuki/qrcodegen/QrCode.java
+  src/main/java/io/nayuki/qrcodegen/QrSegment.java
+  src/main/java/io/nayuki/qrcodegen/BitBuffer.java
+  src/main/java/io/nayuki/qrcodegen/DataTooLongException.java
+上游在每个源文件头里写明许可证（仓库里没有单独的 LICENSE 文件），下面照抄 QrCode.java 的文件头。
+
+----------------------------------------------------------------
+QR Code generator library (Java)
+
+Copyright (c) Project Nayuki. (MIT License)
+https://www.nayuki.io/page/qr-code-generator-library
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+- The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+- The Software is provided "as is", without warranty of any kind, express or
+  implied, including but not limited to the warranties of merchantability,
+  fitness for a particular purpose and noninfringement. In no event shall the
+  authors or copyright holders be liable for any claim, damages or other
+  liability, whether in an action of contract, tort or otherwise, arising from,
+  out of or in connection with the Software or the use or other dealings in the
+  Software.
