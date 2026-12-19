@@ -586,7 +586,7 @@ public class MainActivity extends Activity {
             list.add(new TvList.Item(extraTarget, null, false, false));
         }
         // WP-SCAN：扫码添加、搜索没听到的电视
-        ScanAdded.addTo(list, lastDiscoverStartMs);
+        ScanAdded.addTo(list, lastDiscoverStartMs, discovering);
         TvList.Item m = TvList.keepManual(list, manualItem);
         if (m != null) manualItem = m;
         return list;

@@ -45,7 +45,7 @@ public class ScanAddedTest {
         DiscoveryQr.Info i = info("10.0.0.96", ID, "示例电视", "ABCD2345");
         ScanAdded.add(i, "10.0.0.96", 1_000);
         List<TvList.Item> list = new ArrayList<>();
-        ScanAdded.addTo(list, 0);
+        ScanAdded.addTo(list, 0, false);
         assertEquals(1, list.size());
         TvList.Item it = list.get(0);
         assertEquals("示例电视", it.target.name);
@@ -67,7 +67,7 @@ public class ScanAddedTest {
         List<TvList.Item> list = new ArrayList<>();
         TvList.Item hist = new TvList.Item(Target.of("示例电视", "192.168.1.50", 27183), ID, true, false);
         list.add(hist);
-        ScanAdded.addTo(list, 0);
+        ScanAdded.addTo(list, 0, false);
         assertEquals(1, list.size());
         assertSame("同 tvId 选中历史那一行", hist, ScanAdded.takeSelection(list));
         // 老电视没有 tvId：按地址
@@ -75,14 +75,17 @@ public class ScanAddedTest {
         ScanAdded.add(info("10.0.0.97", null, null, null), "10.0.0.97", 1_000);
         List<TvList.Item> l2 = new ArrayList<>();
         l2.add(new TvList.Item(Target.of(null, "10.0.0.97", 27183), null, false, true));
-        ScanAdded.addTo(l2, 0);
+        ScanAdded.addTo(l2, 0, false);
         assertEquals(1, l2.size());
     }
 
     @Test public void searchedAfterScanWithoutReplyMeansNotFound() {
         ScanAdded.add(info("10.0.0.96", ID, "示例电视", null), "10.0.0.96", 1_000);
         List<TvList.Item> list = new ArrayList<>();
-        ScanAdded.addTo(list, 2_000);
+        ScanAdded.addTo(list, 2_000, true);
+        assertTrue("扫到以后的搜索还没出结果：仍算在场", list.get(0).found);
+        list.clear();
+        ScanAdded.addTo(list, 2_000, false);
         assertFalse(list.get(0).found);
     }
 
@@ -90,7 +93,7 @@ public class ScanAddedTest {
         ScanAdded.add(info("10.0.0.96", ID, "示例电视", "AAAA2222"), "10.0.0.96", 1_000);
         ScanAdded.add(info("192.168.1.11", ID, "示例电视", "BBBB3333"), "192.168.1.11", 2_000);
         List<TvList.Item> list = new ArrayList<>();
-        ScanAdded.addTo(list, 0);
+        ScanAdded.addTo(list, 0, false);
         assertEquals("同 id 只留一条，地址换成新的", 1, list.size());
         assertEquals("192.168.1.11", list.get(0).target.host);
         assertEquals(Arrays.asList("192.168.1.11"), ScanAdded.hosts());

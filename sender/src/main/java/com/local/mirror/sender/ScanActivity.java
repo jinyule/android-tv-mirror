@@ -44,7 +44,6 @@ import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowInsets;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -120,6 +119,8 @@ public class ScanActivity extends Activity {
     private ImageReader reader;
     private CaptureRequest.Builder request;
     private Rect activeArray;
+    /** 相机支持连续对焦才设（定焦相机设了会让请求失败）。 */
+    private boolean continuousAf;
     private Size previewSize;
     private final AtomicBoolean decoding = new AtomicBoolean();
     private MultiFormatReader decoder;
@@ -225,9 +226,9 @@ public class ScanActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
         if (fakePreview != null) root.setBackground(fakePreview);
         root.setOnApplyWindowInsetsListener((v, in) -> {
-            android.graphics.Insets bars = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            android.graphics.Insets bars = Overlays.bars(in, false);
             overlay.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-            return WindowInsets.CONSUMED;
+            return in;
         });
         setContentView(root);
         // 相机取景一直是暗的：系统栏用浅色图标；说明卡片跟随日夜
@@ -502,6 +503,11 @@ public class ScanActivity extends Activity {
             return;
         }
         activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        continuousAf = false;
+        int[] afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        if (afModes != null) {
+            for (int m : afModes) if (m == CameraCharacteristics.CONTROL_AF_MODE_CONTINUOUS_PICTURE) continuousAf = true;
+        }
         decoder = newDecoder();
 
         final int gen = ++cameraGen;
@@ -610,7 +616,9 @@ public class ScanActivity extends Activity {
             request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
             request.addTarget(previewSurface);
             request.addTarget(reader.getSurface());
-            request.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+            if (continuousAf) {
+                request.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+            }
             applyZoom();
             camera.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outs,
                     cameraHandler::post, new CameraCaptureSession.StateCallback() {
@@ -695,7 +703,9 @@ public class ScanActivity extends Activity {
             byte[] data = new byte[stride * h];
             buf.get(data, 0, Math.min(buf.remaining(), data.length));
             final int gen = cameraGen;
-            decodeHandler.post(() -> decode(data, stride, w, h, gen));
+            final MultiFormatReader d = decoder;
+            final Handler dh = decodeHandler;
+            if (d == null || dh == null || !dh.post(() -> decode(d, data, stride, w, h, gen))) decoding.set(false);
         } catch (RuntimeException e) {
             decoding.set(false);
         } finally {
@@ -704,7 +714,7 @@ public class ScanActivity extends Activity {
     }
 
     /** 解码线程：只看中间的正方形（取景框那块），省一半时间。 */
-    private void decode(byte[] data, int stride, int w, int h, int gen) {
+    private void decode(MultiFormatReader decoder, byte[] data, int stride, int w, int h, int gen) {
         String text;
         try {
             text = decodeLuma(decoder, data, stride, w, h);
@@ -775,12 +785,15 @@ public class ScanActivity extends Activity {
     State state() { return state; }
 
     /** 取景框：四周压暗，中间留一个圆角方框，四角琥珀色。框下面的说明排在框的下边。 */
+    @android.annotation.SuppressLint("ViewConstructor") // 只在代码里建，不进布局文件
     static final class FinderView extends View {
         private final PhoneUi ui;
         private final Paint dim = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint corner = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
         private final RectF box = new RectF();
+        private final RectF inner = new RectF();
+        private final Path cornerPath = new Path();
         View below;
 
         FinderView(Context ctx, PhoneUi ui) {
@@ -828,7 +841,8 @@ public class ScanActivity extends Activity {
             c.drawPath(path, dim);
             float len = ui.dp(28);
             float inset = corner.getStrokeWidth() / 2f;
-            RectF b = new RectF(box.left + inset, box.top + inset, box.right - inset, box.bottom - inset);
+            RectF b = inner;
+            b.set(box.left + inset, box.top + inset, box.right - inset, box.bottom - inset);
             drawCorner(c, b.left, b.top, 1, 1, len, r);
             drawCorner(c, b.right, b.top, -1, 1, len, r);
             drawCorner(c, b.left, b.bottom, 1, -1, len, r);
@@ -836,7 +850,8 @@ public class ScanActivity extends Activity {
         }
 
         private void drawCorner(Canvas c, float x, float y, int dx, int dy, float len, float r) {
-            Path p = new Path();
+            Path p = cornerPath;
+            p.reset();
             p.moveTo(x, y + dy * len);
             p.lineTo(x, y + dy * r);
             p.quadTo(x, y, x + dx * r, y);

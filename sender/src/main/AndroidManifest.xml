@@ -56,11 +56,13 @@
             </intent-filter>
         </activity>
 
-        <!-- WP-SCAN 段落开始：扫码页；系统相机扫到电视上的 jingtou://tv?... 也拉起这里（能不能拉起看系统相机，真机确认） -->
+        <!-- WP-SCAN 段落开始：扫码页；系统相机扫到电视上的 jingtou://tv?... 也拉起这里（能不能拉起看系统相机，真机确认）。
+             和首页一样固定竖屏：取景框和预览裁切按竖屏算 -->
         <activity
             android:name=".ScanActivity"
             android:exported="true"
             android:screenOrientation="portrait"
+            tools:ignore="LockedOrientationActivity,DiscouragedApi"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

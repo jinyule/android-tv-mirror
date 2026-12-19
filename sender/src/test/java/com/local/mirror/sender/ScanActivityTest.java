@@ -96,7 +96,7 @@ public class ScanActivityTest {
         assertNotNull(next);
         assertEquals(MainActivity.class.getName(), next.getComponent().getClassName());
         List<TvList.Item> list = new ArrayList<>();
-        ScanAdded.addTo(list, -1);
+        ScanAdded.addTo(list, -1, false);
         assertEquals(1, list.size());
         assertEquals("示例电视", list.get(0).target.name);
         assertEquals("10.0.0.96", list.get(0).target.host);

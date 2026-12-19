@@ -89,12 +89,13 @@ final class ScanAdded {
     /**
      * 把扫到、但列表里还没有的电视追加进去（已在列表里的，由搜索结果或历史负责显示）。
      *
-     * @param lastSearchStartMs 最近一次开始搜索的单调时钟毫秒：扫到以后又搜过而且没听到它，就标成不在场
+     * @param lastSearchStartMs 最近一次开始搜索的单调时钟毫秒：扫到以后又搜完一轮而且没听到它，就标成不在场
+     * @param searching         正在搜（还没出结果前沿用「在场」，刚扫到回首页时不闪「正在找」）
      */
-    static synchronized void addTo(List<TvList.Item> list, long lastSearchStartMs) {
+    static synchronized void addTo(List<TvList.Item> list, long lastSearchStartMs, boolean searching) {
         for (Entry e : entries) {
             if (find(list, e) != null) continue;
-            list.add(new TvList.Item(e.target, e.tvId, false, e.atMs > lastSearchStartMs));
+            list.add(new TvList.Item(e.target, e.tvId, false, searching || e.atMs > lastSearchStartMs));
         }
     }
 
