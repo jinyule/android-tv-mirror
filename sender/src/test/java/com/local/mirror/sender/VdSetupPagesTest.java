@@ -412,6 +412,139 @@ public class VdSetupPagesTest {
         assertTrue(texts(a).contains(CopyVdSetup.VD_HP_WAITING));
     }
 
+    // ---------------- 集成检视修复（REVIEW-p1-int-flow M2、M5、m6、m10）----------------
+
+    private static VdBuiltinUi.Builder paired() { return new VdBuiltinUi.Builder().paired(true); }
+
+    /** M2：首页「正在准备」以引擎状态为准；引擎空闲时说点开始时会准备。 */
+    @Test public void homeSaysPreparingOnlyWhenEngineIs() {
+        MainActivity a = real(paired().build(), GOOD, true);
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HR_ROW_IDLE));
+        assertFalse(texts(a).contains(CopyVdSetup.VD_HR_ROW_PREPARING));
+        set(paired().helper(Helper.PREPARING).build());
+        a.refreshStatus();
+        ShadowLooper.idleMainLooper();
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HR_ROW_PREPARING));
+    }
+
+    /** M2：读不到无线调试、又连不上：点开始直接进 V50，不在「正在准备」里干等。 */
+    @Test public void connectFailedWithUnknownSwitchGoesToV50() {
+        VdBuiltinUi.Sys unknown = new VdBuiltinUi.Sys(true, true, Wd.UNKNOWN);
+        MainActivity a = real(paired().helper(Helper.FAILED).cause(VdBuiltinUi.Cause.CONNECT_FAILED).build(), unknown,
+                true);
+        pages(a).start(TV);
+        ShadowLooper.idleMainLooper();
+        assertEquals("BUILTIN", page(a));
+        assertEquals(VdSetupFlow.Flow.WIRELESS, pages(a).builtin.flow);
+        assertEquals(TV, field(pages(a), "next"));
+    }
+
+    /** M2：这一轮开始过、引擎又空闲了（没报失败），或者等太久：不再无限等，进页。 */
+    @Test public void waitingForHelperHasAnEnd() {
+        MainActivity a = real(paired().build(), GOOD, true);
+        pages(a).start(TV);
+        ShadowLooper.idleMainLooper();
+        assertEquals(TV, pages(a).preparingTarget());
+        set(paired().helper(Helper.PREPARING).build());
+        assertEquals("NONE", page(a));
+        set(paired().build());
+        assertEquals("BUILTIN", page(a));
+        assertEquals(VdSetupFlow.Flow.FAILED, pages(a).builtin.flow);
+        assertNull(pages(a).preparingTarget());
+        assertEquals(TV, field(pages(a), "next"));
+
+        tearDown();
+        VdBuiltinUi.override = true;
+        a = real(paired().build(), GOOD, true);
+        pages(a).start(TV);
+        ShadowLooper.idleMainLooper();
+        assertEquals("NONE", page(a));
+        ShadowLooper.idleMainLooper(VdPages.PREP_WAIT_MS + 1000, java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertEquals("BUILTIN", page(a));
+        assertEquals(VdSetupFlow.Flow.FAILED, pages(a).builtin.flow);
+        assertEquals(TV, field(pages(a), "next"));
+    }
+
+    /** M5：第 4 步因为无线调试关着失败，给「打开无线调试」，不说试了 5 次；打开后自动再准备。 */
+    @Test public void stepFourFailureFollowsCause() {
+        MainActivity a = real(new VdBuiltinUi.Builder().build(), GOOD, true);
+        pages(a).openBuiltinSetup(false);
+        ShadowLooper.idleMainLooper();
+        assertEquals(VdSetupFlow.Flow.SETUP, pages(a).builtin.flow);
+        pages(a).useEngine(engine, new VdBuiltinUi.Sys(true, true, Wd.OFF));
+        set(paired().helper(Helper.FAILED).cause(VdBuiltinUi.Cause.WIRELESS_OFF).build());
+        String shown = texts(a);
+        assertTrue(shown.contains(CopyVdSetup.VD_HS4_WD_OFF));
+        assertFalse(shown.contains(CopyVdSetup.VD_HS4_FAILED));
+        assertNotNull(find(a.getWindow().getDecorView(), Copy.VD_REACT1_BTN));
+        assertNull("重新配对没用，不给", find(a.getWindow().getDecorView(), CopyVdSetup.VD_HS4_REPAIR));
+        int before = engine.prepares;
+        pages(a).useEngine(engine, GOOD);
+        set(engine.state);
+        assertEquals(before + 1, engine.prepares);
+        assertEquals(VdBuiltinActions.Trigger.ENVIRONMENT_CHANGED, engine.lastTrigger);
+        set(engine.state);
+        assertEquals("同一次失败只自动再来一次", before + 1, engine.prepares);
+    }
+
+    /** M5：V50 上第 2 步失败点「重新配对」，换成重新配对页（原来点了没反应）；红字不提「上一步」。 */
+    @Test public void repairLinkWorksOnOneStepPages() {
+        VdBuiltinUi.Sys off = new VdBuiltinUi.Sys(true, true, Wd.OFF);
+        MainActivity a = real(paired().autoOn(false).build(), off, true);
+        pages(a).start(TV);
+        ShadowLooper.idleMainLooper();
+        assertEquals(VdSetupFlow.Flow.WIRELESS, pages(a).builtin.flow);
+        pages(a).useEngine(engine, GOOD);
+        set(paired().helper(Helper.FAILED).cause(VdBuiltinUi.Cause.OTHER).build());
+        assertEquals(VdSetupFlow.Flow.WIRELESS, pages(a).builtin.flow);
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HS4_FAILED_ONE));
+        find(a.getWindow().getDecorView(), CopyVdSetup.VD_HS4_REPAIR).performClick();
+        ShadowLooper.idleMainLooper();
+        assertEquals(VdSetupFlow.Flow.REPAIR, pages(a).builtin.flow);
+        String shown = texts(a);
+        assertTrue(shown.contains(CopyVdSetup.VD_HS3_BTN));
+        // m6：配对没失效，不说「以前的配对失效了」
+        assertTrue(shown.contains(CopyVdSetup.VD_HR_REPAIR_LEAD_AGAIN));
+        assertFalse(shown.contains(plain(CopyVdSetup.VD_HR_REPAIR_LEAD)));
+        assertEquals(TV, field(pages(a), "next"));
+    }
+
+    /** m10：从内置页进 V55 再点「重新配对」，保留「接着投屏」。 */
+    @Test public void helperSettingsKeepsContinuation() {
+        MainActivity a = real(new VdBuiltinUi.Builder().build(), GOOD, true);
+        pages(a).start(TV);
+        ShadowLooper.idleMainLooper();
+        assertEquals(VdSetupFlow.Flow.SETUP, pages(a).builtin.flow);
+        assertEquals(TV, field(pages(a), "next"));
+        pages(a).openBuiltinSetup(true);
+        ShadowLooper.idleMainLooper();
+        assertEquals(VdSetupFlow.Flow.REPAIR, pages(a).builtin.flow);
+        assertEquals(TV, field(pages(a), "next"));
+        // 从首页进来的没有可保留的
+        pages(a).close();
+        pages(a).openBuiltinSetup(true);
+        assertNull(field(pages(a), "next"));
+    }
+
+    /** m2：V10 上打开「不让配对过期」后，卡片留着（开关变成开），不因为快照变了整张消失。 */
+    @Test public void expireCardStaysAfterTurningOn() {
+        MainActivity a = real(new VdBuiltinUi.Builder().build(), GOOD, true);
+        pages(a).openBuiltinSetup(false);
+        set(paired().helper(Helper.READY).build());
+        assertEquals("BUILTIN", page(a));
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HC_CARD_TITLE));
+        set(paired().helper(Helper.READY).expireOff(true).build());
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HC_CARD_TITLE));
+        // 进成功页时已经不过期：不显示
+        tearDown();
+        VdBuiltinUi.override = true;
+        a = real(new VdBuiltinUi.Builder().build(), GOOD, true);
+        pages(a).openBuiltinSetup(false);
+        set(paired().helper(Helper.READY).expireOff(true).build());
+        assertEquals("BUILTIN", page(a));
+        assertFalse(texts(a).contains(CopyVdSetup.VD_HC_CARD_TITLE));
+    }
+
     @Test public void panelUsesRouteTexts() {
         MainActivity a = real(new VdBuiltinUi.Builder().paired(true).revoked(true).build(), GOOD, true);
         a.showVdOptions();

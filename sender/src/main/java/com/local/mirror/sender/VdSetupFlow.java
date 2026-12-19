@@ -147,6 +147,12 @@ final class VdSetupFlow {
 
     /** 引导段；V49 一步页没有（正文就在那一步里）。 */
     static String lead(Flow flow, VdBuiltinUi.State s, boolean shizukuWasReady) {
+        return lead(flow, s, shizukuWasReady, false);
+    }
+
+    /** @param voluntary 用户自己点的「重新配对」，配对其实没失效（集成检视 m6：不说「以前的配对失效了」） */
+    static String lead(Flow flow, VdBuiltinUi.State s, boolean shizukuWasReady, boolean voluntary) {
+        if (flow == Flow.REPAIR && voluntary) return CopyVdSetup.VD_HR_REPAIR_LEAD_AGAIN;
         switch (flow) {
             case WIRELESS: return s.notAllowed ? CopyVdSetup.VD_HR_WD_LEAD_NA : CopyVdSetup.VD_HR_WD_LEAD;
             case WIFI: return CopyVdSetup.VD_HR_WIFI_LEAD;
@@ -278,6 +284,43 @@ final class VdSetupFlow {
         return prepareStatus(h, attempt, false);
     }
 
+    /**
+     * 第 4 步失败时要用户做的事（集成检视 M5）：不在 Wi‑Fi、无线调试关着这两种引擎不自动重试，
+     * 再试一次、重新配对都没用，要让用户连 Wi‑Fi / 打开无线调试。连不上本机无线调试、开关又读不到时也按「关着」给。
+     */
+    enum PrepFix { NONE, WIFI, WIRELESS }
+
+    static PrepFix prepareFix(VdBuiltinUi.State s, VdBuiltinUi.Sys sys) {
+        if (!s.helper.failed()) return PrepFix.NONE;
+        if (s.cause == VdBuiltinUi.Cause.NO_WIFI || !sys.wifi) return sys.wifi ? PrepFix.NONE : PrepFix.WIFI;
+        boolean wdNotOn = sys.wd != Wd.ON;
+        if (s.cause == VdBuiltinUi.Cause.WIRELESS_OFF && wdNotOn) return PrepFix.WIRELESS;
+        if (s.cause == VdBuiltinUi.Cause.CONNECT_FAILED && sys.wd == Wd.UNKNOWN) return PrepFix.WIRELESS;
+        if (sys.wd == Wd.OFF) return PrepFix.WIRELESS;
+        return PrepFix.NONE;
+    }
+
+    /** 失败原因已经不在了（连上了 Wi‑Fi、打开了无线调试）：该自动再准备一次，不让用户点「再试一次」。 */
+    static boolean prepareCauseGone(VdBuiltinUi.State s, VdBuiltinUi.Sys sys) {
+        if (!s.helper.failed()) return false;
+        return s.cause == VdBuiltinUi.Cause.NO_WIFI && sys.wifi
+                || s.cause == VdBuiltinUi.Cause.WIRELESS_OFF && sys.wifi && sys.wd == Wd.ON;
+    }
+
+    /** 第 4 步状态行（按失败原因分，M5）；{@code oneStep} 见下。 */
+    static String prepareStatus(VdBuiltinUi.State s, VdBuiltinUi.Sys sys, boolean oneStep) {
+        switch (prepareFix(s, sys)) {
+            case WIFI: return CopyVdSetup.VD_HS2_NOWIFI;
+            case WIRELESS: return CopyVdSetup.VD_HS4_WD_OFF;
+            default: return prepareStatus(s.helper, s.attempt, oneStep);
+        }
+    }
+
+    /** 页上第 4 步的前面没有配对那一步（一步页、V50 / V51 / V53）：失败红字不提「上一步」。 */
+    static boolean noPairStepBefore(Flow flow) {
+        return flow != Flow.SETUP && flow != Flow.REPAIR;
+    }
+
     /** {@code oneStep}：V49 一步页（{@link Flow#FAILED}），页上没有「上一步」，失败的红字换成不提上一步的说法。 */
     static String prepareStatus(Helper h, int attempt, boolean oneStep) {
         switch (h) {
@@ -302,8 +345,11 @@ final class VdSetupFlow {
     /** 「不让配对过期」卡：授权超时已经是 0 时整张卡不显示。 */
     static boolean showExpireCard(VdBuiltinUi.State s) { return !s.expireOff; }
 
-    static String expireBody(Flow flow) {
-        return flow == Flow.REPAIR ? CopyVdSetup.VD_HC_CARD_BODY_REPAIR : CopyVdSetup.VD_HC_CARD_BODY;
+    static String expireBody(Flow flow) { return expireBody(flow, false); }
+
+    /** @param voluntary 用户自己点的「重新配对」：不是因为 7 天过期，卡片副文用首次设置那句 */
+    static String expireBody(Flow flow, boolean voluntary) {
+        return flow == Flow.REPAIR && !voluntary ? CopyVdSetup.VD_HC_CARD_BODY_REPAIR : CopyVdSetup.VD_HC_CARD_BODY;
     }
 
     static String doneCta(boolean fromStart, VdUi.App app) {
@@ -313,13 +359,16 @@ final class VdSetupFlow {
 
     // ---------------- 首页「投什么」行、操作坞说明、面板状态行（§12.10.2 路线 → 界面）----------------
 
-    /** 首页行副文；就绪时沿用原文案。 */
-    static String rowSub(Route r, int sdk) {
+    /**
+     * 首页行副文；就绪时沿用原文案。{@code busy}：引擎此刻真在准备（集成检视 M2：「正在准备」以引擎状态为准，
+     * 路线是「可以启动 / 自动打开」但引擎空闲时说「点开始时会准备」）。
+     */
+    static String rowSub(Route r, int sdk, boolean busy) {
         switch (r) {
             case SETUP: return CopyVdSetup.VD_ROW_APP_SETUP_IN;
-            case PREPARING:
+            case PREPARING: return CopyVdSetup.VD_HR_ROW_PREPARING;
             case AUTO_ENABLE:
-            case LAUNCH: return CopyVdSetup.VD_HR_ROW_PREPARING;
+            case LAUNCH: return busy ? CopyVdSetup.VD_HR_ROW_PREPARING : CopyVdSetup.VD_HR_ROW_IDLE;
             case NEED_WIRELESS: return CopyVdSetup.VD_HR_ROW_WIRELESS;
             case NEED_WIFI: return CopyVdSetup.VD_HR_ROW_WIFI;
             case REPAIR: return CopyVdSetup.VD_HR_ROW_REPAIR;
@@ -335,12 +384,12 @@ final class VdSetupFlow {
         return r == Route.SETUP || r.needsStep();
     }
 
-    static String dock(Route r, int sdk) {
+    static String dock(Route r, int sdk, boolean busy) {
         switch (r) {
             case SETUP: return CopyVdSetup.VD_DOCK_PRE_SETUP_IN;
-            case PREPARING:
+            case PREPARING: return CopyVdSetup.VD_HR_DOCK_PREPARING;
             case AUTO_ENABLE:
-            case LAUNCH: return CopyVdSetup.VD_HR_DOCK_PREPARING;
+            case LAUNCH: return busy ? CopyVdSetup.VD_HR_DOCK_PREPARING : CopyVdSetup.VD_HR_DOCK_IDLE;
             case NEED_WIRELESS: return CopyVdSetup.VD_HR_DOCK_WIRELESS;
             case NEED_WIFI: return CopyVdSetup.VD_HR_DOCK_WIFI;
             case REPAIR: return CopyVdSetup.VD_HR_DOCK_REPAIR;
@@ -351,12 +400,12 @@ final class VdSetupFlow {
     }
 
     /** 「投什么」面板里单独投选项的状态行。 */
-    static String optionState(Route r, VdUi.App app) {
+    static String optionState(Route r, VdUi.App app, boolean busy) {
         switch (r) {
             case SETUP: return CopyVdSetup.VD_STATE_SETUP_IN;
-            case PREPARING:
+            case PREPARING: return CopyVdSetup.VD_HR_STATE_PREPARING;
             case AUTO_ENABLE:
-            case LAUNCH: return CopyVdSetup.VD_HR_STATE_PREPARING;
+            case LAUNCH: return busy ? CopyVdSetup.VD_HR_STATE_PREPARING : CopyVdSetup.VD_HR_STATE_IDLE;
             case NEED_WIRELESS: return CopyVdSetup.VD_HR_STATE_WIRELESS;
             case NEED_WIFI: return CopyVdSetup.VD_HR_STATE_WIFI;
             case REPAIR: return CopyVdSetup.VD_HR_STATE_REPAIR;
@@ -368,9 +417,9 @@ final class VdSetupFlow {
     }
 
     /** 面板状态行前的图标。 */
-    static String optionIcon(Route r) {
+    static String optionIcon(Route r, boolean busy) {
         if (r.ready()) return "check";
-        if (r.preparing() || r == Route.LAUNCH_FAILED) return "refresh";
+        if (r == Route.PREPARING || r.preparing() && busy || r == Route.LAUNCH_FAILED) return "refresh";
         if (r == Route.NEED_WIFI) return "wifi";
         return "info";
     }

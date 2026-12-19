@@ -201,31 +201,40 @@ public class VdSetupFlowTest {
     }
 
     @Test public void homeAndPanelTexts() {
-        assertEquals(CopyVdSetup.VD_ROW_APP_SETUP_IN, VdSetupFlow.rowSub(Route.SETUP, 34));
+        assertEquals(CopyVdSetup.VD_ROW_APP_SETUP_IN, VdSetupFlow.rowSub(Route.SETUP, 34, false));
         for (Route r : new Route[] {Route.PREPARING, Route.AUTO_ENABLE, Route.LAUNCH}) {
-            assertEquals(CopyVdSetup.VD_HR_ROW_PREPARING, VdSetupFlow.rowSub(r, 34));
-            assertEquals(CopyVdSetup.VD_HR_DOCK_PREPARING, VdSetupFlow.dock(r, 34));
-            assertEquals(CopyVdSetup.VD_HR_STATE_PREPARING, VdSetupFlow.optionState(r, null));
+            assertEquals(CopyVdSetup.VD_HR_ROW_PREPARING, VdSetupFlow.rowSub(r, 34, true));
+            assertEquals(CopyVdSetup.VD_HR_DOCK_PREPARING, VdSetupFlow.dock(r, 34, true));
+            assertEquals(CopyVdSetup.VD_HR_STATE_PREPARING, VdSetupFlow.optionState(r, null, true));
+            assertEquals("refresh", VdSetupFlow.optionIcon(r, true));
             assertFalse("准备中不用琥珀色", VdSetupFlow.rowAmber(r));
         }
-        assertEquals(CopyVdSetup.VD_HR_ROW_WIRELESS, VdSetupFlow.rowSub(Route.NEED_WIRELESS, 34));
-        assertEquals(CopyVdSetup.VD_HR_DOCK_WIFI, VdSetupFlow.dock(Route.NEED_WIFI, 34));
-        assertEquals(CopyVdSetup.VD_HR_ROW_REPAIR, VdSetupFlow.rowSub(Route.REPAIR, 34));
-        assertEquals(CopyVdSetup.VD_HR_DOCK_DEV, VdSetupFlow.dock(Route.NEED_DEV, 34));
-        assertEquals(CopyVdSetup.VD_HR_STATE_FAILED, VdSetupFlow.optionState(Route.LAUNCH_FAILED, null));
-        assertEquals(CopyVdSetup.VD_HR_STATE_NOWD, VdSetupFlow.optionState(Route.NO_WIRELESS, null));
-        assertEquals(CopyVdSetup.VD_DOCK_PRE_SETUP_IN, VdSetupFlow.dock(Route.SETUP, 34));
+        // 集成检视 M2：路线是「可以启动 / 自动打开」但引擎空闲（用户停过助手、这一轮被跳过）：不说「正在准备」
+        for (Route r : new Route[] {Route.AUTO_ENABLE, Route.LAUNCH}) {
+            assertEquals(CopyVdSetup.VD_HR_ROW_IDLE, VdSetupFlow.rowSub(r, 34, false));
+            assertEquals(CopyVdSetup.VD_HR_DOCK_IDLE, VdSetupFlow.dock(r, 34, false));
+            assertEquals(CopyVdSetup.VD_HR_STATE_IDLE, VdSetupFlow.optionState(r, null, false));
+            assertEquals("info", VdSetupFlow.optionIcon(r, false));
+        }
+        assertEquals(CopyVdSetup.VD_HR_ROW_PREPARING, VdSetupFlow.rowSub(Route.PREPARING, 34, false));
+        assertEquals(CopyVdSetup.VD_HR_ROW_WIRELESS, VdSetupFlow.rowSub(Route.NEED_WIRELESS, 34, false));
+        assertEquals(CopyVdSetup.VD_HR_DOCK_WIFI, VdSetupFlow.dock(Route.NEED_WIFI, 34, false));
+        assertEquals(CopyVdSetup.VD_HR_ROW_REPAIR, VdSetupFlow.rowSub(Route.REPAIR, 34, false));
+        assertEquals(CopyVdSetup.VD_HR_DOCK_DEV, VdSetupFlow.dock(Route.NEED_DEV, 34, false));
+        assertEquals(CopyVdSetup.VD_HR_STATE_FAILED, VdSetupFlow.optionState(Route.LAUNCH_FAILED, null, false));
+        assertEquals(CopyVdSetup.VD_HR_STATE_NOWD, VdSetupFlow.optionState(Route.NO_WIRELESS, null, false));
+        assertEquals(CopyVdSetup.VD_DOCK_PRE_SETUP_IN, VdSetupFlow.dock(Route.SETUP, 34, false));
         for (Route r : new Route[] {Route.SETUP, Route.NEED_WIRELESS, Route.NEED_WIFI, Route.REPAIR, Route.NEED_DEV,
                 Route.LAUNCH_FAILED}) {
             assertTrue(r.name(), VdSetupFlow.rowAmber(r));
         }
         // 就绪沿用原文案
-        assertEquals(Copy.VD_ROW_APP_SUB, VdSetupFlow.rowSub(Route.READY_HELPER, 34));
-        assertEquals(Copy.VD_ROW_APP_SUB_A12, VdSetupFlow.rowSub(Route.READY_HELPER, 31));
-        assertEquals(Copy.VD_DOCK_PRE, VdSetupFlow.dock(Route.READY_HELPER, 34));
-        assertEquals(Copy.f(Copy.VD_STATE_READY, "哔哩哔哩"), VdSetupFlow.optionState(Route.READY_HELPER, TestExtras.APP));
-        assertEquals("check", VdSetupFlow.optionIcon(Route.READY_HELPER));
-        assertEquals("wifi", VdSetupFlow.optionIcon(Route.NEED_WIFI));
+        assertEquals(Copy.VD_ROW_APP_SUB, VdSetupFlow.rowSub(Route.READY_HELPER, 34, false));
+        assertEquals(Copy.VD_ROW_APP_SUB_A12, VdSetupFlow.rowSub(Route.READY_HELPER, 31, false));
+        assertEquals(Copy.VD_DOCK_PRE, VdSetupFlow.dock(Route.READY_HELPER, 34, false));
+        assertEquals(Copy.f(Copy.VD_STATE_READY, "哔哩哔哩"), VdSetupFlow.optionState(Route.READY_HELPER, TestExtras.APP, false));
+        assertEquals("check", VdSetupFlow.optionIcon(Route.READY_HELPER, false));
+        assertEquals("wifi", VdSetupFlow.optionIcon(Route.NEED_WIFI, false));
         assertEquals(CopyVdSetup.VD_OPT_APP_DESC_IN, VdSetupFlow.optionDesc(34));
         assertEquals(CopyVdSetup.VD_OPT_APP_DESC_IN_A12, VdSetupFlow.optionDesc(32));
     }
@@ -273,9 +282,11 @@ public class VdSetupFlowTest {
         assertEquals(Pair.ERR_CODE, VdBuiltinUi.pair(VdBuiltinSnapshot.PairSession.ERROR, VdBuiltinSnapshot.PairError.BAD_CODE));
         assertEquals(Pair.ERR_WINDOW, VdBuiltinUi.pair(VdBuiltinSnapshot.PairSession.ERROR, VdBuiltinSnapshot.PairError.NO_WINDOW));
         assertEquals(Pair.ERR_TIMEOUT, VdBuiltinUi.pair(VdBuiltinSnapshot.PairSession.ERROR, VdBuiltinSnapshot.PairError.TIMEOUT));
-        // 锁屏：ENG-A 加 SCREEN_LOCKED 之前借 NO_WINDOW + ENG-B 页面变体 locked；锁屏不问端口
+        // 锁屏：直接按枚举（集成检视 m9）；锁屏不问端口
         assertEquals(Pair.ERR_LOCKED, VdBuiltinUi.pair(VdBuiltinSnapshot.PairSession.ERROR,
-                VdBuiltinSnapshot.PairError.NO_WINDOW, true));
+                VdBuiltinSnapshot.PairError.SCREEN_LOCKED));
+        assertFalse(VdBuiltinUi.from(VdBuiltinSnapshot.initial().toBuilder().pairSession(VdBuiltinSnapshot.PairSession.ERROR,
+                VdBuiltinSnapshot.PairError.SCREEN_LOCKED).build(), Notif.OK).askPort);
         assertEquals(VdSetupFlow.pairStatus(Pair.ERR_LOCKED), CopyVdSetup.VD_HP_ERR_LOCKED);
         assertTrue(VdSetupFlow.pairReopen(Pair.ERR_LOCKED));
         assertEquals(Pair.ERR_NOWIFI, VdBuiltinUi.pair(VdBuiltinSnapshot.PairSession.ERROR, VdBuiltinSnapshot.PairError.NO_WIFI));
@@ -288,11 +299,15 @@ public class VdSetupFlowTest {
         s = VdBuiltinUi.from(base.toBuilder().pairSession(VdBuiltinSnapshot.PairSession.ERROR,
                 VdBuiltinSnapshot.PairError.NO_WINDOW).build(), Notif.OK);
         assertTrue(s.askPort);
-        // P5 回报：没开始成，显示 V46
-        s = VdBuiltinUi.from(base.toBuilder().pairSession(VdBuiltinSnapshot.PairSession.ERROR,
-                VdBuiltinSnapshot.PairError.NOTIF_OFF).build(), null);
+        // P5 回报：没开始成，第 3 步回到「还没开始」；提醒卡只看实时读到的通知状态（集成检视 m11）
+        VdBuiltinSnapshot p5 = base.toBuilder().pairSession(VdBuiltinSnapshot.PairSession.ERROR,
+                VdBuiltinSnapshot.PairError.NOTIF_OFF).build();
+        s = VdBuiltinUi.from(p5, Notif.OFF);
         assertEquals(Pair.NONE, s.pair);
         assertEquals(Notif.OFF, s.notif);
+        s = VdBuiltinUi.from(p5, Notif.OK);
+        assertEquals("用户已经打开了通知：不再显示提醒卡", Notif.OK, s.notif);
+        assertEquals(Pair.NONE, s.pair);
         // 环境字段
         s = VdBuiltinUi.from(base.toBuilder().noWd(true).romBlocked(true).notAllowed(true)
                 .notifUsable(VdBuiltinSnapshot.NotifUsable.PERMISSION_DENIED_FOREVER)
@@ -328,5 +343,68 @@ public class VdSetupFlowTest {
                 good, ShizukuStatus.NOT_RUNNING, ShizukuStartWatch.Phase.NONE)));
         assertEquals(Route.READY_HELPER, VdRoute.of(VdBuiltinUi.input(34, true, paired().helper(Helper.READY).build(),
                 good, ShizukuStatus.READY, ShizukuStartWatch.Phase.STABLE)));
+    }
+
+    /** 集成检视 M2：读不到开关又连不上、或者引擎已经报「无线调试关着」，不再走「自动打开」（会一直转圈），落到 V50。 */
+    @Test public void noAutoEnableWhenItCannotWork() {
+        VdBuiltinUi.State connectFailed = paired().helper(Helper.FAILED).cause(VdBuiltinUi.Cause.CONNECT_FAILED).build();
+        assertTrue(connectFailed.autoOn);
+        assertEquals(Route.NEED_WIRELESS, VdRoute.of(VdBuiltinUi.input(34, true, connectFailed,
+                sys(true, true, Wd.UNKNOWN), ShizukuStatus.NOT_RUNNING, ShizukuStartWatch.Phase.NONE)));
+        VdBuiltinUi.State wdOff = paired().helper(Helper.FAILED).cause(VdBuiltinUi.Cause.WIRELESS_OFF).build();
+        assertEquals(Route.NEED_WIRELESS, VdRoute.of(VdBuiltinUi.input(34, true, wdOff,
+                sys(true, true, Wd.OFF), ShizukuStatus.NOT_RUNNING, ShizukuStartWatch.Phase.NONE)));
+        // 引擎还没试过：照常交给它自动打开
+        assertEquals(Route.AUTO_ENABLE, VdRoute.of(VdBuiltinUi.input(34, true, paired().build(),
+                sys(true, true, Wd.OFF), ShizukuStatus.NOT_RUNNING, ShizukuStartWatch.Phase.NONE)));
+        // 快照的失败原因
+        VdBuiltinSnapshot base = VdBuiltinSnapshot.initial().toBuilder().pairing(VdBuiltinSnapshot.Pairing.PAIRED).build();
+        for (VdBuiltinSnapshot.FailCause c : VdBuiltinSnapshot.FailCause.values()) {
+            VdBuiltinUi.State s = VdBuiltinUi.from(base.toBuilder()
+                    .helper(VdBuiltinSnapshot.Helper.FAILED, 0, false, false, c).build(), Notif.OK);
+            assertEquals(c.name(), VdBuiltinUi.cause(c), s.cause);
+        }
+        assertEquals(VdBuiltinUi.Cause.WIRELESS_OFF, VdBuiltinUi.cause(VdBuiltinSnapshot.FailCause.WIRELESS_OFF));
+        assertEquals(VdBuiltinUi.Cause.NO_WIFI, VdBuiltinUi.cause(VdBuiltinSnapshot.FailCause.NO_WIFI));
+        assertEquals(VdBuiltinUi.Cause.OTHER, VdBuiltinUi.cause(VdBuiltinSnapshot.FailCause.NO_HANDOFF));
+        // 没失败时不带原因
+        assertEquals(VdBuiltinUi.Cause.NONE, VdBuiltinUi.from(base.toBuilder()
+                .helper(VdBuiltinSnapshot.Helper.PREPARING, 1, false, false, VdBuiltinSnapshot.FailCause.CONNECT_FAILED)
+                .build(), Notif.OK).cause);
+    }
+
+    /** 集成检视 M5：第 4 步失败按原因给去处；页上没有配对那一步时红字不提「上一步」。 */
+    @Test public void prepareFailureByCause() {
+        VdBuiltinUi.Sys good = sys(true, true, Wd.ON);
+        VdBuiltinUi.State noWifi = paired().helper(Helper.FAILED).cause(VdBuiltinUi.Cause.NO_WIFI).build();
+        assertEquals(VdSetupFlow.PrepFix.WIFI, VdSetupFlow.prepareFix(noWifi, sys(false, true, Wd.OFF)));
+        assertEquals(CopyVdSetup.VD_HS2_NOWIFI, VdSetupFlow.prepareStatus(noWifi, sys(false, true, Wd.OFF), false));
+        // 连上 Wi‑Fi 了：原因不在了，自动再准备
+        assertEquals(VdSetupFlow.PrepFix.NONE, VdSetupFlow.prepareFix(noWifi, good));
+        assertTrue(VdSetupFlow.prepareCauseGone(noWifi, good));
+
+        VdBuiltinUi.State wdOff = paired().helper(Helper.FAILED).cause(VdBuiltinUi.Cause.WIRELESS_OFF).build();
+        assertEquals(VdSetupFlow.PrepFix.WIRELESS, VdSetupFlow.prepareFix(wdOff, sys(true, true, Wd.OFF)));
+        assertEquals(VdSetupFlow.PrepFix.WIRELESS, VdSetupFlow.prepareFix(wdOff, sys(true, true, Wd.UNKNOWN)));
+        assertEquals(CopyVdSetup.VD_HS4_WD_OFF, VdSetupFlow.prepareStatus(wdOff, sys(true, true, Wd.OFF), false));
+        assertFalse(VdSetupFlow.prepareCauseGone(wdOff, sys(true, true, Wd.OFF)));
+        assertTrue(VdSetupFlow.prepareCauseGone(wdOff, good));
+
+        VdBuiltinUi.State connect = paired().helper(Helper.FAILED).cause(VdBuiltinUi.Cause.CONNECT_FAILED).build();
+        assertEquals(VdSetupFlow.PrepFix.WIRELESS, VdSetupFlow.prepareFix(connect, sys(true, true, Wd.UNKNOWN)));
+        assertEquals(VdSetupFlow.PrepFix.NONE, VdSetupFlow.prepareFix(connect, good));
+        assertFalse("连不上不自动重来（引擎自己会重试 5 次）", VdSetupFlow.prepareCauseGone(connect, good));
+
+        VdBuiltinUi.State other = paired().helper(Helper.FAILED).cause(VdBuiltinUi.Cause.OTHER).build();
+        assertEquals(VdSetupFlow.PrepFix.NONE, VdSetupFlow.prepareFix(other, good));
+        assertEquals(CopyVdSetup.VD_HS4_FAILED, VdSetupFlow.prepareStatus(other, good, false));
+        assertEquals(VdSetupFlow.PrepFix.NONE, VdSetupFlow.prepareFix(paired().helper(Helper.PREPARING).build(), good));
+
+        for (Flow f : Flow.values()) {
+            boolean noPair = VdSetupFlow.noPairStepBefore(f);
+            assertEquals(f.name(), !VdSetupFlow.steps(f, true).contains(Step.PAIR), noPair);
+            assertEquals(noPair ? CopyVdSetup.VD_HS4_FAILED_ONE : CopyVdSetup.VD_HS4_FAILED,
+                    VdSetupFlow.prepareStatus(other, good, noPair));
+        }
     }
 }

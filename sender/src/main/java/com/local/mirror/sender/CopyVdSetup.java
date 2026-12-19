@@ -33,7 +33,7 @@ final class CopyVdSetup {
     static final String VD_HS3_B = "② 从屏幕顶部往下拉开通知栏，找到**镜投的通知**「填配对码」；有的手机会直接在顶部弹出来。";
     static final String VD_HS3_C = "③ 在通知里点「填配对码」，输入那 6 位数字，点发送。配好后回到镜投，它会自己接着做。";
     /** POC 实测（iQOO 12）：一锁屏系统就关掉配对窗口，锁屏上也看不到镜投的通知（协调者要求第 3 步和「遇到问题？」都写）。 */
-    static final String VD_HS3_NOLOCK = "配对时别锁屏：一锁屏，配对码弹框就关了。锁了就回来重新点一次配对。";
+    static final String VD_HS3_NOLOCK = "配对时别锁屏：一锁屏，配对码弹框就关了。锁了就回到「无线调试」，重新点「使用配对码配对设备」。";
     static final String VD_HS3_BTN = "开始配对";
     static final String VD_HS3_BTN_AGAIN = "重新开始配对";
     static final String VD_HS3_REOPEN = "再打开无线调试";
@@ -48,14 +48,16 @@ final class CopyVdSetup {
     /** V49 一步页（从首页进，页上没有「上一步」；协调者 12-19 裁定，集成时改）。 */
     static final String VD_HS4_FAILED_ONE = "试了 5 次都没准备好。先点「再试一次」；还不行，就点「重新配对」，再配对一次。";
     static final String VD_HS4_FAILED_STOPPED = "镜投助手刚启动就被系统关掉了。点「再试一次」，一般两三次就好。";
+    /** 集成检视 M5：第 4 步失败是因为无线调试关着（引擎不自动重试），不说「试了 5 次」。 */
+    static final String VD_HS4_WD_OFF = "「无线调试」现在关着，镜投助手起不来（手机重启或换了网络后常会这样）。打开后镜投会自己接着准备。";
     static final String VD_HS4_RETRY = "再试一次";
     static final String VD_HS4_REPAIR = "重新配对";
     static final String VD_HS_WHY = "为什么要这么做：安卓不允许普通 App 在后台打开别的 App 的画面，只有「调试」身份可以。镜投借「无线调试」拿到这个身份，交给它自带的「镜投助手」。";
     /** 限定在「投屏时」，其余用途指向 V61（协调者 12-19：和 V61「它会做什么」一致）。 */
     static final String VD_HS_SCOPE = "投屏时，镜投助手只做四件事：开后台屏幕、在里面打开你选的 App、把这个 App 的声音转到电视、把你在预览上的点按传过去。其他用到它的地方，都写在「它是什么、安全吗」里。";
-    static final String VD_HS_OK_BODY = "以后每次投屏都不用再设置。手机重启后，镜投会自己打开「无线调试」、准备好镜投助手；偶尔要你点一下，到时镜投会提醒。";
+    static final String VD_HS_OK_BODY = "以后每次投屏都不用再设置。手机重启后，镜投会自己打开「无线调试」、准备好镜投助手；偶尔要你点一下，打开镜投时会告诉你。";
     static final String VD_HS_OK_AUTO = "为了能自己恢复，镜投打开了两项：需要时自动打开「无线调试」、镜投助手不被省电清理。可以在「镜投助手设置」里关掉。";
-    static final String VD_HS_OK_AUTO_REFUSED = "这台手机不让镜投自动打开「无线调试」，所以重启后要你打开一次，到时镜投会提醒。";
+    static final String VD_HS_OK_AUTO_REFUSED = "这台手机不让镜投自动打开「无线调试」，所以重启后要你打开一次，打开镜投时会告诉你。";
     static final String VD_HS_OK_CTA_START = "接着投屏";
 
     // ---------------- 配对步骤和失败（vd_hp_*）----------------
@@ -79,7 +81,7 @@ final class CopyVdSetup {
     static final String VD_HP_HELP_TITLE = "遇到问题？";
     static final String VD_HP_HELP_NONOTIF = "**没看到镜投的通知**：从屏幕顶部往下拉，在通知栏里找「镜投 · 填配对码」。它是不响的通知，可能排在通知栏下面。往下拉不会关掉配对码弹框。";
     static final String VD_HP_HELP_NOBTN = "**找不到「使用配对码配对设备」**：它在「无线调试」那一页里，要先打开「无线调试」开关才会出现。";
-    static final String VD_HP_HELP_LOCKED = "**锁屏后弹框没了**：一锁屏，系统就会关掉配对码弹框，锁屏时也填不了。解锁后回到这里，重新点一次配对。";
+    static final String VD_HP_HELP_LOCKED = "**锁屏后弹框没了**：一锁屏，系统就会关掉配对码弹框，锁屏时也填不了。解锁后回到「无线调试」，重新点「使用配对码配对设备」。";
     static final String VD_HP_HELP_MANUAL = "**通知怎么都不出来**：也可以在镜投里手动填。";
     static final String VD_HP_MANUAL_LINK = "在镜投里填";
     static final String VD_HP_HELP_SHIZUKU = "**已经在用 Shizuku**：启动它并允许镜投使用，镜投会直接用它，不用配对。";
@@ -102,6 +104,9 @@ final class CopyVdSetup {
 
     static final String VD_HR_ROW_PREPARING = "正在准备镜投助手，几秒就好";
     static final String VD_HR_DOCK_PREPARING = "正在准备镜投助手，好了就能开始";
+    /** 集成检视 M2：路线是「可以启动」但引擎没在准备（例如用户在设置页停过助手）：不说「正在准备」，说点开始时会准备。 */
+    static final String VD_HR_ROW_IDLE = "点「开始投屏」时会先准备好镜投助手";
+    static final String VD_HR_DOCK_IDLE = "点开始时会先准备好镜投助手，再连电视";
     static final String VD_HR_CONNECTING_PREP = "先准备镜投助手，几秒就好";
     static final String VD_HR_ROW_WIRELESS = "要先打开「无线调试」";
     static final String VD_HR_DOCK_WIRELESS = "点开始后，先打开「无线调试」，一步就好";
@@ -114,6 +119,7 @@ final class CopyVdSetup {
     static final String VD_HR_ROW_FAILED = "镜投助手没准备好，点开始再试";
     static final String VD_HR_DOCK_FAILED = "点开始后再试一次";
     static final String VD_HR_STATE_PREPARING = VD_HR_ROW_PREPARING;
+    static final String VD_HR_STATE_IDLE = VD_HR_ROW_IDLE;
     static final String VD_HR_STATE_WIRELESS = VD_HR_ROW_WIRELESS;
     static final String VD_HR_STATE_WIFI = VD_HR_ROW_WIFI;
     static final String VD_HR_STATE_REPAIR = VD_HR_ROW_REPAIR;
@@ -134,6 +140,8 @@ final class CopyVdSetup {
     static final String VD_HR_REPAIR_TITLE = "重新配对";
     static final String VD_HR_REPAIR_LEAD = "以前的配对失效了，要重新配对一次，约 1 分钟。**最常见的原因是连续 7 天没用，被系统收回了**；在系统里删掉了镜投的配对、或者点过「撤销 USB 调试授权」，也会这样。";
     static final String VD_HR_REPAIR_LEAD_KEY = "镜投保存的配对信息读不出来了，要重新配对一次，约 1 分钟。系统「已配对的设备」里旧的那条（名字以 jingtou 开头，jingtou 是「镜投」的拼音）可以删掉。";
+    /** 集成检视 m6：用户自己点的「重新配对」（配对没失效）。 */
+    static final String VD_HR_REPAIR_LEAD_AGAIN = "照下面再配对一次，约 1 分钟。配好后镜投会自己接着准备。";
     static final String VD_HR_REPAIR_OK_TITLE = "重新配对好了";
     static final String VD_HR_DEV_TITLE = "重新打开「开发者选项」";
     static final String VD_HR_DEV_LEAD = "开发者选项被关掉了，「无线调试」也跟着关了。重新打开这两项就行，约 1 分钟；一般不用重新配对。";

@@ -88,6 +88,13 @@ final class VdSetupPages {
     Boolean helpChoice;
     /** 第 4 步失败后点了「重新配对」：回到第 3 步，直到新的一次配对成功（会话结束、助手不再是失败）。 */
     boolean repairAgain;
+    /** 用户自己点的「重新配对」（配对没失效）：引导段和成功页不说「以前的配对失效了」（集成检视 m6）。 */
+    boolean repairVoluntary;
+    /**
+     * V10「不让配对过期」卡显不显示：进成功页时按实际值定一次（集成检视 m2：打开以后快照变成「已不过期」，
+     * 不能因此把整张卡收掉，用户要看到开关变成开）。null = 还没进成功页。
+     */
+    Boolean expireCardShown;
     private boolean repairSessionSeen;
     /** 「不让配对过期」开关的显示值（V54 确认后为开）。 */
     boolean expireOn;
@@ -106,6 +113,8 @@ final class VdSetupPages {
         wdAck = false;
         helpChoice = null;
         repairAgain = false;
+        repairVoluntary = false;
+        expireCardShown = null;
         repairSessionSeen = false;
         expireOn = false;
         startAfterPermission = false;
@@ -160,7 +169,7 @@ final class VdSetupPages {
             return;
         }
         LinearLayout content = host.page(VdSetupFlow.title(flow));
-        String lead = VdSetupFlow.lead(flow, c.s, m.shizukuWasReady);
+        String lead = VdSetupFlow.lead(flow, c.s, m.shizukuWasReady, repairVoluntary);
         if (lead != null) content.addView(host.lead(lead), PhoneUi.fillW());
         LinearLayout group = host.steps();
         for (int i = 0; i < steps.size(); i++) {
@@ -334,7 +343,7 @@ final class VdSetupPages {
                 mark = VdSetupFlow.pairMark(c.s.pair);
                 break;
             case PREPARE:
-                text = VdSetupFlow.prepareStatus(c.s.helper, c.s.attempt, flow == Flow.FAILED);
+                text = VdSetupFlow.prepareStatus(c.s, c.sys, VdSetupFlow.noPairStepBefore(flow));
                 mark = c.s.helper.failed() ? Mark.ERROR : c.s.helper.launching() ? Mark.SPIN : Mark.NONE;
                 break;
             default:
@@ -392,8 +401,24 @@ final class VdSetupPages {
             }
             case PREPARE:
                 if (!c.s.helper.failed()) break;
-                words.addView(primary(CopyVdSetup.VD_HS4_RETRY, this::retry), ui.topMargin(PhoneUi.wrap(), 10));
-                words.addView(ui.link(CopyVdSetup.VD_HS4_REPAIR, null, true, false, v -> repair()), PhoneUi.wrap());
+                // 集成检视 M5：不在 Wi‑Fi / 无线调试关着时给对应的去处，「再试一次」「重新配对」都没用
+                switch (VdSetupFlow.prepareFix(c.s, c.sys)) {
+                    case WIFI:
+                        words.addView(primary(CopyVdSetup.VD_HS2_WIFI_BTN, this::wifiSettings),
+                                ui.topMargin(PhoneUi.wrap(), 10));
+                        break;
+                    case WIRELESS:
+                        words.addView(primary(Copy.VD_REACT1_BTN, host::wirelessDebugging),
+                                ui.topMargin(PhoneUi.wrap(), 10));
+                        // 开关读不到时看不出开没开：打开后给一个「再试一次」
+                        words.addView(ui.link(CopyVdSetup.VD_HS4_RETRY, null, true, false, v -> retry()), PhoneUi.wrap());
+                        break;
+                    default:
+                        words.addView(primary(CopyVdSetup.VD_HS4_RETRY, this::retry), ui.topMargin(PhoneUi.wrap(), 10));
+                        words.addView(ui.link(CopyVdSetup.VD_HS4_REPAIR, null, true, false, v -> repair()),
+                                PhoneUi.wrap());
+                        break;
+                }
                 break;
             default:
                 break;
@@ -427,15 +452,24 @@ final class VdSetupPages {
         host.refreshBuiltin();
     }
 
-    /** 「重新配对」：回到配对那一步（V41）。从首页进的 V49 一步页换成重新配对页。 */
+    /**
+     * 「重新配对」：回到配对那一步（V41）。页上没有配对那一步的（V49 一步页、V50 / V51 / V53）先换成重新配对页
+     * （集成检视 M5：原来只有 V49 换，别的页点了没反应）。
+     */
     private void repair() {
-        if (flow == Flow.FAILED) {
+        if (VdSetupFlow.noPairStepBefore(flow)) {
             open(Flow.REPAIR);
         }
-        repairAgain = true;
-        repairSessionSeen = false;
+        repairByUser();
         drawn = null;
         host.refreshBuiltin();
+    }
+
+    /** 钥匙还在也再配一次（V49、V50 / V51 / V53 的「重新配对」，镜投助手设置页的「重新配对」）。 */
+    void repairByUser() {
+        repairAgain = true;
+        repairVoluntary = true;
+        repairSessionSeen = false;
     }
 
     // ---------------- 第 3 步：配对 ----------------
@@ -629,7 +663,8 @@ final class VdSetupPages {
         TextView auto = ui.text(VdSetupFlow.doneAuto(s), PhoneType.NOTICE_BODY, ui.c.text2);
         auto.setPadding(ui.dp(4), 0, ui.dp(4), 0);
         content.addView(auto, ui.topMargin(PhoneUi.fillW(), 12));
-        if (VdSetupFlow.showExpireCard(s)) content.addView(expireCard(), ui.topMargin(PhoneUi.fillW(), 12));
+        if (expireCardShown == null) expireCardShown = VdSetupFlow.showExpireCard(s);
+        if (expireCardShown) content.addView(expireCard(expireOn || s.expireOff), ui.topMargin(PhoneUi.fillW(), 12));
         content.addView(ui.link(CopyVdHelper.VD_HM_ENTRY, "gear", true, false, v -> links.manage()),
                 ui.topMargin(PhoneUi.wrap(), 8));
         content.addView(ui.tip("shield", CopyVdSetup.VD_HS_SCOPE), ui.topMargin(PhoneUi.fillW(), 12));
@@ -637,23 +672,24 @@ final class VdSetupPages {
     }
 
     /** 开关卡「不让配对过期」（§3.1.11 开关行 + 副文）：默认关，拨开 = 打开 V54；重新配对过来的描边强调。 */
-    private View expireCard() {
+    /** @param on 开关显示的值：这一页里打开过，或者实际已经不过期（比如在镜投助手设置里打开的） */
+    private View expireCard(boolean on) {
         LinearLayout card = ui.hbox();
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
         card.setBackground(ui.rect(ui.c.surface1, 14, flow == Flow.REPAIR ? ui.c.amberLine : ui.c.line, 1));
         LinearLayout words = ui.vbox();
         words.addView(ui.text(CopyVdSetup.VD_HC_CARD_TITLE, PhoneType.ROW_TITLE_SMALL, ui.c.text1));
-        words.addView(ui.text(VdSetupFlow.expireBody(flow), PhoneType.ROW_SUB, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 3));
+        words.addView(ui.text(VdSetupFlow.expireBody(flow, repairVoluntary), PhoneType.ROW_SUB, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 3));
         LinearLayout.LayoutParams wp = PhoneUi.weight1();
         wp.rightMargin = ui.dp(12);
         card.addView(words, wp);
-        View toggle = ui.toggle(expireOn);
+        View toggle = ui.toggle(on);
         card.addView(toggle);
         card.setContentDescription(CopyVdSetup.VD_HC_CARD_TITLE);
-        if (Build.VERSION.SDK_INT >= 30) card.setStateDescription(expireOn ? "已开启" : "已关闭");
+        if (Build.VERSION.SDK_INT >= 30) card.setStateDescription(on ? "已开启" : "已关闭");
         ui.clickable(card, ui.rect(ui.c.surface1, 14, flow == Flow.REPAIR ? ui.c.amberLine : ui.c.line, 1), 14, v -> {
-            if (expireOn || host.testing()) return; // 拨关在「镜投助手设置」里（V55）
+            if (on || host.testing()) return; // 拨关在「镜投助手设置」里（V55）
             links.askExpire(flow, ok -> {
                 expireOn = ok;
                 drawn = null;

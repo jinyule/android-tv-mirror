@@ -134,9 +134,10 @@ public final class VdRoute {
     /** §12.10.2 判定顺序。 */
     public static Route of(Input in) {
         if (in.sdk <= 29) return Route.UNSUPPORTED;
-        if (in.noWd) return Route.NO_WIRELESS;
         if (in.helper) return Route.READY_HELPER;
         if (in.shizuku) return Route.READY_SHIZUKU;
+        // 集成检视 M1：「没有无线调试」只拦内置路径，排在 Shizuku 之后（已授权的 Shizuku 用户照常单独投）
+        if (in.noWd) return Route.NO_WIRELESS;
         if (in.sdk == 30 || in.romBlocked) return Route.SHIZUKU_LEGACY;
         // 以下只在 Android 12+ 且内置可用时
         if (!in.paired) return Route.SETUP;

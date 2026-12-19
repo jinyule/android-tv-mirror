@@ -27,8 +27,13 @@ public class VdRouteTest {
         assertEquals(Route.UNSUPPORTED, of(good().sdk(28)));
     }
 
-    @Test public void noWirelessBeforeHelperAndShizuku() {
-        assertEquals(Route.NO_WIRELESS, of(good().noWd(true).helper(true).shizuku(true)));
+    /** 集成检视 M1：「没有无线调试」只拦内置路径；助手、已授权的 Shizuku 照常就绪，Android 11 / 厂商名单也照旧走 Shizuku 引导之前先看它。 */
+    @Test public void noWirelessOnlyBlocksBuiltin() {
+        assertEquals(Route.READY_HELPER, of(good().noWd(true).helper(true).shizuku(true)));
+        assertEquals(Route.READY_SHIZUKU, of(good().noWd(true).shizuku(true)));
+        assertEquals(Route.NO_WIRELESS, of(good().noWd(true)));
+        assertEquals(Route.NO_WIRELESS, of(good().noWd(true).romBlocked(true)));
+        assertEquals(Route.NO_WIRELESS, of(good().noWd(true).paired(false)));
     }
 
     @Test public void helperBeforeShizuku() {

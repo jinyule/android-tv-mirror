@@ -797,7 +797,7 @@ public class MainActivity extends Activity {
             if (dock.action == SessionUi.DockAction.START && vdPages.single() && !dock.pre.isEmpty()) {
                 VdRoute.Route route = vdRoute();
                 dock = new SessionUi.Dock(vdPages.builtinUi(route)
-                        ? VdSetupFlow.dock(route, vdPages.sdk())
+                        ? VdSetupFlow.dock(route, vdPages.sdk(), vdPages.helperBusy())
                         : VdUi.dock(vdPages.sdk(), vdPages.status(), vdPages.wasReady()),
                         dock.label, dock.name, dock.variant, dock.action);
             }
@@ -1306,8 +1306,9 @@ public class MainActivity extends Activity {
         // 12+ 内置路径：副文按选路（§12.10.2 路线 → 界面）；Android 11 和 Shizuku 那套照旧
         boolean builtin = single && vdPages.builtinUi(route);
         boolean ready = builtin ? route.ready() : !VdUi.needsShizuku(shizuku);
+        boolean busy = builtin && vdPages.helperBusy();
         List<Object> key = Arrays.asList(single, app == null ? null : app.pkg, app == null ? null : app.label,
-                shizuku, wasReady, sdk, route);
+                shizuku, wasReady, sdk, route, busy);
         if (key.equals(vdChoiceKey)) return;
         vdChoiceKey = key;
         vdChoice.removeAllViews();
@@ -1316,7 +1317,7 @@ public class MainActivity extends Activity {
         String title = !single ? Copy.VD_ROW_SCREEN : app == null ? Copy.VD_ROW_APP_NONE
                 : Copy.f(Copy.VD_ROW_APP, app.label);
         String sub = !single ? Copy.VD_ROW_SCREEN_SUB : app == null && ready ? Copy.VD_NO_SELECTED_APP
-                : builtin ? VdSetupFlow.rowSub(route, sdk) : VdUi.rowSub(sdk, shizuku, wasReady);
+                : builtin ? VdSetupFlow.rowSub(route, sdk, busy) : VdUi.rowSub(sdk, shizuku, wasReady);
         View icon = single && app == null ? ui.iconBox("vd", false, false) : vdPages.icon(single ? app : null, false);
         LinearLayout row = ui.row(icon, title, sub, ui.chevron(false), false, v -> showVdOptions());
         if (single && !ready && (!builtin || VdSetupFlow.rowAmber(route))) {
