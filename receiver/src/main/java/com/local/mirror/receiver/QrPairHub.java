@@ -60,6 +60,14 @@ final class QrPairHub {
         void postUi(Runnable r);
     }
 
+    /**
+     * 等待页（MainActivity）关心「二维码页在不在」（合并 scan-tv 0269c19 的接缝）：PAIR_QR show 一到就叫醒暗场；
+     * 码显示期间（含配好 / 过期 / 失败的后续页）不变暗、不清常亮。只在「没有页面 ↔ 有页面」变化时回调，主线程。
+     */
+    interface PageWatcher {
+        void onQrPage(boolean up);
+    }
+
     /** 二维码页（主线程）。 */
     interface UiListener {
         void onQrView(View v);
@@ -143,6 +151,35 @@ final class QrPairHub {
 
     static void install(QrPairHub hub) {
         instance = hub;
+    }
+
+    private static final Object WATCH_LOCK = new Object();
+    private static PageWatcher watcher;
+
+    /** 等待页 onCreate 时登记（hub 可能还没装：服务比页面晚起来，所以挂在类上）。 */
+    static void setPageWatcher(PageWatcher w) {
+        synchronized (WATCH_LOCK) {
+            watcher = w;
+        }
+    }
+
+    /** 等待页 onDestroy 时撤掉；已经换成新页面实例的不动。 */
+    static void clearPageWatcher(PageWatcher w) {
+        synchronized (WATCH_LOCK) {
+            if (watcher == w) watcher = null;
+        }
+    }
+
+    private static PageWatcher pageWatcher() {
+        synchronized (WATCH_LOCK) {
+            return watcher;
+        }
+    }
+
+    /** 装着的 hub 现在有没有二维码页（等待页新建时对齐一次）。 */
+    static boolean pageUp() {
+        QrPairHub h = instance;
+        return h != null && h.view().phase != View.Phase.NONE;
     }
 
     private final Env env;
@@ -414,7 +451,20 @@ final class QrPairHub {
 
     /** 在锁内：换页面内容并通知页面。NONE 时页面会关掉，之后它的回调不再算数。 */
     private void setView(final View v) {
+        final boolean wasUp = view.phase != View.Phase.NONE;
+        final boolean up = v.phase != View.Phase.NONE;
         view = v;
+        if (wasUp != up) {
+            final PageWatcher w = pageWatcher();
+            if (w != null) {
+                env.postUi(new Runnable() {
+                    @Override
+                    public void run() {
+                        w.onQrPage(up);
+                    }
+                });
+            }
+        }
         if (v.phase == View.Phase.NONE) {
             uiResumed = false;
             uiToken = null;

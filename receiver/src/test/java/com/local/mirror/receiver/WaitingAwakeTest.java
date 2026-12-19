@@ -233,4 +233,64 @@ public class WaitingAwakeTest {
         a.setHoldMs(0);
         assertEquals(H, a.holdMs());
     }
+
+    // ---------------- 二维码配对页（合并 scan-tv 0269c19 的接缝） ----------------
+
+    @Test
+    public void qrShowWakesDimmedPage() {
+        WaitingAwake a = new WaitingAwake();
+        a.onVisible(0);
+        assertTrue(a.dimmed(D));
+        assertTrue("变暗时码来了：叫醒（调用方换新码）", a.onQrShown(D + 5));
+        assertFalse(a.dimmed(D + 5));
+        assertTrue(a.keepOn(D + 5));
+        assertFalse("没变暗时不算叫醒", a.onQrShown(D + 6));
+    }
+
+    @Test
+    public void qrShowingNeverDimsNorReleasesEvenWhenCovered() {
+        WaitingAwake a = new WaitingAwake();
+        a.onVisible(0);
+        assertFalse(a.onQrShown(1000));
+        assertTrue(a.qrShowing());
+        assertFalse("码显示期间不变暗", a.dimmed(1000 + 3 * H));
+        assertEquals(0, a.driftStep(1000 + 3 * H));
+        assertTrue("码显示期间不放手", a.keepOn(1000 + 3 * H));
+        assertTrue("到点检查照排", a.msUntilDim(1000 + 3 * H) > 0);
+        assertTrue(a.msUntilRelease(1000 + 3 * H) > 0);
+        // 二维码页（半透明）盖上来：等待页 onPause，常亮不清
+        a.onHidden();
+        assertTrue(a.keepOn(1000 + 3 * H));
+        assertFalse(a.dimmed(1000 + 3 * H));
+        // 遥控器按键照常处理，不会被当成叫醒吞掉
+        assertEquals(WaitingAwake.KeyResult.PASS, a.onKey(DOWN, OK, 1000 + 3 * H));
+    }
+
+    @Test
+    public void qrHiddenRestartsBothTimers() {
+        WaitingAwake a = new WaitingAwake();
+        a.onVisible(0);
+        a.onQrShown(1000);
+        a.onHidden();
+        long t = 1000 + 5 * H;
+        a.onVisible(t - 10);
+        a.onQrHidden(t);
+        assertFalse(a.qrShowing());
+        assertEquals(D, a.msUntilDim(t));
+        assertFalse(a.dimmed(t + D - 1));
+        assertTrue(a.dimmed(t + D));
+        assertTrue(a.keepOn(t + H - 1));
+        assertFalse(a.keepOn(t + H));
+        // 码关掉时等待页不可见（播放页在前）：不常亮
+        WaitingAwake b = new WaitingAwake();
+        b.onQrShown(0);
+        assertTrue(b.keepOn(0));
+        b.onQrHidden(10);
+        assertFalse(b.keepOn(10));
+        // 没开过码时 onQrHidden 不动计时
+        WaitingAwake c = new WaitingAwake();
+        c.onVisible(0);
+        c.onQrHidden(D - 1);
+        assertTrue(c.dimmed(D));
+    }
 }

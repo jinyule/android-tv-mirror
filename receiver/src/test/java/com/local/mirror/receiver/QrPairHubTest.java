@@ -8,6 +8,7 @@ import com.local.mirror.proto.Protocol;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -132,6 +133,21 @@ public class QrPairHubTest {
         hub = new QrPairHub(env);
         ui = new FakeUi();
         hub.setUiListener(ui);
+    }
+
+    @After
+    public void tearDown() {
+        QrPairHub.setPageWatcher(null);
+    }
+
+    /** 假等待页：记下「二维码页在不在」的变化。 */
+    static final class FakeWatcher implements QrPairHub.PageWatcher {
+        final List<Boolean> got = new ArrayList<Boolean>();
+
+        @Override
+        public void onQrPage(boolean up) {
+            got.add(up);
+        }
     }
 
     static PairQr.Show show(String sid, String id, String name) {
@@ -289,6 +305,66 @@ public class QrPairHubTest {
         assertFalse(hub.openChannel());
         hub.onPeerClosed(new FakePeer());
         assertTrue(hub.openChannel());
+    }
+
+    // ---------------- 等待页暗场接缝（合并 scan-tv 0269c19） ----------------
+
+    @Test
+    public void showWakesWaitingPageAndStaysUpUntilAfterPageCloses() {
+        FakeWatcher w = new FakeWatcher();
+        QrPairHub.setPageWatcher(w);
+        FakePeer a = new FakePeer();
+        hub.onShow(a, show("sid0000a", "A", "手机A"), matrix());
+        assertEquals("show 一到（拉起页面之前）就叫醒等待页", java.util.Arrays.asList(true), w.got);
+        hub.uiResumed(page);
+        // 同一台手机再显示一次：页面还在，不重复通知
+        hub.onShow(a, show("sid0000b", "A", "手机A"), matrix());
+        hub.onHide(a, new PairQr.Hide("sid0000b", "A", Protocol.PAIR_QR_WHY_PAIRED));
+        assertEquals("T54 后续页也算开着", java.util.Arrays.asList(true), w.got);
+        env.advance(TvTokens.Motion.QR_DONE_MS);
+        assertSame(QrPairHub.View.Phase.NONE, hub.view().phase);
+        assertEquals("关页时通知一次", java.util.Arrays.asList(true, false), w.got);
+    }
+
+    @Test
+    public void refusedShowDoesNotWakeAndLaunchFailureClosesAgain() {
+        FakeWatcher w = new FakeWatcher();
+        QrPairHub.setPageWatcher(w);
+        env.prompt = true;
+        FakePeer p = new FakePeer();
+        hub.onShow(p, show("sid0000a", "A", "x"), matrix());
+        assertTrue(p.last().isRefused());
+        assertTrue("被拒的 show 不叫醒", w.got.isEmpty());
+        env.prompt = false;
+        env.launchOk = false;
+        hub.onShow(new FakePeer(), show("sid0000b", "B", "y"), matrix());
+        assertEquals("拉不起页面：叫醒后马上放回", java.util.Arrays.asList(true, false), w.got);
+    }
+
+    @Test
+    public void pageWatcherAndPageUpFollowInstalledHub() {
+        QrPairHub old = QrPairHub.get();
+        try {
+            QrPairHub.install(hub);
+            assertFalse(QrPairHub.pageUp());
+            FakeWatcher stale = new FakeWatcher();
+            FakeWatcher w = new FakeWatcher();
+            QrPairHub.setPageWatcher(stale);
+            QrPairHub.setPageWatcher(w);
+            QrPairHub.clearPageWatcher(stale);
+            showAndResume("sid0000a", "A", "x");
+            assertTrue("等待页新建时据此对齐", QrPairHub.pageUp());
+            assertTrue("被换掉的旧页面实例收不到", stale.got.isEmpty());
+            assertEquals(java.util.Arrays.asList(true), w.got);
+            QrPairHub.clearPageWatcher(w);
+            hub.uiStopped(page);
+            assertFalse(QrPairHub.pageUp());
+            assertEquals("撤掉以后不再通知", java.util.Arrays.asList(true), w.got);
+            QrPairHub.install(null);
+            assertFalse("hub 没装", QrPairHub.pageUp());
+        } finally {
+            QrPairHub.install(old);
+        }
     }
 
     // ---------------- §6 撤码时序 ----------------

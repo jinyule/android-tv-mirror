@@ -15,6 +15,9 @@ import android.view.KeyEvent;
  * 闲置满 {@link #HOLD_MS}（2 小时）放手：清掉常亮标志，让电视按自己的设置进屏保、待机（用户 12-19 拍板）；
  * 之后任意键或手机连上来照样叫醒，并重新常亮。
  * 页面不可见时不亮屏、不变暗。播放页自己一直保持亮屏，不归这里管。
+ * <p>
+ * 二维码配对（手机扫电视，{@link QrPairHub}）：二维码页一出来就叫醒暗场；码显示期间（含配好 / 过期 / 失败的后续页）
+ * 不变暗、不放手——二维码页是半透明页，盖在等待页上时等待页不可见也照样保持常亮；页面关掉后两个时长都重新计时。
  */
 final class WaitingAwake {
     /** 闲置多久变暗：10 分钟。debug 包可以用 {@code setprop debug.mirror.dim_s 30} 临时缩短（见 MainActivity）。 */
@@ -26,6 +29,8 @@ final class WaitingAwake {
     private long holdMs = HOLD_MS;
     private boolean visible;
     private boolean dimmed;
+    /** 二维码配对页开着（{@link #onQrShown} 到 {@link #onQrHidden}）。不随等待页可见与否变。 */
+    private boolean qrShowing;
     private long idleSince;
     private long dimSince;
     /** 正在吞掉的按键（按键唤醒的那一次）；没有时为 KEYCODE_UNKNOWN。 */
@@ -77,6 +82,31 @@ final class WaitingAwake {
         return woke;
     }
 
+    /**
+     * 二维码配对页出来了（PAIR_QR show 到达，页面将盖在等待页上）：变暗的立刻恢复；之后直到 {@link #onQrHidden} 都不变暗、不放手。
+     *
+     * @return 这次是不是把变暗的等待页叫醒了（调用方恢复正常等待页、换新码）
+     */
+    boolean onQrShown(long now) {
+        boolean woke = visible && dimmed(now);
+        qrShowing = true;
+        dimmed = false;
+        idleSince = now;
+        return woke;
+    }
+
+    /** 二维码配对页关掉了：变暗和放手都从现在重新计时。 */
+    void onQrHidden(long now) {
+        if (!qrShowing) return;
+        qrShowing = false;
+        dimmed = false;
+        idleSince = now;
+    }
+
+    boolean qrShowing() {
+        return qrShowing;
+    }
+
     /** 网络变化、监听状态变化等后台事件：没变暗时重新计时，已经变暗的不叫醒。 */
     void onActivity(long now) {
         if (visible && !dimmed(now)) idleSince = now;
@@ -117,20 +147,23 @@ final class WaitingAwake {
     }
 
     /**
-     * 现在该不该常亮：等待页可见，而且离最后一次按键 / 手机连接还不到 2 小时（放手时长）。
+     * 现在该不该常亮：二维码配对页开着；或者等待页可见，而且离最后一次按键 / 手机连接还不到 2 小时（放手时长）。
      * 网络、监听状态变化不算（变暗以后它们本来就不重新计时，所以也不会把放手撤回）。
      */
     boolean keepOn(long now) {
+        if (qrShowing) return true;
         return visible && now - idleSince < holdMs;
     }
 
     /** 离放手还有多少毫秒；已经放手或页面不可见时为 0。 */
     long msUntilRelease(long now) {
+        if (qrShowing) return visible ? holdMs : 0;
         return keepOn(now) ? idleSince + holdMs - now : 0;
     }
 
     /** 现在是不是变暗了（到点就进入变暗状态，直到被叫醒）。 */
     boolean dimmed(long now) {
+        if (qrShowing) return false;
         if (visible && !dimmed && now - idleSince >= dimAfterMs) {
             dimmed = true;
             dimSince = idleSince + dimAfterMs;
@@ -141,6 +174,7 @@ final class WaitingAwake {
     /** 离变暗还有多少毫秒；已经变暗或页面不可见时为 0。 */
     long msUntilDim(long now) {
         if (!visible || dimmed(now)) return 0;
+        if (qrShowing) return dimAfterMs;
         return idleSince + dimAfterMs - now;
     }
 

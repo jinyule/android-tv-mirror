@@ -44,6 +44,14 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     });
     private String tvId;
 
+    /** 二维码配对页出来 / 关掉（{@link QrPairHub.PageWatcher}）：出来时叫醒暗场，开着期间不变暗、不清常亮。 */
+    private final QrPairHub.PageWatcher qrPage = new QrPairHub.PageWatcher() {
+        @Override
+        public void onQrPage(boolean up) {
+            qrPageChanged(up);
+        }
+    };
+
     /** 到点变暗、变暗后每分钟平移、满 2 小时放手（不等 2 秒一次的刷新）。 */
     private final Runnable dimCheck = new Runnable() {
         @Override
@@ -71,6 +79,14 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         stage.addView(view.content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(stage);
+        QrPairHub.setPageWatcher(qrPage);
+        if (QrPairHub.pageUp()) awake.onQrShown(SystemClock.elapsedRealtime());
+    }
+
+    @Override
+    protected void onDestroy() {
+        QrPairHub.clearPageWatcher(qrPage);
+        super.onDestroy();
     }
 
     @Override
@@ -185,6 +201,20 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         if (awake.onPhone(SystemClock.elapsedRealtime())) {
             view.showDim(false, true);
             qr.resume();
+        }
+        applyAwake();
+    }
+
+    /** 二维码配对页出来：变暗的立刻恢复（马上换新码）；关掉：变暗和放手重新计时。常亮按 {@link WaitingAwake#keepOn} 重新套。 */
+    private void qrPageChanged(boolean up) {
+        long now = SystemClock.elapsedRealtime();
+        if (up) {
+            if (awake.onQrShown(now) && resumed) {
+                view.showDim(false, true);
+                qr.resume();
+            }
+        } else {
+            awake.onQrHidden(now);
         }
         applyAwake();
     }
