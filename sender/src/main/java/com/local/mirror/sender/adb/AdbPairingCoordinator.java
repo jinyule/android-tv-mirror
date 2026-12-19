@@ -1356,8 +1356,10 @@ public final class AdbPairingCoordinator {
         if (prev == null || next.phase != prev.phase || next.failure != prev.failure
                 || !java.util.Objects.equals(next.qr, prev.qr) || next.locked != prev.locked) {
             AdbPairingSnapshot snap = new AdbPairingSnapshot(next, now(), null, AdbPairingKeepAlive.running());
+            // 今晚热修 M1：二维码这一轮刚配好，引擎第一次准备按前台预算；今晚复检 M3：解除配对中配上的不算（同 successCurrentLocked）
             boolean qrPaired = next.isQr() && next.phase == AdbPairingSession.Phase.PREPARING
-                    && prev != null && prev.id == next.id && prev.phase == AdbPairingSession.Phase.PAIRING;
+                    && prev != null && prev.id == next.id && prev.phase == AdbPairingSession.Phase.PAIRING
+                    && !unpairingNow();
             report(snap, qrPaired);
             main.post(() -> {
                 AdbPairingSnapshot full = snapshot();
