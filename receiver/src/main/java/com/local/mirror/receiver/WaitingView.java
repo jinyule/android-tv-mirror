@@ -60,6 +60,10 @@ final class WaitingView {
         String date;
         boolean retrying;
         String tech;
+        /** 发现二维码的内容（扫码添加电视）；null = 不显示（只在 WAITING 页显示）。 */
+        String qr;
+        /** 「刚被某某手机扫码添加」提示里的手机名；null = 没有提示，空串 = 不知道名字。 */
+        String qrScannedBy;
     }
 
     private final Context c;
@@ -92,6 +96,14 @@ final class WaitingView {
     private Drawable retryBusy;
     private android.content.res.ColorStateList retryText;
     private String stepTv;
+    // 发现二维码（扫码添加电视）
+    private final LinearLayout qrBox;
+    private final DiscoveryQrView qrView;
+    private final TextView qrHint;
+    private final TextView qrHintSub;
+    private final LinearLayout qrNotice;
+    private final TextView qrNoticeText;
+    private int nameMaxW = Space.TV_NAME_MAX_W;
 
     WaitingView(Context c) {
         this.c = c;
@@ -220,6 +232,32 @@ final class WaitingView {
         foot.addView(keys, new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM | Gravity.END));
         content.addView(foot, TvViews.at(MATCH, Space.FOOT_H, Gravity.BOTTOM, Space.SAFE_X, 0, Space.SAFE_X,
                 Space.FOOT_BOTTOM));
+
+        // ---- 发现二维码（扫码添加电视）：右侧、按键图例上方；左边两行说明右对齐，底边和码对齐 ----
+        qrBox = TvViews.row(c);
+        qrBox.setGravity(Gravity.BOTTOM);
+        LinearLayout cap = TvViews.column(c);
+        cap.setGravity(Gravity.END);
+        qrHint = TvViews.text(c, Size.STEP, Fonts.REGULAR, Colors.TEXT1);
+        qrHint.setText(TvText.TV_QR_HINT);
+        qrHint.setMaxWidth(Space.QR_CAPTION_MAX_W);
+        cap.addView(qrHint, TvViews.lpWrap());
+        qrHintSub = TvViews.text(c, Size.LABEL, Fonts.REGULAR, Colors.TEXT2);
+        qrHintSub.setText(TvText.TV_QR_HINT_SUB);
+        qrHintSub.setMaxWidth(Space.QR_CAPTION_MAX_W);
+        cap.addView(qrHintSub, TvViews.margins(0, 4, 0, 0));
+        qrNotice = TvViews.row(c);
+        qrNotice.addView(TvViews.dot(c, Colors.AMBER, false), TvViews.lp(Space.DOT, Space.DOT));
+        qrNoticeText = TvViews.text(c, Size.STEP, Fonts.REGULAR, Colors.AMBER);
+        qrNoticeText.setMaxWidth(Space.QR_CAPTION_MAX_W);
+        qrNotice.addView(qrNoticeText, TvViews.margins(14, 0, 0, 0));
+        qrNotice.setVisibility(View.GONE);
+        cap.addView(qrNotice, TvViews.lpWrap());
+        qrBox.addView(cap, TvViews.margins(0, 0, Space.QR_CAPTION_GAP, 0));
+        qrView = new DiscoveryQrView(c);
+        qrBox.addView(qrView, TvViews.lpWrap());
+        qrBox.setVisibility(View.GONE);
+        content.addView(qrBox, TvViews.at(WRAP, WRAP, Gravity.BOTTOM | Gravity.END, 0, 0, Space.SAFE_X, Space.QR_BOTTOM));
 
         // ---- 「遥控器怎么用」面板（盖在右侧，等待页内容不动）----
         help = helpPanel(c);
@@ -446,7 +484,11 @@ final class WaitingView {
         TvViews.setDot(eyebrowDot, ebColor, false);
         eyebrow.setTextColor(ebColor);
         TvViews.setText(eyebrow, ebText);
-        bindTvName(st.tvName);
+        boolean showQr = waiting && st.qr != null;
+        bindQr(showQr ? st.qr : null, st.qrScannedBy);
+        bindTvName(st.tvName, showQr
+                ? Space.TV_NAME_MAX_W - DiscoveryQrView.tileSize(qrView.modulesPerSide()) - Space.QR_NAME_GAP
+                : Space.TV_NAME_MAX_W);
         boolean first = waiting && st.firstTime;
         lead.setVisibility(first ? View.GONE : View.VISIBLE);
         TvViews.setText(lead, leadText);
@@ -496,11 +538,32 @@ final class WaitingView {
                 Colors.TEXT2, Spacing.LABEL);
     }
 
-    /** 电视名：先 96 px，放不下 1728 降到 72 px，还放不下末尾省略（§11.1）。 */
-    private void bindTvName(String name) {
-        if (name.contentEquals(tvName.getText())) return;
+    /**
+     * 发现二维码和说明 / 提示；content 为 null 时整块隐藏。
+     * scannedBy 不为 null 时（有手机刚扫码连上，约 5 秒）用琥珀提示替换两行说明。
+     */
+    private void bindQr(String content, String scannedBy) {
+        qrView.setContent(content);
+        qrBox.setVisibility(content != null ? View.VISIBLE : View.GONE);
+        if (content == null) return;
+        boolean notice = scannedBy != null;
+        qrHint.setVisibility(notice ? View.GONE : View.VISIBLE);
+        qrHintSub.setVisibility(notice ? View.GONE : View.VISIBLE);
+        qrNotice.setVisibility(notice ? View.VISIBLE : View.GONE);
+        if (notice) {
+            TvViews.setText(qrNoticeText, scannedBy.isEmpty() ? TvText.TV_QR_SCANNED_NONAME
+                    : TvViews.fitName(qrNoticeText.getPaint(), TvText.TV_QR_SCANNED, scannedBy,
+                            Space.QR_CAPTION_MAX_W - 8, Space.NAME_MAX_LAST));
+        }
+    }
+
+    /** 电视名：先 96 px，放不下最大宽度（1728；显示二维码时到码左边为止）降到 72 px，还放不下末尾省略（§11.1）。 */
+    private void bindTvName(String name, int maxW) {
+        if (name.contentEquals(tvName.getText()) && maxW == nameMaxW) return;
+        nameMaxW = maxW;
+        tvName.setMaxWidth(maxW);
         tvName.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Size.TV_NAME);
-        if (tvName.getPaint().measureText(name) > Space.TV_NAME_MAX_W) {
+        if (tvName.getPaint().measureText(name) > maxW) {
             tvName.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Size.TV_NAME_SMALL);
         }
         TvViews.lineHeight(tvName, TvTokens.LineHeight.TV_NAME);

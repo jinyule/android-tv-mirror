@@ -69,6 +69,15 @@ final class TvText {
     static final String TV_IP_NONE = "未连接网络";
     static final String TV_IP_NONE_SUB = "连上网络后自动显示";
     static final String TV_PORT = "端口 27183（默认值，一般不用填）";
+    /**
+     * 发现二维码（扫码添加电视）：等待页右侧二维码左边的两行说明。用手机镜投自己的扫码页扫，
+     * 扫到就记住这台电视，不用输入 IP（IP 仍在左下角作为后备）。
+     */
+    static final String TV_QR_HINT = "用手机上的「镜投」扫这个码";
+    static final String TV_QR_HINT_SUB = "就能找到这台电视，不用输入 IP";
+    /** 有手机用这个码找到电视并连上来后约 5 秒，替换上面两行（{phone} 是手机名）。 */
+    static final String TV_QR_SCANNED = "「{phone}」扫码添加了这台电视";
+    static final String TV_QR_SCANNED_NONAME = "有手机扫码添加了这台电视";
     static final String TV_KEYS_HEAD = "投屏时的遥控器 · 在这一页按 [确认] 看全部";
     /** 检视 TV-M4：监听失败时确认 = 重试，底栏改说菜单键。 */
     static final String TV_KEYS_HEAD_MENU = "投屏时的遥控器 · 在这一页按 [菜单] 看全部";

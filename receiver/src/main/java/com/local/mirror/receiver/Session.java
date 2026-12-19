@@ -243,6 +243,9 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         proto = kv.getInt("proto", -1);
         waitMs = ProtocolFields.waitMs(kv);
         waitLeftMs = ProtocolFields.waitLeftMs(kv);
+        // 扫码添加电视：可选的 qrToken 这一版不校验，只记日志、让等待页提示「扫码添加了这台电视」
+        DiscoveryScans.get().onHello(com.local.mirror.proto.DiscoveryQr.qrToken(kv), senderName,
+                android.os.SystemClock.elapsedRealtime());
     }
 
     /** 换手机判定用的请求（A6：带 HELLO 的 waitMs / waitLeftMs）。 */

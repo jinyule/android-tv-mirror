@@ -11,6 +11,9 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 
+import com.local.mirror.proto.Protocol;
+
+import java.security.SecureRandom;
 import java.util.Calendar;
 import java.util.Locale;
 import java.util.TimeZone;
@@ -32,6 +35,14 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     private boolean keepingOn;
     /** 上一次刷新时的地址列表，变了算网络事件（重新计时）。 */
     private String lastIps;
+    /** 发现二维码（扫码添加电视）：等待页开着时每 3 分钟换码，网络变了立刻换；离开等待页停止。 */
+    private final DiscoveryQrRefresh qr = new DiscoveryQrRefresh(new SecureRandom(), new DiscoveryQrRefresh.Issued() {
+        @Override
+        public void onIssued(String token) {
+            DiscoveryScans.get().issued(token);
+        }
+    });
+    private String tvId;
 
     private final Runnable awakeExpire = new Runnable() {
         @Override
@@ -52,6 +63,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         MirrorService.start(this);
+        tvId = DeviceInfo.tvId(this);
         view = new WaitingView(this);
         TvViews.Stage stage = new TvViews.Stage(this);
         stage.setBackgroundColor(TvTokens.Colors.PAGE_BG);
@@ -72,6 +84,8 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
             openPlayer();
             return;
         }
+        // 回到等待页：立刻生成一个新码
+        qr.start();
         handler.post(refresher);
     }
 
@@ -81,6 +95,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         resumed = false;
         MirrorHub.removeListener(this);
         handler.removeCallbacks(refresher);
+        qr.stop();
         awake.onHidden();
         applyAwake();
     }
@@ -179,6 +194,12 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
                 st.page = WaitingView.Page.LISTEN_FAILED;
                 st.tech = err;
             }
+        }
+        // 发现二维码：只在等待手机连接（WAITING）时显示；没网、监听失败、启动中不显示
+        if (st.page == WaitingView.Page.WAITING) {
+            long now = SystemClock.elapsedRealtime();
+            st.qr = qr.update(now, st.ips, Protocol.DEFAULT_PORT, tvId, st.tvName);
+            if (st.qr != null) st.qrScannedBy = DiscoveryScans.get().notice(now);
         }
         // A18：第一次（还没出过首帧）显示三步引导；之后显示「上次」一行
         st.firstTime = !CastHistory.everCast(this);

@@ -27,6 +27,9 @@ final class TvTokens {
         static final int PANEL_BG = 0xFF121214;
         static final int VIGNETTE_EDGE = 0x8C000000;
         static final int VIGNETTE_GLOW = 0x1AF3B54A;
+        /** 发现二维码：浅底（同 TEXT1）+ 深色模块（同 PAGE_BG），对比度够手机远距离识别。 */
+        static final int QR_LIGHT = 0xFFEFEAE2;
+        static final int QR_DARK = 0xFF08080A;
         // 文字
         static final int TEXT1 = 0xFFEFEAE2;
         static final int BODY = 0xFFCFC9C0;
@@ -269,6 +272,17 @@ final class TvTokens {
         /** 端口那一行右边「其他地址」：和端口文字的间距、最大宽（C11b；右边离按键图例至少 100）。 */
         static final int IP_MORE_GAP = 40;
         static final int IP_MORE_MAX_W = 480;
+        // 发现二维码（扫码添加电视）：在右侧、按键图例上方，底边离分隔线 16；左边是两行说明（右对齐）
+        /** 码本身（不含空白边）的最小边长；模块取整数像素，实际 264–300 左右。 */
+        static final int QR_MIN = 264;
+        /** 四周空白边按模块数算（QR 标准是 4 个）。 */
+        static final int QR_QUIET_MODULES = 4;
+        static final int QR_RADIUS = 12;
+        static final int QR_BOTTOM = FOOT_BOTTOM + FOOT_H + 16;
+        static final int QR_CAPTION_GAP = 32;
+        static final int QR_CAPTION_MAX_W = 520;
+        /** 显示二维码时，电视名最多到码左边这么远（长名字照原规则先缩字号再省略）。 */
+        static final int QR_NAME_GAP = 48;
         static final int STEP_GAP = 64;
         static final int STEP_MAX_W = 470;
         static final int INFO_ICON = 28;
