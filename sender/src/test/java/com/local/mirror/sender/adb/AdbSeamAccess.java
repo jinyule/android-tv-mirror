@@ -124,4 +124,73 @@ public final class AdbSeamAccess {
     public static void idleAll() {
         for (Looper l : ShadowLooper.getAllLoopers()) Shadows.shadowOf(l).idle();
     }
+
+    // —— 二维码配对的假电视和假 mDNS（给 vd/builtin 的接缝单测；今晚总集成） ——
+
+    /** 假电视：记下打开了几台、每台撤码的原因；{@link #shown} 让最后一台回「已显示」。 */
+    public static final class QrFakes implements QrDisplay.Factory {
+        public final java.util.List<java.util.List<String>> hides = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private final java.util.List<QrDisplay.Events> events = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        @Override
+        public QrDisplay open(String host, int port) {
+            java.util.List<String> h = new java.util.concurrent.CopyOnWriteArrayList<>();
+            hides.add(h);
+            return new QrDisplay() {
+                @Override
+                public void show(String sid, String phoneId, String phoneName, String qr, long ttlMs, Events ev) {
+                    events.add(ev);
+                }
+
+                @Override
+                public void hide(String why) {
+                    h.add(why);
+                }
+
+                @Override
+                public void close() {
+                }
+            };
+        }
+
+        @Override
+        public void hideOnce(String host, int port, String sid, String phoneId, String why) {
+        }
+
+        public int opened() {
+            return hides.size();
+        }
+
+        public void shown(long ttlMs) {
+            events.get(events.size() - 1).onShown(ttlMs);
+        }
+    }
+
+    /** 装上假电视、找不到服务的假 mDNS、一直在 Wi‑Fi；返回的 Runnable 恢复。 */
+    public static Runnable useQrFakes(QrFakes tvs) {
+        AdbPairingCoordinator.qrDisplays = tvs;
+        AdbPairingCoordinator.finderOverride = new AdbServiceFinder() {
+            @Override
+            public java.util.List<Integer> findPorts(String serviceType, long timeoutMs) {
+                return Collections.emptyList();
+            }
+
+            @Override
+            public java.util.List<Integer> findByName(String type, String name, long timeoutMs, OtherListener others)
+                    throws InterruptedException {
+                Thread.sleep(20);
+                return Collections.emptyList();
+            }
+        };
+        AdbPairingCoordinator.wifiProbe = app -> true;
+        return () -> {
+            AdbPairingCoordinator.qrDisplays = AdbQrTvLink.FACTORY;
+            AdbPairingCoordinator.finderOverride = null;
+            AdbPairingCoordinator.wifiProbe = WirelessDebugSwitch::onWifi;
+        };
+    }
+
+    public static boolean qrDeferred(AdbPairingCoordinator c) {
+        return c.qrDeferred();
+    }
 }
