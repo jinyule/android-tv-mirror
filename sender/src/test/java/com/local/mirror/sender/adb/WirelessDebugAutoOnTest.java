@@ -11,6 +11,7 @@ import com.local.mirror.sender.adb.WirelessDebugAutoOn.Writer;
 
 import org.junit.Test;
 
+import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
@@ -247,5 +248,98 @@ public class WirelessDebugAutoOnTest {
         assertEquals("gw:10.0.0.1/-1", WirelessDebugSwitch.key(null, "10.0.0.1", -1));
         assertNull(WirelessDebugSwitch.key("", null, 24));
         assertNull(WirelessDebugSwitch.key(WirelessDebugSwitch.REDACTED_BSSID, "", 24));
+    }
+
+    // —— 网关指纹（P1 走查 #29：第一条默认路由是 fe80::1） ——
+
+    private static InetAddress ip(String literal) {
+        try {
+            return InetAddress.getByName(literal); // 字面量地址，不查 DNS
+        } catch (java.net.UnknownHostException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static List<InetAddress> gws(String... a) {
+        List<InetAddress> out = new ArrayList<>();
+        for (String s : a) out.add(ip(s));
+        return out;
+    }
+
+    private static WirelessDebugSwitch.Addr addr(String a, int prefix) {
+        return new WirelessDebugSwitch.Addr(ip(a), prefix);
+    }
+
+    /** 走查那台手机：fe80::1 排在 192.168.1.1 前面，第一个地址是 IPv6。 */
+    private static final List<WirelessDebugSwitch.Addr> WALK_ADDRS = java.util.Arrays.asList(
+            addr("fe80::1234:5678:9abc:def0", 64), addr("10.0.0.93", 24));
+
+    @Test public void gatewayKeyPrefersIpv4AndSkipsLinkLocal() {
+        String[] k = WirelessDebugSwitch.gatewayKeys(gws("fe80::1", "192.168.1.1"), WALK_ADDRS);
+        assertEquals("gw:192.168.1.1/24", k[0]);
+        // 旧规则：第一条默认路由 + 第一个地址的前缀
+        assertEquals("gw:" + ip("fe80::1").getHostAddress() + "/64", k[1]);
+        // 路由顺序反过来，新标识不变
+        List<WirelessDebugSwitch.Addr> swapped = java.util.Arrays.asList(addr("10.0.0.93", 24),
+                addr("fe80::1234:5678:9abc:def0", 64));
+        assertEquals("gw:192.168.1.1/24", WirelessDebugSwitch.gatewayKeys(gws("192.168.1.1", "fe80::1"), swapped)[0]);
+        assertEquals("gw:192.168.1.1/24", WirelessDebugSwitch.gatewayKeys(gws("192.168.1.1", "fe80::1"), WALK_ADDRS)[0]);
+    }
+
+    @Test public void twoHomesWithFe80RoutersNoLongerCollide() {
+        String a = WirelessDebugSwitch.keys(WirelessDebugSwitch.REDACTED_BSSID, gws("fe80::1", "192.168.1.1"), WALK_ADDRS)[0];
+        String b = WirelessDebugSwitch.keys(WirelessDebugSwitch.REDACTED_BSSID, gws("fe80::1", "192.168.31.1"),
+                java.util.Arrays.asList(addr("fe80::99", 64), addr("192.168.31.20", 24)))[0];
+        assertFalse(a.equals(b));
+    }
+
+    @Test public void ipv6OnlyUsesGlobalGatewayAndNeverLinkLocal() {
+        List<WirelessDebugSwitch.Addr> v6 = java.util.Arrays.asList(addr("fe80::5", 64), addr("2001:db8::5", 64));
+        assertEquals("gw:" + ip("2001:db8::1").getHostAddress() + "/64", WirelessDebugSwitch.gatewayKeys(gws("fe80::1", "2001:db8::1"), v6)[0]);
+        // 只有链路本地网关：读不到新标识（不记、不认，宁可多问一次）
+        assertNull(WirelessDebugSwitch.gatewayKeys(gws("fe80::1"), v6)[0]);
+        assertNull(WirelessDebugSwitch.gatewayKeys(gws("::"), v6)[0]);
+        assertNull(WirelessDebugSwitch.gatewayKeys(gws(), v6)[0]);
+        assertNull(WirelessDebugSwitch.gatewayKeys(null, null)[0]);
+        // 没有 IPv4 地址时前缀记 -1
+        assertEquals("gw:10.0.0.1/-1", WirelessDebugSwitch.gatewayKeys(gws("10.0.0.1"), v6)[0]);
+    }
+
+    @Test public void bssidWinsAndHasNoLegacyKey() {
+        String[] k = WirelessDebugSwitch.keys("AA:BB:CC:DD:EE:FF", gws("fe80::1", "192.168.1.1"), WALK_ADDRS);
+        assertEquals("bssid:aa:bb:cc:dd:ee:ff", k[0]);
+        assertNull(k[1]);
+        // IPv4 在前的手机，新旧规则一样，不需要迁移
+        k = WirelessDebugSwitch.keys(null, gws("192.168.1.1", "fe80::1"),
+                java.util.Arrays.asList(addr("10.0.0.93", 24), addr("fe80::5", 64)));
+        assertEquals("gw:192.168.1.1/24", k[0]);
+        assertNull(k[1]);
+        assertNull(WirelessDebugSwitch.keys(null, gws(), WALK_ADDRS));
+    }
+
+    @Test public void oldFe80RecordMigratesInsteadOfLookingLikeANewNetwork() throws InterruptedException {
+        String[] k = WirelessDebugSwitch.keys(null, gws("fe80::1", "192.168.1.1"), WALK_ADDRS);
+        store.value = "bssid:other," + k[1];
+        WirelessDebugAutoOn a = make();
+        assertFalse(a.isBlocked(k[0]));
+        assertTrue(a.adopt(k[0], k[1]));
+        assertTrue(a.isBlocked(k[0]));
+        assertFalse(a.isBlocked(k[1]));
+        assertEquals("bssid:other," + k[0], store.value);
+        // 只迁一次；再来不动
+        assertFalse(a.adopt(k[0], k[1]));
+        // 迁过来以后照常：判定是「这个网络不行」，不写
+        assertEquals(Outcome.NOT_ALLOWED, a.request(true, Writer.APP, true, true, k[0]));
+        assertTrue(io.writes.isEmpty());
+        // 新旧都记过：清掉旧的
+        store.value = k[0] + "," + k[1];
+        WirelessDebugAutoOn b = make();
+        assertTrue(b.adopt(k[0], k[1]));
+        assertEquals(k[0], store.value);
+        // 没记过旧标识 / 参数不全：不动
+        assertFalse(b.adopt(k[0], "gw:10.9.9.9/24"));
+        assertFalse(b.adopt(null, k[1]));
+        assertFalse(b.adopt(k[0], null));
+        assertFalse(b.adopt(k[0], k[0]));
     }
 }

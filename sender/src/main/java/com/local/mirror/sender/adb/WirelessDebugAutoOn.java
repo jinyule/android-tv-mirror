@@ -258,6 +258,18 @@ public final class WirelessDebugAutoOn {
         if (network != null && blocked.remove(network)) persist();
     }
 
+    /**
+     * 网络标识换了规则时的迁移（{@link WirelessDebugSwitch#keys}）：{@code legacy} 是旧规则在这个网络上算出的标识。
+     * 新标识没记过、旧标识记过 → 把旧的那条改记成新标识（同一个网络，不当成换了网络）。改了返回 true。
+     */
+    public synchronized boolean adopt(String network, String legacy) {
+        if (network == null || network.isEmpty() || legacy == null || legacy.equals(network)) return false;
+        if (!blocked.remove(legacy)) return false;
+        blocked.add(network);
+        persist();
+        return true;
+    }
+
     /** 解除配对：全部清掉。 */
     public synchronized void clearAll() {
         reset();
