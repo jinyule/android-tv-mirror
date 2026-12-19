@@ -42,6 +42,8 @@ dependencies {
     implementation project(':common')
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.17'
+    // 假电视 FakeQrTv（common 的 testFixtures；二维码配对手机连接对电视协议的接缝单测）
+    testImplementation testFixtures(project(':common'))
     // WP-POC-inapp-adb：JVM 单测里的 TLS 1.3 和导出密钥（与安卓平台同源的 Conscrypt），只用于测试，不进 APK
     // 固定 2.6.2：与 Robolectric 4.17 带的版本一致，只用于测试
     //noinspection NewerVersionAvailable
