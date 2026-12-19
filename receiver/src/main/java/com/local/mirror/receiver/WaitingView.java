@@ -104,6 +104,13 @@ final class WaitingView {
     private final LinearLayout qrNotice;
     private final TextView qrNoticeText;
     private int nameMaxW = Space.TV_NAME_MAX_W;
+    // 闲置变暗（用户 12-19 拍板）：盖在最上面的全黑暗场，只留时钟和电视名（约 30% 亮度），每分钟平移一次
+    private final FrameLayout dimLayer;
+    private final LinearLayout dimBox;
+    private final TextView dimClock;
+    private final TextView dimName;
+    private boolean dimOn;
+    private int dimStep = -1;
 
     WaitingView(Context c) {
         this.c = c;
@@ -262,6 +269,29 @@ final class WaitingView {
         // ---- 「遥控器怎么用」面板（盖在右侧，等待页内容不动）----
         help = helpPanel(c);
         content.addView(help, new FrameLayout.LayoutParams(Space.MENU_W, MATCH, Gravity.END));
+
+        // ---- 闲置变暗的暗场（盖住整页，包括二维码、按键说明、说明面板）----
+        dimLayer = new FrameLayout(c);
+        dimLayer.setBackgroundColor(Colors.PAGE_BG_BLACK);
+        dimBox = TvViews.column(c);
+        dimBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        int dimText = dimColor(Colors.TEXT1);
+        dimClock = TvViews.text(c, Size.CLOCK, Fonts.NUM, dimText, Spacing.CLOCK);
+        TvViews.lineHeight(dimClock, TvTokens.LineHeight.CLOCK);
+        TvViews.tabular(dimClock);
+        dimBox.addView(dimClock, TvViews.lpWrap());
+        dimName = TvViews.text(c, Size.TV_NAME_SMALL, Fonts.BOLD, dimText, Spacing.TV_NAME);
+        dimName.setMaxWidth(TvTokens.Dim.NAME_MAX_W);
+        dimBox.addView(dimName, TvViews.margins(0, TvTokens.Dim.NAME_GAP, 0, 0));
+        dimLayer.addView(dimBox, new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER));
+        dimLayer.setVisibility(View.GONE);
+        content.addView(dimLayer, new FrameLayout.LayoutParams(MATCH, MATCH));
+    }
+
+    /** 暗场文字色：同样的颜色，不透明度乘 {@link TvTokens.Dim#TEXT_ALPHA}（黑底上约等于 30% 亮度）。 */
+    static int dimColor(int color) {
+        int a = Math.round(((color >>> 24) & 0xFF) * TvTokens.Dim.TEXT_ALPHA);
+        return (a << 24) | (color & 0x00FFFFFF);
     }
 
     private View infoIcon(Context c) {
@@ -412,6 +442,71 @@ final class WaitingView {
         LayerDrawable d = new LayerDrawable(new Drawable[] {bg, edge});
         d.setLayerInset(1, 0, 0, Space.MENU_W - Space.RING, 0);
         return d;
+    }
+
+    // ================= 闲置变暗 =================
+
+    boolean dimShown() {
+        return dimOn;
+    }
+
+    /**
+     * 进入 / 退出暗场。进入：说明面板直接收起，暗场约 1 秒淡入，从原位开始；退出：暗场很快淡出。
+     * animate=false 时立刻到位（渲染图、单测用）。
+     */
+    void showDim(boolean on, boolean animate) {
+        if (on == dimOn) return;
+        dimOn = on;
+        dimLayer.animate().cancel();
+        dimBox.animate().cancel();
+        if (on) {
+            if (helpOn) {
+                helpOn = false;
+                help.animate().cancel();
+                help.setVisibility(View.GONE);
+            }
+            dimStep = -1;
+            setDrift(0, false);
+            dimLayer.setVisibility(View.VISIBLE);
+            if (animate) {
+                dimLayer.setAlpha(0f);
+                dimLayer.animate().alpha(1f).setDuration(TvTokens.Dim.FADE_IN_MS).withLayer();
+            } else {
+                dimLayer.setAlpha(1f);
+            }
+        } else if (animate) {
+            dimLayer.animate().alpha(0f).setDuration(TvTokens.Dim.FADE_OUT_MS).withLayer().withEndAction(new Runnable() {
+                @Override
+                public void run() {
+                    if (!dimOn) dimLayer.setVisibility(View.GONE);
+                }
+            });
+        } else {
+            dimLayer.setAlpha(0f);
+            dimLayer.setVisibility(View.GONE);
+        }
+    }
+
+    /** 暗场上的时钟（时间不可信时为 null，不显示）和电视名。 */
+    void bindDim(String clockText, String name) {
+        dimClock.setVisibility(clockText == null ? View.GONE : View.VISIBLE);
+        if (clockText != null) TvViews.setText(dimClock, clockText);
+        TvViews.setText(dimName, name == null ? "" : name);
+    }
+
+    /** 暗场内容移到第 step 个位置（{@link WaitingAwake#driftOffset}）；animate 时慢慢平移过去。 */
+    void setDrift(int step, boolean animate) {
+        if (step == dimStep) return;
+        dimStep = step;
+        int[] d = WaitingAwake.driftOffset(step);
+        dimBox.animate().cancel();
+        if (animate) {
+            dimBox.animate().translationX(d[0]).translationY(d[1]).setDuration(TvTokens.Dim.DRIFT_ANIM_MS)
+                    .setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+        } else {
+            dimBox.setTranslationX(d[0]);
+            dimBox.setTranslationY(d[1]);
+        }
     }
 
     // ================= 绑定 =================
