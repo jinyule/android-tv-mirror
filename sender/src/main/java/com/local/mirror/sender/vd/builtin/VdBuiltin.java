@@ -84,12 +84,16 @@ public final class VdBuiltin {
 
     /** 引擎实现：外部回报的环境字段并进快照。 */
     interface Reports {
-        void update(java.util.function.Consumer<VdBuiltinSnapshot.Builder> change);
+        void update(java.util.function.Consumer<VdBuiltinSnapshot.Builder> change, boolean qrPaired);
     }
 
     private static void update(Context context, java.util.function.Consumer<VdBuiltinSnapshot.Builder> change) {
+        update(context, change, false);
+    }
+
+    private static void update(Context context, java.util.function.Consumer<VdBuiltinSnapshot.Builder> change, boolean qrPaired) {
         VdBuiltinActions a = get(context);
-        if (a instanceof Reports) ((Reports) a).update(change);
+        if (a instanceof Reports) ((Reports) a).update(change, qrPaired);
     }
 
     private static volatile VdBuiltinActions instance;
@@ -199,8 +203,15 @@ public final class VdBuiltin {
     public static void reportPairing(Context context, VdBuiltinSnapshot.PairSession state, VdBuiltinSnapshot.PairError error,
             VdBuiltinSnapshot.PairMode mode, String qrTvName, long qrDeadline, int qrKicks, boolean qrPip, boolean qrForeign,
             boolean qrLocked) {
+        reportPairing(context, state, error, mode, qrTvName, qrDeadline, qrKicks, qrPip, qrForeign, qrLocked, false);
+    }
+
+    /** {@code qrPaired} 只在这一轮二维码配对成功、已提交钥匙时传 true。 */
+    public static void reportPairing(Context context, VdBuiltinSnapshot.PairSession state, VdBuiltinSnapshot.PairError error,
+            VdBuiltinSnapshot.PairMode mode, String qrTvName, long qrDeadline, int qrKicks, boolean qrPip, boolean qrForeign,
+            boolean qrLocked, boolean qrPaired) {
         update(context, b -> b.pairSession(state, error).pairMode(mode)
-                .qr(qrTvName, qrDeadline, qrKicks, qrPip, qrForeign, qrLocked));
+                .qr(qrTvName, qrDeadline, qrKicks, qrPip, qrForeign, qrLocked), qrPaired);
     }
 
     /** ENG-B：配对成功、钥匙已存好（任何线程）。引擎清掉 revoked / keyBad，并开始准备助手。 */

@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Log;
 import android.util.Rational;
 import android.view.Gravity;
 import android.view.View;
@@ -26,13 +27,15 @@ import java.lang.ref.WeakReference;
  * <p>只读引擎快照、只调 {@link VdBuiltinUi.Engine#setQrPip}，结束后拉起 {@link MainActivity}；不碰配对协调器（§12.3 C2）。
  * <ul>
  *   <li>进不成小窗（返回 false / 抛异常）→ 记 {@code qrPip = false}、关掉；无线调试照常由设置页打开（走第 ② 层）。</li>
- *   <li>配好 → 显示「配好了」0.8 秒 → 拉起 {@link MainActivity}（落到设置页，第 4 步自动开始；用户 12-19 拍板 Q1-A）→ 关掉。</li>
+ *   <li>配好 → 显示「配好了」并拉起 {@link MainActivity}（落到设置页，第 4 步自动开始；用户 12-19 拍板 Q1-A）。
+ *       镜投回到前台时关掉小窗；系统拦住拉起时可以展开小窗回去。</li>
  *   <li>出错、超时、电视关掉 → 显示「没配上」3 秒后关掉（页面和通知负责说明）；取消、改用配对码 → 立刻关掉。</li>
  *   <li>用户把小窗展开成全屏 → 立刻关掉并拉起 {@link MainActivity}（V64）；拖出屏幕关掉 → 只记 {@code qrPip = false}。</li>
  *   <li>{@link MainActivity} 自己回到前台 → {@link #closeIfOpen}。</li>
  * </ul>
  */
 public final class QrPairPipActivity extends Activity {
+    private static final String TAG = "镜投.二维码";
     static final long DONE_SHOW_MS = 800;
     static final long FAILED_SHOW_MS = 3000;
     /** 小窗宽高比 2 : 1（尽量矮，少挡扫码框；大小和位置由系统定，真机待确认 #4）。 */
@@ -75,6 +78,12 @@ public final class QrPairPipActivity extends Activity {
     static void closeIfOpen() {
         QrPairPipActivity a = current.get();
         if (a != null && !a.isFinishing()) a.finish();
+    }
+
+    /** 小窗报告配对成功后，即使进小窗未满 2.5 秒，镜投回前台也可以关掉它。 */
+    static boolean returningAfterPairing() {
+        QrPairPipActivity a = current.get();
+        return a != null && a.look == Look.DONE;
     }
 
     static boolean isOpen() {
@@ -162,7 +171,7 @@ public final class QrPairPipActivity extends Activity {
     };
 
     private void onState() {
-        if (ending) return;
+        if (ending || isFinishing()) return;
         VdBuiltinUi.State s = engine.state();
         Look next = look(s);
         if (next == null) {
@@ -179,9 +188,10 @@ public final class QrPairPipActivity extends Activity {
         }
         if (next == Look.DONE) {
             ending = true;
+            main.removeCallbacks(tick);
+            backToMirror();
             main.postDelayed(() -> {
-                backToMirror();
-                finish();
+                if (!isFinishing()) sub.setText(CopyVdSetup.VD_HQ_PIP_TAP_BACK);
             }, DONE_SHOW_MS);
         } else if (next == Look.FAILED) {
             ending = true;
@@ -220,11 +230,13 @@ public final class QrPairPipActivity extends Activity {
     /** 回到镜投设置页（和点配对通知回来同一个入口：落到配对那一步，配好了就接着第 4 步）。 */
     private void backToMirror() {
         try {
+            Log.i(TAG, "从配对小窗请求回到镜投");
             startActivity(new Intent(this, MainActivity.class)
                     .putExtra(com.local.mirror.sender.adb.AdbPairingNotifier.EXTRA_OPEN_PAIRING, true)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
         } catch (RuntimeException e) {
-            // 系统不让从小窗拉起（真机待确认 #5）：靠 N7「点这里回到镜投」
+            // 系统不让从小窗拉起时，保留小窗，用户展开后再拉起；配对通知也可以回镜投。
+            Log.w(TAG, "从配对小窗拉起镜投失败", e);
         }
     }
 
@@ -238,9 +250,8 @@ public final class QrPairPipActivity extends Activity {
 
     /** 离开画中画：先 onStop 过 = 小窗被拖出屏幕关掉；没 onStop = 用户点开成了全屏。 */
     void leftPip() {
-        if (look == Look.DONE) return; // 已经在回镜投的路上
         if (stopped) {
-            engine.setQrPip(false);
+            if (look != Look.DONE) engine.setQrPip(false);
             ending = true;
             finish();
             return;

@@ -502,8 +502,9 @@ final class VdPages {
         // 回到配对那一步：10 分钟滑动窗口重新计时（§12.10.6 P4）
         if (test == null && page == Page.BUILTIN && builtin.flow != null
                 && builtin.currentStep(builtinModel()) == VdSetupFlow.Step.PAIR) engine().touchPairing();
-        // 用户自己回到镜投（点桌面图标、最近任务）：画中画小窗关掉，页面 V64 有「回去扫码」（§3.3）
-        if (test == null && android.os.SystemClock.elapsedRealtime() - pipLaunchedAt > PIP_SETTLE_MS) {
+        // 镜投回到前台就收起小窗。配对成功的返回不用等刚进小窗的过渡期（§3.3）。
+        if (test == null && (QrPairPipActivity.returningAfterPairing()
+                || android.os.SystemClock.elapsedRealtime() - pipLaunchedAt > PIP_SETTLE_MS)) {
             QrPairPipActivity.closeIfOpen();
         }
         if (test == null) {

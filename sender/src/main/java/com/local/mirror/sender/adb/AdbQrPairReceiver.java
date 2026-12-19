@@ -19,7 +19,7 @@ import java.util.concurrent.TimeoutException;
  *
  * <p>为什么 goAsync：OriginOS 的 fast_freezer 会冻结后台的镜投；广播让系统解冻进程，但广播一结束又可能马上冻住。
  * 所以「我已扫码」挂着广播做完：按服务名找（≤ 5 秒）→ 配对（≤ 2 秒）→ 发 hide paired，整个最多 {@link #HOLD_MS}；
- * 找不到就把 N11 换成 retry，不结束会话。配好后剩下的时间够就接着起助手（同填码广播）。
+ * 找不到就把 N11 换成 retry，不结束会话。配好后由引擎准备助手，广播在剩余时限内等结果。
  */
 public final class AdbQrPairReceiver extends BroadcastReceiver {
     private static final String TAG = "镜投.二维码";
@@ -73,7 +73,7 @@ public final class AdbQrPairReceiver extends BroadcastReceiver {
         if (job == null) return "不在等扫码，或没找到自己的服务";
         try {
             Boolean ok = job.get(Math.max(0, deadline.left()), TimeUnit.MILLISECONDS);
-            if (Boolean.TRUE.equals(ok)) return "配对成功，助手 " + c.startHelperAfterPairing(deadline.left());
+            if (Boolean.TRUE.equals(ok)) return "配对成功，助手 " + c.awaitQrHelper(deadline.left());
             return "配对没成功";
         } catch (TimeoutException e) {
             c.abandon(job, deadline);

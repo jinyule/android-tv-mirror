@@ -73,17 +73,25 @@ public class QrPairPipActivityTest {
         assertTrue(a.isFinishing());
     }
 
-    /** 扫到了 → 正在配对 → 配好了：0.8 秒后拉起 MainActivity（落到设置页）并关掉（用户 12-19 拍板 Q1-A）。 */
+    /** 扫到码晚于进小窗 22 秒，配对一成功就请求回镜投，助手可以还没开始准备。 */
     @Test public void pairedGoesBackToMirror() {
         QrPairPipActivity a = open(waiting(161_000), true);
+        QrPairPipActivity.testNow = NOW + 22_000;
+        ShadowLooper.idleMainLooper(22, TimeUnit.SECONDS);
         engine.set(new VdBuiltinUi.Builder().pair(Pair.QR_WORKING).qrTv("示例电视").build());
         assertEquals(CopyVdSetup.VD_HQ_PIP_WORKING, a.titleText().toString());
         assertNull(a.subText());
-        engine.set(new VdBuiltinUi.Builder().paired(true).justPaired(true).helper(VdBuiltinUi.Helper.PREPARING).build());
+        engine.set(new VdBuiltinUi.Builder().paired(true).justPaired(true).helper(VdBuiltinUi.Helper.IDLE).build());
         assertEquals(CopyVdSetup.VD_HQ_PIP_DONE, a.titleText().toString());
         assertEquals(CopyVdSetup.VD_HQ_PIP_BACK, a.subText().toString());
         assertFalse(a.isFinishing());
+        assertTrue(mainStarted(a));
+        // 系统如果没有切回镜投，小窗继续留着供用户展开。
         ShadowLooper.idleMainLooper(QrPairPipActivity.DONE_SHOW_MS, TimeUnit.MILLISECONDS);
+        assertFalse(a.isFinishing());
+        assertEquals(CopyVdSetup.VD_HQ_PIP_TAP_BACK, a.subText().toString());
+        assertTrue(QrPairPipActivity.returningAfterPairing());
+        a.leftPip();
         assertTrue(mainStarted(a));
         assertTrue(a.isFinishing());
     }

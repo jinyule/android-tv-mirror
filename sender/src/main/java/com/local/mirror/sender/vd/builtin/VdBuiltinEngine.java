@@ -277,8 +277,12 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     // ---- 外部回报 ----
 
-    @Override
     public void update(Consumer<VdBuiltinSnapshot.Builder> change) {
+        update(change, false);
+    }
+
+    @Override
+    public void update(Consumer<VdBuiltinSnapshot.Builder> change, boolean qrPaired) {
         boolean paired;
         synchronized (this) {
             VdBuiltinSnapshot before = reported.build();
@@ -289,23 +293,23 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             paired = after.pairSession == VdBuiltinSnapshot.PairSession.PAIRED
                     && before.pairSession != VdBuiltinSnapshot.PairSession.PAIRED;
         }
-        if (paired) {
+        if (paired || qrPaired) {
             // ENG-B 建议：内存里的旧失败先同步清掉再发布快照（界面不闪「配对失效」）；写盘仍在 work 线程（集成检视 A7）
             pairedClearing = true;
             connector.round().clearFailed();
             synchronized (this) {
                 envCause = FailCause.NONE;
             }
-            postWork(this::onPaired);
+            postWork(() -> onPaired(qrPaired));
         }
         publish();
     }
 
     /**
-     * 配对成功：清掉「配对失效」「钥匙坏了」和这一轮失败。前台时直接准备；后台等 ENG-B 的 prepareWithin 或回到前台。
+     * 配对成功：清掉旧失败。刚完成扫码或镜投在前台时直接准备；后台填码由 ENG-B 的 prepareWithin 处理。
      * 在 work 线程。
      */
-    private void onPaired() {
+    private void onPaired(boolean qrPaired) {
         prefs.clearPairingProblems();
         pairedClearing = false;
         connector.round().clearFailed();
@@ -313,7 +317,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             envCause = FailCause.NONE;
         }
         AdbLog.i(TAG, "配对成功");
-        if (foreground()) prepareNow(Trigger.SETUP, false);
+        if (qrPaired || foreground()) prepareNow(Trigger.SETUP, false, qrPaired);
         publish();
     }
 
@@ -421,6 +425,10 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     /** 在 work 线程。返回是否真的开始了（或已在准备 / 已就绪）。 */
     private boolean prepareNow(Trigger why, boolean forBoot) {
+        return prepareNow(why, forBoot, false);
+    }
+
+    private boolean prepareNow(Trigger why, boolean forBoot, boolean qrPaired) {
         Pairing p = pairing();
         String no = startBlocked(AndroidAdb.supported(), p, romBlocked());
         if (no != null) {
@@ -456,7 +464,8 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         if (why == Trigger.FOREGROUND) noteAppOpened();
         // 复检 F9：排队之后停过助手或开始解除配对就作废；复核和 request 在同一把锁里，和停止互斥
         String stale = prepGate.startIfCurrent(taskTicket, taskForUnpair, () -> {
-            connector.request(clearFailed, user);
+            if (qrPaired) connector.requestAfterQrPairing();
+            else connector.request(clearFailed, user);
             if (user) prefs.setUserStopped(false);
         });
         if (stale != null) {
