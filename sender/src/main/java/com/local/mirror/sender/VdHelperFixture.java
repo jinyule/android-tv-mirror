@@ -144,33 +144,53 @@ final class VdHelperFixture {
     }
 
     /**
-     * V60 配对通知示意（§12.10.5 N1–N9）。只给走查看，系统通知由系统画。
+     * V60 配对通知示意（§12.10.5 N1–N9；二维码 N11、N12 见 DESIGN-qr-pairing §3.5）。只给走查看，系统通知由系统画。
      * 文字直接引用 P1-ENG-B 的 {@link CopyPairNotif}（§12.10.12 {@code n_pair_*}，集成时改成引用，免得两份对不上）。
      */
     enum Notif {
-        QUIET("N1", CopyPairNotif.N_PAIR_QUIET_TITLE, CopyPairNotif.N_PAIR_QUIET_TEXT, true, "静静放进通知栏：不响、不弹"),
-        FOUND("N2", CopyPairNotif.N_PAIR_FOUND_TITLE, CopyPairNotif.N_PAIR_FOUND_TEXT, true, "响、弹横幅；没人填就在 8、20、40 秒后再提醒"),
-        CODE("N4", CopyPairNotif.N_PAIR_FOUND_TITLE, CopyPairNotif.N_PAIR_BAD_CODE, true, "响一次，输入框保留"),
-        WINDOW("N5", CopyPairNotif.N_PAIR_FOUND_TITLE, CopyPairNotif.N_PAIR_NO_WINDOW, true, "响一次，输入框保留"),
-        WORKING("N6", CopyPairNotif.N_PAIR_WORKING, null, false, "不响"),
-        DONE("N8", CopyPairNotif.N_PAIR_DONE_TITLE, CopyPairNotif.N_PAIR_DONE_TEXT, false, "不响，8 秒后自动撤掉"),
-        PROBLEM("N9", CopyPairNotif.N_PAIR_PROBLEM_TITLE, CopyPairNotif.N_PAIR_PROBLEM_TEXT, false, "响一次");
+        QUIET("N1", CopyPairNotif.N_PAIR_QUIET_TITLE, CopyPairNotif.N_PAIR_QUIET_TEXT, Buttons.CODE, "静静放进通知栏：不响、不弹"),
+        FOUND("N2", CopyPairNotif.N_PAIR_FOUND_TITLE, CopyPairNotif.N_PAIR_FOUND_TEXT, Buttons.CODE, "响、弹横幅；没人填就在 8、20、40 秒后再提醒"),
+        CODE("N4", CopyPairNotif.N_PAIR_FOUND_TITLE, CopyPairNotif.N_PAIR_BAD_CODE, Buttons.CODE, "响一次，输入框保留"),
+        WINDOW("N5", CopyPairNotif.N_PAIR_FOUND_TITLE, CopyPairNotif.N_PAIR_NO_WINDOW, Buttons.CODE, "响一次，输入框保留"),
+        WORKING("N6", CopyPairNotif.N_PAIR_WORKING, null, Buttons.NONE, "不响"),
+        DONE("N8", CopyPairNotif.N_PAIR_DONE_TITLE, CopyPairNotif.N_PAIR_DONE_TEXT, Buttons.NONE, "不响，8 秒后自动撤掉"),
+        PROBLEM("N9", CopyPairNotif.N_PAIR_PROBLEM_TITLE, CopyPairNotif.N_PAIR_PROBLEM_TEXT, Buttons.NONE, "响一次"),
+        // ---- 二维码配对（DESIGN-qr-pairing §3.5 N11、N12；§10.4 V60 变体）----
+        QR("N11", CopyPairNotif.N_PAIR_QR_TITLE, CopyPairNotif.N_PAIR_QR_TEXT, Buttons.QR,
+                "静静放进通知栏：不响、不弹；点正文是「我已扫码」，不打开页面；到点和电视上的二维码一起消失"),
+        QR_RETRY("N11 retry", CopyPairNotif.N_PAIR_QR_TITLE, CopyPairNotif.N_PAIR_QR_RETRY, Buttons.QR,
+                "点了 5 秒内没找到要配的那台手机时换成这句，不响"),
+        QR_LOCKED("N11 locked", CopyPairNotif.N_PAIR_QR_TITLE, CopyPairNotif.N_PAIR_QR_LOCKED, Buttons.QR,
+                "会话中锁过屏时换成这句，不响"),
+        QR_FAILED("N12", CopyPairNotif.N_PAIR_QR_FAILED_TITLE, CopyPairNotif.N_PAIR_QR_FAILED_TEXT, Buttons.NONE,
+                "响一次；点了回到镜投第 3 步，10 分钟后自动撤掉"),
+        QR_HIJACK("N12 hijack", CopyPairNotif.N_PAIR_QR_HIJACK_TITLE, CopyPairNotif.N_PAIR_QR_HIJACK_TEXT, Buttons.NONE,
+                "响一次；点了回到镜投第 3 步，10 分钟后自动撤掉");
 
         final String id;
         final String title;
         final String text;
-        /** 带「填配对码」（RemoteInput）和「不配了」两个按钮。 */
-        final boolean input;
+        /** 通知上的按钮。 */
+        final Buttons buttons;
         /** 夹具底下的说明：这条通知响不响、弹不弹。 */
         final String behavior;
 
-        Notif(String id, String title, String text, boolean input, String behavior) {
+        Notif(String id, String title, String text, Buttons buttons, String behavior) {
             this.id = id;
             this.title = title;
             this.text = text;
-            this.input = input;
+            this.buttons = buttons;
             this.behavior = behavior;
         }
+    }
+
+    /** V60 通知上的按钮组。 */
+    enum Buttons {
+        /** 「填配对码」（RemoteInput，带输入框）和「不配了」。 */
+        CODE,
+        /** 二维码 N11：「改用配对码」和「不配了」，没有输入框。 */
+        QR,
+        NONE
     }
 
     /** V60 示意页里的固定字（只在 debug 夹具里出现，不进 Copy）。 */
@@ -180,4 +200,5 @@ final class VdHelperFixture {
     static final String NOTIF_ACTION = CopyPairNotif.N_PAIR_ACTION;
     static final String NOTIF_CANCEL = CopyPairNotif.N_PAIR_CANCEL;
     static final String NOTIF_INPUT = CopyPairNotif.N_PAIR_INPUT;
+    static final String NOTIF_QR_TOCODE = CopyPairNotif.N_PAIR_QR_TOCODE;
 }

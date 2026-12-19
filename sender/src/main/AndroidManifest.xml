@@ -104,6 +104,18 @@
             android:foregroundServiceType="shortService|connectedDevice" />
         <!-- P1-ENG-B 段落结束 -->
 
+        <!-- QR-UI 段落开始（DESIGN-qr-pairing §3.3：二维码配对时的画中画小窗 V67；单独的任务、不进最近任务、不导出） -->
+        <activity
+            android:name=".QrPairPipActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.qrpip"
+            android:excludeFromRecents="true"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density|uiMode|fontScale" />
+        <!-- QR-UI 段落结束 -->
+
         <!-- QR-ENG 段落开始 -->
         <!-- QR-ENG：二维码配对通知 N11 的「扫完二维码后点这里」「改用配对码」「不配了」（DESIGN-qr-pairing §3.5）；
              只收镜投自己的 PendingIntent -->

@@ -155,4 +155,35 @@ public class CopyVdSetupTest {
         org.junit.Assert.assertEquals(CopyVdSetup.VD_HC_CARD_BODY_REPAIR,
                 VdSetupFlow.expireBody(VdSetupFlow.Flow.REPAIR, false));
     }
+
+    /** DESIGN-qr-pairing §3.8：二维码版和相关文案不出现 adb、shell、端口、Binder、电脑、Shizuku、密码。 */
+    @Test public void qrCopyHasNoTechWords() {
+        int checked = 0;
+        for (CopyClasses.Entry e : CopyClasses.entries(CopyClasses.all())) {
+            if (!(e.name.startsWith("VD_HQ") || e.name.equals("VD_HP_TOQR") || e.name.startsWith("VD_HP_QR_")
+                    || e.name.equals("VD_HP_HELP_QR_NONE"))) continue;
+            checked++;
+            String v = e.value.toLowerCase(java.util.Locale.ROOT);
+            for (String w : new String[] {"adb", "shell", "端口", "binder", "电脑", "shizuku", "密码"}) {
+                assertFalse(e + " " + w, v.contains(w));
+            }
+        }
+        assertTrue(checked > 50);
+    }
+
+    /** 用户 12-19 拍板：二维码显示 5 分钟（不是设计稿的 3 分钟）；没找到电视那一行用原话。 */
+    @Test public void qrDecisions() {
+        assertTrue(CopyVdSetup.VD_HQ_ERR_TIMEOUT.startsWith("5 分钟没扫"));
+        for (CopyClasses.Entry e : CopyClasses.all("VD_HQ")) assertFalse(e.toString(), e.value.contains("3 分钟"));
+        assertEquals("没找到能显示二维码的电视", CopyVdSetup.VD_HP_QR_NONE);
+        assertEquals("找电视", CopyVdSetup.VD_HP_QR_FIND);
+        // 频道改名「配对」（协调者 12-19 裁定 1）
+        for (String v : new String[] {CopyVdSetup.VD_HP_NOTIF_OFF, CopyVdSetup.VD_HP_NOTIF_OFF_BTN,
+                CopyVdSetup.VD_HP_NOTIF_LOW, CopyVdSetup.VD_HQ_NOTIF_OFF}) {
+            assertFalse(v, v.contains("「配对码」"));
+            assertTrue(v, v.contains("「配对」"));
+        }
+        assertFalse(CopyVdSetup.VD_HQ_NOTIF_PERM.contains("填配对码"));
+        assertFalse(CopyVdSetup.VD_HQ_NOTIF_OFF.contains("填配对码"));
+    }
 }

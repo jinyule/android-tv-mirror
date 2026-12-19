@@ -60,6 +60,14 @@ public class VdSetupShotsTest {
         NAMES.put("V51", "vd-in-recover-wifi");
         NAMES.put("V52", "vd-in-repair");
         NAMES.put("V53", "vd-in-recover-dev");
+        // DESIGN-qr-pairing §3.9（Q3）
+        NAMES.put("V62", "vd-in-qr-start");
+        NAMES.put("V63", "vd-in-qr-asking");
+        NAMES.put("V64", "vd-in-qr-waiting");
+        NAMES.put("V65", "vd-in-qr-working");
+        NAMES.put("V66", "vd-in-qr-error");
+        NAMES.put("V67", "vd-in-qr-pip");
+        NAMES.put("V68", "vd-in-qr-pick");
         NAMES.put("V10", "vd-setup-done");
         NAMES.put("V01", "vd-in-options");
         NAMES.put("V02", "vd-no-wireless");
@@ -79,18 +87,58 @@ public class VdSetupShotsTest {
         File out = new File(dir);
         if (!out.isDirectory() && !out.mkdirs()) throw new IOException("建不了目录 " + out);
         if (night) RuntimeEnvironment.setQualifiers("+night");
+        // VD_SHOTS_FONT=1.5：大字号抽查；VD_SHOTS_ONLY=V62,V66/tvoff：只拍这几个（不写变体 = 全部变体）
+        String font = System.getenv("VD_SHOTS_FONT");
+        float scale = font == null || font.isEmpty() ? 1f : Float.parseFloat(font);
+        if (scale != 1f) RuntimeEnvironment.setFontScale(scale);
+        String only = System.getenv("VD_SHOTS_ONLY");
+        java.util.List<String> picks = only == null || only.isEmpty() ? null : java.util.Arrays.asList(only.split(","));
+        String suffix = scale == 1f ? "" : "-x" + font;
         VdBuiltinUi.override = true;
         try {
             for (Map.Entry<String, String> e : NAMES.entrySet()) {
                 TestExtras.VdCase c = TestExtras.VdCase.valueOf(e.getKey());
-                for (String r : VdSetupFixtures.reasons(c)) shootOne(c, r, e.getValue(), night, out);
+                for (String r : VdSetupFixtures.reasons(c)) {
+                    if (picks != null && !picks.contains(c.name()) && !picks.contains(c.name() + "/" + r)) continue;
+                    if (c == TestExtras.VdCase.V67) shootPip(r, e.getValue(), night, out, suffix);
+                    else shootOne(c, r, e.getValue(), night, out, suffix);
+                }
             }
         } finally {
             VdBuiltinUi.override = null;
         }
     }
 
-    private static void shootOne(TestExtras.VdCase c, String reason, String base, boolean night, File out)
+    /** V67 画中画小窗：按 2 : 1、宽 240 dp 渲染（§3.9；真机上大小由系统定）。 */
+    private static void shootPip(String reason, String base, boolean night, File out, String suffix) throws IOException {
+        VdSetupFixtures.Fixture f = VdSetupFixtures.of(TestExtras.VdCase.V67, reason);
+        QrPairPipActivity.testEngine = f.engine;
+        QrPairPipActivity.testNow = f.clock;
+        QrPairPipActivity.testPipResult = true;
+        try {
+            ActivityController<QrPairPipActivity> controller = Robolectric.buildActivity(QrPairPipActivity.class);
+            controller.setup();
+            QrPairPipActivity a = controller.get();
+            float density = a.getResources().getDisplayMetrics().density;
+            int w = Math.round(240 * density);
+            int h = w / 2;
+            View decor = a.getWindow().getDecorView();
+            layout(decor, w, h);
+            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bmp);
+            canvas.drawColor(PhoneColors.of(a).bg);
+            decor.draw(canvas);
+            String name = base + (reason.isEmpty() ? "" : "-" + reason) + suffix + (night ? "-night" : "-day");
+            write(bmp, new File(out, name + ".png"));
+            controller.pause().stop().destroy();
+        } finally {
+            QrPairPipActivity.testEngine = null;
+            QrPairPipActivity.testNow = 0;
+            QrPairPipActivity.testPipResult = null;
+        }
+    }
+
+    private static void shootOne(TestExtras.VdCase c, String reason, String base, boolean night, File out, String suffix)
             throws IOException {
         Intent intent = new Intent().putExtra("vd_state", c.name());
         if (!reason.isEmpty()) intent.putExtra("vd_reason", reason);
@@ -98,7 +146,7 @@ public class VdSetupShotsTest {
         controller.get().getApplicationInfo().flags |= ApplicationInfo.FLAG_DEBUGGABLE;
         controller.setup();
         ShadowLooper.idleMainLooper(400, TimeUnit.MILLISECONDS);
-        String name = base + (reason.isEmpty() || c == TestExtras.VdCase.V02 ? "" : "-" + reason)
+        String name = base + (reason.isEmpty() || c == TestExtras.VdCase.V02 ? "" : "-" + reason) + suffix
                 + (night ? "-night" : "-day");
         MainActivity a = controller.get();
         write(render(a, 0), new File(out, name + ".png"));

@@ -182,7 +182,62 @@ final class VdPages {
 
     VdSetupPages.Model builtinModel() {
         return new VdSetupPages.Model(engine().state(), sys(), route(), fixture != null ? fixture.shizukuWasReady
-                : wasReady(), fixture != null ? fixture.shizukuInstalled : test == null && shizukuInstalled());
+                : wasReady(), fixture != null ? fixture.shizukuInstalled : test == null && shizukuInstalled(), qrTvs(),
+                fixture != null ? TestExtras.PHONE_NAME : test != null ? "" : MirrorSessionAndroid.deviceName(activity));
+    }
+
+    // ---------------- 第 3 步 · 二维码版要的东西（DESIGN-qr-pairing §2.1、§3.1、§3.3、§3.4）----------------
+
+    /** 新鲜的、能显示二维码的电视（排好序）；夹具用固定名单。 */
+    List<VdBuiltinUi.QrTv> qrTvs() {
+        if (fixture != null) return fixture.qrTvs;
+        if (qrTvsOverride != null) return qrTvsOverride;
+        if (test != null) return java.util.Collections.emptyList();
+        return activity.qrTvs();
+    }
+
+    /** 倒计时用的时钟（{@code elapsedRealtime}）；夹具用固定时刻，渲染图里的倒计时不随运行快慢变。 */
+    long clock() { return fixture != null ? fixture.clock : android.os.SystemClock.elapsedRealtime(); }
+
+    /** 「找电视」：立即发一轮发现（不受 10 秒节流），结束后回报找没找到能显示二维码的电视。 */
+    /** 单测用：固定「能显示二维码的电视」名单（null = 按发现结果）。 */
+    List<VdBuiltinUi.QrTv> qrTvsOverride;
+
+    void findQrTv(java.util.function.Consumer<Boolean> done) {
+        if (test != null || qrTvsOverride != null) {
+            done.accept(!qrTvs().isEmpty());
+            return;
+        }
+        activity.discoverNow(() -> done.accept(!qrTvs().isEmpty()));
+    }
+
+    /** V68 选电视面板。 */
+    void pickQrTv() {
+        activity.showVdQrPick(builtin.qrPickPanel(qrTvs(), activity::closeVdQrPick));
+    }
+
+    /** 上次拉起画中画小窗的时刻（它进小窗后镜投会短暂回到前台，这一会儿不当作「用户自己回来了」）。 */
+    private long pipLaunchedAt = Long.MIN_VALUE / 2;
+    static final long PIP_SETTLE_MS = 2500;
+
+    /**
+     * 进画中画小窗（V67）、0.5 秒后打开无线调试（§3.1 第 3 条；进不成小窗也照常打开，走第 ② 层）。
+     * {@code reopen}：V64「回去扫码」，不换新码。
+     */
+    void openQrPip(boolean reopen) {
+        if (test != null) return;
+        pipLaunchedAt = android.os.SystemClock.elapsedRealtime();
+        QrPairPipActivity.launch(activity);
+        main.postDelayed(this::wirelessDebugging, 500);
+    }
+
+    /** 设置页开着、第 1 / 2 步当前，或第 3 步当前还没开会话：MainActivity 每 10 秒发一轮发现（§2.1「提前找」）。 */
+    boolean wantsQrDiscovery() {
+        if (test != null || page != Page.BUILTIN || builtin.flow == null || sdk() < 31) return false;
+        VdSetupPages.Model m = builtinModel();
+        VdSetupFlow.Step st = builtin.currentStep(m);
+        return st == VdSetupFlow.Step.DEV || st == VdSetupFlow.Step.WD
+                || st == VdSetupFlow.Step.PAIR && m.s.pair == VdBuiltinUi.Pair.NONE;
     }
 
     private boolean shizukuInstalled() {
@@ -447,6 +502,10 @@ final class VdPages {
         // 回到配对那一步：10 分钟滑动窗口重新计时（§12.10.6 P4）
         if (test == null && page == Page.BUILTIN && builtin.flow != null
                 && builtin.currentStep(builtinModel()) == VdSetupFlow.Step.PAIR) engine().touchPairing();
+        // 用户自己回到镜投（点桌面图标、最近任务）：画中画小窗关掉，页面 V64 有「回去扫码」（§3.3）
+        if (test == null && android.os.SystemClock.elapsedRealtime() - pipLaunchedAt > PIP_SETTLE_MS) {
+            QrPairPipActivity.closeIfOpen();
+        }
         if (test == null) {
             // B7：回到前台复查一次（binder 断了但死亡通知没送到时按断开处理，顺带刷新授权），再记下回到前台的时间。
             // 复查在后台线程做，结果经监听回来（复检 R3）
@@ -562,6 +621,7 @@ final class VdPages {
             if (fixture.open != null) {
                 openBuiltin(fixture.open, false, fixture.fromStart ? TestExtras.TV : null);
                 builtin.wdAck = fixture.wdAck;
+                builtin.codeChosen = fixture.codeChosen;
                 builtin.invalidate();
                 builtin.render(builtinModel());
             }
@@ -569,6 +629,15 @@ final class VdPages {
             if (fixture.manual) activity.root().post(() -> {
                 if (test == sample) openManual();
             });
+            if (fixture.qrPick) activity.root().post(() -> {
+                if (test == sample) pickQrTv();
+            });
+            if (fixture.pip) {
+                // V67：小窗读这个夹具的假引擎（只在 debug 夹具里）
+                QrPairPipActivity.testEngine = fixture.engine;
+                QrPairPipActivity.testNow = fixture.clock;
+                QrPairPipActivity.launch(activity);
+            }
             return;
         }
         switch (sample) {
@@ -603,7 +672,15 @@ final class VdPages {
 
     boolean back() {
         if (page == Page.NONE) return false;
-        // 内置页返回 = 回首页，选择不变；配对会话不取消（§12.10.4）
+        // 内置页返回 = 回首页，选择不变；配对码会话不取消（§12.10.4）。二维码会话开着时返回 = 取消：电视马上撤码、
+        // 手机撤通知（协调者 12-19 裁定 5；离开镜投去系统设置、进画中画不经过这里，不算取消）
+        if (page == Page.BUILTIN && test == null) {
+            VdBuiltinUi.Pair p = engine().state().pair;
+            if (p.qr() && p.live()) {
+                engine().cancelPairing();
+                QrPairPipActivity.closeIfOpen();
+            }
+        }
         if (page == Page.PAIR && (pairParent == Page.SETUP || pairParent == Page.REACTIVATE)) {
             // 配对页返回 = 回到进来的那一页（第一次设置 / 重新激活），不是回首页
             page = pairParent;

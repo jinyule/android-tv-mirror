@@ -17,10 +17,19 @@ import java.util.Objects;
 final class VdBuiltinUi {
     private VdBuiltinUi() {}
 
-    /** 配对会话的子状态（第 3 步 V41–V45）。 */
+    /**
+     * 配对会话的子状态（第 3 步：配对码版 V41–V45，二维码版 V62–V66，DESIGN-qr-pairing §3.2、§5.1）。
+     * 顺序有用：{@link #error()} 从 {@link #ERR_CODE} 起算。
+     */
     enum Pair {
-        /** 没有会话（V41）。 */
+        /** 没有会话（V41 / V62）。 */
         NONE,
+        /** 二维码版：已连电视、发了显示请求，等电视回话（V63）。 */
+        TV_PENDING,
+        /** 二维码版：电视已显示二维码，等扫码（V64；锁过屏、见过陌生码是 {@link State} 里的标志）。 */
+        QR_WAITING,
+        /** 二维码版：找到了自己的配对服务，正在配对（V65）。 */
+        QR_WORKING,
         /** 会话中，还没找到配对码弹框（V42）。 */
         WAITING,
         /** 找到了本机的配对服务（V43）。 */
@@ -38,13 +47,62 @@ final class VdBuiltinUi {
         /** P6 会话中断了 Wi‑Fi，会话已结束。 */
         ERR_NOWIFI,
         /** 其他失败，会话已结束。 */
-        ERR_UNKNOWN;
+        ERR_UNKNOWN,
+        // 二维码版出错（V66 各变体，会话都已结束；§5.3）
+        /** 5 分钟没扫到（V66 timeout）。 */
+        ERR_QR_TIMEOUT,
+        /** 扫到了、找到了服务，但没配上（V66 failed）。 */
+        ERR_QR_FAILED,
+        /** 疑似被别的设备抢先（V66 hijack，§8.2）。 */
+        ERR_QR_HIJACK,
+        /** 电视上的二维码被关掉（遥控器返回、切走、断开；V66 tvclosed）。 */
+        ERR_QR_TVCLOSED,
+        /** 会话中断了 Wi‑Fi（V66 nowifi）。 */
+        ERR_QR_NOWIFI,
+        /** 连不上电视 / 电视没回话（V66 tvoff）。 */
+        ERR_QR_TVOFF,
+        /** 电视的接收端不认识二维码（老版本；V66 tvold）。 */
+        ERR_QR_TVOLD,
+        /** 电视正给别的手机显示、正在处理别的请求或限频（V66 tvbusy）。 */
+        ERR_QR_TVBUSY;
 
         boolean error() { return ordinal() >= ERR_CODE.ordinal(); }
 
-        /** 会话还开着（通知还在，可以接着在原通知里填）。 */
+        /** 会话还开着（通知还在，可以接着在原通知里填 / 电视上的码还在）。 */
         boolean live() { return this == WAITING || this == FOUND || this == WORKING || this == ERR_CODE || this == ERR_WINDOW
-                || this == ERR_LOCKED; }
+                || this == ERR_LOCKED || this == TV_PENDING || this == QR_WAITING || this == QR_WORKING; }
+
+        /** 二维码版的会话或结果。 */
+        boolean qr() { return this == TV_PENDING || this == QR_WAITING || this == QR_WORKING || ordinal() >= ERR_QR_TIMEOUT.ordinal(); }
+
+        /** 二维码版出错时，问题出在「电视用不了」上：主按钮是「用配对码配对」（§3.2 主次规则）。 */
+        boolean tvUnusable() { return this == ERR_QR_TVOFF || this == ERR_QR_TVOLD || this == ERR_QR_TVBUSY; }
+    }
+
+    /** 能显示二维码的一台电视（发现应答带 pairQr；DESIGN-qr-pairing §2.1）。 */
+    static final class QrTv {
+        final String name, host, tvId;
+        final int port;
+
+        QrTv(String name, String host, int port, String tvId) {
+            this.name = name;
+            this.host = host;
+            this.port = port;
+            this.tvId = tvId;
+        }
+
+        /** 和首页电视列表同一种键：有 tvId 用 tvId，否则地址加端口。 */
+        String key() { return tvId != null ? tvId : Target.key(host, port); }
+
+        @Override public boolean equals(Object o) {
+            if (!(o instanceof QrTv)) return false;
+            QrTv x = (QrTv) o;
+            return name.equals(x.name) && host.equals(x.host) && port == x.port && Objects.equals(tvId, x.tvId);
+        }
+
+        @Override public int hashCode() { return Objects.hash(name, host, port, tvId); }
+
+        @Override public String toString() { return name + "@" + host + ":" + port; }
     }
 
     /** 镜投助手（#23）。 */
@@ -123,6 +181,18 @@ final class VdBuiltinUi {
         final boolean noWd;
         /** POC 写死的不可用 ROM（§12.10.14）。 */
         final boolean romBlocked;
+        /** 二维码会话：在哪台电视上显示（显示名；没有二维码会话时 null）。 */
+        final String qrTv;
+        /** 二维码显示期到点（{@code SystemClock.elapsedRealtime()}；没有时 0）。界面自己每秒算剩余。 */
+        final long qrDeadline;
+        /** 二维码会话中锁过屏（V64 locked）。 */
+        final boolean qrLocked;
+        /** 镜投醒着时见过不是自己的二维码配对服务（V64 foreign，§8.3）。 */
+        final boolean qrForeign;
+        /** 点了几次通知「扫完二维码后点这里」。 */
+        final int qrKicks;
+        /** 刚配对成功（会话结果是「配好了」，之后看助手）：画中画小窗据此显示「配好了」并回到镜投（V67 done）。 */
+        final boolean justPaired;
 
         State(Builder b) {
             paired = b.paired;
@@ -142,6 +212,12 @@ final class VdBuiltinUi {
             askPort = b.askPort;
             noWd = b.noWd;
             romBlocked = b.romBlocked;
+            qrTv = b.qrTv;
+            qrDeadline = b.qrDeadline;
+            qrLocked = b.qrLocked;
+            qrForeign = b.qrForeign;
+            qrKicks = b.qrKicks;
+            justPaired = b.justPaired;
         }
 
         Builder toBuilder() {
@@ -162,6 +238,12 @@ final class VdBuiltinUi {
             b.askPort = askPort;
             b.noWd = noWd;
             b.romBlocked = romBlocked;
+            b.qrTv = qrTv;
+            b.qrDeadline = qrDeadline;
+            b.qrLocked = qrLocked;
+            b.qrForeign = qrForeign;
+            b.qrKicks = qrKicks;
+            b.justPaired = justPaired;
             return b;
         }
 
@@ -175,12 +257,15 @@ final class VdBuiltinUi {
                     && helper == x.helper && attempt == x.attempt && notif == x.notif && notAllowed == x.notAllowed
                     && autoOn == x.autoOn && autoRefused == x.autoRefused && expireOff == x.expireOff
                     && cause == x.cause && Objects.equals(hotspot, x.hotspot) && askPort == x.askPort
-                    && noWd == x.noWd && romBlocked == x.romBlocked;
+                    && noWd == x.noWd && romBlocked == x.romBlocked && Objects.equals(qrTv, x.qrTv)
+                    && qrDeadline == x.qrDeadline && qrLocked == x.qrLocked && qrForeign == x.qrForeign
+                    && qrKicks == x.qrKicks && justPaired == x.justPaired;
         }
 
         @Override public int hashCode() {
             return Objects.hash(paired, keyBad, revoked, pair, helper, attempt, notif, notAllowed, autoOn,
-                    autoRefused, expireOff, cause, hotspot, askPort, noWd, romBlocked);
+                    autoRefused, expireOff, cause, hotspot, askPort, noWd, romBlocked, qrTv, qrDeadline, qrLocked,
+                    qrForeign, qrKicks, justPaired);
         }
     }
 
@@ -196,6 +281,11 @@ final class VdBuiltinUi {
         Cause cause = Cause.NONE;
         Boolean hotspot;
         boolean askPort, noWd, romBlocked;
+        String qrTv;
+        long qrDeadline;
+        boolean qrLocked, qrForeign;
+        int qrKicks;
+        boolean justPaired;
 
         Builder paired(boolean v) { paired = v; return this; }
         Builder keyBad(boolean v) { keyBad = v; return this; }
@@ -214,6 +304,12 @@ final class VdBuiltinUi {
         Builder askPort(boolean v) { askPort = v; return this; }
         Builder noWd(boolean v) { noWd = v; return this; }
         Builder romBlocked(boolean v) { romBlocked = v; return this; }
+        Builder qrTv(String v) { qrTv = v; return this; }
+        Builder qrDeadline(long v) { qrDeadline = v; return this; }
+        Builder qrLocked(boolean v) { qrLocked = v; return this; }
+        Builder qrForeign(boolean v) { qrForeign = v; return this; }
+        Builder qrKicks(int v) { qrKicks = v; return this; }
+        Builder justPaired(boolean v) { justPaired = v; return this; }
         State build() { return new State(this); }
     }
 
@@ -262,6 +358,17 @@ final class VdBuiltinUi {
         void whenPairingRestored(Runnable r);
         /** 重新实时读一次通知能不能用（回到前台、通知授权框回来时调）。 */
         default void refreshNotif() {}
+        /**
+         * 第 3 步「在电视上显示二维码」/「再显示一次」：开二维码会话，快照立刻到 {@link Pair#TV_PENDING}
+         * （DESIGN-qr-pairing §3.1 第 2 条、§12.3 C2；通知权限由页面先查）。
+         */
+        void startQrPairing(QrTv tv);
+        /** 「改用配对码」/「用配对码配对」：撤掉电视上的码、开配对码会话（第 3 步变成 V42；§3.2 末）。 */
+        void switchToCode();
+        /** 二维码会话里的「我已扫码」（和点通知 N11 一样：按名字找自己的配对服务）。 */
+        void kickQr();
+        /** 画中画进成没有（只记录，不改流程；§12.3 C2）。 */
+        void setQrPip(boolean on);
     }
 
     /**
@@ -329,6 +436,24 @@ final class VdBuiltinUi {
         @Override public void whenPairingRestored(Runnable r) {
             com.local.mirror.sender.adb.AdbPairingCoordinator.get(activity).whenRestored(r);
         }
+        @Override public void startQrPairing(QrTv tv) {
+            VdBuiltinActions.QrTarget t;
+            try {
+                t = target(activity, tv);
+            } catch (IllegalArgumentException e) {
+                return; // 地址不对的应答（理论上不会）：不开会话，页面留在 V62
+            }
+            actions.beginQrPairing(t);
+        }
+        @Override public void switchToCode() { actions.switchToCodePairing(); }
+        @Override public void kickQr() { actions.kickQrPairing(); }
+        @Override public void setQrPip(boolean on) { actions.setQrPip(on); }
+    }
+
+    /** 界面的电视 → 引擎的显示目标；本机名字、id 和 HELLO 的 name / id 同源（§12.3 C2）。 */
+    static VdBuiltinActions.QrTarget target(android.content.Context ctx, QrTv tv) {
+        return new VdBuiltinActions.QrTarget(tv.host, tv.port, tv.name, tv.tvId,
+                MirrorSessionAndroid.deviceName(ctx), DeviceHistory.deviceId(ctx));
     }
 
     static Notif notif(VdBuiltinSnapshot.NotifUsable n) {
@@ -359,8 +484,14 @@ final class VdBuiltinUi {
      */
     static State from(VdBuiltinSnapshot snap, Notif notifNow) {
         Notif notif = notifNow != null ? notifNow : notif(snap.notifUsable);
+        Pair pair = snap.pairMode == VdBuiltinSnapshot.PairMode.QR ? qrPair(snap.pairSession, snap.pairError)
+                : pair(snap.pairSession, snap.pairError);
+        boolean qr = pair.qr();
         Builder b = new Builder().paired(snap.paired()).keyBad(snap.keyBad()).revoked(snap.revoked())
-                .pair(pair(snap.pairSession, snap.pairError)).notif(notif)
+                .pair(pair).notif(notif)
+                .qrTv(qr && !snap.qrTvName.isEmpty() ? snap.qrTvName : null).qrDeadline(qr ? snap.qrDeadline : 0)
+                .qrLocked(qr && snap.qrLocked).qrForeign(qr && snap.qrForeign).qrKicks(qr ? snap.qrKicks : 0)
+                .justPaired(snap.pairSession == VdBuiltinSnapshot.PairSession.PAIRED)
                 // P3 找不到弹框之后，手动填码面板多出端口框（V47 变体 port）；锁屏那种要重新打开弹框，不问端口
                 .askPort(pair(snap.pairSession, snap.pairError) == Pair.ERR_WINDOW)
                 .autoOn(snap.canAutoEnableWireless())
@@ -392,8 +523,35 @@ final class VdBuiltinUi {
         }
     }
 
+    /** 二维码模式的会话 → 界面（DESIGN-qr-pairing §5.1、§5.3；超时、断网复用 TIMEOUT / NO_WIFI）。 */
+    static Pair qrPair(VdBuiltinSnapshot.PairSession session, VdBuiltinSnapshot.PairError error) {
+        switch (session) {
+            case TV_PENDING: return Pair.TV_PENDING;
+            case WAITING:
+            case FOUND: return Pair.QR_WAITING;
+            case WORKING: return Pair.QR_WORKING;
+            case ERROR:
+                switch (error) {
+                    case TIMEOUT: return Pair.ERR_QR_TIMEOUT;
+                    case NO_WIFI: return Pair.ERR_QR_NOWIFI;
+                    case QR_TV_UNREACHABLE: return Pair.ERR_QR_TVOFF;
+                    case QR_TV_UNSUPPORTED: return Pair.ERR_QR_TVOLD;
+                    case QR_TV_BUSY: return Pair.ERR_QR_TVBUSY;
+                    case QR_TV_CLOSED: return Pair.ERR_QR_TVCLOSED;
+                    case QR_HIJACK: return Pair.ERR_QR_HIJACK;
+                    // P5 通知不能用：没开始成，页面显示 V46（同配对码版）
+                    case NOTIF_PERMISSION:
+                    case NOTIF_OFF: return Pair.NONE;
+                    // QR_FAILED、其他：按 V66 failed 显示
+                    default: return Pair.ERR_QR_FAILED;
+                }
+            default: return Pair.NONE;
+        }
+    }
+
     static Pair pair(VdBuiltinSnapshot.PairSession session, VdBuiltinSnapshot.PairError error) {
         switch (session) {
+            case TV_PENDING: return Pair.TV_PENDING;
             case WAITING: return Pair.WAITING;
             case FOUND: return Pair.FOUND;
             case WORKING: return Pair.WORKING;
@@ -418,7 +576,9 @@ final class VdBuiltinUi {
     /** 假引擎：debug 夹具和界面单测用。状态由调用方直接设；动作只记次数，不推进状态。 */
     static final class Fake implements Engine {
         State state;
-        int starts, cancels, prepares, touches, acks;
+        int starts, cancels, prepares, touches, acks, qrStarts, toCode, kicks;
+        QrTv lastQrTv;
+        Boolean lastPip;
         VdBuiltinActions.Trigger lastTrigger;
         String lastCode;
         Integer lastPort;
@@ -448,6 +608,13 @@ final class VdBuiltinUi {
         @Override public void touchPairing() { touches++; }
         @Override public void acknowledgePairing() { acks++; }
         @Override public void whenPairingRestored(Runnable r) { r.run(); }
+        @Override public void startQrPairing(QrTv tv) {
+            qrStarts++;
+            lastQrTv = tv;
+        }
+        @Override public void switchToCode() { toCode++; }
+        @Override public void kickQr() { kicks++; }
+        @Override public void setQrPip(boolean on) { lastPip = on; }
     }
 
     /**

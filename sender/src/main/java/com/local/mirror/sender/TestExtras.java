@@ -84,6 +84,10 @@ final class TestExtras {
     static final String EXTRA_VD_REASON = "vd_reason";
     static final Target TV = Target.of("示例电视", "192.0.2.40", 27183);
     static final Target TV2 = Target.of("备用电视", "192.0.2.41", 27183);
+    /** 二维码版夹具：能显示二维码的电视（DESIGN-qr-pairing §3.9：「示例电视」，第二台「备用电视」）和本机名字。 */
+    static final VdBuiltinUi.QrTv QR_TV = new VdBuiltinUi.QrTv("示例电视", "192.0.2.40", 27183, "tv-livingroom");
+    static final VdBuiltinUi.QrTv QR_TV2 = new VdBuiltinUi.QrTv("备用电视", "192.0.2.41", 27183, "tv-bedroom");
+    static final String PHONE_NAME = "iQOO 12";
     static final VdUi.App APP = new VdUi.App("tv.danmaku.bili", "哔哩哔哩");
     private static final VdUi.App IQIYI = new VdUi.App("com.qiyi.video", "爱奇艺");
     private static final VdUi.App TENCENT = new VdUi.App("com.tencent.qqlive", "腾讯视频");
@@ -120,7 +124,9 @@ final class TestExtras {
         // dev-verify-5-user B7：重新激活 · 没启动起来 / 刚启动又停了 / 配对页 / 正在确认；第一次设置 · 没启动起来
         V32, V33, V34, V35, V36, T50, T51,
         // IMPL-SPEC §12.10.11（P1-UI-A）：Android 12+ 内置路径的首页、首次设置、恢复各页；内置状态见 VdSetupFixtures
-        V37, V38, V39, V40, V41, V42, V43, V44, V45, V46, V47, V48, V49, V50, V51, V52, V53;
+        V37, V38, V39, V40, V41, V42, V43, V44, V45, V46, V47, V48, V49, V50, V51, V52, V53,
+        // DESIGN-qr-pairing §3.9（Q3）：第 3 步二维码版、画中画小窗、选电视面板
+        V62, V63, V64, V65, V66, V67, V68;
 
         int sdk() { return this == V02 ? 29 : this == V29 ? 33 : this == V30 ? 31 : 34; }
 
@@ -137,6 +143,7 @@ final class TestExtras {
                 // 内置路径的夹具：Shizuku 没在运行（否则选路会静默用 Shizuku）
                 case V37: case V38: case V39: case V40: case V41: case V42: case V43: case V44: case V45:
                 case V46: case V47: case V48: case V49: case V50: case V51: case V52: case V53:
+                case V62: case V63: case V64: case V65: case V66: case V67: case V68:
                     return ShizukuStatus.NOT_RUNNING;
                 default: return ShizukuStatus.READY;
             }

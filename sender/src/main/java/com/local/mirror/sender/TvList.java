@@ -138,4 +138,41 @@ final class TvList {
         }
         return false;
     }
+
+    /**
+     * 能显示配对二维码的电视（DESIGN-qr-pairing §2.1）：这次应答带 pairQr ≥ 1 的才算，按「正在投屏的那台 → 首页选中的那台 →
+     * 最近连过的（历史顺序）→ 其余按应答顺序」排。同一台按 tvId 或地址认（和首页列表一样）。
+     *
+     * @param casting  正在投屏的那台（没有为 null）
+     * @param selected 首页选中的那台的键（{@link Item#key}；没有为 null）
+     */
+    static List<VdBuiltinUi.QrTv> qrCandidates(List<DeviceDiscovery.Found> found, Target casting, String selected,
+            List<DeviceHistory.Entry> history) {
+        List<DeviceDiscovery.Found> left = new ArrayList<>();
+        for (DeviceDiscovery.Found f : found) if (f.pairQr >= 1) left.add(f);
+        List<DeviceDiscovery.Found> out = new ArrayList<>();
+        if (casting != null) take(left, out, f -> casting.sameAddress(Target.of(f.name, f.host, f.port)));
+        if (selected != null) take(left, out, f -> selected.equals(Target.key(f.host, f.port))
+                || f.tvId != null && selected.equals(f.tvId));
+        for (DeviceHistory.Entry e : history) {
+            take(left, out, f -> e.tvId != null && e.tvId.equals(f.tvId)
+                    || Target.key(e.host, e.port).equals(Target.key(f.host, f.port)));
+        }
+        out.addAll(left);
+        List<VdBuiltinUi.QrTv> tvs = new ArrayList<>();
+        for (DeviceDiscovery.Found f : out) tvs.add(new VdBuiltinUi.QrTv(f.name, f.host, f.port, f.tvId));
+        return tvs;
+    }
+
+    private static void take(List<DeviceDiscovery.Found> from, List<DeviceDiscovery.Found> to,
+            java.util.function.Predicate<DeviceDiscovery.Found> match) {
+        for (java.util.Iterator<DeviceDiscovery.Found> it = from.iterator(); it.hasNext(); ) {
+            DeviceDiscovery.Found f = it.next();
+            if (match.test(f)) {
+                to.add(f);
+                it.remove();
+                return;
+            }
+        }
+    }
 }

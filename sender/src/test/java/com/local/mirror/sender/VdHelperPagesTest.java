@@ -424,6 +424,33 @@ public class VdHelperPagesTest {
         assertFalse(shows(VdHelperFixture.NOTIF_CANCEL));
     }
 
+    /** 二维码 N11 带「改用配对码」「不配了」、没有输入框；N12 没有按钮（DESIGN-qr-pairing §3.5）。 */
+    @Test public void notificationSketchQrVariants() {
+        launch("V60", "qr");
+        assertTrue(shows(CopyPairNotif.N_PAIR_QR_TITLE));
+        assertTrue(shows(CopyPairNotif.N_PAIR_QR_TEXT));
+        assertTrue(shows(VdHelperFixture.NOTIF_QR_TOCODE));
+        assertTrue(shows(VdHelperFixture.NOTIF_CANCEL));
+        assertFalse(shows(VdHelperFixture.NOTIF_ACTION));
+        assertFalse(shows(VdHelperFixture.NOTIF_INPUT));
+        String[][] text = {
+                {"qr_retry", CopyPairNotif.N_PAIR_QR_TITLE, CopyPairNotif.N_PAIR_QR_RETRY},
+                {"qr_locked", CopyPairNotif.N_PAIR_QR_TITLE, CopyPairNotif.N_PAIR_QR_LOCKED},
+                {"qr_failed", CopyPairNotif.N_PAIR_QR_FAILED_TITLE, CopyPairNotif.N_PAIR_QR_FAILED_TEXT},
+                {"qr_hijack", CopyPairNotif.N_PAIR_QR_HIJACK_TITLE, CopyPairNotif.N_PAIR_QR_HIJACK_TEXT},
+        };
+        for (String[] t : text) {
+            controller.get().onNewIntent(new Intent().putExtra("vd_state", "V60").putExtra("vd_reason", t[0]));
+            ShadowLooper.idleMainLooper();
+            assertTrue(t[0], shows(t[1]));
+            assertTrue(t[0], shows(t[2]));
+            boolean n11 = !t[0].startsWith("qr_failed") && !t[0].startsWith("qr_hijack");
+            assertEquals(t[0], n11, shows(VdHelperFixture.NOTIF_QR_TOCODE));
+            assertEquals(t[0], n11, shows(VdHelperFixture.NOTIF_CANCEL));
+            assertFalse(t[0], shows(VdHelperFixture.NOTIF_INPUT));
+        }
+    }
+
     @Test public void helperLostResultCard() {
         launch("V59", null);
         assertFalse(helper().open());
@@ -533,7 +560,8 @@ public class VdHelperPagesTest {
                 {"V56", null}, {"V57", null}, {"V58", null}, {"V58", "none"}, {"V58", "grant"}, {"V58", "denied"},
                 {"V58", "wait"}, {"V58", "confirm"}, {"V59", null},
                 {"V60", "quiet"}, {"V60", "found"}, {"V60", "code"}, {"V60", "window"}, {"V60", "working"},
-                {"V60", "done"}, {"V60", "problem"}, {"V61", null},
+                {"V60", "done"}, {"V60", "problem"}, {"V60", "qr"}, {"V60", "qr_retry"}, {"V60", "qr_locked"},
+                {"V60", "qr_failed"}, {"V60", "qr_hijack"}, {"V61", null},
         };
         launch(null, null);
         for (String[] c : cases) {

@@ -80,8 +80,8 @@ public class TestExtrasTest {
     @org.junit.Test
     public void acceptsAllVirtualDisplayStatesInDebugOnly() {
         int debug = android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE;
-        // 38 个 + IMPL-SPEC §12.10.11 里 UI-A 负责的 V37–V53（17 个）
-        org.junit.Assert.assertEquals(55, TestExtras.VdCase.values().length);
+        // 38 个 + IMPL-SPEC §12.10.11 里 UI-A 负责的 V37–V53（17 个）+ DESIGN-qr-pairing §3.9 的 V62–V68（7 个）
+        org.junit.Assert.assertEquals(62, TestExtras.VdCase.values().length);
         for (TestExtras.VdCase state : TestExtras.VdCase.values()) {
             org.junit.Assert.assertEquals(state, TestExtras.vdCase(debug, state.name()));
             org.junit.Assert.assertNull(TestExtras.vdCase(0, state.name()));

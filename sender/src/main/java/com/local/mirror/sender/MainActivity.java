@@ -73,6 +73,11 @@ public class MainActivity extends Activity {
     /** adb 的 host extra 选中的、不在列表里的地址。 */
     private static Target extraTarget;
     private static List<DeviceDiscovery.Found> lastFound = new ArrayList<>();
+    /** 上一次搜索结束的时刻（elapsedRealtime）：二维码版只认 30 秒内的应答（DESIGN-qr-pairing §2.1「新鲜的」）。 */
+    private static long lastFoundAtMs = Long.MIN_VALUE / 2;
+    static final long QR_FRESH_MS = 30_000;
+    /** 搜索结束后要通知的（「找电视」）。 */
+    private static final List<Runnable> afterDiscover = new ArrayList<>();
     /** 本进程里至少完成过一次搜索（之前显示「正在找…」而不是「没找到」）。 */
     private static boolean searchedOnce;
     private static boolean discovering;
@@ -188,6 +193,9 @@ public class MainActivity extends Activity {
             boolean online = vdTest != null || DeviceDiscovery.hasNetwork(MainActivity.this);
             if (vdTest == null && noNetwork && online && !discovering) discover();
             else noNetwork = !online;
+            // DESIGN-qr-pairing §2.1「提前找」：设置页第 1 / 2 步、第 3 步还没开始时每 10 秒一轮，走到第 3 步时结论已经有了
+            if (vdTest == null && online && !discovering && vdPages.wantsQrDiscovery()
+                    && SystemClock.elapsedRealtime() - lastDiscoverStartMs > AUTO_DISCOVER_THROTTLE_MS) discover();
             refreshStatus();
             handler.postDelayed(this, 500);
         }
@@ -698,6 +706,31 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * 能显示配对二维码、30 秒内应答过的电视（DESIGN-qr-pairing §2.1），按「正在投屏的 → 首页选中的 → 最近连过的」排。
+     * 正在投屏的那台也靠发现应答判断（投屏中电视照常应答发现）。
+     */
+    List<VdBuiltinUi.QrTv> qrTvs() {
+        if (vdTest != null || SystemClock.elapsedRealtime() - lastFoundAtMs > QR_FRESH_MS) {
+            return java.util.Collections.emptyList();
+        }
+        SessionStatus st = MirrorService.session() == null ? null : MirrorService.session().status();
+        Target casting = st != null && st.running() ? st.target : null;
+        TvList.Item sel = casting != null ? null : selected(items());
+        return TvList.qrCandidates(lastFound, casting, sel == null ? null : sel.key(), DeviceHistory.load(this));
+    }
+
+    /** 立即搜一轮（「找电视」，不受 10 秒节流）；结束（或没网直接放弃）后在主线程调 {@code done}。 */
+    void discoverNow(Runnable done) {
+        if (!DeviceDiscovery.hasNetwork(this)) {
+            discover();
+            handler.post(done);
+            return;
+        }
+        afterDiscover.add(done);
+        discover();
+    }
+
     /** A21：同一时刻最多一个搜索；代次号丢弃过期结果；开始时不清空上一次的结果。 */
     private void discover() {
         if (discovering) return;
@@ -727,8 +760,12 @@ public class MainActivity extends Activity {
                 discovering = false;
                 searchedOnce = true;
                 lastFound = found;
+                lastFoundAtMs = SystemClock.elapsedRealtime();
                 renderedListKey = null;
                 if (!isFinishing() && !isDestroyed()) refreshStatus();
+                List<Runnable> done = new ArrayList<>(afterDiscover);
+                afterDiscover.clear();
+                for (Runnable r : done) r.run();
             });
         }, "镜投-发现").start();
         refreshStatus();
@@ -1136,7 +1173,7 @@ public class MainActivity extends Activity {
 
     // ---------------- 面板 ----------------
 
-    private enum Panel { ADDRESS, PICTURE, HELP, VD_OPTIONS, VD_MANUAL }
+    private enum Panel { ADDRESS, PICTURE, HELP, VD_OPTIONS, VD_MANUAL, VD_QR_PICK }
     private LinearLayout vdOptionBody;
     private List<Object> vdOptionKey;
 
@@ -1171,6 +1208,16 @@ public class MainActivity extends Activity {
 
     void closeVdManual() {
         if (openPanel == Panel.VD_MANUAL && sheet != null) Overlays.dismissAnimated(sheet);
+    }
+
+    /** V68 选在哪台电视上显示二维码（DESIGN-qr-pairing §3.4）。 */
+    void showVdQrPick(View body) {
+        if (sheet != null) Overlays.dismissNow(sheet);
+        trackSheet(Panel.VD_QR_PICK, Overlays.sheet(this, ui, CopyVdSetup.VD_HQ_PICK_TITLE, null, body));
+    }
+
+    void closeVdQrPick() {
+        if (openPanel == Panel.VD_QR_PICK && sheet != null) Overlays.dismissAnimated(sheet);
     }
 
     FrameLayout root() { return root; }
