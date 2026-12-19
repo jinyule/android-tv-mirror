@@ -11,7 +11,7 @@ android {
 
     defaultConfig {
         applicationId = 'com.local.mirror.receiver'
-        minSdk = 21
+        minSdk = 19
         targetSdk = 36
         versionCode = 1
         versionName = '0.1'
@@ -25,10 +25,22 @@ android {
     testOptions {
         // JVM 单测只测纯逻辑；android.util.Log 等桩方法返回默认值，不抛 "Method ... not mocked"
         unitTests.returnDefaultValues = true
+        // ApiLevelCompatTest 用 Robolectric 在 sdk 19 和 21 上各跑一遍，要读应用资源（主题、图标）
+        unitTests.includeAndroidResources = true
     }
 }
 
 dependencies {
     implementation project(':common')
     testImplementation 'junit:junit:4.13.2'
+    // 只用于单测，不进 APK。4.12.x 是最后一个支持 sdk 19 的版本（4.13 起最低 21），所以故意不升级
+    //noinspection NewerVersionAvailable
+    testImplementation 'org.robolectric:robolectric:4.12.2'
+}
+
+// Robolectric 4.12 自带的 ASM 9.6 读不了新 JDK（如 27）的类文件；单测类路径上换成新版 ASM（向后兼容），JDK 17 和 27 都能跑
+configurations.matching { it.name.startsWith('test') || it.name.contains('UnitTest') }.configureEach {
+    resolutionStrategy.eachDependency { d ->
+        if (d.requested.group == 'org.ow2.asm') d.useVersion '9.11.1'
+    }
 }

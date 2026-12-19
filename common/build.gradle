@@ -2,7 +2,7 @@ plugins {
     id 'java-library'
 }
 
-// 电视端是 API 21，只能用 Java 8 的语言和类库子集
+// 电视端最低 API 19（4.4），只能用 Java 8 的语言和 Android 4.4 也有的类库子集
 tasks.withType(JavaCompile).configureEach {
     options.release = 8
     options.encoding = 'UTF-8'
