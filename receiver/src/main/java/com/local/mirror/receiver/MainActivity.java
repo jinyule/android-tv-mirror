@@ -44,7 +44,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     });
     private String tvId;
 
-    /** 到点变暗（不等 2 秒一次的刷新，准时淡入）。 */
+    /** 到点变暗、变暗后每分钟平移（不等 2 秒一次的刷新）。 */
     private final Runnable dimCheck = new Runnable() {
         @Override
         public void run() {
@@ -155,6 +155,8 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         if (dim) {
             qr.pause();
             view.setDrift(awake.driftStep(now), true);
+            // 每分钟换一次位置：排到下一次换位置的时刻
+            handler.postDelayed(dimCheck, awake.msUntilNextDrift(now));
         } else {
             handler.postDelayed(dimCheck, Math.max(1, awake.msUntilDim(now)));
         }

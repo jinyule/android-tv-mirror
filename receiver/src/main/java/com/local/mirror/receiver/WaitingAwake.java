@@ -128,6 +128,13 @@ final class WaitingAwake {
         return (int) Math.max(0, (now - dimSince) / TvTokens.Dim.DRIFT_MS);
     }
 
+    /** 变暗时离下一次换位置还有多少毫秒（至少 1）；没变暗时为 0。 */
+    long msUntilNextDrift(long now) {
+        if (!dimmed(now)) return 0;
+        long into = Math.max(0, now - dimSince) % TvTokens.Dim.DRIFT_MS;
+        return Math.max(1, TvTokens.Dim.DRIFT_MS - into);
+    }
+
     /**
      * 第 step 个位置相对原位的偏移 {dx, dy}，都在 ±{@link TvTokens.Dim#DRIFT_PX} 以内：
      * 0 号在原位，之后沿 8 个点的环走（相邻两步最多差一格，移动幅度小），走完一圈重来。

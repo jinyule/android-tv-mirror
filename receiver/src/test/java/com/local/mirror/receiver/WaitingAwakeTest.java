@@ -150,6 +150,12 @@ public class WaitingAwakeTest {
         assertEquals(0, a.driftStep(D + TvTokens.Dim.DRIFT_MS - 1));
         assertEquals(1, a.driftStep(D + TvTokens.Dim.DRIFT_MS));
         assertEquals(5, a.driftStep(D + 5 * TvTokens.Dim.DRIFT_MS + 3));
+        WaitingAwake b = new WaitingAwake();
+        b.onVisible(0);
+        assertEquals("没变暗时不排平移", 0, b.msUntilNextDrift(D - 1));
+        assertEquals(TvTokens.Dim.DRIFT_MS, b.msUntilNextDrift(D));
+        assertEquals(1, a.msUntilNextDrift(D + TvTokens.Dim.DRIFT_MS - 1));
+        assertEquals(TvTokens.Dim.DRIFT_MS - 3, a.msUntilNextDrift(D + 5 * TvTokens.Dim.DRIFT_MS + 3));
         assertArrayEquals(new int[] {0, 0}, WaitingAwake.driftOffset(0));
         Set<String> seen = new HashSet<String>();
         int[] prev = WaitingAwake.driftOffset(0);
