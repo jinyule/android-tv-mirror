@@ -260,6 +260,9 @@ final class TvTokens {
         static final int TV_NAME_MAX_W = STAGE_W - 2 * SAFE_X;
         static final int FOOT_H = 224;
         static final int FOOT_BOTTOM = 54;
+        /** 端口那一行右边「其他地址」：和端口文字的间距、最大宽（C11b；右边离按键图例至少 100）。 */
+        static final int IP_MORE_GAP = 40;
+        static final int IP_MORE_MAX_W = 480;
         static final int STEP_GAP = 64;
         static final int STEP_MAX_W = 470;
         static final int INFO_ICON = 28;

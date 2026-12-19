@@ -11,7 +11,7 @@ public class TextBreakRegressionTest {
     /** M1：ZWJ emoji、国旗、组合附标、变体选择符、希伯来文附标都不能被拆开。 */
     @Test public void preservesExtendedGraphemeClusters() {
         for (String cluster : new String[] {"👩‍💻", "🇸🇬", "e\u0301", "✈\uFE0F", "שָ", "葛\uDB40\uDD00", "👍🏽"}) {
-            for (String prefix : new String[] {"客厅电视名称为", "请检查电视是否开着然后再试一次"}) {
+            for (String prefix : new String[] {"示例电视名称为", "请检查电视是否开着然后再试一次"}) {
                 String text = prefix + cluster;
                 for (int point : PhoneType.gluePoints(text)) {
                     assertFalse(cluster + " UTF-16 " + point, point > prefix.length() && point < text.length());
@@ -84,7 +84,7 @@ public class TextBreakRegressionTest {
         };
         assertTrue(PhoneType.wordSplits("12345678901234567890", new int[] {4, 8, 12}, words).isEmpty());
         assertEquals(0, calls.get());
-        assertEquals(Set.of(1, 2, 3), PhoneType.wordSplits("客厅电视", new int[] {1, 2}, words));
+        assertEquals(Set.of(1, 2, 3), PhoneType.wordSplits("示例电视", new int[] {1, 2}, words));
         assertEquals(1, calls.get());
     }
 }

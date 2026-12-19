@@ -1,6 +1,7 @@
 package com.local.mirror.receiver;
 
 import java.util.Calendar;
+import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
 
@@ -83,5 +84,14 @@ final class WaitingPage {
      */
     static boolean timeTrusted(boolean hasNetwork, long wallMs, long buildTimeMs) {
         return hasNetwork && wallMs >= Math.max(MIN_TRUSTED_WALL_MS, buildTimeMs);
+    }
+
+    /**
+     * 底栏端口那一行右边的「其他地址」（IMPL-SPEC §4.2，dev-verify-5-user C11b）：第一个地址已经大字显示，
+     * 这里只列第二个；三个及以上在后面加「等」，宽度固定不会挤到按键图例。少于两个地址时返回 null（不显示）。
+     */
+    static String moreIpsText(List<String> ips) {
+        if (ips == null || ips.size() < 2) return null;
+        return TvText.format(ips.size() > 2 ? TvText.TV_IP_MORE_ETC : TvText.TV_IP_MORE, ips.get(1));
     }
 }

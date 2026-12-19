@@ -85,13 +85,13 @@ public class TextBreakAndroidTest {
     /** M2：调用方给的 U+2060 留在逻辑文本里；同样的文字再设一次判为没变。 */
     @Test public void preservesNameAndAllowsRefreshToSkipIt() {
         PhoneType.Text text = new PhoneType.Text(context());
-        String label = Copy.f(Copy.VD_PREV_ONPHONE, "客厅\u2060投屏");
+        String label = Copy.f(Copy.VD_PREV_ONPHONE, "示例电视\u2060投屏");
         text.setText(label);
         assertEquals(label, text.getText().toString());
-        assertTrue(android.text.TextUtils.equals(text.getText(), Copy.f(Copy.VD_PREV_ONPHONE, "客厅\u2060投屏")));
+        assertTrue(android.text.TextUtils.equals(text.getText(), Copy.f(Copy.VD_PREV_ONPHONE, "示例电视\u2060投屏")));
         // 显示层也原样保留名字（名字里不再插别的字符）
         String shown = text.getLayout() == null ? null : text.getLayout().getText().toString();
-        if (shown != null) assertTrue(shown.contains("客厅\u2060投屏"));
+        if (shown != null) assertTrue(shown.contains("示例电视\u2060投屏"));
     }
 
     /** 加粗、高亮等原文 Span 跟着字走，插了字符以后仍然盖住同样的字。 */

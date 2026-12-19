@@ -23,7 +23,7 @@ public class TvTextTest {
             "tv_wait_step3_sub", "tv_wait_first_screensaver", "tv_wait_last", "tv_booting_eb", "tv_booting_lead",
             "tv_listenfail_eb", "tv_listenfail_lead", "tv_retry", "tv_retrying", "tv_retry_hint", "tv_tech",
             "tv_nonet_eb", "tv_nonet_lead", "tv_ip_label", "tv_ip_label_nonet", "tv_ip_none", "tv_ip_none_sub",
-            "tv_port", "tv_keys_head", "tv_keys_ok", "tv_keys_lr", "tv_keys_up", "tv_keys_back", "tv_menu_title",
+            "tv_port", "tv_ip_more", "tv_ip_more_etc", "tv_keys_head", "tv_keys_ok", "tv_keys_lr", "tv_keys_up", "tv_keys_back", "tv_menu_title",
             "tv_menu_mode", "tv_menu_mode_sub", "tv_menu_fill", "tv_menu_fill_sub", "tv_menu_stats",
             "tv_menu_stats_sub", "tv_menu_hint", "tv_menu_back", "tv_menu_back_sub", "tv_menu_home",
             "tv_menu_home_sub", "tv_menu_close",
@@ -92,6 +92,10 @@ public class TvTextTest {
         assertEquals("按遥控器没反应时，先按一下 [返回] 关掉屏保", get("tv_wait_first_screensaver"));
         assertEquals("按 [确认] 立即重试 · 按 [菜单] 看按键说明", get("tv_retry_hint"));
         assertEquals("端口 27183（默认值，一般不用填）", get("tv_port"));
+        assertEquals("dev-verify-5-user T01：和投屏方式无关", "按手机上的提示确认", get("tv_wait_step3_sub"));
+        assertFalse("单独投一个 App 不需要允许录屏", get("tv_wait_step3_sub").contains("录屏"));
+        assertEquals("其他地址：%1$s", get("tv_ip_more"));
+        assertEquals("其他地址：%1$s 等", get("tv_ip_more_etc"));
         assertEquals("投屏时的遥控器 · 在这一页按 [确认] 看全部", get("tv_keys_head"));
         assertEquals("投屏时的遥控器 · 在这一页按 [菜单] 看全部", get("tv_keys_head_menu"));
         assertEquals("按 [返回]、[确认] 或 [菜单] 关闭", get("tv_menu_close"));
@@ -188,7 +192,7 @@ public class TvTextTest {
         assertEquals("铺满，但画面变形", TvText.fitSub(Protocol.FIT_STRETCH));
         assertEquals("完整显示", TvText.fitName("unknown"));
         assertEquals("「小王」想投屏到这台电视", TvText.fill(TvText.TV_PROMPT_TITLE, "小王"));
-        assertEquals("选择「客厅电视」", TvText.fillTv(TvText.TV_WAIT_STEP2, "客厅电视"));
+        assertEquals("选择「示例电视」", TvText.fillTv(TvText.TV_WAIT_STEP2, "示例电视"));
     }
 
     /** A14 原因表全部走文案表。 */

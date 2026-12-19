@@ -95,6 +95,11 @@ public class TvTokensTest {
         assertEquals(760, TvTokens.Space.MENU_W);
         assertEquals(332, TvTokens.Space.TITLE_BOTTOM);
         assertEquals(224, TvTokens.Space.FOOT_H);
+        // C11b：「其他地址」接在端口右边。端口文字实测 430 px、按键图例实测 650 px（酷开 1920 × 1080 截图），
+        // 「其他地址：255.255.255.255 等」约 380 px；最大宽放满时离按键图例仍有 ≥ 100 px
+        assertTrue("其他地址不挤到按键图例", TvTokens.Space.SAFE_X + 430 + TvTokens.Space.IP_MORE_GAP
+                + TvTokens.Space.IP_MORE_MAX_W <= TvTokens.STAGE_W - TvTokens.Space.SAFE_X - 650 - 100);
+        assertTrue("最长一条放得下", TvTokens.Space.IP_MORE_MAX_W >= 400);
         assertEquals("安全区内", TvTokens.STAGE_W - 2 * TvTokens.Space.SAFE_X, TvTokens.Space.TV_NAME_MAX_W);
         assertEquals("检视 TV-m4：详细档三列等宽", (1728 - 72 - 2 * TvTokens.Space.STATS_COL_GAP) / 3,
                 TvTokens.Space.STATS_DEV_LABEL_W + TvTokens.Space.STATS_LABEL_GAP + TvTokens.Space.STATS_DEV_VALUE_W);

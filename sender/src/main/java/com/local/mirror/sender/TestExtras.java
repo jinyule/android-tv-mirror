@@ -79,8 +79,8 @@ final class TestExtras {
     }
 
     static final String EXTRA_VD_STATE = "vd_state";
-    static final Target TV = Target.of("客厅电视", "192.0.2.40", 27183);
-    static final Target TV2 = Target.of("卧室电视", "192.0.2.41", 27183);
+    static final Target TV = Target.of("示例电视", "192.0.2.40", 27183);
+    static final Target TV2 = Target.of("备用电视", "192.0.2.41", 27183);
     static final VdUi.App APP = new VdUi.App("tv.danmaku.bili", "哔哩哔哩");
     private static final VdUi.App IQIYI = new VdUi.App("com.qiyi.video", "爱奇艺");
     private static final VdUi.App TENCENT = new VdUi.App("com.tencent.qqlive", "腾讯视频");

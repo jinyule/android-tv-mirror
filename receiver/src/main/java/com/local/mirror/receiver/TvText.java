@@ -40,7 +40,8 @@ final class TvText {
     static final String TV_WAIT_STEP2 = "选择「{tv}」";
     static final String TV_WAIT_STEP2_SUB = "搜不到就输入下面的 IP";
     static final String TV_WAIT_STEP3 = "点「开始投屏」";
-    static final String TV_WAIT_STEP3_SUB = "在手机上允许录屏";
+    /** 和投屏方式无关：整屏会弹录屏授权，单独投一个 App 不弹（dev-verify-5-user T01）。 */
+    static final String TV_WAIT_STEP3_SUB = "按手机上的提示确认";
     static final String TV_WAIT_FIRST_SCREENSAVER = "按遥控器没反应时，先按一下 [返回] 关掉屏保";
     /** %1$s = {@code tv_reason_*}；%2$s = 今天 21:30 / 昨天 / 12 月 16 日。名字为空、时间不可信时由 {@link #waitLast} 省掉对应段。 */
     static final String TV_WAIT_LAST = "上次：{phone} · %1$s · %2$s";
@@ -92,8 +93,12 @@ final class TvText {
             {K_DOWN, TV_MENU_HINT, null},
             {K_BACK, TV_MENU_BACK, TV_MENU_BACK_SUB},
             {K_HOME, TV_MENU_HOME, TV_MENU_HOME_SUB}};
-    /** EXTRA：电视有不止一个 IPv4 地址时，其余地址写在端口下面一行（规格只画了一个地址）。 */
+    /**
+     * 电视有不止一个 IPv4 地址时，写在端口那一行的右边（IMPL-SPEC §4.2；dev-verify-5-user C11b：
+     * 另起一行会被 224 高的底栏裁掉）。只列第二个地址，三个及以上用 {@link #TV_IP_MORE_ETC}。
+     */
     static final String TV_IP_MORE = "其他地址：%1$s";
+    static final String TV_IP_MORE_ETC = "其他地址：%1$s 等";
 
     // ---------------- §6.11 播放页 ----------------
     static final String TV_RECV_EB = "正在接收画面";

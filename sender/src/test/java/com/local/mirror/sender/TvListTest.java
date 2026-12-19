@@ -30,12 +30,12 @@ public class TvListTest {
         // 历史里用的是中转端口，搜到的是老电视（没有 tvId）的 27183：按 host 视为同一台，只出现一次。
         // 检视 m1 定论：带 tvId 的应答端口跟随应答（见 tvIdReplyPortReplacesLegacyPort）；老电视没有身份，沿用历史端口
         List<TvList.Item> l = TvList.merge(
-                hist(new DeviceHistory.Entry("客厅", "192.168.1.96", 5555)),
-                found(new DeviceDiscovery.Found("镜投-客厅电视", "192.168.1.96", 27183, null)));
+                hist(new DeviceHistory.Entry("示例电视", "10.0.0.96", 5555)),
+                found(new DeviceDiscovery.Found("镜投-示例电视", "10.0.0.96", 27183, null)));
         assertEquals(1, l.size());
         assertTrue(l.get(0).found);
         assertTrue(l.get(0).inHistory);
-        assertEquals("名字用应答里的（去前缀）", "客厅电视", l.get(0).target.name);
+        assertEquals("名字用应答里的（去前缀）", "示例电视", l.get(0).target.name);
         assertEquals("老电视沿用历史端口", 5555, l.get(0).target.port);
     }
 
@@ -43,11 +43,11 @@ public class TvListTest {
     public void historyNotFoundAndNewFound() {
         List<TvList.Item> l = TvList.merge(
                 hist(new DeviceHistory.Entry("卧室", "192.168.1.12", 27183)),
-                found(new DeviceDiscovery.Found("客厅", "192.168.1.11", 27183, null)));
+                found(new DeviceDiscovery.Found("示例电视", "192.168.1.11", 27183, null)));
         assertEquals(2, l.size());
         assertEquals("卧室", l.get(0).target.name);
         assertFalse(l.get(0).found);
-        assertEquals("客厅", l.get(1).target.name);
+        assertEquals("示例电视", l.get(1).target.name);
         assertFalse(l.get(1).inHistory);
     }
 
@@ -55,10 +55,10 @@ public class TvListTest {
     public void mergeByTvIdFollowsNewAddress() {
         // 电视换了 IP：同 tvId，地址跟着应答
         List<TvList.Item> l = TvList.merge(
-                hist(new DeviceHistory.Entry("客厅", "192.168.1.11", 27183, ID_A)),
-                found(new DeviceDiscovery.Found("客厅", "192.168.1.96", 27183, ID_A)));
+                hist(new DeviceHistory.Entry("示例电视", "192.168.1.11", 27183, ID_A)),
+                found(new DeviceDiscovery.Found("示例电视", "10.0.0.96", 27183, ID_A)));
         assertEquals(1, l.size());
-        assertEquals("192.168.1.96", l.get(0).target.host);
+        assertEquals("10.0.0.96", l.get(0).target.host);
         assertTrue(l.get(0).found);
     }
 
@@ -162,8 +162,8 @@ public class TvListTest {
     @Test
     public void tvIdReplyPortReplacesLegacyPort() {
         List<TvList.Item> l = TvList.merge(
-                hist(new DeviceHistory.Entry("客厅", "192.168.1.96", 5555)),
-                found(new DeviceDiscovery.Found("镜投-客厅电视", "192.168.1.96", 27183, ID_A)));
+                hist(new DeviceHistory.Entry("示例电视", "10.0.0.96", 5555)),
+                found(new DeviceDiscovery.Found("镜投-示例电视", "10.0.0.96", 27183, ID_A)));
         assertEquals(1, l.size());
         assertTrue(l.get(0).found);
         assertEquals(27183, l.get(0).target.port);

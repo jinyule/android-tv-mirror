@@ -33,7 +33,7 @@ final class BreakScan {
     private static final int[] WIDTHS_DP = {140, 180, 220, 264, 296, 312, 328};
     private static final List<String> LINES = Arrays.asList("P_SCREEN_BUSY_TITLE", "P_HINT_REFUSED",
             "VD_APP_ROW_SUB_AUDIO_PHONE");
-    private static final String LONG_NAME = "客厅里那台很大的创维电视机";
+    private static final String LONG_NAME = "示例电视里那台很大的创维电视机";
     private static final Pattern SPEC = Pattern.compile("%(?:(\\d+)\\$)?[-#+ 0,(]*\\d*(?:\\.\\d+)?([a-zA-Z%])");
 
     private BreakScan() {

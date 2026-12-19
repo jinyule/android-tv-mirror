@@ -4,7 +4,9 @@ import static org.junit.Assert.*;
 
 import com.local.mirror.receiver.PlayerKeys.Key;
 import com.local.mirror.receiver.WaitingPage.Action;
+import java.util.Arrays;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.TimeZone;
 import org.junit.Test;
 
@@ -85,10 +87,10 @@ public class WaitingPageTest {
     /** A33：电视名不加「镜投-」前缀；取不到时用厂商 + 型号。 */
     @Test
     public void tvNameHasNoPrefix() {
-        assertEquals("客厅电视", DeviceInfo.displayName(" 客厅电视 ", "Coocaa 8H84"));
+        assertEquals("示例电视", DeviceInfo.displayName(" 示例电视 ", "Coocaa 8H84"));
         assertEquals("Coocaa 8H84", DeviceInfo.displayName(null, "Coocaa 8H84"));
         assertEquals("Coocaa 8H84", DeviceInfo.displayName("  ", "Coocaa 8H84"));
-        assertFalse(DeviceInfo.displayName("客厅电视", "x").startsWith("镜投-"));
+        assertFalse(DeviceInfo.displayName("示例电视", "x").startsWith("镜投-"));
     }
 
     /** A16：说明面板不列信息键，菜单写作齿轮。 */
@@ -99,5 +101,22 @@ public class WaitingPageTest {
         assertFalse(t.toString().contains("信息"));
         assertTrue("菜单键帽画成齿轮", t.toString().contains(TvText.K_MENU));
         assertEquals(6, TvText.TV_MENU_ROWS.length);
+    }
+
+    /**
+     * dev-verify-5-user C11b：有线 + Wi-Fi 同时在线时，「其他地址」接在端口那一行右边，
+     * 不再另起一行（另起一行会被 224 高的底栏裁掉）。只列第二个地址，三个及以上加「等」。
+     */
+    @Test
+    public void moreIpsOnPortLine() {
+        assertNull("没有地址", WaitingPage.moreIpsText(null));
+        assertNull("没有地址", WaitingPage.moreIpsText(Collections.<String>emptyList()));
+        assertNull("单个地址不显示", WaitingPage.moreIpsText(Collections.singletonList("10.0.0.96")));
+        assertEquals("双地址", "其他地址：192.168.1.11",
+                WaitingPage.moreIpsText(Arrays.asList("10.0.0.96", "192.168.1.11")));
+        assertEquals("三个地址只列第二个，加「等」", "其他地址：192.168.1.11 等",
+                WaitingPage.moreIpsText(Arrays.asList("10.0.0.96", "192.168.1.11", "192.168.49.1")));
+        assertEquals("最长的 IPv4 也只占一个地址的位置", "其他地址：255.255.255.255 等",
+                WaitingPage.moreIpsText(Arrays.asList("10.0.0.2", "255.255.255.255", "1.1.1.1", "2.2.2.2")));
     }
 }

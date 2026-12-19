@@ -85,7 +85,7 @@ public class AddressParserTest {
         assertTrue(err(":27183").contains("冒号前面"));
         assertTrue(err("192.168. 1.11").contains("空格"));
         // IMPL-SPEC p_addr_err_chars：中文、斜杠等不认识的字符
-        assertEquals(Copy.P_ADDR_ERR_CHARS, err("客厅电视"));
+        assertEquals(Copy.P_ADDR_ERR_CHARS, err("示例电视"));
         assertEquals(Copy.P_ADDR_ERR_CHARS, err("http//192.168.1.11"));
         assertEquals(Copy.P_ADDR_ERR_EMPTY, err(""));
     }
@@ -94,19 +94,19 @@ public class AddressParserTest {
     @Test
     public void leadingZerosAreCanonicalized() {
         AddressParser.Result r = ok("192.168.001.096");
-        assertEquals("192.168.1.96", r.host);
-        assertEquals("192.168.1.96", r.normalized);
+        assertEquals("10.0.0.96", r.host);
+        assertEquals("10.0.0.96", r.normalized);
         r = ok("010.000.000.001:27183");
         assertEquals("10.0.0.1", r.host);
         assertEquals("10.0.0.1:27183", r.normalized);
-        assertEquals("192.168.1.96", ok("192.168.1.96").normalized);
+        assertEquals("10.0.0.96", ok("10.0.0.96").normalized);
         assertTrue(err("192.168.001.256").contains("255"));
     }
 
     /** 检视 m5：发现时只有规范写法的 IPv4 字面量直接单播，其他当主机名异步解析。 */
     @Test
     public void ipv4Literal() {
-        assertTrue(AddressParser.isIpv4Literal("192.168.1.96"));
+        assertTrue(AddressParser.isIpv4Literal("10.0.0.96"));
         assertFalse(AddressParser.isIpv4Literal("192.168.001.096"));
         assertFalse(AddressParser.isIpv4Literal("tv.local"));
         assertFalse(AddressParser.isIpv4Literal("192.168.1"));

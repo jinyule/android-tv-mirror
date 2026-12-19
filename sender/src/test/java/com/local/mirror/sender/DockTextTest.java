@@ -30,10 +30,10 @@ import org.robolectric.annotation.GraphicsMode;
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class DockTextTest {
     private static final String[] LONG_NAMES = {
-        "Living Room TV 4K Ultra",
+        "Example TV TV 4K Ultra",
         "我家二楼主卧室里那台特别大的智能电视机",
-        "客厅 Living Room 智能电视 4K Ultra HD",
-        "Bedroom 主卧电视👩‍💻 Android TV Box",
+        "示例电视 Example TV 智能电视 4K Ultra HD",
+        "Bedroom 备用电视👩‍💻 Android TV Box",
     };
 
     @Test public void longNamesKeepWholeEllipsis() {
@@ -52,8 +52,8 @@ public class DockTextTest {
     }
 
     @Test public void shortNameAndNoNameAreWhole() {
-        TextView named = render(RuntimeEnvironment.getApplication(), Copy.P_CTA_START, "客厅电视👩‍💻", "play");
-        assertEquals("  开始投屏 · 客厅电视👩‍💻", named.getLayout().getText().toString().replace("\u2060", ""));
+        TextView named = render(RuntimeEnvironment.getApplication(), Copy.P_CTA_START, "示例电视👩‍💻", "play");
+        assertEquals("  开始投屏 · 示例电视👩‍💻", named.getLayout().getText().toString().replace("\u2060", ""));
         assertFits(named, "短名字");
         TextView stop = render(RuntimeEnvironment.getApplication(), Copy.P_CTA_STOP, null, "stop");
         assertEquals("  停止投屏", stop.getLayout().getText().toString());

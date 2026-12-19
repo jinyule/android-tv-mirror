@@ -77,10 +77,10 @@ public class ProtocolTest {
 
     @Test
     public void keyValuesRoundTripAndTolerance() {
-        KeyValues kv = new KeyValues().put("name", "客厅 电视=1").put("width", 1920).put("ratio", 1.5)
+        KeyValues kv = new KeyValues().put("name", "示例电视 电视=1").put("width", 1920).put("ratio", 1.5)
                 .put("note", "a\nb");
         KeyValues back = KeyValues.decode(kv.encode());
-        assertEquals("客厅 电视=1", back.get("name", null));
+        assertEquals("示例电视 电视=1", back.get("name", null));
         assertEquals(1920, back.getInt("width", -1));
         assertEquals(1.5, back.getDouble("ratio", 0), 1e-9);
         assertEquals("a b", back.get("note", null));
@@ -174,11 +174,11 @@ public class ProtocolTest {
     public void discoveryRoundTrip() {
         byte[] req = Discovery.buildRequest();
         assertTrue(Discovery.isRequest(req, 0, req.length));
-        byte[] resp = Discovery.buildResponse("客厅电视", 27183);
+        byte[] resp = Discovery.buildResponse("示例电视", 27183);
         assertFalse(Discovery.isRequest(resp, 0, resp.length));
         KeyValues kv = Discovery.parseResponse(resp, 0, resp.length);
         assertNotNull(kv);
-        assertEquals("客厅电视", kv.get("name", null));
+        assertEquals("示例电视", kv.get("name", null));
         assertEquals(27183, kv.getInt("port", 0));
         assertEquals(1, kv.getInt("proto", 0));
         assertNull(Discovery.parseResponse(req, 0, req.length));
@@ -368,28 +368,28 @@ public class ProtocolTest {
     @Test
     public void discoveryResponseWithTvId() {
         String id = "3f2504e0-4f89-11d3-9a0c-0305e82c3301";
-        byte[] resp = Discovery.buildResponse("客厅电视", 27183, id);
+        byte[] resp = Discovery.buildResponse("示例电视", 27183, id);
         KeyValues kv = Discovery.parseResponse(resp, 0, resp.length);
         assertNotNull(kv);
-        assertEquals("客厅电视", kv.get("name", null));
+        assertEquals("示例电视", kv.get("name", null));
         assertEquals(27183, kv.getInt("port", 0));
         assertEquals(id, ProtocolFields.tvId(kv));
 
         // 不带 / 非法 tvId 时不写这一行，老格式不变
-        byte[] noId = Discovery.buildResponse("客厅电视", 27183, null);
-        assertArrayEquals(Discovery.buildResponse("客厅电视", 27183), noId);
-        assertFalse(new String(Discovery.buildResponse("客厅电视", 27183, "a b"), Protocol.UTF8).contains("tvId"));
+        byte[] noId = Discovery.buildResponse("示例电视", 27183, null);
+        assertArrayEquals(Discovery.buildResponse("示例电视", 27183), noId);
+        assertFalse(new String(Discovery.buildResponse("示例电视", 27183, "a b"), Protocol.UTF8).contains("tvId"));
         assertNull(ProtocolFields.tvId(Discovery.parseResponse(noId, 0, noId.length)));
     }
 
     @Test
     public void discoveryNameIsNotPrefixedAndLegacyResponseParses() {
         // common 不加也不去「镜投-」前缀，名字原样由调用方决定（A33）
-        byte[] resp = Discovery.buildResponse("客厅电视", 27183, null);
-        assertTrue(new String(resp, Protocol.UTF8).contains("\nname=客厅电视\n"));
-        byte[] legacy = "MIRROR_HERE\nproto=1\nname=镜投-客厅\nport=27183\n".getBytes(Protocol.UTF8);
+        byte[] resp = Discovery.buildResponse("示例电视", 27183, null);
+        assertTrue(new String(resp, Protocol.UTF8).contains("\nname=示例电视\n"));
+        byte[] legacy = "MIRROR_HERE\nproto=1\nname=镜投-示例电视\nport=27183\n".getBytes(Protocol.UTF8);
         KeyValues kv = Discovery.parseResponse(legacy, 0, legacy.length);
-        assertEquals("镜投-客厅", kv.get("name", null));
+        assertEquals("镜投-示例电视", kv.get("name", null));
         assertNull(ProtocolFields.tvId(kv));
         // 未来的未知 key 被忽略
         byte[] future = "MIRROR_HERE\nproto=1\nname=x\nport=27183\ntvId=abc\nfoo=bar\n".getBytes(Protocol.UTF8);
@@ -426,7 +426,7 @@ public class ProtocolTest {
     @Test
     public void newAckWithAllFieldsStillReadableByOldLogic() throws Exception {
         // 新电视的 denied 应答：老手机只认 accepted / reason，其余 key 忽略
-        KeyValues ack = new KeyValues().put("proto", Protocol.VERSION).put("name", "客厅电视")
+        KeyValues ack = new KeyValues().put("proto", Protocol.VERSION).put("name", "示例电视")
                 .put("accepted", 0).put("reason", Protocol.REASON_DENIED);
         ProtocolFields.putPipeline(ack, Protocol.PIPELINE_VO);
         ProtocolFields.putDeny(ack, Protocol.DENY_SCOPE_IDLE, 0);

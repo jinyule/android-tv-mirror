@@ -81,7 +81,7 @@ final class WaitingView {
     private final TextView tech;
     private final TextView ipLabel;
     private final TextView ip;
-    private final TextView port;
+    private final LinearLayout portRow;
     private final TextView noIp;
     private final TextView noIpSub;
     private final TextView moreIps;
@@ -197,15 +197,19 @@ final class WaitingView {
         noIp = TvViews.text(c, Size.NO_IP, Fonts.BOLD, Colors.RED);
         noIp.setText(TvText.TV_IP_NONE);
         ipb.addView(noIp, TvViews.margins(0, 12, 0, 0));
-        port = TvViews.text(c, Size.LABEL, Fonts.REGULAR, Colors.TEXT2);
+        // 端口一行；有多个地址时「其他地址」接在同一行右边，不另起一行（底栏只有 224 高，C11b）
+        portRow = TvViews.row(c);
+        TextView port = TvViews.text(c, Size.LABEL, Fonts.REGULAR, Colors.TEXT2);
         port.setText(TvText.TV_PORT);
-        ipb.addView(port, TvViews.margins(0, 2, 0, 0));
+        portRow.addView(port, TvViews.lpWrap());
+        moreIps = TvViews.text(c, Size.LABEL, Fonts.REGULAR, Colors.TEXT2);
+        TvViews.tabular(moreIps);
+        moreIps.setMaxWidth(Space.IP_MORE_MAX_W);
+        portRow.addView(moreIps, TvViews.margins(Space.IP_MORE_GAP, 0, 0, 0));
+        ipb.addView(portRow, TvViews.margins(0, 2, 0, 0));
         noIpSub = TvViews.text(c, Size.LABEL, Fonts.REGULAR, Colors.TEXT2);
         noIpSub.setText(TvText.TV_IP_NONE_SUB);
         ipb.addView(noIpSub, TvViews.margins(0, 2, 0, 0));
-        moreIps = TvViews.text(c, Size.LABEL, Fonts.REGULAR, Colors.TEXT2);
-        TvViews.tabular(moreIps);
-        ipb.addView(moreIps, TvViews.margins(0, 2, 0, 0));
         foot.addView(ipb, new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM | Gravity.START));
 
         LinearLayout keys = TvViews.column(c);
@@ -472,7 +476,7 @@ final class WaitingView {
         boolean hasIp = st.ips != null && !st.ips.isEmpty();
         TvViews.setText(ipLabel, hasIp ? TvText.TV_IP_LABEL : TvText.TV_IP_LABEL_NONET);
         ip.setVisibility(hasIp ? View.VISIBLE : View.GONE);
-        port.setVisibility(hasIp ? View.VISIBLE : View.GONE);
+        portRow.setVisibility(hasIp ? View.VISIBLE : View.GONE);
         noIp.setVisibility(hasIp || !noNet ? View.GONE : View.VISIBLE);
         noIpSub.setVisibility(noIp.getVisibility());
         if (hasIp) {
@@ -483,13 +487,9 @@ final class WaitingView {
                 if (dot > 0) sp.setSpan(new ForegroundColorSpan(Colors.BODY), 0, dot + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 ip.setText(sp);
             }
-            moreIps.setVisibility(st.ips.size() > 1 ? View.VISIBLE : View.GONE);
-            if (st.ips.size() > 1) {
-                TvViews.setText(moreIps, TvText.format(TvText.TV_IP_MORE,
-                        android.text.TextUtils.join("  ", st.ips.subList(1, st.ips.size()))));
-            }
-        } else {
-            moreIps.setVisibility(View.GONE);
+            String more = WaitingPage.moreIpsText(st.ips);
+            moreIps.setVisibility(more != null ? View.VISIBLE : View.GONE);
+            if (more != null) TvViews.setText(moreIps, more);
         }
         // 检视 TV-M4：监听失败时确认 = 重试，底栏改说「按 菜单 看全部」
         TvViews.setKeyLine(keysHead, failed ? TvText.TV_KEYS_HEAD_MENU : TvText.TV_KEYS_HEAD, Size.KEYS,

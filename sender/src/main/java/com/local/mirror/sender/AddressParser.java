@@ -77,7 +77,7 @@ final class AddressParser {
         if (isNumericHost(host)) {
             String err = checkIpv4(host);
             if (err != null) return Result.error(err, text);
-            // 检视 m9：去掉每段的前导零（192.168.001.096 → 192.168.1.96）。带前导零的写法系统不认为是数字地址，
+            // 检视 m9：去掉每段的前导零（192.168.001.096 → 10.0.0.96）。带前导零的写法系统不认为是数字地址，
             // 会拿去查 DNS，结果是连不上
             String canon = canonicalIpv4(host);
             if (!canon.equals(host)) {
