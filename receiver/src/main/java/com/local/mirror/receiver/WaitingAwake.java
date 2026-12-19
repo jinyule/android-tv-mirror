@@ -12,13 +12,18 @@ import android.view.KeyEvent;
  *   <li>变暗后每 {@link TvTokens.Dim#DRIFT_MS} 换一个位置（{@link #driftStep}），由界面按 {@link #driftOffset} 平移；</li>
  *   <li>遥控器任意键或有手机连上来立刻恢复；按键唤醒时这次按键（按下、长按重复、抬起）整个吞掉，不再触发别的操作。</li>
  * </ul>
+ * 闲置满 {@link #HOLD_MS}（2 小时）放手：清掉常亮标志，让电视按自己的设置进屏保、待机（用户 12-19 拍板）；
+ * 之后任意键或手机连上来照样叫醒，并重新常亮。
  * 页面不可见时不亮屏、不变暗。播放页自己一直保持亮屏，不归这里管。
  */
 final class WaitingAwake {
     /** 闲置多久变暗：10 分钟。debug 包可以用 {@code setprop debug.mirror.dim_s 30} 临时缩短（见 MainActivity）。 */
-    static final long DIM_AFTER_MS = 10 * 60 * 1000L;
+    static final long DIM_AFTER_MS = TvTokens.Dim.DIM_AFTER_MS;
+    /** 闲置多久放手（清掉常亮）：2 小时。debug 包可以用 {@code setprop debug.mirror.hold_s 90} 临时缩短。 */
+    static final long HOLD_MS = TvTokens.Dim.HOLD_MS;
 
     private long dimAfterMs = DIM_AFTER_MS;
+    private long holdMs = HOLD_MS;
     private boolean visible;
     private boolean dimmed;
     private long idleSince;
@@ -33,6 +38,15 @@ final class WaitingAwake {
 
     long dimAfterMs() {
         return dimAfterMs;
+    }
+
+    /** 改放手时长（debug 开关用）；≤ 0 时恢复默认。 */
+    void setHoldMs(long ms) {
+        holdMs = ms > 0 ? ms : HOLD_MS;
+    }
+
+    long holdMs() {
+        return holdMs;
     }
 
     /** 等待页显示出来（onResume）：亮着，开始计时。 */
@@ -102,9 +116,17 @@ final class WaitingAwake {
         return KeyResult.PASS;
     }
 
-    /** 等待页可见时一直保持亮屏，让系统屏保不出现。 */
-    boolean keepOn() {
-        return visible;
+    /**
+     * 现在该不该常亮：等待页可见，而且离最后一次按键 / 手机连接还不到 2 小时（放手时长）。
+     * 网络、监听状态变化不算（变暗以后它们本来就不重新计时，所以也不会把放手撤回）。
+     */
+    boolean keepOn(long now) {
+        return visible && now - idleSince < holdMs;
+    }
+
+    /** 离放手还有多少毫秒；已经放手或页面不可见时为 0。 */
+    long msUntilRelease(long now) {
+        return keepOn(now) ? idleSince + holdMs - now : 0;
     }
 
     /** 现在是不是变暗了（到点就进入变暗状态，直到被叫醒）。 */

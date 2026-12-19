@@ -44,11 +44,11 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     });
     private String tvId;
 
-    /** 到点变暗、变暗后每分钟平移（不等 2 秒一次的刷新）。 */
+    /** 到点变暗、变暗后每分钟平移、满 2 小时放手（不等 2 秒一次的刷新）。 */
     private final Runnable dimCheck = new Runnable() {
         @Override
         public void run() {
-            applyDim();
+            applyAwake();
         }
     };
 
@@ -77,7 +77,8 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     protected void onResume() {
         super.onResume();
         resumed = true;
-        awake.setDimAfterMs(debugDimMs());
+        awake.setDimAfterMs(debugSeconds("debug.mirror.dim_s") * 1000L);
+        awake.setHoldMs(debugSeconds("debug.mirror.hold_s") * 1000L);
         awake.onVisible(SystemClock.elapsedRealtime());
         view.showDim(false, false);
         applyAwake();
@@ -106,18 +107,19 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     }
 
     /**
-     * debug 包的闲置时长开关：{@code adb shell setprop debug.mirror.dim_s 30} 后重新打开等待页，30 秒就变暗；
-     * 测完 {@code setprop debug.mirror.dim_s 0}（或重启电视）恢复 10 分钟。release 包不读，返回 0（用默认）。
+     * debug 包的时长开关（秒）：{@code adb shell setprop debug.mirror.dim_s 30} 后重新打开等待页，30 秒就变暗；
+     * {@code debug.mirror.hold_s 90}：90 秒就放手（清掉常亮）。测完设回 0（或重启电视）恢复 10 分钟 / 2 小时。
+     * release 包不读，返回 0（用默认）。
      */
-    private long debugDimMs() {
+    private long debugSeconds(String prop) {
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) return 0;
         java.io.BufferedReader r = null;
         try {
-            Process p = Runtime.getRuntime().exec(new String[] {"getprop", "debug.mirror.dim_s"});
+            Process p = Runtime.getRuntime().exec(new String[] {"getprop", prop});
             r = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream(), "UTF-8"));
             String line = r.readLine();
             long sec = line == null || line.trim().isEmpty() ? 0 : Long.parseLong(line.trim());
-            return sec > 0 ? sec * 1000L : 0;
+            return sec > 0 ? sec : 0;
         } catch (Exception e) {
             return 0;
         } finally {
@@ -131,11 +133,15 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         }
     }
 
-    /** 等待页可见时一直加 FLAG_KEEP_SCREEN_ON（API 1 就有），系统屏保就不会出现；不可见时清掉。 */
+    /**
+     * 等待页可见时加 FLAG_KEEP_SCREEN_ON（API 1 就有；4.4 和 5.0 上都算 SCREEN_BRIGHT 唤醒锁），系统屏保就不会出现；
+     * 闲置满 2 小时或不可见时清掉，让电视按自己的设置进屏保、待机。
+     */
     private void applyAwake() {
-        boolean on = awake.keepOn();
+        boolean on = awake.keepOn(SystemClock.elapsedRealtime());
         if (on != keepingOn) {
             keepingOn = on;
+            android.util.Log.i("MainActivity", on ? "等待页常亮" : "等待页不再常亮（" + (resumed ? "闲置满放手时长" : "不可见") + "）");
             if (on) {
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             } else {
@@ -156,9 +162,15 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
             qr.pause();
             view.setDrift(awake.driftStep(now), true);
             // 每分钟换一次位置：排到下一次换位置的时刻
-            handler.postDelayed(dimCheck, awake.msUntilNextDrift(now));
+            long next = awake.msUntilNextDrift(now);
+            long release = awake.msUntilRelease(now);
+            if (release > 0) next = Math.min(next, release);
+            handler.postDelayed(dimCheck, next);
         } else {
-            handler.postDelayed(dimCheck, Math.max(1, awake.msUntilDim(now)));
+            long next = awake.msUntilDim(now);
+            long release = awake.msUntilRelease(now);
+            if (release > 0) next = Math.min(next, release);
+            handler.postDelayed(dimCheck, Math.max(1, next));
         }
     }
 

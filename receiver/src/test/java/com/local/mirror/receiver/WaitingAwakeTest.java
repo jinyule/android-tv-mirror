@@ -23,14 +23,14 @@ public class WaitingAwakeTest {
     @Test
     public void keepsScreenOnWhileVisible() {
         WaitingAwake a = new WaitingAwake();
-        assertFalse(a.keepOn());
+        assertFalse(a.keepOn(0));
         a.onVisible(0);
-        assertTrue(a.keepOn());
-        // 闲置多久都一直亮着（系统屏保不出现），变暗也照样亮着
+        assertTrue(a.keepOn(0));
+        // 2 小时以内一直亮着（系统屏保不出现），变暗也照样亮着
         assertTrue(a.dimmed(10 * D));
-        assertTrue(a.keepOn());
+        assertTrue(a.keepOn(10 * D));
         a.onHidden();
-        assertFalse(a.keepOn());
+        assertFalse(a.keepOn(10 * D));
         assertFalse(a.dimmed(20 * D));
     }
 
@@ -179,5 +179,58 @@ public class WaitingAwakeTest {
         assertTrue(a.dimmed(30_000));
         a.setDimAfterMs(0);
         assertEquals(D, a.dimAfterMs());
+    }
+
+    private static final long H = WaitingAwake.HOLD_MS;
+
+    @Test
+    public void releasesKeepOnAfterTwoHours() {
+        assertEquals(2 * 60 * 60 * 1000L, H);
+        WaitingAwake a = new WaitingAwake();
+        a.onVisible(1000);
+        assertEquals(H, a.msUntilRelease(1000));
+        assertTrue(a.keepOn(1000 + H - 1));
+        assertFalse("满 2 小时清掉常亮", a.keepOn(1000 + H));
+        assertEquals(0, a.msUntilRelease(1000 + H));
+        // 放手后仍然是暗场；网络变化不会把常亮设回来
+        assertTrue(a.dimmed(1000 + H));
+        a.onActivity(1000 + H + 10);
+        assertFalse(a.keepOn(1000 + H + 10));
+    }
+
+    @Test
+    public void keyAfterReleaseWakesAndKeepsOnAgain() {
+        WaitingAwake a = new WaitingAwake();
+        a.onVisible(0);
+        assertFalse(a.keepOn(H + 5));
+        assertEquals(WaitingAwake.KeyResult.WOKE, a.onKey(DOWN, OK, H + 5));
+        assertTrue("叫醒后重新常亮", a.keepOn(H + 5));
+        assertFalse(a.dimmed(H + 5));
+        assertEquals(WaitingAwake.KeyResult.SWALLOW, a.onKey(UP, OK, H + 6));
+        // 重新计时：再过 2 小时才放手
+        assertTrue(a.keepOn(H + 6 + H - 1));
+        assertFalse(a.keepOn(H + 6 + H));
+    }
+
+    @Test
+    public void phoneAfterReleaseKeepsOnAgain() {
+        WaitingAwake a = new WaitingAwake();
+        a.onVisible(0);
+        assertFalse(a.keepOn(3 * H));
+        assertTrue(a.onPhone(3 * H));
+        assertTrue(a.keepOn(3 * H));
+    }
+
+    @Test
+    public void debugHoldOverride() {
+        WaitingAwake a = new WaitingAwake();
+        a.setDimAfterMs(30_000);
+        a.setHoldMs(90_000);
+        a.onVisible(0);
+        assertTrue(a.dimmed(30_000));
+        assertTrue(a.keepOn(89_999));
+        assertFalse(a.keepOn(90_000));
+        a.setHoldMs(0);
+        assertEquals(H, a.holdMs());
     }
 }

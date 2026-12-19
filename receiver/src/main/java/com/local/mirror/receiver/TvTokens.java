@@ -320,6 +320,13 @@ final class TvTokens {
     static final class Dim {
         private Dim() {}
 
+        /** 闲置多久变暗：10 分钟（debug 包 setprop debug.mirror.dim_s 可缩短）。 */
+        static final long DIM_AFTER_MS = 10 * 60 * 1000L;
+        /**
+         * 闲置多久放手：2 小时后清掉 FLAG_KEEP_SCREEN_ON，让电视按自己的设置进屏保、待机（用户 12-19 拍板；
+         * 待机前镜投会被电视管家关掉，用户已接受）。debug 包 setprop debug.mirror.hold_s 可缩短。
+         */
+        static final long HOLD_MS = 2 * 60 * 60 * 1000L;
         /** 暗场淡入时长。 */
         static final long FADE_IN_MS = 1000;
         /** 叫醒时暗场淡出时长（要快，按键后马上能看清）。 */
