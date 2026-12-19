@@ -118,6 +118,9 @@ final class VdPages {
     private Target prepTarget;
     /** 点开始时是「这一轮失败」：已经自动再试了一轮；这一轮也失败就进 V49 一步页。 */
     private boolean prepRetried, prepSawLaunching;
+    /** 集成检视 M2：点了开始最多等这么久，还没准备好就按当时的路线进页（没有对应页进 V49），不无限等。 */
+    static final long PREP_WAIT_MS = 120_000;
+    private final Runnable prepGiveUp = this::prepTimedOut;
     /** 上一次因为选路自动调过「准备」的路线（同一路线不反复调；路线变了才再调）。 */
     private Route autoPrepared;
     private static final VdBuiltinUi.Engine LEGACY = new VdBuiltinUi.Fake(new VdBuiltinUi.Builder().romBlocked(true).build());
@@ -185,6 +188,9 @@ final class VdPages {
         return activity.getPackageManager().getLaunchIntentForPackage(ShizukuClient.MANAGER_PACKAGE) != null;
     }
 
+    /** 引擎此刻真在准备镜投助手（集成检视 M2：「正在准备」的文案以它为准，不从路线推）。 */
+    boolean helperBusy() { return engine().state().helper.launching(); }
+
     /** 点了开始、等镜投助手准备好的那台电视（首页银幕卡副文用 vd_hr_connecting_prep）。 */
     Target preparingTarget() { return prepTarget; }
 
@@ -219,9 +225,11 @@ final class VdPages {
         Route r = route();
         VdSetupFlow.Flow byRoute = VdSetupFlow.flowFor(r);
         VdSetupFlow.Flow flow = repair ? VdSetupFlow.Flow.REPAIR : byRoute != null ? byRoute : VdSetupFlow.Flow.SETUP;
-        openBuiltin(flow, false, null);
+        // 集成检视 m10：从 V10 / V52 等内置页进 V55 再点过来时，保留「接着投屏」（从「开始投屏」进来的做完接着连电视）
+        boolean keep = page == Page.BUILTIN;
+        openBuiltin(flow, keep && fromOptions, keep ? next : null);
         if (repair && r != Route.REPAIR) {
-            builtin.repairAgain = true;
+            builtin.repairByUser();
             refreshBuiltin();
         }
     }
@@ -265,7 +273,10 @@ final class VdPages {
     void permissionResult(int requestCode, boolean granted) {
         if (requestCode != VdSetupPages.REQ_PAIR_NOTIF) return;
         // ENG-B 靠这个分出「被永久拒绝」（P5a：之后按钮改成打开通知设置）
-        if (test == null) com.local.mirror.sender.adb.AdbPairingNotifCheck.markAsked(activity);
+        if (test == null) {
+            com.local.mirror.sender.adb.AdbPairingNotifCheck.markAsked(activity);
+            engine().refreshNotif();
+        }
         builtin.permissionResult(granted);
     }
 
@@ -307,6 +318,20 @@ final class VdPages {
         if (r == autoPrepared) return;
         autoPrepared = r;
         engine().prepare(why);
+    }
+
+    /** 上一轮因为不在 Wi‑Fi / 无线调试关着失败，现在条件有了：自动再准备一次（每次失败只一次；集成检视 M5）。 */
+    private boolean causeRetried;
+
+    private void retryWhenCauseGone() {
+        VdBuiltinUi.State s = engine().state();
+        if (!s.helper.failed()) {
+            causeRetried = false;
+            return;
+        }
+        if (causeRetried || !VdSetupFlow.prepareCauseGone(s, sys())) return;
+        causeRetried = true;
+        engine().prepare(VdBuiltinActions.Trigger.ENVIRONMENT_CHANGED);
     }
 
     int sdk() {
@@ -408,9 +433,9 @@ final class VdPages {
         shizuku.addListener(listener);
         engine().addListener(engineListener);
         autoPrepared = null;
-        if (test == null && !(real instanceof VdBuiltinUi.Fake) && sdk() >= 31 && VdBuiltinUi.enabled()) {
-            // 通知能不能用：带 Activity 读一次并回报引擎（P5a 永久拒绝要 Activity 才分得出）
-            com.local.mirror.sender.adb.AdbPairingEnv.refreshNotif(activity);
+        if (test == null && sdk() >= 31 && VdBuiltinUi.enabled()) {
+            // 通知能不能用：带 Activity 读一次、回报引擎并缓存（P5a 永久拒绝要 Activity 才分得出；m9 不在每次重画时读）
+            engine().refreshNotif();
         }
         if (test == null && single()) autoPrepare(route(), VdBuiltinActions.Trigger.FOREGROUND);
         // 回到配对那一步：10 分钟滑动窗口重新计时（§12.10.6 P4）
@@ -449,6 +474,7 @@ final class VdPages {
             out.putBoolean("vdRepairAgain", builtin.repairAgain);
             // 检视 M3「相关」：和 repairAgain 一起存，配对期间被回收后恢复，配好了也能清掉 repairAgain
             out.putBoolean("vdRepairSeen", builtin.repairSessionSeen);
+            out.putBoolean("vdRepairVoluntary", builtin.repairVoluntary);
         }
         if (prepTarget != null) {
             out.putString("vdPrepHost", prepTarget.host);
@@ -480,6 +506,8 @@ final class VdPages {
         if (prep != null) {
             prepTarget = Target.of(state.getString("vdPrepName"), prep, state.getInt("vdPrepPort"));
             prepRetried = state.getBoolean("vdPrepRetried");
+            main.removeCallbacks(prepGiveUp);
+            main.postDelayed(prepGiveUp, PREP_WAIT_MS);
         }
         if (page == Page.BUILTIN) {
             String flow = state.getString("vdFlow");
@@ -491,6 +519,7 @@ final class VdPages {
             builtin.wdAck = state.getBoolean("vdWdAck");
             builtin.repairAgain = state.getBoolean("vdRepairAgain");
             builtin.repairSessionSeen = state.getBoolean("vdRepairSeen");
+            builtin.repairVoluntary = state.getBoolean("vdRepairVoluntary");
             builtin.render(builtinModel());
             return;
         }
@@ -645,6 +674,8 @@ final class VdPages {
             prepRetried = r == Route.LAUNCH_FAILED;
             prepSawLaunching = r == Route.PREPARING;
             prepTarget = target;
+            main.removeCallbacks(prepGiveUp);
+            if (test == null) main.postDelayed(prepGiveUp, PREP_WAIT_MS);
             if (test == null) {
                 if (r == Route.PREPARING) {
                     // 已经在准备，等结果
@@ -665,7 +696,13 @@ final class VdPages {
         if (prepTarget == null || page != Page.NONE || test != null) return;
         Target target = prepTarget;
         if (r.preparing()) {
-            if (r == Route.PREPARING) prepSawLaunching = true;
+            if (r == Route.PREPARING) {
+                prepSawLaunching = true;
+                return;
+            }
+            // 集成检视 M2：这一轮已经开始过、引擎又空闲了，路线却还是「可以启动」（没报失败）：不再等，进 V49
+            if (!prepSawLaunching) return;
+            giveUpPreparing(target, VdSetupFlow.Flow.FAILED);
             return;
         }
         if (r.ready()) {
@@ -681,6 +718,26 @@ final class VdPages {
         prepRetried = false;
         VdSetupFlow.Flow flow = VdSetupFlow.flowFor(r);
         if (flow != null) openBuiltin(flow, false, target);
+    }
+
+    private void prepTimedOut() {
+        if (prepTarget == null || page != Page.NONE || test != null) return;
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        Route r = route();
+        if (r.ready()) {
+            followPreparing(r);
+            return;
+        }
+        VdSetupFlow.Flow flow = VdSetupFlow.flowFor(r);
+        giveUpPreparing(prepTarget, flow != null ? flow : VdSetupFlow.Flow.FAILED);
+    }
+
+    private void giveUpPreparing(Target target, VdSetupFlow.Flow flow) {
+        prepTarget = null;
+        prepRetried = false;
+        main.removeCallbacks(prepGiveUp);
+        openBuiltin(flow, false, target);
+        activity.refreshStatus();
     }
 
     void reactivate() {
@@ -754,7 +811,7 @@ final class VdPages {
         VdUi.App app = selected();
         ShizukuClient.Snapshot s = snapshot();
         return java.util.Arrays.asList(single(), sdk(), s.status, s.phase == ShizukuStartWatch.Phase.CONFIRMING,
-                wasReady(), app == null ? null : app.pkg, route());
+                wasReady(), app == null ? null : app.pkg, route(), helperBusy());
     }
 
     View options(Runnable refresh, Runnable done) {
@@ -790,8 +847,9 @@ final class VdPages {
 
     /** 12+ 内置路径上的单独投选项（§12.10.2：状态行按路线换；没有无线调试时置灰）。 */
     private View builtinOption(Route r, boolean selected, VdUi.App app, Runnable click) {
-        return option(true, selected, VdSetupFlow.optionState(r, app), r.ready(), click, !r.disabled(),
-                VdSetupFlow.optionDesc(sdk()), VdSetupFlow.optionIcon(r), r.preparing() ? ui.c.text2 : ui.c.amberText);
+        boolean busy = helperBusy();
+        return option(true, selected, VdSetupFlow.optionState(r, app, busy), r.ready(), click, !r.disabled(),
+                VdSetupFlow.optionDesc(sdk()), VdSetupFlow.optionIcon(r, busy), r.preparing() ? ui.c.text2 : ui.c.amberText);
     }
 
     private View option(boolean app, boolean selected, String state, boolean done, Runnable click) {
@@ -944,6 +1002,7 @@ final class VdPages {
         Route r = VdUi.supported(sdk()) ? route() : Route.UNSUPPORTED;
         if (test == null && (single() || page == Page.BUILTIN || prepTarget != null)) {
             autoPrepare(r, VdBuiltinActions.Trigger.ENVIRONMENT_CHANGED);
+            retryWhenCauseGone();
         }
         followPreparing(r);
         if (page == Page.BUILTIN) {

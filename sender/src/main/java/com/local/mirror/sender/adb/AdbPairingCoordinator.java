@@ -175,7 +175,7 @@ public final class AdbPairingCoordinator {
     public static AdbPairingCoordinator get(Context context) {
         AdbPairingCoordinator c = instance;
         if (c != null) return c;
-        // 先让引擎入口起来：它第一次起来时会反射调 install → 回到这里（那时它已有实例，不会再绕回来）。
+        // 先让引擎入口起来：它第一次起来时会调 install → 回到这里（那时它已有实例，不会再绕回来）。
         // 必须在拿本类的锁之前：构造里要回报引擎，反过来拿锁会和引擎入口互相等（也会建出两份协调者）
         VdBuiltin.get(context);
         c = instance;

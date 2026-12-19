@@ -66,6 +66,22 @@ final class VdBuiltinUi {
         boolean failed() { return this == FAILED || this == FAILED_STOPPED; }
     }
 
+    /**
+     * 助手准备失败的原因（引擎 {@code failCause} 归成界面要分的几种；集成检视 M2、M5）。
+     * 不在 Wi‑Fi、无线调试关着这两种引擎不自动重试，界面要让用户做对应那一步，不能当「试了 5 次都没准备好」。
+     */
+    enum Cause {
+        NONE,
+        /** 不在 Wi‑Fi（P6）。 */
+        NO_WIFI,
+        /** 无线调试读到关着，或自动打开没开成（P10）。 */
+        WIRELESS_OFF,
+        /** 连不上本机无线调试（无线调试读不到时据此当作关着）。 */
+        CONNECT_FAILED,
+        /** 其他（起不来、起来又停了……）。 */
+        OTHER
+    }
+
     /** 通知能不能用（#26，§12.10.6 P5）。 */
     enum Notif {
         OK,
@@ -95,6 +111,8 @@ final class VdBuiltinUi {
         final boolean autoRefused;
         /** 授权超时已经是 0（不管是谁改的）：V10 的「不让配对过期」卡不显示。 */
         final boolean expireOff;
+        /** 上一次准备失败的原因（没失败为 NONE）。 */
+        final Cause cause;
         /** 上一次连本机无线调试连不上（无线调试读不到时据此当作关着，落到 V50）。 */
         final boolean connectFailed;
         /** 热点开着；null = 读不到（#27）。 */
@@ -118,7 +136,8 @@ final class VdBuiltinUi {
             autoOn = b.autoOn;
             autoRefused = b.autoRefused;
             expireOff = b.expireOff;
-            connectFailed = b.connectFailed;
+            cause = b.cause;
+            connectFailed = b.cause == Cause.CONNECT_FAILED;
             hotspot = b.hotspot;
             askPort = b.askPort;
             noWd = b.noWd;
@@ -138,7 +157,7 @@ final class VdBuiltinUi {
             b.autoOn = autoOn;
             b.autoRefused = autoRefused;
             b.expireOff = expireOff;
-            b.connectFailed = connectFailed;
+            b.cause = cause;
             b.hotspot = hotspot;
             b.askPort = askPort;
             b.noWd = noWd;
@@ -155,13 +174,13 @@ final class VdBuiltinUi {
             return paired == x.paired && keyBad == x.keyBad && revoked == x.revoked && pair == x.pair
                     && helper == x.helper && attempt == x.attempt && notif == x.notif && notAllowed == x.notAllowed
                     && autoOn == x.autoOn && autoRefused == x.autoRefused && expireOff == x.expireOff
-                    && connectFailed == x.connectFailed && Objects.equals(hotspot, x.hotspot) && askPort == x.askPort
+                    && cause == x.cause && Objects.equals(hotspot, x.hotspot) && askPort == x.askPort
                     && noWd == x.noWd && romBlocked == x.romBlocked;
         }
 
         @Override public int hashCode() {
             return Objects.hash(paired, keyBad, revoked, pair, helper, attempt, notif, notAllowed, autoOn,
-                    autoRefused, expireOff, connectFailed, hotspot, askPort, noWd, romBlocked);
+                    autoRefused, expireOff, cause, hotspot, askPort, noWd, romBlocked);
         }
     }
 
@@ -173,7 +192,8 @@ final class VdBuiltinUi {
         Notif notif = Notif.OK;
         boolean notAllowed;
         boolean autoOn = true;
-        boolean autoRefused, expireOff, connectFailed;
+        boolean autoRefused, expireOff;
+        Cause cause = Cause.NONE;
         Boolean hotspot;
         boolean askPort, noWd, romBlocked;
 
@@ -188,7 +208,8 @@ final class VdBuiltinUi {
         Builder autoOn(boolean v) { autoOn = v; return this; }
         Builder autoRefused(boolean v) { autoRefused = v; return this; }
         Builder expireOff(boolean v) { expireOff = v; return this; }
-        Builder connectFailed(boolean v) { connectFailed = v; return this; }
+        Builder cause(Cause v) { cause = v; return this; }
+        Builder connectFailed(boolean v) { cause = v ? Cause.CONNECT_FAILED : Cause.NONE; return this; }
         Builder hotspot(Boolean v) { hotspot = v; return this; }
         Builder askPort(boolean v) { askPort = v; return this; }
         Builder noWd(boolean v) { noWd = v; return this; }
@@ -239,6 +260,8 @@ final class VdBuiltinUi {
         void acknowledgePairing();
         /** 持久化的配对会话读回来以后在主线程上执行（冷启动时点通知回到镜投用；检视 M3）。 */
         void whenPairingRestored(Runnable r);
+        /** 重新实时读一次通知能不能用（回到前台、通知授权框回来时调）。 */
+        default void refreshNotif() {}
     }
 
     /**
@@ -263,22 +286,24 @@ final class VdBuiltinUi {
         }
 
         @Override public boolean available() { return enabled(); }
+        /** 实时读到的通知状态（ENG-B 的检查）；回到前台、授权框回来、会话报 P5 时各读一次（集成检视 m9、m11）。 */
+        private Notif notifNow;
+        private boolean notifErrorSeen;
+
         @Override public State state() {
             VdBuiltinSnapshot snap = actions.snapshot();
-            // 快照里还没有（ENG-B 在后台读完才回报）时，用 ENG-B 的检查直接读一次（只读不回报，免得回报又触发重画）
-            return from(snap, snap.notifUsable == VdBuiltinSnapshot.NotifUsable.UNKNOWN
-                    ? notif(com.local.mirror.sender.adb.AdbPairingNotifCheck.read(activity)) : null, locked(snap));
+            // 会话刚因为通知不能用（P5）停下：再实时读一次，用户已经给了权限就不显示提醒卡（m11）
+            boolean notifError = snap.pairSession == VdBuiltinSnapshot.PairSession.ERROR
+                    && (snap.pairError == VdBuiltinSnapshot.PairError.NOTIF_PERMISSION
+                    || snap.pairError == VdBuiltinSnapshot.PairError.NOTIF_OFF);
+            boolean first = notifError && !notifErrorSeen;
+            notifErrorSeen = notifError; // 先记下：回报引擎会同步触发监听、再进到这里
+            if (first) refreshNotif();
+            return from(snap, notifNow);
         }
 
-        private boolean locked(VdBuiltinSnapshot snap) {
-            if (snap.pairSession != VdBuiltinSnapshot.PairSession.ERROR
-                    || snap.pairError != VdBuiltinSnapshot.PairError.NO_WINDOW) return false;
-            try {
-                return "locked".equals(com.local.mirror.sender.adb.AdbPairingCoordinator.get(activity)
-                        .snapshot().pageReason());
-            } catch (RuntimeException e) {
-                return false;
-            }
+        @Override public void refreshNotif() {
+            notifNow = notif(com.local.mirror.sender.adb.AdbPairingEnv.refreshNotif(activity));
         }
 
         @Override public void addListener(Runnable l) {
@@ -328,31 +353,23 @@ final class VdBuiltinUi {
         }
     }
 
-    /** ENG-A 快照 → 界面状态。{@code ownNotif} 非 null 时盖过快照里的通知状态（ENG-B 还没回报时界面自己读的）。 */
-    static State from(VdBuiltinSnapshot snap, Notif ownNotif) { return from(snap, ownNotif, false); }
-
     /**
-     * @param locked ENG-B 的页面变体是 locked（ENG-A 加 PairError.SCREEN_LOCKED 之前，锁屏借 ERROR + NO_WINDOW 回报）
+     * ENG-A 快照 → 界面状态。{@code notifNow} 是界面实时读到的通知状态，非 null 时盖过快照里的。
+     * 集成检视 m11：会话以 P5 结束不再强制显示提醒卡（V46），只看实时读到的通知状态；第 3 步回到「还没开始」。
      */
-    static State from(VdBuiltinSnapshot snap, Notif ownNotif, boolean locked) {
-        Notif notif = ownNotif != null ? ownNotif : notif(snap.notifUsable);
-        // 开始配对时通知不能用，会话报 P5：页面按通知状态显示 V46，第 3 步回到「还没开始」
-        if (snap.pairSession == VdBuiltinSnapshot.PairSession.ERROR) {
-            if (snap.pairError == VdBuiltinSnapshot.PairError.NOTIF_PERMISSION && notif == Notif.OK) notif = Notif.PERM;
-            if (snap.pairError == VdBuiltinSnapshot.PairError.NOTIF_OFF && notif == Notif.OK) notif = Notif.OFF;
-        }
+    static State from(VdBuiltinSnapshot snap, Notif notifNow) {
+        Notif notif = notifNow != null ? notifNow : notif(snap.notifUsable);
         Builder b = new Builder().paired(snap.paired()).keyBad(snap.keyBad()).revoked(snap.revoked())
-                .pair(pair(snap.pairSession, snap.pairError, locked)).notif(notif)
+                .pair(pair(snap.pairSession, snap.pairError)).notif(notif)
                 // P3 找不到弹框之后，手动填码面板多出端口框（V47 变体 port）；锁屏那种要重新打开弹框，不问端口
-                .askPort(pair(snap.pairSession, snap.pairError, locked) == Pair.ERR_WINDOW)
+                .askPort(pair(snap.pairSession, snap.pairError) == Pair.ERR_WINDOW)
                 .autoOn(snap.canAutoEnableWireless())
                 .noWd(snap.noWd).romBlocked(snap.romBlocked).notAllowed(snap.notAllowed)
                 .hotspot(snap.hotspot == VdBuiltinSnapshot.Tri.ON ? Boolean.TRUE
                         : snap.hotspot == VdBuiltinSnapshot.Tri.OFF ? Boolean.FALSE : null)
                 .autoRefused(snap.secureSettings == VdBuiltinSnapshot.Grant.REFUSED)
                 .expireOff(snap.noExpiryOn())
-                .connectFailed(snap.helper == VdBuiltinSnapshot.Helper.FAILED
-                        && snap.failCause == VdBuiltinSnapshot.FailCause.CONNECT_FAILED);
+                .cause(snap.helper == VdBuiltinSnapshot.Helper.FAILED ? cause(snap.failCause) : Cause.NONE);
         switch (snap.helper) {
             case PREPARING:
                 b.helper(snap.confirming ? Helper.CONFIRMING : Helper.PREPARING).attempt(Math.max(1, snap.attempt));
@@ -364,16 +381,18 @@ final class VdBuiltinUi {
         return b.build();
     }
 
-    static Pair pair(VdBuiltinSnapshot.PairSession session, VdBuiltinSnapshot.PairError error) {
-        return pair(session, error, false);
+
+    static Cause cause(VdBuiltinSnapshot.FailCause c) {
+        switch (c) {
+            case NONE: return Cause.NONE;
+            case NO_WIFI: return Cause.NO_WIFI;
+            case WIRELESS_OFF: return Cause.WIRELESS_OFF;
+            case CONNECT_FAILED: return Cause.CONNECT_FAILED;
+            default: return Cause.OTHER;
+        }
     }
 
-    static Pair pair(VdBuiltinSnapshot.PairSession session, VdBuiltinSnapshot.PairError error, boolean locked) {
-        if (session == VdBuiltinSnapshot.PairSession.ERROR) {
-            // ENG-A 加了 SCREEN_LOCKED 以后按它（按名字比，接口还没加时也能编译）；之前看 ENG-B 的页面变体
-            if ("SCREEN_LOCKED".equals(error.name())) return Pair.ERR_LOCKED;
-            if (locked && error == VdBuiltinSnapshot.PairError.NO_WINDOW) return Pair.ERR_LOCKED;
-        }
+    static Pair pair(VdBuiltinSnapshot.PairSession session, VdBuiltinSnapshot.PairError error) {
         switch (session) {
             case WAITING: return Pair.WAITING;
             case FOUND: return Pair.FOUND;
@@ -382,6 +401,7 @@ final class VdBuiltinUi {
                 switch (error) {
                     case BAD_CODE: return Pair.ERR_CODE;
                     case NO_WINDOW: return Pair.ERR_WINDOW;
+                    case SCREEN_LOCKED: return Pair.ERR_LOCKED;
                     case TIMEOUT: return Pair.ERR_TIMEOUT;
                     case NO_WIFI: return Pair.ERR_NOWIFI;
                     // P1 格式不对只在通知里原地提示，会话照常
@@ -433,16 +453,21 @@ final class VdBuiltinUi {
     /**
      * 拼选路输入。Shizuku 只认「已授权并且稳定」（§12.10.2：在运行但没授权镜投时不弹框，走内置；版本太旧当作没有）。
      * 无线调试读不到、上一次又连不上本机无线调试时，当作关着（§12.10.2 补充规则：落到 V50）。
+     * <p>集成检视 M2：这两种情况不能再走「自动打开」——引擎读不到开关时不会去写开（读不到按开着算），
+     * 引擎报「无线调试关着」时已经试过自动打开、没开成；再交给引擎只会同样失败，首页一直「正在准备」。
+     * 所以都让用户自己去开（V50）。
      */
     static VdRoute.Input input(int sdk, boolean available, State s, Sys sys, ShizukuStatus shizuku,
             ShizukuStartWatch.Phase phase) {
-        VdRoute.Wd wd = sys.wd == VdRoute.Wd.UNKNOWN && s.connectFailed ? VdRoute.Wd.OFF : sys.wd;
+        boolean guessedOff = sys.wd == VdRoute.Wd.UNKNOWN && s.connectFailed;
+        VdRoute.Wd wd = guessedOff ? VdRoute.Wd.OFF : sys.wd;
+        boolean autoOn = s.autoOn && !guessedOff && s.cause != Cause.WIRELESS_OFF;
         return new VdRoute.Builder().sdk(sdk).noWd(s.noWd)
                 .helper(s.helper == Helper.READY)
                 .shizuku(shizuku == ShizukuStatus.READY && phase != ShizukuStartWatch.Phase.CONFIRMING)
                 .paired(s.paired).keyBad(s.keyBad).revoked(s.revoked)
                 .launching(s.helper.launching()).launchFailed(s.helper.failed())
-                .wifi(sys.wifi).dev(sys.dev).wd(wd).autoOn(s.autoOn).notAllowed(s.notAllowed)
+                .wifi(sys.wifi).dev(sys.dev).wd(wd).autoOn(autoOn).notAllowed(s.notAllowed)
                 .romBlocked(s.romBlocked || !available).build();
     }
 }

@@ -134,4 +134,25 @@ public class CopyVdSetupTest {
         assertTrue(CopyVdSetup.VD_HS_SCOPE.startsWith("投屏时"));
         assertTrue(CopyVdSetup.VD_HS_SCOPE.contains("「" + CopyVdHelper.VD_HX_LINK + "」"));
     }
+
+    /** 集成检视 m6：几处说法和实际行为对上。 */
+    @Test public void wordingMatchesBehaviour() {
+        // 锁屏出错时第 3 步只有「再打开无线调试」，没有「开始配对」按钮：不说「重新点一次配对」
+        for (String v : new String[] {CopyVdSetup.VD_HS3_NOLOCK, CopyVdSetup.VD_HP_HELP_LOCKED}) {
+            org.junit.Assert.assertTrue(v, v.contains("「使用配对码配对设备」"));
+            org.junit.Assert.assertFalse(v, v.contains("重新点一次配对"));
+        }
+        // 开机恢复只记录、不发通知：不说「到时镜投会提醒」
+        for (String v : new String[] {CopyVdSetup.VD_HS_OK_BODY, CopyVdSetup.VD_HS_OK_AUTO_REFUSED}) {
+            org.junit.Assert.assertFalse(v, v.contains("提醒"));
+            org.junit.Assert.assertTrue(v, v.contains("打开镜投时会告诉你"));
+        }
+        // 用户自己点的重新配对：不说「失效了」「7 天」
+        org.junit.Assert.assertFalse(CopyVdSetup.VD_HR_REPAIR_LEAD_AGAIN.contains("失效"));
+        org.junit.Assert.assertFalse(CopyVdSetup.VD_HR_REPAIR_LEAD_AGAIN.contains("7 天"));
+        org.junit.Assert.assertEquals(CopyVdSetup.VD_HC_CARD_BODY,
+                VdSetupFlow.expireBody(VdSetupFlow.Flow.REPAIR, true));
+        org.junit.Assert.assertEquals(CopyVdSetup.VD_HC_CARD_BODY_REPAIR,
+                VdSetupFlow.expireBody(VdSetupFlow.Flow.REPAIR, false));
+    }
 }
