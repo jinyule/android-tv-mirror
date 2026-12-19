@@ -840,6 +840,46 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         });
     }
 
+    // ---- 二维码配对（DESIGN-qr-pairing §12.3 C2；接口提交里先空着，实现随 Q2 后续提交接上）----
+
+    @Override
+    public void beginQrPairing(QrTarget target) {
+        if (target == null) return;
+        // C2 语义：快照立即是 QR / TV_PENDING（V63），不等配对线程
+        update(b -> b.pairMode(VdBuiltinSnapshot.PairMode.QR)
+                .pairSession(VdBuiltinSnapshot.PairSession.TV_PENDING, VdBuiltinSnapshot.PairError.NONE)
+                .qr(target.tvName, 0, 0, false, false, false));
+        pairingCalls.post(() -> {
+            VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
+            if (s != null) s.beginQr(target);
+        });
+    }
+
+    @Override
+    public void switchToCodePairing() {
+        pairingCalls.post(() -> {
+            VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
+            if (s != null) s.switchToCode();
+        });
+    }
+
+    @Override
+    public void kickQrPairing() {
+        pairingCalls.post(() -> {
+            VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
+            if (s != null) s.kickQr();
+        });
+    }
+
+    @Override
+    public void setQrPip(boolean inPip) {
+        update(b -> b.qrPip(inPip));
+        pairingCalls.post(() -> {
+            VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
+            if (s != null) s.setQrPip(inPip);
+        });
+    }
+
     // ---- 投屏（VdHelperBinding 用）----
 
     /** 见 {@link VdBuiltin#castViaHelper()}。 */

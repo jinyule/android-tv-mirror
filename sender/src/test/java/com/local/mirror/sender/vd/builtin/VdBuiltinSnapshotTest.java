@@ -34,4 +34,35 @@ public class VdBuiltinSnapshotTest {
         assertFalse(f.retryWaiting);
         assertTrue(f.failedMostlyStopped());
     }
+
+    @Test
+    public void qrFieldsDefaultAndCopy() {
+        VdBuiltinSnapshot s = VdBuiltinSnapshot.initial();
+        assertEquals(VdBuiltinSnapshot.PairMode.CODE, s.pairMode);
+        assertEquals("", s.qrTvName);
+        assertEquals(0, s.qrDeadline);
+        assertFalse(s.qrSessionOpen());
+        VdBuiltinSnapshot q = s.toBuilder().pairMode(VdBuiltinSnapshot.PairMode.QR)
+                .pairSession(VdBuiltinSnapshot.PairSession.TV_PENDING, VdBuiltinSnapshot.PairError.NONE)
+                .qr("示例电视", 123_000L, 2, true, true, false).build();
+        assertTrue(q.qrSessionOpen());
+        VdBuiltinSnapshot c = q.toBuilder().build();
+        assertEquals("示例电视", c.qrTvName);
+        assertEquals(123_000L, c.qrDeadline);
+        assertEquals(2, c.qrKicks);
+        assertTrue(c.qrPip);
+        assertTrue(c.qrForeign);
+        assertFalse(c.qrLocked);
+        VdBuiltinSnapshot e = c.toBuilder().pairSession(VdBuiltinSnapshot.PairSession.ERROR,
+                VdBuiltinSnapshot.PairError.QR_TV_CLOSED).clearQr().build();
+        assertFalse(e.qrSessionOpen());
+        assertEquals(VdBuiltinSnapshot.PairMode.QR, e.pairMode);
+        assertEquals(0, e.qrKicks);
+        assertFalse(e.qrPip);
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void qrTargetNeedsPhoneId() {
+        new VdBuiltinActions.QrTarget("10.0.0.96", 27183, "示例电视", "", "手机", "");
+    }
 }

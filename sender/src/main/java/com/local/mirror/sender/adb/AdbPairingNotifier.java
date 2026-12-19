@@ -39,7 +39,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * 配对通知（IMPL-SPEC §12.10.5）：频道「配对码」，IMPORTANCE_HIGH、振动开、角标关。输入框用 RemoteInput，
+ * 配对通知（IMPL-SPEC §12.10.5；二维码版 N11、N12 见 DESIGN-qr-pairing §3.5）：频道「配对」，IMPORTANCE_HIGH、振动开、角标关。输入框用 RemoteInput，
  * 用户不用离开配对码弹框；填的码和「不配了」交给 {@link AdbPairingCodeReceiver}。
  */
 public final class AdbPairingNotifier {
@@ -106,6 +106,16 @@ public final class AdbPairingNotifier {
             nm.createNotificationChannel(ch);
             AdbLog.i(TAG, "建好配对频道 " + plan.id);
         }
+        NotificationChannel cur = nm.getNotificationChannel(plan.id);
+        if (!plan.create && cur != null && (!CopyPairNotif.N_PAIR_CHANNEL.contentEquals(String.valueOf(cur.getName()))
+                || !CopyPairNotif.N_PAIR_CHANNEL_DESC.equals(cur.getDescription()))) {
+            // 频道名从「配对码」改成「配对」（DESIGN-qr-pairing §3.5）：对已有的频道再 create 一次只改名字和说明，
+            // 重要程度按用户现在的设置传（系统不会因此调高），用户对频道的其他设置保留
+            NotificationChannel ch = new NotificationChannel(plan.id, CopyPairNotif.N_PAIR_CHANNEL, cur.getImportance());
+            ch.setDescription(CopyPairNotif.N_PAIR_CHANNEL_DESC);
+            nm.createNotificationChannel(ch);
+            AdbLog.i(TAG, "配对频道改名为「" + CopyPairNotif.N_PAIR_CHANNEL + "」");
+        }
         channelId = plan.id;
         return plan.id;
     }
@@ -145,12 +155,15 @@ public final class AdbPairingNotifier {
     }
 
     static Notification build(Context context, AdbPairingNotice notice, int sessionId, boolean alert, long timeoutMs) {
+        boolean qrWaiting = notice.isQrWaiting();
         Notification.Builder b = new Notification.Builder(context, channelId(context))
                 .setSmallIcon(R.drawable.ic_notify)
                 .setCategory(Notification.CATEGORY_STATUS)
-                // 内容里没有秘密（配对码是用户填的、不显示；弹框只开几分钟），锁屏上也完整显示，方便锁着屏直接填
-                .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .setContentIntent(openIntent(context))
+                // 内容里没有秘密（配对码是用户填的、不显示；弹框只开几分钟），锁屏上也完整显示，方便锁着屏直接填。
+                // 二维码版锁屏上不显示正文（锁屏本来就会关掉扫码页，不需要在锁屏上操作；DESIGN-qr-pairing §3.5）
+                .setVisibility(qrWaiting ? Notification.VISIBILITY_PRIVATE : Notification.VISIBILITY_PUBLIC)
+                // N11 点正文 = 「我已扫码」：广播（解冻镜投、按服务名找、配对），不跳页面，扫码页留在前台（第 ② 层）
+                .setContentIntent(qrWaiting ? AdbQrPairReceiver.kickIntent(context) : openIntent(context))
                 .setContentTitle(notice.title())
                 .setOngoing(notice.ongoing())
                 .setShowWhen(false);
@@ -161,6 +174,16 @@ public final class AdbPairingNotifier {
             b.addAction(codeAction(context, notice, sessionId));
             b.addAction(new Notification.Action.Builder(Icon.createWithResource(context, R.drawable.ic_notify),
                     CopyPairNotif.N_PAIR_CANCEL, cancelIntent(context)).build());
+        }
+        if (qrWaiting) {
+            // 按钮只是附加（OriginOS 默认把通知折叠、按钮藏起来；第 ② 层只靠点正文）
+            b.addAction(new Notification.Action.Builder(Icon.createWithResource(context, R.drawable.ic_notify),
+                    CopyPairNotif.N_PAIR_QR_TOCODE, AdbQrPairReceiver.toCodeIntent(context)).build());
+            b.addAction(new Notification.Action.Builder(Icon.createWithResource(context, R.drawable.ic_notify),
+                    CopyPairNotif.N_PAIR_CANCEL, AdbQrPairReceiver.cancelIntent(context)).build());
+        }
+        if (notice.kind == AdbPairingNotice.Kind.N12_QR_FAILED || notice.kind == AdbPairingNotice.Kind.N12_QR_HIJACK) {
+            b.setAutoCancel(true);
         }
         if (notice.kind == AdbPairingNotice.Kind.N6_WORKING || notice.kind == AdbPairingNotice.Kind.N7_PREPARING) {
             b.setProgress(0, 0, true);
@@ -215,10 +238,16 @@ public final class AdbPairingNotifier {
 
     /** 点通知正文：打开镜投，带上 {@link #EXTRA_OPEN_PAIRING}（页面接着显示配对那一步）。 */
     private static PendingIntent openIntent(Context context) {
+        return PendingIntent.getActivity(context, 0, openPairingIntent(context),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    /** 打开镜投首页并落到配对那一步的 Intent（二维码配好后自动回到镜投也用它）。 */
+    static Intent openPairingIntent(Context context) {
         // 显式指向主界面（debug 构建里还有几个调试页也在桌面上，不能用 getLaunchIntentForPackage）
         Intent open = new Intent().setClassName(context, MAIN_ACTIVITY);
         open.putExtra(EXTRA_OPEN_PAIRING, true);
         open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        return PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        return open;
     }
 }

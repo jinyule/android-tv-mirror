@@ -104,6 +104,14 @@
             android:foregroundServiceType="shortService|connectedDevice" />
         <!-- P1-ENG-B 段落结束 -->
 
+        <!-- QR-ENG 段落开始 -->
+        <!-- QR-ENG：二维码配对通知 N11 的「扫完二维码后点这里」「改用配对码」「不配了」（DESIGN-qr-pairing §3.5）；
+             只收镜投自己的 PendingIntent -->
+        <receiver
+            android:name=".adb.AdbQrPairReceiver"
+            android:exported="false" />
+        <!-- QR-ENG 段落结束 -->
+
         <meta-data
             android:name="moe.shizuku.client.V3_SUPPORT"
             android:value="true" />

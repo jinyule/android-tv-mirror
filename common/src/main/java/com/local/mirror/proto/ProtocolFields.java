@@ -163,4 +163,28 @@ public final class ProtocolFields {
         String v = kv.get(Protocol.KEY_TV_ID, "").trim();
         return isValidTvId(v) ? v : null;
     }
+
+    // ---------------- P10：MIRROR_HERE / HELLO_ACK 的 pairQr（R→S） ----------------
+
+    /**
+     * 电视能显示配对二维码的协议版本：没带（老电视）、不是整数、≤ 0 → 0（不能显示）。
+     * 手机只对返回值 ≥ 1 的电视发 PAIR_QR，按 min(自己, 电视) 说话。
+     */
+    public static int pairQrVersion(KeyValues kv) {
+        if (kv == null || !kv.has(Protocol.KEY_PAIR_QR)) return 0;
+        String v = kv.get(Protocol.KEY_PAIR_QR, "").trim();
+        long n;
+        try {
+            n = Long.parseLong(v);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+        if (n <= 0) return 0;
+        return n > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) n;
+    }
+
+    /** 电视写 MIRROR_HERE / HELLO_ACK 时调用：写 pairQr={@link Protocol#PAIR_QR_VERSION}。 */
+    public static void putPairQr(KeyValues kv) {
+        kv.put(Protocol.KEY_PAIR_QR, Protocol.PAIR_QR_VERSION);
+    }
 }

@@ -76,11 +76,13 @@ tools/testsender/       Mac 上的假手机：把 H.264 文件 + PCM 按协议�
 
 - 电视端常驻一个 Service，监听 **TCP 27183**（媒体+控制共用一条连接）和 **UDP 27183**（发现）。
 - 发现（同网段时可用）：手机向 `255.255.255.255:27183` 和本网段广播地址发 UTF-8 文本
-  `MIRROR_DISCOVER\nproto=1\n`；电视回单播 `MIRROR_HERE\nproto=1\nname=<设备名>\nport=27183\ntvId=<电视标识>\n`。
+  `MIRROR_DISCOVER\nproto=1\n`；电视回单播 `MIRROR_HERE\nproto=1\nname=<设备名>\nport=27183\ntvId=<电视标识>\npairQr=1\n`。
   格式由 `common` 的 `Discovery` 类生成和解析。
   - `name` 就是电视的设备名，**不加「镜投-」前缀**（UI 重设计 A33；老电视会带这个前缀，新手机显示和写入历史前去掉一次）。
   - `tvId`（可选）：电视首次启动时生成并持久化的 UUID（只含字母、数字、`-_.`，≤64 字符），HELLO_ACK 里也带。
     手机以它识别同一台电视：电视换了 IP 历史也不会出现两条。老电视不带，手机按 host:port 识别（现状）。
+  - `pairQr`（可选，BEHAVIOR-SPEC §5 P10）：这台电视能替手机显示无线调试配对二维码，值是二维码协议版本（现在是 1），HELLO_ACK 里也带。
+    手机只对 `pairQr ≥ 1` 的电视发 `PAIR_QR`（见下面「二维码配对」），将来升级时按 `min(自己, 电视)` 说话。老电视不带，手机直接用配对码。
   - 手机回到前台搜索时，除广播外还向历史里每个地址**单播**一次请求（目标端口一律是 27183），用于跨网段确认电视是否在场；
     在场按应答的来源 IP 匹配历史条目的 host。
 - 跨网段：手机端手动输入 IP（默认端口 27183），并保存最近使用的设备列表。
@@ -119,11 +121,30 @@ tools/testsender/       Mac 上的假手机：把 H.264 文件 + PCM 按协议�
   Y 回 `accepted=1` 之前旧电视 X 照常播放（X 断线也照常重连）；Y 接受后手机立即给 X 发 `BYE reason=switched` 并断开，
   采集和编码器不重建，只把输出换到 Y 的连接上（补发 VIDEO_FORMAT + CODEC_CONFIG + 关键帧、AUDIO_FORMAT），**不重新弹录屏授权**。
   Y 拒绝 / 超时 / 连不上 / 接上前结束 → 留在 X。X 上 BYE 写不出去时（链路卡住），X 看到的是普通断线，原因降级但一定会结束。
+- **二维码配对**（手机设置向导第 3 步，BEHAVIOR-SPEC §5 P11）：手机让电视显示 Android「无线调试 › 使用二维码配对设备」要扫的二维码，
+  用户拿同一部手机扫电视，全程不打字。电视只负责显示，配对完全在手机本机上做。
+  - 手机**新开一条 TCP 连接**（照常前导），第一条消息直接是 `PAIR_QR op=show`，不发 HELLO（同 P8「取消请求」的做法），不占投屏连接。
+    电视在握手阶段认出它后释放握手槽位，这条连接改由单独的线程读：读超时 = 显示期 + 5 秒，不要求心跳（冻住的手机发不出东西，但连接还在），
+    `SO_KEEPALIVE` 打开。这条连接上手机还可以发 `PAIR_QR op=hide`（或同 `id` 的新 `show`）、`PING`（电视回 `PONG`）、`BYE`（直接关），其余类型忽略。
+  - 电视回 `PAIR_QR_STATE`：二维码页真的显示出来（`onResume`）后回 `shown`（带实际显示期 `ttlMs`）；拒绝回 `refused`；撤码回 `hidden` 后关连接。
+    手机等 `shown` 最多 5 秒；发完 `hide` 收到 `hidden` 或 2 秒没收到就关。连接已断还要撤码时，新开一条连接、首条就是 `op=hide`，电视按 `sid` 匹配。
+  - **显示期**：手机发 300000（5 分钟），电视钳到 [30000, 300000]，从电视收到起算；到点电视自己撤码（`hidden why=ttl`），不需要手机醒着。
+    连接 EOF / 读出错 → 立即撤码。
+  - **电视同一时间只显示一个码**：正在显示时，同一个 `id` 的新 `show` 替换旧码（旧 `sid` 收 `hidden why=replaced`）；
+    别的 `id` 的 `show` 一律 `refused why=busy`（先到先得，局域网里别的设备换不掉正在显示的码）。电视上写「来自「<手机名>」」（名字截到 30 字以内）。
+    换手机提示正在显示时 `refused why=prompt`；限频：整台电视每分钟最多 5 次 `show`（多出的 `refused why=rate`），同时最多 2 条二维码连接（多出的直接关）。
+    投屏中换手机提示出现时二维码页自己关掉（`hidden why=busy`）。
+  - **安全**：`qr` 里是明文配对密码，电视不写日志（记 KV 时用 `PairQr.redact` 打码）、不放进 Intent、不进最近任务；撤码时清掉引用。
+    `id` 和名字都不是认证，威胁模型同上面的换手机确认（家庭局域网）。
+  - 老电视收到首条 `PAIR_QR` 按「第一条不是 HELLO」当协议错误断开，不拉起播放页、不记负载（`Message.toString` 只有类型名和长度）；
+    手机把这种情况当成「电视太老」，改用配对码。正在投的老电视不受影响（是另一条连接）。
 - **新老版本互通**（UI 重设计的协议改动，`proto` 仍为 1，不需要两端同时升级）：
   | 组合 | 结果 |
   |---|---|
   | 新电视 + 老手机 | 老手机忽略 `pipeline` / `retryAfterMs` / `denyScope` / `tvId`，`denied` 仍是终止（现状文案）；电视按本地时间显示已等时长；A15 的标记在送达后清除，老手机再点开始时电视空闲即接受 |
   | 老电视 + 新手机 | 老电视忽略 `waitMs` / `waitLeftMs`；`denied` 没带字段 → 按 `busy` + 60 秒倒数；没有 `pipeline` → 按 CAPS 里当前模式的 `maxFps` 降到 ≤30 推断退回兼容播放；没有 `tvId` → 按 host:port 识别；名字带「镜投-」前缀 → 手机去掉；`BYE switched` 被记成「对端结束：switched」正常结束 |
+  | 新电视 + 老手机（二维码） | 老手机忽略 `pairQr`，不发 `PAIR_QR`，无影响 |
+  | 老电视 + 新手机（二维码） | 发现应答 / HELLO_ACK 没有 `pairQr` → 手机直接用配对码；万一发了 `PAIR_QR`，老电视按协议错误断开，手机改用配对码 |
   | 新 + 新 / 老 + 老 | 按本文 / 现状 |
   - `id` 只用来区分家里的几台手机，**不是认证**（明文传输，知道它的设备可以冒用）。威胁模型是家庭局域网；提示显示期间只认第一个请求者，设备名截到 30 字以内。
 
@@ -163,12 +184,15 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 | 0x50 | MODE | 双向 | 0 | 0 | KV：`mode=low_latency\|quality` |
 | 0x51 | VIEW | 双向 | 0 | 0 | KV：`fit=contain\|cover\|stretch`（画面填充方式）。约定同 MODE：**S 是权威**，R 发出只是请求（遥控器左右键），S 应用、持久化后回发确认；S 主动修改（手机界面）时直接发。HELLO 里也带当前 `fit` |
 | 0x60 | STATS | S→R | 0 | 0 | KV：`bitrate` `fps` `encDropped` 等，供电视叠加层显示（可选） |
+| 0x70 | PAIR_QR | S→R | 0 | 0 | KV（只在二维码配对的单独连接上，首条消息，负载 ≤ 4 KB，第 4 节「二维码配对」）：`v=1` `op=show\|hide` `sid`（8–16 位 `[0-9a-z]`，每次 `show` 新生成）`id`（同 HELLO 的持久 id，不是认证）；`show` 另带 `name`（手机显示名）`qr`（二维码内容 `WIFI:T:ADB;S:<服务名>;P:<密码>;;`，≤ 256 字节、只含可打印 ASCII）`ttlMs`（显示期，手机发 300000，电视钳到 [30000, 300000]）；`hide` 另带 `why=paired\|cancel\|fallback\|timeout\|failed`（未知取值按 `cancel`）。`v` 不支持回 `refused why=version`，其余字段不合法回 `refused why=bad`。老电视当协议错误断开 |
+| 0x71 | PAIR_QR_STATE | R→S | 0 | 0 | KV：`v=1` `sid` `state=shown\|hidden\|refused`；`shown` 带 `ttlMs`（电视实际用的显示期）；`refused` 带 `why=busy`（另一台手机的码在显示）`\|prompt`（换手机提示在显示）`\|rate`（限频）`\|bad`（字段不合法）`\|version`（`v` 不支持）`\|error`；`hidden` 带 `why=phone`（手机发了 hide）`\|user`（遥控器返回）`\|left`（页面被切走）`\|busy`（换手机提示出现）`\|ttl`（到点）`\|replaced`（同一台手机发了新码）`\|gone`（`sid` 不认识）`\|error`。手机收到未知 `why` 按 `error` |
 | 0x7F | BYE | 双向 | 0 | 0 | KV：`reason`。R 发出的取值：`replaced`（被另一台手机接管）、`user`（电视上按返回键）、`tv_exit`（离开播放页），手机收到后都结束投屏、不重连。S 发出的取值：`user`（手机上停止）、`projection_stopped`（屏幕采集被系统停止）、`encoder_error`（编码出错）、`switched`（手机改投到另一台电视，第 4 节）。收到未知取值照常结束会话（老电视把 `switched` 记成「对端结束：switched」）。P8「取消请求」：手机取消 / 停止等电视确认的换手机请求时新开一条连接（照常前导），第一条消息直接发 `BYE`（reason=`user`，带 `id` = 与 HELLO 相同的持久 id），电视按 id（老手机没有 id 时按来源 IP）认出请求中的那台，立即收起它的换手机提示、结束它的请求周期（不记拒绝）后关闭连接；手机在等 `HELLO_ACK` 时在同一连接上发的 `BYE` 同样处理；老电视把首条 `BYE` 当协议错误断开，无害 |
 
 **UDP 发现报文**（不走上面的消息头，见第 4 节）：`MIRROR_DISCOVER`（S→R，广播或单播到 27183）；
-`MIRROR_HERE`（R→S）KV：`proto=1` `name`（设备名，不加前缀）`port`（TCP 端口）`tvId`（可选）。
+`MIRROR_HERE`（R→S）KV：`proto=1` `name`（设备名，不加前缀）`port`（TCP 端口）`tvId`（可选）`pairQr`（可选，能显示配对二维码时为 1）。
 
-本节字段的常量和解析（钳范围、缺字段 / 非法值当没带、未知 `denyScope` 按 `busy`）在 `common` 的 `Protocol` / `ProtocolFields` 里，两端都用它。
+本节字段的常量和解析（钳范围、缺字段 / 非法值当没带、未知 `denyScope` 按 `busy`）在 `common` 的 `Protocol` / `ProtocolFields` 里，两端都用它；
+`PAIR_QR` / `PAIR_QR_STATE` 的拼装、解析、校验和日志打码在 `common` 的 `PairQr` 里。
 
 ### 时序
 
@@ -183,6 +207,14 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
    R 收到 S 的 `MODE` 才切换缓冲策略。S 主动切换时直接发 `MODE`。
    两种模式的能力（帧率/分辨率框）不同时，S 先发 `MODE` 确认，再按新模式的能力重建编码器，发 `VIDEO_FORMAT` + CODEC_CONFIG + 关键帧。
 7. 结束：任一端发 `BYE` 后关闭 socket；对端读到 EOF 也视为结束。
+
+**二维码配对**（单独连接，和上面的投屏连接互不影响）：
+
+1. S 连接 → 双方交换前导 → S 发 `PAIR_QR op=show`。
+2. R 校验（`v`、字段、先到先得、换手机提示、限频），不通过回 `PAIR_QR_STATE refused` 并关闭；通过则拉起二维码页，`onResume` 后回 `shown ttlMs=<钳过的显示期>`（2 秒内没显示出来回 `refused why=error`）。
+3. 显示期间 S 可以发 `PING`（醒着时每 5 秒一次，R 回 `PONG`），也可以一直不发。
+4. 撤码：S 发 `hide`（配好、取消、改用配对码、到点、失败），或者 R 自己撤（遥控器返回、页面被切走、换手机提示出现、到点、同一台手机发了新码）→ R 回 `hidden why=…` 后关闭。
+5. 连接断开（EOF / 读出错）→ R 立即撤码。
 
 ## 6. 发送端（手机）要点
 
