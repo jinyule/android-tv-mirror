@@ -9,4 +9,9 @@
     <issue id="IconDuplicatesConfig">
         <ignore regexp="ic_launcher" />
     </issue>
+    <!-- android:banner 只有 API 21+ 的 Leanback 桌面会读；4.4（创维等老电视）的桌面用 android:icon，
+         低版本忽略这个属性正是想要的效果。只按 banner 抑制，别的属性照常报。 -->
+    <issue id="UnusedAttribute">
+        <ignore regexp="banner" />
+    </issue>
 </lint>

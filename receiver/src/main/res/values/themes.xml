@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 4.4（API 19）没有 Material 主题，用 Holo 全屏；界面颜色、字体都由代码自己设，主题只管去掉标题栏和状态栏 -->
+    <style name="TvTheme" parent="@android:style/Theme.Holo.NoActionBar.Fullscreen" />
+</resources>

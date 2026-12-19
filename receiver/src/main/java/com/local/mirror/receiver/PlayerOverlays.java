@@ -1,6 +1,10 @@
 package com.local.mirror.receiver;
 
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.os.Build;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextPaint;
@@ -924,11 +928,15 @@ final class PlayerOverlays {
         private final View countdown;
         private final LinearLayout keyCol;
         private int keyColW = -1;
+        /** API 19 没有 setClipToOutline：子 View 按圆角路径裁剪（只在 4.4 上用）。 */
+        private Path clip;
+        private final RectF clipRect = new RectF();
 
         PromptBar(Context c) {
             super(c);
             setBackground(TvViews.round(Colors.PROMPT_BG, Space.PROMPT_RADIUS, Space.PROMPT_RING, Colors.PROMPT_RING));
-            setClipToOutline(true); // 倒计时线贴着圆角底边
+            if (Build.VERSION.SDK_INT >= 21) setClipToOutline(true); // 倒计时线贴着圆角底边
+            else clip = new Path(); // 见 dispatchDraw
             LinearLayout row = TvViews.row(c);
             row.setPadding(Space.PROMPT_PAD_H, Space.PROMPT_PAD_TOP, Space.PROMPT_PAD_H, Space.PROMPT_PAD_BOTTOM);
             FrameLayout box = new FrameLayout(c);
@@ -958,6 +966,29 @@ final class PlayerOverlays {
             countdown.setBackgroundColor(Colors.AMBER);
             addView(countdown, new FrameLayout.LayoutParams(MATCH, Space.PROMPT_COUNTDOWN_H, Gravity.BOTTOM));
             setVisibility(GONE);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (clip != null) {
+                clip.reset();
+                clipRect.set(0, 0, w, h);
+                clip.addRoundRect(clipRect, Space.PROMPT_RADIUS, Space.PROMPT_RADIUS, Path.Direction.CW);
+            }
+        }
+
+        @Override
+        protected void dispatchDraw(Canvas canvas) {
+            if (clip == null) {
+                super.dispatchDraw(canvas);
+                return;
+            }
+            // 4.4：clipPath 没有抗锯齿，倒计时线两端在圆角处会有一两个像素的锯齿（线只有几 px 高，几乎看不出）
+            int save = canvas.save();
+            canvas.clipPath(clip);
+            super.dispatchDraw(canvas);
+            canvas.restoreToCount(save);
         }
 
         void bind(PlayerModel.Snapshot v) {

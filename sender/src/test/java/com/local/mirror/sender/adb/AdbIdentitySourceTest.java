@@ -96,12 +96,51 @@ public class AdbIdentitySourceTest {
         assertThrows(AdbKeyUnreadableException.class, src::forConnect);
         // 配对成功：这时才替换旧文件，并在同一把锁里写已配对标记
         AtomicInteger marked = new AtomicInteger();
-        assertTrue(src.commitPairing(k, marked::incrementAndGet));
+        assertTrue(src.commitPairing(k, mark(marked)));
         assertEquals(1, marked.get());
         assertEquals(1, m.writes);
         assertTrue(Arrays.equals(k.identity.keyPair().getPrivate().getEncoded(), m.bytes));
         assertEquals(AdbIdentitySource.State.CREATED, src.state());
         assertSame(k.identity, src.forConnect());
+    }
+
+    /** 写已配对标记：计一次数，返回落盘成功。 */
+    private static java.util.function.BooleanSupplier mark(AtomicInteger marked) {
+        return () -> {
+            marked.incrementAndGet();
+            return true;
+        };
+    }
+
+    /**
+     * 集成复检 F13：已配对标记没落盘时 commitPairing 返回 false（按实际落盘结算）。新造的那把这时已经替换了旧文件
+     * （设备也认下了），留着，再配对时用的还是它。
+     */
+    @Test public void markNotPersistedIsNotCommitted() throws Exception {
+        MemStore m = storedKey();
+        m.readError = permanent();
+        AdbIdentitySource src = new AdbIdentitySource(m, "jingtou@x");
+        AdbIdentitySource.PairingKey k = src.forPairing();
+        assertTrue(k.fresh);
+        AtomicInteger tries = new AtomicInteger();
+        assertFalse(src.commitPairing(k, () -> {
+            tries.incrementAndGet();
+            return false;
+        }));
+        assertEquals(1, tries.get());
+        assertTrue(Arrays.equals(k.identity.keyPair().getPrivate().getEncoded(), m.bytes));
+        assertSame(k.identity, src.forPairing().identity);
+        // 再配一次、标记落了盘：这次算
+        assertTrue(src.commitPairing(src.forPairing(), mark(tries)));
+        assertEquals(2, tries.get());
+
+        // 存着的那把（不是新造的）同样按标记的落盘结果算
+        MemStore n = storedKey();
+        AdbIdentitySource src2 = new AdbIdentitySource(n, "jingtou@x");
+        AdbIdentitySource.PairingKey same = src2.forPairing();
+        assertFalse(same.fresh);
+        assertFalse(src2.commitPairing(same, () -> false));
+        assertTrue(src2.commitPairing(same, () -> true));
     }
 
     @Test public void connectNeverCreatesAKey() {
@@ -124,15 +163,15 @@ public class AdbIdentitySourceTest {
         assertEquals(e0 + 1, src.epoch());
         AtomicInteger marked = new AtomicInteger();
         // 解除配对后才回来的配对结果：不提交、不写已配对标记（检视 A6）
-        assertFalse(src.commitPairing(k, marked::incrementAndGet));
+        assertFalse(src.commitPairing(k, mark(marked)));
         assertEquals(0, marked.get());
         assertNull(m.bytes);
         // 新取的一把能提交
         AdbIdentitySource.PairingKey k2 = src.forPairing();
         assertNotSame(k.identity, k2.identity);
-        assertTrue(src.commitPairing(k2, marked::incrementAndGet));
+        assertTrue(src.commitPairing(k2, mark(marked)));
         assertEquals(1, marked.get());
-        assertFalse(src.commitPairing(null, marked::incrementAndGet));
+        assertFalse(src.commitPairing(null, mark(marked)));
     }
 
     @Test public void failedWriteOfFreshKeyIsNotCommitted() throws Exception {
@@ -157,7 +196,7 @@ public class AdbIdentitySourceTest {
         AdbIdentitySource src = new AdbIdentitySource(failing, "jingtou@x");
         AdbIdentitySource.PairingKey k = src.forPairing();
         AtomicInteger marked = new AtomicInteger();
-        assertFalse(src.commitPairing(k, marked::incrementAndGet));
+        assertFalse(src.commitPairing(k, mark(marked)));
         assertEquals(0, marked.get());
         // 新钥匙还留在内存里，换新码重配会再试提交
         assertSame(k.identity, src.forPairing().identity);

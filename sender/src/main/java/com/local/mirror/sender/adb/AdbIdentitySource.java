@@ -124,8 +124,11 @@ public final class AdbIdentitySource {
     /**
      * 配对协议成功后提交：取钥匙之后解除过配对（代次变了）就不提交，返回 false；新造的那把这时才写盘替换旧文件，
      * 写不进去也返回 false。提交成功后在同一把锁里执行 {@code markPaired}（写已配对标记），和 {@link #forget} 互斥。
+     *
+     * <p>集成复检 F13：{@code markPaired} 返回标记实际有没有落盘，没落盘也返回 false（按实际落盘的结果结算）。
+     * 这时新造的钥匙已经替换了旧文件、设备也认下了它，留着；换新码再填时用的还是这一把。
      */
-    public synchronized boolean commitPairing(PairingKey key, Runnable markPaired) {
+    public synchronized boolean commitPairing(PairingKey key, java.util.function.BooleanSupplier markPaired) {
         if (key == null || key.epoch != epoch) {
             AdbLog.w(TAG, "配对钥匙是解除配对前取的，丢掉这次配对结果");
             return false;
@@ -146,7 +149,10 @@ public final class AdbIdentitySource {
             AdbLog.w(TAG, "配对钥匙已经不是现在这把，丢掉这次配对结果");
             return false;
         }
-        if (markPaired != null) markPaired.run();
+        if (markPaired != null && !markPaired.getAsBoolean()) {
+            AdbLog.w(TAG, "配对成功了，但已配对标记没落盘，这次不算配好");
+            return false;
+        }
         return true;
     }
 

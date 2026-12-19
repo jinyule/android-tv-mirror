@@ -2,6 +2,7 @@ package com.local.mirror.receiver;
 
 import android.media.MediaCodec;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.os.Process;
 import android.util.Log;
 import android.view.Surface;
@@ -82,6 +83,8 @@ final class VideoPipeline implements VideoSink {
     private byte[] csd;
     private byte[] decoderCsd;
     private MediaCodec decoder;
+    /** API 19/20 没有 getInputBuffer(idx)：start 之后取一次整组输入缓冲（解码器的输入缓冲不会再换）。 */
+    private ByteBuffer[] decoderInputs;
     private OutputLoop output;
     private boolean needKey = true;
     /** 调试开关：adb shell setprop debug.mirror.norender 1 时只解码不显示（测解码吞吐）。 */
@@ -334,6 +337,7 @@ final class VideoPipeline implements VideoSink {
         Log.i(TAG, "解码器已启动 " + safeName(c) + " " + mime + " " + w + "x" + h
                 + (csd != null ? " csd=" + csd.length + "B" : " 无 csd"));
         decoder = c;
+        decoderInputs = Build.VERSION.SDK_INT >= 21 ? null : legacyInputBuffers(c);
         decoderCsd = csd;
         noRender = "1".equals(sysProp("debug.mirror.norender"));
         if (noRender) Log.w(TAG, "调试：只解码不显示");
@@ -346,6 +350,11 @@ final class VideoPipeline implements VideoSink {
         output = new OutputLoop(c);
         output.start();
         return true;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static ByteBuffer[] legacyInputBuffers(MediaCodec c) {
+        return c.getInputBuffers();
     }
 
     private static String safeName(MediaCodec c) {
@@ -372,7 +381,7 @@ final class VideoPipeline implements VideoSink {
                 }
             }
             if (idx < 0) return false;
-            ByteBuffer buf = c.getInputBuffer(idx);
+            ByteBuffer buf = Build.VERSION.SDK_INT >= 21 ? c.getInputBuffer(idx) : decoderInputs[idx];
             if (buf == null || buf.capacity() < m.length) {
                 Log.e(TAG, "输入缓冲太小 " + (buf == null ? 0 : buf.capacity()) + " < " + m.length);
                 c.queueInputBuffer(idx, 0, 0, m.ptsUs, 0);
@@ -447,6 +456,7 @@ final class VideoPipeline implements VideoSink {
                 Log.w(TAG, "decoder.release 异常", e);
             }
             decoder = null;
+            decoderInputs = null;
             decoderCsd = null;
             Log.i(TAG, "解码器已释放");
         }
@@ -469,6 +479,8 @@ final class VideoPipeline implements VideoSink {
         private final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         private final int[] burstIdx = new int[8];
         private final long[] burstPts = new long[8];
+        /** API 19/20 自己定时：目标时刻前这么久就交给 Surface 立即显示。 */
+        private static final long LEGACY_LEAD_US = 4000L;
 
         OutputLoop(MediaCodec codec) {
             this.codec = codec;
@@ -574,8 +586,14 @@ final class VideoPipeline implements VideoSink {
             }
         }
 
-        /** quality：按播放时刻定时显示；提前不超过 30ms 时交给 Surface 定时，迟到超过 40ms 丢弃。 */
+        /**
+         * quality：按播放时刻定时显示；提前不超过 30ms 时交给 Surface 定时，迟到超过 40ms 丢弃。
+         * API 19/20 没有带时间戳的 releaseOutputBuffer：自己睡到目标时刻前 {@link #LEGACY_LEAD_US} 再立即显示
+         * （由下一个 vsync 上屏，比 Surface 定时多约半帧误差）。
+         */
         private void renderTimed(int idx, long pts) throws InterruptedException {
+            final boolean timedApi = Build.VERSION.SDK_INT >= 21;
+            final long lead = timedApi ? 30000L : LEGACY_LEAD_US;
             while (!stop) {
                 long now = Protocol.nowUs();
                 long target = clock.videoPlayoutLocalUs(pts, now);
@@ -586,9 +604,9 @@ final class VideoPipeline implements VideoSink {
                     stats.onRendered(pts, now - clock.senderToLocal(pts));
                     return;
                 }
-                if (early > 30000L) {
+                if (early > lead) {
                     if (!host.isQualityMode()) break;
-                    Thread.sleep(Math.min((early - 30000L) / 1000L + 1, 20));
+                    Thread.sleep(Math.min((early - lead) / 1000L + 1, 20));
                     continue;
                 }
                 // 迟到容忍：至少 40ms；输入帧率低时（如 10fps）放宽到 1.5 个输入帧间隔——
@@ -599,7 +617,8 @@ final class VideoPipeline implements VideoSink {
                     stats.dropped.incrementAndGet();
                     return;
                 }
-                codec.releaseOutputBuffer(idx, target * 1000L);
+                if (timedApi) codec.releaseOutputBuffer(idx, target * 1000L);
+                else codec.releaseOutputBuffer(idx, true);
                 stats.onRendered(pts, target - clock.senderToLocal(pts));
                 return;
             }

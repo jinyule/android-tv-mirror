@@ -112,8 +112,15 @@ public final class AndroidAdb {
      * 返回 false，不写标记（检视 A6、A8）。标记连同写它的配对会话号一起写（{@link #setPairedFor}，集成检视 a4）。
      */
     public static boolean commitPairing(Context context, AdbIdentitySource.PairingKey key, int sessionId) {
-        return identities(context).commitPairing(key, () -> setPairedFor(context, sessionId));
+        return identities(context).commitPairing(key, () -> pairedMarker.write(context, sessionId));
     }
+
+    /** 写已配对标记（单测换掉，模拟落盘失败；集成复检 F13）。返回是否落盘。 */
+    interface PairedMarker {
+        boolean write(Context context, int sessionId);
+    }
+
+    static volatile PairedMarker pairedMarker = AndroidAdb::setPairedFor;
 
     public static AdbTls tls(AdbIdentity identity) {
         return new AdbTls(identity, EXPORTER);
@@ -126,6 +133,8 @@ public final class AndroidAdb {
         if (!prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PAIRED_SESSION).remove(KEY_PORT).commit()) {
             AdbLog.w(TAG, "已配对标记没清掉");
         }
+        // 集成复检 F9：钥匙和标记都清了，「解除中」到此结束，推迟的开始配对接着做
+        AdbPairingCoordinator.onForgotten();
     }
 
     public static boolean paired(Context context) {
@@ -135,11 +144,25 @@ public final class AndroidAdb {
     /**
      * 配对成功：已配对标记和「是哪次配对会话写的」一起同步写（commit：配对成功后进程随时可能被冻住或杀掉，检视
      * REVIEW-p1-base-poc M9；集成检视 a4：会话推进前被杀，恢复时凭会话号认这次成功）。只经 {@link #commitPairing} 调。
+     *
+     * <p>返回是否落盘（集成复检 F13）。没落盘时 SharedPreferences 的内存里已经是新值，这里改回原来的，
+     * 免得本进程读到的和磁盘上的不一样（改回也写不进磁盘的话，磁盘上本来就还是原来的）。
      */
-    public static void setPairedFor(Context context, int sessionId) {
-        if (!prefs(context).edit().putBoolean(KEY_PAIRED, true).putInt(KEY_PAIRED_SESSION, sessionId).commit()) {
-            AdbLog.w(TAG, "已配对标记没写进去");
-        }
+    public static boolean setPairedFor(Context context, int sessionId) {
+        SharedPreferences p = prefs(context);
+        boolean had = p.contains(KEY_PAIRED);
+        boolean was = p.getBoolean(KEY_PAIRED, false);
+        boolean hadSession = p.contains(KEY_PAIRED_SESSION);
+        int wasSession = p.getInt(KEY_PAIRED_SESSION, -1);
+        if (p.edit().putBoolean(KEY_PAIRED, true).putInt(KEY_PAIRED_SESSION, sessionId).commit()) return true;
+        AdbLog.w(TAG, "已配对标记没写进去，这次配对不算配好");
+        SharedPreferences.Editor back = p.edit();
+        if (had) back.putBoolean(KEY_PAIRED, was);
+        else back.remove(KEY_PAIRED);
+        if (hadSession) back.putInt(KEY_PAIRED_SESSION, wasSession);
+        else back.remove(KEY_PAIRED_SESSION);
+        if (!back.commit()) AdbLog.w(TAG, "已配对标记改回原值也没写进去（磁盘上仍是原值）");
+        return false;
     }
 
     /** 写已配对标记的那次配对会话；没有为 -1。 */
