@@ -769,25 +769,29 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     @Override
     public void unpair(Done done) {
+        // 今晚复检 M3：配对侧的「解除中」从调用这一刻算起（work 忙时，排队的这段里也不开新的配对会话、不收填码）
+        AdbPairingCoordinator.Unpairing u = EngBHooks.beginUnpairing(app);
         // 复检 F9：调用时就进入「解除中」并让代次加一：之前排着的、解除期间新来的准备都不起，直到解除做完
         long mine = prepGate.beginUnpair();
         work.post(() -> {
             taskTicket = mine;
             taskForUnpair = true;
             try {
-                unpairNow(done);
+                unpairNow(done, u);
             } finally {
                 taskForUnpair = false;
                 prepGate.endUnpair();
+                // 正常在 unpairSteps 的 finally 里已经 close 过（清完引擎记录之后）；这里兜底，重复调只做一次
+                u.close();
             }
         });
     }
 
-    private void unpairNow(Done done) {
+    private void unpairNow(Done done, AdbPairingCoordinator.Unpairing u) {
         {
             // 复检 F11：先把镜投写的授权超时 0 转成「恢复原值」待办，再取助手；拿不到助手时原值和待办留着，下次就绪恢复
             if (!comp.beginUnpair()) AdbLog.w(TAG, "解除配对：撤销待办没写进去，没收回的项目之后补不了");
-            boolean partial = unpairSteps(realUnpairSteps(app, () -> {
+            boolean partial = unpairSteps(realUnpairSteps(app, u, () -> {
                 boolean part = false;
                 IVdService s = ensureHelper(UNPAIR_PREPARE_MS);
                 if (s == null) return true;
@@ -838,19 +842,23 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
      */
     static UnpairSteps realUnpairSteps(Context app, java.util.function.BooleanSupplier revoke, Runnable stop,
             Runnable clearRecords) {
-        return new UnpairSteps() {
-            private AdbPairingCoordinator.Unpairing hold;
+        return realUnpairSteps(app, EngBHooks.beginUnpairing(app), revoke, stop, clearRecords);
+    }
 
+    /** hold：引擎 unpair 一开头拿到的「解除中」（今晚复检 M3）。 */
+    static UnpairSteps realUnpairSteps(Context app, AdbPairingCoordinator.Unpairing hold,
+            java.util.function.BooleanSupplier revoke, Runnable stop, Runnable clearRecords) {
+        return new UnpairSteps() {
             @Override
             public void seal() {
-                // ENG-B：同步封住配对会话和在途的配对结果（代次加一），之后晚到的成功结果不会把已配对标记写回来；
-                // 返回的「解除中」句柄挡住解除期间新开的配对会话和填码（复检 F9）
-                hold = EngBHooks.onUnpaired(app);
+                // ENG-B：同步封住配对会话和在途的配对结果（代次加一），之后晚到的成功结果不会把已配对标记写回来
+                hold.seal();
             }
 
             @Override
             public void release() {
-                if (hold != null) hold.close();
+                // 清完引擎记录之后才结束「解除中」（今晚复检 M3：AndroidAdb.forget 不再结束它）
+                hold.close();
             }
 
             @Override
