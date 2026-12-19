@@ -51,11 +51,43 @@ public class VdHelperConnectorTest {
         @Override public long wall() { return System.currentTimeMillis(); }
         @Override public long processAge() { return processAge; }
         @Override public String launchCommand() { return "launch"; }
-        @Override public String issueNonce() { return "nonce"; }
+        final AtomicInteger nonces = new AtomicInteger();
+
+        @Override
+        public String issueNonce() {
+            nonces.incrementAndGet();
+            return "nonce";
+        }
         @Override public boolean mayResume() { return mayResume; }
         @Override public void forgetNonces() { forgets.incrementAndGet(); }
         @Override public boolean debuggable() { return true; }
+
+        volatile String pinned;
+        /** 假 provider：这枚确认口令有没有被 shell 答上。 */
+        volatile boolean answers = true;
+        final AtomicInteger challenges = new AtomicInteger();
+        volatile String lastToken;
+
+        @Override public String pinnedPeer() { return pinned; }
+        @Override public void pinPeer(String sha256) { pinned = sha256; }
+
+        @Override
+        public String issueChallenge() {
+            challenges.incrementAndGet();
+            lastToken = "tok" + challenges.get();
+            return lastToken;
+        }
+
+        @Override public String challengeCommand(String token) { return "verify " + token; }
+
+        @Override
+        public boolean challengeAnswered(String token) {
+            return answers && token.equals(lastToken) && verified.contains(token);
+        }
     }
+
+    /** 假 adbd 执行过的确认命令里带的口令。 */
+    private final java.util.Set<String> verified = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     static final class Peer implements VdHelperConnector.Peer {
         volatile boolean alive = true;
@@ -100,6 +132,8 @@ public class VdHelperConnectorTest {
         @Override
         public String run(String command, long timeoutMs) {
             runs.incrementAndGet();
+            commands.add(command);
+            if (command.startsWith("verify ")) verified.add(command.substring(7));
             return "id -u".equals(command) ? idOut : "";
         }
 
@@ -156,6 +190,7 @@ public class VdHelperConnectorTest {
     private final AtomicInteger connects = new AtomicInteger();
     private final AtomicInteger launches = new AtomicInteger();
     private final AtomicInteger runs = new AtomicInteger();
+    private final java.util.List<String> commands = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final Deque<Peer> nextPeers = new ArrayDeque<>();
     private final Deque<Object> connectScript = new ArrayDeque<>();
     private volatile OnLaunch onLaunch;
@@ -246,7 +281,7 @@ public class VdHelperConnectorTest {
             Peer p = queuePeer();
             new Thread(() -> {
                 handoffAt.set(env.elapsed());
-                connector().onHandoff(null, 1000 + n, 2000);
+                connector().onHandoff(null, 1000 + n, 2000, false);
             }).start();
             assertTrue(p.alive);
         };
@@ -294,7 +329,7 @@ public class VdHelperConnectorTest {
         onLaunch = k -> {
             Peer p = queuePeer();
             new Thread(() -> {
-                connector().onHandoff(null, 1000 + k, 2000);
+                connector().onHandoff(null, 1000 + k, 2000, false);
                 // 第一次：交接后 20 毫秒就死（流还开着）
                 if (n.incrementAndGet() == 1) {
                     try {
@@ -318,7 +353,7 @@ public class VdHelperConnectorTest {
         onLaunch = k -> {
             Peer p = queuePeer();
             new Thread(() -> {
-                connector().onHandoff(null, 1000 + k, 2000);
+                connector().onHandoff(null, 1000 + k, 2000, false);
                 if (n.incrementAndGet() == 1) {
                     // 关流时被一起清掉（R1 的形态）
                     try {
@@ -437,7 +472,7 @@ public class VdHelperConnectorTest {
     @Test
     public void residentHelperReHandoffIsAdoptedWithoutConnecting() throws Exception {
         Peer p = queuePeer();
-        connector().onHandoff(null, 777, 2000);
+        connector().onHandoff(null, 777, 2000, true);
         assertTrue(round.confirming());
         assertTrue(phaseIs(Phase.READY, 1_000));
         assertEquals(0, connects.get());
@@ -453,7 +488,7 @@ public class VdHelperConnectorTest {
         Thread.sleep(50);
         assertEquals(0, connects.get());
         queuePeer();
-        connector().onHandoff(null, 555, 2000);
+        connector().onHandoff(null, 555, 2000, true);
         assertTrue(phaseIs(Phase.READY, 1_000));
         assertEquals(0, connects.get());
         assertEquals(555, connector().helperPid());
@@ -466,7 +501,7 @@ public class VdHelperConnectorTest {
         assertTrue(waitFor(() -> connects.get() == 1, 1_000));
         assertEquals(Phase.CONNECTING, round.phase());
         queuePeer();
-        connector().onHandoff(null, 888, 2000);
+        connector().onHandoff(null, 888, 2000, true);
         // 还在 CONNECTING：留给正在跑的尝试认领
         assertEquals(Phase.CONNECTING, round.phase());
         connectGate.countDown();
@@ -481,9 +516,10 @@ public class VdHelperConnectorTest {
         Peer p = queuePeer();
         p.alive = true;
         handoffOnLaunch();
-        connector().onHandoff(null, 777, 2000);
+        connector().onHandoff(null, 777, 2000, true);
         p.kill();
-        assertTrue(phaseIs(Phase.READY, 2_000));
+        // a1：前台时延时重启真的延时
+        assertTrue(phaseIs(Phase.READY, HelperRound.WATCHDOG_DELAY_MS + 2_000));
         assertEquals(1, connects.get());
     }
 
@@ -556,9 +592,12 @@ public class VdHelperConnectorTest {
         assertTrue(phaseIs(Phase.READY, 3_000));
         Peer old = (Peer) peerOf(connector());
         Runnable oldDeath = old.death;
-        // 助手被换成新的（重新交接）
+        // 旧助手在后台死了，看门狗等着；之后有助手来重新交接
+        env.foreground = false;
+        old.kill();
+        assertTrue(phaseIs(Phase.IDLE, 500));
         queuePeer();
-        connector().onHandoff(null, 999, 2000);
+        assertTrue(connector().onHandoff(null, 999, 2000, true));
         assertTrue(phaseIs(Phase.READY, 1_000));
         // 旧的死亡通知晚到：不触发看门狗
         if (oldDeath != null) oldDeath.run();
@@ -581,9 +620,8 @@ public class VdHelperConnectorTest {
         Thread.sleep(50);
         assertEquals(1, connects.get());
         // 停了以后来交接的助手被叫退出
-        Peer late = queuePeer();
-        connector().onHandoff(null, 1234, 2000);
-        assertTrue(waitFor(() -> late.destroyed, 1_000));
+        assertFalse(connector().onHandoff(null, 1234, 2000, true));
+        assertFalse(connector().onHandoff(null, 1235, 2000, false));
         assertEquals(Phase.IDLE, round.phase());
         // 用户再要就起
         connector().request(false, true);
@@ -746,6 +784,217 @@ public class VdHelperConnectorTest {
         // 退避中：不去连
         assertEquals(VdHelperConnector.Touch.SKIPPED, connector().touchAdbd());
         assertEquals(1, connects.get());
+    }
+
+
+    // ---- 集成检视 A1：确认对端是本机 adbd ----
+
+    private final AtomicInteger adbdConnected = new AtomicInteger();
+
+    private void countConnected() {
+        connector().setEvents(new VdHelperConnector.Events() {
+            @Override public void onChanged() { }
+            @Override public void onAdbdConnected(long wallNow) { adbdConnected.incrementAndGet(); }
+
+            @Override
+            public HelperRound.AfterLost onLost(long upMs, int shortLives) {
+                return HelperRound.afterLost(false, env.foreground, shortLives);
+            }
+        });
+    }
+
+    @Test
+    public void propertyPortIsTrustedAndPinned() throws Exception {
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertEquals(0, env.challenges.get());
+        assertEquals("peer-A", env.pinned);
+    }
+
+    @Test
+    public void untrustedPortIsChallengedBeforeLaunchThenPinned() throws Exception {
+        linkSource = AdbConnectPort.Source.MDNS;
+        countConnected();
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertEquals(1, env.challenges.get());
+        assertEquals("peer-A", env.pinned);
+        // 确认命令在交口令、起助手之前
+        assertEquals("verify tok1", commands.get(0));
+        assertEquals(1, adbdConnected.get());
+        // 下一次：证书认得，不再确认
+        connector().stop();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertEquals(1, env.challenges.get());
+    }
+
+    @Test
+    public void unansweredChallengeNeverGetsTheNonce() throws Exception {
+        linkSource = AdbConnectPort.Source.CACHE;
+        env.answers = false;
+        countConnected();
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.FAILED, 15_000));
+        assertEquals(FailCause.CONNECT_FAILED, round.cause());
+        assertEquals(0, launches.get());
+        assertEquals(0, env.nonces.get());
+        assertNull(env.pinned);
+        assertEquals(0, adbdConnected.get());
+        assertTrue(env.challenges.get() >= 1);
+    }
+
+    @Test
+    public void changedCertificateOnUntrustedPortIsChallengedAgain() throws Exception {
+        linkSource = AdbConnectPort.Source.MANUAL;
+        env.pinned = "peer-old";
+        env.answers = false;
+        countConnected();
+        assertEquals(VdHelperConnector.Touch.FAILED, connector().touchAdbd());
+        assertEquals(1, env.challenges.get());
+        assertEquals("peer-old", env.pinned);
+        assertEquals(0, adbdConnected.get());
+        assertTrue(lastLink.closedAt > 0);
+        // 答上了就换成新证书、算续上
+        env.answers = true;
+        assertEquals(VdHelperConnector.Touch.CONNECTED, connector().touchAdbd());
+        assertEquals("peer-A", env.pinned);
+        assertEquals(1, adbdConnected.get());
+    }
+
+    @Test
+    public void debugReadRefusesUnconfirmedPeer() throws Exception {
+        linkSource = AdbConnectPort.Source.MDNS;
+        env.answers = false;
+        try {
+            connector().debugRead("id", 1_000);
+            throw new AssertionError("不该放行");
+        } catch (IOException expected) {
+        }
+        assertFalse(commands.contains("id"));
+    }
+
+    // ---- 集成检视 A4：重新交接与尝试的竞态 ----
+
+    /** 连 adbd 时助手来重新交接，接着这次连接失败：认领交接，不记失败。 */
+    @Test
+    public void resumeDuringConnectThenConnectFailureIsClaimedNotFailed() throws Exception {
+        connectGate = new CountDownLatch(1);
+        connectScript.add(ex(AdbConnectionException.Reason.TLS_FAILED));
+        connector().request(false, true);
+        assertTrue(waitFor(() -> connects.get() == 1, 1_000));
+        queuePeer();
+        assertTrue(connector().onHandoff(null, 888, 2000, true));
+        connectGate.countDown();
+        assertTrue(phaseIs(Phase.READY, 1_000));
+        assertEquals(888, connector().helperPid());
+        assertEquals(1, connects.get());
+        assertEquals(0, launches.get());
+    }
+
+    /** 等交接时助手来重新交接：认领它；之后这次启动的助手拿启动口令来交接，不收（两个助手只留一个）。 */
+    @Test
+    public void resumeWhileWaitingIsClaimedAndLateLaunchHandoffIsRefused() throws Exception {
+        AtomicInteger lateResult = new AtomicInteger(-1);
+        onLaunch = n -> {
+            queuePeer();
+            new Thread(() -> {
+                connector().onHandoff(null, 901, 2000, true);
+                try {
+                    waitFor(() -> round.phase() == Phase.READY, 2_000);
+                } catch (InterruptedException ignored) {
+                }
+                lateResult.set(connector().onHandoff(null, 902, 2000, false) ? 1 : 0);
+            }).start();
+        };
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertTrue(waitFor(() -> lateResult.get() >= 0, 2_000));
+        assertEquals(0, lateResult.get());
+        assertEquals(901, connector().helperPid());
+        assertEquals(1, launches.get());
+    }
+
+    /** 当前助手自己又来一次（它以为镜投重启了）：回成功，什么都不换。 */
+    @Test
+    public void sameHelperResumingAgainIsAcceptedWithoutChange() throws Exception {
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        Object p = peerOf(connector());
+        assertTrue(connector().onHandoff(null, 1001, 2000, true));
+        assertFalse(connector().onHandoff(null, 1002, 2000, true));
+        assertEquals(Phase.READY, round.phase());
+        assertTrue(p == peerOf(connector()));
+    }
+
+    /** 旧一代的重试等待不能在停止、重新开始后取消新一轮。 */
+    @Test
+    public void staleRetryCannotCancelNewRound() throws Exception {
+        connectScript.add(ex(AdbConnectionException.Reason.CONNECT_FAILED));
+        connectGate = new CountDownLatch(1);
+        connector().request(false, true);
+        assertTrue(waitFor(() -> connects.get() == 1, 1_000));
+        connector().stop();
+        connectGate.countDown();
+        connectGate = null;
+        Thread.sleep(50);
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        Thread.sleep(100);
+        assertEquals(Phase.READY, round.phase());
+        assertEquals(1, launches.get());
+    }
+
+    // ---- 集成检视 A6：停止之后不发口令、不收交接 ----
+
+    @Test
+    public void stopDuringConnectIssuesNoNonceAndLaunchesNothing() throws Exception {
+        connectGate = new CountDownLatch(1);
+        connector().request(false, true);
+        assertTrue(waitFor(() -> connects.get() == 1, 1_000));
+        connector().stop();
+        connectGate.countDown();
+        Thread.sleep(200);
+        assertEquals(0, env.nonces.get());
+        assertEquals(0, launches.get());
+        assertTrue(lastLink == null || lastLink.closedAt > 0);
+        assertEquals(VdHelperConnector.State.STOPPED, connector().state());
+    }
+
+    // ---- 集成检视 a1：看门狗到点复核 ----
+
+    @Test
+    public void delayedRestartIsSkippedIfBackgroundAtFireTime() throws Exception {
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        ((Peer) peerOf(connector())).kill();
+        assertTrue(phaseIs(Phase.IDLE, 500));
+        env.foreground = false;
+        Thread.sleep(HelperRound.WATCHDOG_DELAY_MS + 500);
+        assertEquals(1, connects.get());
+        assertEquals(Phase.IDLE, round.phase());
+    }
+
+    @Test
+    public void delayedRestartIsSkippedIfGenerationChanged() throws Exception {
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        ((Peer) peerOf(connector())).kill();
+        assertTrue(phaseIs(Phase.IDLE, 500));
+        // 到点前助手自己回来了（换代）
+        queuePeer();
+        assertTrue(connector().onHandoff(null, 4242, 2000, true));
+        assertTrue(phaseIs(Phase.READY, 1_000));
+        Thread.sleep(HelperRound.WATCHDOG_DELAY_MS + 500);
+        assertEquals(1, connects.get());
+        assertEquals(4242, connector().helperPid());
     }
 
     /** 读当前 peer（只给测试用的反射，免得为测试加公开方法）。 */

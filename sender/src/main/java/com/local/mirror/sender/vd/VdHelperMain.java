@@ -74,6 +74,14 @@ import java.util.List;
 public final class VdHelperMain {
     static final String TAG = "镜投.助手";
     private static final long[] RETRY_DELAYS_MS = {0, 1_000, 3_000, 10_000};
+    /** 镜投死后多久复查一次它的 uid（集成检视 A4）。 */
+    static final long RECHECK_AFTER_DEATH_MS = 500;
+
+    /** uid 现在这个状态算不算「镜投进程在」（在就该重新交接）。查不到（null）不算。 */
+    static boolean redeliverAfterDeath(Integer importance) {
+        return importance != null && importance > 0
+                && importance != ActivityManager.RunningAppProcessInfo.IMPORTANCE_GONE;
+    }
 
     private VdHelperMain() {
     }
@@ -245,6 +253,8 @@ public final class VdHelperMain {
         private boolean retrying;
         private boolean watching;
         private int handoffs;
+        /** watchUid 建的 ActivityManager（死亡后复查 uid 状态用）。 */
+        private ActivityManager manager;
 
         Helper(VdShellService service, Context context, String packageName, int appUid, String certPin) {
             this.service = service;
@@ -387,6 +397,29 @@ public final class VdHelperMain {
                 return;
             }
             Log.i(TAG, "镜投进程死了，助手收尾后留着等它回来");
+            // 集成检视 A4：镜投很快重启时，「uid 又出现」的通知可能早于这条死亡通知到（那时 appToken 还在，被跳过），
+            // 之后就再也没人重新交接。过一小会儿主动查一次 uid 现在的状态，已经起来了就自己重新交接。
+            worker.postDelayed(() -> {
+                if (appToken != null || retrying) return;
+                Integer importance = uidImportance();
+                if (redeliverAfterDeath(importance)) {
+                    Log.i(TAG, "镜投已经重新起来了（importance " + importance + "），重新交接");
+                    retrying = true;
+                    redeliver(0);
+                }
+            }, RECHECK_AFTER_DEATH_MS);
+        }
+
+        /** 隐藏 / SystemApi：ActivityManager.getUidImportance(int)（要 PACKAGE_USAGE_STATS，shell 有）。查不了返回 null。 */
+        private Integer uidImportance() {
+            ActivityManager m = manager;
+            if (m == null) return null;
+            try {
+                return (Integer) ActivityManager.class.getMethod("getUidImportance", int.class).invoke(m, appUid);
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                Log.w(TAG, "查不了镜投 uid 的状态", unwrap(e));
+                return null;
+            }
         }
 
         /**
@@ -401,6 +434,7 @@ public final class VdHelperMain {
                 Constructor<ActivityManager> ctor = ActivityManager.class.getDeclaredConstructor(Context.class, Handler.class);
                 ctor.setAccessible(true);
                 ActivityManager manager = ctor.newInstance(context, worker);
+                this.manager = manager;
                 Class<?> listenerClass = Class.forName("android.app.ActivityManager$OnUidImportanceListener");
                 Object listener = Proxy.newProxyInstance(VdHelperMain.class.getClassLoader(), new Class<?>[]{listenerClass},
                         (proxy, method, a) -> {
@@ -429,7 +463,7 @@ public final class VdHelperMain {
         }
 
         private void onUidImportance(int uid, int importance) {
-            if (uid != appUid || importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_GONE) return;
+            if (uid != appUid || !redeliverAfterDeath(importance)) return;
             worker.post(() -> {
                 if (appToken == null && !retrying) {
                     Log.i(TAG, "镜投的 uid 又出现了（importance " + importance + "），重新交接");
