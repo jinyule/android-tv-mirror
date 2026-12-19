@@ -240,6 +240,12 @@ final class VdPages {
                 || st == VdSetupFlow.Step.PAIR && m.s.pair == VdBuiltinUi.Pair.NONE;
     }
 
+    void qrDiscoveryFinished() {
+        if (test == null && page == Page.BUILTIN && builtin.flow != null) {
+            builtin.qrDiscoveryFinished(builtinModel());
+        }
+    }
+
     private boolean shizukuInstalled() {
         return activity.getPackageManager().getLaunchIntentForPackage(ShizukuClient.MANAGER_PACKAGE) != null;
     }
@@ -540,6 +546,8 @@ final class VdPages {
             // 检视 M3「相关」：和 repairAgain 一起存，配对期间被回收后恢复，配好了也能清掉 repairAgain
             out.putBoolean("vdRepairSeen", builtin.repairSessionSeen);
             out.putBoolean("vdRepairVoluntary", builtin.repairVoluntary);
+            out.putBoolean("vdCodeChosen", builtin.codeChosen);
+            out.putBoolean("vdPairingInteracted", builtin.pairingInteracted);
         }
         if (prepTarget != null) {
             out.putString("vdPrepHost", prepTarget.host);
@@ -585,6 +593,8 @@ final class VdPages {
             builtin.repairAgain = state.getBoolean("vdRepairAgain");
             builtin.repairSessionSeen = state.getBoolean("vdRepairSeen");
             builtin.repairVoluntary = state.getBoolean("vdRepairVoluntary");
+            builtin.codeChosen = state.getBoolean("vdCodeChosen");
+            builtin.pairingInteracted = state.getBoolean("vdPairingInteracted");
             builtin.render(builtinModel());
             return;
         }
@@ -1634,8 +1644,8 @@ final class VdPages {
      * 先引导打开它（检视 m2）。页面上一直写着 OriginOS 的路径，跳不到的时候按路径找。
      */
     void wirelessDebugging() {
-        if (test != null) return;
-        settings(new Intent().setClassName("com.android.settings", WIRELESS_DEBUGGING),
+        // 设置已有任务时也要重新打开目标页，不能沿用任务栈上次停留的位置。
+        settings(Intent.FLAG_ACTIVITY_CLEAR_TASK, new Intent().setClassName("com.android.settings", WIRELESS_DEBUGGING),
                 new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).putExtra(FRAGMENT_ARGS_KEY, WIRELESS_KEY));
     }
 
@@ -1645,15 +1655,19 @@ final class VdPages {
      * 用户回镜投、从桌面再打开镜投都不会把它弹掉，引导里写的「从最近任务切回『设置』」才找得到。
      */
     void settings(Intent... chain) {
+        settings(0, chain);
+    }
+
+    private void settings(int flags, Intent... chain) {
         if (test != null) return;
-        for (Intent intent : chain) if (launch(intent)) return;
-        if (launch(new Intent(Settings.ACTION_SETTINGS))) return;
+        for (Intent intent : chain) if (launch(intent, flags)) return;
+        if (launch(new Intent(Settings.ACTION_SETTINGS), flags)) return;
         activity.showSnack(Copy.VD_SNACK_NO_SETTINGS, "alert", 4000);
     }
 
-    private boolean launch(Intent intent) {
+    private boolean launch(Intent intent, int flags) {
         try {
-            activity.startActivity(new Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            activity.startActivity(new Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | flags));
             return true;
         } catch (ActivityNotFoundException | SecurityException e) {
             return false;
@@ -1675,7 +1689,7 @@ final class VdPages {
     private boolean openShizuku() {
         if (test != null) return false;
         Intent intent = activity.getPackageManager().getLaunchIntentForPackage(ShizukuClient.MANAGER_PACKAGE);
-        return intent != null && launch(intent);
+        return intent != null && launch(intent, 0);
     }
 
     private boolean open(Intent intent) {
