@@ -79,6 +79,8 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private VdBuiltinSnapshot.Builder reported = new VdBuiltinSnapshot.Builder();
     /** prepare 的预检拦下来的原因（无线调试关着、不在 Wi‑Fi）；下次 prepare 清掉。 */
     private FailCause envCause = FailCause.NONE;
+    /** {@link #envCause} 那次预检失败的 elapsedRealtime（预检就失败也算新开的一轮，今晚复检 M7）。 */
+    private long envCauseAt;
     /** 集成检视 A7：快照在「镜投-引擎快照」线程上拼（读系统设置、权限、电池优化），主线程只拿已发布的。 */
     private final SnapshotPublisher<VdBuiltinSnapshot> publisher;
     /** 配对会话的调用（ENG-B 那边会落盘、发通知）排在单独一条线程上，不占主线程也不排在 work 后面。 */
@@ -149,14 +151,17 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private VdBuiltinSnapshot build() {
         VdBuiltinSnapshot.Builder b;
         FailCause env;
+        long envAt;
         boolean inCast;
         synchronized (this) {
             b = reported.build().toBuilder();
             env = envCause;
+            envAt = envCauseAt;
             inCast = castLeases > 0;
         }
         HelperRound r = connector.round();
         HelperRound.Phase ph = r.phase();
+        long started = r.startedAt();
         Pairing pairing = pairing();
         switch (ph) {
             case READY:
@@ -175,6 +180,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 break;
         }
         return b.pairing(pairing)
+                .roundStartedAt(roundStartedAt(ph, started, env, envAt))
                 .maxAttempts(HelperRound.MAX_ATTEMPTS)
                 .noWd(noWirelessDebugging())
                 .romBlocked(romBlocked())
@@ -259,6 +265,16 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     /** 收到配对成功、磁盘上的旧失败记录还没清完。 */
     private volatile boolean pairedClearing;
+
+    /**
+     * 快照里 helper / failCause 说的那一轮的开始时刻（今晚复检 M7）：空闲且预检失败时是那次预检的时刻
+     * （预检就失败也是新的一轮）；空闲没失败为 0；其余是 HelperRound 这一轮的开始时刻。每次都按当前状态现算，
+     * 不沿用上一份快照里的值。
+     */
+    static long roundStartedAt(HelperRound.Phase ph, long roundStartedAt, FailCause env, long envAt) {
+        if (ph == HelperRound.Phase.IDLE) return env != FailCause.NONE ? envAt : 0;
+        return roundStartedAt;
+    }
 
     private static long wallOf(long elapsed) {
         if (elapsed < 0) return 0;
@@ -442,6 +458,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             if (pre != FailCause.NONE) {
                 synchronized (this) {
                     envCause = pre;
+                    envCauseAt = SystemClock.elapsedRealtime();
                 }
                 AdbLog.i(TAG, "prepare(" + why + ")：预检不过 " + pre);
                 publish();

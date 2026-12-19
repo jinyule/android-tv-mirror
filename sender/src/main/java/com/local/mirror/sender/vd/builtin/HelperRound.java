@@ -154,6 +154,9 @@ public final class HelperRound {
     /** 这一代是主动来交接的助手（没有 adb 流、不计尝试次数）。 */
     private boolean adopted;
 
+    /** 这一轮开始的时刻，见 {@link #startedAt()}。 */
+    private long startedAt;
+
     public synchronized int generation() {
         return generation;
     }
@@ -208,6 +211,11 @@ public final class HelperRound {
      * 环境变了），否则返回 -1、保持 FAILED（免得每次回前台都自动再试一轮）。成功返回新代次，状态 CONNECTING、第 1 次。
      */
     public synchronized int begin(boolean clearFailed) {
+        return begin(clearFailed, 0);
+    }
+
+    /** 同 {@link #begin(boolean)}，并记下这一轮开始的 elapsedRealtime（{@link #startedAt()}，今晚复检 M7）。 */
+    public synchronized int begin(boolean clearFailed, long now) {
         if (isPreparing(phase) || phase == Phase.READY) return -1;
         if (phase == Phase.FAILED && !clearFailed) return -1;
         generation++;
@@ -220,6 +228,7 @@ public final class HelperRound {
         confirmAt = -1;
         adopted = false;
         phase = Phase.CONNECTING;
+        startedAt = now;
         return generation;
     }
 
@@ -233,7 +242,16 @@ public final class HelperRound {
         adopted = true;
         phase = Phase.CONFIRMING;
         confirmAt = now + confirmMs;
+        startedAt = now;
         return generation;
+    }
+
+    /**
+     * 当前这一轮（{@link #phase()} 说的那一轮）开始的 elapsedRealtime；空闲（没有在说哪一轮）时为 0。
+     * 每次 {@link #begin(boolean, long)} / {@link #adopt} 换成新的时刻（今晚复检 M7）。
+     */
+    public synchronized long startedAt() {
+        return phase == Phase.IDLE ? 0 : startedAt;
     }
 
     public synchronized boolean adoptedGeneration(int gen) {

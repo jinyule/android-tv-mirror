@@ -871,6 +871,28 @@ public class VdHelperConnectorTest {
     }
 
     @Test
+    public void eachNewRoundTakesAFreshStartTime() throws Exception {
+        // 复检 M7：每开一轮都记下新的开始时刻（快照的 roundStartedAt）
+        connectGate = new CountDownLatch(1);
+        long t0 = env.elapsed();
+        connector().request(false, true);
+        long t1 = env.elapsed();
+        assertTrue(waitFor(() -> connects.get() == 1, 1_000));
+        long first = connector().round().startedAt();
+        assertTrue(first >= t0 && first <= t1);
+        connector().stop();
+        assertEquals(0, connector().round().startedAt());
+        connectGate.countDown();
+        Thread.sleep(5);
+        connectGate = new CountDownLatch(1);
+        long t2 = env.elapsed();
+        connector().request(false, true);
+        assertTrue(connector().round().startedAt() >= t2);
+        assertTrue(connector().round().startedAt() > first);
+        connectGate.countDown();
+    }
+
+    @Test
     public void touchFailureIsReportedAsFailed() throws Exception {
         connectScript.add(ex(AdbConnectionException.Reason.TLS_FAILED));
         assertEquals(VdHelperConnector.Touch.FAILED, connector().touchAdbd());

@@ -33,6 +33,25 @@ public class HelperRoundTest {
     }
 
     @Test
+    public void roundStartTimeIsRenewedForEveryRound() {
+        // 复检 M7：每开一轮（begin / adopt）换成新的开始时刻；失败后还是那一轮的；空闲时为 0
+        assertEquals(0, r.startedAt());
+        int g = r.begin(true, 100);
+        assertEquals(100, r.startedAt());
+        r.fail(g, FailCause.REVOKED);
+        assertEquals(Phase.FAILED, r.phase());
+        assertEquals(100, r.startedAt());
+        r.clearFailed();
+        assertEquals(0, r.startedAt());
+        r.begin(true, 200);
+        assertEquals(200, r.startedAt());
+        r.adopt(300);
+        assertEquals(300, r.startedAt());
+        r.stop();
+        assertEquals(0, r.startedAt());
+    }
+
+    @Test
     public void defaultsMatchSpec() {
         assertEquals(5, HelperRound.MAX_ATTEMPTS);
         assertEquals(2_500, HelperRound.CONFIRM_MS);

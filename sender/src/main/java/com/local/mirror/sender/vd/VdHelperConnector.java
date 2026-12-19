@@ -382,7 +382,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         if (!env.supported()) {
             synchronized (this) {
                 round.stop();
-                int g = round.begin(true);
+                int g = round.begin(true, env.elapsed());
                 round.fail(g, FailCause.UNSUPPORTED);
                 changed("需要 Android 12");
             }
@@ -396,7 +396,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                 AdbLog.i(TAG, "request：用户停过助手，非用户触发不起");
                 return;
             }
-            int g = round.begin(clearFailed || deferred);
+            int g = round.begin(clearFailed || deferred, env.elapsed());
             if (g < 0) {
                 AdbLog.i(TAG, "request：当前 " + round.phase() + "，不重复起");
                 return;
@@ -1225,7 +1225,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
 
     /** 持锁调用。 */
     private void beginLocked(boolean clearFailed) {
-        int g = round.begin(clearFailed);
+        int g = round.begin(clearFailed, env.elapsed());
         if (g < 0) return;
         cancelPending();
         changed("第 1 次：准备");
