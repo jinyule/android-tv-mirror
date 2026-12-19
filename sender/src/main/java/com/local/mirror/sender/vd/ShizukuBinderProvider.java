@@ -1,3 +1,5 @@
+// 协议参照 Shizuku-API 13.1.5（Copyright (c) 2021 RikkaW，MIT）https://github.com/RikkaApps/Shizuku-API 的 provider/src/main/java/rikka/shizuku/ShizukuProvider.java，
+// 重新编写、未照搬代码；详见仓库根目录 THIRD_PARTY_NOTICES.md。
 package com.local.mirror.sender.vd;
 
 import android.content.ContentProvider;
