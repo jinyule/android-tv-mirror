@@ -12,6 +12,7 @@
 | 2 | Shizuku-API | MIT | `sender/src/main/aidl/moe/shizuku/server/`、`sender/src/main/java/moe/shizuku/api/`、`vd/` 下 2 个文件 | 是（手机端） | 照搬 4 个 AIDL 和 1 个类，另有 2 个文件按协议重新编写 |
 | 3 | Noto Sans CJK SC | SIL OFL 1.1 | `receiver/src/main/res/drawable-*/banner.png` | 是（电视端，只有栅格图，没有字体文件） | 字形轮廓转成图形后栅格化 |
 | 4 | Gradle Wrapper | Apache-2.0 | `gradlew`、`gradlew.bat`、`gradle/wrapper/gradle-wrapper.jar` | 否（只用于构建） | 原样 |
+| 5 | Mika | Apache-2.0 | `sender/src/main/java/com/local/mirror/sender/adb/` 下除 `AdbLog.java` 外的 25 个文件、`vd/` 下 6 个 `VdHelper*` 文件、`sender/src/test/java/com/local/mirror/sender/adb/` 下 4 个测试和 `sender/src/test/resources/adb/spake2-vectors.txt` | 是（手机端；测试文件不打进 APK） | Kotlin 改写成 Java，有修改 |
 
 许可证全文：
 
@@ -75,12 +76,54 @@
 - 位置：`gradlew`、`gradlew.bat`、`gradle/wrapper/gradle-wrapper.jar`、`gradle/wrapper/gradle-wrapper.properties`
 - 方式：原样，没有修改。只用于构建，不打进 APK。
 
+## 5. Mika
+
+- 来源：https://github.com/wangzan101/Mika （提交 `c1d5ff108`）
+- 版权声明（转载自 Mika 的 `NOTICE` 文件）：
+  ```
+  Mika
+  Copyright 2026 wangzan101
+  ```
+- 许可证：Apache License 2.0，全文见 [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt)。这些文件按 Apache-2.0 分发，不改成 MIT。
+- 方式：把 Mika 的 adb 无线配对、连接本机 adbd、shell 助手启动和 Binder 交接、配对通知这几部分从 Kotlin **改写成 Java，有修改**。每个文件开头都写明了对应的 Mika 原文件和删改内容。总的删改：协程换成线程和阻塞调用；删去 root、USB、`adb tcpip` 老式认证、扫本机端口、无障碍读码、自动打开无线调试、开机恢复；名字和标识改成镜投自己的（证书 CN、配对名、provider authority、进程名）。
+- 其中 `VdHelperMain.java` 里自建 ActivityThread 的部分，Mika 的 `ShellContext.kt` 注明仿照 scrcpy（见第 1 项），这里保留了 scrcpy 的版权行：`Copyright (C) 2018 Genymobile`、`Copyright (C) 2018-2024 Romain Vimont`。
+- 测试用的 SPAKE2 黄金向量 `spake2-vectors.txt` 原样复制自 Mika，Mika 说明是用设备上的 BoringSSL 参考实现生成的数据。
+
+| 本仓库文件 | 改写自 Mika 的文件 |
+|---|---|
+| `adb/EdPoint.java` | `core/src/main/kotlin/com/wangzan101/mika/core/device/adb/Ed25519.kt` |
+| `adb/Spake2.java` | `core/.../device/adb/Spake2.kt` |
+| `adb/Hkdf.java`、`adb/PairingCipher.java`、`adb/PairingAuth.java` | `core/.../device/adb/PairingAuth.kt` |
+| `adb/AdbTls.java` | `core/.../device/adb/AdbTls.kt` |
+| `adb/AdbPairing.java`、`adb/AdbPairingException.java`、`adb/AdbServiceFinder.java` | `core/.../device/adb/AdbPairing.kt` |
+| `adb/AdbIdentity.java`、`adb/AdbIdentitySource.java`、`adb/AdbKeyStore.java`、`adb/AdbKeyUnreadableException.java` | `core/.../device/adb/AdbIdentity.kt` |
+| `adb/AdbMessage.java` | `core/.../device/adb/AdbMessage.kt` |
+| `adb/AdbConnection.java`、`adb/AdbConnectionException.java` | `core/.../device/adb/AdbConnection.kt` |
+| `adb/AdbHosts.java` | `core/.../device/adb/AdbHosts.kt` |
+| `adb/AdbConnectPort.java` | `core/.../device/adb/AdbConnectPort.kt` |
+| `adb/NsdAdbServiceFinder.java` | `app/src/main/java/com/wangzan101/mika/cap/phone/shell/adb/NsdAdbServiceFinder.kt` |
+| `adb/AndroidAdb.java` | `app/.../cap/phone/shell/adb/AndroidAdb.kt` |
+| `adb/PairingCode.java` | `core/.../device/shell/BuiltinShell.kt`（PairingCode） |
+| `adb/AdbPairingNotice.java`、`adb/AdbPairingNotifier.java` | `app/.../cap/phone/setup/PairingNotifier.kt` |
+| `adb/AdbPairingCoordinator.java` | `app/.../cap/phone/setup/PairingCoordinator.kt`、`core/.../device/shell/BuiltinShellEngine.kt`（配对发现与端口回退） |
+| `adb/AdbPairingCodeReceiver.java` | `app/.../cap/phone/setup/PairingCoordinator.kt`（PairingCodeInput） |
+| `vd/VdHelperHandoff.java`、`vd/VdHelperNonces.java` | `core/.../device/shell/HelperHandoff.kt` |
+| `vd/VdHelperMain.java` | `app/.../cap/phone/shell/HelperProcess.kt`、`app/.../cap/phone/shell/ShellContext.kt`（含 scrcpy 出处） |
+| `vd/VdHelperHub.java`、`vd/VdHelperProvider.java` | `app/.../cap/phone/shell/HelperHub.kt` |
+| `vd/VdHelperConnector.java` | `app/.../cap/phone/setup/BuiltinShellManager.kt`（launchOver）、`core/.../device/shell/BuiltinShellEngine.kt`（Backoff、看门狗） |
+| 测试 `adb/TestTls.java`、`AdbCryptoTest.java`、`AdbPairingProtocolTest.java`、`AdbConnectionTest.java` | `core/src/test/kotlin/com/wangzan101/mika/core/device/adb/` 下的 `TestTls.kt`、`CryptoTest.kt`、`AdbPairingTest.kt`、`AdbConnectionTest.kt`、`AdbConnectPortTest.kt`、`AdbHostsTest.kt` |
+| `sender/src/test/resources/adb/spake2-vectors.txt` | `core/src/test/resources/adb/spake2-vectors.txt`（原样） |
+
+表里 `adb/`、`vd/` 指 `sender/src/main/java/com/local/mirror/sender/` 下的目录（测试在 `sender/src/test/java/...`）。另外：不使用「Mika」作为镜投的产品名或功能名（Apache-2.0 §6）。
+
 ---
 
 ## 依赖库
 
 - **打进 APK 的运行时依赖**：手机端（`sender`）和电视端（`receiver`）都只依赖本仓库的 `:common` 模块，没有任何第三方运行时库（没有 AndroidX，也没有 Kotlin 标准库）。Android Gradle Plugin 9 默认开启内置 Kotlin，会自动给模块加上 `kotlin-stdlib` 和 `org.jetbrains:annotations`；本仓库全是 Java，所以两个模块的 `build.gradle` 都设了 `enableKotlin = false` 把它关掉。debug 版 APK 里还有一些 `android.*` 类，那是构建工具按 Android SDK 生成的接口桩，不是第三方代码。
 - **只在测试时使用、不分发**：JUnit 4.13.2（Eclipse Public License 1.0）、Robolectric 4.17（MIT，只用于手机端单元测试）以及它们的传递依赖。
+- **打进 APK 的运行时依赖**：手机端（`sender`）和电视端（`receiver`）在 `build.gradle` 里只声明了本仓库的 `:common` 模块，没有 AndroidX。构建工具另外自动加入了第 5、6 项，它们会打进 APK。debug 版 APK 里还有一些 `android.*` 类，那是构建工具按 Android SDK 生成的接口桩，不是第三方代码。
+- **只在测试时使用、不分发**：JUnit 4.13.2（Eclipse Public License 1.0）、Robolectric 4.17（MIT，只用于手机端单元测试）、Conscrypt 2.6.2（`org.conscrypt:conscrypt-openjdk-uber`，Apache-2.0，只在手机端 JVM 单测里提供 TLS 1.3 和导出密钥）以及它们的传递依赖。
 - **只在构建时使用、不分发**：Android Gradle Plugin 9.5.0（Apache-2.0）、Gradle 9.8.2（Apache-2.0）、Android SDK（只编译时引用 `android.jar`，不打进 APK）。
 - `tools/testsender`、`tools/testreceiver` 是开发机上用的测试工具，同样只依赖 `:common`。`tools/testsender/gen-streams.sh` 会调用本机装好的 ffmpeg 生成测试码流，仓库里不包含 ffmpeg，也不包含它生成的码流。
 
