@@ -48,13 +48,14 @@ final class PlayerModel {
     static final long PROMPT_BLOCKED_MS = 2000;
     /** 一句轻提示（允许 / 拒绝换手机后的反馈）显示时长。 */
     static final long NOTICE_MS = 2500;
-    /** A28 c：「已接上手机的声音」显示时长。 */
-    static final long AUDIO_JOINED_MS = 2000;
+    /** A28 c：「已接上手机的声音」显示时长（dev-verify-5-user A3：2 秒太短，3 米外没注意到，改 4 秒）。 */
+    static final long AUDIO_JOINED_MS = 4000;
 
     static final String[] FIT_ORDER = {Protocol.FIT_CONTAIN, Protocol.FIT_COVER, Protocol.FIT_STRETCH};
 
-    /** 字幕条 / 说明条左侧的标记（§3.2.2）：实心琥珀 = 进行中 / 成功；空心 = 等手机确认；红 = 断流；灰 = 没换成 / 已拒绝 / 说明；图标 = 兼容播放。 */
-    enum Dot { AMBER, HOLLOW, RED, MUTE, INFO }
+    /** 字幕条 / 说明条左侧的标记（§3.2.2）：实心琥珀 = 进行中 / 成功；空心 = 等手机确认；红 = 断流；灰 = 没换成 / 已拒绝 / 说明；图标 = 兼容播放；
+     * {@link Dot#AUDIO} = 「已接上手机的声音」加大版（喇叭图标 + 大标题 + 琥珀描边，T38）。 */
+    enum Dot { AMBER, HOLLOW, RED, MUTE, INFO, AUDIO }
 
     /** 字幕条里放的是哪一类提示（同一时刻字幕条只放一条，后来的顶掉先来的，§3.2.2）。 */
     enum StripKind { KEY_HINT, MODE, FIT, FALLBACK, AUDIO, STALL, RECOVERED, ALLOWED, DENIED, RESTORING }
@@ -422,8 +423,8 @@ final class PlayerModel {
     }
 
     /**
-     * A28 c：会话中途接上了手机的声音（电视真的开始放出声音的那一刻 atMs），提示 2 秒（T38）。
-     * 播放页不可见期间发生、回来时已过 2 秒的不补（检视 M3）。
+     * A28 c：会话中途接上了手机的声音（电视真的开始放出声音的那一刻 atMs），提示 {@link #AUDIO_JOINED_MS}（T38）。
+     * 播放页不可见期间发生、回来时已经过了这么久的不补（检视 M3）。
      */
     void onAudioJoined(long atMs, long now) {
         if (phase == Phase.NONE || phase == Phase.END_CARD) return;
@@ -737,7 +738,7 @@ final class PlayerModel {
                 return new Strip(k, Dot.INFO, Named.of(TvText.TV_COMPAT), Named.of(TvText.TV_COMPAT_SUB));
             case AUDIO:
                 if (now >= audioUntil) return null;
-                return new Strip(k, Dot.AMBER, Named.of(TvText.TV_AUDIO_JOINED), null);
+                return new Strip(k, Dot.AUDIO, Named.of(TvText.TV_AUDIO_JOINED), null);
             case STALL: {
                 if (!stalled) return null;
                 Strip st = new Strip(k, Dot.RED, Named.of(TvText.TV_STALL),

@@ -42,7 +42,11 @@ final class TvText {
     static final String TV_WAIT_STEP3 = "点「开始投屏」";
     /** 和投屏方式无关：整屏会弹录屏授权，单独投一个 App 不弹（dev-verify-5-user T01）。 */
     static final String TV_WAIT_STEP3_SUB = "按手机上的提示确认";
-    static final String TV_WAIT_FIRST_SCREENSAVER = "按遥控器没反应时，先按一下 [返回] 关掉屏保";
+    /**
+     * 酷开屏保会吞掉确认键，只认返回键（dev-verify-5-user C10 第 3 步）；原「按遥控器没反应时，先按一下 [返回] 关掉屏保」
+     * 没说清是屏保、是确认键，改直白（第 9 轮）。
+     */
+    static final String TV_WAIT_FIRST_SCREENSAVER = "出现屏保时按确认没反应，先按 [返回] 关掉屏保";
     /** %1$s = {@code tv_reason_*}；%2$s = 今天 21:30 / 昨天 / 12 月 16 日。名字为空、时间不可信时由 {@link #waitLast} 省掉对应段。 */
     static final String TV_WAIT_LAST = "上次：{phone} · %1$s · %2$s";
     /** 检视 TV-M2：手机名为空时。 */

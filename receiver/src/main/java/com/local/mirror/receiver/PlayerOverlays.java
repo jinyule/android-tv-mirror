@@ -476,6 +476,9 @@ final class PlayerOverlays {
         private final LinearLayout.LayoutParams dotLp;
         private PlayerModel.StripKind kind;
         private String keysTarget;
+        /** 当前是不是 T38 加大版样式；样式没变时不重设（检视 m6）。 */
+        private boolean large;
+        private final LinearLayout.LayoutParams iconLp;
 
         StripView(Context c) {
             super(c);
@@ -489,9 +492,9 @@ final class PlayerOverlays {
             addView(dot, dotLp);
             icon = new ImageView(c);
             icon.setImageDrawable(TvViews.icon(c, R.drawable.ic_tv_info, Space.STRIP_ICON, Colors.AMBER));
-            LinearLayout.LayoutParams ip = TvViews.lp(Space.STRIP_ICON, Space.STRIP_ICON);
-            ip.gravity = Gravity.TOP;
-            addView(icon, ip);
+            iconLp = TvViews.lp(Space.STRIP_ICON, Space.STRIP_ICON);
+            iconLp.gravity = Gravity.TOP;
+            addView(icon, iconLp);
             LinearLayout col = TvViews.column(c);
             title = TvViews.line(c, Size.STRIP_TITLE, Fonts.BOLD, Colors.TEXT1, TvTokens.Spacing.STRIP_TITLE);
             col.addView(title, TvViews.lpWrap());
@@ -523,6 +526,28 @@ final class PlayerOverlays {
         /** 按键提示条放宽到 1180（检视 TV-M3），其余 1100。 */
         int maxWidth() {
             return keys.getVisibility() == VISIBLE ? Space.STRIP_HINT_MAX_W : Space.STRIP_MAX_W;
+        }
+
+        /**
+         * T38「已接上手机的声音」加大版（dev-verify-5-user A3）：48 px 琥珀喇叭图标、40 px 标题、内边距 26 / 36、
+         * 2 px 琥珀描边（PROMPT_RING）；其他提示回到普通字幕条。位置仍在左下，不挡画面中央。
+         */
+        private void setLarge(boolean on) {
+            if (on == large) return;
+            large = on;
+            int iconPx = on ? Space.STRIP_ICON_LG : Space.STRIP_ICON;
+            icon.setImageDrawable(TvViews.icon(getContext(), on ? R.drawable.ic_tv_audio : R.drawable.ic_tv_info,
+                    iconPx, Colors.AMBER));
+            iconLp.width = iconPx;
+            iconLp.height = iconPx;
+            icon.setLayoutParams(iconLp);
+            title.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, on ? Size.STRIP_TITLE_LG : Size.STRIP_TITLE);
+            TvViews.lineHeight(title, TvViews.LINE_HEIGHT);
+            int padV = on ? Space.STRIP_LG_PAD_V : Space.STRIP_PAD_V;
+            int padH = on ? Space.STRIP_LG_PAD_H : Space.STRIP_PAD_H;
+            setPadding(padH, padV, padH, padV);
+            setBackground(on ? TvViews.round(Colors.STRIP_BG, Space.STRIP_RADIUS, Space.PROMPT_RING, Colors.PROMPT_RING)
+                    : TvViews.round(Colors.STRIP_BG, Space.STRIP_RADIUS, Space.RING, Colors.OVERLAY_RING));
         }
 
         /** 圆点和第一行文字垂直居中。 */
@@ -558,7 +583,9 @@ final class PlayerOverlays {
                 TvViews.showOverlay(this, false);
                 return;
             }
-            boolean info = st.dot == PlayerModel.Dot.INFO;
+            boolean audio = st.dot == PlayerModel.Dot.AUDIO;
+            boolean info = st.dot == PlayerModel.Dot.INFO || audio;
+            setLarge(audio);
             dot.setVisibility(info ? GONE : VISIBLE);
             icon.setVisibility(info ? VISIBLE : GONE);
             if (!info) {
@@ -566,7 +593,7 @@ final class PlayerOverlays {
                         : st.dot == PlayerModel.Dot.MUTE ? Colors.TEXT2 : Colors.AMBER;
                 TvViews.setDot(dot, color, st.dot == PlayerModel.Dot.HOLLOW);
             }
-            float textMax = Space.STRIP_MAX_W - 2 * Space.STRIP_PAD_H - Space.STRIP_ICON - Space.STRIP_GAP;
+            float textMax = Space.STRIP_MAX_W - 2 * getPaddingLeft() - iconLp.width - Space.STRIP_GAP;
             if (st.title != null) {
                 title.setVisibility(VISIBLE);
                 TvViews.setNamed(title, st.title, textMax, 0);

@@ -360,20 +360,25 @@ public class PlayerModelTest {
         assertEquals(StripKind.FALLBACK, stripKind(snap(m, 9000)));
     }
 
-    /** A28 c：中途接上声音（电视真的出声的那一刻）提示 2 秒；不可见期间发生、回来已过 2 秒的不补（检视 M3）。 */
+    /**
+     * A28 c：中途接上声音（电视真的出声的那一刻）提示 4 秒（dev-verify-5-user A3：原 2 秒 3 米外没注意到）；
+     * 用加大版样式（{@link PlayerModel.Dot#AUDIO}）；不可见期间发生、回来已过 4 秒的不补（检视 M3）。
+     */
     @Test
     public void audioJoined() {
+        assertEquals(4000, PlayerModel.AUDIO_JOINED_MS);
         PlayerModel m = playing(0);
         m.onAudioJoined(1000, 1000);
-        assertEquals("已接上手机的声音", snap(m, 2999).stripTitle());
-        assertNull(snap(m, 3000).strip);
-        // 播放页被屏保盖着时接上的：回来时还在 2 秒内，只显示剩下的时间
-        m.onAudioJoined(5000, 6500);
-        assertEquals("已接上手机的声音", snap(m, 6500).stripTitle());
-        assertNull(snap(m, 7000).strip);
-        // 回来时已过 2 秒：不补
-        m.onAudioJoined(10000, 12000);
-        assertNull(snap(m, 12000).strip);
+        assertEquals("已接上手机的声音", snap(m, 4999).stripTitle());
+        assertEquals("加大版：喇叭图标", PlayerModel.Dot.AUDIO, snap(m, 1000).strip.dot);
+        assertNull(snap(m, 5000).strip);
+        // 播放页被屏保盖着时接上的：回来时还在 4 秒内，只显示剩下的时间
+        m.onAudioJoined(10000, 13000);
+        assertEquals("已接上手机的声音", snap(m, 13000).stripTitle());
+        assertNull(snap(m, 14000).strip);
+        // 回来时已过 4 秒：不补
+        m.onAudioJoined(20000, 24000);
+        assertNull(snap(m, 24000).strip);
     }
 
     /** A5：允许 / 拒绝换手机后的字幕条。 */

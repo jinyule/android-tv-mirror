@@ -5,8 +5,10 @@ import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 
 import java.util.Calendar;
@@ -15,7 +17,8 @@ import java.util.TimeZone;
 
 /**
  * 等待页：电视名、本机 IP、端口和状态（方案 2 影院暗场，IMPL-SPEC §4.2，界面在 {@link WaitingView}）。有连接时跳到播放页。
- * BEHAVIOR-SPEC A16（确认 / 菜单打开按键说明）、A17（监听失败按确认立即重试）、A18（第一次 / 日常两种）。
+ * BEHAVIOR-SPEC A16（确认 / 菜单打开按键说明；限时保持亮屏，见 {@link WaitingAwake}）、A17（监听失败按确认立即重试）、
+ * A18（第一次 / 日常两种）。
  */
 public class MainActivity extends Activity implements MirrorHub.Listener {
     private final Handler handler = new Handler();
@@ -24,6 +27,18 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     /** A17：按了重试、还没有结果。记下按时的失败次数，失败次数变了就是「仍失败」。 */
     private boolean retrying;
     private int failuresAtRetry;
+    /** 限时保持亮屏（A16 屏保，第 9 轮）：FLAG_KEEP_SCREEN_ON + 到点清掉。 */
+    private final WaitingAwake awake = new WaitingAwake();
+    private boolean keepingOn;
+    /** 上一次刷新时的地址列表，变了算网络事件（重新计时）。 */
+    private String lastIps;
+
+    private final Runnable awakeExpire = new Runnable() {
+        @Override
+        public void run() {
+            applyAwake();
+        }
+    };
 
     private final Runnable refresher = new Runnable() {
         @Override
@@ -49,6 +64,8 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        awake.onVisible(SystemClock.elapsedRealtime());
+        applyAwake();
         MirrorHub.addListener(this);
         Session s = MirrorHub.current();
         if (s != null && !s.isClosed()) {
@@ -64,6 +81,36 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         resumed = false;
         MirrorHub.removeListener(this);
         handler.removeCallbacks(refresher);
+        awake.onHidden();
+        applyAwake();
+    }
+
+    /** 按 {@link WaitingAwake} 的结论加 / 清 FLAG_KEEP_SCREEN_ON，并把到点检查排到放开的那一刻。 */
+    private void applyAwake() {
+        long now = SystemClock.elapsedRealtime();
+        boolean on = awake.keepOn(now);
+        if (on != keepingOn) {
+            keepingOn = on;
+            if (on) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        }
+        handler.removeCallbacks(awakeExpire);
+        if (on) handler.postDelayed(awakeExpire, awake.msLeft(now));
+    }
+
+    /** 遥控器按键、网络变化、会话 / 监听事件：重新计时。 */
+    private void wake() {
+        awake.onActivity(SystemClock.elapsedRealtime());
+        applyAwake();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN && resumed) wake();
+        return super.dispatchKeyEvent(event);
     }
 
     @android.annotation.SuppressLint("GestureBackNavigation")
@@ -101,6 +148,9 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         WaitingView.State st = new WaitingView.State();
         st.tvName = DeviceInfo.deviceName(this);
         st.ips = DeviceInfo.ipv4Addresses();
+        String ips = st.ips.toString();
+        if (lastIps != null && !lastIps.equals(ips)) wake();
+        lastIps = ips;
         boolean hasNet = !st.ips.isEmpty();
         long wall = System.currentTimeMillis();
         // 检视 TV-m12：时间可信 = 联网，且不早于系统编译时间（也不早于 2025 年）
@@ -151,12 +201,16 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
 
     @Override
     public void onSessionStarted(Session s) {
+        if (resumed) wake();
         // 服务会拉起播放页；这里不重复启动
     }
 
     @Override
     public void onSessionEnded(Session s, EndReason reason) {
-        if (resumed) refresh();
+        if (resumed) {
+            wake();
+            refresh();
+        }
     }
 
     @Override
@@ -173,7 +227,10 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
 
     @Override
     public void onChanged() {
-        if (resumed) refresh();
+        if (resumed) {
+            wake();
+            refresh();
+        }
     }
 
     @Override

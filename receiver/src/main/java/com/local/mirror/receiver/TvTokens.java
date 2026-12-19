@@ -82,6 +82,8 @@ final class TvTokens {
         static final int KEYS = 28;
         static final int KEYCAP = 28;
         static final int STRIP_TITLE = 32;
+        /** T38「已接上手机的声音」加大的标题（dev-verify-5-user A3：3 米外没注意到 32 px 的字幕条）。 */
+        static final int STRIP_TITLE_LG = 40;
         static final int STRIP_SUB = 28;
         static final int SEG = 28;
         static final int PANEL_HEAD = 28;
@@ -169,6 +171,10 @@ final class TvTokens {
         static final int DOT = 14;
         static final int DOT_HOLLOW_STROKE = 3;
         static final int STRIP_ICON = 34;
+        /** T38 加大版：喇叭图标 48、内边距 26 / 36、2 px 琥珀描边（同换手机长条的 PROMPT_RING）。 */
+        static final int STRIP_ICON_LG = 48;
+        static final int STRIP_LG_PAD_V = 26;
+        static final int STRIP_LG_PAD_H = 36;
         static final int HINT_KEYS_GAP = 30;
         static final int HINT_KEYS_TOP = 14;
         // 模式分段
