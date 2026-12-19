@@ -55,7 +55,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     /** 当前视频管线：默认视频层，出错时整体换成 MediaCodec（同一会话内不再换回）。 */
     volatile VideoSink video;
     final AudioPipeline audio;
-    /** 视频层管线；null 表示走 MediaCodec（debug.mirror.vo=0 或已退回）。 */
+    /** 视频层管线；null 表示走 MediaCodec（4.4 缺省、debug.mirror.vo=0 或已退回）。 */
     volatile HiVoVideoPipeline hiVo;
     private volatile boolean fellBack;
     private volatile String fallbackReason = "";
@@ -115,13 +115,17 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private static final long FALLBACK_OLD_STOP_WAIT_MS = 500;
 
     Session(Socket socket) {
+        // 缺省：5.0+ 走视频层管线，4.4 走 MediaCodec（4.4 上视频层画面不可见）；debug.mirror.vo=0/1 强制。每个连接读一次
+        this(socket, useVideoLayer(android.os.Build.VERSION.SDK_INT, VideoPipeline.sysProp("debug.mirror.vo")));
+    }
+
+    /** vo：这个连接用视频层管线（true）还是 MediaCodec 管线（false）。测试可以直接指定。 */
+    Session(Socket socket, boolean vo) {
         synchronized (Session.class) {
             id = nextId++;
         }
         this.socket = socket;
         this.remote = socket.getInetAddress().getHostAddress() + ":" + socket.getPort();
-        // debug.mirror.vo=0：诊断用，强制走 MediaCodec；其余（缺省）走视频层管线。每个连接读一次
-        boolean vo = !"0".equals(VideoPipeline.sysProp("debug.mirror.vo").trim());
         try {
             String allow = VideoPipeline.sysProp("debug.mirror.av_ll_allow_ms").trim();
             if (!allow.isEmpty()) llAvAllowUs = Long.parseLong(allow) * 1000L;
@@ -135,7 +139,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         } else {
             hiVo = null;
             video = new VideoPipeline(this, stats, clock);
-            Log.i(TAG, "#" + id + " debug.mirror.vo=0：使用 MediaCodec 管线");
+            Log.i(TAG, "#" + id + " 使用 MediaCodec 管线（sdk=" + android.os.Build.VERSION.SDK_INT
+                    + " debug.mirror.vo=" + VideoPipeline.sysProp("debug.mirror.vo").trim() + "）");
         }
         this.audio = new AudioPipeline(this, stats, clock, MirrorHub.filesDir());
         stats.setFirstShownListener(new Runnable() {
@@ -144,6 +149,20 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                 onFirstFrameShown();
             }
         });
+    }
+
+    /** 视频层管线最低要求的 API：4.4（API 19/20）上视频层画面不可见（主卧 Hi3751V500 实测，原因待查），缺省走 MediaCodec。 */
+    static final int VO_MIN_SDK = 21;
+
+    /**
+     * 这个连接用不用视频层管线。debug.mirror.vo=0 强制 MediaCodec，=1 强制视频层（诊断用），
+     * 其余（缺省、空、别的值）按系统版本：API 21+ 用视频层，更低用 MediaCodec。
+     */
+    static boolean useVideoLayer(int sdk, String voProp) {
+        String p = voProp == null ? "" : voProp.trim();
+        if ("0".equals(p)) return false;
+        if ("1".equals(p)) return true;
+        return sdk >= VO_MIN_SDK;
     }
 
     /** 两条管线第一次真正显示一帧（MediaCodec：releaseOutputBuffer(render=true)；视频层：/proc/msp 显示帧计数首次增加）。 */

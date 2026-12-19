@@ -177,6 +177,7 @@ public class StatsTextTest {
     }
 
     private static Session session(String name) {
+        // 这组用例测视频层管线的统计面板，显式指定视频层（单测 JVM 里 SDK_INT 是 0，缺省会走 MediaCodec）
         Session s = new Session(new Socket() {
             @Override
             public InetAddress getInetAddress() {
@@ -187,7 +188,7 @@ public class StatsTextTest {
             public int getPort() {
                 return 5555;
             }
-        });
+        }, true);
         s.senderName = name;
         return s;
     }
