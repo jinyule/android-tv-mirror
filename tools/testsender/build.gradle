@@ -14,4 +14,7 @@ application {
 
 dependencies {
     implementation project(':common')
+    testImplementation 'junit:junit:4.13.2'
+    // 假电视（二维码配对）：PairQrCommandTest 用
+    testImplementation testFixtures(project(':common'))
 }
