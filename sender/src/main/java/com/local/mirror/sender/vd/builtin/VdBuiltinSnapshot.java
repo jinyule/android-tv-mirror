@@ -4,7 +4,7 @@ package com.local.mirror.sender.vd.builtin;
  * 内置配对 + 镜投助手的只读快照：界面只读它（IMPL-SPEC §12.10.13 #21、#23、#25、#28、#29；wp-p1-common「引擎和界面之间的约定」）。
  *
  * <p>不可变；引擎每次状态变化发一份新的（{@link VdBuiltinActions.Listener}，主线程）。所有时间都是
- * {@code System.currentTimeMillis()}（墙上时钟，跨重启可比），没有时为 0。
+ * {@code System.currentTimeMillis()}（墙上时钟，跨重启可比），没有时为 0；唯一例外是 {@link #qrDeadline}（elapsedRealtime）。
  *
  * <p>界面要的「选路」输入（§12.10.2）里，本快照给：{@code paired}、{@code keyBad}、{@code revoked}（{@link #pairing}）；
  * {@code helper}、{@code launching}、{@code launchFailed}（{@link #helper}）；{@code autoOn} 的「设置页开着」一半
@@ -47,41 +47,80 @@ public final class VdBuiltinSnapshot {
 
     // ---- 配对会话（#21；由 ENG-B 的会话填，本包只透传）----
 
+    /**
+     * 第 3 步用哪种方式配（DESIGN-qr-pairing §5.1 {@code mode}）。没有会话时保持上一次会话的模式（界面选变体看
+     * {@link #pairSession} 是不是 NONE，不看这里）。
+     */
+    public enum PairMode {
+        /** 配对码版（V41–V47）。 */
+        CODE,
+        /** 二维码版（V62–V67）：电视显示二维码、手机系统扫码配对。 */
+        QR,
+    }
+
+    /**
+     * 配对会话子状态。括号里是页面编号：配对码版 / 二维码版（{@link #pairMode}，DESIGN-qr-pairing §5.1 的表）。
+     */
     public enum PairSession {
-        /** 没有会话（V41 还没开始）。 */
+        /** 没有会话：V41（配对码版还没开始）/ V62（二维码版还没开始）。 */
         NONE,
-        /** 会话中，还没找到配对码弹框（V42）。 */
+        /**
+         * 只有二维码版：已连电视、发了显示请求，等电视回「已显示」（最长约 8 秒）→ V63「正在让电视显示」。
+         * {@link VdBuiltinActions#beginQrPairing} 调用后立即进这个状态。
+         */
+        TV_PENDING,
+        /**
+         * 会话中，等用户：V42（还没找到配对码弹框）/ V64（电视已显示二维码，等扫码；倒计时看 {@link #qrDeadline}，
+         * 变体 {@code locked} 看 {@link #qrLocked}，{@code foreign} 看 {@link #qrForeign}）。
+         */
         WAITING,
-        /** 已找到本机配对服务（V43）。 */
+        /** 只有配对码版：已找到本机配对服务（V43）。 */
         FOUND,
-        /** 收到填码，正在配对（V44）。 */
+        /** 正在配对：V44（收到填码）/ V65（找到了自己的二维码配对服务，正在握手）。 */
         WORKING,
-        /** 出错（V45），原因见 {@link #pairError}。 */
+        /** 出错：V45 / V66，原因见 {@link #pairError}。 */
         ERROR,
-        /** 刚配对成功（之后看 {@link #helper}，第 4 步）。 */
+        /** 刚配对成功（之后看 {@link #helper}，第 4 步：V48 / V10 / V49）。两种模式一样。 */
         PAIRED,
     }
 
-    /** 配对会话的失败原因（§12.10.6 的 P 编号）。 */
+    /**
+     * 配对会话的失败原因（§12.10.6 的 P 编号；二维码版见 DESIGN-qr-pairing §5.3，括号里是 V66 的变体名）。
+     */
     public enum PairError {
         NONE,
-        /** P1 填的不是 6 位数字（通知原地提示，页面一般不显示）。 */
+        /** P1 填的不是 6 位数字（通知原地提示，页面一般不显示）。只有配对码版。 */
         BAD_FORMAT,
-        /** P2 码不对或已失效。 */
+        /** P2 码不对或已失效。只有配对码版。 */
         BAD_CODE,
-        /** P3 找不到配对弹框。 */
+        /** P3 找不到配对弹框。只有配对码版。 */
         NO_WINDOW,
-        /** P4 等太久（10 分钟滑动窗口）。 */
+        /** P4 等太久：配对码版 10 分钟滑动窗口（V45）；二维码版 5 分钟没扫到（V66 {@code timeout}，不滑动）。 */
         TIMEOUT,
-        /** P5a 通知权限没给（13+，V46 变体 perm）。 */
+        /** P5a 通知权限没给（13+，V46 变体 perm）。两种模式都在开始前检查。 */
         NOTIF_PERMISSION,
-        /** P5b 「配对码」频道或整个 App 通知被关（V46 变体 off）。 */
+        /** P5b 「配对」频道或整个 App 通知被关（V46 变体 off）。 */
         NOTIF_OFF,
-        /** P6 不在 Wi‑Fi / 会话中断网。 */
+        /** P6 不在 Wi‑Fi / 会话中断网（V45；二维码版 V66 {@code nowifi}）。 */
         NO_WIFI,
-        /** 配对时锁了屏：系统关掉了配对窗口（POC 实测，iQOO 12 / OriginOS 6），下一步是重新打开配对弹框。 */
+        /**
+         * 配对时锁了屏：系统关掉了配对窗口（POC 实测，iQOO 12 / OriginOS 6），下一步是重新打开配对弹框。
+         * 只有配对码版；二维码版锁屏不结束会话，只置 {@link #qrLocked}（V64 {@code locked}）。
+         */
         SCREEN_LOCKED,
-        /** 其他（V45 变体 unknown）。 */
+        /** P15 连不上电视 / 电视 5 秒没回包（V66 {@code tvoff}，主按钮「用配对码配对」）。只有二维码版。 */
+        QR_TV_UNREACHABLE,
+        /** P15 电视的接收端是旧版本：连上后没回包就断开，或回了 refused version（V66 {@code tvold}）。只有二维码版。 */
+        QR_TV_UNSUPPORTED,
+        /** P15 电视正在给另一台手机显示、正在显示换手机请求，或限频（refused busy / prompt / rate；V66 {@code tvbusy}）。 */
+        QR_TV_BUSY,
+        /** P16 电视上的二维码被关掉：遥控器返回、切到别的页、连接断开、醒着时 2 次 PING 没回（V66 {@code tvclosed}）。 */
+        QR_TV_CLOSED,
+        /** P17 扫到了、找到了自己的服务，但没配上；或进程被杀后会话接不下去（V66 {@code failed}，N12）。 */
+        QR_FAILED,
+        /** P18 疑似被同一 Wi‑Fi 里的别的设备抢先：服务连不上 / 握手前被关 / 连上前消失 / 密码不对（V66 {@code hijack}，N12 hijack）。 */
+        QR_HIJACK,
+        /** 其他（V45 变体 unknown；二维码版按 V66 {@code failed} 显示）。 */
         UNKNOWN,
     }
 
@@ -189,6 +228,26 @@ public final class VdBuiltinSnapshot {
     public final PairSession pairSession;
     public final PairError pairError;
 
+    // ---- 二维码配对（DESIGN-qr-pairing §5.1；只在 pairMode == QR 时有意义，CODE 时都是默认值）----
+
+    /** 当前（或最近一次）会话的模式。 */
+    public final PairMode pairMode;
+    /** 二维码显示在哪台电视上（显示名，V63 / V64 / V66 文案里的「{tv}」）；没有为空串。 */
+    public final String qrTvName;
+    /**
+     * 二维码显示期到点的时刻，<b>{@code SystemClock.elapsedRealtime()} 时基</b>（和本快照其他字段不同）；
+     * 界面每秒自己算剩余（V64 倒计时、V67 小窗）。还没收到电视的「已显示」（TV_PENDING）或不在会话中为 0。不滑动。
+     */
+    public final long qrDeadline;
+    /** 用户点了几次 N11「扫完二维码后点这里」（V64 点了 3 次还没找到时多一行 vd_hq_help_stuck 自动展开）。 */
+    public final int qrKicks;
+    /** 画中画进成了、小窗还在（{@link VdBuiltinActions#setQrPip} 记的；只记录，不改流程）。 */
+    public final boolean qrPip;
+    /** 会话中醒着时见过不是自己的二维码配对服务（V64 变体 {@code foreign}，§8.3）。 */
+    public final boolean qrForeign;
+    /** 会话中锁过屏，扫码页被系统关掉了（V64 变体 {@code locked}，N11 locked）。 */
+    public final boolean qrLocked;
+
     public final Helper helper;
     /** PREPARING 时第几次（1～{@link #maxAttempts}）；其他状态为 0。 */
     public final int attempt;
@@ -246,6 +305,13 @@ public final class VdBuiltinSnapshot {
         hotspot = b.hotspot;
         pairSession = b.pairSession;
         pairError = b.pairError;
+        pairMode = b.pairMode;
+        qrTvName = b.qrTvName;
+        qrDeadline = b.qrDeadline;
+        qrKicks = b.qrKicks;
+        qrPip = b.qrPip;
+        qrForeign = b.qrForeign;
+        qrLocked = b.qrLocked;
         helper = b.helper;
         attempt = b.attempt;
         maxAttempts = b.maxAttempts;
@@ -303,6 +369,12 @@ public final class VdBuiltinSnapshot {
         return helper == Helper.FAILED && failCause == FailCause.STOPPED_AGAIN;
     }
 
+    /** 二维码会话开着（TV_PENDING / WAITING / WORKING）：界面不中途换变体（DESIGN-qr-pairing §2.1）。 */
+    public boolean qrSessionOpen() {
+        return pairMode == PairMode.QR && (pairSession == PairSession.TV_PENDING
+                || pairSession == PairSession.WAITING || pairSession == PairSession.WORKING);
+    }
+
     /** 「不让配对过期」开关显示为开（实际值为 0）。 */
     public boolean noExpiryOn() {
         return noExpiry == NoExpiry.ON_BY_MIRROR || noExpiry == NoExpiry.ON_BY_SYSTEM;
@@ -325,6 +397,8 @@ public final class VdBuiltinSnapshot {
     @Override
     public String toString() {
         return "VdBuiltinSnapshot{" + pairing + ", session " + pairSession + "/" + pairError
+                + (pairMode == PairMode.QR ? " qr(deadline " + qrDeadline + ", kicks " + qrKicks
+                + (qrPip ? ", pip" : "") + (qrForeign ? ", foreign" : "") + (qrLocked ? ", locked" : "") + ")" : "")
                 + ", helper " + helper + (helper == Helper.PREPARING ? " #" + attempt + "/" + maxAttempts
                 + (confirming ? " confirming" : "") + (retryWaiting ? " waiting" : "") : "")
                 + (failCause != FailCause.NONE ? ", cause " + failCause : "")
@@ -343,6 +417,13 @@ public final class VdBuiltinSnapshot {
         private Tri hotspot = Tri.UNKNOWN;
         private PairSession pairSession = PairSession.NONE;
         private PairError pairError = PairError.NONE;
+        private PairMode pairMode = PairMode.CODE;
+        private String qrTvName = "";
+        private long qrDeadline;
+        private int qrKicks;
+        private boolean qrPip;
+        private boolean qrForeign;
+        private boolean qrLocked;
         private Helper helper = Helper.IDLE;
         private int attempt;
         private int maxAttempts = 5;
@@ -380,6 +461,13 @@ public final class VdBuiltinSnapshot {
             hotspot = s.hotspot;
             pairSession = s.pairSession;
             pairError = s.pairError;
+            pairMode = s.pairMode;
+            qrTvName = s.qrTvName;
+            qrDeadline = s.qrDeadline;
+            qrKicks = s.qrKicks;
+            qrPip = s.qrPip;
+            qrForeign = s.qrForeign;
+            qrLocked = s.qrLocked;
             helper = s.helper;
             attempt = s.attempt;
             maxAttempts = s.maxAttempts;
@@ -413,6 +501,22 @@ public final class VdBuiltinSnapshot {
         public Builder notifUsable(NotifUsable v) { notifUsable = nn(v); return this; }
         public Builder hotspot(Tri v) { hotspot = nn(v); return this; }
         public Builder pairSession(PairSession v, PairError e) { pairSession = nn(v); pairError = nn(e); return this; }
+        public Builder pairMode(PairMode v) { pairMode = nn(v); return this; }
+        /**
+         * 二维码字段一起改（ENG-B 回报用）。{@code deadline} 是 elapsedRealtime 时基；tvName 为 null 当空串。
+         */
+        public Builder qr(String tvName, long deadline, int kicks, boolean pip, boolean foreign, boolean locked) {
+            qrTvName = tvName == null ? "" : tvName;
+            qrDeadline = deadline;
+            qrKicks = kicks;
+            qrPip = pip;
+            qrForeign = foreign;
+            qrLocked = locked;
+            return this;
+        }
+        public Builder qrPip(boolean v) { qrPip = v; return this; }
+        /** 二维码字段回到默认值（模式不动）。 */
+        public Builder clearQr() { return qr("", 0, 0, false, false, false); }
         /** 助手状态四件套一起改，免得留下上一个状态的残值。 */
         public Builder helper(Helper v, int attemptNo, boolean confirmingNow, boolean waiting, FailCause cause) {
             helper = nn(v);

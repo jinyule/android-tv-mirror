@@ -121,13 +121,87 @@ public interface VdBuiltinActions {
 
     /**
      * 配对的 10 分钟是滑动窗口（P4）：回到配对页（onResume）时调一次，重新计时；没有会话时什么都不做。
-     * 点通知的重新计时由 ENG-B 在通知那边自己做。
+     * 点通知的重新计时由 ENG-B 在通知那边自己做。二维码模式的时限不滑动，调了也什么都不做。
      */
     void touchPairing();
 
-    /** 用户放弃（「不配了」在通知里由 ENG-B 处理；页面上一般不需要调）。 */
+    /**
+     * 用户放弃（「不配了」在通知里由 ENG-B 处理；页面上一般不需要调）。二维码模式下同时让电视撤码（hide cancel）、撤 N11。
+     */
     void endPairing();
 
     /** V47 手动填码；port 为 null 表示不带端口（P3 之后才出现端口框）。 */
     void submitPairingCode(String code, Integer port);
+
+    // ---- 二维码配对（DESIGN-qr-pairing §3.1、§5、§12.3 C2；实现由 ENG-B 的 AdbPairingCoordinator 提供）----
+
+    /**
+     * 在哪台电视上显示二维码、以谁的名义（PAIR_QR show 的 name / id）。不可变。
+     * 界面从发现应答（{@code MIRROR_HERE} 带 {@code pairQr ≥ 1}）或正在投屏的 {@code HELLO_ACK} 拿 host / port / tvName / tvId，
+     * phoneName / phoneId 和 HELLO 的 name / id 同源。
+     */
+    final class QrTarget {
+        /** 电视地址（IP 字面量或主机名）。 */
+        public final String host;
+        /** 电视的镜投端口（一般是 27183）。 */
+        public final int port;
+        /** 电视显示名（V63 / V64 / V66 的「{tv}」）。 */
+        public final String tvName;
+        /** 电视 id（发现应答里的 tvId；没有为空串）。 */
+        public final String tvId;
+        /** 本机名字（电视上写「来自「{phone}」」）。 */
+        public final String phoneName;
+        /** 本机持久 id（和 HELLO 的 id 同一个值；只用来让电视认「同一台手机」，不是认证）。 */
+        public final String phoneId;
+
+        public QrTarget(String host, int port, String tvName, String tvId, String phoneName, String phoneId) {
+            if (host == null || host.isEmpty()) throw new IllegalArgumentException("host 为空");
+            if (port <= 0 || port > 65535) throw new IllegalArgumentException("port 不对：" + port);
+            if (phoneId == null || phoneId.isEmpty()) throw new IllegalArgumentException("phoneId 为空");
+            this.host = host;
+            this.port = port;
+            this.tvName = tvName == null ? "" : tvName;
+            this.tvId = tvId == null ? "" : tvId;
+            this.phoneName = phoneName == null ? "" : phoneName;
+            this.phoneId = phoneId;
+        }
+
+        @Override
+        public String toString() {
+            return "QrTarget{" + host + ":" + port + ", tv=" + tvName + "}";
+        }
+    }
+
+    /**
+     * 第 3 步二维码版「在电视上显示二维码」/ V66「再显示一次」（通知权限检查由界面先做，同 {@link #beginPairing}）。
+     * 调用后快照<b>立即</b>是 {@code pairMode = QR, pairSession = TV_PENDING}（V63）；之后：
+     * 电视回「已显示」→ WAITING（V64，{@code qrDeadline} 有值，N11 已放好）；连不上 / 老电视 / 忙 → ERROR +
+     * QR_TV_UNREACHABLE / QR_TV_UNSUPPORTED / QR_TV_BUSY（V66，界面不进画中画、不跳设置）。
+     * 每次都用新的服务名、新密码；已有会话（任何模式）先结束（旧码撤掉）再开。进画中画、打开无线调试由界面在
+     * 看到 WAITING 后做（§3.1 第 3 条）。
+     */
+    default void beginQrPairing(QrTarget target) {
+    }
+
+    /**
+     * V64「改用配对码」/ V66「用配对码配对」/ N11「改用配对码」：电视撤码（hide fallback）、撤 N11，开配对码会话
+     * （N1 静静放好），快照变成 {@code pairMode = CODE, pairSession = WAITING}（V42）。没有二维码会话时等同 {@link #beginPairing}。
+     * 跳不跳无线调试页由界面决定（§3.2 末）。
+     */
+    default void switchToCodePairing() {
+    }
+
+    /**
+     * 「我已扫码」：解冻后立刻按服务名找本机配对服务（≤ 5 秒），找到就配。一般由 N11 的广播触发（ENG-B 自己处理），
+     * 界面上不需要调；debug 页和单测用。不在 WAITING 时什么都不做。
+     */
+    default void kickQrPairing() {
+    }
+
+    /**
+     * 画中画小窗（V67，Q3 的 QrPairPipActivity）进成了 / 没进成或被关了。<b>只记录</b>（进快照 {@code qrPip}、落盘），
+     * 不改流程：没有小窗时第 ② 层（点 N11）本来就在。
+     */
+    default void setQrPip(boolean inPip) {
+    }
 }

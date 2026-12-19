@@ -840,6 +840,24 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         });
     }
 
+    // ---- 二维码配对（DESIGN-qr-pairing §12.3 C2；接口提交里先空着，实现随 Q2 后续提交接上）----
+
+    @Override
+    public void beginQrPairing(QrTarget target) {
+    }
+
+    @Override
+    public void switchToCodePairing() {
+    }
+
+    @Override
+    public void kickQrPairing() {
+    }
+
+    @Override
+    public void setQrPip(boolean inPip) {
+    }
+
     // ---- 投屏（VdHelperBinding 用）----
 
     /** 见 {@link VdBuiltin#castViaHelper()}。 */
