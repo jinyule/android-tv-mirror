@@ -121,7 +121,7 @@ public class CopyVdSetupTest {
         for (String v : new String[] {CopyVdSetup.VD_OPT_APP_DESC_IN, CopyVdSetup.VD_OPT_APP_DESC_IN_A12,
                 CopyVdSetup.VD_STATE_SETUP_IN, CopyVdSetup.VD_ROW_APP_SETUP_IN, CopyVdSetup.VD_DOCK_PRE_SETUP_IN,
                 CopyVdSetup.VD_HS_OK_BODY, CopyVdSetup.VD_HS_SCOPE, CopyVdSetup.VD_HS_WHY, CopyVdSetup.VD_HELP_TIP_IN,
-                CopyVdSetup.VD_HR_END_TITLE, CopyVdSetup.VD_HR_END_BODY, CopyVdSetup.VD_HR_SNACK_READY}) {
+                CopyVdHelper.VD_HR_END_TITLE, CopyVdHelper.VD_HR_END_BODY, CopyVdSetup.VD_HR_SNACK_READY}) {
             assertFalse(v, v.contains("Shizuku"));
         }
         // Android 11 的原 key 不动

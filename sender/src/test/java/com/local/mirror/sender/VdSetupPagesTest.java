@@ -107,7 +107,7 @@ public class VdSetupPagesTest {
         m.put("V38/failed", new String[] {CopyVdSetup.VD_HR_ROW_FAILED, CopyVdSetup.VD_HR_DOCK_FAILED});
         m.put("V39", new String[] {plain(CopyVdSetup.VD_HS_LEAD), CopyVdSetup.VD_HS1_TITLE, CopyVdSetup.VD_HS1_TIME,
                 CopyVdSetup.VD_HS2_TIME, CopyVdSetup.VD_HS3_TIME, CopyVdSetup.VD_HS4_TIME, CopyVdSetup.VD_HS1_BODY,
-                Copy.VD_STEP2_BTN, CopyVdSetup.VD_HS_WHY, CopyVdSetup.VD_HX_LINK, CopyVdSetup.VD_HS_SCOPE});
+                Copy.VD_STEP2_BTN, CopyVdSetup.VD_HS_WHY, CopyVdHelper.VD_HX_LINK, CopyVdSetup.VD_HS_SCOPE});
         m.put("V39/shizuku", new String[] {plain(CopyVdSetup.VD_HS_LEAD_FROM_SHIZUKU)});
         m.put("V40", new String[] {plain(CopyVdSetup.VD_HS2_BODY), Copy.VD_REACT1_BTN});
         m.put("V40/nowifi", new String[] {CopyVdSetup.VD_HS2_NOWIFI, CopyVdSetup.VD_HS2_WIFI_BTN});
@@ -124,7 +124,7 @@ public class VdSetupPagesTest {
         m.put("V45/nowifi", new String[] {CopyVdSetup.VD_HP_ERR_NOWIFI});
         m.put("V45/unknown", new String[] {CopyVdSetup.VD_HP_ERR_UNKNOWN});
         m.put("V46", new String[] {CopyVdSetup.VD_HP_NOTIF_PERM, CopyVdSetup.VD_HP_NOTIF_PERM_BTN,
-                plain(CopyVdSetup.VD_HP_HELP_MANUAL), plain(CopyVdSetup.VD_HP_HELP_LOCKED), CopyVdSetup.VD_HP_MANUAL_LINK, CopyVdSetup.VD_HZ_LINK});
+                plain(CopyVdSetup.VD_HP_HELP_MANUAL), plain(CopyVdSetup.VD_HP_HELP_LOCKED), CopyVdSetup.VD_HP_MANUAL_LINK, CopyVdHelper.VD_HZ_LINK});
         m.put("V46/off", new String[] {CopyVdSetup.VD_HP_NOTIF_OFF, CopyVdSetup.VD_HP_NOTIF_OFF_BTN});
         m.put("V46/low", new String[] {CopyVdSetup.VD_HP_NOTIF_LOW, CopyVdSetup.VD_HP_NOTIF_LOW_BTN});
         m.put("V47", new String[] {CopyVdSetup.VD_HP_MANUAL_TITLE, CopyVdSetup.VD_HP_MANUAL_DESC,
@@ -135,7 +135,7 @@ public class VdSetupPagesTest {
         m.put("V48/confirm", new String[] {CopyVdSetup.VD_HS4_CONFIRM});
         m.put("V49", new String[] {CopyVdSetup.VD_HS4_FAILED, CopyVdSetup.VD_HS4_RETRY, CopyVdSetup.VD_HS4_REPAIR});
         m.put("V49/stopped", new String[] {CopyVdSetup.VD_HS4_FAILED_STOPPED});
-        m.put("V49/home", new String[] {CopyVdSetup.VD_HR_FAILED_TITLE, CopyVdSetup.VD_HS4_FAILED, CopyVdSetup.VD_HM_ENTRY});
+        m.put("V49/home", new String[] {CopyVdSetup.VD_HR_FAILED_TITLE, CopyVdSetup.VD_HS4_FAILED_ONE, CopyVdHelper.VD_HM_ENTRY});
         m.put("V50", new String[] {CopyVdSetup.VD_HR_WD_TITLE, CopyVdSetup.VD_HR_WD_LEAD, CopyVdSetup.VD_HR_WD_STEP_TITLE,
                 CopyVdSetup.VD_HR_WD_STEP_BODY, Copy.VD_REACT1_BTN});
         m.put("V50/na", new String[] {plain(CopyVdSetup.VD_HR_WD_LEAD_NA)});
@@ -146,7 +146,7 @@ public class VdSetupPagesTest {
         m.put("V53", new String[] {CopyVdSetup.VD_HR_DEV_TITLE, CopyVdSetup.VD_HR_DEV_LEAD, CopyVdSetup.VD_HS1_TITLE,
                 CopyVdSetup.VD_HS2_TITLE});
         m.put("V10", new String[] {Copy.VD_OK_TITLE, CopyVdSetup.VD_HS_OK_BODY, CopyVdSetup.VD_HS_OK_AUTO,
-                CopyVdSetup.VD_HC_CARD_TITLE, CopyVdSetup.VD_HC_CARD_BODY, CopyVdSetup.VD_HM_ENTRY, CopyVdSetup.VD_HS_SCOPE});
+                CopyVdSetup.VD_HC_CARD_TITLE, CopyVdSetup.VD_HC_CARD_BODY, CopyVdHelper.VD_HM_ENTRY, CopyVdSetup.VD_HS_SCOPE});
         m.put("V10/repair", new String[] {CopyVdSetup.VD_HR_REPAIR_OK_TITLE, CopyVdSetup.VD_HC_CARD_BODY_REPAIR});
         m.put("V10/refused", new String[] {CopyVdSetup.VD_HS_OK_AUTO_REFUSED});
         m.put("V01", new String[] {CopyVdSetup.VD_STATE_SETUP_IN, CopyVdSetup.VD_OPT_APP_DESC_IN});

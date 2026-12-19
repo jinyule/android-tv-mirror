@@ -275,10 +275,15 @@ final class VdSetupFlow {
     // ---------------- 第 4 步：准备镜投助手 ----------------
 
     static String prepareStatus(Helper h, int attempt) {
+        return prepareStatus(h, attempt, false);
+    }
+
+    /** {@code oneStep}：V49 一步页（{@link Flow#FAILED}），页上没有「上一步」，失败的红字换成不提上一步的说法。 */
+    static String prepareStatus(Helper h, int attempt, boolean oneStep) {
         switch (h) {
             case PREPARING: return attempt >= 2 ? Copy.f(CopyVdSetup.VD_HS4_WORKING_N, attempt) : CopyVdSetup.VD_HS4_WORKING;
             case CONFIRMING: return CopyVdSetup.VD_HS4_CONFIRM;
-            case FAILED: return CopyVdSetup.VD_HS4_FAILED;
+            case FAILED: return oneStep ? CopyVdSetup.VD_HS4_FAILED_ONE : CopyVdSetup.VD_HS4_FAILED;
             case FAILED_STOPPED: return CopyVdSetup.VD_HS4_FAILED_STOPPED;
             default: return null;
         }

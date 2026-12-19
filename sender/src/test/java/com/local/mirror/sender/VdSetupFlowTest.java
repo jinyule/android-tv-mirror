@@ -178,6 +178,10 @@ public class VdSetupFlowTest {
         assertEquals(CopyVdSetup.VD_HS4_CONFIRM, VdSetupFlow.prepareStatus(Helper.CONFIRMING, 2));
         assertEquals(CopyVdSetup.VD_HS4_FAILED, VdSetupFlow.prepareStatus(Helper.FAILED, 5));
         assertEquals(CopyVdSetup.VD_HS4_FAILED_STOPPED, VdSetupFlow.prepareStatus(Helper.FAILED_STOPPED, 5));
+        // V49 一步页没有「上一步」（协调者裁定）：红字不提上一步，和「重新配对」对上
+        assertEquals(CopyVdSetup.VD_HS4_FAILED_ONE, VdSetupFlow.prepareStatus(Helper.FAILED, 5, true));
+        assertEquals(CopyVdSetup.VD_HS4_FAILED_STOPPED, VdSetupFlow.prepareStatus(Helper.FAILED_STOPPED, 5, true));
+        assertFalse(CopyVdSetup.VD_HS4_FAILED_ONE.contains("上一步"));
         assertNull(VdSetupFlow.prepareStatus(Helper.IDLE, 0));
         assertNull(VdSetupFlow.prepareStatus(Helper.READY, 0));
     }

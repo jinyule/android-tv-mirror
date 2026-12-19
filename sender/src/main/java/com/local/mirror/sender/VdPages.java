@@ -87,6 +87,23 @@ final class VdPages {
         this.ui = ui;
         shizuku = ShizukuClient.get(activity);
         builtin = new VdSetupPages(this, activity, ui);
+        builtin.links = helperLinks(activity);
+    }
+
+    /**
+     * 首次设置 / 重新配对 / V49 页上指向 UI-B 页面的入口（集成时接上，原来是 {@link VdSetupPages#NO_LINKS}）。
+     * 点的时候才取 {@link MainActivity#vdHelper()}（构造时它还没建好）。
+     */
+    private static VdSetupPages.Links helperLinks(MainActivity activity) {
+        return new VdSetupPages.Links() {
+            @Override public void manage() { activity.vdHelper().openManage(); }
+            @Override public void privacy() { activity.vdHelper().openPrivacy(); }
+            @Override public void shizuku() { activity.vdHelper().openShizuku(); }
+            @Override public void askExpire(VdSetupFlow.Flow from, java.util.function.Consumer<Boolean> result) {
+                VdHelperPages h = activity.vdHelper();
+                h.openConsent(() -> result.accept(h.actions().snapshot().noExpiryOn()));
+            }
+        };
     }
 
     // ---------------- Android 12+ 内置路径（IMPL-SPEC §12.10；P1-UI-A）----------------

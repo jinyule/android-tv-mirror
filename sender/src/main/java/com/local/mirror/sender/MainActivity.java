@@ -1389,11 +1389,11 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 镜投助手设置页上的「现在设置」「重新配对」（V55 状态卡）、V58「用镜投自带的方式」。
-     * TODO(P1-UI-A)：首次设置页（V39）和重新配对页（V52）合入后换成 UI-A 的入口；现在先打开现有的设置 / 重新激活页。
+     * 镜投助手设置页上的「现在设置」「重新配对」（V55 状态卡）、V58「用镜投自带的方式」：打开 UI-A 的首次设置页（V39）
+     * 或重新配对页（V52）。调用方先关掉镜投助手设置页（它在上层，不关会挡住）。集成时换掉了 UI-B 的占位。
      */
     void openBuiltinSetup(boolean repair) {
-        vdPages.reactivate();
+        vdPages.openBuiltinSetup(repair);
     }
 
     /**

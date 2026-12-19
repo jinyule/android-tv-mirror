@@ -45,6 +45,22 @@ public class CopyFormatTest {
         assertTrue(checked > 50);
     }
 
+    /** 集成后：同一个常量名只在一个 Copy* 类里定义（各包各写一份会对不上，例如 V59 的原因句）；五个文案类都在。 */
+    @Test public void noDuplicateNamesAcrossCopyClasses() {
+        java.util.Map<String, String> seen = new java.util.HashMap<>();
+        for (CopyClasses.Entry e : CopyClasses.entries(CopyClasses.all())) {
+            String prev = seen.put(e.name, e.owner.getSimpleName());
+            if (prev != null && !prev.equals(e.owner.getSimpleName())) {
+                org.junit.Assert.fail(e.name + " 在 " + prev + " 和 " + e.owner.getSimpleName() + " 里各有一份");
+            }
+        }
+        java.util.Set<String> loaded = new java.util.HashSet<>();
+        for (Class<?> c : CopyClasses.all()) loaded.add(c.getSimpleName());
+        for (String name : new String[] {"Copy", "CopyVdSetup", "CopyVdHelper", "CopyPairNotif"}) {
+            org.junit.Assert.assertTrue(name + " 要纳入文案和断行扫描", loaded.contains(name));
+        }
+    }
+
     @Test public void literalPercentAndPositional() {
         assertEquals("50% · 乙甲", Copy.f("%1$d%% · %3$s%2$s", 50, "甲", "乙"));
         assertArrayEquals(new int[] {0, 2, 6, 7, 7, 8}, Copy.dynamicRanges("50% · 乙甲"));

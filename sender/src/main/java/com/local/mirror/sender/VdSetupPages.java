@@ -181,7 +181,7 @@ final class VdSetupPages {
             content.addView(ui.tip("shield", CopyVdSetup.VD_HS_SCOPE), ui.topMargin(PhoneUi.fillW(), 10));
         }
         if (flow == Flow.REPAIR || flow == Flow.FAILED) {
-            content.addView(ui.link(CopyVdSetup.VD_HM_ENTRY, "gear", true, false, v -> links.manage()),
+            content.addView(ui.link(CopyVdHelper.VD_HM_ENTRY, "gear", true, false, v -> links.manage()),
                     ui.topMargin(PhoneUi.wrap(), 12));
         }
     }
@@ -192,7 +192,7 @@ final class VdSetupPages {
         box.addView(ui.tip("info", CopyVdSetup.VD_HS_WHY), PhoneUi.fillW());
         LinearLayout.LayoutParams lp = PhoneUi.wrap();
         lp.leftMargin = ui.dp(22);
-        box.addView(ui.link(CopyVdSetup.VD_HX_LINK, null, true, false, v -> links.privacy()), lp);
+        box.addView(ui.link(CopyVdHelper.VD_HX_LINK, null, true, false, v -> links.privacy()), lp);
         return box;
     }
 
@@ -334,7 +334,7 @@ final class VdSetupPages {
                 mark = VdSetupFlow.pairMark(c.s.pair);
                 break;
             case PREPARE:
-                text = VdSetupFlow.prepareStatus(c.s.helper, c.s.attempt);
+                text = VdSetupFlow.prepareStatus(c.s.helper, c.s.attempt, flow == Flow.FAILED);
                 mark = c.s.helper.failed() ? Mark.ERROR : c.s.helper.launching() ? Mark.SPIN : Mark.NONE;
                 break;
             default:
@@ -611,7 +611,7 @@ final class VdSetupPages {
         items.addView(ui.link(CopyVdSetup.VD_HP_MANUAL_LINK, null, true, false, v -> host.openManual()), PhoneUi.wrap());
         if (m.shizukuInstalled) {
             items.addView(helpItem(CopyVdSetup.VD_HP_HELP_SHIZUKU), ui.topMargin(PhoneUi.fillW(), 6));
-            items.addView(ui.link(CopyVdSetup.VD_HZ_LINK, null, true, false, v -> links.shizuku()), PhoneUi.wrap());
+            items.addView(ui.link(CopyVdHelper.VD_HZ_LINK, null, true, false, v -> links.shizuku()), PhoneUi.wrap());
         }
         box.addView(items, PhoneUi.fillW());
         return box;
@@ -630,7 +630,7 @@ final class VdSetupPages {
         auto.setPadding(ui.dp(4), 0, ui.dp(4), 0);
         content.addView(auto, ui.topMargin(PhoneUi.fillW(), 12));
         if (VdSetupFlow.showExpireCard(s)) content.addView(expireCard(), ui.topMargin(PhoneUi.fillW(), 12));
-        content.addView(ui.link(CopyVdSetup.VD_HM_ENTRY, "gear", true, false, v -> links.manage()),
+        content.addView(ui.link(CopyVdHelper.VD_HM_ENTRY, "gear", true, false, v -> links.manage()),
                 ui.topMargin(PhoneUi.wrap(), 8));
         content.addView(ui.tip("shield", CopyVdSetup.VD_HS_SCOPE), ui.topMargin(PhoneUi.fillW(), 12));
         host.dockButton(VdSetupFlow.doneCta(host.hasNext(), host.selected()), host::builtinDone);

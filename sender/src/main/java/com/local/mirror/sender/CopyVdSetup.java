@@ -45,6 +45,8 @@ final class CopyVdSetup {
     /** 不写「3 秒」（WP-S-ui-5 的教训：曾在 3 和秒之间断开）。 */
     static final String VD_HS4_CONFIRM = "镜投助手启动了，再等一下，确认它没有又停下…";
     static final String VD_HS4_FAILED = "试了 5 次都没准备好。先点「再试一次」；还不行，就点「重新配对」，把上一步再做一遍。";
+    /** V49 一步页（从首页进，页上没有「上一步」；协调者 12-19 裁定，集成时改）。 */
+    static final String VD_HS4_FAILED_ONE = "试了 5 次都没准备好。先点「再试一次」；还不行，就点「重新配对」，再配对一次。";
     static final String VD_HS4_FAILED_STOPPED = "镜投助手刚启动就被系统关掉了。点「再试一次」，一般两三次就好。";
     static final String VD_HS4_RETRY = "再试一次";
     static final String VD_HS4_REPAIR = "重新配对";
@@ -134,9 +136,6 @@ final class CopyVdSetup {
     static final String VD_HR_DEV_TITLE = "重新打开「开发者选项」";
     static final String VD_HR_DEV_LEAD = "开发者选项被关掉了，「无线调试」也跟着关了。重新打开这两项就行，约 1 分钟；一般不用重新配对。";
     static final String VD_HR_FAILED_TITLE = "镜投助手没准备好";
-    static final String VD_HR_END_TITLE = "镜投助手停了，投屏结束了";
-    static final String VD_HR_END_BODY = "可能是系统清理了后台、关掉了「无线调试」，或者断开了 Wi‑Fi。点「重新准备」，镜投会自己再启动它。";
-    static final String VD_HR_END_ACT = "重新准备";
 
     // ---------------- 设置好了页上的「不让配对过期」卡（vd_hc_card_*；同意面板 V54 归 UI-B）----------------
 
@@ -144,11 +143,8 @@ final class CopyVdSetup {
     static final String VD_HC_CARD_BODY = "安卓会收回连续 7 天没用过的配对，到时要重新配对一次。打开这一项就不会再过期。";
     static final String VD_HC_CARD_BODY_REPAIR = "刚才要重新配对，就是因为配对连续 7 天没用，被系统收回了。打开这一项，以后就不会再这样。";
 
-    // ---------------- 本包页面上指向 UI-B 页面的文字链接（UI-B 合并时引用这里，不要再定义一份）----------------
-
-    static final String VD_HM_ENTRY = "镜投助手设置";
-    static final String VD_HX_LINK = "它是什么、安全吗";
-    static final String VD_HZ_LINK = "已经在用 Shizuku";
+    // ---------------- 本包页面上指向 UI-B 页面的文字链接 ----------------
+    // 集成时去重：「镜投助手设置」「它是什么、安全吗」「已经在用 Shizuku」和 V59 的 vd_hr_end_* 只在 CopyVdHelper 里定义一份
 
     // ---------------- 改：Android 12+ 内置路径专用（原 key 留给 Android 11）----------------
 
