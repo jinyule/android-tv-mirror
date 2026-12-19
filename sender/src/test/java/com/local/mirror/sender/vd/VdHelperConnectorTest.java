@@ -143,7 +143,8 @@ public class VdHelperConnectorTest {
         }
 
         @Override
-        public void launch(String command, byte[] stdinLine) {
+        public void launch(String command, byte[] stdinLine, long timeoutMs) {
+            launchTimeouts.add(timeoutMs);
             int n = launches.incrementAndGet();
             if (onLaunch != null) onLaunch.launched(n);
         }
@@ -214,6 +215,8 @@ public class VdHelperConnectorTest {
     private final AtomicInteger handshakes = new AtomicInteger();
     /** 握手本身用多久（模拟慢握手）。 */
     private volatile long handshakeMs;
+    /** 每次起助手拿到的启动流时限（复检 M1）。 */
+    private final java.util.List<Long> launchTimeouts = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final AtomicLong handoffAt = new AtomicLong(-1);
     private final AdbdGate gate = new AdbdGate();
     private final ReentrantLock lock = new ReentrantLock(true);
@@ -1332,5 +1335,88 @@ public class VdHelperConnectorTest {
             return "r-new";
         }));
         assertEquals(0, consumed.get());
+    }
+
+    // ---- 复检 M1：截止时间贯穿启动流和确认 ----
+
+    /** 启动流的时限按剩余时间收紧，不是固定 5 秒。 */
+    @Test
+    public void launchStreamTimeoutFollowsTheDeadline() throws Exception {
+        env.foreground = false;
+        handshakeMs = 1_300;
+        handoffOnLaunch();
+        long until = env.elapsed() + AdbdGate.LAUNCH_NEED_MS + 100;
+        connector().openWindow("开机恢复", until);
+        connector().request(false, false);
+        assertTrue(waitFor(() -> launches.get() == 1, 4_000));
+        long t = launchTimeouts.get(0);
+        assertTrue("启动流时限 " + t, t < VdHelperConnector.LAUNCH_IO_MS);
+        assertTrue(t > 0 && t <= until - (env.elapsed() - 1_000));
+    }
+
+    /** 交接到的时候凭据已被撤销：不收这个助手（叫它退出），推迟，不进入确认。 */
+    @Test
+    public void handoffAfterWindowRevokedIsNotConfirmed() throws Exception {
+        env.foreground = false;
+        AdbdGate.Ticket[] t = new AdbdGate.Ticket[1];
+        Peer[] launched = new Peer[1];
+        onLaunch = n -> {
+            launched[0] = queuePeer();
+            new Thread(() -> {
+                connector().closeWindow(t[0]);
+                connector().onHandoff(null, 1100 + n, 2000, false);
+            }).start();
+        };
+        t[0] = connector().openWindow("续期任务", env.elapsed() + 20_000);
+        connector().request(false, false);
+        assertTrue(waitFor(() -> connector().deferred(), 3_000));
+        Thread.sleep(200);
+        assertTrue(round.phase() != Phase.READY);
+        assertTrue(waitFor(() -> launched[0] != null && launched[0].destroyed, 1_000));
+    }
+
+    /** 盯确认期间凭据被撤销：放弃这一轮，叫助手退出，推迟；不会在截止之后继续盯完、变成就绪。 */
+    @Test
+    public void windowRevokedDuringConfirmAbandonsTheRound() throws Exception {
+        env.foreground = false;
+        AdbdGate.Ticket[] t = new AdbdGate.Ticket[1];
+        Peer[] launched = new Peer[1];
+        onLaunch = n -> {
+            launched[0] = queuePeer();
+            new Thread(() -> {
+                connector().onHandoff(null, 1200 + n, 2000, false);
+                try {
+                    waitFor(() -> round.phase() == Phase.HOLDING, 1_000);
+                } catch (InterruptedException ignored) {
+                }
+                connector().closeWindow(t[0]);
+            }).start();
+        };
+        t[0] = connector().openWindow("续期任务", env.elapsed() + 20_000);
+        connector().request(false, false);
+        assertTrue(waitFor(() -> connector().deferred(), 3_000));
+        Thread.sleep(200);
+        assertTrue(round.phase() != Phase.READY);
+        assertTrue(waitFor(() -> launched[0] != null && launched[0].destroyed, 1_000));
+    }
+
+    /** mDNS 的时长在调用那一刻按剩余时间算。 */
+    @Test
+    public void mdnsTimeoutIsTakenWhenItIsActuallyCalled() throws Exception {
+        java.util.List<Long> asked = new java.util.ArrayList<>();
+        com.local.mirror.sender.adb.AdbServiceFinder real = (type, ms) -> {
+            asked.add(ms);
+            return java.util.Collections.singletonList(5555);
+        };
+        AtomicLong left = new AtomicLong(10_000);
+        com.local.mirror.sender.adb.AdbServiceFinder f = VdHelperConnector.clampedFinder(real, left::get);
+        // 属性、缓存花掉了时间：轮到 mDNS 时只剩 800 ms
+        left.set(800);
+        f.findPorts(com.local.mirror.sender.adb.AdbServiceFinder.CONNECT, VdHelperConnector.MDNS_MAX_MS);
+        assertEquals(Long.valueOf(800), asked.get(0));
+        // 不到 200 ms 就不找
+        left.set(150);
+        assertTrue(f.findPorts(com.local.mirror.sender.adb.AdbServiceFinder.CONNECT, 3_000).isEmpty());
+        assertEquals(1, asked.size());
     }
 }
