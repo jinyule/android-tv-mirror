@@ -423,8 +423,8 @@ public class AdbQrCoordinatorAndroidTest {
         assertEquals("解除中不连电视出码", opened, tvs.opened.size());
         assertFalse(c.session().phase.open());
 
-        // 解除做完（AndroidAdb.forget 之后）：接着开始推迟的那次
-        AdbPairingCoordinator.onForgotten();
+        // 解除做完（引擎在 finally 里 close；今晚复检 M3 起 forget 不再结束解除中）：接着开始推迟的那次
+        h[0].close();
         idle();
         assertFalse(c.qrDeferred());
         assertEquals(opened + 1, tvs.opened.size());

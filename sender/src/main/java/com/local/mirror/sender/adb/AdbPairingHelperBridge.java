@@ -28,8 +28,35 @@ public interface AdbPairingHelperBridge {
     }
 
     interface Listener {
-        /** 主线程回调：只做投递，别在这里拿锁、落盘或发通知（集成复检 F10）。 */
-        void onHelperStage(Stage stage);
+        /**
+         * 主线程回调：只做投递，别在这里拿锁、落盘或发通知（集成复检 F10）。
+         *
+         * @param roundStartedAt 同一份快照里这一轮准备开始的 elapsedRealtime（{@link VdBuiltinSnapshot#roundStartedAt}），
+         *                       不知道为 0（今晚复检 M7：配对侧据此认失败是不是配对成功之后那一轮的）
+         */
+        void onHelperStage(Stage stage, long roundStartedAt);
+
+        /** 不知道是哪一轮时。 */
+        default void onHelperStage(Stage stage) {
+            onHelperStage(stage, 0);
+        }
+    }
+
+    /** 同一份快照里的阶段和这一轮的开始时刻（今晚复检 M7）。 */
+    final class Observed {
+        public final Stage stage;
+        /** 不知道为 0。 */
+        public final long roundStartedAt;
+
+        public Observed(Stage stage, long roundStartedAt) {
+            this.stage = stage;
+            this.roundStartedAt = roundStartedAt;
+        }
+    }
+
+    /** 此刻的阶段和这一轮的开始时刻（同一份快照）；默认只有阶段。 */
+    default Observed observe() {
+        return new Observed(stage(), 0);
     }
 
     /** 镜投在前台（页面里手动填码等）：不受冻结限制。 */
@@ -59,11 +86,17 @@ public interface AdbPairingHelperBridge {
         return new AdbPairingHelperBridge() {
             private volatile Listener listener;
             // 用送来的这份快照算阶段（按变化的先后），不再回头读最新的
-            private final VdBuiltinActions.Listener snap = s -> fire(ofSnapshot(s));
+            private final VdBuiltinActions.Listener snap = s -> fire(ofSnapshot(s), roundOf(s));
 
-            private void fire(Stage st) {
+            private void fire(Stage st, long round) {
                 Listener l = listener;
-                if (l != null) l.onHelperStage(st);
+                if (l != null) l.onHelperStage(st, round);
+            }
+
+            @Override
+            public Observed observe() {
+                VdBuiltinSnapshot s = VdBuiltin.get(app).snapshot();
+                return new Observed(ofSnapshot(s), roundOf(s));
             }
 
             @Override
@@ -91,6 +124,11 @@ public interface AdbPairingHelperBridge {
                 if (l != null) a.addListener(snap);
             }
         };
+    }
+
+    /** 快照里这一轮准备开始的时刻；没有快照为 0（不知道）。 */
+    static long roundOf(VdBuiltinSnapshot s) {
+        return s == null ? 0 : s.roundStartedAt;
     }
 
     /** 引擎快照 → 这里的几段（纯函数，单测）。 */

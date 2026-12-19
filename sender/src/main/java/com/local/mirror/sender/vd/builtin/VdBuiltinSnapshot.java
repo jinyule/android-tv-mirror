@@ -259,6 +259,12 @@ public final class VdBuiltinSnapshot {
     public final FailCause failCause;
     /** READY 的起始时间。 */
     public final long readySince;
+    /**
+     * 快照里这一轮助手准备（{@link #helper}、{@link #failCause} 说的那一轮）开始时的 elapsedRealtime；没有为 0。
+     * 每开一轮都换成新的时刻（含预检就失败的那一轮）。ENG-B 据此判断失败是不是配对成功之后那一轮的（今晚复检 M7）。
+     * 字段由 ENG-B 加，赋值归 ENG-A（HelperRound 开始时）。
+     */
+    public final long roundStartedAt;
     /** 用户在设置页点过「停止镜投助手」且之后还没再准备过。 */
     public final boolean stoppedByUser;
     /** 当前有单独投会话在用镜投助手（投屏中断开要走「重绑」，结束时 V59）。 */
@@ -319,6 +325,7 @@ public final class VdBuiltinSnapshot {
         retryWaiting = b.retryWaiting;
         failCause = b.failCause;
         readySince = b.readySince;
+        roundStartedAt = b.roundStartedAt;
         stoppedByUser = b.stoppedByUser;
         inCast = b.inCast;
         castViaHelper = b.castViaHelper;
@@ -431,6 +438,7 @@ public final class VdBuiltinSnapshot {
         private boolean retryWaiting;
         private FailCause failCause = FailCause.NONE;
         private long readySince;
+        private long roundStartedAt;
         private boolean stoppedByUser;
         private boolean inCast;
         private boolean castViaHelper;
@@ -475,6 +483,7 @@ public final class VdBuiltinSnapshot {
             retryWaiting = s.retryWaiting;
             failCause = s.failCause;
             readySince = s.readySince;
+            roundStartedAt = s.roundStartedAt;
             stoppedByUser = s.stoppedByUser;
             inCast = s.inCast;
             castViaHelper = s.castViaHelper;
@@ -528,6 +537,7 @@ public final class VdBuiltinSnapshot {
         }
         public Builder maxAttempts(int v) { maxAttempts = v; return this; }
         public Builder readySince(long v) { readySince = v; return this; }
+        public Builder roundStartedAt(long v) { roundStartedAt = v; return this; }
         public Builder stoppedByUser(boolean v) { stoppedByUser = v; return this; }
         public Builder inCast(boolean v) { inCast = v; return this; }
         public Builder castViaHelper(boolean v) { castViaHelper = v; return this; }
