@@ -28,6 +28,56 @@ public final class VdBuiltin {
         void touch();
     }
 
+    /** ENG-B #24：自动打开无线调试。阻塞调用，在引擎线程上调；实现自己做写入、看 3 秒、notAllowed 按 BSSID 记、限频。 */
+    public interface WirelessAutoOn {
+        enum Outcome {
+            /** 已经开着，或写开后 3 秒内没被拨回。 */
+            ON,
+            /** 写开后被系统拨回（这个 Wi‑Fi 没被「始终允许」）。 */
+            NOT_ALLOWED,
+            /** 没有 WRITE_SECURE_SETTINGS，或者限频中，没写。 */
+            SKIPPED,
+            FAILED,
+        }
+
+        Outcome enable(long timeoutMs) throws InterruptedException;
+    }
+
+    private static volatile WirelessAutoOn wirelessAutoOn;
+
+    public static void setWirelessAutoOn(WirelessAutoOn w) {
+        wirelessAutoOn = w;
+    }
+
+    static WirelessAutoOn wirelessAutoOn() {
+        return wirelessAutoOn;
+    }
+
+    /** ENG-B #24：当前 Wi‑Fi 是否没被「始终允许」（换网络时报 false）。任何线程。 */
+    public static void reportNotAllowed(Context context, boolean notAllowed) {
+        update(context, b -> b.notAllowed(notAllowed));
+    }
+
+    /** ENG-B #26：通知能不能用。任何线程。 */
+    public static void reportNotifUsable(Context context, VdBuiltinSnapshot.NotifUsable state) {
+        update(context, b -> b.notifUsable(state));
+    }
+
+    /** ENG-B #27：热点开关。任何线程。 */
+    public static void reportHotspot(Context context, VdBuiltinSnapshot.Tri state) {
+        update(context, b -> b.hotspot(state));
+    }
+
+    /** 引擎实现：外部回报的环境字段并进快照。 */
+    interface Reports {
+        void update(java.util.function.Consumer<VdBuiltinSnapshot.Builder> change);
+    }
+
+    private static void update(Context context, java.util.function.Consumer<VdBuiltinSnapshot.Builder> change) {
+        VdBuiltinActions a = get(context);
+        if (a instanceof Reports) ((Reports) a).update(change);
+    }
+
     private static volatile VdBuiltinActions instance;
     private static volatile PairingSessions sessions;
 
@@ -103,8 +153,7 @@ public final class VdBuiltin {
 
     /** ENG-B：配对会话子状态变了（任何线程）。 */
     public static void reportPairing(Context context, VdBuiltinSnapshot.PairSession state, VdBuiltinSnapshot.PairError error) {
-        VdBuiltinActions a = get(context);
-        if (a instanceof Placeholder) ((Placeholder) a).pairing(state, error);
+        update(context, b -> b.pairSession(state, error));
     }
 
     /** ENG-B：配对成功、钥匙已存好（任何线程）。引擎清掉 revoked / keyBad，并开始准备助手。 */
@@ -113,13 +162,16 @@ public final class VdBuiltin {
     }
 
     /** 第一个提交里的空实现：快照固定为初始值，动作一律 NOT_READY。正式引擎落地后替换。 */
-    static final class Placeholder implements VdBuiltinActions {
+    static final class Placeholder implements VdBuiltinActions, Reports {
         private final Handler main = new Handler(Looper.getMainLooper());
         private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
         private volatile VdBuiltinSnapshot snapshot = VdBuiltinSnapshot.initial();
 
-        void pairing(VdBuiltinSnapshot.PairSession state, VdBuiltinSnapshot.PairError error) {
-            snapshot = snapshot.toBuilder().pairSession(state, error).build();
+        @Override
+        public synchronized void update(java.util.function.Consumer<VdBuiltinSnapshot.Builder> change) {
+            VdBuiltinSnapshot.Builder b = snapshot.toBuilder();
+            change.accept(b);
+            snapshot = b.build();
             VdBuiltinSnapshot s = snapshot;
             main.post(() -> {
                 for (Listener l : listeners) l.onSnapshot(s);

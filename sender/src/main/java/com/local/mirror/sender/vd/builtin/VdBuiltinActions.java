@@ -62,7 +62,11 @@ public interface VdBuiltinActions {
     // ---- 镜投助手（#23）----
 
     /**
-     * 准备镜投助手（幂等：已就绪或正在准备时什么都不做；这一轮已失败时只有 USER_RETRY / ENVIRONMENT_CHANGED 会清掉重来，
+     * 准备镜投助手。选路是 AUTO_ENABLE（无线调试关着、能自动打开）时界面也只调这个：引擎先调 ENG-B 的
+     * 「自动打开无线调试」（{@link VdBuiltin#setWirelessAutoOn}），开成了再启动；没开成（notAllowed 等）快照给
+     * {@code failCause = WIRELESS_OFF}，界面落到 V50。
+     *
+     * <p>幂等：已就绪或正在准备时什么都不做；这一轮已失败时只有 USER_RETRY / ENVIRONMENT_CHANGED 会清掉重来，
      * 其余触发保持 FAILED，免得在首页反复自动重试）。没配对、配对失效、钥匙坏了时不启动，快照里给原因。
      */
     void prepare(Trigger why);
@@ -94,7 +98,7 @@ public interface VdBuiltinActions {
     /** 经助手读一次实际值刷新 {@code noExpiry}（进 V55、V10 时调）；助手没在运行就不读，快照保持上次记下的状态。 */
     void refreshNoExpiry();
 
-    // ---- 静默续期（#29，Q5 默认开）----
+    // ---- 静默续期（#29，Q5 默认开；协调者裁定：只做内部标志，调试页用，不放到界面上）----
 
     void setSilentRenew(boolean on);
 

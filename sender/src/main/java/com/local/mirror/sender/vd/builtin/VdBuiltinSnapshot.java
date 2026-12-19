@@ -26,6 +26,25 @@ public final class VdBuiltinSnapshot {
         KEY_BAD,
     }
 
+    // ---- 环境（选路输入；#24、#26、#27 由 ENG-B 回报，noWd / romBlocked 由引擎填）----
+
+    /** 通知能不能用（#26，V46）。 */
+    public enum NotifUsable {
+        UNKNOWN,
+        OK,
+        /** P5a 权限没给（还能弹授权框）。 */
+        NO_PERMISSION,
+        /** P5a 权限被永久拒绝（只能去 App 通知设置）。 */
+        PERMISSION_DENIED_FOREVER,
+        /** P5b 频道或整个 App 通知被关。 */
+        CHANNEL_OFF,
+        /** P5c 频道低于 HIGH，不弹横幅。 */
+        CHANNEL_LOW,
+    }
+
+    /** 开 / 关 / 读不到。 */
+    public enum Tri { UNKNOWN, ON, OFF }
+
     // ---- 配对会话（#21；由 ENG-B 的会话填，本包只透传）----
 
     public enum PairSession {
@@ -154,6 +173,15 @@ public final class VdBuiltinSnapshot {
     // ===== 字段 =====
 
     public final Pairing pairing;
+    /** 这台手机没有「无线调试」（P12：adb_wifi_enabled 不存在且解析不到无线调试页）。 */
+    public final boolean noWd;
+    /** 这个 ROM 上内置助手不可用（POC 名单，默认空；§12.10.14 R1 兜底）。 */
+    public final boolean romBlocked;
+    /** 当前 Wi‑Fi 不在「始终允许」名单（#24，按 BSSID 记，换网络清掉；ENG-B 回报）。 */
+    public final boolean notAllowed;
+    public final NotifUsable notifUsable;
+    /** 手机热点（#27，读不到 UNKNOWN；ENG-B 回报）。 */
+    public final Tri hotspot;
     public final PairSession pairSession;
     public final PairError pairError;
 
@@ -207,6 +235,11 @@ public final class VdBuiltinSnapshot {
 
     private VdBuiltinSnapshot(Builder b) {
         pairing = b.pairing;
+        noWd = b.noWd;
+        romBlocked = b.romBlocked;
+        notAllowed = b.notAllowed;
+        notifUsable = b.notifUsable;
+        hotspot = b.hotspot;
         pairSession = b.pairSession;
         pairError = b.pairError;
         helper = b.helper;
@@ -299,6 +332,11 @@ public final class VdBuiltinSnapshot {
 
     public static final class Builder {
         private Pairing pairing = Pairing.UNPAIRED;
+        private boolean noWd;
+        private boolean romBlocked;
+        private boolean notAllowed;
+        private NotifUsable notifUsable = NotifUsable.UNKNOWN;
+        private Tri hotspot = Tri.UNKNOWN;
         private PairSession pairSession = PairSession.NONE;
         private PairError pairError = PairError.NONE;
         private Helper helper = Helper.IDLE;
@@ -331,6 +369,11 @@ public final class VdBuiltinSnapshot {
 
         Builder(VdBuiltinSnapshot s) {
             pairing = s.pairing;
+            noWd = s.noWd;
+            romBlocked = s.romBlocked;
+            notAllowed = s.notAllowed;
+            notifUsable = s.notifUsable;
+            hotspot = s.hotspot;
             pairSession = s.pairSession;
             pairError = s.pairError;
             helper = s.helper;
@@ -360,6 +403,11 @@ public final class VdBuiltinSnapshot {
         }
 
         public Builder pairing(Pairing v) { pairing = nn(v); return this; }
+        public Builder noWd(boolean v) { noWd = v; return this; }
+        public Builder romBlocked(boolean v) { romBlocked = v; return this; }
+        public Builder notAllowed(boolean v) { notAllowed = v; return this; }
+        public Builder notifUsable(NotifUsable v) { notifUsable = nn(v); return this; }
+        public Builder hotspot(Tri v) { hotspot = nn(v); return this; }
         public Builder pairSession(PairSession v, PairError e) { pairSession = nn(v); pairError = nn(e); return this; }
         /** 助手状态四件套一起改，免得留下上一个状态的残值。 */
         public Builder helper(Helper v, int attemptNo, boolean confirmingNow, boolean waiting, FailCause cause) {
