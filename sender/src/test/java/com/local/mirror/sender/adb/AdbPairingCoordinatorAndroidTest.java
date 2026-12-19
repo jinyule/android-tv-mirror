@@ -141,7 +141,8 @@ public class AdbPairingCoordinatorAndroidTest {
             int id = c.session().id;
             int gen = c.pairGen();
 
-            Thread u = new Thread(c::onUnpaired);
+            // 解除做完（这里没有 forget）由调用方结束「解除中」（集成复检 F9）
+            Thread u = new Thread(() -> c.onUnpaired().close());
             u.start();
             u.join();
             assertEquals(AdbPairingSession.Phase.IDLE, c.session().phase);

@@ -46,7 +46,8 @@ public final class AdbPairingCodeReceiver extends BroadcastReceiver {
     private static final String TAG = "镜投.配对";
     /**
      * 整个广播最多挂这么久（§12.10.5、BEHAVIOR §3A.3：最多 8 秒；检视 m3）：前台广播 10 秒不结束就算无响应（ANR），
-     * 留 2 秒余量。从收到广播起算（含建协调者、落盘），配对（每个端口最多 5 秒，含再找 5 秒）+ 起助手都在这里面。
+     * 留 2 秒余量。从收到广播起算（含建协调者、落盘），配对（每个端口最多 5 秒，含再找 5 秒）+ 起助手都在这里面；
+     * 这个截止时间传给配对本身（{@link AdbPairingDeadline}），到点没配完就撤掉（集成复检 F5）。
      */
     static final long HOLD_MS = 8_000L;
 
@@ -92,26 +93,29 @@ public final class AdbPairingCodeReceiver extends BroadcastReceiver {
         Integer port = p > 0 ? p : null;
         int sid = intent.getIntExtra(AdbPairingNotifier.EXTRA_SESSION, -1);
         AdbLog.i(TAG, "通知输入框收到配对码（" + (port != null ? "带端口 " + port : "没带端口") + "，会话 " + sid + "）");
-        Future<Boolean> job = coordinator.submit(code.toString(), port, sid, true);
+        // 集成复检 F5：广播的绝对截止时间一路传进配对（排锁、退避、再找、连接都按它算）；等不到就撤掉同一份
+        AdbPairingDeadline deadline = new AdbPairingDeadline(t0 + HOLD_MS);
+        Future<Boolean> job = coordinator.submit(code.toString(), port, sid, true, deadline);
         if (job == null) return null;
         try {
-            long left = HOLD_MS - (SystemClock.elapsedRealtime() - t0);
-            Boolean ok = job.get(Math.max(0, left), TimeUnit.MILLISECONDS);
+            Boolean ok = job.get(Math.max(0, deadline.left()), TimeUnit.MILLISECONDS);
             if (Boolean.TRUE.equals(ok)) {
-                left = HOLD_MS - (SystemClock.elapsedRealtime() - t0);
+                long left = HOLD_MS - (SystemClock.elapsedRealtime() - t0);
                 AdbPairingHelperBridge.Stage st = coordinator.startHelperAfterPairing(left);
                 return "配对成功，助手 " + st;
             }
             return "配对没成功";
         } catch (TimeoutException e) {
-            return "等满 " + HOLD_MS / 1000 + " 秒还没配完，先结束广播（配对在后台继续）";
+            coordinator.abandon(job, deadline);
+            return "等满 " + HOLD_MS / 1000 + " 秒还没配完，撤掉这次配对、结束广播";
         } catch (CancellationException e) {
             return "配对被停止";
         } catch (ExecutionException e) {
             return "配对出错：" + e.getCause();
         } catch (InterruptedException e) {
+            coordinator.abandon(job, deadline);
             Thread.currentThread().interrupt();
-            return "等待被打断";
+            return "等待被打断，撤掉这次配对";
         }
     }
 }
