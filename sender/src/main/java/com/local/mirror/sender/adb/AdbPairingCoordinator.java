@@ -201,6 +201,12 @@ public final class AdbPairingCoordinator {
      * 晚到的成功也不写已配对标记（检视 A6）。
      */
     private int pairGen;
+    /**
+     * 这次「准备助手」已经见过引擎的新一轮了（走查 WALK-P1 #11 的 N9 误报）：配对成功、会话进准备中时置 false。
+     * 引擎收到「配对成功」后要先在自己的线程上清掉上一轮的失败（REVOKED 等），在那之前发出的快照里助手还是旧的失败；
+     * 见到一次不是失败的阶段（准备中、空闲、就绪）才算换了新一轮，之后的失败才是这次的、才发 N9。
+     */
+    private boolean helperFresh = true;
     /** 正在进行的解除配对（{@link Unpairing} 还没结束的个数）。 */
     private int unpairing;
     /** 解除中点了开始：结束后再开始。 */
@@ -711,8 +717,8 @@ public final class AdbPairingCoordinator {
         // 集成复检 F5：引擎给回的窗口在广播结束（这里返回）时撤掉，排着的步骤不再开始
         try (VdBuiltin.Window w = bridge.startAfterPairing(leftMs)) {
             st = bridge.stage();
-            while (st != AdbPairingHelperBridge.Stage.READY && st != AdbPairingHelperBridge.Stage.FAILED
-                    && st != AdbPairingHelperBridge.Stage.FAILED_STOPPED && st != AdbPairingHelperBridge.Stage.REVOKED) {
+            // 配对成功前那一轮的失败（引擎还没清）不算结果，接着等（走查 WALK-P1 #11）
+            while (!(currentStage(st) && (st == AdbPairingHelperBridge.Stage.READY || failure(st)))) {
                 long left = leftMs - (now() - t0);
                 if (left <= 0) break;
                 Thread.sleep(Math.min(100, left));
@@ -1057,6 +1063,10 @@ public final class AdbPairingCoordinator {
         AdbPairingSession prev = session;
         session = next;
         published = next;
+        if (next.phase == AdbPairingSession.Phase.PREPARING && (prev == null
+                || (prev.phase != AdbPairingSession.Phase.PREPARING && prev.phase != AdbPairingSession.Phase.PROBLEM))) {
+            helperFresh = false;
+        }
         if (!next.equals(prev)) persistLocked(next);
         if (!next.equals(prev)) AdbLog.i(TAG, "会话：" + prev + " → " + next);
         AdbPairingNotice notice = AdbPairingNotice.of(next);
@@ -1122,6 +1132,8 @@ public final class AdbPairingCoordinator {
             AdbPairingNotice notice = AdbPairingNotice.of(next);
             session = next;
             published = next;
+            // 进程重启后接着准备：同样等见到引擎的新一轮再认失败
+            helperFresh = next.phase != AdbPairingSession.Phase.PREPARING;
             if (!next.equals(saved)) persistLocked(next);
             // 只补发会话里的那几条；结果（N8、N9）和失败不补发，免得每次进程起来都再出一次
             if (notice != null && next.phase.open()) showLocked(notice, false);
@@ -1182,6 +1194,10 @@ public final class AdbPairingCoordinator {
             ensureRestoredLocked();
             AdbPairingSession.Phase p = session.phase;
             if (p != AdbPairingSession.Phase.PREPARING && p != AdbPairingSession.Phase.PROBLEM) return;
+            if (!currentStageLocked(st)) {
+                AdbLog.i(TAG, "助手阶段 " + st + " 是配对成功前那一轮的（引擎还没清），不当成这次的失败");
+                return;
+            }
             AdbPairingSession next;
             switch (st) {
                 case READY:
@@ -1201,6 +1217,26 @@ public final class AdbPairingCoordinator {
             }
             if (!next.equals(session)) applyLocked(next, false);
         }
+    }
+
+    private static boolean failure(AdbPairingHelperBridge.Stage st) {
+        return st == AdbPairingHelperBridge.Stage.FAILED || st == AdbPairingHelperBridge.Stage.FAILED_STOPPED
+                || st == AdbPairingHelperBridge.Stage.REVOKED;
+    }
+
+    /**
+     * 这个助手阶段算不算这次的（锁内）：准备中还没见过引擎的新一轮时，失败是旧的，不算；见到不是失败的阶段就记下换了新一轮。
+     * 不在准备中时都算。
+     */
+    private boolean currentStageLocked(AdbPairingHelperBridge.Stage st) {
+        if (session.phase != AdbPairingSession.Phase.PREPARING) return true;
+        if (failure(st)) return helperFresh;
+        helperFresh = true;
+        return true;
+    }
+
+    private synchronized boolean currentStage(AdbPairingHelperBridge.Stage st) {
+        return currentStageLocked(st);
     }
 
     private void startDiscoveryLocked() {

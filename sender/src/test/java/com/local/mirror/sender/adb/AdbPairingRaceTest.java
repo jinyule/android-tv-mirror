@@ -13,6 +13,7 @@ import android.os.Bundle;
 import android.os.Looper;
 import android.os.SystemClock;
 
+import com.local.mirror.sender.CopyPairNotif;
 import com.local.mirror.sender.vd.builtin.VdBuiltin;
 import com.local.mirror.sender.vd.builtin.VdBuiltinLocks;
 
@@ -373,6 +374,77 @@ public class AdbPairingRaceTest {
         holder.join(5_000);
         idleAll();
         assertEquals(AdbPairingSession.Phase.DONE, c.session().phase);
+    }
+
+    // —— 走查 WALK-P1 #11：重新配对成功后误报 N9 ——
+
+    /**
+     * 重新配对成功的那一刻，引擎还没在自己的线程上清掉上一轮的失败，先发出的快照里助手还是「配对失效」。
+     * 这份旧快照不能把会话改成「出问题」（N9，会响）；引擎换了新一轮（准备中）之后的失败才算这次的。
+     * 修之前收到旧快照就马上 PREPARING → PROBLEM、发 N9。
+     */
+    @Test public void staleRevokedSnapshotAfterRepairDoesNotRaiseN9() throws Exception {
+        AtomicReference<AdbPairingHelperBridge.Listener> listener = new AtomicReference<>();
+        AdbPairingCoordinator.setHelperBridge(new FakeBridge() {
+            @Override
+            public void setListener(Listener l) {
+                listener.set(l);
+            }
+        });
+        fresh();
+        assertTrue(submitOff(AdbPairingDeadline.NONE).get(5, TimeUnit.SECONDS));
+        assertEquals(AdbPairingSession.Phase.PREPARING, c.session().phase);
+
+        // 上一轮的旧快照：助手失败、配对失效
+        listener.get().onHelperStage(AdbPairingHelperBridge.Stage.REVOKED);
+        idleAll();
+        assertEquals(AdbPairingSession.Phase.PREPARING, c.session().phase);
+        assertNull(c.session().failure);
+        assertNotEquals(CopyPairNotif.N_PAIR_PROBLEM_TITLE, shownTitle());
+
+        // 引擎清掉旧的一轮、开始准备：之后这一轮真的被拒，才报 P7（N9）
+        listener.get().onHelperStage(AdbPairingHelperBridge.Stage.PREPARING);
+        idleAll();
+        assertEquals(AdbPairingSession.Phase.PREPARING, c.session().phase);
+        listener.get().onHelperStage(AdbPairingHelperBridge.Stage.REVOKED);
+        idleAll();
+        assertEquals(AdbPairingSession.Phase.PROBLEM, c.session().phase);
+        assertEquals(AdbPairingFailure.REVOKED, c.session().failure);
+        assertEquals(CopyPairNotif.N_PAIR_PROBLEM_TITLE, shownTitle());
+    }
+
+    /** 同一件事的后台路径：填码广播里配对成功后轮询助手阶段，旧的「配对失效」不当结果，接着等到这一轮就绪。 */
+    @Test public void broadcastWaitSkipsStaleFailureUntilNewRound() throws Exception {
+        AtomicInteger polls = new AtomicInteger();
+        AdbPairingCoordinator.setHelperBridge(new FakeBridge() {
+            @Override
+            public Stage stage() {
+                int n = polls.getAndIncrement();
+                if (n < 3) return Stage.REVOKED;
+                if (n < 5) return Stage.PREPARING;
+                return Stage.READY;
+            }
+        });
+        fresh();
+        assertTrue(submitOff(AdbPairingDeadline.NONE).get(5, TimeUnit.SECONDS));
+        AtomicReference<AdbPairingHelperBridge.Stage> st = new AtomicReference<>();
+        runOff(() -> {
+            try {
+                st.set(c.startHelperAfterPairing(5_000));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertEquals(AdbPairingHelperBridge.Stage.READY, st.get());
+        assertEquals(AdbPairingSession.Phase.DONE, c.session().phase);
+    }
+
+    private String shownTitle() {
+        android.app.NotificationManager nm = app.getSystemService(android.app.NotificationManager.class);
+        android.app.Notification n = Shadows.shadowOf(nm).getNotification(AdbPairingNotifier.ID);
+        if (n == null) return null;
+        CharSequence t = n.extras.getCharSequence(android.app.Notification.EXTRA_TITLE);
+        return t == null ? null : t.toString();
     }
 
     // —— F13 ——
