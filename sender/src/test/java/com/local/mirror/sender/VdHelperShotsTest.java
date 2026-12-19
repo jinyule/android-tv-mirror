@@ -56,6 +56,9 @@ public class VdHelperShotsTest {
             {"V60", "code", "vd-in-notification"}, {"V60", "window", "vd-in-notification"},
             {"V60", "working", "vd-in-notification"}, {"V60", "done", "vd-in-notification"},
             {"V60", "problem", "vd-in-notification"},
+            {"V60", "qr", "vd-in-notification"}, {"V60", "qr_retry", "vd-in-notification"},
+            {"V60", "qr_locked", "vd-in-notification"}, {"V60", "qr_failed", "vd-in-notification"},
+            {"V60", "qr_hijack", "vd-in-notification"},
             {"V61", null, "vd-in-privacy"},
             // 面板比屏幕高：另出一张滚到底的（变体 end 只在这里用，不传给夹具）
             {"V61", "end", "vd-in-privacy"},

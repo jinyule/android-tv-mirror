@@ -880,13 +880,18 @@ final class VdHelperPages {
         card.addView(app, PhoneUi.fillW());
         card.addView(ui.text(n.title, PhoneType.ROW_TITLE, ui.c.text1), ui.topMargin(PhoneUi.fillW(), 6));
         if (n.text != null) card.addView(ui.text(n.text, PhoneType.HELP, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 2));
-        if (n.input) {
+        if (n.buttons != VdHelperFixture.Buttons.NONE) {
+            boolean code = n.buttons == VdHelperFixture.Buttons.CODE;
             LinearLayout actionsRow = ui.hbox();
-            actionsRow.addView(chip(VdHelperFixture.NOTIF_ACTION, true), PhoneUi.wrap());
+            // 二维码 N11 的两个按钮都是次要的：主操作是点正文（我已扫码）
+            actionsRow.addView(chip(code ? VdHelperFixture.NOTIF_ACTION : VdHelperFixture.NOTIF_QR_TOCODE, code),
+                    PhoneUi.wrap());
             LinearLayout.LayoutParams cp = PhoneUi.wrap();
             cp.leftMargin = ui.dp(8);
             actionsRow.addView(chip(VdHelperFixture.NOTIF_CANCEL, false), cp);
             card.addView(actionsRow, ui.topMargin(PhoneUi.fillW(), 10));
+        }
+        if (n.buttons == VdHelperFixture.Buttons.CODE) {
             LinearLayout field = ui.hbox();
             field.setPadding(ui.dp(10), 0, ui.dp(6), 0);
             field.setMinimumHeight(ui.dp(32));

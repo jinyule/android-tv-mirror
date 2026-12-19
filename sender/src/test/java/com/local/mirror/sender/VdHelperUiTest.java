@@ -256,6 +256,8 @@ public class VdHelperUiTest {
         assertEquals(TestExtras.VdCase.V03, VdHelperFixture.of(debug, "V54", null).base());
         assertEquals(VdHelperFixture.Notif.QUIET, VdHelperFixture.of(debug, "V60", null).notif());
         assertEquals(VdHelperFixture.Notif.CODE, VdHelperFixture.of(debug, "V60", "code").notif());
+        assertEquals(VdHelperFixture.Notif.QR_RETRY, VdHelperFixture.of(debug, "V60", "qr_retry").notif());
+        assertEquals(VdHelperFixture.Notif.QR_HIJACK, VdHelperFixture.of(debug, "V60", "qr_hijack").notif());
     }
 
     /** 每个 V55 变体落到对应的状态卡 / 开关。 */
