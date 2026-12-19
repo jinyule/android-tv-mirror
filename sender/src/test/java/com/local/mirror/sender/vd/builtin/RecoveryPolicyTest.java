@@ -93,13 +93,19 @@ public class RecoveryPolicyTest {
 
     @Test
     public void noWirelessDebuggingDetection() {
-        assertTrue(RecoveryPolicy.noWirelessDebugging(null, "vivo"));
-        assertFalse(RecoveryPolicy.noWirelessDebugging("0", "vivo"));
-        assertFalse(RecoveryPolicy.noWirelessDebugging("1", "vivo"));
-        assertTrue(RecoveryPolicy.noWirelessDebugging("0", "HUAWEI"));
-        assertTrue(RecoveryPolicy.noWirelessDebugging("0", "honor"));
-        assertFalse(RecoveryPolicy.noWirelessDebugging("1", "HONOR"));
-        assertFalse(RecoveryPolicy.noWirelessDebugging("0", null));
+        // 集成检视 M1：只有「设置页解析不到」并且「键不存在」才算没有
+        assertTrue(RecoveryPolicy.noWirelessDebugging(null, false, false));
+        // 键在（不管 0 还是 1）= 有，只是关着 / 开着
+        assertFalse(RecoveryPolicy.noWirelessDebugging("0", false, false));
+        assertFalse(RecoveryPolicy.noWirelessDebugging("1", false, false));
+        // 设置页解析得到 = 有
+        assertFalse(RecoveryPolicy.noWirelessDebugging(null, false, true));
+        // 读取抛异常 = 不知道，不算没有
+        assertFalse(RecoveryPolicy.noWirelessDebugging(null, true, false));
+        // 旧签名（过渡）：不知道设置页在不在，一律不算没有；不再按厂商判断
+        assertFalse(RecoveryPolicy.noWirelessDebugging(null, "vivo"));
+        assertFalse(RecoveryPolicy.noWirelessDebugging("0", "HUAWEI"));
+        assertFalse(RecoveryPolicy.noWirelessDebugging("0", "honor"));
         assertFalse(RecoveryPolicy.romBlocked("vivo", "V2229A", 34));
     }
 }

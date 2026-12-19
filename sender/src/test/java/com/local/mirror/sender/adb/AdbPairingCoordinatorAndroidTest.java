@@ -32,7 +32,7 @@ import java.util.Map;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 36)
 public class AdbPairingCoordinatorAndroidTest {
-    @Test public void singleInstanceWiredIntoEngineAndBadFormatFlow() {
+    @Test public void singleInstanceWiredIntoEngineAndBadFormatFlow() throws Exception {
         Context ctx = RuntimeEnvironment.getApplication();
         // 引擎入口第一次起来时反射调 install；之后 get 拿到的是同一份
         VdBuiltin.get(ctx);
@@ -62,8 +62,7 @@ public class AdbPairingCoordinatorAndroidTest {
         assertEquals(NotificationManager.IMPORTANCE_HIGH, nm.getNotificationChannel("pairing_code").getImportance());
 
         // 回报给了引擎
-        ShadowLooper.idleMainLooper();
-        VdBuiltinSnapshot snap = VdBuiltin.get(ctx).snapshot();
+        VdBuiltinSnapshot snap = awaitSnapshot(ctx, x -> x.pairSession == VdBuiltinSnapshot.PairSession.WAITING);
         assertEquals(VdBuiltinSnapshot.PairSession.WAITING, snap.pairSession);
         assertEquals(VdBuiltinSnapshot.PairError.BAD_FORMAT, snap.pairError);
 
@@ -82,7 +81,20 @@ public class AdbPairingCoordinatorAndroidTest {
         c.end();
         assertEquals(AdbPairingSession.Phase.IDLE, c.session().phase);
         assertNull(org.robolectric.Shadows.shadowOf(nm).getNotification(AdbPairingNotifier.ID));
-        ShadowLooper.idleMainLooper();
-        assertEquals(VdBuiltinSnapshot.PairSession.NONE, VdBuiltin.get(ctx).snapshot().pairSession);
+        assertEquals(VdBuiltinSnapshot.PairSession.NONE,
+                awaitSnapshot(ctx, x -> x.pairSession == VdBuiltinSnapshot.PairSession.NONE).pairSession);
+    }
+
+    /** 引擎快照在自己的线程上拼（集成检视 A7）：推进各个 looper，等到条件成立或 2 秒。 */
+    private static VdBuiltinSnapshot awaitSnapshot(Context ctx, java.util.function.Predicate<VdBuiltinSnapshot> ok)
+            throws InterruptedException {
+        long end = System.currentTimeMillis() + 2_000;
+        VdBuiltinSnapshot s = VdBuiltin.get(ctx).snapshot();
+        while (!ok.test(s) && System.currentTimeMillis() < end) {
+            ShadowLooper.idleMainLooper();
+            Thread.sleep(10);
+            s = VdBuiltin.get(ctx).snapshot();
+        }
+        return s;
     }
 }

@@ -27,6 +27,8 @@ public final class VdHelperBinding implements VdServiceBinding {
     private static final String TAG = "镜投.助手投屏";
     /** 等助手就绪的上限：一般已经就绪；投屏中重启一次约 5 秒，留一轮的余量。 */
     static final long READY_WAIT_MS = 45_000;
+    /** 选路时等第一次快照的上限（只在进程刚起来时会等）。 */
+    static final long CHOOSE_WAIT_MS = 1_000;
 
     /**
      * 选路：内置可用且已配对时，助手就绪或 Shizuku 不就绪 → 用镜投助手；否则返回 null（调用方走 Shizuku，或按原规则报错）。
@@ -35,7 +37,8 @@ public final class VdHelperBinding implements VdServiceBinding {
         Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         VdBuiltin.get(app);
         VdBuiltinEngine engine = VdBuiltinEngine.get(app);
-        VdBuiltinSnapshot s = engine.snapshot();
+        // 集成检视 A7：快照在后台线程拼；冷启动刚建引擎时第一次还没拼好，最多等一小会儿拿真实值
+        VdBuiltinSnapshot s = engine.snapshotAwaitingFirst(CHOOSE_WAIT_MS);
         boolean usable = AndroidAdb.supported() && AndroidAdb.paired(app) && !s.romBlocked && !s.noWd
                 && s.pairing == VdBuiltinSnapshot.Pairing.PAIRED;
         if (usable && (s.ready() || !shizukuReady)) return new VdHelperBinding(engine);

@@ -64,44 +64,68 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private final Handler control;
     private final VdHelperConnector connector;
     private final Prefs prefs;
+    /** 集成检视 A9：授权和授权超时的待办，跨失败、重启补做。 */
+    private final VdCompensation comp;
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
 
     // 外部回报（ENG-B）和引擎自己的临时状态，由 this 的锁保护
     private VdBuiltinSnapshot.Builder reported = new VdBuiltinSnapshot.Builder();
     /** prepare 的预检拦下来的原因（无线调试关着、不在 Wi‑Fi）；下次 prepare 清掉。 */
     private FailCause envCause = FailCause.NONE;
-    private volatile VdBuiltinSnapshot last = VdBuiltinSnapshot.initial();
+    /** 集成检视 A7：快照在「镜投-引擎快照」线程上拼（读系统设置、权限、电池优化），主线程只拿已发布的。 */
+    private final SnapshotPublisher<VdBuiltinSnapshot> publisher;
+    /** 配对会话的调用（ENG-B 那边会落盘、发通知）排在单独一条线程上，不占主线程也不排在 work 后面。 */
+    private final Handler pairingCalls;
     private int castLeases;
     private boolean postReadyDone;
-    private boolean posted;
 
     private VdBuiltinEngine(Context context) {
         app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         prefs = new Prefs(app);
+        comp = new VdCompensation(prefs);
         HandlerThread t = new HandlerThread("镜投-引擎");
         t.start();
         work = new Handler(t.getLooper());
         HandlerThread c = new HandlerThread("镜投-引擎控制");
         c.start();
         control = new Handler(c.getLooper());
+        HandlerThread sn = new HandlerThread("镜投-引擎快照");
+        sn.start();
+        Handler snap = new Handler(sn.getLooper());
+        HandlerThread pc = new HandlerThread("镜投-配对会话");
+        pc.start();
+        pairingCalls = new Handler(pc.getLooper());
+        publisher = new SnapshotPublisher<>(VdBuiltinSnapshot.initial(), snap::post, main::post, this::build, now -> {
+            for (Listener l : listeners) l.onSnapshot(now);
+        });
         connector = VdHelperConnector.get(app);
         connector.setEvents(this);
-        if (prefs.userStopped()) connector.restoreUserStopped();
+        // 集成检视 A7：读开关（可能等磁盘）和查排程（跨进程）不在构造它的主线程上做；排在 work 最前面，
+        // 之后的 prepare 都在它后面，「用户停了」先恢复再谈启动
+        work.post(() -> {
+            if (prefs.userStopped()) connector.restoreUserStopped();
+            VdRenewJob.schedule(app);
+            publish();
+        });
         publish();
-        VdRenewJob.schedule(app);
     }
 
     // ---- 快照 ----
 
     @Override
     public VdBuiltinSnapshot snapshot() {
-        return last;
+        return publisher.latest();
+    }
+
+    /** 冷启动时第一次快照还没拼好就最多等 ms（选路要用真实值）。 */
+    VdBuiltinSnapshot snapshotAwaitingFirst(long ms) {
+        return publisher.built() ? publisher.latest() : publisher.awaitFirst(ms);
     }
 
     @Override
     public void addListener(Listener l) {
         listeners.add(l);
-        VdBuiltinSnapshot s = last;
+        VdBuiltinSnapshot s = publisher.latest();
         main.post(() -> l.onSnapshot(s));
     }
 
@@ -110,21 +134,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         listeners.remove(l);
     }
 
-    /** 重新拼快照并（合并后）通知。任何线程。 */
+    /** 重新拼快照并（合并后）通知。任何线程；拼装在快照线程上（集成检视 A7）。 */
     private void publish() {
-        VdBuiltinSnapshot s = build();
-        last = s;
-        synchronized (this) {
-            if (posted) return;
-            posted = true;
-        }
-        main.post(() -> {
-            synchronized (this) {
-                posted = false;
-            }
-            VdBuiltinSnapshot now = last;
-            for (Listener l : listeners) l.onSnapshot(now);
-        });
+        publisher.publish();
     }
 
     private VdBuiltinSnapshot build() {
@@ -155,10 +167,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                         r.cause());
                 break;
         }
-        String wd = Settings.Global.getString(app.getContentResolver(), WIRELESS_KEY);
         return b.pairing(pairing)
                 .maxAttempts(HelperRound.MAX_ATTEMPTS)
-                .noWd(AndroidAdb.supported() && RecoveryPolicy.noWirelessDebugging(wd, Build.MANUFACTURER))
+                .noWd(noWirelessDebugging())
                 .romBlocked(romBlocked())
                 .stoppedByUser(connector.userStopped())
                 .inCast(inCast)
@@ -173,6 +184,47 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 .boot(prefs.bootTrigger(), prefs.bootOutcome(), prefs.bootAt(), prefs.bootSkip())
                 .detail(r.toString() + (connector.deferred() ? " deferred" : ""))
                 .build();
+    }
+
+    /**
+     * 流程检视 M1：读 adb_wifi_enabled 抛异常记为「不知道」（不算没有）；能解析到无线调试设置页也算有。在快照线程。
+     */
+    private boolean noWirelessDebugging() {
+        if (!AndroidAdb.supported()) return false;
+        String wd = null;
+        boolean readFailed = false;
+        try {
+            wd = Settings.Global.getString(app.getContentResolver(), WIRELESS_KEY);
+        } catch (RuntimeException e) {
+            readFailed = true;
+            AdbLog.w(TAG, "读无线调试开关出错：" + e);
+        }
+        return RecoveryPolicy.noWirelessDebugging(wd, readFailed, canResolveWdPage());
+    }
+
+    private volatile Boolean canResolveWdPage;
+
+    /** PackageManager 能不能解析到无线调试设置页（或开发者选项）。系统设置不会变，算一次就缓存。 */
+    private boolean canResolveWdPage() {
+        Boolean c = canResolveWdPage;
+        if (c != null) return c;
+        boolean r = resolvesWdPage(app.getPackageManager());
+        canResolveWdPage = r;
+        return r;
+    }
+
+    static boolean resolvesWdPage(PackageManager pm) {
+        if (pm == null) return false;
+        try {
+            android.content.Intent page = new android.content.Intent().setClassName("com.android.settings",
+                    "com.android.settings.Settings$WirelessDebuggingActivity");
+            if (pm.resolveActivity(page, 0) != null) return true;
+            android.content.Intent dev = new android.content.Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+            return pm.resolveActivity(dev, PackageManager.MATCH_DEFAULT_ONLY) != null;
+        } catch (RuntimeException e) {
+            // 解析不了按「能」算：宁可让用户去打开，也不把单独投整个置灰
+            return true;
+        }
     }
 
     private Pairing pairing() {
@@ -211,11 +263,15 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             paired = after.pairSession == VdBuiltinSnapshot.PairSession.PAIRED
                     && before.pairSession != VdBuiltinSnapshot.PairSession.PAIRED;
         }
-        if (paired) onPaired();
+        // 集成检视 A7：清记录要同步写盘，不在回报方（可能是主线程）上做
+        if (paired) work.post(this::onPaired);
         publish();
     }
 
-    /** 配对成功：清掉「配对失效」「钥匙坏了」和这一轮失败。前台时直接准备；后台等 ENG-B 的 prepareWithin 或回到前台。 */
+    /**
+     * 配对成功：清掉「配对失效」「钥匙坏了」和这一轮失败。前台时直接准备；后台等 ENG-B 的 prepareWithin 或回到前台。
+     * 在 work 线程。
+     */
     private void onPaired() {
         prefs.clearPairingProblems();
         connector.round().clearFailed();
@@ -223,7 +279,8 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             envCause = FailCause.NONE;
         }
         AdbLog.i(TAG, "配对成功");
-        if (foreground()) prepare(Trigger.SETUP);
+        if (foreground()) prepareNow(Trigger.SETUP, false);
+        publish();
     }
 
     // ---- 连接器事件 ----
@@ -281,9 +338,31 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private void afterReady() {
         IVdService s = connector.service();
         if (s == null) return;
-        if (prefs.autoPrepare() && !prefs.grantRefused() && grant() != Grant.GRANTED) applyAutoPrepare(s, true);
+        // 集成检视 A9：先按实际状态补做上次没做完的（拨关没撤完、写 0 / 恢复原值中途失败或被杀）
+        Result pending = comp.resume(helper(s));
+        if (pending == Result.REFUSED) refused();
+        if (pending == null && prefs.autoPrepare() && !prefs.grantRefused() && grant() != Grant.GRANTED) {
+            if (comp.setAuto(helper(s), true) == Result.REFUSED) refused();
+        }
         readNoExpiry(s);
         publish();
+    }
+
+    /** 授予被系统拒绝（P14）：记下，并关掉「重启后自动准备」。 */
+    private void refused() {
+        prefs.setGrantRefused(true);
+        prefs.setAutoPrepare(false);
+    }
+
+    /** 经助手做补偿里的几件事。 */
+    private static VdCompensation.Helper helper(IVdService s) {
+        if (s == null) return null;
+        return new VdCompensation.Helper() {
+            @Override public boolean setSecureSettingsGrant(boolean grant) throws Exception { return s.setSecureSettingsGrant(grant); }
+            @Override public boolean setIdleWhitelist(boolean add) throws Exception { return s.setIdleWhitelist(add); }
+            @Override public String getConnectionTimeout() throws Exception { return s.getConnectionTimeout(); }
+            @Override public boolean putConnectionTimeout(String v) throws Exception { return s.putConnectionTimeout(v); }
+        };
     }
 
     // ---- 准备 ----
@@ -440,35 +519,13 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             prefs.setAutoPrepare(on);
             if (on) prefs.setGrantRefused(false);
             IVdService s = ensureHelper(PREPARE_WAIT_MS);
-            if (s == null) {
-                publish();
-                reply(done, Result.NOT_READY);
-                return;
-            }
-            Result r = applyAutoPrepare(s, on);
-            if (on && r == Result.REFUSED) prefs.setAutoPrepare(false);
+            // 集成检视 A9：先记待办（目标值），助手不在或只做成一部分时留着，下次就绪补做
+            Result r = comp.setAuto(helper(s), on);
+            if (r == Result.REFUSED) refused();
+            AdbLog.i(TAG, "重启后自动准备 → " + (on ? "开" : "关") + "：" + r);
             publish();
             reply(done, r);
         });
-    }
-
-    /** 经助手 pm grant/revoke + deviceidle whitelist。授予被拒 → REFUSED（P14）。 */
-    private Result applyAutoPrepare(IVdService s, boolean on) {
-        boolean grantOk;
-        boolean idleOk;
-        try {
-            grantOk = s.setSecureSettingsGrant(on);
-            idleOk = s.setIdleWhitelist(on);
-        } catch (Exception e) {
-            AdbLog.w(TAG, "经助手改授权失败", e);
-            return Result.FAILED;
-        }
-        if (on && !grantOk) {
-            prefs.setGrantRefused(true);
-            return Result.REFUSED;
-        }
-        AdbLog.i(TAG, "重启后自动准备 → " + (on ? "开" : "关") + "：授权 " + grantOk + "，白名单 " + idleOk);
-        return grantOk && idleOk ? Result.OK : Result.PARTIAL;
     }
 
     // ---- #25：不让配对过期 ----
@@ -495,23 +552,13 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         });
     }
 
+    /** 集成检视 A9：写 0 之前先落盘原值、「是镜投改的」和待办（见 {@link VdCompensation}）。 */
     private Result noExpiryOn(IVdService s) throws Exception {
-        String actual = s.getConnectionTimeout();
-        if (RecoveryPolicy.isZero(actual)) {
-            // 已经是 0（不管是谁改的）：不动，按实际值显示（设计决策 8）
-            return Result.OK;
-        }
-        prefs.saveNoExpiryOriginal(actual);
-        if (!s.putConnectionTimeout("0")) return Result.FAILED;
-        prefs.setNoExpiryByUs(true);
-        return Result.OK;
+        return comp.noExpiryOn(helper(s));
     }
 
     private Result noExpiryOff(IVdService s) throws Exception {
-        String restore = RecoveryPolicy.restoreValue(prefs.noExpiryByUs(), prefs.noExpiryOriginal());
-        if (!s.putConnectionTimeout(restore)) return Result.FAILED;
-        prefs.setNoExpiryByUs(false);
-        return Result.OK;
+        return comp.noExpiryOff(helper(s));
     }
 
     @Override
@@ -526,8 +573,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private void readNoExpiry(IVdService s) {
         try {
             String actual = s.getConnectionTimeout();
-            boolean byUs = prefs.noExpiryByUs() && RecoveryPolicy.isZero(actual);
-            if (!RecoveryPolicy.isZero(actual)) prefs.setNoExpiryByUs(false);
+            boolean byUs = comp.observe(actual);
             prefs.setNoExpiry(RecoveryPolicy.noExpiry(actual, byUs), System.currentTimeMillis());
         } catch (Exception e) {
             AdbLog.w(TAG, "经助手读授权超时失败", e);
@@ -667,58 +713,110 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     @Override
     public void unpair(Done done) {
         work.post(() -> {
-            boolean partial = false;
-            IVdService s = ensureHelper(UNPAIR_PREPARE_MS);
-            if (s != null) {
-                try {
-                    if (prefs.noExpiryByUs()) partial |= noExpiryOff(s) != Result.OK;
-                    partial |= !s.setSecureSettingsGrant(false);
-                    partial |= !s.setIdleWhitelist(false);
-                } catch (Exception e) {
-                    AdbLog.w(TAG, "解除配对：经助手收回失败", e);
-                    partial = true;
+            boolean partial = unpairSteps(new UnpairSteps() {
+                @Override
+                public void seal() {
+                    // ENG-B：同步封住配对会话和在途的配对结果（代次加一），之后晚到的成功结果不会把已配对标记写回来
+                    EngBHooks.onUnpaired(app);
                 }
-            } else {
-                partial = true;
-            }
-            connector.stop();
-            AndroidAdb.forget(app);
-            prefs.clearAfterUnpair();
-            EngBHooks.onUnpaired(app);
-            connector.round().clearFailed();
-            synchronized (this) {
-                envCause = FailCause.NONE;
-            }
+
+                @Override
+                public boolean revoke() {
+                    boolean partial = false;
+                    IVdService s = ensureHelper(UNPAIR_PREPARE_MS);
+                    if (s == null) return true;
+                    try {
+                        if (prefs.noExpiryByUs()) partial |= noExpiryOff(s) != Result.OK;
+                        partial |= !s.setSecureSettingsGrant(false);
+                        partial |= !s.setIdleWhitelist(false);
+                    } catch (Exception e) {
+                        AdbLog.w(TAG, "解除配对：经助手收回失败", e);
+                        partial = true;
+                    }
+                    return partial;
+                }
+
+                @Override
+                public void stop() {
+                    connector.stop();
+                }
+
+                @Override
+                public void forget() {
+                    AndroidAdb.forget(app);
+                    // 集成检视 A9：授权超时没恢复成原值时留着原值和待办，下次配对就绪后补做
+                    prefs.clearAfterUnpair(comp.noExpiryPending());
+                    connector.round().clearFailed();
+                    synchronized (VdBuiltinEngine.this) {
+                        envCause = FailCause.NONE;
+                    }
+                }
+            });
             AdbLog.i(TAG, "解除配对：" + (partial ? "部分项目没收回" : "全部收回"));
             publish();
             reply(done, partial ? Result.PARTIAL : Result.OK);
         });
     }
 
+    /** 解除配对的几步（集成检视 A6：顺序是 先封住配对结果 → 经助手收回 → 停助手 → 清钥匙、标记和记录）。 */
+    interface UnpairSteps {
+        void seal();
+
+        /** 返回是否有没收回的项目。 */
+        boolean revoke();
+
+        void stop();
+
+        void forget();
+    }
+
+    /** 按 A6 的顺序做；返回是否有没收回的项目。 */
+    static boolean unpairSteps(UnpairSteps s) {
+        s.seal();
+        boolean partial;
+        try {
+            partial = s.revoke();
+        } catch (RuntimeException e) {
+            partial = true;
+        }
+        s.stop();
+        s.forget();
+        return partial;
+    }
+
     // ---- 配对会话（ENG-B）----
+    // 集成检视 A7：四个调用都排到「镜投-配对会话」线程，按调用顺序执行，调用方（界面）不等
 
     @Override
     public void beginPairing() {
-        VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
-        if (s != null) s.begin();
+        pairingCalls.post(() -> {
+            VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
+            if (s != null) s.begin();
+        });
     }
 
     @Override
     public void endPairing() {
-        VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
-        if (s != null) s.end();
+        pairingCalls.post(() -> {
+            VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
+            if (s != null) s.end();
+        });
     }
 
     @Override
     public void submitPairingCode(String code, Integer port) {
-        VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
-        if (s != null) s.submit(code, port);
+        pairingCalls.post(() -> {
+            VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
+            if (s != null) s.submit(code, port);
+        });
     }
 
     @Override
     public void touchPairing() {
-        VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
-        if (s != null) s.touch();
+        pairingCalls.post(() -> {
+            VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
+            if (s != null) s.touch();
+        });
     }
 
     // ---- 投屏（VdHelperBinding 用）----
@@ -819,7 +917,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     // ---- 持久化 ----
 
     /** 引擎的开关和记录。重要的（用户停了、配对失效、授权超时原值）用 commit 同步写。 */
-    static final class Prefs {
+    static final class Prefs implements VdCompensation.Store {
         private static final String NAME = "vd_builtin";
         private static final String DEFAULT = "\u0000default";
         private final SharedPreferences p;
@@ -853,16 +951,18 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         NoExpiry noExpiry() { return enumOf(NoExpiry.class, p.getString("no_expiry", null), NoExpiry.UNKNOWN); }
         long noExpiryReadAt() { return p.getLong("no_expiry_at", 0); }
         void setNoExpiry(NoExpiry v, long at) { p.edit().putString("no_expiry", v.name()).putLong("no_expiry_at", at).apply(); }
-        boolean noExpiryByUs() { return p.getBoolean("no_expiry_by_us", false); }
-        void setNoExpiryByUs(boolean v) { commit(p.edit().putBoolean("no_expiry_by_us", v)); }
+        @Override public boolean noExpiryByUs() { return p.getBoolean("no_expiry_by_us", false); }
+        @Override public void setNoExpiryByUs(boolean v) { commit(p.edit().putBoolean("no_expiry_by_us", v)); }
 
         /** 原值：null = 键不存在（系统默认）。 */
-        String noExpiryOriginal() {
+        @Override
+        public String noExpiryOriginal() {
             String v = p.getString("no_expiry_original", DEFAULT);
             return DEFAULT.equals(v) ? null : v;
         }
 
-        void saveNoExpiryOriginal(String v) { commit(p.edit().putString("no_expiry_original", v == null ? DEFAULT : v)); }
+        @Override
+        public void saveNoExpiryOriginal(String v) { commit(p.edit().putString("no_expiry_original", v == null ? DEFAULT : v)); }
 
         BootTrigger bootTrigger() { return enumOf(BootTrigger.class, p.getString("boot_trigger", null), BootTrigger.NONE); }
         BootOutcome bootOutcome() { return enumOf(BootOutcome.class, p.getString("boot_outcome", null), BootOutcome.NONE); }
@@ -875,12 +975,47 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                     .putString("boot_skip", skip == null ? "" : skip).putInt("boot_count", bootCount).apply();
         }
 
-        /** 解除配对后：开关回默认，配对相关的记录全清（「重启后自动准备」仍是默认开）。 */
-        void clearAfterUnpair() {
-            commit(p.edit().remove("revoked").remove("key_bad").remove("grant_refused").remove("no_expiry_by_us")
-                    .remove("no_expiry_original").remove("no_expiry").remove("no_expiry_at").remove("user_stopped")
+        /**
+         * 解除配对后：开关回默认，配对相关的记录全清（「重启后自动准备」仍是默认开）。keepNoExpiry：授权超时还没恢复成原值，
+         * 留着原值、「是镜投改的」和待办（集成检视 A9）。
+         */
+        void clearAfterUnpair(boolean keepNoExpiry) {
+            SharedPreferences.Editor e = p.edit().remove("revoked").remove("key_bad").remove("grant_refused")
+                    .remove("no_expiry").remove("no_expiry_at").remove("user_stopped")
                     .remove("renew").remove("renew_at").remove("last_connect_at").remove("cast_via_helper")
-                    .remove("auto_prepare"));
+                    .remove("auto_prepare").remove("auto_pending");
+            if (!keepNoExpiry) e.remove("no_expiry_by_us").remove("no_expiry_original").remove("no_expiry_pending");
+            commit(e);
+        }
+
+        // ---- 集成检视 A9：补偿待办（VdCompensation.Store）----
+
+        @Override
+        public Boolean autoPending() {
+            return p.contains("auto_pending") ? p.getBoolean("auto_pending", false) : null;
+        }
+
+        @Override
+        public void setAutoPending(Boolean target) {
+            if (target == null) {
+                if (p.contains("auto_pending")) commit(p.edit().remove("auto_pending"));
+            } else if (!target.equals(autoPending())) {
+                commit(p.edit().putBoolean("auto_pending", target));
+            }
+        }
+
+        @Override
+        public String noExpiryPending() {
+            return p.getString("no_expiry_pending", null);
+        }
+
+        @Override
+        public void setNoExpiryPending(String step) {
+            if (step == null) {
+                if (p.contains("no_expiry_pending")) commit(p.edit().remove("no_expiry_pending"));
+            } else if (!step.equals(noExpiryPending())) {
+                commit(p.edit().putString("no_expiry_pending", step));
+            }
         }
 
         @SuppressLint("ApplySharedPref")
