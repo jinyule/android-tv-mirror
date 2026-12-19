@@ -388,6 +388,27 @@ public class VdSetupPagesTest {
         assertSame(setup, field(a, "vdOverlay"));
     }
 
+    @Test public void qrSettingsUsesDedicatedTask() {
+        MainActivity a = real(new VdBuiltinUi.Builder().pair(Pair.QR_WAITING).build(), GOOD, true);
+        shadowOf(RuntimeEnvironment.getApplication()).checkActivities(true);
+        var pm = shadowOf(a.getPackageManager());
+        ComponentName developer = new ComponentName("com.android.settings",
+                "com.android.settings.Settings$DevelopmentSettingsActivity");
+        pm.addActivityIfNotPresent(developer);
+        IntentFilter filter = new IntentFilter(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+        filter.addCategory(Intent.CATEGORY_DEFAULT);
+        pm.addIntentFilterForActivity(developer, filter);
+
+        pages(a).openQrPip(false);
+        shadowOf(a).getNextStartedActivity(); // 先拉起画中画。
+        ShadowLooper.idleMainLooper(500, java.util.concurrent.TimeUnit.MILLISECONDS);
+
+        Intent opened = shadowOf(a).getNextStartedActivity();
+        assertNotNull(opened);
+        assertEquals(new ComponentName(a, QrPairSettingsActivity.class), opened.getComponent());
+        assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK, opened.getFlags());
+    }
+
     @Test public void wirelessDebuggingClearsSettingsTaskOnEveryFallback() {
         MainActivity a = real(new VdBuiltinUi.Builder().build(), GOOD, true);
         shadowOf(RuntimeEnvironment.getApplication()).checkActivities(true);
