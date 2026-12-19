@@ -1195,6 +1195,8 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
 
     /** 窗口不够：这一轮作废，记成推迟，下次 request 补做。 */
     private void defer(int g, String why) {
+        Peer stale;
+        Peer launched;
         synchronized (this) {
             if (!round.current(g)) return;
             // 复检 F7：最后一个检查点之后、推迟之前到的 resume 交接已经回了成功：认领它，不推迟、不留无主的待认领
@@ -1204,12 +1206,18 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                 adoptLocked(h, why + "；但已收到助手的重新交接（pid " + h.pid + "），认领它");
                 return;
             }
+            // 别的代次留下的（不该有）：它已收到成功回执，叫它退出，不留无主的助手
+            stale = pendingResume != null ? pendingResume.peer : null;
+            // 新起的助手已交接成功却要推迟（等交接那里拿到了会先认领，到这里说明没人认领）：同样叫它退出
+            launched = launchHandoff != null ? launchHandoff.peer : null;
             pendingResume = null;
             round.stop();
             deferred = true;
             launchGen = -1;
             launchHandoff = null;
         }
+        if (stale != null) destroyAsync(stale, "推迟时还有别的代次待认领的助手");
+        if (launched != null && launched != stale) destroyAsync(launched, "推迟时已交接但没认领的新助手");
         AdbLog.i(TAG, why);
         changed(why);
     }
