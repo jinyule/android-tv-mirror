@@ -101,7 +101,7 @@ public final class AdbPairingCodeReceiver extends BroadcastReceiver {
             Boolean ok = job.get(Math.max(0, deadline.left()), TimeUnit.MILLISECONDS);
             if (Boolean.TRUE.equals(ok)) {
                 long left = HOLD_MS - (SystemClock.elapsedRealtime() - t0);
-                AdbPairingHelperBridge.Stage st = coordinator.startHelperAfterPairing(left);
+                AdbPairingHelperBridge.Stage st = coordinator.startHelperAfterPairing(job, left);
                 return "配对成功，助手 " + st;
             }
             return "配对没成功";

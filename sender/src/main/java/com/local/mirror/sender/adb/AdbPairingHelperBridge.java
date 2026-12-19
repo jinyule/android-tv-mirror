@@ -72,6 +72,15 @@ public interface AdbPairingHelperBridge {
      */
     VdBuiltin.Window startAfterPairing(long safeWindowMs);
 
+    /**
+     * 同上，带上这次配对成功的凭据（{@link AdbPairingCoordinator#pairedToken}，今晚夜检 Major 3）：引擎排着的准备真正开始前
+     * 用 {@link AdbPairingCoordinator#pairedStillCurrent} 核对，那次成功不算数了（停止、换会话、解除）就不起。
+     * 默认不带凭据（引擎的 {@code prepareWithin(until, token)} 重载由 night-eng-a 加，合并时接上）。
+     */
+    default VdBuiltin.Window startAfterPairing(long safeWindowMs, long pairedToken) {
+        return startAfterPairing(safeWindowMs);
+    }
+
     Stage stage();
 
     void setListener(Listener l);
