@@ -358,6 +358,7 @@ final class PlayerOverlays {
 
     /**
      * 浮层叠放：底部从下往上 换手机长条 → A5 一句说明 → 填充面板 → 字幕条 → 说明条（→「正在恢复画面…」），离底 72、间距 24；
+     * 长条、填充面板和 T38 加大版水平居中，其余左对齐 96；
      * 左上播放详情简要档，详细档铺满上方；换手机角卡右上，详细档开着时排到它下方 24；角卡在时 A5 说明排在角卡下方 16。
      */
     static final class OverlayLayer extends ViewGroup {
@@ -372,6 +373,11 @@ final class PlayerOverlays {
         private View phint;
         private boolean detailOpen;
         private Runnable onLayoutDone;
+        /** 底部叠放 6 项（长条、A5 说明、填充面板、字幕条、说明条、正在恢复画面）的预分配数组。 */
+        private final int[] stackW = new int[6];
+        private final int[] stackH = new int[6];
+        private final boolean[] stackCenter = new boolean[6];
+        private final int[] stackPos = new int[12];
 
         OverlayLayer(Context c) {
             super(c);
@@ -429,16 +435,24 @@ final class PlayerOverlays {
             int w = r - l;
             int h = b - t;
             boolean chipOn = chip.getVisibility() != GONE;
-            int y = h - Space.OVERLAY_BOTTOM;
             View[] bottom = {prompt, chipOn ? null : phint, fill, strip, note, restoring};
-            for (View v : bottom) {
-                if (v == null || v.getVisibility() == GONE) continue;
-                int vw = v.getMeasuredWidth();
-                int vh = v.getMeasuredHeight();
-                boolean center = v == prompt || v == fill;
-                int x = center ? (w - vw) / 2 : Space.SAFE_X;
-                v.layout(x, y - vh, x + vw, y);
-                y -= vh + Space.OVERLAY_GAP;
+            int n = bottom.length;
+            int[] ws = stackW;
+            int[] hs = stackH;
+            boolean[] center = stackCenter;
+            for (int i = 0; i < n; i++) {
+                View v = bottom[i];
+                boolean on = v != null && v.getVisibility() != GONE;
+                ws[i] = on ? v.getMeasuredWidth() : -1;
+                hs[i] = on ? v.getMeasuredHeight() : 0;
+                // 换手机长条、填充面板居中；T38 加大版也居中（用户决定，dev-verify-5-user A3 复看）
+                center[i] = v == prompt || v == fill || (v instanceof StripView && ((StripView) v).isLarge());
+            }
+            int[] pos = stackPos;
+            stackBottom(w, h, ws, hs, center, pos);
+            for (int i = 0; i < n; i++) {
+                if (ws[i] < 0) continue;
+                bottom[i].layout(pos[2 * i], pos[2 * i + 1], pos[2 * i] + ws[i], pos[2 * i + 1] + hs[i]);
             }
             place(statsBrief, Space.SAFE_X, Space.SAFE_Y);
             place(statsDetail, Space.SAFE_X, Space.SAFE_Y);
@@ -454,6 +468,23 @@ final class PlayerOverlays {
                 }
             }
             if (onLayoutDone != null) onLayoutDone.run();
+        }
+
+        /**
+         * 底部叠放（§4.4）的纯计算：按给定顺序从下往上排，离底 {@code OVERLAY_BOTTOM}、间距 {@code OVERLAY_GAP}；
+         * 居中的水平居中，其他左边对齐安全区 {@code SAFE_X}。宽度为负的项不显示、不占位。
+         *
+         * @param pos 输出：每项的 (left, top)，按 2i、2i+1 存放；不显示的项为 0（预分配，onLayout 里不新建对象）
+         */
+        static void stackBottom(int stageW, int stageH, int[] widths, int[] heights, boolean[] center, int[] pos) {
+            java.util.Arrays.fill(pos, 0);
+            int y = stageH - Space.OVERLAY_BOTTOM;
+            for (int i = 0; i < widths.length; i++) {
+                if (widths[i] < 0) continue;
+                pos[2 * i] = center[i] ? (stageW - widths[i]) / 2 : Space.SAFE_X;
+                pos[2 * i + 1] = y - heights[i];
+                y -= heights[i] + Space.OVERLAY_GAP;
+            }
         }
 
         private static void place(View v, int x, int y) {
@@ -530,7 +561,8 @@ final class PlayerOverlays {
 
         /**
          * T38「已接上手机的声音」加大版（dev-verify-5-user A3）：48 px 琥珀喇叭图标、40 px 标题、内边距 26 / 36、
-         * 2 px 琥珀描边（PROMPT_RING）；其他提示回到普通字幕条。位置仍在左下，不挡画面中央。
+         * 2 px 琥珀描边（PROMPT_RING）；其他提示回到普通字幕条。位置：底部叠放里水平居中（用户在电视前看过后决定，
+         * dev-verify-5-user A3 复看），离底和叠放顺序同普通字幕条，不挡画面中央。
          */
         private void setLarge(boolean on) {
             if (on == large) return;
@@ -548,6 +580,11 @@ final class PlayerOverlays {
             setPadding(padH, padV, padH, padV);
             setBackground(on ? TvViews.round(Colors.STRIP_BG, Space.STRIP_RADIUS, Space.PROMPT_RING, Colors.PROMPT_RING)
                     : TvViews.round(Colors.STRIP_BG, Space.STRIP_RADIUS, Space.RING, Colors.OVERLAY_RING));
+        }
+
+        /** 现在是不是 T38 加大版（底部叠放时水平居中）。 */
+        boolean isLarge() {
+            return large && getVisibility() != GONE;
         }
 
         /** 圆点和第一行文字垂直居中。 */

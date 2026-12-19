@@ -822,4 +822,45 @@ public class PlayerModelTest {
         assertEquals(0, PlayerOverlays.transitionAvoidOffset(1080, 1000, 496, 956, 24));
         assertEquals(0, PlayerOverlays.transitionAvoidOffset(1080, 245, 0, 956, 24));
     }
+
+    /**
+     * dev-verify-5-user A3 复看（用户决定）：T38 加大版在底部叠放里水平居中，离底 72 不变；
+     * 普通字幕条仍左对齐 96；叠放顺序、间距不变，所以和长条、填充面板、其他字幕条上下错开不重叠。
+     */
+    @Test
+    public void largeAudioStripCenteredInBottomStack() {
+        // 顺序同 OverlayLayer：长条、A5 一句说明、填充面板、字幕条、说明条、正在恢复画面
+        int[] w = {-1, -1, -1, 480, -1, -1};
+        int[] h = {0, 0, 0, 104, 0, 0};
+        boolean[] c = {true, false, true, true, false, false};
+        int[] p = new int[12];
+        PlayerOverlays.OverlayLayer.stackBottom(1920, 1080, w, h, c, p);
+        assertEquals("水平居中", (1920 - 480) / 2, p[6]);
+        assertEquals("离底 72", 1080 - 72 - 104, p[7]);
+
+        // 普通字幕条（不居中）仍在左下
+        c[3] = false;
+        PlayerOverlays.OverlayLayer.stackBottom(1920, 1080, w, h, c, p);
+        assertEquals(96, p[6]);
+        assertEquals(1080 - 72 - 104, p[7]);
+
+        // 断流时：断流条在字幕条位（左），T38 在说明条位（居中），排在断流条上方 24，上下不重叠
+        int[] w2 = {-1, -1, -1, 900, 480, -1};
+        int[] h2 = {0, 0, 0, 110, 104, 0};
+        boolean[] c2 = {true, false, true, false, true, false};
+        PlayerOverlays.OverlayLayer.stackBottom(1920, 1080, w2, h2, c2, p);
+        assertEquals("断流条左对齐", 96, p[6]);
+        assertEquals("T38 说明条居中", (1920 - 480) / 2, p[8]);
+        assertEquals("说明条底边 = 断流条顶边 − 24", p[7] - 24, p[9] + 104);
+
+        // 换手机长条在时：T38 排在长条上方 24，都居中
+        int[] w3 = {1300, -1, -1, 480, -1, -1};
+        int[] h3 = {200, 0, 0, 104, 0, 0};
+        boolean[] c3 = {true, false, true, true, false, false};
+        PlayerOverlays.OverlayLayer.stackBottom(1920, 1080, w3, h3, c3, p);
+        assertEquals((1920 - 1300) / 2, p[0]);
+        assertEquals(1080 - 72 - 200, p[1]);
+        assertEquals((1920 - 480) / 2, p[6]);
+        assertEquals("长条顶边 − 24", p[1] - 24, p[7] + 104);
+    }
 }
