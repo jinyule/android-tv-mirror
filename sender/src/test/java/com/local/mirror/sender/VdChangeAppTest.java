@@ -11,7 +11,6 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
-import android.net.ConnectivityManager;
 import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
@@ -24,7 +23,6 @@ import com.local.mirror.sender.vd.ShizukuStartWatch;
 import com.local.mirror.sender.vd.ShizukuTestHooks;
 import com.local.mirror.sender.vd.VdRoute.Wd;
 
-import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.After;
@@ -38,7 +36,6 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowLooper;
-import org.robolectric.util.ReflectionHelpers;
 
 /**
  * 用户 12-19 夜：「单独投一个 App」选过一次哔哩哔哩之后，「投什么」面板里再点单独投只会选上它，
@@ -70,10 +67,7 @@ public class VdChangeAppTest {
                 Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 1);
         Settings.Global.putInt(RuntimeEnvironment.getApplication().getContentResolver(), "adb_wifi_enabled", 1);
         VdUi.markReady(RuntimeEnvironment.getApplication());
-        // 回前台不真的向局域网广播找电视（同 VdSetupPagesTest）
-        shadowOf(RuntimeEnvironment.getApplication().getSystemService(ConnectivityManager.class))
-                .setActiveNetworkInfo(null);
-        ReflectionHelpers.setStaticField(MainActivity.class, "lastFound", List.of());
+        // 回前台找电视走 HermeticTestApp 装好的 FakeLan（默认谁都搜不到，每个测试前清掉进程级的搜索结果；test-hermetic）
     }
 
     @After public void tearDown() {
@@ -83,7 +77,6 @@ public class VdChangeAppTest {
             controller.pause().stop().destroy();
         }
         ShizukuTestHooks.reset();
-        ReflectionHelpers.setStaticField(MainActivity.class, "lastFound", List.of());
     }
 
     private static void install(String pkg, String label) {
