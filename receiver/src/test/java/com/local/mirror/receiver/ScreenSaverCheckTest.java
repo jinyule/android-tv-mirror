@@ -36,6 +36,8 @@ public class ScreenSaverCheckTest {
                 ScreenSaverCheck.screenSaverOf(FG, "com.tianci.ad:screensaver", null));
         assertTrue(ScreenSaverCheck.isScreenSaverProcess("com.tianci.ad:ScreenSaver"));
         assertTrue(ScreenSaverCheck.isScreenSaverProcess("com.example:dream"));
+        // .98（10.8.0）清单里系统屏保 AdCustomDreamService 跑在 :AdDreamService
+        assertTrue(ScreenSaverCheck.isScreenSaverProcess("com.tianci.ad:AdDreamService"));
     }
 
     /** com.tianci.ad 的主进程负责开屏广告和下载，不是屏保；包名本身也不算屏保。 */
@@ -45,6 +47,11 @@ public class ScreenSaverCheckTest {
         assertFalse(ScreenSaverCheck.isScreenSaver("com.tianci.ad"));
         assertFalse("只看冒号后面的子进程名", ScreenSaverCheck.isScreenSaverProcess("com.screensaverfan.app"));
         assertFalse(ScreenSaverCheck.isScreenSaverProcess("com.tianci.ad:push"));
+        // 同一个包里的其他子进程（.98 的 com.tianci.ad 10.8.0 清单）：开机画面、网页、升级、极光推送
+        assertFalse(ScreenSaverCheck.isScreenSaverProcess("com.tianci.ad:bootview"));
+        assertFalse(ScreenSaverCheck.isScreenSaverProcess("com.tianci.ad:webview"));
+        assertFalse(ScreenSaverCheck.isScreenSaverProcess("com.tianci.ad:adUpgrade"));
+        assertFalse(ScreenSaverCheck.isScreenSaverProcess("jpush.ad.tianci.com"));
         assertFalse(ScreenSaverCheck.isScreenSaverProcess(null));
     }
 
