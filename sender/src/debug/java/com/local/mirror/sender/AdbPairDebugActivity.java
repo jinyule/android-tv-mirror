@@ -47,8 +47,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 上面是配对（通知填码 / App 内手填），中间是助手的启动、停止和「连起 N 次」，下面是只读诊断和日志。
  *
  * <p>adb 自动化入口（协调者从电脑驱动 POC-2 / POC-5，不用点屏幕）：{@code --es action <动作>}，onCreate 和 onNewIntent 都读。
- * 检视 M1：只认经不对外开放的别名 {@code .AdbPairDebugAuto} 进来的 Intent（shell 的 am start 能起不对外开放的组件，待真机确认），
- * 桌面图标那个对外开放的入口带来的 extra 一概不理；也不再有执行任意命令的动作。
+ * 检视 M1：只认经别名 {@code .AdbPairDebugAuto} 进来的 Intent。这个别名要 DUMP 权限才起得了（shell 有，普通 App 没有；
+ * 真机走查 #38：shell 起不了不对外开放的组件，所以改成对外开放 + DUMP），桌面图标那个入口带来的 extra 一概不理；
+ * 也不再有执行任意命令的动作。
  * 每个动作的结果都写 AdbLog（tag「镜投.调试页」），用
  * {@code adb logcat -s 镜投.调试页 镜投.助手连接 镜投.助手 镜投.配对} 看。
  * <ul>

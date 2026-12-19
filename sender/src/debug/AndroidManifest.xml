@@ -31,11 +31,14 @@
             </intent-filter>
         </activity>
 
-        <!-- 检视 M1：adb 自动化入口。不对外开放（别的 App 起不了），shell 的 am start 能不能起它待真机确认；
-             页面只认经这个别名进来的 action extra -->
+        <!-- 检视 M1：adb 自动化入口，页面只认经这个别名进来的 action extra。
+             真机走查 #38（WALK-P1-device §2.1）：shell 的 am start 起不了 exported=false 的组件，run-as 也不行；
+             所以对外开放但要 DUMP 权限：shell 有，普通 App 拿不到（signature|privileged|development，只能经 adb pm grant）。
+             只在 debug 清单里，release 合并后没有这个别名（SenderManifestDebugEntryTest 检查） -->
         <activity-alias
             android:name=".AdbPairDebugAuto"
-            android:exported="false"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
             android:targetActivity=".AdbPairDebugActivity" />
 
     </application>
