@@ -24,6 +24,22 @@ public final class VdBuiltin {
 
         /** 滑动窗口重新计时；没有会话时什么都不做。 */
         void touch();
+
+        // 二维码配对（DESIGN-qr-pairing §12.3 C2；ENG-B 的 AdbPairingCoordinator 实现）
+
+        default void beginQr(VdBuiltinActions.QrTarget target) {
+        }
+
+        default void switchToCode() {
+            begin();
+        }
+
+        /** 「我已扫码」；可能阻塞几秒，调用方不在主线程。 */
+        default void kickQr() {
+        }
+
+        default void setQrPip(boolean inPip) {
+        }
     }
 
     /** ENG-B #24：自动打开无线调试。阻塞调用，在引擎线程上调；实现自己做写入、看 3 秒、notAllowed 按 BSSID 记、限频。 */
@@ -174,6 +190,17 @@ public final class VdBuiltin {
     /** ENG-B：配对会话子状态变了（任何线程）。 */
     public static void reportPairing(Context context, VdBuiltinSnapshot.PairSession state, VdBuiltinSnapshot.PairError error) {
         update(context, b -> b.pairSession(state, error));
+    }
+
+    /**
+     * ENG-B：配对会话子状态变了，带上模式和二维码字段（任何线程；DESIGN-qr-pairing §5.1）。
+     * {@code qrDeadline} 是 elapsedRealtime 时基；不在二维码会话中传 0 / 空串 / false。
+     */
+    public static void reportPairing(Context context, VdBuiltinSnapshot.PairSession state, VdBuiltinSnapshot.PairError error,
+            VdBuiltinSnapshot.PairMode mode, String qrTvName, long qrDeadline, int qrKicks, boolean qrPip, boolean qrForeign,
+            boolean qrLocked) {
+        update(context, b -> b.pairSession(state, error).pairMode(mode)
+                .qr(qrTvName, qrDeadline, qrKicks, qrPip, qrForeign, qrLocked));
     }
 
     /** ENG-B：配对成功、钥匙已存好（任何线程）。引擎清掉 revoked / keyBad，并开始准备助手。 */

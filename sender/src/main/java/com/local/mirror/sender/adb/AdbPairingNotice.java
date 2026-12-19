@@ -49,7 +49,20 @@ public final class AdbPairingNotice {
         /** 镜投助手就绪：不响，8 秒后自动撤掉。 */
         N8_DONE,
         /** 配对好了但助手没起来 / 要回镜投处理：响一次。 */
-        N9_PROBLEM
+        N9_PROBLEM,
+        /**
+         * 二维码模式：电视已显示二维码（DESIGN-qr-pairing §3.5）。静静放进通知栏、常驻；点正文 = 「我已扫码」（广播，
+         * 不打开页面）；按钮「改用配对码」「不配了」；和电视同一个到点时刻由系统撤（setTimeoutAfter）。
+         */
+        N11_QR,
+        /** N11 变体 retry：点了「我已扫码」但没找到自己的服务。不响。 */
+        N11_QR_RETRY,
+        /** N11 变体 locked：会话中锁过屏，扫码页被系统关掉。不响。 */
+        N11_QR_LOCKED,
+        /** 二维码模式：扫了没配上。响一次，点开回到镜投第 3 步（V66），10 分钟后撤。 */
+        N12_QR_FAILED,
+        /** N12 变体 hijack：疑似被别的设备抢先。 */
+        N12_QR_HIJACK
     }
 
     /** 填码通知弹出后没人填，依次隔这么久再弹一次；最多 {@link #MAX_REALERTS} 次，不刷屏。 */
@@ -59,6 +72,8 @@ public final class AdbPairingNotice {
     public static final long DONE_TIMEOUT_MS = 8_000L;
     /** N7 最多挂这么久：镜投被冻住、引擎结果迟迟不来时也不会一直挂着（最长准备约 2 分钟，留余量）。 */
     public static final long PREPARING_TIMEOUT_MS = 3 * 60_000L;
+    /** N12 挂多久。 */
+    public static final long QR_FAILED_TIMEOUT_MS = 10 * 60_000L;
 
     public final Kind kind;
     /** 随填码带给 receiver 的配对端口（N2，或码错后保留的那个）；没有为 null。 */
@@ -82,6 +97,7 @@ public final class AdbPairingNotice {
      */
     public static AdbPairingNotice of(AdbPairingSession s) {
         if (s == null) return null;
+        if (s.isQr()) return ofQr(s);
         boolean found = s.phase == AdbPairingSession.Phase.FOUND;
         switch (s.phase) {
             case WAITING:
@@ -109,6 +125,40 @@ public final class AdbPairingNotice {
         }
     }
 
+    /**
+     * 二维码模式（DESIGN-qr-pairing §3.5 表）：等电视显示时没有通知；等扫码 N11（locked 优先于 retry）；
+     * 正在配对 N6；配好以后同配对码版；扫了没配上 N12（hijack 变体）；超时、取消、电视关掉、断网只撤 N11，不发新通知。
+     */
+    private static AdbPairingNotice ofQr(AdbPairingSession s) {
+        switch (s.phase) {
+            case WAITING:
+                if (s.locked) return of(Kind.N11_QR_LOCKED);
+                if (s.failure == AdbPairingFailure.QR_NOT_FOUND) return of(Kind.N11_QR_RETRY);
+                return of(Kind.N11_QR);
+            case PAIRING:
+                return of(Kind.N6_WORKING);
+            case PREPARING:
+                return of(Kind.N7_PREPARING);
+            case DONE:
+                return of(Kind.N8_DONE);
+            case PROBLEM:
+                return of(Kind.N9_PROBLEM);
+            case FAILED:
+                if (s.failure == AdbPairingFailure.QR_HIJACK) return of(Kind.N12_QR_HIJACK);
+                if (s.failure == AdbPairingFailure.QR_FAILED) return of(Kind.N12_QR_FAILED);
+                return null;
+            case TV_PENDING:
+            case IDLE:
+            default:
+                return null;
+        }
+    }
+
+    /** 二维码等扫码那条（N11 三个变体）：点正文是广播「我已扫码」。 */
+    public boolean isQrWaiting() {
+        return kind == Kind.N11_QR || kind == Kind.N11_QR_RETRY || kind == Kind.N11_QR_LOCKED;
+    }
+
     /** 带填码输入框（和「不配了」按钮）。 */
     public boolean hasInput() {
         return kind == Kind.N1_QUIET || kind == Kind.N2_FOUND || kind == Kind.N3_BAD_FORMAT || kind == Kind.N4_BAD_CODE
@@ -118,17 +168,22 @@ public final class AdbPairingNotice {
     /** 发出时响不响、弹不弹（§12.10.5「响不响」列）。 */
     public boolean alerts() {
         return kind == Kind.N2_FOUND || kind == Kind.N4_BAD_CODE || kind == Kind.N5_NO_WINDOW || kind == Kind.N5_LOCKED
-                || kind == Kind.N9_PROBLEM;
+                || kind == Kind.N9_PROBLEM || kind == Kind.N12_QR_FAILED || kind == Kind.N12_QR_HIJACK;
     }
 
     /** 常驻（用户划不掉）：会话里的那几条。 */
     public boolean ongoing() {
-        return hasInput() || kind == Kind.N6_WORKING || kind == Kind.N7_PREPARING;
+        return hasInput() || isQrWaiting() || kind == Kind.N6_WORKING || kind == Kind.N7_PREPARING;
     }
 
-    /** 到点自动撤掉（毫秒）；不撤为 0。填码通知最多挂一个窗口，镜投被杀了也不会一直挂着。 */
+    /**
+     * 到点自动撤掉（毫秒）；不撤为 0。填码通知最多挂一个窗口，镜投被杀了也不会一直挂着。
+     * N11 的实际值由协调者按会话的绝对到点时刻算（{@code qrDeadline − 现在}），这里给的是上限。
+     */
     public long timeoutMs() {
         if (hasInput()) return AdbPairingSession.WINDOW_MS;
+        if (isQrWaiting()) return com.local.mirror.proto.Protocol.PAIR_QR_TTL_MAX_MS;
+        if (kind == Kind.N12_QR_FAILED || kind == Kind.N12_QR_HIJACK) return QR_FAILED_TIMEOUT_MS;
         if (kind == Kind.N8_DONE) return DONE_TIMEOUT_MS;
         if (kind == Kind.N7_PREPARING || kind == Kind.N6_WORKING) return PREPARING_TIMEOUT_MS;
         return 0;
@@ -151,6 +206,14 @@ public final class AdbPairingNotice {
                 return CopyPairNotif.N_PAIR_PREPARING;
             case N8_DONE:
                 return CopyPairNotif.N_PAIR_DONE_TITLE;
+            case N11_QR:
+            case N11_QR_RETRY:
+            case N11_QR_LOCKED:
+                return CopyPairNotif.N_PAIR_QR_TITLE;
+            case N12_QR_FAILED:
+                return CopyPairNotif.N_PAIR_QR_FAILED_TITLE;
+            case N12_QR_HIJACK:
+                return CopyPairNotif.N_PAIR_QR_HIJACK_TITLE;
             case N9_PROBLEM:
             default:
                 return CopyPairNotif.N_PAIR_PROBLEM_TITLE;
@@ -176,6 +239,16 @@ public final class AdbPairingNotice {
                 return CopyPairNotif.N_PAIR_DONE_TEXT;
             case N9_PROBLEM:
                 return CopyPairNotif.N_PAIR_PROBLEM_TEXT;
+            case N11_QR:
+                return CopyPairNotif.N_PAIR_QR_TEXT;
+            case N11_QR_RETRY:
+                return CopyPairNotif.N_PAIR_QR_RETRY;
+            case N11_QR_LOCKED:
+                return CopyPairNotif.N_PAIR_QR_LOCKED;
+            case N12_QR_FAILED:
+                return CopyPairNotif.N_PAIR_QR_FAILED_TEXT;
+            case N12_QR_HIJACK:
+                return CopyPairNotif.N_PAIR_QR_HIJACK_TEXT;
             case N6_WORKING:
             case N7_PREPARING:
             default:

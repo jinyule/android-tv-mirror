@@ -45,10 +45,15 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 
+import com.local.mirror.proto.PairQr;
+import com.local.mirror.proto.Protocol;
 import com.local.mirror.sender.vd.builtin.VdBuiltin;
 import com.local.mirror.sender.vd.builtin.VdBuiltinLocks;
+import com.local.mirror.sender.vd.builtin.VdBuiltinActions;
+import com.local.mirror.sender.vd.builtin.VdBuiltinSnapshot;
 
 import java.io.IOException;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -77,6 +82,13 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>线程（检视 A7）：改状态的入口（开始、回到页面、填码、结束、看过结果）在主线程上调时转到配对线程去做，
  * 在别的线程上调就当场做（填码广播、引擎的解除配对要同步）；落盘、发通知、回报引擎、读系统服务都不在主线程。
  * 主线程只读已发布的会话（{@link #session}、{@link #snapshot}，不拿锁、不跨进程）。
+ *
+ * <p>二维码模式（DESIGN-qr-pairing §5、§6、§12.5）：这里只做状态转移和通知；连电视、发 show / hide、PING 在
+ * {@link AdbQrTvLink}（{@link QrDisplay}），服务名、密码、二维码内容和名字匹配在 {@link AdbQrPayload}，按名字找在
+ * {@link AdbServiceFinder#findByName}，「我已扫码」等通知按钮在 {@link AdbQrPairReceiver}。密码只在本类内存里
+ * （{@link #qrPassword}，{@code char[]}），会话一结束（配好、失败、超时、取消、改用配对码、断网、解除配对）就清零。
+ * 撤码时序（§6）：手机醒着时同一个处理里<b>先</b>发 hide（不等回包）<b>再</b>换 / 撤通知；冻住时 N11 由系统按
+ * {@code setTimeoutAfter} 在和电视同一个到点时刻撤；进程被杀后下次起来补发 hide。
  */
 public final class AdbPairingCoordinator {
     /** 状态变化，主线程回调。 */
@@ -118,7 +130,7 @@ public final class AdbPairingCoordinator {
 
     /** 在一个端口上真正配对（单测换掉：JVM 上没有 adbd）。 */
     interface PortPairer {
-        void pair(AdbIdentity identity, int port, String code, int timeoutMs, AdbPairingDeadline deadline)
+        void pair(AdbIdentity identity, int port, char[] code, int timeoutMs, AdbPairingDeadline deadline)
                 throws AdbPairingException;
     }
 
@@ -145,6 +157,20 @@ public final class AdbPairingCoordinator {
         void close();
     }
     private static volatile AdbPairingHelperBridge bridgeOverride;
+
+    /** 连电视显示二维码（单测换成假电视）。 */
+    static volatile QrDisplay.Factory qrDisplays = AdbQrTvLink.FACTORY;
+    /** 找本机服务（单测换掉；要在第一次 {@link #get} 之前设）。 */
+    static volatile AdbServiceFinder finderOverride;
+
+    /** 此刻连没连 Wi‑Fi（单测换掉：Robolectric 里没有 Wi‑Fi）。 */
+    interface WifiProbe {
+        boolean onWifi(Context app);
+    }
+
+    static volatile WifiProbe wifiProbe = WirelessDebugSwitch::onWifi;
+    /** 「我已扫码」后按名字找最多这么久（§3.5）。 */
+    static final long QR_KICK_FIND_MS = 5_000L;
 
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -193,6 +219,10 @@ public final class AdbPairingCoordinator {
     /** 通知上此刻显示的；再提醒前对一下代数，已经换成别的（比如刚填了码）就不再弹旧的。 */
     private AdbPairingNotice shown;
     private int shownGen;
+    /** 二维码模式：这次会话的密码（只在内存；会话结束就清零，不落盘、不进日志、不进 Intent）。 */
+    private char[] qrPassword;
+    /** 二维码模式：到电视的连接（显示中）；没有为 null。 */
+    private QrDisplay qrLink;
     private ConnectivityManager.NetworkCallback wifiWatch;
     private final Set<Network> wifiNets = new LinkedHashSet<>();
     private BroadcastReceiver screenWatch;
@@ -208,7 +238,8 @@ public final class AdbPairingCoordinator {
             th.setDaemon(true);
             return th;
         });
-        finder = new NsdAdbServiceFinder(app);
+        AdbServiceFinder fo = finderOverride;
+        finder = fo != null ? fo : new NsdAdbServiceFinder(app);
         AdbPairingHelperBridge b = bridgeOverride;
         bridge = b != null ? b : AdbPairingHelperBridge.standard(app);
         // 集成复检 F10：引擎在主线程上回调，这里只投递到配对线程，拿锁、落盘、发通知都在那边做
@@ -258,6 +289,26 @@ public final class AdbPairingCoordinator {
             @Override
             public void touch() {
                 c.touch();
+            }
+
+            @Override
+            public void beginQr(VdBuiltinActions.QrTarget target) {
+                c.beginQr(target);
+            }
+
+            @Override
+            public void switchToCode() {
+                c.switchToCode();
+            }
+
+            @Override
+            public void kickQr() {
+                c.kickQr(new AdbPairingDeadline(SystemClock.elapsedRealtime() + AdbQrPairReceiver.HOLD_MS));
+            }
+
+            @Override
+            public void setQrPip(boolean inPip) {
+                c.setQrPip(inPip);
             }
         });
         AdbPairingEnv.install(context);
@@ -359,7 +410,7 @@ public final class AdbPairingCoordinator {
                     + "），内置配对需要 Android 12（API 31）及以上");
             return;
         }
-        boolean wifi = WirelessDebugSwitch.onWifi(app);
+        boolean wifi = wifiProbe.onWifi(app);
         AdbPairingNotifCheck.Result notif = AdbPairingNotifCheck.read(app);
         notifNow = notif;
         synchronized (this) {
@@ -369,6 +420,13 @@ public final class AdbPairingCoordinator {
                 AdbLog.i(TAG, "正在解除配对，开始配对推迟到解除做完");
                 beginAfterUnpair = true;
                 return;
+            }
+            if (session.isQr() && session.phase.open()) {
+                // 二维码会话开着时点了「开始配对」（改用配对码走 switchToCode；这里兜底）：先撤码
+                AdbLog.i(TAG, "二维码会话中改开配对码会话：先撤码");
+                endQrLocked(Protocol.PAIR_QR_WHY_FALLBACK);
+                stopWorkLocked();
+                session = session.cancel(clock());
             }
             boolean wasOpen = session.phase.open();
             AdbPairingSession next = session.begin(clock(), wifi, notif);
@@ -467,6 +525,10 @@ public final class AdbPairingCoordinator {
                 AdbLog.w(TAG, "通知带来的端口不是这次会话找到的，丢掉，按没带端口处理");
                 port = null;
             }
+            if (session.isQr() && session.phase.open()) {
+                AdbLog.i(TAG, "二维码会话中收到填码，不收");
+                return null;
+            }
             if (pairing != null) {
                 AdbLog.i(TAG, "正在配对，这次填码不重复配对");
                 // 通知的输入框发出后会一直转圈，直到通知更新：原样重发一次
@@ -493,8 +555,9 @@ public final class AdbPairingCoordinator {
             int pg = ++pairGen;
             long t0 = submittedAt;
             int timeout = background ? BACKGROUND_PAIR_TIMEOUT_MS : 15_000;
+            char[] secret = code.toCharArray();
             FutureTask<Boolean> task = new FutureTask<>(
-                    () -> pairNow(s, pg, code, candidates, t0, timeout, !background, deadline));
+                    () -> pairNow(s, pg, secret, candidates, t0, timeout, !background, deadline, this::find));
             pairing = task;
             pairingDeadline = deadline;
             worker.execute(task);
@@ -517,6 +580,8 @@ public final class AdbPairingCoordinator {
             ensureRestoredLocked();
             if (session.phase.open() || pairing != null) AdbLog.i(TAG, "停止配对");
             beginAfterUnpair = false;
+            // 二维码模式（§6「用户取消」）：先让电视撤码，再撤 N11
+            endQrLocked(Protocol.PAIR_QR_WHY_CANCEL);
             stopWorkLocked();
             applyLocked(session.cancel(clock()), false);
         }
@@ -556,6 +621,7 @@ public final class AdbPairingCoordinator {
             AdbLog.i(TAG, "解除配对：封住配对会话和在途的配对结果；解除做完之前不开新会话");
             unpairing++;
             h = new Hold();
+            endQrLocked(Protocol.PAIR_QR_WHY_CANCEL);
             stopWorkLocked();
             applyLocked(session.cancel(clock()), false);
         }
@@ -658,6 +724,304 @@ public final class AdbPairingCoordinator {
         return st;
     }
 
+    // —— 二维码模式（DESIGN-qr-pairing §5、§6） ——
+
+    /**
+     * 第 3 步「在电视上显示二维码」/「再显示一次」（界面已查过通知权限）：已有会话（任何模式）先结束、旧码撤掉；
+     * 新服务名、新密码、新 sid → 连电视发 show（TV_PENDING）。
+     */
+    public void beginQr(VdBuiltinActions.QrTarget target) {
+        if (target == null) return;
+        offMain(() -> beginQrNow(target));
+    }
+
+    private void beginQrNow(VdBuiltinActions.QrTarget t) {
+        if (!AndroidAdb.supported()) {
+            AdbLog.w(TAG, "系统低于 Android 12，不做二维码配对");
+            return;
+        }
+        boolean wifi = wifiProbe.onWifi(app);
+        AdbPairingNotifCheck.Result notif = AdbPairingNotifCheck.read(app);
+        notifNow = notif;
+        synchronized (this) {
+            ensureRestoredLocked();
+            if (session.phase.open() || pairing != null) {
+                AdbLog.i(TAG, "开始二维码配对：先结束开着的会话");
+                endQrLocked(Protocol.PAIR_QR_WHY_CANCEL);
+                stopWorkLocked();
+            }
+            SecureRandom rnd = AdbQrPayload.secureRandom();
+            String service = AdbQrPayload.newServiceName(rnd);
+            String sid = PairQr.newSid(rnd);
+            AdbPairingSession.Qr q = AdbPairingSession.Qr.start(sid, service, t.host, t.port, t.tvName, t.tvId, t.phoneId);
+            AdbPairingSession next = session.beginQr(clock(), wifi, notif, q);
+            if (!next.phase.open()) {
+                AdbLog.i(TAG, "不开始二维码配对：" + next.failure + "（Wi‑Fi " + wifi + "，通知 " + notif + "）");
+                applyLocked(next, false);
+                return;
+            }
+            resetSessionLocked();
+            char[] pw = AdbQrPayload.newPassword(rnd);
+            String content = AdbQrPayload.content(service, pw);
+            qrPassword = pw;
+            QrDisplay link = qrDisplays.open(t.host, t.port);
+            qrLink = link;
+            int id = next.id;
+            AdbLog.i(TAG, "开始二维码配对：请「" + t.tvName + "」显示二维码（sid " + sid + "，服务 " + service + "）");
+            applyLocked(next, false);
+            try {
+                link.show(sid, t.phoneId, t.phoneName, content, Protocol.PAIR_QR_TTL_MS, qrEvents(id, link));
+            } catch (IllegalArgumentException e) {
+                AdbLog.w(TAG, "二维码请求的参数不对，不发：" + e.getMessage());
+                endQrLocked(null);
+                applyLocked(session.qrLinkFailed(clock(), QrDisplay.Failure.UNREACHABLE), false);
+                return;
+            }
+        }
+        // 先把钥匙准备好（同配对码版），找到服务后的那一下就不用再花这段时间
+        worker.execute(() -> {
+            try {
+                AndroidAdb.pairingKey(app);
+            } catch (IOException | AdbKeyUnreadableException | RuntimeException e) {
+                AdbLog.w(TAG, "预先准备配对钥匙失败（配对时再试）", e);
+            }
+        });
+    }
+
+    private QrDisplay.Events qrEvents(int id, QrDisplay link) {
+        return new QrDisplay.Events() {
+            @Override
+            public void onShown(long ttlMs) {
+                onQrShown(id, link, ttlMs);
+            }
+
+            @Override
+            public void onRefused(String why) {
+                onQrEnded(id, link, s -> s.qrRefused(clock(), why), "电视不显示：" + why);
+            }
+
+            @Override
+            public void onHidden(String why) {
+                onQrEnded(id, link, s -> s.qrHidden(clock(), why), "电视撤码：" + why);
+            }
+
+            @Override
+            public void onFailed(QrDisplay.Failure f) {
+                onQrEnded(id, link, s -> s.qrLinkFailed(clock(), f), "到电视的连接：" + f);
+            }
+        };
+    }
+
+    private void onQrShown(int id, QrDisplay link, long ttlMs) {
+        synchronized (this) {
+            if (session.id != id || qrLink != link || session.phase != AdbPairingSession.Phase.TV_PENDING) return;
+            AdbPairingSession next = session.qrShown(clock(), ttlMs);
+            AdbLog.i(TAG, "电视已显示二维码，等扫码（显示期 " + ttlMs / 1000 + " 秒，距开始 " + sec(now() - session.beganAt) + " 秒）");
+            // 静静放好 N11（setTimeoutAfter = 到点时刻 − 现在），开始按名字找（醒着时能直接找到）
+            applyLocked(next, false);
+            startDiscoveryLocked();
+        }
+    }
+
+    private interface QrTransition {
+        AdbPairingSession apply(AdbPairingSession s);
+    }
+
+    /** 电视那边结束了（拒绝、撤码、连接断了）：等显示 / 等扫码时结束会话；正在配对时不打断（配对在本机做）。 */
+    private void onQrEnded(int id, QrDisplay link, QrTransition t, String why) {
+        synchronized (this) {
+            if (session.id != id || qrLink != link) return;
+            qrLink = null;
+            link.close();
+            AdbPairingSession next = t.apply(session);
+            if (next.equals(session)) {
+                AdbLog.i(TAG, why + "（正在配对，不打断）");
+                return;
+            }
+            AdbLog.i(TAG, why + "，结束二维码会话");
+            endQrLocked(null);
+            stopWorkLocked();
+            applyLocked(next, false);
+        }
+    }
+
+    /**
+     * 让电视撤码、丢掉密码（锁内）。{@code why} 为 null：只关连接（电视那边因 EOF 立即撤码）。
+     * 连接已经没了的（进程重启后）由 restore 补发。
+     */
+    private void endQrLocked(String why) {
+        AdbQrPayload.wipe(qrPassword);
+        qrPassword = null;
+        QrDisplay link = qrLink;
+        qrLink = null;
+        if (link == null) return;
+        if (why != null) link.hide(why);
+        else link.close();
+    }
+
+    /** 按名字找自己的服务；名字对不上的本机服务报陌生（§8.3）。 */
+    private List<Integer> findQr(int s, String service, long timeoutMs) throws InterruptedException {
+        synchronized (findLock) {
+            List<Integer> ports = finder.findByName(AdbServiceFinder.PAIRING, service, timeoutMs, name -> onQrOther(s, service, name));
+            return ports == null ? Collections.emptyList() : ports;
+        }
+    }
+
+    private void onQrOther(int s, String service, String name) {
+        if (!AdbQrPayload.isForeign(name, service)) return;
+        synchronized (this) {
+            if (s != session.id || !session.isQr()) return;
+            AdbPairingSession next = session.qrForeign(clock());
+            if (next.equals(session)) return;
+            AdbLog.i(TAG, "本机冒出了不是镜投的二维码配对服务「" + name + "」：用户扫的可能不是镜投的码，不配它");
+            applyLocked(next, false);
+        }
+    }
+
+    private void onQrFound(int s, int g, List<Integer> ports, long searchMs) {
+        synchronized (this) {
+            if (s != session.id || g != discoveryGen || pairing != null) return;
+            AdbLog.i(TAG, "找到自己的二维码配对服务，端口 " + ports + "：这次找了 " + sec(searchMs) + " 秒，距开始 "
+                    + sec(now() - session.beganAt) + " 秒");
+            startQrPairingLocked(ports, AdbPairingDeadline.NONE);
+        }
+    }
+
+    /** 找到了：用密码配对（锁内）。返回这次配对；没有密码（理论上不会）时结束会话、返回 null。 */
+    private FutureTask<Boolean> startQrPairingLocked(List<Integer> ports, AdbPairingDeadline deadline) {
+        boolean background = deadline != AdbPairingDeadline.NONE;
+        if (qrPassword == null) {
+            AdbLog.w(TAG, "找到了服务但密码已经没了，接不下去");
+            endQrLocked(Protocol.PAIR_QR_WHY_FAILED);
+            stopWorkLocked();
+            applyLocked(session.qrFound(clock(), ports.get(0)).pairResult(clock(), session.id, Fallback.Kind.FAILED, null), false);
+            return null;
+        }
+        stopDiscoveryLocked();
+        found = new ArrayList<>(ports);
+        seenPorts.addAll(ports);
+        foundAt = now();
+        submittedAt = foundAt;
+        AdbPairingSession next = session.qrFound(clock(), ports.get(0));
+        applyLocked(next, true);
+        int s = next.id;
+        int pg = ++pairGen;
+        long t0 = submittedAt;
+        char[] secret = qrPassword.clone(); // 配对线程用完清零；本份在会话结束时清零
+        String service = next.qr.service;
+        int timeout = background ? BACKGROUND_PAIR_TIMEOUT_MS : 15_000;
+        List<Integer> candidates = Fallback.candidates(null, ports);
+        FutureTask<Boolean> task = new FutureTask<>(() -> pairNow(s, pg, secret, candidates, t0, timeout, !background,
+                deadline, ms -> findQr(s, service, ms)));
+        pairing = task;
+        pairingDeadline = deadline;
+        worker.execute(task);
+        return task;
+    }
+
+    /**
+     * 「我已扫码」（N11 点正文的广播里，接收器线程；阻塞最多 {@link #QR_KICK_FIND_MS}）：停掉后台寻找，按名字找一次，
+     * 找到就配（返回这次配对，接收器据此等它做完）；找不到 → N11 换 retry，接着在后台找，返回 null。
+     * 已经在配对：返回那次配对。不在等扫码：null。
+     */
+    public Future<Boolean> kickQr(AdbPairingDeadline deadline) {
+        long budgetMs = deadline.left();
+        int id;
+        String service;
+        synchronized (this) {
+            ensureRestoredLocked();
+            if (!session.isQr()) return null;
+            if (session.phase == AdbPairingSession.Phase.PAIRING) return pairing;
+            if (session.phase != AdbPairingSession.Phase.WAITING) return null;
+            applyLocked(session.qrKicked(clock()), false);
+            stopDiscoveryLocked();
+            id = session.id;
+            service = session.qr.service;
+        }
+        long t0 = now();
+        List<Integer> ports;
+        try {
+            ports = findQr(id, service, Math.max(500L, Math.min(QR_KICK_FIND_MS, budgetMs - 2_000L)));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        synchronized (this) {
+            if (session.id != id) return null;
+            if (session.phase == AdbPairingSession.Phase.PAIRING) return pairing;
+            if (session.phase != AdbPairingSession.Phase.WAITING) return null;
+            if (ports.isEmpty()) {
+                AdbLog.i(TAG, "「我已扫码」后找了 " + sec(now() - t0) + " 秒，没找到自己的服务：通知换成再点一次");
+                applyLocked(session.qrKickMissed(clock()), false);
+                startDiscoveryLocked();
+                return null;
+            }
+            AdbLog.i(TAG, "「我已扫码」后 " + sec(now() - t0) + " 秒找到自己的服务，端口 " + ports);
+            return startQrPairingLocked(ports, deadline);
+        }
+    }
+
+    /**
+     * 「改用配对码」（V64、V66、N11）：电视撤码（hide fallback）、撤 N11，开配对码会话（N1 静静放好）。
+     * 没有二维码会话时等同 {@link #begin}。
+     */
+    public void switchToCode() {
+        offMain(() -> {
+            synchronized (this) {
+                ensureRestoredLocked();
+                if (session.isQr()) {
+                    AdbLog.i(TAG, "改用配对码");
+                    endQrLocked(session.phase.open() ? Protocol.PAIR_QR_WHY_FALLBACK : null);
+                    stopWorkLocked();
+                    // 不单独撤通知：下面的配对码会话用同一个通知 id 换上 N1（或因 P5 / P6 没开成时撤掉）
+                    session = session.cancel(clock());
+                }
+            }
+            beginNow();
+        });
+    }
+
+    /** 画中画小窗进成没有（V67；只记录，不改流程）。 */
+    public void setQrPip(boolean inPip) {
+        offMain(() -> {
+            synchronized (this) {
+                ensureRestoredLocked();
+                AdbPairingSession next = session.qrPip(clock(), inPip);
+                if (!next.equals(session)) applyLocked(next, false);
+            }
+        });
+    }
+
+    /**
+     * 二维码配好以后回到镜投（用户拍板 Q1-A）：小窗在时由小窗（Q3 的 QrPairPipActivity）拉起，这里不重复；
+     * 没有小窗时试着从后台拉起首页。系统不让后台拉起时没有异常可抓（只在系统日志里），所以 N7「点这里回到镜投」
+     * 一直在，作为退路（真机待确认 #5）。
+     */
+    private void returnToAppLocked(AdbPairingSession s) {
+        if (s.qr != null && s.qr.pip) return;
+        try {
+            app.startActivity(AdbPairingNotifier.openPairingIntent(app));
+            AdbLog.i(TAG, "二维码配好了：试着回到镜投（系统不放行时靠通知）");
+        } catch (RuntimeException e) {
+            AdbLog.i(TAG, "二维码配好了，系统不让从后台回到镜投，靠通知：" + e.getClass().getSimpleName());
+        }
+    }
+
+    /** 当前的二维码连接（单测用）。 */
+    synchronized QrDisplay qrLink() {
+        return qrLink;
+    }
+
+    /** 模拟 Wi‑Fi 断开的宽限期到了（单测用）。 */
+    void checkWifiForTest() {
+        timer.post(wifiCheck);
+    }
+
+    /** 密码还在不在内存里（单测用：会话结束就该清掉）。 */
+    synchronized boolean qrPasswordHeld() {
+        return qrPassword != null;
+    }
+
     // —— 内部 ——
 
     private void resetSessionLocked() {
@@ -720,14 +1084,24 @@ public final class AdbPairingCoordinator {
             stopScreenWatchLocked();
             if (next.phase != AdbPairingSession.Phase.PREPARING) AdbPairingKeepAlive.stop(app);
         }
-        if (prev == null || next.phase != prev.phase || next.failure != prev.failure) {
+        if (prev == null || next.phase != prev.phase || next.failure != prev.failure
+                || !java.util.Objects.equals(next.qr, prev.qr) || next.locked != prev.locked) {
             AdbPairingSnapshot snap = new AdbPairingSnapshot(next, now(), null, AdbPairingKeepAlive.running());
-            VdBuiltin.reportPairing(app, snap.enginePhase(), snap.engineError());
+            report(snap);
             main.post(() -> {
                 AdbPairingSnapshot full = snapshot();
                 for (Listener l : listeners) l.onPairing(full);
             });
         }
+    }
+
+    /** 回报引擎快照（含二维码字段；C2 的 VdBuiltinSnapshot）。 */
+    private void report(AdbPairingSnapshot snap) {
+        AdbPairingSession.Qr q = snap.qr;
+        boolean open = snap.phase.open();
+        VdBuiltin.reportPairing(app, snap.enginePhase(), snap.engineError(), snap.engineMode(),
+                q == null ? "" : q.tvName, q == null || !open ? 0 : q.deadline, q == null ? 0 : q.kicks,
+                q != null && open && q.pip, q != null && open && q.foreign, q != null && open && snap.locked);
     }
 
     /** 读回持久化的会话（配对线程上，或第一个改状态的调用里；锁内）。 */
@@ -752,6 +1126,12 @@ public final class AdbPairingCoordinator {
             // 只补发会话里的那几条；结果（N8、N9）和失败不补发，免得每次进程起来都再出一次
             if (notice != null && next.phase.open()) showLocked(notice, false);
             else if (saved.phase.open()) AdbPairingNotifier.cancel(app);
+            if (saved.isQr() && saved.phase.open()) {
+                // §5.2 restore 行、§6「手机断开：进程被杀」：密码没了接不下去，新连接补发 hide（电视多半已经因为 EOF 撤了）
+                AdbPairingSession.Qr q = saved.qr;
+                String why = next.phase.paired() ? Protocol.PAIR_QR_WHY_PAIRED : Protocol.PAIR_QR_WHY_FAILED;
+                worker.execute(() -> qrDisplays.hideOnce(q.host, q.port, q.sid, q.phoneId, why));
+            }
             if (next.phase.open()) {
                 if (next.port != null) {
                     found = Collections.singletonList(next.port);
@@ -766,7 +1146,7 @@ public final class AdbPairingCoordinator {
                 timer.postDelayed(resultExpiry, Math.max(0, RESULT_KEEP_MS - (now() - next.changedAt)));
             }
             AdbPairingSnapshot snap = new AdbPairingSnapshot(next, now(), null, false);
-            VdBuiltin.reportPairing(app, snap.enginePhase(), snap.engineError());
+            report(snap);
             if (next.phase != AdbPairingSession.Phase.IDLE) {
                 main.post(() -> {
                     AdbPairingSnapshot full = snapshot();
@@ -847,9 +1227,15 @@ public final class AdbPairingCoordinator {
                     left = session.until - now();
                 }
                 if (left <= 0) return;
-                List<Integer> ports = find(Math.min(left, FIND_CHUNK_MS));
+                String qrService;
+                synchronized (this) {
+                    qrService = session.isQr() ? session.qr.service : null;
+                }
+                List<Integer> ports = qrService != null ? findQr(s, qrService, Math.min(left, FIND_CHUNK_MS))
+                        : find(Math.min(left, FIND_CHUNK_MS));
                 if (!ports.isEmpty()) {
-                    onFound(s, g, ports, now() - t0);
+                    if (qrService != null) onQrFound(s, g, ports, now() - t0);
+                    else onFound(s, g, ports, now() - t0);
                     return;
                 }
             }
@@ -903,8 +1289,17 @@ public final class AdbPairingCoordinator {
      * {@code code} 是 SPAKE2 的口令：现在是用户填的 6 位码；二维码方式时换成镜投自己生成的随机密码，走同一条路
      * （密码从哪来由调用 {@link #submit} 的一方决定，这里不区分）。
      */
-    private Boolean pairNow(int s, int pg, String code, List<Integer> candidates, long t0, int timeoutMs, boolean startHelper,
-            AdbPairingDeadline deadline) {
+    private Boolean pairNow(int s, int pg, char[] code, List<Integer> candidates, long t0, int timeoutMs, boolean startHelper,
+            AdbPairingDeadline deadline, Fallback.Finder refinder) {
+        try {
+            return pairWith(s, pg, code, candidates, t0, timeoutMs, startHelper, deadline, refinder);
+        } finally {
+            AdbQrPayload.wipe(code);
+        }
+    }
+
+    private Boolean pairWith(int s, int pg, char[] code, List<Integer> candidates, long t0, int timeoutMs, boolean startHelper,
+            AdbPairingDeadline deadline, Fallback.Finder refinder) {
         AdbIdentitySource.PairingKey key = null;
         try {
             AdbIdentity identity;
@@ -955,12 +1350,12 @@ public final class AdbPairingCoordinator {
                 // 集成复检 F5：再找也按截止时间算，剩下的不够就不找了（报没找到弹框）
                 long timeout = Math.min(refind, deadline.left());
                 if (timeout < MIN_REFIND_MS) {
-                    AdbLog.i(TAG, "候选端口都连不上，离截止只剩 " + deadline.left() + " ms，不再找配对弹框");
+                    AdbLog.i(TAG, "候选端口都连不上，离截止只剩 " + deadline.left() + " ms，不再找配对服务");
                     return Collections.emptyList();
                 }
-                AdbLog.i(TAG, "候选端口都连不上，再找 " + timeout / 1000 + " 秒配对弹框");
+                AdbLog.i(TAG, "候选端口都连不上，再找 " + timeout / 1000 + " 秒配对服务");
                 long a = now();
-                List<Integer> again = find(timeout);
+                List<Integer> again = refinder.find(timeout);
                 synchronized (this) {
                     seenPorts.addAll(again);
                 }
@@ -1056,6 +1451,15 @@ public final class AdbPairingCoordinator {
         // 结果回来时屏幕关着 / 锁着：也算锁过屏（ACTION_SCREEN_OFF 可能因为镜投被冻住还没送到）
         AdbPairingSession base = r.kind != Fallback.Kind.SUCCESS && screenLockedNow() ? session.screenLocked(clock()) : session;
         AdbPairingSession next = base.pairResult(clock(), s, r.kind, r.port);
+        if (session.isQr()) {
+            // §5.2 PAIRING 行、§6「配对成功」：先发 hide（不等回包），再换通知（N6 → N7 / N12）；密码清零；码作废
+            endQrLocked(r.kind == Fallback.Kind.SUCCESS ? Protocol.PAIR_QR_WHY_PAIRED : Protocol.PAIR_QR_WHY_FAILED);
+            stopDiscoveryLocked();
+            found = Collections.emptyList();
+            applyLocked(next, true);
+            if (r.kind == Fallback.Kind.SUCCESS) returnToAppLocked(next);
+            return;
+        }
         switch (r.kind) {
             case SUCCESS:
                 stopDiscoveryLocked();
@@ -1091,6 +1495,16 @@ public final class AdbPairingCoordinator {
             }
             if (pairing != null) {
                 timer.postDelayed(deadlineCheck, DEADLINE_RECHECK_MS);
+                return;
+            }
+            if (session.isQr()) {
+                AdbLog.i(TAG, session.phase == AdbPairingSession.Phase.TV_PENDING ? "电视一直没回「已显示」，按连不上电视处理"
+                        : "二维码显示期到了还没扫到，作废（距开始 " + sec(now() - session.beganAt) + " 秒）");
+                // §6「超时作废」：先发 hide timeout，再撤 N11（setTimeoutAfter 也在同一时刻）
+                endQrLocked(session.phase == AdbPairingSession.Phase.TV_PENDING ? Protocol.PAIR_QR_WHY_CANCEL
+                        : Protocol.PAIR_QR_WHY_TIMEOUT);
+                stopWorkLocked();
+                applyLocked(session.tick(clock()), false);
                 return;
             }
             AdbLog.i(TAG, "从最后一次开始、回到页面或填码起 10 分钟没配上，停止寻找、撤掉填码通知（距开始 "
@@ -1150,10 +1564,12 @@ public final class AdbPairingCoordinator {
     }
 
     private void checkWifi() {
-        if (WirelessDebugSwitch.onWifi(app)) return;
+        if (wifiProbe.onWifi(app)) return;
         synchronized (this) {
             if (!session.phase.open() || pairing != null) return;
             AdbLog.i(TAG, "配对中断开了 Wi‑Fi，结束会话");
+            // 二维码模式：尽力让电视撤码（多半发不出去；电视最晚到点自己撤）
+            if (session.isQr()) endQrLocked(Protocol.PAIR_QR_WHY_CANCEL);
             stopWorkLocked();
             applyLocked(session.wifiLost(clock()), false);
         }
@@ -1245,6 +1661,8 @@ public final class AdbPairingCoordinator {
     /** 系统多久后自动撤掉：带输入框的按会话剩下的窗口（窗口会滑动延长；检视 M4），其余按通知自己的。 */
     private long timeoutFor(AdbPairingNotice notice) {
         if (notice.hasInput()) return Math.max(1_000L, session.windowLeft(now()));
+        // N11：和电视同一个到点时刻（不滑动；§6 规则 3）
+        if (notice.isQrWaiting()) return Math.max(1_000L, session.qrDeadline() - now());
         return notice.timeoutMs();
     }
 

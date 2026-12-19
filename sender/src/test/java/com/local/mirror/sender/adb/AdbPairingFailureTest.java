@@ -100,4 +100,26 @@ public class AdbPairingFailureTest {
         assertNull(AdbPairingFailure.parse(null));
         assertNull(AdbPairingFailure.parse("GONE"));
     }
+
+    /** 二维码版（DESIGN-qr-pairing §5.2、§5.3）：P15–P18，V66 的变体名；「没找到自己的服务」不结束会话。 */
+    @Test public void qrFailures() {
+        assertEquals("tvoff", AdbPairingFailure.QR_TV_UNREACHABLE.pageReason);
+        assertEquals("tvold", AdbPairingFailure.QR_TV_UNSUPPORTED.pageReason);
+        assertEquals("tvbusy", AdbPairingFailure.QR_TV_BUSY.pageReason);
+        assertEquals("tvclosed", AdbPairingFailure.QR_TV_CLOSED.pageReason);
+        assertEquals("failed", AdbPairingFailure.QR_FAILED.pageReason);
+        assertEquals("hijack", AdbPairingFailure.QR_HIJACK.pageReason);
+        assertEquals("P18", AdbPairingFailure.QR_HIJACK.code);
+        assertFalse(AdbPairingFailure.QR_NOT_FOUND.endsSession);
+        assertNull(AdbPairingFailure.ofQrPairing(AdbPairingCoordinator.Fallback.Kind.SUCCESS));
+        assertEquals(AdbPairingFailure.QR_HIJACK, AdbPairingFailure.ofQrPairing(AdbPairingCoordinator.Fallback.Kind.WRONG_CODE));
+        assertEquals(AdbPairingFailure.QR_HIJACK, AdbPairingFailure.ofQrPairing(AdbPairingCoordinator.Fallback.Kind.NOT_FOUND));
+        assertEquals(AdbPairingFailure.QR_FAILED, AdbPairingFailure.ofQrPairing(AdbPairingCoordinator.Fallback.Kind.FAILED));
+        assertEquals(AdbPairingFailure.QR_TV_BUSY, AdbPairingFailure.ofQrRefused("busy"));
+        assertEquals(AdbPairingFailure.QR_TV_BUSY, AdbPairingFailure.ofQrRefused("rate"));
+        assertEquals(AdbPairingFailure.QR_TV_BUSY, AdbPairingFailure.ofQrRefused("prompt"));
+        assertEquals(AdbPairingFailure.QR_TV_BUSY, AdbPairingFailure.ofQrRefused("error"));
+        assertEquals(AdbPairingFailure.QR_TV_UNSUPPORTED, AdbPairingFailure.ofQrRefused("version"));
+        assertEquals(AdbPairingFailure.QR_TV_UNSUPPORTED, AdbPairingFailure.ofQrRefused("bad"));
+    }
 }

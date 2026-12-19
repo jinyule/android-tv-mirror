@@ -33,4 +33,20 @@ public interface AdbServiceFinder {
 
     /** 只返回本机网卡地址公布的端口，先查到的在前；超时返回已找到的（可能为空）。阻塞。 */
     List<Integer> findPorts(String serviceType, long timeoutMs) throws InterruptedException;
+
+    /** 按名字找时，看到的别的服务（二维码配对的陌生服务检测，DESIGN-qr-pairing §8.3）。 */
+    interface OtherListener {
+        /** 本机冒出了一个名字对不上的服务（只报本机地址的；配对码弹框的 adb- 服务也报，由调用方区分）。 */
+        void onOther(String serviceName);
+    }
+
+    /**
+     * 只找实例名是 {@code name}（或 mDNS 改名后的「name (2)」，{@link AdbQrPayload#matches}）、地址是本机的服务
+     * （二维码配对，DESIGN-qr-pairing §10.3）。名字对不上的本机服务报给 {@code others}（可为 null）。阻塞；
+     * 超时返回已找到的（可能为空）。默认实现什么都找不到（不能退回 {@link #findPorts}：那会配上别人的服务）。
+     */
+    default List<Integer> findByName(String serviceType, String name, long timeoutMs, OtherListener others)
+            throws InterruptedException {
+        return java.util.Collections.emptyList();
+    }
 }

@@ -16,7 +16,16 @@ import java.util.Locale;
  */
 public class CopyPairNotifTest {
     private static String[][] SPEC = {
-            {"N_PAIR_CHANNEL", "配对码"},
+            {"N_PAIR_CHANNEL", "配对"},
+            {"N_PAIR_QR_TITLE", "扫完二维码后点这里"},
+            {"N_PAIR_QR_TEXT", "手机停在「正在配对」不动时，点一下这条通知，镜投会接着配好"},
+            {"N_PAIR_QR_RETRY", "还没找到你扫的码。确认手机停在「正在配对」那一页，再点一次这条通知"},
+            {"N_PAIR_QR_LOCKED", "锁屏后扫码页关掉了。解锁后回到扫码页，再扫一次电视上的二维码"},
+            {"N_PAIR_QR_TOCODE", "改用配对码"},
+            {"N_PAIR_QR_FAILED_TITLE", "没配上"},
+            {"N_PAIR_QR_FAILED_TEXT", "先在扫码页按返回退出，再点这里回到镜投"},
+            {"N_PAIR_QR_HIJACK_TITLE", "配对可能被别的设备抢先了"},
+            {"N_PAIR_QR_HIJACK_TEXT", "点这里回到镜投，看看怎么检查"},
             {"N_PAIR_QUIET_TITLE", "填配对码"},
             {"N_PAIR_QUIET_TEXT", "在「无线调试」里点「使用配对码配对设备」，再把 6 位数字填在这里"},
             {"N_PAIR_FOUND_TITLE", "已找到配对码弹框"},
@@ -35,6 +44,10 @@ public class CopyPairNotifTest {
             {"N_PAIR_PROBLEM_TITLE", "配对好了，但还没准备好"},
             {"N_PAIR_PROBLEM_TEXT", "回到镜投看看怎么处理"},
     };
+
+    @Test public void channelDescriptionChanged() {
+        assertEquals("配对时用的通知，只在配对的那几分钟里出现", CopyPairNotif.N_PAIR_CHANNEL_DESC);
+    }
 
     @Test public void matchesSpecTable() throws ReflectiveOperationException {
         for (String[] kv : SPEC) {
@@ -55,12 +68,14 @@ public class CopyPairNotifTest {
             assertFalse(f.getName(), lower.contains("shizuku"));
             assertFalse(f.getName(), lower.contains("shell"));
             assertFalse(f.getName(), lower.contains("binder"));
+            // 二维码版（DESIGN-qr-pairing §3.8 末）：密码只给开发看，界面上不提
+            if (f.getName().startsWith("N_PAIR_QR_")) assertFalse(f.getName(), v.contains("密码"));
             // 全角标点：不出现半角逗号、句号、冒号、括号、问号、感叹号
             assertFalse(f.getName(), v.matches(".*[,.:;()?!].*"));
             // 中文和数字之间留空格
             assertFalse(f.getName(), v.matches(".*[\\u4e00-\\u9fff][0-9].*") || v.matches(".*[0-9][\\u4e00-\\u9fff].*"));
             n++;
         }
-        assertEquals(SPEC.length + 1, n); // 规格表（含 POC 第二段后加的锁屏）+ 频道说明
+        assertEquals(SPEC.length + 1, n); // 规格表（含 POC 第二段后加的锁屏、二维码版）+ 频道说明
     }
 }

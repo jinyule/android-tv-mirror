@@ -11,10 +11,13 @@ public final class CopyPairNotif {
     private CopyPairNotif() {
     }
 
-    /** 频道名（系统设置 › 通知里能看到）。 */
-    public static final String N_PAIR_CHANNEL = "配对码";
-    /** 频道说明（规格没列，按频道名的用途写；不出现端口、adb）。 */
-    public static final String N_PAIR_CHANNEL_DESC = "配对时在这里填配对码，只在配对的那几分钟里出现";
+    /**
+     * 频道名（系统设置 › 通知里能看到）。二维码配对也用这个频道，名字从「配对码」改成「配对」（DESIGN-qr-pairing §3.5、§3.8；
+     * 频道 id 不变，保留用户对频道的设置；已建好的频道由 AdbPairingNotifier 改名）。
+     */
+    public static final String N_PAIR_CHANNEL = "配对";
+    /** 频道说明（DESIGN-qr-pairing §3.8 改）。 */
+    public static final String N_PAIR_CHANNEL_DESC = "配对时用的通知，只在配对的那几分钟里出现";
 
     /** N1：会话开始、还没找到配对码弹框，静静放进通知栏。 */
     public static final String N_PAIR_QUIET_TITLE = "填配对码";
@@ -48,4 +51,22 @@ public final class CopyPairNotif {
     /** N9：配对好了，但助手没起来，或其他要回镜投处理的问题。 */
     public static final String N_PAIR_PROBLEM_TITLE = "配对好了，但还没准备好";
     public static final String N_PAIR_PROBLEM_TEXT = "回到镜投看看怎么处理";
+
+    // ---- 二维码配对（DESIGN-qr-pairing §3.5、§3.8 n_pair_qr_*）----
+
+    /** N11：电视已显示二维码，静静放进通知栏；点正文 = 「我已扫码」（广播，不打开页面）。 */
+    public static final String N_PAIR_QR_TITLE = "扫完二维码后点这里";
+    public static final String N_PAIR_QR_TEXT = "手机停在「正在配对」不动时，点一下这条通知，镜投会接着配好";
+    /** N11 变体 retry：点了但 5 秒内没找到自己的服务。 */
+    public static final String N_PAIR_QR_RETRY = "还没找到你扫的码。确认手机停在「正在配对」那一页，再点一次这条通知";
+    /** N11 变体 locked：会话中锁过屏，扫码页被系统关掉了。 */
+    public static final String N_PAIR_QR_LOCKED = "锁屏后扫码页关掉了。解锁后回到扫码页，再扫一次电视上的二维码";
+    /** N11 按钮（另一个按钮沿用 {@link #N_PAIR_CANCEL}「不配了」）。 */
+    public static final String N_PAIR_QR_TOCODE = "改用配对码";
+    /** N12：扫了没配上，响一次。 */
+    public static final String N_PAIR_QR_FAILED_TITLE = "没配上";
+    public static final String N_PAIR_QR_FAILED_TEXT = "先在扫码页按返回退出，再点这里回到镜投";
+    /** N12 变体 hijack：疑似被别的设备抢先。 */
+    public static final String N_PAIR_QR_HIJACK_TITLE = "配对可能被别的设备抢先了";
+    public static final String N_PAIR_QR_HIJACK_TEXT = "点这里回到镜投，看看怎么检查";
 }

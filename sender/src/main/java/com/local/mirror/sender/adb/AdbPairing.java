@@ -82,6 +82,30 @@ public final class AdbPairing {
      */
     public PeerInfo pair(String host, int port, String code, int timeoutMs, AdbPairingDeadline deadline)
             throws AdbPairingException {
+        return pairSecret(host, port, code.getBytes(StandardCharsets.UTF_8), timeoutMs, deadline);
+    }
+
+    /**
+     * 同上，口令用 {@code char[]}（二维码配对的密码，DESIGN-qr-pairing §8.1）：只转成一份字节数组，用完清零；
+     * {@code secret} 本身由调用方清零。
+     */
+    public PeerInfo pair(String host, int port, char[] secret, int timeoutMs, AdbPairingDeadline deadline)
+            throws AdbPairingException {
+        return pairSecret(host, port, AdbQrPayload.secretBytes(secret), timeoutMs, deadline);
+    }
+
+    /** {@code codeBytes} 用完清零。 */
+    private PeerInfo pairSecret(String host, int port, byte[] codeBytes, int timeoutMs, AdbPairingDeadline deadline)
+            throws AdbPairingException {
+        try {
+            return pairBytes(host, port, codeBytes, timeoutMs, deadline);
+        } finally {
+            java.util.Arrays.fill(codeBytes, (byte) 0);
+        }
+    }
+
+    private PeerInfo pairBytes(String host, int port, byte[] code, int timeoutMs, AdbPairingDeadline deadline)
+            throws AdbPairingException {
         InetSocketAddress target = AdbHosts.ownSocketAddress(host, port);
         if (target == null) {
             throw new AdbPairingException(AdbPairingException.Reason.NOT_LOCAL,
@@ -130,13 +154,13 @@ public final class AdbPairing {
         }
     }
 
-    private PeerInfo exchange(SSLSocket socket, String code) throws IOException {
+    private PeerInfo exchange(SSLSocket socket, byte[] codeBytes) throws IOException {
         byte[] exported = tls.exportKeyingMaterial(socket, EXPORT_LABEL, EXPORT_LENGTH);
-        byte[] codeBytes = code.getBytes(StandardCharsets.UTF_8);
         byte[] password = new byte[codeBytes.length + exported.length];
         System.arraycopy(codeBytes, 0, password, 0, codeBytes.length);
         System.arraycopy(exported, 0, password, codeBytes.length, exported.length);
         PairingAuth auth = PairingAuth.client(password);
+        java.util.Arrays.fill(password, (byte) 0);
         DataInputStream input = new DataInputStream(socket.getInputStream());
         OutputStream output = socket.getOutputStream();
 
