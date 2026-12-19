@@ -29,7 +29,7 @@ public class CopyPairNotifTest {
             {"N_PAIR_NO_WINDOW", "没找到配对码弹框。重新点「使用配对码配对设备」，弹框开着时再填"},
             {"N_PAIR_LOCKED", "锁屏后配对码弹框会关掉。重新点「使用配对码配对设备」，弹框开着时再填，中途别锁屏"},
             {"N_PAIR_WORKING", "正在配对…"},
-            {"N_PAIR_PREPARING", "配对好了，正在准备镜投助手…"},
+            {"N_PAIR_PREPARING", "配对好了。点这里回到镜投，它会自己准备好镜投助手"},
             {"N_PAIR_DONE_TITLE", "已准备好"},
             {"N_PAIR_DONE_TEXT", "回到镜投就能单独投了"},
             {"N_PAIR_PROBLEM_TITLE", "配对好了，但还没准备好"},

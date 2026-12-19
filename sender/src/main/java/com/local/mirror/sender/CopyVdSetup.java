@@ -31,7 +31,7 @@ final class CopyVdSetup {
      * 叫法等 POC-6 结论再定，先用中性说法。原稿是「屏幕顶部会弹出**镜投的通知**；没弹出来，就从屏幕顶部往下拉」。
      */
     static final String VD_HS3_B = "② 从屏幕顶部往下拉开通知栏，找到**镜投的通知**「填配对码」；有的手机会直接在顶部弹出来。";
-    static final String VD_HS3_C = "③ 在通知里点「填配对码」，输入那 6 位数字，点发送。配好后镜投会自己接着做。";
+    static final String VD_HS3_C = "③ 在通知里点「填配对码」，输入那 6 位数字，点发送。配好后回到镜投，它会自己接着做。";
     /** POC 实测（iQOO 12）：一锁屏系统就关掉配对窗口，锁屏上也看不到镜投的通知（协调者要求第 3 步和「遇到问题？」都写）。 */
     static final String VD_HS3_NOLOCK = "配对时别锁屏：一锁屏，配对码弹框就关了。锁了就回来重新点一次配对。";
     static final String VD_HS3_BTN = "开始配对";
@@ -39,7 +39,7 @@ final class CopyVdSetup {
     static final String VD_HS3_REOPEN = "再打开无线调试";
     static final String VD_HS4_TITLE = "准备镜投助手";
     static final String VD_HS4_TIME = "几秒";
-    static final String VD_HS4_BODY = "配对好后，镜投会自己在后台启动「镜投助手」，一般几秒钟。这时系统可能短暂提示「已连接到无线调试」，那是镜投在连自己，不用管。";
+    static final String VD_HS4_BODY = "配对好后回到镜投，它会自己启动「镜投助手」，一般几秒钟。这时系统可能短暂提示「已连接到无线调试」，那是镜投在连自己，不用管。";
     static final String VD_HS4_WORKING = "正在准备镜投助手…";
     static final String VD_HS4_WORKING_N = "正在准备镜投助手（第 %1$d 次）…";
     /** 不写「3 秒」（WP-S-ui-5 的教训：曾在 3 和秒之间断开）。 */
@@ -76,7 +76,7 @@ final class CopyVdSetup {
     static final String VD_HP_NOTIF_LOW = "镜投的「配对码」通知现在不会在屏幕顶部弹出。可以去打开「横幅」或「悬浮通知」；不打开也行，到时从屏幕顶部往下拉，在通知栏里填。";
     static final String VD_HP_NOTIF_LOW_BTN = "去打开";
     static final String VD_HP_HELP_TITLE = "遇到问题？";
-    static final String VD_HP_HELP_NONOTIF = "**没看到镜投的通知**：从屏幕顶部往下拉，在通知栏里找「镜投 · 填配对码」。往下拉不会关掉配对码弹框。";
+    static final String VD_HP_HELP_NONOTIF = "**没看到镜投的通知**：从屏幕顶部往下拉，在通知栏里找「镜投 · 填配对码」。它是不响的通知，可能排在通知栏下面。往下拉不会关掉配对码弹框。";
     static final String VD_HP_HELP_NOBTN = "**找不到「使用配对码配对设备」**：它在「无线调试」那一页里，要先打开「无线调试」开关才会出现。";
     static final String VD_HP_HELP_LOCKED = "**锁屏后弹框没了**：一锁屏，系统就会关掉配对码弹框，锁屏时也填不了。解锁后回到这里，重新点一次配对。";
     static final String VD_HP_HELP_MANUAL = "**通知怎么都不出来**：也可以在镜投里手动填。";
@@ -131,7 +131,7 @@ final class CopyVdSetup {
     static final String VD_HR_WIFI_TOSCREEN = "改投整个屏幕";
     static final String VD_HR_REPAIR_TITLE = "重新配对";
     static final String VD_HR_REPAIR_LEAD = "以前的配对失效了，要重新配对一次，约 1 分钟。**最常见的原因是连续 7 天没用，被系统收回了**；在系统里删掉了镜投的配对、或者点过「撤销 USB 调试授权」，也会这样。";
-    static final String VD_HR_REPAIR_LEAD_KEY = "镜投保存的配对信息读不出来了，要重新配对一次，约 1 分钟。系统「已配对的设备」里旧的那条「镜投」可以删掉。";
+    static final String VD_HR_REPAIR_LEAD_KEY = "镜投保存的配对信息读不出来了，要重新配对一次，约 1 分钟。系统「已配对的设备」里旧的那条（名字以 jingtou 开头，jingtou 是「镜投」的拼音）可以删掉。";
     static final String VD_HR_REPAIR_OK_TITLE = "重新配对好了";
     static final String VD_HR_DEV_TITLE = "重新打开「开发者选项」";
     static final String VD_HR_DEV_LEAD = "开发者选项被关掉了，「无线调试」也跟着关了。重新打开这两项就行，约 1 分钟；一般不用重新配对。";

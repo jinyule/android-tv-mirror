@@ -40,8 +40,8 @@ public final class CopyPairNotif {
     public static final String N_PAIR_LOCKED = "锁屏后配对码弹框会关掉。重新点「使用配对码配对设备」，弹框开着时再填，中途别锁屏";
     /** N6：正在配对。 */
     public static final String N_PAIR_WORKING = "正在配对…";
-    /** N7：配对好了，正在准备镜投助手。 */
-    public static final String N_PAIR_PREPARING = "配对好了，正在准备镜投助手…";
+    /** N7：配对好了，回到镜投由它准备镜投助手（填码广播的窗口不够起助手，M7 正常路径；集成时按规格表改）。 */
+    public static final String N_PAIR_PREPARING = "配对好了。点这里回到镜投，它会自己准备好镜投助手";
     /** N8：镜投助手就绪，8 秒后自动撤掉。 */
     public static final String N_PAIR_DONE_TITLE = "已准备好";
     public static final String N_PAIR_DONE_TEXT = "回到镜投就能单独投了";
