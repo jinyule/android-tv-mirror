@@ -96,4 +96,95 @@ public class PrepareGateTest {
         assertFalse(gate.unpairing());
         assertTrue(log.isEmpty());
     }
+
+    // ---- 夜间复检 Major 3：绑定那一次配对成功 ----
+
+    /** 假协调器：凭据是 volatile，pairedStillCurrent 不取锁；另有一把「协调器锁」模拟它持锁取 PrepareGate 的票。 */
+    static final class FakeCoordinator implements PairedTokens {
+        final Object lock = new Object();
+        volatile long current = 11;
+
+        @Override public long pairedToken() { return current; }
+        @Override public boolean pairedStillCurrent(long token) { return token != 0 && token == current; }
+
+        /** 停止、开新会话、开始解除：凭据作废。 */
+        void end() {
+            current = 0;
+        }
+    }
+
+    @Test
+    public void prepareBoundToAnEndedPairingIsNotStarted() {
+        FakeCoordinator c = new FakeCoordinator();
+        // 配对成功的回报里当场取凭据和票
+        long token = c.pairedToken();
+        long ticket = gate.ticket();
+        // work 线程还没轮到：协调器结束了原会话（endPairing / 换会话）
+        c.end();
+        assertNotNull(gate.startIfCurrent(ticket, false, VdBuiltinEngine.originOf(c, token), () -> log.add("request")));
+        assertTrue(log.isEmpty());
+    }
+
+    @Test
+    public void broadcastOfAnotherPairingCannotStartForTheCurrentOne() {
+        FakeCoordinator c = new FakeCoordinator();
+        long a = c.pairedToken();
+        // B 配对成功（凭据换成 B 的）
+        c.current = 12;
+        long b = c.pairedToken();
+        assertNotNull("A 的广播替不了 B", gate.startIfCurrent(gate.ticket(), false, VdBuiltinEngine.originOf(c, a),
+                () -> log.add("A")));
+        assertNull(gate.startIfCurrent(gate.ticket(), false, VdBuiltinEngine.originOf(c, b), () -> log.add("B")));
+        assertEquals(Collections.singletonList("B"), log);
+    }
+
+    @Test
+    public void ticketTakenAtTheReportBeatsALaterStop() {
+        FakeCoordinator c = new FakeCoordinator();
+        long token = c.pairedToken();
+        long ticket = gate.ticket();
+        gate.stop(() -> log.add("stop"));
+        assertNotNull(gate.startIfCurrent(ticket, false, VdBuiltinEngine.originOf(c, token), () -> log.add("request")));
+        assertEquals(Collections.singletonList("stop"), log);
+    }
+
+    @Test
+    public void unboundPrepareKeepsTheOldBehaviour() {
+        assertNull(VdBuiltinEngine.originOf(new FakeCoordinator(), 0));
+        assertNull(gate.startIfCurrent(gate.ticket(), false, null, () -> log.add("request")));
+        assertEquals(Collections.singletonList("request"), log);
+    }
+
+    /**
+     * 在 PrepareGate 锁里调 pairedStillCurrent 不死锁：另一个线程拿着协调器锁去取 PrepareGate 的票（已有的锁顺序），
+     * 这边正在 PrepareGate 锁里核对凭据。
+     */
+    @Test
+    public void checkingTheTokenInsideTheGateLockDoesNotDeadlock() throws Exception {
+        FakeCoordinator c = new FakeCoordinator();
+        CountDownLatch inGate = new CountDownLatch(1);
+        CountDownLatch coordHolding = new CountDownLatch(1);
+        long[] got = new long[1];
+        Thread coordinator = new Thread(() -> {
+            synchronized (c.lock) {
+                coordHolding.countDown();
+                try {
+                    inGate.await(2, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                }
+                got[0] = gate.ticket() + 1;
+            }
+        });
+        coordinator.start();
+        assertTrue(coordHolding.await(2, TimeUnit.SECONDS));
+        String why = gate.startIfCurrent(gate.ticket(), false, () -> {
+            assertTrue("在 PrepareGate 锁里核对", Thread.holdsLock(gate));
+            inGate.countDown();
+            return c.pairedStillCurrent(11);
+        }, () -> log.add("request"));
+        coordinator.join(2_000);
+        assertFalse(coordinator.isAlive());
+        assertNull(why);
+        assertTrue(got[0] > 0);
+    }
 }

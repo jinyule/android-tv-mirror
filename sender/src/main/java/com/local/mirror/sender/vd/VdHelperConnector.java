@@ -247,6 +247,10 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     private int helperPid = -1;
     /** 发出启动口令的那一代（没有时 -1）和它等到的交接（集成检视 A4、A6）。 */
     private int launchGen = -1;
+    /** 发出启动口令那一代的遍历（收不收启动口令来的交接按它的剩余时间，二维码刚配好的那一轮不限；夜间复检 Major 2）。 */
+    private Traversal launchTr;
+    /** 正在开启动流、写口令的连接（撤票后剩下的不够就当场关掉，夜间复检 Major 1）；没有时 null。 */
+    private Link launchLink;
     private long launchHandoffUntil;
     private Handoff launchHandoff;
     /** 准备中收到、等正在跑的尝试认领的 resume 交接（集成检视 A4）。 */
@@ -456,9 +460,23 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
 
     /** 撤销这一份凭据（广播结束、onStopJob）：排着的等待和后续候选不再开始，已开始的握手让它做完。 */
     public void closeWindow(AdbdGate.Ticket t) {
-        gate.close(t);
+        Link l;
+        Traversal tr;
         synchronized (this) {
+            // 夜间复检 Major 2：撤票在本对象的锁里做，和锁里「收不收交接」「等交接还够不够」的判定互斥（不会按撤票前的
+            // 剩余时间收下撤票后到的交接）
+            gate.close(t);
             notifyAll();
+            l = launchLink;
+            tr = launchTr;
+        }
+        // 夜间复检 Major 1：正在开启动流、写口令时撤票，剩下的不够盯完确认就当场关流（不等启动时定的计时器）
+        if (l != null && tr != null && tr.budget() < AdbdGate.CONFIRM_NEED_MS) {
+            synchronized (this) {
+                if (launchLink != l) return;
+            }
+            AdbLog.i(TAG, "起助手时凭据被撤销、剩余时间不够了：关掉启动流");
+            l.close();
         }
     }
 
@@ -587,6 +605,8 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     private boolean handoff(IVdService service, int pid, boolean resumed, String nonce, boolean checkNonce,
             VdHelperHub.Commit commit) {
         Peer p = peers.wrap(service);
+        // 前台状态是跨进程问的，不拿着本对象的锁问；凭据的有效性在锁里看（和撤票互斥的判定在锁里做）
+        boolean fg = env.foreground();
         synchronized (this) {
             notifyAll();
             if (userStopped) {
@@ -609,6 +629,12 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                 }
                 if (checkNonce && (nonce == null || !nonce.equals(launchNonce))) {
                     AdbLog.i(TAG, "启动口令不是这一代签发的那枚（pid " + pid + "），不收");
+                    return false;
+                }
+                // 夜间复检 Major 2：撤票后剩下的不够盯完确认就不收——不回成功、不用掉口令、不换发 resume，助手收到拒绝自己退出；
+                // 按这一轮的预算判断（二维码刚配好的那一轮不限，晚到的同代交接照样接住）
+                if (launchTr != null && launchTr.budgetAt(fg) < confirmNeedMs()) {
+                    AdbLog.i(TAG, "剩余时间不够盯完确认（凭据到期或被撤销），启动口令来的交接（pid " + pid + "）不收");
                     return false;
                 }
                 if (!consumed(commit, pid)) return false;
@@ -792,13 +818,27 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                     }
                     if (!round.to(g, HelperRound.Phase.LAUNCHING)) return;
                     launchGen = g;
+                    launchTr = tr;
+                    launchLink = link;
                     launchHandoff = null;
                     launchNonce = env.issueNonce();
                     line = VdHelperHandoff.stdinLine(launchNonce);
                 }
                 changed(tag + "：起助手");
-                // 复检 M1：开流和写口令不超过截止时间（到点关连接）
-                link.launch(env.launchCommand(), line, tr.stepTimeout(LAUNCH_IO_MS));
+                // 复检 M1：开流和写口令不超过截止时间（到点关连接）；其间撤票、剩下的不够就当场关（closeWindow，夜间复检 Major 1）
+                try {
+                    link.launch(env.launchCommand(), line, tr.stepTimeout(LAUNCH_IO_MS));
+                } catch (IOException e) {
+                    if (round.current(g) && tr.budget() < AdbdGate.CONFIRM_NEED_MS) {
+                        defer(g, tag + "：起助手时剩余时间不够了（凭据到期或被撤销），推迟到下次打开镜投");
+                        return;
+                    }
+                    throw e;
+                } finally {
+                    synchronized (this) {
+                        if (launchLink == link) launchLink = null;
+                    }
+                }
                 long nonceAt = env.elapsed();
                 long handoffUntil = nonceAt + handoffWaitMs;
                 synchronized (this) {
@@ -931,6 +971,11 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             return qrPaired ? Long.MAX_VALUE : VdHelperConnector.this.budget();
         }
 
+        /** 同 {@link #budget()}，前台状态由调用方先取好（在本对象的锁里用，不在锁里跨进程问前台）。 */
+        long budgetAt(boolean foreground) {
+            return qrPaired ? Long.MAX_VALUE : gate.budget(env.elapsed(), foreground, inCast);
+        }
+
         /** 这一步最多用多久：不超过 capMs，也不超过到截止时间剩下的（不为负）。 */
         long stepTimeout(long capMs) {
             return Math.max(0, Math.min(capMs, budget()));
@@ -953,6 +998,11 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
          */
         @Override
         public void beforeHandshake(int port, AdbConnectPort.Source source) throws AdbConnectionException {
+            // 夜间复检 minor 2：清钥匙等握手锁超时或被打断时照样清，已装入旧身份的这次遍历不再拿它去握后面的候选
+            if (!env.paired()) {
+                throw new AdbConnectionException(AdbConnectionException.Reason.ABORTED,
+                        "端口 " + port + " 握手前复核：配对已清掉");
+            }
             if (budget() < needMs) {
                 budgetShort = true;
                 throw new AdbConnectionException(AdbConnectionException.Reason.ABORTED,
@@ -987,7 +1037,13 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
      */
     private Link connectLocked(Traversal tr)
             throws AdbConnectionException, AdbKeyUnreadableException, InterruptedException {
-        handshake.lockInterruptibly();
+        // 夜间复检 Major 1：排锁时也按剩余时间复核（撤票只唤醒本对象的 monitor，叫不醒排锁的线程），不够就不再等
+        while (!handshake.tryLock(LOCK_POLL_MS, TimeUnit.MILLISECONDS)) {
+            if (tr.budget() < tr.needMs) {
+                tr.budgetShort = true;
+                throw new AdbConnectionException(AdbConnectionException.Reason.ABORTED, "等握手锁时剩余时间不够了");
+            }
+        }
         try {
             if (!env.paired()) throw new AdbConnectionException(AdbConnectionException.Reason.ABORTED, "还没配对");
             AdbdGate.Verdict v = tr.check();
@@ -1096,11 +1152,13 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
      */
     private Handoff waitFor(int g, long deadline, Traversal watch) throws InterruptedException {
         while (true) {
-            // 剩余时间要问前台状态（跨进程），不拿着本对象的锁问；二维码刚配好的那一轮按前台算（不限）
-            long b = watch == null ? Long.MAX_VALUE : watch.budget();
-            boolean noBudget = b < AdbdGate.CONFIRM_NEED_MS;
-            boolean noConfirmBudget = b < round.confirmMs() + round.postCloseMs() + CONFIRM_SLACK_MS;
+            // 前台状态是跨进程问的，不拿着本对象的锁问；凭据的剩余时间在锁里算，和收下交接的判定、撤票的唤醒用同一把锁
+            // （夜间复检 Major 2：锁外读的旧预算不会再把撤票之后到的交接放进确认）。二维码刚配好的那一轮按前台算（不限）
+            boolean fg = env.foreground();
             synchronized (this) {
+                long b = watch == null ? Long.MAX_VALUE : watch.budgetAt(fg);
+                boolean noBudget = b < AdbdGate.CONFIRM_NEED_MS;
+                boolean noConfirmBudget = b < confirmNeedMs();
                 if (!round.current(g) || pendingResume != null) return null;
                 if (launchHandoff != null && launchGen == g) {
                     // 复检 M1：交接到了也要盯得完确认才收；盯不完就不收，由推迟叫它退出（已收的助手单独收尾）
@@ -1151,6 +1209,13 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     static final int OUT_OF_BUDGET = -1;
     /** 盯确认时额外留的余量（ping、跨进程问前台）。 */
     static final long CONFIRM_SLACK_MS = 300;
+    /** 排握手锁时多久复核一次剩余时间。 */
+    static final long LOCK_POLL_MS = 100;
+
+    /** 收下一次启动口令来的交接至少要剩多少时间：盯完确认的两段加余量。 */
+    private long confirmNeedMs() {
+        return round.confirmMs() + round.postCloseMs() + CONFIRM_SLACK_MS;
+    }
 
     /**
      * 复检 M1：起助手那一轮的确认段也受截止时间约束（二维码刚配好的那一轮按前台算，见 {@link Traversal#budget()}）：每次醒来（最多 250 ms，撤凭据时立刻）看剩余时间，剩下的不够盯完这一段
@@ -1282,8 +1347,12 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     /** 持锁调用：执行一个失败决定。代次不对什么都不动。 */
     private void decideLocked(int g, HelperRound.Decision d, String why) {
         AdbLog.w(TAG, why + " → " + d);
+        Peer kept = peerGen == g ? peer : null;
         if (peerGen == g) dropPeerLocked();
         if (launchGen == g) {
+            // 夜间复检 Major 2：已经回了成功、还没认领的新助手（比如启动流随后出错）叫它退出，不只是丢掉引用
+            Peer orphan = launchHandoff != null ? launchHandoff.peer : null;
+            if (orphan != null && orphan != kept) destroyAsync(orphan, "这一次失败了，已交接但没认领的新助手");
             launchGen = -1;
             launchHandoff = null;
         }

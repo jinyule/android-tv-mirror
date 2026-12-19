@@ -63,6 +63,10 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private final Handler work;
     /** 复检 F9：停止 / 解除配对的代次边界。 */
     private final PrepareGate prepGate = new PrepareGate();
+    /** 配对侧那一次成功的凭据（夜间复检 Major 3）。 */
+    private final PairedTokens tokens;
+    /** 当前 work 任务绑定的那一次配对成功（0 = 没绑定；只在 work 线程读写）。 */
+    private long taskPairedToken;
     /** 当前 work 任务排队时领的代次（只在 work 线程读写）。 */
     private long taskTicket;
     /** 当前 work 任务就是解除配对本身（只在 work 线程读写）。 */
@@ -91,6 +95,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private VdBuiltinEngine(Context context) {
         app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         prefs = new Prefs(app);
+        tokens = EngBHooks.pairedTokens(app);
         comp = new VdCompensation(prefs);
         HandlerThread t = new HandlerThread("镜投-引擎");
         t.start();
@@ -159,28 +164,11 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             envAt = envCauseAt;
             inCast = castLeases > 0;
         }
-        HelperRound r = connector.round();
-        HelperRound.Phase ph = r.phase();
-        long started = r.startedAt();
+        // 夜间复检 Major 6：阶段、开始时刻、原因在同一次加锁里读，不会拼出两轮的数据（A 的 FAILED 带 B 的时刻）
+        HelperRound.View v = connector.round().view();
         Pairing pairing = pairing();
-        switch (ph) {
-            case READY:
-                b.helper(Helper.READY, 0, false, false, FailCause.NONE).readySince(wallOf(r.readyAt()));
-                break;
-            case FAILED:
-                b.helper(Helper.FAILED, 0, false, false, r.cause());
-                break;
-            case IDLE:
-                if (env != FailCause.NONE) b.helper(Helper.FAILED, 0, false, false, env);
-                else b.helper(Helper.IDLE, 0, false, false, FailCause.NONE);
-                break;
-            default:
-                b.helper(Helper.PREPARING, Math.max(1, r.attempt()), r.confirming(), ph == HelperRound.Phase.RETRY_WAIT,
-                        r.cause());
-                break;
-        }
+        helperFields(b, v, env, envAt, VdBuiltinEngine::wallOf);
         return b.pairing(pairing)
-                .roundStartedAt(roundStartedAt(ph, started, env, envAt))
                 .maxAttempts(HelperRound.MAX_ATTEMPTS)
                 .noWd(noWirelessDebugging())
                 .romBlocked(romBlocked())
@@ -195,7 +183,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 .lastConnectAt(prefs.lastConnectAt())
                 .lastRenew(prefs.lastRenew(), prefs.lastRenewAt())
                 .boot(prefs.bootTrigger(), prefs.bootOutcome(), prefs.bootAt(), prefs.bootSkip())
-                .detail(r.toString() + (connector.deferred() ? " deferred" : ""))
+                .detail(v.detail + (connector.deferred() ? " deferred" : ""))
                 .build();
     }
 
@@ -266,6 +254,28 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     /** 收到配对成功、磁盘上的旧失败记录还没清完。 */
     private volatile boolean pairedClearing;
 
+    /** 按同一份视图填助手几项和这一轮的开始时刻（纯函数，单测）。 */
+    static void helperFields(VdBuiltinSnapshot.Builder b, HelperRound.View v, FailCause env, long envAt,
+            java.util.function.LongUnaryOperator wallOf) {
+        switch (v.phase) {
+            case READY:
+                b.helper(Helper.READY, 0, false, false, FailCause.NONE).readySince(wallOf.applyAsLong(v.readyAt));
+                break;
+            case FAILED:
+                b.helper(Helper.FAILED, 0, false, false, v.cause);
+                break;
+            case IDLE:
+                if (env != FailCause.NONE) b.helper(Helper.FAILED, 0, false, false, env);
+                else b.helper(Helper.IDLE, 0, false, false, FailCause.NONE);
+                break;
+            default:
+                b.helper(Helper.PREPARING, Math.max(1, v.attempt), v.confirming, v.phase == HelperRound.Phase.RETRY_WAIT,
+                        v.cause);
+                break;
+        }
+        b.roundStartedAt(roundStartedAt(v.phase, v.startedAt, env, envAt));
+    }
+
     /**
      * 快照里 helper / failCause 说的那一轮的开始时刻（今晚复检 M7）：空闲且预检失败时是那次预检的时刻
      * （预检就失败也是新的一轮）；空闲没失败为 0；其余是 HelperRound 这一轮的开始时刻。每次都按当前状态现算，
@@ -316,7 +326,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             synchronized (this) {
                 envCause = FailCause.NONE;
             }
-            postWork(() -> onPaired(qrPaired));
+            // 夜间复检 Major 3：本方法由配对侧线程同步调——当场取那次成功的凭据和 PrepareGate 的票，一起交给 work 线程
+            long token = pairedTokenForReport(tokens, qrPaired);
+            postWork(prepGate.ticket(), token, () -> onPaired(qrPaired));
         }
         publish();
     }
@@ -392,11 +404,8 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         if (s == null) return;
         // 集成检视 A9：先按实际状态补做上次没做完的（拨关没撤完、写 0 / 恢复原值中途失败或被杀）
         // 复检 M4：补做的是「撤销」（拨关没撤完，或解除配对时没收回）时，之后仍按当前开关决定要不要授予
-        Boolean target = prefs.autoPending();
-        comp.resume(helper(s));
-        if (!Boolean.TRUE.equals(target) && prefs.autoPrepare() && !prefs.grantRefused() && grant() != Grant.GRANTED) {
-            comp.setAuto(helper(s), true);
-        }
+        // 复检 M4（夜间）：撤销补做后仍没撤完（比如权限撤了、白名单没移掉）就不授予，免得覆盖还没做完的撤销待办
+        comp.afterReady(helper(s), () -> prefs.autoPrepare() && !prefs.grantRefused() && grant() != Grant.GRANTED);
         readNoExpiry(s);
         publish();
     }
@@ -447,7 +456,8 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             publish();
             return false;
         }
-        String early = prepGate.stale(taskTicket, taskForUnpair);
+        java.util.function.BooleanSupplier origin = taskOrigin();
+        String early = prepGate.stale(taskTicket, taskForUnpair, origin);
         if (early != null) {
             AdbLog.i(TAG, "prepare(" + why + ")：" + early + "，不启动");
             publish();
@@ -475,7 +485,8 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         }
         if (why == Trigger.FOREGROUND) noteAppOpened();
         // 复检 F9：排队之后停过助手或开始解除配对就作废；复核和 request 在同一把锁里，和停止互斥
-        String stale = prepGate.startIfCurrent(taskTicket, taskForUnpair, () -> {
+        // 夜间复检 Major 3：绑定了配对成功的准备（onPaired、填码广播）还要那次成功仍算数；不算数就不起、不清「用户停了」
+        String stale = prepGate.startIfCurrent(taskTicket, taskForUnpair, origin, () -> {
             if (qrPaired) connector.requestAfterQrPairing();
             else connector.request(clearFailed, user);
             if (user) prefs.setUserStopped(false);
@@ -531,9 +542,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
      * 绝对截止时间就是 until；排着的准备轮到时凭据已失效就不再开始。
      */
     @Override
-    public VdBuiltin.Window prepareWithin(long untilElapsedRealtime) {
+    public VdBuiltin.Window prepareWithin(long untilElapsedRealtime, long pairedToken) {
         AdbdGate.Ticket t = connector.openWindow("填码广播", untilElapsedRealtime);
-        postWork(() -> {
+        postWork(prepGate.ticket(), pairedToken, () -> {
             if (!t.valid(SystemClock.elapsedRealtime()) && !foreground()) {
                 AdbLog.i(TAG, "prepareWithin：轮到时窗口已过（" + t + "），等回到镜投");
                 return;
@@ -1076,12 +1087,39 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     /** 在 work 线程上跑并等它跑完（最多 timeoutMs）。调用方不能就在 work 线程上。 */
     /** 排进 work 线程，带上排队时的代次（复检 F9：执行时起助手之前按它复核）。 */
     private void postWork(Runnable r) {
-        long t = prepGate.ticket();
+        postWork(prepGate.ticket(), 0, r);
+    }
+
+    /** 同上，票和配对凭据由调用方当场取好（配对成功的回报，夜间复检 Major 3）。 */
+    private void postWork(long ticket, long pairedToken, Runnable r) {
         work.post(() -> {
-            taskTicket = t;
+            taskTicket = ticket;
             taskForUnpair = false;
+            taskPairedToken = pairedToken;
             r.run();
         });
+    }
+
+    /** 这个 work 任务绑定的那一次配对成功还算不算数（没绑定为 null，不核对）。在 PrepareGate 锁里调。 */
+    private java.util.function.BooleanSupplier taskOrigin() {
+        long t = taskPairedToken;
+        return originOf(tokens, t);
+    }
+
+    /** 二维码配好的回报却已没有算数的成功（回报之前就停止、换会话了）：用这个凭据，核对时一定不算数。 */
+    static final long STALE_TOKEN = -1;
+
+    /**
+     * 配对成功的回报里当场取的凭据（夜间复检 Major 3）。qrPaired 的回报按约定一定带着已设好的凭据；取到 0 说明那次成功在回报
+     * 之前就不算数了（停止先于取票），给 {@link #STALE_TOKEN}，这次准备不起。
+     */
+    static long pairedTokenForReport(PairedTokens tokens, boolean qrPaired) {
+        long token = tokens.pairedToken();
+        return token == 0 && qrPaired ? STALE_TOKEN : token;
+    }
+
+    static java.util.function.BooleanSupplier originOf(PairedTokens tokens, long token) {
+        return token == 0 ? null : () -> tokens.pairedStillCurrent(token);
     }
 
     private void runOnWork(Runnable r, long timeoutMs) {
@@ -1113,7 +1151,12 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         private final SharedPreferences p;
 
         Prefs(Context c) {
-            p = c.getSharedPreferences(NAME, Context.MODE_PRIVATE);
+            this(c.getSharedPreferences(NAME, Context.MODE_PRIVATE));
+        }
+
+        /** 单测用：换上会写失败的 SharedPreferences。 */
+        Prefs(SharedPreferences p) {
+            this.p = p;
         }
 
         boolean autoPrepare() { return p.getBoolean("auto_prepare", true); }
@@ -1204,8 +1247,10 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
         @Override
         public boolean setAutoPending(Boolean target) {
-            if (target == null) return !p.contains("auto_pending") || commit(p.edit().remove("auto_pending"));
-            return target.equals(autoPending()) || commit(p.edit().putBoolean("auto_pending", target));
+            // 复检 M4（夜间）：不按内存里的值跳过。上一次 commit 失败时内存已经是新值、盘上不是，跳过就会把没落盘当成已落盘；
+            // 同值 commit 在盘上落后于内存时会重写（SharedPreferencesImpl 按内存代次比较），落盘了才返回 true
+            if (target == null) return commit(p.edit().remove("auto_pending"));
+            return commit(p.edit().putBoolean("auto_pending", target));
         }
 
         @Override
@@ -1215,8 +1260,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
         @Override
         public boolean setNoExpiryPending(String step) {
-            if (step == null) return !p.contains("no_expiry_pending") || commit(p.edit().remove("no_expiry_pending"));
-            return step.equals(noExpiryPending()) || commit(p.edit().putString("no_expiry_pending", step));
+            // 同 setAutoPending：不按内存里的值跳过（复检 M4，夜间）
+            if (step == null) return commit(p.edit().remove("no_expiry_pending"));
+            return commit(p.edit().putString("no_expiry_pending", step));
         }
 
         @SuppressLint("ApplySharedPref")

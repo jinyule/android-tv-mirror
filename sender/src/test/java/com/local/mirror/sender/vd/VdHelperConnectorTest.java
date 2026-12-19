@@ -147,15 +147,35 @@ public class VdHelperConnectorTest {
         }
 
         @Override
-        public void launch(String command, byte[] stdinLine, long timeoutMs) {
+        public void launch(String command, byte[] stdinLine, long timeoutMs) throws java.io.IOException {
             launchTimeouts.add(timeoutMs);
             int n = launches.incrementAndGet();
             if (onLaunch != null) onLaunch.launched(n);
+            if (launchBlocksUntilClosed) {
+                // 模拟写口令卡住：等到连接被关（最多 timeoutMs）
+                long end = System.nanoTime() / 1_000_000 + timeoutMs;
+                synchronized (this) {
+                    while (closedAt < 0) {
+                        long left = end - System.nanoTime() / 1_000_000;
+                        if (left <= 0) break;
+                        try {
+                            wait(left);
+                        } catch (InterruptedException e) {
+                            throw new java.io.InterruptedIOException();
+                        }
+                    }
+                }
+                throw new java.io.IOException(closedAt > 0 ? "连接已关" : "起助手超时");
+            }
+            if (launchThrows) throw new java.io.IOException("启动流出错");
         }
 
         @Override
         public void close() {
-            if (closedAt < 0) closedAt = env.elapsed();
+            synchronized (this) {
+                if (closedAt < 0) closedAt = env.elapsed();
+                notifyAll();
+            }
         }
 
         @Override
@@ -207,6 +227,12 @@ public class VdHelperConnectorTest {
     private final Deque<Peer> nextPeers = new ArrayDeque<>();
     private final Deque<Object> connectScript = new ArrayDeque<>();
     private volatile OnLaunch onLaunch;
+    /** 起助手时写口令卡住，直到连接被关（夜间复检 Major 1）。 */
+    private volatile boolean launchBlocksUntilClosed;
+    /** 起助手时启动流出错（夜间复检 Major 2）。 */
+    private volatile boolean launchThrows;
+    /** 每次实际开始握手之后（第几次）。 */
+    private volatile java.util.function.IntConsumer onHandshake;
     private volatile Link lastLink;
     private volatile String rootOut = "2000";
     private volatile CountDownLatch connectGate;
@@ -251,7 +277,9 @@ public class VdHelperConnectorTest {
                     @Override
                     public void beforeHandshake(int port, AdbConnectPort.Source source) throws AdbConnectionException {
                         guard.beforeHandshake(port, source);
-                        handshakes.incrementAndGet();
+                        int n = handshakes.incrementAndGet();
+                        java.util.function.IntConsumer h = onHandshake;
+                        if (h != null) h.accept(n);
                     }
 
                     @Override
@@ -912,7 +940,8 @@ public class VdHelperConnectorTest {
         assertTrue(waitFor(() -> connector().deferred(), 4_000));
         assertEquals(1, handshakes.get());
         assertEquals(0, launches.get());
-        assertTrue(lastLink.closedAt > 0);
+        // 推迟先发布、关流在外层 finally 里（复检报告里的偶发失败）：等它关上
+        assertTrue(waitFor(() -> lastLink.closedAt > 0, 1_000));
     }
 
     @Test
@@ -1432,27 +1461,115 @@ public class VdHelperConnectorTest {
         assertTrue(t > 0 && t <= until - (env.elapsed() - 1_000));
     }
 
-    /** 交接到的时候凭据已被撤销：不收这个助手（叫它退出），推迟，不进入确认。 */
+    /**
+     * 交接到的时候凭据已被撤销（夜间复检 Major 2）：在收下的判定那里就不收——不回成功、不用掉口令（不换发 resume），
+     * 助手收到拒绝自己退出；这一轮推迟，不进入确认。
+     */
     @Test
     public void handoffAfterWindowRevokedIsNotConfirmed() throws Exception {
         env.foreground = false;
         AdbdGate.Ticket[] t = new AdbdGate.Ticket[1];
+        AtomicInteger result = new AtomicInteger(-1);
+        AtomicInteger consumed = new AtomicInteger();
         Peer[] launched = new Peer[1];
+        // 停在 LAUNCHING（起助手的线程还在 launch 里）：撤掉最后一张票，本来就在启动的助手随即交接
         onLaunch = n -> {
             launched[0] = queuePeer();
-            new Thread(() -> {
-                connector().closeWindow(t[0]);
-                connector().onHandoff(null, 1100 + n, 2000, false);
-            }).start();
+            connector().closeWindow(t[0]);
+            String mine = "nonce" + env.nonces.get();
+            result.set(connector().onHandoff(null, 1100 + n, 2000, false, mine, () -> {
+                consumed.incrementAndGet();
+                return "next";
+            }) ? 1 : 0);
         };
         t[0] = connector().openWindow("续期任务", env.elapsed() + 20_000);
         connector().request(false, false);
+        assertTrue(waitFor(() -> result.get() >= 0, 3_000));
+        assertEquals("撤票之后到的交接不回成功", 0, result.get());
+        assertEquals("不用掉口令、不换发 resume", 0, consumed.get());
         assertTrue(waitFor(() -> connector().deferred(), 3_000));
-        Thread.sleep(200);
         assertTrue(round.phase() != Phase.READY);
-        assertTrue(waitFor(() -> launched[0] != null && launched[0].destroyed, 1_000));
-        // 等交接那里就没收（不是收下之后在确认段才放弃）：合入二维码热修后非二维码那一轮仍看剩余时间
         assertFalse(launched[0].linked);
+    }
+
+    /** 同样撤了票，二维码刚配好的那一轮按前台算：晚到的同代交接照样接住（今晚热修 M1）。 */
+    @Test
+    public void qrRoundStillTakesTheHandoffAfterTheWindowIsRevoked() throws Exception {
+        env.foreground = false;
+        AdbdGate.Ticket[] t = new AdbdGate.Ticket[1];
+        AtomicInteger result = new AtomicInteger(-1);
+        onLaunch = n -> {
+            queuePeer();
+            connector().closeWindow(t[0]);
+            result.set(connector().onHandoff(null, 1150 + n, 2000, false) ? 1 : 0);
+        };
+        t[0] = connector().openWindow("配对广播", env.elapsed() + 20_000);
+        connector().requestAfterQrPairing();
+        assertTrue(waitFor(() -> result.get() >= 0, 3_000));
+        assertEquals(1, result.get());
+        assertTrue(phaseIs(Phase.READY, 2_000));
+    }
+
+    /** 已回成功、还没认领的新助手，这一次随后失败（启动流出错）：叫它退出，不只是丢掉引用（夜间复检 Major 2）。 */
+    @Test
+    public void failedLaunchDestroysTheUnclaimedHandoff() throws Exception {
+        Peer[] launched = new Peer[1];
+        launchThrows = true;
+        onLaunch = n -> {
+            launched[0] = queuePeer();
+            assertTrue(connector().onHandoff(null, 1180 + n, 2000, false));
+        };
+        connector().request(false, true);
+        assertTrue(waitFor(() -> launched[0] != null && launched[0].destroyed, 3_000));
+        assertTrue(connector().helperPid() != 1181);
+    }
+
+    /** 正在开启动流时撤票、剩下的不够：当场关流，不等启动时定的计时器；这一轮推迟（夜间复检 Major 1）。 */
+    @Test
+    public void revokeDuringLaunchClosesTheStreamAtOnce() throws Exception {
+        env.foreground = false;
+        AdbdGate.Ticket[] t = new AdbdGate.Ticket[1];
+        launchBlocksUntilClosed = true;
+        onLaunch = n -> new Thread(() -> {
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException ignored) {
+            }
+            connector().closeWindow(t[0]);
+        }).start();
+        t[0] = connector().openWindow("续期任务", env.elapsed() + 20_000);
+        connector().request(false, false);
+        assertTrue(waitFor(() -> connector().deferred(), 1_500));
+        assertTrue(lastLink.closedAt > 0);
+        assertFalse(round.cause() == FailCause.OTHER);
+    }
+
+    /** 排握手锁时撤票：排锁的线程自己按剩余时间复核，不用等持锁方放锁（夜间复检 Major 1）。 */
+    @Test
+    public void queuedForTheHandshakeLockRechecksTheBudget() throws Exception {
+        env.foreground = false;
+        AdbdGate.Ticket tk = connector().openWindow("续期任务", env.elapsed() + 20_000);
+        // 另一个线程拿着握手锁不放（这一份锁每个测试新建，测完不用放）
+        Thread holder = new Thread(lock::lock);
+        holder.start();
+        holder.join();
+        connector().request(false, false);
+        Thread.sleep(150);
+        connector().closeWindow(tk);
+        assertTrue("撤票后不用等放锁就推迟", waitFor(() -> connector().deferred(), 1_000));
+        assertEquals(0, connects.get());
+    }
+
+    /** 清钥匙没等到握手锁（超时或被打断）照样清了：这次遍历不再拿旧身份去握后面的候选（夜间复检 minor 2）。 */
+    @Test
+    public void forgottenPairingStopsTheRemainingCandidates() throws Exception {
+        onHandshake = n -> {
+            if (n == 1) env.paired = false;
+        };
+        connectScript.add(new Candidates(ex(AdbConnectionException.Reason.TLS_FAILED)));
+        connector().request(false, true);
+        assertTrue(waitFor(() -> round.phase() == Phase.FAILED || round.phase() == Phase.RETRY_WAIT, 3_000));
+        assertEquals(1, handshakes.get());
     }
 
     /** 盯确认期间凭据被撤销：放弃这一轮，叫助手退出，推迟；不会在截止之后继续盯完、变成就绪。 */

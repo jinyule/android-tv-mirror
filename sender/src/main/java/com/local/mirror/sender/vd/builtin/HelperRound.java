@@ -429,6 +429,36 @@ public final class HelperRound {
         return best == FailCause.NONE ? FailCause.STOPPED_AGAIN : best;
     }
 
+    /** 快照用的一份视图：各字段在同一次加锁里读出，属于同一轮（夜间复检 Major 6）。 */
+    public static final class View {
+        public final int generation;
+        public final Phase phase;
+        public final int attempt;
+        public final FailCause cause;
+        public final boolean confirming;
+        public final long readyAt;
+        /** 同 {@link HelperRound#startedAt()}：空闲为 0。 */
+        public final long startedAt;
+        public final String detail;
+
+        View(int generation, Phase phase, int attempt, FailCause cause, boolean confirming, long readyAt, long startedAt,
+                String detail) {
+            this.generation = generation;
+            this.phase = phase;
+            this.attempt = attempt;
+            this.cause = cause;
+            this.confirming = confirming;
+            this.readyAt = readyAt;
+            this.startedAt = startedAt;
+            this.detail = detail;
+        }
+    }
+
+    /** 一次加锁读出快照要的几项（分开调 phase()、startedAt()、cause() 可能读到两轮的数据）。 */
+    public synchronized View view() {
+        return new View(generation, phase, attempt, cause(), confirming(), readyAt, startedAt(), toString());
+    }
+
     @Override
     public synchronized String toString() {
         return "HelperRound{gen " + generation + ", " + phase + ", #" + attempt + ", failures " + failures

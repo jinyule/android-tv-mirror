@@ -97,6 +97,14 @@ public final class VdBuiltin {
     }
 
     private static volatile VdBuiltinActions instance;
+
+    /** 单测用：换上假的引擎，返回原来的（接缝测试结束时换回）。 */
+    static VdBuiltinActions swapForTest(VdBuiltinActions a) {
+        VdBuiltinActions old = instance;
+        instance = a;
+        return old;
+    }
+
     private static volatile PairingSessions sessions;
 
     /** 每个进程一份。 */
@@ -172,8 +180,17 @@ public final class VdBuiltin {
      * 立即返回；结果看快照。
      */
     public static Window prepareWithin(Context context, long untilElapsedRealtime) {
+        // 仅兼容：新调用必须带配对那次成功的 token（下面的重载，夜间复检 Major 3）
+        return prepareWithin(context, untilElapsedRealtime, 0);
+    }
+
+    /**
+     * 同上，绑定产生这次准备的那一次配对成功（{@code pairedToken}，配对侧的 pairedToken()；夜间复检 Major 3）：排着的准备
+     * 真正起助手之前核对它还算数，A 的广播替不了 B 起。0 表示不绑定。
+     */
+    public static Window prepareWithin(Context context, long untilElapsedRealtime, long pairedToken) {
         VdBuiltinActions a = get(context);
-        if (a instanceof WindowedStart) return ((WindowedStart) a).prepareWithin(untilElapsedRealtime);
+        if (a instanceof WindowedStart) return ((WindowedStart) a).prepareWithin(untilElapsedRealtime, pairedToken);
         return () -> { };
     }
 
@@ -188,7 +205,7 @@ public final class VdBuiltin {
 
     /** 引擎实现：在给定窗口内启动。 */
     interface WindowedStart {
-        Window prepareWithin(long untilElapsedRealtime);
+        Window prepareWithin(long untilElapsedRealtime, long pairedToken);
     }
 
     /** ENG-B：配对会话子状态变了（任何线程）。 */

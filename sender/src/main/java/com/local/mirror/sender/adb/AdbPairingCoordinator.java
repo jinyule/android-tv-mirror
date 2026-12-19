@@ -177,6 +177,8 @@ public final class AdbPairingCoordinator {
     static volatile WifiProbe wifiProbe = WirelessDebugSwitch::onWifi;
     /** 「我已扫码」后按名字找最多这么久（§3.5）。 */
     static final long QR_KICK_FIND_MS = 5_000L;
+    /** 「我已扫码」的广播里找服务时给配对留的时间（广播里配对最多 2 秒）。 */
+    static final long KICK_PAIR_RESERVE_MS = 2_000L;
 
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -221,6 +223,12 @@ public final class AdbPairingCoordinator {
     /** 最近一次配对成功时的会话号和配对代次：起助手前核对还是这次成功（今晚复检 M3）。 */
     private int successSession = -1;
     private int successGen = -1;
+    /** 产生最近一次配对成功的那份工作（今晚夜检 Major 3：广播只替自己那份成功起助手、回报阶段）。 */
+    private FutureTask<Boolean> successJob;
+    /**
+     * 最近一次还算数的配对成功（会话号 + 配对代次，非 0；见 {@link #pairedToken}）；不算数了为 0。锁内写，任何线程读。
+     */
+    private volatile long successToken;
     /**
      * 入口代次：开始、二维码开始、填码、停止每做一次加一。解除做完时排进配对线程的回放带着排的时候的值，
      * 轮到时对不上（中间用户又点过停止或别的）就作废（今晚复检 M3）。
@@ -693,6 +701,8 @@ public final class AdbPairingCoordinator {
         synchronized (holdLock) {
             unpairing++;
         }
+        // 今晚夜检 Major 3：解除一开始，之前的配对成功就不再兑现（close 之后也不复活）
+        successToken = 0;
         AdbLog.i(TAG, "开始解除配对：解除做完之前不开新会话、不收填码");
         return h;
     }
@@ -787,35 +797,79 @@ public final class AdbPairingCoordinator {
     }
 
     /**
+     * 今晚夜检 Major 3（和引擎 night-eng-a 约定的拉取接口）：最近一次还算数的配对成功的凭据，没有为 0。配对成功那次在发布
+     * PREPARING（回报引擎 PAIRED / qrPaired）之前就设好，引擎在 reportPairing 回调里当场取、带进排给 work 线程的准备。
+     * 不拿协调者的锁，任何线程可调。
+     */
+    public long pairedToken() {
+        return successToken;
+    }
+
+    /**
+     * 凭据还算不算数：停止、开新会话、换模式、二维码过期、开始解除配对（{@link #beginUnpairing}）之后都是 false。
+     * 不拿协调者的锁（读 volatile 和解除中计数），引擎可以在 PrepareGate 的锁里调。{@code token} 为 0 返回 false。
+     */
+    public boolean pairedStillCurrent(long token) {
+        return token != 0 && token == successToken && !unpairingNow();
+    }
+
+    private static long tokenOf(int session, int gen) {
+        return ((long) (session + 1) << 32) | (gen & 0xffffffffL);
+    }
+
+    /** 旧调用（不知道是哪份工作的成功）：按最近一次成功。广播里请用 {@link #startHelperAfterPairing(Future, long)}。 */
+    public AdbPairingHelperBridge.Stage startHelperAfterPairing(long leftMs) throws InterruptedException {
+        Future<?> job;
+        synchronized (this) {
+            job = successJob;
+        }
+        return startHelperAfterPairing(job, leftMs);
+    }
+
+    /**
      * 填码广播里配对成功后调（接收器线程）：按剩下的安全时间决定此刻起不起助手，并等它就绪或失败（最多 {@code leftMs}）。
      * 返回等到的阶段（来不及时是 PREPARING 或 IDLE：等用户回到镜投时由引擎起，算正常路径，不算降级）。
+     *
+     * <p>今晚夜检 Major 3：只替 {@code job}（这次广播提交、配上的那份）的成功起助手、回报阶段；那次成功已经不算数（停了、
+     * 解除了，或者别的广播 / 页面又配上了一次）就不起，免得 A 的广播拿自己的余量替 B 起。
      */
-    public AdbPairingHelperBridge.Stage startHelperAfterPairing(long leftMs) throws InterruptedException {
+    public AdbPairingHelperBridge.Stage startHelperAfterPairing(Future<?> job, long leftMs) throws InterruptedException {
         long t0 = now();
         AdbPairingHelperBridge.Observed o;
         VdBuiltin.Window window;
         // 今晚复检 M3：起助手和停止、解除的封住在同一把锁里排先后；配上之后已经停了、解除了或又开了新会话，就不起、不回报
         synchronized (this) {
-            if (!successCurrentLocked()) {
-                AdbLog.i(TAG, "填码广播里准备助手：这次配对成功已经不算数了（停止、解除或换了会话），不起");
+            if (!successCurrentLocked(job)) {
+                AdbLog.i(TAG, "填码广播里准备助手：这次配对成功已经不算数了（停止、解除、换了会话或不是这次广播配上的），不起");
                 return AdbPairingHelperBridge.Stage.IDLE;
             }
-            window = bridge.startAfterPairing(leftMs);
+            window = bridge.startAfterPairing(leftMs, successToken);
         }
         // 集成复检 F5：引擎给回的窗口在广播结束（这里返回）时撤掉，排着的步骤不再开始
         try (VdBuiltin.Window w = window) {
             o = waitForHelperStage(t0, leftMs);
         }
         AdbLog.i(TAG, "填码广播里准备助手：" + o.stage + "，用了 " + sec(now() - t0) + " 秒（给了 " + sec(leftMs) + " 秒）");
-        onHelperStage(o.stage, o.roundStartedAt);
+        onHelperStageFor(job, o.stage, o.roundStartedAt);
         return o.stage;
     }
 
-    /** 二维码成功的状态回报已触发准备；通知广播只在自己的时限内等结果。 */
-    AdbPairingHelperBridge.Stage awaitQrHelper(long leftMs) throws InterruptedException {
+    /** 二维码成功的状态回报已触发准备；通知广播只在自己的时限内等结果，最后只替 {@code job} 的成功回报（今晚夜检 Major 3）。 */
+    AdbPairingHelperBridge.Stage awaitQrHelper(Future<?> job, long leftMs) throws InterruptedException {
         AdbPairingHelperBridge.Observed o = waitForHelperStage(now(), leftMs);
-        onHelperStage(o.stage, o.roundStartedAt);
+        onHelperStageFor(job, o.stage, o.roundStartedAt);
         return o.stage;
+    }
+
+    /** 同 {@link #onHelperStage}，只在 {@code job} 的那次成功还算数时（准备中或出问题，会话、代次没变，没在解除）。 */
+    private void onHelperStageFor(Future<?> job, AdbPairingHelperBridge.Stage st, long round) {
+        synchronized (this) {
+            if (job == null || job != successJob || session.id != successSession || pairGen != successGen || unpairingNow()) {
+                AdbLog.i(TAG, "广播等到的助手阶段 " + st + " 不是替这次广播配上的那次成功的，不回报");
+                return;
+            }
+            onHelperStage(st, round);
+        }
     }
 
     private AdbPairingHelperBridge.Observed waitForHelperStage(long t0, long leftMs) throws InterruptedException {
@@ -857,7 +911,12 @@ public final class AdbPairingCoordinator {
         notifNow = notif;
         synchronized (this) {
             ensureRestoredLocked();
-            if (staleReplayLocked(replay)) return;
+            if (staleReplayLocked(replay)) {
+                // 今晚夜检 minor 1：引擎在推迟时乐观写上了「等电视」；回放作废时（停止在 close 之后、回放之前，那时
+                // qrAfterUnpair 已清空，endNow 没补报）这里把快照改回当前会话
+                report(new AdbPairingSnapshot(session, now(), null, AdbPairingKeepAlive.running()));
+                return;
+            }
             entryGen++;
             if (unpairingNow()) {
                 // 今晚总集成接缝（集成复检 F9 同一条规则）：解除配对没做完时不连电视出码，做完再开始；
@@ -1042,6 +1101,9 @@ public final class AdbPairingCoordinator {
         }
     }
 
+    /** 单测：找到服务、换到配对中之前跑（今晚夜检 Major 5：在这里把钟拨过截止）。 */
+    static volatile Runnable beforeQrFoundForTest;
+
     private void onQrOther(int s, String service, String name) {
         if (!AdbQrPayload.isForeign(name, service)) return;
         synchronized (this) {
@@ -1069,10 +1131,17 @@ public final class AdbPairingCoordinator {
      */
     private FutureTask<Boolean> startQrPairingLocked(List<Integer> ports, AdbPairingDeadline broadcast) {
         boolean background = broadcast != null;
+        if (unpairingNow()) {
+            // 今晚夜检 Major 3：解除配对已开始、还没封住：不再开始握手（封住时会结束这个会话）
+            AdbLog.i(TAG, "找到了自己的二维码服务，但正在解除配对：不配");
+            return null;
+        }
         long qrDeadline = session.qrDeadline();
-        if (now() >= qrDeadline) {
+        // 今晚夜检 Major 5：查截止和换到配对中用同一个时刻，不会查的时候没过、换的时候过了（换成 FAILED 却当配对中往下走）
+        AdbPairingSession.Clock ck = clock();
+        if (ck.elapsed >= qrDeadline) {
             // 复检 M5：找到的时候二维码已经过了显示期：不用旧密码开始配对，按超时作废
-            AdbLog.i(TAG, "找到了服务，但二维码已过期 " + sec(now() - qrDeadline) + " 秒：不配，按超时作废");
+            AdbLog.i(TAG, "找到了服务，但二维码已过期 " + sec(ck.elapsed - qrDeadline) + " 秒：不配，按超时作废");
             settleQrExpiredLocked();
             return null;
         }
@@ -1083,7 +1152,16 @@ public final class AdbPairingCoordinator {
             AdbLog.w(TAG, "找到了服务但密码已经没了，接不下去");
             endQrLocked(Protocol.PAIR_QR_WHY_FAILED);
             stopWorkLocked();
-            applyLocked(session.qrFound(clock(), ports.get(0)).pairResult(clock(), session.id, Fallback.Kind.FAILED, null), false);
+            applyLocked(session.qrFound(ck, ports.get(0)).pairResult(clock(), session.id, Fallback.Kind.FAILED, null), false);
+            return null;
+        }
+        Runnable hook = beforeQrFoundForTest;
+        if (hook != null) hook.run();
+        AdbPairingSession next = session.qrFound(ck, ports.get(0));
+        if (next.phase != AdbPairingSession.Phase.PAIRING) {
+            // 防御：没换成配对中（不会发生：同一时刻已查过截止）就按超时作废，不留密码、连接和任务
+            AdbLog.w(TAG, "找到服务后没进配对中（" + next + "），按超时作废");
+            settleQrExpiredLocked();
             return null;
         }
         stopDiscoveryLocked();
@@ -1091,7 +1169,6 @@ public final class AdbPairingCoordinator {
         seenPorts.addAll(ports);
         foundAt = now();
         submittedAt = foundAt;
-        AdbPairingSession next = session.qrFound(clock(), ports.get(0));
         applyLocked(next, true);
         int s = next.id;
         int pg = ++pairGen;
@@ -1131,7 +1208,7 @@ public final class AdbPairingCoordinator {
      * 旧通知的点按落到新会话上时不动。{@code sessionId} 为负数 = 当前会话（页面里的「我已扫码」）。
      */
     public Future<Boolean> kickQr(int sessionId, AdbPairingDeadline deadline) {
-        long budgetMs = deadline.left();
+        long findMs;
         int id;
         String service;
         synchronized (this) {
@@ -1149,6 +1226,14 @@ public final class AdbPairingCoordinator {
                 settleQrExpiredLocked();
                 return null;
             }
+            // 今晚夜检 Major 1：按进锁后此刻剩下的算（广播晚调度、被锁挡住的都已扣掉），留出配对的 2 秒；
+            // 不够找一次就不找也不配，N11 换成再点一次（新的广播有完整的时间），后台照常在找
+            findMs = Math.min(QR_KICK_FIND_MS, deadline.left() - KICK_PAIR_RESERVE_MS);
+            if (findMs < MIN_REFIND_MS) {
+                AdbLog.i(TAG, "「我已扫码」的广播只剩 " + deadline.left() + " ms，不够找再配：通知换成再点一次");
+                applyLocked(session.qrKicked(clock()).qrKickMissed(clock()), false);
+                return null;
+            }
             applyLocked(session.qrKicked(clock()), false);
             stopDiscoveryLocked();
             id = session.id;
@@ -1157,7 +1242,7 @@ public final class AdbPairingCoordinator {
         long t0 = now();
         List<Integer> ports;
         try {
-            ports = findQr(id, service, Math.max(500L, Math.min(QR_KICK_FIND_MS, budgetMs - 2_000L)));
+            ports = findQr(id, service, findMs);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
@@ -1173,6 +1258,13 @@ public final class AdbPairingCoordinator {
                 return null;
             }
             AdbLog.i(TAG, "「我已扫码」后 " + sec(now() - t0) + " 秒找到自己的服务，端口 " + ports);
+            if (deadline.left() < MIN_HANDSHAKE_MS) {
+                // 今晚夜检 Major 1：找完广播已经不够握手了：不在这个广播里开始（会被撤掉、把会话结算成失败），换成再点一次
+                AdbLog.i(TAG, "找到时广播只剩 " + deadline.left() + " ms，不够握手：通知换成再点一次");
+                applyLocked(session.qrKickMissed(clock()), false);
+                startDiscoveryLocked();
+                return null;
+            }
             return startQrPairingLocked(ports, deadline);
         }
     }
@@ -1207,6 +1299,11 @@ public final class AdbPairingCoordinator {
                 ensureRestoredLocked();
                 if (!session.isQr() || session.id != sessionId) {
                     AdbLog.i(TAG, "「改用配对码」是会话 " + sessionId + " 的旧通知点的，现在是会话 " + session.id + "：不动");
+                    return;
+                }
+                if (!(session.phase.open() || pairing != null)) {
+                    // 今晚夜检 minor 5：同一会话已经配好 / 结束（排着的旧点按），不撤成功页、不开填码（同 endQr、kickQr）
+                    AdbLog.i(TAG, "「改用配对码」点的时候会话 " + sessionId + " 已经 " + session.phase + "：不动");
                     return;
                 }
                 AdbLog.i(TAG, "改用配对码（通知）");
@@ -1297,6 +1394,7 @@ public final class AdbPairingCoordinator {
 
     private void stopWorkLocked() {
         pairGen++;
+        successToken = 0;
         stopDiscoveryLocked();
         if (pairing != null) {
             pairing.cancel(true);
@@ -1321,6 +1419,11 @@ public final class AdbPairingCoordinator {
         AdbPairingSession prev = session;
         session = next;
         published = next;
+        if (successToken != 0 && (next.id != successSession || !(next.phase == AdbPairingSession.Phase.PREPARING
+                || next.phase == AdbPairingSession.Phase.PROBLEM || next.phase == AdbPairingSession.Phase.DONE))) {
+            // 那次成功不算数了（结束、换会话、换模式）：引擎排着的准备不再兑现（今晚夜检 Major 3）
+            successToken = 0;
+        }
         if (next.phase == AdbPairingSession.Phase.PREPARING && (prev == null
                 || (prev.phase != AdbPairingSession.Phase.PREPARING && prev.phase != AdbPairingSession.Phase.PROBLEM))) {
             helperFresh = false;
@@ -1500,6 +1603,11 @@ public final class AdbPairingCoordinator {
      * 没带时退回按到达顺序猜：见过新一轮之后的失败才算（走查 WALK-P1 #11）。
      */
     private boolean currentStageLocked(AdbPairingHelperBridge.Stage st, long round) {
+        if (session.phase == AdbPairingSession.Phase.PROBLEM) {
+            // 今晚夜检 Major 6：出问题之前已经认过这次（配对成功之后那一轮）的失败，之后真正的阶段都来自那一轮或更晚；
+            // 带着配对成功前那一轮开始时刻的（排在后面的旧快照）不算——旧的准备中 / 就绪不能把「出问题」翻回去
+            return round <= 0 || round >= pairedAt;
+        }
         if (session.phase != AdbPairingSession.Phase.PREPARING) return true;
         if (!failure(st)) {
             helperFresh = true;
@@ -1517,6 +1625,11 @@ public final class AdbPairingCoordinator {
     private boolean successCurrentLocked() {
         return session.phase == AdbPairingSession.Phase.PREPARING && session.id == successSession
                 && pairGen == successGen && !unpairingNow();
+    }
+
+    /** 同上，并且是 {@code job} 那份工作配上的（今晚夜检 Major 3）。锁内。 */
+    private boolean successCurrentLocked(Future<?> job) {
+        return job != null && job == successJob && successCurrentLocked();
     }
 
     private void startDiscoveryLocked() {
@@ -1794,16 +1907,31 @@ public final class AdbPairingCoordinator {
                 settleOutOfTimeLocked();
                 return false;
             }
-            if (r.kind == Fallback.Kind.SUCCESS && !AndroidAdb.commitPairing(app, key, s)) {
+            AdbPairingDeadline d = deadline != null ? deadline : AdbPairingDeadline.NONE;
+            if (r.kind == Fallback.Kind.SUCCESS && !AndroidAdb.commitPairing(app, key, s, () -> !d.over())) {
+                if (d.over()) {
+                    // 今晚夜检 Major 1：同步落盘跨过了截止，或广播结束时 abandon 先撤了截止（它在等这把锁）：
+                    // 标记已改回，按到点没配完结算（abandon 拿到锁时看到工作已结算，不再动）
+                    AdbLog.i(TAG, "提交配对的过程中过了截止时间（" + d + "），不算配好，按没配上结算");
+                    settleOutOfTimeLocked();
+                    return false;
+                }
                 // 解除过配对（钥匙代次变了）、新钥匙存不下或已配对标记没落盘（集成复检 F13）：不算配好，换新码再填会重试
                 r = new Fallback.Result(Fallback.Kind.FAILED, r.port, null, r.tried, r.searchedAgain);
             }
-            settleLocked(s, r);
             if (r.kind == Fallback.Kind.SUCCESS) {
+                // 今晚夜检 Major 3：发布 PREPARING（回报引擎）之前记下这次成功，引擎在回报里当场取凭据
                 successSession = s;
                 successGen = pairGen;
+                successJob = pairing;
+                successToken = tokenOf(s, pairGen);
+            }
+            settleLocked(s, r);
+            if (r.kind == Fallback.Kind.SUCCESS) {
                 // 页面里手填：镜投在前台，直接准备助手。今晚复检 M3：在锁里起，和停止、解除的封住排好先后
-                if (startHelper && successCurrentLocked()) bridge.startAfterPairing(AdbPairingHelperBridge.FOREGROUND);
+                if (startHelper && successCurrentLocked()) {
+                    bridge.startAfterPairing(AdbPairingHelperBridge.FOREGROUND, successToken);
+                }
             }
         }
         AdbPairingEnv.refresh(app);
@@ -1828,7 +1956,8 @@ public final class AdbPairingCoordinator {
             stopDiscoveryLocked();
             found = Collections.emptyList();
             applyLocked(next, true);
-            if (r.kind == Fallback.Kind.SUCCESS) returnToAppLocked(next);
+            // 今晚夜检 Major 3：解除已开始（还没封住）时配上的不拉起镜投
+            if (r.kind == Fallback.Kind.SUCCESS && !unpairingNow()) returnToAppLocked(next);
             return;
         }
         switch (r.kind) {

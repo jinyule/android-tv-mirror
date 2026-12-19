@@ -317,4 +317,91 @@ public class AdbQrTvLinkTest {
         for (int i = 0; i < 50 && l.holdsForTest(pw); i++) Thread.sleep(20);
         assertFalse(l.holdsForTest(pw));
     }
+
+    // —— 今晚夜检 REVIEW-night-engine minor 4、minor 6 ——
+
+    /**
+     * minor 4：显示后第一枚 PING 的写卡住（发送缓冲满），电视连着但一声不吭：照样在 2 × PING 间隔判没了。
+     * 修之前失联计时和 PING 写在同一个线程，要等写返回（这里 3 秒）。
+     */
+    @Test public void stuckPingWriteDoesNotDelayLostDetection() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean stuck = new java.util.concurrent.atomic.AtomicBoolean();
+        AdbQrTvLink.outWrap = o -> new java.io.FilterOutputStream(o) {
+            @Override
+            public void write(byte[] b, int off, int len) throws IOException {
+                if (stuck.getAndSet(false)) {
+                    try {
+                        Thread.sleep(3_000);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                out.write(b, off, len);
+            }
+        };
+        try {
+            long pingMs = 300;
+            AdbQrTvLink l = link(2_000, pingMs);
+            Rec rec = new Rec();
+            l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+            Tv tv = new Tv(server.accept());
+            tv.handshake();
+            stuck.set(true); // 下一次真正写出去的就是第一枚 PING
+            tv.w.write(PairQr.state("abcd1234efgh", Protocol.PAIR_QR_SHOWN, null, 300_000L));
+            assertEquals("shown 300000", rec.next());
+            long shownAt = System.nanoTime();
+            assertEquals("failed LOST", rec.next());
+            long tookMs = (System.nanoTime() - shownAt) / 1_000_000L;
+            assertTrue("判定用了 " + tookMs + " ms", tookMs < 2 * pingMs + 400);
+            tv.s.close();
+        } finally {
+            AdbQrTvLink.outWrap = o -> o;
+        }
+    }
+
+    /**
+     * minor 6：show 写完、清缓冲时另一个线程正在写 hide（帧头已进缓冲、负载还没写）：不清掉写到一半的帧，电视收到完整的 hide。
+     * 修之前清缓冲只拿缓冲区自己的锁，和写帧的锁不同，帧头被清成 0。
+     */
+    @Test public void wipeDoesNotCorruptHideFrameInProgress() throws Exception {
+        server = new ServerSocket(0);
+        AdbQrTvLink l = new AdbQrTvLink("127.0.0.1", server.getLocalPort(), 1_000, 2_000, 60_000, 2_000);
+        java.util.concurrent.CountDownLatch headerIn = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean armed = new java.util.concurrent.atomic.AtomicBoolean();
+        AdbQrTvLink.afterBufferedWriteForTest = () -> {
+            if (armed.get() && Thread.currentThread().getName().equals("镜投-二维码撤码写") && headerIn.getCount() > 0) {
+                headerIn.countDown();
+                try {
+                    Thread.sleep(300); // 帧头在缓冲里，负载还没写
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        AdbQrTvLink.beforeShowWipeForTest = () -> {
+            armed.set(true);
+            new Thread(() -> l.hide(Protocol.PAIR_QR_WHY_PAIRED)).start();
+            try {
+                headerIn.await(2, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        try {
+            Rec rec = new Rec();
+            l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+            Tv tv = new Tv(server.accept());
+            Message show = tv.handshake();
+            assertEquals(Protocol.PAIR_QR, show.type);
+            tv.s.setSoTimeout(3_000);
+            Message hide = tv.r.read(Protocol.MAX_HANDSHAKE_PAYLOAD);
+            assertNotNull(hide);
+            assertEquals("收到完整的 hide", Protocol.PAIR_QR, hide.type);
+            assertEquals(Protocol.PAIR_QR_WHY_PAIRED, PairQr.parseHide(hide.kv()).why);
+            tv.s.close();
+        } finally {
+            AdbQrTvLink.afterBufferedWriteForTest = null;
+            AdbQrTvLink.beforeShowWipeForTest = null;
+        }
+    }
 }

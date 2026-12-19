@@ -108,4 +108,52 @@ public class AdbQrPairEvidenceTest {
         assertEquals(AdbPairingFailure.QR_HIJACK,
                 ev(AdbPairingException.Peer.UNREACHABLE, AdbPairingException.Peer.OTHER).failure(Fallback.Kind.FAILED));
     }
+
+    // —— 今晚夜检 REVIEW-night-engine minor 3 ——
+
+    /**
+     * 对端回的不是 TLS（读不懂的包、连接还开着）：只说明协议不对，不说明对端关了 / 重置了，算「其余」，不升成可能被抢先。
+     * 修之前没有超时 / 告警的 TLS 异常一律算早断。
+     */
+    @Test public void unrecognizedTlsReplyIsNotClosedEarly() throws Exception {
+        try (ServerSocket server = new ServerSocket(0)) {
+            Thread peer = new Thread(() -> {
+                try (java.net.Socket s = server.accept()) {
+                    s.getInputStream().read(new byte[512]);
+                    s.getOutputStream().write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".getBytes("US-ASCII"));
+                    s.getOutputStream().flush();
+                    s.setSoTimeout(3_000);
+                    while (s.getInputStream().read() >= 0) {
+                        // 等客户端自己关
+                    }
+                } catch (java.io.IOException ignored) {
+                    // 关了
+                }
+            });
+            peer.setDaemon(true);
+            peer.start();
+            AdbPairingException e = assertThrows(AdbPairingException.class, () -> new AdbPairing(client)
+                    .pair("127.0.0.1", server.getLocalPort(), PW.clone(), 3_000, AdbPairingDeadline.NONE));
+            assertEquals(e.reason + " " + e + " / " + e.getCause(), AdbPairingException.Peer.OTHER, e.peer);
+        }
+    }
+
+    @Test public void tlsPeerNeedsSignsOfPeerClosing() {
+        assertEquals(AdbPairingException.Peer.OTHER,
+                AdbPairing.tlsPeer(new javax.net.ssl.SSLException("Unsupported or unrecognized SSL message")));
+        assertEquals(AdbPairingException.Peer.CLOSED_EARLY, AdbPairing.tlsPeer(new javax.net.ssl.SSLHandshakeException(
+                "Remote host terminated the handshake")));
+        javax.net.ssl.SSLException eof = new javax.net.ssl.SSLException("handshake failed");
+        eof.initCause(new java.io.EOFException("SSL peer shut down incorrectly"));
+        assertEquals(AdbPairingException.Peer.CLOSED_EARLY, AdbPairing.tlsPeer(eof));
+        assertEquals(AdbPairingException.Peer.CLOSED_EARLY, AdbPairing.tlsPeer(
+                new java.net.SocketException("Connection reset by peer")));
+        assertEquals(AdbPairingException.Peer.OTHER, AdbPairing.tlsPeer(new javax.net.ssl.SSLException("Received fatal alert: handshake_failure")));
+    }
+
+    /** minor 3：TCP 连接超时不说明服务没了（不算可疑）；明确拒绝照旧算连不上。 */
+    @Test public void connectTimeoutIsNotUnreachable() {
+        assertEquals(AdbPairingException.Peer.OTHER, AdbPairing.connectPeer(new java.net.SocketTimeoutException("connect timed out")));
+        assertEquals(AdbPairingException.Peer.UNREACHABLE, AdbPairing.connectPeer(new java.net.ConnectException("Connection refused")));
+    }
 }

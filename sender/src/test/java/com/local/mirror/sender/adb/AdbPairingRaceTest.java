@@ -766,6 +766,161 @@ public class AdbPairingRaceTest {
         assertFalse(AndroidAdb.paired(app));
     }
 
+    // —— 今晚夜检 REVIEW-night-engine（night-eng-b） ——
+
+    /**
+     * Major 1：协议成功、提交前查过截止，但同步落盘的过程中跨过了截止（或广播结束时 abandon 先撤了截止、正在等锁）：
+     * 不算配好，标记改回，按到点没配完结算。修之前照样结算成功（abandon 拿到锁时工作已经清掉，撤不了）。
+     */
+    @Test public void commitCrossingDeadlineIsNotCommitted() throws Exception {
+        AdbPairingDeadline d = new AdbPairingDeadline(SystemClock.elapsedRealtime() + 3_000);
+        AndroidAdb.pairedMarker = (ctx, sid) -> {
+            boolean ok = AndroidAdb.setPairedFor(ctx, sid);
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(5)); // 落盘慢：写完已过截止
+            return ok;
+        };
+        assertFalse(submitOff(d).get(5, TimeUnit.SECONDS));
+        assertEquals(1, pairs.get());
+        assertFalse("标记改回去了", AndroidAdb.paired(app));
+        assertNotEquals(AdbPairingSession.Phase.PREPARING, c.session().phase);
+        assertEquals(0, c.pairedToken());
+
+        // 落盘时广播那边撤了截止（abandon 不等锁先撤）：同样不算
+        runOff(c::end);
+        AdbPairingDeadline d2 = new AdbPairingDeadline(SystemClock.elapsedRealtime() + 3_000);
+        AndroidAdb.pairedMarker = (ctx, sid) -> {
+            boolean ok = AndroidAdb.setPairedFor(ctx, sid);
+            d2.cancel();
+            return ok;
+        };
+        Future<Boolean> job = submitOff(d2);
+        assertFalse(job.get(5, TimeUnit.SECONDS));
+        c.abandon(job, d2);
+        assertFalse(AndroidAdb.paired(app));
+        assertNotEquals(AdbPairingSession.Phase.PREPARING, c.session().phase);
+    }
+
+    /**
+     * Major 3：A 的填码广播配上后被挂起，B（另一次填码）又配上了：A 恢复后调起助手，只认 A 自己那份成功——不替 B 起、
+     * 不替 B 回报；B 的广播照常起。修之前只看当前的 successSession / successGen，A 会拿自己的余量替 B 发准备。
+     */
+    @Test public void broadcastStartsHelperOnlyForItsOwnSuccess() throws Exception {
+        AtomicInteger starts = new AtomicInteger();
+        AdbPairingCoordinator.setHelperBridge(new FakeBridge() {
+            @Override
+            public VdBuiltin.Window startAfterPairing(long safeWindowMs) {
+                starts.incrementAndGet();
+                return () -> { };
+            }
+        });
+        fresh();
+        Future<Boolean> a = submitOff(AdbPairingDeadline.NONE);
+        assertTrue(a.get(5, TimeUnit.SECONDS));
+        runOff(c::end);
+        Future<Boolean> b = submitOff(AdbPairingDeadline.NONE);
+        assertTrue(b.get(5, TimeUnit.SECONDS));
+        assertEquals(AdbPairingSession.Phase.PREPARING, c.session().phase);
+        AtomicReference<AdbPairingHelperBridge.Stage> st = new AtomicReference<>();
+        runOff(() -> {
+            try {
+                st.set(c.startHelperAfterPairing(a, 300));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertEquals("A 不替 B 起", 0, starts.get());
+        assertEquals(AdbPairingHelperBridge.Stage.IDLE, st.get());
+        runOff(() -> {
+            try {
+                st.set(c.startHelperAfterPairing(b, 300));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertEquals("B 自己的照常起", 1, starts.get());
+    }
+
+    /**
+     * Major 3（和引擎约定的拉取接口）：配对成功的凭据在成功后非 0、还算数；停止、再配一次（旧的作废）、开始解除都让它
+     * 不算数；不拿协调者的锁（引擎在 PrepareGate 锁里调，协调者锁被别的线程拿着也马上返回）。
+     */
+    @Test public void pairedTokenFollowsTheSuccess() throws Exception {
+        assertEquals(0, c.pairedToken());
+        assertTrue(submitOff(AdbPairingDeadline.NONE).get(5, TimeUnit.SECONDS));
+        long t1 = c.pairedToken();
+        assertNotEquals(0, t1);
+        assertTrue(c.pairedStillCurrent(t1));
+        runOff(c::end);
+        assertFalse("停止后不算数", c.pairedStillCurrent(t1));
+        assertTrue(submitOff(AdbPairingDeadline.NONE).get(5, TimeUnit.SECONDS));
+        long t2 = c.pairedToken();
+        assertNotEquals(t1, t2);
+        assertFalse(c.pairedStillCurrent(t1));
+        assertTrue(c.pairedStillCurrent(t2));
+        assertFalse(c.pairedStillCurrent(0));
+
+        // 协调者锁被拿着：照样马上返回
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            synchronized (c) {
+                held.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        holder.start();
+        assertTrue(held.await(5, TimeUnit.SECONDS));
+        long t = System.nanoTime();
+        assertTrue(c.pairedStillCurrent(t2));
+        assertNotEquals(0, c.pairedToken());
+        assertTrue("不等协调者的锁", (System.nanoTime() - t) / 1_000_000 < 300);
+        release.countDown();
+        holder.join(5_000);
+
+        AdbPairingCoordinator.Unpairing h = c.beginUnpairing();
+        assertFalse("开始解除就不算数", c.pairedStillCurrent(t2));
+        runOff(h::close);
+        assertFalse("解除结束后也不复活", c.pairedStillCurrent(t2));
+    }
+
+    /**
+     * Major 6：已经因为这一轮的失败进了「出问题」之后，排在后面的旧一轮快照（这一轮开始早于配对成功）不改这次的结果：
+     * 旧的准备中不把它翻回准备中，旧的就绪不当成配好了。修之前 PROBLEM 时所有阶段都直接通过。
+     */
+    @Test public void problemPhaseStillAttributesByRound() throws Exception {
+        AtomicReference<AdbPairingHelperBridge.Listener> listener = new AtomicReference<>();
+        AdbPairingCoordinator.setHelperBridge(new FakeBridge() {
+            @Override
+            public void setListener(Listener l) {
+                listener.set(l);
+            }
+        });
+        fresh();
+        long oldRound = SystemClock.elapsedRealtime();
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(5));
+        assertTrue(submitOff(AdbPairingDeadline.NONE).get(5, TimeUnit.SECONDS));
+        long pairedAt = SystemClock.elapsedRealtime();
+        listener.get().onHelperStage(AdbPairingHelperBridge.Stage.REVOKED, pairedAt);
+        idleAll();
+        assertEquals(AdbPairingSession.Phase.PROBLEM, c.session().phase);
+        assertEquals(AdbPairingFailure.REVOKED, c.session().failure);
+        listener.get().onHelperStage(AdbPairingHelperBridge.Stage.PREPARING, oldRound);
+        idleAll();
+        assertEquals("旧一轮的准备中不翻回去", AdbPairingSession.Phase.PROBLEM, c.session().phase);
+        listener.get().onHelperStage(AdbPairingHelperBridge.Stage.READY, oldRound);
+        idleAll();
+        assertEquals("旧一轮的就绪不算", AdbPairingSession.Phase.PROBLEM, c.session().phase);
+        assertEquals(AdbPairingFailure.REVOKED, c.session().failure);
+        // 这一轮（配对成功之后开始的）重来照常认
+        listener.get().onHelperStage(AdbPairingHelperBridge.Stage.PREPARING, pairedAt);
+        idleAll();
+        assertEquals(AdbPairingSession.Phase.PREPARING, c.session().phase);
+    }
+
     // —— F13 ——
 
     /** F13：已配对标记没落盘：不算配好（会话不进准备助手），按实际落盘的结果结算。 */

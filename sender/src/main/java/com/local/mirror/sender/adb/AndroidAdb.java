@@ -115,6 +115,58 @@ public final class AndroidAdb {
         return identities(context).commitPairing(key, () -> pairedMarker.write(context, sessionId));
     }
 
+    /**
+     * 同上，只在 {@code inTime} 为真时才算提交（今晚夜检 Major 1）：写标记前查一次；同步落盘的过程中跨过了截止或被撤掉
+     * （填码 / 二维码广播结束时 abandon 先撤截止时间、不等锁），写完再查一次，不算的话把标记改回写之前的、返回 false。
+     * 钥匙那边换上的新钥匙不动（设备多认一把无害，同标记没落盘的处理）。
+     */
+    public static boolean commitPairing(Context context, AdbIdentitySource.PairingKey key, int sessionId,
+            java.util.function.BooleanSupplier inTime) {
+        return identities(context).commitPairing(key, () -> {
+            if (!inTime.getAsBoolean()) {
+                AdbLog.i(TAG, "配对成功了，但写已配对标记前已过截止（或被撤掉）：不写");
+                return false;
+            }
+            PairedState before = PairedState.read(context);
+            if (!pairedMarker.write(context, sessionId)) return false;
+            if (inTime.getAsBoolean()) return true;
+            AdbLog.i(TAG, "写已配对标记的过程中过了截止（或被撤掉）：改回写之前的，这次不算配好");
+            before.restore(context);
+            return false;
+        });
+    }
+
+    /** 已配对标记和写它的会话号此刻的值（没落盘、跨过截止时改回去用）。 */
+    private static final class PairedState {
+        final boolean had;
+        final boolean was;
+        final boolean hadSession;
+        final int wasSession;
+
+        private PairedState(SharedPreferences p) {
+            had = p.contains(KEY_PAIRED);
+            was = p.getBoolean(KEY_PAIRED, false);
+            hadSession = p.contains(KEY_PAIRED_SESSION);
+            wasSession = p.getInt(KEY_PAIRED_SESSION, -1);
+        }
+
+        static PairedState read(Context context) {
+            return new PairedState(prefs(context));
+        }
+
+        /** 改回（同步写）；返回是否落盘。 */
+        boolean restore(Context context) {
+            SharedPreferences.Editor back = prefs(context).edit();
+            if (had) back.putBoolean(KEY_PAIRED, was);
+            else back.remove(KEY_PAIRED);
+            if (hadSession) back.putInt(KEY_PAIRED_SESSION, wasSession);
+            else back.remove(KEY_PAIRED_SESSION);
+            if (back.commit()) return true;
+            AdbLog.w(TAG, "已配对标记改回原值也没写进去（磁盘上仍是原值）");
+            return false;
+        }
+    }
+
     /** 写已配对标记（单测换掉，模拟落盘失败；集成复检 F13）。返回是否落盘。 */
     interface PairedMarker {
         boolean write(Context context, int sessionId);
@@ -171,18 +223,10 @@ public final class AndroidAdb {
      */
     public static boolean setPairedFor(Context context, int sessionId) {
         SharedPreferences p = prefs(context);
-        boolean had = p.contains(KEY_PAIRED);
-        boolean was = p.getBoolean(KEY_PAIRED, false);
-        boolean hadSession = p.contains(KEY_PAIRED_SESSION);
-        int wasSession = p.getInt(KEY_PAIRED_SESSION, -1);
+        PairedState before = new PairedState(p);
         if (p.edit().putBoolean(KEY_PAIRED, true).putInt(KEY_PAIRED_SESSION, sessionId).commit()) return true;
         AdbLog.w(TAG, "已配对标记没写进去，这次配对不算配好");
-        SharedPreferences.Editor back = p.edit();
-        if (had) back.putBoolean(KEY_PAIRED, was);
-        else back.remove(KEY_PAIRED);
-        if (hadSession) back.putInt(KEY_PAIRED_SESSION, wasSession);
-        else back.remove(KEY_PAIRED_SESSION);
-        if (!back.commit()) AdbLog.w(TAG, "已配对标记改回原值也没写进去（磁盘上仍是原值）");
+        before.restore(context);
         return false;
     }
 

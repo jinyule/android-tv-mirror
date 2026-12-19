@@ -72,6 +72,15 @@ public interface AdbPairingHelperBridge {
      */
     VdBuiltin.Window startAfterPairing(long safeWindowMs);
 
+    /**
+     * 同上，带上这次配对成功的凭据（{@link AdbPairingCoordinator#pairedToken}，今晚夜检 Major 3）：引擎排着的准备真正开始前
+     * 用 {@link AdbPairingCoordinator#pairedStillCurrent} 核对，那次成功不算数了（停止、换会话、解除）就不起。
+     * 默认不带凭据；正式接法（{@link #standard}）带给引擎的 {@code VdBuiltin.prepareWithin(context, until, token)}。
+     */
+    default VdBuiltin.Window startAfterPairing(long safeWindowMs, long pairedToken) {
+        return startAfterPairing(safeWindowMs);
+    }
+
     Stage stage();
 
     void setListener(Listener l);
@@ -101,6 +110,11 @@ public interface AdbPairingHelperBridge {
 
             @Override
             public VdBuiltin.Window startAfterPairing(long safeWindowMs) {
+                return startAfterPairing(safeWindowMs, 0);
+            }
+
+            @Override
+            public VdBuiltin.Window startAfterPairing(long safeWindowMs, long pairedToken) {
                 VdBuiltin.reportPaired(app);
                 if (safeWindowMs == FOREGROUND) {
                     VdBuiltin.get(app).prepare(VdBuiltinActions.Trigger.SETUP);
@@ -108,7 +122,9 @@ public interface AdbPairingHelperBridge {
                 }
                 // 后台（填码广播的窗口里）：交给引擎判断窗口够不够（ENG-A b6afc02，检视 M7）；窗口交回调用方，
                 // 广播结束时撤掉（集成复检 F5）
-                return VdBuiltin.prepareWithin(app, android.os.SystemClock.elapsedRealtime() + Math.max(0, safeWindowMs));
+                // 夜间复检 Major 3：带上这次成功的凭据，引擎起助手前核对（night-eng-a 的 prepareWithin 重载）
+                return VdBuiltin.prepareWithin(app, android.os.SystemClock.elapsedRealtime() + Math.max(0, safeWindowMs),
+                        pairedToken);
             }
 
             @Override

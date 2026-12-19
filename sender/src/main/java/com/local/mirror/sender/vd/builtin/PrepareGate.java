@@ -44,8 +44,16 @@ final class PrepareGate {
      * 返回不执行的原因（日志用）。
      */
     String startIfCurrent(long ticket, boolean forUnpair, Runnable start) {
+        return startIfCurrent(ticket, forUnpair, null, start);
+    }
+
+    /**
+     * 同上，另外核对这次准备绑定的那一次配对成功还算数（夜间复检 Major 3；origin 为 null 表示没绑定）。origin 在本锁里调，
+     * 必须不取别的锁（{@link PairedTokens#pairedStillCurrent}）。
+     */
+    String startIfCurrent(long ticket, boolean forUnpair, java.util.function.BooleanSupplier origin, Runnable start) {
         synchronized (this) {
-            String why = stale(ticket, forUnpair);
+            String why = stale(ticket, forUnpair, origin);
             if (why == null) start.run();
             return why;
         }
@@ -53,8 +61,13 @@ final class PrepareGate {
 
     /** 只看不做（预检之前先挡一下，省得解除中还去开无线调试）；真正起助手仍以 {@link #startIfCurrent} 为准。 */
     synchronized String stale(long ticket, boolean forUnpair) {
+        return stale(ticket, forUnpair, null);
+    }
+
+    synchronized String stale(long ticket, boolean forUnpair, java.util.function.BooleanSupplier origin) {
         if (ticket != gen) return "排队期间停过助手或解除过配对";
         if (unpairing > 0 && !forUnpair) return "正在解除配对";
+        if (origin != null && !origin.getAsBoolean()) return "这次配对成功已经不算数了（停止、换了会话或开始解除）";
         return null;
     }
 }
