@@ -82,6 +82,15 @@ public final class AndroidAdb {
         }
     }
 
+    /** 单测：换掉身份来源（JVM 上没有 AndroidKeyStore），返回原来的；传回原来的即恢复。 */
+    static AdbIdentitySource swapIdentitiesForTest(AdbIdentitySource s) {
+        synchronized (AndroidAdb.class) {
+            AdbIdentitySource old = source;
+            source = s;
+            return old;
+        }
+    }
+
     /**
      * 连接用的身份：只认存着的那把。没有（{@link AdbKeyUnreadableException#missing()}）或读不出都抛，
      * 不悄悄换钥匙、也不临时造一把（设备只认配对时那一把；检视 A8）。

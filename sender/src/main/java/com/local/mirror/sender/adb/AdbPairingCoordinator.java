@@ -800,6 +800,22 @@ public final class AdbPairingCoordinator {
         }
     }
 
+    /**
+     * 单测：丢掉进程里这一份。Robolectric 每个用例换一个 Application，单例却还拿着建它那个用例的，
+     * 后面的用例按自己的 Context 读 prefs 会读空。下次 {@link #get} 按当时的 Context 新建（要接进引擎再调 {@link #install}）。
+     */
+    static void resetForTest() {
+        synchronized (AdbPairingCoordinator.class) {
+            instance = null;
+        }
+        AdbPairingNotifier.resetForTest();
+    }
+
+    /** 建这份协调者时用的 Application（单测用：已配对标记、会话都存在它的 prefs 里）。 */
+    Context appContext() {
+        return app;
+    }
+
     /** 当前配对代次（单测用）。 */
     synchronized int pairGen() {
         return pairGen;

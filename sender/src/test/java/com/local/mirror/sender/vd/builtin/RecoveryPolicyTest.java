@@ -102,10 +102,6 @@ public class RecoveryPolicyTest {
         assertFalse(RecoveryPolicy.noWirelessDebugging(null, false, true));
         // 读取抛异常 = 不知道，不算没有
         assertFalse(RecoveryPolicy.noWirelessDebugging(null, true, false));
-        // 旧签名（过渡）：不知道设置页在不在，一律不算没有；不再按厂商判断
-        assertFalse(RecoveryPolicy.noWirelessDebugging(null, "vivo"));
-        assertFalse(RecoveryPolicy.noWirelessDebugging("0", "HUAWEI"));
-        assertFalse(RecoveryPolicy.noWirelessDebugging("0", "honor"));
         assertFalse(RecoveryPolicy.romBlocked("vivo", "V2229A", 34));
     }
 }

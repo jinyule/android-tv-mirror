@@ -115,15 +115,6 @@ public final class RecoveryPolicy {
         return !canResolveWdPage && !readFailed && adbWifiEnabled == null;
     }
 
-    /**
-     * 过渡：引擎改调 {@link #noWirelessDebugging(String, boolean, boolean)} 之前（ENG-A 在 VdBuiltinEngine.build 里加
-     * try/catch 并传入能不能解析到设置页）。不知道设置页在不在，按「在」算，所以总是 false（宁可让用户去打开，也不把单独投整个置灰）。
-     */
-    @Deprecated
-    public static boolean noWirelessDebugging(String adbWifiEnabled, String manufacturer) {
-        return noWirelessDebugging(adbWifiEnabled, false, true);
-    }
-
     /** POC 结论写死的「内置助手不可用」名单（§12.10.14 R1 兜底）。POC-2 出结论前为空。 */
     public static boolean romBlocked(String manufacturer, String model, int sdk) {
         return false;

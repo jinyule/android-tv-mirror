@@ -2,6 +2,7 @@ package com.local.mirror.sender.vd;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -458,6 +459,30 @@ public class VdHelperConnectorTest {
         connector().request(true, true);
         assertTrue(phaseIs(Phase.FAILED, 1_000));
         assertEquals(FailCause.KEY_BAD, round.cause());
+    }
+
+    /** 接缝（WP-P1-int 检视修复合并；检视 A8）：ENG-B 的 forConnect 缺钥匙时抛的那种异常，连接器按 KEY_BAD 结算、不重试。 */
+    @Test
+    public void missingKeyFromIdentitySourceIsKeyBad() throws Exception {
+        com.local.mirror.sender.adb.AdbIdentitySource empty = new com.local.mirror.sender.adb.AdbIdentitySource(
+                new com.local.mirror.sender.adb.AdbKeyStore() {
+                    @Override public byte[] read() { return null; }
+                    @Override public void write(byte[] pkcs8) { }
+                    @Override public void clear() { }
+                }, "jingtou@test");
+        AdbKeyUnreadableException missing = null;
+        try {
+            empty.forConnect();
+        } catch (AdbKeyUnreadableException e) {
+            missing = e;
+        }
+        assertNotNull(missing);
+        assertTrue(missing.missing());
+        connectScript.add(missing);
+        connector().request(true, true);
+        assertTrue(phaseIs(Phase.FAILED, 1_000));
+        assertEquals(FailCause.KEY_BAD, round.cause());
+        assertEquals(1, connects.get());
     }
 
     @Test

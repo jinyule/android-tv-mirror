@@ -23,6 +23,9 @@
     <!-- WP-V：判断是否装了 Shizuku（Android 11 包可见性） -->
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
+        <!-- WP-P1-int：引擎解析「无线调试」设置页判断这台手机有没有无线调试（流程检视 M1）；
+             系统设置有桌面图标时下面的 LAUNCHER 查询已经覆盖，这里写明，免得以后删查询时漏掉 -->
+        <package android:name="com.android.settings" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

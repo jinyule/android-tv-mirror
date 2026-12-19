@@ -190,16 +190,23 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
      * 流程检视 M1：读 adb_wifi_enabled 抛异常记为「不知道」（不算没有）；能解析到无线调试设置页也算有。在快照线程。
      */
     private boolean noWirelessDebugging() {
-        if (!AndroidAdb.supported()) return false;
+        return noWirelessDebugging(AndroidAdb.supported(),
+                () -> Settings.Global.getString(app.getContentResolver(), WIRELESS_KEY), this::canResolveWdPage);
+    }
+
+    /** 同上，读法可换（单测）：read 抛 RuntimeException 记为读取失败，交给 RecoveryPolicy 的三参数判定。 */
+    static boolean noWirelessDebugging(boolean supported, java.util.function.Supplier<String> read,
+            java.util.function.BooleanSupplier canResolveWdPage) {
+        if (!supported) return false;
         String wd = null;
         boolean readFailed = false;
         try {
-            wd = Settings.Global.getString(app.getContentResolver(), WIRELESS_KEY);
+            wd = read.get();
         } catch (RuntimeException e) {
             readFailed = true;
             AdbLog.w(TAG, "读无线调试开关出错：" + e);
         }
-        return RecoveryPolicy.noWirelessDebugging(wd, readFailed, canResolveWdPage());
+        return RecoveryPolicy.noWirelessDebugging(wd, readFailed, canResolveWdPage.getAsBoolean());
     }
 
     private volatile Boolean canResolveWdPage;
@@ -713,45 +720,27 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     @Override
     public void unpair(Done done) {
         work.post(() -> {
-            boolean partial = unpairSteps(new UnpairSteps() {
-                @Override
-                public void seal() {
-                    // ENG-B：同步封住配对会话和在途的配对结果（代次加一），之后晚到的成功结果不会把已配对标记写回来
-                    EngBHooks.onUnpaired(app);
+            boolean partial = unpairSteps(realUnpairSteps(app, () -> {
+                boolean part = false;
+                IVdService s = ensureHelper(UNPAIR_PREPARE_MS);
+                if (s == null) return true;
+                try {
+                    if (prefs.noExpiryByUs()) part |= noExpiryOff(s) != Result.OK;
+                    part |= !s.setSecureSettingsGrant(false);
+                    part |= !s.setIdleWhitelist(false);
+                } catch (Exception e) {
+                    AdbLog.w(TAG, "解除配对：经助手收回失败", e);
+                    part = true;
                 }
-
-                @Override
-                public boolean revoke() {
-                    boolean partial = false;
-                    IVdService s = ensureHelper(UNPAIR_PREPARE_MS);
-                    if (s == null) return true;
-                    try {
-                        if (prefs.noExpiryByUs()) partial |= noExpiryOff(s) != Result.OK;
-                        partial |= !s.setSecureSettingsGrant(false);
-                        partial |= !s.setIdleWhitelist(false);
-                    } catch (Exception e) {
-                        AdbLog.w(TAG, "解除配对：经助手收回失败", e);
-                        partial = true;
-                    }
-                    return partial;
+                return part;
+            }, connector::stop, () -> {
+                // 集成检视 A9：授权超时没恢复成原值时留着原值和待办，下次配对就绪后补做
+                prefs.clearAfterUnpair(comp.noExpiryPending());
+                connector.round().clearFailed();
+                synchronized (VdBuiltinEngine.this) {
+                    envCause = FailCause.NONE;
                 }
-
-                @Override
-                public void stop() {
-                    connector.stop();
-                }
-
-                @Override
-                public void forget() {
-                    AndroidAdb.forget(app);
-                    // 集成检视 A9：授权超时没恢复成原值时留着原值和待办，下次配对就绪后补做
-                    prefs.clearAfterUnpair(comp.noExpiryPending());
-                    connector.round().clearFailed();
-                    synchronized (VdBuiltinEngine.this) {
-                        envCause = FailCause.NONE;
-                    }
-                }
-            });
+            }));
             AdbLog.i(TAG, "解除配对：" + (partial ? "部分项目没收回" : "全部收回"));
             publish();
             reply(done, partial ? Result.PARTIAL : Result.OK);
@@ -768,6 +757,38 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         void stop();
 
         void forget();
+    }
+
+    /**
+     * 解除配对真正的几步（集成时接上）：封住 = ENG-B {@code AdbPairingCoordinator.onUnpaired}（同步：返回时会话已结束、
+     * 配对代次已加一，在途结果作废）；清钥匙 = {@link AndroidAdb#forget}（钥匙、已配对标记和写它的会话号一起清），再清引擎
+     * 自己的记录。收回、停助手由引擎给（单测换成假的，见 VdBuiltinUnpairSeamTest）。
+     */
+    static UnpairSteps realUnpairSteps(Context app, java.util.function.BooleanSupplier revoke, Runnable stop,
+            Runnable clearRecords) {
+        return new UnpairSteps() {
+            @Override
+            public void seal() {
+                // ENG-B：同步封住配对会话和在途的配对结果（代次加一），之后晚到的成功结果不会把已配对标记写回来
+                EngBHooks.onUnpaired(app);
+            }
+
+            @Override
+            public boolean revoke() {
+                return revoke.getAsBoolean();
+            }
+
+            @Override
+            public void stop() {
+                stop.run();
+            }
+
+            @Override
+            public void forget() {
+                AndroidAdb.forget(app);
+                clearRecords.run();
+            }
+        };
     }
 
     /** 按 A6 的顺序做；返回是否有没收回的项目。 */

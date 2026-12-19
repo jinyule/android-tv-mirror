@@ -73,6 +73,12 @@ public final class AdbPairingNotifier {
     private AdbPairingNotifier() {
     }
 
+    /** 单测：忘掉缓存的频道和最近一条（Robolectric 每个用例换一个 Application，频道要按新的重建）。 */
+    static void resetForTest() {
+        channelId = null;
+        current = null;
+    }
+
     /** 当前用的频道 id（没建过时按计划建好）。 */
     public static String channelId(Context context) {
         String id = channelId;

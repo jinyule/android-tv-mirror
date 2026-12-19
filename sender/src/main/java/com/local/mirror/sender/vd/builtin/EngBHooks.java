@@ -11,7 +11,8 @@ import java.util.function.Supplier;
 
 /**
  * 引擎调 ENG-B 的两处（WP-P1-eng-b 报告 §3）：助手就绪 / 停了时 {@code WirelessDebugSwitch.setHelperWriter}，
- * 解除配对时 {@code AdbPairingCoordinator.get(ctx).onUnpaired()}。合并前按名字反射，集成时改成直接调用。
+ * 解除配对时 {@code AdbPairingCoordinator.get(ctx).onUnpaired()}（同步，在引擎 work 线程上调；顺序见
+ * {@link VdBuiltinEngine#realUnpairSteps}）。都是直接调用。
  *
  * <p>经助手写设置只放行 {@code adb_wifi_enabled} 的 0 / 1（检视 M1：不开放任意命令），走 IVdService 写死的
  * {@code setWirelessDebugging}。
