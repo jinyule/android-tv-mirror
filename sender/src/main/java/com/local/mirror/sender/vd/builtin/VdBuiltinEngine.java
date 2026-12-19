@@ -303,10 +303,8 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     public void onChanged() {
         HelperRound r = connector.round();
         HelperRound.Phase ph = r.phase();
-        if (renewAfterRound && !r.preparing()) {
-            renewAfterRound = false;
-            postWork(this::maybeRenew);
-        }
+        // 复检 F12：和 maybeRenew 用同一个原子标志认领，结算落在两步之间也不漏
+        if (renewWait.settled(r.preparing())) postWork(this::maybeRenew);
         if (ph == HelperRound.Phase.FAILED) {
             FailCause c = r.cause();
             if (c == FailCause.REVOKED) prefs.setRevoked();
@@ -618,18 +616,16 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         publish();
     }
 
-    /** 正在准备助手时被推迟的续期判断（集成检视 a2）。 */
-    private volatile boolean renewAfterRound;
+    /** 正在准备助手时被推迟的续期判断（集成检视 a2，复检 F12）。 */
+    private final RenewWait renewWait = new RenewWait();
 
     /** 到点就连一下本机无线调试再断开（在 work 线程）。返回是否真的去连了。 */
     boolean maybeRenew() {
-        if (connector.round().preparing()) {
+        if (renewWait.deferIfPreparing(() -> connector.round().preparing())) {
             // 这一轮的连接会刷新最近连接时间；等它结算了再看还要不要续
-            renewAfterRound = true;
             AdbLog.i(TAG, "静默续期：正在准备助手，等这一轮结束再判断");
             return false;
         }
-        renewAfterRound = false;
         NoExpiry ne = prefs.noExpiry();
         boolean zero = ne == NoExpiry.ON_BY_MIRROR || ne == NoExpiry.ON_BY_SYSTEM;
         // 协调者裁定：实际值是 0 就不会过期，不用续。App 自己读得到就以它为准（C-IP6），读不到用上次经助手读到的
@@ -647,6 +643,11 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             t = connector.touchAdbd();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return false;
+        }
+        // 复检 F12：判断之后才开始了一轮准备（touchAdbd 因此没连）：同样登记等结算，不写 DEFERRED 了事
+        if (t == VdHelperConnector.Touch.SKIPPED && renewWait.deferIfPreparing(() -> connector.round().preparing())) {
+            AdbLog.i(TAG, "静默续期：刚开始准备助手，等这一轮结束再判断");
             return false;
         }
         if (t == VdHelperConnector.Touch.SKIPPED) {
