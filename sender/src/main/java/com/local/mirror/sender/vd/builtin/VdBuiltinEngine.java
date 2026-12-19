@@ -242,11 +242,23 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     }
 
     private Pairing pairing() {
-        if (!AndroidAdb.paired(app)) return Pairing.UNPAIRED;
-        if (prefs.keyBad()) return Pairing.KEY_BAD;
-        if (prefs.revoked()) return Pairing.REVOKED;
+        return pairingOf(AndroidAdb.paired(app), prefs.keyBad(), prefs.revoked(), pairedClearing);
+    }
+
+    /**
+     * clearing：刚收到配对成功、work 线程还没把「配对失效」「钥匙坏了」从磁盘清掉（ENG-B 建议，WP-P1-eng-b §12）：这段时间
+     * 不再按旧记录显示，界面不会闪一下「配对失效」。
+     */
+    static Pairing pairingOf(boolean paired, boolean keyBad, boolean revoked, boolean clearing) {
+        if (!paired) return Pairing.UNPAIRED;
+        if (clearing) return Pairing.PAIRED;
+        if (keyBad) return Pairing.KEY_BAD;
+        if (revoked) return Pairing.REVOKED;
         return Pairing.PAIRED;
     }
+
+    /** 收到配对成功、磁盘上的旧失败记录还没清完。 */
+    private volatile boolean pairedClearing;
 
     private static long wallOf(long elapsed) {
         if (elapsed < 0) return 0;
@@ -277,8 +289,15 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             paired = after.pairSession == VdBuiltinSnapshot.PairSession.PAIRED
                     && before.pairSession != VdBuiltinSnapshot.PairSession.PAIRED;
         }
-        // 集成检视 A7：清记录要同步写盘，不在回报方（可能是主线程）上做
-        if (paired) postWork(this::onPaired);
+        if (paired) {
+            // ENG-B 建议：内存里的旧失败先同步清掉再发布快照（界面不闪「配对失效」）；写盘仍在 work 线程（集成检视 A7）
+            pairedClearing = true;
+            connector.round().clearFailed();
+            synchronized (this) {
+                envCause = FailCause.NONE;
+            }
+            postWork(this::onPaired);
+        }
         publish();
     }
 
@@ -288,6 +307,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
      */
     private void onPaired() {
         prefs.clearPairingProblems();
+        pairedClearing = false;
         connector.round().clearFailed();
         synchronized (this) {
             envCause = FailCause.NONE;
