@@ -1514,6 +1514,8 @@ public class MainActivity extends Activity {
 
     /** WP-P1-UI-B：V54–V61 夹具（V59 = V24 的首页 + 结束原因换成「镜投助手停了」）。 */
     private void applyHelperFixture(VdHelperFixture sample, Intent intent) {
+        // V59 的首页背景按内置路径画（集成时加；不然底部提示是 Shizuku 的），其余沿用原来的首页状态
+        vdReason = sample.kind == VdHelperFixture.Case.V59 ? VdSetupFixtures.HELPER_LOST : null;
         applyVdFixture(sample.base(), intent);
         if (sample.kind == VdHelperFixture.Case.V59) {
             vdTestEnd = EndReason.vdLost(TestExtras.TV, SystemClock.elapsedRealtime(), true);

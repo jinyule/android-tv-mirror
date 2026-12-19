@@ -31,6 +31,9 @@ final class VdSetupFixtures {
     }
 
     /** 每个变体名（单测逐个渲染、截图脚本照这个表拍）。第一个是默认变体，用空串表示。 */
+    /** V24 的内部变体：给 V59 夹具当首页背景（不进 reasons 表，单独由 {@link VdHelperFixture} 用）。 */
+    static final String HELPER_LOST = "helper_lost";
+
     static String[] reasons(TestExtras.VdCase c) {
         switch (c) {
             case V38: return new String[] {"", "wifi", "repair", "dev", "failed"};
@@ -147,6 +150,11 @@ final class VdSetupFixtures {
                 return new Fixture(paired().revoked(!r.equals("key")).keyBad(r.equals("key")).build(), GOOD, Flow.REPAIR);
             case V53:
                 return new Fixture(paired().build(), sys(true, false, Wd.OFF), Flow.DEV);
+            case V24:
+                // V59（UI-B 夹具）的首页背景：经镜投助手投屏中途助手没了。不带这个变体时还是原来的 Shizuku 版 V24。
+                // 集成时加：否则首页底部提示按 Shizuku 画成「Shizuku 没在运行，要先重新激活」
+                if (!r.equals(HELPER_LOST)) return null;
+                return new Fixture(paired().helper(Helper.IDLE).build(), GOOD, null);
             case V10:
                 switch (r) {
                     case "repair": return new Fixture(paired().helper(Helper.READY).build(), GOOD, Flow.REPAIR);
