@@ -159,28 +159,11 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             envAt = envCauseAt;
             inCast = castLeases > 0;
         }
-        HelperRound r = connector.round();
-        HelperRound.Phase ph = r.phase();
-        long started = r.startedAt();
+        // 夜间复检 Major 6：阶段、开始时刻、原因在同一次加锁里读，不会拼出两轮的数据（A 的 FAILED 带 B 的时刻）
+        HelperRound.View v = connector.round().view();
         Pairing pairing = pairing();
-        switch (ph) {
-            case READY:
-                b.helper(Helper.READY, 0, false, false, FailCause.NONE).readySince(wallOf(r.readyAt()));
-                break;
-            case FAILED:
-                b.helper(Helper.FAILED, 0, false, false, r.cause());
-                break;
-            case IDLE:
-                if (env != FailCause.NONE) b.helper(Helper.FAILED, 0, false, false, env);
-                else b.helper(Helper.IDLE, 0, false, false, FailCause.NONE);
-                break;
-            default:
-                b.helper(Helper.PREPARING, Math.max(1, r.attempt()), r.confirming(), ph == HelperRound.Phase.RETRY_WAIT,
-                        r.cause());
-                break;
-        }
+        helperFields(b, v, env, envAt, VdBuiltinEngine::wallOf);
         return b.pairing(pairing)
-                .roundStartedAt(roundStartedAt(ph, started, env, envAt))
                 .maxAttempts(HelperRound.MAX_ATTEMPTS)
                 .noWd(noWirelessDebugging())
                 .romBlocked(romBlocked())
@@ -195,7 +178,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 .lastConnectAt(prefs.lastConnectAt())
                 .lastRenew(prefs.lastRenew(), prefs.lastRenewAt())
                 .boot(prefs.bootTrigger(), prefs.bootOutcome(), prefs.bootAt(), prefs.bootSkip())
-                .detail(r.toString() + (connector.deferred() ? " deferred" : ""))
+                .detail(v.detail + (connector.deferred() ? " deferred" : ""))
                 .build();
     }
 
@@ -265,6 +248,28 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     /** 收到配对成功、磁盘上的旧失败记录还没清完。 */
     private volatile boolean pairedClearing;
+
+    /** 按同一份视图填助手几项和这一轮的开始时刻（纯函数，单测）。 */
+    static void helperFields(VdBuiltinSnapshot.Builder b, HelperRound.View v, FailCause env, long envAt,
+            java.util.function.LongUnaryOperator wallOf) {
+        switch (v.phase) {
+            case READY:
+                b.helper(Helper.READY, 0, false, false, FailCause.NONE).readySince(wallOf.applyAsLong(v.readyAt));
+                break;
+            case FAILED:
+                b.helper(Helper.FAILED, 0, false, false, v.cause);
+                break;
+            case IDLE:
+                if (env != FailCause.NONE) b.helper(Helper.FAILED, 0, false, false, env);
+                else b.helper(Helper.IDLE, 0, false, false, FailCause.NONE);
+                break;
+            default:
+                b.helper(Helper.PREPARING, Math.max(1, v.attempt), v.confirming, v.phase == HelperRound.Phase.RETRY_WAIT,
+                        v.cause);
+                break;
+        }
+        b.roundStartedAt(roundStartedAt(v.phase, v.startedAt, env, envAt));
+    }
 
     /**
      * 快照里 helper / failCause 说的那一轮的开始时刻（今晚复检 M7）：空闲且预检失败时是那次预检的时刻
