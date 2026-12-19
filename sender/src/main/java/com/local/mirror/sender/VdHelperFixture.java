@@ -139,16 +139,16 @@ final class VdHelperFixture {
 
     /**
      * V60 配对通知示意（§12.10.5 N1–N9）。只给走查看，系统通知由系统画。
-     * 文字是 §12.10.12 的 {@code n_pair_*}：P1-ENG-B 的 {@code CopyPairNotif} 合入后改读那边的常量（报告里列出）。
+     * 文字直接引用 P1-ENG-B 的 {@link CopyPairNotif}（§12.10.12 {@code n_pair_*}，集成时改成引用，免得两份对不上）。
      */
     enum Notif {
-        QUIET("N1", "填配对码", "在「无线调试」里点「使用配对码配对设备」，再把 6 位数字填在这里", true, "静静放进通知栏：不响、不弹"),
-        FOUND("N2", "已找到配对码弹框", "把弹框里的 6 位数字填在这里，弹框不用关", true, "响、弹横幅；没人填就在 8、20、40 秒后再提醒"),
-        CODE("N4", "已找到配对码弹框", "配对码不对或已失效。重新点「使用配对码配对设备」，填新的 6 位数字", true, "响一次，输入框保留"),
-        WINDOW("N5", "已找到配对码弹框", "没找到配对码弹框。重新点「使用配对码配对设备」，弹框开着时再填", true, "响一次，输入框保留"),
-        WORKING("N6", "正在配对…", null, false, "不响"),
-        DONE("N8", "已准备好", "回到镜投就能单独投了", false, "不响，8 秒后自动撤掉"),
-        PROBLEM("N9", "配对好了，但还没准备好", "回到镜投看看怎么处理", false, "响一次");
+        QUIET("N1", CopyPairNotif.N_PAIR_QUIET_TITLE, CopyPairNotif.N_PAIR_QUIET_TEXT, true, "静静放进通知栏：不响、不弹"),
+        FOUND("N2", CopyPairNotif.N_PAIR_FOUND_TITLE, CopyPairNotif.N_PAIR_FOUND_TEXT, true, "响、弹横幅；没人填就在 8、20、40 秒后再提醒"),
+        CODE("N4", CopyPairNotif.N_PAIR_FOUND_TITLE, CopyPairNotif.N_PAIR_BAD_CODE, true, "响一次，输入框保留"),
+        WINDOW("N5", CopyPairNotif.N_PAIR_FOUND_TITLE, CopyPairNotif.N_PAIR_NO_WINDOW, true, "响一次，输入框保留"),
+        WORKING("N6", CopyPairNotif.N_PAIR_WORKING, null, false, "不响"),
+        DONE("N8", CopyPairNotif.N_PAIR_DONE_TITLE, CopyPairNotif.N_PAIR_DONE_TEXT, false, "不响，8 秒后自动撤掉"),
+        PROBLEM("N9", CopyPairNotif.N_PAIR_PROBLEM_TITLE, CopyPairNotif.N_PAIR_PROBLEM_TEXT, false, "响一次");
 
         final String id;
         final String title;
@@ -171,7 +171,7 @@ final class VdHelperFixture {
     static final String NOTIF_PAGE_TITLE = "配对通知（示意）";
     static final String NOTIF_APP = "镜投";
     static final String NOTIF_NOW = "现在";
-    static final String NOTIF_ACTION = "填配对码";
-    static final String NOTIF_CANCEL = "不配了";
-    static final String NOTIF_INPUT = "6 位数字";
+    static final String NOTIF_ACTION = CopyPairNotif.N_PAIR_ACTION;
+    static final String NOTIF_CANCEL = CopyPairNotif.N_PAIR_CANCEL;
+    static final String NOTIF_INPUT = CopyPairNotif.N_PAIR_INPUT;
 }

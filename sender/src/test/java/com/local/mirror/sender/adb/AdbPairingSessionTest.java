@@ -343,7 +343,7 @@ public class AdbPairingSessionTest {
         assertEquals("V45", snap(l).pageState());
         assertEquals("locked", snap(l).pageReason());
         assertEquals(PairSession.ERROR, snap(l).enginePhase()); // 和 P3 一样：V45
-        assertEquals(PairError.NO_WINDOW, snap(l).engineError());
+        assertEquals(PairError.SCREEN_LOCKED, snap(l).engineError()); // 集成时接上 ENG-A 的 SCREEN_LOCKED
         assertEquals(AdbPairingNotice.Kind.N5_LOCKED, AdbPairingNotice.of(l).kind);
         // 重新打开弹框、找到了：提示和记号都清掉
         AdbPairingSession again = l.found(at(30_000), 40003);

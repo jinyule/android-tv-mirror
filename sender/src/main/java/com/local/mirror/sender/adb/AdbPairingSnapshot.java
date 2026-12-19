@@ -123,9 +123,10 @@ public final class AdbPairingSnapshot {
             case WRONG_CODE:
                 return VdBuiltinSnapshot.PairError.BAD_CODE;
             case NO_WINDOW:
-            case SCREEN_LOCKED:
-                // 引擎的 PairError 没有单独的锁屏：归 NO_WINDOW（下一步一样）；页面要区分看 pageReason() == "locked"
                 return VdBuiltinSnapshot.PairError.NO_WINDOW;
+            case SCREEN_LOCKED:
+                // ENG-A 已在 PairError 里加了 SCREEN_LOCKED（集成时接上；pageReason() 仍是 "locked"）
+                return VdBuiltinSnapshot.PairError.SCREEN_LOCKED;
             case TIMEOUT:
                 return VdBuiltinSnapshot.PairError.TIMEOUT;
             case NO_WIFI:

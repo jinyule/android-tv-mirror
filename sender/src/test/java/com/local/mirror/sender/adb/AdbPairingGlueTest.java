@@ -5,7 +5,6 @@ import static org.junit.Assert.assertEquals;
 import android.content.pm.ServiceInfo;
 
 import com.local.mirror.sender.adb.AdbPairingHelperBridge.Stage;
-import com.local.mirror.sender.vd.VdHelperConnector;
 import com.local.mirror.sender.vd.builtin.VdBuiltin;
 import com.local.mirror.sender.vd.builtin.VdBuiltinSnapshot;
 
@@ -40,19 +39,6 @@ public class AdbPairingGlueTest {
         assertEquals(true, AdbPairingKeepAlive.SHORT_SELF_STOP_MS < 180_000L);
     }
 
-    @Test public void pocConnectorStates() {
-        assertEquals(Stage.READY, AdbPairingHelperBridge.map(VdHelperConnector.State.READY, null));
-        assertEquals(Stage.FAILED, AdbPairingHelperBridge.map(VdHelperConnector.State.FAILED, "状态：FAILED（连不上）"));
-        assertEquals(Stage.REVOKED, AdbPairingHelperBridge.map(VdHelperConnector.State.FAILED, "UNAUTHORIZED"));
-        for (VdHelperConnector.State s : new VdHelperConnector.State[] {VdHelperConnector.State.CONNECTING, VdHelperConnector.State.LAUNCHING,
-                VdHelperConnector.State.WAITING_HANDOFF, VdHelperConnector.State.VERIFYING, VdHelperConnector.State.RETRY_WAIT}) {
-            assertEquals(s.name(), Stage.PREPARING, AdbPairingHelperBridge.map(s, null));
-        }
-        assertEquals(Stage.IDLE, AdbPairingHelperBridge.map(VdHelperConnector.State.IDLE, null));
-        assertEquals(Stage.IDLE, AdbPairingHelperBridge.map(VdHelperConnector.State.STOPPED, null));
-        assertEquals(Stage.IDLE, AdbPairingHelperBridge.map(null, null));
-    }
-
     private static VdBuiltinSnapshot helper(VdBuiltinSnapshot.Helper h, VdBuiltinSnapshot.FailCause c) {
         return VdBuiltinSnapshot.initial().toBuilder().helper(h, 1, false, false, c).build();
     }
@@ -67,9 +53,6 @@ public class AdbPairingGlueTest {
                 helper(VdBuiltinSnapshot.Helper.FAILED, VdBuiltinSnapshot.FailCause.CONNECT_FAILED)));
         assertEquals(Stage.IDLE, AdbPairingHelperBridge.ofSnapshot(VdBuiltinSnapshot.initial()));
         assertEquals(Stage.IDLE, AdbPairingHelperBridge.ofSnapshot(null));
-        // 引擎有结果听引擎的；占位实现（IDLE）时听 POC 连接器的
-        assertEquals(Stage.READY, AdbPairingHelperBridge.combine(Stage.READY, Stage.FAILED));
-        assertEquals(Stage.PREPARING, AdbPairingHelperBridge.combine(Stage.IDLE, Stage.PREPARING));
         assertEquals(AdbPairingFailure.HELPER_STOPPED, AdbPairingHelperBridge.failureOf(Stage.FAILED_STOPPED));
         assertEquals(AdbPairingFailure.REVOKED, AdbPairingHelperBridge.failureOf(Stage.REVOKED));
         assertEquals(AdbPairingFailure.HELPER_FAILED, AdbPairingHelperBridge.failureOf(Stage.FAILED));

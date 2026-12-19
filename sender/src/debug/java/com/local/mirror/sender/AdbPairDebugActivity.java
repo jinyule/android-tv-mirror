@@ -20,7 +20,6 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -139,14 +138,6 @@ public final class AdbPairDebugActivity extends Activity
         pairPortEdit = edit("配对端口（可不填）", InputType.TYPE_CLASS_NUMBER);
         root.addView(pairPortEdit);
         root.addView(row(button("配对", v -> manualPair()), button("忘记配对", v -> forget())));
-        CheckBox autoHelperBox = new CheckBox(this);
-        autoHelperBox.setText("配对后自动启动助手");
-        autoHelperBox.setChecked(pairing.autoStartHelper());
-        autoHelperBox.setOnCheckedChangeListener((b, on) -> {
-            pairing.setAutoStartHelper(on);
-            AdbLog.i(TAG, "配对后自动启动助手：" + (on ? "开" : "关"));
-        });
-        root.addView(autoHelperBox);
         pairText = selectable();
         root.addView(pairText);
 

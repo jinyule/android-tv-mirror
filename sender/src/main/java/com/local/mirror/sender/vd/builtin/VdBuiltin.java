@@ -2,6 +2,8 @@ package com.local.mirror.sender.vd.builtin;
 
 import android.content.Context;
 
+import com.local.mirror.sender.adb.AdbPairingCoordinator;
+
 import java.util.concurrent.Callable;
 
 /**
@@ -90,18 +92,9 @@ public final class VdBuiltin {
         }
     }
 
-    /**
-     * 进程起来后调一次 ENG-B 的 {@code AdbPairingCoordinator.install(Context)}（幂等：注册 PairingSessions、恢复持久化的会话）。
-     * 两个包合并前那个方法在本分支上还不存在，所以先按名字反射调用；合并后换成直接调用。
-     */
+    /** 进程起来后调一次 ENG-B 的 {@link AdbPairingCoordinator#install}（幂等：注册 PairingSessions、恢复持久化的会话）。 */
     private static void installPairing(Context context) {
-        try {
-            Class.forName("com.local.mirror.sender.adb.AdbPairingCoordinator")
-                    .getMethod("install", Context.class)
-                    .invoke(null, context.getApplicationContext() != null ? context.getApplicationContext() : context);
-        } catch (ReflectiveOperationException | RuntimeException e) {
-            // 本分支上没有 install（ENG-B 未合并）：配对会话由调试页自己驱动
-        }
+        AdbPairingCoordinator.install(context.getApplicationContext() != null ? context.getApplicationContext() : context);
     }
 
     public static void setPairingSessions(PairingSessions s) {

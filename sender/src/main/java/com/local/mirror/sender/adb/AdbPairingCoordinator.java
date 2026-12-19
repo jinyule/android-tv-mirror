@@ -89,9 +89,7 @@ public final class AdbPairingCoordinator {
     private static final long DEADLINE_RECHECK_MS = 5_000L;
     /** Wi‑Fi 掉了以后等这么久还没回来才算断开（漫游、切频段时会短暂掉线）。 */
     static final long WIFI_LOST_GRACE_MS = 3_000L;
-    private static final String PREFS = "adb_pairing";
     private static final String SESSION_PREFS = "adb_pairing_session";
-    private static final String KEY_AUTO_HELPER = "auto_start_helper";
 
     @SuppressLint("StaticFieldLeak") // 只存 Application Context
     private static volatile AdbPairingCoordinator instance;
@@ -143,7 +141,7 @@ public final class AdbPairingCoordinator {
         });
         finder = new NsdAdbServiceFinder(app);
         AdbPairingHelperBridge b = bridgeOverride;
-        bridge = b != null ? b : AdbPairingHelperBridge.standard(app, this::autoStartHelper);
+        bridge = b != null ? b : AdbPairingHelperBridge.standard(app);
         restore();
         bridge.setListener(this::onHelperStage);
     }
@@ -202,18 +200,6 @@ public final class AdbPairingCoordinator {
 
     // —— 设置 ——
 
-    /**
-     * 「配对后自动启动助手」（POC 的 debug 开关，默认开）：过渡期配对成功后额外调一次 POC 连接器。
-     * ENG-A 的正式引擎接上后这一项去掉（见 {@link AdbPairingHelperBridge#standard}）。
-     */
-    public boolean autoStartHelper() {
-        return app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_HELPER, true);
-    }
-
-    public void setAutoStartHelper(boolean on) {
-        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_AUTO_HELPER, on).apply();
-    }
-
     // —— 状态 ——
 
     public void addListener(Listener l) {
@@ -257,7 +243,6 @@ public final class AdbPairingCoordinator {
         sb.append("\n通知：").append(shown == null ? "无" : shown.describe());
         sb.append("\n防冻结前台服务：").append(AdbPairingKeepAlive.mode(app))
                 .append(AdbPairingKeepAlive.running() ? "（开着）" : "（没开）");
-        sb.append("\n配对后自动启动助手：").append(autoStartHelper() ? "开" : "关");
         return sb.toString();
     }
 

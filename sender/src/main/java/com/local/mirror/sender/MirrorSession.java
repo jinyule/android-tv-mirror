@@ -4,6 +4,7 @@ import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
 import com.local.mirror.sender.vd.VdAppState.Location;
+import com.local.mirror.sender.vd.builtin.VdBuiltin;
 
 import java.io.IOException;
 import java.net.Socket;
@@ -328,7 +329,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     }
 
     void onVdLost() {
-        EndReason reason = EndReason.of(EndReason.Kind.VD_LOST, target, env.nowMs());
+        // 经镜投助手投的单独投：结果卡 V59「镜投助手停了」；否则还是 V24（WP-P1-UI-B / ENG-A 接口，集成时接上）
+        EndReason reason = EndReason.vdLost(target, env.nowMs(), VdBuiltin.castViaHelper());
         stop(reason, reason.byeCodeForVd());
     }
 

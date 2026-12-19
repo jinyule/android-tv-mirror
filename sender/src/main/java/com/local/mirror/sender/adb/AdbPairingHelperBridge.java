@@ -2,7 +2,6 @@ package com.local.mirror.sender.adb;
 
 import android.content.Context;
 
-import com.local.mirror.sender.vd.VdHelperConnector;
 import com.local.mirror.sender.vd.builtin.VdBuiltin;
 import com.local.mirror.sender.vd.builtin.VdBuiltinActions;
 import com.local.mirror.sender.vd.builtin.VdBuiltinSnapshot;
@@ -35,15 +34,10 @@ public interface AdbPairingHelperBridge {
 
     /** 镜投在前台（页面里手动填码等）：不受冻结限制。 */
     long FOREGROUND = Long.MAX_VALUE;
-    /**
-     * 后台被填码广播唤醒时，剩下的时间至少要这么多才去起助手（连接 + 交接 + 确认 2.5 秒，约 4～5 秒；协调者 12-19 决定 3）；
-     * 不够就只回报已配对，等用户回到镜投（第 4 步 onResume）时由引擎起。
-     */
-    long MIN_START_WINDOW_MS = 4_500L;
 
     /**
-     * 配对刚成功：回报引擎，并在 {@code safeWindowMs} 够用时开始准备镜投助手（ENG-A 的「只在安全窗口内启动」接口出来后，
-     * 由它判断；在那之前这里按 {@link #MIN_START_WINDOW_MS} 判断）。
+     * 配对刚成功：回报引擎，并开始准备镜投助手。后台（填码广播里）时窗口够不够由引擎的
+     * {@link VdBuiltin#prepareWithin} 判断（{@code AdbdGate.LAUNCH_WINDOW_MS}），不够就推迟到用户回到镜投。
      *
      * @param safeWindowMs 确定不会被冻结的剩余时间；在前台为 {@link #FOREGROUND}
      */
@@ -56,14 +50,12 @@ public interface AdbPairingHelperBridge {
     /**
      * 正式接法：配对成功 → {@link VdBuiltin#reportPaired}，前台时 {@code prepare(SETUP)}，后台（填码广播里）时
      * {@link VdBuiltin#prepareWithin}（引擎只在安全窗口里起，来不及就等回到镜投）；结果从 {@link VdBuiltinSnapshot#helper} 读。
-     * 过渡期（ENG-A 0ac60a5 的占位实现不真的起助手）：{@code pocStart} 为真时再调一次 POC 的 {@link VdHelperConnector#start}
-     * （幂等），快照里的助手还是 IDLE 时用连接器的状态。正式引擎接上后去掉这两处。
+     * （集成时删掉了过渡期额外调 POC {@code VdHelperConnector.start()} 和用连接器状态兜底的两处。）
      */
-    static AdbPairingHelperBridge standard(Context context, java.util.function.BooleanSupplier pocStart) {
+    static AdbPairingHelperBridge standard(Context context) {
         Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         return new AdbPairingHelperBridge() {
             private volatile Listener listener;
-            private final VdHelperConnector.Listener relay = (state, detail) -> fire();
             private final VdBuiltinActions.Listener snap = s -> fire();
 
             private void fire() {
@@ -80,31 +72,19 @@ public interface AdbPairingHelperBridge {
                     // 后台（填码广播的窗口里）：交给引擎判断窗口够不够（ENG-A b6afc02，检视 M7）
                     VdBuiltin.prepareWithin(app, android.os.SystemClock.elapsedRealtime() + Math.max(0, safeWindowMs));
                 }
-                if (!pocStart.getAsBoolean()) return;
-                if (safeWindowMs < MIN_START_WINDOW_MS) {
-                    AdbLog.i("镜投.配对", "剩下的安全时间只有 " + safeWindowMs + " ms，不在后台起助手，等回到镜投时再起");
-                    return;
-                }
-                VdHelperConnector.get(app).start();
             }
 
             @Override
             public Stage stage() {
-                VdHelperConnector c = VdHelperConnector.get(app);
-                return combine(ofSnapshot(VdBuiltin.get(app).snapshot()), map(c.state(), c.describe()));
+                return ofSnapshot(VdBuiltin.get(app).snapshot());
             }
 
             @Override
             public synchronized void setListener(Listener l) {
-                VdHelperConnector c = VdHelperConnector.get(app);
                 VdBuiltinActions a = VdBuiltin.get(app);
-                c.removeListener(relay);
                 a.removeListener(snap);
                 listener = l;
-                if (l != null) {
-                    c.addListener(relay);
-                    a.addListener(snap);
-                }
+                if (l != null) a.addListener(snap);
             }
         };
     }
@@ -122,32 +102,6 @@ public interface AdbPairingHelperBridge {
                 if (s.failCause == VdBuiltinSnapshot.FailCause.REVOKED) return Stage.REVOKED;
                 return Stage.FAILED;
             case IDLE:
-            default:
-                return Stage.IDLE;
-        }
-    }
-
-    /** 引擎快照有结果就听它的；还是 IDLE（占位实现）时用 POC 连接器的。 */
-    static Stage combine(Stage engine, Stage poc) {
-        return engine != Stage.IDLE ? engine : poc;
-    }
-
-    /** POC 连接器的状态 → 这里的几段（纯函数，单测）。POC 的失败说明里带 UNAUTHORIZED 的是配对失效。 */
-    static Stage map(VdHelperConnector.State s, String detail) {
-        if (s == null) return Stage.IDLE;
-        switch (s) {
-            case READY:
-                return Stage.READY;
-            case FAILED:
-                return detail != null && detail.contains("UNAUTHORIZED") ? Stage.REVOKED : Stage.FAILED;
-            case CONNECTING:
-            case LAUNCHING:
-            case WAITING_HANDOFF:
-            case VERIFYING:
-            case RETRY_WAIT:
-                return Stage.PREPARING;
-            case IDLE:
-            case STOPPED:
             default:
                 return Stage.IDLE;
         }

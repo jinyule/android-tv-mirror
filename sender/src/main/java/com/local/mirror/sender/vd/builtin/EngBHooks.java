@@ -3,16 +3,15 @@ package com.local.mirror.sender.vd.builtin;
 import android.content.Context;
 
 import com.local.mirror.sender.adb.AdbLog;
+import com.local.mirror.sender.adb.AdbPairingCoordinator;
+import com.local.mirror.sender.adb.WirelessDebugSwitch;
 import com.local.mirror.sender.vd.IVdService;
 
-import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.util.function.Supplier;
 
 /**
  * 引擎调 ENG-B 的两处（WP-P1-eng-b 报告 §3）：助手就绪 / 停了时 {@code WirelessDebugSwitch.setHelperWriter}，
- * 解除配对时 {@code AdbPairingCoordinator.get(ctx).onUnpaired()}。两个包合并前那两个类在本分支上不存在，先按名字反射；
- * 合并后换成直接调用（找不到时什么都不做）。
+ * 解除配对时 {@code AdbPairingCoordinator.get(ctx).onUnpaired()}。合并前按名字反射，集成时改成直接调用。
  *
  * <p>经助手写设置只放行 {@code adb_wifi_enabled} 的 0 / 1（检视 M1：不开放任意命令），走 IVdService 写死的
  * {@code setWirelessDebugging}。
@@ -33,53 +32,48 @@ final class EngBHooks {
         return null;
     }
 
-    /** service 为 null 时传 null（助手停了）。 */
+    /** on 为 false 时撤掉写入器（助手停了）。 */
     static void setHelperWriter(Supplier<IVdService> service, boolean on) {
-        try {
-            Class<?> sw = Class.forName("com.local.mirror.sender.adb.WirelessDebugSwitch");
-            Class<?> hw = Class.forName("com.local.mirror.sender.adb.WirelessDebugSwitch$HelperWriter");
-            Object writer = null;
-            if (on) {
-                writer = Proxy.newProxyInstance(hw.getClassLoader(), new Class<?>[] {hw}, (proxy, m, args) -> {
-                    switch (m.getName()) {
-                        case "ready": {
-                            IVdService s = service.get();
-                            return s != null && s.asBinder().pingBinder();
-                        }
-                        case "putGlobal": {
-                            Boolean v = allowedWrite((String) args[0], (String) args[1]);
-                            if (v == null) {
-                                AdbLog.w(TAG, "经助手写设置：不放行 " + args[0]);
-                                return false;
-                            }
-                            IVdService s = service.get();
-                            return s != null && s.setWirelessDebugging(v);
-                        }
-                        case "hashCode":
-                            return System.identityHashCode(proxy);
-                        case "equals":
-                            return proxy == args[0];
-                        case "toString":
-                            return "镜投助手写入器";
-                        default:
-                            return null;
-                    }
-                });
-            }
-            Method set = sw.getMethod("setHelperWriter", hw);
-            set.invoke(null, writer);
-        } catch (ReflectiveOperationException | RuntimeException e) {
-            // 本分支上没有 ENG-B 的类：不接
-        }
+        WirelessDebugSwitch.setHelperWriter(on ? writer(service) : null);
+    }
+
+    /** 经助手写设置的写入器（单测用）。 */
+    static WirelessDebugSwitch.HelperWriter writer(Supplier<IVdService> service) {
+        return new HelperWriterImpl(service);
     }
 
     static void onUnpaired(Context app) {
-        try {
-            Class<?> c = Class.forName("com.local.mirror.sender.adb.AdbPairingCoordinator");
-            Object coord = c.getMethod("get", Context.class).invoke(null, app);
-            c.getMethod("onUnpaired").invoke(coord);
-        } catch (ReflectiveOperationException | RuntimeException e) {
-            // 同上
+        AdbPairingCoordinator.get(app).onUnpaired();
+    }
+
+    /** 经助手写设置的那一半（ENG-B {@link WirelessDebugSwitch.HelperWriter}）：只走 IVdService 写死的 setWirelessDebugging。 */
+    private static final class HelperWriterImpl implements WirelessDebugSwitch.HelperWriter {
+        private final Supplier<IVdService> service;
+
+        HelperWriterImpl(Supplier<IVdService> service) {
+            this.service = service;
+        }
+
+        @Override
+        public boolean ready() {
+            IVdService s = service.get();
+            return s != null && s.asBinder().pingBinder();
+        }
+
+        @Override
+        public boolean putGlobal(String key, String value) throws Exception {
+            Boolean v = allowedWrite(key, value);
+            if (v == null) {
+                AdbLog.w(TAG, "经助手写设置：不放行 " + key);
+                return false;
+            }
+            IVdService s = service.get();
+            return s != null && s.setWirelessDebugging(v);
+        }
+
+        @Override
+        public String toString() {
+            return "镜投助手写入器";
         }
     }
 }
