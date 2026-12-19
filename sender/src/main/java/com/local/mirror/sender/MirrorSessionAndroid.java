@@ -44,6 +44,11 @@ final class MirrorSessionAndroid implements MirrorSession.Env {
     @Override
     public KeyValues helloBase() { return helloBase(context); }
 
+    @Override
+    public String qrToken(Target t) {
+        return ScanAdded.tokenFor(t, null, android.os.SystemClock.elapsedRealtime());
+    }
+
     static KeyValues helloBase(Context context) {
         return new KeyValues().put("proto", Protocol.VERSION).put("name", deviceName(context)).put("model", Build.MODEL)
                 .put("sdk", Build.VERSION.SDK_INT).put("id", DeviceHistory.deviceId(context));

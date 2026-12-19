@@ -40,6 +40,8 @@ android {
 
 dependencies {
     implementation project(':common')
+    // WP-SCAN：扫码添加电视的二维码解码（ZXing core，Apache-2.0，纯 Java；不依赖 Google Play 服务和 AndroidX）
+    implementation 'com.google.zxing:core:3.5.4'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.17'
     // 假电视 FakeQrTv（common 的 testFixtures；二维码配对手机连接对电视协议的接缝单测）

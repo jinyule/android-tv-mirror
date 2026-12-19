@@ -1,0 +1,156 @@
+package com.local.mirror.sender;
+
+import com.local.mirror.proto.DiscoveryQr;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 扫码添加的电视（WP-SCAN D-Phone）：扫到发现二维码（或从系统相机深链进来）以后，「相当于搜到了它」。
+ * <ul>
+ *   <li>进程内记住扫到的电视；首页列表里搜索没听到它时追加一行（同 tvId 或同地址已在列表里就不重复）。</li>
+ *   <li>同 tvId 的历史条目地址跟着码走（{@link DeviceHistory#onDiscovered}，规则同搜索应答）。</li>
+ *   <li>扫到后选中它（首页下次刷新时取走 {@link #takeSelection}），「开始投屏」可以直接点。</li>
+ *   <li>它的地址加进下一次搜索的单播目标（跨网段时广播听不到，单播还能确认在场）。</li>
+ *   <li>连上时 HELLO 带扫到的令牌（{@link #tokenFor}，{@link #TOKEN_KEEP_MS} 内有效），电视只记日志和提示。</li>
+ * </ul>
+ * 只在主线程用（{@link #tokenFor} 除外，它在会话线程读，所以整类同步）。
+ */
+final class ScanAdded {
+    private ScanAdded() {
+    }
+
+    /** 扫码后多久之内连上，HELLO 里带令牌（电视按令牌提示「刚被某某手机扫码添加」）。 */
+    static final long TOKEN_KEEP_MS = 10 * 60_000L;
+    /** 最多记几台（和历史上限同量级）。 */
+    static final int MAX = 8;
+
+    static final class Entry {
+        final Target target;
+        final String tvId;
+        final String token;
+        /** 扫到时的单调时钟毫秒。 */
+        final long atMs;
+
+        Entry(Target target, String tvId, String token, long atMs) {
+            this.target = target;
+            this.tvId = tvId;
+            this.token = token;
+            this.atMs = atMs;
+        }
+    }
+
+    private static final List<Entry> entries = new ArrayList<>();
+    private static TvList.Item pendingSelection;
+    private static String pendingName;
+
+    /**
+     * 码里有多个地址时选哪一个：和手机在同一网段的优先（按手机各个 IPv4 的前缀比较），都不在时用第一个。
+     *
+     * @param phoneNets 手机的 IPv4 地址和前缀长度，每项 {ip（大端 int）, prefix}
+     */
+    static String pickHost(List<String> hosts, List<int[]> phoneNets) {
+        if (hosts.isEmpty()) return null;
+        if (phoneNets != null) {
+            for (String h : hosts) {
+                int ip = ipv4(h);
+                for (int[] n : phoneNets) {
+                    int prefix = Math.max(0, Math.min(32, n[1]));
+                    int mask = prefix == 0 ? 0 : -1 << (32 - prefix);
+                    if ((ip & mask) == (n[0] & mask)) return h;
+                }
+            }
+        }
+        return hosts.get(0);
+    }
+
+    static int ipv4(String h) {
+        String[] p = h.split("\\.");
+        int ip = 0;
+        for (String s : p) ip = (ip << 8) | (Integer.parseInt(s) & 0xFF);
+        return ip;
+    }
+
+    /** 记住扫到的电视（同 tvId 或同地址的旧记录换掉）并排上选中；返回这台的列表项。 */
+    static synchronized TvList.Item add(DiscoveryQr.Info info, String host, long nowMs) {
+        Target t = Target.of(info.name, host, info.port);
+        for (int i = entries.size() - 1; i >= 0; i--) {
+            Entry e = entries.get(i);
+            if (info.tvId != null && info.tvId.equals(e.tvId) || e.target.sameAddress(t)) entries.remove(i);
+        }
+        entries.add(0, new Entry(t, info.tvId, info.token, nowMs));
+        while (entries.size() > MAX) entries.remove(entries.size() - 1);
+        TvList.Item item = new TvList.Item(t, info.tvId, false, true);
+        pendingSelection = item;
+        pendingName = t.name;
+        return item;
+    }
+
+    /**
+     * 把扫到、但列表里还没有的电视追加进去（已在列表里的，由搜索结果或历史负责显示）。
+     *
+     * @param lastSearchStartMs 最近一次开始搜索的单调时钟毫秒：扫到以后又搜完一轮而且没听到它，就标成不在场
+     * @param searching         正在搜（还没出结果前沿用「在场」，刚扫到回首页时不闪「正在找」）
+     */
+    static synchronized void addTo(List<TvList.Item> list, long lastSearchStartMs, boolean searching) {
+        for (Entry e : entries) {
+            if (find(list, e) != null) continue;
+            list.add(new TvList.Item(e.target, e.tvId, false, searching || e.atMs > lastSearchStartMs));
+        }
+    }
+
+    private static TvList.Item find(List<TvList.Item> list, Entry e) {
+        for (TvList.Item it : list) {
+            if (e.tvId != null && e.tvId.equals(it.tvId)) return it;
+            if (it.target.sameAddress(e.target)) return it;
+        }
+        return null;
+    }
+
+    /**
+     * 取走排着的选中（只取一次）。列表里同 tvId 的那一项优先（历史里有这台时用历史那一行，不出两行）。
+     */
+    static synchronized TvList.Item takeSelection(List<TvList.Item> list) {
+        TvList.Item p = pendingSelection;
+        pendingSelection = null;
+        if (p == null) return null;
+        for (TvList.Item it : list) {
+            if (p.tvId != null && p.tvId.equals(it.tvId)) return it;
+        }
+        for (TvList.Item it : list) {
+            if (it.target.sameAddress(p.target)) return it;
+        }
+        return p;
+    }
+
+    /** 刚扫到的电视名（首页轻提示用，只取一次）；没有时 null。 */
+    static synchronized String takeAddedName() {
+        String n = pendingName;
+        pendingName = null;
+        return n;
+    }
+
+    /** 下一次搜索要单播的地址。 */
+    static synchronized List<String> hosts() {
+        List<String> out = new ArrayList<>();
+        for (Entry e : entries) if (!out.contains(e.target.host)) out.add(e.target.host);
+        return out;
+    }
+
+    /** 连这台电视时 HELLO 里带的令牌：同 tvId 或同地址、扫到不超过 {@link #TOKEN_KEEP_MS}；没有时 null。 */
+    static synchronized String tokenFor(Target t, String tvId, long nowMs) {
+        if (t == null) return null;
+        for (Entry e : entries) {
+            boolean same = tvId != null && tvId.equals(e.tvId) || e.target.sameAddress(t);
+            if (same) return e.token != null && nowMs - e.atMs <= TOKEN_KEEP_MS ? e.token : null;
+        }
+        return null;
+    }
+
+    /** 单测用。 */
+    static synchronized void clear() {
+        entries.clear();
+        pendingSelection = null;
+        pendingName = null;
+    }
+}

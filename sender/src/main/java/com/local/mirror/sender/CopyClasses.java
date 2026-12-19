@@ -14,7 +14,9 @@ final class CopyClasses {
     private CopyClasses() {}
 
     /** 原有文案之外，P1 新加的文案类（UI-A / UI-B / ENG-B / ENG-A）。 */
-    static final String[] ADDED = {"CopyVdSetup", "CopyVdHelper", "CopyPairNotif", "CopyVdEngine"};
+    static final String[] ADDED = {"CopyVdSetup", "CopyVdHelper", "CopyPairNotif", "CopyVdEngine",
+            // WP-SCAN：扫码添加电视
+            "CopyScan"};
 
     /** 一条文案：所在的类、常量名、内容。 */
     static final class Entry {

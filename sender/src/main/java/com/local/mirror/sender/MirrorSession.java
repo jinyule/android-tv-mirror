@@ -1,5 +1,6 @@
 package com.local.mirror.sender;
 
+import com.local.mirror.proto.DiscoveryQr;
 import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
@@ -87,6 +88,9 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         void releaseProjection();
 
         default VdSource vd() { return null; }
+
+        /** WP-SCAN：连这台电视时 HELLO 里带的扫码令牌（可选，老电视忽略）；没扫过码时 null。 */
+        default String qrToken(Target t) { return null; }
     }
 
     /** 轻提示（A20 切换结果、A28 c 声音），seq 递增，界面看到新的 seq 才显示。 */
@@ -619,11 +623,13 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         }
     }
 
-    private KeyValues hello(String m, String f, RetryPolicy rp) {
+    private KeyValues hello(String m, String f, RetryPolicy rp, Target to) {
         long now = env.nowMs();
         long waited = rp.waitedMs(now);
         // 持久随机标识 id 在 helloBase 里：电视按它区分"同一台手机断线重连"和"换了一台手机"
         KeyValues kv = env.helloBase().put("mode", m).put("fit", f);
+        // WP-SCAN：扫码添加的电视带上扫到的令牌（电视只记日志和提示，不校验）
+        DiscoveryQr.putQrToken(kv, env.qrToken(to));
         // A6 / P1：本轮等待已过去多久、预算还剩多久（相对时长，电视换算成本地时钟；切换从开始切换算）
         return ProtocolFields.putWait(kv, waited, rp.budgetMs() - waited);
     }
@@ -661,7 +667,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             if (stopped || xSuperseded || xRetargeting) return;
             Log.i(TAG, "连接 " + t + (rp.firstConnection() ? "（首次连接" : "（断线重连") + "，已等 "
                     + rp.waitedMs(now) / 1000 + " 秒，第 " + (rp.attempts() + 1) + " 次）");
-            c = Connection.open(sock, t.host, t.port, hello(hm, hf, rp), hm, resolution, audio.available(), acts, this);
+            c = Connection.open(sock, t.host, t.port, hello(hm, hf, rp, t), hm, resolution, audio.available(), acts, this);
         } catch (Connection.RejectedException e) {
             if (Protocol.REASON_NEED_CONFIRM.equals(e.reason) && rp.sawConfirmationRequest()) {
                 sendConfirmationWithdrawal(t);
@@ -1029,7 +1035,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         try {
             Log.i(TAG, "切换：连接 " + s.to + "，已等 " + s.retry.waitedMs(env.nowMs()) / 1000 + " 秒，第 "
                     + (s.retry.attempts() + 1) + " 次");
-            c = Connection.open(sock, s.to.host, s.to.port, hello(hm, hf, s.retry), hm, resolution, audio.available(),
+            c = Connection.open(sock, s.to.host, s.to.port, hello(hm, hf, s.retry, s.to), hm, resolution, audio.available(),
                     acts, this);
         } catch (Connection.RejectedException e) {
             if (Protocol.REASON_NEED_CONFIRM.equals(e.reason)
