@@ -228,7 +228,15 @@ final class VdPages {
         if (test != null) return;
         pipLaunchedAt = android.os.SystemClock.elapsedRealtime();
         QrPairPipActivity.launch(activity);
-        main.postDelayed(this::wirelessDebugging, 500);
+        main.postDelayed(() -> {
+            if (activity.isFinishing() || activity.isDestroyed() || !QrPairSettingsActivity.waiting(engine().state())) return;
+            try {
+                activity.startActivity(new Intent(activity, QrPairSettingsActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (ActivityNotFoundException | SecurityException e) {
+                wirelessDebugging();
+            }
+        }, 500);
     }
 
     /** 设置页开着、第 1 / 2 步当前，或第 3 步当前还没开会话：MainActivity 每 10 秒发一轮发现（§2.1「提前找」）。 */
@@ -1646,8 +1654,15 @@ final class VdPages {
      */
     void wirelessDebugging() {
         // 设置已有任务时也要重新打开目标页，不能沿用任务栈上次停留的位置。
-        settings(Intent.FLAG_ACTIVITY_CLEAR_TASK, new Intent().setClassName("com.android.settings", WIRELESS_DEBUGGING),
-                new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).putExtra(FRAGMENT_ARGS_KEY, WIRELESS_KEY));
+        settings(Intent.FLAG_ACTIVITY_CLEAR_TASK, wirelessDebuggingIntents());
+    }
+
+    static Intent[] wirelessDebuggingIntents() {
+        return new Intent[]{
+                new Intent().setClassName("com.android.settings", WIRELESS_DEBUGGING),
+                new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                        .putExtra(FRAGMENT_ARGS_KEY, WIRELESS_KEY)
+        };
     }
 
     /**

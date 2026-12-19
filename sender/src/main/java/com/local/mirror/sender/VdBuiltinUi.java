@@ -191,7 +191,7 @@ final class VdBuiltinUi {
         final boolean qrForeign;
         /** 点了几次通知「扫完二维码后点这里」。 */
         final int qrKicks;
-        /** 刚配对成功（会话结果是「配好了」，之后看助手）：画中画小窗据此显示「配好了」并回到镜投（V67 done）。 */
+        /** 二维码刚配对成功：扫码设置任务和画中画小窗据此回到镜投。 */
         final boolean justPaired;
 
         State(Builder b) {
@@ -491,7 +491,8 @@ final class VdBuiltinUi {
                 .pair(pair).notif(notif)
                 .qrTv(qr && !snap.qrTvName.isEmpty() ? snap.qrTvName : null).qrDeadline(qr ? snap.qrDeadline : 0)
                 .qrLocked(qr && snap.qrLocked).qrForeign(qr && snap.qrForeign).qrKicks(qr ? snap.qrKicks : 0)
-                .justPaired(snap.pairSession == VdBuiltinSnapshot.PairSession.PAIRED)
+                .justPaired(snap.pairMode == VdBuiltinSnapshot.PairMode.QR
+                        && snap.pairSession == VdBuiltinSnapshot.PairSession.PAIRED)
                 // P3 找不到弹框之后，手动填码面板多出端口框（V47 变体 port）；锁屏那种要重新打开弹框，不问端口
                 .askPort(pair(snap.pairSession, snap.pairError) == Pair.ERR_WINDOW)
                 .autoOn(snap.canAutoEnableWireless())
