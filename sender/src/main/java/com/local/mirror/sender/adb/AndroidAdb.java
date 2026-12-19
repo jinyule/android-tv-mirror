@@ -1,0 +1,204 @@
+/*
+ * 改写自 Mika（https://github.com/wangzan101/Mika）app/src/main/java/com/wangzan101/mika/cap/phone/shell/adb/AndroidAdb.kt@c1d5ff108，Kotlin→Java。
+ * 删去/改动：配对名改成 jingtou@<型号>；加了已配对标记和连接端口缓存（Mika 放在 BuiltinShellManager 的 prefs 里）、service.adb.tls.port 读取（Mika 的 tlsPort）和一步连接的 connect()；其余（Keystore AES-256-GCM 包装、noBackupFilesDir/adb/adbkey.bin、导出密钥走 SSLSockets）不变。
+ *
+ * Mika
+ * Copyright 2026 wangzan101
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.local.mirror.sender.adb;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.net.ssl.SSLSockets;
+import android.os.Build;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+
+import java.io.File;
+import java.io.IOException;
+import java.security.GeneralSecurityException;
+import java.security.Key;
+import java.security.KeyStore;
+import java.util.function.Supplier;
+
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.net.ssl.SSLException;
+
+/** Android 上的 adb 身份与 TLS：钥匙用 Keystore 里的 AES 密钥包装后放在 App 私有目录；导出密钥走平台 TLS。 */
+public final class AndroidAdb {
+    private static final String TAG = "镜投.adb";
+    private static final String KEYSTORE = "AndroidKeyStore";
+    private static final String WRAP_ALIAS = "jingtou_adb_key_wrap";
+    private static final String PREFS = "adb_builtin";
+    private static final String KEY_PAIRED = "paired";
+    private static final String KEY_PORT = "port";
+    /** 安卓原版 adbd 把无线调试的连接端口写在这个系统属性里。 */
+    private static final String TLS_PORT_PROPERTY = "service.adb.tls.port";
+
+    private static volatile AdbIdentitySource source;
+
+    private AndroidAdb() {
+    }
+
+    /** 内置配对要 Android 12：导出密钥的公开接口（SSLSockets.exportKeyingMaterial）从 API 31 起才有。 */
+    public static boolean supported() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
+    }
+
+    /** 设备端导出时不带 context；TLS 1.3 里空 context 与不带 context 的结果相同（RFC 8446 §7.5）。 */
+    public static final AdbTls.Exporter EXPORTER = (socket, label, length) -> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) throw new SSLException("keying material export needs Android 12");
+        byte[] out = SSLSockets.exportKeyingMaterial(socket, label, new byte[0], length);
+        if (out == null) throw new SSLException("keying material export failed");
+        return out;
+    };
+
+    static String pairingName() {
+        return "jingtou@" + Build.MODEL;
+    }
+
+    /** 本进程唯一的一份身份来源：配对和连接都从这里拿，拿到的是同一把钥匙。 */
+    public static AdbIdentitySource identities(Context context) {
+        AdbIdentitySource s = source;
+        if (s != null) return s;
+        synchronized (AndroidAdb.class) {
+            if (source == null) source = new AdbIdentitySource(keyStore(context), pairingName());
+            return source;
+        }
+    }
+
+    /** 连接用的身份；存着的钥匙读不出时抛 AdbKeyUnreadableException（不悄悄换钥匙：设备只认配对时那一把）。 */
+    public static AdbIdentity identity(Context context) throws AdbKeyUnreadableException {
+        try {
+            return identities(context).forConnect();
+        } catch (IOException e) {
+            throw new AdbKeyUnreadableException("cannot store a new adb key", e);
+        }
+    }
+
+    /** 配对用的身份：存着的钥匙读不出时换一把新的。 */
+    public static AdbIdentity pairingIdentity(Context context) throws IOException {
+        return identities(context).forPairing();
+    }
+
+    public static AdbTls tls(AdbIdentity identity) {
+        return new AdbTls(identity, EXPORTER);
+    }
+
+    /** 删除钥匙、已配对标记和端口缓存（「忘记配对」用）；设备那边的授权记录要由用户在系统设置里撤销。 */
+    public static void forget(Context context) {
+        identities(context).forget();
+        prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PORT).apply();
+    }
+
+    public static boolean paired(Context context) {
+        return prefs(context).getBoolean(KEY_PAIRED, false);
+    }
+
+    public static void setPaired(Context context, boolean on) {
+        prefs(context).edit().putBoolean(KEY_PAIRED, on).apply();
+    }
+
+    public static AdbConnectPort.PortCache portCache(Context context) {
+        SharedPreferences p = prefs(context);
+        return new AdbConnectPort.PortCache() {
+            @Override
+            public Integer load() {
+                int v = p.getInt(KEY_PORT, 0);
+                return v > 0 ? v : null;
+            }
+
+            @Override
+            public void save(int port) {
+                p.edit().putInt(KEY_PORT, port).apply();
+            }
+        };
+    }
+
+    /** service.adb.tls.port；读不到（被拦或没开无线调试）返回 null。 */
+    @SuppressLint("PrivateApi") // android.os.SystemProperties 是隐藏类；读不到就靠缓存、mDNS 和手填端口
+    public static Integer tlsPortProperty() {
+        try {
+            Object v = Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, TLS_PORT_PROPERTY);
+            if (!(v instanceof String)) return null;
+            int port = Integer.parseInt(((String) v).trim());
+            return port > 0 && port <= 65535 ? port : null;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** 一步到位：按 AdbConnectPort 找端口并连上本机 adbd（阻塞，别在主线程）。 */
+    public static AdbConnection connect(Context context, AdbServiceFinder finder, Supplier<Integer> manualPort, int timeoutMs)
+            throws AdbConnectionException, AdbKeyUnreadableException, InterruptedException {
+        AdbTls tls = tls(identity(context));
+        AdbConnectPort port = new AdbConnectPort(AndroidAdb::tlsPortProperty, finder, portCache(context),
+                manualPort != null ? manualPort : () -> null);
+        return port.connect((host, p) -> {
+            AdbConnection c = AdbConnection.open(host, p, tls, timeoutMs);
+            AdbLog.i(TAG, "已连上本机 adbd，端口 " + p);
+            return c;
+        });
+    }
+
+    private static SharedPreferences prefs(Context context) {
+        return context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    /** 钥匙文件 + 包装它的 Keystore 密钥：清掉时两样一起删。 */
+    private static AdbKeyStore keyStore(Context context) {
+        AdbKeyStore.WrappedKeyFile file = new AdbKeyStore.WrappedKeyFile(
+                new File(context.getApplicationContext().getNoBackupFilesDir(), "adb/adbkey.bin"), AndroidAdb::wrappingKey);
+        return new AdbKeyStore() {
+            @Override
+            public byte[] read() throws AdbKeyUnreadableException {
+                return file.read();
+            }
+
+            @Override
+            public void write(byte[] pkcs8) throws IOException {
+                file.write(pkcs8);
+            }
+
+            @Override
+            public void clear() {
+                file.clear();
+                try {
+                    KeyStore ks = KeyStore.getInstance(KEYSTORE);
+                    ks.load(null);
+                    ks.deleteEntry(WRAP_ALIAS);
+                } catch (GeneralSecurityException | IOException e) {
+                    AdbLog.w(TAG, "删除 Keystore 包装密钥失败", e);
+                }
+            }
+        };
+    }
+
+    private static SecretKey wrappingKey() throws GeneralSecurityException, IOException {
+        KeyStore ks = KeyStore.getInstance(KEYSTORE);
+        ks.load(null);
+        Key k = ks.getKey(WRAP_ALIAS, null);
+        if (k instanceof SecretKey) return (SecretKey) k;
+        KeyGenerator gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
+        gen.init(new KeyGenParameterSpec.Builder(WRAP_ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build());
+        return gen.generateKey();
+    }
+}

@@ -1,0 +1,167 @@
+/*
+ * 改写自 Mika（https://github.com/wangzan101/Mika）app/src/main/java/com/wangzan101/mika/cap/phone/shell/adb/NsdAdbServiceFinder.kt@c1d5ff108，Kotlin→Java。
+ * 删去/改动：协程 Channel/Mutex 改成 BlockingQueue + 同步锁的阻塞实现；解析串行化（NsdPortResolver）并进同一个类；其余规则不变（只认本机网卡地址、查到第一个后再等 400 毫秒收齐）。
+ *
+ * Mika
+ * Copyright 2026 wangzan101
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.local.mirror.sender.adb;
+
+import android.content.Context;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
+import android.os.Build;
+import android.os.SystemClock;
+
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * 用系统 mDNS（NsdManager）找本机 adbd 公布的端口。只认地址属于本机网卡的结果，
+ * 同一局域网里别的手机也会公布同名服务。拿到端口后由调用方连 127.0.0.1。
+ * 查到第一个后再多等 {@link #SETTLE_MS} 收齐同时公布的几条（旧的失效记录和新的可能一起回来），逐个解析（旧版系统一次只解析一个）。
+ */
+public final class NsdAdbServiceFinder implements AdbServiceFinder {
+    private static final String TAG = "镜投.adb发现";
+    private static final long SETTLE_MS = 400;
+    private static final long RESOLVE_MS = 1_500;
+    private static final NsdServiceInfo STOP = new NsdServiceInfo();
+
+    private final NsdManager nsd;
+    /** 停止发现不会停止解析；同一时间只解析一条。 */
+    private final Object resolveLock = new Object();
+
+    public NsdAdbServiceFinder(Context context) {
+        nsd = context.getApplicationContext().getSystemService(NsdManager.class);
+    }
+
+    @Override
+    public List<Integer> findPorts(String serviceType, long timeoutMs) throws InterruptedException {
+        LinkedBlockingQueue<NsdServiceInfo> services = new LinkedBlockingQueue<>();
+        NsdManager.DiscoveryListener listener = new NsdManager.DiscoveryListener() {
+            @Override
+            public void onServiceFound(NsdServiceInfo info) {
+                services.add(info);
+            }
+
+            @Override
+            public void onServiceLost(NsdServiceInfo info) {
+            }
+
+            @Override
+            public void onDiscoveryStarted(String type) {
+            }
+
+            @Override
+            public void onDiscoveryStopped(String type) {
+            }
+
+            @Override
+            public void onStartDiscoveryFailed(String type, int errorCode) {
+                AdbLog.w(TAG, "mDNS 发现启动失败 " + type + " 错误 " + errorCode);
+                services.add(STOP);
+            }
+
+            @Override
+            public void onStopDiscoveryFailed(String type, int errorCode) {
+            }
+        };
+        nsd.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener);
+        LinkedHashSet<Integer> ports = new LinkedHashSet<>();
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        long settleUntil = Long.MAX_VALUE;
+        try {
+            while (true) {
+                long now = SystemClock.elapsedRealtime();
+                long until = Math.min(deadline, settleUntil);
+                if (now >= until) break;
+                NsdServiceInfo info = services.poll(until - now, TimeUnit.MILLISECONDS);
+                if (info == null || info == STOP) break;
+                Integer port = resolve(info);
+                if (port != null) {
+                    ports.add(port);
+                    if (settleUntil == Long.MAX_VALUE) settleUntil = SystemClock.elapsedRealtime() + SETTLE_MS;
+                }
+            }
+        } finally {
+            try {
+                nsd.stopServiceDiscovery(listener);
+            } catch (RuntimeException ignored) {
+                // 发现没起来时停不了，忽略
+            }
+        }
+        return new ArrayList<>(ports);
+    }
+
+    /** 解析一条服务，是本机的就给出端口；解析失败或不是本机为 null。 */
+    @SuppressWarnings("deprecation") // resolveService/getHost 在 API 34 起有新接口；minSdk 29 仍用旧的
+    private Integer resolve(NsdServiceInfo info) throws InterruptedException {
+        synchronized (resolveLock) {
+            CountDownLatch done = new CountDownLatch(1);
+            AtomicReference<Integer> result = new AtomicReference<>();
+            NsdManager.ResolveListener listener = new NsdManager.ResolveListener() {
+                @Override
+                public void onResolveFailed(NsdServiceInfo i, int errorCode) {
+                    done.countDown();
+                }
+
+                @Override
+                public void onServiceResolved(NsdServiceInfo i) {
+                    if (isLocal(i.getHost())) result.set(i.getPort());
+                    done.countDown();
+                }
+            };
+            try {
+                nsd.resolveService(info, listener);
+            } catch (RuntimeException e) {
+                AdbLog.w(TAG, "解析 mDNS 服务失败", e);
+                return null;
+            }
+            if (!done.await(RESOLVE_MS, TimeUnit.MILLISECONDS) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                try {
+                    nsd.stopServiceResolution(listener);
+                } catch (RuntimeException ignored) {
+                }
+            }
+            return result.get();
+        }
+    }
+
+    static boolean isLocal(InetAddress host) {
+        if (host == null) return false;
+        if (host.isLoopbackAddress()) return true;
+        try {
+            Enumeration<NetworkInterface> nics = NetworkInterface.getNetworkInterfaces();
+            if (nics == null) return false;
+            for (NetworkInterface nic : Collections.list(nics)) {
+                for (InetAddress a : Collections.list(nic.getInetAddresses())) {
+                    if (a.equals(host)) return true;
+                }
+            }
+        } catch (Exception ignored) {
+            // 读不到网卡当作不是本机
+        }
+        return false;
+    }
+}

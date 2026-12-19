@@ -1,0 +1,183 @@
+/*
+ * 改写自 Mika（https://github.com/wangzan101/Mika）core/src/main/kotlin/com/wangzan101/mika/core/device/adb/AdbPairing.kt@c1d5ff108，Kotlin→Java。
+ * 删去/改动：AdbServiceTypes、AdbServiceFinder 挪到 AdbServiceFinder.java；AdbPeerInfo 改为嵌套类 PeerInfo；其余不变。
+ *
+ * Mika
+ * Copyright 2026 wangzan101
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.local.mirror.sender.adb;
+
+import java.io.DataInputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+
+import javax.crypto.AEADBadTagException;
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLSocket;
+
+/**
+ * 无线调试的配对码配对（客户端）。流程：
+ * TLS 1.3 → 导出 64 字节密钥（"adb-label\0"）→ 口令 = 配对码 + 导出密钥 → 交换 SPAKE2 消息 →
+ * 用协商出的 AES-GCM 互换 8192 字节的 PeerInfo（我们发 adb 公钥，设备回 GUID）。
+ * 每个包前有 6 字节头：版本(1)、类型(0=SPAKE2，1=PEER_INFO)、负载长度（大端 uint32）。
+ */
+public final class AdbPairing {
+    static final String EXPORT_LABEL = "adb-label\u0000";
+    static final int EXPORT_LENGTH = 64;
+    static final int PEER_INFO_SIZE = 8192;
+    static final int MAX_PAYLOAD = PEER_INFO_SIZE * 2;
+    static final byte VERSION = 1;
+    static final byte TYPE_SPAKE2 = 0;
+    static final byte TYPE_PEER_INFO = 1;
+    static final byte PEER_RSA_PUB_KEY = 0;
+    static final byte PEER_DEVICE_GUID = 1;
+
+    /** 配对成功时设备回报的身份（通常是 type=1 的设备 GUID）。 */
+    public static final class PeerInfo {
+        public final int type;
+        public final String data;
+
+        PeerInfo(int type, String data) {
+            this.type = type;
+            this.data = data;
+        }
+    }
+
+    private final AdbTls tls;
+
+    public AdbPairing(AdbTls tls) {
+        this.tls = tls;
+    }
+
+    public PeerInfo pair(String host, int port, String code) throws AdbPairingException {
+        return pair(host, port, code, 15_000);
+    }
+
+    /** 与本机设备配对；校验结果同时就是实际连接地址，不再解析原 host。 */
+    public PeerInfo pair(String host, int port, String code, int timeoutMs) throws AdbPairingException {
+        InetSocketAddress target = AdbHosts.ownSocketAddress(host, port);
+        if (target == null) {
+            throw new AdbPairingException(AdbPairingException.Reason.NOT_LOCAL,
+                    "refusing to pair with " + host + ": adb is only reachable on this device");
+        }
+        SSLSocket socket;
+        try {
+            socket = tls.connect(target, timeoutMs);
+        } catch (SSLException e) {
+            throw new AdbPairingException(AdbPairingException.Reason.TLS_FAILED, "TLS handshake failed", e);
+        } catch (IOException e) {
+            throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, "cannot connect to " + host + ":" + port, e);
+        }
+        try (SSLSocket s = socket) {
+            return exchange(s, code);
+        } catch (AdbPairingException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new AdbPairingException(AdbPairingException.Reason.PROTOCOL, "pairing I/O failed: " + e, e);
+        }
+    }
+
+    private PeerInfo exchange(SSLSocket socket, String code) throws IOException {
+        byte[] exported = tls.exportKeyingMaterial(socket, EXPORT_LABEL, EXPORT_LENGTH);
+        byte[] codeBytes = code.getBytes(StandardCharsets.UTF_8);
+        byte[] password = new byte[codeBytes.length + exported.length];
+        System.arraycopy(codeBytes, 0, password, 0, codeBytes.length);
+        System.arraycopy(exported, 0, password, codeBytes.length, exported.length);
+        PairingAuth auth = PairingAuth.client(password);
+        DataInputStream input = new DataInputStream(socket.getInputStream());
+        OutputStream output = socket.getOutputStream();
+
+        writePacket(output, TYPE_SPAKE2, auth.message());
+        byte[] theirMsg = readPacket(input, TYPE_SPAKE2);
+        if (theirMsg == null) throw protocol("connection closed before key exchange");
+        try {
+            auth.initCipher(theirMsg);
+        } catch (IllegalArgumentException e) {
+            throw protocol("bad key exchange message: " + e.getMessage());
+        }
+
+        byte[] info = new byte[PEER_INFO_SIZE];
+        info[0] = PEER_RSA_PUB_KEY;
+        byte[] key = tls.identity().adbPublicKey().getBytes(StandardCharsets.UTF_8);
+        if (key.length >= PEER_INFO_SIZE - 1) throw new IllegalStateException("adb key too long");
+        System.arraycopy(key, 0, info, 1, key.length);
+        try {
+            writePacket(output, TYPE_PEER_INFO, auth.encrypt(info));
+        } catch (GeneralSecurityException e) {
+            throw protocol("cannot encrypt peer info: " + e);
+        }
+
+        // 配对码不对时，设备解不开我们的 PeerInfo，直接断开
+        byte[] sealed;
+        try {
+            sealed = readPacket(input, TYPE_PEER_INFO);
+        } catch (AdbPairingException e) {
+            throw e;
+        } catch (IOException e) {
+            sealed = null;
+        }
+        if (sealed == null) {
+            throw new AdbPairingException(AdbPairingException.Reason.WRONG_CODE, "device closed the connection (wrong pairing code?)");
+        }
+        byte[] plain;
+        try {
+            plain = auth.decrypt(sealed);
+        } catch (AEADBadTagException e) {
+            throw new AdbPairingException(AdbPairingException.Reason.WRONG_CODE, "cannot decrypt device info (wrong pairing code?)", e);
+        } catch (GeneralSecurityException e) {
+            throw protocol("cannot decrypt device info: " + e);
+        }
+        if (plain.length != PEER_INFO_SIZE) throw protocol("peer info has " + plain.length + " bytes");
+        int end = 1;
+        while (end < plain.length && plain[end] != 0) end++;
+        return new PeerInfo(plain[0] & 0xff, new String(plain, 1, end - 1, StandardCharsets.UTF_8));
+    }
+
+    private static AdbPairingException protocol(String msg) {
+        return new AdbPairingException(AdbPairingException.Reason.PROTOCOL, msg);
+    }
+
+    static void writePacket(OutputStream out, byte type, byte[] payload) throws IOException {
+        ByteBuffer bb = ByteBuffer.allocate(6 + payload.length);
+        bb.put(VERSION).put(type).putInt(payload.length).put(payload);
+        out.write(bb.array());
+        out.flush();
+    }
+
+    /** 读一个包并核对类型；对方在包头之前断开返回 null。 */
+    static byte[] readPacket(DataInputStream input, byte expectedType) throws IOException {
+        byte[] header = new byte[6];
+        try {
+            input.readFully(header);
+        } catch (EOFException e) {
+            return null;
+        }
+        ByteBuffer bb = ByteBuffer.wrap(header);
+        byte version = bb.get();
+        byte type = bb.get();
+        int len = bb.getInt();
+        if (version != VERSION) throw protocol("unsupported pairing version " + version);
+        if (type != expectedType) throw protocol("unexpected packet type " + type);
+        if (len <= 0 || len > MAX_PAYLOAD) throw protocol("bad payload size " + len);
+        byte[] out = new byte[len];
+        input.readFully(out);
+        return out;
+    }
+}
