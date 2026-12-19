@@ -13,11 +13,13 @@
 | 3 | Noto Sans CJK SC | SIL OFL 1.1 | `receiver/src/main/res/drawable-*/banner.png` | 是（电视端，只有栅格图，没有字体文件） | 字形轮廓转成图形后栅格化 |
 | 4 | Gradle Wrapper | Apache-2.0 | `gradlew`、`gradlew.bat`、`gradle/wrapper/gradle-wrapper.jar` | 否（只用于构建） | 原样 |
 | 5 | Mika | Apache-2.0 | `sender/src/main/java/com/local/mirror/sender/adb/` 下除 `AdbLog.java` 外的 25 个文件、`vd/` 下 6 个 `VdHelper*` 文件、`sender/src/test/java/com/local/mirror/sender/adb/` 下 4 个测试和 `sender/src/test/resources/adb/spake2-vectors.txt` | 是（手机端；测试文件不打进 APK） | Kotlin 改写成 Java，有修改 |
+| 6 | QR Code generator（Nayuki） | MIT | `receiver/src/main/java/io/nayuki/qrcodegen/` 下 4 个文件 | 是（电视端） | 原样照搬，没有修改 |
 
 许可证全文：
 
 - Apache License 2.0：[licenses/Apache-2.0.txt](licenses/Apache-2.0.txt)
 - Shizuku-API 的 MIT 许可证：[sender/third_party/Shizuku-API-LICENSE.txt](sender/third_party/Shizuku-API-LICENSE.txt)
+- QR Code generator 的 MIT 许可证：[receiver/third_party/QR-Code-generator-LICENSE.txt](receiver/third_party/QR-Code-generator-LICENSE.txt)
 - SIL Open Font License 1.1：见第 3 项的链接
 
 ---
@@ -116,13 +118,26 @@
 
 表里 `adb/`、`vd/` 指 `sender/src/main/java/com/local/mirror/sender/` 下的目录（测试在 `sender/src/test/java/...`）。另外：不使用「Mika」作为镜投的产品名或功能名（Apache-2.0 §6）。
 
+## 6. QR Code generator（Nayuki）
+
+- 来源：https://github.com/nayuki/QR-Code-generator （标签 [v1.8.0](https://github.com/nayuki/QR-Code-generator/tree/v1.8.0)，提交 `720f62bddb7226106071d4728c292cb1df519ceb`）
+- 版权声明：`Copyright (c) Project Nayuki. (MIT License)`
+- 许可证：MIT。上游没有单独的 LICENSE 文件，许可证写在每个源文件头里；全文照抄在 [receiver/third_party/QR-Code-generator-LICENSE.txt](receiver/third_party/QR-Code-generator-LICENSE.txt)，该文件开头列出了照搬的文件，和下表一致。
+- 用途：电视端把手机发来的无线调试配对内容编码成二维码显示（二维码配对）。只有电视端用，手机端不打包。
+- 方式：**原样照搬，没有修改**（包名、代码、文件头的版权和许可证注释都保留）。只取了下面 4 个文件；没有收录 `QrSegmentAdvanced.java`、`package-info.java` 和示例程序。
+
+| 本仓库文件（`receiver/src/main/java/io/nayuki/qrcodegen/`） | 上游文件（`java/src/main/java/io/nayuki/qrcodegen/`） | 方式 |
+|---|---|---|
+| `QrCode.java` | `QrCode.java` | 原样 |
+| `QrSegment.java` | `QrSegment.java` | 原样 |
+| `BitBuffer.java` | `BitBuffer.java` | 原样 |
+| `DataTooLongException.java` | `DataTooLongException.java` | 原样 |
+
 ---
 
 ## 依赖库
 
-- **打进 APK 的运行时依赖**：手机端（`sender`）和电视端（`receiver`）都只依赖本仓库的 `:common` 模块，没有任何第三方运行时库（没有 AndroidX，也没有 Kotlin 标准库）。Android Gradle Plugin 9 默认开启内置 Kotlin，会自动给模块加上 `kotlin-stdlib` 和 `org.jetbrains:annotations`；本仓库全是 Java，所以两个模块的 `build.gradle` 都设了 `enableKotlin = false` 把它关掉。debug 版 APK 里还有一些 `android.*` 类，那是构建工具按 Android SDK 生成的接口桩，不是第三方代码。
-- **只在测试时使用、不分发**：JUnit 4.13.2（Eclipse Public License 1.0）、Robolectric 4.17（MIT，只用于手机端单元测试）以及它们的传递依赖。
-- **打进 APK 的运行时依赖**：手机端（`sender`）和电视端（`receiver`）在 `build.gradle` 里只声明了本仓库的 `:common` 模块，没有 AndroidX。构建工具另外自动加入了第 5、6 项，它们会打进 APK。debug 版 APK 里还有一些 `android.*` 类，那是构建工具按 Android SDK 生成的接口桩，不是第三方代码。
+- **打进 APK 的运行时依赖**：手机端（`sender`）和电视端（`receiver`）都只依赖本仓库的 `:common` 模块，没有任何第三方运行时库（没有 AndroidX，也没有 Kotlin 标准库）；电视端的二维码编码器是以源码形式收录的第 6 项，不是依赖库。Android Gradle Plugin 9 默认开启内置 Kotlin，会自动给模块加上 `kotlin-stdlib` 和 `org.jetbrains:annotations`；本仓库全是 Java，所以两个模块的 `build.gradle` 都设了 `enableKotlin = false` 把它关掉。debug 版 APK 里还有一些 `android.*` 类，那是构建工具按 Android SDK 生成的接口桩，不是第三方代码。
 - **只在测试时使用、不分发**：JUnit 4.13.2（Eclipse Public License 1.0）、Robolectric 4.17（MIT，只用于手机端单元测试）、Conscrypt 2.6.2（`org.conscrypt:conscrypt-openjdk-uber`，Apache-2.0，只在手机端 JVM 单测里提供 TLS 1.3 和导出密钥）以及它们的传递依赖。
 - **只在构建时使用、不分发**：Android Gradle Plugin 9.5.0（Apache-2.0）、Gradle 9.8.2（Apache-2.0）、Android SDK（只编译时引用 `android.jar`，不打进 APK）。
 - `tools/testsender`、`tools/testreceiver` 是开发机上用的测试工具，同样只依赖 `:common`。`tools/testsender/gen-streams.sh` 会调用本机装好的 ffmpeg 生成测试码流，仓库里不包含 ffmpeg，也不包含它生成的码流。
