@@ -365,7 +365,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private static VdCompensation.Helper helper(IVdService s) {
         if (s == null) return null;
         return new VdCompensation.Helper() {
-            @Override public boolean setSecureSettingsGrant(boolean grant) throws Exception { return s.setSecureSettingsGrant(grant); }
+            @Override public int grantSecureSettings(boolean grant) throws Exception { return s.grantSecureSettings(grant); }
             @Override public boolean setIdleWhitelist(boolean add) throws Exception { return s.setIdleWhitelist(add); }
             @Override public String getConnectionTimeout() throws Exception { return s.getConnectionTimeout(); }
             @Override public boolean putConnectionTimeout(String v) throws Exception { return s.putConnectionTimeout(v); }
@@ -523,10 +523,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     @Override
     public void setAutoPrepare(boolean on, Done done) {
         work.post(() -> {
-            prefs.setAutoPrepare(on);
-            if (on) prefs.setGrantRefused(false);
+            // 复检 F11：开关的目标值和待办一次落盘，在取助手之前；助手不在或只做成一部分时留着，下次就绪补做
+            comp.beginAuto(on);
             IVdService s = ensureHelper(PREPARE_WAIT_MS);
-            // 集成检视 A9：先记待办（目标值），助手不在或只做成一部分时留着，下次就绪补做
             Result r = comp.setAuto(helper(s), on);
             if (r == Result.REFUSED) refused();
             AdbLog.i(TAG, "重启后自动准备 → " + (on ? "开" : "关") + "：" + r);
@@ -720,13 +719,16 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     @Override
     public void unpair(Done done) {
         work.post(() -> {
+            // 复检 F11：先把镜投写的授权超时 0 转成「恢复原值」待办，再取助手；拿不到助手时原值和待办留着，下次就绪恢复
+            comp.beginUnpair();
             boolean partial = unpairSteps(realUnpairSteps(app, () -> {
                 boolean part = false;
                 IVdService s = ensureHelper(UNPAIR_PREPARE_MS);
                 if (s == null) return true;
                 try {
-                    if (prefs.noExpiryByUs()) part |= noExpiryOff(s) != Result.OK;
-                    part |= !s.setSecureSettingsGrant(false);
+                    // 待办已在 beginUnpair 里转成 OFF：按实际值恢复（已经不是 0 就不覆盖别人改的值）
+                    part |= !comp.resumeNoExpiry(helper(s));
+                    part |= s.grantSecureSettings(false) != VdCompensation.GRANT_OK;
                     part |= !s.setIdleWhitelist(false);
                 } catch (Exception e) {
                     AdbLog.w(TAG, "解除配对：经助手收回失败", e);
@@ -1014,6 +1016,13 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         @Override
         public Boolean autoPending() {
             return p.contains("auto_pending") ? p.getBoolean("auto_pending", false) : null;
+        }
+
+        @Override
+        public void beginAuto(boolean on) {
+            SharedPreferences.Editor e = p.edit().putBoolean("auto_prepare", on).putBoolean("auto_pending", on);
+            if (on) e.remove("grant_refused");
+            commit(e);
         }
 
         @Override

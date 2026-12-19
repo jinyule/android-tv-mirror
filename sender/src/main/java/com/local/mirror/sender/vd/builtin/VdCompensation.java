@@ -1,5 +1,6 @@
 package com.local.mirror.sender.vd.builtin;
 
+import com.local.mirror.sender.vd.ShellOps;
 import com.local.mirror.sender.vd.builtin.VdBuiltinActions.Result;
 
 /**
@@ -20,6 +21,12 @@ final class VdCompensation {
 
         void setAutoPending(Boolean target);
 
+        /**
+         * 复检 F11：用户拨「重启后自动准备」时，开关的目标值和待办在同一次落盘里写（开时顺带清掉「系统拒绝」），在取助手之前做：
+         * 之后不论在哪一步被杀，重启都能读到「要做成什么」并在就绪时补做。
+         */
+        void beginAuto(boolean on);
+
         /** 「不让配对过期」待办：{@link #ON}、{@link #OFF}，没有为 null。 */
         String noExpiryPending();
 
@@ -37,7 +44,8 @@ final class VdCompensation {
 
     /** 经助手做的几件事（正式是 IVdService）。 */
     interface Helper {
-        boolean setSecureSettingsGrant(boolean grant) throws Exception;
+        /** 给 / 收回 WRITE_SECURE_SETTINGS，返回 {@link #GRANT_OK} 等（复检 F11：超时、失败和被系统拒绝分开）。 */
+        int grantSecureSettings(boolean grant) throws Exception;
 
         boolean setIdleWhitelist(boolean add) throws Exception;
 
@@ -49,6 +57,13 @@ final class VdCompensation {
     static final String ON = "ON";
     static final String OFF = "OFF";
 
+    // 授予结果（就是助手经 IVdService.grantSecureSettings 传回的 ShellOps.GRANT_*）
+    static final int GRANT_OK = ShellOps.GRANT_OK;
+    /** 系统明确拒绝（有的 ROM 不让给这项权限）。 */
+    static final int GRANT_REFUSED = ShellOps.GRANT_REFUSED;
+    static final int GRANT_FAILED = ShellOps.GRANT_FAILED;
+    static final int GRANT_TIMED_OUT = ShellOps.GRANT_TIMED_OUT;
+
     private final Store store;
 
     VdCompensation(Store store) {
@@ -57,23 +72,35 @@ final class VdCompensation {
 
     // ---- 重启后自动准备 ----
 
-    /** 先记待办；助手不在时留着待办，返回 NOT_READY。授予被系统拒绝返回 REFUSED（清待办，调用方关开关）。 */
+    /** 用户拨开关：目标值和待办一起落盘（复检 F11），之后再取助手、调 {@link #setAuto}。 */
+    void beginAuto(boolean on) {
+        store.beginAuto(on);
+    }
+
+    /**
+     * 按目标做两项；待办由调用方先记（{@link #beginAuto}），这里再记一次（就绪补做的路径）。助手不在时留着待办，返回 NOT_READY。
+     * 开：授予被系统明确拒绝返回 REFUSED（清待办，调用方关开关），白名单不动；授予超时或失败留着待办、白名单也不动，返回
+     * FAILED（复检 F11：不能把超时当成拒绝，也不能在没授予时留下已生效的白名单）。关：两项都撤，都成才清待办。
+     */
     Result setAuto(Helper h, boolean on) {
         store.setAutoPending(on);
         if (h == null) return Result.NOT_READY;
-        boolean grantOk;
+        int grant;
         boolean idleOk;
         try {
-            grantOk = h.setSecureSettingsGrant(on);
+            grant = h.grantSecureSettings(on);
+            if (on && grant != GRANT_OK) {
+                if (grant == GRANT_REFUSED) {
+                    store.setAutoPending(null);
+                    return Result.REFUSED;
+                }
+                return Result.FAILED;
+            }
             idleOk = h.setIdleWhitelist(on);
         } catch (Exception e) {
             return Result.FAILED;
         }
-        if (on && !grantOk) {
-            store.setAutoPending(null);
-            return Result.REFUSED;
-        }
-        if (grantOk && idleOk) {
+        if (grant == GRANT_OK && idleOk) {
             store.setAutoPending(null);
             return Result.OK;
         }
@@ -123,25 +150,38 @@ final class VdCompensation {
         Result auto = null;
         Boolean target = store.autoPending();
         if (target != null) auto = setAuto(h, target);
-        String step = store.noExpiryPending();
-        if (step != null) {
-            try {
-                String actual = h.getConnectionTimeout();
-                boolean zero = RecoveryPolicy.isZero(actual);
-                if (ON.equals(step)) {
-                    if (zero || h.putConnectionTimeout("0")) store.setNoExpiryPending(null);
-                } else if (!zero) {
-                    // 已经不是 0：恢复其实做成了（或别人改了），不再动
-                    store.setNoExpiryByUs(false);
-                    store.setNoExpiryPending(null);
-                } else {
-                    noExpiryOff(h);
-                }
-            } catch (Exception ignored) {
-                // 留着待办，下次就绪再试
-            }
-        }
+        resumeNoExpiry(h);
         return auto;
+    }
+
+    /** 按实际状态补做「不让配对过期」的待办；返回待办是否已经清掉（解除配对用来判断收回成没成）。 */
+    boolean resumeNoExpiry(Helper h) {
+        String step = store.noExpiryPending();
+        if (step == null) return true;
+        try {
+            String actual = h.getConnectionTimeout();
+            boolean zero = RecoveryPolicy.isZero(actual);
+            if (ON.equals(step)) {
+                if (zero || h.putConnectionTimeout("0")) store.setNoExpiryPending(null);
+            } else if (!zero) {
+                // 已经不是 0：恢复其实做成了（或别人改了），不再动
+                store.setNoExpiryByUs(false);
+                store.setNoExpiryPending(null);
+            } else {
+                noExpiryOff(h);
+            }
+        } catch (Exception ignored) {
+            // 留着待办，下次就绪再试
+        }
+        return store.noExpiryPending() == null;
+    }
+
+    /**
+     * 复检 F11：解除配对开始时（取助手之前）把属于镜投的授权超时状态转成「恢复原值」待办：是镜投写的 0（不论写完没有），
+     * 待办改成 OFF，原值留着。这样拿不到助手、收回中途失败或被杀，下次配对就绪后都会恢复原值，而不是丢掉原值或补写 0。
+     */
+    void beginUnpair() {
+        if (store.noExpiryByUs() || ON.equals(store.noExpiryPending())) store.setNoExpiryPending(OFF);
     }
 
     /** 有没有还没确认完的待办（解除配对时决定要不要保留这几项记录）。 */

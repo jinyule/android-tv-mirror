@@ -93,6 +93,11 @@ interface IVdService {
     /** 收这次会话（同 endSession），会话号不是当前的就不动（旧会话迟到的收尾清不掉下一次投屏）。 */
     void closeSession(int session) = 26;
 
+    /**
+     * 复检 F11：给（true）/ 收回（false）WRITE_SECURE_SETTINGS，返回 ShellOps.GRANT_*：0 成功、1 被系统拒绝、2 失败、3 超时。
+     */
+    int grantSecureSettings(boolean grant) = 27;
+
     /** Shizuku 约定的销毁事务（16777115 = FIRST_CALL_TRANSACTION + 16777114）：收尾后退出进程。 */
     void destroy() = 16777114;
 }

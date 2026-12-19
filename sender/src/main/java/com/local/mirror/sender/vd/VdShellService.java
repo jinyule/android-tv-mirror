@@ -29,7 +29,7 @@ import java.util.List;
 public final class VdShellService extends IVdService.Stub {
     private static final String TAG = "镜投.虚拟屏服务";
     /** 接口版本：IVdService 有不兼容改动时加一。 */
-    public static final int VERSION = 6;
+    public static final int VERSION = 7;
 
     private final Object lock = new Object();
     private final int appUid;
@@ -695,6 +695,21 @@ public final class VdShellService extends IVdService.Stub {
         } catch (IOException | InterruptedException | RuntimeException e) {
             Log.w(TAG, "pm grant/revoke 出错", e);
             return false;
+        }
+    }
+
+    @Override
+    public int grantSecureSettings(boolean grant) {
+        try {
+            int r = ops().grantSecureSettings(grant);
+            Log.i(TAG, (grant ? "授予" : "收回") + " WRITE_SECURE_SETTINGS：" + r);
+            return r;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return ShellOps.GRANT_FAILED;
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "pm grant/revoke 出错", e);
+            return ShellOps.GRANT_FAILED;
         }
     }
 
