@@ -5,16 +5,19 @@ import android.net.ConnectivityManager;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 
 import com.local.mirror.proto.Discovery;
 import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
 
+import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -32,6 +35,11 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 final class DeviceDiscovery {
     private static final String TAG = "镜投.发现";
     static final long SECOND_ROUND_MS = 500;
+
+    @FunctionalInterface
+    interface SocketBinder {
+        void bind(Network network, DatagramSocket socket) throws IOException;
+    }
 
     static final class Found {
         /** 显示名（已去「镜投-」前缀，A33；取不到时用地址）。 */
@@ -69,16 +77,35 @@ final class DeviceDiscovery {
      *                     不能拖住广播和收包窗口），窗口内解析出来就补发，应答按「解析结果 → 原主机名」记回历史里的 host
      */
     static List<Found> discover(Context ctx, int timeoutMs, List<String> unicastHosts) {
+        try (DatagramSocket socket = new DatagramSocket()) {
+            return discover(ctx, timeoutMs, unicastHosts, socket, Network::bindSocket);
+        } catch (SocketException | RuntimeException e) {
+            Log.w(TAG, "发现失败", e);
+            return new ArrayList<>();
+        }
+    }
+
+    static List<Found> discover(Context ctx, int timeoutMs, List<String> unicastHosts,
+                                DatagramSocket ds, SocketBinder binder) {
         Map<String, Found> result = new LinkedHashMap<>();
         long start = System.currentTimeMillis();
         long deadline = start + timeoutMs;
         // 解析出来的地址 → 历史里写的主机名
         Map<String, String> hostNames = new ConcurrentHashMap<>();
         Queue<InetAddress> resolved = new ConcurrentLinkedQueue<>();
-        try (DatagramSocket ds = new DatagramSocket()) {
+        try {
             ds.setBroadcast(true);
             byte[] req = Discovery.buildRequest();
-            List<InetAddress> targets = broadcastTargets(ctx);
+            ConnectivityManager cm = ctx.getSystemService(ConnectivityManager.class);
+            Network wifi = findWifi(cm);
+            if (wifi != null) {
+                try {
+                    binder.bind(wifi, ds);
+                } catch (IOException | RuntimeException e) {
+                    Log.w(TAG, "发现套接字无法绑定 Wi-Fi，使用默认路由", e);
+                }
+            }
+            List<InetAddress> targets = broadcastTargets(cm, wifi);
             List<String> names = new ArrayList<>();
             for (String h : unicastHosts) {
                 if (AddressParser.isIpv4Literal(h)) {
@@ -169,13 +196,35 @@ final class DeviceDiscovery {
         }
     }
 
-    /** 255.255.255.255 加上当前网络的子网广播地址。 */
-    private static List<InetAddress> broadcastTargets(Context ctx) {
+    @SuppressWarnings("deprecation") // 每轮发现只取一次网络快照，无需持续监听。
+    private static Network findWifi(ConnectivityManager cm) {
+        if (cm == null) return null;
+        try {
+            Network active = cm.getActiveNetwork();
+            if (isWifi(cm, active)) return active;
+            for (Network network : cm.getAllNetworks()) {
+                if (isWifi(cm, network)) return network;
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "查询 Wi-Fi 网络失败，使用默认路由", e);
+        }
+        return null;
+    }
+
+    private static boolean isWifi(ConnectivityManager cm, Network network) {
+        NetworkCapabilities caps = network == null ? null : cm.getNetworkCapabilities(network);
+        // VPN 也可能报告底层的 Wi-Fi 传输类型。
+        return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+    }
+
+    /** 255.255.255.255 加上 Wi-Fi 的子网广播地址，没有 Wi-Fi 时用默认网络。 */
+    private static List<InetAddress> broadcastTargets(ConnectivityManager cm, Network wifi) {
         List<InetAddress> out = new ArrayList<>();
         try {
             out.add(InetAddress.getByName("255.255.255.255"));
-            ConnectivityManager cm = ctx.getSystemService(ConnectivityManager.class);
-            Network n = cm.getActiveNetwork();
+            if (cm == null) return out;
+            Network n = wifi != null ? wifi : cm.getActiveNetwork();
             LinkProperties lp = n == null ? null : cm.getLinkProperties(n);
             if (lp != null) {
                 for (LinkAddress la : lp.getLinkAddresses()) {
