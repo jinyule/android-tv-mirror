@@ -4,10 +4,12 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextPaint;
@@ -56,7 +58,8 @@ final class TvViews {
         t.setIncludeFontPadding(false);
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
-        if (letterSpacingEm != 0f) t.setLetterSpacing(letterSpacingEm);
+        // API 19 没有字距：4.4 上按字体默认字距显示（略紧一点）
+        if (letterSpacingEm != 0f && Build.VERSION.SDK_INT >= 21) t.setLetterSpacing(letterSpacingEm);
         lineHeight(t, LINE_HEIGHT);
         return t;
     }
@@ -80,7 +83,8 @@ final class TvViews {
 
     /** 时钟、计时、统计值：等宽数字（§2.2 tnum）。 */
     static void tabular(TextView t) {
-        t.setFontFeatureSettings("tnum");
+        // API 19 没有 OpenType 特性开关；4.4 的 Roboto / Droid Sans 数字本来就是等宽的，不设也不会跳动
+        if (Build.VERSION.SDK_INT >= 21) t.setFontFeatureSettings("tnum");
     }
 
     /** 圆角实色底 + 可选描边。 */
@@ -115,11 +119,17 @@ final class TvViews {
         v.setBackground(d);
     }
 
-    /** 矢量图标（API 21 原生 VectorDrawable），按 px 定尺寸并染色；tint 为 0 时保留原色。 */
+    /**
+     * 矢量图标，按 px 定尺寸并染色；tint 为 0 时保留原色。
+     * API 21+ 是原生 VectorDrawable；4.4 上是构建时由矢量生成的 PNG（没有 setTint，用同样的 SRC_IN 颜色滤镜染色）。
+     */
     @SuppressWarnings("deprecation")
     static Drawable icon(Context c, int resId, int sizePx, int tint) {
         Drawable d = c.getResources().getDrawable(resId).mutate();
-        if (tint != 0) d.setTint(tint);
+        if (tint != 0) {
+            if (Build.VERSION.SDK_INT >= 21) d.setTint(tint);
+            else d.setColorFilter(tint, PorterDuff.Mode.SRC_IN);
+        }
         d.setBounds(0, 0, sizePx, sizePx);
         return d;
     }
