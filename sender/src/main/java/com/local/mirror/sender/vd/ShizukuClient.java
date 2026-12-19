@@ -9,6 +9,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -69,8 +70,12 @@ public final class ShizukuClient {
     private boolean granted;
     private boolean denyForever;
     private volatile boolean lastPermissionDenied;
+    /** 启动成功判定（B7 改进方案 C）：进程级，用户在 Shizuku 里时镜投界面不在前台，binder 事件也要记下。 */
+    private final ShizukuStartWatch watch = new ShizukuStartWatch();
 
     public boolean lastPermissionDenied() { return lastPermissionDenied; }
+
+    public ShizukuStartWatch watch() { return watch; }
 
     private final IBinder.DeathRecipient death = () -> {
         Log.w(TAG, "Shizuku 服务端退出");
@@ -158,8 +163,11 @@ public final class ShizukuClient {
 
     /** 由 {@link ShizukuBinderProvider} 调用（binder 线程）；null 表示服务端死了。 */
     void onBinderReceived(IBinder b) {
+        boolean had;
+        boolean got;
         synchronized (lock) {
             if (b == binder) return;
+            had = binder != null;
             if (binder != null) {
                 try {
                     binder.unlinkToDeath(death, 0);
@@ -182,7 +190,11 @@ public final class ShizukuClient {
                     service = null;
                 }
             }
+            got = binder != null;
         }
+        long now = SystemClock.elapsedRealtime();
+        if (got) watch.received(now);
+        else if (had) watch.died(now);
         if (service != null) {
             Log.i(TAG, "收到 Shizuku binder，开始握手");
             Bundle args = new Bundle();
@@ -199,6 +211,21 @@ public final class ShizukuClient {
             }
         }
         notifyListeners();
+    }
+
+    /**
+     * 回到前台时复查（B7）：binder 还在但 ping 不通（死亡通知没送到，比如镜投进程被冻结过）就按断开处理。
+     * 由界面在主线程调用。
+     */
+    public void recheck() {
+        IBinder b;
+        synchronized (lock) {
+            b = binder;
+        }
+        if (b != null && !b.pingBinder()) {
+            Log.w(TAG, "回到前台复查：Shizuku binder 已经不通");
+            onBinderReceived(null);
+        }
     }
 
     /** 手机上装了 Shizuku 管理器（需要清单里的 queries 声明）。 */
