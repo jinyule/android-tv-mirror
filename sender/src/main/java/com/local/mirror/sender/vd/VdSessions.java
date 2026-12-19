@@ -10,6 +10,8 @@ final class VdSessions {
     private int current;
     private Object client;
     private boolean open;
+    /** 已登记过的最大绑定序号（复检 F8）。 */
+    private long lastOrder = Long.MIN_VALUE;
 
     /** 开一个新会话（之前的会话视为结束）。返回新会话号（从 1 起）。 */
     int open(Object clientBinder) {
@@ -17,6 +19,29 @@ final class VdSessions {
         client = clientBinder;
         open = true;
         return current;
+    }
+
+    /**
+     * 复检 F8：按登记顺序判断。order 是客户端每次绑定时领的序号（同一次开机内递增，跨主进程重启也不回退）；比已登记过的
+     * 还旧（迟到的旧绑定）就不收，也不动当前会话。收下时调用方再 {@link #open(Object, long)}。
+     */
+    boolean admits(long order) {
+        return order > lastOrder;
+    }
+
+    /** 按序号开新会话（先用 {@link #admits} 判断）。 */
+    int open(Object clientBinder, long order) {
+        lastOrder = order;
+        return open(clientBinder);
+    }
+
+    /**
+     * 复检 F8：采音异步停了（管道断、策略失败）时要不要按这次停止处理：只认起采音时的那个实例，并且仍是起采音时的会话
+     * （startedSession 为 0 = 起的时候没有会话，只认实例）。旧采音迟到的错误不会记到新会话名下。
+     */
+    boolean audioStopApplies(Object audioNow, Object startedAudio, int startedSession) {
+        if (audioNow == null || audioNow != startedAudio) return false;
+        return startedSession == 0 || isCurrent(startedSession);
     }
 
     /** 这个会话号还是不是当前开着的会话。 */

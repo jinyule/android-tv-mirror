@@ -51,6 +51,8 @@ public final class VdHelperBinding implements VdServiceBinding {
     /** 发布 / 停止 / 掉线的原子转换（集成检视 A5）。 */
     private final CastLease<Session> lease = new CastLease<>();
     private volatile boolean leased;
+    /** 这次绑定的登记序号（复检 F8：bind 调用时领，服务端按它判断谁更新）。 */
+    private volatile long order;
 
     /** 已发布的一次会话：服务、我们登记的死亡监听、服务端给的会话号。 */
     private static final class Session {
@@ -73,6 +75,7 @@ public final class VdHelperBinding implements VdServiceBinding {
     public void bind(VdServiceConnector.Callback cb, IVdCallback vdCallback) {
         engine.acquireCast();
         leased = true;
+        order = BindingOrder.next();
         engine.prepare(VdBuiltinActions.Trigger.START_CAST);
         Thread t = new Thread(() -> await(cb, vdCallback), "镜投-助手投屏");
         t.setDaemon(true);
@@ -109,10 +112,17 @@ public final class VdHelperBinding implements VdServiceBinding {
         }
         try {
             // 集成检视 A5：带会话号登记，收尾只收自己这一次
-            id = svc.openSession(vdCallback);
+            id = svc.openSession(vdCallback, order);
         } catch (RemoteException | RuntimeException e) {
             unlink(svc, d);
             disconnect(cb, VdError.classify(e));
+            return;
+        }
+        if (id == 0) {
+            // 复检 F8：服务端已经登记过更新的绑定，这次是迟到的旧绑定：不收、也没动新投屏
+            AdbLog.i(TAG, "开会话被拒：已有更新的投屏绑定");
+            unlink(svc, d);
+            disconnect(cb, VdError.SERVICE_TIMEOUT);
             return;
         }
         Session session = new Session(svc, d, id);
