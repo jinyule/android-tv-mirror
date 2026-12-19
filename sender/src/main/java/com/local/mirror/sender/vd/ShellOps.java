@@ -26,12 +26,18 @@ public final class ShellOps {
     }
 
     public static final class Result {
+        /** 超时被杀时的退出码。 */
+        public static final int TIMED_OUT = -2;
         public final int exit;
         public final String out;
 
         public Result(int exit, String out) {
             this.exit = exit;
             this.out = out == null ? "" : out;
+        }
+
+        public boolean timedOut() {
+            return exit == TIMED_OUT;
         }
     }
 
@@ -87,7 +93,7 @@ public final class ShellOps {
      * pm / cmd 的成败：退出码 0，并且输出里没有异常字样（有的 ROM 上 pm 出错也返回 0，只打印 Exception / Error）。
      */
     static boolean succeeded(Result r) {
-        if (r == null || r.exit != 0) return false;
+        if (r == null || r.exit != 0 || r.timedOut()) return false;
         String o = r.out;
         return !(o.contains("Exception") || o.contains("Error:") || o.contains("Failure") || o.contains("Unknown"));
     }
@@ -110,7 +116,7 @@ public final class ShellOps {
     public boolean setIdleWhitelist(boolean add) throws IOException, InterruptedException {
         Result r = runner.run(idleArgv(packageName, add));
         // 已在 / 不在名单里时有的版本打印「Package … not in whitelist」并返回非 0，结果上和成功一样
-        if (!add && r != null && r.out.contains("not in")) return true;
+        if (!add && r != null && !r.timedOut() && r.out.contains("not in")) return true;
         return succeeded(r);
     }
 
@@ -136,29 +142,74 @@ public final class ShellOps {
         return back != null && back.exit == 0 && back.out.trim().equals(on ? "1" : "0");
     }
 
-    /** 真的去跑：ProcessBuilder，不经过 sh；最多等 {@link #RUN_TIMEOUT_MS}，输出最多读 8 KB。 */
-    public static final Runner PROCESS = argv -> {
+    /**
+     * 真的去跑：ProcessBuilder，不经过 sh。集成检视 A10：同一个截止时间同时管「进程退出」和「读输出」——输出由另一个线程
+     * 一直排空（只留前 8 KB），主线程只等进程；到点还没退出就强杀、关管道，返回 {@link Result#TIMED_OUT}。进程退出了但输出
+     * 管道被它留下的子进程占着时，最多再等 {@link #DRAIN_GRACE_MS} 就带着已读到的输出返回。
+     */
+    public static final Runner PROCESS = argv -> run(argv, RUN_TIMEOUT_MS);
+
+    /** 进程退出后等输出读完的上限。 */
+    static final long DRAIN_GRACE_MS = 300;
+    static final int OUTPUT_CAP = 8192;
+
+    static Result run(List<String> argv, long timeoutMs) throws IOException, InterruptedException {
         Process p = new ProcessBuilder(Collections.unmodifiableList(argv)).redirectErrorStream(true).start();
+        Drain drain = new Drain(p.getInputStream());
+        Thread t = new Thread(drain, "镜投-助手命令输出");
+        t.setDaemon(true);
         try {
             p.getOutputStream().close();
-            String out = readCapped(p.getInputStream(), 8192);
-            if (!p.waitFor(RUN_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            t.start();
+            if (!p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
                 p.destroyForcibly();
-                return new Result(-1, out);
+                closeQuietly(p.getInputStream());
+                t.join(DRAIN_GRACE_MS);
+                return new Result(Result.TIMED_OUT, drain.text());
             }
-            return new Result(p.exitValue(), out);
+            t.join(DRAIN_GRACE_MS);
+            if (t.isAlive()) closeQuietly(p.getInputStream());
+            return new Result(p.exitValue(), drain.text());
         } finally {
             p.destroy();
         }
-    };
+    }
 
-    private static String readCapped(InputStream in, int cap) throws IOException {
-        ByteArrayOutputStream bo = new ByteArrayOutputStream();
-        byte[] buf = new byte[1024];
-        int n;
-        while ((n = in.read(buf)) > 0) {
-            if (bo.size() < cap) bo.write(buf, 0, Math.min(n, cap - bo.size()));
+    private static void closeQuietly(InputStream in) {
+        try {
+            in.close();
+        } catch (IOException ignored) {
         }
-        return new String(bo.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    /** 一直读到 EOF 或管道被关；只留前 {@link #OUTPUT_CAP} 字节。 */
+    private static final class Drain implements Runnable {
+        private final InputStream in;
+        private final ByteArrayOutputStream bo = new ByteArrayOutputStream();
+
+        Drain(InputStream in) {
+            this.in = in;
+        }
+
+        @Override
+        public void run() {
+            byte[] buf = new byte[1024];
+            try {
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    synchronized (bo) {
+                        if (bo.size() < OUTPUT_CAP) bo.write(buf, 0, Math.min(n, OUTPUT_CAP - bo.size()));
+                    }
+                }
+            } catch (IOException ignored) {
+                // 管道被关（超时）：已读到的照样返回
+            }
+        }
+
+        String text() {
+            synchronized (bo) {
+                return new String(bo.toByteArray(), StandardCharsets.UTF_8);
+            }
+        }
     }
 }

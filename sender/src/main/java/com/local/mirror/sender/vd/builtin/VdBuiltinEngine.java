@@ -60,6 +60,8 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Handler work;
+    /** 不能排队等 work 的动作（停止）。 */
+    private final Handler control;
     private final VdHelperConnector connector;
     private final Prefs prefs;
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
@@ -79,6 +81,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         HandlerThread t = new HandlerThread("镜投-引擎");
         t.start();
         work = new Handler(t.getLooper());
+        HandlerThread c = new HandlerThread("镜投-引擎控制");
+        c.start();
+        control = new Handler(c.getLooper());
         connector = VdHelperConnector.get(app);
         connector.setEvents(this);
         if (prefs.userStopped()) connector.restoreUserStopped();
@@ -382,9 +387,13 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         return awaitReady(timeoutMs);
     }
 
+    /**
+     * 停止不排在 work 线程后面（集成检视 A10）：work 上可能正等着一次经助手的调用或一轮准备，停止要立刻生效。
+     * 连接器的 stop 线程安全；正在等就绪的 awaitReady 看到这一轮停了就返回。
+     */
     @Override
     public void stopHelper(Done done) {
-        work.post(() -> {
+        control.post(() -> {
             prefs.setUserStopped(true);
             connector.stop();
             publish();
