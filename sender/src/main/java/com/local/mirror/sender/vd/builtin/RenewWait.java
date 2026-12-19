@@ -28,4 +28,13 @@ final class RenewWait {
     boolean waiting() {
         return waiting.get();
     }
+
+    /**
+     * 复检 m3：touchAdbd 因为正在起助手而没连（PREPARING）之后调。返回 true = 那一轮已经在「没连」和这次登记之间结算了，
+     * 而结算时还没有登记可认领：调用方要马上重新判断一次（不能只记 DEFERRED 等下次触发）。返回 false = 已登记等结算，
+     * 或结算已经认领并排了重判。
+     */
+    boolean recheckAfterPreparingSkip(BooleanSupplier preparing) {
+        return !deferIfPreparing(preparing);
+    }
 }

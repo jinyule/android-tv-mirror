@@ -666,9 +666,14 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             Thread.currentThread().interrupt();
             return false;
         }
-        // 复检 F12：判断之后才开始了一轮准备（touchAdbd 因此没连）：同样登记等结算，不写 DEFERRED 了事
-        if (t == VdHelperConnector.Touch.SKIPPED && renewWait.deferIfPreparing(() -> connector.round().preparing())) {
-            AdbLog.i(TAG, "静默续期：刚开始准备助手，等这一轮结束再判断");
+        // 复检 F12 / m3：判断之后才开始了一轮准备（touchAdbd 因此没连）：登记等结算；那一轮已经结算了就马上重判
+        if (t == VdHelperConnector.Touch.PREPARING) {
+            if (renewWait.recheckAfterPreparingSkip(() -> connector.round().preparing())) {
+                AdbLog.i(TAG, "静默续期：刚才那一轮准备已经结束，马上再判断一次");
+                postWork(this::maybeRenew);
+            } else {
+                AdbLog.i(TAG, "静默续期：刚开始准备助手，等这一轮结束再判断");
+            }
             return false;
         }
         if (t == VdHelperConnector.Touch.SKIPPED) {

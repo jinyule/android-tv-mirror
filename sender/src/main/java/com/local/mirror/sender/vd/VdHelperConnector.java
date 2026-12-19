@@ -476,8 +476,10 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         CONNECTED,
         /** 真的去连了，没连上。 */
         FAILED,
-        /** 没去连：没配对、窗口不够、退避中，或者正在起助手（那一次连接就算续期）。 */
+        /** 没去连：没配对、窗口不够、退避中。 */
         SKIPPED,
+        /** 没去连：正在起助手（那一次连接就算续期；复检 m3：调用方要等这一轮结算再判断）。 */
+        PREPARING,
     }
 
     /**
@@ -486,7 +488,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
      */
     public Touch touchAdbd() throws InterruptedException {
         if (!env.supported() || !env.paired()) return Touch.SKIPPED;
-        if (round.preparing()) return Touch.SKIPPED;
+        if (round.preparing()) return Touch.PREPARING;
         Link link;
         try {
             link = connectLocked(AdbdGate.TOUCH_NEED_MS);

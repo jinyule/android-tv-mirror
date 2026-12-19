@@ -865,7 +865,8 @@ public class VdHelperConnectorTest {
         connectGate = new CountDownLatch(1);
         connector().request(false, true);
         assertTrue(waitFor(() -> connects.get() == 1, 1_000));
-        assertEquals(VdHelperConnector.Touch.SKIPPED, connector().touchAdbd());
+        // 复检 m3：因为正在起助手才没连的，单独一种结果
+        assertEquals(VdHelperConnector.Touch.PREPARING, connector().touchAdbd());
         connectGate.countDown();
     }
 
