@@ -68,6 +68,21 @@ public class VdBuiltinPrefsTest {
         assertFalse("清待办也一样", p.setAutoPending(null));
     }
 
+    /** 解除配对的撤销待办预写没落盘：后面那一步自己的预写也真的写一次，写不进去就不动系统、不按成功报（夜间复检 M4）。 */
+    @Test
+    public void unpairWithAnUnwrittenPendingDoesNotTouchTheSystem() {
+        FlakyPrefs fp = new FlakyPrefs(app.getSharedPreferences("vd_builtin_flaky2", Context.MODE_PRIVATE));
+        VdCompensation comp = new VdCompensation(new VdBuiltinEngine.Prefs(fp));
+        VdCompensationTest.FakeSystem sys = new VdCompensationTest.FakeSystem();
+        sys.grant = true;
+        sys.idle = true;
+        fp.failNext = 2;
+        assertFalse(comp.beginUnpair());
+        assertEquals(VdBuiltinActions.Result.FAILED, comp.setAuto(sys, false));
+        assertTrue("没落盘就不撤", sys.grant);
+        assertTrue(sys.idle);
+    }
+
     /** 包一层真的 SharedPreferences：前 failNext 次 commit 只改内存（apply）并返回 false。 */
     static final class FlakyPrefs implements android.content.SharedPreferences {
         private final android.content.SharedPreferences real;
