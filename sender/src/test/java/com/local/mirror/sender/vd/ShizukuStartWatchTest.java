@@ -3,6 +3,7 @@ package com.local.mirror.sender.vd;
 import static com.local.mirror.sender.vd.ShizukuStartWatch.CONFIRM_MS;
 import static com.local.mirror.sender.vd.ShizukuStartWatch.RESUME_GRACE_MS;
 import static com.local.mirror.sender.vd.ShizukuStartWatch.START_TIMEOUT_MS;
+import static com.local.mirror.sender.vd.ShizukuStartWatch.TRY_TTL_MS;
 import static org.junit.Assert.assertEquals;
 
 import com.local.mirror.sender.vd.ShizukuStartWatch.Phase;
@@ -78,7 +79,34 @@ public class ShizukuStartWatchTest {
         assertEquals(Phase.WAITING, w.phase(START_TIMEOUT_MS - 1));
         assertEquals(START_TIMEOUT_MS - 1, w.recheckIn(1));
         assertEquals(Phase.NOT_STARTED, w.phase(START_TIMEOUT_MS));
-        assertEquals(-1, w.recheckIn(START_TIMEOUT_MS));
+        // 下一次变化是尝试过期
+        assertEquals(TRY_TTL_MS - START_TIMEOUT_MS, w.recheckIn(START_TIMEOUT_MS));
+        assertEquals(Phase.NONE, w.phase(TRY_TTL_MS));
+    }
+
+    /** 检视 m1：离开引导作废这次尝试；进程回收后恢复未过期的尝试。 */
+    @Test
+    public void attemptBelongsToTheGuide() {
+        ShizukuStartWatch w = new ShizukuStartWatch();
+        w.tryStart(0);
+        w.cancelTry();
+        assertEquals(Phase.NONE, w.phase(START_TIMEOUT_MS));
+        assertEquals(0, w.tries());
+        ShizukuStartWatch restored = new ShizukuStartWatch();
+        restored.restoreTry(1_000, 2, 30_000);
+        assertEquals(Phase.NOT_STARTED, restored.phase(30_000));
+        assertEquals(2, restored.tries());
+        ShizukuStartWatch expired = new ShizukuStartWatch();
+        expired.restoreTry(0, 1, TRY_TTL_MS + 1);
+        assertEquals(Phase.NONE, expired.phase(TRY_TTL_MS + 1));
+        // 上一轮已经稳定跑着，再去点启动从 1 次重新数
+        ShizukuStartWatch again = new ShizukuStartWatch();
+        again.tryStart(0);
+        again.tryStart(1);
+        again.received(2);
+        again.tryStart(2 + CONFIRM_MS);
+        assertEquals(1, again.tries());
+        assertEquals(1, again.receivedCount());
     }
 
     @Test

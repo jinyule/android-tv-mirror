@@ -61,10 +61,19 @@ public final class ShizukuClient {
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
+    /** 时钟（elapsedRealtime）；单测换成可控的。 */
+    private volatile java.util.function.LongSupplier clock = SystemClock::elapsedRealtime;
 
+    /*
+     * 检视 M1：binder 每更替一次（收到新的 / 断开）代次加一。死亡回调、ping 复查、握手和授权回调都带着自己所属的代次，
+     * 先核对代次再在同一个临界区里更新客户端字段和启动判定；旧 binder 迟到的事件不会清掉新 binder。
+     * 同步 binder 调用（ping、attachApplication、checkSelfPermission…）都在锁外，回写前再核对代次。
+     */
     private final Object lock = new Object();
+    private int gen;
     private IBinder binder;
     private IShizukuService service;
+    private IBinder.DeathRecipient death;
     private int attach = ShizukuStatus.ATTACH_PENDING;
     private int serverVersion = -1;
     private int serverPatch = -1;
@@ -79,51 +88,108 @@ public final class ShizukuClient {
 
     public ShizukuStartWatch watch() { return watch; }
 
-    private final IBinder.DeathRecipient death = () -> {
-        Log.w(TAG, "Shizuku 服务端退出");
-        onBinderReceived(null);
-    };
+    /** 当前时间（elapsedRealtime 毫秒），界面和判定用同一个时钟。 */
+    public long now() { return clock.getAsLong(); }
 
-    private final IShizukuApplication.Stub application = new IShizukuApplication.Stub() {
+    /** 单测用：换时钟。 */
+    void setClock(java.util.function.LongSupplier c) { clock = c; }
+
+    /** 当前 binder 代次（单测用）。 */
+    int generation() {
+        synchronized (lock) {
+            return gen;
+        }
+    }
+
+    /**
+     * 界面一次读出的状态（检视 M1、M2）：Shizuku 状态、启动判定阶段、下次该重查的时间都按同一时刻、同一临界区算，
+     * 不会把旧 binder 的「已稳定」和新 binder 的「已就绪」拼在一起。
+     */
+    public static final class Snapshot {
+        public final long at;
+        public final ShizukuStatus status;
+        public final ShizukuStartWatch.Phase phase;
+        /** 不来新事件时多少毫秒后阶段可能变；-1 = 不会再变。 */
+        public final long recheckIn;
+        public final int tries;
+        public final int received;
+
+        public Snapshot(long at, ShizukuStatus status, ShizukuStartWatch.Phase phase, long recheckIn, int tries,
+                        int received) {
+            this.at = at;
+            this.status = status;
+            this.phase = phase;
+            this.recheckIn = recheckIn;
+            this.tries = tries;
+            this.received = received;
+        }
+    }
+
+    /** 每个代次自己的回调对象：旧代次的握手 / 授权结果到了直接丢掉。 */
+    private final class Application extends IShizukuApplication.Stub {
+        private final int owner;
+
+        Application(int owner) {
+            this.owner = owner;
+        }
+
         @Override
         public void bindApplication(Bundle data) {
-            synchronized (lock) {
-                serverVersion = data.getInt(BIND_SERVER_VERSION, -1);
-                serverPatch = data.getInt(BIND_SERVER_PATCH_VERSION, -1);
-                serverUid = data.getInt(BIND_SERVER_UID, -1);
-                granted = data.getBoolean(BIND_PERMISSION_GRANTED, false);
-                denyForever = data.getBoolean(BIND_SHOULD_SHOW_RATIONALE, false);
-                attach = ShizukuStatus.ATTACH_OK;
-            }
-            Log.i(TAG, "握手完成：服务端 v" + serverVersion + "." + serverPatch + " uid " + serverUid + " 已授权 " + granted);
-            notifyListeners();
+            onBindApplication(owner, data);
         }
 
         @Override
         public void dispatchRequestPermissionResult(int requestCode, Bundle data) {
-            boolean allowed = data.getBoolean(REQUEST_PERMISSION_REPLY_ALLOWED, false);
-            lastPermissionDenied = !allowed;
-            synchronized (lock) {
-                granted = allowed;
-                if (!allowed) {
-                    // 再查一次是不是「拒绝且不再询问」
-                    try {
-                        IShizukuService s = service;
-                        denyForever = s != null && s.shouldShowRequestPermissionRationale();
-                    } catch (RemoteException | RuntimeException e) {
-                        Log.w(TAG, "查询是否永久拒绝失败", e);
-                    }
-                }
-            }
-            Log.i(TAG, "授权结果：" + (allowed ? "允许" : "拒绝"));
-            notifyListeners();
+            onPermissionResult(owner, data);
         }
 
         @Override
         public void showPermissionConfirmation(int requestUid, int requestPid, String requestPackageName, int requestCode) {
             // 只有 Sui 会调，镜投不处理
         }
-    };
+    }
+
+    void onBindApplication(int owner, Bundle data) {
+        synchronized (lock) {
+            if (owner != gen) {
+                Log.w(TAG, "丢掉旧服务端的握手回复（代次 " + owner + "，当前 " + gen + "）");
+                return;
+            }
+            serverVersion = data.getInt(BIND_SERVER_VERSION, -1);
+            serverPatch = data.getInt(BIND_SERVER_PATCH_VERSION, -1);
+            serverUid = data.getInt(BIND_SERVER_UID, -1);
+            granted = data.getBoolean(BIND_PERMISSION_GRANTED, false);
+            denyForever = data.getBoolean(BIND_SHOULD_SHOW_RATIONALE, false);
+            attach = ShizukuStatus.ATTACH_OK;
+            Log.i(TAG, "握手完成：服务端 v" + serverVersion + "." + serverPatch + " uid " + serverUid + " 已授权 " + granted);
+        }
+        notifyListeners();
+    }
+
+    void onPermissionResult(int owner, Bundle data) {
+        boolean allowed = data.getBoolean(REQUEST_PERMISSION_REPLY_ALLOWED, false);
+        IShizukuService s;
+        synchronized (lock) {
+            if (owner != gen) return;
+            lastPermissionDenied = !allowed;
+            granted = allowed;
+            s = service;
+        }
+        Log.i(TAG, "授权结果：" + (allowed ? "允许" : "拒绝"));
+        if (!allowed && s != null) {
+            // 再查一次是不是「拒绝且不再询问」（锁外的同步调用，回写前核对代次）
+            boolean deny = false;
+            try {
+                deny = s.shouldShowRequestPermissionRationale();
+            } catch (RemoteException | RuntimeException e) {
+                Log.w(TAG, "查询是否永久拒绝失败", e);
+            }
+            synchronized (lock) {
+                if (owner == gen) denyForever = deny;
+            }
+        }
+        notifyListeners();
+    }
 
     private ShizukuClient(Context context) {
         app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
@@ -148,6 +214,11 @@ public final class ShizukuClient {
         return instance;
     }
 
+    /** 单测用：丢掉进程级单例。 */
+    static void resetForTest() {
+        instance = null;
+    }
+
     public void addListener(Listener l) {
         listeners.addIfAbsent(l);
     }
@@ -163,71 +234,106 @@ public final class ShizukuClient {
         });
     }
 
-    /** 由 {@link ShizukuBinderProvider} 调用（binder 线程）；null 表示服务端死了。 */
+    /**
+     * 由 {@link ShizukuBinderProvider} 调用（binder 线程）；null 表示服务端死了（只给旧调用方兼容，按当前代次处理）。
+     * 重复分发同一个 binder 不算新事件；收到时已经死掉的 binder 不替换当前的（检视 M1）。
+     */
     void onBinderReceived(IBinder b) {
-        boolean had;
-        boolean got;
+        if (b == null) {
+            int g;
+            synchronized (lock) {
+                g = gen;
+            }
+            onBinderDied(g, "服务端退出");
+            return;
+        }
+        int g;
+        IShizukuService s;
+        Application stub;
         synchronized (lock) {
             if (b == binder) return;
-            had = binder != null;
-            if (binder != null) {
-                try {
-                    binder.unlinkToDeath(death, 0);
-                } catch (RuntimeException ignored) {
-                }
-            }
-            binder = b;
-            service = b != null ? IShizukuService.Stub.asInterface(b) : null;
-            attach = ShizukuStatus.ATTACH_PENDING;
-            serverVersion = -1;
-            serverUid = -1;
-            granted = false;
-            denyForever = false;
-            if (b != null) {
-                try {
-                    b.linkToDeath(death, 0);
-                } catch (RemoteException e) {
-                    Log.w(TAG, "Shizuku binder 已经死了");
-                    binder = null;
-                    service = null;
-                }
-            }
-            got = binder != null;
-        }
-        long now = SystemClock.elapsedRealtime();
-        if (got) watch.received(now);
-        else if (had) watch.died(now);
-        if (service != null) {
-            Log.i(TAG, "收到 Shizuku binder，开始握手");
-            Bundle args = new Bundle();
-            args.putInt(ATTACH_API_VERSION, API_VERSION);
-            args.putString(ATTACH_PACKAGE_NAME, app.getPackageName());
+            // 先挂死亡通知：已经死了的 binder 直接丢掉，当前的不动
+            int next = gen + 1;
+            IBinder.DeathRecipient recipient = () -> onBinderDied(next, "服务端退出");
             try {
-                service.attachApplication(application, args);
+                b.linkToDeath(recipient, 0);
             } catch (RemoteException | RuntimeException e) {
-                // v11 以前的服务端没有这个事务号（或签名不同）
-                Log.w(TAG, "attachApplication 失败，服务端可能太旧", e);
-                synchronized (lock) {
-                    attach = ShizukuStatus.ATTACH_FAILED;
-                }
+                Log.w(TAG, "收到的 Shizuku binder 已经死了，忽略");
+                return;
+            }
+            unlinkLocked();
+            gen = next;
+            binder = b;
+            death = recipient;
+            service = IShizukuService.Stub.asInterface(b);
+            resetLocked();
+            watch.received(now());
+            g = gen;
+            s = service;
+            stub = new Application(g);
+        }
+        Log.i(TAG, "收到 Shizuku binder（代次 " + g + "），开始握手");
+        Bundle args = new Bundle();
+        args.putInt(ATTACH_API_VERSION, API_VERSION);
+        args.putString(ATTACH_PACKAGE_NAME, app.getPackageName());
+        try {
+            s.attachApplication(stub, args);
+        } catch (RemoteException | RuntimeException e) {
+            // v11 以前的服务端没有这个事务号（或签名不同）
+            Log.w(TAG, "attachApplication 失败，服务端可能太旧", e);
+            synchronized (lock) {
+                if (g == gen) attach = ShizukuStatus.ATTACH_FAILED;
             }
         }
         notifyListeners();
     }
 
+    /** 代次 {@code owner} 的 binder 断了；已经换成别的代次就什么都不做。 */
+    void onBinderDied(int owner, String why) {
+        synchronized (lock) {
+            if (owner != gen || binder == null) return;
+            Log.w(TAG, "Shizuku " + why + "（代次 " + owner + "）");
+            unlinkLocked();
+            gen++;
+            binder = null;
+            service = null;
+            death = null;
+            resetLocked();
+            watch.died(now());
+        }
+        notifyListeners();
+    }
+
+    private void unlinkLocked() {
+        if (binder != null && death != null) {
+            try {
+                binder.unlinkToDeath(death, 0);
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    private void resetLocked() {
+        attach = ShizukuStatus.ATTACH_PENDING;
+        serverVersion = -1;
+        serverPatch = -1;
+        serverUid = -1;
+        granted = false;
+        denyForever = false;
+    }
+
     /**
      * 回到前台时复查（B7）：binder 还在但 ping 不通（死亡通知没送到，比如镜投进程被冻结过）就按断开处理。
-     * 由界面在主线程调用。
+     * ping 在锁外做，只处理 ping 时的那个代次（检视 M1：ping 旧 binder 失败不能清掉已经换上的新 binder）。
      */
     public void recheck() {
         IBinder b;
+        int g;
         synchronized (lock) {
             b = binder;
+            g = gen;
         }
-        if (b != null && !b.pingBinder()) {
-            Log.w(TAG, "回到前台复查：Shizuku binder 已经不通");
-            onBinderReceived(null);
-        }
+        if (b != null && !b.pingBinder()) onBinderDied(g, "回到前台复查时 binder 已经不通");
     }
 
     /** 手机上装了 Shizuku 管理器（需要清单里的 queries 声明）。 */
@@ -249,17 +355,26 @@ public final class ShizukuClient {
     }
 
     public ShizukuStatus status() {
+        return snapshot(now()).status;
+    }
+
+    /** 同一时刻、同一临界区读出状态和启动判定（检视 M1、M2）。 */
+    public Snapshot snapshot(long at) {
+        boolean installed = managerInstalled(); // 包管理器查询放在锁外
         synchronized (lock) {
-            boolean alive = binder != null && binder.pingBinder();
-            return ShizukuStatus.classify(Build.VERSION.SDK_INT, alive || managerInstalled(), alive, attach,
+            // isBinderAlive 只看本地记下的死亡状态，不发事务
+            boolean alive = binder != null && binder.isBinderAlive();
+            ShizukuStatus st = ShizukuStatus.classify(Build.VERSION.SDK_INT, alive || installed, alive, attach,
                     serverVersion, granted, denyForever);
+            return new Snapshot(at, st, watch.phase(at), watch.recheckIn(at), watch.tries(), watch.receivedCount());
         }
     }
 
     /** 调试用的一行描述。 */
     public String describe() {
+        ShizukuStatus st = status();
         synchronized (lock) {
-            return status().name() + " 服务端 v" + serverVersion + "." + serverPatch + " uid " + serverUid
+            return st.name() + " 代次 " + gen + " 服务端 v" + serverVersion + "." + serverPatch + " uid " + serverUid
                     + " 已授权 " + granted + " 永久拒绝 " + denyForever;
         }
     }
@@ -274,16 +389,18 @@ public final class ShizukuClient {
     /** 从 Shizuku 的「应用管理」回来时刷新手动授权的结果。 */
     public void refreshPermission() {
         IShizukuService current;
+        int g;
         synchronized (lock) {
             if (attach != ShizukuStatus.ATTACH_OK) return;
             current = service;
+            g = gen;
         }
         if (current == null) return;
         try {
             boolean allowed = current.checkSelfPermission();
             boolean denied = !allowed && current.shouldShowRequestPermissionRationale();
             synchronized (lock) {
-                if (current != service) return;
+                if (g != gen) return;
                 granted = allowed;
                 denyForever = denied;
                 if (allowed) lastPermissionDenied = false;
@@ -311,7 +428,7 @@ public final class ShizukuClient {
 
     IShizukuService requireService() throws VdError.VdException {
         synchronized (lock) {
-            if (service == null || !binder.pingBinder()) throw new VdError.VdException(VdError.SHIZUKU_NOT_RUNNING, null);
+            if (service == null || !binder.isBinderAlive()) throw new VdError.VdException(VdError.SHIZUKU_NOT_RUNNING, null);
             if (!granted) throw new VdError.VdException(VdError.NO_PERMISSION, null);
             return service;
         }
