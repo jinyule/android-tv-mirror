@@ -323,13 +323,16 @@ public final class AdbPairDebugActivity extends Activity
         }
         // 配对码不留在输入框里（也不写日志）
         codeEdit.setText("");
-        if (pairing.submit(raw, port) == null) {
-            AdbLog.i(TAG, "手填的配对码不是 6 位数字（或系统不支持），没配对");
-            pairText.setText("要填 6 位数字，再填一次\n" + pairing.describe());
+        // 主线程上调 submit 会转到配对线程、不返回结果（检视 A7）：格式在这里先看
+        boolean valid = PairingCode.normalize(raw) != null;
+        pairing.submit(raw, port);
+        if (!valid) {
+            AdbLog.i(TAG, "手填的配对码不是 6 位数字，没配对");
+            pairText.setText("要填 6 位数字，再填一次");
         } else {
             AdbLog.i(TAG, "手填配对码已提交（" + (port != null ? "端口 " + port : "没填端口") + "）");
-            refreshPair();
         }
+        refreshPair();
     }
 
     private void forget() {

@@ -1,0 +1,165 @@
+package com.local.mirror.sender.adb;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+import java.io.IOException;
+import java.security.KeyStoreException;
+import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import javax.crypto.AEADBadTagException;
+
+/**
+ * 钥匙来源（检视 A8、A6）：暂时读不出不换钥匙；永久读不出时新钥匙只在内存里，配对成功提交后才替换旧文件；
+ * 连接不造钥匙；解除配对（代次加一）后，之前取的配对钥匙提交不了、不写已配对标记。
+ */
+public class AdbIdentitySourceTest {
+    /** 内存里的钥匙存储；可以设成「读的时候抛」。 */
+    private static final class MemStore implements AdbKeyStore {
+        byte[] bytes;
+        AdbKeyUnreadableException readError;
+        int writes;
+        int clears;
+
+        @Override
+        public byte[] read() throws AdbKeyUnreadableException {
+            if (readError != null) throw readError;
+            return bytes == null ? null : bytes.clone();
+        }
+
+        @Override
+        public void write(byte[] pkcs8) {
+            writes++;
+            bytes = pkcs8.clone();
+        }
+
+        @Override
+        public void clear() {
+            clears++;
+            bytes = null;
+        }
+    }
+
+    private static AdbKeyUnreadableException temporary() {
+        return new AdbKeyUnreadableException("keystore busy", new KeyStoreException("busy"), true);
+    }
+
+    private static AdbKeyUnreadableException permanent() {
+        return new AdbKeyUnreadableException("bad tag", new AEADBadTagException("tag"), false);
+    }
+
+    private static MemStore storedKey() throws IOException {
+        MemStore m = new MemStore();
+        m.bytes = AdbIdentity.generate("jingtou@x").keyPair().getPrivate().getEncoded();
+        return m;
+    }
+
+    @Test public void temporaryReadErrorKeepsOldKeyAndRetriesLater() throws Exception {
+        MemStore m = storedKey();
+        byte[] old = m.bytes.clone();
+        m.readError = temporary();
+        AdbIdentitySource src = new AdbIdentitySource(m, "jingtou@x");
+        AdbKeyUnreadableException e = assertThrows(AdbKeyUnreadableException.class, src::forPairing);
+        assertTrue(e.temporary);
+        assertEquals(0, m.clears);
+        assertEquals(0, m.writes);
+        assertTrue(Arrays.equals(old, m.bytes));
+        // Keystore 好了：读回原来那把
+        m.readError = null;
+        AdbIdentitySource.PairingKey k = src.forPairing();
+        assertFalse(k.fresh);
+        assertEquals(AdbIdentitySource.State.LOADED, src.state());
+        assertTrue(Arrays.equals(old, k.identity.keyPair().getPrivate().getEncoded()));
+    }
+
+    @Test public void permanentReadErrorUsesInMemoryKeyUntilPairingSucceeds() throws Exception {
+        MemStore m = storedKey();
+        byte[] old = m.bytes.clone();
+        m.readError = permanent();
+        AdbIdentitySource src = new AdbIdentitySource(m, "jingtou@x");
+        AdbIdentitySource.PairingKey k = src.forPairing();
+        assertTrue(k.fresh);
+        // 还没配上：旧文件不动、不写盘；再取一次是同一把（预先准备和填码后用的一致）
+        assertEquals(0, m.clears);
+        assertEquals(0, m.writes);
+        assertTrue(Arrays.equals(old, m.bytes));
+        assertSame(k.identity, src.forPairing().identity);
+        // 连接不会拿到这把没配上的
+        assertThrows(AdbKeyUnreadableException.class, src::forConnect);
+        // 配对成功：这时才替换旧文件，并在同一把锁里写已配对标记
+        AtomicInteger marked = new AtomicInteger();
+        assertTrue(src.commitPairing(k, marked::incrementAndGet));
+        assertEquals(1, marked.get());
+        assertEquals(1, m.writes);
+        assertTrue(Arrays.equals(k.identity.keyPair().getPrivate().getEncoded(), m.bytes));
+        assertEquals(AdbIdentitySource.State.CREATED, src.state());
+        assertSame(k.identity, src.forConnect());
+    }
+
+    @Test public void connectNeverCreatesAKey() {
+        MemStore m = new MemStore();
+        AdbIdentitySource src = new AdbIdentitySource(m, "jingtou@x");
+        AdbKeyUnreadableException e = assertThrows(AdbKeyUnreadableException.class, src::forConnect);
+        assertTrue(e.missing());
+        assertFalse(e.temporary);
+        assertFalse(AdbKeyUnreadableException.isTemporary(e));
+        assertNull(m.bytes);
+        assertEquals(0, m.writes);
+    }
+
+    @Test public void forgetMakesEarlierPairingKeyUncommittable() throws Exception {
+        MemStore m = storedKey();
+        AdbIdentitySource src = new AdbIdentitySource(m, "jingtou@x");
+        AdbIdentitySource.PairingKey k = src.forPairing();
+        long e0 = src.epoch();
+        src.forget();
+        assertEquals(e0 + 1, src.epoch());
+        AtomicInteger marked = new AtomicInteger();
+        // 解除配对后才回来的配对结果：不提交、不写已配对标记（检视 A6）
+        assertFalse(src.commitPairing(k, marked::incrementAndGet));
+        assertEquals(0, marked.get());
+        assertNull(m.bytes);
+        // 新取的一把能提交
+        AdbIdentitySource.PairingKey k2 = src.forPairing();
+        assertNotSame(k.identity, k2.identity);
+        assertTrue(src.commitPairing(k2, marked::incrementAndGet));
+        assertEquals(1, marked.get());
+        assertFalse(src.commitPairing(null, marked::incrementAndGet));
+    }
+
+    @Test public void failedWriteOfFreshKeyIsNotCommitted() throws Exception {
+        MemStore m = new MemStore();
+        m.readError = permanent();
+        AdbKeyStore failing = new AdbKeyStore() {
+            @Override
+            public byte[] read() throws AdbKeyUnreadableException {
+                return m.read();
+            }
+
+            @Override
+            public void write(byte[] pkcs8) throws IOException {
+                throw new IOException("disk full");
+            }
+
+            @Override
+            public void clear() {
+                m.clear();
+            }
+        };
+        AdbIdentitySource src = new AdbIdentitySource(failing, "jingtou@x");
+        AdbIdentitySource.PairingKey k = src.forPairing();
+        AtomicInteger marked = new AtomicInteger();
+        assertFalse(src.commitPairing(k, marked::incrementAndGet));
+        assertEquals(0, marked.get());
+        // 新钥匙还留在内存里，换新码重配会再试提交
+        assertSame(k.identity, src.forPairing().identity);
+    }
+}

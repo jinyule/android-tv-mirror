@@ -49,6 +49,11 @@ public class VdSetupFlowTest {
         assertEquals(2, VdSetupFlow.current(Flow.SETUP, ctx(unpaired(), sys(true, true, Wd.ON), false)));
         // 会话开始后无线调试读数抖动也不退回第 2 步
         assertEquals(2, VdSetupFlow.current(Flow.SETUP, ctx(unpaired().pair(Pair.WAITING), sys(true, true, Wd.OFF), false)));
+        // 已经结束的旧结果（等太久、断了 Wi‑Fi）不让第 2 步自动打勾（检视 m1）
+        assertEquals(1, VdSetupFlow.current(Flow.SETUP, ctx(unpaired().pair(Pair.ERR_TIMEOUT), sys(true, true, Wd.OFF), false)));
+        assertEquals(1, VdSetupFlow.current(Flow.SETUP, ctx(unpaired().pair(Pair.ERR_NOWIFI), sys(true, true, Wd.OFF), false)));
+        // 会话还开着的出错（码错、没找到弹框、锁屏）照旧不退回
+        assertEquals(2, VdSetupFlow.current(Flow.SETUP, ctx(unpaired().pair(Pair.ERR_LOCKED), sys(true, true, Wd.OFF), false)));
         // 4 准备
         assertEquals(3, VdSetupFlow.current(Flow.SETUP, ctx(paired().helper(Helper.PREPARING), sys(true, true, Wd.ON), false)));
         // 配对好了以后开发者选项被关：不倒回第 1 步，由第 4 步报错

@@ -83,8 +83,9 @@ final class VdSetupFlow {
         switch (step) {
             case DEV: return c.sys.dev;
             case WD: return c.sys.dev && (c.sys.wd == Wd.ON || c.sys.wd == Wd.UNKNOWN && c.wdAck
-                    // 配对会话开始后不再退回第 2 步（用户正在设置里，OriginOS 读数可能抖动）
-                    || c.s.pair != Pair.NONE);
+                    // 配对会话开着时不再退回第 2 步（用户正在设置里，OriginOS 读数可能抖动）；
+                    // 已经结束的旧结果不算（检视 m1：否则旧错误让第 2 步自动打勾，用户看不到「勾上始终允许」）
+                    || c.s.pair.live());
             case WIFI: return c.sys.wifi;
             case PAIR: return c.s.pairOk();
             case PREPARE: return c.s.helper == Helper.READY;

@@ -247,7 +247,9 @@ public class AdbPairingProtocolTest {
         AdbKeyStore.WrappedKeyFile store = new AdbKeyStore.WrappedKeyFile(file, () -> key);
         assertNull(store.read());
         AdbIdentitySource src1 = new AdbIdentitySource(store, "jingtou@x");
-        AdbIdentity a = src1.forConnect();
+        // 连接不造钥匙（检视 A8）；配对时一把都没有才新建并存下
+        assertTrue(assertThrows(AdbKeyUnreadableException.class, src1::forConnect).missing());
+        AdbIdentity a = src1.forPairing().identity;
         assertEquals(AdbIdentitySource.State.CREATED, src1.state());
         byte[] raw = Files.readAllBytes(file.toPath());
         String rawText = new String(raw, StandardCharsets.ISO_8859_1);
@@ -269,10 +271,14 @@ public class AdbPairingProtocolTest {
         assertEquals(AdbIdentitySource.State.UNREADABLE, src.state());
         assertNotNull(src.problem());
         assertArrayEquals(raw, Files.readAllBytes(file.toPath()));
-        // 配对时才换一把新的
-        AdbIdentity fresh = src.forPairing();
+        // 配对时才换一把新的：先只在内存里，旧文件不动，配对成功提交后才替换（检视 A8）
+        AdbIdentitySource.PairingKey fresh = src.forPairing();
+        assertTrue(fresh.fresh);
+        assertFalse(fresh.identity.publicKey().equals(a.publicKey()));
+        assertArrayEquals(raw, Files.readAllBytes(file.toPath()));
+        assertTrue(src.commitPairing(fresh, null));
         assertEquals(AdbIdentitySource.State.CREATED, src.state());
-        assertFalse(fresh.publicKey().equals(a.publicKey()));
+        assertEquals(fresh.identity.publicKey(), new AdbIdentitySource(otherStore, "jingtou@x").forConnect().publicKey());
         store.clear();
         assertNull(store.read());
         assertTrue(dir.delete());

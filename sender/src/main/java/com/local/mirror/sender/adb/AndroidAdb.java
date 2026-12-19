@@ -82,18 +82,28 @@ public final class AndroidAdb {
         }
     }
 
-    /** 连接用的身份；存着的钥匙读不出时抛 AdbKeyUnreadableException（不悄悄换钥匙：设备只认配对时那一把）。 */
+    /**
+     * 连接用的身份：只认存着的那把。没有（{@link AdbKeyUnreadableException#missing()}）或读不出都抛，
+     * 不悄悄换钥匙、也不临时造一把（设备只认配对时那一把；检视 A8）。
+     */
     public static AdbIdentity identity(Context context) throws AdbKeyUnreadableException {
-        try {
-            return identities(context).forConnect();
-        } catch (IOException e) {
-            throw new AdbKeyUnreadableException("cannot store a new adb key", e);
-        }
+        return identities(context).forConnect();
     }
 
-    /** 配对用的身份：存着的钥匙读不出时换一把新的。 */
-    public static AdbIdentity pairingIdentity(Context context) throws IOException {
+    /**
+     * 配对用的钥匙（会阻塞）：暂时读不出抛 AdbKeyUnreadableException，旧钥匙不动；永久读不出给一把只在内存里的新钥匙，
+     * 配对成功后 {@link #commitPairing} 才替换旧的（检视 A8）。
+     */
+    public static AdbIdentitySource.PairingKey pairingKey(Context context) throws AdbKeyUnreadableException, IOException {
         return identities(context).forPairing();
+    }
+
+    /**
+     * 配对协议成功后提交钥匙并同步写已配对标记（和 {@link #forget} 互斥）。取钥匙之后解除过配对、或新钥匙存不下，
+     * 返回 false，不写标记（检视 A6、A8）。标记连同写它的配对会话号一起写（{@link #setPairedFor}，集成检视 a4）。
+     */
+    public static boolean commitPairing(Context context, AdbIdentitySource.PairingKey key, int sessionId) {
+        return identities(context).commitPairing(key, () -> setPairedFor(context, sessionId));
     }
 
     public static AdbTls tls(AdbIdentity identity) {
@@ -103,7 +113,10 @@ public final class AndroidAdb {
     /** 删除钥匙、已配对标记和端口缓存（「忘记配对」用）；设备那边的授权记录要由用户在系统设置里撤销。 */
     public static void forget(Context context) {
         identities(context).forget();
-        prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PAIRED_SESSION).remove(KEY_PORT).apply();
+        // 同步写：之后马上会结束配对会话、收回授权，标记不能晚于钥匙落盘（检视 A6）
+        if (!prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PAIRED_SESSION).remove(KEY_PORT).commit()) {
+            AdbLog.w(TAG, "已配对标记没清掉");
+        }
     }
 
     public static boolean paired(Context context) {
@@ -111,7 +124,8 @@ public final class AndroidAdb {
     }
 
     /**
-     * 配对成功：已配对标记和「是哪次配对会话写的」一起同步写（集成检视 a4：会话推进前被杀，恢复时凭会话号认这次成功）。
+     * 配对成功：已配对标记和「是哪次配对会话写的」一起同步写（commit：配对成功后进程随时可能被冻住或杀掉，检视
+     * REVIEW-p1-base-poc M9；集成检视 a4：会话推进前被杀，恢复时凭会话号认这次成功）。只经 {@link #commitPairing} 调。
      */
     public static void setPairedFor(Context context, int sessionId) {
         if (!prefs(context).edit().putBoolean(KEY_PAIRED, true).putInt(KEY_PAIRED_SESSION, sessionId).commit()) {
@@ -122,11 +136,6 @@ public final class AndroidAdb {
     /** 写已配对标记的那次配对会话；没有为 -1。 */
     public static int pairedSession(Context context) {
         return prefs(context).getInt(KEY_PAIRED_SESSION, -1);
-    }
-
-    /** 同步写（commit）：配对成功后进程随时可能被冻住或杀掉，apply 可能还没落盘（检视 REVIEW-p1-base-poc M9）。 */
-    public static void setPaired(Context context, boolean on) {
-        if (!prefs(context).edit().putBoolean(KEY_PAIRED, on).commit()) AdbLog.w(TAG, "已配对标记没写进去");
     }
 
     public static AdbConnectPort.PortCache portCache(Context context) {

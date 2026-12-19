@@ -88,7 +88,8 @@ final class VdSetupPages {
     Boolean helpChoice;
     /** 第 4 步失败后点了「重新配对」：回到第 3 步，直到新的一次配对成功（会话结束、助手不再是失败）。 */
     boolean repairAgain;
-    private boolean repairSessionSeen;
+    /** 重新配对后见过新的配对会话（开着或出错）：之后会话结束、助手不再失败，就清掉 {@link #repairAgain}。随页面状态保存。 */
+    boolean repairSessionSeen;
     /** 「不让配对过期」开关的显示值（V54 确认后为开）。 */
     boolean expireOn;
     /** 点「开始配对」时先弹了通知授权框，授权后接着开始。 */

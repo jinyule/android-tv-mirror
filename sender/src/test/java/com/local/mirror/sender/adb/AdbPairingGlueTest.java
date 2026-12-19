@@ -12,6 +12,11 @@ import org.junit.Test;
 
 /** 几处接缝的纯函数：热点（#27）、防冻结前台服务类型、助手结果（N7–N9）、回报给引擎的环境字段。 */
 public class AdbPairingGlueTest {
+    /** 检视 m3：填码广播最多挂 8 秒（§12.10.5、BEHAVIOR §3A.3），离前台广播 10 秒的无响应线留 2 秒。 */
+    @Test public void codeBroadcastHoldsAtMostEightSeconds() {
+        assertEquals(8_000L, AdbPairingCodeReceiver.HOLD_MS);
+    }
+
     @Test public void hotspotStates() {
         assertEquals(HotspotProbe.State.ON, HotspotProbe.ofApState(HotspotProbe.AP_ENABLED));
         assertEquals(HotspotProbe.State.ON, HotspotProbe.ofApState(HotspotProbe.AP_ENABLING));
