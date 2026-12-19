@@ -6,6 +6,7 @@ import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Message;
 import com.local.mirror.proto.MessageReader;
 import com.local.mirror.proto.MessageWriter;
+import com.local.mirror.proto.PairQr;
 import com.local.mirror.proto.Protocol;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -154,5 +155,134 @@ public class SessionHandshakeTest {
         assertNull(error.get());
         assertTrue(got.get().isCancelRequest());
         assertEquals("phoneB", got.get().deviceId);
+    }
+
+    // ---------------- 二维码配对（DESIGN-qr-pairing §7.2、§7.5） ----------------
+
+    private static final String PASSWORD = "Xy7Qp2Lm9Rt4";
+    private static final String QR = "WIFI:T:ADB;S:studio-k3j9x2m7qa;P:" + PASSWORD + ";;";
+
+    /** 握手线程里 readHello(acceptPairQr)，返回 Session 或异常。 */
+    private Thread readHelloInBackground(final boolean acceptPairQr, final AtomicReference<Session> got,
+                                         final AtomicReference<Throwable> error) {
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                Session session = null;
+                try {
+                    session = new Session(server.accept());
+                    got.set(session);
+                    session.readHello(acceptPairQr);
+                } catch (Throwable e) {
+                    error.set(e);
+                }
+            }
+        });
+        t.start();
+        return t;
+    }
+
+    /** 新电视：首条 PAIR_QR 记成二维码配对连接，不当协议错误，也不当 HELLO（不填手机名等）。 */
+    @Test(timeout = 10000)
+    public void firstMessagePairQrIsRecognised() throws Exception {
+        AtomicReference<Session> got = new AtomicReference<Session>();
+        AtomicReference<Throwable> error = new AtomicReference<Throwable>();
+        Thread t = readHelloInBackground(true, got, error);
+        client = new Socket("127.0.0.1", server.getLocalPort());
+        MessageWriter w = new MessageWriter(client.getOutputStream());
+        w.writePreamble();
+        w.write(PairQr.show("sid0000a", "phone-a", "iQOO 12", QR, Protocol.PAIR_QR_TTL_MS));
+        t.join(5000);
+        assertNull(error.get());
+        assertTrue(got.get().isPairQr());
+        assertFalse(got.get().isCancelRequest());
+        assertEquals("", got.get().senderName);
+        assertEquals(-1, got.get().proto());
+    }
+
+    /**
+     * §7.5 老电视（不认识 PAIR_QR，等同 acceptPairQr=false 的路径，和改动前的 readHello 一模一样）：
+     * 按「第一条不是 HELLO」抛协议错误；异常信息只有类型名和长度，不含密码。
+     */
+    @Test(timeout = 10000)
+    public void oldTvTreatsPairQrAsProtocolErrorWithoutLeakingPassword() throws Exception {
+        AtomicReference<Session> got = new AtomicReference<Session>();
+        AtomicReference<Throwable> error = new AtomicReference<Throwable>();
+        Thread t = readHelloInBackground(false, got, error);
+        client = new Socket("127.0.0.1", server.getLocalPort());
+        MessageWriter w = new MessageWriter(client.getOutputStream());
+        w.writePreamble();
+        w.write(PairQr.show("sid0000a", "phone-a", "iQOO 12", QR, Protocol.PAIR_QR_TTL_MS));
+        t.join(5000);
+        assertTrue("应按协议错误断开，实际 " + error.get(), error.get() instanceof MessageReader.ProtocolException);
+        String msg = error.get().getMessage();
+        assertTrue(msg, msg.contains("第一条消息不是 HELLO"));
+        assertTrue(msg, msg.contains("PAIR_QR"));
+        assertFalse("异常信息（会进日志）不能含密码：" + msg, msg.contains(PASSWORD));
+        assertFalse(msg, msg.contains("WIFI:"));
+        assertFalse(got.get().isPairQr());
+    }
+
+    /**
+     * §7.5 老电视的整条握手（同 MirrorService.handleConnection：readHello 抛错 → failHandshake 关连接）：
+     * 手机只收到前导，随后连接被关；不进 admit，不拉起播放页（MirrorHub 没有当前会话、也没有在接管的会话）。
+     */
+    @Test(timeout = 10000)
+    public void oldTvClosesPairQrConnectionWithoutStartingPlayer() throws Exception {
+        MirrorHub.resetTakeoverForTest();
+        final AtomicReference<Throwable> error = new AtomicReference<Throwable>();
+        final boolean[] admitted = {false};
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                Socket s = null;
+                try {
+                    s = server.accept();
+                    Session session = new Session(s);
+                    session.readHello(false);
+                    admitted[0] = true;
+                    MirrorHub.admit(session);
+                } catch (Throwable e) {
+                    error.set(e);
+                } finally {
+                    try {
+                        if (s != null) s.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+        });
+        t.start();
+        client = new Socket("127.0.0.1", server.getLocalPort());
+        client.setSoTimeout(5000);
+        MessageWriter w = new MessageWriter(client.getOutputStream());
+        MessageReader r = new MessageReader(client.getInputStream());
+        w.writePreamble();
+        w.write(PairQr.show("sid0000a", "phone-a", "iQOO 12", QR, Protocol.PAIR_QR_TTL_MS));
+        r.readPreamble();
+        Message reply;
+        try {
+            reply = r.read();
+        } catch (java.net.SocketException reset) {
+            reply = null;
+        }
+        assertNull("老电视不回任何消息（没有 HELLO_ACK、没有 PAIR_QR_STATE），直接关", reply);
+        t.join(5000);
+        assertTrue(error.get() instanceof MessageReader.ProtocolException);
+        assertFalse("不进 admit", admitted[0]);
+        assertNull("不拉起播放页：没有当前会话", MirrorHub.current());
+    }
+
+    /** HELLO_ACK 带 pairQr=1（能显示二维码的电视）；不能显示时不带。 */
+    @Test
+    public void ackCarriesPairQrCapability() throws Exception {
+        client = new Socket("127.0.0.1", server.getLocalPort());
+        Socket a = server.accept();
+        Session s = new Session(a);
+        KeyValues on = s.ackFields(new TvIdentity("电视", "1920x1080", "avc", "tv-1", true));
+        assertEquals(1, com.local.mirror.proto.ProtocolFields.pairQrVersion(on));
+        KeyValues off = s.ackFields(new TvIdentity("电视", "1920x1080", "avc", "tv-1"));
+        assertFalse(off.has(Protocol.KEY_PAIR_QR));
+        a.close();
     }
 }

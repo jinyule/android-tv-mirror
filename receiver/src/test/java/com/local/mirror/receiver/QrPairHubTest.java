@@ -1,0 +1,471 @@
+package com.local.mirror.receiver;
+
+import static org.junit.Assert.*;
+
+import com.local.mirror.proto.Message;
+import com.local.mirror.proto.PairQr;
+import com.local.mirror.proto.Protocol;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import org.junit.Before;
+import org.junit.Test;
+
+/**
+ * {@link QrPairHub}：用假时钟、假计时器、假连接走 DESIGN-qr-pairing §6 的时序表和 §7.3 / §7.4 的规则
+ * （含用户 12-19 拍板 Q3-A 的「一个码、别人换不掉、写来自谁、限频」和 Q2-B 的 5 分钟）。
+ */
+public class QrPairHubTest {
+    static final String QR = "WIFI:T:ADB;S:studio-k3j9x2m7qa;P:Xy7Qp2Lm9Rt4;;";
+
+    /** 假连接：记下收到的 PAIR_QR_STATE。 */
+    static final class FakePeer implements QrPairHub.Peer {
+        final List<PairQr.State> got = new ArrayList<PairQr.State>();
+        boolean closed;
+
+        @Override
+        public void send(Message m) {
+            assertEquals(Protocol.PAIR_QR_STATE, m.type);
+            if (!closed) got.add(PairQr.parseState(m.kv()));
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+        }
+
+        PairQr.State last() {
+            return got.isEmpty() ? null : got.get(got.size() - 1);
+        }
+    }
+
+    /** 假环境：手动拨的时钟和计时器；postUi 立即执行；launchUi 记次数。 */
+    static final class FakeEnv implements QrPairHub.Env {
+        long now = 1_000_000;
+        boolean prompt;
+        boolean casting;
+        boolean launchOk = true;
+        int launches;
+        final List<long[]> due = new ArrayList<long[]>();
+        final List<Runnable> tasks = new ArrayList<Runnable>();
+
+        @Override
+        public long nowMs() {
+            return now;
+        }
+
+        @Override
+        public boolean takeoverPromptVisible() {
+            return prompt;
+        }
+
+        @Override
+        public boolean casting() {
+            return casting;
+        }
+
+        @Override
+        public boolean launchUi() {
+            launches++;
+            return launchOk;
+        }
+
+        @Override
+        public QrPairHub.Cancellable schedule(final Runnable r, long delayMs) {
+            final long[] slot = {now + delayMs, 0};
+            due.add(slot);
+            tasks.add(r);
+            return new QrPairHub.Cancellable() {
+                @Override
+                public void cancel() {
+                    slot[1] = 1;
+                }
+            };
+        }
+
+        @Override
+        public void postUi(Runnable r) {
+            r.run();
+        }
+
+        /** 时钟拨到 now + ms，按到点顺序执行到期的计时。 */
+        void advance(long ms) {
+            long target = now + ms;
+            while (true) {
+                int best = -1;
+                for (int i = 0; i < due.size(); i++) {
+                    long[] s = due.get(i);
+                    if (s[1] == 0 && s[0] <= target && (best < 0 || s[0] < due.get(best)[0])) best = i;
+                }
+                if (best < 0) break;
+                long[] s = due.get(best);
+                s[1] = 1;
+                now = Math.max(now, s[0]);
+                tasks.get(best).run();
+            }
+            now = target;
+        }
+    }
+
+    /** 假页面：记下收到的 View。 */
+    static final class FakeUi implements QrPairHub.UiListener {
+        final List<QrPairHub.View> views = new ArrayList<QrPairHub.View>();
+
+        @Override
+        public void onQrView(QrPairHub.View v) {
+            views.add(v);
+        }
+
+        QrPairHub.View last() {
+            return views.get(views.size() - 1);
+        }
+    }
+
+    FakeEnv env;
+    QrPairHub hub;
+    FakeUi ui;
+    final Object page = new Object();
+
+    @Before
+    public void setUp() {
+        env = new FakeEnv();
+        hub = new QrPairHub(env);
+        ui = new FakeUi();
+        hub.setUiListener(ui);
+    }
+
+    static PairQr.Show show(String sid, String id, String name) {
+        return new PairQr.Show(sid, id, name, QR, Protocol.PAIR_QR_TTL_MS);
+    }
+
+    static QrMatrix matrix() {
+        return QrMatrix.encode(QR, QrPairPolicy.MAX_QR_VERSION);
+    }
+
+    /** show 后页面 onResume，返回连接。 */
+    FakePeer showAndResume(String sid, String id, String name) {
+        FakePeer p = new FakePeer();
+        hub.onShow(p, show(sid, id, name), matrix());
+        hub.uiResumed(page);
+        return p;
+    }
+
+    // ---------------- 显示 ----------------
+
+    @Test
+    public void shownOnlyAfterPageResumes() {
+        FakePeer p = new FakePeer();
+        hub.onShow(p, show("sid0000a", "A", "iQOO 12"), matrix());
+        assertEquals("拉起页面", 1, env.launches);
+        assertTrue("onResume 之前不回 shown", p.got.isEmpty());
+        assertSame(QrPairHub.View.Phase.QR, ui.last().phase);
+        assertEquals("iQOO 12", ui.last().name);
+        assertNotNull(ui.last().matrix);
+        env.advance(500);
+        QrPairHub.View v = hub.uiResumed(page);
+        assertSame(QrPairHub.View.Phase.QR, v.phase);
+        PairQr.State st = p.last();
+        assertTrue(st.isShown());
+        assertEquals("sid0000a", st.sid);
+        assertEquals("5 分钟（Q2-B）", 300_000L, st.ttlMs);
+        assertFalse(p.closed);
+        // 显示期从显示出来那一刻起算
+        assertEquals(env.now + 300_000L, hub.view().deadlineMs);
+        // 再 resume 一次不重复回
+        hub.uiPaused(page);
+        hub.uiResumed(page);
+        assertEquals(1, p.got.size());
+    }
+
+    @Test
+    public void nameIsSanitizedForFromLine() {
+        FakePeer p = new FakePeer();
+        hub.onShow(p, show("sid0000a", "A", "  我的\u200b手机\t很长很长很长很长很长很长很长很长很长很长很长很长很长很长 "), matrix());
+        String n = hub.view().name;
+        assertTrue(n, n.startsWith("我的 手机 很长"));
+        assertTrue(n.codePointCount(0, n.length()) <= TakeoverPolicy.MAX_NAME_CHARS + 1);
+        hub.onShow(new FakePeer(), show("sid0000b", "A", ""), matrix());
+        assertEquals("没名字：页面用 _noname", "", hub.view().name);
+    }
+
+    @Test
+    public void pageNotResumedInTwoSecondsRefusesError() {
+        FakePeer p = new FakePeer();
+        hub.onShow(p, show("sid0000a", "A", "x"), matrix());
+        env.advance(QrPairHub.SHOWN_WAIT_MS);
+        assertTrue(p.last().isRefused());
+        assertEquals(Protocol.PAIR_QR_WHY_ERROR, p.last().why);
+        assertTrue(p.closed);
+        assertSame(QrPairHub.View.Phase.NONE, ui.last().phase);
+        // 晚到的 onResume 什么都不发
+        assertSame(QrPairHub.View.Phase.NONE, hub.uiResumed(page).phase);
+        assertEquals(1, p.got.size());
+    }
+
+    @Test
+    public void launchFailureRefusesErrorImmediately() {
+        env.launchOk = false;
+        FakePeer p = new FakePeer();
+        hub.onShow(p, show("sid0000a", "A", "x"), matrix());
+        assertTrue(p.last().isRefused());
+        assertEquals(Protocol.PAIR_QR_WHY_ERROR, p.last().why);
+        assertTrue(p.closed);
+        assertSame(QrPairHub.View.Phase.NONE, hub.view().phase);
+    }
+
+    @Test
+    public void castingFlagPicksT53() {
+        env.casting = true;
+        showAndResume("sid0000a", "A", "x");
+        assertTrue(hub.view().casting);
+    }
+
+    // ---------------- Q3-A：一个码、别人换不掉、限频 ----------------
+
+    @Test
+    public void otherPhoneIsRefusedBusyAndCurrentCodeStays() {
+        FakePeer a = showAndResume("sid0000a", "A", "手机A");
+        FakePeer b = new FakePeer();
+        hub.onShow(b, show("sid0000b", "B", "手机B"), matrix());
+        assertTrue(b.last().isRefused());
+        assertEquals(Protocol.PAIR_QR_WHY_BUSY, b.last().why);
+        assertTrue(b.closed);
+        assertEquals("当前的码没变", "sid0000a", hub.view().sid);
+        assertEquals("手机A", hub.view().name);
+        assertEquals("A 没收到任何撤码", 1, a.got.size());
+        assertFalse(a.closed);
+    }
+
+    @Test
+    public void samePhoneReplacesOnNewConnection() {
+        FakePeer a1 = showAndResume("sid0000a", "A", "手机A");
+        FakePeer a2 = new FakePeer();
+        hub.onShow(a2, show("sid0000c", "A", "手机A"), matrix());
+        // 旧 sid 收 hidden replaced 后关；页面已在前台，同一个页面直接换码并回 shown
+        assertTrue(a1.last().isHidden());
+        assertEquals(Protocol.PAIR_QR_WHY_REPLACED, a1.last().why);
+        assertTrue(a1.closed);
+        assertTrue(a2.last().isShown());
+        assertEquals("sid0000c", a2.last().sid);
+        assertEquals("sid0000c", hub.view().sid);
+        assertEquals("没有重新拉起页面", 1, env.launches);
+    }
+
+    @Test
+    public void samePhoneReplacesOnSameConnectionWithoutClosingIt() {
+        FakePeer a = showAndResume("sid0000a", "A", "手机A");
+        hub.onShow(a, show("sid0000c", "A", "手机A"), matrix());
+        assertEquals(3, a.got.size());
+        assertEquals(Protocol.PAIR_QR_WHY_REPLACED, a.got.get(1).why);
+        assertEquals("sid0000a", a.got.get(1).sid);
+        assertTrue(a.got.get(2).isShown());
+        assertFalse("同一条连接上换码不关连接", a.closed);
+    }
+
+    @Test
+    public void rateLimitedAfterFiveShows() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        for (int i = 0; i < 4; i++) hub.onShow(a, show("sid0001" + i, "A", "x"), matrix());
+        FakePeer extra = new FakePeer();
+        hub.onShow(extra, show("sid00099", "A", "x"), matrix());
+        assertEquals(Protocol.PAIR_QR_WHY_RATE, extra.last().why);
+        assertTrue(extra.closed);
+        env.advance(QrPairPolicy.RATE_WINDOW_MS);
+    }
+
+    @Test
+    public void takeoverPromptVisibleRefusesPrompt() {
+        env.prompt = true;
+        FakePeer p = new FakePeer();
+        hub.onShow(p, show("sid0000a", "A", "x"), matrix());
+        assertEquals(Protocol.PAIR_QR_WHY_PROMPT, p.last().why);
+        assertEquals(0, env.launches);
+    }
+
+    @Test
+    public void atMostTwoConnections() {
+        assertTrue(hub.openChannel());
+        assertTrue(hub.openChannel());
+        assertFalse(hub.openChannel());
+        hub.onPeerClosed(new FakePeer());
+        assertTrue(hub.openChannel());
+    }
+
+    // ---------------- §6 撤码时序 ----------------
+
+    @Test
+    public void pairedHidesInSameFrameThenT54ForTwoSeconds() {
+        FakePeer a = showAndResume("sid0000a", "A", "手机A");
+        hub.onHide(a, new PairQr.Hide("sid0000a", "A", Protocol.PAIR_QR_WHY_PAIRED));
+        assertSame("码卡同一帧消失，换成 T54", QrPairHub.View.Phase.PAIRED, ui.last().phase);
+        assertNull("T54 不带矩阵", ui.last().matrix);
+        assertTrue(a.last().isHidden());
+        assertEquals(Protocol.PAIR_QR_WHY_PHONE, a.last().why);
+        assertTrue(a.closed);
+        env.advance(TvTokens.Motion.QR_DONE_MS - 1);
+        assertSame(QrPairHub.View.Phase.PAIRED, hub.view().phase);
+        env.advance(1);
+        assertSame("2 秒后关页", QrPairHub.View.Phase.NONE, hub.view().phase);
+    }
+
+    @Test
+    public void failedShowsT55ForThreeSecondsAndAnyKeyCloses() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        hub.onHide(a, new PairQr.Hide("sid0000a", "A", Protocol.PAIR_QR_WHY_FAILED));
+        assertSame(QrPairHub.View.Phase.FAILED, hub.view().phase);
+        env.advance(1000);
+        hub.uiOtherKey(page);
+        assertSame("期间按任意键立即关", QrPairHub.View.Phase.NONE, hub.view().phase);
+    }
+
+    @Test
+    public void cancelFallbackTimeoutCloseDirectly() {
+        String[] whys = {Protocol.PAIR_QR_WHY_CANCEL, Protocol.PAIR_QR_WHY_FALLBACK, Protocol.PAIR_QR_WHY_TIMEOUT};
+        int i = 0;
+        for (String why : whys) {
+            env.advance(QrPairPolicy.RATE_WINDOW_MS);
+            String sid = "sid000a" + (i++);
+            FakePeer a = showAndResume(sid, "A", "x");
+            hub.onHide(a, new PairQr.Hide(sid, "A", why));
+            assertSame(why, QrPairHub.View.Phase.NONE, hub.view().phase);
+            assertEquals(Protocol.PAIR_QR_WHY_PHONE, a.last().why);
+        }
+    }
+
+    @Test
+    public void ttlExpiresAtFiveMinutesThenT55() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        env.advance(Protocol.PAIR_QR_TTL_MS - 1);
+        assertSame(QrPairHub.View.Phase.QR, hub.view().phase);
+        env.advance(1);
+        assertSame(QrPairHub.View.Phase.EXPIRED, hub.view().phase);
+        assertEquals(Protocol.PAIR_QR_WHY_TTL, a.last().why);
+        assertTrue(a.closed);
+        env.advance(TvTokens.Motion.QR_GONE_MS);
+        assertSame(QrPairHub.View.Phase.NONE, hub.view().phase);
+        // 手机晚到的 hide timeout：码已撤，回 hidden gone
+        FakePeer late = new FakePeer();
+        hub.onHide(late, new PairQr.Hide("sid0000a", "A", Protocol.PAIR_QR_WHY_TIMEOUT));
+        assertEquals(Protocol.PAIR_QR_WHY_GONE, late.last().why);
+        assertTrue(late.closed);
+        // 撤码后别的手机可以显示了
+        FakePeer b = showAndResume("sid0000b", "B", "y");
+        assertTrue(b.last().isShown());
+    }
+
+    @Test
+    public void backKeyClosesWithUser() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        hub.uiBack(page);
+        assertSame(QrPairHub.View.Phase.NONE, hub.view().phase);
+        assertEquals(Protocol.PAIR_QR_WHY_USER, a.last().why);
+        assertTrue(a.closed);
+    }
+
+    @Test
+    public void otherKeysAreSwallowedWhileShowing() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        hub.uiOtherKey(page);
+        assertSame(QrPairHub.View.Phase.QR, hub.view().phase);
+        assertEquals(1, a.got.size());
+    }
+
+    @Test
+    public void pageStoppedClosesWithLeft() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        hub.uiPaused(page);
+        hub.uiStopped(page);
+        assertSame(QrPairHub.View.Phase.NONE, hub.view().phase);
+        assertEquals(Protocol.PAIR_QR_WHY_LEFT, a.last().why);
+    }
+
+    @Test
+    public void staleOnStopFromOldPageIsIgnored() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        hub.onHide(a, new PairQr.Hide("sid0000a", "A", Protocol.PAIR_QR_WHY_CANCEL));
+        // 页面在关；新 show 拉起新的页面实例
+        FakePeer b = new FakePeer();
+        hub.onShow(b, show("sid0000b", "B", "y"), matrix());
+        Object page2 = new Object();
+        hub.uiResumed(page2);
+        assertTrue(b.last().isShown());
+        // 旧实例晚到的 onStop 不能把新码撤掉
+        hub.uiStopped(page);
+        assertSame(QrPairHub.View.Phase.QR, hub.view().phase);
+        assertEquals(1, b.got.size());
+        hub.uiStopped(page2);
+        assertEquals(Protocol.PAIR_QR_WHY_LEFT, b.last().why);
+    }
+
+    @Test
+    public void takeoverPromptHidesWithBusy() {
+        env.casting = true;
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        hub.onTakeoverPrompt();
+        assertSame(QrPairHub.View.Phase.NONE, hub.view().phase);
+        assertEquals(Protocol.PAIR_QR_WHY_BUSY, a.last().why);
+        assertTrue(a.closed);
+        // 没有码时什么都不做
+        hub.onTakeoverPrompt();
+        assertEquals(2, a.got.size());
+    }
+
+    @Test
+    public void connectionDropHidesWithoutT55() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        hub.onPeerClosed(a);
+        assertSame("立即关页，不显示 T55", QrPairHub.View.Phase.NONE, hub.view().phase);
+        // 别人的连接断了不影响当前的码
+        FakePeer b = showAndResume("sid0000b", "B", "y");
+        hub.onPeerClosed(new FakePeer());
+        assertSame(QrPairHub.View.Phase.QR, hub.view().phase);
+        assertFalse(b.closed);
+    }
+
+    @Test
+    public void hideOnReconnectMatchesBySidAndTellsOldConnectionToo() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        FakePeer again = new FakePeer();
+        hub.onHide(again, new PairQr.Hide("sid0000a", "A", Protocol.PAIR_QR_WHY_CANCEL));
+        assertEquals(Protocol.PAIR_QR_WHY_PHONE, again.last().why);
+        assertTrue(again.closed);
+        assertEquals(Protocol.PAIR_QR_WHY_PHONE, a.last().why);
+        assertTrue(a.closed);
+    }
+
+    @Test
+    public void forgedHideIsGone() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        FakePeer evil = new FakePeer();
+        hub.onHide(evil, new PairQr.Hide("sid0000z", "A", Protocol.PAIR_QR_WHY_CANCEL));
+        assertEquals(Protocol.PAIR_QR_WHY_GONE, evil.last().why);
+        hub.onHide(evil, new PairQr.Hide("sid0000a", "B", Protocol.PAIR_QR_WHY_CANCEL));
+        assertEquals(Protocol.PAIR_QR_WHY_GONE, evil.last().why);
+        assertSame("猜不到 sid、冒用不了 id：码还在", QrPairHub.View.Phase.QR, hub.view().phase);
+        assertEquals(1, a.got.size());
+    }
+
+    @Test
+    public void newShowDuringT54ReplacesAfterState() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        hub.onHide(a, new PairQr.Hide("sid0000a", "A", Protocol.PAIR_QR_WHY_PAIRED));
+        FakePeer b = new FakePeer();
+        hub.onShow(b, show("sid0000b", "B", "y"), matrix());
+        assertSame(QrPairHub.View.Phase.QR, hub.view().phase);
+        assertTrue("页面还在前台：直接回 shown", b.last().isShown());
+        env.advance(TvTokens.Motion.QR_DONE_MS + 10);
+        assertSame("T54 的关页计时被新码取消", QrPairHub.View.Phase.QR, hub.view().phase);
+    }
+
+    @Test
+    public void matrixIsDroppedFromViewsAfterHide() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        hub.onHide(a, new PairQr.Hide("sid0000a", "A", Protocol.PAIR_QR_WHY_PAIRED));
+        env.advance(5000);
+        for (Iterator<QrPairHub.View> it = ui.views.iterator(); it.hasNext(); ) {
+            QrPairHub.View v = it.next();
+            if (v.phase != QrPairHub.View.Phase.QR) assertNull(v.phase + " 不带矩阵", v.matrix);
+        }
+        assertNull(hub.view().matrix);
+    }
+}

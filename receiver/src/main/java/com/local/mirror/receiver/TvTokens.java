@@ -58,6 +58,13 @@ final class TvTokens {
         /** 填充示意图里的「画面」色块（原型 fitSvg 的 #4a3d2a）与画框（TEXT1 50%）。 */
         static final int FIT_CONTENT = 0xFF4A3D2A;
         static final int FIT_FRAME = 0x80EFEAE2;
+        // 二维码配对（DESIGN-qr-pairing §4.2）
+        /** 二维码卡底：纯白，四边静区画在卡内。 */
+        static final int QR_BG = 0xFFFFFFFF;
+        /** 二维码深色模块：纯黑。 */
+        static final int QR_INK = 0xFF000000;
+        /** T52 整页暗场：PAGE_BG 92% 不透明（下面的等待页 / 别的 App 隐约可见）。 */
+        static final int QR_SCRIM = 0xEB08080A;
     }
 
     /** §2.3.2 字号（px）。 */
@@ -104,6 +111,17 @@ final class TvTokens {
         static final int MENU_SUB = 28;
         static final int BUTTON = 32;
         static final int TECH = 24;
+        // 二维码配对（DESIGN-qr-pairing §4.2）。设计稿的 tv_qr_note 24、卡片副文 / 键帽 26 按 §2.3.2「用户要读的 ≥ 28」提到 28
+        static final int QR_TITLE = 72;
+        static final int QR_STEP = 34;
+        static final int QR_FROM = 28;
+        static final int QR_NOTE = 28;
+        static final int QR_KEYS = 28;
+        static final int QR_CARD_TITLE = 32;
+        static final int QR_CARD_SUB = 28;
+        static final int QR_CARD_KEYS = 28;
+        /** T54 / T55 不在投屏时的副文。 */
+        static final int QR_DONE_SUB = 34;
 
         /** 电视最小字号（§2.3.2：只有技术信息和详细档统计用 24）。 */
         static final int MIN = 24;
@@ -300,6 +318,28 @@ final class TvTokens {
         static final int NAME_MAX_PROMPT_SUB = 360;
         /** 第一次引导第 2 步「选择「电视名」」里的电视名（原型 w300）。 */
         static final int NAME_MAX_STEP_TV = 300;
+        // 二维码配对（DESIGN-qr-pairing §4.2，1920 × 1080 px）
+        /** T52 左栏眉题的顶。 */
+        static final int QR_TOP = 300;
+        /** T52 两行步骤之间。 */
+        static final int QR_STEP_GAP = 18;
+        /** T52 二维码卡最大边长（含静区），右 96、垂直居中。 */
+        static final int QR_CARD = 574;
+        /** T53 投屏中卡片里的二维码最大边长。 */
+        static final int QR_CAST_CARD = 492;
+        /** 四边静区：4 个模块，包含在白卡内。 */
+        static final int QR_QUIET = 4;
+        /** 模块边长下限（整像素）。 */
+        static final int QR_MODULE_MIN = 10;
+        /** T52 模块边长上限（spike 真扫 16 px 在 3 米一次扫上）。 */
+        static final int QR_MODULE_MAX = 16;
+        /** T53 模块边长上限。 */
+        static final int QR_CAST_MODULE_MAX = 14;
+        static final int QR_CARD_RADIUS = 12;
+        static final int QR_CAST_PANEL_RADIUS = 20;
+        static final int QR_CAST_PANEL_PAD = 24;
+        /** 「来自「名字」」里名字的最大宽（同「上次」）。 */
+        static final int QR_NAME_MAX = 420;
     }
 
     /** §2.6 电视动效（毫秒）。 */
@@ -316,6 +356,10 @@ final class TvTokens {
         static final long PROGRESS_MS = 1100;
         /** 换手机长条倒计时：8 秒，每秒一格。 */
         static final int COUNTDOWN_STEPS = 8;
+        /** T54「已配好」停留多久后关页。 */
+        static final long QR_DONE_MS = 2000;
+        /** T55「二维码过期了 / 这次没配上」停留多久后关页。 */
+        static final long QR_GONE_MS = 3000;
     }
 
     /** §2.2 字体：只用系统字体；电视中文没有 Medium，标题一律 Bold。 */

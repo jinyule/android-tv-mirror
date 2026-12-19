@@ -213,4 +213,52 @@ public class TvTextTest {
         assertEquals("持久化代码能还原", EndReason.Kind.PEER_VD_LOST, EndReason.fromCode("peer_vd_lost").kind);
         assertEquals(TvText.TV_REASON_SWITCH_FAILED, EndReason.textOf(EndReason.Kind.SWITCH_FAILED));
     }
+
+    // ---------------- 二维码配对（DESIGN-qr-pairing §4.3） ----------------
+
+    private static final List<String> QR_KEYS = Arrays.asList(
+            "tv_qr_eb", "tv_qr_title", "tv_qr_step1", "tv_qr_step2", "tv_qr_from", "tv_qr_from_noname", "tv_qr_note",
+            "tv_qr_keys", "tv_qr_card_title", "tv_qr_card_sub", "tv_qr_card_sub_noname", "tv_qr_card_keys",
+            "tv_qr_done_eb", "tv_qr_done_title", "tv_qr_done_sub", "tv_qr_done_sub_short", "tv_qr_gone_title",
+            "tv_qr_gone_sub", "tv_qr_fail_title", "tv_qr_fail_sub");
+
+    @Test
+    public void qrKeysAndWording() throws Exception {
+        for (String k : QR_KEYS) {
+            try {
+                assertFalse(k, get(k).trim().isEmpty());
+            } catch (NoSuchFieldException e) {
+                fail("缺少二维码配对文案 key：" + k);
+            }
+        }
+        assertEquals("用手机扫右边的二维码", get("tv_qr_title"));
+        assertEquals("① 在手机「设置」的「无线调试」里，点「使用二维码配对设备」", get("tv_qr_step1"));
+        assertEquals("来自「{phone}」 · 还剩 %1$s", get("tv_qr_from"));
+        assertEquals("按 [返回] 关掉二维码", get("tv_qr_keys"));
+        assertEquals("[返回] 关掉", get("tv_qr_card_keys"));
+        assertEquals("要配对的话，在手机上再点一次「在电视上显示二维码」", get("tv_qr_gone_sub"));
+    }
+
+    /** 小白原则：二维码文案不出现 adb、shell、端口、Binder、电脑；不写死分钟数（显示期是 5 分钟，Q2-B）。 */
+    @Test
+    public void qrWordingIsPlain() throws Exception {
+        for (String k : QR_KEYS) {
+            String v = get(k).toLowerCase(java.util.Locale.ROOT);
+            for (String bad : new String[] {"adb", "shell", "端口", "binder", "电脑", "3 分钟", "三分钟"}) {
+                assertFalse(k + " 含「" + bad + "」", v.contains(bad));
+            }
+        }
+    }
+
+    @Test
+    public void qrFromLine() {
+        assertEquals("来自「iQOO 12」 · 还剩 5:00", TvText.qrFrom("iQOO 12", 300_000, false));
+        assertEquals("来自「iQOO 12」 · 还剩 4:59", TvText.qrFrom("iQOO 12", 299_000, false));
+        assertEquals("向上取整", "来自「iQOO 12」 · 还剩 5:00", TvText.qrFrom("iQOO 12", 299_001, false));
+        assertEquals("不足一秒按一秒", "来自一台手机 · 还剩 0:01", TvText.qrFrom("", 200, false));
+        assertEquals("来自一台手机 · 还剩 0:00", TvText.qrFrom(null, -5, true));
+        assertEquals("来自「100%」 · 还剩 2:41", TvText.qrFrom("100%", 161_000, true));
+        assertEquals("名字里的占位符照原样", "来自「%1$s」 · 还剩 0:30", TvText.qrFrom("%1$s", 30_000, false));
+        assertEquals("10:00", TvText.qrRemaining(600_000));
+    }
 }

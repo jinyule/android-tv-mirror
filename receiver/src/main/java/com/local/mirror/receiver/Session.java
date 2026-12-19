@@ -8,6 +8,7 @@ import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Message;
 import com.local.mirror.proto.MessageReader;
 import com.local.mirror.proto.MessageWriter;
+import com.local.mirror.proto.PairQr;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
 
@@ -192,6 +193,24 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         return cancelRequest;
     }
 
+    /** 二维码配对连接的首条消息（DESIGN-qr-pairing §7.2）；不是时为 null。 */
+    private Message pairQrFirst;
+
+    /** 这条连接是二维码配对连接（首条消息是 PAIR_QR，没有 HELLO），握手后交给 {@link QrPairHub}。 */
+    boolean isPairQr() {
+        return pairQrFirst != null;
+    }
+
+    /**
+     * 把这条二维码配对连接（socket、读写、首条消息）交给新的 {@link QrPairChannel}。之后这个 Session 不再用，
+     * 也不进 {@link MirrorHub#admit}。
+     */
+    QrPairChannel newPairQrChannel(QrPairHub hub) {
+        Message first = pairQrFirst;
+        pairQrFirst = null;
+        return new QrPairChannel(hub, socket, reader, writer, deadlineIn, first, "#" + id);
+    }
+
     /**
      * P8：回了不接受的 HELLO_ACK 之后，手机已经在同一条连接上发来了 BYE（它在等 HELLO_ACK 时取消了请求）。
      * 只看已经到达的数据，不等。
@@ -209,8 +228,17 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     /** 握手（前导 + HELLO）的绝对截止时间。 */
     static final int HANDSHAKE_DEADLINE_MS = 5000;
 
-    /** 前导 + HELLO。在接入线程里调用；失败时抛异常，调用方关 socket。之后调 acceptHello 或 rejectHello。 */
+    /** 同 {@link #readHello(boolean)}，不接受二维码配对连接（首条 PAIR_QR 按协议错误，同老电视）。 */
     void readHello() throws IOException {
+        readHello(false);
+    }
+
+    /**
+     * 前导 + HELLO。在接入线程里调用；失败时抛异常，调用方关 socket。之后调 acceptHello 或 rejectHello。
+     * acceptPairQr=true 时首条 PAIR_QR 记下来（{@link #isPairQr}），由调用方交给 {@link QrPairHub}；
+     * false（这台电视不能显示二维码）时和老电视一样按「第一条不是 HELLO」抛协议错误（DESIGN-qr-pairing §7.5）。
+     */
+    void readHello(boolean acceptPairQr) throws IOException {
         socket.setTcpNoDelay(true);
         // 握手总时长按绝对截止时间算（不是单次 read 超时）；HELLO 负载上限 4KB
         deadlineIn = new DeadlineInputStream(socket, socket.getInputStream(),
@@ -229,6 +257,13 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
             Log.i(TAG, "#" + id + " 取消请求 BYE " + kv);
             return;
         }
+        if (acceptPairQr && hello != null && hello.type == Protocol.PAIR_QR) {
+            // 二维码配对：单独一条连接、首条就是 PAIR_QR。负载里有配对密码，日志只能用 PairQr.redact（不能照抄上面 BYE 的写法）
+            pairQrFirst = hello;
+            Log.i(TAG, "#" + id + " 二维码配对连接 " + PairQr.redact(hello.kv()));
+            return;
+        }
+        // Message.toString 只有类型名、flags、pts、长度，不含负载（首条 PAIR_QR 时不会把密码写进日志）
         if (hello == null || hello.type != Protocol.HELLO) {
             throw new MessageReader.ProtocolException("第一条消息不是 HELLO: " + hello);
         }
@@ -255,13 +290,14 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         return proto;
     }
 
-    /** HELLO_ACK 的公共字段：能力（含 P3 pipeline）、电视名（A33 不带前缀）、P6 tvId（可选）。 */
-    private KeyValues ackFields(TvIdentity tv) {
+    /** HELLO_ACK 的公共字段：能力（含 P3 pipeline）、电视名（A33 不带前缀）、P6 tvId（可选）、P10 pairQr（能显示二维码时）。 */
+    KeyValues ackFields(TvIdentity tv) {
         KeyValues kv = capabilities(hiVo != null)
                 .put("proto", Protocol.VERSION)
                 .put("name", tv.name)
                 .put("screen", tv.screen)
                 .put("decoders", tv.decoders);
+        if (tv.pairQr) ProtocolFields.putPairQr(kv);
         return ProtocolFields.putTvId(kv, tv.tvId);
     }
 
