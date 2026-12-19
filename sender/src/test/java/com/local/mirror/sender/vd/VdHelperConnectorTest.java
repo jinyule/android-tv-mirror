@@ -1248,4 +1248,20 @@ public class VdHelperConnectorTest {
         assertEquals(0, resumeAccepted.get());
         assertEquals(952, connector().helperPid());
     }
+
+    /** 走查追加 F1：以前存的整证书指纹对不上新的公钥指纹：照常确认一次，改存公钥指纹，下一次直接认。 */
+    @Test
+    public void oldWholeCertificatePinMigratesAfterOneConfirmation() throws Exception {
+        env.pinned = "old-whole-cert-sha256";
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertEquals(1, env.challenges.get());
+        assertEquals("peer-A", env.pinned);
+        connector().stop();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        // 第二次不再确认
+        assertEquals(1, env.challenges.get());
+    }
 }

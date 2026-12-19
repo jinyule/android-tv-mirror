@@ -498,4 +498,30 @@ public class AdbConnectionTest {
             assertNull(String.valueOf(bad), AdbHosts.ownAddress(bad, locals));
         }
     }
+
+    /** 走查：adbd 每次握手新签一张证书；同一把钥匙签出的两张不同证书，指纹要相同（固定公钥，不固定整张证书）。 */
+    @Test
+    public void sameKeyDifferentCertificatesHaveTheSameFingerprint() throws Exception {
+        java.security.KeyPairGenerator g = java.security.KeyPairGenerator.getInstance("RSA");
+        g.initialize(2048);
+        java.security.PublicKey key = g.generateKeyPair().getPublic();
+        java.security.PublicKey other = g.generateKeyPair().getPublic();
+        java.security.cert.Certificate a = fakeCert(key, new byte[] {1, 2, 3});
+        java.security.cert.Certificate b = fakeCert(key, new byte[] {4, 5, 6, 7});
+        assertNotNull(AdbConnection.keyFingerprint(a));
+        assertEquals(AdbConnection.keyFingerprint(a), AdbConnection.keyFingerprint(b));
+        assertFalse(AdbConnection.keyFingerprint(a).equals(AdbConnection.keyFingerprint(fakeCert(other, new byte[] {1, 2, 3}))));
+        assertNull(AdbConnection.keyFingerprint(null));
+    }
+
+    /** 公钥相同、编码（签发时间等）不同的证书。 */
+    private static java.security.cert.Certificate fakeCert(java.security.PublicKey key, byte[] encoded) {
+        return new java.security.cert.Certificate("X.509") {
+            @Override public byte[] getEncoded() { return encoded.clone(); }
+            @Override public void verify(java.security.PublicKey k) { }
+            @Override public void verify(java.security.PublicKey k, String p) { }
+            @Override public String toString() { return "fake"; }
+            @Override public java.security.PublicKey getPublicKey() { return key; }
+        };
+    }
 }

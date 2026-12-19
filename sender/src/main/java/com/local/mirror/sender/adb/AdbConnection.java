@@ -478,7 +478,23 @@ public final class AdbConnection implements Closeable {
         try {
             java.security.cert.Certificate[] chain = ssl.getSession().getPeerCertificates();
             if (chain == null || chain.length == 0) return null;
-            byte[] d = java.security.MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded());
+            return keyFingerprint(chain[0]);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * 对端身份的指纹：证书里公钥（SubjectPublicKeyInfo）的 SHA-256 十六进制。走查实测（WALK-P1-device）adbd 每次握手都
+     * 新签一张证书（签发时间不同），整张证书的指纹永远对不上；钥匙不变，所以固定公钥。以前存的整证书指纹自然对不上，
+     * 照常走一次确认后改存这个（迁移）。
+     */
+    static String keyFingerprint(java.security.cert.Certificate cert) {
+        try {
+            java.security.PublicKey k = cert == null ? null : cert.getPublicKey();
+            byte[] spki = k == null ? null : k.getEncoded();
+            if (spki == null) return null;
+            byte[] d = java.security.MessageDigest.getInstance("SHA-256").digest(spki);
             StringBuilder sb = new StringBuilder(d.length * 2);
             for (byte b : d) sb.append(String.format(java.util.Locale.ROOT, "%02x", b));
             return sb.toString();
