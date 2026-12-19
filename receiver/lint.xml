@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- 酷开在 hdpi 电视上取 drawable-hdpi 的桌面图标再放大到约 160 px；
+         标准启动器在大屏上会再升一档取 xhdpi。两档都故意放 192 px，
+         所以 dp 尺寸不一致、内容重复都是有意的。 -->
+    <issue id="IconDipSize">
+        <ignore regexp="ic_launcher" />
+    </issue>
+    <issue id="IconDuplicatesConfig">
+        <ignore regexp="ic_launcher" />
+    </issue>
+</lint>
