@@ -28,7 +28,7 @@ public interface AdbPairingHelperBridge {
     }
 
     interface Listener {
-        /** 主线程回调。 */
+        /** 主线程回调：只做投递，别在这里拿锁、落盘或发通知（集成复检 F10）。 */
         void onHelperStage(Stage stage);
     }
 
@@ -40,8 +40,10 @@ public interface AdbPairingHelperBridge {
      * {@link VdBuiltin#prepareWithin} 判断（{@code AdbdGate.LAUNCH_WINDOW_MS}），不够就推迟到用户回到镜投。
      *
      * @param safeWindowMs 确定不会被冻结的剩余时间；在前台为 {@link #FOREGROUND}
+     * @return 这次唤醒给引擎的窗口（集成复检 F5）：填码广播结束时调用方 {@link VdBuiltin.Window#close} 撤掉，
+     *         排着的步骤不再开始；前台时是一个什么都不做的窗口
      */
-    void startAfterPairing(long safeWindowMs);
+    VdBuiltin.Window startAfterPairing(long safeWindowMs);
 
     Stage stage();
 
@@ -56,22 +58,24 @@ public interface AdbPairingHelperBridge {
         Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         return new AdbPairingHelperBridge() {
             private volatile Listener listener;
-            private final VdBuiltinActions.Listener snap = s -> fire();
+            // 用送来的这份快照算阶段（按变化的先后），不再回头读最新的
+            private final VdBuiltinActions.Listener snap = s -> fire(ofSnapshot(s));
 
-            private void fire() {
+            private void fire(Stage st) {
                 Listener l = listener;
-                if (l != null) l.onHelperStage(stage());
+                if (l != null) l.onHelperStage(st);
             }
 
             @Override
-            public void startAfterPairing(long safeWindowMs) {
+            public VdBuiltin.Window startAfterPairing(long safeWindowMs) {
                 VdBuiltin.reportPaired(app);
                 if (safeWindowMs == FOREGROUND) {
                     VdBuiltin.get(app).prepare(VdBuiltinActions.Trigger.SETUP);
-                } else {
-                    // 后台（填码广播的窗口里）：交给引擎判断窗口够不够（ENG-A b6afc02，检视 M7）
-                    VdBuiltin.prepareWithin(app, android.os.SystemClock.elapsedRealtime() + Math.max(0, safeWindowMs));
+                    return () -> { };
                 }
+                // 后台（填码广播的窗口里）：交给引擎判断窗口够不够（ENG-A b6afc02，检视 M7）；窗口交回调用方，
+                // 广播结束时撤掉（集成复检 F5）
+                return VdBuiltin.prepareWithin(app, android.os.SystemClock.elapsedRealtime() + Math.max(0, safeWindowMs));
             }
 
             @Override

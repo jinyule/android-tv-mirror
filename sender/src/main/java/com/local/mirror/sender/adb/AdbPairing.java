@@ -72,25 +72,61 @@ public final class AdbPairing {
 
     /** 与本机设备配对；校验结果同时就是实际连接地址，不再解析原 host。 */
     public PeerInfo pair(String host, int port, String code, int timeoutMs) throws AdbPairingException {
+        return pair(host, port, code, timeoutMs, AdbPairingDeadline.NONE);
+    }
+
+    /**
+     * 同上，带一个绝对截止时间（集成复检 F5）：连接超时取 {@code timeoutMs} 和剩下的时间里小的那个；连接一建就登记到
+     * {@code deadline}，截止时间被撤掉（填码广播结束）时马上关掉，正在进行的 TLS 握手和读写随之结束。
+     * 撤掉之后抛出的异常由调用方按 {@link AdbPairingDeadline#cancelled()} 区分，不当成 adbd 的握手失败。
+     */
+    public PeerInfo pair(String host, int port, String code, int timeoutMs, AdbPairingDeadline deadline)
+            throws AdbPairingException {
         InetSocketAddress target = AdbHosts.ownSocketAddress(host, port);
         if (target == null) {
             throw new AdbPairingException(AdbPairingException.Reason.NOT_LOCAL,
                     "refusing to pair with " + host + ": adb is only reachable on this device");
         }
-        SSLSocket socket;
-        try {
-            socket = tls.connect(target, timeoutMs);
-        } catch (SSLException e) {
-            throw new AdbPairingException(AdbPairingException.Reason.TLS_FAILED, "TLS handshake failed", e);
-        } catch (IOException e) {
-            throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, "cannot connect to " + host + ":" + port, e);
+        int t = deadline.stepTimeout(timeoutMs);
+        if (t <= 0) throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, "no time left before deadline");
+        java.net.Socket plain = new java.net.Socket();
+        if (!deadline.register(plain)) {
+            throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, "deadline cancelled");
         }
-        try (SSLSocket s = socket) {
-            return exchange(s, code);
-        } catch (AdbPairingException e) {
-            throw e;
-        } catch (IOException e) {
-            throw new AdbPairingException(AdbPairingException.Reason.PROTOCOL, "pairing I/O failed: " + e, e);
+        try {
+            SSLSocket socket;
+            try {
+                plain.setTcpNoDelay(true);
+                plain.connect(target, t);
+                plain.setSoTimeout(Math.max(1, deadline.stepTimeout(timeoutMs)));
+            } catch (IOException | RuntimeException e) {
+                closeQuietly(plain);
+                throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, "cannot connect to " + host + ":" + port, e);
+            }
+            try {
+                socket = tls.wrap(plain, target, true);
+            } catch (SSLException e) {
+                throw new AdbPairingException(AdbPairingException.Reason.TLS_FAILED, "TLS handshake failed", e);
+            } catch (IOException e) {
+                throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, "cannot connect to " + host + ":" + port, e);
+            }
+            try (SSLSocket s = socket) {
+                return exchange(s, code);
+            } catch (AdbPairingException e) {
+                throw e;
+            } catch (IOException e) {
+                throw new AdbPairingException(AdbPairingException.Reason.PROTOCOL, "pairing I/O failed: " + e, e);
+            }
+        } finally {
+            deadline.unregister(plain);
+        }
+    }
+
+    private static void closeQuietly(java.net.Socket s) {
+        try {
+            s.close();
+        } catch (IOException ignored) {
+            // 已经失败了，关不掉也只能这样
         }
     }
 
