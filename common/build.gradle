@@ -1,5 +1,8 @@
 plugins {
     id 'java-library'
+    // 测试夹具（不进 APK）：FakeQrTv 给手机端单测和 tools 用（DESIGN-qr-pairing §12.3 C3）。
+    // 用法：testImplementation testFixtures(project(':common'))
+    id 'java-test-fixtures'
 }
 
 // 电视端最低 API 19（4.4），只能用 Java 8 的语言和 Android 4.4 也有的类库子集

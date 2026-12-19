@@ -1,0 +1,129 @@
+package com.local.mirror.receiver;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.SystemClock;
+import android.view.KeyEvent;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+
+/**
+ * 二维码配对页（DESIGN-qr-pairing §4.1）：半透明 Activity（{@code TvTheme.Translucent}），盖在等待页或播放页上；
+ * 投屏中只让播放页 onPause，不触发「离开播放页就结束投屏」。内容从 {@link QrPairHub} 取（二维码不经 Intent 传），
+ * 界面在 {@link QrPairView}。
+ * <ul>
+ *   <li>onResume 告诉 hub「真的显示出来了」（hub 这时才回 shown）；onStop = 被切走（hidden left）；</li>
+ *   <li>返回键 = 关掉二维码（hidden user）；其余键吞掉不做事（音量键照常）；T54 / T55 时任意键立即关；</li>
+ *   <li>页面在时 FLAG_KEEP_SCREEN_ON，挡屏保；不进最近任务；没有可聚焦控件。</li>
+ * </ul>
+ */
+public class QrPairActivity extends Activity implements QrPairHub.UiListener {
+    private final Handler handler = new Handler();
+    private QrPairHub hub;
+    private QrPairView view;
+    private QrPairHub.View current = QrPairHub.View.NONE;
+
+    private final Runnable ticker = new Runnable() {
+        @Override
+        public void run() {
+            render();
+            handler.postDelayed(this, 1000 - SystemClock.elapsedRealtime() % 1000 + 5);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        hub = QrPairHub.get();
+        if (hub == null) {
+            finish();
+            return;
+        }
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        view = new QrPairView(this);
+        TvViews.Stage stage = new TvViews.Stage(this);
+        stage.addView(view.content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(stage);
+        hub.setUiListener(this);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (hub == null) return;
+        hub.setUiListener(this);
+        onQrView(hub.uiResumed(this));
+        handler.post(ticker);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        handler.removeCallbacks(ticker);
+        if (hub != null) hub.uiPaused(this);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (hub != null) hub.uiStopped(this);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        handler.removeCallbacksAndMessages(null);
+        if (hub != null) hub.clearUiListener(this);
+        if (view != null) view.bind(QrPairHub.View.NONE, 0);
+    }
+
+    /** hub 换了内容（主线程）。NONE = 关页。 */
+    @Override
+    public void onQrView(QrPairHub.View v) {
+        current = v;
+        if (v.phase == QrPairHub.View.Phase.NONE) {
+            if (view != null) view.bind(v, 0);
+            if (!isFinishing()) finish();
+            return;
+        }
+        render();
+    }
+
+    private void render() {
+        if (view != null) view.bind(current, SystemClock.elapsedRealtime());
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        int code = event.getKeyCode();
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN
+                || code == KeyEvent.KEYCODE_VOLUME_MUTE) {
+            return super.dispatchKeyEvent(event);
+        }
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && hub != null) {
+            if (PlayerKeys.classify(code) == PlayerKeys.Key.BACK) {
+                hub.uiBack(this);
+            } else {
+                hub.uiOtherKey(this);
+            }
+        }
+        return true;
+    }
+
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        // 返回键已在 dispatchKeyEvent 里处理（hub.uiBack），这里不让系统直接关页
+    }
+}

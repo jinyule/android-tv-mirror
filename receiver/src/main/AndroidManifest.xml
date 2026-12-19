@@ -41,6 +41,19 @@
             android:screenOrientation="landscape"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout" />
 
+        <!--
+            二维码配对页（DESIGN-qr-pairing §4.1）：由服务拉起（NEW_TASK | SINGLE_TOP，默认 taskAffinity，叠在等待页或播放页上），
+            半透明；不进最近任务；二维码不经 Intent 传。不写 screenOrientation：半透明页跟着下面的页面走
+            （Android 8.0 上半透明页固定方向会直接崩），电视本来就是横屏。
+        -->
+        <activity
+            android:name=".QrPairActivity"
+            android:exported="false"
+            android:theme="@style/TvTheme.Translucent"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout" />
+
         <service
             android:name=".MirrorService"
             android:exported="false"

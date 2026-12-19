@@ -111,6 +111,11 @@ public final class Main {
     private long maxReportPtsGapUs;
 
     public static void main(String[] args) throws Exception {
+        if (args.length > 0 && "pairqr".equals(args[0])) {
+            // 二维码配对（DESIGN-qr-pairing §10.2）：testsender pairqr show|hide ...
+            System.exit(PairQrCommand.main(java.util.Arrays.copyOfRange(args, 1, args.length), System.out));
+            return;
+        }
         Main m = new Main();
         if (!m.parse(args)) {
             usage();
@@ -127,6 +132,7 @@ public final class Main {
         System.out.println(String.join("\n",
                 "用法: testsender --host <电视IP> --file <H.264 Annex-B 文件> [选项]",
                 "      testsender --discover [--host <广播或电视地址，默认 255.255.255.255>]",
+                "      testsender pairqr show|hide ...（让电视显示 / 撤掉配对二维码，见 testsender pairqr）",
                 "选项:",
                 "  --port N              端口，默认 27183",
                 "  --fps N               推流帧率；缺省时从文件名里的 \"<N>fps\" 推断，否则 30",

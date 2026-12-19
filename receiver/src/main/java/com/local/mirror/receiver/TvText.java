@@ -244,7 +244,48 @@ final class TvText {
     static final String TV_REASON_INTERNAL = "电视这边出了问题，投屏已结束";
     static final String TV_REASON_SWITCH_FAILED = "切换到另一台手机时连接中断，请在手机上重新投屏";
 
+    // ---------------- 二维码配对（DESIGN-qr-pairing §4.3，进 IMPL-SPEC §6.10 末尾）----------------
+    // 显示期 5 分钟（用户 12-19 拍板 Q2-B）；文案里不写具体分钟数。不出现 adb、shell、端口、电脑。
+    static final String TV_QR_EB = "扫码配对";
+    static final String TV_QR_TITLE = "用手机扫右边的二维码";
+    static final String TV_QR_STEP1 = "① 在手机「设置」的「无线调试」里，点「使用二维码配对设备」";
+    static final String TV_QR_STEP2 = "② 对准这个二维码，扫到后手机会自己配好";
+    /** %1$s = 剩余时间 m:ss（{@link #qrFrom}）。 */
+    static final String TV_QR_FROM = "来自「{phone}」 · 还剩 %1$s";
+    static final String TV_QR_FROM_NONAME = "来自一台手机 · 还剩 %1$s";
+    static final String TV_QR_NOTE = "只在配对的这几分钟里显示，配好就消失";
+    static final String TV_QR_KEYS = "按 [返回] 关掉二维码";
+    static final String TV_QR_CARD_TITLE = "用手机扫码配对";
+    static final String TV_QR_CARD_SUB = "来自「{phone}」 · 还剩 %1$s";
+    static final String TV_QR_CARD_SUB_NONAME = "来自一台手机 · 还剩 %1$s";
+    static final String TV_QR_CARD_KEYS = "[返回] 关掉";
+    static final String TV_QR_DONE_EB = "扫码配对";
+    static final String TV_QR_DONE_TITLE = "已配好";
+    static final String TV_QR_DONE_SUB = "二维码已作废，接下来在手机上操作";
+    static final String TV_QR_DONE_SUB_SHORT = "二维码已作废";
+    static final String TV_QR_GONE_TITLE = "二维码过期了";
+    static final String TV_QR_GONE_SUB = "要配对的话，在手机上再点一次「在电视上显示二维码」";
+    static final String TV_QR_FAIL_TITLE = "这次没配上";
+    static final String TV_QR_FAIL_SUB = "看看手机上的提示";
+
     // ---------------- 拼装 ----------------
+
+    /**
+     * 二维码页「来自」一行：card=true 用投屏中卡片的写法（T53）。名字为空用 _noname（同 TV-M2）；
+     * 先格式化剩余时间再填名字（名字里的 % 不进 String.format）。
+     */
+    static String qrFrom(String phone, long remainingMs, boolean card) {
+        boolean noName = phone == null || phone.isEmpty();
+        String t = card ? (noName ? TV_QR_CARD_SUB_NONAME : TV_QR_CARD_SUB) : (noName ? TV_QR_FROM_NONAME : TV_QR_FROM);
+        String s = format(t, qrRemaining(remainingMs));
+        return noName ? s : fill(s, phone);
+    }
+
+    /** 剩余时间 m:ss，向上取整到秒（还剩 0.2 秒显示 0:01，到点才是 0:00）；负数按 0。 */
+    static String qrRemaining(long remainingMs) {
+        long sec = remainingMs <= 0 ? 0 : (remainingMs + 999) / 1000;
+        return format("%d:%02d", sec / 60, sec % 60);
+    }
 
     /** A17：监听失败的人话原因（原文另外放进技术信息小字）：端口被占用 / 没有权限 / 其他。 */
     static String listenFailLead(String raw) {

@@ -113,4 +113,23 @@ public class TvTokensTest {
         assertEquals(1100, TvTokens.Motion.PROGRESS_MS);
         assertEquals(8, TvTokens.Motion.COUNTDOWN_STEPS);
     }
+
+    /** DESIGN-qr-pairing §4.2：白底黑码、暗场 92%、卡片和模块边长、左栏放得下。 */
+    @Test
+    public void qrTokens() {
+        assertEquals(0xFFFFFFFF, TvTokens.Colors.QR_BG);
+        assertEquals(0xFF000000, TvTokens.Colors.QR_INK);
+        assertEquals(TvTokens.Colors.PAGE_BG & 0xFFFFFF, TvTokens.Colors.QR_SCRIM & 0xFFFFFF);
+        assertEquals(0.92, (TvTokens.Colors.QR_SCRIM >>> 24) / 255.0, 0.005);
+        assertEquals(574, TvTokens.Space.QR_CARD);
+        assertEquals(492, TvTokens.Space.QR_CAST_CARD);
+        assertEquals(4, TvTokens.Space.QR_QUIET);
+        // 版本 4（33 模块）：T52 每模块 14 px、卡 574；T53 12 px、492
+        assertEquals(14, Math.max(TvTokens.Space.QR_MODULE_MIN, Math.min(TvTokens.Space.QR_MODULE_MAX, 574 / 41)));
+        assertEquals(12, Math.max(TvTokens.Space.QR_MODULE_MIN, Math.min(TvTokens.Space.QR_CAST_MODULE_MAX, 492 / 41)));
+        int leftCol = TvTokens.STAGE_W - 3 * TvTokens.Space.SAFE_X - TvTokens.Space.QR_CARD;
+        assertTrue("最长的步骤行（约 27 字 × 34 px）放得下", 27 * TvTokens.Size.QR_STEP <= leftCol);
+        assertEquals(2000, TvTokens.Motion.QR_DONE_MS);
+        assertEquals(3000, TvTokens.Motion.QR_GONE_MS);
+    }
 }

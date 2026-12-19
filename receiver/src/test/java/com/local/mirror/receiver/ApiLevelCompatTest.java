@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
@@ -186,5 +187,123 @@ public class ApiLevelCompatTest {
             }
         }
         return null;
+    }
+
+    // ---------------- 二维码配对页（DESIGN-qr-pairing §4.4：两台电视同一个 APK） ----------------
+
+    /** TvTheme.Translucent：两个版本都半透明、透明底、全屏无标题；父主题跟着 TvTheme（19 Holo / 21 Material）。 */
+    @Test
+    public void translucentThemeOnBothLevels() {
+        Resources.Theme t = ctx().getResources().newTheme();
+        t.applyStyle(R.style.TvTheme_Translucent, true);
+        TypedValue v = new TypedValue();
+        assertTrue(t.resolveAttribute(android.R.attr.windowIsTranslucent, v, true));
+        assertTrue("半透明", v.data != 0);
+        assertTrue(t.resolveAttribute(android.R.attr.windowFullscreen, v, true));
+        assertTrue("全屏", v.data != 0);
+        assertTrue(t.resolveAttribute(android.R.attr.windowNoTitle, v, true));
+        assertTrue("无标题栏", v.data != 0);
+        assertTrue(t.resolveAttribute(android.R.attr.windowBackground, v, true));
+        Resources.Theme parent = ctx().getResources().newTheme();
+        parent.applyStyle(R.style.TvTheme, true);
+        TypedValue a = new TypedValue();
+        TypedValue b = new TypedValue();
+        // 除了三项窗口属性，其余和 TvTheme 一样（抽一个：文字颜色）
+        assertTrue(t.resolveAttribute(android.R.attr.textColorPrimary, a, false));
+        assertTrue(parent.resolveAttribute(android.R.attr.textColorPrimary, b, false));
+        assertEquals(b.data, a.data);
+        assertEquals(b.resourceId, a.resourceId);
+    }
+
+    private QrPairHubTest.FakePeer showQr(QrPairHubTest.FakeEnv env, QrPairHub hub, String name) {
+        QrPairHubTest.FakePeer p = new QrPairHubTest.FakePeer();
+        hub.onShow(p, new com.local.mirror.proto.PairQr.Show("sid0000a", "phone-a", name, QrPairHubTest.QR,
+                com.local.mirror.proto.Protocol.PAIR_QR_TTL_MS), QrMatrix.encode(QrPairHubTest.QR, 10));
+        return p;
+    }
+
+    /** T52 / T53 / T54：页面拉起、onResume 后才回 shown、两个版本都能量出尺寸并画出来；返回键关掉二维码。 */
+    @Test
+    public void qrPairActivityRendersAndHandlesBack() {
+        QrPairHubTest.FakeEnv env = new QrPairHubTest.FakeEnv();
+        QrPairHub hub = new QrPairHub(env);
+        QrPairHub.install(hub);
+        try {
+            QrPairHubTest.FakePeer p = showQr(env, hub, "iQOO 12");
+            assertTrue("页面出来之前不回 shown", p.got.isEmpty());
+            org.robolectric.android.controller.ActivityController<QrPairActivity> c =
+                    org.robolectric.Robolectric.buildActivity(QrPairActivity.class).setup();
+            QrPairActivity a = c.get();
+            assertTrue("onResume 后回 shown", p.last().isShown());
+            View root = a.getWindow().getDecorView();
+            drawAt(root, 1920, 1080);
+            QrPairView qv = findView(a);
+            assertNotNull(qv.visibleQr());
+            assertFalse(qv.isCastLayout());
+            assertEquals("版本 4：14 px 模块、574 px 卡", 574, qv.visibleQr().getMeasuredWidth());
+            assertTrue(qv.fromText(), qv.fromText().startsWith("来自「iQOO 12」 · 还剩 "));
+            // 投屏中：右侧卡片（T53），12 px 模块、492 px
+            env.casting = true;
+            showQr(env, hub, "iQOO 12");
+            drawAt(root, 1920, 1080);
+            assertTrue(qv.isCastLayout());
+            assertEquals(492, qv.visibleQr().getMeasuredWidth());
+            // 其余键吞掉
+            assertTrue(a.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN,
+                    android.view.KeyEvent.KEYCODE_DPAD_CENTER)));
+            assertSame(QrPairHub.View.Phase.QR, hub.view().phase);
+            // 返回键 = 关掉二维码
+            a.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_BACK));
+            assertSame(QrPairHub.View.Phase.NONE, hub.view().phase);
+            assertTrue("关页", a.isFinishing());
+            c.pause().stop().destroy();
+        } finally {
+            QrPairHub.install(null);
+        }
+    }
+
+    /** T54 / T55：码同一帧消失，换成提示；不在投屏和投屏中都能画。 */
+    @Test
+    public void qrPairAfterStatesRender() {
+        QrPairHubTest.FakeEnv env = new QrPairHubTest.FakeEnv();
+        QrPairHub hub = new QrPairHub(env);
+        QrPairHub.install(hub);
+        try {
+            QrPairHubTest.FakePeer p = showQr(env, hub, "");
+            org.robolectric.android.controller.ActivityController<QrPairActivity> c =
+                    org.robolectric.Robolectric.buildActivity(QrPairActivity.class).setup();
+            QrPairActivity a = c.get();
+            QrPairView qv = findView(a);
+            assertTrue(qv.fromText(), qv.fromText().startsWith("来自一台手机 · 还剩 "));
+            hub.onHide(p, new com.local.mirror.proto.PairQr.Hide("sid0000a", "phone-a",
+                    com.local.mirror.proto.Protocol.PAIR_QR_WHY_PAIRED));
+            View root = a.getWindow().getDecorView();
+            drawAt(root, 1920, 1080);
+            assertNull("码已撤", qv.visibleQr());
+            assertFalse(a.isFinishing());
+            env.advance(TvTokens.Motion.QR_DONE_MS);
+            assertTrue("2 秒后关页", a.isFinishing());
+            c.pause().stop().destroy();
+        } finally {
+            QrPairHub.install(null);
+        }
+    }
+
+    private static QrPairView findView(QrPairActivity a) {
+        try {
+            Field f = QrPairActivity.class.getDeclaredField("view");
+            f.setAccessible(true);
+            return (QrPairView) f.get(a);
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void drawAt(View v, int w, int h) {
+        v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
+        v.layout(0, 0, w, h);
+        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+        v.draw(new android.graphics.Canvas(bmp));
     }
 }

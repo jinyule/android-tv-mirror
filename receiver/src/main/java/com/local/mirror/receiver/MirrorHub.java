@@ -127,6 +127,9 @@ final class MirrorHub {
             }
         }
         if (Protocol.REASON_NEED_CONFIRM.equals(d.reason) && takeover.promptVisible(Protocol.nowUs())) {
+            // 二维码配对：换手机提示出现时二维码页自己关掉（hidden busy），让用户能用遥控器处理请求（DESIGN-qr-pairing §4.2）
+            QrPairHub qr = QrPairHub.get();
+            if (qr != null) qr.onTakeoverPrompt();
             final String name = takeover.promptName();
             main.post(new Runnable() {
                 @Override
@@ -308,7 +311,7 @@ final class MirrorHub {
         }
     }
 
-    /** 换手机的确认提示是否在显示。 */
+    /** 换手机的确认提示是否在显示（二维码配对据此回 refused prompt，只读）。 */
     static boolean takeoverPromptVisible() {
         return takeover.promptVisible(Protocol.nowUs());
     }

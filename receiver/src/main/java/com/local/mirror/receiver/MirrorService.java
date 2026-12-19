@@ -22,7 +22,8 @@ import java.util.concurrent.Semaphore;
 
 /**
  * 常驻前台服务：监听 TCP 27183（连接）和 UDP 27183（发现应答）。
- * 新连接握手成功后交给 {@link MirrorHub}，并拉起播放页。
+ * 新连接握手成功后交给 {@link MirrorHub}，并拉起播放页；首条是 PAIR_QR 的二维码配对连接交给 {@link QrPairHub}
+ * （DESIGN-qr-pairing §7.2）。
  */
 public class MirrorService extends Service implements MirrorHub.Listener {
     private static final String TAG = "MirrorService";
@@ -75,9 +76,13 @@ public class MirrorService extends Service implements MirrorHub.Listener {
     public void onCreate() {
         super.onCreate();
         MirrorHub.setFilesDir(getFilesDir());
+        // 二维码配对（DESIGN-qr-pairing §7）：二维码页在清单里注册了才宣称 pairQr=1、接受 PAIR_QR
+        boolean pairQr = QrPairEnv.uiAvailable(this);
+        if (pairQr && QrPairHub.get() == null) QrPairHub.install(new QrPairHub(new QrPairEnv(this)));
         tv = new TvIdentity(DeviceInfo.deviceName(this), DeviceInfo.screen(this), DeviceInfo.decoders(),
-                DeviceInfo.tvId(this));
-        Log.i(TAG, "服务启动 name=" + tv.name + " screen=" + tv.screen + " decoders=" + tv.decoders + " tvId=" + tv.tvId);
+                DeviceInfo.tvId(this), pairQr);
+        Log.i(TAG, "服务启动 name=" + tv.name + " screen=" + tv.screen + " decoders=" + tv.decoders + " tvId=" + tv.tvId
+                + " pairQr=" + pairQr);
         startForeground(NOTIFICATION_ID, buildNotification());
         MirrorHub.addListener(this);
         running = true;
@@ -225,7 +230,12 @@ public class MirrorService extends Service implements MirrorHub.Listener {
         try {
             session = new Session(s);
             Log.i(TAG, "新连接 #" + session.id + " 来自 " + session.remote());
-            session.readHello();
+            session.readHello(tv.pairQr && QrPairHub.get() != null);
+            if (session.isPairQr()) {
+                // 二维码配对连接：交给 QrPairHub 的单独读线程，释放握手槽位（finally），不进 admit、不拉起播放页
+                acceptPairQr(session, s);
+                return;
+            }
             if (session.isCancelRequest()) {
                 // P8：来取消换手机请求的连接，处理完直接关
                 MirrorHub.cancelRequest(session);
@@ -274,6 +284,17 @@ public class MirrorService extends Service implements MirrorHub.Listener {
         }
     }
 
+    /** 同时最多 2 条二维码连接，多出来的直接关（§7.4）。 */
+    private static void acceptPairQr(Session session, Socket s) {
+        QrPairHub hub = QrPairHub.get();
+        if (hub == null || !hub.openChannel()) {
+            Log.w(TAG, "#" + session.id + " 二维码连接已满，直接关");
+            closeQuietly(s);
+            return;
+        }
+        session.newPairQrChannel(hub).start();
+    }
+
     private static void failHandshake(Session session, Socket s, boolean admitted, String why) {
         Log.w(TAG, (session == null ? "" : "#" + session.id + " ") + "握手失败：" + why);
         if (admitted) MirrorHub.cancelAdmit(session);
@@ -292,7 +313,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 ds.bind(new InetSocketAddress(Protocol.DISCOVERY_PORT));
                 udpSocket = ds;
                 Log.i(TAG, "UDP 发现监听 " + Protocol.DISCOVERY_PORT);
-                byte[] resp = Discovery.buildResponse(tv.name, Protocol.DEFAULT_PORT, tv.tvId);
+                byte[] resp = Discovery.buildResponse(tv.name, Protocol.DEFAULT_PORT, tv.tvId, tv.pairQr);
                 while (running) {
                     DatagramPacket p = new DatagramPacket(buf, buf.length);
                     ds.receive(p);
