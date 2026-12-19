@@ -91,7 +91,8 @@ final class CopyVdSetup {
     static final String VD_HP_MANUAL_BAD = "要填 6 位数字";
     static final String VD_HP_MANUAL_BADPORT = "冒号后面的数字不对";
     static final String VD_HP_SKETCH_APP = "镜投";
-    static final String VD_HP_SKETCH_TITLE = "已找到配对码弹框";
+    /** 示意图画主路径的 N1（§12.10.12；集成时按规格表改，原来画的是 N2 的标题）。 */
+    static final String VD_HP_SKETCH_TITLE = "填配对码";
     static final String VD_HP_SKETCH_BTN = "填配对码";
     static final String VD_HP_SKETCH_FIELD = "6 位数字";
     static final String VD_HP_SKETCH_CAP = "示意图：镜投的通知长这样。先点①「填配对码」，再在②里填 6 位数字，点发送。";
