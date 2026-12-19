@@ -43,11 +43,12 @@ public class VdHelperConnectorTest {
         volatile boolean mayResume;
         volatile long processAge = 60_000;
         final AtomicInteger forgets = new AtomicInteger();
+        final AtomicLong elapsedOffset = new AtomicLong();
 
         @Override public boolean supported() { return true; }
         @Override public boolean paired() { return paired; }
         @Override public boolean foreground() { return foreground; }
-        @Override public long elapsed() { return System.nanoTime() / 1_000_000; }
+        @Override public long elapsed() { return System.nanoTime() / 1_000_000 + elapsedOffset.get(); }
         @Override public long wall() { return System.currentTimeMillis(); }
         @Override public long processAge() { return processAge; }
         @Override public String launchCommand() { return "launch"; }
@@ -97,12 +98,15 @@ public class VdHelperConnectorTest {
         volatile boolean alive = true;
         volatile Runnable death;
         volatile boolean destroyed;
+        /** 连接器收下了它（盯死亡）。 */
+        volatile boolean linked;
 
         @Override public boolean ping() { return alive; }
 
         @Override
         public boolean linkToDeath(Runnable onDeath) {
             if (!alive) return false;
+            linked = true;
             death = onDeath;
             return true;
         }
@@ -813,7 +817,58 @@ public class VdHelperConnectorTest {
         assertTrue(phaseIs(Phase.READY, 2_000));
     }
 
-    /** 等交接时凭据被撤销（onStopJob、广播结束）：不再干等 15 秒，记成推迟，不算「没交接」。 */
+    @Test
+    public void handoffAfterTwentyTwoSecondScanSurvivesBudgetCutoff() throws Exception {
+        // 今晚热修 M1：二维码刚配好的那一轮按前台算——窗口快到期、启动后剩下的不够盯完确认，晚到的同代交接照样接住
+        env.foreground = false;
+        VdHelperConnector connector = connector();
+        connector.openWindow("配对广播", env.elapsed() + 30_000);
+        env.elapsedOffset.addAndGet(22_000);
+        onLaunch = n -> env.elapsedOffset.addAndGet(3_750);
+        connector.requestAfterQrPairing();
+
+        assertTrue(waitFor(() -> round.phase() == Phase.WAITING_HANDOFF || connector.deferred(), 1_000));
+        assertTrue(connector.budget() < AdbdGate.CONFIRM_NEED_MS);
+        env.elapsedOffset.addAndGet(90);
+        assertTrue("已经启动的助手仍可交接", connector.onHandoff(null, 1001, 2000, false));
+        assertFalse("同一代只能交接一次", connector.onHandoff(null, 1002, 2000, false));
+        assertTrue(phaseIs(Phase.READY, 1_000));
+    }
+
+    @Test
+    public void sameCutoffOutsideQrPairingKeepsTheDeadline() throws Exception {
+        // 复检 M1：不是二维码刚配好的那一轮（填码广播、续期等），同样的处境仍受截止时间约束：不收、推迟
+        env.foreground = false;
+        VdHelperConnector connector = connector();
+        connector.openWindow("配对广播", env.elapsed() + 30_000);
+        env.elapsedOffset.addAndGet(22_000);
+        onLaunch = n -> env.elapsedOffset.addAndGet(3_750);
+        connector.request(true, true);
+
+        assertTrue(waitFor(connector::deferred, 2_000));
+        env.elapsedOffset.addAndGet(90);
+        assertFalse("推迟之后旧一代的交接不收", connector.onHandoff(null, 1001, 2000, false));
+        assertEquals(Phase.IDLE, round.phase());
+    }
+
+    @Test
+    public void qrPairingAfterTwentyTwoSecondsStartsWithoutBackgroundTicket() throws Exception {
+        env.foreground = false;
+        env.pinned = null;
+        VdHelperConnector connector = connector();
+        connector.openWindow("扫码前的窗口", env.elapsed() + 20_000);
+        env.elapsedOffset.addAndGet(22_000);
+        handoffOnLaunch();
+        connector.requestAfterQrPairing();
+
+        assertTrue(phaseIs(Phase.READY, 1_000));
+        assertEquals(1, launches.get());
+        assertEquals(1, env.challenges.get());
+        assertEquals(0, connector.budget());
+        assertEquals(VdHelperConnector.Touch.SKIPPED, connector.touchAdbd());
+    }
+
+    /** 已起的助手等到正常交接时限；凭据被撤销且到点没收到，记成推迟。 */
     @Test
     public void revokedTicketWhileWaitingForHandoffDefers() throws Exception {
         env.foreground = false;
@@ -1396,6 +1451,8 @@ public class VdHelperConnectorTest {
         Thread.sleep(200);
         assertTrue(round.phase() != Phase.READY);
         assertTrue(waitFor(() -> launched[0] != null && launched[0].destroyed, 1_000));
+        // 等交接那里就没收（不是收下之后在确认段才放弃）：合入二维码热修后非二维码那一轮仍看剩余时间
+        assertFalse(launched[0].linked);
     }
 
     /** 盯确认期间凭据被撤销：放弃这一轮，叫助手退出，推迟；不会在截止之后继续盯完、变成就绪。 */

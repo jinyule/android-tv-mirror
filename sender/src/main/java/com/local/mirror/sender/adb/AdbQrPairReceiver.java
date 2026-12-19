@@ -17,9 +17,13 @@ import java.util.concurrent.TimeoutException;
  * 「改用配对码」（{@link #ACTION_TOCODE}）、「不配了」（{@link #ACTION_CANCEL}）。不导出，只收自己的
  * PendingIntent（显式、FLAG_IMMUTABLE，Intent 里没有任何秘密）。
  *
+ * <p>复检 m5：三个动作都带着发通知时的会话号（{@link AdbPairingNotifier#EXTRA_SESSION}，不是秘密），每个会话一套
+ * PendingIntent（Intent 的 identifier 带会话号）。旧通知的动作落到新会话上时（广播排队期间又开了一次二维码），
+ * 协调者在锁里核对会话号，对不上就不动。
+ *
  * <p>为什么 goAsync：OriginOS 的 fast_freezer 会冻结后台的镜投；广播让系统解冻进程，但广播一结束又可能马上冻住。
  * 所以「我已扫码」挂着广播做完：按服务名找（≤ 5 秒）→ 配对（≤ 2 秒）→ 发 hide paired，整个最多 {@link #HOLD_MS}；
- * 找不到就把 N11 换成 retry，不结束会话。配好后剩下的时间够就接着起助手（同填码广播）。
+ * 找不到就把 N11 换成 retry，不结束会话。配好后由引擎准备助手，广播在剩余时限内等结果。
  */
 public final class AdbQrPairReceiver extends BroadcastReceiver {
     private static final String TAG = "镜投.二维码";
@@ -37,7 +41,7 @@ public final class AdbQrPairReceiver extends BroadcastReceiver {
         Thread t = new Thread(() -> {
             String how = null;
             try {
-                how = handle(app, intent == null ? null : intent.getAction(), t0);
+                how = handle(app, intent, t0);
             } catch (RuntimeException e) {
                 how = "出错：" + e;
                 AdbLog.w(TAG, "处理二维码通知的广播出错", e);
@@ -53,27 +57,33 @@ public final class AdbQrPairReceiver extends BroadcastReceiver {
     }
 
     /** 后台线程上处理；返回记日志用的结局。 */
-    static String handle(Context app, String action, long t0) {
+    static String handle(Context app, Intent intent, long t0) {
+        String action = intent == null ? null : intent.getAction();
+        int session = intent == null ? -1 : intent.getIntExtra(AdbPairingNotifier.EXTRA_SESSION, -1);
+        if (session < 0) {
+            AdbLog.i(TAG, "二维码通知的广播没带会话号，不处理");
+            return null;
+        }
         AdbPairingCoordinator c = AdbPairingCoordinator.install(app);
         if (ACTION_CANCEL.equals(action)) {
-            AdbLog.i(TAG, "通知上点了「不配了」");
-            c.end();
+            AdbLog.i(TAG, "通知上点了「不配了」（会话 " + session + "）");
+            c.endQr(session);
             return null;
         }
         if (ACTION_TOCODE.equals(action)) {
-            AdbLog.i(TAG, "通知上点了「改用配对码」");
-            c.switchToCode();
+            AdbLog.i(TAG, "通知上点了「改用配对码」（会话 " + session + "）");
+            c.switchToCode(session);
             return null;
         }
         if (!ACTION_KICK.equals(action)) return null;
-        AdbLog.i(TAG, "通知上点了「扫完二维码后点这里」");
+        AdbLog.i(TAG, "通知上点了「扫完二维码后点这里」（会话 " + session + "）");
         // 同填码广播（集成复检 F5）：整个广播一个绝对截止时间，配对本身也按它；到点还没配完就撤掉这份工作
         AdbPairingDeadline deadline = new AdbPairingDeadline(t0 + HOLD_MS);
-        Future<Boolean> job = c.kickQr(deadline);
+        Future<Boolean> job = c.kickQr(session, deadline);
         if (job == null) return "不在等扫码，或没找到自己的服务";
         try {
             Boolean ok = job.get(Math.max(0, deadline.left()), TimeUnit.MILLISECONDS);
-            if (Boolean.TRUE.equals(ok)) return "配对成功，助手 " + c.startHelperAfterPairing(deadline.left());
+            if (Boolean.TRUE.equals(ok)) return "配对成功，助手 " + c.awaitQrHelper(deadline.left());
             return "配对没成功";
         } catch (TimeoutException e) {
             c.abandon(job, deadline);
@@ -88,20 +98,27 @@ public final class AdbQrPairReceiver extends BroadcastReceiver {
         }
     }
 
-    static PendingIntent kickIntent(Context context) {
-        return broadcast(context, ACTION_KICK, 3);
+    static PendingIntent kickIntent(Context context, int session) {
+        return broadcast(context, ACTION_KICK, 3, session);
     }
 
-    static PendingIntent toCodeIntent(Context context) {
-        return broadcast(context, ACTION_TOCODE, 4);
+    static PendingIntent toCodeIntent(Context context, int session) {
+        return broadcast(context, ACTION_TOCODE, 4, session);
     }
 
-    static PendingIntent cancelIntent(Context context) {
-        return broadcast(context, ACTION_CANCEL, 5);
+    static PendingIntent cancelIntent(Context context, int session) {
+        return broadcast(context, ACTION_CANCEL, 5, session);
     }
 
-    private static PendingIntent broadcast(Context context, String action, int requestCode) {
-        Intent i = new Intent(context, AdbQrPairReceiver.class).setAction(action);
-        return PendingIntent.getBroadcast(context, requestCode, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    static Intent intent(Context context, String action, int session) {
+        return new Intent(context, AdbQrPairReceiver.class).setAction(action)
+                // identifier 参与 PendingIntent 的比较：每个会话一套，新会话不会改写旧通知上那套的会话号
+                .setIdentifier("qr-" + session)
+                .putExtra(AdbPairingNotifier.EXTRA_SESSION, session);
+    }
+
+    private static PendingIntent broadcast(Context context, String action, int requestCode, int session) {
+        return PendingIntent.getBroadcast(context, requestCode, intent(context, action, session),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 }

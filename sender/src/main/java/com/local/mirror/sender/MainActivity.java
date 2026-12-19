@@ -64,6 +64,19 @@ public class MainActivity extends Activity {
     private static final long AUTO_DISCOVER_THROTTLE_MS = 10_000;
     private static final int DISCOVER_WINDOW_MS = 1500;
 
+    /** 搜一轮电视：在后台搜，搜完（任意线程）把结果交给 {@code done}。 */
+    interface Discoverer {
+        void discover(android.content.Context app, int timeoutMs, List<String> unicastHosts,
+                      java.util.function.Consumer<List<DeviceDiscovery.Found>> done);
+    }
+
+    /**
+     * 测试接缝（test-hermetic）：产品里一直是「起一个镜投-发现线程跑 {@link DeviceDiscovery#discover}（局域网广播 + 单播）」；
+     * 单测换成假的发现源，不碰真网络。每次搜索开始时读一次。
+     */
+    static Discoverer discoverer = (app, timeoutMs, hosts, done) ->
+            new Thread(() -> done.accept(DeviceDiscovery.discover(app, timeoutMs, hosts)), "镜投-发现").start();
+
     // ---- 进程内保持的状态（Activity 重建不丢） ----
     /**
      * A19：用户手动选中的电视，保持到进程结束或下一次投屏开始。存整项而不只是 key（检视 m8）：
@@ -775,26 +788,31 @@ public class MainActivity extends Activity {
         // WP-SCAN：扫码添加的电视也单播一次（跨网段时广播听不到）
         for (String h : ScanAdded.hosts()) if (!hosts.contains(h)) hosts.add(h);
         final android.content.Context app = getApplicationContext();
-        new Thread(() -> {
-            List<DeviceDiscovery.Found> found = DeviceDiscovery.discover(app, DISCOVER_WINDOW_MS, hosts);
+        discoverer.discover(app, DISCOVER_WINDOW_MS, hosts, found -> {
             // A19 tvId 规则：带 tvId 的应答更新历史（换了 IP 的电视地址跟着走）
             for (DeviceDiscovery.Found f : found) {
                 if (f.tvId != null) DeviceHistory.onDiscovered(app, f.host, f.port, f.tvId, f.name);
             }
             handler.post(() -> {
-                if (gen != discoveryGen) return;
-                discovering = false;
-                searchedOnce = true;
-                lastFound = found;
-                lastFoundAtMs = SystemClock.elapsedRealtime();
-                renderedListKey = null;
-                if (!isFinishing() && !isDestroyed()) refreshStatus();
-                List<Runnable> done = new ArrayList<>(afterDiscover);
-                afterDiscover.clear();
-                for (Runnable r : done) r.run();
+                if (gen == discoveryGen) finishDiscovery(found);
             });
-        }, "镜投-发现").start();
+        });
         refreshStatus();
+    }
+
+    void finishDiscovery(List<DeviceDiscovery.Found> found) {
+        discovering = false;
+        searchedOnce = true;
+        lastFound = found;
+        lastFoundAtMs = SystemClock.elapsedRealtime();
+        renderedListKey = null;
+        if (!isFinishing() && !isDestroyed()) {
+            refreshStatus();
+            vdPages.qrDiscoveryFinished();
+        }
+        List<Runnable> done = new ArrayList<>(afterDiscover);
+        afterDiscover.clear();
+        for (Runnable r : done) r.run();
     }
 
     // ---------------- 状态刷新 ----------------
@@ -1437,7 +1455,7 @@ public class MainActivity extends Activity {
         vdOverlay = overlay;
         // WP-P1-UI-B：镜投助手设置页开着时，下面这一层换页也留在它下面
         if (overlay != null) {
-            root.addView(overlay, vdTop != null ? root.indexOfChild(vdTop) : root.getChildCount(),
+            root.addView(overlay, root.indexOfChild(vdTop != null ? vdTop : snackSlot),
                     new FrameLayout.LayoutParams(-1, -1));
         }
         vdLayersChanged();

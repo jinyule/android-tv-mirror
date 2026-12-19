@@ -247,6 +247,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     private int helperPid = -1;
     /** 发出启动口令的那一代（没有时 -1）和它等到的交接（集成检视 A4、A6）。 */
     private int launchGen = -1;
+    private long launchHandoffUntil;
     private Handoff launchHandoff;
     /** 准备中收到、等正在跑的尝试认领的 resume 交接（集成检视 A4）。 */
     private Handoff pendingResume;
@@ -379,6 +380,15 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
      * 要求准备助手（幂等）。clearFailed：这一轮已失败时是否清掉重来；user：用户主动（清掉看门狗的短命计数和「用户停了」）。
      */
     public void request(boolean clearFailed, boolean user) {
+        request(clearFailed, user, false);
+    }
+
+    /** 二维码配对刚成功：用户正在设置，第一次尝试按前台预算处理。 */
+    public void requestAfterQrPairing() {
+        request(true, true, true);
+    }
+
+    private void request(boolean clearFailed, boolean user, boolean qrPaired) {
         if (!env.supported()) {
             synchronized (this) {
                 round.stop();
@@ -405,7 +415,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             cancelPending();
             AdbLog.i(TAG, "request：开始新一轮（" + (user ? "用户" : "自动") + "，变体 " + variant + "）");
             changed("第 1 次：准备");
-            pending = worker.submit(() -> runAttempt(g));
+            pending = worker.submit(() -> runAttempt(g, qrPaired));
         }
     }
 
@@ -586,7 +596,8 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             HelperRound.Phase ph = round.phase();
             if (!resumed) {
                 boolean waiting = launchGen >= 0 && round.current(launchGen) && launchHandoff == null
-                        && (ph == HelperRound.Phase.LAUNCHING || ph == HelperRound.Phase.WAITING_HANDOFF);
+                        && (ph == HelperRound.Phase.LAUNCHING
+                        || ph == HelperRound.Phase.WAITING_HANDOFF && env.elapsed() < launchHandoffUntil);
                 if (!waiting) {
                     AdbLog.i(TAG, "启动口令来的交接不是当前这一代等的（pid " + pid + "），不收");
                     return false;
@@ -679,12 +690,16 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     // ---- 后台线程 ----
 
     private void runAttempt(int g) {
+        runAttempt(g, false);
+    }
+
+    private void runAttempt(int g, boolean qrPaired) {
         synchronized (this) {
             if (!round.current(g)) return;
             attemptGen = g;
         }
         try {
-            attemptOnce(g);
+            attemptOnce(g, qrPaired);
         } finally {
             synchronized (this) {
                 if (attemptGen == g) attemptGen = -1;
@@ -696,10 +711,11 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         }
     }
 
-    private void attemptOnce(int g) {
+    private void attemptOnce(int g, boolean qrPaired) {
         long t0 = env.elapsed();
         int n = round.attempt();
         String tag = "第 " + n + " 次";
+        Traversal tr = new Traversal(AdbdGate.LAUNCH_NEED_MS, tag, qrPaired);
         try {
             if (claimPending(g, tag + "：开始前已收到助手的重新交接")) return;
             if (!env.paired()) {
@@ -709,17 +725,17 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             // 检视 M2：镜投刚起来、可能有活着的助手时，先给它的重新交接留一点时间
             if (n == 1 && env.mayResume()) {
                 long left = RESUME_GRACE_MS - env.processAge();
-                if (left > 0) waitFor(g, left, false);
+                if (left > 0) waitFor(g, env.elapsed() + left, null);
                 if (claimPending(g, tag + "：宽限内收到助手的重新交接")) return;
             }
             if (!round.current(g)) return;
-            AdbdGate.Verdict v = gate.check(env.elapsed(), env.foreground(), inCast, AdbdGate.LAUNCH_NEED_MS);
+            AdbdGate.Verdict v = tr.check();
             if (v == AdbdGate.Verdict.BACKOFF) {
                 long wait = gate.backoffLeft(env.elapsed());
                 AdbLog.i(TAG, tag + "：握手退避中，等 " + wait + " ms");
-                waitFor(g, wait, false);
+                waitFor(g, env.elapsed() + wait, null);
                 if (claimPending(g, tag + "：退避期间收到交接")) return;
-                v = gate.check(env.elapsed(), env.foreground(), inCast, AdbdGate.LAUNCH_NEED_MS);
+                v = tr.check();
             }
             if (v == AdbdGate.Verdict.NO_WINDOW) {
                 defer(g, tag + "：镜投在后台、剩余时间不够，推迟到下次打开镜投");
@@ -728,7 +744,6 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             if (!round.to(g, HelperRound.Phase.CONNECTING)) return;
             changed(tag + "：连本机 adbd");
             Link link;
-            Traversal tr = new Traversal(AdbdGate.LAUNCH_NEED_MS, tag);
             try {
                 link = connectLocked(tr);
             } catch (AdbConnectionException e) {
@@ -745,8 +760,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                 // 取锁后 / 握手前复核没过（集成检视 A2、A3），或剩余时间不够确认对端
                 if (!env.paired()) {
                     fail(g, FailCause.UNPAIRED, tag + "：还没配对，不握手");
-                } else if (tr.budgetShort || gate.check(env.elapsed(), env.foreground(), inCast,
-                        AdbdGate.LAUNCH_NEED_MS) == AdbdGate.Verdict.NO_WINDOW) {
+                } else if (tr.budgetShort || tr.check() == AdbdGate.Verdict.NO_WINDOW) {
                     defer(g, tag + "：等锁 / 换候选 / 确认对端时剩余时间不够了，推迟到下次打开镜投");
                 } else {
                     fail(g, FailCause.CONNECT_FAILED, tag + "：握手退避中，这次不握手");
@@ -760,9 +774,9 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                 // 连接期间已经有助手来重新交接了（检视 M2、集成检视 A4）：不再起新的
                 if (claimPending(g, tag + "：连接期间收到助手的重新交接，不再起新的")) return;
                 // 集成检视 A1 / 复检 F2：对端身份已在 connectLocked 里确认（没通过的候选不会到这里）
-                if (!checkNotRoot(g, link, tag)) return;
+                if (!checkNotRoot(g, link, tr)) return;
                 // 集成检视 A3：起助手之前再看一次剩余时间，起了就要能盯完 2.5 + 1 秒
-                if (budget() < AdbdGate.CONFIRM_NEED_MS) {
+                if (tr.budget() < AdbdGate.CONFIRM_NEED_MS) {
                     defer(g, tag + "：连上了但剩余时间不够起助手，推迟到下次打开镜投");
                     return;
                 }
@@ -784,16 +798,22 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                 }
                 changed(tag + "：起助手");
                 // 复检 M1：开流和写口令不超过截止时间（到点关连接）
-                link.launch(env.launchCommand(), line, stepTimeout(LAUNCH_IO_MS));
+                link.launch(env.launchCommand(), line, tr.stepTimeout(LAUNCH_IO_MS));
                 long nonceAt = env.elapsed();
-                if (!round.to(g, HelperRound.Phase.WAITING_HANDOFF)) return;
+                long handoffUntil = nonceAt + handoffWaitMs;
+                synchronized (this) {
+                    if (!round.to(g, HelperRound.Phase.WAITING_HANDOFF)) return;
+                    launchHandoffUntil = handoffUntil;
+                }
                 changed(tag + "：等交接（最多 " + handoffWaitMs / 1000 + " 秒）");
-                Handoff got = waitFor(g, handoffWaitMs, true);
+                // 交接资格到交接截止时间才结束（晚到的同代有效交接也接住）；不是二维码刚配好的那一轮还受截止时间约束：
+                // 凭据到期或被撤销、剩下的不够盯完确认就不再等、不收（复检 F5、M1）
+                Handoff got = waitFor(g, Math.min(handoffUntil, tr.deadline()), tr);
                 if (claimPending(g, tag + "：等交接时先收到了旧助手的重新交接")) return;
                 if (got == null) {
                     if (!round.current(g)) return;
-                    if (budget() < AdbdGate.CONFIRM_NEED_MS) {
-                        defer(g, tag + "：等交接时剩余时间不够了（凭据到期或被撤销），推迟到下次打开镜投");
+                    if (tr.budget() < AdbdGate.CONFIRM_NEED_MS) {
+                        defer(g, tag + "：交接超时，剩余时间不够再次启动，推迟到下次打开镜投");
                     } else {
                         fail(g, FailCause.NO_HANDOFF, tag + "：" + handoffWaitMs / 1000 + " 秒内没收到交接");
                     }
@@ -816,7 +836,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                     link.close(); // debug 对照：一到手就关
                     closed = true;
                 }
-                int held = awaitPhaseWithin(g, true);
+                int held = awaitPhaseWithin(g, true, tr);
                 if (held == OUT_OF_BUDGET) {
                     abandonConfirm(g, p, tag + "：流开着盯的时候剩余时间不够了（凭据到期或被撤销），推迟到下次打开镜投");
                     return;
@@ -836,7 +856,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             }
             if (!round.streamClosed(g, env.elapsed())) return;
             changed(tag + "：已关连接，再确认一下");
-            int confirmed = awaitPhaseWithin(g, false);
+            int confirmed = awaitPhaseWithin(g, false, tr);
             if (confirmed == OUT_OF_BUDGET) {
                 Peer q;
                 synchronized (this) {
@@ -887,19 +907,39 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     private final class Traversal implements Guard {
         final long needMs;
         final String tag;
+        final boolean qrPaired;
         /** 已确认过的 adbd 明确拒绝了钥匙（复检 F4）。 */
         boolean trustedRejection;
         /** 因为剩余时间不够（确认对端、截止时间到）停下。 */
         boolean budgetShort;
 
-        Traversal(long needMs, String tag) {
+        Traversal(long needMs, String tag, boolean qrPaired) {
             this.needMs = needMs;
             this.tag = tag;
+            this.qrPaired = qrPaired;
+        }
+
+        AdbdGate.Verdict check() {
+            return gate.check(env.elapsed(), qrPaired || env.foreground(), inCast, needMs);
+        }
+
+        /**
+         * 这一轮剩下的时间：二维码刚配好的那一轮（用户正在设置，今晚热修 M1）按前台算、不限；其余按凭据和前台状态
+         * （复检 M1 的截止时间约束：启动流、等交接、确认都看它）。
+         */
+        long budget() {
+            return qrPaired ? Long.MAX_VALUE : VdHelperConnector.this.budget();
+        }
+
+        /** 这一步最多用多久：不超过 capMs，也不超过到截止时间剩下的（不为负）。 */
+        long stepTimeout(long capMs) {
+            return Math.max(0, Math.min(capMs, budget()));
         }
 
         @Override
         public long deadline() {
-            return deadlineAt();
+            long b = budget();
+            return b == Long.MAX_VALUE ? Long.MAX_VALUE : env.elapsed() + b;
         }
 
         @Override
@@ -935,20 +975,8 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         }
     }
 
-    /** 当前的绝对截止时间（前台、投屏中不限）。 */
-    private long deadlineAt() {
-        long b = budget();
-        return b == Long.MAX_VALUE ? Long.MAX_VALUE : env.elapsed() + b;
-    }
-
-    /** 这一步最多用多久：不超过 capMs，也不超过到截止时间剩下的。 */
-    long stepTimeout(long capMs) {
-        long b = budget();
-        return Math.max(0, Math.min(capMs, b));
-    }
-
     private Link connectLocked(long needMs) throws AdbConnectionException, AdbKeyUnreadableException, InterruptedException {
-        return connectLocked(new Traversal(needMs, ""));
+        return connectLocked(new Traversal(needMs, "", false));
     }
 
     /**
@@ -962,7 +990,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         handshake.lockInterruptibly();
         try {
             if (!env.paired()) throw new AdbConnectionException(AdbConnectionException.Reason.ABORTED, "还没配对");
-            AdbdGate.Verdict v = gate.check(env.elapsed(), env.foreground(), inCast, tr.needMs);
+            AdbdGate.Verdict v = tr.check();
             if (v != AdbdGate.Verdict.GO) {
                 if (v == AdbdGate.Verdict.NO_WINDOW) tr.budgetShort = true;
                 throw new AdbConnectionException(AdbConnectionException.Reason.ABORTED, "取锁后复核：" + v);
@@ -996,7 +1024,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     private boolean verifyPeer(Link link, Traversal tr) throws AdbConnectionException, InterruptedException {
         String key = link.peerKey();
         if (key != null && key.equals(env.pinnedPeer())) return true;
-        if (budget() < tr.needMs + CHALLENGE_NEED_MS) {
+        if (tr.budget() < tr.needMs + CHALLENGE_NEED_MS) {
             link.close();
             tr.budgetShort = true;
             throw new AdbConnectionException(AdbConnectionException.Reason.ABORTED, "对端要先确认身份，剩余时间不够");
@@ -1012,13 +1040,13 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         long t = env.elapsed();
         boolean ok = false;
         try {
-            long cmdMs = stepTimeout(CHALLENGE_TIMEOUT_MS);
+            long cmdMs = tr.stepTimeout(CHALLENGE_TIMEOUT_MS);
             try {
                 link.run(env.challengeCommand(token), cmdMs);
             } catch (IOException e) {
                 AdbLog.w(TAG, tr.tag + "：确认命令出错：" + e.getMessage());
             }
-            long end = env.elapsed() + Math.min(CHALLENGE_SETTLE_MS, stepTimeout(CHALLENGE_SETTLE_MS));
+            long end = env.elapsed() + tr.stepTimeout(CHALLENGE_SETTLE_MS);
             ok = env.challengeAnswered(token);
             while (!ok && env.elapsed() < end) {
                 Thread.sleep(50);
@@ -1045,13 +1073,13 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     }
 
     /** 检视 m14：adbd 以 root 跑（工程机、adb root）时助手会自己退出，直接报环境不支持，不白等 15 秒。 */
-    private boolean checkNotRoot(int g, Link link, String tag) throws IOException, InterruptedException {
+    private boolean checkNotRoot(int g, Link link, Traversal tr) throws IOException, InterruptedException {
         synchronized (this) {
             if (rootChecked) return true;
         }
-        String out = link.run("id -u", Math.max(1, stepTimeout(3_000))).trim();
+        String out = link.run("id -u", Math.max(1, tr.stepTimeout(3_000))).trim();
         if (out.equals("0")) {
-            fail(g, FailCause.UNSUPPORTED, tag + "：adbd 是 root，镜投助手不支持");
+            fail(g, FailCause.UNSUPPORTED, tr.tag + "：adbd 是 root，镜投助手不支持");
             return false;
         }
         synchronized (this) {
@@ -1061,16 +1089,17 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     }
 
     /**
-     * 等这一代的交接：返回启动口令来的那次交接；有待认领的 resume 交接、代次变了、超时都返回 null（调用方接着
-     * {@link #claimPending} 看）。watchBudget 为真时剩余时间不够盯完确认（凭据到期或被撤销，集成检视 A3）也提前返回。
+     * 等这一代的交接（最多到 deadline）：返回启动口令来的那次交接；有待认领的 resume 交接、代次变了、超时都返回 null
+     * （调用方接着 {@link #claimPending} 看）。watch 是这一轮的遍历时（等交接）还看剩余时间：不够盯完确认（凭据到期或被撤销，
+     * 集成检视 A3、复检 M1）也提前返回、到了的交接也不收；二维码刚配好的那一轮 watch 按前台算，只等到交接截止时间
+     * （今晚热修 M1：晚到的同代有效交接照样接住）。watch 为 null（宽限、退避）只等到 deadline。
      */
-    private Handoff waitFor(int g, long ms, boolean watchBudget) throws InterruptedException {
-        // 复检 F5：不超过当前的绝对截止时间
-        long deadline = watchBudget ? Math.min(env.elapsed() + ms, deadlineAt()) : env.elapsed() + ms;
+    private Handoff waitFor(int g, long deadline, Traversal watch) throws InterruptedException {
         while (true) {
-            // 剩余时间要问前台状态（跨进程），不拿着本对象的锁问
-            boolean noBudget = watchBudget && budget() < AdbdGate.CONFIRM_NEED_MS;
-            boolean noConfirmBudget = watchBudget && budget() < round.confirmMs() + round.postCloseMs() + CONFIRM_SLACK_MS;
+            // 剩余时间要问前台状态（跨进程），不拿着本对象的锁问；二维码刚配好的那一轮按前台算（不限）
+            long b = watch == null ? Long.MAX_VALUE : watch.budget();
+            boolean noBudget = b < AdbdGate.CONFIRM_NEED_MS;
+            boolean noConfirmBudget = b < round.confirmMs() + round.postCloseMs() + CONFIRM_SLACK_MS;
             synchronized (this) {
                 if (!round.current(g) || pendingResume != null) return null;
                 if (launchHandoff != null && launchGen == g) {
@@ -1124,12 +1153,12 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     static final long CONFIRM_SLACK_MS = 300;
 
     /**
-     * 复检 M1：起助手那一轮的确认段也受截止时间约束：每次醒来（最多 250 ms，撤凭据时立刻）看剩余时间，剩下的不够盯完这一段
+     * 复检 M1：起助手那一轮的确认段也受截止时间约束（二维码刚配好的那一轮按前台算，见 {@link Traversal#budget()}）：每次醒来（最多 250 ms，撤凭据时立刻）看剩余时间，剩下的不够盯完这一段
      * 就返回 OUT_OF_BUDGET。剩余时间要问前台状态（跨进程），不拿着本对象的锁问。
      */
-    private int awaitPhaseWithin(int g, boolean hold) throws InterruptedException {
+    private int awaitPhaseWithin(int g, boolean hold, Traversal tr) throws InterruptedException {
         while (true) {
-            long b = budget();
+            long b = tr.budget();
             synchronized (this) {
                 long left = hold ? round.holdWait(g, env.elapsed()) : round.confirmWait(g, env.elapsed());
                 if (left < 0) return PHASE_LOST;

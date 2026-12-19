@@ -215,18 +215,23 @@ public final class AdbPairingSession {
      */
     public AdbPairingSession pairResult(Clock c, int sessionId, AdbPairingCoordinator.Fallback.Kind kind, Integer atPort) {
         if (sessionId != id || phase != Phase.PAIRING) return this;
-        if (qr != null) {
-            // 二维码模式（§5.2 PAIRING 行）：一次配对定输赢，没配上就结束会话（码已作废，「再显示一次」换新码）
-            AdbPairingFailure qf = AdbPairingFailure.ofQrPairing(kind);
-            if (qf == null) return withQr(Phase.PREPARING, null, 0, c, false, qr);
-            return fail(c, qf, false);
-        }
+        if (qr != null) return qrPairResult(c, sessionId, AdbPairingFailure.ofQrPairing(kind));
         AdbPairingFailure f = AdbPairingFailure.ofPairing(kind);
         if (f == null) return with(Phase.PREPARING, null, null, 0, c, false);
         if (f == AdbPairingFailure.WRONG_CODE) return with(Phase.FOUND, f, atPort, until, c, false);
         // 锁过屏后连不上：多半是弹框被锁屏关掉了，按锁屏报（下一步一样是重新打开弹框，但提示里说清别锁屏）
         if (locked) f = AdbPairingFailure.SCREEN_LOCKED;
         return with(Phase.WAITING, f, null, until, c, false);
+    }
+
+    /**
+     * 二维码模式的配对结果（§5.2 PAIRING 行）：一次配对定输赢，没配上就结束会话（码已作废，「再显示一次」换新码）。
+     * {@code failure} 为 null 表示配好了；是抢先还是普通失败由协调者按每一下握手的迹象判（{@link AdbQrPairEvidence}，复检 M6）。
+     */
+    public AdbPairingSession qrPairResult(Clock c, int sessionId, AdbPairingFailure failure) {
+        if (qr == null || sessionId != id || phase != Phase.PAIRING) return this;
+        if (failure == null) return withQr(Phase.PREPARING, null, 0, c, false, qr);
+        return fail(c, failure, false);
     }
 
     /**
@@ -371,7 +376,19 @@ public final class AdbPairingSession {
     /** 找到了自己的服务（名字对得上、本机地址）：开始用密码配对。 */
     public AdbPairingSession qrFound(Clock c, int foundPort) {
         if (qr == null || phase != Phase.WAITING) return this;
+        // 复检 M5：过了显示截止才找到的不配（旧密码不再用），按超时作废
+        if (rebooted(c) || c.elapsed >= qr.deadline) return fail(c, AdbPairingFailure.TIMEOUT, false);
         return new AdbPairingSession(id, Phase.PAIRING, null, foundPort, until, beganAt, c.elapsed, c.boot(), locked, qr);
+    }
+
+    /**
+     * 二维码过了显示截止（复检 M5）：等扫码时、或者配对中但截止前开始的那一下握手已经收尾完 / 截止后没再开始，
+     * 按超时作废。没过截止的不动。
+     */
+    public AdbPairingSession qrExpired(Clock c) {
+        if (qr == null || !phase.open()) return this;
+        if (!rebooted(c) && c.elapsed < qr.deadline) return this;
+        return fail(c, AdbPairingFailure.TIMEOUT, false);
     }
 
     /** 醒着时看到了陌生的二维码配对服务（§8.3）：V64 foreign，不配它。 */

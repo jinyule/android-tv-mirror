@@ -19,8 +19,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 首条消息就是 {@code PAIR_QR op=show}（不发 HELLO）；读 {@code PAIR_QR_STATE}；镜投醒着时每 5 秒发一次 PING，
  * 连续 2 次没回 PONG 算电视没了。拼和解析一律用 common 的 {@link PairQr}，不手写键名。
  *
- * <p>线程：一个读线程（连接、发 show、读回包）+ 一个 PING 线程（显示后才开）。发 {@code hide} 在调用方线程上写
- * （消息很小，写不会阻塞；写失败当连接已断）。
+ * <p>线程：一个读线程（连接、发 show、读回包）+ 一个 PING 线程（显示后才开）。发 {@code hide} 在单独的线程上写，
+ * 调用方最多等 {@link #HIDE_SEND_WAIT_MS}（复检 m4：写卡住时不拖住拿着协调者锁的调用方）；从调用 {@code hide} 起
+ * {@link #HIDE_WAIT_MS} 一定关连接（写卡住也关）。
+ *
+ * <p>判断电视没了（复检 m4）：从最后一次收到电视的消息（PONG、状态）起 {@code MAX_MISSED × PING_MS}（10 秒）还没
+ * 收到任何东西就算没了，到点当场判，不再等下一轮 PING。
+ *
+ * <p>密码（复检 m6）：show 消息的负载和写出缓冲区写完就清零，不跟着读线程活到连接结束。传进来的 {@code qr} 是
+ * {@code String}（common 的 {@link PairQr#show} 要求），清不掉，只是不再持有。
  *
  * <p>冻结（§6 规则 4）：镜投被冻住时两个线程都不跑，TCP 连接由内核照常应答；解冻后 PING 线程发现自己睡过了头，
  * 这一轮不算「没回」，免得刚解冻就误判电视没了。
@@ -37,8 +44,10 @@ public final class AdbQrTvLink implements QrDisplay {
     static final long PING_MS = 5_000L;
     /** 连续这么多次 PING 没回 PONG 算电视没了。 */
     static final int MAX_MISSED = 2;
-    /** 发了 hide 以后最多等 hidden 这么久就关（§7.2）。 */
+    /** 发了 hide 以后最多等 hidden 这么久就关（§7.2）。从调用 hide 算起，写卡住也一样。 */
     static final long HIDE_WAIT_MS = 2_000L;
+    /** hide 的调用方最多等写出这么久（正常是当场写完：先 hide 再换通知的顺序靠它；写卡住就不等了）。 */
+    static final long HIDE_SEND_WAIT_MS = 200L;
 
     /** 正式工厂。 */
     public static final Factory FACTORY = new Factory() {
@@ -58,6 +67,7 @@ public final class AdbQrTvLink implements QrDisplay {
     private final int connectMs;
     private final int replyMs;
     private final long pingMs;
+    private final long hideWaitMs;
 
     private final AtomicBoolean ended = new AtomicBoolean();
     private final Object lock = new Object();
@@ -66,7 +76,11 @@ public final class AdbQrTvLink implements QrDisplay {
     private MessageWriter writer;
     private boolean closed;
     private boolean hiding;
-    private int missed;
+    /** 最后一次收到电视消息的时刻（毫秒，单调钟）；显示后才用。 */
+    private long lastHeard;
+    /** show 消息的负载（含密码）：写完清零（复检 m6）。 */
+    private byte[] showPayload;
+    private WipingOutputStream out;
 
     private volatile String sid = "";
     /** hide 要带手机 id：show 时记下（不是秘密）。 */
@@ -75,17 +89,79 @@ public final class AdbQrTvLink implements QrDisplay {
     private volatile boolean shown;
 
     AdbQrTvLink(String host, int port, int connectMs, int replyMs, long pingMs) {
+        this(host, port, connectMs, replyMs, pingMs, HIDE_WAIT_MS);
+    }
+
+    AdbQrTvLink(String host, int port, int connectMs, int replyMs, long pingMs, long hideWaitMs) {
         this.host = host;
         this.port = port;
         this.connectMs = connectMs;
         this.replyMs = replyMs;
         this.pingMs = pingMs;
+        this.hideWaitMs = hideWaitMs;
+    }
+
+    /** 写出缓冲区能清零的 BufferedOutputStream（复检 m6：show 写完后缓冲区里还留着那几个字节）。 */
+    static final class WipingOutputStream extends BufferedOutputStream {
+        WipingOutputStream(java.io.OutputStream out) {
+            super(out);
+        }
+
+        synchronized void wipe() {
+            java.util.Arrays.fill(buf, (byte) 0);
+        }
+
+        synchronized boolean contains(byte[] needle) {
+            return indexOf(buf, needle) >= 0;
+        }
+    }
+
+    /** 单测用的输出流包装（模拟写卡住）；正式为原样。 */
+    static volatile java.util.function.UnaryOperator<java.io.OutputStream> outWrap = o -> o;
+
+    private static long nowMs() {
+        return System.nanoTime() / 1_000_000L;
+    }
+
+    /** 清掉 show 的负载和写出缓冲区（复检 m6）。可以重复调。 */
+    private void wipeShow() {
+        byte[] p;
+        WipingOutputStream o;
+        synchronized (lock) {
+            p = showPayload;
+            o = out;
+        }
+        if (p != null) java.util.Arrays.fill(p, (byte) 0);
+        if (o != null) o.wipe();
+    }
+
+    /** 单测用：内存里（show 的负载、写出缓冲区）还有没有这段字节（比如密码）。 */
+    boolean holdsForTest(byte[] secret) {
+        byte[] p;
+        WipingOutputStream o;
+        synchronized (lock) {
+            p = showPayload;
+            o = out;
+        }
+        return (p != null && indexOf(p, secret) >= 0) || (o != null && o.contains(secret));
+    }
+
+    static int indexOf(byte[] hay, byte[] needle) {
+        outer:
+        for (int i = 0; i + needle.length <= hay.length; i++) {
+            for (int j = 0; j < needle.length; j++) if (hay[i + j] != needle[j]) continue outer;
+            return i;
+        }
+        return -1;
     }
 
     @Override
     public void show(String sid, String phoneId, String phoneName, String qr, long ttlMs, Events ev) {
         // 先拼好（参数不对当场抛，不连电视）；Message 里的 qr 只活到这次写完
         Message msg = PairQr.show(sid, phoneId, phoneName, qr, ttlMs);
+        synchronized (lock) {
+            showPayload = msg.payload;
+        }
         this.sid = sid;
         this.phoneIdForHide = phoneId;
         this.events = ev;
@@ -108,25 +184,26 @@ public final class AdbQrTvLink implements QrDisplay {
             s.setTcpNoDelay(true);
             s.setKeepAlive(true);
             s.setSoTimeout(replyMs);
-            MessageWriter w = new MessageWriter(new BufferedOutputStream(s.getOutputStream()));
+            WipingOutputStream o = new WipingOutputStream(outWrap.apply(s.getOutputStream()));
+            MessageWriter w = new MessageWriter(o);
             MessageReader r = new MessageReader(new BufferedInputStream(s.getInputStream()));
             synchronized (lock) {
                 if (closed) return;
                 writer = w;
+                out = o;
             }
             w.writePreamble();
             w.write(showMsg);
+            wipeShow(); // 复检 m6：密码只活到这次写完
             AdbLog.i(TAG, "已请电视显示二维码（sid " + sid + "）");
             r.readPreamble();
             while (true) {
                 Message m = r.read(Protocol.MAX_HANDSHAKE_PAYLOAD);
                 if (m == null) break; // EOF
-                if (m.type == Protocol.PONG) {
-                    synchronized (lock) {
-                        missed = 0;
-                    }
-                    continue;
+                synchronized (lock) {
+                    lastHeard = nowMs();
                 }
+                if (m.type == Protocol.PONG) continue;
                 if (m.type != Protocol.PAIR_QR_STATE) continue;
                 PairQr.State st = PairQr.parseState(m.kv());
                 if (st == null) {
@@ -173,6 +250,7 @@ public final class AdbQrTvLink implements QrDisplay {
             Failure f = !connected ? Failure.UNREACHABLE : answered || shown ? Failure.LOST : Failure.UNSUPPORTED;
             if (end()) events.onFailed(f);
         } finally {
+            wipeShow();
             closeQuietly();
         }
     }
@@ -195,34 +273,51 @@ public final class AdbQrTvLink implements QrDisplay {
         t.start();
     }
 
+    /**
+     * 醒着时每 {@code pingMs} 发一次 PING；从最后一次收到电视消息起 {@code MAX_MISSED × pingMs} 什么都没收到，
+     * 到点当场判电视没了（复检 m4：不再等下一轮 PING 才判，断电后 ≤ 10 秒）。睡过了头（被冻过）从醒来重新计。
+     */
     private void pingLoop() {
-        long last = System.nanoTime() / 1_000_000L;
+        long lostMs = pingMs * MAX_MISSED;
+        long nextPing = nowMs() + pingMs;
         while (true) {
-            try {
-                Thread.sleep(pingMs);
-            } catch (InterruptedException e) {
-                return;
+            long now = nowMs();
+            long due;
+            synchronized (lock) {
+                if (closed || hiding) return;
+                due = Math.min(nextPing, lastHeard + lostMs);
             }
-            long now = System.nanoTime() / 1_000_000L;
-            boolean overslept = now - last > pingMs * 2; // 被冻过：这一轮不算没回
-            last = now;
+            if (due > now) {
+                try {
+                    Thread.sleep(due - now);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                long woke = nowMs();
+                if (woke - due > pingMs) {
+                    // 被冻过：冻着的这段不算电视没回，从现在重新计，马上发一次
+                    synchronized (lock) {
+                        lastHeard = woke;
+                    }
+                    nextPing = woke;
+                }
+                continue;
+            }
+            boolean lost;
             MessageWriter w;
             synchronized (lock) {
                 if (closed || hiding) return;
-                if (overslept) missed = 0;
-                if (missed >= MAX_MISSED) {
-                    w = null;
-                } else {
-                    missed++;
-                    w = writer;
-                }
+                lost = now - lastHeard >= lostMs;
+                w = writer;
             }
-            if (w == null) {
-                AdbLog.i(TAG, "连续 " + MAX_MISSED + " 次 PING 电视没回（sid " + sid + "）");
+            if (lost) {
+                AdbLog.i(TAG, "电视 " + lostMs / 1000 + " 秒没回 PING（sid " + sid + "）");
                 if (end()) events.onFailed(Failure.LOST);
                 closeQuietly();
                 return;
             }
+            if (now < nextPing || w == null) continue;
+            nextPing = now + pingMs;
             try {
                 w.write(new Message(Protocol.PING, 0, now * 1000L, null));
             } catch (IOException e) {
@@ -246,24 +341,47 @@ public final class AdbQrTvLink implements QrDisplay {
             close();
             return;
         }
+        Message msg;
         try {
-            w.write(PairQr.hide(sid, phoneIdForHide, why));
-            AdbLog.i(TAG, "请电视撤码：" + why + "（sid " + sid + "）");
-        } catch (IOException | RuntimeException e) {
-            AdbLog.i(TAG, "撤码消息没发出去（连接已断，电视那边会因 EOF 撤码）：" + e.getClass().getSimpleName());
+            msg = PairQr.hide(sid, phoneIdForHide, why);
+        } catch (IllegalArgumentException e) {
+            AdbLog.w(TAG, "撤码消息参数不对，直接关连接（电视因 EOF 撤码）：" + e.getMessage());
             close();
             return;
         }
-        Thread t = new Thread(() -> {
+        // 复检 m4：从现在起 hideWaitMs 一定关（写卡住也关；关连接本身就让电视撤码）
+        Thread closer = new Thread(() -> {
             try {
-                Thread.sleep(HIDE_WAIT_MS);
+                Thread.sleep(hideWaitMs);
             } catch (InterruptedException ignored) {
                 // 照样关
             }
             close();
         }, "镜投-二维码撤码");
-        t.setDaemon(true);
-        t.start();
+        closer.setDaemon(true);
+        closer.start();
+        java.util.concurrent.CountDownLatch sent = new java.util.concurrent.CountDownLatch(1);
+        Thread writerThread = new Thread(() -> {
+            try {
+                w.write(msg);
+                AdbLog.i(TAG, "请电视撤码：" + why + "（sid " + sid + "）");
+            } catch (IOException | RuntimeException e) {
+                AdbLog.i(TAG, "撤码消息没发出去（连接已断，电视那边会因 EOF 撤码）：" + e.getClass().getSimpleName());
+                close();
+            } finally {
+                sent.countDown();
+            }
+        }, "镜投-二维码撤码写");
+        writerThread.setDaemon(true);
+        writerThread.start();
+        try {
+            // 正常当场写完（先 hide 再换通知）；写卡住就不等了，不拖住调用方
+            if (!sent.await(HIDE_SEND_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                AdbLog.i(TAG, "撤码消息 " + HIDE_SEND_WAIT_MS + " ms 还没写出去，不等了（" + hideWaitMs + " ms 后关连接）");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     @Override

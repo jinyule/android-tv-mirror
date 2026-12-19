@@ -30,7 +30,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     /** A17：按了重试、还没有结果。记下按时的失败次数，失败次数变了就是「仍失败」。 */
     private boolean retrying;
     private int failuresAtRetry;
-    /** 限时保持亮屏（A16 屏保，第 9 轮）：FLAG_KEEP_SCREEN_ON + 到点清掉。 */
+    /** 等待页常亮（系统屏保不出现）+ 闲置 10 分钟自己变暗（用户 12-19 拍板，见 {@link WaitingAwake}）。 */
     private final WaitingAwake awake = new WaitingAwake();
     private boolean keepingOn;
     /** 上一次刷新时的地址列表，变了算网络事件（重新计时）。 */
@@ -44,7 +44,16 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     });
     private String tvId;
 
-    private final Runnable awakeExpire = new Runnable() {
+    /** 二维码配对页出来 / 关掉（{@link QrPairHub.PageWatcher}）：出来时叫醒暗场，开着期间不变暗、不清常亮。 */
+    private final QrPairHub.PageWatcher qrPage = new QrPairHub.PageWatcher() {
+        @Override
+        public void onQrPage(boolean up) {
+            qrPageChanged(up);
+        }
+    };
+
+    /** 到点变暗、变暗后每分钟平移、满 2 小时放手（不等 2 秒一次的刷新）。 */
+    private final Runnable dimCheck = new Runnable() {
         @Override
         public void run() {
             applyAwake();
@@ -70,13 +79,24 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         stage.addView(view.content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(stage);
+        QrPairHub.setPageWatcher(qrPage);
+        if (QrPairHub.pageUp()) awake.onQrShown(SystemClock.elapsedRealtime());
+    }
+
+    @Override
+    protected void onDestroy() {
+        QrPairHub.clearPageWatcher(qrPage);
+        super.onDestroy();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         resumed = true;
+        awake.setDimAfterMs(debugSeconds("debug.mirror.dim_s") * 1000L);
+        awake.setHoldMs(debugSeconds("debug.mirror.hold_s") * 1000L);
         awake.onVisible(SystemClock.elapsedRealtime());
+        view.showDim(false, false);
         applyAwake();
         MirrorHub.addListener(this);
         Session s = MirrorHub.current();
@@ -97,34 +117,123 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         handler.removeCallbacks(refresher);
         qr.stop();
         awake.onHidden();
+        handler.removeCallbacks(dimCheck);
+        view.showDim(false, false);
         applyAwake();
     }
 
-    /** 按 {@link WaitingAwake} 的结论加 / 清 FLAG_KEEP_SCREEN_ON，并把到点检查排到放开的那一刻。 */
+    /**
+     * debug 包的时长开关（秒）：{@code adb shell setprop debug.mirror.dim_s 30} 后重新打开等待页，30 秒就变暗；
+     * {@code debug.mirror.hold_s 90}：90 秒就放手（清掉常亮）。测完设回 0（或重启电视）恢复 10 分钟 / 2 小时。
+     * release 包不读，返回 0（用默认）。
+     */
+    private long debugSeconds(String prop) {
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) return 0;
+        java.io.BufferedReader r = null;
+        try {
+            Process p = Runtime.getRuntime().exec(new String[] {"getprop", prop});
+            r = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream(), "UTF-8"));
+            String line = r.readLine();
+            long sec = line == null || line.trim().isEmpty() ? 0 : Long.parseLong(line.trim());
+            return sec > 0 ? sec : 0;
+        } catch (Exception e) {
+            return 0;
+        } finally {
+            if (r != null) {
+                try {
+                    r.close();
+                } catch (java.io.IOException ignored) {
+                    // 读完了，关不掉无所谓
+                }
+            }
+        }
+    }
+
+    /**
+     * 等待页可见时加 FLAG_KEEP_SCREEN_ON（API 1 就有；4.4 和 5.0 上都算 SCREEN_BRIGHT 唤醒锁），系统屏保就不会出现；
+     * 闲置满 2 小时或不可见时清掉，让电视按自己的设置进屏保、待机。
+     */
     private void applyAwake() {
-        long now = SystemClock.elapsedRealtime();
-        boolean on = awake.keepOn(now);
+        boolean on = awake.keepOn(SystemClock.elapsedRealtime());
         if (on != keepingOn) {
             keepingOn = on;
+            android.util.Log.i("MainActivity", on ? "等待页常亮" : "等待页不再常亮（" + (resumed ? "闲置满放手时长" : "不可见") + "）");
             if (on) {
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             } else {
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             }
         }
-        handler.removeCallbacks(awakeExpire);
-        if (on) handler.postDelayed(awakeExpire, awake.msLeft(now));
+        applyDim();
     }
 
-    /** 遥控器按键、网络变化、会话 / 监听事件：重新计时。 */
+    /** 按 {@link WaitingAwake} 的结论进出暗场、平移，并把下一次到点检查排好。 */
+    private void applyDim() {
+        handler.removeCallbacks(dimCheck);
+        if (!resumed) return;
+        long now = SystemClock.elapsedRealtime();
+        boolean dim = awake.dimmed(now);
+        if (dim != view.dimShown()) view.showDim(dim, true);
+        if (dim) {
+            qr.pause();
+            view.setDrift(awake.driftStep(now), true);
+            // 每分钟换一次位置：排到下一次换位置的时刻
+            long next = awake.msUntilNextDrift(now);
+            long release = awake.msUntilRelease(now);
+            if (release > 0) next = Math.min(next, release);
+            handler.postDelayed(dimCheck, next);
+        } else {
+            long next = awake.msUntilDim(now);
+            long release = awake.msUntilRelease(now);
+            if (release > 0) next = Math.min(next, release);
+            handler.postDelayed(dimCheck, Math.max(1, next));
+        }
+    }
+
+    /** 网络变化、监听状态变化：没变暗时重新计时，变暗了不叫醒。 */
     private void wake() {
         awake.onActivity(SystemClock.elapsedRealtime());
         applyAwake();
     }
 
+    /** 有手机连上来：变暗的立刻恢复；叫醒时马上换新码（暂停期间旧码可能过期了）。 */
+    private void phoneActivity() {
+        if (awake.onPhone(SystemClock.elapsedRealtime())) {
+            view.showDim(false, true);
+            qr.resume();
+        }
+        applyAwake();
+    }
+
+    /** 二维码配对页出来：变暗的立刻恢复（马上换新码）；关掉：变暗和放手重新计时。常亮按 {@link WaitingAwake#keepOn} 重新套。 */
+    private void qrPageChanged(boolean up) {
+        long now = SystemClock.elapsedRealtime();
+        if (up) {
+            if (awake.onQrShown(now) && resumed) {
+                view.showDim(false, true);
+                qr.resume();
+            }
+        } else {
+            awake.onQrHidden(now);
+        }
+        applyAwake();
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getAction() == KeyEvent.ACTION_DOWN && resumed) wake();
+        if (resumed) {
+            WaitingAwake.KeyResult r = awake.onKey(event.getAction(), event.getKeyCode(), SystemClock.elapsedRealtime());
+            if (r == WaitingAwake.KeyResult.WOKE) {
+                // 这次按键只用来叫醒：恢复正常等待页、马上换新码，不再交给页面处理
+                view.showDim(false, true);
+                qr.resume();
+                refresh();
+                applyAwake();
+                return true;
+            }
+            if (r == WaitingAwake.KeyResult.SWALLOW) return true;
+            if (event.getAction() == KeyEvent.ACTION_DOWN) applyAwake();
+        }
         return super.dispatchKeyEvent(event);
     }
 
@@ -195,6 +304,10 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
                 st.tech = err;
             }
         }
+        // 闲置变暗：暗场上只留时钟和电视名；二维码不更新（3 分钟换码暂停，叫醒时立刻换新码）
+        boolean dimmed = awake.dimmed(SystemClock.elapsedRealtime());
+        if (dimmed) qr.pause();
+        view.bindDim(st.clock, st.tvName);
         // 发现二维码：只在等待手机连接（WAITING）时显示；没网、监听失败、启动中不显示
         if (st.page == WaitingView.Page.WAITING) {
             long now = SystemClock.elapsedRealtime();
@@ -222,14 +335,14 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
 
     @Override
     public void onSessionStarted(Session s) {
-        if (resumed) wake();
+        if (resumed) phoneActivity();
         // 服务会拉起播放页；这里不重复启动
     }
 
     @Override
     public void onSessionEnded(Session s, EndReason reason) {
         if (resumed) {
-            wake();
+            phoneActivity();
             refresh();
         }
     }

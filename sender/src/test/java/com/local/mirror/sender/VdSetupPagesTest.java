@@ -4,11 +4,16 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Dialog;
+import android.content.ComponentName;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
@@ -51,6 +56,8 @@ public class VdSetupPagesTest {
 
     @Before public void setUp() {
         VdBuiltinUi.override = true;
+        // 搜电视走 HermeticTestApp 装好的 FakeLan（默认谁都搜不到，每个测试前清掉进程级的搜索结果）；
+        // 要搜到什么用 FakeLan.get().answer(...)，要在页面打开后送达一轮结果就直接 finishDiscovery(...)。
     }
 
     @After public void tearDown() {
@@ -365,6 +372,58 @@ public class VdSetupPagesTest {
         assertEquals(TV, field(pages(a), "next"));
     }
 
+    @Test public void helperSettingsOpensAboveDonePage() {
+        MainActivity a = launch(fixture("V10", null));
+        View setup = (View) field(a, "vdOverlay");
+        assertNotNull(find(setup, Copy.VD_OK_TITLE));
+
+        click(a, CopyVdHelper.VD_HM_ENTRY);
+
+        View helper = (View) field(a, "vdTop");
+        assertNotNull(helper);
+        assertTrue(a.root().indexOfChild(setup) < a.root().indexOfChild(helper));
+        assertTrue(a.root().indexOfChild(helper) < a.root().indexOfChild((View) field(a, "snackSlot")));
+        assertTrue(a.vdHelper().back());
+        assertNull(field(a, "vdTop"));
+        assertSame(setup, field(a, "vdOverlay"));
+    }
+
+    @Test public void wirelessDebuggingClearsSettingsTaskOnEveryFallback() {
+        MainActivity a = real(new VdBuiltinUi.Builder().build(), GOOD, true);
+        shadowOf(RuntimeEnvironment.getApplication()).checkActivities(true);
+        var pm = shadowOf(a.getPackageManager());
+        ComponentName home = new ComponentName("com.android.settings", "com.android.settings.Settings");
+        ComponentName development = new ComponentName("com.android.settings", "com.android.settings.DevelopmentSettings");
+        ComponentName wireless = new ComponentName("com.android.settings", "com.android.settings.Settings$WirelessDebuggingActivity");
+
+        pm.addActivityIfNotPresent(home);
+        IntentFilter settingsFilter = new IntentFilter(Settings.ACTION_SETTINGS);
+        settingsFilter.addCategory(Intent.CATEGORY_DEFAULT);
+        pm.addIntentFilterForActivity(home, settingsFilter);
+        pages(a).wirelessDebugging();
+        assertSettingsLaunch(shadowOf(a).getNextStartedActivity(), Settings.ACTION_SETTINGS, null);
+
+        pm.addActivityIfNotPresent(development);
+        IntentFilter developmentFilter = new IntentFilter(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+        developmentFilter.addCategory(Intent.CATEGORY_DEFAULT);
+        pm.addIntentFilterForActivity(development, developmentFilter);
+        pages(a).wirelessDebugging();
+        Intent developerIntent = shadowOf(a).getNextStartedActivity();
+        assertSettingsLaunch(developerIntent, Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, null);
+        assertEquals("toggle_adb_wireless", developerIntent.getStringExtra(":settings:fragment_args_key"));
+
+        pm.addActivityIfNotPresent(wireless);
+        pages(a).wirelessDebugging();
+        assertSettingsLaunch(shadowOf(a).getNextStartedActivity(), null, wireless);
+    }
+
+    private static void assertSettingsLaunch(Intent intent, String action, ComponentName component) {
+        assertNotNull(intent);
+        assertEquals(action, intent.getAction());
+        assertEquals(component, intent.getComponent());
+        assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK, intent.getFlags());
+    }
+
     @Test public void retryAndRepairFromFailedStep() {
         MainActivity a = real(new VdBuiltinUi.Builder().paired(true).helper(Helper.FAILED).build(), GOOD, true);
         pages(a).start(TV);
@@ -413,6 +472,45 @@ public class VdSetupPagesTest {
         ShadowLooper.idleMainLooper();
         assertEquals("123456", engine.lastCode);
         assertNull(engine.lastPort);
+    }
+
+    /** test-hermetic：第 3 步跟着搜到的电视走——搜到支持 pairQr 的电视时是二维码版（V62），写着码会显示在哪台上。 */
+    @Test public void step3IsQrVersionWhenQrTvFound() {
+        FakeLan.get().answer(new DeviceDiscovery.Found("示例电视", "10.0.0.98", 27183,
+                "3f2a9c1e-7b4d-4e8a-9f00-1234567890ab", 1));
+        MainActivity a = real(paired().helper(Helper.READY).build(), GOOD, true);
+        assertTrue("回前台搜过一轮", FakeLan.get().searches() >= 1);
+        pages(a).openBuiltinSetup(true);
+        ShadowLooper.idleMainLooper();
+        assertEquals(VdSetupFlow.Flow.REPAIR, pages(a).builtin.flow);
+        String shown = texts(a);
+        assertTrue("二维码版", shown.contains(CopyVdSetup.VD_HQ_BTN));
+        assertTrue("码显示在搜到的那台上", shown.contains(Copy.f(CopyVdSetup.VD_HQ_TV, "示例电视")));
+        assertFalse("不是配对码版", shown.contains(CopyVdSetup.VD_HS3_BTN));
+        assertFalse(shown.contains(CopyVdSetup.VD_HP_QR_NONE));
+    }
+
+    /** test-hermetic：搜不到电视时，第 3 步是配对码版，下面一行「没找到能显示二维码的电视」。 */
+    @Test public void step3IsCodeVersionWithQrNoneWhenNothingFound() {
+        checkCodeVersionWithQrNone();
+    }
+
+    /** test-hermetic：只搜到不支持 pairQr 的老电视时，同样是配对码版加「没找到能显示二维码的电视」。 */
+    @Test public void step3IsCodeVersionWithQrNoneWhenOnlyOldTvFound() {
+        FakeLan.get().answer(new DeviceDiscovery.Found("老电视", "10.0.0.97", 27183, null, 0));
+        checkCodeVersionWithQrNone();
+    }
+
+    private void checkCodeVersionWithQrNone() {
+        MainActivity a = real(paired().helper(Helper.READY).build(), GOOD, true);
+        assertTrue("搜过，只是没有能显示二维码的", FakeLan.get().searches() >= 1);
+        pages(a).openBuiltinSetup(true);
+        ShadowLooper.idleMainLooper();
+        assertEquals(VdSetupFlow.Flow.REPAIR, pages(a).builtin.flow);
+        String shown = texts(a);
+        assertTrue("配对码版", shown.contains(CopyVdSetup.VD_HS3_BTN));
+        assertTrue(shown.contains(CopyVdSetup.VD_HP_QR_NONE));
+        assertFalse(shown.contains(CopyVdSetup.VD_HQ_BTN));
     }
 
     @Test public void helperSettingsEntryOpensRepair() {
@@ -791,6 +889,57 @@ public class VdSetupPagesTest {
         ShadowLooper.idleMainLooper();
         click(a, CopyVdSetup.VD_HP_HELP_TITLE);
         assertTrue(texts(a).contains(plain(CopyVdSetup.VD_HP_HELP_QR_NONE)));
+    }
+
+    private static final DeviceDiscovery.Found QR_FOUND = new DeviceDiscovery.Found(TV.name, TV.host, TV.port, null, 1);
+
+    @Test public void discoverySwitchesUntouchedPairStepToQr() {
+        MainActivity a = real(new VdBuiltinUi.Builder().build(), GOOD, true);
+        pages(a).openBuiltinSetup(false);
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HS3_BTN));
+
+        a.finishDiscovery(List.of(new DeviceDiscovery.Found(TV.name, TV.host, TV.port, null)));
+        assertFalse(texts(a).contains(CopyVdSetup.VD_HQ_BTN));
+        a.finishDiscovery(List.of(QR_FOUND));
+
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HQ_BTN));
+        assertFalse(texts(a).contains(CopyVdSetup.VD_HS3_BTN));
+        assertEquals(0, engine.starts + engine.qrStarts);
+    }
+
+    @Test public void discoveryKeepsCodeStepAfterStartWhileSessionIsPending() {
+        MainActivity a = real(new VdBuiltinUi.Builder().build(), GOOD, true);
+        pages(a).openBuiltinSetup(false);
+        click(a, CopyVdSetup.VD_HS3_BTN);
+        assertEquals(1, engine.starts);
+        assertEquals(Pair.NONE, engine.state().pair);
+        View setup = (View) field(a, "vdOverlay");
+
+        a.finishDiscovery(List.of(QR_FOUND));
+
+        assertSame(setup, field(a, "vdOverlay"));
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HS3_BTN));
+        assertFalse(texts(a).contains(CopyVdSetup.VD_HQ_BTN));
+    }
+
+    @Test public void discoveryKeepsCodeStepWhileTypingManually() {
+        MainActivity a = real(new VdBuiltinUi.Builder().build(), GOOD, true);
+        pages(a).openBuiltinSetup(false);
+        click(a, CopyVdSetup.VD_HP_HELP_TITLE);
+        click(a, CopyVdSetup.VD_HP_MANUAL_LINK);
+        Dialog dialog = ShadowDialog.getLatestDialog();
+        android.widget.EditText code = findEdit(dialog.getWindow().getDecorView());
+        code.setText("12");
+        View setup = (View) field(a, "vdOverlay");
+
+        a.finishDiscovery(List.of(QR_FOUND));
+
+        assertSame(setup, field(a, "vdOverlay"));
+        assertTrue(dialog.isShowing());
+        assertEquals("12", code.getText().toString());
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HS3_BTN));
+        assertFalse(texts(a).contains(CopyVdSetup.VD_HQ_BTN));
+        dialog.dismiss();
     }
 
     /** V64：「回去扫码」不换新码（只进小窗）；「改用配对码」交给引擎（撤码、开配对码会话）。 */

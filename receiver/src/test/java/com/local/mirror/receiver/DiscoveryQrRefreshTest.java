@@ -111,4 +111,41 @@ public class DiscoveryQrRefreshTest {
         String c0 = at(100000);
         assertNotEquals(c0, at(50000));
     }
+
+    @Test
+    public void pausedWhileDimmedThenFreshCodeOnResume() {
+        r.start();
+        String c0 = at(1000);
+        r.pause();
+        assertTrue(r.paused());
+        // 暗场期间：不显示、到点也不换令牌
+        assertNull(at(2000));
+        assertNull(at(1000 + 5 * DiscoveryQr.REFRESH_MS));
+        assertEquals(1, issued.size());
+        r.resume();
+        assertFalse(r.paused());
+        String c1 = at(1000 + 5 * DiscoveryQr.REFRESH_MS + 10);
+        assertNotNull(c1);
+        assertNotEquals(DiscoveryQr.parse(c0).token, DiscoveryQr.parse(c1).token);
+        assertEquals(2, issued.size());
+        // 之后按新码重新计时 3 分钟
+        assertSame(c1, at(1000 + 6 * DiscoveryQr.REFRESH_MS));
+    }
+
+    @Test
+    public void resumeWithoutPauseKeepsCode() {
+        r.start();
+        String c0 = at(1000);
+        r.resume();
+        assertSame(c0, at(3000));
+    }
+
+    @Test
+    public void pauseEvenIfVeryShortStillGivesNewCode() {
+        r.start();
+        String c0 = at(1000);
+        r.pause();
+        r.resume();
+        assertNotEquals(c0, at(1001));
+    }
 }
