@@ -224,7 +224,23 @@ final class PhoneType {
             glueParagraph(s, from, to, dyn, out);
             from = to + 1;
         }
+        out.addAll(numberUnits(s, dyn));
         return new java.util.ArrayList<>(out);
+    }
+
+    /**
+     * 检视 WP-S-5 m4：「3 分钟」「6 位」「10 秒」这类数字和单位之间的空格后面插 {@link #JOIN}，数字和单位不拆到两行。
+     * 按 UAX #14，WJ 两边都不能断（LB11 优先于空格后可断的 LB18），空格本身照样显示。只看「数字 + 一个空格 + 汉字」，
+     * 汉字那一侧不碰动态内容；动态内容里的数字（例如「%1$d 个」）和后面的单位照样连起来。
+     */
+    static java.util.List<Integer> numberUnits(String s, int[] dyn) {
+        java.util.List<Integer> out = new java.util.ArrayList<>();
+        for (int i = 2; i < s.length(); i++) {
+            if (s.charAt(i - 1) != ' ' || !Character.isDigit(s.charAt(i - 2))) continue;
+            if (!han(s.codePointAt(i)) || inDynamic(dyn, i)) continue;
+            out.add(i);
+        }
+        return out;
     }
 
     private static void glueParagraph(String s, int from, int to, int[] dyn, java.util.Set<Integer> out) {
@@ -304,7 +320,7 @@ final class PhoneType {
             // 真机 break_scan 补的（dev-verify-4 最后回归）
             "主页", "付费", "画质", "点按", "接上",
             // dev-verify-5-user B7：配对 / 启动引导
-            "无线调试", "通知", "弹框", "下拉", "上滑", "发送", "搜索", "数字", "多任务键", "正在运行", "失效",
+            "无线调试", "通知", "弹框", "分钟", "下拉", "上滑", "发送", "搜索", "数字", "多任务键", "正在运行", "失效",
     };
 
     /** 在 {@code base} 的分词上去掉落在 {@link #GLOSSARY} 词内部的边界。 */

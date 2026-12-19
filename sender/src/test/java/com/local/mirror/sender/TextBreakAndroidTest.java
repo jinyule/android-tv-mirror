@@ -195,6 +195,43 @@ public class TextBreakAndroidTest {
         assertEquals(Copy.VD_APP_ROW_SUB_AUDIO_PHONE, String.join("", lines(v28)));
     }
 
+    /**
+     * 检视 WP-S-5 m4：「3 分钟」「2 分钟」这类数字 + 空格 + 单位不在数字后面换行（320 / 360 / 384 dp 屏宽下的正文宽度，
+     * 正常和大字号），逻辑文本不变。
+     */
+    @Test public void numbersStayWithTheirUnits() throws Exception {
+        java.util.regex.Pattern unit = java.util.regex.Pattern.compile("\\d [\\u4e00-\\u9fff]");
+        List<String> samples = new ArrayList<>();
+        for (var f : Copy.class.getDeclaredFields()) {
+            if (f.getType() != String.class || !f.getName().startsWith("VD_")) continue;
+            f.setAccessible(true);
+            String raw = VdUi.marked((String) f.get(null)).text.toString();
+            if (unit.matcher(raw).find()) samples.add(raw);
+        }
+        assertTrue("应当有带数字单位的文案", samples.size() >= 3);
+        for (float scale : new float[] {1f, 1.3f, 1.5f}) {
+            Context ctx = scaled(scale);
+            // 屏宽 320 / 360 / 384 dp，减去页面左右边距和步骤序号列以后的正文宽度大约落在这个区间
+            for (int dp = 180; dp <= 352; dp += 4) {
+                for (String raw : samples) {
+                    PhoneType.Text text = newText(ctx, raw);
+                    PhoneType.apply(text, PhoneType.VD_STEP_BODY);
+                    measure(text, dp);
+                    List<String> laidOut = lines(text);
+                    assertEquals(raw.replace("\n", ""), String.join("", laidOut));
+                    for (int i = 0; i + 1 < laidOut.size(); i++) {
+                        String end = laidOut.get(i).replaceAll(" +$", "");
+                        boolean split = !end.isEmpty() && Character.isDigit(end.charAt(end.length() - 1))
+                                && laidOut.get(i).endsWith(" ")
+                                && Character.UnicodeScript.of(laidOut.get(i + 1).codePointAt(0))
+                                        == Character.UnicodeScript.HAN;
+                        assertFalse(scale + "x " + dp + "dp: " + laidOut.get(i) + " / " + laidOut.get(i + 1), split);
+                    }
+                }
+            }
+        }
+    }
+
     /** 补检视 m5（REVIEW-textbreak m5）：清缓存时还在读的旧任务，读完不能把已清掉的图标写回缓存。 */
     @Test
     @Config(shadows = DelayedPackageManager.class)

@@ -140,6 +140,11 @@ final class TestExtras {
                     || this == V32 || this == V33 || this == V34 || this == V35;
         }
 
+        /** 从镜投去点过几次启动（V32 / V36 是试过两次仍没起来，「重新配对」卡强调，检视 M6）。 */
+        int startTries() {
+            return this == V32 || this == V36 ? 2 : this == V33 ? 1 : 0;
+        }
+
         /** 启动判定的阶段（B7；只有启动那一步用得到）。 */
         ShizukuStartWatch.Phase startPhase() {
             switch (this) {

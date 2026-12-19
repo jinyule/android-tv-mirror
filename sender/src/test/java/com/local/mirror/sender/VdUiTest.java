@@ -37,16 +37,45 @@ public class VdUiTest {
     }
 
     @Test public void reactivationSteps() {
-        assertEquals(1, VdUi.reactStep(ShizukuStatus.NOT_RUNNING, false, Phase.NONE));
-        assertEquals(2, VdUi.reactStep(ShizukuStatus.NOT_RUNNING, true, Phase.NONE));
-        assertEquals(2, VdUi.reactStep(ShizukuStatus.NOT_RUNNING, true, Phase.NOT_STARTED));
-        assertEquals(2, VdUi.reactStep(ShizukuStatus.READY, true, Phase.CONFIRMING));
-        assertEquals(2, VdUi.reactStep(ShizukuStatus.CONNECTING, true, Phase.CONFIRMING));
+        // 阶段：1 开发者选项、2 无线调试、3 点启动、4 授权、5 好了
+        assertEquals(VdUi.REACT_DEVELOPER, VdUi.reactStep(ShizukuStatus.NOT_RUNNING, false, false, Phase.NONE));
+        assertEquals(VdUi.REACT_WIRELESS, VdUi.reactStep(ShizukuStatus.NOT_RUNNING, true, false, Phase.NONE));
+        assertEquals(VdUi.REACT_START, VdUi.reactStep(ShizukuStatus.NOT_RUNNING, true, true, Phase.NONE));
+        assertEquals(VdUi.REACT_START, VdUi.reactStep(ShizukuStatus.NOT_RUNNING, true, true, Phase.NOT_STARTED));
+        assertEquals(VdUi.REACT_START, VdUi.reactStep(ShizukuStatus.READY, true, true, Phase.CONFIRMING));
+        assertEquals(VdUi.REACT_START, VdUi.reactStep(ShizukuStatus.CONNECTING, true, true, Phase.CONFIRMING));
         // B7 第 1 步撤销过授权：重新激活后还要允许一次，不能停在「点启动」
-        assertEquals(3, VdUi.reactStep(ShizukuStatus.NEED_PERMISSION, true, Phase.STABLE));
-        assertEquals(3, VdUi.reactStep(ShizukuStatus.PERMISSION_DENIED, false, Phase.STABLE));
-        assertEquals(4, VdUi.reactStep(ShizukuStatus.READY, true, Phase.STABLE));
-        assertEquals(0, VdUi.reactStep(ShizukuStatus.SERVER_TOO_OLD, true, Phase.STABLE));
+        assertEquals(VdUi.REACT_GRANT, VdUi.reactStep(ShizukuStatus.NEED_PERMISSION, true, true, Phase.STABLE));
+        assertEquals(VdUi.REACT_GRANT, VdUi.reactStep(ShizukuStatus.PERMISSION_DENIED, true, false, Phase.STABLE));
+        assertEquals(VdUi.REACT_DONE, VdUi.reactStep(ShizukuStatus.READY, true, true, Phase.STABLE));
+        assertEquals(0, VdUi.reactStep(ShizukuStatus.SERVER_TOO_OLD, true, true, Phase.STABLE));
+        // 开发者选项开着时不显示那一步，序号前移
+        assertEquals(1, VdUi.reactDisplay(VdUi.REACT_WIRELESS, true));
+        assertEquals(2, VdUi.reactDisplay(VdUi.REACT_START, true));
+        assertEquals(3, VdUi.reactDisplay(VdUi.REACT_START, false));
+        assertEquals(1, VdUi.reactDisplay(VdUi.REACT_DEVELOPER, false));
+        assertEquals(0, VdUi.reactDisplay(0, true));
+    }
+
+    /** 检视 M3：首页「开始投屏」「投什么」在确认中也进引导页，稳定且已授权才直接开始。 */
+    @Test public void homeStartWaitsForConfirmation() {
+        assertEquals(VdUi.Start.REACTIVATE, VdUi.start(true, 34, ShizukuStatus.READY, true, true, Phase.CONFIRMING));
+        assertEquals(VdUi.Start.SETUP, VdUi.start(true, 34, ShizukuStatus.READY, false, true, Phase.CONFIRMING));
+        assertEquals(VdUi.Start.REACTIVATE, VdUi.start(true, 34, ShizukuStatus.NEED_PERMISSION, true, true, Phase.CONFIRMING));
+        assertEquals(VdUi.Start.REACTIVATE, VdUi.start(true, 34, ShizukuStatus.CONNECTING, true, true, Phase.CONFIRMING));
+        assertEquals(VdUi.Start.APP, VdUi.start(true, 34, ShizukuStatus.READY, true, true, Phase.STABLE));
+        assertEquals(VdUi.Start.PICK_APP, VdUi.start(true, 34, ShizukuStatus.READY, true, false, Phase.STABLE));
+        assertEquals(VdUi.Start.SETUP, VdUi.start(true, 34, ShizukuStatus.SERVER_TOO_OLD, true, true, Phase.STABLE));
+        assertEquals(VdUi.Start.SCREEN, VdUi.start(false, 34, ShizukuStatus.READY, true, true, Phase.CONFIRMING));
+    }
+
+    /** 检视 M5：这一轮收到过 binder 又马上停了，第一次设置停在第 4 步给重试，不退回「看配对步骤」。 */
+    @Test public void stoppedAgainKeepsFirstSetupOnStartStep() {
+        assertEquals(4, VdUi.setupStep(ShizukuStatus.NOT_RUNNING, true, false, Phase.STOPPED_AGAIN));
+        assertEquals(3, VdUi.setupStep(ShizukuStatus.NOT_RUNNING, true, false, Phase.NONE));
+        assertEquals(2, VdUi.setupStep(ShizukuStatus.NOT_RUNNING, false, false, Phase.STOPPED_AGAIN));
+        assertTrue(VdUi.leavePair(3, 2));
+        assertFalse(VdUi.leavePair(2, 2));
     }
 
     @Test public void startStepCopyFollowsTheVerdict() {
@@ -62,8 +91,17 @@ public class VdUiTest {
         assertNull(VdUi.startButton(Phase.CONFIRMING));
         assertEquals(Copy.VD_START_STOPPED_BTN, VdUi.startButton(Phase.STOPPED_AGAIN));
         assertEquals(Copy.VD_STEP4_BTN, VdUi.startButton(Phase.NOT_STARTED));
-        assertTrue(VdUi.repairEmphasized(Phase.NOT_STARTED));
-        assertFalse(VdUi.repairEmphasized(Phase.STOPPED_AGAIN));
+        // 检视 M6：先重试启动，试了两次以上还没起来才强调重新配对
+        assertFalse(VdUi.repairEmphasized(Phase.NOT_STARTED, 1));
+        assertTrue(VdUi.repairEmphasized(Phase.NOT_STARTED, 2));
+        assertFalse(VdUi.repairEmphasized(Phase.STOPPED_AGAIN, 3));
+        assertFalse(VdUi.showRepair(Phase.CONFIRMING));
+        assertFalse(VdUi.showRepair(Phase.STABLE));
+        assertTrue(VdUi.showRepair(Phase.NOT_STARTED));
+        // 检视 M6：没有 binder 不等于配对失效；确认中只说还在检查
+        assertFalse(Copy.VD_START_NOT_STARTED.contains("一串英文"));
+        assertTrue(Copy.VD_REPAIR_BODY.contains("可能"));
+        assertFalse(Copy.VD_START_CONFIRMING.contains("秒"));
         // 重新激活页不再写「配对不用再做」（B7 卡点 1），并且指向重新配对
         assertFalse(Copy.VD_REACT_LEAD.contains("配对不用再做"));
         assertTrue(Copy.VD_REACT_LEAD.contains("重新配对"));

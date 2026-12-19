@@ -105,10 +105,21 @@ final class VdUi {
     static int androidLockVersion(int sdk) { return Math.min(12, androidVersion(sdk)); }
 
     static Start start(boolean single, int sdk, ShizukuStatus status, boolean wasReady, boolean hasApp) {
+        return start(single, sdk, status, wasReady, hasApp, Phase.STABLE);
+    }
+
+    /**
+     * 点「开始投屏」/ 在「投什么」里选单独投时去哪（检视 M3）：Shizuku 刚收到 binder、还在确认（{@link Phase#CONFIRMING}）
+     * 时不直接开始，进重新激活页（曾经就绪过）或设置页，由那一页暂存目标、稳定后自动继续、又停了给重试。
+     * 已经稳定且已授权的照旧直接开始。
+     */
+    static Start start(boolean single, int sdk, ShizukuStatus status, boolean wasReady, boolean hasApp, Phase phase) {
         if (!single) return Start.SCREEN;
         if (!supported(sdk)) return Start.SETUP;
-        if (status == ShizukuStatus.NOT_RUNNING && wasReady) return Start.REACTIVATE;
-        if (!status.ready()) return Start.SETUP;
+        boolean confirming = phase == Phase.CONFIRMING;
+        if (wasReady && (status == ShizukuStatus.NOT_RUNNING || status == ShizukuStatus.CONNECTING || confirming)
+                && status != ShizukuStatus.SERVER_TOO_OLD) return Start.REACTIVATE;
+        if (!status.ready() || confirming) return Start.SETUP;
         return hasApp ? Start.APP : Start.PICK_APP;
     }
 
@@ -132,23 +143,35 @@ final class VdUi {
      */
     static int setupStep(ShizukuStatus status, boolean developer, boolean paired, Phase phase) {
         if (phase == Phase.CONFIRMING && status != ShizukuStatus.SERVER_TOO_OLD) return 4;
+        // 检视 M5：这一轮收到过 binder 又马上停了 = 配对是通的，停在第 4 步给重试，不退回「看配对步骤」
+        if (phase == Phase.STOPPED_AGAIN && developer
+                && (status == ShizukuStatus.NOT_RUNNING || status == ShizukuStatus.CONNECTING)) return 4;
         return setupStep(status, developer, paired);
     }
 
     /**
-     * 重新激活页当前在第几步（B7）：1 打开无线调试、2 在 Shizuku 里点启动、3 允许镜投使用（授权被撤销过时才出现）、
-     * 4 激活好了（页面随即关掉）；0 = Shizuku 版本太旧。
+     * 重新激活页走到哪一阶段（B7；检视 m2）：{@link #REACT_DEVELOPER} 先打开开发者选项（用过以后又关掉了）、
+     * {@link #REACT_WIRELESS} 打开无线调试、{@link #REACT_START} 在 Shizuku 里点启动、{@link #REACT_GRANT} 允许镜投使用
+     * （授权被撤销过时才出现）、{@link #REACT_DONE} 激活好了（页面随即关掉）；0 = Shizuku 版本太旧。
      */
-    static int reactStep(ShizukuStatus status, boolean wireless, Phase phase) {
+    static final int REACT_DEVELOPER = 1, REACT_WIRELESS = 2, REACT_START = 3, REACT_GRANT = 4, REACT_DONE = 5;
+
+    static int reactStep(ShizukuStatus status, boolean developer, boolean wireless, Phase phase) {
         if (status == ShizukuStatus.SERVER_TOO_OLD) return 0;
-        if (phase == Phase.CONFIRMING) return 2;
+        if (phase == Phase.CONFIRMING) return REACT_START;
         switch (status) {
-            case READY: return 4;
+            case READY: return REACT_DONE;
             case NEED_PERMISSION:
-            case PERMISSION_DENIED: return 3;
-            case CONNECTING: return 2;
-            default: return wireless ? 2 : 1;
+            case PERMISSION_DENIED: return REACT_GRANT;
+            case CONNECTING: return REACT_START;
+            default: return !developer ? REACT_DEVELOPER : wireless ? REACT_START : REACT_WIRELESS;
         }
+    }
+
+    /** 阶段 → 页面上的步骤序号：开发者选项开着时不显示「打开开发者选项」那一步，后面的序号前移一位。 */
+    static int reactDisplay(int stage, boolean developer) {
+        if (stage == 0) return 0;
+        return developer ? stage - 1 : stage;
     }
 
     /** Shizuku 真的激活好了：就绪，而且收到 binder 后稳定了 {@link com.local.mirror.sender.vd.ShizukuStartWatch#CONFIRM_MS}。 */
@@ -178,9 +201,22 @@ final class VdUi {
         return phase == Phase.STOPPED_AGAIN ? Copy.VD_START_STOPPED_BTN : Copy.VD_STEP4_BTN;
     }
 
-    /** 「重新配对」卡要不要强调（点了启动 10 秒还没起来：很可能是旧配对失效）。 */
-    static boolean repairEmphasized(Phase phase) {
-        return phase == Phase.NOT_STARTED;
+    /**
+     * 「重新配对」卡要不要强调（检视 M6）：先重试启动，从镜投去点了两次以上还没收到启动成功的消息才强调；
+     * 没有 binder 本身说明不了是配对失效。
+     */
+    static boolean repairEmphasized(Phase phase, int tries) {
+        return phase == Phase.NOT_STARTED && tries >= 2;
+    }
+
+    /** 收到 binder 后（确认中 / 已稳定）不显示「重新配对」卡，免得刚起来就把人带走。 */
+    static boolean showRepair(Phase phase) {
+        return phase != Phase.CONFIRMING && phase != Phase.STABLE;
+    }
+
+    /** 配对页开着时又收到过 binder：Shizuku 这期间起来过（哪怕马上又停了），回到进来的那一页（检视 M5）。 */
+    static boolean leavePair(int receivedNow, int receivedAtOpen) {
+        return receivedNow > receivedAtOpen;
     }
 
     static String mediaLabel(Playback state, boolean notification) {
