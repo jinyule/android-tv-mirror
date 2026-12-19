@@ -112,10 +112,15 @@ public final class AdbPairing {
                     "refusing to pair with " + host + ": adb is only reachable on this device");
         }
         int t = deadline.stepTimeout(timeoutMs);
-        if (t <= 0) throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, "no time left before deadline");
+        // 这两种是本地没开始（M6：不算对端的迹象）
+        if (t <= 0) {
+            throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, AdbPairingException.Peer.NONE,
+                    "no time left before deadline", null);
+        }
         java.net.Socket plain = new java.net.Socket();
         if (!deadline.register(plain)) {
-            throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, "deadline cancelled");
+            throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, AdbPairingException.Peer.NONE,
+                    "deadline cancelled", null);
         }
         try {
             SSLSocket socket;
@@ -130,9 +135,10 @@ public final class AdbPairing {
             try {
                 socket = tls.wrap(plain, target, true);
             } catch (SSLException e) {
-                throw new AdbPairingException(AdbPairingException.Reason.TLS_FAILED, "TLS handshake failed", e);
+                throw new AdbPairingException(AdbPairingException.Reason.TLS_FAILED, tlsPeer(e), "TLS handshake failed", e);
             } catch (IOException e) {
-                throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, "cannot connect to " + host + ":" + port, e);
+                throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, tlsPeer(e),
+                        "cannot connect to " + host + ":" + port, e);
             }
             try (SSLSocket s = socket) {
                 return exchange(s, code);
@@ -144,6 +150,20 @@ public final class AdbPairing {
         } finally {
             deadline.unregister(plain);
         }
+    }
+
+    /**
+     * TLS 握手没成：对端在握手中途关了连接或重置算 {@link AdbPairingException.Peer#CLOSED_EARLY}（复检 M6）；
+     * 超时（对端不说话）和收到 TLS 告警（对端照协议拒绝）算其余。本机的配对服务接受任何证书，握手不会因为证书失败。
+     */
+    static AdbPairingException.Peer tlsPeer(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof java.net.SocketTimeoutException) return AdbPairingException.Peer.OTHER;
+            String m = t.getMessage();
+            if (m != null && m.toLowerCase(java.util.Locale.ROOT).contains("alert")) return AdbPairingException.Peer.OTHER;
+            if (t.getCause() == t) break;
+        }
+        return AdbPairingException.Peer.CLOSED_EARLY;
     }
 
     private static void closeQuietly(java.net.Socket s) {
@@ -164,9 +184,24 @@ public final class AdbPairing {
         DataInputStream input = new DataInputStream(socket.getInputStream());
         OutputStream output = socket.getOutputStream();
 
-        writePacket(output, TYPE_SPAKE2, auth.message());
-        byte[] theirMsg = readPacket(input, TYPE_SPAKE2);
-        if (theirMsg == null) throw protocol("connection closed before key exchange");
+        // 复检 M6：SPAKE2 回包之前对方关了连接 / 重置 = 密钥交换完成前断开（二维码配对判「可能被抢先」）；
+        // 超时和读不懂的包照旧
+        byte[] theirMsg;
+        try {
+            writePacket(output, TYPE_SPAKE2, auth.message());
+            theirMsg = readPacket(input, TYPE_SPAKE2);
+        } catch (AdbPairingException e) {
+            throw e;
+        } catch (java.net.SocketTimeoutException e) {
+            throw new AdbPairingException(AdbPairingException.Reason.PROTOCOL, "timed out waiting for key exchange", e);
+        } catch (IOException e) {
+            throw new AdbPairingException(AdbPairingException.Reason.PROTOCOL, AdbPairingException.Peer.CLOSED_EARLY,
+                    "connection failed before key exchange: " + e, e);
+        }
+        if (theirMsg == null) {
+            throw new AdbPairingException(AdbPairingException.Reason.PROTOCOL, AdbPairingException.Peer.CLOSED_EARLY,
+                    "connection closed before key exchange", null);
+        }
         try {
             auth.initCipher(theirMsg);
         } catch (IllegalArgumentException e) {

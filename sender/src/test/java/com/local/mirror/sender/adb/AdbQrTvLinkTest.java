@@ -200,4 +200,121 @@ public class AdbQrTvLinkTest {
         assertNull(rec.q.poll(300, TimeUnit.MILLISECONDS));
         tv.s.close();
     }
+
+    // —— 复检 REVIEW-tonight-engine m4、m6 ——
+
+    /** m4：显示后电视一声不吭（不回 PONG）：从最后一次收到电视消息起 2 × PING 间隔当场判没了，不再多等一轮。 */
+    @Test public void silentTvIsLostWithinTwoPingIntervals() throws Exception {
+        long pingMs = 300;
+        AdbQrTvLink l = link(2_000, pingMs);
+        Rec rec = new Rec();
+        l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+        Tv tv = new Tv(server.accept());
+        tv.handshake();
+        tv.w.write(PairQr.state("abcd1234efgh", Protocol.PAIR_QR_SHOWN, null, 300_000L));
+        assertEquals("shown 300000", rec.next());
+        long shownAt = System.nanoTime();
+        assertEquals("failed LOST", rec.next());
+        long tookMs = (System.nanoTime() - shownAt) / 1_000_000L;
+        // 修之前：第 1、2 次 PING 各占一轮，第 3 轮才判（约 3 × 300 ms）
+        assertTrue("判定用了 " + tookMs + " ms", tookMs < 2 * pingMs + 200);
+        assertTrue("判定用了 " + tookMs + " ms", tookMs >= 2 * pingMs - 100);
+        tv.s.close();
+    }
+
+    /** m4：电视一直回 PONG 就一直不算没了。 */
+    @Test public void answeringTvStaysAlive() throws Exception {
+        AdbQrTvLink l = link(2_000, 100);
+        Rec rec = new Rec();
+        l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+        Tv tv = new Tv(server.accept());
+        tv.handshake();
+        tv.w.write(PairQr.state("abcd1234efgh", Protocol.PAIR_QR_SHOWN, null, 300_000L));
+        assertEquals("shown 300000", rec.next());
+        Thread pong = new Thread(() -> {
+            try {
+                for (Message m; (m = tv.r.read(Protocol.MAX_HANDSHAKE_PAYLOAD)) != null; ) {
+                    if (m.type == Protocol.PING) tv.w.write(new Message(Protocol.PONG, 0, m.ptsUs, null));
+                }
+            } catch (IOException ignored) {
+                // 关了
+            }
+        });
+        pong.start();
+        assertNull("回着 PONG 不算没了", rec.q.poll(800, TimeUnit.MILLISECONDS));
+        l.close();
+        tv.s.close();
+        pong.join(2_000);
+    }
+
+    /** m4：撤码时写卡住：hide 不拖住调用方，从调用 hide 起 hideWaitMs 一定关连接（电视因 EOF 撤码）。 */
+    @Test public void hideDoesNotBlockOnStuckWriteAndStillClosesOnTime() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean stuck = new java.util.concurrent.atomic.AtomicBoolean();
+        AdbQrTvLink.outWrap = o -> new java.io.FilterOutputStream(o) {
+            @Override
+            public void write(byte[] b, int off, int len) throws IOException {
+                if (stuck.get()) {
+                    try {
+                        Thread.sleep(3_000); // 模拟发送缓冲满了、写卡住
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                out.write(b, off, len);
+            }
+        };
+        try {
+            server = new ServerSocket(0);
+            AdbQrTvLink l = new AdbQrTvLink("127.0.0.1", server.getLocalPort(), 1_000, 2_000, 60_000, 300);
+            Rec rec = new Rec();
+            l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+            Tv tv = new Tv(server.accept());
+            tv.handshake();
+            tv.w.write(PairQr.state("abcd1234efgh", Protocol.PAIR_QR_SHOWN, null, 300_000L));
+            assertEquals("shown 300000", rec.next());
+            stuck.set(true);
+            long a = System.nanoTime();
+            l.hide(Protocol.PAIR_QR_WHY_PAIRED);
+            long hideMs = (System.nanoTime() - a) / 1_000_000L;
+            assertTrue("hide 等了 " + hideMs + " ms", hideMs < AdbQrTvLink.HIDE_SEND_WAIT_MS + 300);
+            tv.s.setSoTimeout(2_000);
+            assertNull("写卡住，电视收到的是连接关掉", tv.r.read(Protocol.MAX_HANDSHAKE_PAYLOAD));
+            long closedMs = (System.nanoTime() - a) / 1_000_000L;
+            assertTrue("关连接用了 " + closedMs + " ms", closedMs < 1_500);
+            tv.s.close();
+        } finally {
+            AdbQrTvLink.outWrap = o -> o;
+        }
+    }
+
+    /** m6：show 写出去以后，消息负载和写出缓冲区里都不再有密码。 */
+    @Test public void showPayloadAndBufferAreWipedAfterWrite() throws Exception {
+        AdbQrTvLink l = link(2_000, 60_000);
+        Rec rec = new Rec();
+        byte[] pw = "Abc123def456".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+        Tv tv = new Tv(server.accept());
+        Message first = tv.handshake();
+        assertEquals(QR, PairQr.parseShow(first.kv()).qr);
+        tv.w.write(PairQr.state("abcd1234efgh", Protocol.PAIR_QR_SHOWN, null, 300_000L));
+        assertEquals("shown 300000", rec.next());
+        assertFalse("写完就清零", l.holdsForTest(pw));
+        l.close();
+        tv.s.close();
+    }
+
+    /** m6：电视连不上（show 没写出去）也清零。 */
+    @Test public void showPayloadIsWipedWhenTvUnreachable() throws Exception {
+        int port;
+        try (ServerSocket s = new ServerSocket(0)) {
+            port = s.getLocalPort();
+        }
+        AdbQrTvLink l = new AdbQrTvLink("127.0.0.1", port, 500, 500, 60_000);
+        Rec rec = new Rec();
+        byte[] pw = "Abc123def456".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+        assertEquals("failed UNREACHABLE", rec.next());
+        for (int i = 0; i < 50 && l.holdsForTest(pw); i++) Thread.sleep(20);
+        assertFalse(l.holdsForTest(pw));
+    }
 }

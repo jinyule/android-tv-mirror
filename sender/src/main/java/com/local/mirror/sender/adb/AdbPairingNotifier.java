@@ -163,7 +163,7 @@ public final class AdbPairingNotifier {
                 // 二维码版锁屏上不显示正文（锁屏本来就会关掉扫码页，不需要在锁屏上操作；DESIGN-qr-pairing §3.5）
                 .setVisibility(qrWaiting ? Notification.VISIBILITY_PRIVATE : Notification.VISIBILITY_PUBLIC)
                 // N11 点正文 = 「我已扫码」：广播（解冻镜投、按服务名找、配对），不跳页面，扫码页留在前台（第 ② 层）
-                .setContentIntent(qrWaiting ? AdbQrPairReceiver.kickIntent(context) : openIntent(context))
+                .setContentIntent(qrWaiting ? AdbQrPairReceiver.kickIntent(context, sessionId) : openIntent(context))
                 .setContentTitle(notice.title())
                 .setOngoing(notice.ongoing())
                 .setShowWhen(false);
@@ -178,9 +178,9 @@ public final class AdbPairingNotifier {
         if (qrWaiting) {
             // 按钮只是附加（OriginOS 默认把通知折叠、按钮藏起来；第 ② 层只靠点正文）
             b.addAction(new Notification.Action.Builder(Icon.createWithResource(context, R.drawable.ic_notify),
-                    CopyPairNotif.N_PAIR_QR_TOCODE, AdbQrPairReceiver.toCodeIntent(context)).build());
+                    CopyPairNotif.N_PAIR_QR_TOCODE, AdbQrPairReceiver.toCodeIntent(context, sessionId)).build());
             b.addAction(new Notification.Action.Builder(Icon.createWithResource(context, R.drawable.ic_notify),
-                    CopyPairNotif.N_PAIR_CANCEL, AdbQrPairReceiver.cancelIntent(context)).build());
+                    CopyPairNotif.N_PAIR_CANCEL, AdbQrPairReceiver.cancelIntent(context, sessionId)).build());
         }
         if (notice.kind == AdbPairingNotice.Kind.N12_QR_FAILED || notice.kind == AdbPairingNotice.Kind.N12_QR_HIJACK) {
             b.setAutoCancel(true);
