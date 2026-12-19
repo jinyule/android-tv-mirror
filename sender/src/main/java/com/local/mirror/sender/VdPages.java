@@ -379,6 +379,10 @@ final class VdPages {
         boolean settled = s.status.ready() && s.phase != ShizukuStartWatch.Phase.CONFIRMING;
         body.addView(option(true, single, state, settled, () -> { selectSingle(); refresh.run(); }),
                 ui.topMargin(PhoneUi.fillW(), 10));
+        // WP-P1-UI-B（Q7；IMPL-SPEC §12.10.9）：单独投选项卡下面的「镜投助手设置」文字链接
+        if (VdHelperUi.entryVisible(sdk(), activity.vdHelper().actions().snapshot().romBlocked)) {
+            body.addView(activity.vdHelper().entryLink(), PhoneUi.wrap());
+        }
         body.addView(ui.btn2(Copy.VD_DONE, false, v -> done.run()), ui.topMargin(PhoneUi.fillW(), 14));
         return body;
     }

@@ -112,6 +112,10 @@ public class MainActivity extends Activity {
     private LinearLayout vdApp;
     private CardSlot vdCard;
     private VdPages vdPages;
+    /** WP-P1-UI-B：镜投助手设置页、同意面板、隐私说明（画在 {@link #vdTop}）。 */
+    private VdHelperPages vdHelper;
+    /** WP-P1-UI-B：盖在 {@link #vdOverlay} 上面的一层（镜投助手设置页），在轻提示下面。 */
+    private View vdTop;
     private VdCastView vdCast;
     private VdUi.Live vdLive;
     private List<Object> vdChoiceKey;
@@ -221,6 +225,7 @@ public class MainActivity extends Activity {
         dialogNamePaint = ui.text("", PhoneType.DIALOG_TITLE, ui.c.text1).getPaint();
         switchNamePaint = ui.text("", PhoneType.SW_SUB, ui.c.text1).getPaint();
         vdPages = new VdPages(this, ui);
+        vdHelper = new VdHelperPages(this, ui);
         buildUi();
         Intent replay = pendingReplay;
         pendingReplay = null;
@@ -234,8 +239,16 @@ public class MainActivity extends Activity {
             if (pkg != null) pendingVdApp = new VdUi.App(pkg, savedInstanceState.getString("vdPendingLabel"));
             if (!replayIntent) {
                 String fixture = savedInstanceState.getString("vdFixture");
-                if (fixture == null) vdPages.restore(savedInstanceState);
-                else applyVdFixture(TestExtras.vdCase(getApplicationInfo().flags, fixture), null);
+                VdHelperFixture helperFixture = VdHelperFixture.fromKey(getApplicationInfo().flags,
+                        VdHelperPages.savedFixture(savedInstanceState));
+                if (helperFixture != null) {
+                    applyHelperFixture(helperFixture, null);
+                } else if (fixture == null) {
+                    vdPages.restore(savedInstanceState);
+                    vdHelper.restore(savedInstanceState);
+                } else {
+                    applyVdFixture(TestExtras.vdCase(getApplicationInfo().flags, fixture), null);
+                }
             }
             expanded = savedInstanceState.getBoolean("tvExpanded");
             detailsExpanded = savedInstanceState.getBoolean("detailsExpanded");
@@ -275,6 +288,7 @@ public class MainActivity extends Activity {
         out.putString(STATE_PENDING_NAME, pendingName);
         out.putBoolean("tvExpanded", expanded);
         if (vdPages != null) vdPages.save(out);
+        if (vdHelper != null) vdHelper.save(out);
         if (vdTest != null) out.putString("vdFixture", vdTest.name());
         if (pendingVdApp != null) {
             out.putString("vdPendingApp", pendingVdApp.pkg);
@@ -305,6 +319,7 @@ public class MainActivity extends Activity {
         if (removeVdBack != null) removeVdBack.run();
         Overlays.dismissNow(sheet);
         Overlays.dismissNow(confirmation);
+        if (vdHelper != null) vdHelper.destroy();
         if (isFinishing()) {
             // 补检视 n1：过渡实例在重建前就被 finish（例如冷启动瞬间按返回）时也要清掉，不留到下一次冷启动
             debugThemeOverride = 0;
@@ -349,6 +364,7 @@ public class MainActivity extends Activity {
         // A21：距离上一次开始搜索超过 10 秒就自动搜一次（授权 / 权限对话框、通知栏回来都会触发 onResume）
         if (vdTest == null && SystemClock.elapsedRealtime() - lastDiscoverStartMs > AUTO_DISCOVER_THROTTLE_MS) discover();
         vdPages.resume();
+        vdHelper.resume();
         // A28 c：从设置 / 权限对话框回来，已授权录音 → 本次中途接上声音（只试一次，由会话判定）
         maybeEnableAudio();
         renderedListKey = null;
@@ -360,6 +376,7 @@ public class MainActivity extends Activity {
         super.onPause();
         handler.removeCallbacks(refresher);
         if (vdPages != null) vdPages.pause();
+        if (vdHelper != null) vdHelper.pause();
     }
 
     // ---------------- 首页 ----------------
@@ -1021,6 +1038,13 @@ public class MainActivity extends Activity {
         switch (action) {
             case VD_SHOW_OPTIONS: showVdOptions(); return;
             case VD_REACTIVATE: vdPages.reactivate(); return;
+            case VD_HELPER_PREPARE:
+                // V59「重新准备」（WP-P1-UI-B；IMPL-SPEC §12.10.7）：收起结果卡，按选路准备，就绪后不自动重新开始投屏
+                if (vdTest == null) MirrorService.dismissLastEnd();
+                else vdTestEnd = null;
+                if (vdTest == null) vdHelper.prepareFromCard();
+                refreshStatus();
+                return;
             case VD_USE_SCREEN:
                 vdPages.selectScreen();
                 if (vdTest == null) MirrorService.dismissLastEnd();
@@ -1296,15 +1320,73 @@ public class MainActivity extends Activity {
         }
         if (vdOverlay != null) root.removeView(vdOverlay);
         vdOverlay = overlay;
+        // WP-P1-UI-B：镜投助手设置页开着时，下面这一层换页也留在它下面
+        if (overlay != null) {
+            root.addView(overlay, vdTop != null ? root.indexOfChild(vdTop) : root.getChildCount(),
+                    new FrameLayout.LayoutParams(-1, -1));
+        }
+        vdLayersChanged();
+    }
+
+    /**
+     * WP-P1-UI-B：镜投助手设置页这一层（{@link VdHelperPages}）。盖在首页和 {@link #vdOverlay} 上面、轻提示下面，
+     * 下面那一页照常刷新，关掉后原样露出来（IMPL-SPEC §12.10.9「返回 = 回进来的那一页」）。
+     */
+    void showVdTop(View top) {
+        if (vdTop != null) root.removeView(vdTop);
+        vdTop = top;
+        if (top != null) root.addView(top, root.indexOfChild(snackSlot), new FrameLayout.LayoutParams(-1, -1));
+        vdLayersChanged();
+    }
+
+    /** 镜投助手设置页和二级页的入口都从这里拿（UI-A 调 {@code vdHelper().openManage()} 等，WP-P1-UI-B）。 */
+    VdHelperPages vdHelper() { return vdHelper; }
+
+    /** 「投什么」面板开着（镜投助手设置链接从面板里点时先关面板，返回时再打开）。 */
+    boolean vdOptionsShowing() {
+        return openPanel == Panel.VD_OPTIONS && sheet != null && sheet.isShowing();
+    }
+
+    /**
+     * 镜投助手设置页上的「现在设置」「重新配对」（V55 状态卡）、V58「用镜投自带的方式」。
+     * TODO(P1-UI-A)：首次设置页（V39）和重新配对页（V52）合入后换成 UI-A 的入口；现在先打开现有的设置 / 重新激活页。
+     */
+    void openBuiltinSetup(boolean repair) {
+        vdPages.reactivate();
+    }
+
+    /**
+     * 先停止投屏再做 {@code then}（V56 停止镜投助手、V57 解除配对；IMPL-SPEC §12.10.9）：等会话真正结束（最多 3 秒）
+     * 再停助手，免得投屏中途助手先没了、结果卡变成「镜投助手停了」。没在投屏直接做。
+     */
+    void stopCastThen(Runnable then) {
+        if (vdTest != null || !isRunning()) {
+            then.run();
+            return;
+        }
+        MirrorService.stop(this);
+        long until = SystemClock.elapsedRealtime() + 3000;
+        Runnable[] wait = new Runnable[1];
+        wait[0] = () -> {
+            if (isRunning() && SystemClock.elapsedRealtime() < until) handler.postDelayed(wait[0], 100);
+            else then.run();
+        };
+        handler.postDelayed(wait[0], 100);
+    }
+
+    private void vdLayersChanged() {
         if (removeVdBack != null) {
             removeVdBack.run();
             removeVdBack = null;
         }
-        homePage.setVisibility(overlay == null ? View.VISIBLE : View.INVISIBLE);
-        primary.setVisibility(overlay == null ? View.VISIBLE : View.INVISIBLE);
-        ((View) dockPre.getParent()).setVisibility(overlay == null ? View.VISIBLE : View.INVISIBLE);
-        if (overlay != null) {
-            root.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+        boolean covered = vdOverlay != null || vdTop != null;
+        homePage.setVisibility(covered ? View.INVISIBLE : View.VISIBLE);
+        primary.setVisibility(covered ? View.INVISIBLE : View.VISIBLE);
+        ((View) dockPre.getParent()).setVisibility(covered ? View.INVISIBLE : View.VISIBLE);
+        // 上层开着时，读屏不进下面那一页
+        if (vdOverlay != null) vdOverlay.setImportantForAccessibility(vdTop != null
+                ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        if (covered) {
             applyVdInsets();
             if (Build.VERSION.SDK_INT >= 33) {
                 android.window.OnBackInvokedCallback back = this::backFromVd;
@@ -1316,6 +1398,7 @@ public class MainActivity extends Activity {
     }
 
     private void applyVdInsets() {
+        if (vdTop != null) vdTop.setPadding(vdInsets.left, vdInsets.top, vdInsets.right, vdInsets.bottom);
         if (vdOverlay == null || vdCast.full()) return;
         vdOverlay.setPadding(vdInsets.left, vdInsets.top, vdInsets.right, vdInsets.bottom);
     }
@@ -1326,13 +1409,13 @@ public class MainActivity extends Activity {
      * 到不了这里，行为不变。
      */
     private boolean backFromVd() {
-        switch (VdUi.back(imeShown(), vdCast.full(), vdPages.open())) {
+        switch (VdUi.back(imeShown(), vdCast.full() && vdTop == null, vdPages.open() || vdHelper.open())) {
             case HIDE_IME:
                 getSystemService(android.view.inputmethod.InputMethodManager.class)
                         .hideSoftInputFromWindow(getWindow().getDecorView().getWindowToken(), 0);
                 return true;
             case CLOSE_FULL: return vdCast.closeFull();
-            case CLOSE_PAGE: return vdPages.back();
+            case CLOSE_PAGE: return vdHelper.open() ? vdHelper.back() : vdPages.back();
             default: return false;
         }
     }
@@ -1350,7 +1433,7 @@ public class MainActivity extends Activity {
      * 这里消费了按键，后两条路径就收不到。
      */
     @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
-        if (ui != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_BACK && vdOverlay != null) {
+        if (ui != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_BACK && (vdOverlay != null || vdTop != null)) {
             if (event.getAction() == android.view.KeyEvent.ACTION_UP && !event.isCanceled()) backFromVd();
             return true;
         }
@@ -1388,6 +1471,16 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** WP-P1-UI-B：V54–V61 夹具（V59 = V24 的首页 + 结束原因换成「镜投助手停了」）。 */
+    private void applyHelperFixture(VdHelperFixture sample, Intent intent) {
+        applyVdFixture(sample.base(), intent);
+        if (sample.kind == VdHelperFixture.Case.V59) {
+            vdTestEnd = EndReason.vdLost(TestExtras.TV, SystemClock.elapsedRealtime(), true);
+        }
+        vdHelper.test(sample);
+        refreshStatus();
+    }
+
     // ---------------- 启动流程 ----------------
 
     private void handleIntent(Intent intent) {
@@ -1400,8 +1493,15 @@ public class MainActivity extends Activity {
             return;
         }
         if (intent.hasExtra(TestExtras.EXTRA_VD_STATE)) {
-            applyVdFixture(TestExtras.vdCase(getApplicationInfo().flags, intent.getStringExtra(TestExtras.EXTRA_VD_STATE)),
-                    intent);
+            String key = intent.getStringExtra(TestExtras.EXTRA_VD_STATE);
+            // WP-P1-UI-B：V54–V61 由镜投助手设置页的夹具处理，首页背景用它指定的现有状态
+            VdHelperFixture helperFixture = VdHelperFixture.of(getApplicationInfo().flags, key,
+                    intent.getStringExtra(VdHelperFixture.EXTRA_REASON));
+            if (helperFixture != null) applyHelperFixture(helperFixture, intent);
+            else {
+                applyVdFixture(TestExtras.vdCase(getApplicationInfo().flags, key), intent);
+                vdHelper.test(null);
+            }
             return;
         }
         if (intent.getBooleanExtra("stop", false)) {

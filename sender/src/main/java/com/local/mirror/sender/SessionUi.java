@@ -381,6 +381,8 @@ final class SessionUi {
         VD_CHANGE,
         VD_RELAUNCH,
         VD_MOVE_BACK,
+        /** V59「重新准备」：按选路准备镜投助手（WP-P1-UI-B；IMPL-SPEC §12.10.7）。 */
+        VD_HELPER_PREPARE,
     }
 
     static final class CardButton {
@@ -516,6 +518,13 @@ final class SessionUi {
                         Copy.f(Copy.P_END_SWITCH_BOTH_LOST_T, Copy.q(r.target), Copy.q(r.other)),
                         Copy.P_HINT_UNREACHABLE, null, null, new ArrayList<>(), true);
             case VD_LOST:
+                // V59（WP-P1-UI-B；IMPL-SPEC §12.10.7）：内置路径上停的是镜投助手，眉题不变，标题说具体是谁停了
+                if (EndReason.CODE_VD_LOST_HELPER.equals(r.code)) {
+                    return new Card(Copy.VD_END_LOST_EB, CardTone.FAIL, CardKind.WARN, "power",
+                            CopyVdHelper.VD_HR_END_TITLE, CopyVdHelper.VD_HR_END_BODY, null, null,
+                            buttons(new CardButton(CopyVdHelper.VD_HR_END_ACT, CardAction.VD_HELPER_PREPARE),
+                                    new CardButton(Copy.VD_END_LOST_ACT_SCREEN, CardAction.VD_USE_SCREEN)), false);
+                }
                 // dev-verify-4 A2：原型是失败样式（红点红字 + 红色地光）
                 return new Card(Copy.VD_END_LOST_EB, CardTone.FAIL, CardKind.WARN, "power",
                         Copy.VD_END_LOST_TITLE, Copy.VD_END_LOST_BODY, null, null,

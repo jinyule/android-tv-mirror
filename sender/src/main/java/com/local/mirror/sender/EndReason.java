@@ -95,6 +95,17 @@ final class EndReason {
     static final String CODE_VD_STOPPED_ON_PHONE = "vd_stopped_onphone";
     static final String CODE_VD_MOVED = "vd_moved";
 
+    /**
+     * VD_LOST 的 code：投屏中镜投助手停了、重绑也没救回来（内置路径，结果卡 V59；经 Shizuku 时 code 为空，仍是 V24）。
+     * 由引擎在 {@code VdBuiltinSnapshot.castViaHelper} 为真时使用（WP-P1-UI-B；IMPL-SPEC §12.10.7）。
+     */
+    static final String CODE_VD_LOST_HELPER = "vd_lost_helper";
+
+    static EndReason vdLost(Target target, long atMs, boolean viaHelper) {
+        return new EndReason(Kind.VD_LOST, target, null, viaHelper ? CODE_VD_LOST_HELPER : null, null, 0, null, atMs,
+                null);
+    }
+
     static EndReason vdStop(Target target, long nowMs, String app, String code) {
         return new EndReason(Kind.LOCAL_STOP, target, null, code, null, 0, null, nowMs, app);
     }

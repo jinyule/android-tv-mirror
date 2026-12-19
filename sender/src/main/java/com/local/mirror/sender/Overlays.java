@@ -201,6 +201,11 @@ final class Overlays {
     }
 
     static Dialog sheet(Activity a, PhoneUi ui, String title, String desc, View body) {
+        return sheet(a, ui, title, null, desc, body);
+    }
+
+    /** @param titleIcon 标题前的图标（20 dp amberText，例如 V54 / V61 的 shield），null 表示没有（WP-P1-UI-B） */
+    static Dialog sheet(Activity a, PhoneUi ui, String title, String titleIcon, String desc, View body) {
         PhoneColors c = ui.c;
         Dialog d = baseDialog(a, c);
         FrameLayout root = new FrameLayout(a);
@@ -240,6 +245,10 @@ final class Overlays {
         inner.setPadding(ui.dp(20), 0, ui.dp(20), 0);
         TextView heading = ui.text(title, PhoneType.DIALOG_TITLE, c.text1);
         heading.setAccessibilityHeading(true);
+        if (titleIcon != null) {
+            heading.setCompoundDrawables(ui.iconDrawable(titleIcon, 20, c.amberText), null, null, null);
+            heading.setCompoundDrawablePadding(ui.dp(8));
+        }
         inner.addView(heading);
         if (desc != null) {
             TextView subtitle = ui.text(desc, PhoneType.SHEET_DESC, c.text2);
@@ -339,6 +348,15 @@ final class Overlays {
     }
 
     static Dialog confirm(Activity a, PhoneUi ui, String title, String body, String ok, Runnable onOk) {
+        return confirm(a, ui, title, body, ok, Copy.P_ASK_CANCEL, false, onOk);
+    }
+
+    /**
+     * @param danger 确认按钮用红色（V56 停止镜投助手、V57 解除配对：§3.1.10 的 red 样式，redSoft 底 + red 字；
+     *               WP-P1-UI-B）
+     */
+    static Dialog confirm(Activity a, PhoneUi ui, String title, String body, String ok, String cancelLabel,
+            boolean danger, Runnable onOk) {
         PhoneColors c = ui.c;
         Dialog d = baseDialog(a, c);
         FrameLayout root = new FrameLayout(a);
@@ -357,14 +375,14 @@ final class Overlays {
 
         LinearLayout buttons = ui.hbox();
         buttons.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        TextView cancel = ui.nbtn(Copy.P_ASK_CANCEL, v -> d.cancel());
+        TextView cancel = ui.nbtn(cancelLabel, v -> d.cancel());
         ui.clickable(cancel, ui.rect(0, 22), 22, v -> d.cancel());
         TextView confirm = ui.nbtn(ok, v -> {
             d.dismiss();
             onOk.run();
         });
-        confirm.setTextColor(c.ink);
-        ui.clickable(confirm, ui.rect(c.amber, 22), 22, v -> {
+        confirm.setTextColor(danger ? c.red : c.ink);
+        ui.clickable(confirm, ui.rect(danger ? c.redSoft : c.amber, 22), 22, v -> {
             d.dismiss();
             onOk.run();
         });
