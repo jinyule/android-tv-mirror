@@ -8,6 +8,7 @@ import com.local.mirror.sender.vd.ShizukuStatus;
 import com.local.mirror.sender.vd.TouchMapper;
 import com.local.mirror.sender.vd.VdAppState.Location;
 import com.local.mirror.sender.vd.VdAppState.Playback;
+import com.local.mirror.sender.vd.VdRoute.Route;
 
 import org.junit.Test;
 
@@ -367,6 +368,22 @@ public class VdUiTest {
         assertFalse(VdUi.closesFull(true, true));
         assertFalse(VdUi.closesFull(false, false));
         assertFalse(VdUi.closesFull(false, true));
+    }
+
+    /** 用户 12-19 夜：选过 App 后「投什么」面板里给「换一个 App」；没选过、或这台手机单独投用不了时不给。 */
+    @Test
+    public void changeAppLinkOnlyAfterPickOnSupportedPhone() {
+        VdUi.App bili = new VdUi.App("tv.danmaku.bili", "哔哩哔哩");
+        for (Route r : Route.values()) {
+            assertFalse(r.name(), VdUi.changeAppLink(r, null));
+            assertEquals(r.name(), !r.disabled(), VdUi.changeAppLink(r, bili));
+        }
+        assertFalse(VdUi.changeAppLink(Route.UNSUPPORTED, bili));
+        assertFalse(VdUi.changeAppLink(Route.NO_WIRELESS, bili));
+        assertTrue(VdUi.changeAppLink(Route.READY_HELPER, bili));
+        assertTrue(VdUi.changeAppLink(Route.READY_SHIZUKU, bili));
+        assertTrue(VdUi.changeAppLink(Route.SHIZUKU_LEGACY, bili));
+        assertTrue("要先设置时也能先换好 App", VdUi.changeAppLink(Route.SETUP, bili));
     }
 
     /** WP-V-verify §7.3 第 3 条：App 在手机上、声音转不到电视时，「电视上：X」行不再写「声音只从电视出」。 */

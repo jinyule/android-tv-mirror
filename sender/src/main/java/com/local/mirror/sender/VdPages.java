@@ -865,6 +865,11 @@ final class VdPages {
         VdUi.Start start = VdUi.start(true, sdk(), s.status, wasReady(), app != null, s.phase);
         switch (start) {
             case APP:
+                // 已经是单独投「X」时再点一次 = 换 App（协调者 12-19 夜，和下面的「换一个 App」并存）
+                if (VdUi.single(activity)) {
+                    changeApp();
+                    break;
+                }
                 VdUi.setSingle(activity, true);
                 activity.refreshStatus();
                 break;
@@ -904,6 +909,10 @@ final class VdPages {
             openApps(false, null, "");
             return;
         }
+        if (VdUi.single(activity)) {
+            changeApp(); // 已选中的单独投再点一次 = 换 App（同 Shizuku 那支）
+            return;
+        }
         VdUi.setSingle(activity, true);
         activity.refreshStatus();
     }
@@ -933,12 +942,25 @@ final class VdPages {
             body.addView(option(true, single, state, settled, () -> { selectSingle(); refresh.run(); }),
                     ui.topMargin(PhoneUi.fillW(), 10));
         }
+        // 用户 12-19 夜：选过一次 App 之后，再点单独投只会选上它，面板里再也换不了别的 App——在选项卡下面给「换一个 App」
+        if (VdUi.changeAppLink(r, app)) {
+            body.addView(ui.link(Copy.VD_OPT_CHANGE_APP, "apps", true, false, v -> changeApp()), PhoneUi.wrap());
+        }
         // WP-P1-UI-B（Q7；IMPL-SPEC §12.10.9）：单独投选项卡下面的「镜投助手设置」文字链接
         if (VdHelperUi.entryVisible(sdk(), activity.vdHelper().actions().snapshot().romBlocked)) {
             body.addView(activity.vdHelper().entryLink(), PhoneUi.wrap());
         }
         body.addView(ui.btn2(Copy.VD_DONE, false, v -> done.run()), ui.topMargin(PhoneUi.fillW(), 14));
         return body;
+    }
+
+    /**
+     * 面板里的「换一个 App」：关面板、进选 App 页。正在单独投时进投屏中的换 App 页（电视上马上换），
+     * 否则记下新的选择、设为单独投、回首页（同第一次选 App）。
+     */
+    private void changeApp() {
+        activity.closeVdOptionsNow();
+        openApps(activity.vdLive() != null, null, "");
     }
 
     /** 用 12+ 内置路径的文案（内置可用、并且不是走原 Shizuku 流程）。 */

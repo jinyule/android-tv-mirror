@@ -12,6 +12,7 @@ import com.local.mirror.sender.vd.TouchMapper;
 import com.local.mirror.sender.vd.VdAppState.Location;
 import com.local.mirror.sender.vd.VdAppState.Playback;
 import com.local.mirror.sender.vd.VdParams;
+import com.local.mirror.sender.vd.VdRoute.Route;
 
 import java.text.Collator;
 import java.util.ArrayList;
@@ -316,6 +317,14 @@ final class VdUi {
             case PERMISSION_DENIED: return Copy.VD_STATE_UNAUTH;
             default: return Copy.VD_STATE_SETUP;
         }
+    }
+
+    /**
+     * 「投什么」面板里单独投选项下面要不要给「换一个 App」：选过 App、这台手机能单独投（{@code r} 不是置灰的那两种）。
+     * 没选过 App 时点单独投本来就进选 App 页，不用给（用户 12-19 夜：选过一次后面板里换不了 App）。
+     */
+    static boolean changeAppLink(Route r, App app) {
+        return app != null && !r.disabled();
     }
 
     static List<SessionUi.InfoRow> infoRows(Live live, boolean compat) {
