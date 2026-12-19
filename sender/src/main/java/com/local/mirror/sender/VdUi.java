@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 
+import com.local.mirror.sender.vd.ShizukuStartWatch.Phase;
 import com.local.mirror.sender.vd.ShizukuStatus;
 import com.local.mirror.sender.vd.TouchMapper;
 import com.local.mirror.sender.vd.VdAppState.Location;
@@ -123,6 +124,63 @@ final class VdUi {
                 return !developer ? 2 : !paired ? 3 : 4;
             default: return 0;
         }
+    }
+
+    /**
+     * 第一次设置当前在第几步，带上启动判定（dev-verify-5-user B7）：刚收到 Shizuku binder、还在确认它没有马上断开时
+     * 停在第 4 步「启动 Shizuku」，确认稳定后才往下走（授权 / 设置好了）。
+     */
+    static int setupStep(ShizukuStatus status, boolean developer, boolean paired, Phase phase) {
+        if (phase == Phase.CONFIRMING && status != ShizukuStatus.SERVER_TOO_OLD) return 4;
+        return setupStep(status, developer, paired);
+    }
+
+    /**
+     * 重新激活页当前在第几步（B7）：1 打开无线调试、2 在 Shizuku 里点启动、3 允许镜投使用（授权被撤销过时才出现）、
+     * 4 激活好了（页面随即关掉）；0 = Shizuku 版本太旧。
+     */
+    static int reactStep(ShizukuStatus status, boolean wireless, Phase phase) {
+        if (status == ShizukuStatus.SERVER_TOO_OLD) return 0;
+        if (phase == Phase.CONFIRMING) return 2;
+        switch (status) {
+            case READY: return 4;
+            case NEED_PERMISSION:
+            case PERMISSION_DENIED: return 3;
+            case CONNECTING: return 2;
+            default: return wireless ? 2 : 1;
+        }
+    }
+
+    /** Shizuku 真的激活好了：就绪，而且收到 binder 后稳定了 {@link com.local.mirror.sender.vd.ShizukuStartWatch#CONFIRM_MS}。 */
+    static boolean activated(ShizukuStatus status, Phase phase) {
+        return status.ready() && phase == Phase.STABLE;
+    }
+
+    /** 「启动 Shizuku」那一步的说明（第一次设置第 4 步、重新激活第 2 步共用，B7 改进方案 C）。 */
+    static String startBody(Phase phase) {
+        switch (phase) {
+            case WAITING: return Copy.VD_START_WAITING;
+            case CONFIRMING: return Copy.VD_START_CONFIRMING;
+            case STOPPED_AGAIN: return Copy.VD_START_STOPPED;
+            case NOT_STARTED: return Copy.VD_START_NOT_STARTED;
+            default: return Copy.VD_STEP4_BODY;
+        }
+    }
+
+    /** 「启动」那一步用出错样式：刚启动又停了、点了启动还没起来。 */
+    static boolean startFailed(Phase phase) {
+        return phase == Phase.STOPPED_AGAIN || phase == Phase.NOT_STARTED;
+    }
+
+    /** 「启动」那一步的按钮；确认中不给按钮（等 3 秒就有结论）。 */
+    static String startButton(Phase phase) {
+        if (phase == Phase.CONFIRMING) return null;
+        return phase == Phase.STOPPED_AGAIN ? Copy.VD_START_STOPPED_BTN : Copy.VD_STEP4_BTN;
+    }
+
+    /** 「重新配对」卡要不要强调（点了启动 10 秒还没起来：很可能是旧配对失效）。 */
+    static boolean repairEmphasized(Phase phase) {
+        return phase == Phase.NOT_STARTED;
     }
 
     static String mediaLabel(Playback state, boolean notification) {

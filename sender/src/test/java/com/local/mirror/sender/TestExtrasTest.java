@@ -78,13 +78,13 @@ public class TestExtrasTest {
     }
 
     @org.junit.Test
-    public void acceptsAll33VirtualDisplayStatesInDebugOnly() {
+    public void acceptsAll38VirtualDisplayStatesInDebugOnly() {
         int debug = android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE;
-        org.junit.Assert.assertEquals(33, TestExtras.VdCase.values().length);
+        org.junit.Assert.assertEquals(38, TestExtras.VdCase.values().length);
         for (TestExtras.VdCase state : TestExtras.VdCase.values()) {
             org.junit.Assert.assertEquals(state, TestExtras.vdCase(debug, state.name()));
             org.junit.Assert.assertNull(TestExtras.vdCase(0, state.name()));
         }
-        org.junit.Assert.assertNull(TestExtras.vdCase(debug, "V32"));
+        org.junit.Assert.assertNull(TestExtras.vdCase(debug, "V37"));
     }
 }

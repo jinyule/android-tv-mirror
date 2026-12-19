@@ -1570,7 +1570,6 @@ public class MainActivity extends Activity {
     }
 
     private void activityResult(int requestCode, int resultCode, Intent data) {
-        if (vdPages != null && vdPages.result(requestCode)) return;
         if (requestCode != REQ_CAPTURE) return;
         Target target = pendingHost == null ? null : Target.of(pendingName, pendingHost, pendingPort);
         pendingHost = null;

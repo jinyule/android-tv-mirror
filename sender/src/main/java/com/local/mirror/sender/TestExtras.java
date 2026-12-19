@@ -11,6 +11,7 @@ import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
 import com.local.mirror.sender.vd.ShizukuStatus;
 import com.local.mirror.sender.vd.TouchMapper;
+import com.local.mirror.sender.vd.ShizukuStartWatch;
 import com.local.mirror.sender.vd.VdAppState.Location;
 import com.local.mirror.sender.vd.VdAppState.Playback;
 
@@ -113,7 +114,9 @@ final class TestExtras {
 
     enum VdCase {
         V01, V02, V03, V04, V05, V06, V07, V08, V09, V10, V11, V12, V13, V14, V15, V16, V17,
-        V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, T50, T51;
+        V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31,
+        // dev-verify-5-user B7：重新激活 · 没启动起来 / 刚启动又停了 / 配对页 / 正在确认；第一次设置 · 没启动起来
+        V32, V33, V34, V35, V36, T50, T51;
 
         int sdk() { return this == V02 ? 29 : this == V29 ? 33 : this == V30 ? 31 : 34; }
 
@@ -122,7 +125,8 @@ final class TestExtras {
                 case V01: case V05: return ShizukuStatus.NOT_INSTALLED;
                 case V02: return ShizukuStatus.UNSUPPORTED_ANDROID;
                 // T50 和 V24 是同一张结果卡（dev-verify-4 D2）
-                case V04: case V06: case V11: case V24: case T50: return ShizukuStatus.NOT_RUNNING;
+                case V04: case V06: case V11: case V24: case T50:
+                case V32: case V33: case V34: case V36: return ShizukuStatus.NOT_RUNNING;
                 case V07: case V08: return ShizukuStatus.NEED_PERMISSION;
                 case V09: return ShizukuStatus.PERMISSION_DENIED;
                 case V31: return ShizukuStatus.SERVER_TOO_OLD;
@@ -132,7 +136,18 @@ final class TestExtras {
 
         /** Shizuku 曾经就绪过（V24 / T50 是用到一半停掉的，坞说明应是「要先重新激活」，dev-verify-4 D2）。 */
         boolean wasReady() {
-            return this == V04 || this == V11 || this == V24 || this == T50;
+            return this == V04 || this == V11 || this == V24 || this == T50
+                    || this == V32 || this == V33 || this == V34 || this == V35;
+        }
+
+        /** 启动判定的阶段（B7；只有启动那一步用得到）。 */
+        ShizukuStartWatch.Phase startPhase() {
+            switch (this) {
+                case V32: case V36: return ShizukuStartWatch.Phase.NOT_STARTED;
+                case V33: return ShizukuStartWatch.Phase.STOPPED_AGAIN;
+                case V35: return ShizukuStartWatch.Phase.CONFIRMING;
+                default: return ShizukuStartWatch.Phase.NONE;
+            }
         }
 
         boolean single() {
@@ -144,6 +159,8 @@ final class TestExtras {
             switch (this) {
                 case V05: case V11: return 1;
                 case V06: return 3;
+                case V36: return 4;
+                case V32: case V33: case V34: case V35: return 2;
                 case V07: case V08: case V09: return 5;
                 case V10: return 6;
                 default: return 0;

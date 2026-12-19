@@ -27,6 +27,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.local.mirror.sender.vd.ShizukuClient;
+import com.local.mirror.sender.vd.ShizukuStartWatch;
 import com.local.mirror.sender.vd.ShizukuStatus;
 
 import java.time.Instant;
@@ -40,17 +41,25 @@ import java.util.Objects;
 
 /** 选投屏内容、设置 Shizuku 和选 App。 */
 final class VdPages {
-    private static final int REQ_PAIR = 41;
     private static final int REQ_SHIZUKU = 42;
     private static final String SHIZUKU_SITE = "https://shizuku.rikka.app/download/";
     private static final String PAIRED = "visited_pairing";
-    private enum Page { NONE, SETUP, REACTIVATE, APPS, LIVE_APPS }
+    private enum Page { NONE, SETUP, REACTIVATE, PAIR, APPS, LIVE_APPS }
+    /** AOSP 设置里「无线调试」页（非公开入口，打不开就回退，见 {@link #wirelessDebugging}）。 */
+    private static final String WIRELESS_DEBUGGING = "com.android.settings.Settings$WirelessDebuggingActivity";
+    /** AOSP 设置的「高亮这一项」参数：开发者选项里「无线调试」那一行的 key。 */
+    private static final String FRAGMENT_ARGS_KEY = ":settings:fragment_args_key";
+    private static final String WIRELESS_KEY = "toggle_adb_wireless";
 
     private final MainActivity activity;
     private final PhoneUi ui;
     private final ShizukuClient shizuku;
     private final ShizukuClient.Listener listener = state -> statusChanged();
     private Page page = Page.NONE;
+    /** 配对页是从哪一页（第一次设置 / 重新激活）进来的，返回时回到那一页。 */
+    private Page pairParent = Page.NONE;
+    /** 启动判定的阶段到点会变（确认 2.5 秒、超时 10 秒），到点重画一次。 */
+    private final Runnable tick = this::statusChanged;
     private Target next;
     private boolean fromOptions;
     private boolean resumed;
@@ -69,6 +78,10 @@ final class VdPages {
     int sdk() { return test == null ? Build.VERSION.SDK_INT : test.sdk(); }
     ShizukuStatus status() { return test == null ? shizuku.status() : test.shizuku(); }
     boolean wasReady() { return test == null ? VdUi.wasReady(activity) : test.wasReady(); }
+    /** 「点启动」之后镜投自己的判定（dev-verify-5-user B7）。 */
+    ShizukuStartWatch.Phase phase() {
+        return test == null ? shizuku.watch().phase(android.os.SystemClock.elapsedRealtime()) : test.startPhase();
+    }
     boolean single() { return test == null ? VdUi.single(activity) : test.single(); }
     /**
      * 检视 m6：已选 App 的名字缓存起来（首页每 500 ms 刷新一次，不能每次都查 PackageManager）；
@@ -153,17 +166,24 @@ final class VdPages {
         selectedLoaded = false;
         clearIconCache();
         shizuku.addListener(listener);
-        if (test == null) shizuku.refreshPermission();
+        if (test == null) {
+            // B7：回到前台复查一次（binder 断了但死亡通知没送到时按断开处理），再记下回到前台的时间
+            shizuku.recheck();
+            shizuku.watch().resumed(android.os.SystemClock.elapsedRealtime());
+            shizuku.refreshPermission();
+        }
         statusChanged();
     }
 
     void pause() {
         resumed = false;
         shizuku.removeListener(listener);
+        main.removeCallbacks(tick);
     }
 
     void save(Bundle out) {
         out.putString("vdPage", page.name());
+        out.putString("vdPairParent", pairParent.name());
         out.putBoolean("vdFromOptions", fromOptions);
         if (next != null) {
             out.putString("vdHost", next.host);
@@ -178,7 +198,9 @@ final class VdPages {
         if (host != null) next = Target.of(state.getString("vdName"), host, state.getInt("vdPort"));
         fromOptions = state.getBoolean("vdFromOptions");
         page = Page.valueOf(state.getString("vdPage", Page.NONE.name()));
+        pairParent = Page.valueOf(state.getString("vdPairParent", Page.NONE.name()));
         if (page == Page.APPS || page == Page.LIVE_APPS) renderApps(state.getString("vdSearch", ""));
+        else if (page == Page.PAIR) renderPair();
         else renderSetup();
     }
 
@@ -195,7 +217,7 @@ final class VdPages {
             case V02:
                 activity.showVdOptions();
                 break;
-            case V05: case V06: case V07: case V08: case V09: case V10: case V31:
+            case V05: case V06: case V07: case V08: case V09: case V10: case V31: case V36:
                 setup(false, false, null);
                 if (sample == TestExtras.VdCase.V08) {
                     testDialog = new AlertDialog.Builder(activity).setTitle(Copy.VD_TEST_GRANT_TITLE)
@@ -204,8 +226,12 @@ final class VdPages {
                             .setNegativeButton(Copy.VD_TEST_DENY, null).show();
                 }
                 break;
-            case V11:
+            case V11: case V32: case V33: case V35:
                 setup(true, false, null);
+                break;
+            case V34:
+                setup(true, false, null);
+                openPair();
                 break;
             case V12: case V13: case V14:
                 openApps(false, null, sample == TestExtras.VdCase.V13 ? Copy.VD_TEST_QUERY
@@ -218,6 +244,14 @@ final class VdPages {
 
     boolean back() {
         if (page == Page.NONE) return false;
+        if (page == Page.PAIR && (pairParent == Page.SETUP || pairParent == Page.REACTIVATE)) {
+            // 配对页返回 = 回到进来的那一页（第一次设置 / 重新激活），不是回首页
+            page = pairParent;
+            drawnState = null;
+            renderSetup();
+            activity.refreshStatus();
+            return true;
+        }
         close();
         activity.refreshStatus();
         return true;
@@ -229,6 +263,8 @@ final class VdPages {
             search = null;
         }
         page = Page.NONE;
+        pairParent = Page.NONE;
+        main.removeCallbacks(tick);
         pageRoot = null;
         appsGen++;
         iconWaiters.clear();
@@ -413,10 +449,22 @@ final class VdPages {
     }
 
     private void statusChanged() {
-        if (test == null && status().ready()) VdUi.markReady(activity);
+        ShizukuStartWatch.Phase phase = phase();
+        // B7：收到 binder 后稳定了才算激活过（刚启动又停了的不算）
+        if (test == null && VdUi.activated(status(), phase)) VdUi.markReady(activity);
         if (!resumed) return;
+        scheduleTick();
+        if (page == Page.PAIR) {
+            // 配对后用户直接在 Shizuku 里点了启动：回到进来的那一页，由那一页按启动判定显示
+            ShizukuStatus st = status();
+            if (test == null && st != ShizukuStatus.NOT_RUNNING && st != ShizukuStatus.NOT_INSTALLED
+                    && (pairParent == Page.SETUP || pairParent == Page.REACTIVATE)) {
+                page = pairParent;
+                drawnState = null;
+            }
+        }
         if (page == Page.SETUP || page == Page.REACTIVATE) {
-            if (test == null && status().ready() && (next != null || page == Page.REACTIVATE)) {
+            if (test == null && VdUi.activated(status(), phase) && (next != null || page == Page.REACTIVATE)) {
                 Target continuation = next;
                 boolean react = page == Page.REACTIVATE;
                 boolean pick = fromOptions && selected() == null;
@@ -435,6 +483,14 @@ final class VdPages {
         activity.refreshStatus();
     }
 
+    /** 启动判定的阶段到点会变时，安排一次重画（只在前台）。 */
+    private void scheduleTick() {
+        main.removeCallbacks(tick);
+        if (test != null || !resumed) return;
+        long delay = shizuku.watch().recheckIn(android.os.SystemClock.elapsedRealtime());
+        if (delay > 0) main.postDelayed(tick, delay + 50);
+    }
+
     private void setup(boolean react, boolean fromOptions, Target continuation) {
         page = react ? Page.REACTIVATE : Page.SETUP;
         this.fromOptions = fromOptions;
@@ -451,11 +507,12 @@ final class VdPages {
         boolean react = page == Page.REACTIVATE;
         boolean wireless = flag("adb_wifi_enabled");
         boolean denied = status() == ShizukuStatus.PERMISSION_DENIED || test == null && shizuku.lastPermissionDenied();
+        ShizukuStartWatch.Phase phase = phase();
         if (test != null) current = test.setupStep();
-        else if (react) current = wireless ? 2 : 1;
+        else if (react) current = VdUi.reactStep(status(), wireless, phase);
         else current = VdUi.setupStep(status(), flag(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED),
-                    activity.getPreferences(0).getBoolean(PAIRED, false));
-        Object state = java.util.Arrays.asList(page, current, denied, status());
+                    activity.getPreferences(0).getBoolean(PAIRED, false), phase);
+        Object state = java.util.Arrays.asList(page, current, denied, status(), phase);
         if (Objects.equals(state, drawnState)) return;
         drawnState = state;
 
@@ -472,13 +529,16 @@ final class VdPages {
             return;
         }
         if (react) {
+            // B7：先试「在 Shizuku 里点启动」；报错或 10 秒还没起来就走下面的「重新配对」（不再写「配对不用再做」）
             content.addView(lead(Copy.VD_REACT_LEAD), PhoneUi.fillW());
             LinearLayout steps = steps();
             steps.addView(step(1, current, false, Copy.VD_REACT1_TITLE, Copy.VD_REACT1_BODY, Copy.VD_REACT1_PATH,
-                    null, Copy.VD_REACT1_BTN, () -> developerSettings(false)));
-            steps.addView(step(2, current, false, Copy.VD_REACT2_TITLE, Copy.VD_REACT2_BODY,
-                    null, null, Copy.VD_REACT2_BTN, this::openShizuku));
+                    null, Copy.VD_REACT1_BTN, this::wirelessDebugging));
+            steps.addView(startStep(2, current, phase, Copy.VD_REACT2_TITLE));
+            if (current == 3) steps.addView(grantStep(3, current, denied));
             content.addView(steps, ui.topMargin(PhoneUi.fillW(), 16));
+            if (current <= 2) content.addView(repairCard(current == 2 && VdUi.repairEmphasized(phase)),
+                    ui.topMargin(PhoneUi.fillW(), 12));
             content.addView(ui.tip("info", Copy.VD_REACT_TIP), ui.topMargin(PhoneUi.fillW(), 12));
             return;
         }
@@ -495,18 +555,13 @@ final class VdPages {
                 null, null, Copy.VD_STEP1_BTN, this::download));
         steps.addView(step(2, current, false, Copy.VD_STEP2_TITLE, Copy.VD_STEP2_BODY, Copy.VD_STEP2_PATH,
                 Copy.VD_STEP2_NOTE, Copy.VD_STEP2_BTN, () -> open(new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))));
+        // B7：配对改成单独一页（按真机机制写的 5 步 + 通知示意图），第 3 步只负责把人带过去
         steps.addView(step(3, current, false, Copy.VD_STEP3_TITLE, Copy.VD_STEP3_BODY,
-                null, null, Copy.VD_STEP3_BTN, () -> developerSettings(true)));
-        steps.addView(step(4, current, false, Copy.VD_STEP4_TITLE, Copy.VD_STEP4_BODY, null, null,
-                Copy.VD_STEP4_BTN, this::openShizuku));
-        if (current == 4) {
-            TextView pairAgain = ui.link(Copy.VD_STEP4_NOTE, null, true, false, v -> developerSettings(true));
-            steps.addView(pairAgain, PhoneUi.fillW());
-        }
-        steps.addView(step(5, current, denied, Copy.VD_STEP5_TITLE, denied ? Copy.VD_STEP5_DENIED : Copy.VD_STEP5_BODY,
-                null, null, denied ? Copy.VD_STEP5_RETRY : Copy.VD_STEP5_BTN,
-                () -> { if (test == null) shizuku.requestPermission(REQ_SHIZUKU); }));
+                null, null, Copy.VD_STEP3_BTN, this::openPair));
+        steps.addView(startStep(4, current, phase, Copy.VD_STEP4_TITLE));
+        steps.addView(grantStep(5, current, denied));
         content.addView(steps, ui.topMargin(PhoneUi.fillW(), 16));
+        if (current == 4) content.addView(repairCard(VdUi.repairEmphasized(phase)), ui.topMargin(PhoneUi.fillW(), 12));
         content.addView(ui.tip("info", Copy.VD_SETUP_WHY), ui.topMargin(PhoneUi.fillW(), 12));
         content.addView(ui.tip("shield", Copy.VD_SETUP_SCOPE), ui.topMargin(PhoneUi.fillW(), 10));
     }
@@ -607,21 +662,257 @@ final class VdPages {
                 active ? ui.c.text1 : ui.c.text2));
         // 原型顺序：说明 → 路径小标签 → 补充说明 → 按钮（dev-verify-4 C2）。已完成 / 未到只收起说明，
         // 路径小标签照常显示（C1）
-        if (active) words.addView(ui.text(body, PhoneType.VD_STEP_BODY, error ? ui.c.red : ui.c.text2),
-                ui.topMargin(PhoneUi.fillW(), 3));
+        if (active) words.addView(ui.text(marked(body, error ? ui.c.red : ui.c.text1), PhoneType.VD_STEP_BODY,
+                error ? ui.c.red : ui.c.text2), ui.topMargin(PhoneUi.fillW(), 3));
         if (path != null) words.addView(breadcrumb(path), ui.topMargin(PhoneUi.fillW(), 6));
         if (active) {
             if (note != null) words.addView(ui.text(note, PhoneType.VD_STEP_NOTE, ui.c.text3),
                     ui.topMargin(PhoneUi.fillW(), 2));
-            TextView button = ui.nbtn(label, v -> action.run());
-            button.setTextColor(ui.c.ink);
-            ui.clickable(button, ui.rect(ui.c.amber, 22), 22, v -> action.run());
-            words.addView(button, ui.topMargin(PhoneUi.wrap(), 10));
+            if (label != null) {
+                TextView button = ui.nbtn(label, v -> action.run());
+                button.setTextColor(ui.c.ink);
+                ui.clickable(button, ui.rect(ui.c.amber, 22), 22, v -> action.run());
+                words.addView(button, ui.topMargin(PhoneUi.wrap(), 10));
+            }
         }
         LinearLayout.LayoutParams p = PhoneUi.weight1();
         p.leftMargin = ui.dp(12);
         row.addView(words, p);
         return row;
+    }
+
+    /**
+     * 「启动 Shizuku」那一步（第一次设置第 4 步、重新激活第 2 步）：说明和按钮按镜投自己的启动判定换
+     * （dev-verify-5-user B7 改进方案 C）。点按钮 = 记下「去点启动了」再打开 Shizuku。
+     */
+    private View startStep(int index, int current, ShizukuStartWatch.Phase phase, String title) {
+        boolean failed = index == current && VdUi.startFailed(phase);
+        return step(index, current, failed, title, VdUi.startBody(phase), null, null, VdUi.startButton(phase),
+                this::tryStart);
+    }
+
+    private View grantStep(int index, int current, boolean denied) {
+        return step(index, current, denied, Copy.VD_STEP5_TITLE, denied ? Copy.VD_STEP5_DENIED : Copy.VD_STEP5_BODY,
+                null, null, denied ? Copy.VD_STEP5_RETRY : Copy.VD_STEP5_BTN,
+                () -> { if (test == null) shizuku.requestPermission(REQ_SHIZUKU); });
+    }
+
+    private void tryStart() {
+        if (test != null) return;
+        shizuku.watch().tryStart(android.os.SystemClock.elapsedRealtime());
+        openShizuku();
+    }
+
+    /** 文案里 **…** 的部分加粗（检视 m3 的标记），加粗部分用 {@code boldColor}。 */
+    private CharSequence marked(String value, int boldColor) {
+        VdUi.Marked marked = VdUi.marked(value);
+        if (marked.bold.length == 0) return marked.text;
+        SpannableString text = new SpannableString(marked.text);
+        for (int i = 0; i + 1 < marked.bold.length; i += 2) {
+            text.setSpan(new android.text.style.TypefaceSpan(PhoneType.SEMIBOLD), marked.bold[i], marked.bold[i + 1],
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            text.setSpan(new ForegroundColorSpan(boldColor), marked.bold[i], marked.bold[i + 1],
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return text;
+    }
+
+    /**
+     * 「重新配对」卡（B7 改进方案 A）：重新激活页和第一次设置第 4 步下面都有；点了启动 10 秒还没起来时强调
+     * （琥珀描边 + 实心按钮）。
+     */
+    private View repairCard(boolean emphasized) {
+        LinearLayout card = ui.hbox();
+        card.setGravity(Gravity.TOP);
+        card.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
+        card.setBackground(ui.rect(ui.c.surface1, 14, emphasized ? ui.c.amberLine : ui.c.line, 1));
+        ImageView icon = ui.icon("refresh", 18, emphasized ? ui.c.amberText : ui.c.text2);
+        LinearLayout.LayoutParams ip = PhoneUi.lp(ui.dp(18), ui.dp(18));
+        ip.topMargin = ui.dp(2);
+        card.addView(icon, ip);
+        LinearLayout words = ui.vbox();
+        words.addView(ui.text(Copy.VD_REPAIR_TITLE, PhoneType.ROW_TITLE, ui.c.text1));
+        words.addView(ui.text(Copy.VD_REPAIR_BODY, PhoneType.HELP, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 3));
+        TextView button = ui.nbtn(Copy.VD_REPAIR_BTN, v -> openPair());
+        if (emphasized) {
+            button.setTextColor(ui.c.ink);
+            ui.clickable(button, ui.rect(ui.c.amber, 22), 22, v -> openPair());
+        }
+        words.addView(button, ui.topMargin(PhoneUi.wrap(), 10));
+        LinearLayout.LayoutParams wp = PhoneUi.weight1();
+        wp.leftMargin = ui.dp(12);
+        card.addView(words, wp);
+        return card;
+    }
+
+    /** 打开配对页（从第一次设置或重新激活页进来；返回时回到原页）。 */
+    private void openPair() {
+        if (page == Page.SETUP || page == Page.REACTIVATE) pairParent = page;
+        page = Page.PAIR;
+        drawnState = null;
+        renderPair();
+    }
+
+    /**
+     * 配对页（dev-verify-5-user B7 改进方案 B，V34）。所有步骤一次展开（镜投判断不了配对进行到哪一步，用户要先看一遍
+     * 再一口气做完），附通知栏示意图和「一直在搜索」的办法；底部主按钮 = 配对好了，去 Shizuku 点启动。
+     */
+    private void renderPair() {
+        if (page != Page.PAIR) return;
+        drawnState = Page.PAIR;
+        LinearLayout content = page(pairParent == Page.REACTIVATE ? Copy.VD_PAIR_TITLE_AGAIN : Copy.VD_PAIR_TITLE);
+        content.addView(lead(Copy.VD_PAIR_LEAD), PhoneUi.fillW());
+        LinearLayout steps = steps();
+        steps.addView(guide(1, Copy.VD_PAIR1_TITLE, Copy.VD_PAIR1_BODY, Copy.VD_PAIR1_PATH, Copy.VD_PAIR1_NOTE,
+                Copy.VD_PAIR1_BTN, this::wirelessDebugging, null));
+        steps.addView(guide(2, Copy.VD_PAIR2_TITLE, Copy.VD_PAIR2_BODY, null, null, Copy.VD_PAIR2_BTN,
+                this::openShizuku, null));
+        steps.addView(guide(3, Copy.VD_PAIR3_TITLE, Copy.VD_PAIR3_BODY, null, null, null, null, null));
+        steps.addView(guide(4, Copy.VD_PAIR4_TITLE, Copy.VD_PAIR4_BODY, null, null, null, null, sketch()));
+        steps.addView(guide(5, Copy.VD_PAIR5_TITLE, Copy.VD_PAIR5_BODY, null, null, null, null, null));
+        content.addView(steps, ui.topMargin(PhoneUi.fillW(), 16));
+        content.addView(stuckCard(), ui.topMargin(PhoneUi.fillW(), 12));
+        dock(Copy.VD_PAIR_CTA, this::pairDone);
+    }
+
+    /** 配对页底部主按钮：记下配对过了，回到原页，再去 Shizuku 点启动（回来时原页按启动判定显示）。 */
+    private void pairDone() {
+        if (test == null) activity.getPreferences(0).edit().putBoolean(PAIRED, true).apply();
+        if (pairParent == Page.SETUP || pairParent == Page.REACTIVATE) {
+            page = pairParent;
+            drawnState = null;
+            renderSetup();
+        } else {
+            close();
+        }
+        tryStart();
+    }
+
+    /** 配对页的一步：所有内容都展开；序号圈用中性样式（这页没有「当前步」）。 */
+    private View guide(int index, String title, String body, String path, String note, String label,
+                       Runnable action, View extra) {
+        LinearLayout row = ui.hbox();
+        row.setGravity(Gravity.TOP);
+        row.setPadding(0, ui.dp(14), 0, ui.dp(14));
+        TextView number = ui.text(Integer.toString(index), PhoneType.ROW_ADDR, ui.c.text1);
+        number.setGravity(Gravity.CENTER);
+        number.setBackground(ui.rect(ui.c.surface2, 13));
+        row.addView(number, PhoneUi.lp(ui.dp(26), ui.dp(26)));
+        LinearLayout words = ui.vbox();
+        words.addView(ui.text(title, PhoneType.VD_STEP_TITLE, ui.c.text1));
+        words.addView(ui.text(marked(body, ui.c.text1), PhoneType.VD_STEP_BODY, ui.c.text2),
+                ui.topMargin(PhoneUi.fillW(), 3));
+        if (path != null) words.addView(breadcrumb(path), ui.topMargin(PhoneUi.fillW(), 6));
+        if (note != null) words.addView(ui.text(note, PhoneType.VD_STEP_NOTE, ui.c.text3),
+                ui.topMargin(PhoneUi.fillW(), 2));
+        if (extra != null) words.addView(extra, ui.topMargin(PhoneUi.fillW(), 10));
+        if (label != null) words.addView(ui.nbtn(label, v -> action.run()), ui.topMargin(PhoneUi.wrap(), 10));
+        LinearLayout.LayoutParams p = PhoneUi.weight1();
+        p.leftMargin = ui.dp(12);
+        row.addView(words, p);
+        return row;
+    }
+
+    /** 「通知一直是正在搜索」卡：10 秒没变点通知解冻；超过 3 分钟停止搜索重来（B7 真机事实 3）。 */
+    private View stuckCard() {
+        LinearLayout card = ui.hbox();
+        card.setGravity(Gravity.TOP);
+        card.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
+        card.setBackground(ui.rect(ui.c.surface1, 14, ui.c.amberLine, 1));
+        LinearLayout.LayoutParams ip = PhoneUi.lp(ui.dp(18), ui.dp(18));
+        ip.topMargin = ui.dp(2);
+        card.addView(ui.icon("bell", 18, ui.c.amberText), ip);
+        LinearLayout words = ui.vbox();
+        words.addView(ui.text(Copy.VD_PAIR_STUCK_TITLE, PhoneType.ROW_TITLE, ui.c.text1));
+        words.addView(ui.text(marked(Copy.VD_PAIR_STUCK_10S, ui.c.text1), PhoneType.HELP, ui.c.text2),
+                ui.topMargin(PhoneUi.fillW(), 6));
+        words.addView(ui.text(marked(Copy.VD_PAIR_STUCK_3MIN, ui.c.text1), PhoneType.HELP, ui.c.text2),
+                ui.topMargin(PhoneUi.fillW(), 6));
+        LinearLayout.LayoutParams wp = PhoneUi.weight1();
+        wp.leftMargin = ui.dp(12);
+        card.addView(words, wp);
+        return card;
+    }
+
+    /**
+     * 通知栏示意图（B7 改进方案 B 第 4 步）：自己用 View 画的简化通知——Shizuku 的通知变成「已找到配对服务」，
+     * ①「输入配对码」按钮、② 填数字的框。不是系统截图，也不用 Shizuku 的图标（用通用的铃铛）。
+     * 整块读屏只读一遍说明文字。
+     */
+    private View sketch() {
+        LinearLayout box = ui.vbox();
+        box.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(12));
+        box.setBackground(ui.rect(ui.c.bg, 14, ui.c.line2, 1));
+        LinearLayout head = ui.hbox();
+        View handle = new View(activity);
+        handle.setBackground(ui.rect(ui.c.line2, 2));
+        head.addView(ui.text(Copy.VD_SKETCH_HEAD, PhoneType.VD_STEP_NOTE, ui.c.text3), PhoneUi.weight1());
+        head.addView(handle, PhoneUi.lp(ui.dp(28), ui.dp(4)));
+        box.addView(head, PhoneUi.fillW());
+
+        LinearLayout card = ui.vbox();
+        card.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(12));
+        card.setBackground(ui.rect(ui.c.surface2, 12));
+        LinearLayout app = ui.hbox();
+        FrameLayout dot = new FrameLayout(activity);
+        dot.setBackground(ui.rect(ui.c.amberSoft, 9));
+        dot.addView(ui.icon("bell", 12, ui.c.amberText), new FrameLayout.LayoutParams(ui.dp(12), ui.dp(12), Gravity.CENTER));
+        app.addView(dot, PhoneUi.lp(ui.dp(18), ui.dp(18)));
+        LinearLayout.LayoutParams an = PhoneUi.wrap();
+        an.leftMargin = ui.dp(6);
+        app.addView(ui.text(Copy.VD_SKETCH_APP, PhoneType.VD_STEP_NOTE, ui.c.text2), an);
+        card.addView(app, PhoneUi.fillW());
+        card.addView(ui.text(Copy.VD_SKETCH_TITLE, PhoneType.ROW_TITLE, ui.c.text1), ui.topMargin(PhoneUi.fillW(), 6));
+
+        LinearLayout actions = ui.hbox();
+        TextView input = ui.text(Copy.VD_SKETCH_INPUT, PhoneType.VD_STEP_NOTE, ui.c.amberText);
+        input.setGravity(Gravity.CENTER);
+        input.setPadding(ui.dp(10), 0, ui.dp(10), 0);
+        input.setMinHeight(ui.dp(28));
+        input.setBackground(ui.rect(ui.c.amberSoft, 14, ui.c.amber, 1.5f));
+        actions.addView(input, PhoneUi.wrap());
+        actions.addView(marker(1), markerLp());
+        LinearLayout.LayoutParams sp = PhoneUi.wrap();
+        sp.leftMargin = ui.dp(14);
+        actions.addView(ui.text(Copy.VD_SKETCH_STOP, PhoneType.VD_STEP_NOTE, ui.c.text3), sp);
+        card.addView(actions, ui.topMargin(PhoneUi.fillW(), 8));
+
+        LinearLayout field = ui.hbox();
+        field.setPadding(ui.dp(10), 0, ui.dp(6), 0);
+        field.setMinimumHeight(ui.dp(32));
+        field.setBackground(ui.rect(ui.c.bg, 10, ui.c.amberLine, 1.5f));
+        field.addView(ui.text(Copy.VD_SKETCH_FIELD, PhoneType.VD_STEP_NOTE, ui.c.text3), PhoneUi.weight1());
+        field.addView(ui.icon("chev", 16, ui.c.amberText), PhoneUi.lp(ui.dp(16), ui.dp(16)));
+        LinearLayout fieldRow = ui.hbox();
+        fieldRow.addView(field, PhoneUi.weight1());
+        fieldRow.addView(marker(2), markerLp());
+        card.addView(fieldRow, ui.topMargin(PhoneUi.fillW(), 8));
+        box.addView(card, ui.topMargin(PhoneUi.fillW(), 8));
+
+        box.addView(ui.text(Copy.VD_SKETCH_CAP, PhoneType.VD_STEP_NOTE, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 8));
+        box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        for (int i = 0; i < box.getChildCount(); i++) {
+            box.getChildAt(i).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        }
+        box.setScreenReaderFocusable(true);
+        box.setContentDescription(Copy.VD_SKETCH_CAP);
+        return box;
+    }
+
+    /** 示意图上的序号标记：18 dp 实心琥珀圆 + 深色数字。 */
+    private View marker(int n) {
+        TextView t = ui.text(Integer.toString(n), PhoneType.VD_STEP_NOTE, ui.c.ink);
+        t.setGravity(Gravity.CENTER);
+        t.setIncludeFontPadding(false);
+        t.setBackground(ui.rect(ui.c.amber, 9));
+        return t;
+    }
+
+    private LinearLayout.LayoutParams markerLp() {
+        LinearLayout.LayoutParams p = PhoneUi.lp(ui.dp(18), ui.dp(18));
+        p.leftMargin = ui.dp(6);
+        p.gravity = Gravity.CENTER_VERTICAL;
+        return p;
     }
 
     /**
@@ -659,23 +950,26 @@ final class VdPages {
         return flow;
     }
 
-    private void developerSettings(boolean pairing) {
+    /**
+     * 打开「无线调试」页（B7 改进方案 B 第 1 步）。回退链：AOSP 的无线调试页（非公开入口，没有 / 不导出就抛异常）
+     * → 开发者选项（带 AOSP 的高亮参数，指向「无线调试」那一行；不认这个参数的系统照常打开）→ 系统设置首页。
+     * 页面上一直写着 OriginOS 的路径，跳不到的时候按路径找。
+     */
+    private void wirelessDebugging() {
         if (test != null) return;
-        Intent intent = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
-        if (pairing) {
-            try { activity.startActivityForResult(intent, REQ_PAIR); }
-            catch (ActivityNotFoundException e) {
-                try { activity.startActivityForResult(new Intent(Settings.ACTION_SETTINGS), REQ_PAIR); }
-                catch (ActivityNotFoundException ignored) {}
-            }
-        } else open(intent);
+        if (launch(new Intent().setClassName("com.android.settings", WIRELESS_DEBUGGING))) return;
+        if (launch(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                .putExtra(FRAGMENT_ARGS_KEY, WIRELESS_KEY))) return;
+        launch(new Intent(Settings.ACTION_SETTINGS));
     }
 
-    boolean result(int request) {
-        if (request != REQ_PAIR) return false;
-        activity.getPreferences(0).edit().putBoolean(PAIRED, true).apply();
-        statusChanged();
-        return true;
+    private boolean launch(Intent intent) {
+        try {
+            activity.startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            return false;
+        }
     }
 
     private void download() {

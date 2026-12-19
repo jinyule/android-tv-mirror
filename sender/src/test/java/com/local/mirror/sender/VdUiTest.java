@@ -3,6 +3,7 @@ package com.local.mirror.sender;
 import static org.junit.Assert.*;
 
 import com.local.mirror.proto.Protocol;
+import com.local.mirror.sender.vd.ShizukuStartWatch.Phase;
 import com.local.mirror.sender.vd.ShizukuStatus;
 import com.local.mirror.sender.vd.TouchMapper;
 import com.local.mirror.sender.vd.VdAppState.Location;
@@ -18,6 +19,82 @@ public class VdUiTest {
         assertEquals(VdUi.Start.REACTIVATE, VdUi.start(true, 33, ShizukuStatus.NOT_RUNNING, true, true));
         assertEquals(VdUi.Start.PICK_APP, VdUi.start(true, 33, ShizukuStatus.READY, true, false));
         assertEquals(VdUi.Start.APP, VdUi.start(true, 33, ShizukuStatus.READY, true, true));
+    }
+
+    /** dev-verify-5-user B7：收到 binder 还在确认时不往下走；刚启动又停了 / 10 秒没起来按启动那一步引导。 */
+    @Test public void setupWaitsForAStableBinder() {
+        assertEquals(4, VdUi.setupStep(ShizukuStatus.READY, true, true, Phase.CONFIRMING));
+        assertEquals(4, VdUi.setupStep(ShizukuStatus.NEED_PERMISSION, true, false, Phase.CONFIRMING));
+        assertEquals(6, VdUi.setupStep(ShizukuStatus.READY, true, true, Phase.STABLE));
+        assertEquals(5, VdUi.setupStep(ShizukuStatus.NEED_PERMISSION, true, true, Phase.STABLE));
+        assertEquals(4, VdUi.setupStep(ShizukuStatus.NOT_RUNNING, true, true, Phase.STOPPED_AGAIN));
+        assertEquals(4, VdUi.setupStep(ShizukuStatus.NOT_RUNNING, true, true, Phase.NOT_STARTED));
+        assertEquals(0, VdUi.setupStep(ShizukuStatus.SERVER_TOO_OLD, true, true, Phase.CONFIRMING));
+        assertFalse(VdUi.activated(ShizukuStatus.READY, Phase.CONFIRMING));
+        assertFalse(VdUi.activated(ShizukuStatus.NOT_RUNNING, Phase.STOPPED_AGAIN));
+        assertFalse(VdUi.activated(ShizukuStatus.NEED_PERMISSION, Phase.STABLE));
+        assertTrue(VdUi.activated(ShizukuStatus.READY, Phase.STABLE));
+    }
+
+    @Test public void reactivationSteps() {
+        assertEquals(1, VdUi.reactStep(ShizukuStatus.NOT_RUNNING, false, Phase.NONE));
+        assertEquals(2, VdUi.reactStep(ShizukuStatus.NOT_RUNNING, true, Phase.NONE));
+        assertEquals(2, VdUi.reactStep(ShizukuStatus.NOT_RUNNING, true, Phase.NOT_STARTED));
+        assertEquals(2, VdUi.reactStep(ShizukuStatus.READY, true, Phase.CONFIRMING));
+        assertEquals(2, VdUi.reactStep(ShizukuStatus.CONNECTING, true, Phase.CONFIRMING));
+        // B7 第 1 步撤销过授权：重新激活后还要允许一次，不能停在「点启动」
+        assertEquals(3, VdUi.reactStep(ShizukuStatus.NEED_PERMISSION, true, Phase.STABLE));
+        assertEquals(3, VdUi.reactStep(ShizukuStatus.PERMISSION_DENIED, false, Phase.STABLE));
+        assertEquals(4, VdUi.reactStep(ShizukuStatus.READY, true, Phase.STABLE));
+        assertEquals(0, VdUi.reactStep(ShizukuStatus.SERVER_TOO_OLD, true, Phase.STABLE));
+    }
+
+    @Test public void startStepCopyFollowsTheVerdict() {
+        assertEquals(Copy.VD_STEP4_BODY, VdUi.startBody(Phase.NONE));
+        assertEquals(Copy.VD_STEP4_BODY, VdUi.startBody(Phase.STABLE));
+        assertEquals(Copy.VD_START_WAITING, VdUi.startBody(Phase.WAITING));
+        assertEquals(Copy.VD_START_CONFIRMING, VdUi.startBody(Phase.CONFIRMING));
+        assertEquals(Copy.VD_START_STOPPED, VdUi.startBody(Phase.STOPPED_AGAIN));
+        assertEquals(Copy.VD_START_NOT_STARTED, VdUi.startBody(Phase.NOT_STARTED));
+        assertTrue(VdUi.startFailed(Phase.STOPPED_AGAIN));
+        assertTrue(VdUi.startFailed(Phase.NOT_STARTED));
+        assertFalse(VdUi.startFailed(Phase.WAITING));
+        assertNull(VdUi.startButton(Phase.CONFIRMING));
+        assertEquals(Copy.VD_START_STOPPED_BTN, VdUi.startButton(Phase.STOPPED_AGAIN));
+        assertEquals(Copy.VD_STEP4_BTN, VdUi.startButton(Phase.NOT_STARTED));
+        assertTrue(VdUi.repairEmphasized(Phase.NOT_STARTED));
+        assertFalse(VdUi.repairEmphasized(Phase.STOPPED_AGAIN));
+        // 重新激活页不再写「配对不用再做」（B7 卡点 1），并且指向重新配对
+        assertFalse(Copy.VD_REACT_LEAD.contains("配对不用再做"));
+        assertTrue(Copy.VD_REACT_LEAD.contains("重新配对"));
+        assertEquals(Copy.VD_STEP4_BODY, Copy.VD_REACT2_BODY);
+    }
+
+    /** 产品原则（B7）：给只有一部手机的人看，引导里不出现电脑、adb。 */
+    @Test public void shizukuGuideNeverAsksForAComputer() throws IllegalAccessException {
+        for (java.lang.reflect.Field f : Copy.class.getDeclaredFields()) {
+            if (f.getType() != String.class || !f.getName().startsWith("VD_")) continue;
+            f.setAccessible(true);
+            String v = (String) f.get(null);
+            assertFalse(f.getName(), v.contains("电脑") || v.toLowerCase(java.util.Locale.ROOT).contains("adb"));
+        }
+    }
+
+    /** B7 新状态的调试夹具：启动判定阶段和页面步骤。 */
+    @Test public void b7Fixtures() {
+        assertEquals(Phase.NOT_STARTED, TestExtras.VdCase.V32.startPhase());
+        assertEquals(Phase.STOPPED_AGAIN, TestExtras.VdCase.V33.startPhase());
+        assertEquals(Phase.CONFIRMING, TestExtras.VdCase.V35.startPhase());
+        assertEquals(Phase.NOT_STARTED, TestExtras.VdCase.V36.startPhase());
+        assertEquals(Phase.NONE, TestExtras.VdCase.V11.startPhase());
+        for (TestExtras.VdCase c : new TestExtras.VdCase[] {TestExtras.VdCase.V32, TestExtras.VdCase.V33,
+                TestExtras.VdCase.V34, TestExtras.VdCase.V35}) {
+            assertTrue(c.name(), c.wasReady());
+            assertEquals(c.name(), 2, c.setupStep());
+        }
+        assertFalse(TestExtras.VdCase.V36.wasReady());
+        assertEquals(4, TestExtras.VdCase.V36.setupStep());
+        assertEquals(ShizukuStatus.NOT_RUNNING, TestExtras.VdCase.V36.shizuku());
     }
 
     @Test public void setupTracksSystemAndShizukuState() {
