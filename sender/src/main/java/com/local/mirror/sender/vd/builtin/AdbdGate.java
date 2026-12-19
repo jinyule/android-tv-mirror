@@ -75,6 +75,8 @@ public final class AdbdGate {
     }
 
     private int handshakeFailures;
+    /** 上次连上之后握手失败过的端口（复检 F4：候选进度和退避一起记，下一次遍历排到最后试）。 */
+    private final java.util.Set<Integer> failedPorts = new java.util.LinkedHashSet<>();
     private long notBefore;
     private long lastOkAt;
     private final List<Ticket> tickets = new ArrayList<>();
@@ -132,6 +134,7 @@ public final class AdbdGate {
         handshakeFailures = 0;
         notBefore = 0;
         lastOkAt = wallNow;
+        failedPorts.clear();
     }
 
     /** 一次实际开始的握手失败了（TLS、协议、被拒）：马上记账。 */
@@ -139,6 +142,23 @@ public final class AdbdGate {
         handshakeFailures++;
         long d = Math.min(1_000L << Math.min(handshakeFailures - 1, 16), MAX_HANDSHAKE_BACKOFF_MS);
         notBefore = Math.max(notBefore, now + d);
+    }
+
+    /** 一次握手失败，连同端口一起记（复检 F4）。 */
+    public synchronized void onHandshakeFailed(long now, int port) {
+        onHandshakeFailed(now);
+        failedPorts.remove(port);
+        failedPorts.add(port);
+        if (failedPorts.size() > 16) {
+            Iterator<Integer> it = failedPorts.iterator();
+            it.next();
+            it.remove();
+        }
+    }
+
+    /** 这个端口上次连上之后握手失败过（下一次遍历排到最后试）。 */
+    public synchronized boolean recentlyFailed(int port) {
+        return failedPorts.contains(port);
     }
 
     public synchronized int handshakeFailures() {

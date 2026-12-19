@@ -8,7 +8,6 @@ import static org.junit.Assert.assertTrue;
 
 import com.local.mirror.sender.adb.AdbConnectPort;
 import com.local.mirror.sender.adb.AdbConnectionException;
-import com.local.mirror.sender.adb.AndroidAdb;
 import com.local.mirror.sender.adb.AdbKeyUnreadableException;
 import com.local.mirror.sender.vd.builtin.AdbdGate;
 import com.local.mirror.sender.vd.builtin.HelperRound;
@@ -63,7 +62,11 @@ public class VdHelperConnectorTest {
         @Override public void forgetNonces() { forgets.incrementAndGet(); }
         @Override public boolean debuggable() { return true; }
 
-        volatile String pinned;
+        /** 默认已固定 peer-A（大多数用例不关心确认）；测确认的用例自己清掉。 */
+        volatile String pinned = "peer-A";
+        final java.util.List<String> cancelled = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        @Override public void cancelChallenge(String token) { cancelled.add(token); }
         /** 假 provider：这枚确认口令有没有被 shell 答上。 */
         volatile boolean answers = true;
         final AtomicInteger challenges = new AtomicInteger();
@@ -134,7 +137,8 @@ public class VdHelperConnectorTest {
         public String run(String command, long timeoutMs) {
             runs.incrementAndGet();
             commands.add(command);
-            if (command.startsWith("verify ")) verified.add(command.substring(7));
+            // 冒充的对端（证书以 fake 开头）没法以 shell 身份回调 provider
+            if (command.startsWith("verify ") && (key == null || !key.startsWith("fake"))) verified.add(command.substring(7));
             return "id -u".equals(command) ? idOut : "";
         }
 
@@ -154,9 +158,12 @@ public class VdHelperConnectorTest {
             return linkSource;
         }
 
+        /** 这条连接的对端证书指纹（建连接时取 linkPeer，或候选脚本里给的）。 */
+        String key = linkPeer;
+
         @Override
         public String peerKey() {
-            return linkPeer;
+            return key;
         }
     }
 
@@ -173,8 +180,8 @@ public class VdHelperConnectorTest {
         return new AdbConnectionException(r, r.name());
     }
 
-    /** 按真实 AndroidAdb.connect 的规矩调 guard：TCP 连上（非 CONNECT_FAILED）才问握手前复核，失败马上回报。 */
-    private static void candidate(AndroidAdb.ConnectGuard guard, int port, AdbConnectionException e)
+    /** 按真实连接的规矩调 guard：TCP 连上（非 CONNECT_FAILED）才问握手前复核，失败马上回报。 */
+    private static void candidate(VdHelperConnector.Guard guard, int port, AdbConnectionException e)
             throws AdbConnectionException {
         if (e != null && e.reason == AdbConnectionException.Reason.CONNECT_FAILED) {
             guard.onFailure(port, AdbConnectPort.Source.MDNS, e);
@@ -200,6 +207,9 @@ public class VdHelperConnectorTest {
     private volatile CountDownLatch connectGate;
     private volatile AdbConnectPort.Source linkSource = AdbConnectPort.Source.PROPERTY;
     private volatile String linkPeer = "peer-A";
+    /** 一次 connect 里连得上的几个候选各自的对端证书（null = 只有一个，证书是 linkPeer）。 */
+    private volatile java.util.List<String> identityScript;
+    private final java.util.List<Integer> acceptedPorts = new java.util.concurrent.CopyOnWriteArrayList<>();
     /** 实际开始了的握手次数（过了握手前复核的）。 */
     private final AtomicInteger handshakes = new AtomicInteger();
     /** 握手本身用多久（模拟慢握手）。 */
@@ -220,7 +230,10 @@ public class VdHelperConnectorTest {
                 synchronized (connectScript) {
                     o = connectScript.poll();
                 }
-                AndroidAdb.ConnectGuard counting = new AndroidAdb.ConnectGuard() {
+                VdHelperConnector.Guard counting = new VdHelperConnector.Guard() {
+                    @Override public long deadline() { return guard.deadline(); }
+                    @Override public boolean later(int port) { return guard.later(port); }
+
                     @Override
                     public void beforeHandshake(int port, AdbConnectPort.Source source) throws AdbConnectionException {
                         guard.beforeHandshake(port, source);
@@ -230,6 +243,11 @@ public class VdHelperConnectorTest {
                     @Override
                     public void onFailure(int port, AdbConnectPort.Source source, AdbConnectionException e) {
                         guard.onFailure(port, source, e);
+                    }
+
+                    @Override
+                    public boolean accept(VdHelperConnector.Link link) throws AdbConnectionException, InterruptedException {
+                        return guard.accept(link);
                     }
                 };
                 if (o instanceof AdbKeyUnreadableException) throw (AdbKeyUnreadableException) o;
@@ -244,13 +262,22 @@ public class VdHelperConnectorTest {
                         }
                     }
                 }
-                candidate(counting, port, null);
-                long hs = handshakeMs;
-                if (hs > 0) Thread.sleep(hs);
-                Link l = new Link();
-                l.idOut = rootOut;
-                lastLink = l;
-                return l;
+                // 连得上的候选：按 identityScript 依次给出对端证书，确认通过的那个就是结果（复检 F2）
+                java.util.List<String> keys = identityScript != null ? identityScript : java.util.List.of(linkPeer);
+                for (String key : keys) {
+                    candidate(counting, port++, null);
+                    long hs = handshakeMs;
+                    if (hs > 0) Thread.sleep(hs);
+                    Link l = new Link();
+                    l.key = key;
+                    l.idOut = rootOut;
+                    lastLink = l;
+                    if (counting.accept(l)) {
+                        acceptedPorts.add(port - 1);
+                        return l;
+                    }
+                }
+                throw new AdbConnectionException(AdbConnectionException.Reason.PROTOCOL, "peer identity not confirmed");
             };
             VdHelperConnector.Peers peers = service -> {
                 synchronized (nextPeers) {
@@ -412,14 +439,29 @@ public class VdHelperConnectorTest {
         assertEquals(1, connects.get());
     }
 
+    /** 复检 F4：已确认过的 adbd（证书等于固定的指纹）用证书类告警明确拒绝，才算配对失效。 */
     @Test
-    public void unauthorizedIsRevokedWithoutRetry() throws Exception {
-        connectScript.add(new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED, "x"));
+    public void trustedExplicitRejectionIsRevokedWithoutRetry() throws Exception {
+        connectScript.add(new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED, "x", null, true, "peer-A"));
         connector().request(false, true);
         assertTrue(phaseIs(Phase.FAILED, 1_000));
         assertEquals(FailCause.REVOKED, round.cause());
         assertEquals(1, connects.get());
         assertEquals(1, gate.handshakeFailures());
+    }
+
+    /** 复检 F4：含糊的拒绝、证书没确认过的对端的拒绝，都不推出配对失效（不逼小白重新配对），按连不上重试。 */
+    @Test
+    public void untrustedOrVagueRejectionIsNotRevoked() throws Exception {
+        connectScript.add(new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED, "含糊", null, false, "peer-A"));
+        connectScript.add(new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED, "冒充", null, true, "fake-X"));
+        connectScript.add(new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED, "无证书", null, true, null));
+        handoffOnLaunch();
+        connector().request(false, true);
+        // 三次都按连不上结算（每次握手失败有退避：1 + 2 + 4 秒）
+        assertTrue(phaseIs(Phase.READY, 12_000));
+        assertEquals(4, connects.get());
+        assertFalse(round.cause() == FailCause.REVOKED);
     }
 
     @Test
@@ -696,20 +738,36 @@ public class VdHelperConnectorTest {
         assertEquals(1, handshakes.get());
     }
 
-    /** 一次 connect 里第一个候选握手失败，后面的候选握手前复核被退避拦下，不再握手。 */
+    /**
+     * 复检 F4：一次遍历里前面的候选握手失败，退避不拦后面的候选（每个端口最多握一次，只有一个是真的 adbd）；失败的端口
+     * 记进闸门，连上之后清掉。
+     */
     @Test
-    public void handshakeFailureBlocksLaterCandidatesInSameConnect() throws Exception {
+    public void handshakeFailureDoesNotBlockLaterCandidatesInSameTraversal() throws Exception {
         connectScript.add(new Candidates(ex(AdbConnectionException.Reason.TLS_FAILED),
                 ex(AdbConnectionException.Reason.TLS_FAILED)));
         handoffOnLaunch();
         connector().request(false, true);
-        assertTrue(waitFor(() -> gate.handshakeFailures() == 1, 1_000));
-        Thread.sleep(200);
-        assertEquals(1, handshakes.get());
-        // 退避过后下一次尝试照常连上
-        assertTrue(phaseIs(Phase.READY, 4_000));
-        assertEquals(2, handshakes.get());
+        assertTrue(phaseIs(Phase.READY, 2_000));
+        assertEquals(1, connects.get());
+        assertEquals(3, handshakes.get());
+        assertEquals(java.util.List.of(4), acceptedPorts);
+        // 连上了：计数和失败端口一起清
         assertEquals(0, gate.handshakeFailures());
+        assertFalse(gate.recentlyFailed(2));
+    }
+
+    /** 复检 F4：下一次遍历开始时仍在退避里就等，不会在同一个坏端口上连着握。 */
+    @Test
+    public void failedTraversalStillBacksOffBeforeTheNextOne() throws Exception {
+        connectScript.add(new AdbConnectionException(AdbConnectionException.Reason.TLS_FAILED, "x"));
+        handoffOnLaunch();
+        long t0 = env.elapsed();
+        connector().request(false, true);
+        assertTrue(waitFor(() -> gate.recentlyFailed(1), 1_000));
+        assertTrue(phaseIs(Phase.READY, 4_000));
+        assertTrue(env.elapsed() - t0 >= 1_000);
+        assertEquals(2, connects.get());
     }
 
     /** 端口连不上不是握手：不记退避，后面的候选照常握手。 */
@@ -828,17 +886,66 @@ public class VdHelperConnectorTest {
         });
     }
 
+    /** 复检 F1：端口来自系统属性也只用来找端口；第一次仍要确认对端，答上了才固定证书。 */
     @Test
-    public void propertyPortIsTrustedAndPinned() throws Exception {
+    public void propertyPortIsStillConfirmedTheFirstTime() throws Exception {
+        env.pinned = null;
         handoffOnLaunch();
         connector().request(false, true);
         assertTrue(phaseIs(Phase.READY, 3_000));
-        assertEquals(0, env.challenges.get());
+        assertEquals(1, env.challenges.get());
+        assertEquals("verify tok1", commands.get(0));
         assertEquals("peer-A", env.pinned);
+    }
+
+    /** 复检 F1：系统属性来的端口证书变了，不能直接覆盖固定的指纹；没确认就不交口令。 */
+    @Test
+    public void propertyPortWithChangedCertificateDoesNotOverwritePin() throws Exception {
+        env.pinned = "peer-old";
+        env.answers = false;
+        assertEquals(VdHelperConnector.Touch.FAILED, connector().touchAdbd());
+        assertEquals("peer-old", env.pinned);
+        assertEquals(1, env.challenges.get());
+    }
+
+    /**
+     * 复检 F2：第一个连得上的候选通不过身份确认，接着试后面的候选；确认通过之后才算连上（清零握手计数、记最近连上）。
+     * 复检 F3：两枚确认口令都在用完后作废。
+     */
+    @Test
+    public void failedIdentityMovesOnToTheNextCandidate() throws Exception {
+        env.pinned = null;
+        identityScript = java.util.List.of("fake-1", "peer-A");
+        gate.onHandshakeFailed(env.elapsed() - 60_000);
+        countConnected();
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertEquals(1, connects.get());
+        assertEquals(java.util.List.of(3), acceptedPorts);
+        assertEquals(2, env.challenges.get());
+        assertEquals(java.util.List.of("tok1", "tok2"), env.cancelled);
+        assertEquals("peer-A", env.pinned);
+        assertEquals(1, adbdConnected.get());
+        assertEquals(0, gate.handshakeFailures());
+    }
+
+    /** 复检 F2：所有候选都通不过身份确认时，握手计数不清零、不记最近连上。 */
+    @Test
+    public void noConfirmedCandidateKeepsFailureCount() throws Exception {
+        env.pinned = null;
+        identityScript = java.util.List.of("fake-1", "fake-2");
+        gate.onHandshakeFailed(env.elapsed() - 60_000);
+        countConnected();
+        assertEquals(VdHelperConnector.Touch.FAILED, connector().touchAdbd());
+        assertEquals(1, gate.handshakeFailures());
+        assertEquals(0, adbdConnected.get());
+        assertNull(env.pinned);
     }
 
     @Test
     public void untrustedPortIsChallengedBeforeLaunchThenPinned() throws Exception {
+        env.pinned = null;
         linkSource = AdbConnectPort.Source.MDNS;
         countConnected();
         handoffOnLaunch();
@@ -858,6 +965,7 @@ public class VdHelperConnectorTest {
 
     @Test
     public void unansweredChallengeNeverGetsTheNonce() throws Exception {
+        env.pinned = null;
         linkSource = AdbConnectPort.Source.CACHE;
         env.answers = false;
         countConnected();
@@ -892,6 +1000,7 @@ public class VdHelperConnectorTest {
 
     @Test
     public void debugReadRefusesUnconfirmedPeer() throws Exception {
+        env.pinned = null;
         linkSource = AdbConnectPort.Source.MDNS;
         env.answers = false;
         try {

@@ -30,18 +30,18 @@ import java.util.function.Supplier;
  * 用户填的端口。只靠 mDNS 不行：adbd 只在打开无线调试时登记一次服务，mDNS 守护进程重启后登记就没了；
  * mDNS 也可能同时查到已经失效的旧端口，所以查到几个试几个。
  *
- * <p>每个候选都告诉调用方它是从哪来的（{@link Source}）：只有系统属性是 adbd 自己写的，其余几种只能证明「这是本机的一个
- * 端口」，不能证明对面是 adbd（集成检视 A1，由调用方另行确认对端）。
+ * <p>每个候选都告诉调用方它是从哪来的（{@link Source}）。来源只用来<b>找端口</b>，不证明对面是 adbd（复检 F1）：
+ * 调用方用 {@link Verifier} 确认对端身份，确认通过才算连上、才写缓存（复检 F2）；没通过就关掉它接着试后面的候选。
  *
- * <p>集成检视 A2：同一端口 TLS 失败不再隔 300 毫秒立刻重握一次——每次握手失败都由调用方马上记进退避，下一次握手等退避过了
- * 再说；对方在 TLS 里<b>明确</b>拒绝了证书（{@link AdbConnectionException#definite}）时不再试别的候选；调用方的闸门拦下
- * （{@link AdbConnectionException.Reason#ABORTED}）时也立刻停。含糊的拒绝（TLS 后直接断开）可能是别的服务占了旧端口，
- * 记下后接着试其余候选；只有试遍都连不上、且有端口这样拒了我们，才报 UNAUTHORIZED（要重新配对）。
+ * <p>集成检视 A2 / 复检 F4：同一端口 TLS 失败不再隔 300 毫秒立刻重握一次。一次遍历里每个端口最多握一次，被拒
+ * （不管明确还是含糊）都接着试其余候选：只有一个端口是真的 adbd，后面的候选不会让 adbd 连续握手。最近握手失败过的端口
+ * （{@link #connect(Opener, Verifier, java.util.function.IntPredicate)} 的 later）排到最后试，这样退避过后的下一次遍历
+ * 不会总卡在同一个坏端口上。调用方的闸门拦下（{@link AdbConnectionException.Reason#ABORTED}）时立刻停。
  */
 public final class AdbConnectPort {
     public static final String LOCALHOST = "127.0.0.1";
 
-    /** 候选端口的来源。只有 {@link #PROPERTY} 可信（系统属性只有 adbd / init 能写）。 */
+    /** 候选端口的来源（只用来找端口，不作身份证明，复检 F1）。 */
     public enum Source { PROPERTY, CACHE, MDNS, MANUAL }
 
     /** 上次连上的无线调试端口（App 私有存储）。 */
@@ -53,6 +53,14 @@ public final class AdbConnectPort {
 
     public interface Opener<T> {
         T open(String host, int port, Source source) throws AdbConnectionException, InterruptedException;
+    }
+
+    /**
+     * 连上之后确认对端（复检 F2）：返回 true 才算连上（写缓存、返回）；返回 false 时实现负责关掉 result，接着试下一个候选。
+     * 剩余时间不够、要整体停下时抛 ABORTED。
+     */
+    public interface Verifier<T> {
+        boolean verify(T result, int port, Source source) throws AdbConnectionException, InterruptedException;
     }
 
     private interface Ports {
@@ -69,7 +77,7 @@ public final class AdbConnectPort {
         this(property, finder, cache, manual, 3_000);
     }
 
-    AdbConnectPort(Supplier<Integer> property, AdbServiceFinder finder, PortCache cache, Supplier<Integer> manual,
+    public AdbConnectPort(Supplier<Integer> property, AdbServiceFinder finder, PortCache cache, Supplier<Integer> manual,
             long mdnsTimeoutMs) {
         this.property = property;
         this.finder = finder;
@@ -78,11 +86,21 @@ public final class AdbConnectPort {
         this.mdnsTimeoutMs = mdnsTimeoutMs;
     }
 
-    /** 用 open 依次试候选，返回第一个连上的结果；一个都连不上时抛有端口拒了我们的 UNAUTHORIZED，否则抛最后一个错。 */
+    /** 用 open 依次试候选，返回第一个连上的结果（不另行确认对端）。 */
     public <T> T connect(Opener<T> open) throws AdbConnectionException, InterruptedException {
+        return connect(open, null, null);
+    }
+
+    /**
+     * 用 open 依次试候选，verify 通过的第一个就是结果（verify 为 null 时不另行确认）。later 为真的端口排到最后试（可为 null）。
+     * 一个都不行时：有端口拒了我们就抛那个 UNAUTHORIZED（明确拒绝优先），否则抛最后一个错。
+     */
+    public <T> T connect(Opener<T> open, Verifier<T> verify, java.util.function.IntPredicate later)
+            throws AdbConnectionException, InterruptedException {
         Set<Integer> tried = new HashSet<>();
-        AdbConnectionException last = null;
-        AdbConnectionException rejected = null;
+        List<Integer> deferredPorts = new java.util.ArrayList<>();
+        List<Source> deferredSources = new java.util.ArrayList<>();
+        Attempts<T> a = new Attempts<>(open, verify);
         Source[] order = {Source.PROPERTY, Source.CACHE, Source.MDNS, Source.MANUAL};
         for (Source source : order) {
             List<Integer> ports;
@@ -96,25 +114,60 @@ public final class AdbConnectPort {
             }
             for (Integer port : ports) {
                 if (port == null || port < 1 || port > 65535 || !tried.add(port)) continue;
-                try {
-                    T result = open.open(LOCALHOST, port, source);
-                    cache.save(port);
-                    return result;
-                } catch (AdbConnectionException e) {
-                    // 地址策略失败不是这个端口暂时不可用：不能换端口继续，更不能稍后自动重试。闸门拦下也立刻停。
-                    if (e.reason == AdbConnectionException.Reason.NOT_LOCAL
-                            || e.reason == AdbConnectionException.Reason.ABORTED) throw e;
-                    if (e.reason == AdbConnectionException.Reason.UNAUTHORIZED) {
-                        if (e.definite) throw e;
-                        rejected = e;
-                    }
-                    last = e;
+                if (later != null && later.test(port)) {
+                    deferredPorts.add(port);
+                    deferredSources.add(source);
+                    continue;
                 }
+                T r = a.attempt(port, source);
+                if (r != null) return r;
             }
         }
-        if (rejected != null) throw rejected;
-        if (last != null) throw last;
+        for (int k = 0; k < deferredPorts.size(); k++) {
+            T r = a.attempt(deferredPorts.get(k), deferredSources.get(k));
+            if (r != null) return r;
+        }
+        if (a.rejected != null) throw a.rejected;
+        if (a.last != null) throw a.last;
         throw new AdbConnectionException(AdbConnectionException.Reason.CONNECT_FAILED, "no wireless debugging port found");
+    }
+
+    /** 一次遍历的试连和记账。 */
+    private final class Attempts<T> {
+        final Opener<T> open;
+        final Verifier<T> verify;
+        AdbConnectionException last;
+        AdbConnectionException rejected;
+
+        Attempts(Opener<T> open, Verifier<T> verify) {
+            this.open = open;
+            this.verify = verify;
+        }
+
+        /** 试一个候选：成功返回结果；这个端口不行返回 null（记下原因）；要整体停下时抛出。 */
+        T attempt(int port, Source source) throws AdbConnectionException, InterruptedException {
+            T result;
+            try {
+                result = open.open(LOCALHOST, port, source);
+            } catch (AdbConnectionException e) {
+                // 地址策略失败不是这个端口暂时不可用：不能换端口继续，更不能稍后自动重试。闸门拦下也立刻停。
+                if (e.reason == AdbConnectionException.Reason.NOT_LOCAL
+                        || e.reason == AdbConnectionException.Reason.ABORTED) throw e;
+                if (e.reason == AdbConnectionException.Reason.UNAUTHORIZED && (rejected == null || (e.definite
+                        && !rejected.definite))) {
+                    rejected = e;
+                }
+                last = e;
+                return null;
+            }
+            if (verify != null && !verify.verify(result, port, source)) {
+                last = new AdbConnectionException(AdbConnectionException.Reason.PROTOCOL,
+                        "port " + port + " (" + source + "): peer identity not confirmed");
+                return null;
+            }
+            cache.save(port);
+            return result;
+        }
     }
 
     private Ports ports(Source source) {

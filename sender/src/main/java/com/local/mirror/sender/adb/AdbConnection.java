@@ -313,7 +313,11 @@ public final class AdbConnection implements Closeable {
             throw new AdbConnectionException(AdbConnectionException.Reason.NOT_LOCAL,
                     "refusing to connect to " + host + ": adb is only reachable on this device");
         }
-        Socket plain = new Socket();
+        return open(target, new Socket(), host, port, tls, timeoutMs, hook);
+    }
+
+    private static AdbConnection open(InetSocketAddress target, Socket plain, String host, int port, AdbTls tls,
+            int timeoutMs, HandshakeHook hook) throws AdbConnectionException {
         try {
             plain.setTcpNoDelay(true);
             plain.connect(target, timeoutMs);
@@ -338,6 +342,43 @@ public final class AdbConnection implements Closeable {
         } catch (IOException | RuntimeException e) {
             closeQuietly(plain);
             throw new AdbConnectionException(AdbConnectionException.Reason.PROTOCOL, "handshake failed: " + e, e);
+        }
+    }
+
+    private static final java.util.concurrent.ScheduledExecutorService DEADLINE =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "adb-连接截止");
+                t.setDaemon(true);
+                return t;
+            });
+
+    /**
+     * 同 {@link #open(String, int, AdbTls, int, HandshakeHook)}，但 totalMs 是整个连接（TCP、STLS、TLS、首包）的硬上限
+     * （复检 F5）：到点就关掉 socket，抛 {@link AdbConnectionException.Reason#ABORTED}（不算握手失败，不记退避）。
+     */
+    public static AdbConnection openWithin(String host, int port, AdbTls tls, int totalMs, HandshakeHook hook)
+            throws AdbConnectionException {
+        InetSocketAddress target = AdbHosts.ownSocketAddress(host, port);
+        if (target == null) {
+            throw new AdbConnectionException(AdbConnectionException.Reason.NOT_LOCAL,
+                    "refusing to connect to " + host + ": adb is only reachable on this device");
+        }
+        Socket plain = new Socket();
+        java.util.concurrent.atomic.AtomicBoolean expired = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.ScheduledFuture<?> timer = DEADLINE.schedule(() -> {
+            expired.set(true);
+            closeQuietly(plain);
+        }, totalMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        try {
+            return open(target, plain, host, port, tls, totalMs, hook);
+        } catch (AdbConnectionException e) {
+            if (expired.get() && e.reason != AdbConnectionException.Reason.ABORTED) {
+                throw new AdbConnectionException(AdbConnectionException.Reason.ABORTED,
+                        "deadline reached while connecting to port " + port, e);
+            }
+            throw e;
+        } finally {
+            timer.cancel(false);
         }
     }
 
@@ -381,29 +422,56 @@ public final class AdbConnection implements Closeable {
 
     private static AdbConnection afterTls(SSLSocket ssl, int timeoutMs) throws IOException {
         DataInputStream in = new DataInputStream(ssl.getInputStream());
+        // 握手刚完成就记下对端证书（之后对方断开或发告警，会话可能拿不到证书了）
+        String peer = peerFingerprint(ssl);
         // TLS 1.3 里设备拒绝客户端证书发生在握手之后，表现为读第一个包时出错或断开。
         // 客户端分不清是 adbd 不认这把钥匙，还是另一个服务接住了这次握手，由调用方再试（见 AdbConnectPort）
         AdbMessage cnxn;
         try {
             cnxn = AdbMessage.read(in);
         } catch (SSLException e) {
-            // 收到 TLS 告警：对方明确拒绝了这张证书
-            throw new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED,
-                    "TLS rejected our certificate (key not paired, or another service took the handshake)", e, true);
+            // 复检 F4：只有证书类的 TLS 告警才算「对方拒绝了这张证书」；别的 TLS 错误（连接被重置、协议错误）只是握手失败。
+            // 对端是谁这时还没确认，带上它的证书指纹，由调用方对照固定的指纹决定能不能推出配对被收回
+            if (certificateRejected(e)) {
+                throw new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED,
+                        "TLS rejected our certificate (key not paired, or another service took the handshake)", e, true, peer);
+            }
+            throw new AdbConnectionException(AdbConnectionException.Reason.TLS_FAILED, "TLS error after handshake", e,
+                    false, peer);
         } catch (SocketTimeoutException e) {
             throw new AdbConnectionException(AdbConnectionException.Reason.PROTOCOL, "no CNXN from device", e);
         } catch (IOException e) {
             cnxn = null;
         }
         if (cnxn == null) {
-            throw new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED, "device closed the connection after TLS (key not paired?)");
+            throw new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED,
+                    "device closed the connection after TLS (key not paired?)", null, false, peer);
         }
         if (cnxn.command != AdbMessage.CNXN) {
             throw new AdbConnectionException(AdbConnectionException.Reason.PROTOCOL, "expected CNXN, got " + cnxn);
         }
         AdbConnection c = finish(ssl, in, ssl.getOutputStream(), cnxn, timeoutMs);
-        c.peerCert = peerFingerprint(ssl);
+        c.peerCert = peer;
         return c;
+    }
+
+    /** 证书类的 TLS 告警名（BoringSSL / Conscrypt 写成 SSLV3_ALERT_CERTIFICATE_UNKNOWN，JDK 写成 fatal alert: certificate_unknown）。 */
+    private static final String[] CERT_ALERTS = {"certificate_unknown", "bad_certificate", "certificate_required",
+            "certificate_revoked", "certificate_expired", "unsupported_certificate", "unknown_ca", "access_denied"};
+
+    /** 复检 F4：是不是对方用证书类告警明确拒绝了我们的证书。 */
+    static boolean certificateRejected(Throwable e) {
+        int depth = 0;
+        for (Throwable c = e; c != null && depth < 8; c = c.getCause(), depth++) {
+            String m = c.getMessage();
+            if (m == null) continue;
+            String n = m.toLowerCase(java.util.Locale.ROOT).replace(' ', '_');
+            if (!n.contains("alert")) continue;
+            for (String a : CERT_ALERTS) {
+                if (n.contains(a)) return true;
+            }
+        }
+        return false;
     }
 
     static String peerFingerprint(SSLSocket ssl) {

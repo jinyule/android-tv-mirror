@@ -39,8 +39,8 @@ public final class AdbConnectionException extends IOException {
 
     public final Reason reason;
     /**
-     * UNAUTHORIZED 时：对方在 TLS 里明确拒绝了我们的证书（收到 TLS 告警），而不是含糊地断开。明确拒绝时不再探测别的候选
-     * （集成检视 A2）。
+     * UNAUTHORIZED 时：对方在 TLS 里明确拒绝了我们的证书（收到证书类的 TLS 告警），而不是含糊地断开或别的 TLS 错误
+     * （复检 F4）。对端是谁另由 {@link #peerCert} 判断。
      */
     public final boolean definite;
 
@@ -53,10 +53,21 @@ public final class AdbConnectionException extends IOException {
     }
 
     public AdbConnectionException(Reason reason, String message, Throwable cause, boolean definite) {
+        this(reason, message, cause, definite, null);
+    }
+
+    public AdbConnectionException(Reason reason, String message, Throwable cause, boolean definite, String peerCert) {
         super(message, cause);
         this.reason = reason;
         this.definite = definite;
+        this.peerCert = peerCert;
     }
+
+    /**
+     * TLS 握手完成之后才失败时：对端证书的 SHA-256（小写十六进制），拿不到为 null。复检 F4：只有这张证书是已确认过的
+     * adbd（等于固定的指纹）、并且是明确的证书类拒绝，调用方才能推出「配对被收回」。
+     */
+    public final String peerCert;
 
     /** 这一次失败是不是一次实际开始了的握手失败（要记进退避）。 */
     public boolean handshakeFailure() {
