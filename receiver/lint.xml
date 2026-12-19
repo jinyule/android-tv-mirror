@@ -18,4 +18,10 @@
     <issue id="DefaultLocale">
         <ignore path="src/main/java/io/nayuki/**" />
     </issue>
+    <!-- ic_mark：矢量原件在 drawable-anydpi-v21（21+ 用），其余密度的 PNG 由 AGP 构建时从矢量生成；
+         drawable-hdpi 里只手放了一张 48px 的给 4.4 电视（240dpi，品牌位按 48px 显示，避免 36px 放大发虚），
+         所以源码里只有 hdpi 一档是有意的。 -->
+    <issue id="IconDensities">
+        <ignore regexp="ic_mark" />
+    </issue>
 </lint>

@@ -56,6 +56,21 @@ public class RenderParityTest {
         save(w.content, out, "waiting-first");
     }
 
+    /**
+     * 电视是 hdpi（240dpi）：这个配置下 drawable-hdpi 里有 4.4 专用的 48px 品牌图标 PNG，
+     * 21+ 必须仍然取 drawable-anydpi-v21 的矢量图（像素与改动前一致）。
+     */
+    @Test
+    @Config(qualifiers = "w1280dp-h720dp-land-hdpi")
+    public void waitingFirstHdpi() throws IOException {
+        File out = outDir();
+        WaitingView w = new WaitingView(ctx());
+        WaitingView.State st = waitingState();
+        st.firstTime = true;
+        w.bind(st);
+        save(w.content, out, "waiting-first-hdpi");
+    }
+
     @Test
     public void waitingDaily() throws IOException {
         File out = outDir();
