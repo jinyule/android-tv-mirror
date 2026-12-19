@@ -19,27 +19,33 @@ final class VdCompensation {
         /** 「重启后自动准备」待办：目标值；没有待办为 null。 */
         Boolean autoPending();
 
-        void setAutoPending(Boolean target);
+        /** 返回是否落盘成功（复检 M4：动系统之前的预写失败就不动系统）。 */
+        boolean setAutoPending(Boolean target);
+
+        /**
+         * 复检 M4：授予被系统明确拒绝时，「系统拒绝」、开关关掉和清待办在同一次落盘里写。返回是否落盘成功。
+         */
+        boolean refuseAuto();
 
         /**
          * 复检 F11：用户拨「重启后自动准备」时，开关的目标值和待办在同一次落盘里写（开时顺带清掉「系统拒绝」），在取助手之前做：
          * 之后不论在哪一步被杀，重启都能读到「要做成什么」并在就绪时补做。
          */
-        void beginAuto(boolean on);
+        boolean beginAuto(boolean on);
 
         /** 「不让配对过期」待办：{@link #ON}、{@link #OFF}，没有为 null。 */
         String noExpiryPending();
 
-        void setNoExpiryPending(String step);
+        boolean setNoExpiryPending(String step);
 
         boolean noExpiryByUs();
 
-        void setNoExpiryByUs(boolean v);
+        boolean setNoExpiryByUs(boolean v);
 
         /** 原值：null = 键不存在（系统默认）。 */
         String noExpiryOriginal();
 
-        void saveNoExpiryOriginal(String v);
+        boolean saveNoExpiryOriginal(String v);
     }
 
     /** 经助手做的几件事（正式是 IVdService）。 */
@@ -73,8 +79,8 @@ final class VdCompensation {
     // ---- 重启后自动准备 ----
 
     /** 用户拨开关：目标值和待办一起落盘（复检 F11），之后再取助手、调 {@link #setAuto}。 */
-    void beginAuto(boolean on) {
-        store.beginAuto(on);
+    boolean beginAuto(boolean on) {
+        return store.beginAuto(on);
     }
 
     /**
@@ -83,7 +89,8 @@ final class VdCompensation {
      * FAILED（复检 F11：不能把超时当成拒绝，也不能在没授予时留下已生效的白名单）。关：两项都撤，都成才清待办。
      */
     Result setAuto(Helper h, boolean on) {
-        store.setAutoPending(on);
+        // 复检 M4：待办没落盘就不动系统（否则做到一半被杀就没有记录可补）
+        if (!store.setAutoPending(on)) return Result.FAILED;
         if (h == null) return Result.NOT_READY;
         int grant;
         boolean idleOk;
@@ -91,7 +98,8 @@ final class VdCompensation {
             grant = h.grantSecureSettings(on);
             if (on && grant != GRANT_OK) {
                 if (grant == GRANT_REFUSED) {
-                    store.setAutoPending(null);
+                    // 复检 M4：拒绝、开关关掉和清待办一次落盘（调用方不再分两次写）
+                    store.refuseAuto();
                     return Result.REFUSED;
                 }
                 return Result.FAILED;
@@ -117,16 +125,16 @@ final class VdCompensation {
             return Result.OK;
         }
         // 先落盘原值、「是镜投改的」和待办，再动系统：写完之前被杀也能恢复原值
-        store.saveNoExpiryOriginal(actual);
-        store.setNoExpiryByUs(true);
-        store.setNoExpiryPending(ON);
+        if (!store.saveNoExpiryOriginal(actual) || !store.setNoExpiryByUs(true) || !store.setNoExpiryPending(ON)) {
+            return Result.FAILED;
+        }
         if (!h.putConnectionTimeout("0")) return Result.FAILED;
         store.setNoExpiryPending(null);
         return Result.OK;
     }
 
     Result noExpiryOff(Helper h) throws Exception {
-        store.setNoExpiryPending(OFF);
+        if (!store.setNoExpiryPending(OFF)) return Result.FAILED;
         String restore = RecoveryPolicy.restoreValue(store.noExpiryByUs(), store.noExpiryOriginal());
         if (!h.putConnectionTimeout(restore)) return Result.FAILED;
         store.setNoExpiryByUs(false);
@@ -177,11 +185,19 @@ final class VdCompensation {
     }
 
     /**
-     * 复检 F11：解除配对开始时（取助手之前）把属于镜投的授权超时状态转成「恢复原值」待办：是镜投写的 0（不论写完没有），
+     * 复检 F11 / M4：解除配对开始时（取助手之前）把属于镜投的授权超时状态转成「恢复原值」待办，并登记撤销授权和白名单：是镜投写的 0（不论写完没有），
      * 待办改成 OFF，原值留着。这样拿不到助手、收回中途失败或被杀，下次配对就绪后都会恢复原值，而不是丢掉原值或补写 0。
      */
-    void beginUnpair() {
-        if (store.noExpiryByUs() || ON.equals(store.noExpiryPending())) store.setNoExpiryPending(OFF);
+    boolean beginUnpair() {
+        boolean ok = true;
+        if (store.noExpiryByUs() || ON.equals(store.noExpiryPending())) ok = store.setNoExpiryPending(OFF);
+        // 复检 M4：授权和电池白名单两项也在取助手之前登记撤销；按实际收回结果清（都收回才清），拿不到助手就留着
+        return store.setAutoPending(false) && ok;
+    }
+
+    /** 「重启后自动准备」有没有还没做完的待办（解除配对时决定要不要保留它）。 */
+    boolean autoPending() {
+        return store.autoPending() != null;
     }
 
     /** 有没有还没确认完的待办（解除配对时决定要不要保留这几项记录）。 */

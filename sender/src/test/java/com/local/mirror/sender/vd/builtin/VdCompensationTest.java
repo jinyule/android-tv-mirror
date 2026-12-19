@@ -19,15 +19,33 @@ public class VdCompensationTest {
         boolean byUs;
         String original = "\u0000none";
 
+        /** 拒绝记录（正式是 grant_refused）。 */
+        boolean refused;
+        /** 模拟落盘失败（commit 返回 false）：写不进去。 */
+        boolean failWrites;
+        /** 一次落盘写了几项（看拒绝是不是一次写完）。 */
+        final java.util.List<String> commits = new java.util.ArrayList<>();
+
         @Override public Boolean autoPending() { return auto; }
-        @Override public void setAutoPending(Boolean t) { auto = t; }
-        @Override public void beginAuto(boolean on) { target = on; auto = on; }
+        @Override public boolean setAutoPending(Boolean t) { if (failWrites) return false; auto = t; commits.add("pending"); return true; }
+        @Override public boolean beginAuto(boolean on) { if (failWrites) return false; target = on; auto = on; commits.add("begin"); return true; }
+
+        @Override
+        public boolean refuseAuto() {
+            if (failWrites) return false;
+            refused = true;
+            target = false;
+            auto = null;
+            commits.add("refuse");
+            return true;
+        }
+
         @Override public String noExpiryPending() { return step; }
-        @Override public void setNoExpiryPending(String s) { step = s; }
+        @Override public boolean setNoExpiryPending(String s) { if (failWrites) return false; step = s; return true; }
         @Override public boolean noExpiryByUs() { return byUs; }
-        @Override public void setNoExpiryByUs(boolean v) { byUs = v; }
+        @Override public boolean setNoExpiryByUs(boolean v) { if (failWrites) return false; byUs = v; return true; }
         @Override public String noExpiryOriginal() { return "\u0000none".equals(original) ? null : original; }
-        @Override public void saveNoExpiryOriginal(String v) { original = v; }
+        @Override public boolean saveNoExpiryOriginal(String v) { if (failWrites) return false; original = v; return true; }
     }
 
     /** 假助手：系统里的实际值；可以让某一步失败或「写进去了但读回失败」。 */
@@ -299,5 +317,61 @@ public class VdCompensationTest {
         assertTrue(new VdCompensation(m).resumeNoExpiry(f));
         assertEquals("3600000", f.timeout);
         assertFalse(m.byUs);
+    }
+
+    // ---- 复检 M4 ----
+
+    /** 解除配对拿不到助手：授权和白名单的撤销待办留着，下次配对就绪后补撤。 */
+    @Test
+    public void unpairWithoutHelperKeepsTheRevokePending() {
+        sys.grant = true;
+        sys.idle = true;
+        assertTrue(new VdCompensation(store).beginUnpair());
+        assertEquals(Boolean.FALSE, store.auto);
+        assertTrue(new VdCompensation(store).autoPending());
+        // 重新配对、就绪
+        new VdCompensation(store).resume(sys);
+        assertFalse(sys.grant);
+        assertFalse(sys.idle);
+        assertNull(store.auto);
+    }
+
+    /** 解除时只收回了一项：待办留着，不当成都收回了。 */
+    @Test
+    public void unpairPartialRevokeKeepsThePending() {
+        sys.grant = true;
+        sys.idle = true;
+        sys.idleFails = true;
+        new VdCompensation(store).beginUnpair();
+        assertEquals(Result.PARTIAL, new VdCompensation(store).setAuto(sys, false));
+        assertTrue(new VdCompensation(store).autoPending());
+        assertTrue(sys.idle);
+    }
+
+    /** 被系统拒绝：拒绝、关开关、清待办一次落盘。 */
+    @Test
+    public void refusalIsPersistedInOneCommit() {
+        sys.grantFails = true;
+        sys.grantCode = VdCompensation.GRANT_REFUSED;
+        new VdCompensation(store).beginAuto(true);
+        store.commits.clear();
+        assertEquals(Result.REFUSED, new VdCompensation(store).setAuto(sys, true));
+        assertTrue(store.refused);
+        assertEquals(Boolean.FALSE, store.target);
+        assertNull(store.auto);
+        // 预写待办一次，拒绝一次；拒绝的三项不分开写
+        assertEquals(java.util.Arrays.asList("pending", "refuse"), store.commits);
+    }
+
+    /** 待办写不进去：不动系统。 */
+    @Test
+    public void failedPendingWriteDoesNotTouchTheSystem() throws Exception {
+        store.failWrites = true;
+        assertFalse(new VdCompensation(store).beginAuto(true));
+        assertEquals(Result.FAILED, new VdCompensation(store).setAuto(sys, true));
+        assertFalse(sys.grant);
+        assertFalse(sys.idle);
+        assertEquals(Result.FAILED, new VdCompensation(store).noExpiryOn(sys));
+        assertEquals("604800000", sys.timeout);
     }
 }
