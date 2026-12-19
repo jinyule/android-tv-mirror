@@ -13,6 +13,10 @@ public class VdBuiltinUnpairTest {
     private final List<String> order = new ArrayList<>();
 
     private VdBuiltinEngine.UnpairSteps steps(boolean revokeThrows) {
+        return steps(revokeThrows, false);
+    }
+
+    private VdBuiltinEngine.UnpairSteps steps(boolean revokeThrows, boolean forgetThrows) {
         return new VdBuiltinEngine.UnpairSteps() {
             @Override public void seal() { order.add("seal"); }
 
@@ -24,19 +28,35 @@ public class VdBuiltinUnpairTest {
             }
 
             @Override public void stop() { order.add("stop"); }
-            @Override public void forget() { order.add("forget"); }
+            @Override
+            public void forget() {
+                order.add("forget");
+                if (forgetThrows) throw new IllegalStateException("写盘出错");
+            }
+
+            @Override public void release() { order.add("release"); }
         };
     }
 
     @Test
     public void sealsFirstAndForgetsLast() {
         VdBuiltinEngine.unpairSteps(steps(false));
-        assertEquals(List.of("seal", "revoke", "stop", "forget"), order);
+        assertEquals(List.of("seal", "revoke", "stop", "forget", "release"), order);
     }
 
     @Test
     public void revokeFailureStillStopsAndForgets() {
         assertTrue(VdBuiltinEngine.unpairSteps(steps(true)));
-        assertEquals(List.of("seal", "revoke", "stop", "forget"), order);
+        assertEquals(List.of("seal", "revoke", "stop", "forget", "release"), order);
+    }
+
+    @Test
+    public void unpairingHoldIsReleasedEvenWhenForgetThrows() {
+        try {
+            VdBuiltinEngine.unpairSteps(steps(false, true));
+        } catch (IllegalStateException expected) {
+        }
+        // 复检 F9：「解除中」一定会结束
+        assertEquals(List.of("seal", "revoke", "stop", "forget", "release"), order);
     }
 }

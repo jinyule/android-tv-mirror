@@ -17,6 +17,7 @@ import android.provider.Settings;
 
 import com.local.mirror.sender.VdBuiltinBridge;
 import com.local.mirror.sender.adb.AdbLog;
+import com.local.mirror.sender.adb.AdbPairingCoordinator;
 import com.local.mirror.sender.adb.AndroidAdb;
 import com.local.mirror.sender.vd.IVdService;
 import com.local.mirror.sender.vd.ShellOps;
@@ -60,6 +61,12 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Handler work;
+    /** 复检 F9：停止 / 解除配对的代次边界。 */
+    private final PrepareGate prepGate = new PrepareGate();
+    /** 当前 work 任务排队时领的代次（只在 work 线程读写）。 */
+    private long taskTicket;
+    /** 当前 work 任务就是解除配对本身（只在 work 线程读写）。 */
+    private boolean taskForUnpair;
     /** 不能排队等 work 的动作（停止）。 */
     private final Handler control;
     private final VdHelperConnector connector;
@@ -102,7 +109,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         connector.setEvents(this);
         // 集成检视 A7：读开关（可能等磁盘）和查排程（跨进程）不在构造它的主线程上做；排在 work 最前面，
         // 之后的 prepare 都在它后面，「用户停了」先恢复再谈启动
-        work.post(() -> {
+        postWork(() -> {
             if (prefs.userStopped()) connector.restoreUserStopped();
             VdRenewJob.schedule(app);
             publish();
@@ -271,7 +278,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                     && before.pairSession != VdBuiltinSnapshot.PairSession.PAIRED;
         }
         // 集成检视 A7：清记录要同步写盘，不在回报方（可能是主线程）上做
-        if (paired) work.post(this::onPaired);
+        if (paired) postWork(this::onPaired);
         publish();
     }
 
@@ -298,7 +305,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         HelperRound.Phase ph = r.phase();
         if (renewAfterRound && !r.preparing()) {
             renewAfterRound = false;
-            work.post(this::maybeRenew);
+            postWork(this::maybeRenew);
         }
         if (ph == HelperRound.Phase.FAILED) {
             FailCause c = r.cause();
@@ -313,7 +320,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             }
             if (first) {
                 EngBHooks.setHelperWriter(connector::service, true);
-                work.post(this::afterReady);
+                postWork(this::afterReady);
             }
         } else {
             boolean was;
@@ -391,7 +398,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     @Override
     public void prepare(Trigger why) {
-        work.post(() -> prepareNow(why, false));
+        postWork(() -> prepareNow(why, false));
     }
 
     /** 在 work 线程。返回是否真的开始了（或已在准备 / 已就绪）。 */
@@ -400,6 +407,12 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         String no = startBlocked(AndroidAdb.supported(), p, romBlocked());
         if (no != null) {
             AdbLog.i(TAG, "prepare(" + why + ")：" + no + "，不启动");
+            publish();
+            return false;
+        }
+        String early = prepGate.stale(taskTicket, taskForUnpair);
+        if (early != null) {
+            AdbLog.i(TAG, "prepare(" + why + ")：" + early + "，不启动");
             publish();
             return false;
         }
@@ -423,8 +436,16 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             }
         }
         if (why == Trigger.FOREGROUND) noteAppOpened();
-        connector.request(clearFailed, user);
-        if (user) prefs.setUserStopped(false);
+        // 复检 F9：排队之后停过助手或开始解除配对就作废；复核和 request 在同一把锁里，和停止互斥
+        String stale = prepGate.startIfCurrent(taskTicket, taskForUnpair, () -> {
+            connector.request(clearFailed, user);
+            if (user) prefs.setUserStopped(false);
+        });
+        if (stale != null) {
+            AdbLog.i(TAG, "prepare(" + why + ")：" + stale + "，不启动");
+            publish();
+            return false;
+        }
         // 集成检视 a2：正在起助手时那次连接就算续期，等这一轮有结论再判断（onChanged 里补做）
         if (why == Trigger.FOREGROUND) maybeRenew();
         return true;
@@ -473,7 +494,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     @Override
     public VdBuiltin.Window prepareWithin(long untilElapsedRealtime) {
         AdbdGate.Ticket t = connector.openWindow("填码广播", untilElapsedRealtime);
-        work.post(() -> {
+        postWork(() -> {
             if (!t.valid(SystemClock.elapsedRealtime()) && !foreground()) {
                 AdbLog.i(TAG, "prepareWithin：轮到时窗口已过（" + t + "），等回到镜投");
                 return;
@@ -511,8 +532,11 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     @Override
     public void stopHelper(Done done) {
         control.post(() -> {
-            prefs.setUserStopped(true);
-            connector.stop();
+            // 复检 F9：代次加一，排着的准备轮到时作废；和准备的「复核 → request」互斥
+            prepGate.stop(() -> {
+                prefs.setUserStopped(true);
+                connector.stop();
+            });
             publish();
             reply(done, Result.OK);
         });
@@ -522,7 +546,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     @Override
     public void setAutoPrepare(boolean on, Done done) {
-        work.post(() -> {
+        postWork(() -> {
             // 复检 F11：开关的目标值和待办一次落盘，在取助手之前；助手不在或只做成一部分时留着，下次就绪补做
             comp.beginAuto(on);
             IVdService s = ensureHelper(PREPARE_WAIT_MS);
@@ -538,7 +562,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     @Override
     public void setNoExpiry(boolean on, Done done) {
-        work.post(() -> {
+        postWork(() -> {
             IVdService s = ensureHelper(PREPARE_WAIT_MS);
             if (s == null) {
                 publish();
@@ -569,7 +593,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     @Override
     public void refreshNoExpiry() {
-        work.post(() -> {
+        postWork(() -> {
             IVdService s = connector.service();
             if (s != null) readNoExpiry(s);
             publish();
@@ -718,7 +742,22 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     @Override
     public void unpair(Done done) {
+        // 复检 F9：调用时就进入「解除中」并让代次加一：之前排着的、解除期间新来的准备都不起，直到解除做完
+        long mine = prepGate.beginUnpair();
         work.post(() -> {
+            taskTicket = mine;
+            taskForUnpair = true;
+            try {
+                unpairNow(done);
+            } finally {
+                taskForUnpair = false;
+                prepGate.endUnpair();
+            }
+        });
+    }
+
+    private void unpairNow(Done done) {
+        {
             // 复检 F11：先把镜投写的授权超时 0 转成「恢复原值」待办，再取助手；拿不到助手时原值和待办留着，下次就绪恢复
             comp.beginUnpair();
             boolean partial = unpairSteps(realUnpairSteps(app, () -> {
@@ -746,12 +785,16 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             AdbLog.i(TAG, "解除配对：" + (partial ? "部分项目没收回" : "全部收回"));
             publish();
             reply(done, partial ? Result.PARTIAL : Result.OK);
-        });
+        }
     }
 
     /** 解除配对的几步（集成检视 A6：顺序是 先封住配对结果 → 经助手收回 → 停助手 → 清钥匙、标记和记录）。 */
     interface UnpairSteps {
         void seal();
+
+        /** 结束 ENG-B 的「解除中」（seal 时拿到的句柄，最后在 finally 里放掉；ENG-B 在 forget 时也会自己结束）。 */
+        default void release() {
+        }
 
         /** 返回是否有没收回的项目。 */
         boolean revoke();
@@ -769,10 +812,18 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     static UnpairSteps realUnpairSteps(Context app, java.util.function.BooleanSupplier revoke, Runnable stop,
             Runnable clearRecords) {
         return new UnpairSteps() {
+            private AdbPairingCoordinator.Unpairing hold;
+
             @Override
             public void seal() {
-                // ENG-B：同步封住配对会话和在途的配对结果（代次加一），之后晚到的成功结果不会把已配对标记写回来
-                EngBHooks.onUnpaired(app);
+                // ENG-B：同步封住配对会话和在途的配对结果（代次加一），之后晚到的成功结果不会把已配对标记写回来；
+                // 返回的「解除中」句柄挡住解除期间新开的配对会话和填码（复检 F9）
+                hold = EngBHooks.onUnpaired(app);
+            }
+
+            @Override
+            public void release() {
+                if (hold != null) hold.close();
             }
 
             @Override
@@ -796,15 +847,20 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     /** 按 A6 的顺序做；返回是否有没收回的项目。 */
     static boolean unpairSteps(UnpairSteps s) {
         s.seal();
-        boolean partial;
         try {
-            partial = s.revoke();
-        } catch (RuntimeException e) {
-            partial = true;
+            boolean partial;
+            try {
+                partial = s.revoke();
+            } catch (RuntimeException e) {
+                partial = true;
+            }
+            s.stop();
+            s.forget();
+            return partial;
+        } finally {
+            // ENG-B 建议：显式结束「解除中」，stop / forget 抛出来也不会一直挂着
+            s.release();
         }
-        s.stop();
-        s.forget();
-        return partial;
     }
 
     // ---- 配对会话（ENG-B）----
@@ -917,13 +973,23 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     }
 
     /** 在 work 线程上跑并等它跑完（最多 timeoutMs）。调用方不能就在 work 线程上。 */
+    /** 排进 work 线程，带上排队时的代次（复检 F9：执行时起助手之前按它复核）。 */
+    private void postWork(Runnable r) {
+        long t = prepGate.ticket();
+        work.post(() -> {
+            taskTicket = t;
+            taskForUnpair = false;
+            r.run();
+        });
+    }
+
     private void runOnWork(Runnable r, long timeoutMs) {
         if (Looper.myLooper() == work.getLooper()) {
             r.run();
             return;
         }
         java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
-        work.post(() -> {
+        postWork(() -> {
             try {
                 r.run();
             } finally {
