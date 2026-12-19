@@ -316,6 +316,25 @@ final class TvTokens {
         static final int NAME_MAX_STEP_TV = 300;
     }
 
+    /** 等待页闲置变暗（用户 12-19 拍板：等待页不进系统屏保，改成自己变暗；逻辑见 {@link WaitingAwake}）。 */
+    static final class Dim {
+        private Dim() {}
+
+        /** 暗场淡入时长。 */
+        static final long FADE_IN_MS = 1000;
+        /** 叫醒时暗场淡出时长（要快，按键后马上能看清）。 */
+        static final long FADE_OUT_MS = 150;
+        /** 暗场上时钟和电视名的亮度（相对正常 TEXT1 的不透明度）。 */
+        static final float TEXT_ALPHA = 0.3f;
+        /** 多久换一次位置、范围（±px，相对原位）、平移动画时长。 */
+        static final long DRIFT_MS = 60_000L;
+        static final int DRIFT_PX = 40;
+        static final long DRIFT_ANIM_MS = 2000;
+        /** 时钟和电视名之间的距离；电视名最大宽度。 */
+        static final int NAME_GAP = 12;
+        static final int NAME_MAX_W = 1200;
+    }
+
     /** §2.6 电视动效（毫秒）。 */
     static final class Motion {
         private Motion() {}
