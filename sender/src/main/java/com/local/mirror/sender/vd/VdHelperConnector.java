@@ -250,6 +250,8 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     private Handoff pendingResume;
     /** pendingResume 记下时的代次（复检 F7：认领和结算只认同一代）。 */
     private int pendingResumeGen = -1;
+    /** 这一代签发的启动口令（复检 M2：启动口令来的交接只收这一枚）。 */
+    private String launchNonce;
     /** 这个进程里 adbd 是不是 root 已经核过（只核一次）。 */
     private boolean rootChecked;
     /** 窗口不够时推迟的启动：下次 {@link #request} 补做。 */
@@ -554,7 +556,22 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
      * </ul>
      */
     @Override
-    public boolean onHandoff(IVdService service, int pid, int uid, boolean resumed) {
+    public boolean onHandoff(IVdService service, int pid, int uid, boolean resumed, String nonce,
+            VdHelperHub.Commit commit) {
+        return handoff(service, pid, resumed, nonce, true, commit);
+    }
+
+    /** 单测用：不经 hub、不核对是哪一枚启动口令（口令照常算用掉）。 */
+    boolean onHandoff(IVdService service, int pid, int uid, boolean resumed) {
+        return handoff(service, pid, resumed, null, false, () -> "test-next");
+    }
+
+    /**
+     * 复检 M2：决定收下时先在本锁里 commit.consume()（用掉口令、换发 resume），拿到才改状态、回 true；启动口令要等于这一代
+     * 签发的那枚（launchNonce），旧一代用掉口令后迟到的交接不会被新一代收下。
+     */
+    private boolean handoff(IVdService service, int pid, boolean resumed, String nonce, boolean checkNonce,
+            VdHelperHub.Commit commit) {
         Peer p = peers.wrap(service);
         synchronized (this) {
             notifyAll();
@@ -575,6 +592,11 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                     AdbLog.i(TAG, "这一代已收到重新交接，启动口令来的交接（pid " + pid + "）不收");
                     return false;
                 }
+                if (checkNonce && (nonce == null || !nonce.equals(launchNonce))) {
+                    AdbLog.i(TAG, "启动口令不是这一代签发的那枚（pid " + pid + "），不收");
+                    return false;
+                }
+                if (!consumed(commit, pid)) return false;
                 launchHandoff = new Handoff(p, pid);
                 return true;
             }
@@ -588,6 +610,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                         AdbLog.i(TAG, "这一代已收到新助手的交接，重新交接（pid " + pid + "）不收");
                         return false;
                     }
+                    if (!consumed(commit, pid)) return false;
                     AdbLog.i(TAG, "准备中收到助手的重新交接（pid " + pid + "），交给正在跑的尝试认领");
                     pendingResume = new Handoff(p, pid);
                     pendingResumeGen = round.generation();
@@ -598,7 +621,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                     if (peer != null && pid == helperPid) {
                         // 同一个助手又来一次（它以为镜投重启了）：回成功让它拿到新 resume 口令，别的不动
                         AdbLog.i(TAG, "当前助手又来交接（pid " + pid + "），照旧");
-                        return true;
+                        return consumed(commit, pid);
                     }
                     AdbLog.i(TAG, "已有助手（" + ph + "）时又有别的助手来重新交接（pid " + pid + "），不收");
                     return false;
@@ -606,10 +629,18 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                     break;
             }
             if (round.confirming() || ph == HelperRound.Phase.READY) return false;
+            if (!consumed(commit, pid)) return false;
             AdbLog.i(TAG, "助手主动来交接（pid " + pid + "，镜投重启后重新交接？）");
             adoptLocked(new Handoff(p, pid), "助手主动交接（pid " + pid + "），确认中");
             return true;
         }
+    }
+
+    /** 持锁调用：用掉口令；口令已失效（被别的交接用掉、被 forget）就不收。 */
+    private boolean consumed(VdHelperHub.Commit commit, int pid) {
+        if (commit.consume() != null) return true;
+        AdbLog.i(TAG, "交接的口令已失效（pid " + pid + "），不收");
+        return false;
     }
 
     /** 持锁调用：认领一次交接（换代、记下助手、安排确认）。 */
@@ -744,7 +775,8 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                     if (!round.to(g, HelperRound.Phase.LAUNCHING)) return;
                     launchGen = g;
                     launchHandoff = null;
-                    line = VdHelperHandoff.stdinLine(env.issueNonce());
+                    launchNonce = env.issueNonce();
+                    line = VdHelperHandoff.stdinLine(launchNonce);
                 }
                 changed(tag + "：起助手");
                 link.launch(env.launchCommand(), line);

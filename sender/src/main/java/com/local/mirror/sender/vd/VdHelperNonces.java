@@ -111,6 +111,12 @@ public final class VdHelperNonces {
         if (next != null && same(next, s.resume)) store.save(new Slots(null, s.launch, s.launchAt));
     }
 
+    /** 复检 M2：连接器不收的启动口令作废（只在它仍是当前那枚时动，resume 不动）。 */
+    public synchronized void revokeLaunch(String nonce) {
+        Slots s = store.load();
+        if (nonce != null && same(nonce, s.launch)) store.save(new Slots(s.resume, null, 0));
+    }
+
     /** 口令对就用掉它（几枚一起作废）并返回换发的新 resume 口令，不对返回 null。 */
     public synchronized String accept(String nonce) {
         if (!matches(nonce)) return null;

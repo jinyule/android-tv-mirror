@@ -49,6 +49,8 @@ public class VdHelperHubTest {
     private int[] identity = {VdShellService.VERSION, SHELL, PID};
     private int probes;
     private Runnable duringProbe;
+    /** 交给连接器、它还没决定时要发生的事（复检 M2）。 */
+    private Runnable duringSink;
     private VdHelperHub hub;
 
     private VdHelperHub hub() {
@@ -59,10 +61,12 @@ public class VdHelperHubTest {
                 assertFalse(Thread.holdsLock(hub));
                 if (duringProbe != null) duringProbe.run();
                 return identity;
-            }, (service, pid, uid, resumed) -> {
+            }, (service, pid, uid, resumed, nonce, commit) -> {
                 handed.add(pid);
                 kinds.add(resumed);
-                return wanted;
+                if (duringSink != null) duringSink.run();
+                // 和连接器一样：收下时才用掉口令
+                return wanted && commit.consume() != null;
             }, APK);
         }
         return hub;
@@ -246,5 +250,31 @@ public class VdHelperHubTest {
             throw new AssertionError("不该放行");
         } catch (IllegalArgumentException expected) {
         }
+    }
+
+    // ---- 复检 M2：口令只在连接器收下时用掉 ----
+
+    /** 输掉的交接不轮换：先收下的旧助手手里的 resume 口令还能用（下次镜投重启它还能续上）。 */
+    @Test
+    public void refusedHandoffKeepsTheWinnersResumeNonce() {
+        String launch = hub().issueLaunchNonce();
+        String r1 = hub().offer(offer(launch, SHELL, PID, APK, true), SHELL, PID).getString(VdHelperHandoff.KEY_NEXT);
+        assertNotNull(r1);
+        // 新一轮签发启动口令；新助手来交接，连接器不收（这一代已经收了 resume）
+        String launch2 = hub().issueLaunchNonce();
+        wanted = false;
+        assertEquals("NOT_WANTED", reason(hub().offer(offer(launch2, SHELL, PID, APK, true), SHELL, PID)));
+        // 胜出的助手的 resume 口令没被覆盖
+        wanted = true;
+        assertTrue(hub().offer(offer(r1, SHELL, PID, APK, true), SHELL, PID).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
+    }
+
+    /** 口令在连接器决定之前没有被用掉：决定期间 forget 作废了口令，就不算收下。 */
+    @Test
+    public void nonceIsConsumedOnlyWhenTheConnectorAccepts() {
+        String n = hub().issueLaunchNonce();
+        duringSink = () -> hub().forget();
+        assertEquals("BAD_NONCE", reason(hub().offer(offer(n, SHELL, PID, APK, true), SHELL, PID)));
+        assertFalse(hub().mayResume());
     }
 }

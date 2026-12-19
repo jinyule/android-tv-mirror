@@ -55,8 +55,8 @@ public class VdHelperConnectorTest {
 
         @Override
         public String issueNonce() {
-            nonces.incrementAndGet();
-            return "nonce";
+            // 复检 M2：每次签发不同的口令（连接器只收这一代签发的那枚）
+            return "nonce" + nonces.incrementAndGet();
         }
         @Override public boolean mayResume() { return mayResume; }
         @Override public void forgetNonces() { forgets.incrementAndGet(); }
@@ -1263,5 +1263,74 @@ public class VdHelperConnectorTest {
         assertTrue(phaseIs(Phase.READY, 3_000));
         // 第二次不再确认
         assertEquals(1, env.challenges.get());
+    }
+
+    // ---- 复检 M2 ----
+
+    /** 旧一代的启动口令交接迟到（那一代已经停了），新一代正在等交接：不收。新一代自己的口令照收。 */
+    @Test
+    public void lateLaunchHandoffWithAnOldGenerationsNonceIsRefused() throws Exception {
+        AtomicInteger staleResult = new AtomicInteger(-1);
+        java.util.concurrent.atomic.AtomicReference<String> first = new java.util.concurrent.atomic.AtomicReference<>();
+        onLaunch = n -> {
+            if (n == 1) {
+                // 第一代：记下它的口令，然后这一轮被停掉
+                first.set("nonce" + env.nonces.get());
+                new Thread(() -> connector().stop()).start();
+                return;
+            }
+            queuePeer();
+            new Thread(() -> {
+                // 第一代的助手这才到：带的是旧口令
+                staleResult.set(connector().onHandoff(null, 961, 2000, false, first.get(), () -> "r") ? 1 : 0);
+                connector().onHandoff(null, 962, 2000, false, "nonce" + env.nonces.get(), () -> "r");
+            }).start();
+        };
+        connector().request(false, true);
+        assertTrue(waitFor(() -> connector().userStopped(), 2_000));
+        assertTrue(waitFor(() -> round.phase() == Phase.IDLE, 2_000));
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertEquals(0, staleResult.get());
+        assertEquals(962, connector().helperPid());
+    }
+
+    /** 口令在连接器决定收下时才用掉；用不掉（已失效）就不收，状态也不改。 */
+    @Test
+    public void handoffIsNotTakenWhenItsNonceCannotBeConsumed() throws Exception {
+        AtomicInteger result = new AtomicInteger(-1);
+        AtomicInteger consumed = new AtomicInteger();
+        onLaunch = n -> {
+            queuePeer();
+            new Thread(() -> {
+                String mine = "nonce" + env.nonces.get();
+                result.set(connector().onHandoff(null, 971, 2000, false, mine, () -> {
+                    consumed.incrementAndGet();
+                    return null;
+                }) ? 1 : 0);
+            }).start();
+        };
+        connector().request(false, true);
+        assertTrue(waitFor(() -> result.get() >= 0, 3_000));
+        assertEquals(0, result.get());
+        assertEquals(1, consumed.get());
+        // 这一代没收到交接：到时按没交接结算，不会把 971 当成助手
+        assertTrue(waitFor(() -> round.phase() != Phase.WAITING_HANDOFF && round.phase() != Phase.LAUNCHING, 3_000));
+        assertTrue(connector().helperPid() != 971);
+    }
+
+    /** 不收的交接不调 consume（不轮换口令，已在跑的助手的 resume 口令保留）。 */
+    @Test
+    public void refusedHandoffNeverConsumesTheNonce() throws Exception {
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        AtomicInteger consumed = new AtomicInteger();
+        // 已有助手就绪时别的助手来重新交接：不收，也不动口令
+        assertFalse(connector().onHandoff(null, 981, 2000, true, "r-old", () -> {
+            consumed.incrementAndGet();
+            return "r-new";
+        }));
+        assertEquals(0, consumed.get());
     }
 }
