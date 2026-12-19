@@ -260,6 +260,8 @@ public class AdbPairingRaceTest {
             }
         });
         fresh();
+        // 先在广播里配上（后台填码不自己起助手）
+        assertTrue(submitOff(AdbPairingDeadline.NONE).get(5, TimeUnit.SECONDS));
         AtomicReference<AdbPairingHelperBridge.Stage> st = new AtomicReference<>();
         Thread t = new Thread(() -> {
             try {
@@ -299,13 +301,16 @@ public class AdbPairingRaceTest {
         assertEquals(id, c.session().id);
         assertEquals(0, pairs.get());
 
-        // 解除做完：钥匙、标记清掉，推迟的开始接着做（Robolectric 里没有通知权限、没连 Wi‑Fi → 开始不成，结果是失败）
+        // 今晚复检 M3：清完钥匙（forget）还不算做完，引擎清完记录、在 finally 里 close 才结束
         AndroidAdb.forget(app);
+        assertTrue("forget 不结束解除中", c.unpairing());
+        idleAll();
+        assertEquals(AdbPairingSession.Phase.IDLE, c.session().phase);
+        // 解除做完：推迟的开始接着做（Robolectric 里没有通知权限、没连 Wi‑Fi → 开始不成，结果是失败）
+        h[0].close();
         assertFalse(c.unpairing());
         idleAll();
         assertEquals("推迟的开始做了", AdbPairingSession.Phase.FAILED, c.session().phase);
-        h[0].close();
-        assertFalse(c.unpairing());
 
         // 现在能正常配对
         runOff(c::end);
@@ -313,8 +318,10 @@ public class AdbPairingRaceTest {
         assertTrue(AndroidAdb.paired(app));
     }
 
-    /** F9：解除出错没走到 forget：调用方 close 结束「解除中」；都没有的话兜底时间到了自动结束。中途停止取消推迟的开始。 */
-    @Test public void unpairHoldEndsOnCloseOrGuard() throws Exception {
+    /**
+     * F9 / 今晚复检 M3：只有 close 结束「解除中」，没有到点自动放行（解除卡住时不能让新会话先开起来）。中途停止取消推迟的开始。
+     */
+    @Test public void unpairHoldEndsOnlyOnClose() throws Exception {
         AdbPairingCoordinator.Unpairing[] h = new AdbPairingCoordinator.Unpairing[1];
         runOff(() -> h[0] = c.onUnpaired());
         runOff(c::begin);
@@ -327,11 +334,10 @@ public class AdbPairingRaceTest {
 
         runOff(() -> h[0] = c.onUnpaired());
         assertTrue(c.unpairing());
-        ShadowLooper.idleMainLooper(AdbPairingCoordinator.UNPAIR_HOLD_MAX_MS - 1_000, TimeUnit.MILLISECONDS);
+        ShadowLooper.idleMainLooper(10, TimeUnit.MINUTES);
         idleAll();
-        assertTrue(c.unpairing());
-        ShadowLooper.idleMainLooper(2_000, TimeUnit.MILLISECONDS);
-        idleAll();
+        assertTrue("过了很久也不自己放行", c.unpairing());
+        h[0].close();
         assertFalse(c.unpairing());
     }
 
@@ -447,6 +453,319 @@ public class AdbPairingRaceTest {
         return t == null ? null : t.toString();
     }
 
+    // —— 今晚复检 REVIEW-tonight-engine：M1 配对部分、M3、M7、m1 ——
+
+    /**
+     * M1：协议成功返回时已经过了这次的截止时间（广播超时那边还没来得及撤）：不提交已配对标记、不进准备助手，按没配上结算。
+     * 修之前只核对会话和代次，越过截止的结果照样提交。
+     */
+    @Test public void successAfterDeadlineIsNotCommitted() throws Exception {
+        long now = SystemClock.elapsedRealtime();
+        AdbPairingDeadline d = new AdbPairingDeadline(now + 2_000);
+        AdbPairingCoordinator.portPairer = (id, port, code, t, dl) -> {
+            pairs.incrementAndGet();
+            // 握手做完时已经过了截止时间
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(3));
+        };
+        assertFalse(submitOff(d).get(5, TimeUnit.SECONDS));
+        assertEquals(1, pairs.get());
+        assertFalse("不提交已配对标记", AndroidAdb.paired(app));
+        assertEquals(AdbPairingSession.Phase.WAITING, c.session().phase);
+        assertEquals(AdbPairingFailure.PAIR_FAILED, c.session().failure);
+    }
+
+    /**
+     * M1：再找配对服务要先等上一次寻找让出 findLock（系统注销监听可能卡一会儿）；等锁花掉的时间算在这次的时长里，
+     * 不在拿到锁后再找一整段。修之前 synchronized 一直等到锁放开，再按锁前算的时长找。
+     */
+    @Test public void findLockWaitCountsAgainstTheDeadline() throws Exception {
+        CountDownLatch inFind = new CountDownLatch(1);
+        c.setPortSource((f, timeoutMs) -> {
+            if (timeoutMs > AdbPairingCoordinator.REFIND_MS) {
+                // 后台寻找：注销系统监听卡住 2.5 秒，中断也不理（一直拿着 findLock）
+                inFind.countDown();
+                long end = System.currentTimeMillis() + 2_500;
+                while (System.currentTimeMillis() < end) {
+                    try {
+                        Thread.sleep(50);
+                    } catch (InterruptedException ignored) {
+                        // 模拟系统调用不响应中断
+                    }
+                }
+            }
+            return Collections.emptyList();
+        });
+        // 端口连不上：配对报没找到弹框，随后后台接着找（卡在注销上）
+        AdbPairingCoordinator.portPairer = (id, port, code, t, d) -> {
+            throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, "连不上");
+        };
+        assertFalse(submitOff(AdbPairingDeadline.NONE).get(10, TimeUnit.SECONDS));
+        assertTrue(inFind.await(5, TimeUnit.SECONDS));
+        // 广播只剩 1 秒：连不上 → 再找，要先等那次寻找让出锁
+        long t = System.nanoTime();
+        long now = SystemClock.elapsedRealtime();
+        assertFalse(submitOff(new AdbPairingDeadline(now + 1_000)).get(10, TimeUnit.SECONDS));
+        long ms = (System.nanoTime() - t) / 1_000_000;
+        assertTrue("等锁加再找用了 " + ms + " ms", ms < 1_800);
+        assertEquals(AdbPairingFailure.NO_WINDOW, c.session().failure);
+    }
+
+    /**
+     * M1：拿到 findLock 后按截止时间剩下的找，等锁花掉的从这次的时长里扣掉（上面那条在假时钟下只看得出等锁有上限）。
+     */
+    @Test public void findLockWaitIsDeductedFromSearchTime() throws Exception {
+        CountDownLatch held = new CountDownLatch(1);
+        Thread other = new Thread(() -> {
+            try {
+                c.withFindLock(10_000, left -> {
+                    held.countDown();
+                    Thread.sleep(300);
+                    // 注销系统监听卡了 600 ms
+                    ShadowSystemClock.advanceBy(Duration.ofMillis(600));
+                    return Collections.emptyList();
+                });
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        other.start();
+        assertTrue(held.await(5, TimeUnit.SECONDS));
+        AtomicLong got = new AtomicLong(-1);
+        List<Integer> ports = c.withFindLock(1_000, left -> {
+            got.set(left);
+            return null;
+        });
+        other.join(5_000);
+        assertTrue("没找到当空列表", ports.isEmpty());
+        assertTrue("拿到锁后只剩 " + got.get() + " ms 可找", got.get() > 0 && got.get() <= 400);
+    }
+
+    /**
+     * M3：引擎 unpair 一开始（还没轮到 work 线程封住）就进入解除中：主线程上调、不等协调者的锁；这时来的开始推迟、填码不收。
+     */
+    @Test public void unpairHoldStartsBeforeSealWithoutCoordinatorLock() throws Exception {
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            synchronized (c) {
+                held.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        holder.start();
+        assertTrue(held.await(5, TimeUnit.SECONDS));
+        assertTrue(Looper.myLooper() == Looper.getMainLooper());
+        long t = System.nanoTime();
+        AdbPairingCoordinator.Unpairing h = c.beginUnpairing();
+        assertTrue("主线程开始解除不等协调者的锁", (System.nanoTime() - t) / 1_000_000 < 300);
+        release.countDown();
+        holder.join(5_000);
+        assertTrue(c.unpairing());
+        // 还没封住：这时来的开始和填码
+        runOff(c::begin);
+        assertNull(submitOff(AdbPairingDeadline.NONE));
+        assertEquals(AdbPairingSession.Phase.IDLE, c.session().phase);
+        assertEquals(0, pairs.get());
+        runOff(h::seal);
+        runOff(h::close);
+        assertFalse(c.unpairing());
+    }
+
+    /**
+     * M3：解除做完后推迟的开始已经排进配对线程，轮到之前用户点了停止（或又点了别的）：回放作废，不再出码 / 开会话。
+     * 修之前 close 时已经把字段清空，停止取消不了排着的回放。
+     */
+    @Test public void replayAfterReleaseYieldsToLaterStopOrBegin() throws Exception {
+        AdbPairingCoordinator.Unpairing[] h = new AdbPairingCoordinator.Unpairing[1];
+        runOff(() -> h[0] = c.onUnpaired());
+        runOff(c::begin);
+        int id = c.session().id;
+        // 卡住配对线程：close 排进去的回放还没轮到
+        CountDownLatch gate = blockTimer();
+        runOff(() -> h[0].close());
+        // 用户这时点了停止（经配对调用线程，当场做）
+        runOff(c::end);
+        gate.countDown();
+        idleAll();
+        assertEquals("回放作废", AdbPairingSession.Phase.IDLE, c.session().phase);
+        assertEquals(id, c.session().id);
+
+        // 另一种：回放排着时用户新点了配对码（当场开成，Robolectric 里结果是失败），回放不再覆盖它
+        runOff(() -> h[0] = c.onUnpaired());
+        runOff(c::begin);
+        gate = blockTimer();
+        runOff(() -> h[0].close());
+        runOff(c::begin);
+        int after = c.session().id;
+        AdbPairingSession.Phase phase = c.session().phase;
+        gate.countDown();
+        idleAll();
+        assertEquals("回放没再开一次", after, c.session().id);
+        assertEquals(phase, c.session().phase);
+    }
+
+    /** 让配对线程卡住，直到返回的闸门放开。 */
+    private CountDownLatch blockTimer() throws InterruptedException {
+        CountDownLatch gate = new CountDownLatch(1);
+        CountDownLatch in = new CountDownLatch(1);
+        c.timerForTest().post(() -> {
+            in.countDown();
+            try {
+                gate.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(in.await(5, TimeUnit.SECONDS));
+        return gate;
+    }
+
+    /**
+     * M3：页面里手填配上后，回报引擎、起助手在协调者锁里做（和停止、解除的封住按先后排好）；广播里配上后停了，
+     * 接收器再来起助手时不起、不再回报「已配对」。修之前都在锁外，停止之后还能把「已配对」重新发布出去。
+     */
+    @Test public void helperStartIsBoundToTheSuccess() throws Exception {
+        AtomicInteger starts = new AtomicInteger();
+        AtomicBoolean underLock = new AtomicBoolean();
+        AtomicReference<AdbPairingCoordinator> self = new AtomicReference<>();
+        AdbPairingCoordinator.setHelperBridge(new FakeBridge() {
+            @Override
+            public VdBuiltin.Window startAfterPairing(long safeWindowMs) {
+                starts.incrementAndGet();
+                underLock.set(Thread.holdsLock(self.get()));
+                return () -> { };
+            }
+        });
+        fresh();
+        self.set(c);
+        // 页面里手填（前台）：配上就在锁里起
+        Future<Boolean>[] job = new Future[1];
+        runOff(() -> job[0] = c.submit("123456", PORT, null, false, AdbPairingDeadline.NONE));
+        assertTrue(job[0].get(5, TimeUnit.SECONDS));
+        assertEquals(1, starts.get());
+        assertTrue("在协调者锁里起助手", underLock.get());
+
+        // 广播里配上（不自己起），接收器起助手之前用户停了：不起
+        runOff(c::end);
+        assertTrue(submitOff(AdbPairingDeadline.NONE).get(5, TimeUnit.SECONDS));
+        runOff(c::end);
+        AtomicReference<AdbPairingHelperBridge.Stage> st = new AtomicReference<>();
+        runOff(() -> {
+            try {
+                st.set(c.startHelperAfterPairing(300));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertEquals(1, starts.get());
+        assertEquals(AdbPairingHelperBridge.Stage.IDLE, st.get());
+    }
+
+    /**
+     * M7：助手阶段带上这一轮的开始时刻后按归属认失败：排在后面的旧 IDLE、旧 REVOKED（这一轮开始早于配对成功）都不算，
+     * 不会因为旧 IDLE 先到就把旧 REVOKED 当成这次的发 N9；新一轮在预检就失败、中间的准备中被合并掉时，这次的失败照样认。
+     * 修之前只按到达顺序猜（helperFresh）。
+     */
+    @Test public void helperFailureAttributedByRoundStart() throws Exception {
+        AtomicReference<AdbPairingHelperBridge.Listener> listener = new AtomicReference<>();
+        AdbPairingCoordinator.setHelperBridge(new FakeBridge() {
+            @Override
+            public void setListener(Listener l) {
+                listener.set(l);
+            }
+        });
+        fresh();
+        long oldRound = SystemClock.elapsedRealtime();
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(5));
+        assertTrue(submitOff(AdbPairingDeadline.NONE).get(5, TimeUnit.SECONDS));
+        assertEquals(AdbPairingSession.Phase.PREPARING, c.session().phase);
+        long pairedAt = SystemClock.elapsedRealtime();
+
+        // 配对成功前排着的两份旧快照：旧 IDLE 先到，旧 REVOKED 后到
+        listener.get().onHelperStage(AdbPairingHelperBridge.Stage.IDLE, oldRound);
+        listener.get().onHelperStage(AdbPairingHelperBridge.Stage.REVOKED, oldRound);
+        idleAll();
+        assertEquals(AdbPairingSession.Phase.PREPARING, c.session().phase);
+        assertNotEquals(CopyPairNotif.N_PAIR_PROBLEM_TITLE, shownTitle());
+
+        // 新一轮（配对成功之后开始）直接失败，中间的准备中被合并掉了：这次的失败要认
+        listener.get().onHelperStage(AdbPairingHelperBridge.Stage.REVOKED, pairedAt);
+        idleAll();
+        assertEquals(AdbPairingSession.Phase.PROBLEM, c.session().phase);
+        assertEquals(AdbPairingFailure.REVOKED, c.session().failure);
+    }
+
+    /** M7：填码广播里轮询助手阶段也按这一轮的开始时刻认：旧一轮的失败不当结果，这一轮的失败直接是结果。 */
+    @Test public void broadcastPollAttributesByRoundStart() throws Exception {
+        AtomicInteger polls = new AtomicInteger();
+        AtomicLong oldRound = new AtomicLong(SystemClock.elapsedRealtime());
+        AtomicLong newRound = new AtomicLong();
+        AdbPairingCoordinator.setHelperBridge(new FakeBridge() {
+            @Override
+            public Observed observe() {
+                // 前两次是旧一轮的失败，之后是新一轮的失败（中间没有准备中）
+                return polls.getAndIncrement() < 2 ? new Observed(Stage.REVOKED, oldRound.get())
+                        : new Observed(Stage.FAILED, newRound.get());
+            }
+        });
+        fresh();
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(5));
+        assertTrue(submitOff(AdbPairingDeadline.NONE).get(5, TimeUnit.SECONDS));
+        newRound.set(SystemClock.elapsedRealtime());
+        AtomicReference<AdbPairingHelperBridge.Stage> st = new AtomicReference<>();
+        runOff(() -> {
+            try {
+                st.set(c.startHelperAfterPairing(5_000));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertEquals(AdbPairingHelperBridge.Stage.FAILED, st.get());
+        assertTrue(polls.get() >= 3);
+        assertEquals(AdbPairingSession.Phase.PROBLEM, c.session().phase);
+        assertEquals(AdbPairingFailure.HELPER_FAILED, c.session().failure);
+    }
+
+    /**
+     * m1：清钥匙和连 adbd 的握手串行：正在握手（连接器整轮拿着握手锁）时 forget 等它做完才清，清掉之前钥匙和标记都在。
+     * 修之前 forget 不拿这把锁，能插在候选之间。
+     */
+    @Test public void forgetWaitsForHandshakeLock() throws Exception {
+        assertTrue(submitOff(AdbPairingDeadline.NONE).get(5, TimeUnit.SECONDS));
+        assertTrue(AndroidAdb.paired(app));
+        CountDownLatch locked = new CountDownLatch(1);
+        AtomicBoolean pairedWhileHeld = new AtomicBoolean();
+        AtomicLong releasedAt = new AtomicLong();
+        Thread connector = new Thread(() -> {
+            VdBuiltinLocks.HANDSHAKE.lock();
+            try {
+                locked.countDown();
+                Thread.sleep(500);
+                pairedWhileHeld.set(AndroidAdb.paired(app));
+                releasedAt.set(System.nanoTime());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                VdBuiltinLocks.HANDSHAKE.unlock();
+            }
+        });
+        connector.start();
+        assertTrue(locked.await(5, TimeUnit.SECONDS));
+        AtomicLong forgotAt = new AtomicLong();
+        runOff(() -> {
+            AndroidAdb.forget(app);
+            forgotAt.set(System.nanoTime());
+        });
+        connector.join(5_000);
+        assertTrue("握手期间钥匙和标记还在", pairedWhileHeld.get());
+        assertTrue("forget 等握手锁放开才清", forgotAt.get() >= releasedAt.get());
+        assertFalse(AndroidAdb.paired(app));
+    }
+
     // —— F13 ——
 
     /** F13：已配对标记没落盘：不算配好（会话不进准备助手），按实际落盘的结果结算。 */
@@ -479,10 +798,14 @@ public class AdbPairingRaceTest {
         return submitOff(d, PORT);
     }
 
-    @SuppressWarnings("unchecked")
     private Future<Boolean> submitOff(AdbPairingDeadline d, Integer port) throws InterruptedException {
+        return submitOff(d, port, "123456");
+    }
+
+    @SuppressWarnings("unchecked")
+    private Future<Boolean> submitOff(AdbPairingDeadline d, Integer port, String code) throws InterruptedException {
         Future<Boolean>[] job = new Future[1];
-        runOff(() -> job[0] = c.submit("123456", port, null, true, d));
+        runOff(() -> job[0] = c.submit(code, port, null, true, d));
         return job[0];
     }
 
