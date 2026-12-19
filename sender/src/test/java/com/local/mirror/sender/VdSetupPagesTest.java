@@ -415,6 +415,45 @@ public class VdSetupPagesTest {
         assertNull(engine.lastPort);
     }
 
+    /** test-hermetic：第 3 步跟着搜到的电视走——搜到支持 pairQr 的电视时是二维码版（V62），写着码会显示在哪台上。 */
+    @Test public void step3IsQrVersionWhenQrTvFound() {
+        FakeLan.get().answer(new DeviceDiscovery.Found("示例电视", "10.0.0.98", 27183,
+                "3f2a9c1e-7b4d-4e8a-9f00-1234567890ab", 1));
+        MainActivity a = real(paired().helper(Helper.READY).build(), GOOD, true);
+        assertTrue("回前台搜过一轮", FakeLan.get().searches() >= 1);
+        pages(a).openBuiltinSetup(true);
+        ShadowLooper.idleMainLooper();
+        assertEquals(VdSetupFlow.Flow.REPAIR, pages(a).builtin.flow);
+        String shown = texts(a);
+        assertTrue("二维码版", shown.contains(CopyVdSetup.VD_HQ_BTN));
+        assertTrue("码显示在搜到的那台上", shown.contains(Copy.f(CopyVdSetup.VD_HQ_TV, "示例电视")));
+        assertFalse("不是配对码版", shown.contains(CopyVdSetup.VD_HS3_BTN));
+        assertFalse(shown.contains(CopyVdSetup.VD_HP_QR_NONE));
+    }
+
+    /** test-hermetic：搜不到电视时，第 3 步是配对码版，下面一行「没找到能显示二维码的电视」。 */
+    @Test public void step3IsCodeVersionWithQrNoneWhenNothingFound() {
+        checkCodeVersionWithQrNone();
+    }
+
+    /** test-hermetic：只搜到不支持 pairQr 的老电视时，同样是配对码版加「没找到能显示二维码的电视」。 */
+    @Test public void step3IsCodeVersionWithQrNoneWhenOnlyOldTvFound() {
+        FakeLan.get().answer(new DeviceDiscovery.Found("老电视", "10.0.0.97", 27183, null, 0));
+        checkCodeVersionWithQrNone();
+    }
+
+    private void checkCodeVersionWithQrNone() {
+        MainActivity a = real(paired().helper(Helper.READY).build(), GOOD, true);
+        assertTrue("搜过，只是没有能显示二维码的", FakeLan.get().searches() >= 1);
+        pages(a).openBuiltinSetup(true);
+        ShadowLooper.idleMainLooper();
+        assertEquals(VdSetupFlow.Flow.REPAIR, pages(a).builtin.flow);
+        String shown = texts(a);
+        assertTrue("配对码版", shown.contains(CopyVdSetup.VD_HS3_BTN));
+        assertTrue(shown.contains(CopyVdSetup.VD_HP_QR_NONE));
+        assertFalse(shown.contains(CopyVdSetup.VD_HQ_BTN));
+    }
+
     @Test public void helperSettingsEntryOpensRepair() {
         MainActivity a = real(new VdBuiltinUi.Builder().paired(true).helper(Helper.READY).build(), GOOD, true);
         pages(a).openBuiltinSetup(true);
