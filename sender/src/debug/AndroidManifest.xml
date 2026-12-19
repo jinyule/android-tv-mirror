@@ -17,5 +17,13 @@
             </intent-filter>
         </activity>
 
+        <!-- shell 助手交接 Binder 的入口：shell 有 INTERACT_ACROSS_USERS_FULL，普通 App 没有；
+             进来后还要核对调用方 uid、pid、APK 和一次性口令，见 VdHelperHub.offer -->
+        <provider
+            android:name=".vd.VdHelperProvider"
+            android:authorities="${applicationId}.vdhelper"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 </manifest>
