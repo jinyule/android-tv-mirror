@@ -3,6 +3,9 @@ plugins {
 }
 
 android {
+    // 纯 Java 模块：关掉 AGP 9 内置 Kotlin，否则会自动把 kotlin-stdlib 和 org.jetbrains:annotations 打进 APK
+    enableKotlin = false
+
     namespace = 'com.local.mirror.sender'
     compileSdk = 36
 

@@ -12,8 +12,6 @@
 | 2 | Shizuku-API | MIT | `sender/src/main/aidl/moe/shizuku/server/`、`sender/src/main/java/moe/shizuku/api/`、`vd/` 下 2 个文件 | 是（手机端） | 照搬 4 个 AIDL 和 1 个类，另有 2 个文件按协议重新编写 |
 | 3 | Noto Sans CJK SC | SIL OFL 1.1 | `receiver/src/main/res/drawable-*/banner.png` | 是（电视端，只有栅格图，没有字体文件） | 字形轮廓转成图形后栅格化 |
 | 4 | Gradle Wrapper | Apache-2.0 | `gradlew`、`gradlew.bat`、`gradle/wrapper/gradle-wrapper.jar` | 否（只用于构建） | 原样 |
-| 5 | Kotlin 标准库（kotlin-stdlib 2.2.10） | Apache-2.0 | 不在仓库里，构建时由 Gradle 下载 | 是（手机端和电视端） | 原样，由构建工具自动加入 |
-| 6 | JetBrains Java Annotations（org.jetbrains:annotations 13.0） | Apache-2.0 | 不在仓库里，构建时由 Gradle 下载 | 是（手机端和电视端） | 原样，随第 5 项一起加入 |
 
 许可证全文：
 
@@ -77,29 +75,11 @@
 - 位置：`gradlew`、`gradlew.bat`、`gradle/wrapper/gradle-wrapper.jar`、`gradle/wrapper/gradle-wrapper.properties`
 - 方式：原样，没有修改。只用于构建，不打进 APK。
 
-## 5. Kotlin 标准库
-
-- 来源：https://github.com/JetBrains/kotlin （Maven 坐标 `org.jetbrains.kotlin:kotlin-stdlib:2.2.10`）
-- 版权声明：上游源码文件头写的是 `Copyright 2010-<年份> JetBrains s.r.o. and Kotlin Programming Language contributors.`（年份因文件而异）
-- 许可证：Apache License 2.0，全文见 [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt)。这个库的 jar 里没有 `NOTICE` 文件。上游仓库的 `license/NOTICE.txt`（https://github.com/JetBrains/kotlin/blob/v2.2.10/license/NOTICE.txt ）写明是给 Kotlin 编译器发行包用的，为稳妥起见在这里转载它的内容：
-  ```
-  Kotlin Compiler
-  Copyright 2010-2024 JetBrains s.r.o and respective authors and developers
-  ```
-- 方式：原样打进 APK。本仓库的代码都是 Java，没有用到 Kotlin；`build.gradle` 里也没有声明它，是 Android Gradle Plugin 9 内置的 Kotlin 支持自动加进运行时依赖的。
-
-## 6. JetBrains Java Annotations
-
-- 来源：https://github.com/JetBrains/java-annotations （Maven 坐标 `org.jetbrains:annotations:13.0`）
-- 版权声明：上游源码文件头写的是 `Copyright 2000-2012 JetBrains s.r.o.`
-- 许可证：Apache License 2.0，全文见 [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt)。
-- 方式：原样打进 APK，作为第 5 项的传递依赖。
-
 ---
 
 ## 依赖库
 
-- **打进 APK 的运行时依赖**：手机端（`sender`）和电视端（`receiver`）在 `build.gradle` 里只声明了本仓库的 `:common` 模块，没有 AndroidX。构建工具另外自动加入了第 5、6 项，它们会打进 APK。debug 版 APK 里还有一些 `android.*` 类，那是构建工具按 Android SDK 生成的接口桩，不是第三方代码。
+- **打进 APK 的运行时依赖**：手机端（`sender`）和电视端（`receiver`）都只依赖本仓库的 `:common` 模块，没有任何第三方运行时库（没有 AndroidX，也没有 Kotlin 标准库）。Android Gradle Plugin 9 默认开启内置 Kotlin，会自动给模块加上 `kotlin-stdlib` 和 `org.jetbrains:annotations`；本仓库全是 Java，所以两个模块的 `build.gradle` 都设了 `enableKotlin = false` 把它关掉。debug 版 APK 里还有一些 `android.*` 类，那是构建工具按 Android SDK 生成的接口桩，不是第三方代码。
 - **只在测试时使用、不分发**：JUnit 4.13.2（Eclipse Public License 1.0）、Robolectric 4.17（MIT，只用于手机端单元测试）以及它们的传递依赖。
 - **只在构建时使用、不分发**：Android Gradle Plugin 9.5.0（Apache-2.0）、Gradle 9.8.2（Apache-2.0）、Android SDK（只编译时引用 `android.jar`，不打进 APK）。
 - `tools/testsender`、`tools/testreceiver` 是开发机上用的测试工具，同样只依赖 `:common`。`tools/testsender/gen-streams.sh` 会调用本机装好的 ffmpeg 生成测试码流，仓库里不包含 ffmpeg，也不包含它生成的码流。

@@ -113,4 +113,3 @@ docs/DESIGN.md          设计文档（唯一权威）
 - 电视横幅里「镜投」两字的字形来自 Noto Sans CJK SC Bold 2.004（SIL Open Font License 1.1），没有打包字体文件，说明见 [receiver/NOTICE.md](receiver/NOTICE.md)。
 - 手机端照搬了 Shizuku-API 的几个 AIDL 接口文件（MIT），版权声明见 [sender/third_party/Shizuku-API-LICENSE.txt](sender/third_party/Shizuku-API-LICENSE.txt)。
 - 手机端虚拟屏模式里有 7 个文件参照 scrcpy（Apache-2.0）的写法重新编写，有修改，每个文件开头都注明了出处。
-- 构建工具会把 Kotlin 标准库和 JetBrains Annotations（都是 Apache-2.0）打进两个 APK。
