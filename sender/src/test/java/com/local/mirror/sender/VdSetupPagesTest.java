@@ -4,11 +4,17 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Dialog;
+import android.content.ComponentName;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
+import android.net.ConnectivityManager;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
@@ -35,6 +41,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowDialog;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.util.ReflectionHelpers;
 
 /**
  * Android 12+ 内置路径的页面（Robolectric，真 MainActivity）：
@@ -51,6 +58,10 @@ public class VdSetupPagesTest {
 
     @Before public void setUp() {
         VdBuiltinUi.override = true;
+        // 按测试提供的发现结果走，避免回前台时真的向局域网广播。
+        shadowOf(RuntimeEnvironment.getApplication().getSystemService(ConnectivityManager.class))
+                .setActiveNetworkInfo(null);
+        ReflectionHelpers.setStaticField(MainActivity.class, "lastFound", List.of());
     }
 
     @After public void tearDown() {
@@ -59,6 +70,7 @@ public class VdSetupPagesTest {
             controller.pause().stop().destroy();
         }
         VdBuiltinUi.override = null;
+        ReflectionHelpers.setStaticField(MainActivity.class, "lastFound", List.of());
     }
 
     private MainActivity launch(Intent intent) {
@@ -363,6 +375,58 @@ public class VdSetupPagesTest {
         ShadowLooper.idleMainLooper();
         assertEquals("APPS", page(a));
         assertEquals(TV, field(pages(a), "next"));
+    }
+
+    @Test public void helperSettingsOpensAboveDonePage() {
+        MainActivity a = launch(fixture("V10", null));
+        View setup = (View) field(a, "vdOverlay");
+        assertNotNull(find(setup, Copy.VD_OK_TITLE));
+
+        click(a, CopyVdHelper.VD_HM_ENTRY);
+
+        View helper = (View) field(a, "vdTop");
+        assertNotNull(helper);
+        assertTrue(a.root().indexOfChild(setup) < a.root().indexOfChild(helper));
+        assertTrue(a.root().indexOfChild(helper) < a.root().indexOfChild((View) field(a, "snackSlot")));
+        assertTrue(a.vdHelper().back());
+        assertNull(field(a, "vdTop"));
+        assertSame(setup, field(a, "vdOverlay"));
+    }
+
+    @Test public void wirelessDebuggingClearsSettingsTaskOnEveryFallback() {
+        MainActivity a = real(new VdBuiltinUi.Builder().build(), GOOD, true);
+        shadowOf(RuntimeEnvironment.getApplication()).checkActivities(true);
+        var pm = shadowOf(a.getPackageManager());
+        ComponentName home = new ComponentName("com.android.settings", "com.android.settings.Settings");
+        ComponentName development = new ComponentName("com.android.settings", "com.android.settings.DevelopmentSettings");
+        ComponentName wireless = new ComponentName("com.android.settings", "com.android.settings.Settings$WirelessDebuggingActivity");
+
+        pm.addActivityIfNotPresent(home);
+        IntentFilter settingsFilter = new IntentFilter(Settings.ACTION_SETTINGS);
+        settingsFilter.addCategory(Intent.CATEGORY_DEFAULT);
+        pm.addIntentFilterForActivity(home, settingsFilter);
+        pages(a).wirelessDebugging();
+        assertSettingsLaunch(shadowOf(a).getNextStartedActivity(), Settings.ACTION_SETTINGS, null);
+
+        pm.addActivityIfNotPresent(development);
+        IntentFilter developmentFilter = new IntentFilter(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+        developmentFilter.addCategory(Intent.CATEGORY_DEFAULT);
+        pm.addIntentFilterForActivity(development, developmentFilter);
+        pages(a).wirelessDebugging();
+        Intent developerIntent = shadowOf(a).getNextStartedActivity();
+        assertSettingsLaunch(developerIntent, Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, null);
+        assertEquals("toggle_adb_wireless", developerIntent.getStringExtra(":settings:fragment_args_key"));
+
+        pm.addActivityIfNotPresent(wireless);
+        pages(a).wirelessDebugging();
+        assertSettingsLaunch(shadowOf(a).getNextStartedActivity(), null, wireless);
+    }
+
+    private static void assertSettingsLaunch(Intent intent, String action, ComponentName component) {
+        assertNotNull(intent);
+        assertEquals(action, intent.getAction());
+        assertEquals(component, intent.getComponent());
+        assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK, intent.getFlags());
     }
 
     @Test public void retryAndRepairFromFailedStep() {
@@ -791,6 +855,57 @@ public class VdSetupPagesTest {
         ShadowLooper.idleMainLooper();
         click(a, CopyVdSetup.VD_HP_HELP_TITLE);
         assertTrue(texts(a).contains(plain(CopyVdSetup.VD_HP_HELP_QR_NONE)));
+    }
+
+    private static final DeviceDiscovery.Found QR_FOUND = new DeviceDiscovery.Found(TV.name, TV.host, TV.port, null, 1);
+
+    @Test public void discoverySwitchesUntouchedPairStepToQr() {
+        MainActivity a = real(new VdBuiltinUi.Builder().build(), GOOD, true);
+        pages(a).openBuiltinSetup(false);
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HS3_BTN));
+
+        a.finishDiscovery(List.of(new DeviceDiscovery.Found(TV.name, TV.host, TV.port, null)));
+        assertFalse(texts(a).contains(CopyVdSetup.VD_HQ_BTN));
+        a.finishDiscovery(List.of(QR_FOUND));
+
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HQ_BTN));
+        assertFalse(texts(a).contains(CopyVdSetup.VD_HS3_BTN));
+        assertEquals(0, engine.starts + engine.qrStarts);
+    }
+
+    @Test public void discoveryKeepsCodeStepAfterStartWhileSessionIsPending() {
+        MainActivity a = real(new VdBuiltinUi.Builder().build(), GOOD, true);
+        pages(a).openBuiltinSetup(false);
+        click(a, CopyVdSetup.VD_HS3_BTN);
+        assertEquals(1, engine.starts);
+        assertEquals(Pair.NONE, engine.state().pair);
+        View setup = (View) field(a, "vdOverlay");
+
+        a.finishDiscovery(List.of(QR_FOUND));
+
+        assertSame(setup, field(a, "vdOverlay"));
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HS3_BTN));
+        assertFalse(texts(a).contains(CopyVdSetup.VD_HQ_BTN));
+    }
+
+    @Test public void discoveryKeepsCodeStepWhileTypingManually() {
+        MainActivity a = real(new VdBuiltinUi.Builder().build(), GOOD, true);
+        pages(a).openBuiltinSetup(false);
+        click(a, CopyVdSetup.VD_HP_HELP_TITLE);
+        click(a, CopyVdSetup.VD_HP_MANUAL_LINK);
+        Dialog dialog = ShadowDialog.getLatestDialog();
+        android.widget.EditText code = findEdit(dialog.getWindow().getDecorView());
+        code.setText("12");
+        View setup = (View) field(a, "vdOverlay");
+
+        a.finishDiscovery(List.of(QR_FOUND));
+
+        assertSame(setup, field(a, "vdOverlay"));
+        assertTrue(dialog.isShowing());
+        assertEquals("12", code.getText().toString());
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HS3_BTN));
+        assertFalse(texts(a).contains(CopyVdSetup.VD_HQ_BTN));
+        dialog.dismiss();
     }
 
     /** V64：「回去扫码」不换新码（只进小窗）；「改用配对码」交给引擎（撤码、开配对码会话）。 */

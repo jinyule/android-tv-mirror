@@ -117,8 +117,10 @@ final class VdSetupPages {
     private boolean startAfterPermission;
     /** 弹授权框前点的是「在电视上显示二维码」：授权后开的是二维码会话（null = 配对码会话）。 */
     private VdBuiltinUi.QrTv startQrAfterPermission;
-    /** 这次打开设置页后点过「用配对码」（V62 →V41 qr_back）；页面关掉重进才重新判断（§2.1）。 */
+    /** 用户选了配对码版，可以手动换回二维码版（§2.1）。 */
     boolean codeChosen;
+    /** 这次打开设置页后点过开始配对、填过配对码或已开二维码会话。 */
+    boolean pairingInteracted;
     /** V68 里选的电视（键）；null = 按默认顺序。 */
     String qrPickKey;
     /** V41 qr_none 点了「找电视」，正在找（≤ 1.5 秒）。 */
@@ -147,6 +149,7 @@ final class VdSetupPages {
         startAfterPermission = false;
         startQrAfterPermission = null;
         codeChosen = false;
+        pairingInteracted = false;
         qrPickKey = null;
         qrFinding = false;
         qrAwaitShown = false;
@@ -191,6 +194,14 @@ final class VdSetupPages {
     /** 第 3 步用哪一版（§2.1）。 */
     VdSetupFlow.PairVariant variant(Model m, VdBuiltinUi.State s) {
         return VdSetupFlow.pairVariant(s.pair, codeChosen, !m.qrTvs.isEmpty());
+    }
+
+    /** 自动发现完成后，只更新还没开始操作的第 3 步。「找电视」由自己的回调更新。 */
+    void qrDiscoveryFinished(Model m) {
+        if (!pairingInteracted && !codeChosen && !startAfterPermission && !qrFinding && m.s.pair == Pair.NONE
+                && !m.qrTvs.isEmpty() && currentStep(m) == Step.PAIR) {
+            render(m);
+        }
     }
 
     void render(Model m) {
@@ -570,6 +581,7 @@ final class VdSetupPages {
      */
     private void startPairing(Notif notif) {
         if (host.testing()) return;
+        chooseCodeForPairing();
         if (notif == Notif.PERM && Build.VERSION.SDK_INT >= 33) {
             startAfterPermission = true;
             activity.requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, REQ_PAIR_NOTIF);
@@ -584,6 +596,11 @@ final class VdSetupPages {
         repairSessionSeen = repairAgain;
         host.engine().startPairing();
         host.wirelessDebugging();
+    }
+
+    private void chooseCodeForPairing() {
+        codeChosen = true;
+        pairingInteracted = true;
     }
 
     void permissionResult(boolean granted) {
@@ -873,6 +890,7 @@ final class VdSetupPages {
                 break;
             case TO_CODE:
                 if (host.testing()) return;
+                chooseCodeForPairing();
                 host.engine().switchToCode();
                 host.wirelessDebugging();
                 break;
@@ -908,6 +926,7 @@ final class VdSetupPages {
     }
 
     private void beginQr(VdBuiltinUi.QrTv tv) {
+        pairingInteracted = true;
         repairSessionSeen = repairAgain;
         qrAwaitShown = true;
         lastQrTv = tv;
@@ -1151,6 +1170,7 @@ final class VdSetupPages {
         code.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (s.length() > 0) chooseCodeForPairing();
                 codeErr.setVisibility(View.GONE);
                 refreshButton.run();
             }

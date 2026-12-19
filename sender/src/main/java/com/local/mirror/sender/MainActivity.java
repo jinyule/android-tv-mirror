@@ -782,19 +782,25 @@ public class MainActivity extends Activity {
                 if (f.tvId != null) DeviceHistory.onDiscovered(app, f.host, f.port, f.tvId, f.name);
             }
             handler.post(() -> {
-                if (gen != discoveryGen) return;
-                discovering = false;
-                searchedOnce = true;
-                lastFound = found;
-                lastFoundAtMs = SystemClock.elapsedRealtime();
-                renderedListKey = null;
-                if (!isFinishing() && !isDestroyed()) refreshStatus();
-                List<Runnable> done = new ArrayList<>(afterDiscover);
-                afterDiscover.clear();
-                for (Runnable r : done) r.run();
+                if (gen == discoveryGen) finishDiscovery(found);
             });
         }, "镜投-发现").start();
         refreshStatus();
+    }
+
+    void finishDiscovery(List<DeviceDiscovery.Found> found) {
+        discovering = false;
+        searchedOnce = true;
+        lastFound = found;
+        lastFoundAtMs = SystemClock.elapsedRealtime();
+        renderedListKey = null;
+        if (!isFinishing() && !isDestroyed()) {
+            refreshStatus();
+            vdPages.qrDiscoveryFinished();
+        }
+        List<Runnable> done = new ArrayList<>(afterDiscover);
+        afterDiscover.clear();
+        for (Runnable r : done) r.run();
     }
 
     // ---------------- 状态刷新 ----------------
@@ -1437,7 +1443,7 @@ public class MainActivity extends Activity {
         vdOverlay = overlay;
         // WP-P1-UI-B：镜投助手设置页开着时，下面这一层换页也留在它下面
         if (overlay != null) {
-            root.addView(overlay, vdTop != null ? root.indexOfChild(vdTop) : root.getChildCount(),
+            root.addView(overlay, root.indexOfChild(vdTop != null ? vdTop : snackSlot),
                     new FrameLayout.LayoutParams(-1, -1));
         }
         vdLayersChanged();
