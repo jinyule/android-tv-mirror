@@ -159,7 +159,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         return b.pairing(pairing)
                 .maxAttempts(HelperRound.MAX_ATTEMPTS)
                 .noWd(AndroidAdb.supported() && RecoveryPolicy.noWirelessDebugging(wd, Build.MANUFACTURER))
-                .romBlocked(RecoveryPolicy.romBlocked(Build.MANUFACTURER, Build.MODEL, Build.VERSION.SDK_INT))
+                .romBlocked(romBlocked())
                 .stoppedByUser(connector.userStopped())
                 .inCast(inCast)
                 .castViaHelper(prefs.castViaHelper())
@@ -288,6 +288,21 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     // ---- 准备 ----
 
+    private static boolean romBlocked() {
+        return RecoveryPolicy.romBlocked(Build.MANUFACTURER, Build.MODEL, Build.VERSION.SDK_INT);
+    }
+
+    /**
+     * 能不能起助手：不能时返回原因（日志用），能返回 null。流程检视 m7：ROM 名单里的机型不光选路时不用，引擎自己的
+     * 启动路径（回前台、开机恢复、填码广播、改设置时要助手）也不起。
+     */
+    static String startBlocked(boolean supported, Pairing pairing, boolean romBlocked) {
+        if (!supported) return "系统不支持";
+        if (romBlocked) return "这台机型在不可用名单里";
+        if (pairing != Pairing.PAIRED) return pairing.toString();
+        return null;
+    }
+
     @Override
     public void prepare(Trigger why) {
         work.post(() -> prepareNow(why, false));
@@ -296,8 +311,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     /** 在 work 线程。返回是否真的开始了（或已在准备 / 已就绪）。 */
     private boolean prepareNow(Trigger why, boolean forBoot) {
         Pairing p = pairing();
-        if (p != Pairing.PAIRED) {
-            AdbLog.i(TAG, "prepare(" + why + ")：" + p + "，不启动");
+        String no = startBlocked(AndroidAdb.supported(), p, romBlocked());
+        if (no != null) {
+            AdbLog.i(TAG, "prepare(" + why + ")：" + no + "，不启动");
             publish();
             return false;
         }
