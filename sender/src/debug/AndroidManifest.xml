@@ -38,10 +38,5 @@
             android:exported="false"
             android:targetActivity=".AdbPairDebugActivity" />
 
-        <!-- 配对通知输入框（RemoteInput）填的配对码 -->
-        <receiver
-            android:name=".adb.AdbPairingCodeReceiver"
-            android:exported="false" />
-
     </application>
 </manifest>

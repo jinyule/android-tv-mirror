@@ -1,7 +1,8 @@
 /*
  * 改写自 Mika（https://github.com/wangzan101/Mika）app/src/main/java/com/wangzan101/mika/cap/phone/setup/PairingCoordinator.kt@c1d5ff108
  * 里的 PairingCodeInput，Kotlin→Java。
- * 删去/改动：协程等待换成一个普通线程 Future.get(8 秒)；协调者改成 AdbPairingCoordinator 单例；加了 AdbLog 记录挂起结果。
+ * 删去/改动：协程等待换成一个普通线程 Future.get；协调者改成 AdbPairingCoordinator 单例；加了 AdbLog 记录挂起结果；
+ * P1 加「不配了」、会话编号核对端口（检视 m15）、配对成功后在窗口内起助手（协调者 12-19 决定 3）。
  *
  * Mika
  * Copyright 2026 wangzan101
@@ -34,22 +35,29 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * 通知输入框（RemoteInput）的落点：取出填的码交给 {@link AdbPairingCoordinator#submit}。
+ * 配对通知的落点：输入框（RemoteInput）填的码交给 {@link AdbPairingCoordinator#submit}；「不配了」结束会话。
  *
  * <p>为什么要 goAsync 挂着：OriginOS 的 fast_freezer 会冻结后台的镜投。收到这个广播时系统先把进程解冻，
- * 但广播一结束又可能马上冻住，配对就停在半路（B7 里 Shizuku 卡在「正在搜索」就是这样）。所以等配对做完
- * （或最多 {@link #HOLD_MS}）再结束广播：这段时间进程算在处理广播，不会被当成后台冻住。
+ * 但广播一结束又可能马上冻住（B7 里 Shizuku 卡在「正在搜索」就是这样）。所以等配对做完再结束广播；
+ * 配对成功后剩下的时间够的话，接着在这段时间里把镜投助手起完（协调者 12-19 决定 3，记录耗时），
+ * 不够就等用户回到镜投时由引擎起（第 4 步，正常路径）。
  */
 public final class AdbPairingCodeReceiver extends BroadcastReceiver {
     private static final String TAG = "镜投.配对";
     /**
-     * 后台广播最短 10 秒不结束就算无响应（ANR），留余量。够再找配对端口（5 秒）再配对；
-     * 之后的事（启动助手）被冻住也只是晚一点，配对已经记下了。
+     * 整个广播最多挂这么久：前台广播 10 秒不结束就算无响应（ANR），后台广播更宽，按紧的留余量。
+     * 配对（每个端口最多 5 秒，含再找 5 秒）+ 起助手（约 4～5 秒）都在这里面。
      */
-    static final long HOLD_MS = 8_000L;
+    static final long HOLD_MS = 9_000L;
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        AdbPairingCoordinator coordinator = AdbPairingCoordinator.install(context);
+        if (AdbPairingNotifier.ACTION_CANCEL.equals(intent.getAction())) {
+            AdbLog.i(TAG, "通知上点了「不配了」");
+            coordinator.end();
+            return;
+        }
         Bundle results = RemoteInput.getResultsFromIntent(intent);
         CharSequence code = results == null ? null : results.getCharSequence(AdbPairingNotifier.KEY_CODE);
         if (code == null) {
@@ -58,16 +66,23 @@ public final class AdbPairingCodeReceiver extends BroadcastReceiver {
         }
         int p = intent.getIntExtra(AdbPairingNotifier.EXTRA_PORT, -1);
         Integer port = p > 0 ? p : null;
-        AdbLog.i(TAG, "通知输入框收到配对码（" + (port != null ? "带端口 " + port : "没带端口") + "）");
-        Future<Boolean> job = AdbPairingCoordinator.get(context).submit(code.toString(), port);
+        int sid = intent.getIntExtra(AdbPairingNotifier.EXTRA_SESSION, -1);
+        AdbLog.i(TAG, "通知输入框收到配对码（" + (port != null ? "带端口 " + port : "没带端口") + "，会话 " + sid + "）");
+        long t0 = SystemClock.elapsedRealtime();
+        Future<Boolean> job = coordinator.submit(code.toString(), port, sid, true);
         if (job == null) return;
         PendingResult pending = goAsync();
-        long t0 = SystemClock.elapsedRealtime();
         Thread waiter = new Thread(() -> {
             String how;
             try {
                 Boolean ok = job.get(HOLD_MS, TimeUnit.MILLISECONDS);
-                how = Boolean.TRUE.equals(ok) ? "配对成功" : "配对没成功";
+                if (Boolean.TRUE.equals(ok)) {
+                    long left = HOLD_MS - (SystemClock.elapsedRealtime() - t0);
+                    AdbPairingHelperBridge.Stage st = coordinator.startHelperAfterPairing(left);
+                    how = "配对成功，助手 " + st;
+                } else {
+                    how = "配对没成功";
+                }
             } catch (TimeoutException e) {
                 how = "等满 " + HOLD_MS / 1000 + " 秒还没配完，先结束广播（配对在后台继续）";
             } catch (CancellationException e) {

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -13,6 +14,11 @@
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
     <!-- P1-ENG-A：开机 / 更新后准备镜投助手（IMPL-SPEC §12.10.13 #28）；静默续期定时任务开机后保留（#29） -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- P1-ENG-B：需要时自动打开「无线调试」（IMPL-SPEC §12.10.2 autoOn）。普通 App 拿不到，
+         由镜投助手经 pm grant 授予（「重启后自动准备」开着时，ENG-A）；pm grant 要求清单里先声明 -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
 
     <!-- WP-V：判断是否装了 Shizuku（Android 11 包可见性） -->
     <queries>
@@ -81,6 +87,19 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <!-- P1-ENG-A 段落结束 -->
+
+        <!-- P1-ENG-B 段落开始 -->
+        <!-- P1-ENG-B：配对通知的输入框（RemoteInput）填的码和「不配了」；只收镜投自己的 PendingIntent -->
+        <receiver
+            android:name=".adb.AdbPairingCodeReceiver"
+            android:exported="false" />
+
+        <!-- P1-ENG-B：配对窗口期间的防冻结前台服务（可选增强，默认关；POC 修订 1） -->
+        <service
+            android:name=".adb.AdbPairingKeepAlive"
+            android:exported="false"
+            android:foregroundServiceType="shortService|connectedDevice" />
+        <!-- P1-ENG-B 段落结束 -->
 
         <meta-data
             android:name="moe.shizuku.client.V3_SUPPORT"

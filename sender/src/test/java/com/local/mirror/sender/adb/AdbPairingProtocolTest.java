@@ -87,6 +87,16 @@ public class AdbPairingProtocolTest {
         }
     }
 
+    /** 检视 REVIEW-p1-base-poc m3：发完 PeerInfo 后等超时，报 PROTOCOL，不说「配对码不对」。 */
+    @Test
+    public void timeoutAfterOurPeerInfoIsNotWrongCode() throws Exception {
+        try (TestTls.FakePairingServer server = new TestTls.FakePairingServer("1", TestTls.FakePairingServer.Behavior.STALL_AFTER_SPAKE)) {
+            AdbPairingException e = assertThrows(AdbPairingException.class,
+                    () -> new AdbPairing(client).pair("127.0.0.1", server.port(), "1", 1_000));
+            assertEquals(AdbPairingException.Reason.PROTOCOL, e.reason);
+        }
+    }
+
     @Test
     public void protocolViolationsAreRejected() throws Exception {
         for (TestTls.FakePairingServer.Behavior b : new TestTls.FakePairingServer.Behavior[] {

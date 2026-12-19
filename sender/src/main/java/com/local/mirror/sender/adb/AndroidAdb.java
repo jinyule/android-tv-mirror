@@ -109,8 +109,9 @@ public final class AndroidAdb {
         return prefs(context).getBoolean(KEY_PAIRED, false);
     }
 
+    /** 同步写（commit）：配对成功后进程随时可能被冻住或杀掉，apply 可能还没落盘（检视 REVIEW-p1-base-poc M9）。 */
     public static void setPaired(Context context, boolean on) {
-        prefs(context).edit().putBoolean(KEY_PAIRED, on).apply();
+        if (!prefs(context).edit().putBoolean(KEY_PAIRED, on).commit()) AdbLog.w(TAG, "已配对标记没写进去");
     }
 
     public static AdbConnectPort.PortCache portCache(Context context) {

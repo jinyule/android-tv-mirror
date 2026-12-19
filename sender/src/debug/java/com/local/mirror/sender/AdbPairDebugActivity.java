@@ -113,7 +113,7 @@ public final class AdbPairDebugActivity extends Activity
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         bg = Executors.newSingleThreadExecutor(r -> new Thread(r, "镜投-调试页"));
         helper = VdHelperConnector.get(this);
-        pairing = AdbPairingCoordinator.get(this);
+        pairing = AdbPairingCoordinator.install(this);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -239,7 +239,7 @@ public final class AdbPairDebugActivity extends Activity
     }
 
     @Override
-    public void onPairingState(AdbPairingCoordinator.State state, String detail) {
+    public void onPairing(com.local.mirror.sender.adb.AdbPairingSnapshot snapshot) {
         refreshPair();
         refreshInfo();
     }
@@ -286,6 +286,11 @@ public final class AdbPairDebugActivity extends Activity
             case "id":
                 runExec("id", "adbd 身份");
                 break;
+            case "keepalive":
+                // P1-ENG-B 防冻结前台服务真机试验：--es mode off|auto|connected（默认 off），下一次开始配对起生效
+                com.local.mirror.sender.adb.AdbPairingKeepAlive.setMode(this, i.getStringExtra("mode"));
+                refreshPair();
+                break;
             case "variant": {
                 // POC-2 对照：--es name MIKA|MIKA_CLOSE_ON_HANDOFF，下一次启动助手起生效
                 String name = i.getStringExtra("name");
@@ -299,7 +304,7 @@ public final class AdbPairDebugActivity extends Activity
             }
             default:
                 AdbLog.w(TAG, "不认识的动作：" + action + "（可用 start_helper、stop_helper、loop10、status、begin_pair、end_pair、"
-                        + "read_timeout、dumpsys_adb、id、variant）");
+                        + "read_timeout、dumpsys_adb、id、keepalive、variant）");
         }
     }
 

@@ -124,14 +124,18 @@ public final class AdbPairing {
             throw protocol("cannot encrypt peer info: " + e);
         }
 
-        // 配对码不对时，设备解不开我们的 PeerInfo，直接断开
+        // 配对码不对时，设备解不开我们的 PeerInfo，直接断开（正常关闭：读到流结束）。
+        // 只有这种和解密失败才算码错（检视 REVIEW-p1-base-poc m3）：超时、连接被重置这些照实报 PROTOCOL，
+        // 不让用户以为是自己填错了
         byte[] sealed;
         try {
             sealed = readPacket(input, TYPE_PEER_INFO);
         } catch (AdbPairingException e) {
             throw e;
+        } catch (java.net.SocketTimeoutException e) {
+            throw new AdbPairingException(AdbPairingException.Reason.PROTOCOL, "timed out waiting for device info", e);
         } catch (IOException e) {
-            sealed = null;
+            throw new AdbPairingException(AdbPairingException.Reason.PROTOCOL, "connection failed while waiting for device info: " + e, e);
         }
         if (sealed == null) {
             throw new AdbPairingException(AdbPairingException.Reason.WRONG_CODE, "device closed the connection (wrong pairing code?)");

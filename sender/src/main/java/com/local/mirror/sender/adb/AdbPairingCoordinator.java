@@ -5,8 +5,10 @@
  *   core/src/main/kotlin/com/wangzan101/mika/core/device/shell/BuiltinShellEngine.kt 的 startDiscovery、startPairing、
  *   pairWithFallback（候选端口=填码带来的、已找到的、其余；都连不上再找 5 秒；码错保留端口）
  * 删去/改动：协程和 StateFlow 换成 HandlerThread 计时 + 线程池跑阻塞的寻找和配对；删去无障碍读码、配对后自动返回、
- * 重新配对（repairing）和按引擎状态推算通知（PairingNotice.follow）；配对直接调 AdbPairing，成功后标记已配对并按设置启动 shell 助手；
- * 候选端口和回退抽成纯逻辑 Fallback（JVM 单测）；每一步写 AdbLog 并带耗时（POC-1 统计用，不写配对码）。
+ * 重新配对（repairing）和按引擎状态推算通知（PairingNotice.follow）；配对直接调 AdbPairing；
+ * 候选端口和回退抽成纯逻辑 Fallback（JVM 单测）；每一步写 AdbLog 并带耗时（不写配对码）。
+ * P1（WP-P1-eng-b）：会话状态抽成不可变的 AdbPairingSession（持久化，镜投被杀后接着显示）；通知按 N1–N9；
+ * 结果回报 VdBuiltin（ENG-A）；断 Wi‑Fi 结束会话；可选的防冻结前台服务；配对成功后在填码广播的窗口内起助手。
  *
  * Mika
  * Copyright 2026 wangzan101
@@ -25,21 +27,29 @@
  */
 package com.local.mirror.sender.adb;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 
-import com.local.mirror.sender.vd.VdHelperConnector;
+import com.local.mirror.sender.vd.builtin.VdBuiltin;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -49,83 +59,73 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * 一次无线调试配对的全过程：一开始就静静放好填码通知 → 找配对窗口（mDNS 的 _adb-tls-pairing._tcp）→
- * 找到就换成会弹出的填码通知（没人填按 8、20、40 秒再提醒）→ 用户在通知里填码（{@link AdbPairingCodeReceiver}）
- * 或在 App 里手填 → {@link #submit} 配对 → 显示结果，成功后按设置启动 shell 助手。
- * 跟着进程走，不跟界面（用户看配对码时镜投的界面已经不在前台）。单例，{@link #get}。
+ * 一次无线调试配对的全过程（IMPL-SPEC §12.10.4 第 3 步、§12.10.5、§12.10.6；BEHAVIOR 增补稿 §3；POC 修订 1）：
+ * 一开始就静静放好填码通知（N1）→ 找配对弹框（mDNS 的 _adb-tls-pairing._tcp；OriginOS 上镜投一进后台就被冻，
+ * 这一步多半等不到，只是增强）→ 找到就换成会响的版本（N2，没人填 8、20、40 秒再提醒）→ 用户在通知里填码
+ * （{@link AdbPairingCodeReceiver}，广播会让系统解冻镜投）→ <b>填码后再找端口</b> → 配对 → 结果写回会话。
+ *
+ * <p>会话状态是 {@link AdbPairingSession}，每次变化都同步写进 prefs（镜投被冻、被杀后回来能接着显示），
+ * 并回报 {@link VdBuiltin#reportPairing}。跟着进程走，不跟界面。单例，{@link #get}；进程起来时 {@link #install}。
  */
 public final class AdbPairingCoordinator {
-    public enum State {
-        /** 没在配对。 */
-        IDLE,
-        /** 系统低于 Android 12，内置配对用不了。 */
-        UNSUPPORTED,
-        /** 正在找配对窗口（填码通知已静静放好）。 */
-        SEARCHING,
-        /** 找到配对窗口（或码错后保留的端口），等填码。 */
-        FOUND,
-        /** 填了码，正在配对。 */
-        PAIRING,
-        /** 配好了。 */
-        PAIRED,
-        /** 出了配对阶段之外的问题（例如钥匙准备不出来）。 */
-        FAILED
-    }
-
-    /** 状态变化，主线程回调（给 debug 页显示）。 */
+    /** 状态变化，主线程回调。 */
     public interface Listener {
-        void onPairingState(State state, String detail);
+        void onPairing(AdbPairingSnapshot snapshot);
     }
 
     static final String TAG = "镜投.配对";
-    /** 配对窗口开着的时间有限；从最后一次 begin/submit 起超过这么久没配上就不再找，下次 begin 再开始。 */
-    static final long WINDOW_MS = 10 * 60_000L;
     /** 候选端口都连不上时再找配对端口的时长（填码后再找也来得及，不要求进程在后台一直活着监听）。 */
     static final long REFIND_MS = 5_000L;
+    /** 后台（填码广播里）每个端口最多等这么久：广播窗口有限（检视 m4）。前台用 AdbPairing 默认的 15 秒。 */
+    static final int BACKGROUND_PAIR_TIMEOUT_MS = 5_000;
     /** 一次 findPorts 最长等这么久，到点看一眼时限再接着找（时限可能被延长或已结束）。 */
     private static final long FIND_CHUNK_MS = 60_000L;
     /** 时限到了但正在配对：隔这么久再看，不打断正在进行的配对。 */
     private static final long DEADLINE_RECHECK_MS = 5_000L;
+    /** Wi‑Fi 掉了以后等这么久还没回来才算断开（漫游、切频段时会短暂掉线）。 */
+    static final long WIFI_LOST_GRACE_MS = 3_000L;
     private static final String PREFS = "adb_pairing";
+    private static final String SESSION_PREFS = "adb_pairing_session";
     private static final String KEY_AUTO_HELPER = "auto_start_helper";
 
+    @SuppressLint("StaticFieldLeak") // 只存 Application Context
     private static volatile AdbPairingCoordinator instance;
+    private static volatile AdbPairingHelperBridge bridgeOverride;
 
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
-    /** 计时（时限、再提醒）。 */
+    /** 计时（时限、再提醒、Wi‑Fi 回调）。 */
     private final Handler timer;
-    /** 跑阻塞的事：找配对端口、配对。 */
+    /** 跑阻塞的事：找配对端口、配对、准备钥匙。 */
     private final ExecutorService worker;
     private final AdbServiceFinder finder;
     /** 等上一次寻找注销系统监听后再查（配对时取消的后台寻找也算）。 */
     private final Object findLock = new Object();
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
     private final Runnable deadlineCheck = this::checkDeadline;
+    private final Runnable wifiCheck = this::checkWifi;
     private final Object realertToken = new Object();
+    private final AdbPairingHelperBridge bridge;
 
     // —— 以下都受 this 锁保护 ——
-    private boolean active;
-    /** 每开始一轮、每次 end 都加一；旧任务的结果据此丢掉。 */
-    private int session;
-    /** 滑动时限（elapsedRealtime）。 */
-    private long until;
-    private long beganAt;
-    private long foundAt;
+    private AdbPairingSession session;
     private long submittedAt;
+    private long foundAt;
     /** 已找到的配对端口，先找到的在前；码错后只剩应答过的那个。 */
     private List<Integer> found = Collections.emptyList();
+    /** 这次会话里系统报过的所有配对端口：通知里带回来的端口只认这些（检视 m15）。 */
+    private final Set<Integer> seenPorts = new LinkedHashSet<>();
     private Future<?> discovery;
     private int discoveryGen;
     private FutureTask<Boolean> pairing;
     /** 通知上此刻显示的；再提醒前对一下代数，已经换成别的（比如刚填了码）就不再弹旧的。 */
     private AdbPairingNotice shown;
     private int shownGen;
-    private State state = State.IDLE;
-    private String detail = "";
+    private ConnectivityManager.NetworkCallback wifiWatch;
+    private final Set<Network> wifiNets = new LinkedHashSet<>();
 
     private AdbPairingCoordinator(Context context) {
-        app = context.getApplicationContext();
+        app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         HandlerThread t = new HandlerThread("镜投-配对计时");
         t.start();
         timer = new Handler(t.getLooper());
@@ -136,10 +136,19 @@ public final class AdbPairingCoordinator {
             return th;
         });
         finder = new NsdAdbServiceFinder(app);
+        AdbPairingHelperBridge b = bridgeOverride;
+        bridge = b != null ? b : AdbPairingHelperBridge.standard(app, this::autoStartHelper);
+        restore();
+        bridge.setListener(this::onHelperStage);
     }
 
     public static AdbPairingCoordinator get(Context context) {
         AdbPairingCoordinator c = instance;
+        if (c != null) return c;
+        // 先让引擎入口起来：它第一次起来时会反射调 install → 回到这里（那时它已有实例，不会再绕回来）。
+        // 必须在拿本类的锁之前：构造里要回报引擎，反过来拿锁会和引擎入口互相等（也会建出两份协调者）
+        VdBuiltin.get(context);
+        c = instance;
         if (c == null) {
             synchronized (AdbPairingCoordinator.class) {
                 c = instance;
@@ -149,9 +158,48 @@ public final class AdbPairingCoordinator {
         return c;
     }
 
+    /**
+     * 进程起来时调一次（幂等）：恢复持久化的会话，并把自己接进 {@link VdBuiltin#setPairingSessions}，
+     * 界面的 {@code beginPairing / endPairing / submitPairingCode} 就到这里。
+     */
+    public static AdbPairingCoordinator install(Context context) {
+        AdbPairingCoordinator c = get(context);
+        VdBuiltin.setPairingSessions(new VdBuiltin.PairingSessions() {
+            @Override
+            public void begin() {
+                c.begin();
+            }
+
+            @Override
+            public void end() {
+                c.end();
+            }
+
+            @Override
+            public void submit(String code, Integer port) {
+                c.submit(code, port, null, false);
+            }
+
+            @Override
+            public void touch() {
+                c.touch();
+            }
+        });
+        AdbPairingEnv.install(context);
+        return c;
+    }
+
+    /** 换掉「配对后准备助手」的接法（ENG-A 的正式引擎；单测）。要在第一次 {@link #get} 之前调。 */
+    public static void setHelperBridge(AdbPairingHelperBridge b) {
+        bridgeOverride = b;
+    }
+
     // —— 设置 ——
 
-    /** 「配对后自动启动助手」，默认开。 */
+    /**
+     * 「配对后自动启动助手」（POC 的 debug 开关，默认开）：过渡期配对成功后额外调一次 POC 连接器。
+     * ENG-A 的正式引擎接上后这一项去掉（见 {@link AdbPairingHelperBridge#standard}）。
+     */
     public boolean autoStartHelper() {
         return app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_HELPER, true);
     }
@@ -170,54 +218,99 @@ public final class AdbPairingCoordinator {
         listeners.remove(l);
     }
 
-    public synchronized State state() {
-        return state;
+    public synchronized AdbPairingSession session() {
+        return session;
+    }
+
+    public synchronized AdbPairingSession.Phase state() {
+        return session.phase;
+    }
+
+    /** 给界面的快照（通知能不能用是此刻读的）。 */
+    public AdbPairingSnapshot snapshot() {
+        AdbPairingSession s;
+        synchronized (this) {
+            s = session;
+        }
+        return new AdbPairingSnapshot(s, now(), AdbPairingNotifCheck.read(app), AdbPairingKeepAlive.running());
     }
 
     /** 多行状态文本（给 debug 页）。 */
     public synchronized String describe() {
         long now = now();
         StringBuilder sb = new StringBuilder();
-        sb.append("配对状态：").append(state).append(detail.isEmpty() ? "" : "（" + detail + "）");
-        if (active) {
+        AdbPairingSnapshot snap = new AdbPairingSnapshot(session, now, null, AdbPairingKeepAlive.running());
+        sb.append("配对会话：").append(session).append(" → 页面 ").append(snap.pageState())
+                .append(snap.pageReason() != null ? "/" + snap.pageReason() : "");
+        if (session.phase.open()) {
             sb.append("\n已找到端口：").append(found.isEmpty() ? "无" : found.toString());
-            sb.append("\n寻找配对窗口：").append(discovery != null ? "进行中" : "未在找");
-            sb.append("\n时限还剩 ").append(Math.max(0, (until - now) / 1000)).append(" 秒");
-            sb.append("\n已开始 ").append(sec(now - beganAt)).append(" 秒");
+            sb.append("\n寻找配对弹框：").append(discovery != null ? "进行中" : "未在找");
+            sb.append("\n时限还剩 ").append(session.windowLeft(now) / 1000).append(" 秒");
+            sb.append("\n已开始 ").append(sec(now - session.beganAt)).append(" 秒");
         }
-        sb.append("\n通知：").append(shown == null ? "无" : shown.kind());
+        sb.append("\n通知：").append(shown == null ? "无" : shown.describe());
+        sb.append("\n防冻结前台服务：").append(AdbPairingKeepAlive.mode(app))
+                .append(AdbPairingKeepAlive.running() ? "（开着）" : "（没开）");
         sb.append("\n配对后自动启动助手：").append(autoStartHelper() ? "开" : "关");
         return sb.toString();
     }
 
-    // —— 开始、填码、结束 ——
+    // —— 开始、计时、填码、结束 ——
 
-    /** 开始配对；已在配对就把时限从现在起重新算 10 分钟，不重来一遍（免得通知又从头弹）。 */
+    /**
+     * 第 3 步「开始配对」（镜投在前台调）：检查 Wi‑Fi 和通知 → 静静放好填码通知 → （开关开着时）开防冻结前台服务
+     * → 准备钥匙 → 找配对弹框。已在配对就把时限从现在起重新算 10 分钟，不重来一遍（免得通知又从头弹）。
+     */
     public void begin() {
         if (!AndroidAdb.supported()) {
             AdbLog.w(TAG, "系统是 Android " + Build.VERSION.RELEASE + "（API " + Build.VERSION.SDK_INT
                     + "），内置配对需要 Android 12（API 31）及以上");
-            synchronized (this) {
-                showLocked(new AdbPairingNotice.Problem(AdbPairingNotice.NEED_ANDROID_12));
-                setStateLocked(State.UNSUPPORTED, AdbPairingNotice.NEED_ANDROID_12);
-            }
             return;
         }
+        boolean wifi = WirelessDebugSwitch.onWifi(app);
+        AdbPairingNotifCheck.Result notif = AdbPairingNotifCheck.read(app);
         synchronized (this) {
-            until = now() + WINDOW_MS;
-            if (active) {
+            boolean wasOpen = session.phase.open();
+            AdbPairingSession next = session.begin(clock(), wifi, notif);
+            if (wasOpen && next.phase.open()) {
                 AdbLog.i(TAG, "已在配对，时限从现在起延长到 10 分钟（不重来）");
-                // 寻找已经停了（例如上一次找了 10 分钟以内没找到又被结束）而且没在配对、也没有端口：接着找
+                // 寻找已经停了而且没在配对、也没有端口：接着找
                 if (discovery == null && pairing == null && found.isEmpty()) startDiscoveryLocked();
-                scheduleDeadlineLocked();
+                applyLocked(next, false);
                 return;
             }
-            startSessionLocked();
-            AdbLog.i(TAG, "开始配对：先静静放好填码通知，再找配对窗口（时限 10 分钟，再次开始会延长）");
-            // 马上发（还没找到端口）：系统可能在用户切到系统设置后冻结镜投，等找到窗口再发就发不出去了
-            showLocked(AdbPairingNotice.enterCode(null, null, true));
-            setStateLocked(State.SEARCHING, "正在找配对窗口");
+            if (!next.phase.open()) {
+                AdbLog.i(TAG, "不开始配对：" + next.failure + "（Wi‑Fi " + wifi + "，通知 " + notif + "）");
+                applyLocked(next, false);
+                return;
+            }
+            resetSessionLocked();
+            AdbLog.i(TAG, "开始配对：先静静放好填码通知，再找配对弹框（时限 10 分钟，再次开始会延长）"
+                    + (notif == AdbPairingNotifCheck.Result.LOW ? "；通知不会弹横幅，要下拉通知栏" : ""));
+            // 马上发（还没找到端口）：系统可能在用户切到系统设置后冻结镜投，等找到弹框再发就发不出去了
+            applyLocked(next, true);
+            AdbPairingKeepAlive.start(app);
             startDiscoveryLocked();
+        }
+        // 先把钥匙准备好（第一次要生成 RSA-2048，低端机 1～3 秒），填码后的广播窗口里就不用再花这段时间（检视 m4）
+        worker.execute(() -> {
+            try {
+                AndroidAdb.pairingIdentity(app);
+            } catch (IOException | RuntimeException e) {
+                AdbLog.w(TAG, "预先准备配对钥匙失败（填码时再试）", e);
+            }
+        });
+    }
+
+    /**
+     * 回到了配对页 / 点了通知：滑动窗口从现在重新计时（没有会话时什么都不做）。顺手刷新回报给引擎的环境
+     * （通知能不能用、热点、这个 Wi‑Fi 有没有被允许），用户可能刚在系统设置里改过。
+     */
+    public void touch() {
+        AdbPairingEnv.refresh(app);
+        synchronized (this) {
+            if (!session.phase.open()) return;
+            applyLocked(session.touch(clock()), false);
         }
     }
 
@@ -226,84 +319,224 @@ public final class AdbPairingCoordinator {
      * 在后台配对，返回这次配对（true = 配好了）；通知那边据此等它做完再结束广播（见 {@link AdbPairingCodeReceiver}）。
      *
      * @param port 填码时带来的配对端口（通知里已找到的，或手填的），没有为 null
+     * @param noticeSession 从通知来的：发通知时的会话编号；App 里手填为 null
+     * @param background 从通知广播来的（镜投在后台，窗口有限）：每个端口的超时缩短，配对成功后不自己起助手，
+     *                   由接收器按剩下的时间决定（{@link #startHelperAfterPairing}）
      */
-    public Future<Boolean> submit(String raw, Integer port) {
+    public Future<Boolean> submit(String raw, Integer port, Integer noticeSession, boolean background) {
         String code = PairingCode.normalize(raw);
         synchronized (this) {
             if (!AndroidAdb.supported()) {
                 AdbLog.w(TAG, "收到配对码，但系统低于 Android 12，不配对");
-                showLocked(new AdbPairingNotice.Problem(AdbPairingNotice.NEED_ANDROID_12));
-                setStateLocked(State.UNSUPPORTED, AdbPairingNotice.NEED_ANDROID_12);
                 return null;
             }
-            if (code == null) {
-                AdbLog.i(TAG, "填的不是 6 位数字，原地提示重填");
-                Integer p = port != null ? port : (found.isEmpty() ? null : found.get(0));
-                showLocked(AdbPairingNotice.enterCode(p, AdbPairingNotice.CODE_INVALID, false));
-                return null;
+            if (noticeSession != null && port != null && (noticeSession != session.id || !seenPorts.contains(port))) {
+                // 通知的 PendingIntent 是可变的，别的 App 可能塞端口进来：只认这次会话里系统报过的端口（检视 m15）
+                AdbLog.w(TAG, "通知带来的端口不是这次会话找到的，丢掉，按没带端口处理");
+                port = null;
             }
             if (pairing != null) {
                 AdbLog.i(TAG, "正在配对，这次填码不重复配对");
+                // 通知的输入框发出后会一直转圈，直到通知更新：原样重发一次
+                showLocked(shown, false);
                 return pairing;
             }
-            if (!active) startSessionLocked();
+            boolean wasOpen = session.phase.open();
+            AdbPairingSession next = session.submitted(clock(), code != null);
+            if (!wasOpen) resetSessionLocked();
+            if (code == null) {
+                AdbLog.i(TAG, "填的不是 6 位数字，原地提示重填");
+                applyLocked(next, true);
+                return null;
+            }
             long now = now();
-            until = now + WINDOW_MS;
             submittedAt = now;
             List<Integer> candidates = Fallback.candidates(port, found);
-            AdbLog.i(TAG, "收到配对码（" + (port != null ? "带端口 " + port : "没带端口") + "），距开始 " + sec(now - beganAt) + " 秒"
+            AdbLog.i(TAG, "收到配对码（" + (port != null ? "带端口 " + port : "没带端口") + (background ? "，镜投在后台" : "")
+                    + "），距开始 " + sec(now - next.beganAt) + " 秒"
                     + (foundAt > 0 ? "，距找到端口 " + sec(now - foundAt) + " 秒" : "，还没找到端口") + "；候选端口 " + candidates);
             stopDiscoveryLocked();
-            showLocked(AdbPairingNotice.WORKING);
-            setStateLocked(State.PAIRING, "正在配对");
-            int s = session;
+            applyLocked(next, true);
+            int s = next.id;
             long t0 = submittedAt;
-            FutureTask<Boolean> task = new FutureTask<>(() -> pairNow(s, code, candidates, t0));
+            int timeout = background ? BACKGROUND_PAIR_TIMEOUT_MS : 15_000;
+            FutureTask<Boolean> task = new FutureTask<>(() -> pairNow(s, code, candidates, t0, timeout, !background));
             pairing = task;
-            scheduleDeadlineLocked();
             worker.execute(task);
             return task;
         }
     }
 
-    /** 不再配对：停止寻找、丢掉正在进行的配对结果、撤掉通知。 */
+    /** 兼容 POC 的调用（debug 页手填）：当作在前台手填。 */
+    public Future<Boolean> submit(String raw, Integer port) {
+        return submit(raw, port, null, false);
+    }
+
+    /** 不再配对（通知上的「不配了」、页面上的停止）：停止寻找、丢掉正在进行的配对结果、撤掉通知。 */
     public void end() {
         synchronized (this) {
-            if (active || pairing != null) AdbLog.i(TAG, "停止配对");
-            endLocked("已停止");
+            if (session.phase.open() || pairing != null) AdbLog.i(TAG, "停止配对");
+            stopWorkLocked();
+            applyLocked(session.cancel(clock()), false);
         }
+    }
+
+    /**
+     * 页面看过结果、离开了成功页 / 出错页：会话回到「没有」（下次进第 3 步是 V41）。会话开着或正在准备助手时不动。
+     */
+    public void acknowledge() {
+        synchronized (this) {
+            AdbPairingSession.Phase p = session.phase;
+            if (p == AdbPairingSession.Phase.DONE || p == AdbPairingSession.Phase.PROBLEM || p == AdbPairingSession.Phase.FAILED) {
+                applyLocked(session.cancel(clock()), false);
+            }
+        }
+    }
+
+    /** 解除配对（ENG-A 的 unpair 调）：结束会话，并清掉「这个 Wi‑Fi 没被允许」的记录。 */
+    public void onUnpaired() {
+        end();
+        WirelessDebugSwitch.get(app).policy().clearAll();
+    }
+
+    /**
+     * 填码广播里配对成功后调（接收器线程）：按剩下的安全时间决定此刻起不起助手，并等它就绪或失败（最多 {@code leftMs}）。
+     * 返回等到的阶段（来不及时是 PREPARING 或 IDLE：等用户回到镜投时由引擎起，算正常路径，不算降级）。
+     */
+    public AdbPairingHelperBridge.Stage startHelperAfterPairing(long leftMs) throws InterruptedException {
+        long t0 = now();
+        bridge.startAfterPairing(leftMs);
+        AdbPairingHelperBridge.Stage st = bridge.stage();
+        while (st != AdbPairingHelperBridge.Stage.READY && st != AdbPairingHelperBridge.Stage.FAILED
+                && st != AdbPairingHelperBridge.Stage.FAILED_STOPPED && st != AdbPairingHelperBridge.Stage.REVOKED) {
+            long left = leftMs - (now() - t0);
+            if (left <= 0) break;
+            Thread.sleep(Math.min(100, left));
+            st = bridge.stage();
+        }
+        AdbLog.i(TAG, "填码广播里准备助手：" + st + "，用了 " + sec(now() - t0) + " 秒（给了 " + sec(leftMs) + " 秒）");
+        onHelperStage(st);
+        return st;
     }
 
     // —— 内部 ——
 
-    private void startSessionLocked() {
-        active = true;
-        session++;
-        beganAt = now();
+    private void resetSessionLocked() {
         foundAt = 0;
         submittedAt = 0;
         found = Collections.emptyList();
-        until = beganAt + WINDOW_MS;
-        scheduleDeadlineLocked();
+        seenPorts.clear();
     }
 
-    private void endLocked(String why) {
-        session++;
-        active = false;
+    private void stopWorkLocked() {
         stopDiscoveryLocked();
         if (pairing != null) {
             pairing.cancel(true);
             pairing = null;
         }
-        timer.removeCallbacks(deadlineCheck);
-        cancelNoticeLocked();
         found = Collections.emptyList();
-        setStateLocked(State.IDLE, why);
+    }
+
+    /**
+     * 换上新的会话状态：持久化、换通知、开关计时 / Wi‑Fi 监听 / 前台服务、回报引擎、通知监听者。
+     *
+     * @param repost 通知内容没变也重发一次（填码后要让输入框停止转圈；码又错了要再响一次）
+     */
+    private void applyLocked(AdbPairingSession next, boolean repost) {
+        AdbPairingSession prev = session;
+        session = next;
+        if (!next.equals(prev)) persistLocked(next);
+        if (!next.equals(prev)) AdbLog.i(TAG, "会话：" + prev + " → " + next);
+        AdbPairingNotice notice = AdbPairingNotice.of(next);
+        if (notice == null) {
+            if (shown != null) cancelNoticeLocked();
+        } else if (repost || !notice.equals(shown)) {
+            showLocked(notice, true);
+        }
+        if (next.phase.open()) {
+            scheduleDeadlineLocked();
+            startWifiWatchLocked();
+        } else {
+            timer.removeCallbacks(deadlineCheck);
+            stopWifiWatchLocked();
+            if (next.phase != AdbPairingSession.Phase.PREPARING) AdbPairingKeepAlive.stop(app);
+        }
+        if (prev == null || next.phase != prev.phase || next.failure != prev.failure) {
+            AdbPairingSnapshot snap = new AdbPairingSnapshot(next, now(), null, AdbPairingKeepAlive.running());
+            VdBuiltin.reportPairing(app, snap.enginePhase(), snap.engineError());
+            main.post(() -> {
+                AdbPairingSnapshot full = snapshot();
+                for (Listener l : listeners) l.onPairing(full);
+            });
+        }
+    }
+
+    private void restore() {
+        SharedPreferences p = app.getSharedPreferences(SESSION_PREFS, Context.MODE_PRIVATE);
+        Map<String, String> m = new HashMap<>();
+        for (Map.Entry<String, ?> e : p.getAll().entrySet()) m.put(e.getKey(), String.valueOf(e.getValue()));
+        AdbPairingSession saved = AdbPairingSession.fromMap(m);
+        AdbPairingSession next = saved.restore(clock(), false);
+        synchronized (this) {
+            session = saved;
+            AdbLog.i(TAG, "恢复配对会话：" + saved + (next.equals(saved) ? "" : " → " + next));
+            shown = null;
+            // 进程重启后补发通知不再响（通知多半还在通知栏里，onlyAlertOnce 也挡一道）
+            AdbPairingNotice notice = AdbPairingNotice.of(next);
+            session = next;
+            if (!next.equals(saved)) persistLocked(next);
+            // 只补发会话里的那几条；结果（N8、N9）和失败不补发，免得每次进程起来都再出一次
+            if (notice != null && next.phase.open()) showLocked(notice, false);
+            else if (saved.phase.open()) AdbPairingNotifier.cancel(app);
+            if (next.phase.open()) {
+                if (next.port != null) {
+                    found = Collections.singletonList(next.port);
+                    seenPorts.add(next.port);
+                }
+                scheduleDeadlineLocked();
+                startWifiWatchLocked();
+                if (next.phase == AdbPairingSession.Phase.WAITING) startDiscoveryLocked();
+            }
+            AdbPairingSnapshot snap = new AdbPairingSnapshot(next, now(), null, false);
+            VdBuiltin.reportPairing(app, snap.enginePhase(), snap.engineError());
+        }
+    }
+
+    private void persistLocked(AdbPairingSession s) {
+        SharedPreferences.Editor e = app.getSharedPreferences(SESSION_PREFS, Context.MODE_PRIVATE).edit().clear();
+        for (Map.Entry<String, String> kv : s.toMap().entrySet()) e.putString(kv.getKey(), kv.getValue());
+        // 同步写：镜投随时可能被冻住或杀掉（检视 M9）
+        if (!e.commit()) AdbLog.w(TAG, "配对会话没写进去");
+    }
+
+    private void onHelperStage(AdbPairingHelperBridge.Stage st) {
+        synchronized (this) {
+            AdbPairingSession.Phase p = session.phase;
+            if (p != AdbPairingSession.Phase.PREPARING && p != AdbPairingSession.Phase.PROBLEM) return;
+            AdbPairingSession next;
+            switch (st) {
+                case READY:
+                    next = session.helperReady(clock());
+                    break;
+                case FAILED:
+                case FAILED_STOPPED:
+                case REVOKED:
+                    next = session.helperFailed(clock(), AdbPairingHelperBridge.failureOf(st));
+                    break;
+                case PREPARING:
+                    next = session.helperRetrying(clock());
+                    break;
+                case IDLE:
+                default:
+                    return;
+            }
+            if (!next.equals(session)) applyLocked(next, false);
+        }
     }
 
     private void startDiscoveryLocked() {
         stopDiscoveryLocked();
-        int s = session;
+        int s = session.id;
         int g = discoveryGen;
         discovery = worker.submit(() -> discover(s, g));
     }
@@ -321,8 +554,8 @@ public final class AdbPairingCoordinator {
             while (true) {
                 long left;
                 synchronized (this) {
-                    if (s != session || g != discoveryGen || !active) return;
-                    left = until - now();
+                    if (s != session.id || g != discoveryGen || !session.phase.open()) return;
+                    left = session.until - now();
                 }
                 if (left <= 0) return;
                 List<Integer> ports = find(Math.min(left, FIND_CHUNK_MS));
@@ -334,7 +567,7 @@ public final class AdbPairingCoordinator {
         } catch (InterruptedException e) {
             // 填了码或结束了：不用再找
         } catch (RuntimeException e) {
-            AdbLog.w(TAG, "找配对窗口出错", e);
+            AdbLog.w(TAG, "找配对弹框出错", e);
         } finally {
             synchronized (this) {
                 if (g == discoveryGen) discovery = null;
@@ -342,152 +575,142 @@ public final class AdbPairingCoordinator {
         }
     }
 
+    /**
+     * 配对端口从哪里来（可替换，协调者 12-19 预告：第 3 步可能改成「扫电视上的二维码」，那时按服务名找）。
+     * 默认：本机公布的所有 {@code _adb-tls-pairing._tcp}（配对码方式）。
+     */
+    public interface PortSource {
+        List<Integer> find(AdbServiceFinder finder, long timeoutMs) throws InterruptedException;
+    }
+
+    public static final PortSource ALL_PAIRING_PORTS = (f, timeoutMs) -> f.findPorts(AdbServiceFinder.PAIRING, timeoutMs);
+    private volatile PortSource portSource = ALL_PAIRING_PORTS;
+
+    /** 换找端口的方式（二维码配对用）；null 恢复默认。 */
+    public void setPortSource(PortSource source) {
+        portSource = source != null ? source : ALL_PAIRING_PORTS;
+    }
+
     private List<Integer> find(long timeoutMs) throws InterruptedException {
         synchronized (findLock) {
-            List<Integer> ports = finder.findPorts(AdbServiceFinder.PAIRING, timeoutMs);
+            List<Integer> ports = portSource.find(finder, timeoutMs);
             return ports == null ? Collections.emptyList() : ports;
         }
     }
 
     private void onFound(int s, int g, List<Integer> ports, long searchMs) {
         synchronized (this) {
-            if (s != session || g != discoveryGen || pairing != null) return;
+            if (s != session.id || g != discoveryGen || pairing != null) return;
             found = new ArrayList<>(ports);
+            seenPorts.addAll(ports);
             foundAt = now();
-            AdbLog.i(TAG, "找到配对端口 " + ports + "：这次找了 " + sec(searchMs) + " 秒，距开始 " + sec(foundAt - beganAt) + " 秒");
-            showLocked(AdbPairingNotice.enterCode(ports.get(0), null, false));
-            setStateLocked(State.FOUND, "已找到配对窗口（端口 " + ports.get(0) + "），等填码");
+            AdbLog.i(TAG, "找到配对端口 " + ports + "：这次找了 " + sec(searchMs) + " 秒，距开始 " + sec(foundAt - session.beganAt) + " 秒");
+            applyLocked(session.found(clock(), ports.get(0)), false);
         }
     }
 
-    /** 在线程池里配对；返回是否配好。每条结果路径都在锁里清掉 {@link #pairing}（end 过的由 end 清）。 */
-    private Boolean pairNow(int s, String code, List<Integer> candidates, long t0) {
+    /**
+     * 在线程池里配对；返回是否配好。每条结果路径都在锁里清掉 {@link #pairing}（end 过的由 end 清）。
+     * {@code code} 是 SPAKE2 的口令：现在是用户填的 6 位码；二维码方式时换成镜投自己生成的随机密码，走同一条路
+     * （密码从哪来由调用 {@link #submit} 的一方决定，这里不区分）。
+     */
+    private Boolean pairNow(int s, String code, List<Integer> candidates, long t0, int timeoutMs, boolean startHelper) {
         try {
-            AdbTls tls;
+            AdbPairing adb;
             try {
-                tls = AndroidAdb.tls(AndroidAdb.pairingIdentity(app));
+                adb = new AdbPairing(AndroidAdb.tls(AndroidAdb.pairingIdentity(app)));
             } catch (IOException | RuntimeException e) {
                 AdbLog.w(TAG, "准备配对用的钥匙失败（距填码 " + sec(now() - t0) + " 秒）", e);
-                synchronized (this) {
-                    if (s != session) return false;
-                    pairing = null;
-                    showLocked(new AdbPairingNotice.Problem(AdbPairingNotice.KEY_FAILED));
-                    setStateLocked(State.FAILED, AdbPairingNotice.KEY_FAILED);
-                }
+                onPairResult(s, new Fallback.Result(Fallback.Kind.FAILED, null, null, Collections.emptyList(), false), t0, false);
                 return false;
             }
-            AdbPairing adb = new AdbPairing(tls);
             Fallback.Result r = Fallback.run(candidates, port -> {
                 long a = now();
                 try {
-                    adb.pair(AdbConnectPort.LOCALHOST, port, code);
+                    // 配对端口也是 adbd 的 TLS：和启动助手、静默续期共用一把握手锁，不同时握手（检视 M6，ENG-A b6afc02）
+                    VdBuiltin.withAdbdHandshake(() -> adb.pair(AdbConnectPort.LOCALHOST, port, code, timeoutMs));
                     AdbLog.i(TAG, "端口 " + port + " 配对成功（这一次 " + sec(now() - a) + " 秒）");
                     return null;
                 } catch (AdbPairingException e) {
                     AdbLog.i(TAG, "端口 " + port + " 没配成：" + e.reason + "（这一次 " + sec(now() - a) + " 秒）"
                             + (e.getMessage() != null ? "：" + e.getMessage() : ""));
                     return e.reason;
+                } catch (InterruptedException e) {
+                    throw e;
+                } catch (Exception e) {
+                    AdbLog.w(TAG, "端口 " + port + " 配对出错", e);
+                    return AdbPairingException.Reason.PROTOCOL;
                 }
-            }, timeoutMs -> {
-                AdbLog.i(TAG, "候选端口都连不上，再找 " + timeoutMs / 1000 + " 秒配对窗口");
+            }, timeout -> {
+                AdbLog.i(TAG, "候选端口都连不上，再找 " + timeout / 1000 + " 秒配对弹框");
                 long a = now();
-                List<Integer> again = find(timeoutMs);
+                List<Integer> again = find(timeout);
+                synchronized (this) {
+                    seenPorts.addAll(again);
+                }
                 AdbLog.i(TAG, "再找到 " + (again.isEmpty() ? "无" : again.toString()) + "（找了 " + sec(now() - a) + " 秒）");
                 return again;
             }, REFIND_MS);
-            onPairResult(s, r, t0);
+            onPairResult(s, r, t0, startHelper);
             return r.kind == Fallback.Kind.SUCCESS;
         } catch (InterruptedException e) {
             AdbLog.i(TAG, "配对被停止（距填码 " + sec(now() - t0) + " 秒）");
             return false;
         } catch (RuntimeException e) {
             AdbLog.w(TAG, "配对出错（距填码 " + sec(now() - t0) + " 秒）", e);
-            synchronized (this) {
-                if (s == session) {
-                    pairing = null;
-                    found = Collections.emptyList();
-                    showLocked(AdbPairingNotice.enterCode(null, AdbPairingNotice.PAIR_FAILED, false));
-                    setStateLocked(State.SEARCHING, "配对出错，接着找配对窗口");
-                    startDiscoveryLocked();
-                }
-            }
+            onPairResult(s, new Fallback.Result(Fallback.Kind.FAILED, null, null, Collections.emptyList(), false), t0, false);
             return false;
         }
     }
 
-    private void onPairResult(int s, Fallback.Result r, long t0) {
+    private void onPairResult(int s, Fallback.Result r, long t0, boolean startHelper) {
         long took = now() - t0;
         String tried = "试过端口 " + r.tried + (r.searchedAgain ? "，含再找" : "");
-        switch (r.kind) {
-            case SUCCESS: {
-                // 对方已经认下了钥匙：不管这期间有没有点停止，都记为已配对
-                AndroidAdb.setPaired(app, true);
-                boolean startHelper;
-                synchronized (this) {
-                    AdbLog.i(TAG, "配对成功：端口 " + r.port + "，填码到已配对 " + sec(took) + " 秒"
-                            + (beganAt > 0 ? "，距开始 " + sec(now() - beganAt) + " 秒" : "") + "；" + tried);
-                    if (s != session) return;
-                    active = false;
-                    pairing = null;
-                    found = Collections.emptyList();
+        if (r.kind == Fallback.Kind.SUCCESS) {
+            // 对方已经认下了钥匙：不管这期间有没有点停止，都记为已配对（同步写）
+            AndroidAdb.setPaired(app, true);
+        }
+        synchronized (this) {
+            AdbLog.i(TAG, "配对结果 " + r.kind + "（端口 " + r.port + (r.reason != null ? "，" + r.reason : "") + "），填码后 "
+                    + sec(took) + " 秒；" + tried);
+            if (s != session.id) return;
+            pairing = null;
+            AdbPairingSession next = session.pairResult(clock(), s, r.kind, r.port);
+            switch (r.kind) {
+                case SUCCESS:
                     stopDiscoveryLocked();
-                    timer.removeCallbacks(deadlineCheck);
-                    showLocked(AdbPairingNotice.DONE);
-                    setStateLocked(State.PAIRED, "已配对，填码到已配对 " + sec(took) + " 秒");
-                    startHelper = autoStartHelper();
-                }
-                if (startHelper) {
-                    AdbLog.i(TAG, "配对后自动启动助手");
-                    main.post(() -> VdHelperConnector.get(app).start());
-                }
-                return;
+                    found = Collections.emptyList();
+                    break;
+                case WRONG_CODE:
+                    // 码错了弹框还开着：保留应答过的端口，输入框不消失；用户重开弹框换了端口，下次填码连不上会再找
+                    found = r.port != null ? Collections.singletonList(r.port) : Collections.emptyList();
+                    break;
+                case NOT_FOUND:
+                case FAILED:
+                default:
+                    found = Collections.emptyList();
+                    startDiscoveryLocked();
+                    break;
             }
-            case WRONG_CODE:
-                AdbLog.i(TAG, "配对码不对（端口 " + r.port + "），填码到答复 " + sec(took) + " 秒；保留端口等重填");
-                synchronized (this) {
-                    if (s != session) return;
-                    pairing = null;
-                    // 码错了窗口还开着：保留应答过的端口，输入框不消失；用户重开配对框换了端口，下次填码连不上会再找
-                    found = Collections.singletonList(r.port);
-                    showLocked(AdbPairingNotice.enterCode(r.port, AdbPairingNotice.WRONG_CODE, false));
-                    setStateLocked(State.FOUND, "配对码不对，等重填（端口 " + r.port + "）");
-                }
-                return;
-            case NOT_FOUND:
-                AdbLog.i(TAG, "没找到配对窗口：候选端口都连不上，再找 " + REFIND_MS / 1000 + " 秒也没有（填码后 " + sec(took) + " 秒）；"
-                        + tried + "；恢复寻找");
-                synchronized (this) {
-                    if (s != session) return;
-                    pairing = null;
-                    found = Collections.emptyList();
-                    showLocked(AdbPairingNotice.enterCode(null, AdbPairingNotice.WINDOW_NOT_FOUND, false));
-                    setStateLocked(State.SEARCHING, "没找到配对窗口，接着找");
-                    startDiscoveryLocked();
-                }
-                return;
-            case FAILED:
-            default:
-                AdbLog.w(TAG, "配对没成功：" + r.reason + "（端口 " + r.port + "，填码后 " + sec(took) + " 秒）；" + tried + "；恢复寻找");
-                synchronized (this) {
-                    if (s != session) return;
-                    pairing = null;
-                    found = Collections.emptyList();
-                    showLocked(AdbPairingNotice.enterCode(null, AdbPairingNotice.PAIR_FAILED, false));
-                    setStateLocked(State.SEARCHING, "配对没成功（" + r.reason + "），接着找配对窗口");
-                    startDiscoveryLocked();
-                }
+            // 填码后会话一定要换通知（输入框停止转圈），所以重发
+            applyLocked(next, true);
+        }
+        AdbPairingEnv.refresh(app);
+        if (r.kind == Fallback.Kind.SUCCESS && startHelper) {
+            // 页面里手填：镜投在前台，直接准备助手
+            bridge.startAfterPairing(AdbPairingHelperBridge.FOREGROUND);
         }
     }
 
     private void scheduleDeadlineLocked() {
         timer.removeCallbacks(deadlineCheck);
-        timer.postDelayed(deadlineCheck, Math.max(0, until - now()));
+        timer.postDelayed(deadlineCheck, Math.max(0, session.until - now()));
     }
 
     private void checkDeadline() {
         synchronized (this) {
-            if (!active) return;
-            long left = until - now();
+            if (!session.phase.open()) return;
+            long left = session.until - now();
             if (left > 0) {
                 timer.postDelayed(deadlineCheck, left);
                 return;
@@ -496,18 +719,82 @@ public final class AdbPairingCoordinator {
                 timer.postDelayed(deadlineCheck, DEADLINE_RECHECK_MS);
                 return;
             }
-            AdbLog.i(TAG, "从最后一次开始或填码起 10 分钟没配上，停止寻找、撤掉填码通知（距开始 " + sec(now() - beganAt) + " 秒）");
-            endLocked("10 分钟没配上，已停止");
+            AdbLog.i(TAG, "从最后一次开始、回到页面或填码起 10 分钟没配上，停止寻找、撤掉填码通知（距开始 "
+                    + sec(now() - session.beganAt) + " 秒）");
+            stopWorkLocked();
+            applyLocked(session.tick(clock()), false);
         }
     }
 
-    /** 发出通知；会弹出的填码通知没人理就按 8、20、40 秒再弹，次数有上限。 */
-    private void showLocked(AdbPairingNotice notice) {
+    // —— 会话中断 Wi‑Fi（P6） ——
+
+    private void startWifiWatchLocked() {
+        if (wifiWatch != null) return;
+        ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
+        if (cm == null) return;
+        wifiNets.clear();
+        ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+                synchronized (AdbPairingCoordinator.this) {
+                    wifiNets.add(network);
+                }
+            }
+
+            @Override
+            public void onLost(Network network) {
+                boolean none;
+                synchronized (AdbPairingCoordinator.this) {
+                    wifiNets.remove(network);
+                    none = wifiNets.isEmpty();
+                }
+                if (none) {
+                    timer.removeCallbacks(wifiCheck);
+                    timer.postDelayed(wifiCheck, WIFI_LOST_GRACE_MS);
+                }
+            }
+        };
+        try {
+            cm.registerNetworkCallback(new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), cb, timer);
+            wifiWatch = cb;
+        } catch (RuntimeException e) {
+            AdbLog.w(TAG, "监听 Wi‑Fi 失败（断网时页面不会马上知道）", e);
+        }
+    }
+
+    private void stopWifiWatchLocked() {
+        timer.removeCallbacks(wifiCheck);
+        if (wifiWatch == null) return;
+        try {
+            app.getSystemService(ConnectivityManager.class).unregisterNetworkCallback(wifiWatch);
+        } catch (RuntimeException ignored) {
+            // 已经注销
+        }
+        wifiWatch = null;
+        wifiNets.clear();
+    }
+
+    private void checkWifi() {
+        if (WirelessDebugSwitch.onWifi(app)) return;
+        synchronized (this) {
+            if (!session.phase.open() || pairing != null) return;
+            AdbLog.i(TAG, "配对中断开了 Wi‑Fi，结束会话");
+            stopWorkLocked();
+            applyLocked(session.wifiLost(clock()), false);
+        }
+    }
+
+    // —— 通知 ——
+
+    /** 发出通知；会弹出的 N2 没人理就按 8、20、40 秒再弹，次数有上限。 */
+    private void showLocked(AdbPairingNotice notice, boolean alert) {
+        if (notice == null) return;
         shown = notice;
         int gen = ++shownGen;
         timer.removeCallbacksAndMessages(realertToken);
-        AdbLog.i(TAG, "通知：" + notice.kind());
-        AdbPairingNotifier.show(app, notice);
+        AdbLog.i(TAG, "通知：" + notice.describe() + (alert && notice.alerts() ? "（响）" : ""));
+        AdbPairingNotifier.show(app, notice, session.id, alert);
         scheduleRealertLocked(notice, gen, 0);
     }
 
@@ -518,7 +805,7 @@ public final class AdbPairingCoordinator {
             synchronized (this) {
                 if (gen != shownGen) return;
                 AdbLog.i(TAG, "没人填，第 " + (sent + 1) + " 次再提醒（隔 " + delay / 1000 + " 秒）");
-                AdbPairingNotifier.show(app, notice);
+                AdbPairingNotifier.show(app, notice, session.id, true);
                 scheduleRealertLocked(notice, gen, sent + 1);
             }
         }, realertToken, SystemClock.uptimeMillis() + delay);
@@ -531,13 +818,8 @@ public final class AdbPairingCoordinator {
         AdbPairingNotifier.cancel(app);
     }
 
-    private void setStateLocked(State st, String d) {
-        state = st;
-        detail = d == null ? "" : d;
-        String dd = detail;
-        main.post(() -> {
-            for (Listener l : listeners) l.onPairingState(st, dd);
-        });
+    private static AdbPairingSession.Clock clock() {
+        return new AdbPairingSession.Clock(SystemClock.elapsedRealtime(), System.currentTimeMillis());
     }
 
     private static long now() {

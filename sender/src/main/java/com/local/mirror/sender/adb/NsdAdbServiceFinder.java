@@ -46,11 +46,19 @@ public final class NsdAdbServiceFinder implements AdbServiceFinder {
     private static final String TAG = "镜投.adb发现";
     private static final long SETTLE_MS = 400;
     private static final long RESOLVE_MS = 1_500;
+    /**
+     * API 31–33 没有 stopServiceResolution：超时的解析还挂在系统里，紧接着再解析会报 FAILURE_ALREADY_ACTIVE
+     * （检视 REVIEW-p1-base-poc m5）。所以旧系统上一次解析给更长的时间，下一次解析前先等上一次的回调。
+     */
+    private static final long RESOLVE_MS_LEGACY = 3_000;
+    private static final long WAIT_PREVIOUS_MS = 3_000;
     private static final NsdServiceInfo STOP = new NsdServiceInfo();
 
     private final NsdManager nsd;
     /** 停止发现不会停止解析；同一时间只解析一条。 */
     private final Object resolveLock = new Object();
+    /** 旧系统上超时没回调的那次解析（受 resolveLock 保护）。 */
+    private CountDownLatch pendingResolve;
 
     public NsdAdbServiceFinder(Context context) {
         nsd = context.getApplicationContext().getSystemService(NsdManager.class);
@@ -118,11 +126,19 @@ public final class NsdAdbServiceFinder implements AdbServiceFinder {
     @SuppressWarnings("deprecation") // resolveService/getHost 在 API 34 起有新接口；minSdk 29 仍用旧的
     private Integer resolve(NsdServiceInfo info) throws InterruptedException {
         synchronized (resolveLock) {
+            boolean canStop = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
+            if (pendingResolve != null) {
+                if (!pendingResolve.await(WAIT_PREVIOUS_MS, TimeUnit.MILLISECONDS)) {
+                    AdbLog.w(TAG, "上一次 mDNS 解析还没回调，照样解析这一条（可能报 ALREADY_ACTIVE）");
+                }
+                pendingResolve = null;
+            }
             CountDownLatch done = new CountDownLatch(1);
             AtomicReference<Integer> result = new AtomicReference<>();
             NsdManager.ResolveListener listener = new NsdManager.ResolveListener() {
                 @Override
                 public void onResolveFailed(NsdServiceInfo i, int errorCode) {
+                    if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE) AdbLog.w(TAG, "mDNS 解析：上一次还没结束（ALREADY_ACTIVE）");
                     done.countDown();
                 }
 
@@ -138,10 +154,14 @@ public final class NsdAdbServiceFinder implements AdbServiceFinder {
                 AdbLog.w(TAG, "解析 mDNS 服务失败", e);
                 return null;
             }
-            if (!done.await(RESOLVE_MS, TimeUnit.MILLISECONDS) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                try {
-                    nsd.stopServiceResolution(listener);
-                } catch (RuntimeException ignored) {
+            if (!done.await(canStop ? RESOLVE_MS : RESOLVE_MS_LEGACY, TimeUnit.MILLISECONDS)) {
+                if (canStop) {
+                    try {
+                        nsd.stopServiceResolution(listener);
+                    } catch (RuntimeException ignored) {
+                    }
+                } else {
+                    pendingResolve = done;
                 }
             }
             return result.get();

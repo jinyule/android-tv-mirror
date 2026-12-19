@@ -69,7 +69,7 @@ final class TestTls {
 
     /** 进程内的假配对服务端，按设备端的流程走一遍。 */
     static final class FakePairingServer implements AutoCloseable {
-        enum Behavior { NORMAL, BAD_HEADER_VERSION, WRONG_TYPE, CLOSE_AFTER_SPAKE }
+        enum Behavior { NORMAL, BAD_HEADER_VERSION, WRONG_TYPE, CLOSE_AFTER_SPAKE, STALL_AFTER_SPAKE }
 
         private final String code;
         private final Behavior behavior;
@@ -131,6 +131,12 @@ final class TestTls {
                 auth.initCipher(clientMsg);
                 byte[] sealed = AdbPairing.readPacket(input, AdbPairing.TYPE_PEER_INFO);
                 if (behavior == Behavior.CLOSE_AFTER_SPAKE) return;
+                if (behavior == Behavior.STALL_AFTER_SPAKE) {
+                    // 收下 PeerInfo 不回话（检视 m3：客户端超时不该当成码错），等客户端自己断开
+                    //noinspection ResultOfMethodCallIgnored
+                    s.getInputStream().read();
+                    return;
+                }
                 byte[] info;
                 try {
                     info = auth.decrypt(sealed);
