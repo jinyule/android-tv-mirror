@@ -34,6 +34,10 @@ public final class CopyPairNotif {
     public static final String N_PAIR_BAD_CODE = "配对码不对或已失效。重新点「使用配对码配对设备」，填新的 6 位数字";
     /** N5（P3）：填了码但找不到配对码弹框。 */
     public static final String N_PAIR_NO_WINDOW = "没找到配对码弹框。重新点「使用配对码配对设备」，弹框开着时再填";
+    /**
+     * N5 变体（P3 锁屏）：锁屏时系统会关掉配对码弹框（规格表没有，POC 第二段实测后加；措辞照 N5）。
+     */
+    public static final String N_PAIR_LOCKED = "锁屏后配对码弹框会关掉。重新点「使用配对码配对设备」，弹框开着时再填，中途别锁屏";
     /** N6：正在配对。 */
     public static final String N_PAIR_WORKING = "正在配对…";
     /** N7：配对好了，正在准备镜投助手。 */

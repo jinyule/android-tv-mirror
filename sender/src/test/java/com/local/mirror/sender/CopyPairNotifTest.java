@@ -27,6 +27,7 @@ public class CopyPairNotifTest {
             {"N_PAIR_BAD_FORMAT", "要填 6 位数字，再填一次"},
             {"N_PAIR_BAD_CODE", "配对码不对或已失效。重新点「使用配对码配对设备」，填新的 6 位数字"},
             {"N_PAIR_NO_WINDOW", "没找到配对码弹框。重新点「使用配对码配对设备」，弹框开着时再填"},
+            {"N_PAIR_LOCKED", "锁屏后配对码弹框会关掉。重新点「使用配对码配对设备」，弹框开着时再填，中途别锁屏"},
             {"N_PAIR_WORKING", "正在配对…"},
             {"N_PAIR_PREPARING", "配对好了，正在准备镜投助手…"},
             {"N_PAIR_DONE_TITLE", "已准备好"},
@@ -60,6 +61,6 @@ public class CopyPairNotifTest {
             assertFalse(f.getName(), v.matches(".*[\\u4e00-\\u9fff][0-9].*") || v.matches(".*[0-9][\\u4e00-\\u9fff].*"));
             n++;
         }
-        assertEquals(SPEC.length + 1, n); // 规格表 + 频道说明
+        assertEquals(SPEC.length + 1, n); // 规格表（含 POC 第二段后加的锁屏）+ 频道说明
     }
 }

@@ -57,6 +57,9 @@ public class AdbPairingNoticeTest {
         assertFalse(AdbPairingNotice.of(Kind.N3_BAD_FORMAT).alerts());
         assertTrue(AdbPairingNotice.of(Kind.N4_BAD_CODE).alerts());
         assertTrue(AdbPairingNotice.of(Kind.N5_NO_WINDOW).alerts());
+        assertTrue(AdbPairingNotice.of(Kind.N5_LOCKED).alerts());
+        assertEquals(CopyPairNotif.N_PAIR_LOCKED, AdbPairingNotice.of(Kind.N5_LOCKED).text());
+        assertEquals(CopyPairNotif.N_PAIR_QUIET_TITLE, AdbPairingNotice.of(Kind.N5_LOCKED).title());
         assertFalse(AdbPairingNotice.of(Kind.N6_WORKING).alerts());
         assertFalse(AdbPairingNotice.of(Kind.N7_PREPARING).alerts());
         assertFalse(AdbPairingNotice.of(Kind.N8_DONE).alerts());
@@ -64,7 +67,8 @@ public class AdbPairingNoticeTest {
     }
 
     @Test public void inputOngoingAndTimeouts() {
-        for (Kind k : new Kind[] {Kind.N1_QUIET, Kind.N2_FOUND, Kind.N3_BAD_FORMAT, Kind.N4_BAD_CODE, Kind.N5_NO_WINDOW}) {
+        for (Kind k : new Kind[] {Kind.N1_QUIET, Kind.N2_FOUND, Kind.N3_BAD_FORMAT, Kind.N4_BAD_CODE, Kind.N5_NO_WINDOW,
+                Kind.N5_LOCKED}) {
             AdbPairingNotice n = AdbPairingNotice.of(k);
             assertTrue(k.name(), n.hasInput());
             assertTrue(k.name(), n.ongoing());

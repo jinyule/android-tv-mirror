@@ -65,7 +65,7 @@ public final class AdbPairingSnapshot {
         }
     }
 
-    /** {@link #pageState} 的变体（V45：code / window / timeout / nowifi / unknown；V46：perm / off / low；V49：stopped）。 */
+    /** {@link #pageState} 的变体（V45：code / window / locked / timeout / nowifi / unknown；V46：perm / off / low；V49：stopped）。 */
     public String pageReason() {
         String st = pageState();
         if ("V46".equals(st)) {
@@ -123,6 +123,8 @@ public final class AdbPairingSnapshot {
             case WRONG_CODE:
                 return VdBuiltinSnapshot.PairError.BAD_CODE;
             case NO_WINDOW:
+            case SCREEN_LOCKED:
+                // 引擎的 PairError 没有单独的锁屏：归 NO_WINDOW（下一步一样）；页面要区分看 pageReason() == "locked"
                 return VdBuiltinSnapshot.PairError.NO_WINDOW;
             case TIMEOUT:
                 return VdBuiltinSnapshot.PairError.TIMEOUT;

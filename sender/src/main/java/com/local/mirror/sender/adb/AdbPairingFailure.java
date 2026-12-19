@@ -8,7 +8,7 @@ package com.local.mirror.sender.adb;
  * 通知原地提示、输入框保留（P1、P2、P3 和「这次没配上」）。
  *
  * <p>{@link #pageReason} 是页面用的变体名，和 debug extra {@code vd_reason} 同名：
- * V45 用 {@code code / window / timeout / nowifi / unknown}，V46 用 {@code perm / off / low}，
+ * V45 用 {@code code / window / locked / timeout / nowifi / unknown}，V46 用 {@code perm / off / low}，
  * V50 用 {@code na}，V49 用 {@code stopped}；不在页面上单独显示的为 null。
  */
 public enum AdbPairingFailure {
@@ -18,6 +18,11 @@ public enum AdbPairingFailure {
     WRONG_CODE("P2", false, "code"),
     /** P3 填码后所有候选端口都连不上、再找 5 秒也没有：弹框开着时再填。 */
     NO_WINDOW("P3", false, "window"),
+    /**
+     * P3 变体：锁过屏，配对码弹框被系统关了（锁屏时配对端口不再监听，锁屏上也看不到、拉不下镜投的通知；POC 第二段实测）。
+     * 下一步和 P3 一样：重新打开配对码弹框再填；提示里多一句「配对时别锁屏」。不结束会话。
+     */
+    SCREEN_LOCKED("P3", false, "locked"),
     /** P4 10 分钟滑动窗口到点：重新开始配对。 */
     TIMEOUT("P4", true, "timeout"),
     /** P5a 没给通知权限（Android 13+）。 */

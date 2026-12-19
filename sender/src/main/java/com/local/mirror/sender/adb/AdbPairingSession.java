@@ -47,7 +47,7 @@ public final class AdbPairingSession {
     /** 开机时刻前后差这么多以内算同一次开机（墙上时钟会被网络校时拨动）。 */
     static final long BOOT_SLACK_MS = 60_000L;
 
-    public static final AdbPairingSession NONE = new AdbPairingSession(0, Phase.IDLE, null, null, 0, 0, 0, 0);
+    public static final AdbPairingSession NONE = new AdbPairingSession(0, Phase.IDLE, null, null, 0, 0, 0, 0, false);
 
     /** 第几次会话；每开始一次加一（结果回来时据此丢掉旧会话的）。 */
     public final int id;
@@ -67,9 +67,19 @@ public final class AdbPairingSession {
     public final long changedAt;
     /** 开机时刻（wall − elapsed），用来认出重启。 */
     public final long bootWall;
+    /**
+     * 上次找到弹框（或会话开始）以后锁过屏：锁屏时系统会关掉配对码弹框、配对端口不再监听（POC 第二段实测）。
+     * 之后填码连不上就报 {@link AdbPairingFailure#SCREEN_LOCKED}，而不是笼统的 P3。重新找到弹框、或配对结果回来后清掉。
+     */
+    public final boolean locked;
 
     AdbPairingSession(int id, Phase phase, AdbPairingFailure failure, Integer port, long until, long beganAt,
             long changedAt, long bootWall) {
+        this(id, phase, failure, port, until, beganAt, changedAt, bootWall, false);
+    }
+
+    AdbPairingSession(int id, Phase phase, AdbPairingFailure failure, Integer port, long until, long beganAt,
+            long changedAt, long bootWall, boolean locked) {
         this.id = id;
         this.phase = phase;
         this.failure = failure;
@@ -78,6 +88,7 @@ public final class AdbPairingSession {
         this.beganAt = beganAt;
         this.changedAt = changedAt;
         this.bootWall = bootWall;
+        this.locked = locked;
     }
 
     /** 此刻的两种钟。 */
@@ -96,7 +107,11 @@ public final class AdbPairingSession {
     }
 
     private AdbPairingSession with(Phase p, AdbPairingFailure f, Integer port, long until, Clock c) {
-        return new AdbPairingSession(id, p, f, port, until, beganAt, c.elapsed, c.boot());
+        return with(p, f, port, until, c, locked);
+    }
+
+    private AdbPairingSession with(Phase p, AdbPairingFailure f, Integer port, long until, Clock c, boolean lk) {
+        return new AdbPairingSession(id, p, f, port, until, beganAt, c.elapsed, c.boot(), lk);
     }
 
     /** 滑动窗口还剩多久（毫秒）；没开着为 0。 */
@@ -128,7 +143,26 @@ public final class AdbPairingSession {
     /** 后台找到了本机的配对服务。正在配对时不动（结果回来再说）。 */
     public AdbPairingSession found(Clock c, int foundPort) {
         if (phase != Phase.WAITING && phase != Phase.FOUND) return this;
-        return with(Phase.FOUND, null, foundPort, until, c);
+        return with(Phase.FOUND, null, foundPort, until, c, false);
+    }
+
+    /**
+     * 屏幕关了 / 锁屏了（{@code ACTION_SCREEN_OFF}，或配对结果回来时 keyguard 锁着）。锁屏时系统会关掉配对码弹框。
+     * <ul>
+     * <li>已找到弹框（FOUND）：弹框肯定没了 → 回到等填码，报 {@link AdbPairingFailure#SCREEN_LOCKED}（不结束会话，
+     * 下一步是重新打开配对码弹框）；端口作废。</li>
+     * <li>上一次填码没找到弹框 / 没配上（WAITING + P3 或「这次没配上」）：也改报锁屏，下一步一样。</li>
+     * <li>别的（还没找到弹框、正在配对）：只记下来，填码后连不上时再按锁屏报。弹框可能根本还没打开，不当场提示。</li>
+     * </ul>
+     */
+    public AdbPairingSession screenLocked(Clock c) {
+        if (!phase.open()) return this;
+        if (phase == Phase.FOUND) return with(Phase.WAITING, AdbPairingFailure.SCREEN_LOCKED, null, until, c, true);
+        if (phase == Phase.WAITING && (failure == AdbPairingFailure.NO_WINDOW || failure == AdbPairingFailure.PAIR_FAILED)) {
+            return with(Phase.WAITING, AdbPairingFailure.SCREEN_LOCKED, null, until, c, true);
+        }
+        if (locked) return this;
+        return with(phase, failure, port, until, c, true);
     }
 
     /**
@@ -154,9 +188,11 @@ public final class AdbPairingSession {
     public AdbPairingSession pairResult(Clock c, int sessionId, AdbPairingCoordinator.Fallback.Kind kind, Integer atPort) {
         if (sessionId != id || phase != Phase.PAIRING) return this;
         AdbPairingFailure f = AdbPairingFailure.ofPairing(kind);
-        if (f == null) return with(Phase.PREPARING, null, null, 0, c);
-        if (f == AdbPairingFailure.WRONG_CODE) return with(Phase.FOUND, f, atPort, until, c);
-        return with(Phase.WAITING, f, null, until, c);
+        if (f == null) return with(Phase.PREPARING, null, null, 0, c, false);
+        if (f == AdbPairingFailure.WRONG_CODE) return with(Phase.FOUND, f, atPort, until, c, false);
+        // 锁过屏后连不上：多半是弹框被锁屏关掉了，按锁屏报（下一步一样是重新打开弹框，但提示里说清别锁屏）
+        if (locked) f = AdbPairingFailure.SCREEN_LOCKED;
+        return with(Phase.WAITING, f, null, until, c, false);
     }
 
     /** 配对被打断（镜投在配对中途被杀，回来时结果不知道）：已配上的按已配上算，否则回到等填码，不报错。 */
@@ -229,6 +265,7 @@ public final class AdbPairingSession {
         m.put("began", Long.toString(beganAt));
         m.put("changed", Long.toString(changedAt));
         m.put("boot", Long.toString(bootWall));
+        m.put("locked", locked ? "1" : "");
         return m;
     }
 
@@ -241,7 +278,7 @@ public final class AdbPairingSession {
             Integer port = pt == null || pt.isEmpty() ? null : Integer.valueOf(pt);
             return new AdbPairingSession(Integer.parseInt(m.get("id")), p, AdbPairingFailure.parse(m.get("failure")), port,
                     Long.parseLong(m.get("until")), Long.parseLong(m.get("began")), Long.parseLong(m.get("changed")),
-                    Long.parseLong(m.get("boot")));
+                    Long.parseLong(m.get("boot")), "1".equals(m.get("locked")));
         } catch (RuntimeException e) {
             return NONE;
         }
@@ -270,18 +307,18 @@ public final class AdbPairingSession {
         if (!(o instanceof AdbPairingSession)) return false;
         AdbPairingSession s = (AdbPairingSession) o;
         return id == s.id && until == s.until && beganAt == s.beganAt && changedAt == s.changedAt && bootWall == s.bootWall
-                && phase == s.phase && failure == s.failure && Objects.equals(port, s.port);
+                && locked == s.locked && phase == s.phase && failure == s.failure && Objects.equals(port, s.port);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(id, phase, failure, port, until, beganAt, changedAt, bootWall);
+        return Objects.hash(id, phase, failure, port, until, beganAt, changedAt, bootWall, locked);
     }
 
     /** 日志用（不含配对码）。 */
     @Override
     public String toString() {
         return "会话#" + id + " " + phase + (failure != null ? "（" + failure.code + " " + failure + "）" : "")
-                + (port != null ? " 端口 " + port : "");
+                + (port != null ? " 端口 " + port : "") + (locked ? " 锁过屏" : "");
     }
 }

@@ -329,4 +329,76 @@ public class AdbPairingSessionTest {
         assertEquals(PairError.NOTIF_PERMISSION, snap(perm).engineError());
         assertEquals(PairError.NOTIF_OFF, snap(AdbPairingSession.NONE.begin(at(0), true, Result.OFF)).engineError());
     }
+
+    /** POC 第二段实测：一锁屏系统就关掉配对码弹框。已找到弹框时当场改报锁屏（P3 变体），会话不结束、端口作废。 */
+    @Test public void screenLockAfterFoundDropsPortAndReportsLocked() {
+        AdbPairingSession f = started(0).found(at(5_000), 40001);
+        AdbPairingSession l = f.screenLocked(at(6_000));
+        assertEquals(Phase.WAITING, l.phase);
+        assertEquals(AdbPairingFailure.SCREEN_LOCKED, l.failure);
+        assertNull(l.port);
+        assertTrue(l.locked);
+        assertEquals(f.until, l.until); // 锁屏不延长窗口
+        assertTrue(l.phase.open());
+        assertEquals("V45", snap(l).pageState());
+        assertEquals("locked", snap(l).pageReason());
+        assertEquals(PairSession.ERROR, snap(l).enginePhase()); // 和 P3 一样：V45
+        assertEquals(PairError.NO_WINDOW, snap(l).engineError());
+        assertEquals(AdbPairingNotice.Kind.N5_LOCKED, AdbPairingNotice.of(l).kind);
+        // 重新打开弹框、找到了：提示和记号都清掉
+        AdbPairingSession again = l.found(at(30_000), 40003);
+        assertEquals(Phase.FOUND, again.phase);
+        assertNull(again.failure);
+        assertFalse(again.locked);
+    }
+
+    /** 还没找到弹框时锁屏：只记下，不当场提示；之后填码连不上 → 按锁屏报；配对结果回来后记号清掉。 */
+    @Test public void screenLockWhileWaitingIsBlamedWhenCodeFindsNoWindow() {
+        AdbPairingSession w = started(0).screenLocked(at(2_000));
+        assertEquals(Phase.WAITING, w.phase);
+        assertNull(w.failure);
+        assertTrue(w.locked);
+        assertSame(w, w.screenLocked(at(3_000)));
+        AdbPairingSession p = w.submitted(at(60_000), true);
+        assertTrue(p.locked);
+        AdbPairingSession r = p.pairResult(at(65_000), p.id, Kind.NOT_FOUND, null);
+        assertEquals(AdbPairingFailure.SCREEN_LOCKED, r.failure);
+        assertEquals(Phase.WAITING, r.phase);
+        assertFalse(r.locked);
+        // 再填一次还是没找到：这回是普通的 P3
+        AdbPairingSession r2 = r.submitted(at(70_000), true).pairResult(at(72_000), r.id, Kind.NOT_FOUND, null);
+        assertEquals(AdbPairingFailure.NO_WINDOW, r2.failure);
+        // 「这次没配上」也按锁屏报；码错不改（对方应答了，弹框还在）；成功清掉记号
+        AdbPairingSession p2 = started(0).screenLocked(at(1)).submitted(at(2), true);
+        assertEquals(AdbPairingFailure.SCREEN_LOCKED, p2.pairResult(at(3), p2.id, Kind.FAILED, null).failure);
+        assertEquals(AdbPairingFailure.WRONG_CODE, p2.pairResult(at(3), p2.id, Kind.WRONG_CODE, 40001).failure);
+        AdbPairingSession ok = p2.pairResult(at(3), p2.id, Kind.SUCCESS, 40001);
+        assertEquals(Phase.PREPARING, ok.phase);
+        assertFalse(ok.locked);
+    }
+
+    /** 锁屏广播晚到（镜投被冻住，解冻后才送到）：已经报了没找到弹框 / 没配上的，改报锁屏；没开着的会话不理。 */
+    @Test public void lateScreenLockUpgradesNoWindowAndIgnoresClosedSessions() {
+        AdbPairingSession p = started(0).submitted(at(1_000), true);
+        AdbPairingSession nw = p.pairResult(at(2_000), p.id, Kind.NOT_FOUND, null);
+        assertEquals(AdbPairingFailure.SCREEN_LOCKED, nw.screenLocked(at(2_500)).failure);
+        // 填的格式不对：不改（用户就在通知前，提示还是「要填 6 位数字」）
+        AdbPairingSession bad = started(0).submitted(at(1), false);
+        assertEquals(AdbPairingFailure.BAD_FORMAT, bad.screenLocked(at(2)).failure);
+        assertSame(AdbPairingSession.NONE, AdbPairingSession.NONE.screenLocked(at(1)));
+        AdbPairingSession failed = started(0).wifiLost(at(1));
+        assertSame(failed, failed.screenLocked(at(2)));
+    }
+
+    @Test public void lockedMarkPersists() {
+        AdbPairingSession w = started(0).screenLocked(at(2_000));
+        Map<String, String> m = w.toMap();
+        assertEquals(w, AdbPairingSession.fromMap(m));
+        assertTrue(AdbPairingSession.fromMap(m).locked);
+        // 旧版本存的（没有这个键）读出来当没锁过
+        m.remove("locked");
+        AdbPairingSession old = AdbPairingSession.fromMap(m);
+        assertEquals(Phase.WAITING, old.phase);
+        assertFalse(old.locked);
+    }
 }

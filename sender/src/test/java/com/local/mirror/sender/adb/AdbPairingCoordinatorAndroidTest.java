@@ -9,6 +9,8 @@ import static org.junit.Assert.assertTrue;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.Context;
+import android.content.Intent;
+import android.os.Looper;
 
 import com.local.mirror.sender.CopyPairNotif;
 import com.local.mirror.sender.vd.builtin.VdBuiltin;
@@ -69,6 +71,12 @@ public class AdbPairingCoordinatorAndroidTest {
         long before = c.session().until;
         c.touch();
         assertTrue(c.session().until >= before);
+
+        // 会话中锁屏（POC 第二段：锁屏时系统关掉配对码弹框）：协调者收到 ACTION_SCREEN_OFF，记下来并持久化
+        ctx.sendBroadcast(new Intent(Intent.ACTION_SCREEN_OFF));
+        for (Looper l : ShadowLooper.getAllLoopers()) org.robolectric.Shadows.shadowOf(l).idle();
+        assertTrue(c.session().locked);
+        assertEquals("1", ctx.getSharedPreferences("adb_pairing_session", Context.MODE_PRIVATE).getAll().get("locked"));
 
         // 「不配了」
         c.end();

@@ -28,7 +28,11 @@
 package com.local.mirror.sender.adb;
 
 import android.annotation.SuppressLint;
+import android.app.KeyguardManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -38,6 +42,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 
 import com.local.mirror.sender.vd.builtin.VdBuiltin;
@@ -123,6 +128,7 @@ public final class AdbPairingCoordinator {
     private int shownGen;
     private ConnectivityManager.NetworkCallback wifiWatch;
     private final Set<Network> wifiNets = new LinkedHashSet<>();
+    private BroadcastReceiver screenWatch;
 
     private AdbPairingCoordinator(Context context) {
         app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
@@ -443,6 +449,11 @@ public final class AdbPairingCoordinator {
      * @param repost 通知内容没变也重发一次（填码后要让输入框停止转圈；码又错了要再响一次）
      */
     private void applyLocked(AdbPairingSession next, boolean repost) {
+        applyLocked(next, repost, true);
+    }
+
+    /** @param alert 换了通知时要不要响（锁屏当时改的提示不响：屏幕关着，响了也没人看）。 */
+    private void applyLocked(AdbPairingSession next, boolean repost, boolean alert) {
         AdbPairingSession prev = session;
         session = next;
         if (!next.equals(prev)) persistLocked(next);
@@ -451,14 +462,16 @@ public final class AdbPairingCoordinator {
         if (notice == null) {
             if (shown != null) cancelNoticeLocked();
         } else if (repost || !notice.equals(shown)) {
-            showLocked(notice, true);
+            showLocked(notice, alert);
         }
         if (next.phase.open()) {
             scheduleDeadlineLocked();
             startWifiWatchLocked();
+            startScreenWatchLocked();
         } else {
             timer.removeCallbacks(deadlineCheck);
             stopWifiWatchLocked();
+            stopScreenWatchLocked();
             if (next.phase != AdbPairingSession.Phase.PREPARING) AdbPairingKeepAlive.stop(app);
         }
         if (prev == null || next.phase != prev.phase || next.failure != prev.failure) {
@@ -495,6 +508,7 @@ public final class AdbPairingCoordinator {
                 }
                 scheduleDeadlineLocked();
                 startWifiWatchLocked();
+                startScreenWatchLocked();
                 if (next.phase == AdbPairingSession.Phase.WAITING) startDiscoveryLocked();
             }
             AdbPairingSnapshot snap = new AdbPairingSnapshot(next, now(), null, false);
@@ -675,7 +689,9 @@ public final class AdbPairingCoordinator {
                     + sec(took) + " 秒；" + tried);
             if (s != session.id) return;
             pairing = null;
-            AdbPairingSession next = session.pairResult(clock(), s, r.kind, r.port);
+            // 结果回来时屏幕关着 / 锁着：也算锁过屏（ACTION_SCREEN_OFF 可能因为镜投被冻住还没送到）
+            AdbPairingSession base = r.kind != Fallback.Kind.SUCCESS && screenLockedNow() ? session.screenLocked(clock()) : session;
+            AdbPairingSession next = base.pairResult(clock(), s, r.kind, r.port);
             switch (r.kind) {
                 case SUCCESS:
                     stopDiscoveryLocked();
@@ -782,6 +798,63 @@ public final class AdbPairingCoordinator {
             AdbLog.i(TAG, "配对中断开了 Wi‑Fi，结束会话");
             stopWorkLocked();
             applyLocked(session.wifiLost(clock()), false);
+        }
+    }
+
+    // —— 会话中锁屏（P3 锁屏变体；POC 第二段实测：一锁屏系统就关掉配对码弹框，配对端口不再监听） ——
+
+    private void startScreenWatchLocked() {
+        if (screenWatch != null) return;
+        BroadcastReceiver r = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) onScreenLocked();
+            }
+        };
+        try {
+            // 只收系统的受保护广播，不用标 exported
+            app.registerReceiver(r, new IntentFilter(Intent.ACTION_SCREEN_OFF), null, timer);
+            screenWatch = r;
+        } catch (RuntimeException e) {
+            AdbLog.w(TAG, "监听锁屏失败（锁屏后填码只会报没找到弹框）", e);
+        }
+    }
+
+    private void stopScreenWatchLocked() {
+        if (screenWatch == null) return;
+        try {
+            app.unregisterReceiver(screenWatch);
+        } catch (RuntimeException ignored) {
+            // 已经注销
+        }
+        screenWatch = null;
+    }
+
+    private void onScreenLocked() {
+        synchronized (this) {
+            if (!session.phase.open()) return;
+            AdbPairingSession next = session.screenLocked(clock());
+            if (next.equals(session)) return;
+            boolean dropPort = session.phase == AdbPairingSession.Phase.FOUND;
+            AdbLog.i(TAG, "配对中锁屏了（系统会关掉配对码弹框）：" + session.phase
+                    + (dropPort ? "，作废已找到的端口、接着找" : ""));
+            if (dropPort) {
+                found = Collections.emptyList();
+                startDiscoveryLocked();
+            }
+            applyLocked(next, false, false);
+        }
+    }
+
+    /** 此刻屏幕关着或锁着。读不到当没锁。 */
+    private boolean screenLockedNow() {
+        try {
+            PowerManager pm = app.getSystemService(PowerManager.class);
+            if (pm != null && !pm.isInteractive()) return true;
+            KeyguardManager km = app.getSystemService(KeyguardManager.class);
+            return km != null && km.isKeyguardLocked();
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 

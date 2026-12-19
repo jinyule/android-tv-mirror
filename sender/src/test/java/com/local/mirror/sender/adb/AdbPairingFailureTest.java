@@ -68,6 +68,8 @@ public class AdbPairingFailureTest {
         assertFalse(AdbPairingFailure.WRONG_CODE.endsSession);
         assertFalse(AdbPairingFailure.NO_WINDOW.endsSession);
         assertFalse(AdbPairingFailure.PAIR_FAILED.endsSession);
+        assertFalse(AdbPairingFailure.SCREEN_LOCKED.endsSession);
+        assertEquals("P3", AdbPairingFailure.SCREEN_LOCKED.code);
         assertFalse(AdbPairingFailure.NOTIF_LOW.endsSession);
         assertFalse(AdbPairingFailure.GRANT_REFUSED.endsSession);
         assertTrue(AdbPairingFailure.TIMEOUT.endsSession);
@@ -79,6 +81,7 @@ public class AdbPairingFailureTest {
     @Test public void pageReasonsMatchDebugExtras() {
         assertEquals("code", AdbPairingFailure.WRONG_CODE.pageReason);
         assertEquals("window", AdbPairingFailure.NO_WINDOW.pageReason);
+        assertEquals("locked", AdbPairingFailure.SCREEN_LOCKED.pageReason);
         assertEquals("timeout", AdbPairingFailure.TIMEOUT.pageReason);
         assertEquals("nowifi", AdbPairingFailure.NO_WIFI.pageReason);
         assertEquals("unknown", AdbPairingFailure.PAIR_FAILED.pageReason);

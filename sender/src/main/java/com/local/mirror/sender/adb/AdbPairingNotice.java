@@ -40,6 +40,8 @@ public final class AdbPairingNotice {
         N4_BAD_CODE,
         /** P3 填了码但没找到弹框：响一次。 */
         N5_NO_WINDOW,
+        /** N5 变体（P3 锁屏）：锁过屏、弹框被系统关了。填码后才知道的响一次；锁屏当时改的不响。 */
+        N5_LOCKED,
         /** 正在配对：不响。 */
         N6_WORKING,
         /** 配对好了，正在准备镜投助手：不响。 */
@@ -88,6 +90,7 @@ public final class AdbPairingNotice {
                 if (s.failure == null || s.failure == AdbPairingFailure.NOTIF_LOW) k = found ? Kind.N2_FOUND : Kind.N1_QUIET;
                 else if (s.failure == AdbPairingFailure.BAD_FORMAT) k = Kind.N3_BAD_FORMAT;
                 else if (s.failure == AdbPairingFailure.NO_WINDOW) k = Kind.N5_NO_WINDOW;
+                else if (s.failure == AdbPairingFailure.SCREEN_LOCKED) k = Kind.N5_LOCKED;
                 else k = Kind.N4_BAD_CODE;
                 return new AdbPairingNotice(k, s.port, found);
             }
@@ -109,12 +112,13 @@ public final class AdbPairingNotice {
     /** 带填码输入框（和「不配了」按钮）。 */
     public boolean hasInput() {
         return kind == Kind.N1_QUIET || kind == Kind.N2_FOUND || kind == Kind.N3_BAD_FORMAT || kind == Kind.N4_BAD_CODE
-                || kind == Kind.N5_NO_WINDOW;
+                || kind == Kind.N5_NO_WINDOW || kind == Kind.N5_LOCKED;
     }
 
     /** 发出时响不响、弹不弹（§12.10.5「响不响」列）。 */
     public boolean alerts() {
-        return kind == Kind.N2_FOUND || kind == Kind.N4_BAD_CODE || kind == Kind.N5_NO_WINDOW || kind == Kind.N9_PROBLEM;
+        return kind == Kind.N2_FOUND || kind == Kind.N4_BAD_CODE || kind == Kind.N5_NO_WINDOW || kind == Kind.N5_LOCKED
+                || kind == Kind.N9_PROBLEM;
     }
 
     /** 常驻（用户划不掉）：会话里的那几条。 */
@@ -139,6 +143,7 @@ public final class AdbPairingNotice {
             case N3_BAD_FORMAT:
             case N4_BAD_CODE:
             case N5_NO_WINDOW:
+            case N5_LOCKED:
                 return found ? CopyPairNotif.N_PAIR_FOUND_TITLE : CopyPairNotif.N_PAIR_QUIET_TITLE;
             case N6_WORKING:
                 return CopyPairNotif.N_PAIR_WORKING;
@@ -165,6 +170,8 @@ public final class AdbPairingNotice {
                 return CopyPairNotif.N_PAIR_BAD_CODE;
             case N5_NO_WINDOW:
                 return CopyPairNotif.N_PAIR_NO_WINDOW;
+            case N5_LOCKED:
+                return CopyPairNotif.N_PAIR_LOCKED;
             case N8_DONE:
                 return CopyPairNotif.N_PAIR_DONE_TEXT;
             case N9_PROBLEM:
