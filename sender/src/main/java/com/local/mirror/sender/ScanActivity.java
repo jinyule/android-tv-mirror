@@ -73,7 +73,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   <li>相机用 Camera2 直接写（TextureView 预览 + ImageReader 取 YUV 亮度），解码用 ZXing core，不依赖 Google Play 服务。</li>
  *   <li>第一次进来申请相机权限；被拒绝时给说明和「打开设置」；从设置回来已允许就直接开相机。</li>
  *   <li>扫到发现码：记进 {@link ScanAdded}、选中它、回到首页；配对码（WIFI:T:ADB;）和其他码只提示，继续扫。</li>
- *   <li>深链：系统相机扫到 {@code jingtou://tv?...} 拉起本页（清单里的 VIEW intent-filter），按同样的流程处理，
+ *   <li>深链：系统相机扫到 {@code https://jinyule.github.io/android-tv-mirror/tv/#...}，或说明页「用镜投打开」的
+ *       {@code jingtou://tv?...} 拉起本页（清单里的两个 VIEW intent-filter），按同样的流程处理，
  *       码不对时留在本页提示并开相机。</li>
  * </ul>
  * 页面固定是暗色（相机取景），日夜只影响没有相机时的说明卡片。
@@ -135,7 +136,7 @@ public class ScanActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         ui = new PhoneUi(this, PhoneColors.of(this));
-        // 深链（系统相机扫到 jingtou://tv?...）：码对就直接加好回首页，不开相机；不对就照常进扫码页并提示
+        // 深链（系统相机扫到电视上的 https 网址，或说明页拉起 jingtou://tv?...）：码对就直接加好回首页，不开相机；不对就照常进扫码页并提示
         String link = linkText(getIntent());
         if (link != null && DiscoveryQr.kindOf(link) == DiscoveryQr.Kind.DISCOVERY) {
             onScanned(link);

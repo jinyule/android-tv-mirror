@@ -13,7 +13,12 @@ import java.util.Random;
 /**
  * 发现二维码（扫码添加电视）：电视等待页一直显示，手机镜投自己的扫码页（或系统相机深链）扫到后直接记住这台电视。
  *
- * <p>格式：{@code jingtou://tv?v=1&h=<IPv4，多个用逗号>&p=<端口>&id=<tvId>&n=<电视名，百分号编码>&t=<令牌>}
+ * <p>格式（电视生成）：{@code https://jinyule.github.io/android-tv-mirror/tv/#v=1&h=<IPv4，多个用逗号>&p=<端口>&id=<tvId>&n=<电视名，百分号编码>&t=<令牌>}。
+ * 用开源仓库 GitHub Pages 上的网址，手机系统相机、微信扫一扫都认 https；装了镜投的手机由清单里的 https intent-filter
+ * 拉起镜投，没装或系统先进了浏览器时，说明页（仓库 docs/tv/index.html）负责把人带回镜投或指去下载。
+ * 参数放在 {@code #} 后面：浏览器不会把 # 后面的内容发给服务器，局域网地址和令牌不出家门。
+ *
+ * <p>旧格式 {@code jingtou://tv?<同样的参数>} 继续认（老电视的码、说明页拉起镜投用的也是它）。
  * <ul>
  *   <li>v：版本，现在只认 1；不认识的版本解析返回 null（手机提示更新）。</li>
  *   <li>h：一个或多个 IPv4（点分十进制），逗号分隔；必须全部合法，最多 {@link #MAX_HOSTS} 个。</li>
@@ -33,14 +38,22 @@ public final class DiscoveryQr {
 
     public static final String SCHEME = "jingtou";
     public static final String HOST = "tv";
-    /** 码的固定前缀（小写，build 产出的就是它）。 */
-    public static final String PREFIX = SCHEME + "://" + HOST + "?";
+    /** 旧格式（自定义 scheme）的固定前缀，参数在 ? 后面。说明页拉起镜投也用它。 */
+    public static final String APP_PREFIX = SCHEME + "://" + HOST + "?";
+    /** 网址形式的主机（GitHub Pages 项目页）。 */
+    public static final String WEB_HOST = "jinyule.github.io";
+    /** 网址形式的路径（清单里 intent-filter 的 pathPrefix 也是它）；区分大小写。 */
+    public static final String WEB_PATH = "/android-tv-mirror/tv";
+    /** 码的固定前缀（build 产出的就是它），参数在 # 后面。 */
+    public static final String PREFIX = "https://" + WEB_HOST + WEB_PATH + "/#";
     public static final int VERSION = 1;
 
     /** 电视名最多保留的字符数（按 Unicode 码点算），超出截短。 */
     public static final int MAX_NAME_CHARS = 24;
-    /** 整串的字节上限（UTF-8，百分号编码后其实全是 ASCII）。 */
-    public static final int MAX_BYTES = 200;
+    /** 参数部分（前缀后面）的字节上限，和旧格式整串 200 字节时一样。 */
+    static final int MAX_PARAM_BYTES = 200 - APP_PREFIX.length();
+    /** 整串的字节上限（UTF-8，百分号编码后其实全是 ASCII）：网址前缀加参数上限。 */
+    public static final int MAX_BYTES = PREFIX.length() + MAX_PARAM_BYTES;
     /** 码里最多带几个地址。 */
     public static final int MAX_HOSTS = 4;
     /** 令牌长度范围。 */
@@ -68,7 +81,7 @@ public final class DiscoveryQr {
     public enum Kind {
         /** 合法的发现码，{@link #parse} 有结果。 */
         DISCOVERY,
-        /** 是 jingtou://tv 开头，但版本不认识或内容不合法（多半是手机镜投太旧）。 */
+        /** 是 jingtou://tv 或说明页网址开头，但版本不认识或内容不合法（多半是手机镜投太旧）。 */
         DISCOVERY_UNSUPPORTED,
         /** 系统「无线调试」用的配对码（WIFI:T:ADB;…），要在手机设置里扫。 */
         ADB_PAIRING,
@@ -138,13 +151,32 @@ public final class DiscoveryQr {
             hs.remove(hs.size() - 1);
             s = assemble(hs, port, id, nm, tk);
         }
-        // 一个地址 + 64 字符 tvId + 32 字符令牌 + 空名字也只有一百五十字节左右，不会走到这里
+        // 一个地址 + 64 字符 tvId + 32 字符令牌 + 空名字，参数也只有一百五十字节左右，不会走到这里
         if (s.length() > MAX_BYTES) throw new IllegalStateException("码太长: " + s.length());
         return s;
     }
 
     private static String assemble(List<String> hosts, int port, String id, String name, String token) {
         StringBuilder sb = new StringBuilder(PREFIX);
+        appendParams(sb, hosts, port, id, name, token);
+        return sb.toString();
+    }
+
+    /**
+     * 把发现码换成旧的 {@code jingtou://tv?…} 形式（参数原样搬到 ? 后面）；不是合法发现码返回 null。
+     * 说明页拉起镜投用的是同一条规则（JS 实现），这里给单测和以后需要时用。
+     */
+    public static String toAppLink(String text) {
+        String q;
+        try {
+            q = paramsOf(text);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        return q == null || parse(text) == null ? null : APP_PREFIX + q;
+    }
+
+    private static void appendParams(StringBuilder sb, List<String> hosts, int port, String id, String name, String token) {
         sb.append(KEY_V).append('=').append(VERSION);
         sb.append('&').append(KEY_H).append('=');
         for (int i = 0; i < hosts.size(); i++) {
@@ -155,7 +187,6 @@ public final class DiscoveryQr {
         if (id != null) sb.append('&').append(KEY_ID).append('=').append(id);
         if (name != null && !name.isEmpty()) sb.append('&').append(KEY_N).append('=').append(encode(name));
         if (token != null) sb.append('&').append(KEY_T).append('=').append(token);
-        return sb.toString();
     }
 
     /** 新令牌（{@link #TOKEN_LENGTH} 位，字母表见 {@link #TOKEN_ALPHABET}）。 */
@@ -178,7 +209,7 @@ public final class DiscoveryQr {
     }
 
     private static Info parseOrNull(String text) {
-        String q = queryOf(text);
+        String q = paramsOf(text);
         if (q == null) return null;
         String v = null, h = null, p = null, id = null, n = null, t = null;
         for (String part : q.split("&", -1)) {
@@ -215,7 +246,7 @@ public final class DiscoveryQr {
     public static Kind kindOf(String text) {
         if (text == null) return Kind.OTHER;
         if (parse(text) != null) return Kind.DISCOVERY;
-        if (queryOf(text) != null || hasDiscoveryPrefix(text)) return Kind.DISCOVERY_UNSUPPORTED;
+        if (paramsOf(text) != null || hasDiscoveryPrefix(text)) return Kind.DISCOVERY_UNSUPPORTED;
         if (isAdbPairing(text)) return Kind.ADB_PAIRING;
         return Kind.OTHER;
     }
@@ -227,24 +258,61 @@ public final class DiscoveryQr {
         return s.startsWith("WIFI:") && (s.startsWith("WIFI:T:ADB;") || s.contains(";T:ADB;"));
     }
 
-    /** 取 "jingtou://tv?" 或 "jingtou://tv/?" 后面的查询串；不是这个开头返回 null。 */
-    private static String queryOf(String text) {
+    /**
+     * 取参数串：旧格式 "jingtou://tv?" 或 "jingtou://tv/?" 后面（到 # 为止）；网址格式
+     * "https://jinyule.github.io/android-tv-mirror/tv/#" 后面（路径后的 "/"、"index.html"、"?…" 都可以有可以没有，
+     * http 也认）。都不是返回 null。
+     */
+    private static String paramsOf(String text) {
         if (text == null) return null;
         String s = text.trim();
         if (s.length() > 4 * MAX_BYTES) return null; // 不是我们生成的
         String lower = s.toLowerCase(java.util.Locale.ROOT);
         String head = SCHEME + "://" + HOST;
-        if (!lower.startsWith(head)) return null;
-        String rest = s.substring(head.length());
-        if (rest.startsWith("/")) rest = rest.substring(1);
-        if (!rest.startsWith("?")) return null;
+        if (lower.startsWith(head)) {
+            String rest = s.substring(head.length());
+            if (rest.startsWith("/")) rest = rest.substring(1);
+            if (!rest.startsWith("?")) return null;
+            rest = rest.substring(1);
+            int hash = rest.indexOf('#');
+            return hash >= 0 ? rest.substring(0, hash) : rest;
+        }
+        int at = webPathEnd(s, lower);
+        if (at < 0) return null;
+        String rest = s.substring(at);
+        if (rest.startsWith("/index.html")) rest = rest.substring("/index.html".length());
+        else if (rest.startsWith("/")) rest = rest.substring(1);
+        if (rest.startsWith("?")) {
+            int hash = rest.indexOf('#');
+            if (hash < 0) return null;
+            rest = rest.substring(hash);
+        }
+        if (!rest.startsWith("#")) return null;
         rest = rest.substring(1);
         int hash = rest.indexOf('#');
         return hash >= 0 ? rest.substring(0, hash) : rest;
     }
 
+    /** 网址形式（http/https，主机不区分大小写，路径区分）：返回路径 "/android-tv-mirror/tv" 后面的下标；不是返回 -1。 */
+    private static int webPathEnd(String s, String lower) {
+        String authority = WEB_HOST + WEB_PATH;
+        int at;
+        if (lower.startsWith("https://")) at = "https://".length();
+        else if (lower.startsWith("http://")) at = "http://".length();
+        else return -1;
+        if (!lower.startsWith(WEB_HOST, at)) return -1;
+        if (!s.startsWith(WEB_PATH, at + WEB_HOST.length())) return -1;
+        return at + authority.length();
+    }
+
     private static boolean hasDiscoveryPrefix(String text) {
-        return text.trim().toLowerCase(java.util.Locale.ROOT).startsWith(SCHEME + "://" + HOST);
+        String s = text.trim();
+        String lower = s.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith(SCHEME + "://" + HOST)) return true;
+        int at = webPathEnd(s, lower);
+        if (at < 0) return false;
+        // 说明页本身（"/tv"、"/tv/"、"/tv/index.html"，带不带参数）算发现码；"/tvx" 之类不算
+        return at == s.length() || "/?#".indexOf(s.charAt(at)) >= 0;
     }
 
     // ---------------- HELLO 里的 qrToken ----------------
