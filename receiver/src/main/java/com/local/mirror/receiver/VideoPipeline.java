@@ -99,6 +99,14 @@ final class VideoPipeline implements VideoSink {
             new java.util.concurrent.atomic.AtomicInteger();
     private volatile long queuedInputs;
     private long lastInputUs;
+    /**
+     * 已经通知播放页的视频宽高（播放页按它摆 SurfaceView）。第一份格式立即通知；之后的格式变化（横竖屏切换）
+     * 等新格式的解码器出第一帧时才通知——旧格式的帧还在队列和解码器里，先改框会把旧画面拉伸 / 压扁显示
+     * 零点几秒（解码慢时更久）。读线程和输出线程都会访问，用 sizeLock 保护。
+     */
+    private final Object sizeLock = new Object();
+    private int reportedW;
+    private int reportedH;
 
     VideoPipeline(Host host, Stats stats, PlayoutClock clock) {
         this.host = host;
@@ -194,6 +202,21 @@ final class VideoPipeline implements VideoSink {
         stats.senderBitrate = kv.getLong("bitrate", -1);
         Log.i(TAG, "VIDEO_FORMAT " + kv);
         offer(new Format(codec, w, h));
+        boolean first;
+        synchronized (sizeLock) {
+            first = reportedW <= 0 || reportedH <= 0;
+        }
+        if (first) reportVideoSize(w, h);
+    }
+
+    /** 通知播放页视频宽高（和上次通知的不同时）。 */
+    private void reportVideoSize(int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        synchronized (sizeLock) {
+            if (w == reportedW && h == reportedH) return;
+            reportedW = w;
+            reportedH = h;
+        }
         host.onVideoSize(w, h);
     }
 
@@ -244,8 +267,10 @@ final class VideoPipeline implements VideoSink {
                     gen = surfaceGen;
                 }
                 if (decoder != null && gen != decoderSurfaceGen) {
-                    Log.i(TAG, "Surface 变化，释放解码器");
+                    // 新解码器必须从关键帧开始：接着喂普通帧会缺参考帧，花屏直到下一个周期关键帧（手机 10 秒一个）
+                    Log.i(TAG, "Surface 变化，释放解码器，等关键帧");
                     releaseDecoder();
+                    needKey = true;
                 }
                 if (decoder != null) checkStall();
                 if (item == null) continue;
@@ -347,7 +372,7 @@ final class VideoPipeline implements VideoSink {
         synchronized (surfaceLock) {
             decoderSurfaceGen = gen;
         }
-        output = new OutputLoop(c);
+        output = new OutputLoop(c, f);
         output.start();
         return true;
     }
@@ -470,6 +495,9 @@ final class VideoPipeline implements VideoSink {
 
     private final class OutputLoop implements Runnable {
         private final MediaCodec codec;
+        /** 这个解码器对应的格式：出第一帧时把宽高通知播放页。 */
+        private final Format format;
+        private boolean sizeReported;
         private final Thread thread;
         volatile boolean alive = true;
 
@@ -479,11 +507,14 @@ final class VideoPipeline implements VideoSink {
         private final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         private final int[] burstIdx = new int[8];
         private final long[] burstPts = new long[8];
+        /** quality 下迟到帧的取舍：偶发迟到丢，连续迟到照常显示（转屏重建解码器后不再整段冻住）。 */
+        private final LateFramePolicy lateFrames = new LateFramePolicy();
         /** API 19/20 自己定时：目标时刻前这么久就交给 Surface 立即显示。 */
         private static final long LEGACY_LEAD_US = 4000L;
 
-        OutputLoop(MediaCodec codec) {
+        OutputLoop(MediaCodec codec, Format format) {
             this.codec = codec;
+            this.format = format;
             this.thread = new Thread(this, "镜投-视频输出");
         }
 
@@ -533,6 +564,11 @@ final class VideoPipeline implements VideoSink {
         }
 
         private void onDecoded() {
+            if (!sizeReported) {
+                // 新格式的第一帧解出来了：这时才让播放页按新宽高摆框（旧格式的帧已随旧解码器一起释放）
+                sizeReported = true;
+                reportVideoSize(format.width, format.height);
+            }
             stats.decoded.incrementAndGet();
             fedSinceOutput.set(0);
             lastOutputUs = Protocol.nowUs();
@@ -587,7 +623,8 @@ final class VideoPipeline implements VideoSink {
         }
 
         /**
-         * quality：按播放时刻定时显示；提前不超过 30ms 时交给 Surface 定时，迟到超过 40ms 丢弃。
+         * quality：按播放时刻定时显示；提前不超过 30ms 时交给 Surface 定时，迟到超过 40ms 按 {@link LateFramePolicy} 取舍
+         * （偶发迟到丢，连续迟到照常显示）。
          * API 19/20 没有带时间戳的 releaseOutputBuffer：自己睡到目标时刻前 {@link #LEGACY_LEAD_US} 再立即显示
          * （由下一个 vsync 上屏，比 Surface 定时多约半帧误差）。
          */
@@ -612,10 +649,16 @@ final class VideoPipeline implements VideoSink {
                 // 迟到容忍：至少 40ms；输入帧率低时（如 10fps）放宽到 1.5 个输入帧间隔——
                 // 下一帧要很久才来，与其丢掉不如晚一点显示
                 long lateLimit = Math.max(40000L, stats.inputIntervalUs * 3 / 2);
-                if (early < -lateLimit) {
+                boolean wasShowingLate = lateFrames.showingLate();
+                if (lateFrames.shouldDrop(-early, lateLimit)) {
                     codec.releaseOutputBuffer(idx, false);
                     stats.dropped.incrementAndGet();
                     return;
+                }
+                if (lateFrames.showingLate() != wasShowingLate) {
+                    Log.w(TAG, lateFrames.showingLate()
+                            ? "视频连续迟到（这一帧晚 " + (-early) / 1000 + "ms），迟到帧照常显示，不再丢"
+                            : "视频恢复准时");
                 }
                 if (timedApi) codec.releaseOutputBuffer(idx, target * 1000L);
                 else codec.releaseOutputBuffer(idx, true);
