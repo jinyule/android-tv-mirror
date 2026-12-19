@@ -135,6 +135,24 @@ public class ApiLevelCompatTest {
         }
     }
 
+    /**
+     * 品牌图标 ic_mark（电视是 hdpi / 240dpi）：21+ 仍是矢量图（drawable-anydpi-v21）；
+     * 4.4 上用专门放的 48px PNG（drawable-hdpi），按 48px 显示时不再放大。
+     */
+    @Test
+    @Config(qualifiers = "hdpi")
+    public void brandMarkOnHdpi() {
+        @SuppressWarnings("deprecation")
+        Drawable d = ctx().getResources().getDrawable(R.drawable.ic_mark);
+        if (lollipop()) {
+            assertEquals("android.graphics.drawable.VectorDrawable", d.getClass().getName());
+        } else {
+            assertTrue("4.4 上是 PNG：" + d.getClass().getName(), d instanceof BitmapDrawable);
+            assertEquals(48, ((BitmapDrawable) d).getBitmap().getWidth());
+            assertEquals(48, d.getIntrinsicWidth());
+        }
+    }
+
     /** 换手机长条：21+ 照常 setClipToOutline(true)；19 改成自己按圆角裁剪子 View。 */
     @Test
     public void promptBarClip() {
