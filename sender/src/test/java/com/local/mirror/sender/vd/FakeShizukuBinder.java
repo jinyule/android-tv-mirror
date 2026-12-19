@@ -16,26 +16,35 @@ import java.util.List;
  */
 public final class FakeShizukuBinder implements IBinder {
     private boolean alive = true;
+    /**
+     * 本地记下的「已经死了」（死亡通知送到后才变）。和 AOSP BpBinder 一样：服务端死了但通知还没到时
+     * {@link #isBinderAlive()} 仍是 true，只有 ping 能发现（复检 R1）。
+     */
+    private boolean deathKnown;
     /** 当前挂着的死亡通知。 */
     private final List<DeathRecipient> linked = new ArrayList<>();
     /** 挂过的全部死亡通知（含已经 unlink 的），用来模拟「已经派发、晚到」的回调。 */
     private final List<DeathRecipient> ever = new ArrayList<>();
+    /** 服务端对授权查询（checkSelfPermission）的回答；回前台时镜投会重新查一次。 */
+    public boolean granted = true;
     /** ping 时先执行（模拟 ping 进行中另一个线程换了 binder）。 */
     public Runnable onPing;
 
     public static FakeShizukuBinder dead() {
         FakeShizukuBinder b = new FakeShizukuBinder();
         b.alive = false;
+        b.deathKnown = true;
         return b;
     }
 
     /** 服务端退出：活着的死亡通知都收到回调。 */
     public void kill() {
         alive = false;
+        deathKnown = true;
         for (DeathRecipient r : new ArrayList<>(linked)) r.binderDied();
     }
 
-    /** 服务端已经退出，但死亡通知还没送到（镜投进程被冻结时）。 */
+    /** 服务端已经退出，但死亡通知还没送到（镜投进程被冻结时）：本地仍以为活着，ping 不通。 */
     public void killSilently() {
         alive = false;
     }
@@ -43,6 +52,7 @@ public final class FakeShizukuBinder implements IBinder {
     /** 迟到的死亡通知：已经 unlink 的也回调一次。 */
     public void deliverLateDeath() {
         alive = false;
+        deathKnown = true;
         for (DeathRecipient r : new ArrayList<>(ever)) r.binderDied();
     }
 
@@ -53,7 +63,7 @@ public final class FakeShizukuBinder implements IBinder {
         return alive;
     }
 
-    @Override public boolean isBinderAlive() { return alive; }
+    @Override public boolean isBinderAlive() { return !deathKnown; }
 
     @Override public IInterface queryLocalInterface(String descriptor) { return null; }
 
@@ -64,6 +74,7 @@ public final class FakeShizukuBinder implements IBinder {
     @Override public boolean transact(int code, Parcel data, Parcel reply, int flags) {
         if (reply != null) {
             reply.writeNoException();
+            reply.writeInt(granted ? 1 : 0);
             reply.setDataPosition(0);
         }
         return true;

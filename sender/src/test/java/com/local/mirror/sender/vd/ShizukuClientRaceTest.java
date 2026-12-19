@@ -15,6 +15,8 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 
+import java.util.concurrent.TimeUnit;
+
 /**
  * 检视 WP-S-5 M1：binder 代次。旧 binder 迟到的死亡通知、ping 旧 binder 失败、旧代次的握手回复都不能影响新 binder；
  * 重复分发同一个 binder 不算新事件；收到时已经死掉的 binder 不替换当前的。
@@ -55,8 +57,9 @@ public class ShizukuClientRaceTest {
         ShizukuClient.Snapshot s = snap();
         assertEquals(ShizukuStatus.READY, s.status);
         assertEquals(ShizukuStartWatch.Phase.CONFIRMING, s.phase);
-        // B 的 2.5 秒确认不受影响
+        // B 的 2.5 秒确认不受影响（到点由客户端自己探活）
         now[0] += ShizukuStartWatch.CONFIRM_MS;
+        ShadowLooper.idleMainLooper(ShizukuStartWatch.CONFIRM_MS, TimeUnit.MILLISECONDS);
         assertEquals(ShizukuStartWatch.Phase.STABLE, snap().phase);
     }
 
@@ -100,7 +103,82 @@ public class ShizukuClientRaceTest {
         assertEquals(1, snap().received);
         // 确认从第一次收到算起，不因重复分发重新计时
         now[0] += 500;
+        ShizukuClient.Snapshot s = snap();
+        assertTrue(s.confirmDue);
+        assertTrue(client.verify(s.gen));
         assertEquals(ShizukuStartWatch.Phase.STABLE, snap().phase);
+    }
+
+    /** 复检 R1：服务 1 秒时已经退出、死亡通知还没到，2.5 秒到点探活不通：又停了，不是成功。 */
+    @Test public void missingDeathCallbackAtConfirmationIsStoppedAgain() {
+        FakeShizukuBinder a = new FakeShizukuBinder();
+        client.onBinderReceived(a);
+        ShizukuTestHooks.bind(client, true);
+        now[0] += 1_000;
+        a.killSilently();
+        now[0] += ShizukuStartWatch.CONFIRM_MS;
+        ShizukuClient.Snapshot s = snap();
+        // 本地记录还是活的，所以必须探活
+        assertEquals(ShizukuStatus.READY, s.status);
+        assertTrue(s.confirmDue);
+        assertFalse(client.verify(s.gen));
+        s = snap();
+        assertEquals(ShizukuStartWatch.Phase.STOPPED_AGAIN, s.phase);
+        assertFalse(s.status.ready());
+    }
+
+    /** 复检 R1：界面不在前台时，客户端自己到点探活，结论一样。 */
+    @Test public void clientProbesOnItsOwnWhenConfirmationIsDue() {
+        FakeShizukuBinder a = new FakeShizukuBinder();
+        client.onBinderReceived(a);
+        ShizukuTestHooks.bind(client, true);
+        now[0] += 1_000;
+        a.killSilently();
+        now[0] += 1_500;
+        ShadowLooper.idleMainLooper(ShizukuStartWatch.CONFIRM_MS, TimeUnit.MILLISECONDS);
+        assertEquals(ShizukuStartWatch.Phase.STOPPED_AGAIN, snap().phase);
+        // 活着的：到点自己确认
+        FakeShizukuBinder b = new FakeShizukuBinder();
+        client.onBinderReceived(b);
+        now[0] += ShizukuStartWatch.CONFIRM_MS;
+        ShadowLooper.idleMainLooper(ShizukuStartWatch.CONFIRM_MS, TimeUnit.MILLISECONDS);
+        assertEquals(ShizukuStartWatch.Phase.STABLE, snap().phase);
+        // 确认过以后再断开 = 跑过后停了，不是「又停了」
+        now[0] += 60_000;
+        b.kill();
+        assertEquals(ShizukuStartWatch.Phase.NONE, snap().phase);
+    }
+
+    /** 复检 R1：探活期间换了代次——A 的 ping 通不能替 B 确认，A 的 ping 不通也不能清掉 B。 */
+    @Test public void generationChangeDuringProbeIsIgnored() {
+        FakeShizukuBinder a = new FakeShizukuBinder();
+        FakeShizukuBinder b = new FakeShizukuBinder();
+        client.onBinderReceived(a);
+        now[0] += ShizukuStartWatch.CONFIRM_MS;
+        int genA = snap().gen;
+        a.onPing = () -> {
+            client.onBinderReceived(b);
+            ShizukuTestHooks.bind(client, true);
+        };
+        assertFalse(client.verify(genA));
+        ShizukuClient.Snapshot s = snap();
+        assertEquals(ShizukuStatus.READY, s.status);
+        assertEquals(ShizukuStartWatch.Phase.CONFIRMING, s.phase);
+        assertFalse(s.confirmDue);
+        // 换上 C 的过程中 B 的 ping 不通
+        FakeShizukuBinder c = new FakeShizukuBinder();
+        now[0] += ShizukuStartWatch.CONFIRM_MS;
+        int genB = snap().gen;
+        b.onPing = () -> {
+            b.killSilently();
+            client.onBinderReceived(c);
+            ShizukuTestHooks.bind(client, true);
+        };
+        assertFalse(client.verify(genB));
+        s = snap();
+        assertEquals(ShizukuStatus.READY, s.status);
+        assertEquals(ShizukuStartWatch.Phase.CONFIRMING, s.phase);
+        assertTrue(client.binderAlive());
     }
 
     @Test public void deadBinderOnArrivalIsIgnored() {

@@ -113,15 +113,26 @@ public final class ShizukuClient {
         public final long recheckIn;
         public final int tries;
         public final int received;
+        /** 这份快照所属的 binder 代次（探活时带上，复检 R1）。 */
+        public final int gen;
+        /** 当前 binder 收到满 2.5 秒、还没 ping 确认过：先 {@link #verify(int)} 再下结论。 */
+        public final boolean confirmDue;
 
         public Snapshot(long at, ShizukuStatus status, ShizukuStartWatch.Phase phase, long recheckIn, int tries,
                         int received) {
+            this(at, status, phase, recheckIn, tries, received, 0, false);
+        }
+
+        public Snapshot(long at, ShizukuStatus status, ShizukuStartWatch.Phase phase, long recheckIn, int tries,
+                        int received, int gen, boolean confirmDue) {
             this.at = at;
             this.status = status;
             this.phase = phase;
             this.recheckIn = recheckIn;
             this.tries = tries;
             this.received = received;
+            this.gen = gen;
+            this.confirmDue = confirmDue;
         }
     }
 
@@ -216,6 +227,7 @@ public final class ShizukuClient {
 
     /** 单测用：丢掉进程级单例。 */
     static void resetForTest() {
+        if (instance != null) instance.main.removeCallbacksAndMessages(null);
         instance = null;
     }
 
@@ -272,6 +284,8 @@ public final class ShizukuClient {
             s = service;
             stub = new Application(g);
         }
+        // 复检 R1：到 2.5 秒自己探活一次（界面不在前台、用户还在 Shizuku 里时也要有结论）
+        main.postDelayed(() -> confirmWhenDue(g), ShizukuStartWatch.CONFIRM_MS);
         Log.i(TAG, "收到 Shizuku binder（代次 " + g + "），开始握手");
         Bundle args = new Bundle();
         args.putInt(ATTACH_API_VERSION, API_VERSION);
@@ -336,6 +350,51 @@ public final class ShizukuClient {
         if (b != null && !b.pingBinder()) onBinderDied(g, "回到前台复查时 binder 已经不通");
     }
 
+    /**
+     * 对代次 {@code g} 的 binder 主动探活（复检 R1）：ping 在锁外做；不通就按这一代断开处理（没确认过 = 又停了），
+     * 通了且已到 2.5 秒就记为确认。探活期间换了代次，结果一概不用。返回：这一代现在还是当前代次且 ping 通。
+     * 提交「激活成功」之前调用，不能只看本地的存活记录（死亡通知可能还没到）。
+     */
+    public boolean verify(int g) {
+        IBinder b;
+        synchronized (lock) {
+            if (g != gen || binder == null) return false;
+            b = binder;
+        }
+        boolean ok;
+        try {
+            ok = b.pingBinder();
+        } catch (RuntimeException e) {
+            ok = false;
+        }
+        if (!ok) {
+            onBinderDied(g, "确认时 ping 不通");
+            return false;
+        }
+        boolean changed;
+        synchronized (lock) {
+            if (g != gen) return false;
+            changed = watch.confirm(now());
+        }
+        if (changed) notifyListeners();
+        return true;
+    }
+
+    /** 到点确认：还没到就按剩下的时间再排（单测换了时钟时会出现），已确认 / 换代就不做。 */
+    private void confirmWhenDue(int g) {
+        long wait;
+        synchronized (lock) {
+            if (g != gen || binder == null) return;
+            wait = watch.confirmWait(now());
+        }
+        if (wait < 0) return;
+        if (wait > 0) {
+            main.postDelayed(() -> confirmWhenDue(g), wait);
+            return;
+        }
+        verify(g);
+    }
+
     /** 手机上装了 Shizuku 管理器（需要清单里的 queries 声明）。 */
     public boolean managerInstalled() {
         try {
@@ -366,7 +425,9 @@ public final class ShizukuClient {
             boolean alive = binder != null && binder.isBinderAlive();
             ShizukuStatus st = ShizukuStatus.classify(Build.VERSION.SDK_INT, alive || installed, alive, attach,
                     serverVersion, granted, denyForever);
-            return new Snapshot(at, st, watch.phase(at), watch.recheckIn(at), watch.tries(), watch.receivedCount());
+            ShizukuStartWatch.Phase phase = watch.phase(at);
+            return new Snapshot(at, st, phase, watch.recheckIn(at), watch.tries(), watch.receivedCount(), gen,
+                    watch.confirmDue(at));
         }
     }
 

@@ -5,6 +5,8 @@ import static com.local.mirror.sender.vd.ShizukuStartWatch.RESUME_GRACE_MS;
 import static com.local.mirror.sender.vd.ShizukuStartWatch.START_TIMEOUT_MS;
 import static com.local.mirror.sender.vd.ShizukuStartWatch.TRY_TTL_MS;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import com.local.mirror.sender.vd.ShizukuStartWatch.Phase;
 
@@ -29,8 +31,31 @@ public class ShizukuStartWatchTest {
         assertEquals(Phase.CONFIRMING, w.phase(4_000));
         assertEquals(CONFIRM_MS, w.recheckIn(4_000));
         assertEquals(Phase.CONFIRMING, w.phase(4_000 + CONFIRM_MS - 1));
+        // 到点前的 ping 不算
+        assertFalse(w.confirmDue(4_000 + CONFIRM_MS - 1));
+        assertFalse(w.confirm(4_000 + CONFIRM_MS - 1));
+        assertEquals(1, w.confirmWait(4_000 + CONFIRM_MS - 1));
+        // 复检 R1：到点只说明该探活了，ping 通了才算成功
+        assertEquals(Phase.CONFIRMING, w.phase(4_000 + CONFIRM_MS));
+        assertTrue(w.confirmDue(4_000 + CONFIRM_MS));
+        assertEquals(1, w.recheckIn(4_000 + CONFIRM_MS));
+        assertTrue(w.confirm(4_000 + CONFIRM_MS));
         assertEquals(Phase.STABLE, w.phase(4_000 + CONFIRM_MS));
+        assertFalse(w.confirmDue(4_000 + CONFIRM_MS));
+        assertEquals(-1, w.confirmWait(4_000 + CONFIRM_MS));
         assertEquals(-1, w.recheckIn(4_000 + CONFIRM_MS));
+    }
+
+    /** 复检 R1：服务 1 秒时已经退出，死亡通知晚于 2.5 秒才到（或到点探活时 ping 不通）：仍是又停了，不是成功。 */
+    @Test
+    public void lateDeathBeforeConfirmationIsStoppedAgain() {
+        ShizukuStartWatch w = new ShizukuStartWatch();
+        w.tryStart(0);
+        w.received(1_000);
+        assertTrue(w.confirmDue(1_000 + CONFIRM_MS));
+        w.died(1_000 + CONFIRM_MS + 5_000);
+        assertEquals(Phase.STOPPED_AGAIN, w.phase(1_000 + CONFIRM_MS + 5_000));
+        assertEquals(1, w.tries());
     }
 
     /** B7 12:00 那次：页面显示 Service started，1 秒后服务端退出——不能算成功。 */
@@ -41,15 +66,45 @@ public class ShizukuStartWatchTest {
         w.received(5_000);
         w.died(6_000);
         assertEquals(Phase.STOPPED_AGAIN, w.phase(6_000));
-        // 结论一直留着，不会因为超时变成别的
-        assertEquals(Phase.STOPPED_AGAIN, w.phase(600_000));
-        assertEquals(-1, w.recheckIn(6_000));
+        // 结论留着，不会因为 10 秒超时变成别的；下一次变化是过期
+        assertEquals(Phase.STOPPED_AGAIN, w.phase(300_000));
+        assertEquals(TRY_TTL_MS, w.recheckIn(6_000));
         // 再去点一次启动：重新计时
         w.tryStart(10_000);
         assertEquals(Phase.WAITING, w.phase(10_000));
         assertEquals(2, w.tries());
         w.received(12_000);
+        w.confirm(12_000 + CONFIRM_MS);
         assertEquals(Phase.STABLE, w.phase(12_000 + CONFIRM_MS));
+    }
+
+    /** 复检 m1：「又停了」超过 10 分钟就过期，不再显示；再点启动从 1 次数起。 */
+    @Test
+    public void stoppedAgainExpiresWithItsTries() {
+        ShizukuStartWatch w = new ShizukuStartWatch();
+        w.tryStart(0);
+        w.tryStart(1_000);
+        w.received(2_000);
+        w.died(3_000);
+        assertEquals(Phase.STOPPED_AGAIN, w.phase(3_000 + TRY_TTL_MS - 1));
+        assertEquals(1, w.recheckIn(3_000 + TRY_TTL_MS - 1));
+        assertEquals(Phase.NONE, w.phase(3_000 + TRY_TTL_MS));
+        assertEquals(0, w.tries());
+        assertEquals(-1, w.recheckIn(3_000 + TRY_TTL_MS));
+        w.tryStart(3_000 + TRY_TTL_MS + 5);
+        assertEquals(1, w.tries());
+        // 没先查阶段、直接再点启动也一样不继承
+        ShizukuStartWatch direct = new ShizukuStartWatch();
+        direct.tryStart(0);
+        direct.tryStart(1);
+        direct.tryStart(1 + TRY_TTL_MS);
+        assertEquals(1, direct.tries());
+        // 没从镜投点过启动的「又停了」同样过期
+        ShizukuStartWatch own = new ShizukuStartWatch();
+        own.received(0);
+        own.died(100);
+        assertEquals(Phase.STOPPED_AGAIN, own.phase(100 + TRY_TTL_MS - 1));
+        assertEquals(Phase.NONE, own.phase(100 + TRY_TTL_MS));
     }
 
     @Test
@@ -67,6 +122,7 @@ public class ShizukuStartWatchTest {
         ShizukuStartWatch w = new ShizukuStartWatch();
         w.tryStart(0);
         w.received(1_000);
+        w.confirm(1_000 + CONFIRM_MS);
         w.died(1_000 + CONFIRM_MS + 10_000);
         assertEquals(Phase.NONE, w.phase(1_000 + CONFIRM_MS + 10_001));
     }
@@ -79,9 +135,10 @@ public class ShizukuStartWatchTest {
         assertEquals(Phase.WAITING, w.phase(START_TIMEOUT_MS - 1));
         assertEquals(START_TIMEOUT_MS - 1, w.recheckIn(1));
         assertEquals(Phase.NOT_STARTED, w.phase(START_TIMEOUT_MS));
-        // 下一次变化是尝试过期
+        // 下一次变化是尝试过期；过期后次数清零
         assertEquals(TRY_TTL_MS - START_TIMEOUT_MS, w.recheckIn(START_TIMEOUT_MS));
         assertEquals(Phase.NONE, w.phase(TRY_TTL_MS));
+        assertEquals(0, w.tries());
     }
 
     /** 检视 m1：离开引导作废这次尝试；进程回收后恢复未过期的尝试。 */
@@ -104,6 +161,7 @@ public class ShizukuStartWatchTest {
         again.tryStart(0);
         again.tryStart(1);
         again.received(2);
+        again.confirm(2 + CONFIRM_MS);
         again.tryStart(2 + CONFIRM_MS);
         assertEquals(1, again.tries());
         assertEquals(1, again.receivedCount());
@@ -124,6 +182,7 @@ public class ShizukuStartWatchTest {
         ok.resumed(60_000);
         ok.received(60_300);
         assertEquals(Phase.CONFIRMING, ok.phase(60_000 + RESUME_GRACE_MS));
+        ok.confirm(60_300 + CONFIRM_MS);
         assertEquals(Phase.STABLE, ok.phase(60_300 + CONFIRM_MS));
     }
 
@@ -134,6 +193,7 @@ public class ShizukuStartWatchTest {
         assertEquals(Phase.NOT_STARTED, w.phase(30_000));
         w.received(31_000);
         assertEquals(Phase.CONFIRMING, w.phase(31_000));
+        w.confirm(31_000 + CONFIRM_MS);
         assertEquals(Phase.STABLE, w.phase(31_000 + CONFIRM_MS));
     }
 
@@ -142,7 +202,10 @@ public class ShizukuStartWatchTest {
         ShizukuStartWatch w = new ShizukuStartWatch();
         w.received(0);
         w.received(2_000); // 服务端重启过，换了一个 binder
+        // 旧 binder 的到点探活不能替新 binder 确认
+        assertFalse(w.confirm(CONFIRM_MS));
         assertEquals(Phase.CONFIRMING, w.phase(CONFIRM_MS));
+        w.confirm(2_000 + CONFIRM_MS);
         assertEquals(Phase.STABLE, w.phase(2_000 + CONFIRM_MS));
     }
 
