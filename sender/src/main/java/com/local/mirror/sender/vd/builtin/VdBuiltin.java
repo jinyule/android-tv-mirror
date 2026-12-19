@@ -4,7 +4,9 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 
+import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 内置配对 + 镜投助手的入口：界面用 {@link #get} 拿 {@link VdBuiltinActions}；ENG-B 的配对会话用
@@ -21,6 +23,9 @@ public final class VdBuiltin {
         void end();
 
         void submit(String code, Integer port);
+
+        /** 滑动窗口重新计时；没有会话时什么都不做。 */
+        void touch();
     }
 
     private static volatile VdBuiltinActions instance;
@@ -31,8 +36,25 @@ public final class VdBuiltin {
         VdBuiltinActions a = instance;
         if (a != null) return a;
         synchronized (VdBuiltin.class) {
-            if (instance == null) instance = new Placeholder();
+            if (instance == null) {
+                instance = new Placeholder();
+                installPairing(context);
+            }
             return instance;
+        }
+    }
+
+    /**
+     * 进程起来后调一次 ENG-B 的 {@code AdbPairingCoordinator.install(Context)}（幂等：注册 PairingSessions、恢复持久化的会话）。
+     * 两个包合并前那个方法在本分支上还不存在，所以先按名字反射调用；合并后换成直接调用。
+     */
+    private static void installPairing(Context context) {
+        try {
+            Class.forName("com.local.mirror.sender.adb.AdbPairingCoordinator")
+                    .getMethod("install", Context.class)
+                    .invoke(null, context.getApplicationContext() != null ? context.getApplicationContext() : context);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            // 本分支上没有 install（ENG-B 未合并）：配对会话由调试页自己驱动
         }
     }
 
@@ -42,6 +64,41 @@ public final class VdBuiltin {
 
     static PairingSessions pairingSessions() {
         return sessions;
+    }
+
+    /**
+     * 进程内唯一的 adbd 握手锁（检视 M6）：启动助手、静默续期、配对（配对端口也是 adbd 的 TLS）同一时间只做一次握手。
+     * 公平锁，按到达顺序排队。
+     */
+    static final ReentrantLock HANDSHAKE = new ReentrantLock(true);
+
+    /**
+     * ENG-B：配对的 TLS 握手经这里串行（检视 M6），和启动助手、静默续期不同时握手。body 在调用方线程上跑；
+     * 等锁期间线程被中断时抛 InterruptedException。
+     */
+    public static <T> T withAdbdHandshake(Callable<T> body) throws Exception {
+        HANDSHAKE.lockInterruptibly();
+        try {
+            return body.call();
+        } finally {
+            HANDSHAKE.unlock();
+        }
+    }
+
+    /**
+     * ENG-B：配对成功后在接收器里调（协调者对检视 M7 的决定）。只在 {@code untilElapsedRealtime}（{@code SystemClock.elapsedRealtime()}
+     * 时基）之前确定镜投不会被冻的窗口里启动助手（连接 → 交接 → 确认，约 4～5 秒）；剩余时间不够、或者已经被冻过，
+     * 就记一个待办，等用户回到镜投（首次设置页 onResume 调 {@code prepare(SETUP)}）时再起，那是正常路径。
+     * 立即返回；结果看快照。
+     */
+    public static void prepareWithin(Context context, long untilElapsedRealtime) {
+        VdBuiltinActions a = get(context);
+        if (a instanceof WindowedStart) ((WindowedStart) a).prepareWithin(untilElapsedRealtime);
+    }
+
+    /** 引擎实现：在给定窗口内启动。 */
+    interface WindowedStart {
+        void prepareWithin(long untilElapsedRealtime);
     }
 
     /** ENG-B：配对会话子状态变了（任何线程）。 */
@@ -99,6 +156,11 @@ public final class VdBuiltin {
         @Override public void submitPairingCode(String code, Integer port) {
             PairingSessions s = sessions;
             if (s != null) s.submit(code, port);
+        }
+
+        @Override public void touchPairing() {
+            PairingSessions s = sessions;
+            if (s != null) s.touch();
         }
 
         private void reply(Done done, Result r) {

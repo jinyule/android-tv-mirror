@@ -54,6 +54,10 @@ public final class VdBuiltinSnapshot {
         NO_WINDOW,
         /** P4 等太久（10 分钟滑动窗口）。 */
         TIMEOUT,
+        /** P5a 通知权限没给（13+，V46 变体 perm）。 */
+        NOTIF_PERMISSION,
+        /** P5b 「配对码」频道或整个 App 通知被关（V46 变体 off）。 */
+        NOTIF_OFF,
         /** P6 不在 Wi‑Fi / 会话中断网。 */
         NO_WIFI,
         /** 其他（V45 变体 unknown）。 */

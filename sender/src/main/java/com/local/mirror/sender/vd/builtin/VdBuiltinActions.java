@@ -115,6 +115,12 @@ public interface VdBuiltinActions {
      */
     void beginPairing();
 
+    /**
+     * 配对的 10 分钟是滑动窗口（P4）：回到配对页（onResume）时调一次，重新计时；没有会话时什么都不做。
+     * 点通知的重新计时由 ENG-B 在通知那边自己做。
+     */
+    void touchPairing();
+
     /** 用户放弃（「不配了」在通知里由 ENG-B 处理；页面上一般不需要调）。 */
     void endPairing();
 
