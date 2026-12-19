@@ -46,6 +46,8 @@ public class VdHelperShotsTest {
             {"V55", null, "vd-in-manage"}, {"V55", "stopped", "vd-in-manage"}, {"V55", "unpaired", "vd-in-manage"},
             {"V55", "repair", "vd-in-manage"}, {"V55", "shizuku", "vd-in-manage"}, {"V55", "preparing", "vd-in-manage"},
             {"V55", "refused", "vd-in-manage"}, {"V55", "on", "vd-in-manage"}, {"V55", "system", "vd-in-manage"},
+            {"V55", "failed", "vd-in-manage"}, {"V55", "revoke-pending", "vd-in-manage"},
+            {"V55", "grant-pending", "vd-in-manage"},
             {"V56", null, "vd-in-stop-ask"}, {"V57", null, "vd-in-unpair-ask"},
             {"V58", null, "vd-in-shizuku"}, {"V58", "none", "vd-in-shizuku"}, {"V58", "grant", "vd-in-shizuku"},
             {"V58", "denied", "vd-in-shizuku"}, {"V58", "wait", "vd-in-shizuku"}, {"V58", "confirm", "vd-in-shizuku"},

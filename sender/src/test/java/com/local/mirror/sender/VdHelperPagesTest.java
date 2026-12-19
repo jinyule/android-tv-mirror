@@ -125,6 +125,16 @@ public class VdHelperPagesTest {
         return t.isClickable() ? t : (View) t.getParent();
     }
 
+    private static VdPages pages(MainActivity a) {
+        try {
+            java.lang.reflect.Field f = MainActivity.class.getDeclaredField("vdPages");
+            f.setAccessible(true);
+            return (VdPages) f.get(a);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     private VdBuiltinSnapshot snapshot() {
         return helper().actions().snapshot();
     }
@@ -170,6 +180,47 @@ public class VdHelperPagesTest {
         assertTrue(shows(CopyVdHelper.VD_HM_STATE_PREPARING));
         idle(2000);
         assertTrue(shows(CopyVdHelper.VD_HM_STATE_RUNNING));
+    }
+
+    /** 检视 m5：这一轮没准备好时状态卡说原因（无线调试关着 → 沿用首页的说法），按钮仍是「现在准备」。 */
+    @Test public void failedCardSaysWhy() {
+        launch("V55", "failed");
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_FAILED));
+        assertTrue(shows(CopyVdSetup.VD_HR_ROW_WIRELESS));
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOPPED_SUB));
+        click(activityRoot(), CopyVdHelper.VD_HM_START);
+        idle(2000);
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_RUNNING));
+    }
+
+    /** 检视 m4：拨关时助手没准备好、权限还在 → 开关仍显示开，副文说还没关掉；再拨一次，收回了才显示关。 */
+    @Test public void autoShowsActualGrant() {
+        launch("V55", "revoke-pending");
+        assertTrue(shows(CopyVdHelper.VD_HM_AUTO_PENDING_OFF));
+        View toggleRow = (View) find(activityRoot(), CopyVdHelper.VD_HM_AUTO_PENDING_OFF).getParent().getParent();
+        assertTrue("按实际授权显示为开", toggleRow.isClickable());
+        assertTrue(VdHelperUi.auto(snapshot(), VdHelperUi.Brand.OTHER).on);
+        click(activityRoot(), CopyVdHelper.VD_HM_AUTO_TITLE);
+        idle(500);
+        assertFalse(snapshot().autoPrepare);
+        assertEquals(VdBuiltinSnapshot.Grant.NOT_GRANTED, snapshot().secureSettings);
+        assertFalse(VdHelperUi.auto(snapshot(), VdHelperUi.Brand.OTHER).on);
+        assertTrue(shows(CopyVdHelper.VD_HM_AUTO_SUB));
+        assertFalse(shows(CopyVdHelper.VD_HC_FAIL));
+    }
+
+    /** 检视 m4：想开但助手准备不成 → 开关开着、副文「还没生效」，不报「没改成」。 */
+    @Test public void autoOnPendingWhenHelperCannotStart() {
+        launch("V55", "unpaired");
+        click(activityRoot(), CopyVdHelper.VD_HM_AUTO_TITLE);
+        idle(500);
+        assertFalse(snapshot().autoPrepare);
+        assertFalse("没授权时拨关：显示的已经是关，不报失败", shows(CopyVdHelper.VD_HC_FAIL));
+        click(activityRoot(), CopyVdHelper.VD_HM_AUTO_TITLE);
+        idle(500);
+        assertTrue(snapshot().autoPrepare);
+        assertTrue(shows(CopyVdHelper.VD_HM_AUTO_SUB) || shows(CopyVdHelper.VD_HM_AUTO_PENDING_ON));
+        assertFalse(shows(CopyVdHelper.VD_HC_FAIL));
     }
 
     @Test public void autoToggleOffAndOn() {
@@ -222,6 +273,37 @@ public class VdHelperPagesTest {
         assertEquals(VdBuiltinSnapshot.NoExpiry.OFF, snapshot().noExpiry);
         assertFalse("V61：没同意就不改授权超时", ((VdHelperFake) helper().actions()).log.contains("expiry0"));
         assertTrue(shows(CopyVdHelper.VD_HM_EXPIRE_SUB_OFF));
+    }
+
+    /** 检视 m2：V10 用的结果回调——等「打开」有了结果才回调，面板被提前关掉也一样。 */
+    @Test public void consentResultWaitsForEngine() {
+        launch("V55", null);
+        helper().closeAll();
+        List<Boolean> got = new ArrayList<>();
+        helper().openConsent((Boolean ok) -> got.add(ok));
+        idle(400); // 面板入场动画走完
+        Dialog d = dialogWith(CopyVdHelper.VD_HC_CHECK);
+        click(d.getWindow().getDecorView(), CopyVdHelper.VD_HC_CHECK);
+        button(d.getWindow().getDecorView(), CopyVdHelper.VD_HC_OK).performClick();
+        ShadowLooper.idleMainLooper();
+        // 引擎还没回结果时用户按返回关掉面板
+        d.dismiss();
+        idle(100);
+        assertTrue("结果没到不回调", got.isEmpty());
+        idle(600);
+        assertEquals(List.of(true), got);
+        assertEquals(VdBuiltinSnapshot.NoExpiry.ON_BY_MIRROR, snapshot().noExpiry);
+    }
+
+    @Test public void consentResultFalseOnCancel() {
+        launch("V55", null);
+        helper().closeAll();
+        List<Boolean> got = new ArrayList<>();
+        helper().openConsent((Boolean ok) -> got.add(ok));
+        idle(400); // 面板入场动画走完
+        click(dialogWith(CopyVdHelper.VD_HC_CHECK).getWindow().getDecorView(), CopyVdHelper.VD_HC_CANCEL);
+        idle(500);
+        assertEquals(List.of(false), got);
     }
 
     @Test public void expiryOffNeedsNoConfirm() {
@@ -418,12 +500,36 @@ public class VdHelperPagesTest {
         assertTrue(shows(CopyVdHelper.VD_HM_TITLE));
     }
 
+    /** 检视 m8：从首次设置页进 V58，授权 Shizuku 成功后首次设置页也收掉。 */
+    @Test public void shizukuReadyClosesSetupBelow() {
+        MainActivity a = launch("V40", null);
+        assertTrue("首次设置页开着", pages(a).builtinOpen());
+        helper().openShizuku();
+        assertTrue(helper().open());
+        helper().shizukuBecameReady();
+        idle(500);
+        assertFalse(helper().open());
+        assertFalse("下面的首次设置页也收掉", pages(a).builtinOpen());
+        assertTrue(shows(CopyVdHelper.VD_HZ_SNACK_OK));
+    }
+
+    /** 没有首次设置页时只关 V58 自己。 */
+    @Test public void shizukuReadyFromManageOnlyClosesItself() {
+        MainActivity a = launch("V55", null);
+        helper().openShizuku();
+        helper().shizukuBecameReady();
+        idle(500);
+        assertFalse(pages(a).builtinOpen());
+        assertTrue("回到设置页", helper().open());
+    }
+
     /** 每个夹具和变体都能画出来（不崩、页面或面板在）。 */
     @Test public void everyFixtureRenders() {
         String[][] cases = {
                 {"V54", null}, {"V54", "checked"}, {"V54", "working"}, {"V54", "system"},
                 {"V55", null}, {"V55", "stopped"}, {"V55", "unpaired"}, {"V55", "repair"}, {"V55", "shizuku"},
-                {"V55", "preparing"}, {"V55", "refused"}, {"V55", "on"}, {"V55", "system"},
+                {"V55", "preparing"}, {"V55", "refused"}, {"V55", "on"}, {"V55", "system"}, {"V55", "failed"},
+                {"V55", "revoke-pending"}, {"V55", "grant-pending"},
                 {"V56", null}, {"V57", null}, {"V58", null}, {"V58", "none"}, {"V58", "grant"}, {"V58", "denied"},
                 {"V58", "wait"}, {"V58", "confirm"}, {"V59", null},
                 {"V60", "quiet"}, {"V60", "found"}, {"V60", "code"}, {"V60", "window"}, {"V60", "working"},

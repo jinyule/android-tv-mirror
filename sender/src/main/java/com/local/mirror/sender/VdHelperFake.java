@@ -105,12 +105,8 @@ final class VdHelperFake implements VdBuiltinActions {
 
     @Override public void setAutoPrepare(boolean on, Done done) {
         log.add(on ? "grant" : "revoke");
-        if (!snapshot.paired()) {
-            // 没配对：只记下选择，以后配对成功时按它授予
-            set(b().autoPrepare(on).build());
-            reply(done, Result.OK, 0);
-            return;
-        }
+        // 同正式引擎：先记下选择（助手准备不成回 NOT_READY，选择留着；开的那一半由引擎在助手就绪后补上）
+        set(b().autoPrepare(on).build());
         withHelper(done, () -> scheduler.later(300, () -> {
             if (on && grantResult == Result.REFUSED) set(b().autoPrepare(true).secureSettings(Grant.REFUSED).build());
             else if (grantResult == Result.OK) {

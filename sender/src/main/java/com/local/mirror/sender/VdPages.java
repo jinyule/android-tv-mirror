@@ -101,7 +101,8 @@ final class VdPages {
             @Override public void shizuku() { activity.vdHelper().openShizuku(); }
             @Override public void askExpire(VdSetupFlow.Flow from, java.util.function.Consumer<Boolean> result) {
                 VdHelperPages h = activity.vdHelper();
-                h.openConsent(() -> result.accept(h.actions().snapshot().noExpiryOn()));
+                // 检视 m2：等「打开」有了结果再回调，不在面板关掉那一刻读快照
+                h.openConsent((Boolean ok) -> result.accept(ok));
             }
         };
     }
@@ -248,6 +249,11 @@ final class VdPages {
         // ENG-B 靠这个分出「被永久拒绝」（P5a：之后按钮改成打开通知设置）
         if (test == null) com.local.mirror.sender.adb.AdbPairingNotifCheck.markAsked(activity);
         builtin.permissionResult(granted);
+    }
+
+    /** 首次设置 / 恢复页开着（UI-B 的 V58 授权 Shizuku 成功后用来收掉它；检视 m8）。 */
+    boolean builtinOpen() {
+        return page == Page.BUILTIN;
     }
 
     /** 内置页做完（V10 主按钮 / 恢复页全部做完）：关页，从「开始投屏」进来的接着开始。 */

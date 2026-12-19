@@ -81,6 +81,12 @@ final class VdHelperFixture {
             case "shizuku": idle(b); break;
             case "preparing": b.helper(Helper.PREPARING, 1, false, false, FailCause.NONE); break;
             case "refused": b.secureSettings(Grant.REFUSED); break;
+            // 检视 m5：这一轮没准备好，原因是无线调试关着
+            case "failed": b.helper(Helper.FAILED, 0, false, false, FailCause.WIRELESS_OFF); break;
+            // 检视 m4：拨关时助手没准备好，权限还在
+            case "revoke-pending": b.autoPrepare(false); break;
+            // 检视 m4：想开，权限还没给上
+            case "grant-pending": idle(b).secureSettings(Grant.NOT_GRANTED).idleWhitelisted(false); break;
             case "on": b.noExpiry(NoExpiry.ON_BY_MIRROR, 1); break;
             case "system": b.noExpiry(NoExpiry.ON_BY_SYSTEM, 1); break;
             default: break;

@@ -47,8 +47,10 @@ public class VdHelperUiTest {
                 VdHelperUi.stateCard(helper(paired().pairing(Pairing.KEY_BAD), Helper.IDLE), false));
         assertEquals(VdHelperUi.StateCard.PREPARING, VdHelperUi.stateCard(helper(paired(), Helper.PREPARING), false));
         assertEquals(VdHelperUi.StateCard.STOPPED, VdHelperUi.stateCard(helper(paired(), Helper.IDLE), false));
-        // 这一轮失败也给「现在准备」（USER_RETRY 清掉失败重来）
-        assertEquals(VdHelperUi.StateCard.STOPPED, VdHelperUi.stateCard(helper(paired(), Helper.FAILED), false));
+        // 这一轮失败：单独一张卡说原因（检视 m5），按钮同样是「现在准备」
+        assertEquals(VdHelperUi.StateCard.FAILED, VdHelperUi.stateCard(helper(paired(), Helper.FAILED), false));
+        assertEquals(VdHelperUi.CardAction.PREPARE, VdHelperUi.StateCard.FAILED.action);
+        assertEquals(CopyVdHelper.VD_HM_START, VdHelperUi.StateCard.FAILED.button);
     }
 
     @Test public void stateCardButtons() {
@@ -66,7 +68,54 @@ public class VdHelperUiTest {
         assertEquals(VdHelperUi.Badge.BUSY, VdHelperUi.StateCard.PREPARING.badge);
     }
 
+    /** 检视 m5：失败原因 → 状态卡副文。 */
+    @Test public void failedCardSubFollowsCause() {
+        Map<FailCause, String> want = new LinkedHashMap<>();
+        want.put(FailCause.NO_WIFI, CopyVdSetup.VD_HR_ROW_WIFI);
+        want.put(FailCause.WIRELESS_OFF, CopyVdSetup.VD_HR_ROW_WIRELESS);
+        want.put(FailCause.CONNECT_FAILED, CopyVdHelper.VD_HM_FAIL_CONNECT);
+        want.put(FailCause.STOPPED_AGAIN, CopyVdHelper.VD_HM_FAIL_STOPPED);
+        want.put(FailCause.NO_HANDOFF, CopyVdHelper.VD_HM_FAIL_OTHER);
+        want.put(FailCause.OTHER, CopyVdHelper.VD_HM_FAIL_OTHER);
+        for (Map.Entry<FailCause, String> e : want.entrySet()) {
+            VdBuiltinSnapshot s = paired().helper(Helper.FAILED, 0, false, false, e.getKey()).build();
+            assertEquals(e.getKey().name(), e.getValue(), VdHelperUi.cardSub(VdHelperUi.stateCard(s, false), s));
+        }
+        VdBuiltinSnapshot idle = helper(paired(), Helper.IDLE);
+        assertEquals(CopyVdHelper.VD_HM_STATE_STOPPED_SUB, VdHelperUi.cardSub(VdHelperUi.StateCard.STOPPED, idle));
+    }
+
     // ---------------- 开关 ----------------
+
+    /** 检视 m4：按实际授权显示。 */
+    @Test public void autoFollowsActualGrant() {
+        VdHelperUi.Brand o = VdHelperUi.Brand.OTHER;
+        VdHelperUi.Toggle onOk = VdHelperUi.auto(paired().secureSettings(Grant.GRANTED).build(), o);
+        assertTrue(onOk.on);
+        assertEquals(CopyVdHelper.VD_HM_AUTO_SUB, onOk.sub);
+        // 拨关没做成：权限还在 → 显示开，说还没关掉
+        VdHelperUi.Toggle revokePending = VdHelperUi.auto(paired().autoPrepare(false).secureSettings(Grant.GRANTED).build(), o);
+        assertTrue(revokePending.on);
+        assertEquals(CopyVdHelper.VD_HM_AUTO_PENDING_OFF, revokePending.sub);
+        // 想开、还没给上 → 显示开，说还没生效
+        VdHelperUi.Toggle grantPending = VdHelperUi.auto(paired().secureSettings(Grant.NOT_GRANTED).build(), o);
+        assertTrue(grantPending.on);
+        assertEquals(CopyVdHelper.VD_HM_AUTO_PENDING_ON, grantPending.sub);
+        VdHelperUi.Toggle off = VdHelperUi.auto(paired().autoPrepare(false).secureSettings(Grant.NOT_GRANTED).build(), o);
+        assertFalse(off.on);
+        assertEquals(CopyVdHelper.VD_HM_AUTO_SUB, off.sub);
+    }
+
+    /** 检视 m4：拨完以后显示的已经是想要的，就不报「没改成」。 */
+    @Test public void autoSnackOnlyWhenDisplayDiffers() {
+        Result nr = Result.NOT_READY;
+        VdHelperUi.Toggle on = new VdHelperUi.Toggle(true, true, CopyVdHelper.VD_HM_AUTO_PENDING_OFF, null);
+        VdHelperUi.Toggle off = new VdHelperUi.Toggle(false, true, CopyVdHelper.VD_HM_AUTO_SUB, null);
+        assertEquals(CopyVdHelper.VD_HC_FAIL, VdHelperUi.autoSnack(nr, false, on));
+        assertNull(VdHelperUi.autoSnack(nr, false, off));
+        assertNull(VdHelperUi.autoSnack(nr, true, on));
+        assertNull(VdHelperUi.autoSnack(Result.OK, true, on));
+    }
 
     @Test public void autoDefaultsOnAndCanBeOff() {
         VdHelperUi.Toggle t = VdHelperUi.auto(VdBuiltinSnapshot.initial(), VdHelperUi.Brand.OTHER);
@@ -220,6 +269,9 @@ public class VdHelperUiTest {
         cards.put("shizuku", VdHelperUi.StateCard.SHIZUKU);
         cards.put("preparing", VdHelperUi.StateCard.PREPARING);
         cards.put("refused", VdHelperUi.StateCard.RUNNING);
+        cards.put("failed", VdHelperUi.StateCard.FAILED);
+        cards.put("revoke-pending", VdHelperUi.StateCard.RUNNING);
+        cards.put("grant-pending", VdHelperUi.StateCard.STOPPED);
         for (Map.Entry<String, VdHelperUi.StateCard> e : cards.entrySet()) {
             VdHelperFixture f = VdHelperFixture.of(debug, "V55", e.getKey());
             assertEquals(e.getKey(), e.getValue(), VdHelperUi.stateCard(f.state(), f.shizukuReady()));
@@ -307,9 +359,14 @@ public class VdHelperUiTest {
         assertFalse("不再说「两件小事」", CopyVdHelper.VD_HX_SAFE.contains("两件"));
         assertFalse(CopyVdHelper.VD_HX_SAFE.contains("四件"));
         String off = CopyVdHelper.VD_HX_OFF;
-        assertTrue(off.contains("重启手机"));
-        assertTrue(off.contains("不能再启动它"));
-        assertTrue("USB 调试关着时会被连带清掉，不能说死", off.contains("正在运行的不一定跟着停"));
+        assertTrue(off.contains("重启手机也会停"));
+        // 检视 M6：开着「重启后自动准备」时开机会再启动；以后不用 = 关掉这一项或解除配对
+        assertTrue(off.contains("开着「重启后自动准备」时，手机重启或镜投更新后它会自己再启动"));
+        assertTrue(off.contains("就关掉这一项"));
+        assertTrue(off.contains("以后不再用，就点「解除配对」"));
+        assertFalse("关掉无线调试不一定能停，也可能被镜投自己再打开，不当成关掉的办法", off.contains("关掉「无线调试」"));
+        assertTrue(off.contains("再也启动不了它"));
+        assertTrue(CopyVdHelper.VD_HM_STOP_SUB.contains("开着「重启后自动准备」时，手机重启后也会"));
         assertTrue("V59 原因不武断", CopyVdHelper.VD_HR_END_BODY.startsWith("可能是"));
         assertTrue(CopyVdHelper.VD_HR_END_BODY.contains("开发者选项"));
     }

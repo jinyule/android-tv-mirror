@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * 镜投助手设置页（V55–V58）、「不让配对过期」同意面板（V54）、隐私说明（V61）、配对通知示意（V60 夹具）
@@ -80,7 +81,12 @@ final class VdHelperPages {
     private LinearLayout consentBody;
     private boolean consentChecked;
     private boolean consentWorking;
-    private Runnable consentClosed;
+    /** 面板的结果回调（检视 m2）：面板关掉、且「打开」的请求有了结果后回调一次，给最终开没开。 */
+    private Consumer<Boolean> consentResult;
+    /** 「打开」的请求还在等结果。 */
+    private boolean consentInFlight;
+    /** 这次面板里「打开」的结果；没点过为 null（关掉时按快照）。 */
+    private Boolean consentOutcome;
     private Dialog privacy;
     private Dialog ask;
 
@@ -147,13 +153,24 @@ final class VdHelperPages {
 
     /**
      * 打开「不让配对过期？」同意面板（V54）。拨开开关 = 打开面板，面板里确认才算数；按返回、点遮罩、点「先不用」都不改。
-     * V10 的开关卡（UI-A）也调这里，{@code onClosed} 在面板关掉时回调（按快照重画开关）。
+     * {@code onClosed} 在面板关掉时回调（按快照重画开关）。
      */
     void openConsent(Runnable onClosed) {
+        Consumer<Boolean> onResult = onClosed == null ? null : ok -> onClosed.run();
+        openConsent(onResult);
+    }
+
+    /**
+     * 同上，V10 的开关卡（UI-A）用这个：{@code onResult} 给最终开没开（检视 m2）。点了「打开」后面板被提前关掉（返回键、下拉），
+     * 也等引擎回了结果再回调，不在关面板那一刻读可能还没更新的快照。
+     */
+    void openConsent(Consumer<Boolean> onResult) {
         if (consent != null) return;
         consentChecked = fixture != null && fixture.consentChecked();
         consentWorking = fixture != null && fixture.consentWorking();
-        consentClosed = onClosed;
+        consentResult = onResult;
+        consentInFlight = false;
+        consentOutcome = null;
         if (fixture == null) actions.refreshNoExpiry();
         consentBody = ui.vbox();
         renderConsent();
@@ -163,12 +180,18 @@ final class VdHelperPages {
             if (consent != x) return;
             consent = null;
             consentBody = null;
-            Runnable closed = consentClosed;
-            consentClosed = null;
             drawnKey = null;
             changed();
-            if (closed != null) closed.run();
+            if (!consentInFlight) deliverConsent();
         });
+    }
+
+    /** 面板结果回调一次：点过「打开」用它的结果，否则按快照（系统里已设置 = 开着）。 */
+    private void deliverConsent() {
+        Consumer<Boolean> result = consentResult;
+        consentResult = null;
+        if (result == null) return;
+        result.accept(consentOutcome != null ? consentOutcome : snapshot().noExpiryOn());
     }
 
     /** V59「重新准备」：按选路准备（引擎幂等）；就绪后不自动重新开始投屏，留在首页（§12.10.7）。 */
@@ -246,7 +269,8 @@ final class VdHelperPages {
         Dialog c = consent;
         consent = null;
         consentBody = null;
-        consentClosed = null;
+        consentResult = null;
+        consentInFlight = false;
         Overlays.dismissNow(c);
         Dialog p = privacy;
         privacy = null;
@@ -267,7 +291,7 @@ final class VdHelperPages {
         autoBusy = expiryBusy = unpairBusy = false;
         if (sample == null) return;
         switch (sample.kind) {
-            case V54: push(Page.MANAGE); openConsent(null); break;
+            case V54: push(Page.MANAGE); openConsent((Runnable) null); break;
             case V55: push(Page.MANAGE); break;
             case V56: push(Page.MANAGE); stop(); break;
             case V57: push(Page.MANAGE); askUnpair(); break;
@@ -357,14 +381,15 @@ final class VdHelperPages {
         VdHelperUi.StateCard card = VdHelperUi.stateCard(s, zReady);
         VdHelperUi.Toggle auto = VdHelperUi.auto(s, brand());
         VdHelperUi.Toggle expire = VdHelperUi.expire(s);
-        Object key = Arrays.asList(Page.MANAGE, card, auto.on, auto.enabled, auto.sub, auto.hint, expire.on, expire.sub,
+        String cardSub = VdHelperUi.cardSub(card, s);
+        Object key = Arrays.asList(Page.MANAGE, card, cardSub, auto.on, auto.enabled, auto.sub, auto.hint, expire.on, expire.sub,
                 VdHelperUi.expireVisible(s), VdHelperUi.stopVisible(s), VdHelperUi.unpairVisible(s), autoBusy,
                 expiryBusy, unpairBusy, consent != null);
         if (!fresh && Objects.equals(key, drawnKey)) return;
         drawnKey = key;
 
         LinearLayout content = page(CopyVdHelper.VD_HM_TITLE, fresh);
-        content.addView(stateCard(card), PhoneUi.fillW());
+        content.addView(stateCard(card, cardSub), PhoneUi.fillW());
         content.addView(switchCard(CopyVdHelper.VD_HM_AUTO_TITLE, auto, autoBusy, this::toggleAuto, false),
                 ui.topMargin(PhoneUi.fillW(), 12));
         if (VdHelperUi.expireVisible(s)) {
@@ -388,7 +413,7 @@ final class VdHelperPages {
     }
 
     /** 状态卡（§12.10.3）：同设置成功卡尺寸，左侧圆按状态换，标题 16 sp 600，副文 13 sp text2，可带卡内按钮。 */
-    private View stateCard(VdHelperUi.StateCard card) {
+    private View stateCard(VdHelperUi.StateCard card, String sub) {
         LinearLayout box = ui.hbox();
         box.setGravity(Gravity.TOP);
         box.setPadding(ui.dp(16), ui.dp(18), ui.dp(16), ui.dp(18));
@@ -417,8 +442,10 @@ final class VdHelperPages {
         LinearLayout words = ui.vbox();
         TextView title = ui.text(card.title, PhoneType.VD_OK_TITLE, ui.c.text1);
         words.addView(title);
-        if (card.sub != null) {
-            words.addView(ui.text(card.sub, PhoneType.NOTICE_BODY, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 2));
+        if (sub != null) {
+            boolean failed = card == VdHelperUi.StateCard.FAILED;
+            words.addView(ui.text(sub, PhoneType.NOTICE_BODY, failed ? ui.c.amberText : ui.c.text2),
+                    ui.topMargin(PhoneUi.fillW(), 2));
         }
         if (card.button != null) {
             TextView button = ui.nbtn(card.button, v -> stateAction(card.action));
@@ -518,7 +545,7 @@ final class VdHelperPages {
         render(false);
         actions.setAutoPrepare(on, r -> {
             autoBusy = false;
-            String text = VdHelperUi.autoSnack(r);
+            String text = VdHelperUi.autoSnack(r, on, VdHelperUi.auto(snapshot(), brand()));
             if (text != null) activity.showSnack(text, "alert", 4000);
             drawnKey = null;
             changed();
@@ -528,7 +555,7 @@ final class VdHelperPages {
     private void toggleExpire() {
         if (expiryBusy) return;
         if (!VdHelperUi.expire(snapshot()).on) {
-            openConsent(null);
+            openConsent((Runnable) null);
             return;
         }
         // 撤销不再确认（§12.10.8）
@@ -679,14 +706,18 @@ final class VdHelperPages {
         consentWorking = true;
         renderConsent();
         if (fixture != null && fixture.kind == VdHelperFixture.Case.V54) return;
+        consentInFlight = true;
         actions.setNoExpiry(true, r -> {
             consentWorking = false;
+            consentInFlight = false;
+            consentOutcome = r == Result.OK;
             // 成功后快照里也是「不过期」：别把面板重画成「系统里已设置」
             if (r == Result.OK) consentBody = null;
             activity.showSnack(VdHelperUi.expirySnack(true, r), r == Result.OK ? "check" : "alert",
                     r == Result.OK ? 3000 : 4000);
             // 成功或失败都关面板：失败时开关拨回关（§12.10.8 确认后第 2、3 条）
-            Overlays.dismissAnimated(consent);
+            if (consent != null) Overlays.dismissAnimated(consent);
+            else deliverConsent(); // 面板已经被关掉了，结果到了再回调
         });
     }
 
@@ -696,9 +727,7 @@ final class VdHelperPages {
         ShizukuClient.Snapshot z = shizukuSnapshot();
         boolean denied = z.status == ShizukuStatus.PERMISSION_DENIED || fixture == null && shizuku.lastPermissionDenied();
         if (fixture == null && !shizukuReadyAtOpen && shizukuReady(z)) {
-            // 两步都好：关页，轻提示
-            back();
-            activity.showSnack(CopyVdHelper.VD_HZ_SNACK_OK, "check", 3000);
+            shizukuBecameReady();
             return;
         }
         scheduleTick(z);
@@ -731,6 +760,16 @@ final class VdHelperPages {
             content.addView(steps, ui.topMargin(PhoneUi.fillW(), 16));
         }
         content.addView(ui.tip("info", CopyVdHelper.VD_HZ_NOTE), ui.topMargin(PhoneUi.fillW(), 12));
+    }
+
+    /**
+     * 两步都好：关页，轻提示。从首次设置页「遇到问题？」进来的，下面的首次设置页也收掉（已经能用 Shizuku 单独投了；
+     * 检视 m8），由 VdPages.builtinDone 按「接着投屏 / 去选 App」收尾。
+     */
+    void shizukuBecameReady() {
+        back();
+        activity.showSnack(CopyVdHelper.VD_HZ_SNACK_OK, "check", 3000);
+        activity.finishBuiltinSetupIfOpen();
     }
 
     private void scheduleTick(ShizukuClient.Snapshot z) {
