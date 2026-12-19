@@ -40,6 +40,7 @@ import android.os.RemoteException;
 import android.os.SystemClock;
 
 import com.local.mirror.sender.adb.AdbConnection;
+import com.local.mirror.sender.adb.AdbConnectPort;
 import com.local.mirror.sender.adb.AdbConnectionException;
 import com.local.mirror.sender.adb.AdbKeyUnreadableException;
 import com.local.mirror.sender.adb.AdbLog;
@@ -102,7 +103,9 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
 
     /** 连 adbd。 */
     interface Adbd {
-        Link connect() throws AdbConnectionException, AdbKeyUnreadableException, InterruptedException;
+        /** guard：每个候选 TCP 连上后、握手前问一次，失败马上回报（集成检视 A2）。 */
+        Link connect(AndroidAdb.ConnectGuard guard)
+                throws AdbConnectionException, AdbKeyUnreadableException, InterruptedException;
     }
 
     /** 一条 adb 连接。 */
@@ -114,6 +117,12 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         void launch(String command, byte[] stdinLine) throws IOException;
 
         void close();
+
+        /** 端口从哪来的（集成检视 A1）。 */
+        AdbConnectPort.Source source();
+
+        /** 对端 TLS 证书的 SHA-256；拿不到时 null（集成检视 A1）。 */
+        String peerKey();
     }
 
     /** 助手的 Binder。 */
@@ -208,7 +217,8 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     private boolean deferred;
 
     private VdHelperConnector(Context context) {
-        this(new AndroidEnv(context), new RealAdbd(context), RealPeer::new, new HelperRound(), new AdbdGate(),
+        this(new AndroidEnv(context), new RealAdbd(context), RealPeer::new, new HelperRound(),
+                com.local.mirror.sender.vd.builtin.VdBuiltinLocks.GATE,
                 com.local.mirror.sender.vd.builtin.VdBuiltinLocks.HANDSHAKE, HANDOFF_WAIT_MS,
                 new Handler(Looper.getMainLooper()));
     }
@@ -377,13 +387,25 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         if (target != null) destroyAsync(target, "stop()");
     }
 
-    /** 引擎在窗口里（开机广播、配对接收器）调：until 之前镜投确定不会被冻。 */
-    public void openWindow(long untilElapsed) {
-        gate.openWindow(untilElapsed);
+    /**
+     * 引擎在唤醒入口（开机广播、定时任务、填码广播）调：拿一份带绝对截止时间的凭据，until 之前镜投确定不会被冻
+     * （集成检视 A3：每次唤醒各自一份，互不覆盖，可单独撤销）。
+     */
+    public AdbdGate.Ticket openWindow(String who, long untilElapsed) {
+        return gate.open(who, untilElapsed);
     }
 
-    public void closeWindow() {
-        gate.closeWindow();
+    /** 撤销这一份凭据（广播结束、onStopJob）：排着的等待和后续候选不再开始，已开始的握手让它做完。 */
+    public void closeWindow(AdbdGate.Ticket t) {
+        gate.close(t);
+        synchronized (this) {
+            notifyAll();
+        }
+    }
+
+    /** 剩余可用时间（前台、投屏中不限）。 */
+    long budget() {
+        return gate.budget(env.elapsed(), env.foreground(), inCast);
     }
 
     /** 多行状态文本（调试页）。 */
@@ -400,22 +422,38 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         return sb.toString();
     }
 
+    /** 静默续期那一下的结果（集成检视 a2：推迟、退避和真的连不上分开记）。 */
+    public enum Touch {
+        CONNECTED,
+        /** 真的去连了，没连上。 */
+        FAILED,
+        /** 没去连：没配对、窗口不够、退避中，或者正在起助手（那一次连接就算续期）。 */
+        SKIPPED,
+    }
+
     /**
-     * 连一下本机 adbd 就断开（静默续期，#29）。阻塞，不要在主线程调。走同一个闸门和握手锁；返回是否连上。
-     * 没配对、窗口不够、退避中都直接返回 false，不握手。
+     * 连一下本机 adbd 就断开（静默续期，#29）。阻塞，不要在主线程调。走同一个闸门和握手锁。
+     * 没配对、窗口不够、退避中、正在准备助手都不握手，返回 SKIPPED。
      */
-    public boolean touchAdbd() throws InterruptedException {
-        if (!env.supported() || !env.paired()) return false;
-        if (gate.check(env.elapsed(), env.foreground(), inCast, AdbdGate.TOUCH_WINDOW_MS) != AdbdGate.Verdict.GO) return false;
+    public Touch touchAdbd() throws InterruptedException {
+        if (!env.supported() || !env.paired()) return Touch.SKIPPED;
+        if (round.preparing()) return Touch.SKIPPED;
         Link link;
         try {
-            link = connectLocked();
-        } catch (AdbConnectionException | AdbKeyUnreadableException e) {
+            link = connectLocked(AdbdGate.TOUCH_NEED_MS);
+        } catch (AdbConnectionException e) {
+            if (e.reason == AdbConnectionException.Reason.ABORTED) {
+                AdbLog.i(TAG, "静默续期没去连：" + e.getMessage());
+                return Touch.SKIPPED;
+            }
             AdbLog.w(TAG, "静默续期没连上：" + e.getMessage());
-            return false;
+            return Touch.FAILED;
+        } catch (AdbKeyUnreadableException e) {
+            AdbLog.w(TAG, "静默续期没连上：" + e.getMessage());
+            return Touch.FAILED;
         }
         link.close();
-        return true;
+        return Touch.CONNECTED;
     }
 
     /**
@@ -433,7 +471,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         if (!env.paired()) throw new IOException("还没配对");
         Link link;
         try {
-            link = connectLocked();
+            link = connectLocked(AdbdGate.TOUCH_NEED_MS);
         } catch (AdbKeyUnreadableException e) {
             throw new IOException("配对钥匙读不出来", e);
         }
@@ -517,7 +555,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                 }
             }
             if (!round.current(g)) return;
-            AdbdGate.Verdict v = gate.check(env.elapsed(), env.foreground(), inCast, AdbdGate.LAUNCH_WINDOW_MS);
+            AdbdGate.Verdict v = gate.check(env.elapsed(), env.foreground(), inCast, AdbdGate.LAUNCH_NEED_MS);
             if (v == AdbdGate.Verdict.BACKOFF) {
                 long wait = gate.backoffLeft(env.elapsed());
                 AdbLog.i(TAG, tag + "：握手退避中，等 " + wait + " ms");
@@ -525,15 +563,30 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                     claimEarly(g, tag + "：退避期间收到交接");
                     return;
                 }
-                v = gate.check(env.elapsed(), env.foreground(), inCast, AdbdGate.LAUNCH_WINDOW_MS);
+                v = gate.check(env.elapsed(), env.foreground(), inCast, AdbdGate.LAUNCH_NEED_MS);
             }
             if (v == AdbdGate.Verdict.NO_WINDOW) {
-                defer(g, tag + "：镜投在后台、窗口不够，推迟到下次打开镜投");
+                defer(g, tag + "：镜投在后台、剩余时间不够，推迟到下次打开镜投");
                 return;
             }
             if (!round.to(g, HelperRound.Phase.CONNECTING)) return;
             changed(tag + "：连本机 adbd");
-            Link link = connectLocked();
+            Link link;
+            try {
+                link = connectLocked(AdbdGate.LAUNCH_NEED_MS);
+            } catch (AdbConnectionException e) {
+                if (e.reason != AdbConnectionException.Reason.ABORTED) throw e;
+                // 取锁后 / 握手前复核没过（集成检视 A2、A3）
+                if (!env.paired()) {
+                    fail(g, FailCause.UNPAIRED, tag + "：还没配对，不握手");
+                } else if (gate.check(env.elapsed(), env.foreground(), inCast, AdbdGate.LAUNCH_NEED_MS)
+                        == AdbdGate.Verdict.NO_WINDOW) {
+                    defer(g, tag + "：等锁 / 换候选时剩余时间不够了，推迟到下次打开镜投");
+                } else {
+                    fail(g, FailCause.CONNECT_FAILED, tag + "：握手退避中，这次不握手");
+                }
+                return;
+            }
             AdbLog.i(TAG, tag + "：连上 adbd，用时 " + (env.elapsed() - t0) + " ms");
             boolean closed = false;
             try {
@@ -546,14 +599,24 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                     return;
                 }
                 if (!checkNotRoot(g, link, tag)) return;
+                // 集成检视 A3：起助手之前再看一次剩余时间，起了就要能盯完 2.5 + 1 秒
+                if (budget() < AdbdGate.CONFIRM_NEED_MS) {
+                    defer(g, tag + "：连上了但剩余时间不够起助手，推迟到下次打开镜投");
+                    return;
+                }
                 if (!round.to(g, HelperRound.Phase.LAUNCHING)) return;
                 changed(tag + "：起助手");
                 link.launch(env.launchCommand(), VdHelperHandoff.stdinLine(env.issueNonce()));
                 long nonceAt = env.elapsed();
                 if (!round.to(g, HelperRound.Phase.WAITING_HANDOFF)) return;
                 changed(tag + "：等交接（最多 " + handoffWaitMs / 1000 + " 秒）");
-                if (!waitForHandoff(g, seqBefore, handoffWaitMs)) {
-                    if (round.current(g)) fail(g, FailCause.NO_HANDOFF, tag + "：" + handoffWaitMs / 1000 + " 秒内没收到交接");
+                if (!waitForHandoff(g, seqBefore, handoffWaitMs, true)) {
+                    if (!round.current(g)) return;
+                    if (budget() < AdbdGate.CONFIRM_NEED_MS) {
+                        defer(g, tag + "：等交接时剩余时间不够了（凭据到期或被撤销），推迟到下次打开镜投");
+                    } else {
+                        fail(g, FailCause.NO_HANDOFF, tag + "：" + handoffWaitMs / 1000 + " 秒内没收到交接");
+                    }
                     return;
                 }
                 Peer p;
@@ -624,22 +687,38 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         }
     }
 
-    /** 握手锁内连 adbd（单飞），结果记进闸门。 */
-    private Link connectLocked() throws AdbConnectionException, AdbKeyUnreadableException, InterruptedException {
+    /**
+     * 共用入口（集成检视 A2）：握手锁内连 adbd（单飞）。取得锁之后先复核配对和闸门（退避、剩余时间），每个候选 TCP
+     * 连上后、握手前再复核一次；每次实际开始的握手失败都马上记账。拦下时抛 {@link AdbConnectionException.Reason#ABORTED}。
+     */
+    private Link connectLocked(long needMs) throws AdbConnectionException, AdbKeyUnreadableException, InterruptedException {
         handshake.lockInterruptibly();
         try {
-            Link link = adbd.connect();
+            if (!env.paired()) throw new AdbConnectionException(AdbConnectionException.Reason.ABORTED, "还没配对");
+            AdbdGate.Verdict v = gate.check(env.elapsed(), env.foreground(), inCast, needMs);
+            if (v != AdbdGate.Verdict.GO) {
+                throw new AdbConnectionException(AdbConnectionException.Reason.ABORTED, "取锁后复核：" + v);
+            }
+            Link link = adbd.connect(new AndroidAdb.ConnectGuard() {
+                @Override
+                public void beforeHandshake(int port, AdbConnectPort.Source source) throws AdbConnectionException {
+                    AdbdGate.Verdict w = gate.check(env.elapsed(), env.foreground(), inCast, needMs);
+                    if (w != AdbdGate.Verdict.GO) {
+                        throw new AdbConnectionException(AdbConnectionException.Reason.ABORTED,
+                                "端口 " + port + " 握手前复核：" + w);
+                    }
+                }
+
+                @Override
+                public void onFailure(int port, AdbConnectPort.Source source, AdbConnectionException e) {
+                    if (e.handshakeFailure()) gate.onHandshakeFailed(env.elapsed());
+                }
+            });
             long wall = env.wall();
             gate.onConnected(wall);
             Events ev = events;
             if (ev != null) ev.onAdbdConnected(wall);
             return link;
-        } catch (AdbConnectionException e) {
-            if (e.reason == AdbConnectionException.Reason.TLS_FAILED || e.reason == AdbConnectionException.Reason.PROTOCOL
-                    || e.reason == AdbConnectionException.Reason.UNAUTHORIZED) {
-                gate.onHandshakeFailed(env.elapsed());
-            }
-            throw e;
         } finally {
             handshake.unlock();
         }
@@ -663,9 +742,22 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
 
     /** 等到比 seqBefore 新的交接；代次变了或超时返回 false。 */
     private boolean waitForHandoff(int g, long seqBefore, long ms) throws InterruptedException {
+        return waitForHandoff(g, seqBefore, ms, false);
+    }
+
+    /**
+     * 同上；watchBudget 为真时剩余时间不够盯完确认（凭据到期或被撤销，集成检视 A3）也提前返回 false。
+     */
+    private boolean waitForHandoff(int g, long seqBefore, long ms, boolean watchBudget) throws InterruptedException {
         long deadline = env.elapsed() + ms;
-        synchronized (this) {
-            while (true) {
+        while (true) {
+            // 剩余时间要问前台状态（跨进程），不拿着本对象的锁问
+            if (watchBudget && budget() < AdbdGate.CONFIRM_NEED_MS) {
+                synchronized (this) {
+                    return handoffSeq > seqBefore && lastHandoff != null && round.current(g);
+                }
+            }
+            synchronized (this) {
                 if (!round.current(g)) return false;
                 if (handoffSeq > seqBefore && lastHandoff != null) return true;
                 long left = deadline - env.elapsed();
@@ -947,10 +1039,11 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         }
 
         @Override
-        public Link connect() throws AdbConnectionException, AdbKeyUnreadableException, InterruptedException {
-            AdbConnection conn = AndroidAdb.connect(app, finder(), () -> VdHelperConnector.get(app).manualPort(),
-                    CONNECT_TIMEOUT_MS);
-            return new RealLink(conn);
+        public Link connect(AndroidAdb.ConnectGuard guard)
+                throws AdbConnectionException, AdbKeyUnreadableException, InterruptedException {
+            AndroidAdb.Connected c = AndroidAdb.connect(app, finder(), () -> VdHelperConnector.get(app).manualPort(),
+                    CONNECT_TIMEOUT_MS, guard);
+            return new RealLink(c.connection, c.source);
         }
     }
 
@@ -958,9 +1051,21 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         private static final ScheduledExecutorService TIMER = Executors.newSingleThreadScheduledExecutor(
                 r -> daemon(r, "镜投-adb计时"));
         private final AdbConnection conn;
+        private final AdbConnectPort.Source source;
 
-        RealLink(AdbConnection conn) {
+        RealLink(AdbConnection conn, AdbConnectPort.Source source) {
             this.conn = conn;
+            this.source = source;
+        }
+
+        @Override
+        public AdbConnectPort.Source source() {
+            return source;
+        }
+
+        @Override
+        public String peerKey() {
+            return conn.peerCertSha256();
         }
 
         @Override

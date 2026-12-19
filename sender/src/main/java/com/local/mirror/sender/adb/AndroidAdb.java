@@ -143,16 +143,45 @@ public final class AndroidAdb {
         }
     }
 
-    /** 一步到位：按 AdbConnectPort 找端口并连上本机 adbd（阻塞，别在主线程）。 */
-    public static AdbConnection connect(Context context, AdbServiceFinder finder, Supplier<Integer> manualPort, int timeoutMs)
-            throws AdbConnectionException, AdbKeyUnreadableException, InterruptedException {
+    /**
+     * 连接过程中每个候选的把关（集成检视 A2、A3）：TCP 连上后、握手前问一次（拦下就抛
+     * {@link AdbConnectionException.Reason#ABORTED}）；每次失败马上回报，由调用方按类别记账。
+     */
+    public interface ConnectGuard {
+        void beforeHandshake(int port, AdbConnectPort.Source source) throws AdbConnectionException;
+
+        void onFailure(int port, AdbConnectPort.Source source, AdbConnectionException e);
+    }
+
+    /** 连上的结果：连接本身 + 端口 + 端口从哪来的（集成检视 A1 判断要不要另行确认对端）。 */
+    public static final class Connected {
+        public final AdbConnection connection;
+        public final int port;
+        public final AdbConnectPort.Source source;
+
+        Connected(AdbConnection connection, int port, AdbConnectPort.Source source) {
+            this.connection = connection;
+            this.port = port;
+            this.source = source;
+        }
+    }
+
+    /** 一步到位：按 AdbConnectPort 找端口并连上本机 adbd（阻塞，别在主线程）。guard 可为 null。 */
+    public static Connected connect(Context context, AdbServiceFinder finder, Supplier<Integer> manualPort, int timeoutMs,
+            ConnectGuard guard) throws AdbConnectionException, AdbKeyUnreadableException, InterruptedException {
         AdbTls tls = tls(identity(context));
         AdbConnectPort port = new AdbConnectPort(AndroidAdb::tlsPortProperty, finder, portCache(context),
                 manualPort != null ? manualPort : () -> null);
-        return port.connect((host, p) -> {
-            AdbConnection c = AdbConnection.open(host, p, tls, timeoutMs);
-            AdbLog.i(TAG, "已连上本机 adbd，端口 " + p);
-            return c;
+        return port.connect((host, p, source) -> {
+            try {
+                AdbConnection c = AdbConnection.open(host, p, tls, timeoutMs,
+                        guard == null ? null : () -> guard.beforeHandshake(p, source));
+                AdbLog.i(TAG, "已连上本机 adbd，端口 " + p + "（" + source + "）");
+                return new Connected(c, p, source);
+            } catch (AdbConnectionException e) {
+                if (guard != null && e.reason != AdbConnectionException.Reason.ABORTED) guard.onFailure(p, source, e);
+                throw e;
+            }
         });
     }
 

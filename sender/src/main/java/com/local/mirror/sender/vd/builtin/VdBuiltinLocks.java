@@ -12,4 +12,7 @@ public final class VdBuiltinLocks {
      * 公平锁，按到达顺序排队。
      */
     public static final ReentrantLock HANDSHAKE = new ReentrantLock(true);
+
+    /** 进程内唯一的 adbd 闸门（退避、凭据）：启动、续期、诊断和配对共用（集成检视 A2）。 */
+    public static final AdbdGate GATE = new AdbdGate();
 }

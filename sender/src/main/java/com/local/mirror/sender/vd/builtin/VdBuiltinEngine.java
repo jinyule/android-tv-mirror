@@ -232,6 +232,10 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     public void onChanged() {
         HelperRound r = connector.round();
         HelperRound.Phase ph = r.phase();
+        if (renewAfterRound && !r.preparing()) {
+            renewAfterRound = false;
+            work.post(this::maybeRenew);
+        }
         if (ph == HelperRound.Phase.FAILED) {
             FailCause c = r.cause();
             if (c == FailCause.REVOKED) prefs.setRevoked();
@@ -319,6 +323,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         if (why == Trigger.FOREGROUND) noteAppOpened();
         connector.request(clearFailed, user);
         if (user) prefs.setUserStopped(false);
+        // 集成检视 a2：正在起助手时那次连接就算续期，等这一轮有结论再判断（onChanged 里补做）
         if (why == Trigger.FOREGROUND) maybeRenew();
         return true;
     }
@@ -359,11 +364,21 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 : VdBuiltin.WirelessAutoOn.Outcome.NOT_ALLOWED;
     }
 
-    /** M7（协调者决定）：配对接收器、开机广播里调；窗口不够时连接器会推迟到回到前台。 */
+    /**
+     * M7（协调者决定）：配对接收器里调；剩余时间不够时连接器会推迟到回到前台。集成检视 A3：这次唤醒单独一份凭据，
+     * 绝对截止时间就是 until；排着的准备轮到时凭据已失效就不再开始。
+     */
     @Override
-    public void prepareWithin(long untilElapsedRealtime) {
-        connector.openWindow(untilElapsedRealtime);
-        work.post(() -> prepareNow(Trigger.SETUP, false));
+    public VdBuiltin.Window prepareWithin(long untilElapsedRealtime) {
+        AdbdGate.Ticket t = connector.openWindow("填码广播", untilElapsedRealtime);
+        work.post(() -> {
+            if (!t.valid(SystemClock.elapsedRealtime()) && !foreground()) {
+                AdbLog.i(TAG, "prepareWithin：轮到时窗口已过（" + t + "），等回到镜投");
+                return;
+            }
+            prepareNow(Trigger.SETUP, false);
+        });
+        return () -> connector.closeWindow(t);
     }
 
     /** 等到就绪或这一轮有结论（失败、推迟、停止）。在 work 线程。 */
@@ -511,8 +526,18 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         publish();
     }
 
+    /** 正在准备助手时被推迟的续期判断（集成检视 a2）。 */
+    private volatile boolean renewAfterRound;
+
     /** 到点就连一下本机无线调试再断开（在 work 线程）。返回是否真的去连了。 */
     boolean maybeRenew() {
+        if (connector.round().preparing()) {
+            // 这一轮的连接会刷新最近连接时间；等它结算了再看还要不要续
+            renewAfterRound = true;
+            AdbLog.i(TAG, "静默续期：正在准备助手，等这一轮结束再判断");
+            return false;
+        }
+        renewAfterRound = false;
         NoExpiry ne = prefs.noExpiry();
         boolean zero = ne == NoExpiry.ON_BY_MIRROR || ne == NoExpiry.ON_BY_SYSTEM;
         // 协调者裁定：实际值是 0 就不会过期，不用续。App 自己读得到就以它为准（C-IP6），读不到用上次经助手读到的
@@ -525,35 +550,56 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             AdbLog.i(TAG, "静默续期：" + d);
             return false;
         }
-        boolean ok;
+        VdHelperConnector.Touch t;
         try {
-            ok = connector.touchAdbd();
+            t = connector.touchAdbd();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return false;
         }
+        if (t == VdHelperConnector.Touch.SKIPPED) {
+            // 推迟（窗口不够、退避中）不是失败，不按失败节流 12 小时（集成检视 a2）
+            prefs.setLastRenew(RenewOutcome.DEFERRED, System.currentTimeMillis());
+            AdbLog.i(TAG, "静默续期：这次没去连（窗口不够或退避中），下次再看");
+            publish();
+            return false;
+        }
+        boolean ok = t == VdHelperConnector.Touch.CONNECTED;
         prefs.setLastRenew(ok ? RenewOutcome.OK : RenewOutcome.FAILED, System.currentTimeMillis());
         AdbLog.i(TAG, "静默续期：连了一次本机无线调试，" + (ok ? "成功" : "失败") + "（是否真能续期以 POC-5 为准）");
         publish();
         return true;
     }
 
-    /** 定时任务里调（{@link VdRenewJob}）：在 until 之前不会被冻（尽力）。阻塞。 */
-    void renewInWindow(long untilElapsed) {
-        connector.openWindow(untilElapsed);
-        try {
-            runOnWork(this::maybeRenew, untilElapsed - SystemClock.elapsedRealtime());
-        } finally {
-            connector.closeWindow();
-        }
+    /** 定时任务开一份凭据（集成检视 A3：onStopJob 时撤销）。 */
+    AdbdGate.Ticket openWindow(String who, long untilElapsed) {
+        return connector.openWindow(who, untilElapsed);
+    }
+
+    void closeWindow(AdbdGate.Ticket t) {
+        connector.closeWindow(t);
+    }
+
+    /** 定时任务里调（{@link VdRenewJob}）：凭据有效期内不会被冻（尽力）。阻塞，排队轮到时凭据已失效就不做。 */
+    void renewWithin(AdbdGate.Ticket t) {
+        runOnWork(() -> {
+            if (!t.valid(SystemClock.elapsedRealtime())) {
+                AdbLog.i(TAG, "静默续期：轮到时窗口已过（" + t + "），不做");
+                return;
+            }
+            maybeRenew();
+        }, t.left(SystemClock.elapsedRealtime()));
     }
 
     // ---- #28：开机 / 更新后恢复 ----
 
-    /** 广播里调，阻塞最多 {@link RecoveryPolicy#BOOT_BUDGET_MS}（不能在主线程）。 */
-    void recoverAfterBoot(BootTrigger trigger) {
+    /**
+     * 广播里调，阻塞到 receivedAt + {@link RecoveryPolicy#BOOT_BUDGET_MS} 为止（不能在主线程）。集成检视 A3：50 秒从
+     * 广播入口算起；这次唤醒单独一份凭据，结束时撤销；排队轮到时已经过期的工作直接退出。
+     */
+    void recoverAfterBoot(BootTrigger trigger, long receivedAt) {
         long start = SystemClock.elapsedRealtime();
-        long until = start + RecoveryPolicy.BOOT_BUDGET_MS;
+        long until = receivedAt + RecoveryPolicy.BOOT_BUDGET_MS;
         String skip = RecoveryPolicy.bootSkipReason(AndroidAdb.supported(), pairing(),
                 VdBuiltinBridge.singleAppSelected(app), prefs.autoPrepare());
         if (skip != null) {
@@ -563,21 +609,27 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             return;
         }
         prefs.setUserStopped(false);
-        connector.openWindow(until);
+        AdbdGate.Ticket ticket = connector.openWindow("开机恢复", until);
         try {
             Boolean[] started = {false};
-            runOnWork(() -> started[0] = prepareNow(Trigger.USER_RETRY, true), 10_000);
+            runOnWork(() -> {
+                if (!ticket.valid(SystemClock.elapsedRealtime())) {
+                    AdbLog.i(TAG, "开机恢复：轮到时窗口已过，等打开镜投");
+                    return;
+                }
+                started[0] = prepareNow(Trigger.USER_RETRY, true);
+            }, Math.min(10_000, ticket.left(SystemClock.elapsedRealtime())));
             IVdService s = Boolean.TRUE.equals(started[0]) ? awaitReady(until - SystemClock.elapsedRealtime()) : null;
             BootOutcome o = s != null ? BootOutcome.READY : BootOutcome.FAILED;
             prefs.setBoot(trigger, o, System.currentTimeMillis(),
                     s != null ? "" : "没就绪：" + build().failCause + (connector.deferred() ? "（推迟到打开镜投）" : ""),
                     bootCount());
             AdbLog.i(TAG, "开机 / 更新后恢复（" + trigger + "）：" + o + "，用时 " + (SystemClock.elapsedRealtime() - start) + " ms");
-            if (s != null && until - SystemClock.elapsedRealtime() > AdbdGate.TOUCH_WINDOW_MS) {
-                runOnWork(this::maybeRenew, until - SystemClock.elapsedRealtime());
+            if (s != null && ticket.left(SystemClock.elapsedRealtime()) > AdbdGate.TOUCH_NEED_MS) {
+                renewWithin(ticket);
             }
         } finally {
-            connector.closeWindow();
+            connector.closeWindow(ticket);
             publish();
         }
     }

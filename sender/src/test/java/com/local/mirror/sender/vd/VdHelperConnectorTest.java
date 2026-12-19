@@ -5,7 +5,9 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.local.mirror.sender.adb.AdbConnectPort;
 import com.local.mirror.sender.adb.AdbConnectionException;
+import com.local.mirror.sender.adb.AndroidAdb;
 import com.local.mirror.sender.adb.AdbKeyUnreadableException;
 import com.local.mirror.sender.vd.builtin.AdbdGate;
 import com.local.mirror.sender.vd.builtin.HelperRound;
@@ -111,6 +113,43 @@ public class VdHelperConnectorTest {
         public void close() {
             if (closedAt < 0) closedAt = env.elapsed();
         }
+
+        @Override
+        public AdbConnectPort.Source source() {
+            return linkSource;
+        }
+
+        @Override
+        public String peerKey() {
+            return linkPeer;
+        }
+    }
+
+    /** 一次 connect 里先后试的几个候选：前面的都失败（各自是一个异常），最后一个成功。 */
+    static final class Candidates {
+        final AdbConnectionException[] failures;
+
+        Candidates(AdbConnectionException... failures) {
+            this.failures = failures;
+        }
+    }
+
+    private static AdbConnectionException ex(AdbConnectionException.Reason r) {
+        return new AdbConnectionException(r, r.name());
+    }
+
+    /** 按真实 AndroidAdb.connect 的规矩调 guard：TCP 连上（非 CONNECT_FAILED）才问握手前复核，失败马上回报。 */
+    private static void candidate(AndroidAdb.ConnectGuard guard, int port, AdbConnectionException e)
+            throws AdbConnectionException {
+        if (e != null && e.reason == AdbConnectionException.Reason.CONNECT_FAILED) {
+            guard.onFailure(port, AdbConnectPort.Source.MDNS, e);
+            throw e;
+        }
+        guard.beforeHandshake(port, AdbConnectPort.Source.MDNS);
+        if (e != null) {
+            guard.onFailure(port, AdbConnectPort.Source.MDNS, e);
+            throw e;
+        }
     }
 
     private final Env env = new Env();
@@ -123,14 +162,21 @@ public class VdHelperConnectorTest {
     private volatile Link lastLink;
     private volatile String rootOut = "2000";
     private volatile CountDownLatch connectGate;
+    private volatile AdbConnectPort.Source linkSource = AdbConnectPort.Source.PROPERTY;
+    private volatile String linkPeer = "peer-A";
+    /** 实际开始了的握手次数（过了握手前复核的）。 */
+    private final AtomicInteger handshakes = new AtomicInteger();
+    /** 握手本身用多久（模拟慢握手）。 */
+    private volatile long handshakeMs;
     private final AtomicLong handoffAt = new AtomicLong(-1);
     private final AdbdGate gate = new AdbdGate();
+    private final ReentrantLock lock = new ReentrantLock(true);
     private final HelperRound round = new HelperRound(CONFIRM, POST, new long[] {20, 20, 20, 20});
     private VdHelperConnector c;
 
     private VdHelperConnector connector() {
         if (c == null) {
-            VdHelperConnector.Adbd adbd = () -> {
+            VdHelperConnector.Adbd adbd = guard -> {
                 connects.incrementAndGet();
                 CountDownLatch g = connectGate;
                 if (g != null) g.await(5, TimeUnit.SECONDS);
@@ -138,8 +184,33 @@ public class VdHelperConnectorTest {
                 synchronized (connectScript) {
                     o = connectScript.poll();
                 }
-                if (o instanceof AdbConnectionException) throw (AdbConnectionException) o;
+                AndroidAdb.ConnectGuard counting = new AndroidAdb.ConnectGuard() {
+                    @Override
+                    public void beforeHandshake(int port, AdbConnectPort.Source source) throws AdbConnectionException {
+                        guard.beforeHandshake(port, source);
+                        handshakes.incrementAndGet();
+                    }
+
+                    @Override
+                    public void onFailure(int port, AdbConnectPort.Source source, AdbConnectionException e) {
+                        guard.onFailure(port, source, e);
+                    }
+                };
                 if (o instanceof AdbKeyUnreadableException) throw (AdbKeyUnreadableException) o;
+                if (o instanceof AdbConnectionException) candidate(counting, 1, (AdbConnectionException) o);
+                int port = 2;
+                if (o instanceof Candidates) {
+                    for (AdbConnectionException e : ((Candidates) o).failures) {
+                        try {
+                            candidate(counting, port++, e);
+                        } catch (AdbConnectionException x) {
+                            if (x.reason == AdbConnectionException.Reason.ABORTED) throw x;
+                        }
+                    }
+                }
+                candidate(counting, port, null);
+                long hs = handshakeMs;
+                if (hs > 0) Thread.sleep(hs);
                 Link l = new Link();
                 l.idOut = rootOut;
                 lastLink = l;
@@ -151,7 +222,7 @@ public class VdHelperConnectorTest {
                     return p != null ? p : new Peer();
                 }
             };
-            c = new VdHelperConnector(env, adbd, peers, round, gate, new ReentrantLock(), HANDOFF_WAIT, null);
+            c = new VdHelperConnector(env, adbd, peers, round, gate, lock, HANDOFF_WAIT, null);
         }
         return c;
     }
@@ -284,7 +355,7 @@ public class VdHelperConnectorTest {
         assertTrue(phaseIs(Phase.FAILED, 1_000));
         assertEquals(FailCause.UNPAIRED, round.cause());
         assertEquals(0, connects.get());
-        assertFalse(connector().touchAdbd());
+        assertEquals(VdHelperConnector.Touch.SKIPPED, connector().touchAdbd());
         assertEquals(0, connects.get());
     }
 
@@ -295,10 +366,10 @@ public class VdHelperConnectorTest {
         assertTrue(waitFor(() -> connector().deferred(), 1_000));
         assertEquals(Phase.IDLE, round.phase());
         assertEquals(0, connects.get());
-        assertFalse(connector().touchAdbd());
+        assertEquals(VdHelperConnector.Touch.SKIPPED, connector().touchAdbd());
         // 有确定的窗口（开机广播）就能起
         handoffOnLaunch();
-        connector().openWindow(env.elapsed() + 20_000);
+        connector().openWindow("开机恢复", env.elapsed() + 20_000);
         connector().request(false, false);
         assertTrue(phaseIs(Phase.READY, 3_000));
         assertFalse(connector().deferred());
@@ -535,10 +606,146 @@ public class VdHelperConnectorTest {
 
     @Test
     public void touchAdbdConnectsOnceAndCloses() throws Exception {
-        assertTrue(connector().touchAdbd());
+        assertEquals(VdHelperConnector.Touch.CONNECTED, connector().touchAdbd());
         assertEquals(1, connects.get());
         assertTrue(lastLink.closedAt > 0);
         assertEquals(0, launches.get());
+    }
+
+    // ---- 集成检视 A2：共用入口 ----
+
+    /** 排队等握手锁期间别人握手失败了：拿到锁后复核，不立刻握手，等退避过了才握。 */
+    @Test
+    public void queuedAttemptRechecksBackoffAfterGettingLock() throws Exception {
+        handoffOnLaunch();
+        lock.lock();
+        try {
+            connector().request(false, true);
+            assertTrue(waitFor(() -> lock.hasQueuedThreads(), 1_000));
+            // 锁的持有者（比如一次配对）握手失败，设下退避
+            gate.onHandshakeFailed(env.elapsed());
+        } finally {
+            lock.unlock();
+        }
+        Thread.sleep(300);
+        assertEquals(0, handshakes.get());
+        assertTrue(phaseIs(Phase.READY, 4_000));
+        assertEquals(1, handshakes.get());
+    }
+
+    /** 一次 connect 里第一个候选握手失败，后面的候选握手前复核被退避拦下，不再握手。 */
+    @Test
+    public void handshakeFailureBlocksLaterCandidatesInSameConnect() throws Exception {
+        connectScript.add(new Candidates(ex(AdbConnectionException.Reason.TLS_FAILED),
+                ex(AdbConnectionException.Reason.TLS_FAILED)));
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(waitFor(() -> gate.handshakeFailures() == 1, 1_000));
+        Thread.sleep(200);
+        assertEquals(1, handshakes.get());
+        // 退避过后下一次尝试照常连上
+        assertTrue(phaseIs(Phase.READY, 4_000));
+        assertEquals(2, handshakes.get());
+        assertEquals(0, gate.handshakeFailures());
+    }
+
+    /** 端口连不上不是握手：不记退避，后面的候选照常握手。 */
+    @Test
+    public void refusedCandidateDoesNotBackOff() throws Exception {
+        connectScript.add(new Candidates(ex(AdbConnectionException.Reason.CONNECT_FAILED)));
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 2_000));
+        assertEquals(1, connects.get());
+        assertEquals(1, handshakes.get());
+    }
+
+    // ---- 集成检视 A3：独立、可撤销的绝对截止时间 ----
+
+    @Test
+    public void expiredTicketDefersWithoutHandshake() throws Exception {
+        env.foreground = false;
+        connector().openWindow("填码广播", env.elapsed() + AdbdGate.LAUNCH_NEED_MS - 1);
+        connector().request(false, false);
+        assertTrue(waitFor(() -> connector().deferred(), 1_000));
+        assertEquals(0, connects.get());
+    }
+
+    @Test
+    public void closingOneTicketKeepsTheOther() throws Exception {
+        env.foreground = false;
+        handoffOnLaunch();
+        AdbdGate.Ticket a = connector().openWindow("续期任务", env.elapsed() + 30_000);
+        connector().openWindow("开机恢复", env.elapsed() + 30_000);
+        connector().closeWindow(a);
+        connector().request(false, false);
+        assertTrue(phaseIs(Phase.READY, 2_000));
+    }
+
+    /** 等交接时凭据被撤销（onStopJob、广播结束）：不再干等 15 秒，记成推迟，不算「没交接」。 */
+    @Test
+    public void revokedTicketWhileWaitingForHandoffDefers() throws Exception {
+        env.foreground = false;
+        AdbdGate.Ticket t = connector().openWindow("开机恢复", env.elapsed() + 30_000);
+        onLaunch = n -> new Thread(() -> {
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException ignored) {
+            }
+            connector().closeWindow(t);
+        }).start();
+        connector().request(false, false);
+        assertTrue(waitFor(() -> connector().deferred(), 1_000));
+        assertEquals(1, launches.get());
+        assertEquals(Phase.IDLE, round.phase());
+        assertFalse(round.cause() == FailCause.NO_HANDOFF);
+    }
+
+    /** 等锁 / 找端口拖到剩余时间不够：握手前复核拦下，不握手，推迟。 */
+    @Test
+    public void budgetRunsOutBeforeHandshake() throws Exception {
+        env.foreground = false;
+        connectGate = new CountDownLatch(1);
+        connector().openWindow("填码广播", env.elapsed() + AdbdGate.LAUNCH_NEED_MS + 400);
+        connector().request(false, false);
+        assertTrue(waitFor(() -> connects.get() == 1, 1_000));
+        Thread.sleep(800);
+        connectGate.countDown();
+        assertTrue(waitFor(() -> connector().deferred(), 1_000));
+        assertEquals(0, handshakes.get());
+        assertEquals(0, launches.get());
+    }
+
+    /** 握手很慢，连上后剩余时间已不够盯完确认：不起助手，推迟。 */
+    @Test
+    public void notEnoughBudgetAfterConnectDoesNotLaunch() throws Exception {
+        env.foreground = false;
+        handshakeMs = AdbdGate.LAUNCH_NEED_MS - AdbdGate.CONFIRM_NEED_MS + 600;
+        connector().openWindow("填码广播", env.elapsed() + AdbdGate.LAUNCH_NEED_MS + 400);
+        connector().request(false, false);
+        assertTrue(waitFor(() -> connector().deferred(), 4_000));
+        assertEquals(1, handshakes.get());
+        assertEquals(0, launches.get());
+        assertTrue(lastLink.closedAt > 0);
+    }
+
+    @Test
+    public void touchSkipsWhileRoundIsPreparing() throws Exception {
+        connectGate = new CountDownLatch(1);
+        connector().request(false, true);
+        assertTrue(waitFor(() -> connects.get() == 1, 1_000));
+        assertEquals(VdHelperConnector.Touch.SKIPPED, connector().touchAdbd());
+        connectGate.countDown();
+    }
+
+    @Test
+    public void touchFailureIsReportedAsFailed() throws Exception {
+        connectScript.add(ex(AdbConnectionException.Reason.TLS_FAILED));
+        assertEquals(VdHelperConnector.Touch.FAILED, connector().touchAdbd());
+        assertEquals(1, gate.handshakeFailures());
+        // 退避中：不去连
+        assertEquals(VdHelperConnector.Touch.SKIPPED, connector().touchAdbd());
+        assertEquals(1, connects.get());
     }
 
     /** 读当前 peer（只给测试用的反射，免得为测试加公开方法）。 */
