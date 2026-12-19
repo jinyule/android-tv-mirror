@@ -2,6 +2,7 @@ package com.local.mirror.sender.adb;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -99,6 +100,8 @@ public class AdbQrCoordinatorAndroidTest {
         volatile String foreign;
         /** 不为 null 时只有这个线程找得到（别让后台寻找抢在「我已扫码」前面）。 */
         volatile Thread only;
+        /** {@link #only} 那个线程找了几次。 */
+        final java.util.concurrent.atomic.AtomicInteger onlyFinds = new java.util.concurrent.atomic.AtomicInteger();
         /** 不为 null 时：这次找到前先把钟拨过去这么久（找的过程跨过了显示截止）。 */
         volatile java.time.Duration lateBy;
 
@@ -114,6 +117,7 @@ public class AdbQrCoordinatorAndroidTest {
             if (f != null && others != null) others.onOther(f);
             Integer p = scanned;
             Thread o = only;
+            if (o != null && o == Thread.currentThread()) onlyFinds.incrementAndGet();
             if (p != null && (o == null || o == Thread.currentThread())) {
                 java.time.Duration late = lateBy;
                 lateBy = null;
@@ -277,11 +281,19 @@ public class AdbQrCoordinatorAndroidTest {
      * 引擎收到的每次回报带的 qrPaired（包住真引擎，其余照常转给它）。返回值 run 一下就把真引擎装回去。
      */
     private static Runnable recordQrPaired(List<Boolean> out) throws Exception {
+        return recordQrPaired(out, () -> { });
+    }
+
+    /** 同上；每次回报时（在协调者线程上、回报当场）先跑 {@code onReport}。 */
+    private static Runnable recordQrPaired(List<Boolean> out, Runnable onReport) throws Exception {
         VdBuiltinActions real = VdBuiltin.get(ctx);
         Class<?> reports = Class.forName("com.local.mirror.sender.vd.builtin.VdBuiltin$Reports");
         Object proxy = java.lang.reflect.Proxy.newProxyInstance(reports.getClassLoader(),
                 new Class<?>[] {VdBuiltinActions.class, reports}, (self, m, args) -> {
-                    if (m.getName().equals("update") && args != null && args.length == 2) out.add((Boolean) args[1]);
+                    if (m.getName().equals("update") && args != null && args.length == 2) {
+                        onReport.run();
+                        out.add((Boolean) args[1]);
+                    }
                     m.setAccessible(true);
                     try {
                         return m.invoke(real, args);
@@ -898,5 +910,187 @@ public class AdbQrCoordinatorAndroidTest {
         idle();
         assertEquals(AdbPairingSession.Phase.IDLE, c.session().phase);
         assertEquals(Collections.singletonList(Protocol.PAIR_QR_WHY_CANCEL), tv2.hides);
+    }
+
+    // —— 今晚夜检 REVIEW-night-engine（night-eng-b） ——
+
+    /**
+     * Major 1：「我已扫码」的广播被晚调度 / 被锁挡到只剩不够找再配的时间：不找、不配，N11 换成再点一次（会话还在等扫码）。
+     * 修之前进锁前取的余量出锁后照用，还强制至少找 500 ms，找到就在快结束的广播里开始配对。
+     */
+    @Test public void kickWithTooLittleTimeLeftDoesNotSearch() throws Exception {
+        showQr(300_000L);
+        int id = c.session().id;
+        List<Future<Boolean>> got = new ArrayList<>();
+        AdbPairingDeadline d = new AdbPairingDeadline(android.os.SystemClock.elapsedRealtime() + 1_000);
+        Thread kick = new Thread(() -> got.add(c.kickQr(id, d)));
+        finder.only = kick;
+        finder.scanned = 40031;
+        kick.start();
+        kick.join(5_000);
+        assertNull(got.get(0));
+        assertEquals("广播里不找", 0, finder.onlyFinds.get());
+        assertEquals(AdbPairingSession.Phase.WAITING, c.session().phase);
+        assertEquals(AdbPairingFailure.QR_NOT_FOUND, c.session().failure);
+    }
+
+    /** Major 1：找的过程中广播只剩不够握手的时间：不在这个广播里开始配对（会被撤掉、把会话结算成失败），换成再点一次。 */
+    @Test public void kickFoundTooLateForHandshakeDoesNotPairInBroadcast() throws Exception {
+        showQr(300_000L);
+        int id = c.session().id;
+        List<Future<Boolean>> got = new ArrayList<>();
+        AdbPairingDeadline d = new AdbPairingDeadline(android.os.SystemClock.elapsedRealtime() + 3_000);
+        Thread kick = new Thread(() -> got.add(c.kickQr(id, d)));
+        finder.only = kick;
+        finder.lateBy = java.time.Duration.ofMillis(2_800);
+        finder.scanned = 40032;
+        kick.start();
+        kick.join(5_000);
+        assertNull(got.get(0));
+        assertEquals(1, finder.onlyFinds.get());
+        assertNotEquals(AdbPairingSession.Phase.PAIRING, c.session().phase);
+        assertEquals(AdbPairingSession.Phase.WAITING, c.session().phase);
+        assertEquals(AdbPairingFailure.QR_NOT_FOUND, c.session().failure);
+    }
+
+    /**
+     * Major 5：查过显示截止之后、换到配对中之前时钟跨过了截止：不会进 FAILED 却留着密码、电视连接和配对任务；
+     * 同一时刻判定，这次照常进配对中，配对线程开始握手前发现过期按超时作废，收尾干净。
+     */
+    @Test public void deadlineCrossedAtFoundLeavesNoResidue() throws Exception {
+        FakeTv tv = showQr(10_000L);
+        java.util.concurrent.atomic.AtomicInteger pairs = new java.util.concurrent.atomic.AtomicInteger();
+        AdbPairingCoordinator.pairingKeys = AndroidAdb::pairingKey;
+        AdbPairingCoordinator.handshake = body -> body.call();
+        AdbPairingCoordinator.portPairer = (identity, port, code, t, d) -> pairs.incrementAndGet();
+        java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean();
+        AdbPairingCoordinator.beforeQrFoundForTest = () -> {
+            if (once.compareAndSet(false, true)) {
+                org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11));
+            }
+        };
+        try {
+            finder.scanned = 40033;
+            for (int i = 0; i < 250 && c.session().phase.open(); i++) {
+                Thread.sleep(20);
+                idle();
+            }
+            settled();
+        } finally {
+            AdbPairingCoordinator.beforeQrFoundForTest = null;
+        }
+        assertTrue(once.get());
+        assertEquals(String.valueOf(c.session()), AdbPairingSession.Phase.FAILED, c.session().phase);
+        assertEquals(AdbPairingFailure.TIMEOUT, c.session().failure);
+        assertEquals(0, pairs.get());
+        assertFalse("密码清掉了", c.qrPasswordHeld());
+        assertTrue("电视撤码", tv.hides.contains(Protocol.PAIR_QR_WHY_TIMEOUT));
+        // 配对任务也清掉了：接着开配对码、填码照常受理（修之前 pairing 还挂着，填码回的是那份旧任务）
+        runOffMain(c::begin);
+        List<Future<Boolean>> job = new ArrayList<>();
+        runOffMain(() -> job.add(c.submit("123456", 40036, null, true, AdbPairingDeadline.NONE)));
+        assertNotNull(job.get(0));
+        assertTrue("新填的码真的去配了（不是回那份旧的二维码任务）", job.get(0).get(5, TimeUnit.SECONDS));
+        assertEquals(1, pairs.get());
+        assertFalse(c.session().isQr());
+    }
+
+    /**
+     * Major 3：解除配对已开始（引擎 unpair 一开头）、还没封住时，后台寻找找到自己的服务、或 N11 点「我已扫码」：不开始握手。
+     * 修之前两条路都还能进 startQrPairingLocked 开始一次新的握手。
+     */
+    @Test public void unpairBeforeSealDoesNotStartQrHandshake() throws Exception {
+        showQr(300_000L);
+        int id = c.session().id;
+        AdbPairingCoordinator.Unpairing h = c.beginUnpairing();
+        try {
+            finder.scanned = 40034;
+            Thread.sleep(400);
+            idle();
+            assertNotEquals("后台找到了也不开始", AdbPairingSession.Phase.PAIRING, c.session().phase);
+            List<Future<Boolean>> got = new ArrayList<>();
+            runOffMain(() -> got.add(c.kickQr(id,
+                    new AdbPairingDeadline(android.os.SystemClock.elapsedRealtime() + AdbQrPairReceiver.HOLD_MS))));
+            assertNull(got.get(0));
+            assertNotEquals("「我已扫码」也不开始", AdbPairingSession.Phase.PAIRING, c.session().phase);
+        } finally {
+            runOffMain(h::seal);
+            runOffMain(h::close);
+            idle();
+        }
+        assertFalse(c.session().phase.open());
+    }
+
+    /**
+     * minor 1：解除做完、推迟的二维码回放已排进配对线程（qrAfterUnpair 已清空），轮到之前用户点了停止：回放作废，
+     * 引擎快照里乐观写上的「等电视」也改回来。修之前 endNow 只在 qrAfterUnpair 还在时补报，快照一直停在等电视。
+     */
+    @Test public void stopAfterReleaseBeforeQrReplayClearsEngineSnapshot() throws Exception {
+        AdbPairingCoordinator.Unpairing[] h = new AdbPairingCoordinator.Unpairing[1];
+        runOffMain(() -> h[0] = c.onUnpaired());
+        idle();
+        int opened = tvs.opened.size();
+        VdBuiltin.get(ctx).beginQrPairing(target());
+        for (int i = 0; i < 100 && !c.qrDeferred(); i++) Thread.sleep(20);
+        assertTrue(c.qrDeferred());
+        assertEquals(VdBuiltinSnapshot.PairSession.TV_PENDING, awaitSnapshot(VdBuiltinSnapshot.PairSession.TV_PENDING));
+        CountDownLatch frozen = freezeTimer();
+        try {
+            runOffMain(h[0]::close);
+            assertFalse("回放已排进去", c.qrDeferred());
+            runOffMain(c::end);
+        } finally {
+            frozen.countDown();
+        }
+        idle();
+        assertEquals(VdBuiltinSnapshot.PairSession.NONE, awaitSnapshot(VdBuiltinSnapshot.PairSession.NONE));
+        assertEquals("回放作废", opened, tvs.opened.size());
+    }
+
+    /**
+     * minor 5：同一个会话已经扫码配好（进了准备中），排着的 N11「改用配对码」才到：不撤成功页、不开填码。
+     * 修之前只核对会话号（二维码数据在准备中还在），照样切成配对码会话。
+     */
+    @Test public void lateToCodeAfterSameSessionPairedIsIgnored() throws Exception {
+        showQr(300_000L);
+        int id = c.session().id;
+        android.content.Intent toCode = Shadows.shadowOf(notification().actions[0].actionIntent).getSavedIntent();
+        assertEquals(id, toCode.getIntExtra(AdbPairingNotifier.EXTRA_SESSION, -1));
+        finder.scanned = 40035;
+        for (int i = 0; i < 100 && c.session().phase != AdbPairingSession.Phase.PAIRING; i++) Thread.sleep(20);
+        idle();
+        assertEquals(AdbPairingSession.Phase.PAIRING, c.session().phase);
+        AdbIdentitySource.PairingKey key = AndroidAdb.pairingKey(AdbSeamAccess.appOf(c));
+        assertTrue(AdbSeamAccess.deliverSuccess(c, id, AdbSeamAccess.pairGen(c), key));
+        idle();
+        assertEquals(AdbPairingSession.Phase.PREPARING, c.session().phase);
+        long t0 = android.os.SystemClock.elapsedRealtime();
+        runOffMain(() -> AdbQrPairReceiver.handle(ctx, toCode, t0));
+        idle();
+        assertEquals(id, c.session().id);
+        assertTrue(c.session().isQr());
+        assertEquals(AdbPairingSession.Phase.PREPARING, c.session().phase);
+    }
+
+    /** Major 3（拉取接口）：二维码配好回报引擎（qrPaired=true）的那一刻，凭据已经设好、还算数（引擎当场取）。 */
+    @Test public void pairedTokenIsReadyWhenQrPairedIsReported() throws Exception {
+        reachQrPairing();
+        List<Long> tokens = new CopyOnWriteArrayList<>();
+        List<Boolean> seen = new CopyOnWriteArrayList<>();
+        Runnable restore = recordQrPaired(seen, () -> {
+            long t = c.pairedToken();
+            tokens.add(c.pairedStillCurrent(t) ? t : -t);
+        });
+        try {
+            AdbIdentitySource.PairingKey key = AndroidAdb.pairingKey(AdbSeamAccess.appOf(c));
+            assertTrue(AdbSeamAccess.deliverSuccess(c, c.session().id, AdbSeamAccess.pairGen(c), key));
+            idle();
+        } finally {
+            restore.run();
+        }
+        int i = seen.indexOf(Boolean.TRUE);
+        assertTrue(seen.toString(), i >= 0);
+        assertTrue("回报 qrPaired 时凭据已设好且算数：" + tokens, tokens.get(i) > 0);
+        assertEquals((long) tokens.get(i), c.pairedToken());
     }
 }

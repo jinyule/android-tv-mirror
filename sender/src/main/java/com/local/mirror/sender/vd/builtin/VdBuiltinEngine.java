@@ -327,7 +327,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 envCause = FailCause.NONE;
             }
             // 夜间复检 Major 3：本方法由配对侧线程同步调——当场取那次成功的凭据和 PrepareGate 的票，一起交给 work 线程
-            long token = tokens.pairedToken();
+            long token = pairedTokenForReport(tokens, qrPaired);
             postWork(prepGate.ticket(), token, () -> onPaired(qrPaired));
         }
         publish();
@@ -1104,6 +1104,18 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private java.util.function.BooleanSupplier taskOrigin() {
         long t = taskPairedToken;
         return originOf(tokens, t);
+    }
+
+    /** 二维码配好的回报却已没有算数的成功（回报之前就停止、换会话了）：用这个凭据，核对时一定不算数。 */
+    static final long STALE_TOKEN = -1;
+
+    /**
+     * 配对成功的回报里当场取的凭据（夜间复检 Major 3）。qrPaired 的回报按约定一定带着已设好的凭据；取到 0 说明那次成功在回报
+     * 之前就不算数了（停止先于取票），给 {@link #STALE_TOKEN}，这次准备不起。
+     */
+    static long pairedTokenForReport(PairedTokens tokens, boolean qrPaired) {
+        long token = tokens.pairedToken();
+        return token == 0 && qrPaired ? STALE_TOKEN : token;
     }
 
     static java.util.function.BooleanSupplier originOf(PairedTokens tokens, long token) {

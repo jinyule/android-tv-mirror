@@ -97,6 +97,14 @@ public final class VdBuiltin {
     }
 
     private static volatile VdBuiltinActions instance;
+
+    /** 单测用：换上假的引擎，返回原来的（接缝测试结束时换回）。 */
+    static VdBuiltinActions swapForTest(VdBuiltinActions a) {
+        VdBuiltinActions old = instance;
+        instance = a;
+        return old;
+    }
+
     private static volatile PairingSessions sessions;
 
     /** 每个进程一份。 */

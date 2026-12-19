@@ -83,7 +83,7 @@ public final class AdbQrPairReceiver extends BroadcastReceiver {
         if (job == null) return "不在等扫码，或没找到自己的服务";
         try {
             Boolean ok = job.get(Math.max(0, deadline.left()), TimeUnit.MILLISECONDS);
-            if (Boolean.TRUE.equals(ok)) return "配对成功，助手 " + c.awaitQrHelper(deadline.left());
+            if (Boolean.TRUE.equals(ok)) return "配对成功，助手 " + c.awaitQrHelper(job, deadline.left());
             return "配对没成功";
         } catch (TimeoutException e) {
             c.abandon(job, deadline);

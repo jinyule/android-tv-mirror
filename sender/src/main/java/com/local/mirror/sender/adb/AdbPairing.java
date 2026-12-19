@@ -130,7 +130,8 @@ public final class AdbPairing {
                 plain.setSoTimeout(Math.max(1, deadline.stepTimeout(timeoutMs)));
             } catch (IOException | RuntimeException e) {
                 closeQuietly(plain);
-                throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, "cannot connect to " + host + ":" + port, e);
+                throw new AdbPairingException(AdbPairingException.Reason.CONNECT_FAILED, connectPeer(e),
+                        "cannot connect to " + host + ":" + port, e);
             }
             try {
                 socket = tls.wrap(plain, target, true);
@@ -157,13 +158,37 @@ public final class AdbPairing {
      * 超时（对端不说话）和收到 TLS 告警（对端照协议拒绝）算其余。本机的配对服务接受任何证书，握手不会因为证书失败。
      */
     static AdbPairingException.Peer tlsPeer(Throwable e) {
+        boolean closed = false;
         for (Throwable t = e; t != null; t = t.getCause()) {
             if (t instanceof java.net.SocketTimeoutException) return AdbPairingException.Peer.OTHER;
             String m = t.getMessage();
-            if (m != null && m.toLowerCase(java.util.Locale.ROOT).contains("alert")) return AdbPairingException.Peer.OTHER;
+            String lm = m == null ? "" : m.toLowerCase(java.util.Locale.ROOT);
+            if (lm.contains("alert")) return AdbPairingException.Peer.OTHER;
+            if (t instanceof java.io.EOFException || t instanceof java.net.SocketException || peerClosed(lm)) closed = true;
             if (t.getCause() == t) break;
         }
-        return AdbPairingException.Peer.CLOSED_EARLY;
+        // 今晚夜检 minor 3：只有看得出对端关了 / 重置了才算早断；其余（比如读不懂对方发的 TLS 包）算「其余」，
+        // 不升成「可能被抢先」
+        return closed ? AdbPairingException.Peer.CLOSED_EARLY : AdbPairingException.Peer.OTHER;
+    }
+
+    /** 异常说明里看得出对端关了连接或重置。 */
+    private static boolean peerClosed(String lowerMessage) {
+        for (String k : PEER_CLOSED) if (lowerMessage.contains(k)) return true;
+        return false;
+    }
+
+    private static final String[] PEER_CLOSED = {
+        "closed", "reset", "eof", "end of stream", "broken pipe", "terminated", "shut down", "shutdown",
+    };
+
+    /**
+     * TCP 没连上（今晚夜检 minor 3）：连接超时不说明对端在不在（本机服务超时多半是本机忙），算「其余」；
+     * 明确拒绝 / 不可达照旧算 {@link AdbPairingException.Peer#UNREACHABLE}（服务没了）。
+     */
+    static AdbPairingException.Peer connectPeer(Throwable e) {
+        return e instanceof java.net.SocketTimeoutException ? AdbPairingException.Peer.OTHER
+                : AdbPairingException.Peer.UNREACHABLE;
     }
 
     private static void closeQuietly(java.net.Socket s) {

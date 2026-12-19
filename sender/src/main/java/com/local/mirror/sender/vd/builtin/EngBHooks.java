@@ -57,11 +57,27 @@ final class EngBHooks {
     }
 
     /**
-     * 夜间复检 Major 3：配对侧那一次成功的凭据（协调器的 pairedToken / pairedStillCurrent，由 night-eng-b 提供）。
-     * 协调器的这两个方法合入之前先不绑定（token 恒为 0，行为同原来）。
+     * 夜间复检 Major 3：配对侧那一次成功的凭据（协调器的 pairedToken / pairedStillCurrent，night-eng-b）。两个方法都不拿
+     * 协调器的锁，引擎在 PrepareGate 锁里核对。
      */
     static PairedTokens pairedTokens(Context app) {
-        return PairedTokens.NONE;
+        return new PairedTokens() {
+            // 第一次取凭据时（配对成功的回报里，不在 PrepareGate 锁里）记下协调器，锁里核对时不再走它的单例入口
+            private volatile AdbPairingCoordinator coordinator;
+
+            private AdbPairingCoordinator coordinator() {
+                AdbPairingCoordinator c = coordinator;
+                if (c == null) coordinator = c = AdbPairingCoordinator.get(app);
+                return c;
+            }
+
+            @Override public long pairedToken() { return coordinator().pairedToken(); }
+
+            @Override
+            public boolean pairedStillCurrent(long token) {
+                return token != 0 && coordinator().pairedStillCurrent(token);
+            }
+        };
     }
 
     /** 经助手写设置的那一半（ENG-B {@link WirelessDebugSwitch.HelperWriter}）：只走 IVdService 写死的 setWirelessDebugging。 */

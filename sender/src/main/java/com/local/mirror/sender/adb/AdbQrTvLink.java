@@ -111,10 +111,22 @@ public final class AdbQrTvLink implements QrDisplay {
             java.util.Arrays.fill(buf, (byte) 0);
         }
 
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            super.write(b, off, len);
+            Runnable hook = afterBufferedWriteForTest;
+            if (hook != null) hook.run();
+        }
+
         synchronized boolean contains(byte[] needle) {
             return indexOf(buf, needle) >= 0;
         }
     }
+
+    /** 单测：写出缓冲区收下一段之后跑（今晚夜检 minor 6：在帧头和负载之间插入清缓冲）。 */
+    static volatile Runnable afterBufferedWriteForTest;
+    /** 单测：show 写完、清缓冲之前跑。 */
+    static volatile Runnable beforeShowWipeForTest;
 
     /** 单测用的输出流包装（模拟写卡住）；正式为原样。 */
     static volatile java.util.function.UnaryOperator<java.io.OutputStream> outWrap = o -> o;
@@ -127,12 +139,22 @@ public final class AdbQrTvLink implements QrDisplay {
     private void wipeShow() {
         byte[] p;
         WipingOutputStream o;
+        MessageWriter w;
         synchronized (lock) {
             p = showPayload;
             o = out;
+            w = writer;
         }
         if (p != null) java.util.Arrays.fill(p, (byte) 0);
-        if (o != null) o.wipe();
+        if (o == null) return;
+        if (w == null) {
+            o.wipe();
+            return;
+        }
+        // 今晚夜检 minor 6：和写帧用同一把锁（MessageWriter 按自己写一整帧：帧头、负载、flush），不会清掉写到一半的 hide
+        synchronized (w) {
+            o.wipe();
+        }
     }
 
     /** 单测用：内存里（show 的负载、写出缓冲区）还有没有这段字节（比如密码）。 */
@@ -194,6 +216,8 @@ public final class AdbQrTvLink implements QrDisplay {
             }
             w.writePreamble();
             w.write(showMsg);
+            Runnable hook = beforeShowWipeForTest;
+            if (hook != null) hook.run();
             wipeShow(); // 复检 m6：密码只活到这次写完
             AdbLog.i(TAG, "已请电视显示二维码（sid " + sid + "）");
             r.readPreamble();
@@ -250,8 +274,9 @@ public final class AdbQrTvLink implements QrDisplay {
             Failure f = !connected ? Failure.UNREACHABLE : answered || shown ? Failure.LOST : Failure.UNSUPPORTED;
             if (end()) events.onFailed(f);
         } finally {
-            wipeShow();
+            // 先关连接：别的线程卡在写上时（拿着写帧的锁）关掉就松开，清缓冲不会一直等
             closeQuietly();
+            wipeShow();
         }
     }
 
@@ -318,15 +343,26 @@ public final class AdbQrTvLink implements QrDisplay {
             }
             if (now < nextPing || w == null) continue;
             nextPing = now + pingMs;
-            try {
-                w.write(new Message(Protocol.PING, 0, now * 1000L, null));
-            } catch (IOException e) {
-                if (end()) events.onFailed(Failure.LOST);
-                closeQuietly();
-                return;
-            }
+            // 今晚夜检 minor 4：PING 在单独的线程上写，写卡住（发送缓冲满）也不拖住这里的失联计时；上一枚还没写完就不叠加
+            if (!pingInFlight.compareAndSet(false, true)) continue;
+            long ts = now;
+            Thread pw = new Thread(() -> {
+                try {
+                    w.write(new Message(Protocol.PING, 0, ts * 1000L, null));
+                } catch (IOException e) {
+                    if (end()) events.onFailed(Failure.LOST);
+                    closeQuietly();
+                } finally {
+                    pingInFlight.set(false);
+                }
+            }, "镜投-二维码心跳写");
+            pw.setDaemon(true);
+            pw.start();
         }
     }
+
+    /** 有一枚 PING 正在写。 */
+    private final AtomicBoolean pingInFlight = new AtomicBoolean();
 
     @Override
     public void hide(String why) {
