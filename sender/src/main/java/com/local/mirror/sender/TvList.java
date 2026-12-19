@@ -140,6 +140,15 @@ final class TvList {
     }
 
     /**
+     * 首页选中的那台在 {@link #qrCandidates} 里用的键：有 tvId 用 tvId（扫码添加的电视码里可能有几个地址，应答可能从另一个地址回来，
+     * 按地址认不上；今晚总集成接缝），否则地址加端口。
+     */
+    static String qrSelectKey(Item selected) {
+        if (selected == null) return null;
+        return selected.tvId != null ? selected.tvId : selected.key();
+    }
+
+    /**
      * 能显示配对二维码的电视（DESIGN-qr-pairing §2.1）：这次应答带 pairQr ≥ 1 的才算，按「正在投屏的那台 → 首页选中的那台 →
      * 最近连过的（历史顺序）→ 其余按应答顺序」排。同一台按 tvId 或地址认（和首页列表一样）。
      *

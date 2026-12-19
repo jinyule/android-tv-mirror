@@ -721,7 +721,7 @@ public class MainActivity extends Activity {
         SessionStatus st = MirrorService.session() == null ? null : MirrorService.session().status();
         Target casting = st != null && st.running() ? st.target : null;
         TvList.Item sel = casting != null ? null : selected(items());
-        return TvList.qrCandidates(lastFound, casting, sel == null ? null : sel.key(), DeviceHistory.load(this));
+        return TvList.qrCandidates(lastFound, casting, TvList.qrSelectKey(sel), DeviceHistory.load(this));
     }
 
     /** 立即搜一轮（「找电视」，不受 10 秒节流）；结束（或没网直接放弃）后在主线程调 {@code done}。 */
