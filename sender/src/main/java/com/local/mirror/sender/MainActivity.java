@@ -32,6 +32,7 @@ import android.widget.TextView;
 
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.sender.vd.ShizukuStatus;
+import com.local.mirror.sender.vd.VdRoute;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -123,6 +124,7 @@ public class MainActivity extends Activity {
     private String vdTipText;
     private VdUi.App pendingVdApp;
     private TestExtras.VdCase vdTest;
+    private String vdReason;
     private EndReason vdTestEnd;
     private Insets vdInsets = Insets.NONE;
     private Runnable removeVdBack;
@@ -239,6 +241,7 @@ public class MainActivity extends Activity {
             if (pkg != null) pendingVdApp = new VdUi.App(pkg, savedInstanceState.getString("vdPendingLabel"));
             if (!replayIntent) {
                 String fixture = savedInstanceState.getString("vdFixture");
+                vdReason = savedInstanceState.getString("vdReason");
                 VdHelperFixture helperFixture = VdHelperFixture.fromKey(getApplicationInfo().flags,
                         VdHelperPages.savedFixture(savedInstanceState));
                 if (helperFixture != null) {
@@ -290,6 +293,7 @@ public class MainActivity extends Activity {
         if (vdPages != null) vdPages.save(out);
         if (vdHelper != null) vdHelper.save(out);
         if (vdTest != null) out.putString("vdFixture", vdTest.name());
+        if (vdTest != null && vdReason != null) out.putString("vdReason", vdReason);
         if (pendingVdApp != null) {
             out.putString("vdPendingApp", pendingVdApp.pkg);
             out.putString("vdPendingLabel", pendingVdApp.label);
@@ -781,10 +785,20 @@ public class MainActivity extends Activity {
             home.mode = mode;
             home.resolution = resolution;
             home.fit = fit;
-            screen.bind(SessionUi.homeScreen(home));
+            SessionUi.Screen homeCard = SessionUi.homeScreen(home);
+            if (vdPages.preparingTarget() != null && vdPages.single()) {
+                // 点了开始、镜投助手还在准备：就绪后接着连（IMPL-SPEC §12.10.2 路线表 vd_hr_connecting_prep）
+                homeCard.sub = CopyVdSetup.VD_HR_CONNECTING_PREP;
+                homeCard.subNum = false;
+                homeCard.sweep = true;
+            }
+            screen.bind(homeCard);
             SessionUi.Dock dock = SessionUi.homeDock(home);
             if (dock.action == SessionUi.DockAction.START && vdPages.single() && !dock.pre.isEmpty()) {
-                dock = new SessionUi.Dock(VdUi.dock(vdPages.sdk(), vdPages.status(), vdPages.wasReady()),
+                VdRoute.Route route = vdRoute();
+                dock = new SessionUi.Dock(vdPages.builtinUi(route)
+                        ? VdSetupFlow.dock(route, vdPages.sdk())
+                        : VdUi.dock(vdPages.sdk(), vdPages.status(), vdPages.wasReady()),
                         dock.label, dock.name, dock.variant, dock.action);
             }
             renderDock(dock);
@@ -1122,7 +1136,7 @@ public class MainActivity extends Activity {
 
     // ---------------- 面板 ----------------
 
-    private enum Panel { ADDRESS, PICTURE, HELP, VD_OPTIONS }
+    private enum Panel { ADDRESS, PICTURE, HELP, VD_OPTIONS, VD_MANUAL }
     private LinearLayout vdOptionBody;
     private List<Object> vdOptionKey;
 
@@ -1145,6 +1159,24 @@ public class MainActivity extends Activity {
             vdOptionBody.addView(vdPages.options(this::refreshVdOptions, this::closeSheet), PhoneUi.fillW());
         }
     }
+
+    boolean vdSheetOpen() { return openPanel == Panel.VD_OPTIONS && sheet != null; }
+
+    /** V47 手动填码面板（IMPL-SPEC §12.10.4）。 */
+    void showVdManual(View body) {
+        if (sheet != null) Overlays.dismissNow(sheet);
+        trackSheet(Panel.VD_MANUAL, Overlays.sheet(this, ui, CopyVdSetup.VD_HP_MANUAL_TITLE,
+                CopyVdSetup.VD_HP_MANUAL_DESC, body));
+    }
+
+    void closeVdManual() {
+        if (openPanel == Panel.VD_MANUAL && sheet != null) Overlays.dismissAnimated(sheet);
+    }
+
+    FrameLayout root() { return root; }
+
+    /** debug 夹具的变体（{@code --es vd_reason …}）。 */
+    String vdReason() { return vdReason; }
 
     void closeVdOptionsNow() {
         if (openPanel == Panel.VD_OPTIONS && sheet != null) Overlays.dismissNow(sheet);
@@ -1171,7 +1203,8 @@ public class MainActivity extends Activity {
 
     private void showHelp() {
         if (sheet != null) return;
-        View help = PhonePanels.help(ui, this::closeSheet, () -> {
+        View help = PhonePanels.help(ui, vdPages.builtinUi(vdRoute())
+                ? CopyVdSetup.VD_HELP_TIP_IN : Copy.VD_HELP_TIP, this::closeSheet, () -> {
             Overlays.dismissNow(sheet);
             showVdOptions();
         });
@@ -1256,6 +1289,11 @@ public class MainActivity extends Activity {
 
     VdUi.Live vdLive() { return vdLive; }
 
+    /** 单独投现在走哪条路（Android 10 及以下 = 不支持）。 */
+    private VdRoute.Route vdRoute() {
+        return VdUi.supported(vdPages.sdk()) ? vdPages.route() : VdRoute.Route.UNSUPPORTED;
+    }
+
     private void renderVdMethod(boolean visible) {
         vdChoice.setVisibility(visible ? View.VISIBLE : View.GONE);
         if (!visible) return;
@@ -1263,10 +1301,13 @@ public class MainActivity extends Activity {
         boolean single = vdPages.single();
         ShizukuStatus shizuku = vdPages.status();
         boolean wasReady = vdPages.wasReady();
-        boolean ready = !VdUi.needsShizuku(shizuku);
         int sdk = vdPages.sdk();
+        VdRoute.Route route = single ? vdRoute() : VdRoute.Route.UNSUPPORTED;
+        // 12+ 内置路径：副文按选路（§12.10.2 路线 → 界面）；Android 11 和 Shizuku 那套照旧
+        boolean builtin = single && vdPages.builtinUi(route);
+        boolean ready = builtin ? route.ready() : !VdUi.needsShizuku(shizuku);
         List<Object> key = Arrays.asList(single, app == null ? null : app.pkg, app == null ? null : app.label,
-                shizuku, wasReady, sdk);
+                shizuku, wasReady, sdk, route);
         if (key.equals(vdChoiceKey)) return;
         vdChoiceKey = key;
         vdChoice.removeAllViews();
@@ -1275,10 +1316,10 @@ public class MainActivity extends Activity {
         String title = !single ? Copy.VD_ROW_SCREEN : app == null ? Copy.VD_ROW_APP_NONE
                 : Copy.f(Copy.VD_ROW_APP, app.label);
         String sub = !single ? Copy.VD_ROW_SCREEN_SUB : app == null && ready ? Copy.VD_NO_SELECTED_APP
-                : VdUi.rowSub(sdk, shizuku, wasReady);
+                : builtin ? VdSetupFlow.rowSub(route, sdk) : VdUi.rowSub(sdk, shizuku, wasReady);
         View icon = single && app == null ? ui.iconBox("vd", false, false) : vdPages.icon(single ? app : null, false);
         LinearLayout row = ui.row(icon, title, sub, ui.chevron(false), false, v -> showVdOptions());
-        if (single && !ready) {
+        if (single && !ready && (!builtin || VdSetupFlow.rowAmber(route))) {
             LinearLayout labels = (LinearLayout) row.getChildAt(1);
             ((TextView) labels.getChildAt(1)).setTextColor(ui.c.amberText);
         }
@@ -1499,6 +1540,8 @@ public class MainActivity extends Activity {
                     intent.getStringExtra(VdHelperFixture.EXTRA_REASON));
             if (helperFixture != null) applyHelperFixture(helperFixture, intent);
             else {
+                // WP-P1-UI-A：V37–V53 的变体（vd_reason）
+                vdReason = intent.getStringExtra(TestExtras.EXTRA_VD_REASON);
                 applyVdFixture(TestExtras.vdCase(getApplicationInfo().flags, key), intent);
                 vdHelper.test(null);
             }
@@ -1592,6 +1635,11 @@ public class MainActivity extends Activity {
     }
 
     private void permissionsResult(int requestCode) {
+        if (requestCode == VdSetupPages.REQ_PAIR_NOTIF) {
+            vdPages.permissionResult(requestCode, Build.VERSION.SDK_INT < 33
+                    || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED);
+            return;
+        }
         if (requestCode == REQ_AUDIO) {
             // 授权后的中途接声音只在 onResume 里做（对话框关闭后马上会 onResume）：此刻 Activity 还是 paused，
             // 只试一次的机会不用在这里（检视给真机的观察点 3）

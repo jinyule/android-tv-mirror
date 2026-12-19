@@ -110,11 +110,11 @@ public class VdUiTest {
 
     /** 产品原则（B7）：给只有一部手机的人看，引导里不出现电脑、adb。 */
     @Test public void shizukuGuideNeverAsksForAComputer() throws IllegalAccessException {
-        for (java.lang.reflect.Field f : Copy.class.getDeclaredFields()) {
-            if (f.getType() != String.class || !f.getName().startsWith("VD_")) continue;
-            f.setAccessible(true);
-            String v = (String) f.get(null);
-            assertFalse(f.getName(), v.contains("电脑") || v.toLowerCase(java.util.Locale.ROOT).contains("adb"));
+        for (CopyClasses.Entry f : CopyClasses.all("VD_")) {
+            String v = f.value;
+            // IMPL-SPEC §12.10.12 Q9：VD_HC_COST 讲的是代价（以前允许过的电脑也会一直被信任），唯一例外
+            if (!f.name.equals("VD_HC_COST")) assertFalse(f.toString(), v.contains("电脑"));
+            assertFalse(f.toString(), v.toLowerCase(java.util.Locale.ROOT).contains("adb"));
         }
     }
 

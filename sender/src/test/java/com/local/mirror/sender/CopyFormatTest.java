@@ -2,7 +2,6 @@ package com.local.mirror.sender;
 
 import static org.junit.Assert.*;
 
-import java.lang.reflect.Field;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -14,11 +13,9 @@ public class CopyFormatTest {
 
     @Test public void sameAsStringFormatForEveryTemplate() throws IllegalAccessException {
         int checked = 0;
-        for (Field f : Copy.class.getDeclaredFields()) {
-            if (f.getType() != String.class) continue;
-            f.setAccessible(true);
-            String fmt = (String) f.get(null);
-            if (fmt == null || fmt.indexOf('%') < 0) continue;
+        for (CopyClasses.Entry f : CopyClasses.entries(CopyClasses.all())) {
+            String fmt = f.value;
+            if (fmt.indexOf('%') < 0) continue;
             Object[] args = new Object[8];
             Matcher m = SPEC.matcher(fmt);
             int next = 0;
@@ -30,7 +27,7 @@ public class CopyFormatTest {
                         : "名字" + index + "👩‍💻";
             }
             String ours = Copy.f(fmt, args);
-            assertEquals(f.getName(), String.format(Locale.ROOT, fmt, args), ours);
+            assertEquals(f.toString(), String.format(Locale.ROOT, fmt, args), ours);
             // 每个字符串参数都落在某个动态区间里
             int[] dyn = Copy.dynamicRanges(ours);
             for (Object a : args) {
@@ -41,7 +38,7 @@ public class CopyFormatTest {
                 for (int k = 0; k + 1 < dyn.length; k += 2) {
                     if (dyn[k] <= at && at + ((String) a).length() <= dyn[k + 1]) covered = true;
                 }
-                assertTrue(f.getName() + " " + a, covered);
+                assertTrue(f + " " + a, covered);
             }
             checked++;
         }

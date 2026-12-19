@@ -202,10 +202,8 @@ public class TextBreakAndroidTest {
     @Test public void numbersStayWithTheirUnits() throws Exception {
         java.util.regex.Pattern unit = java.util.regex.Pattern.compile("\\d [\\u4e00-\\u9fff]");
         List<String> samples = new ArrayList<>();
-        for (var f : Copy.class.getDeclaredFields()) {
-            if (f.getType() != String.class || !f.getName().startsWith("VD_")) continue;
-            f.setAccessible(true);
-            String raw = VdUi.marked((String) f.get(null)).text.toString();
+        for (CopyClasses.Entry f : CopyClasses.all("VD_")) {
+            String raw = VdUi.marked(f.value).text.toString();
             if (unit.matcher(raw).find()) samples.add(raw);
         }
         assertTrue("应当有带数字单位的文案", samples.size() >= 3);

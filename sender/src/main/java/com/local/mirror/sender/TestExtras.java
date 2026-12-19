@@ -80,6 +80,8 @@ final class TestExtras {
     }
 
     static final String EXTRA_VD_STATE = "vd_state";
+    /** 夹具变体：{@code --es vd_reason wifi} 等（IMPL-SPEC §12.10.11）。 */
+    static final String EXTRA_VD_REASON = "vd_reason";
     static final Target TV = Target.of("示例电视", "192.0.2.40", 27183);
     static final Target TV2 = Target.of("备用电视", "192.0.2.41", 27183);
     static final VdUi.App APP = new VdUi.App("tv.danmaku.bili", "哔哩哔哩");
@@ -116,7 +118,9 @@ final class TestExtras {
         V01, V02, V03, V04, V05, V06, V07, V08, V09, V10, V11, V12, V13, V14, V15, V16, V17,
         V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31,
         // dev-verify-5-user B7：重新激活 · 没启动起来 / 刚启动又停了 / 配对页 / 正在确认；第一次设置 · 没启动起来
-        V32, V33, V34, V35, V36, T50, T51;
+        V32, V33, V34, V35, V36, T50, T51,
+        // IMPL-SPEC §12.10.11（P1-UI-A）：Android 12+ 内置路径的首页、首次设置、恢复各页；内置状态见 VdSetupFixtures
+        V37, V38, V39, V40, V41, V42, V43, V44, V45, V46, V47, V48, V49, V50, V51, V52, V53;
 
         int sdk() { return this == V02 ? 29 : this == V29 ? 33 : this == V30 ? 31 : 34; }
 
@@ -130,6 +134,10 @@ final class TestExtras {
                 case V07: case V08: return ShizukuStatus.NEED_PERMISSION;
                 case V09: return ShizukuStatus.PERMISSION_DENIED;
                 case V31: return ShizukuStatus.SERVER_TOO_OLD;
+                // 内置路径的夹具：Shizuku 没在运行（否则选路会静默用 Shizuku）
+                case V37: case V38: case V39: case V40: case V41: case V42: case V43: case V44: case V45:
+                case V46: case V47: case V48: case V49: case V50: case V51: case V52: case V53:
+                    return ShizukuStatus.NOT_RUNNING;
                 default: return ShizukuStatus.READY;
             }
         }
@@ -156,7 +164,7 @@ final class TestExtras {
         }
 
         boolean single() {
-            return this == V03 || this == V04 || this == V12 || this == V13 || this == V14
+            return this == V37 || this == V38 || this == V03 || this == V04 || this == V12 || this == V13 || this == V14
                     || status() != null || this == V23 || this == V24 || this == T50;
         }
 

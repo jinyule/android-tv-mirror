@@ -50,6 +50,8 @@ public class VdGuideFlowTest {
 
     @Before public void setUp() {
         ShizukuTestHooks.reset();
+        // 这里测的是 Shizuku 那套引导（Android 11 / 内置不可用的手机）；12+ 内置路径见 VdSetupPagesTest
+        VdBuiltinUi.override = false;
         client = ShizukuTestHooks.client(RuntimeEnvironment.getApplication(), () -> now[0]);
         installShizuku();
         Settings.Global.putInt(RuntimeEnvironment.getApplication().getContentResolver(),
@@ -65,6 +67,7 @@ public class VdGuideFlowTest {
     }
 
     @After public void tearDown() {
+        VdBuiltinUi.override = null;
         if (controller != null) {
             controller.get().finish();
             controller.pause().stop().destroy();

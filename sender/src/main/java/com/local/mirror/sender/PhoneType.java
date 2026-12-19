@@ -107,6 +107,8 @@ final class PhoneType {
     static final Style VD_STEP_BODY = new Style(13, REGULAR, 0, 1.65f);
     /** 步骤补充说明 {@code .vst .dm}：12 sp、行高 1.5（原型继承页面的 1.5）。 */
     static final Style VD_STEP_NOTE = new Style(12, REGULAR, 0, 1.5f);
+    /** 步骤里的 ①②③ 小序号行（IMPL-SPEC §12.10.3）：14 sp 行高 1.6。 */
+    static final Style VD_STEP_LINE = new Style(14, REGULAR, 0, 1.6f);
     /** 路径小标签 {@code .crumb span}：12.5 sp、行高 22 dp（由标签高度保证，不另设行高）。 */
     static final Style VD_CRUMB = new Style(12.5f, REGULAR, 0, 0);
     /** 设置成功卡标题 {@code .vok b}：16 sp 600。 */
@@ -321,6 +323,11 @@ final class PhoneType {
             "主页", "付费", "画质", "点按", "接上",
             // dev-verify-5-user B7：配对 / 启动引导
             "无线调试", "通知", "弹框", "分钟", "下拉", "上滑", "发送", "搜索", "数字", "多任务键", "正在运行", "失效",
+            // IMPL-SPEC §12.10.12：内置配对与镜投助手
+            "助手", "镜投助手", "过期", "解除", "撤销", "横幅", "悬浮", "分屏", "小窗", "暗号", "签名", "热点", "省电",
+            "清理", "开发者选项", "软件版本号", "版本号", "配对码弹框", "锁屏密码", "始终允许", "填配对码",
+            // UI-B 报告建议补的（镜投助手设置页）
+            "已配对", "授权超时", "安全设置",
     };
 
     /** 在 {@code base} 的分词上去掉落在 {@link #GLOSSARY} 词内部的边界。 */

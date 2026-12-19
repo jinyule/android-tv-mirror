@@ -153,13 +153,9 @@ public class PhoneTypeTest {
     @Test
     public void invisibleBreakCharsOnlyInKnownCopy() throws IllegalAccessException {
         java.util.Set<String> found = new java.util.TreeSet<>();
-        for (java.lang.reflect.Field f : Copy.class.getDeclaredFields()) {
-            if (f.getType() != String.class || !java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
-            f.setAccessible(true);
-            String v = (String) f.get(null);
-            if (v == null) continue;
+        for (CopyClasses.Entry f : CopyClasses.entries(CopyClasses.all())) {
             for (char c : new char[] {'\u200B', '\u2060', '\u200C', '\u200D', '\uFEFF', '\u00AD'}) {
-                if (v.indexOf(c) >= 0) found.add(f.getName());
+                if (f.value.indexOf(c) >= 0) found.add(f.toString());
             }
         }
         assertEquals(java.util.Collections.emptySet(), found);

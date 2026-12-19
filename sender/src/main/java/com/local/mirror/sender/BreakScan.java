@@ -41,14 +41,12 @@ final class BreakScan {
 
     static void run(PhoneUi ui, float scale) {
         List<String[]> texts = new ArrayList<>();
-        for (Field f : Copy.class.getDeclaredFields()) {
-            if (f.getType() != String.class) continue;
+        for (CopyClasses.Entry e : CopyClasses.entries(CopyClasses.all())) {
+            String v = e.value;
+            if (v.isEmpty()) continue;
             try {
-                f.setAccessible(true);
-                String v = (String) f.get(null);
-                if (v == null || v.isEmpty()) continue;
-                texts.add(new String[] {f.getName(), v.indexOf('%') >= 0 ? Copy.f(v, sampleArgs(v)) : v});
-            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                texts.add(new String[] {e.name, v.indexOf('%') >= 0 ? Copy.f(v, sampleArgs(v)) : v});
+            } catch (RuntimeException ignored) {
             }
         }
         List<Object[]> styles = new ArrayList<>();

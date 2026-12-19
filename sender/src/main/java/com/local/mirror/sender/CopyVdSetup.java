@@ -1,0 +1,159 @@
+package com.local.mirror.sender;
+
+/**
+ * Android 12+ 内置配对：首次设置、配对步骤、恢复各页的文案（IMPL-SPEC §12.10.12；P1-UI-A）。
+ * 写法同 {@link Copy}：常量名 = 规格 key 大写；{@code **…**} 标加粗；{@code Wi‑Fi} 用 U+2011 不断行连字符。
+ * 「改」表里 12+ 专用的新 key（{@code _IN}、{@code VD_HS_OK_BODY} 等）也在这里，原 key 留给 Android 11。
+ *
+ * <p>文案单测、断行单测会同时扫 {@link Copy} 和本类（以及 UI-B 的 {@code CopyVdHelper}、ENG-B 的 {@code CopyPairNotif}）。
+ */
+final class CopyVdSetup {
+    private CopyVdSetup() {}
+
+    // ---------------- 首次设置（vd_hs_*）----------------
+
+    static final String VD_HS_LEAD = "单独投要在手机后台开一块看不见的屏幕，这要用到安卓给开发者准备的「无线调试」。**第一次约 3 分钟**，照下面做一次就行，不用装别的 App；以后镜投会自己准备好。";
+    static final String VD_HS_LEAD_FROM_SHIZUKU = "镜投现在自带「镜投助手」，**不用再启动 Shizuku**。照下面设置一次（约 3 分钟），以后手机重启一般也不用再操作。";
+    static final String VD_HS1_TITLE = "打开「开发者选项」";
+    static final String VD_HS1_TIME = "约 1 分钟";
+    static final String VD_HS1_BODY = "在「关于手机」里连续点 7 次「软件版本号」，看到「已处于开发者模式」就行。要你输入锁屏密码时，照常输入。";
+    static final String VD_HS2_TITLE = "打开「无线调试」";
+    static final String VD_HS2_TIME = "约 30 秒";
+    static final String VD_HS2_BODY = "手机连着 Wi‑Fi 就行（不用能上网）。在开发者选项里打开「无线调试」；系统问「允许在此网络上使用无线调试吗」时，**勾上「始终允许使用此网络」**再点「允许」，以后镜投才能自己打开它。";
+    static final String VD_HS2_NOWIFI = "手机现在没连 Wi‑Fi，「无线调试」打不开。先连上家里的 Wi‑Fi，和电视连同一个最好。";
+    static final String VD_HS2_WIFI_BTN = "打开 Wi‑Fi 设置";
+    static final String VD_HS2_NEXT = "已经打开了，下一步";
+    static final String VD_HS3_TITLE = "用配对码配对";
+    static final String VD_HS3_TIME = "约 1 分钟";
+    static final String VD_HS3_A = "① 点下面的按钮回到「无线调试」，点「使用配对码配对设备」。弹出的框里有 6 位数字，**这个框不要关**。";
+    /**
+     * POC 修订 1：主路径是「下拉通知栏，在镜投的通知里填」，不承诺会弹横幅（vivo 默认关着悬浮通知）。
+     * 叫法等 POC-6 结论再定，先用中性说法。原稿是「屏幕顶部会弹出**镜投的通知**；没弹出来，就从屏幕顶部往下拉」。
+     */
+    static final String VD_HS3_B = "② 从屏幕顶部往下拉开通知栏，找到**镜投的通知**「填配对码」；有的手机会直接在顶部弹出来。";
+    static final String VD_HS3_C = "③ 在通知里点「填配对码」，输入那 6 位数字，点发送。配好后镜投会自己接着做。";
+    /** POC 实测（iQOO 12）：一锁屏系统就关掉配对窗口，锁屏上也看不到镜投的通知（协调者要求第 3 步和「遇到问题？」都写）。 */
+    static final String VD_HS3_NOLOCK = "配对时别锁屏：一锁屏，配对码弹框就关了。锁了就回来重新点一次配对。";
+    static final String VD_HS3_BTN = "开始配对";
+    static final String VD_HS3_BTN_AGAIN = "重新开始配对";
+    static final String VD_HS3_REOPEN = "再打开无线调试";
+    static final String VD_HS4_TITLE = "准备镜投助手";
+    static final String VD_HS4_TIME = "几秒";
+    static final String VD_HS4_BODY = "配对好后，镜投会自己在后台启动「镜投助手」，一般几秒钟。这时系统可能短暂提示「已连接到无线调试」，那是镜投在连自己，不用管。";
+    static final String VD_HS4_WORKING = "正在准备镜投助手…";
+    static final String VD_HS4_WORKING_N = "正在准备镜投助手（第 %1$d 次）…";
+    /** 不写「3 秒」（WP-S-ui-5 的教训：曾在 3 和秒之间断开）。 */
+    static final String VD_HS4_CONFIRM = "镜投助手启动了，再等一下，确认它没有又停下…";
+    static final String VD_HS4_FAILED = "试了 5 次都没准备好。先点「再试一次」；还不行，就点「重新配对」，把上一步再做一遍。";
+    static final String VD_HS4_FAILED_STOPPED = "镜投助手刚启动就被系统关掉了。点「再试一次」，一般两三次就好。";
+    static final String VD_HS4_RETRY = "再试一次";
+    static final String VD_HS4_REPAIR = "重新配对";
+    static final String VD_HS_WHY = "为什么要这么做：安卓不允许普通 App 在后台打开别的 App 的画面，只有「调试」身份可以。镜投借「无线调试」拿到这个身份，交给它自带的「镜投助手」。";
+    static final String VD_HS_SCOPE = "镜投助手只做四件事：开后台屏幕、在里面打开你选的 App、把这个 App 的声音转到电视、把你在预览上的点按传过去。";
+    static final String VD_HS_OK_BODY = "以后每次投屏都不用再设置。手机重启后，镜投会自己打开「无线调试」、准备好镜投助手；偶尔要你点一下，到时镜投会提醒。";
+    static final String VD_HS_OK_AUTO = "为了能自己恢复，镜投打开了两项：需要时自动打开「无线调试」、镜投助手不被省电清理。可以在「镜投助手设置」里关掉。";
+    static final String VD_HS_OK_AUTO_REFUSED = "这台手机不让镜投自动打开「无线调试」，所以重启后要你打开一次，到时镜投会提醒。";
+    static final String VD_HS_OK_CTA_START = "接着投屏";
+
+    // ---------------- 配对步骤和失败（vd_hp_*）----------------
+
+    static final String VD_HP_WAITING = "正在等配对码弹框…点「使用配对码配对设备」后，到通知栏里找镜投的通知。";
+    static final String VD_HP_FOUND = "已找到配对码弹框，去通知里填 6 位数字。";
+    static final String VD_HP_WORKING = "正在配对…";
+    static final String VD_HP_ERR_CODE = "配对码不对，或者已经失效了。回到「无线调试」重新点「使用配对码配对设备」，在通知里填新的 6 位数字。";
+    static final String VD_HP_ERR_WINDOW = "没找到配对码弹框。填码时那个框要一直开着：回到「无线调试」重新点「使用配对码配对设备」，框开着时再填。";
+    static final String VD_HP_ERR_TIMEOUT = "等了 10 分钟还没配好，镜投先停下了。准备好了再点「重新开始配对」。";
+    static final String VD_HP_ERR_NOWIFI = "手机断开了 Wi‑Fi，配对停下了。连上 Wi‑Fi 后点「重新开始配对」。";
+    static final String VD_HP_ERR_UNKNOWN = "这次没配上。点「重新开始配对」再试一次。";
+    static final String VD_HP_NOTIF_PERM = "配对码要在镜投的通知里填，先允许镜投发通知。";
+    static final String VD_HP_NOTIF_PERM_BTN = "允许发通知";
+    static final String VD_HP_NOTIF_OFF = "镜投的「配对码」通知被关掉了，打开后才能填配对码。";
+    static final String VD_HP_NOTIF_OFF_BTN = "打开「配对码」通知";
+    static final String VD_HP_NOTIF_LOW = "镜投的「配对码」通知现在不会在屏幕顶部弹出。可以去打开「横幅」或「悬浮通知」；不打开也行，到时从屏幕顶部往下拉，在通知栏里填。";
+    static final String VD_HP_NOTIF_LOW_BTN = "去打开";
+    static final String VD_HP_HELP_TITLE = "遇到问题？";
+    static final String VD_HP_HELP_NONOTIF = "**没看到镜投的通知**：从屏幕顶部往下拉，在通知栏里找「镜投 · 填配对码」。往下拉不会关掉配对码弹框。";
+    static final String VD_HP_HELP_NOBTN = "**找不到「使用配对码配对设备」**：它在「无线调试」那一页里，要先打开「无线调试」开关才会出现。";
+    static final String VD_HP_HELP_LOCKED = "**锁屏后弹框没了**：一锁屏，系统就会关掉配对码弹框，锁屏时也填不了。解锁后回到这里，重新点一次配对。";
+    static final String VD_HP_HELP_MANUAL = "**通知怎么都不出来**：也可以在镜投里手动填。";
+    static final String VD_HP_MANUAL_LINK = "在镜投里填";
+    static final String VD_HP_HELP_SHIZUKU = "**已经在用 Shizuku**：启动它并允许镜投使用，镜投会直接用它，不用配对。";
+    static final String VD_HP_MANUAL_TITLE = "在镜投里填配对码";
+    static final String VD_HP_MANUAL_DESC = "配对码弹框一离开就会关掉，所以要让「设置」和镜投同时显示：用分屏或小窗打开其中一个，一边看 6 位数字，一边在这里填。";
+    static final String VD_HP_MANUAL_CODE = "6 位配对码";
+    static final String VD_HP_MANUAL_PORT = "弹框里「IP 地址和端口」冒号后面的数字";
+    static final String VD_HP_MANUAL_PORT_HINT = "镜投找不到弹框时才要填";
+    static final String VD_HP_MANUAL_SUBMIT = "配对";
+    static final String VD_HP_MANUAL_BAD = "要填 6 位数字";
+    static final String VD_HP_MANUAL_BADPORT = "冒号后面的数字不对";
+    static final String VD_HP_SKETCH_APP = "镜投";
+    static final String VD_HP_SKETCH_TITLE = "已找到配对码弹框";
+    static final String VD_HP_SKETCH_BTN = "填配对码";
+    static final String VD_HP_SKETCH_FIELD = "6 位数字";
+    static final String VD_HP_SKETCH_CAP = "示意图：镜投的通知长这样。先点①「填配对码」，再在②里填 6 位数字，点发送。";
+
+    // ---------------- 恢复（vd_hr_*）----------------
+
+    static final String VD_HR_ROW_PREPARING = "正在准备镜投助手，几秒就好";
+    static final String VD_HR_DOCK_PREPARING = "正在准备镜投助手，好了就能开始";
+    static final String VD_HR_CONNECTING_PREP = "先准备镜投助手，几秒就好";
+    static final String VD_HR_ROW_WIRELESS = "要先打开「无线调试」";
+    static final String VD_HR_DOCK_WIRELESS = "点开始后，先打开「无线调试」，一步就好";
+    static final String VD_HR_ROW_WIFI = "要先连上 Wi‑Fi";
+    static final String VD_HR_DOCK_WIFI = "手机要先连上 Wi‑Fi";
+    static final String VD_HR_ROW_REPAIR = "配对失效了，要重新配对";
+    static final String VD_HR_DOCK_REPAIR = "点开始后重新配对一次，约 1 分钟";
+    static final String VD_HR_ROW_DEV = "开发者选项被关了，要重新打开";
+    static final String VD_HR_DOCK_DEV = "点开始后重新打开开发者选项，约 1 分钟";
+    static final String VD_HR_ROW_FAILED = "镜投助手没准备好，点开始再试";
+    static final String VD_HR_DOCK_FAILED = "点开始后再试一次";
+    static final String VD_HR_STATE_PREPARING = VD_HR_ROW_PREPARING;
+    static final String VD_HR_STATE_WIRELESS = VD_HR_ROW_WIRELESS;
+    static final String VD_HR_STATE_WIFI = VD_HR_ROW_WIFI;
+    static final String VD_HR_STATE_REPAIR = VD_HR_ROW_REPAIR;
+    static final String VD_HR_STATE_DEV = VD_HR_ROW_DEV;
+    static final String VD_HR_STATE_FAILED = VD_HR_ROW_FAILED;
+    static final String VD_HR_STATE_NOWD = "这台手机没有「无线调试」，用不了单独投";
+    static final String VD_HR_SNACK_READY = "镜投助手已准备好";
+    static final String VD_HR_WD_TITLE = "打开「无线调试」";
+    static final String VD_HR_WD_LEAD = "镜投助手要借「无线调试」启动。它现在关着（手机重启或换了网络后常会这样），打开后镜投会自己接着准备；一般不用重新配对，要的话镜投会告诉你。";
+    static final String VD_HR_WD_LEAD_NA = "镜投想替你打开「无线调试」，但这个 Wi‑Fi 还没被允许。请亲手打开一次，系统问时**勾上「始终允许使用此网络」**，以后在这个 Wi‑Fi 上镜投就能自己打开。";
+    static final String VD_HR_WD_STEP_TITLE = "打开「无线调试」开关";
+    static final String VD_HR_WD_STEP_BODY = "手机要连着 Wi‑Fi。系统问是否允许时，勾上「始终允许使用此网络」再点「允许」。";
+    static final String VD_HR_WIFI_TITLE = "先连上 Wi‑Fi";
+    static final String VD_HR_WIFI_LEAD = "镜投助手要借「无线调试」启动，它只在连着 Wi‑Fi 时能用（不用能上网）。连上后镜投会自己接着准备。";
+    static final String VD_HR_WIFI_BTN = "打开 Wi‑Fi 设置";
+    static final String VD_HR_WIFI_HOTSPOT = "手机开着热点给电视用时，单独投用不了，可以改投整个屏幕。";
+    static final String VD_HR_WIFI_TOSCREEN = "改投整个屏幕";
+    static final String VD_HR_REPAIR_TITLE = "重新配对";
+    static final String VD_HR_REPAIR_LEAD = "以前的配对失效了，要重新配对一次，约 1 分钟。**最常见的原因是连续 7 天没用，被系统收回了**；在系统里删掉了镜投的配对、或者点过「撤销 USB 调试授权」，也会这样。";
+    static final String VD_HR_REPAIR_LEAD_KEY = "镜投保存的配对信息读不出来了，要重新配对一次，约 1 分钟。系统「已配对的设备」里旧的那条「镜投」可以删掉。";
+    static final String VD_HR_REPAIR_OK_TITLE = "重新配对好了";
+    static final String VD_HR_DEV_TITLE = "重新打开「开发者选项」";
+    static final String VD_HR_DEV_LEAD = "开发者选项被关掉了，「无线调试」也跟着关了。重新打开这两项就行，约 1 分钟；一般不用重新配对。";
+    static final String VD_HR_FAILED_TITLE = "镜投助手没准备好";
+    static final String VD_HR_END_TITLE = "镜投助手停了，投屏结束了";
+    static final String VD_HR_END_BODY = "可能是系统清理了后台、关掉了「无线调试」，或者断开了 Wi‑Fi。点「重新准备」，镜投会自己再启动它。";
+    static final String VD_HR_END_ACT = "重新准备";
+
+    // ---------------- 设置好了页上的「不让配对过期」卡（vd_hc_card_*；同意面板 V54 归 UI-B）----------------
+
+    static final String VD_HC_CARD_TITLE = "不让配对过期（可选）";
+    static final String VD_HC_CARD_BODY = "安卓会收回连续 7 天没用过的配对，到时要重新配对一次。打开这一项就不会再过期。";
+    static final String VD_HC_CARD_BODY_REPAIR = "刚才要重新配对，就是因为配对连续 7 天没用，被系统收回了。打开这一项，以后就不会再这样。";
+
+    // ---------------- 本包页面上指向 UI-B 页面的文字链接（UI-B 合并时引用这里，不要再定义一份）----------------
+
+    static final String VD_HM_ENTRY = "镜投助手设置";
+    static final String VD_HX_LINK = "它是什么、安全吗";
+    static final String VD_HZ_LINK = "已经在用 Shizuku";
+
+    // ---------------- 改：Android 12+ 内置路径专用（原 key 留给 Android 11）----------------
+
+    static final String VD_OPT_APP_DESC_IN = "把视频 App 放到手机后台单独播放，只投它的画面和声音：手机照常用，别的画面和通知不会投过去，锁屏也不停。第一次要在系统里打开调试并配对一次，约 3 分钟。";
+    static final String VD_OPT_APP_DESC_IN_A12 = "把视频 App 放到手机后台单独播放，只投它的画面和声音：手机照常用，别的画面和通知不会投过去，锁屏可能会停（Android 13 起才不停）。第一次要在系统里打开调试并配对一次，约 3 分钟。";
+    static final String VD_STATE_SETUP_IN = "第一次要设置，约 3 分钟";
+    static final String VD_ROW_APP_SETUP_IN = "第一次要设置，约 3 分钟";
+    static final String VD_DOCK_PRE_SETUP_IN = "第一次要先设置，约 3 分钟";
+    static final String VD_HELP_TIP_IN = "在首页「投什么」里选「单独投一个 App」（第一次要设置一次；Android 13 及以上锁屏不停）。";
+}
