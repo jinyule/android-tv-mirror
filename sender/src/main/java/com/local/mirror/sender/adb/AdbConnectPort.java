@@ -80,8 +80,9 @@ public final class AdbConnectPort {
         AdbConnectionException last = null;
         AdbConnectionException rejected = null;
         List<Source> sources = new ArrayList<>();
-        sources.add(() -> one(cache.load()));
+        // 检视 m2：系统属性在前。无线调试开关一次端口就变，缓存的旧端口可能已经被别的服务（甚至配对端口）占了
         sources.add(() -> one(property.get()));
+        sources.add(() -> one(cache.load()));
         sources.add(() -> finder.findPorts(AdbServiceFinder.CONNECT, mdnsTimeoutMs));
         sources.add(() -> one(manual.get()));
         for (Source source : sources) {
@@ -105,8 +106,9 @@ public final class AdbConnectPort {
                     } catch (AdbConnectionException e) {
                         // 地址策略失败不是这个端口暂时不可用：不能换端口继续，更不能稍后自动重试。
                         if (e.reason == AdbConnectionException.Reason.NOT_LOCAL) throw e;
-                        boolean tls = e.reason == AdbConnectionException.Reason.UNAUTHORIZED
-                                || e.reason == AdbConnectionException.Reason.TLS_FAILED;
+                        // 检视 M6：被拒的握手正是 adbd 崩溃（R1b）的触发点，UNAUTHORIZED 不在同一端口立刻再握一次；
+                        // 只对 TLS_FAILED（握手本身没成，可能是别的服务接住了）隔一会儿再试一次
+                        boolean tls = e.reason == AdbConnectionException.Reason.TLS_FAILED;
                         if (tls && !retried) {
                             retried = true;
                             Thread.sleep(tlsRetryDelayMs);

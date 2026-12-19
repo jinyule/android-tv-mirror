@@ -48,18 +48,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 上面是配对（通知填码 / App 内手填），中间是助手的启动、停止和「连起 N 次」，下面是只读诊断和日志。
  *
  * <p>adb 自动化入口（协调者从电脑驱动 POC-2 / POC-5，不用点屏幕）：{@code --es action <动作>}，onCreate 和 onNewIntent 都读。
+ * 检视 M1：只认经不对外开放的别名 {@code .AdbPairDebugAuto} 进来的 Intent（shell 的 am start 能起不对外开放的组件，待真机确认），
+ * 桌面图标那个对外开放的入口带来的 extra 一概不理；也不再有执行任意命令的动作。
  * 每个动作的结果都写 AdbLog（tag「镜投.调试页」），用
  * {@code adb logcat -s 镜投.调试页 镜投.助手连接 镜投.助手 镜投.配对} 看。
  * <ul>
- * <li>{@code adb shell am start -n com.local.mirror.sender/.AdbPairDebugActivity --es action loop10 --ei count 10}：连起 N 次（默认 10），最后写汇总</li>
+ * <li>{@code adb shell am start -n com.local.mirror.sender/.AdbPairDebugAuto --es action loop10 --ei count 10}：连起 N 次（默认 10），最后写汇总</li>
  * <li>{@code --es action start_helper} / {@code stop_helper}：启动 / 停止助手</li>
  * <li>{@code --es action status}：把助手、配对、钥匙状态写进日志</li>
  * <li>{@code --es action begin_pair} / {@code end_pair}：开始 / 停止配对</li>
  * <li>{@code --es action read_timeout}：settings get global adb_allowed_connection_time</li>
  * <li>{@code --es action dumpsys_adb}：dumpsys adb（日志只记前 2000 字）</li>
- * <li>{@code --es action exec --es cmd "getprop ro.build.version.sdk"}：任意命令（只用于调试，经本机 adbd 的 exec: 跑）</li>
- * <li>{@code --es action autorestart --ez on false}：看门狗自动重起开关</li>
- * <li>{@code --es action variant --es name NOHUP}：换助手启动命令变体（MIKA、NOHUP、MIKA_HOLD_2S、NOHUP_HOLD_2S），下次启动生效</li>
+ * <li>{@code --es action id}：经本机 adbd 跑 id（看 adbd 的身份）</li>
+ * <li>{@code --es action variant --es name MIKA_CLOSE_ON_HANDOFF}：换关流时机对照（MIKA、MIKA_CLOSE_ON_HANDOFF），下次启动生效</li>
  * </ul>
  * 只读：本页不提供任何写系统设置的按钮。
  */
@@ -78,8 +79,6 @@ public final class AdbPairDebugActivity extends Activity
 
     /** 「连起 N 次」同一时间只跑一轮；跟着进程走，页面重建也不重复起。 */
     private static final AtomicBoolean LOOPING = new AtomicBoolean();
-    /** 页面上勾的看门狗开关（连接器没有读回的接口，默认开，和连接器一致）。 */
-    private static volatile boolean autoRestart = true;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     /** binder 调用、命令、钥匙检查都放这条后台线程，按顺序做。 */
@@ -95,8 +94,6 @@ public final class AdbPairDebugActivity extends Activity
     private EditText codeEdit;
     private EditText pairPortEdit;
     private EditText connectPortEdit;
-    private EditText cmdEdit;
-    private CheckBox autoRestartBox;
     private int logLines;
 
     private final AdbLog.Listener logListener = line -> main.post(() -> appendLog(line));
@@ -156,13 +153,6 @@ public final class AdbPairDebugActivity extends Activity
         // —— 助手 ——
         root.addView(section("shell 助手"));
         root.addView(row(button("启动助手", v -> startHelper()), button("停止助手", v -> stopHelper())));
-        autoRestartBox = new CheckBox(this);
-        autoRestartBox.setText("看门狗自动重起（就绪后助手死了自动再起）");
-        autoRestartBox.setChecked(autoRestart);
-        autoRestartBox.setOnCheckedChangeListener((b, on) -> {
-            if (on != autoRestart) setAutoRestart(on);
-        });
-        root.addView(autoRestartBox);
         connectPortEdit = edit("手填连接端口（无线调试页上 IP:端口 的端口，空=不用）", InputType.TYPE_CLASS_NUMBER);
         root.addView(connectPortEdit);
         root.addView(row(button("设置连接端口", v -> setManualPort()), button("连起 10 次", v -> loop(10))));
@@ -171,15 +161,8 @@ public final class AdbPairDebugActivity extends Activity
 
         // —— 只读诊断（POC-5） ——
         root.addView(section("只读诊断"));
-        root.addView(row(button("读授权超时设置", v -> runExec("settings get global adb_allowed_connection_time", "读授权超时设置")),
-                button("dumpsys adb", v -> runExec("dumpsys adb", "dumpsys adb"))));
-        cmdEdit = edit("任意命令（debug 专用，经本机 adbd 执行）", InputType.TYPE_CLASS_TEXT);
-        root.addView(cmdEdit);
-        root.addView(button("执行", v -> {
-            String cmd = cmdEdit.getText().toString().trim();
-            if (cmd.isEmpty()) outText.setText("先填命令");
-            else runExec(cmd, "执行");
-        }));
+        root.addView(row(button("读授权超时设置", v -> runExec("read_timeout", "读授权超时设置")),
+                button("dumpsys adb", v -> runExec("dumpsys_adb", "dumpsys adb"))));
         outText = selectable();
         outText.setTypeface(Typeface.MONOSPACE);
         root.addView(outText);
@@ -265,6 +248,11 @@ public final class AdbPairDebugActivity extends Activity
 
     private void handleAction(Intent i) {
         if (i == null) return;
+        // 检视 M1：只认经不对外开放的别名进来的（桌面图标那个入口任何 App 都能带 extra 起）
+        if (i.getComponent() == null || !i.getComponent().getClassName().endsWith(".AdbPairDebugAuto")) {
+            if (i.hasExtra("action")) AdbLog.w(TAG, "忽略经对外开放入口带来的动作（要用 .AdbPairDebugAuto）");
+            return;
+        }
         String action = i.getStringExtra("action");
         if (action == null) return;
         // 用过就去掉：页面重建、再次 onNewIntent 不重做
@@ -290,34 +278,28 @@ public final class AdbPairDebugActivity extends Activity
                 endPair();
                 break;
             case "read_timeout":
-                runExec("settings get global adb_allowed_connection_time", "读授权超时设置");
+                runExec("read_timeout", "读授权超时设置");
                 break;
             case "dumpsys_adb":
-                runExec("dumpsys adb", "dumpsys adb");
+                runExec("dumpsys_adb", "dumpsys adb");
                 break;
-            case "exec": {
-                String cmd = i.getStringExtra("cmd");
-                if (cmd == null || cmd.trim().isEmpty()) AdbLog.w(TAG, "exec 要带 --es cmd \"<命令>\"");
-                else runExec(cmd.trim(), "执行");
-                break;
-            }
-            case "autorestart":
-                setAutoRestart(i.getBooleanExtra("on", true));
+            case "id":
+                runExec("id", "adbd 身份");
                 break;
             case "variant": {
-                // POC-2 对照：--es name MIKA|NOHUP|MIKA_HOLD_2S|NOHUP_HOLD_2S，下一次启动助手起生效
+                // POC-2 对照：--es name MIKA|MIKA_CLOSE_ON_HANDOFF，下一次启动助手起生效
                 String name = i.getStringExtra("name");
                 try {
                     com.local.mirror.sender.vd.VdHelperConnector.get(this)
                             .setVariant(com.local.mirror.sender.vd.VdHelperHandoff.Variant.valueOf(String.valueOf(name).trim()));
                 } catch (IllegalArgumentException e) {
-                    AdbLog.w(TAG, "不认识的变体：" + name + "（可用 MIKA、NOHUP、MIKA_HOLD_2S、NOHUP_HOLD_2S）");
+                    AdbLog.w(TAG, "不认识的变体：" + name + "（可用 MIKA、MIKA_CLOSE_ON_HANDOFF）");
                 }
                 break;
             }
             default:
                 AdbLog.w(TAG, "不认识的动作：" + action + "（可用 start_helper、stop_helper、loop10、status、begin_pair、end_pair、"
-                        + "read_timeout、dumpsys_adb、exec、autorestart、variant）");
+                        + "read_timeout、dumpsys_adb、id、variant）");
         }
     }
 
@@ -375,13 +357,6 @@ public final class AdbPairDebugActivity extends Activity
         helper.stop();
         AdbLog.i(TAG, "已调用停止助手，当前状态 " + helper.state());
         refreshHelper();
-    }
-
-    private void setAutoRestart(boolean on) {
-        autoRestart = on;
-        helper.setAutoRestart(on);
-        if (autoRestartBox.isChecked() != on) autoRestartBox.setChecked(on);
-        AdbLog.i(TAG, "看门狗自动重起：" + (on ? "开" : "关"));
     }
 
     private void setManualPort() {
@@ -492,7 +467,7 @@ public final class AdbPairDebugActivity extends Activity
 
     // —— 只读诊断 ——
 
-    /** 经本机 adbd 的 exec: 跑一条命令；页面显示全部输出，AdbLog 只记前 2000 字。 */
+    /** 经本机 adbd 跑一条白名单里的只读命令（检视 M1）；页面显示全部输出，AdbLog 只记前 2000 字。 */
     private void runExec(String cmd, String label) {
         outText.setText("$ " + cmd + "\n执行中…");
         VdHelperConnector c = helper;
@@ -500,7 +475,7 @@ public final class AdbPairDebugActivity extends Activity
             long t0 = SystemClock.elapsedRealtime();
             String out;
             try {
-                out = c.exec(cmd, EXEC_TIMEOUT_MS);
+                out = c.debugRead(cmd, EXEC_TIMEOUT_MS);
                 if (out == null) out = "";
             } catch (IOException e) {
                 out = "出错：" + e;
@@ -573,7 +548,7 @@ public final class AdbPairDebugActivity extends Activity
 
     private void refreshHelper() {
         VdHelperConnector c = helper;
-        String text = "看门狗自动重起：" + (autoRestart ? "开" : "关") + (LOOPING.get() ? "；「连起」进行中" : "") + "\n" + c.describe();
+        String text = (LOOPING.get() ? "「连起」进行中\n" : "") + c.describe();
         helperText.setText(text);
         if (c.state() != VdHelperConnector.State.READY) return;
         // READY 时附上助手自己报的状态（binder 调用放后台线程）

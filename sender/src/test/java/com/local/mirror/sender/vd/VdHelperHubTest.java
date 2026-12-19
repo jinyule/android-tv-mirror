@@ -1,0 +1,156 @@
+package com.local.mirror.sender.vd;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import android.os.Binder;
+import android.os.Bundle;
+
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+/** 交接核对：顺序、pid 核对（m7）、跨进程调用在锁外（m6）、口令只能用一次、forget 后拒绝（M3）。 */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 36)
+public class VdHelperHubTest {
+    private static final int SHELL = 2000;
+    private static final int PID = 4321;
+    private static final String APK = "/data/app/x/base.apk";
+
+    private static final class MemStore implements VdHelperNonces.Store {
+        VdHelperNonces.Slots slots = new VdHelperNonces.Slots(null, null, 0);
+
+        @Override
+        public VdHelperNonces.Slots load() {
+            return slots;
+        }
+
+        @Override
+        public void save(VdHelperNonces.Slots s) {
+            slots = s;
+        }
+    }
+
+    private final AtomicLong now = new AtomicLong(1_000_000);
+    private final AtomicInteger seq = new AtomicInteger();
+    private final VdHelperNonces nonces = new VdHelperNonces(new MemStore(), now::get, () -> "n" + seq.incrementAndGet());
+    private final List<Integer> handed = new ArrayList<>();
+    private int[] identity = {VdShellService.VERSION, SHELL, PID};
+    private int probes;
+    private Runnable duringProbe;
+    private VdHelperHub hub;
+
+    private VdHelperHub hub() {
+        if (hub == null) {
+            hub = new VdHelperHub(nonces, s -> {
+                probes++;
+                // 锁外：这时别的线程能拿到 hub 的锁
+                assertFalse(Thread.holdsLock(hub));
+                if (duringProbe != null) duringProbe.run();
+                return identity;
+            }, (service, pid, uid) -> handed.add(pid), APK);
+        }
+        return hub;
+    }
+
+    private static Bundle offer(String nonce, int uid, int pid, String apk, boolean binder) {
+        Bundle b = new Bundle();
+        b.putString(VdHelperHandoff.KEY_NONCE, nonce);
+        b.putInt(VdHelperHandoff.KEY_UID, uid);
+        b.putInt(VdHelperHandoff.KEY_PID, pid);
+        b.putString(VdHelperHandoff.KEY_APK, apk);
+        if (binder) b.putBinder(VdHelperHandoff.KEY_BINDER, new Binder());
+        return b;
+    }
+
+    private static String reason(Bundle r) {
+        assertFalse(r.getBoolean(VdHelperHandoff.KEY_ACCEPTED, true));
+        return r.getString(VdHelperHandoff.KEY_REASON);
+    }
+
+    @Test
+    public void acceptsGoodHandoffAndIssuesResumeNonce() {
+        String n = hub().issueLaunchNonce();
+        Bundle r = hub().offer(offer(n, SHELL, PID, APK, true), SHELL, PID);
+        assertTrue(r.getBoolean(VdHelperHandoff.KEY_ACCEPTED));
+        String next = r.getString(VdHelperHandoff.KEY_NEXT);
+        assertNotNull(next);
+        assertNotNull(r.getBinder(VdHelperHandoff.KEY_TOKEN));
+        assertEquals(1, handed.size());
+        assertTrue(hub().mayResume());
+        // 同一枚启动口令不能用第二次；resume 口令可以（镜投重启后的重新交接）
+        assertEquals("BAD_NONCE", reason(hub().offer(offer(n, SHELL, PID, APK, true), SHELL, PID)));
+        assertTrue(hub().offer(offer(next, SHELL, PID, APK, true), SHELL, PID).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
+        assertEquals(2, handed.size());
+    }
+
+    @Test
+    public void cheapChecksComeBeforeTouchingTheBinder() {
+        String n = hub().issueLaunchNonce();
+        assertEquals("NOT_SHELL", reason(hub().offer(offer(n, 10123, PID, APK, true), 10123, PID)));
+        assertEquals("ID_MISMATCH", reason(hub().offer(offer(n, SHELL, PID + 1, APK, true), SHELL, PID)));
+        assertEquals("STALE_APK", reason(hub().offer(offer(n, SHELL, PID, "/data/app/old/base.apk", true), SHELL, PID)));
+        assertEquals("NO_BINDER", reason(hub().offer(offer(n, SHELL, PID, APK, false), SHELL, PID)));
+        assertEquals("BAD_NONCE", reason(hub().offer(offer("bogus", SHELL, PID, APK, true), SHELL, PID)));
+        assertEquals("ID_MISMATCH", reason(hub().offer(null, SHELL, PID)));
+        assertEquals(0, probes);
+        assertTrue(handed.isEmpty());
+        // 口令没被这些失败的交接用掉
+        assertTrue(hub().offer(offer(n, SHELL, PID, APK, true), SHELL, PID).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
+    }
+
+    @Test
+    public void binderInAnotherProcessIsRejected() {
+        String n = hub().issueLaunchNonce();
+        identity = new int[] {VdShellService.VERSION, SHELL, PID + 7};
+        assertEquals("BINDER_ELSEWHERE", reason(hub().offer(offer(n, SHELL, PID, APK, true), SHELL, PID)));
+        identity = new int[] {VdShellService.VERSION, 10123, PID};
+        assertEquals("BINDER_ELSEWHERE", reason(hub().offer(offer(n, SHELL, PID, APK, true), SHELL, PID)));
+        identity = new int[] {VdShellService.VERSION - 1, SHELL, PID};
+        assertEquals("WRONG_VERSION", reason(hub().offer(offer(n, SHELL, PID, APK, true), SHELL, PID)));
+        identity = null;
+        assertEquals("BINDER_ELSEWHERE", reason(hub().offer(offer(n, SHELL, PID, APK, true), SHELL, PID)));
+        assertTrue(handed.isEmpty());
+    }
+
+    @Test
+    public void forgetDuringProbeRejects() {
+        String n = hub().issueLaunchNonce();
+        duringProbe = () -> hub().forget();
+        assertEquals("BAD_NONCE", reason(hub().offer(offer(n, SHELL, PID, APK, true), SHELL, PID)));
+        assertTrue(handed.isEmpty());
+        assertFalse(hub().mayResume());
+    }
+
+    @Test
+    public void concurrentSecondUseDuringProbeRejected() {
+        String n = hub().issueLaunchNonce();
+        final Bundle[] inner = new Bundle[1];
+        duringProbe = () -> {
+            duringProbe = null;
+            inner[0] = hub().offer(offer(n, SHELL, PID, APK, true), SHELL, PID);
+        };
+        Bundle outer = hub().offer(offer(n, SHELL, PID, APK, true), SHELL, PID);
+        assertTrue(inner[0].getBoolean(VdHelperHandoff.KEY_ACCEPTED));
+        assertEquals("BAD_NONCE", reason(outer));
+        assertEquals(1, handed.size());
+    }
+
+    @Test
+    public void forgetRevokesResume() {
+        String n = hub().issueLaunchNonce();
+        String next = hub().offer(offer(n, SHELL, PID, APK, true), SHELL, PID).getString(VdHelperHandoff.KEY_NEXT);
+        hub().forget();
+        assertFalse(hub().mayResume());
+        assertEquals("BAD_NONCE", reason(hub().offer(offer(next, SHELL, PID, APK, true), SHELL, PID)));
+    }
+}

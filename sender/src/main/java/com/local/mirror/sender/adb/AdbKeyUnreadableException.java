@@ -21,11 +21,47 @@ package com.local.mirror.sender.adb;
 
 /** 已存的钥匙在，却读不出来（解不开或解析不了）。不能悄悄换新的：设备只认配对时那一把。 */
 public final class AdbKeyUnreadableException extends Exception {
+    /**
+     * 暂时读不出（Keystore 还没就绪、keystore2 临时故障、读文件出错）：按普通连接失败重试，不能当成「钥匙坏了」
+     * 引导用户重新配对（检视 M8；开机恢复时最容易碰上）。false = 永久读不出（密文校验失败、密钥已失效、文件被截断、解析不了）。
+     */
+    public final boolean temporary;
+
     public AdbKeyUnreadableException(String message) {
-        super(message);
+        this(message, null, false);
     }
 
     public AdbKeyUnreadableException(String message, Throwable cause) {
+        this(message, cause, false);
+    }
+
+    public AdbKeyUnreadableException(String message, Throwable cause, boolean temporary) {
         super(message, cause);
+        this.temporary = temporary;
+    }
+
+    /**
+     * 按异常类型分「暂时」和「永久」：AEAD 校验失败、Keystore 密钥永久失效、密钥取不回、文件为空或截断是永久的；
+     * KeyStoreException、ProviderException（keystore2 临时错误）、其他 IO 错误是暂时的；看不清的当永久。
+     */
+    public static boolean isTemporary(Throwable t) {
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            String n = c.getClass().getName();
+            if (c instanceof javax.crypto.AEADBadTagException
+                    || n.equals("android.security.keystore.KeyPermanentlyInvalidatedException")
+                    || c instanceof java.security.UnrecoverableKeyException
+                    || c instanceof TruncatedKeyFile) return false;
+            if (c instanceof java.security.KeyStoreException || c instanceof java.security.ProviderException
+                    || n.equals("android.security.KeyStoreException")) return true;
+            if (c instanceof java.io.IOException && c.getCause() == null) return true;
+        }
+        return false;
+    }
+
+    /** 钥匙文件为空或被截断（永久）。 */
+    public static final class TruncatedKeyFile extends java.io.IOException {
+        public TruncatedKeyFile(String message) {
+            super(message);
+        }
     }
 }

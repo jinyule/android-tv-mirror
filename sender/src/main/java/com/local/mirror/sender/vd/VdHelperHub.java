@@ -2,7 +2,8 @@
  * 改写自 Mika（https://github.com/wangzan101/Mika）app/src/main/java/com/wangzan101/mika/cap/phone/shell/HelperHub.kt@c1d5ff108，Kotlin→Java。
  * 删去/改动：只保留 offer（交接核对）、issueLaunchNonce、forget 和死亡清理；删去设备文件策略、Shizuku attach/detach、
  * 「用电脑启动」口令、恢复记录和诊断；StateFlow 换成字段 + 通知 VdHelperConnector；Binder 身份核对从 identity()（uid+pid）
- * 改成 IVdService 的 version() 和 uid()（IVdService 没有 pid 接口）；PrefsNonceStore 移到 VdHelperNonces.PrefsStore。
+ * 改成 IVdService 的 version()、uid()、pid()；PrefsNonceStore 移到 VdHelperNonces.PrefsStore。P1：跨进程调用放到锁外
+ * （检视 m6），不再自己保存「当前助手」，只把核对通过的交接转给连接器（检视 M2：只留一份真相）。
  *
  * Mika
  * Copyright 2026 wangzan101
@@ -31,8 +32,12 @@ import android.os.SystemClock;
 import com.local.mirror.sender.adb.AdbLog;
 
 /**
- * 镜投进程里 shell 助手 Binder 的落点。助手经 {@link VdHelperProvider} 交来 Binder，在这里核对后收下，
- * 再通知 {@link VdHelperConnector}（包括镜投被杀重启后、助手主动来的重新交接）。每个进程一份。
+ * 镜投进程里镜投助手 Binder 的落点。助手经 {@link VdHelperProvider} 交来 Binder，在这里核对后收下，再转给
+ * {@link VdHelperConnector}（包括镜投被杀重启后、助手用 resume 口令主动来的重新交接）。每个进程一份。
+ *
+ * <p>核对顺序：调用方 uid 2000、自报 uid/pid 与调用方一致、跑的是当前这份 APK、带了 Binder → 口令对（不碰对方 Binder）
+ * → <b>锁外</b>调一次对方 Binder 拿版本、uid、pid（检视 m6：跨进程调用没有超时，不能拿着锁调）→ 回锁里用掉口令、换发下一枚。
+ * 「当前助手」只在连接器里记一份（检视 M2）。
  */
 public final class VdHelperHub {
     private static final String TAG = "镜投.助手交接";
@@ -40,11 +45,33 @@ public final class VdHelperHub {
     @SuppressLint("StaticFieldLeak")
     private static VdHelperHub instance;
 
+    /** 交接结果的去处（正式是连接器；单测换成假的）。 */
+    interface Sink {
+        void onHandoff(IVdService service, int pid, int uid);
+    }
+
+    /** 调对方 Binder 拿身份（单测可替换）。 */
+    interface Probe {
+        /** 返回 {version, uid, pid}；调用失败返回 null。 */
+        int[] identity(IVdService service);
+    }
+
+    static final Probe BINDER_PROBE = service -> {
+        try {
+            return new int[]{service.version(), service.uid(), service.pid()};
+        } catch (Exception e) {
+            AdbLog.w(TAG, "调助手 Binder 失败", e);
+            return null;
+        }
+    };
+
     private final Context app;
     /** 交给助手的本进程令牌：镜投进程一死，助手就从它的死亡通知得知。 */
     private final Binder token = new Binder();
     private final VdHelperNonces nonces;
-    private IVdService current;
+    private final Probe probe;
+    private Sink sink;
+    private final String appApk;
 
     public static synchronized VdHelperHub get(Context context) {
         if (instance == null) instance = new VdHelperHub(context);
@@ -54,6 +81,17 @@ public final class VdHelperHub {
     private VdHelperHub(Context context) {
         app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         nonces = new VdHelperNonces(new VdHelperNonces.PrefsStore(app), SystemClock::elapsedRealtime);
+        probe = BINDER_PROBE;
+        appApk = app.getApplicationInfo().sourceDir;
+    }
+
+    /** 单测用。 */
+    VdHelperHub(VdHelperNonces nonces, Probe probe, Sink sink, String appApk) {
+        this.app = null;
+        this.nonces = nonces;
+        this.probe = probe;
+        this.sink = sink;
+        this.appApk = appApk;
     }
 
     /** 经 adbd 起新助手前调：这个一次性口令经 exec 流的标准输入交给助手。 */
@@ -61,76 +99,53 @@ public final class VdHelperHub {
         return nonces.issueLaunch();
     }
 
-    /** 现在手里的助手接口；助手进程死了就变回 null。 */
-    public synchronized IVdService current() {
-        return current;
+    /** 有发出去的 resume 口令：可能有助手还活着、镜投刚起来时它会来重新交接（M2 的宽限）。 */
+    public boolean mayResume() {
+        return nonces.hasResume();
     }
 
-    /** 口令全部作废（还活着的助手下次交接会被拒绝并退出），手里的接口也放掉。 */
+    /** 口令全部作废：还活着的助手下次来交接会被拒绝并自己退出（检视 M3：停止和解除配对都要调）。 */
     public void forget() {
         nonces.clear();
-        synchronized (this) {
-            current = null;
-        }
     }
 
-    /**
-     * 助手来交接。只收 shell（uid 2000）、自报 uid/pid 与调用方一致、跑的是当前这份 APK、口令对的；
-     * 再调一次 Binder 确认版本和身份，最后才用掉口令并换发下一枚。在 provider 的 binder 线程上调用。
-     */
+    private synchronized Sink sink() {
+        if (sink == null) sink = VdHelperConnector.get(app);
+        return sink;
+    }
+
+    /** 助手来交接（provider 的 binder 线程）。 */
     public Bundle offer(Bundle extras, int callingUid, int callingPid) {
-        IVdService accepted;
-        Bundle reply;
+        IBinder binder = extras == null ? null : extras.getBinder(VdHelperHandoff.KEY_BINDER);
+        String nonce = extras == null ? null : extras.getString(VdHelperHandoff.KEY_NONCE);
         synchronized (this) {
-            IBinder binder = extras == null ? null : extras.getBinder(VdHelperHandoff.KEY_BINDER);
             VdHelperHandoff.Reject why = VdHelperHandoff.check(callingUid, callingPid,
                     extras == null ? -1 : extras.getInt(VdHelperHandoff.KEY_UID, -1),
                     extras == null ? -1 : extras.getInt(VdHelperHandoff.KEY_PID, -1),
                     extras == null ? null : extras.getString(VdHelperHandoff.KEY_APK),
-                    app.getApplicationInfo().sourceDir,
-                    binder != null);
+                    appApk, binder != null);
             if (why != null) return reject(callingUid, callingPid, why);
-            String nonce = extras.getString(VdHelperHandoff.KEY_NONCE);
             // 口令不对就不碰对方给的 Binder
             if (!nonces.matches(nonce)) return reject(callingUid, callingPid, VdHelperHandoff.Reject.BAD_NONCE);
-            IVdService service = IVdService.Stub.asInterface(binder);
-            Integer version = null;
-            Integer uid = null;
-            try {
-                version = service.version();
-                uid = service.uid();
-            } catch (Exception e) {
-                AdbLog.w(TAG, "调助手 Binder 失败", e);
-            }
-            // Mika 在这里用 identity() 核对 Binder 所在进程的 uid 和 pid；IVdService 没有 pid 接口，只核对版本和 uid
-            why = VdHelperHandoff.checkService(version, uid, VdShellService.VERSION);
-            if (why != null) return reject(callingUid, callingPid, why);
-            String next = nonces.accept(nonce);
-            if (next == null) return reject(callingUid, callingPid, VdHelperHandoff.Reject.BAD_NONCE);
-            try {
-                binder.linkToDeath(() -> onDied(service), 0);
-            } catch (Exception e) {
-                return reject(callingUid, callingPid, VdHelperHandoff.Reject.NO_BINDER);
-            }
-            // 换了新的助手：旧的随后会被新的结束，它的死亡通知因为不是当前这个而被忽略
-            current = service;
-            accepted = service;
-            reply = new Bundle();
-            reply.putBoolean(VdHelperHandoff.KEY_ACCEPTED, true);
-            reply.putString(VdHelperHandoff.KEY_NEXT, next);
-            reply.putBinder(VdHelperHandoff.KEY_TOKEN, token);
         }
-        AdbLog.i(TAG, "收下助手：pid " + callingPid + " uid " + callingUid);
-        // 锁外通知，免得和 connector 的锁交错
-        VdHelperConnector.get(app).onHandoff(accepted, callingPid, callingUid);
-        return reply;
-    }
-
-    private void onDied(IVdService service) {
+        IVdService service = IVdService.Stub.asInterface(binder);
+        int[] id = probe.identity(service);
+        VdHelperHandoff.Reject why = VdHelperHandoff.checkService(id == null ? null : id[0], id == null ? null : id[1],
+                id == null ? null : id[2], callingPid, VdShellService.VERSION);
+        if (why != null) return reject(callingUid, callingPid, why);
+        String next;
         synchronized (this) {
-            if (current == service) current = null;
+            // 锁外那段时间里口令可能已被别的交接用掉，或者被 forget 作废：这里再核一次
+            next = nonces.accept(nonce);
         }
-        AdbLog.i(TAG, "助手 Binder 死亡");
+        if (next == null) return reject(callingUid, callingPid, VdHelperHandoff.Reject.BAD_NONCE);
+        Bundle reply = new Bundle();
+        reply.putBoolean(VdHelperHandoff.KEY_ACCEPTED, true);
+        reply.putString(VdHelperHandoff.KEY_NEXT, next);
+        reply.putBinder(VdHelperHandoff.KEY_TOKEN, token);
+        AdbLog.i(TAG, "收下助手：pid " + callingPid + " uid " + callingUid);
+        sink().onHandoff(service, callingPid, callingUid);
+        return reply;
     }
 
     private static Bundle reject(int callingUid, int callingPid, VdHelperHandoff.Reject why) {

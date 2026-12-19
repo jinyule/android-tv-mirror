@@ -29,7 +29,7 @@ import java.util.List;
 public final class VdShellService extends IVdService.Stub {
     private static final String TAG = "镜投.虚拟屏服务";
     /** 接口版本：IVdService 有不兼容改动时加一。 */
-    public static final int VERSION = 4;
+    public static final int VERSION = 5;
 
     private final Object lock = new Object();
     private final int appUid;
@@ -61,8 +61,23 @@ public final class VdShellService extends IVdService.Stub {
 
     private int audioUid = -1;
     private int audioGeneration;
+    /**
+     * 镜投助手（内置，经本机无线调试起）：常驻。镜投主进程死了只按 StopPlan 收尾、清掉回调，进程留着等镜投回来重新交接
+     * （设计决策 9；POC 已知限制）。Shizuku UserService 不常驻：客户端死了就 destroy 退出（原行为）。
+     */
+    private final boolean resident;
+    private final String appPackage;
+    private ShellOps ops;
 
+    /** Shizuku UserService 用（反射构造，签名不能改）。 */
     public VdShellService(Context context) {
+        this(context, false);
+    }
+
+    /** @param resident 镜投助手传 true（见 {@link #resident}） */
+    public VdShellService(Context context, boolean resident) {
+        this.resident = resident;
+        appPackage = context.getPackageName();
         appUid = context.getApplicationInfo().uid;
         Looper l = Looper.getMainLooper();
         main = new Handler(l != null ? l : Looper.myLooper());
@@ -144,7 +159,8 @@ public final class VdShellService extends IVdService.Stub {
     @Override
     public void setCallback(IVdCallback cb, IBinder server) throws RemoteException {
         synchronized (lock) {
-            if (server != shizukuServer) {
+            // 镜投助手没有 Shizuku 服务端可盯（传 null）；它的生死由镜投自己盯 Binder
+            if (server != null && server != shizukuServer) {
                 try {
                     server.linkToDeath(shizukuDeath, 0);
                 } catch (RemoteException e) {
@@ -165,7 +181,7 @@ public final class VdShellService extends IVdService.Stub {
                         clientBinder = client;
                     } catch (RemoteException e) {
                         Log.w(TAG, "镜投主进程在登记回调时已经退出");
-                        main.post(this::destroy);
+                        main.post(this::onClientGone);
                     }
                 }
             }
@@ -423,8 +439,14 @@ public final class VdShellService extends IVdService.Stub {
     }
 
     private void onClientDied() {
-        Log.w(TAG, "镜投主进程退出，按 暂停 → 释放虚拟屏 → 撤策略 收尾");
-        main.post(this::destroy);
+        Log.w(TAG, "镜投主进程退出，按 暂停 → 释放虚拟屏 → 撤策略 收尾" + (resident ? "（镜投助手：收尾后留着）" : ""));
+        main.post(this::onClientGone);
+    }
+
+    /** 客户端没了：Shizuku 路径收尾退出；镜投助手只收尾、进程留着（设计决策 9）。 */
+    private void onClientGone() {
+        if (resident) endSession();
+        else destroy();
     }
 
     private void onAudioStopped(int generation, VdError err, String detail) {
@@ -434,7 +456,7 @@ public final class VdShellService extends IVdService.Stub {
             // destroy 按 StopPlan 先暂停再撤；3 秒内都没等到就自己收尾。
             PipeBreakCheck.onPipeBroken(this::clientAlive, main::postDelayed, () -> {
                 Log.w(TAG, "采音管道断开且镜投已退出，保留音频策略，等收尾时先暂停再撤销");
-                main.postDelayed(this::destroy, 10L * StopPlan.SETTLE_MS);
+                main.postDelayed(this::onClientGone, 10L * StopPlan.SETTLE_MS);
             }, () -> stopAudioAfterFailure(generation, err, detail));
             return;
         }
@@ -546,22 +568,118 @@ public final class VdShellService extends IVdService.Stub {
         Log.i(TAG, "收到 destroy，收尾后退出");
         try {
             synchronized (lock) {
-                // Shizuku 退出时 UserService 仍然存活，先暂停并释放虚拟屏，再撤销回环。
-                int id = display != null ? display.displayId() : -1;
-                if (id >= 0 && activePackage != null
-                        && locateApp(activePackage, id, false) != VdAppState.Location.PHONE) {
-                    pauseMedia(id);
-                    SystemClock.sleep(StopPlan.SETTLE_MS);
-                }
-                if (display != null) display.release();
-                if (audio != null) {
-                    SystemClock.sleep(StopPlan.SETTLE_MS);
-                    audio.stop();
-                    audio = null;
-                }
+                cleanupLocked();
             }
         } finally {
             System.exit(0);
+        }
+    }
+
+    /** 按 StopPlan 收尾：先暂停并释放虚拟屏，再撤销回环。持 lock 调用。 */
+    private void cleanupLocked() {
+        int id = display != null ? display.displayId() : -1;
+        if (id >= 0 && activePackage != null
+                && locateApp(activePackage, id, false) != VdAppState.Location.PHONE) {
+            pauseMedia(id);
+            SystemClock.sleep(StopPlan.SETTLE_MS);
+        }
+        if (display != null) display.release();
+        if (audio != null) {
+            SystemClock.sleep(StopPlan.SETTLE_MS);
+            audio.stop();
+            audio = null;
+            audioUid = -1;
+        }
+        activePackage = null;
+        main.removeCallbacks(watchApp);
+    }
+
+    /** 镜投助手：这次投屏收尾，回调清掉，进程留着（常驻）。Shizuku 路径也能调，效果同收尾不退出。 */
+    @Override
+    public void endSession() {
+        Log.i(TAG, "收到 endSession，收尾后留着");
+        synchronized (lock) {
+            cleanupLocked();
+            if (clientBinder != null) {
+                try {
+                    clientBinder.unlinkToDeath(clientDeath, 0);
+                } catch (RuntimeException ignored) {
+                }
+                clientBinder = null;
+            }
+            callback = null;
+            lastApp = null;
+        }
+    }
+
+    @Override
+    public int pid() {
+        return android.os.Process.myPid();
+    }
+
+    private ShellOps ops() {
+        synchronized (lock) {
+            if (ops == null) ops = new ShellOps(ShellOps.PROCESS, appPackage);
+            return ops;
+        }
+    }
+
+    // IMPL-SPEC §12.10.13 #25：只开放写死的几个动作（检视 M1），包名只能是镜投自己，不经过 sh
+
+    @Override
+    public boolean setSecureSettingsGrant(boolean grant) {
+        try {
+            boolean ok = ops().setSecureSettingsGrant(grant);
+            Log.i(TAG, (grant ? "授予" : "收回") + " WRITE_SECURE_SETTINGS：" + (ok ? "成功" : "失败"));
+            return ok;
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            Log.w(TAG, "pm grant/revoke 出错", e);
+            return false;
+        }
+    }
+
+    @Override
+    public boolean setIdleWhitelist(boolean add) {
+        try {
+            boolean ok = ops().setIdleWhitelist(add);
+            Log.i(TAG, (add ? "加入" : "移出") + "电池优化白名单：" + (ok ? "成功" : "失败"));
+            return ok;
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            Log.w(TAG, "deviceidle whitelist 出错", e);
+            return false;
+        }
+    }
+
+    @Override
+    public String getConnectionTimeout() {
+        try {
+            return ops().getConnectionTimeout();
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            throw new IllegalStateException("读授权超时失败：" + e.getMessage());
+        }
+    }
+
+    @Override
+    public boolean putConnectionTimeout(String value) {
+        try {
+            boolean ok = ops().putConnectionTimeout(value);
+            Log.i(TAG, "授权超时写成 " + (value == null ? "系统默认" : value) + "：" + (ok ? "成功" : "失败"));
+            return ok;
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            Log.w(TAG, "写授权超时出错", e);
+            return false;
+        }
+    }
+
+    @Override
+    public boolean setWirelessDebugging(boolean on) {
+        try {
+            boolean ok = ops().setWirelessDebugging(on);
+            Log.i(TAG, (on ? "打开" : "关掉") + "无线调试：" + (ok ? "成功" : "失败"));
+            return ok;
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            Log.w(TAG, "写无线调试开关出错", e);
+            return false;
         }
     }
 

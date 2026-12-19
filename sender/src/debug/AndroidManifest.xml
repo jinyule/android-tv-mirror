@@ -31,18 +31,17 @@
             </intent-filter>
         </activity>
 
+        <!-- 检视 M1：adb 自动化入口。不对外开放（别的 App 起不了），shell 的 am start 能不能起它待真机确认；
+             页面只认经这个别名进来的 action extra -->
+        <activity-alias
+            android:name=".AdbPairDebugAuto"
+            android:exported="false"
+            android:targetActivity=".AdbPairDebugActivity" />
+
         <!-- 配对通知输入框（RemoteInput）填的配对码 -->
         <receiver
             android:name=".adb.AdbPairingCodeReceiver"
             android:exported="false" />
 
-        <!-- shell 助手交接 Binder 的入口：shell 有 INTERACT_ACROSS_USERS_FULL，普通 App 没有；
-             进来后还要核对调用方 uid、pid、APK 和一次性口令，见 VdHelperHub.offer -->
-        <provider
-            android:name=".vd.VdHelperProvider"
-            android:authorities="${applicationId}.vdhelper"
-            android:exported="true"
-            android:multiprocess="false"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 </manifest>

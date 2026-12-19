@@ -134,10 +134,12 @@ public class AdbConnectionTest {
     }
 
     @Test
-    public void deviceWithoutAuthSkipsTls() throws Exception {
-        try (TestTls.FakeAdbd d = new TestTls.FakeAdbd(Collections.emptyList(), false, 4096);
-             AdbConnection c = AdbConnection.open("127.0.0.1", d.port(), tls, 10_000)) {
-            assertEquals("p\n", c.exec("echo p").readText());
+    public void deviceThatSkipsTlsIsRefused() throws Exception {
+        // 检视 m1：回明文 CNXN 的不是无线调试的 adbd，不接受
+        try (TestTls.FakeAdbd d = new TestTls.FakeAdbd(Collections.emptyList(), false, 4096)) {
+            AdbConnectionException e = assertThrows(AdbConnectionException.class,
+                    () -> AdbConnection.open("127.0.0.1", d.port(), tls, 10_000));
+            assertEquals(AdbConnectionException.Reason.PROTOCOL, e.reason);
         }
     }
 
@@ -259,11 +261,11 @@ public class AdbConnectionTest {
     }
 
     @Test
-    public void connectPortTriesCachePropertyMdnsManualInOrderAndCachesWinner() throws Exception {
+    public void connectPortTriesPropertyCacheMdnsManualInOrderAndCachesWinner() throws Exception {
         MemCache cache = new MemCache();
-        cache.port = 1001;
+        cache.port = 1002;
         List<Integer> tried = new ArrayList<>();
-        AdbConnectPort cp = new AdbConnectPort(() -> 1002, finder(1003, 1001, 1004), cache, () -> 1005, 10, 0);
+        AdbConnectPort cp = new AdbConnectPort(() -> 1001, finder(1003, 1001, 1004), cache, () -> 1005, 10, 0);
         String r = cp.connect((host, port) -> {
             assertEquals(AdbConnectPort.LOCALHOST, host);
             tried.add(port);
@@ -276,7 +278,7 @@ public class AdbConnectionTest {
     }
 
     @Test
-    public void connectPortRetriesTlsRejectionOnceThenReportsUnauthorized() throws Exception {
+    public void connectPortDoesNotRetryUnauthorizedOnSamePortButReportsIt() throws Exception {
         List<Integer> tried = new ArrayList<>();
         AdbConnectPort cp = new AdbConnectPort(() -> null, finder(2001, 2002), new MemCache(), () -> null, 10, 0);
         AdbConnectionException e = assertThrows(AdbConnectionException.class, () -> cp.connect((host, port) -> {
@@ -285,7 +287,7 @@ public class AdbConnectionTest {
             throw new AdbConnectionException(AdbConnectionException.Reason.CONNECT_FAILED, "closed");
         }));
         assertEquals(AdbConnectionException.Reason.UNAUTHORIZED, e.reason);
-        assertEquals(Arrays.asList(2001, 2001, 2002), tried);
+        assertEquals(Arrays.asList(2001, 2002), tried);
     }
 
     @Test

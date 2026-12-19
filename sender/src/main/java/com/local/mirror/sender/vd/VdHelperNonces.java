@@ -103,6 +103,11 @@ public final class VdHelperNonces {
         return next;
     }
 
+    /** 有没有发出去的 resume 口令（有 = 可能有助手还活着、会来重新交接；检视 M2 的交接宽限用）。 */
+    public synchronized boolean hasResume() {
+        return store.load().resume != null;
+    }
+
     /** 全部作废（还活着的助手下次交接会被拒绝并退出）。 */
     public synchronized void clear() {
         store.save(Slots.EMPTY);
@@ -126,11 +131,21 @@ public final class VdHelperNonces {
 
         public PrefsStore(Context context) {
             prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            resolver = context.getContentResolver();
         }
+
+        private final android.content.ContentResolver resolver;
 
         @Override
         public Slots load() {
-            return new Slots(prefs.getString("resume", null), prefs.getString("launch", null), prefs.getLong("launchAt", 0));
+            // 检视 m8：launchAt 是 elapsedRealtime，重启后归零；换了一次开机就不认旧的启动口令
+            boolean sameBoot = prefs.getInt("boot", -2) == bootCount();
+            return new Slots(prefs.getString("resume", null), sameBoot ? prefs.getString("launch", null) : null,
+                    prefs.getLong("launchAt", 0));
+        }
+
+        private int bootCount() {
+            return android.provider.Settings.Global.getInt(resolver, android.provider.Settings.Global.BOOT_COUNT, -1);
         }
 
         /** 同步写：助手拿到新口令后镜投可能马上被杀，新进程要认得它。 */
@@ -141,6 +156,7 @@ public final class VdHelperNonces {
                     .putString("resume", slots.resume)
                     .putString("launch", slots.launch)
                     .putLong("launchAt", slots.launchAt)
+                    .putInt("boot", bootCount())
                     .commit();
         }
     }

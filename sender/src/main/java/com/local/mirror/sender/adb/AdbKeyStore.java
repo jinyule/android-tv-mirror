@@ -63,14 +63,16 @@ public interface AdbKeyStore {
             if (!file.isFile()) return null;
             try {
                 byte[] b = Files.readAllBytes(file.toPath());
-                if (b.length == 0) throw new IOException("key file is empty");
+                if (b.length == 0) throw new AdbKeyUnreadableException.TruncatedKeyFile("key file is empty");
                 int ivLen = b[0] & 0xff;
-                if (b.length <= 1 + ivLen) throw new IOException("key file is truncated");
+                if (b.length <= 1 + ivLen) throw new AdbKeyUnreadableException.TruncatedKeyFile("key file is truncated");
                 Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
                 c.init(Cipher.DECRYPT_MODE, wrappingKey.get(), new GCMParameterSpec(128, Arrays.copyOfRange(b, 1, 1 + ivLen)));
                 return c.doFinal(b, 1 + ivLen, b.length - 1 - ivLen);
             } catch (IOException | GeneralSecurityException | RuntimeException e) {
-                throw new AdbKeyUnreadableException("cannot unwrap " + file.getName(), e);
+                // 检视 M8：Keystore 临时故障按「暂时」上报，引擎当普通失败重试，不引导重新配对
+                throw new AdbKeyUnreadableException("cannot unwrap " + file.getName(), e,
+                        AdbKeyUnreadableException.isTemporary(e));
             }
         }
 

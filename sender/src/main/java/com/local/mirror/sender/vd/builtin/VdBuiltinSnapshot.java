@@ -79,6 +79,8 @@ public final class VdBuiltinSnapshot {
         NOTIF_OFF,
         /** P6 不在 Wi‑Fi / 会话中断网。 */
         NO_WIFI,
+        /** 配对时锁了屏：系统关掉了配对窗口（POC 实测，iQOO 12 / OriginOS 6），下一步是重新打开配对弹框。 */
+        SCREEN_LOCKED,
         /** 其他（V45 变体 unknown）。 */
         UNKNOWN,
     }

@@ -29,7 +29,7 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
     private final Object lock = new Object();
 
     private volatile Listener listener;
-    private VdServiceConnector connector;
+    private VdServiceBinding connector;
     private volatile IVdService service;
 
     private volatile int displayId = -1;
@@ -103,25 +103,28 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
         }
         notifyState();
         ShizukuStatus st = client.status();
-        if (!st.ready()) {
+        // §12.10.2 选路：镜投助手就绪 → 用它；Shizuku 就绪 → 用它；12+ 已配对 → 准备镜投助手；都不行按原规则报错
+        VdServiceBinding c = com.local.mirror.sender.vd.builtin.VdHelperBinding.choose(context, st.ready());
+        if (c == null && !st.ready()) {
             fail(st == ShizukuStatus.NEED_PERMISSION || st == ShizukuStatus.PERMISSION_DENIED
                     ? VdError.NO_PERMISSION : VdError.SHIZUKU_NOT_RUNNING, st.hint);
             return;
         }
-        VdServiceConnector c = new VdServiceConnector(context, client, handler);
+        if (c == null) c = new VdServiceConnector(context, client, handler);
+        VdServiceBinding binding = c;
         synchronized (lock) {
             connector = c;
         }
         try {
-            c.bind(new VdServiceConnector.Callback() {
+            binding.bind(new VdServiceConnector.Callback() {
                 @Override
                 public void onServiceConnected(IVdService s) {
-                    onConnected(c, s);
+                    onConnected(binding, s);
                 }
 
                 @Override
                 public void onServiceDisconnected(VdError why) {
-                    onDisconnected(c, why);
+                    onDisconnected(binding, why);
                 }
             }, callback);
         } catch (VdError.VdException e) {
@@ -129,7 +132,7 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
         }
     }
 
-    private void onConnected(VdServiceConnector c, IVdService s) {
+    private void onConnected(VdServiceBinding c, IVdService s) {
         synchronized (lock) {
             if (c != connector) return;
             service = s;
@@ -138,7 +141,7 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
         notifyState();
     }
 
-    private void onDisconnected(VdServiceConnector c, VdError why) {
+    private void onDisconnected(VdServiceBinding c, VdError why) {
         synchronized (lock) {
             if (c != connector) return;
             service = null;
@@ -154,7 +157,7 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
 
     @Override
     public void resetService() {
-        VdServiceConnector previous;
+        VdServiceBinding previous;
         synchronized (lock) {
             previous = connector;
             connector = null;
@@ -478,7 +481,7 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
     @Override
     public void close() {
         stop(false);
-        VdServiceConnector c;
+        VdServiceBinding c;
         synchronized (lock) {
             c = connector;
             connector = null;

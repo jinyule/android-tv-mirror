@@ -18,7 +18,7 @@ import moe.shizuku.server.IShizukuServiceConnection;
  * 通过 Shizuku 拉起并绑定 {@link VdShellService}（shell 身份的子进程）。回调都在构造时给的 Handler 上。
  * 一个实例只绑一次；断开后要重绑就新建一个。
  */
-public final class VdServiceConnector {
+public final class VdServiceConnector implements VdServiceBinding {
     private static final String TAG = "镜投.虚拟屏";
     static final String PROCESS_SUFFIX = "vd";
     static final String SERVICE_TAG = "mirror-vd";
@@ -74,6 +74,7 @@ public final class VdServiceConnector {
     }
 
     /** 开始绑定（立即返回，结果经 Callback）。Shizuku 不可用时直接抛出。 */
+    @Override
     public void bind(Callback cb, IVdCallback vdCallback) throws VdError.VdException {
         if (callback != null) throw new IllegalStateException("已经绑定过");
         IShizukuService server = client.requireService();
@@ -139,6 +140,7 @@ public final class VdServiceConnector {
     }
 
     /** 解绑并让 Shizuku 结束服务进程（虚拟屏、音频策略随进程一起释放）。不再回调。 */
+    @Override
     public void unbind() {
         finished = true;
         callback = null;

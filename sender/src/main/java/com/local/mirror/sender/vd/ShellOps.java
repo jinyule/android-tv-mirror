@@ -1,0 +1,164 @@
+package com.local.mirror.sender.vd;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * 镜投助手替镜投做的几件「为了能自己恢复」的小事（IMPL-SPEC §12.10.13 #25；BEHAVIOR 增补稿 §5、§6）。在助手进程
+ * （shell 身份）里跑系统自带的命令行，<b>参数逐个传、不经过 sh</b>，包名只能是镜投自己，设置键只有一个，值只收数字。
+ * 命令和解析是纯函数，可单测；执行器可替换。
+ */
+public final class ShellOps {
+    public static final String PERMISSION = "android.permission.WRITE_SECURE_SETTINGS";
+    public static final String TIMEOUT_KEY = "adb_allowed_connection_time";
+    public static final String WIFI_KEY = "adb_wifi_enabled";
+    static final long RUN_TIMEOUT_MS = 10_000;
+
+    /** 跑一条命令。 */
+    public interface Runner {
+        Result run(List<String> argv) throws IOException, InterruptedException;
+    }
+
+    public static final class Result {
+        public final int exit;
+        public final String out;
+
+        public Result(int exit, String out) {
+            this.exit = exit;
+            this.out = out == null ? "" : out;
+        }
+    }
+
+    private final Runner runner;
+    private final String packageName;
+
+    public ShellOps(Runner runner, String packageName) {
+        if (!validPackage(packageName)) throw new IllegalArgumentException("包名不合法");
+        this.runner = runner;
+        this.packageName = packageName;
+    }
+
+    // ---- 命令 ----
+
+    static List<String> grantArgv(String pkg, boolean grant) {
+        return Arrays.asList("pm", grant ? "grant" : "revoke", pkg, PERMISSION);
+    }
+
+    static List<String> idleArgv(String pkg, boolean add) {
+        return Arrays.asList("cmd", "deviceidle", "whitelist", (add ? "+" : "-") + pkg);
+    }
+
+    static List<String> getTimeoutArgv() {
+        return Arrays.asList("settings", "get", "global", TIMEOUT_KEY);
+    }
+
+    /** value 为 null 时删键（恢复「系统默认」）。 */
+    static List<String> putTimeoutArgv(String value) {
+        if (value == null) return Arrays.asList("settings", "delete", "global", TIMEOUT_KEY);
+        return Arrays.asList("settings", "put", "global", TIMEOUT_KEY, value);
+    }
+
+    static List<String> putWifiArgv(boolean on) {
+        return Arrays.asList("settings", "put", "global", WIFI_KEY, on ? "1" : "0");
+    }
+
+    static List<String> getWifiArgv() {
+        return Arrays.asList("settings", "get", "global", WIFI_KEY);
+    }
+
+    static boolean validPackage(String pkg) {
+        return pkg != null && pkg.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+");
+    }
+
+    /** 只收非负整数（毫秒），不收空串、符号、空白以外的东西。 */
+    static boolean validTimeout(String v) {
+        return v != null && v.matches("[0-9]{1,18}");
+    }
+
+    // ---- 解析 ----
+
+    /**
+     * pm / cmd 的成败：退出码 0，并且输出里没有异常字样（有的 ROM 上 pm 出错也返回 0，只打印 Exception / Error）。
+     */
+    static boolean succeeded(Result r) {
+        if (r == null || r.exit != 0) return false;
+        String o = r.out;
+        return !(o.contains("Exception") || o.contains("Error:") || o.contains("Failure") || o.contains("Unknown"));
+    }
+
+    /** {@code settings get} 的输出：键不存在打印 "null" → 返回 null；数字 → 原样；其他 → 抛异常（读不准）。 */
+    static String parseTimeout(Result r) throws IOException {
+        if (r == null || r.exit != 0) throw new IOException("settings get 失败（退出码 " + (r == null ? "?" : r.exit) + "）");
+        String v = r.out.trim();
+        if (v.equals("null")) return null;
+        if (validTimeout(v)) return v;
+        throw new IOException("settings get 输出看不懂");
+    }
+
+    // ---- 动作 ----
+
+    public boolean setSecureSettingsGrant(boolean grant) throws IOException, InterruptedException {
+        return succeeded(runner.run(grantArgv(packageName, grant)));
+    }
+
+    public boolean setIdleWhitelist(boolean add) throws IOException, InterruptedException {
+        Result r = runner.run(idleArgv(packageName, add));
+        // 已在 / 不在名单里时有的版本打印「Package … not in whitelist」并返回非 0，结果上和成功一样
+        if (!add && r != null && r.out.contains("not in")) return true;
+        return succeeded(r);
+    }
+
+    /** 键不存在返回 null。读失败抛 IOException。 */
+    public String getConnectionTimeout() throws IOException, InterruptedException {
+        return parseTimeout(runner.run(getTimeoutArgv()));
+    }
+
+    /** 写（或 value 为 null 时删键），再读回核对。 */
+    public boolean putConnectionTimeout(String value) throws IOException, InterruptedException {
+        if (value != null && !validTimeout(value)) throw new IllegalArgumentException("值只收数字");
+        Result r = runner.run(putTimeoutArgv(value));
+        if (r == null || r.exit != 0) return false;
+        String back = getConnectionTimeout();
+        return value == null ? back == null : value.equals(back);
+    }
+
+    /** #24：写 adb_wifi_enabled 再读回核对（被系统拨回、写入被拒都算失败；要不要「看 3 秒」由调用方决定）。 */
+    public boolean setWirelessDebugging(boolean on) throws IOException, InterruptedException {
+        Result r = runner.run(putWifiArgv(on));
+        if (r == null || r.exit != 0) return false;
+        Result back = runner.run(getWifiArgv());
+        return back != null && back.exit == 0 && back.out.trim().equals(on ? "1" : "0");
+    }
+
+    /** 真的去跑：ProcessBuilder，不经过 sh；最多等 {@link #RUN_TIMEOUT_MS}，输出最多读 8 KB。 */
+    public static final Runner PROCESS = argv -> {
+        Process p = new ProcessBuilder(Collections.unmodifiableList(argv)).redirectErrorStream(true).start();
+        try {
+            p.getOutputStream().close();
+            String out = readCapped(p.getInputStream(), 8192);
+            if (!p.waitFor(RUN_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                p.destroyForcibly();
+                return new Result(-1, out);
+            }
+            return new Result(p.exitValue(), out);
+        } finally {
+            p.destroy();
+        }
+    };
+
+    private static String readCapped(InputStream in, int cap) throws IOException {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] buf = new byte[1024];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            if (bo.size() < cap) bo.write(buf, 0, Math.min(n, cap - bo.size()));
+        }
+        return new String(bo.toByteArray(), StandardCharsets.UTF_8);
+    }
+}

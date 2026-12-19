@@ -35,13 +35,14 @@ public class VdHelperHandoffTest {
     }
 
     @Test
-    public void nohupVariantInsertsNohupBeforeSetsid() {
-        String cmd = VdHelperHandoff.command(VdHelperHandoff.Variant.NOHUP, APK, PKG, 1, "p");
-        assertTrue(cmd.contains("CLASSPATH='" + APK + "' nohup setsid app_process"));
-        assertTrue(VdHelperHandoff.Variant.NOHUP.verifyBeforeClose);
+    public void onlyMikaFormRemains() {
+        // 检视 m11：nohup 等 POC 变体删掉；对照变体命令相同，只是关流时机不同
+        assertEquals(2, VdHelperHandoff.Variant.values().length);
+        assertEquals(VdHelperHandoff.command(VdHelperHandoff.Variant.MIKA, APK, PKG, 1, "p"),
+                VdHelperHandoff.command(VdHelperHandoff.Variant.MIKA_CLOSE_ON_HANDOFF, APK, PKG, 1, "p"));
+        assertFalse(VdHelperHandoff.command(VdHelperHandoff.Variant.MIKA, APK, PKG, 1, "p").contains("nohup"));
         assertTrue(VdHelperHandoff.Variant.MIKA.verifyBeforeClose);
         assertFalse(VdHelperHandoff.Variant.MIKA_CLOSE_ON_HANDOFF.verifyBeforeClose);
-        assertFalse(VdHelperHandoff.Variant.MIKA_CLOSE_ON_HANDOFF.nohup);
     }
 
     @Test
@@ -91,11 +92,14 @@ public class VdHelperHandoffTest {
 
     @Test
     public void checkServiceVersionAndUid() {
-        assertNull(VdHelperHandoff.checkService(4, 2000, 4));
-        assertEquals(VdHelperHandoff.Reject.WRONG_VERSION, VdHelperHandoff.checkService(3, 2000, 4));
-        assertEquals(VdHelperHandoff.Reject.BINDER_ELSEWHERE, VdHelperHandoff.checkService(4, 0, 4));
-        assertEquals(VdHelperHandoff.Reject.BINDER_ELSEWHERE, VdHelperHandoff.checkService(null, null, 4));
-        assertEquals(VdHelperHandoff.Reject.BINDER_ELSEWHERE, VdHelperHandoff.checkService(4, null, 4));
+        assertNull(VdHelperHandoff.checkService(4, 2000, 77, 77, 4));
+        assertEquals(VdHelperHandoff.Reject.WRONG_VERSION, VdHelperHandoff.checkService(3, 2000, 77, 77, 4));
+        assertEquals(VdHelperHandoff.Reject.BINDER_ELSEWHERE, VdHelperHandoff.checkService(4, 0, 77, 77, 4));
+        assertEquals(VdHelperHandoff.Reject.BINDER_ELSEWHERE, VdHelperHandoff.checkService(null, null, null, 77, 4));
+        assertEquals(VdHelperHandoff.Reject.BINDER_ELSEWHERE, VdHelperHandoff.checkService(4, null, 77, 77, 4));
+        // 检视 m7：Binder 所在进程的 pid 要等于来交接的调用方
+        assertEquals(VdHelperHandoff.Reject.BINDER_ELSEWHERE, VdHelperHandoff.checkService(4, 2000, 78, 77, 4));
+        assertEquals(VdHelperHandoff.Reject.BINDER_ELSEWHERE, VdHelperHandoff.checkService(4, 2000, null, 77, 4));
     }
 
     @Test

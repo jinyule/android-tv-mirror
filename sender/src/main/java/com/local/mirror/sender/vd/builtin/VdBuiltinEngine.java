@@ -1,0 +1,823 @@
+package com.local.mirror.sender.vd.builtin;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
+import android.provider.Settings;
+
+import com.local.mirror.sender.VdBuiltinBridge;
+import com.local.mirror.sender.adb.AdbLog;
+import com.local.mirror.sender.adb.AndroidAdb;
+import com.local.mirror.sender.vd.IVdService;
+import com.local.mirror.sender.vd.ShellOps;
+import com.local.mirror.sender.vd.VdHelperConnector;
+import com.local.mirror.sender.vd.builtin.VdBuiltinSnapshot.BootOutcome;
+import com.local.mirror.sender.vd.builtin.VdBuiltinSnapshot.BootTrigger;
+import com.local.mirror.sender.vd.builtin.VdBuiltinSnapshot.FailCause;
+import com.local.mirror.sender.vd.builtin.VdBuiltinSnapshot.Grant;
+import com.local.mirror.sender.vd.builtin.VdBuiltinSnapshot.Helper;
+import com.local.mirror.sender.vd.builtin.VdBuiltinSnapshot.NoExpiry;
+import com.local.mirror.sender.vd.builtin.VdBuiltinSnapshot.Pairing;
+import com.local.mirror.sender.vd.builtin.VdBuiltinSnapshot.RenewOutcome;
+
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
+
+/**
+ * 内置配对 + 镜投助手的引擎（IMPL-SPEC §12.10.13 #23、#25、#28、#29）：{@link VdBuiltinActions} 的正式实现。
+ * 启动 / 确认 / 看门狗的 I/O 在 {@link VdHelperConnector}，状态机在 {@link HelperRound}，判定在 {@link RecoveryPolicy}；
+ * 这里把它们和持久化的开关、外部回报拼成 {@link VdBuiltinSnapshot}，并把要等助手的动作排在自己的线程上。
+ */
+public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Reports, VdBuiltin.WindowedStart,
+        VdHelperConnector.Events {
+    private static final String TAG = "镜投.引擎";
+    /** 动作要等助手时最多等多久（一轮：5 次 × 约 5 秒 + 退避 30 秒，留余量）。 */
+    static final long PREPARE_WAIT_MS = 90_000;
+    /** 解除配对时准备助手的上限（§12.10.9 第 2 步）。 */
+    static final long UNPAIR_PREPARE_MS = 15_000;
+    /** 自动打开无线调试：写完看多久（§12.10.2 notAllowed：3 秒内被拨回）。 */
+    static final long AUTO_ON_WATCH_MS = 3_000;
+    private static final String WIRELESS_KEY = "adb_wifi_enabled";
+
+    @SuppressLint("StaticFieldLeak") // 只存 Application Context
+    private static VdBuiltinEngine instance;
+
+    static synchronized VdBuiltinEngine get(Context context) {
+        if (instance == null) instance = new VdBuiltinEngine(context);
+        return instance;
+    }
+
+    private final Context app;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Handler work;
+    private final VdHelperConnector connector;
+    private final Prefs prefs;
+    private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
+
+    // 外部回报（ENG-B）和引擎自己的临时状态，由 this 的锁保护
+    private VdBuiltinSnapshot.Builder reported = new VdBuiltinSnapshot.Builder();
+    /** prepare 的预检拦下来的原因（无线调试关着、不在 Wi‑Fi）；下次 prepare 清掉。 */
+    private FailCause envCause = FailCause.NONE;
+    private volatile VdBuiltinSnapshot last = VdBuiltinSnapshot.initial();
+    private int castLeases;
+    private boolean postReadyDone;
+    private boolean posted;
+
+    private VdBuiltinEngine(Context context) {
+        app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        prefs = new Prefs(app);
+        HandlerThread t = new HandlerThread("镜投-引擎");
+        t.start();
+        work = new Handler(t.getLooper());
+        connector = VdHelperConnector.get(app);
+        connector.setEvents(this);
+        if (prefs.userStopped()) connector.restoreUserStopped();
+        publish();
+        VdRenewJob.schedule(app);
+    }
+
+    // ---- 快照 ----
+
+    @Override
+    public VdBuiltinSnapshot snapshot() {
+        return last;
+    }
+
+    @Override
+    public void addListener(Listener l) {
+        listeners.add(l);
+        VdBuiltinSnapshot s = last;
+        main.post(() -> l.onSnapshot(s));
+    }
+
+    @Override
+    public void removeListener(Listener l) {
+        listeners.remove(l);
+    }
+
+    /** 重新拼快照并（合并后）通知。任何线程。 */
+    private void publish() {
+        VdBuiltinSnapshot s = build();
+        last = s;
+        synchronized (this) {
+            if (posted) return;
+            posted = true;
+        }
+        main.post(() -> {
+            synchronized (this) {
+                posted = false;
+            }
+            VdBuiltinSnapshot now = last;
+            for (Listener l : listeners) l.onSnapshot(now);
+        });
+    }
+
+    private VdBuiltinSnapshot build() {
+        VdBuiltinSnapshot.Builder b;
+        FailCause env;
+        boolean inCast;
+        synchronized (this) {
+            b = reported.build().toBuilder();
+            env = envCause;
+            inCast = castLeases > 0;
+        }
+        HelperRound r = connector.round();
+        HelperRound.Phase ph = r.phase();
+        Pairing pairing = pairing();
+        switch (ph) {
+            case READY:
+                b.helper(Helper.READY, 0, false, false, FailCause.NONE).readySince(wallOf(r.readyAt()));
+                break;
+            case FAILED:
+                b.helper(Helper.FAILED, 0, false, false, r.cause());
+                break;
+            case IDLE:
+                if (env != FailCause.NONE) b.helper(Helper.FAILED, 0, false, false, env);
+                else b.helper(Helper.IDLE, 0, false, false, FailCause.NONE);
+                break;
+            default:
+                b.helper(Helper.PREPARING, Math.max(1, r.attempt()), r.confirming(), ph == HelperRound.Phase.RETRY_WAIT,
+                        r.cause());
+                break;
+        }
+        String wd = Settings.Global.getString(app.getContentResolver(), WIRELESS_KEY);
+        return b.pairing(pairing)
+                .maxAttempts(HelperRound.MAX_ATTEMPTS)
+                .noWd(AndroidAdb.supported() && RecoveryPolicy.noWirelessDebugging(wd, Build.MANUFACTURER))
+                .romBlocked(RecoveryPolicy.romBlocked(Build.MANUFACTURER, Build.MODEL, Build.VERSION.SDK_INT))
+                .stoppedByUser(connector.userStopped())
+                .inCast(inCast)
+                .castViaHelper(prefs.castViaHelper())
+                .autoPrepare(prefs.autoPrepare())
+                .secureSettings(grant())
+                .idleWhitelisted(idleWhitelisted())
+                .noExpiry(prefs.noExpiry(), prefs.noExpiryReadAt())
+                .silentRenew(prefs.silentRenew())
+                .lastConnectAt(prefs.lastConnectAt())
+                .lastRenew(prefs.lastRenew(), prefs.lastRenewAt())
+                .boot(prefs.bootTrigger(), prefs.bootOutcome(), prefs.bootAt(), prefs.bootSkip())
+                .detail(r.toString() + (connector.deferred() ? " deferred" : ""))
+                .build();
+    }
+
+    private Pairing pairing() {
+        if (!AndroidAdb.paired(app)) return Pairing.UNPAIRED;
+        if (prefs.keyBad()) return Pairing.KEY_BAD;
+        if (prefs.revoked()) return Pairing.REVOKED;
+        return Pairing.PAIRED;
+    }
+
+    private static long wallOf(long elapsed) {
+        if (elapsed < 0) return 0;
+        return System.currentTimeMillis() - (SystemClock.elapsedRealtime() - elapsed);
+    }
+
+    private Grant grant() {
+        if (app.checkSelfPermission(ShellOps.PERMISSION) == PackageManager.PERMISSION_GRANTED) return Grant.GRANTED;
+        return prefs.grantRefused() ? Grant.REFUSED : Grant.NOT_GRANTED;
+    }
+
+    private boolean idleWhitelisted() {
+        PowerManager pm = app.getSystemService(PowerManager.class);
+        return pm != null && pm.isIgnoringBatteryOptimizations(app.getPackageName());
+    }
+
+    // ---- 外部回报 ----
+
+    @Override
+    public void update(Consumer<VdBuiltinSnapshot.Builder> change) {
+        boolean paired;
+        synchronized (this) {
+            VdBuiltinSnapshot before = reported.build();
+            VdBuiltinSnapshot.Builder b = before.toBuilder();
+            change.accept(b);
+            reported = b;
+            VdBuiltinSnapshot after = b.build();
+            paired = after.pairSession == VdBuiltinSnapshot.PairSession.PAIRED
+                    && before.pairSession != VdBuiltinSnapshot.PairSession.PAIRED;
+        }
+        if (paired) onPaired();
+        publish();
+    }
+
+    /** 配对成功：清掉「配对失效」「钥匙坏了」和这一轮失败。前台时直接准备；后台等 ENG-B 的 prepareWithin 或回到前台。 */
+    private void onPaired() {
+        prefs.clearPairingProblems();
+        connector.round().clearFailed();
+        synchronized (this) {
+            envCause = FailCause.NONE;
+        }
+        AdbLog.i(TAG, "配对成功");
+        if (foreground()) prepare(Trigger.SETUP);
+    }
+
+    // ---- 连接器事件 ----
+
+    @Override
+    public void onChanged() {
+        HelperRound r = connector.round();
+        HelperRound.Phase ph = r.phase();
+        if (ph == HelperRound.Phase.FAILED) {
+            FailCause c = r.cause();
+            if (c == FailCause.REVOKED) prefs.setRevoked();
+            if (c == FailCause.KEY_BAD) prefs.setKeyBad();
+        }
+        if (ph == HelperRound.Phase.READY) {
+            boolean first;
+            synchronized (this) {
+                first = !postReadyDone;
+                postReadyDone = true;
+            }
+            if (first) {
+                EngBHooks.setHelperWriter(connector::service, true);
+                work.post(this::afterReady);
+            }
+        } else {
+            boolean was;
+            synchronized (this) {
+                was = postReadyDone;
+                postReadyDone = false;
+            }
+            if (was) EngBHooks.setHelperWriter(null, false);
+        }
+        publish();
+    }
+
+    @Override
+    public void onAdbdConnected(long wallNow) {
+        prefs.setLastConnectAt(wallNow);
+        // 连上了就说明钥匙还被认：粘住的「配对失效」只有重新配对才清，这里不动
+    }
+
+    @Override
+    public HelperRound.AfterLost onLost(long upMs, int shortLives) {
+        boolean inCast;
+        synchronized (this) {
+            inCast = castLeases > 0;
+        }
+        return HelperRound.afterLost(inCast, foreground(), shortLives);
+    }
+
+    /** 就绪后：补做「重启后自动准备」的两项授权（Q1 默认开）、读一次授权超时实际值。在 work 线程。 */
+    private void afterReady() {
+        IVdService s = connector.service();
+        if (s == null) return;
+        if (prefs.autoPrepare() && !prefs.grantRefused() && grant() != Grant.GRANTED) applyAutoPrepare(s, true);
+        readNoExpiry(s);
+        publish();
+    }
+
+    // ---- 准备 ----
+
+    @Override
+    public void prepare(Trigger why) {
+        work.post(() -> prepareNow(why, false));
+    }
+
+    /** 在 work 线程。返回是否真的开始了（或已在准备 / 已就绪）。 */
+    private boolean prepareNow(Trigger why, boolean forBoot) {
+        Pairing p = pairing();
+        if (p != Pairing.PAIRED) {
+            AdbLog.i(TAG, "prepare(" + why + ")：" + p + "，不启动");
+            publish();
+            return false;
+        }
+        boolean clearFailed = why == Trigger.USER_RETRY || why == Trigger.ENVIRONMENT_CHANGED || why == Trigger.SETUP
+                || why == Trigger.START_CAST || forBoot;
+        boolean user = why == Trigger.USER_RETRY || why == Trigger.SETUP || why == Trigger.START_CAST
+                || why == Trigger.PICK_APP || forBoot;
+        synchronized (this) {
+            envCause = FailCause.NONE;
+        }
+        HelperRound.Phase ph = connector.round().phase();
+        if (ph != HelperRound.Phase.READY && !connector.round().preparing()) {
+            FailCause pre = preflight();
+            if (pre != FailCause.NONE) {
+                synchronized (this) {
+                    envCause = pre;
+                }
+                AdbLog.i(TAG, "prepare(" + why + ")：预检不过 " + pre);
+                publish();
+                return false;
+            }
+        }
+        if (why == Trigger.FOREGROUND) noteAppOpened();
+        connector.request(clearFailed, user);
+        if (user) prefs.setUserStopped(false);
+        if (why == Trigger.FOREGROUND) maybeRenew();
+        return true;
+    }
+
+    /**
+     * 连 adbd 之前的预检（省得白握手，R1b）：不在 Wi‑Fi → NO_WIFI；无线调试读到关着 → 能自动打开就打开（ENG-B #24），
+     * 打不开 → WIRELESS_OFF。读不到无线调试状态时按开着处理（§12.10.2）。
+     */
+    private FailCause preflight() {
+        if (!onWifi()) return FailCause.NO_WIFI;
+        Boolean wd = wireless();
+        if (!Boolean.FALSE.equals(wd)) return FailCause.NONE;
+        if (!prefs.autoPrepare() || grant() != Grant.GRANTED) return FailCause.WIRELESS_OFF;
+        VdBuiltin.WirelessAutoOn auto = VdBuiltin.wirelessAutoOn();
+        try {
+            VdBuiltin.WirelessAutoOn.Outcome o = auto != null ? auto.enable(AUTO_ON_WATCH_MS) : defaultAutoOn();
+            AdbLog.i(TAG, "自动打开无线调试：" + o);
+            return o == VdBuiltin.WirelessAutoOn.Outcome.ON ? FailCause.NONE : FailCause.WIRELESS_OFF;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return FailCause.WIRELESS_OFF;
+        }
+    }
+
+    /** ENG-B 没注册 #24 时的最简实现：有授权就写 1，看 3 秒有没有被拨回（不记 BSSID、不限频）。 */
+    private VdBuiltin.WirelessAutoOn.Outcome defaultAutoOn() throws InterruptedException {
+        try {
+            Settings.Global.putInt(app.getContentResolver(), WIRELESS_KEY, 1);
+        } catch (SecurityException e) {
+            return VdBuiltin.WirelessAutoOn.Outcome.SKIPPED;
+        }
+        long end = SystemClock.elapsedRealtime() + AUTO_ON_WATCH_MS;
+        while (SystemClock.elapsedRealtime() < end) {
+            Thread.sleep(250);
+            if (Boolean.FALSE.equals(wireless())) return VdBuiltin.WirelessAutoOn.Outcome.NOT_ALLOWED;
+        }
+        return Boolean.TRUE.equals(wireless()) ? VdBuiltin.WirelessAutoOn.Outcome.ON
+                : VdBuiltin.WirelessAutoOn.Outcome.NOT_ALLOWED;
+    }
+
+    /** M7（协调者决定）：配对接收器、开机广播里调；窗口不够时连接器会推迟到回到前台。 */
+    @Override
+    public void prepareWithin(long untilElapsedRealtime) {
+        connector.openWindow(untilElapsedRealtime);
+        work.post(() -> prepareNow(Trigger.SETUP, false));
+    }
+
+    /** 等到就绪或这一轮有结论（失败、推迟、停止）。在 work 线程。 */
+    private IVdService awaitReady(long timeoutMs) {
+        long end = SystemClock.elapsedRealtime() + timeoutMs;
+        while (SystemClock.elapsedRealtime() < end) {
+            IVdService s = connector.service();
+            if (s != null) return s;
+            HelperRound r = connector.round();
+            if (!r.preparing()) return null;
+            SystemClock.sleep(200);
+        }
+        return connector.service();
+    }
+
+    /** 拿一个可用的助手：没在运行就按 USER 触发准备一轮，等结果。在 work 线程。 */
+    private IVdService ensureHelper(long timeoutMs) {
+        IVdService s = connector.service();
+        if (s != null) return s;
+        if (!prepareNow(Trigger.USER_RETRY, false)) return null;
+        return awaitReady(timeoutMs);
+    }
+
+    @Override
+    public void stopHelper(Done done) {
+        work.post(() -> {
+            prefs.setUserStopped(true);
+            connector.stop();
+            publish();
+            reply(done, Result.OK);
+        });
+    }
+
+    // ---- #25：自动恢复的两项授权 ----
+
+    @Override
+    public void setAutoPrepare(boolean on, Done done) {
+        work.post(() -> {
+            prefs.setAutoPrepare(on);
+            if (on) prefs.setGrantRefused(false);
+            IVdService s = ensureHelper(PREPARE_WAIT_MS);
+            if (s == null) {
+                publish();
+                reply(done, Result.NOT_READY);
+                return;
+            }
+            Result r = applyAutoPrepare(s, on);
+            if (on && r == Result.REFUSED) prefs.setAutoPrepare(false);
+            publish();
+            reply(done, r);
+        });
+    }
+
+    /** 经助手 pm grant/revoke + deviceidle whitelist。授予被拒 → REFUSED（P14）。 */
+    private Result applyAutoPrepare(IVdService s, boolean on) {
+        boolean grantOk;
+        boolean idleOk;
+        try {
+            grantOk = s.setSecureSettingsGrant(on);
+            idleOk = s.setIdleWhitelist(on);
+        } catch (Exception e) {
+            AdbLog.w(TAG, "经助手改授权失败", e);
+            return Result.FAILED;
+        }
+        if (on && !grantOk) {
+            prefs.setGrantRefused(true);
+            return Result.REFUSED;
+        }
+        AdbLog.i(TAG, "重启后自动准备 → " + (on ? "开" : "关") + "：授权 " + grantOk + "，白名单 " + idleOk);
+        return grantOk && idleOk ? Result.OK : Result.PARTIAL;
+    }
+
+    // ---- #25：不让配对过期 ----
+
+    @Override
+    public void setNoExpiry(boolean on, Done done) {
+        work.post(() -> {
+            IVdService s = ensureHelper(PREPARE_WAIT_MS);
+            if (s == null) {
+                publish();
+                reply(done, Result.NOT_READY);
+                return;
+            }
+            Result r;
+            try {
+                r = on ? noExpiryOn(s) : noExpiryOff(s);
+            } catch (Exception e) {
+                AdbLog.w(TAG, "经助手改授权超时失败", e);
+                r = Result.FAILED;
+            }
+            readNoExpiry(s);
+            publish();
+            reply(done, r);
+        });
+    }
+
+    private Result noExpiryOn(IVdService s) throws Exception {
+        String actual = s.getConnectionTimeout();
+        if (RecoveryPolicy.isZero(actual)) {
+            // 已经是 0（不管是谁改的）：不动，按实际值显示（设计决策 8）
+            return Result.OK;
+        }
+        prefs.saveNoExpiryOriginal(actual);
+        if (!s.putConnectionTimeout("0")) return Result.FAILED;
+        prefs.setNoExpiryByUs(true);
+        return Result.OK;
+    }
+
+    private Result noExpiryOff(IVdService s) throws Exception {
+        String restore = RecoveryPolicy.restoreValue(prefs.noExpiryByUs(), prefs.noExpiryOriginal());
+        if (!s.putConnectionTimeout(restore)) return Result.FAILED;
+        prefs.setNoExpiryByUs(false);
+        return Result.OK;
+    }
+
+    @Override
+    public void refreshNoExpiry() {
+        work.post(() -> {
+            IVdService s = connector.service();
+            if (s != null) readNoExpiry(s);
+            publish();
+        });
+    }
+
+    private void readNoExpiry(IVdService s) {
+        try {
+            String actual = s.getConnectionTimeout();
+            boolean byUs = prefs.noExpiryByUs() && RecoveryPolicy.isZero(actual);
+            if (!RecoveryPolicy.isZero(actual)) prefs.setNoExpiryByUs(false);
+            prefs.setNoExpiry(RecoveryPolicy.noExpiry(actual, byUs), System.currentTimeMillis());
+        } catch (Exception e) {
+            AdbLog.w(TAG, "经助手读授权超时失败", e);
+        }
+    }
+
+    // ---- #29：静默续期 ----
+
+    @Override
+    public void setSilentRenew(boolean on) {
+        prefs.setSilentRenew(on);
+        publish();
+    }
+
+    /** 到点就连一下本机无线调试再断开（在 work 线程）。返回是否真的去连了。 */
+    boolean maybeRenew() {
+        NoExpiry ne = prefs.noExpiry();
+        boolean zero = ne == NoExpiry.ON_BY_MIRROR || ne == NoExpiry.ON_BY_SYSTEM;
+        // 协调者裁定：实际值是 0 就不会过期，不用续。App 自己读得到就以它为准（C-IP6），读不到用上次经助手读到的
+        String own = readTimeoutDirect();
+        if (own != null || ne == NoExpiry.OFF) zero = RecoveryPolicy.isZero(own);
+        RecoveryPolicy.Renew d = RecoveryPolicy.renew(prefs.silentRenew(), pairing(), zero, wireless(),
+                System.currentTimeMillis(), prefs.lastConnectAt(), prefs.lastRenewAt(),
+                prefs.lastRenew() == RenewOutcome.FAILED);
+        if (d != RecoveryPolicy.Renew.GO) {
+            AdbLog.i(TAG, "静默续期：" + d);
+            return false;
+        }
+        boolean ok;
+        try {
+            ok = connector.touchAdbd();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        prefs.setLastRenew(ok ? RenewOutcome.OK : RenewOutcome.FAILED, System.currentTimeMillis());
+        AdbLog.i(TAG, "静默续期：连了一次本机无线调试，" + (ok ? "成功" : "失败") + "（是否真能续期以 POC-5 为准）");
+        publish();
+        return true;
+    }
+
+    /** 定时任务里调（{@link VdRenewJob}）：在 until 之前不会被冻（尽力）。阻塞。 */
+    void renewInWindow(long untilElapsed) {
+        connector.openWindow(untilElapsed);
+        try {
+            runOnWork(this::maybeRenew, untilElapsed - SystemClock.elapsedRealtime());
+        } finally {
+            connector.closeWindow();
+        }
+    }
+
+    // ---- #28：开机 / 更新后恢复 ----
+
+    /** 广播里调，阻塞最多 {@link RecoveryPolicy#BOOT_BUDGET_MS}（不能在主线程）。 */
+    void recoverAfterBoot(BootTrigger trigger) {
+        long start = SystemClock.elapsedRealtime();
+        long until = start + RecoveryPolicy.BOOT_BUDGET_MS;
+        String skip = RecoveryPolicy.bootSkipReason(AndroidAdb.supported(), pairing(),
+                VdBuiltinBridge.singleAppSelected(app), prefs.autoPrepare());
+        if (skip != null) {
+            prefs.setBoot(trigger, BootOutcome.SKIPPED, System.currentTimeMillis(), skip, bootCount());
+            AdbLog.i(TAG, "开机 / 更新后恢复（" + trigger + "）：不做，" + skip);
+            publish();
+            return;
+        }
+        prefs.setUserStopped(false);
+        connector.openWindow(until);
+        try {
+            Boolean[] started = {false};
+            runOnWork(() -> started[0] = prepareNow(Trigger.USER_RETRY, true), 10_000);
+            IVdService s = Boolean.TRUE.equals(started[0]) ? awaitReady(until - SystemClock.elapsedRealtime()) : null;
+            BootOutcome o = s != null ? BootOutcome.READY : BootOutcome.FAILED;
+            prefs.setBoot(trigger, o, System.currentTimeMillis(),
+                    s != null ? "" : "没就绪：" + build().failCause + (connector.deferred() ? "（推迟到打开镜投）" : ""),
+                    bootCount());
+            AdbLog.i(TAG, "开机 / 更新后恢复（" + trigger + "）：" + o + "，用时 " + (SystemClock.elapsedRealtime() - start) + " ms");
+            if (s != null && until - SystemClock.elapsedRealtime() > AdbdGate.TOUCH_WINDOW_MS) {
+                runOnWork(this::maybeRenew, until - SystemClock.elapsedRealtime());
+            }
+        } finally {
+            connector.closeWindow();
+            publish();
+        }
+    }
+
+    /** 开机广播没送到、用户第一次打开镜投（§12.10.7）：记一笔 APP_OPENED，方便看 POC-4。 */
+    private void noteAppOpened() {
+        int boot = bootCount();
+        if (boot < 0 || prefs.bootCountRecorded() == boot) return;
+        prefs.setBoot(BootTrigger.APP_OPENED, BootOutcome.NONE, System.currentTimeMillis(), "开机广播没送到，打开镜投时准备",
+                boot);
+    }
+
+    private int bootCount() {
+        return Settings.Global.getInt(app.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
+    }
+
+    // ---- 解除配对 ----
+
+    @Override
+    public void unpair(Done done) {
+        work.post(() -> {
+            boolean partial = false;
+            IVdService s = ensureHelper(UNPAIR_PREPARE_MS);
+            if (s != null) {
+                try {
+                    if (prefs.noExpiryByUs()) partial |= noExpiryOff(s) != Result.OK;
+                    partial |= !s.setSecureSettingsGrant(false);
+                    partial |= !s.setIdleWhitelist(false);
+                } catch (Exception e) {
+                    AdbLog.w(TAG, "解除配对：经助手收回失败", e);
+                    partial = true;
+                }
+            } else {
+                partial = true;
+            }
+            connector.stop();
+            AndroidAdb.forget(app);
+            prefs.clearAfterUnpair();
+            EngBHooks.onUnpaired(app);
+            connector.round().clearFailed();
+            synchronized (this) {
+                envCause = FailCause.NONE;
+            }
+            AdbLog.i(TAG, "解除配对：" + (partial ? "部分项目没收回" : "全部收回"));
+            publish();
+            reply(done, partial ? Result.PARTIAL : Result.OK);
+        });
+    }
+
+    // ---- 配对会话（ENG-B）----
+
+    @Override
+    public void beginPairing() {
+        VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
+        if (s != null) s.begin();
+    }
+
+    @Override
+    public void endPairing() {
+        VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
+        if (s != null) s.end();
+    }
+
+    @Override
+    public void submitPairingCode(String code, Integer port) {
+        VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
+        if (s != null) s.submit(code, port);
+    }
+
+    @Override
+    public void touchPairing() {
+        VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
+        if (s != null) s.touch();
+    }
+
+    // ---- 投屏（VdHelperBinding 用）----
+
+    /** 见 {@link VdBuiltin#castViaHelper()}。 */
+    static volatile boolean lastCastViaHelper;
+
+    /** 单独投会话开始用镜投助手。 */
+    void acquireCast() {
+        lastCastViaHelper = true;
+        synchronized (this) {
+            castLeases++;
+        }
+        connector.setInCast(true);
+        prefs.setCastViaHelper(true);
+        publish();
+    }
+
+    void releaseCast() {
+        boolean none;
+        synchronized (this) {
+            castLeases = Math.max(0, castLeases - 1);
+            none = castLeases == 0;
+        }
+        if (none) connector.setInCast(false);
+        publish();
+    }
+
+    /** Shizuku 路径开始单独投：结束时用 V24，不用 V59。 */
+    void castViaShizuku() {
+        lastCastViaHelper = false;
+        prefs.setCastViaHelper(false);
+        publish();
+    }
+
+    VdHelperConnector connector() {
+        return connector;
+    }
+
+    // ---- 环境 ----
+
+    private boolean foreground() {
+        android.app.ActivityManager.RunningAppProcessInfo info = new android.app.ActivityManager.RunningAppProcessInfo();
+        android.app.ActivityManager.getMyMemoryState(info);
+        return info.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE;
+    }
+
+    /** 无线调试：TRUE 开、FALSE 关、null 读不到。 */
+    private Boolean wireless() {
+        String v = Settings.Global.getString(app.getContentResolver(), WIRELESS_KEY);
+        if (v == null) return null;
+        return v.trim().equals("1");
+    }
+
+    private String readTimeoutDirect() {
+        try {
+            return Settings.Global.getString(app.getContentResolver(), ShellOps.TIMEOUT_KEY);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private boolean onWifi() {
+        ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
+        if (cm == null) return true;
+        for (Network n : cm.getAllNetworks()) {
+            NetworkCapabilities c = cm.getNetworkCapabilities(n);
+            if (c != null && c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return true;
+        }
+        return false;
+    }
+
+    private void reply(Done done, Result r) {
+        if (done != null) main.post(() -> done.onDone(r));
+    }
+
+    /** 在 work 线程上跑并等它跑完（最多 timeoutMs）。调用方不能就在 work 线程上。 */
+    private void runOnWork(Runnable r, long timeoutMs) {
+        if (Looper.myLooper() == work.getLooper()) {
+            r.run();
+            return;
+        }
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        work.post(() -> {
+            try {
+                r.run();
+            } finally {
+                done.countDown();
+            }
+        });
+        try {
+            done.await(Math.max(0, timeoutMs), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    // ---- 持久化 ----
+
+    /** 引擎的开关和记录。重要的（用户停了、配对失效、授权超时原值）用 commit 同步写。 */
+    static final class Prefs {
+        private static final String NAME = "vd_builtin";
+        private static final String DEFAULT = "\u0000default";
+        private final SharedPreferences p;
+
+        Prefs(Context c) {
+            p = c.getSharedPreferences(NAME, Context.MODE_PRIVATE);
+        }
+
+        boolean autoPrepare() { return p.getBoolean("auto_prepare", true); }
+        void setAutoPrepare(boolean v) { commit(p.edit().putBoolean("auto_prepare", v)); }
+        boolean grantRefused() { return p.getBoolean("grant_refused", false); }
+        void setGrantRefused(boolean v) { commit(p.edit().putBoolean("grant_refused", v)); }
+        boolean silentRenew() { return p.getBoolean("silent_renew", true); }
+        void setSilentRenew(boolean v) { p.edit().putBoolean("silent_renew", v).apply(); }
+        boolean userStopped() { return p.getBoolean("user_stopped", false); }
+        void setUserStopped(boolean v) { if (userStopped() != v) commit(p.edit().putBoolean("user_stopped", v)); }
+        boolean revoked() { return p.getBoolean("revoked", false); }
+        void setRevoked() { if (!revoked()) commit(p.edit().putBoolean("revoked", true)); }
+        boolean keyBad() { return p.getBoolean("key_bad", false); }
+        void setKeyBad() { if (!keyBad()) commit(p.edit().putBoolean("key_bad", true)); }
+        void clearPairingProblems() { commit(p.edit().remove("revoked").remove("key_bad")); }
+        boolean castViaHelper() { return p.getBoolean("cast_via_helper", false); }
+        void setCastViaHelper(boolean v) { p.edit().putBoolean("cast_via_helper", v).apply(); }
+
+        long lastConnectAt() { return p.getLong("last_connect_at", 0); }
+        void setLastConnectAt(long v) { p.edit().putLong("last_connect_at", v).apply(); }
+        RenewOutcome lastRenew() { return enumOf(RenewOutcome.class, p.getString("renew", null), RenewOutcome.NONE); }
+        long lastRenewAt() { return p.getLong("renew_at", 0); }
+        void setLastRenew(RenewOutcome o, long at) { p.edit().putString("renew", o.name()).putLong("renew_at", at).apply(); }
+
+        NoExpiry noExpiry() { return enumOf(NoExpiry.class, p.getString("no_expiry", null), NoExpiry.UNKNOWN); }
+        long noExpiryReadAt() { return p.getLong("no_expiry_at", 0); }
+        void setNoExpiry(NoExpiry v, long at) { p.edit().putString("no_expiry", v.name()).putLong("no_expiry_at", at).apply(); }
+        boolean noExpiryByUs() { return p.getBoolean("no_expiry_by_us", false); }
+        void setNoExpiryByUs(boolean v) { commit(p.edit().putBoolean("no_expiry_by_us", v)); }
+
+        /** 原值：null = 键不存在（系统默认）。 */
+        String noExpiryOriginal() {
+            String v = p.getString("no_expiry_original", DEFAULT);
+            return DEFAULT.equals(v) ? null : v;
+        }
+
+        void saveNoExpiryOriginal(String v) { commit(p.edit().putString("no_expiry_original", v == null ? DEFAULT : v)); }
+
+        BootTrigger bootTrigger() { return enumOf(BootTrigger.class, p.getString("boot_trigger", null), BootTrigger.NONE); }
+        BootOutcome bootOutcome() { return enumOf(BootOutcome.class, p.getString("boot_outcome", null), BootOutcome.NONE); }
+        long bootAt() { return p.getLong("boot_at", 0); }
+        String bootSkip() { return p.getString("boot_skip", ""); }
+        int bootCountRecorded() { return p.getInt("boot_count", -2); }
+
+        void setBoot(BootTrigger t, BootOutcome o, long at, String skip, int bootCount) {
+            p.edit().putString("boot_trigger", t.name()).putString("boot_outcome", o.name()).putLong("boot_at", at)
+                    .putString("boot_skip", skip == null ? "" : skip).putInt("boot_count", bootCount).apply();
+        }
+
+        /** 解除配对后：开关回默认，配对相关的记录全清（「重启后自动准备」仍是默认开）。 */
+        void clearAfterUnpair() {
+            commit(p.edit().remove("revoked").remove("key_bad").remove("grant_refused").remove("no_expiry_by_us")
+                    .remove("no_expiry_original").remove("no_expiry").remove("no_expiry_at").remove("user_stopped")
+                    .remove("renew").remove("renew_at").remove("last_connect_at").remove("cast_via_helper")
+                    .remove("auto_prepare"));
+        }
+
+        @SuppressLint("ApplySharedPref")
+        private static void commit(SharedPreferences.Editor e) {
+            e.commit();
+        }
+
+        private static <E extends Enum<E>> E enumOf(Class<E> c, String name, E dflt) {
+            if (name == null) return dflt;
+            try {
+                return Enum.valueOf(c, name);
+            } catch (IllegalArgumentException e) {
+                return dflt;
+            }
+        }
+    }
+}

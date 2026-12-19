@@ -61,6 +61,30 @@ interface IVdService {
     /** 暂停活跃 App 并把旧任务移回主屏后台，供客户端在启动新 App 前切换采音 UID。 */
     void parkApp(String packageName) = 17;
 
+    /**
+     * 镜投助手（内置、常驻）：这次单独投收尾（按 StopPlan 先暂停再释放虚拟屏、撤音频策略），清掉回调，进程留着。
+     * Shizuku 路径不用（那边解绑即退出）。
+     */
+    void endSession() = 18;
+
+    /** IMPL-SPEC §12.10.13 #25：给（true）/ 收回（false）镜投自己的 WRITE_SECURE_SETTINGS。返回是否成功。 */
+    boolean setSecureSettingsGrant(boolean grant) = 19;
+
+    /** #25：把镜投加进（true）/ 移出（false）电池优化白名单（cmd deviceidle whitelist +/-）。返回是否成功。 */
+    boolean setIdleWhitelist(boolean add) = 20;
+
+    /** #25：读 adb_allowed_connection_time；键不存在返回 null；读不准时抛 IllegalStateException。 */
+    String getConnectionTimeout() = 21;
+
+    /** #25：写 adb_allowed_connection_time（null = 删键，恢复系统默认），并读回核对。返回是否成功。 */
+    boolean putConnectionTimeout(String value) = 22;
+
+    /** 服务进程的 pid（交接时和调用方 pid 核对，检视 m7）。 */
+    int pid() = 23;
+
+    /** #24：打开（true）/ 关掉（false）无线调试（settings put global adb_wifi_enabled 1/0），读回核对。返回是否成功。 */
+    boolean setWirelessDebugging(boolean on) = 24;
+
     /** Shizuku 约定的销毁事务（16777115 = FIRST_CALL_TRANSACTION + 16777114）：收尾后退出进程。 */
     void destroy() = 16777114;
 }

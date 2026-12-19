@@ -67,23 +67,19 @@ public final class VdHelperHandoff {
     }
 
     /**
-     * 启动命令的变体。EXP-R1 实测：Mika 形态（setsid + {@code read _} 把流留到交接之后）20/20 存活，
-     * nohup、多等几秒都没有额外好处；推荐「交接到手、流开着再活 3 秒，才关流」。改 {@link #DEFAULT_VARIANT} 一处即可。
+     * 启动命令的变体。正式版只用 Mika 形态（检视 m11）；交接后流开着盯 2.5 秒、关连接、再盯 1 秒（M5 决定，
+     * 时序在 HelperRound）。{@link #MIKA_CLOSE_ON_HANDOFF} 只给 debug 构建做对照，release 里连接器忽略切换。
      */
     public enum Variant {
-        /** Mika 形态（EXP-R1 推荐）：交接到手后流先开着核对 3 秒，助手没死才关流。 */
-        MIKA(false, true),
-        /** 对照：Mika 命令，但交接一到手就关流（POC 第一版的做法）。 */
-        MIKA_CLOSE_ON_HANDOFF(false, false),
-        /** 对照：setsid 前再加 nohup，其余同 {@link #MIKA}。 */
-        NOHUP(true, true);
+        /** Mika 形态（EXP-R1 推荐）：交接到手后流先开着盯住，助手没死才关流。 */
+        MIKA(true),
+        /** 对照（只在 debug 构建可切）：Mika 命令，但交接一到手就关流（POC 第一版的做法）。 */
+        MIKA_CLOSE_ON_HANDOFF(false);
 
-        public final boolean nohup;
-        /** 交接到手后，是否在关 adb 连接之前先核对助手活过 {@link VdHelperConnector#SETTLE_MS}。 */
+        /** 交接到手后，是否在关 adb 连接之前先盯住助手。 */
         public final boolean verifyBeforeClose;
 
-        Variant(boolean nohup, boolean verifyBeforeClose) {
-            this.nohup = nohup;
+        Variant(boolean verifyBeforeClose) {
             this.verifyBeforeClose = verifyBeforeClose;
         }
     }
@@ -107,7 +103,6 @@ public final class VdHelperHandoff {
      */
     public static String command(Variant variant, String apkPath, String packageName, int appUid, String certPin) {
         return "read n; (echo \"$n\" | CLASSPATH=" + quote(apkPath) + " "
-                + (variant.nohup ? "nohup " : "")
                 + "setsid app_process /system/bin "
                 + "--nice-name=" + quote(processName(packageName)) + " " + HELPER_CLASS + " "
                 + quote(packageName) + " " + appUid + " " + quote(certPin)
@@ -218,14 +213,13 @@ public final class VdHelperHandoff {
     }
 
     /**
-     * 调一次对方 Binder 之后的检查：版本要等于 {@code expectedVersion}、uid 要是 shell。
-     * IVdService 没有 pid 接口，Mika 用 identity() 核对 pid 的 BinderElsewhere 这里只核对 uid；
-     * 调用失败（拿不到值）传 null。
+     * 调一次对方 Binder 之后的检查：版本要等于 {@code expectedVersion}、uid 要是 shell、pid 要等于调用方的 pid
+     * （检视 m7：照 Mika 的 identity() 核对 Binder 所在进程就是来交接的这个进程）。调用失败（拿不到值）传 null。
      */
-    public static Reject checkService(Integer version, Integer uid, int expectedVersion) {
-        if (version == null || uid == null) return Reject.BINDER_ELSEWHERE;
+    public static Reject checkService(Integer version, Integer uid, Integer pid, int callingPid, int expectedVersion) {
+        if (version == null || uid == null || pid == null) return Reject.BINDER_ELSEWHERE;
         if (version != expectedVersion) return Reject.WRONG_VERSION;
-        if (uid != SHELL_UID) return Reject.BINDER_ELSEWHERE;
+        if (uid != SHELL_UID || pid != callingPid) return Reject.BINDER_ELSEWHERE;
         return null;
     }
 }

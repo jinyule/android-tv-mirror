@@ -1,12 +1,8 @@
 package com.local.mirror.sender.vd.builtin;
 
 import android.content.Context;
-import android.os.Handler;
-import android.os.Looper;
 
 import java.util.concurrent.Callable;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 内置配对 + 镜投助手的入口：界面用 {@link #get} 拿 {@link VdBuiltinActions}；ENG-B 的配对会话用
@@ -87,7 +83,7 @@ public final class VdBuiltin {
         if (a != null) return a;
         synchronized (VdBuiltin.class) {
             if (instance == null) {
-                instance = new Placeholder();
+                instance = VdBuiltinEngine.get(context);
                 installPairing(context);
             }
             return instance;
@@ -117,21 +113,15 @@ public final class VdBuiltin {
     }
 
     /**
-     * 进程内唯一的 adbd 握手锁（检视 M6）：启动助手、静默续期、配对（配对端口也是 adbd 的 TLS）同一时间只做一次握手。
-     * 公平锁，按到达顺序排队。
-     */
-    static final ReentrantLock HANDSHAKE = new ReentrantLock(true);
-
-    /**
      * ENG-B：配对的 TLS 握手经这里串行（检视 M6），和启动助手、静默续期不同时握手。body 在调用方线程上跑；
      * 等锁期间线程被中断时抛 InterruptedException。
      */
     public static <T> T withAdbdHandshake(Callable<T> body) throws Exception {
-        HANDSHAKE.lockInterruptibly();
+        VdBuiltinLocks.HANDSHAKE.lockInterruptibly();
         try {
             return body.call();
         } finally {
-            HANDSHAKE.unlock();
+            VdBuiltinLocks.HANDSHAKE.unlock();
         }
     }
 
@@ -161,62 +151,12 @@ public final class VdBuiltin {
         reportPairing(context, VdBuiltinSnapshot.PairSession.PAIRED, VdBuiltinSnapshot.PairError.NONE);
     }
 
-    /** 第一个提交里的空实现：快照固定为初始值，动作一律 NOT_READY。正式引擎落地后替换。 */
-    static final class Placeholder implements VdBuiltinActions, Reports {
-        private final Handler main = new Handler(Looper.getMainLooper());
-        private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
-        private volatile VdBuiltinSnapshot snapshot = VdBuiltinSnapshot.initial();
-
-        @Override
-        public synchronized void update(java.util.function.Consumer<VdBuiltinSnapshot.Builder> change) {
-            VdBuiltinSnapshot.Builder b = snapshot.toBuilder();
-            change.accept(b);
-            snapshot = b.build();
-            VdBuiltinSnapshot s = snapshot;
-            main.post(() -> {
-                for (Listener l : listeners) l.onSnapshot(s);
-            });
-        }
-
-        @Override public VdBuiltinSnapshot snapshot() { return snapshot; }
-
-        @Override public void addListener(Listener l) {
-            listeners.add(l);
-            VdBuiltinSnapshot s = snapshot;
-            main.post(() -> l.onSnapshot(s));
-        }
-
-        @Override public void removeListener(Listener l) { listeners.remove(l); }
-        @Override public void prepare(Trigger why) {}
-        @Override public void stopHelper(Done done) { reply(done, Result.OK); }
-        @Override public void setAutoPrepare(boolean on, Done done) { reply(done, Result.NOT_READY); }
-        @Override public void setNoExpiry(boolean on, Done done) { reply(done, Result.NOT_READY); }
-        @Override public void refreshNoExpiry() {}
-        @Override public void setSilentRenew(boolean on) {}
-        @Override public void unpair(Done done) { reply(done, Result.PARTIAL); }
-
-        @Override public void beginPairing() {
-            PairingSessions s = sessions;
-            if (s != null) s.begin();
-        }
-
-        @Override public void endPairing() {
-            PairingSessions s = sessions;
-            if (s != null) s.end();
-        }
-
-        @Override public void submitPairingCode(String code, Integer port) {
-            PairingSessions s = sessions;
-            if (s != null) s.submit(code, port);
-        }
-
-        @Override public void touchPairing() {
-            PairingSessions s = sessions;
-            if (s != null) s.touch();
-        }
-
-        private void reply(Done done, Result r) {
-            if (done != null) main.post(() -> done.onDone(r));
-        }
+    /**
+     * 当前（或刚结束的）单独投会话是不是经镜投助手（不用 Context，给 MirrorSession.onVdLost 用）：
+     * {@code EndReason.vdLost(target, now, VdBuiltin.castViaHelper())} → 真时结果卡 V59，否则 V24（WP-P1-UI-B 接口）。
+     * 进程刚起、还没开始过单独投时为 false。
+     */
+    public static boolean castViaHelper() {
+        return VdBuiltinEngine.lastCastViaHelper;
     }
 }

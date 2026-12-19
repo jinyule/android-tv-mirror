@@ -320,7 +320,9 @@ public final class AdbConnection implements Closeable {
         AdbMessage first = AdbMessage.read(new DataInputStream(plain.getInputStream()));
         if (first == null) throw new AdbConnectionException(AdbConnectionException.Reason.PROTOCOL, "device closed the connection");
         if (first.command == AdbMessage.CNXN) {
-            return finish(plain, new DataInputStream(plain.getInputStream()), out, first, timeoutMs);
+            // 检视 m1：无线调试的 adbd 一定先要 STLS。回明文 CNXN 的不是它（可能是本机别的 App 在 NSD 上冒充），
+            // 不接受，免得把启动口令交出去、或者读到伪造的命令输出
+            throw new AdbConnectionException(AdbConnectionException.Reason.PROTOCOL, "device skipped TLS (not wireless debugging adbd)");
         }
         if (first.command == AdbMessage.AUTH) {
             // 老式 RSA 认证是 adb tcpip 端口；POC 只连无线调试端口，不支持（Mika 的 legacyAuth 已删去）
@@ -337,6 +339,19 @@ public final class AdbConnection implements Closeable {
         } catch (IOException e) {
             throw new AdbConnectionException(AdbConnectionException.Reason.TLS_FAILED, "TLS handshake failed", e);
         }
+        try {
+            return afterTls(ssl, timeoutMs);
+        } catch (IOException | RuntimeException e) {
+            // 检视 m12：握手成功以后的失败路径要关 SSLSocket，不然 native SSL 要等 GC 才释放
+            try {
+                ssl.close();
+            } catch (IOException ignored) {
+            }
+            throw e;
+        }
+    }
+
+    private static AdbConnection afterTls(SSLSocket ssl, int timeoutMs) throws IOException {
         DataInputStream in = new DataInputStream(ssl.getInputStream());
         // TLS 1.3 里设备拒绝客户端证书发生在握手之后，表现为读第一个包时出错或断开。
         // 客户端分不清是 adbd 不认这把钥匙，还是另一个服务接住了这次握手，由调用方再试（见 AdbConnectPort）

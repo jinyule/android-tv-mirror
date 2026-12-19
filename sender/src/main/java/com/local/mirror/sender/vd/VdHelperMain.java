@@ -68,9 +68,8 @@ import java.util.List;
  * <p>特权逻辑全在 {@link VdShellService}；这里只负责把它的 Binder 经 {@link VdHelperProvider} 交给镜投，
  * 并且在镜投进程结束后不退出：等镜投的 uid 再出现时用 resume 口令重新交接。
  *
- * <p>注意（POC 现状，P1 再改成助手常驻）：VdShellService 在登记过回调（setCallback）的客户端死掉时会自己
- * destroy 并 System.exit，所以只有镜投还没调过 setCallback（或已清掉回调）时，助手才会在镜投死后留下来重新交接。
- * 这是现有行为，这里不改。
+ * <p>常驻（设计决策 9）：VdShellService 以常驻模式构造，镜投主进程死了只按 StopPlan 收尾（暂停、释放虚拟屏、撤音频
+ * 策略）、清掉回调，进程留着；镜投再起来时用 resume 口令重新交接（镜投那边核对口令、uid、pid、APK，这边先核对签名）。
  */
 public final class VdHelperMain {
     static final String TAG = "镜投.助手";
@@ -128,7 +127,7 @@ public final class VdHelperMain {
             return;
         }
         Log.i(TAG, "镜投包 Context 就绪：" + a.packageName + " uid " + ctxUid);
-        VdShellService service = new VdShellService(appContext);
+        VdShellService service = new VdShellService(appContext, true);
         Helper helper = new Helper(service, new ShellEnv.ShellContext(system), a.packageName, a.appUid, a.certPin);
         helper.start(launchNonce);
         Log.i(TAG, "进入主循环");
@@ -387,7 +386,7 @@ public final class VdHelperMain {
                 quit(0, packageName + " 已卸载");
                 return;
             }
-            Log.i(TAG, "镜投进程死了，助手留着等它回来（注意：登记过回调时 VdShellService 会自己退出）");
+            Log.i(TAG, "镜投进程死了，助手收尾后留着等它回来");
         }
 
         /**
