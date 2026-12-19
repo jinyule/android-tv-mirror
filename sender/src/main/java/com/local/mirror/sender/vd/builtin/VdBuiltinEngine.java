@@ -392,11 +392,8 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         if (s == null) return;
         // 集成检视 A9：先按实际状态补做上次没做完的（拨关没撤完、写 0 / 恢复原值中途失败或被杀）
         // 复检 M4：补做的是「撤销」（拨关没撤完，或解除配对时没收回）时，之后仍按当前开关决定要不要授予
-        Boolean target = prefs.autoPending();
-        comp.resume(helper(s));
-        if (!Boolean.TRUE.equals(target) && prefs.autoPrepare() && !prefs.grantRefused() && grant() != Grant.GRANTED) {
-            comp.setAuto(helper(s), true);
-        }
+        // 复检 M4（夜间）：撤销补做后仍没撤完（比如权限撤了、白名单没移掉）就不授予，免得覆盖还没做完的撤销待办
+        comp.afterReady(helper(s), () -> prefs.autoPrepare() && !prefs.grantRefused() && grant() != Grant.GRANTED);
         readNoExpiry(s);
         publish();
     }
@@ -1113,7 +1110,12 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         private final SharedPreferences p;
 
         Prefs(Context c) {
-            p = c.getSharedPreferences(NAME, Context.MODE_PRIVATE);
+            this(c.getSharedPreferences(NAME, Context.MODE_PRIVATE));
+        }
+
+        /** 单测用：换上会写失败的 SharedPreferences。 */
+        Prefs(SharedPreferences p) {
+            this.p = p;
         }
 
         boolean autoPrepare() { return p.getBoolean("auto_prepare", true); }
@@ -1204,8 +1206,10 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
         @Override
         public boolean setAutoPending(Boolean target) {
-            if (target == null) return !p.contains("auto_pending") || commit(p.edit().remove("auto_pending"));
-            return target.equals(autoPending()) || commit(p.edit().putBoolean("auto_pending", target));
+            // 复检 M4（夜间）：不按内存里的值跳过。上一次 commit 失败时内存已经是新值、盘上不是，跳过就会把没落盘当成已落盘；
+            // 同值 commit 在盘上落后于内存时会重写（SharedPreferencesImpl 按内存代次比较），落盘了才返回 true
+            if (target == null) return commit(p.edit().remove("auto_pending"));
+            return commit(p.edit().putBoolean("auto_pending", target));
         }
 
         @Override
@@ -1215,8 +1219,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
         @Override
         public boolean setNoExpiryPending(String step) {
-            if (step == null) return !p.contains("no_expiry_pending") || commit(p.edit().remove("no_expiry_pending"));
-            return step.equals(noExpiryPending()) || commit(p.edit().putString("no_expiry_pending", step));
+            // 同 setAutoPending：不按内存里的值跳过（复检 M4，夜间）
+            if (step == null) return commit(p.edit().remove("no_expiry_pending"));
+            return commit(p.edit().putString("no_expiry_pending", step));
         }
 
         @SuppressLint("ApplySharedPref")

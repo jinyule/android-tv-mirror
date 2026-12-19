@@ -23,6 +23,8 @@ public class VdCompensationTest {
         boolean refused;
         /** 模拟落盘失败（commit 返回 false）：写不进去。 */
         boolean failWrites;
+        /** 只让拒绝记录写不进去。 */
+        boolean failRefuse;
         /** 一次落盘写了几项（看拒绝是不是一次写完）。 */
         final java.util.List<String> commits = new java.util.ArrayList<>();
 
@@ -32,7 +34,7 @@ public class VdCompensationTest {
 
         @Override
         public boolean refuseAuto() {
-            if (failWrites) return false;
+            if (failWrites || failRefuse) return false;
             refused = true;
             target = false;
             auto = null;
@@ -373,5 +375,53 @@ public class VdCompensationTest {
         assertFalse(sys.idle);
         assertEquals(Result.FAILED, new VdCompensation(store).noExpiryOn(sys));
         assertEquals("604800000", sys.timeout);
+    }
+
+    // ---- 夜间复检 M4 ----
+
+    /** 解除时只撤回一项（权限撤了、白名单没移掉）：就绪补撤仍没撤完，开关又是开的，也不能授予、覆盖撤销待办。 */
+    @Test
+    public void unfinishedRevokeIsNotOverriddenByTheGrantWhenReady() {
+        sys.grant = true;
+        sys.idle = true;
+        sys.idleFails = true;
+        new VdCompensation(store).beginUnpair();
+        assertEquals(Result.PARTIAL, new VdCompensation(store).setAuto(sys, false));
+        assertFalse(sys.grant);
+        // 下次就绪：补撤仍只撤得掉权限，白名单还是失败；开关开着、实际没授予
+        assertNull(new VdCompensation(store).afterReady(sys, () -> !sys.grant));
+        assertFalse("撤销没做完时不授予", sys.grant);
+        assertEquals(Boolean.FALSE, store.auto);
+        // 白名单能撤了：撤完之后才按开关授予
+        sys.idleFails = false;
+        assertEquals(Result.OK, new VdCompensation(store).afterReady(sys, () -> !sys.grant));
+        assertTrue(sys.grant);
+        assertTrue(sys.idle);
+        assertNull(store.auto);
+    }
+
+    /** 补做的本来就是授予：不再授予第二次。 */
+    @Test
+    public void resumedGrantIsNotRepeated() {
+        new VdCompensation(store).beginAuto(true);
+        int[] calls = new int[1];
+        assertNull(new VdCompensation(store).afterReady(sys, () -> {
+            calls[0]++;
+            return true;
+        }));
+        assertTrue(sys.grant);
+        assertEquals(0, calls[0]);
+    }
+
+    /** 拒绝记录没落盘：不按「已拒绝」报，待办留着下次再试。 */
+    @Test
+    public void unrecordedRefusalIsReportedAsFailed() {
+        sys.grantFails = true;
+        sys.grantCode = VdCompensation.GRANT_REFUSED;
+        new VdCompensation(store).beginAuto(true);
+        store.failRefuse = true;
+        assertEquals(Result.FAILED, new VdCompensation(store).setAuto(sys, true));
+        assertFalse(store.refused);
+        assertEquals(Boolean.TRUE, store.auto);
     }
 }

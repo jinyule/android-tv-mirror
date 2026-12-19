@@ -98,9 +98,9 @@ final class VdCompensation {
             grant = h.grantSecureSettings(on);
             if (on && grant != GRANT_OK) {
                 if (grant == GRANT_REFUSED) {
-                    // 复检 M4：拒绝、开关关掉和清待办一次落盘（调用方不再分两次写）
-                    store.refuseAuto();
-                    return Result.REFUSED;
+                    // 复检 M4：拒绝、开关关掉和清待办一次落盘（调用方不再分两次写）；没落盘就按失败报（夜间复检 M4），
+                    // 待办留着，下次就绪再试一次、再记一次
+                    return store.refuseAuto() ? Result.REFUSED : Result.FAILED;
                 }
                 return Result.FAILED;
             }
@@ -160,6 +160,19 @@ final class VdCompensation {
         if (target != null) auto = setAuto(h, target);
         resumeNoExpiry(h);
         return auto;
+    }
+
+    /**
+     * 助手就绪时（复检 M4，夜间）：先按实际状态补做待办；补做的是撤销、而且撤完了（没有待办了），再由 wantGrant（就绪这一刻的
+     * 开关、拒绝记录和实际授予状态）决定要不要授予。撤销还没做完时不授予，不覆盖撤销待办；补做的本来就是授予时不再授予一次。
+     * 返回授予那一次的结果（没授予为 null）。
+     */
+    Result afterReady(Helper h, java.util.function.BooleanSupplier wantGrant) {
+        Boolean target = store.autoPending();
+        resume(h);
+        if (Boolean.TRUE.equals(target)) return null;
+        if (store.autoPending() != null) return null;
+        return wantGrant.getAsBoolean() ? setAuto(h, true) : null;
     }
 
     /** 按实际状态补做「不让配对过期」的待办；返回待办是否已经清掉（解除配对用来判断收回成没成）。 */
