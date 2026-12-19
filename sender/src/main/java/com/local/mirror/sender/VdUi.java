@@ -301,7 +301,13 @@ final class VdUi {
     }
 
     static String optionState(int sdk, ShizukuStatus status, boolean wasReady, App app) {
+        return optionState(sdk, status, Phase.STABLE, wasReady, app);
+    }
+
+    /** 复检 M3：收到 binder 还在确认（{@link Phase#CONFIRMING}）时说「正在确认」，不说「已设置好」。 */
+    static String optionState(int sdk, ShizukuStatus status, Phase phase, boolean wasReady, App app) {
         if (!supported(sdk)) return Copy.f(Copy.VD_STATE_OLD, androidVersion(sdk));
+        if (phase == Phase.CONFIRMING && status != ShizukuStatus.SERVER_TOO_OLD) return Copy.VD_STATE_CONFIRMING;
         switch (status) {
             case READY: return app == null ? Copy.VD_STATE_READY_SHORT : Copy.f(Copy.VD_STATE_READY, app.label);
             case NOT_RUNNING: return wasReady ? Copy.VD_STATE_REACT : Copy.VD_STATE_SETUP;

@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
+import android.os.Bundle;
 import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
@@ -21,7 +22,7 @@ import com.local.mirror.sender.vd.ShizukuClient;
 import com.local.mirror.sender.vd.ShizukuStartWatch;
 import com.local.mirror.sender.vd.ShizukuTestHooks;
 
-import java.time.Duration;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.After;
 import org.junit.Before;
@@ -138,6 +139,13 @@ public class VdGuideFlowTest {
         return find(controller.get().getWindow().getDecorView(), text);
     }
 
+    /** 「投什么」面板是单独的弹出层，在它的内容里找。 */
+    private boolean panelShows(String text) {
+        View body = (View) field(controller.get(), "vdOptionBody");
+        assertNotNull(body);
+        return find(body, text);
+    }
+
     private static boolean find(View v, String text) {
         if (v.getVisibility() != View.VISIBLE) return false;
         if (v instanceof TextView && ((TextView) v).getText().toString().contains(text)) return true;
@@ -173,7 +181,7 @@ public class VdGuideFlowTest {
         assertTrue(shows(Copy.VD_START_STOPPED_BTN));
         // 下一次更新不能把失败说明收起来、退回第 3 步
         now[0] += ShizukuStartWatch.START_TIMEOUT_MS;
-        ShadowLooper.idleMainLooper(ShizukuStartWatch.START_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        ShadowLooper.idleMainLooper(ShizukuStartWatch.START_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         assertEquals("SETUP", page());
         assertTrue(shows(Copy.VD_START_STOPPED));
     }
@@ -217,10 +225,10 @@ public class VdGuideFlowTest {
         assertTrue(shows(Copy.VD_START_CONFIRMING));
         // 主线程到点醒来时，时钟还差 1 ms
         now[0] += ShizukuStartWatch.CONFIRM_MS - 1;
-        ShadowLooper.idleMainLooper(ShizukuStartWatch.CONFIRM_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        ShadowLooper.idleMainLooper(ShizukuStartWatch.CONFIRM_MS, TimeUnit.MILLISECONDS);
         assertEquals("REACTIVATE", page());
         now[0] += 2;
-        ShadowLooper.idleMainLooper(5, java.util.concurrent.TimeUnit.MILLISECONDS);
+        ShadowLooper.idleMainLooper(5, TimeUnit.MILLISECONDS);
         assertEquals("NONE", page());
         assertTrue(shows(Copy.VD_SNACK_REACTIVATED));
     }
@@ -236,7 +244,7 @@ public class VdGuideFlowTest {
         assertEquals("REACTIVATE", page());
         assertNotNull(field(pages(), "next"));
         now[0] += ShizukuStartWatch.CONFIRM_MS;
-        ShadowLooper.idleMainLooper(ShizukuStartWatch.CONFIRM_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        ShadowLooper.idleMainLooper(ShizukuStartWatch.CONFIRM_MS, TimeUnit.MILLISECONDS);
         // 没选 App → 继续到选 App，目标还在
         assertEquals("APPS", page());
         assertNotNull(field(pages(), "next"));
@@ -256,6 +264,177 @@ public class VdGuideFlowTest {
         assertEquals("REACTIVATE", page());
         assertTrue(shows(Copy.VD_START_STOPPED_BTN));
         assertNotNull(field(pages(), "next"));
+    }
+
+    /** 复检 R1：服务 1 秒时退出、死亡通知没送到，2.5 秒到点时不能报成功；留在启动那一步给重试。 */
+    @Test public void deadServerWithoutDeathCallbackIsNotSuccess() {
+        VdUi.markReady(RuntimeEnvironment.getApplication());
+        launch();
+        call(pages(), "reactivate");
+        FakeShizukuBinder b = new FakeShizukuBinder();
+        ShizukuTestHooks.deliver(client, b);
+        ShizukuTestHooks.bind(client, true);
+        ShadowLooper.idleMainLooper();
+        now[0] += 1_000;
+        b.killSilently();
+        now[0] += ShizukuStartWatch.CONFIRM_MS;
+        ShadowLooper.idleMainLooper(ShizukuStartWatch.CONFIRM_MS, TimeUnit.MILLISECONDS);
+        assertEquals("REACTIVATE", page());
+        assertFalse(shows(Copy.VD_SNACK_REACTIVATED));
+        assertTrue(shows(Copy.VD_START_STOPPED_BTN));
+    }
+
+    /** 复检 R1：带续投目标时同样不能继续去选 App / 开始投屏。 */
+    @Test public void deadServerWithoutDeathCallbackDoesNotContinueCast() {
+        VdUi.markReady(RuntimeEnvironment.getApplication());
+        launch();
+        FakeShizukuBinder b = new FakeShizukuBinder();
+        ShizukuTestHooks.deliver(client, b);
+        ShizukuTestHooks.bind(client, true);
+        startCast();
+        assertEquals("REACTIVATE", page());
+        now[0] += 1_000;
+        b.killSilently();
+        now[0] += ShizukuStartWatch.CONFIRM_MS;
+        ShadowLooper.idleMainLooper(ShizukuStartWatch.CONFIRM_MS, TimeUnit.MILLISECONDS);
+        assertEquals("REACTIVATE", page());
+        assertNotNull(field(pages(), "next"));
+        assertTrue(shows(Copy.VD_START_STOPPED_BTN));
+    }
+
+    /**
+     * 复检 R1：已经确认过、在等授权时服务悄悄退出（死亡通知没到），之后授权结果到了：
+     * 引导页收尾前探活，不能报「已重新激活」。
+     */
+    @Test public void guideProbesBeforeCommittingSuccess() {
+        VdUi.markReady(RuntimeEnvironment.getApplication());
+        launch();
+        call(pages(), "reactivate");
+        FakeShizukuBinder b = new FakeShizukuBinder();
+        b.granted = false;
+        ShizukuTestHooks.deliver(client, b);
+        ShizukuTestHooks.bind(client, false);
+        now[0] += ShizukuStartWatch.CONFIRM_MS;
+        ShadowLooper.idleMainLooper(ShizukuStartWatch.CONFIRM_MS, TimeUnit.MILLISECONDS);
+        assertEquals(ShizukuStartWatch.Phase.STABLE, client.snapshot(now[0]).phase);
+        assertEquals("REACTIVATE", page());
+        b.killSilently();
+        ShizukuTestHooks.bind(client, true);
+        ShadowLooper.idleMainLooper();
+        assertEquals("REACTIVATE", page());
+        assertFalse(shows(Copy.VD_SNACK_REACTIVATED));
+    }
+
+    /** 复检 m1：「又停了」10 分钟后过期，页面按时醒来换回普通说明。 */
+    @Test public void stoppedAgainExpiresOnScreen() {
+        VdUi.markReady(RuntimeEnvironment.getApplication());
+        launch();
+        call(pages(), "reactivate");
+        FakeShizukuBinder b = new FakeShizukuBinder();
+        ShizukuTestHooks.deliver(client, b);
+        now[0] += 1_000;
+        b.kill();
+        ShadowLooper.idleMainLooper();
+        assertTrue(shows(Copy.VD_START_STOPPED));
+        now[0] += ShizukuStartWatch.TRY_TTL_MS;
+        ShadowLooper.idleMainLooper(ShizukuStartWatch.TRY_TTL_MS, TimeUnit.MILLISECONDS);
+        assertEquals("REACTIVATE", page());
+        assertFalse(shows(Copy.VD_START_STOPPED));
+    }
+
+    /** 复检 M3：「投什么」面板副文和首页入口用同一份快照，确认中不说「已设置好」。 */
+    @Test public void optionsPanelSaysConfirmingWhileChecking() {
+        VdUi.markReady(RuntimeEnvironment.getApplication());
+        launch();
+        ShizukuTestHooks.deliver(client, new FakeShizukuBinder());
+        ShizukuTestHooks.bind(client, true);
+        ShadowLooper.idleMainLooper();
+        controller.get().showVdOptions();
+        ShadowLooper.idleMainLooper();
+        assertTrue(panelShows(Copy.VD_STATE_CONFIRMING));
+        assertFalse(panelShows(Copy.VD_STATE_READY_SHORT));
+        now[0] += ShizukuStartWatch.CONFIRM_MS;
+        ShadowLooper.idleMainLooper(ShizukuStartWatch.CONFIRM_MS, TimeUnit.MILLISECONDS);
+        assertFalse(panelShows(Copy.VD_STATE_CONFIRMING));
+        assertTrue(panelShows(Copy.VD_STATE_READY_SHORT));
+    }
+
+    /** 打开重新激活 → 配对页，在后台保存后销毁（Activity 重建，进程还在）。 */
+    private Bundle pairPageSavedAndDestroyed() {
+        VdUi.markReady(RuntimeEnvironment.getApplication());
+        launch();
+        call(pages(), "reactivate");
+        call(pages(), "openPair");
+        assertEquals("PAIR", page());
+        Bundle saved = new Bundle();
+        controller.pause();
+        controller.saveInstanceState(saved);
+        controller.stop().destroy();
+        controller = null;
+        return saved;
+    }
+
+    private void restore(Bundle saved) {
+        controller = Robolectric.buildActivity(MainActivity.class, new Intent());
+        controller.get().getApplicationInfo().flags |= ApplicationInfo.FLAG_DEBUGGABLE;
+        controller.setup(saved);
+        ShadowLooper.idleMainLooper();
+    }
+
+    /** 复检 R2：V34 保存 → 用户在 Shizuku 启动成功 → 重建恢复：回原页并完成激活。 */
+    @Test public void pairPageRestoredAfterStableStart() {
+        Bundle saved = pairPageSavedAndDestroyed();
+        ShizukuTestHooks.deliver(client, new FakeShizukuBinder());
+        ShizukuTestHooks.bind(client, true);
+        now[0] += ShizukuStartWatch.CONFIRM_MS + 1_000;
+        controller = Robolectric.buildActivity(MainActivity.class, new Intent());
+        controller.get().getApplicationInfo().flags |= ApplicationInfo.FLAG_DEBUGGABLE;
+        controller.create(saved).start().restoreInstanceState(saved).postCreate(saved).resume();
+        assertEquals("NONE", page());
+        // 轻提示 3 秒后自己收起；Robolectric 的 visible() 会把主线程时钟推过 3 秒，所以在它之前看
+        assertTrue(shows(Copy.VD_SNACK_REACTIVATED));
+        controller.visible();
+    }
+
+    /** 复检 R2：V34 保存 → 服务一秒后退出 → 重建恢复：回原页显示「又停了」（V33）。 */
+    @Test public void pairPageRestoredAfterShortLivedStart() {
+        Bundle saved = pairPageSavedAndDestroyed();
+        shortLivedStart();
+        restore(saved);
+        assertEquals("REACTIVATE", page());
+        assertTrue(shows(Copy.VD_START_STOPPED));
+    }
+
+    /** 复检 R2：V34 保存 → 没启动 → 重建恢复：还在配对页。 */
+    @Test public void pairPageRestoredWithoutStart() {
+        Bundle saved = pairPageSavedAndDestroyed();
+        now[0] += 30_000;
+        restore(saved);
+        assertEquals("PAIR", page());
+    }
+
+    /** 复检 R2：进程被回收后恢复（计数从 0 重来）：新进程里收到的活 binder 算这期间起来过；没收到就留在配对页。 */
+    @Test public void pairPageRestoredInNewProcess() {
+        Bundle saved = pairPageSavedAndDestroyed();
+        saved.putString("vdProcess", "上一个进程");
+        ShizukuTestHooks.reset();
+        client = ShizukuTestHooks.client(RuntimeEnvironment.getApplication(), () -> now[0]);
+        restore(saved);
+        assertEquals("PAIR", page());
+        Bundle again = new Bundle();
+        controller.pause();
+        controller.saveInstanceState(again);
+        controller.stop().destroy();
+        again.putString("vdProcess", "又一个进程");
+        ShizukuTestHooks.reset();
+        client = ShizukuTestHooks.client(RuntimeEnvironment.getApplication(), () -> now[0]);
+        ShizukuTestHooks.deliver(client, new FakeShizukuBinder());
+        ShizukuTestHooks.bind(client, true);
+        restore(again);
+        assertEquals("REACTIVATE", page());
+        now[0] += ShizukuStartWatch.CONFIRM_MS;
+        ShadowLooper.idleMainLooper(ShizukuStartWatch.CONFIRM_MS, TimeUnit.MILLISECONDS);
+        assertEquals("NONE", page());
     }
 
     /** m5：V34 → V03 关掉整个覆盖层；V34 里按返回只退回重新激活页；换主题重建后还是 V34。 */

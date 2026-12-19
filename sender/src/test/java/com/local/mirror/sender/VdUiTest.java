@@ -390,4 +390,16 @@ public class VdUiTest {
         assertNotEquals(new VdUi.App("a.b", "甲"), new VdUi.App("a.b", "乙"));
         assertEquals(TestExtras.apps(), new java.util.ArrayList<>(TestExtras.apps()));
     }
+
+    /** 复检 M3：面板副文按快照阶段，确认中不说「已设置好」。 */
+    @Test public void optionStateWhileConfirming() {
+        VdUi.App app = new VdUi.App("tv.example", "示例");
+        assertEquals(Copy.VD_STATE_CONFIRMING,
+                VdUi.optionState(34, ShizukuStatus.READY, Phase.CONFIRMING, true, app));
+        assertEquals(Copy.f(Copy.VD_STATE_READY, "示例"),
+                VdUi.optionState(34, ShizukuStatus.READY, Phase.STABLE, true, app));
+        assertEquals(Copy.VD_STATE_OLDSHIZUKU,
+                VdUi.optionState(34, ShizukuStatus.SERVER_TOO_OLD, Phase.CONFIRMING, true, app));
+        assertFalse(Copy.VD_STATE_CONFIRMING.contains("秒"));
+    }
 }

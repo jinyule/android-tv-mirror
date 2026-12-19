@@ -47,6 +47,11 @@ final class VdPages {
      * 检视 m6：新版「配对页点了『配对好了』」的记录。旧版的 {@code visited_pairing}（从设置回来就写）语义不同，不再读。
      */
     private static final String PAIRED = "pair_done_v2";
+    /**
+     * 本进程的标识（复检 R2）：配对页保存时带上，恢复时据此判断「进页时的 binder 计数」还算不算数——
+     * 同一进程沿用，换了进程（计数从 0 重新开始）就当进页时一次都没收到过。
+     */
+    private static final String PROCESS = java.util.UUID.randomUUID().toString();
     private enum Page { NONE, SETUP, REACTIVATE, PAIR, APPS, LIVE_APPS }
     /** AOSP 设置里「无线调试」页（非公开入口，打不开就回退，见 {@link #wirelessDebugging}）。 */
     private static final String WIRELESS_DEBUGGING = "com.android.settings.Settings$WirelessDebuggingActivity";
@@ -196,6 +201,8 @@ final class VdPages {
             // 检视 m1：进程被回收后恢复未完成的引导，带上这次尝试的起点
             out.putLong("vdTryAt", shizuku.watch().tryAt());
             out.putInt("vdTries", shizuku.watch().tries());
+            out.putInt("vdPairMark", pairMark);
+            out.putString("vdProcess", PROCESS);
         }
         out.putBoolean("vdFromOptions", fromOptions);
         if (next != null) {
@@ -214,7 +221,9 @@ final class VdPages {
         pairParent = Page.valueOf(state.getString("vdPairParent", Page.NONE.name()));
         if (test == null && guide()) {
             shizuku.watch().restoreTry(state.getLong("vdTryAt", -1), state.getInt("vdTries", 0), shizuku.now());
-            pairMark = shizuku.watch().receivedCount();
+            // 复检 R2：同一进程沿用进页时的计数（重建期间收到的 binder 还算「这期间起来过」）；新进程里收到的
+            // binder 都是保存以后的事，从 0 比（收到过活的 → 回原页按启动判定显示；没收到过 → 留在配对页）
+            pairMark = PROCESS.equals(state.getString("vdProcess")) ? state.getInt("vdPairMark", 0) : 0;
         }
         if (page == Page.APPS || page == Page.LIVE_APPS) renderApps(state.getString("vdSearch", ""));
         else if (page == Page.PAIR) renderPair();
@@ -351,19 +360,30 @@ final class VdPages {
         }
     }
 
+    /** 「投什么」面板要不要重画（和 {@link #options} 用同样的输入，一份快照）。 */
+    List<Object> optionKey() {
+        VdUi.App app = selected();
+        ShizukuClient.Snapshot s = snapshot();
+        return java.util.Arrays.asList(single(), sdk(), s.status, s.phase == ShizukuStartWatch.Phase.CONFIRMING,
+                wasReady(), app == null ? null : app.pkg);
+    }
+
     View options(Runnable refresh, Runnable done) {
         LinearLayout body = ui.vbox();
         boolean single = single();
-        body.addView(option(false, !single, null, () -> { selectScreen(); refresh.run(); }), PhoneUi.fillW());
+        body.addView(option(false, !single, null, false, () -> { selectScreen(); refresh.run(); }), PhoneUi.fillW());
         VdUi.App app = selected();
-        String state = VdUi.optionState(sdk(), status(), wasReady(), app);
-        body.addView(option(true, single, state, () -> { selectSingle(); refresh.run(); }),
+        // 复检 M3：副文按同一份快照，收到 binder 还在确认时不说「已设置好」
+        ShizukuClient.Snapshot s = snapshot();
+        String state = VdUi.optionState(sdk(), s.status, s.phase, wasReady(), app);
+        boolean settled = s.status.ready() && s.phase != ShizukuStartWatch.Phase.CONFIRMING;
+        body.addView(option(true, single, state, settled, () -> { selectSingle(); refresh.run(); }),
                 ui.topMargin(PhoneUi.fillW(), 10));
         body.addView(ui.btn2(Copy.VD_DONE, false, v -> done.run()), ui.topMargin(PhoneUi.fillW(), 14));
         return body;
     }
 
-    private View option(boolean app, boolean selected, String state, Runnable click) {
+    private View option(boolean app, boolean selected, String state, boolean done, Runnable click) {
         boolean enabled = !app || VdUi.supported(sdk());
         LinearLayout row = ui.hbox();
         row.setGravity(Gravity.TOP);
@@ -381,7 +401,7 @@ final class VdPages {
             TextView label = ui.text(state, enabled ? PhoneType.VD_STATE : PhoneType.VD_STATE_MUTE,
                     enabled ? ui.c.amberText : ui.c.text3);
             if (enabled) {
-                String icon = status().ready() ? "check" : Copy.VD_STATE_REACT.equals(state) ? "power" : "info";
+                String icon = done ? "check" : Copy.VD_STATE_REACT.equals(state) ? "power" : "info";
                 LinearLayout.LayoutParams ip = PhoneUi.lp(ui.dp(14), ui.dp(14));
                 ip.topMargin = Math.max(0, Math.round((label.getLineHeight() - ui.dp(14)) / 2f));
                 ip.rightMargin = ui.dp(5);
@@ -492,6 +512,12 @@ final class VdPages {
      */
     private void statusChanged() {
         ShizukuClient.Snapshot s = snapshot();
+        // 复检 R1：确认到点，或引导页马上要按「激活成功」收尾时，先对这一代 binder 主动探活再下结论
+        // （死亡通知可能还没到，本地记录仍是活的）。探活失败 = 又停了，页面留在启动那一步给重试
+        if (test == null && (s.confirmDue || guide() && VdUi.activated(s.status, s.phase))) {
+            shizuku.verify(s.gen);
+            s = snapshot();
+        }
         // B7：收到 binder 后稳定了才算激活过（刚启动又停了的不算）
         if (test == null && VdUi.activated(s.status, s.phase)) {
             VdUi.markReady(activity);

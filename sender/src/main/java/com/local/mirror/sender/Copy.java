@@ -132,6 +132,7 @@ final class Copy {
     static final String VD_OPT_APP_DESC_A12 = "把视频 App 放到手机后台单独播放，只投它的画面和声音：手机照常用，别的画面和通知不会投过去，锁屏可能会停（Android 13 起才不停）。需要借助免费工具 Shizuku。";
     static final String VD_STATE_READY = "已设置好 · 上次选的是「%1$s」";
     static final String VD_STATE_READY_SHORT = "已设置好";
+    static final String VD_STATE_CONFIRMING = "收到 Shizuku 的消息了，还在检查它有没有一直运行";
     static final String VD_STATE_SETUP = "第一次要设置，约 5 分钟";
     static final String VD_STATE_UNAUTH = "还差一步：允许镜投使用 Shizuku";
     static final String VD_STATE_OLDSHIZUKU = "Shizuku 版本太旧，要先更新";

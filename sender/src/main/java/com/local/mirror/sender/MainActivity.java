@@ -1114,9 +1114,7 @@ public class MainActivity extends Activity {
 
     private void refreshVdOptions() {
         if (vdOptionBody == null) return;
-        VdUi.App app = vdPages.selected();
-        List<Object> keys = Arrays.asList(vdPages.single(), vdPages.sdk(), vdPages.status(),
-                vdPages.wasReady(), app == null ? null : app.pkg);
+        List<Object> keys = vdPages.optionKey();
         if (!keys.equals(vdOptionKey)) {
             vdOptionKey = keys;
             vdOptionBody.removeAllViews();
