@@ -56,7 +56,10 @@
             </intent-filter>
         </activity>
 
-        <!-- WP-SCAN 段落开始：扫码页；系统相机扫到电视上的 jingtou://tv?... 也拉起这里（能不能拉起看系统相机，真机确认）。
+        <!-- WP-SCAN 段落开始：扫码页；系统相机扫到电视上的发现码也拉起这里。
+             电视上的码是 https://jinyule.github.io/android-tv-mirror/tv/#…（项目页拿不到域名根的 assetlinks.json，
+             App Links 验证不了：Android 12+ 默认先进浏览器，由说明页的「用镜投打开」带回来）；
+             旧的 jingtou://tv?… 继续认（老电视的码、说明页拉起镜投都用它）。
              和首页一样固定竖屏：取景框和预览裁切按竖屏算 -->
         <activity
             android:name=".ScanActivity"
@@ -71,6 +74,16 @@
                 <data
                     android:scheme="jingtou"
                     android:host="tv" />
+            </intent-filter>
+            <!-- 不加 autoVerify：项目页放不了域名根的 assetlinks.json，验证必然失败 -->
+            <intent-filter tools:ignore="AppLinkWarning">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="jinyule.github.io"
+                    android:pathPrefix="/android-tv-mirror/tv" />
             </intent-filter>
         </activity>
         <!-- WP-SCAN 段落结束 -->

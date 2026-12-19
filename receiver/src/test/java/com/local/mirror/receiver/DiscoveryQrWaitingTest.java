@@ -39,7 +39,8 @@ import java.util.Map;
  * 设了环境变量 RENDER_OUT 时另外写出 PNG（报告用的渲染图）。
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 33, qualifiers = "w1920dp-h1080dp-land-mdpi")
+// 按真实字宽省略长名字（Robolectric 自带的省略按字符数截，长名字根本不缩，版面检查和渲染图就和真机不一样）
+@Config(sdk = 33, qualifiers = "w1920dp-h1080dp-land-mdpi", shadows = MeasuringEllipsizeShadow.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class DiscoveryQrWaitingTest {
     private static final String ID = "3f2a9c1e-7b4d-4e8a-9f00-1234567890ab";
@@ -99,6 +100,21 @@ public class DiscoveryQrWaitingTest {
     }
 
     @Test
+    public void moduleNeverSmallerThanSeven() {
+        assertEquals(10, DiscoveryQrView.moduleSize(29));   // 版本 3：按 QR_MIN 算更大
+        assertEquals(7, DiscoveryQrView.moduleSize(41));    // 版本 6：旧 jingtou:// 码，12-19 用户 3 米实测
+        assertEquals(7, DiscoveryQrView.moduleSize(45));    // 版本 7：按 QR_MIN 算只有 6
+        assertEquals(7, DiscoveryQrView.moduleSize(49));
+        assertEquals(7, DiscoveryQrView.moduleSize(57));    // 版本 10：MAX_BYTES 的上限
+        // 最长的码（235 字节）也放得下：整块不超过 455，在日期下面
+        String longest = DiscoveryQr.build(Arrays.asList("192.168.100.200", "192.168.101.201", "172.16.200.100",
+                "10.200.200.200"), 65535, ID, "电视电视电视电视电视电视电视电视电视电视电视电视", "ABCD2345ABCD2345");
+        int n = DiscoveryQrView.matrix(longest).length;
+        assertTrue("模块数 " + n, n <= 57);
+        assertTrue(DiscoveryQrView.tileSize(n) <= 455);
+    }
+
+    @Test
     public void sizeAndPlacement() {
         for (boolean first : new boolean[] {true, false}) {
             WaitingView w = new WaitingView(ctx());
@@ -111,6 +127,9 @@ public class DiscoveryQrWaitingTest {
             int n = qv.modulesPerSide();
             int m = DiscoveryQrView.moduleSize(n);
             assertTrue("码边长 ≥ 260：" + n * m, n * m >= 260);
+            // https 网址形式变长后模块不能比 12-19 实测 3 米能扫的 7 像素小
+            assertTrue(qv.content(), qv.content().startsWith("https://jinyule.github.io/android-tv-mirror/tv/#v=1&"));
+            assertTrue("模块 ≥ 7 像素：" + m, m >= TvTokens.Space.QR_MIN_MODULE_PX);
             assertTrue("空白边 ≥ 4 个模块", qv.getWidth() >= (n + 8) * m);
             Rect qr = abs(qv);
             assertEquals(1920 - TvTokens.Space.SAFE_X, qr.right);

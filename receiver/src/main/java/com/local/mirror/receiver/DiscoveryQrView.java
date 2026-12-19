@@ -13,7 +13,8 @@ import static com.local.mirror.receiver.TvTokens.Space;
 
 /**
  * 等待页的发现二维码（扫码添加电视）：浅色圆角底 + 深色模块，四周留 {@link Space#QR_QUIET_MODULES} 个模块的空白。
- * 模块按整数像素画（不缩放、不插值），码本身边长不小于 {@link Space#QR_MIN}，坐在约 3 米外的沙发上也能扫到。
+ * 模块按整数像素画（不缩放、不插值），码本身边长不小于 {@link Space#QR_MIN}、模块不小于
+ * {@link Space#QR_MIN_MODULE_PX}，坐在约 3 米外的沙发上也能扫到。
  * 只用 API 1 就有的绘图方法，4.4 和 5.0+ 画法相同。
  */
 final class DiscoveryQrView extends View {
@@ -61,9 +62,10 @@ final class DiscoveryQrView extends View {
         return m;
     }
 
-    /** 每个模块的像素数：让码边长不小于 QR_MIN 的最小整数。 */
+    /** 每个模块的像素数：让码边长不小于 QR_MIN 的最小整数，且不小于 {@link Space#QR_MIN_MODULE_PX}。 */
     static int moduleSize(int modulesPerSide) {
-        return Math.max(1, (Space.QR_MIN + modulesPerSide - 1) / modulesPerSide);
+        int fit = (Space.QR_MIN + modulesPerSide - 1) / Math.max(1, modulesPerSide);
+        return Math.max(Space.QR_MIN_MODULE_PX, fit);
     }
 
     /** 整块（含空白边）的边长。 */

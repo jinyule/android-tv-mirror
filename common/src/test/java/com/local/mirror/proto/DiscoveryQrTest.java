@@ -15,7 +15,7 @@ public class DiscoveryQrTest {
     @Test
     public void buildExactFormat() {
         String s = DiscoveryQr.build(Arrays.asList("10.0.0.96", "192.168.1.11"), 27183, ID, "示例电视 电视", "ABCD2345");
-        assertEquals("jingtou://tv?v=1&h=10.0.0.96,192.168.1.11&p=27183&id=" + ID
+        assertEquals("https://jinyule.github.io/android-tv-mirror/tv/#v=1&h=10.0.0.96,192.168.1.11&p=27183&id=" + ID
                 + "&n=%E5%AE%A2%E5%8E%85%20%E7%94%B5%E8%A7%86&t=ABCD2345", s);
     }
 
@@ -47,7 +47,7 @@ public class DiscoveryQrTest {
     @Test
     public void optionalFieldsOmitted() {
         String s = DiscoveryQr.build(Arrays.asList("192.168.1.2"), 27183, "bad id!", "  \n ", "x");
-        assertEquals("jingtou://tv?v=1&h=192.168.1.2&p=27183", s);
+        assertEquals("https://jinyule.github.io/android-tv-mirror/tv/#v=1&h=192.168.1.2&p=27183", s);
         DiscoveryQr.Info i = DiscoveryQr.parse(s);
         assertNull(i.tvId);
         assertNull(i.name);
@@ -58,7 +58,7 @@ public class DiscoveryQrTest {
     public void buildSkipsBadHostsDedupesAndCaps() {
         String s = DiscoveryQr.build(Arrays.asList(null, "fe80::1", "127.0.0.1", "192.168.1.2", " 192.168.1.2 ",
                 "10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"), 27183, null, null, null);
-        assertEquals("jingtou://tv?v=1&h=192.168.1.2,10.0.0.1,10.0.0.2,10.0.0.3&p=27183", s);
+        assertEquals("https://jinyule.github.io/android-tv-mirror/tv/#v=1&h=192.168.1.2,10.0.0.1,10.0.0.2,10.0.0.3&p=27183", s);
     }
 
     @Test(expected = IllegalArgumentException.class)
@@ -129,7 +129,87 @@ public class DiscoveryQrTest {
     @Test
     public void typicalCodeIsSmall() {
         String s = DiscoveryQr.build(Arrays.asList("10.0.0.96", "192.168.1.11"), 27183, ID, "示例电视", "ABCD2345");
-        assertTrue(s.length() <= 160);
+        // 网址前缀 48 字节；参数部分和旧格式一样不到 150
+        assertTrue(String.valueOf(s.length()), s.length() <= 195);
+        assertEquals(48, DiscoveryQr.PREFIX.length());
+        assertEquals(235, DiscoveryQr.MAX_BYTES);
+    }
+
+    @Test
+    public void buildIsHttpsWithParamsAfterHash() {
+        String s = DiscoveryQr.build(Arrays.asList("10.0.0.98"), 27183, ID, "Example TV 1_9410", "W4DE9UYM");
+        assertTrue(s.startsWith("https://jinyule.github.io/android-tv-mirror/tv/#v=1&"));
+        // 局域网地址、令牌都只在 # 后面（浏览器不发给服务器），没有 ? 查询串
+        int hash = s.indexOf('#');
+        assertEquals(-1, s.indexOf('?'));
+        assertTrue(s.indexOf("10.0.0.98") > hash);
+        assertTrue(s.indexOf("W4DE9UYM") > hash);
+        assertEquals(-1, s.indexOf('#', hash + 1));
+    }
+
+    @Test
+    public void parsesBothFormsTheSame() {
+        String params = "v=1&h=10.0.0.98,192.168.6.11&p=27183&id=" + ID + "&n=%E5%AE%A2%E5%8E%85&t=W4DE9UYM";
+        String[] forms = {
+            "jingtou://tv?" + params,
+            "jingtou://tv/?" + params,
+            "https://jinyule.github.io/android-tv-mirror/tv/#" + params,
+            "https://jinyule.github.io/android-tv-mirror/tv#" + params,
+            "https://jinyule.github.io/android-tv-mirror/tv/index.html#" + params,
+            "https://jinyule.github.io/android-tv-mirror/tv/?from=wx#" + params,
+            "HTTPS://JinYuLe.GitHub.IO/android-tv-mirror/tv/#" + params + "#more",
+            "http://jinyule.github.io/android-tv-mirror/tv/#" + params,
+            "  https://jinyule.github.io/android-tv-mirror/tv/#" + params + "\n",
+        };
+        for (String f : forms) {
+            DiscoveryQr.Info i = DiscoveryQr.parse(f);
+            assertNotNull(f, i);
+            assertEquals(f, Arrays.asList("10.0.0.98", "192.168.6.11"), i.hosts);
+            assertEquals(27183, i.port);
+            assertEquals(ID, i.tvId);
+            assertEquals("示例电视", i.name);
+            assertEquals("W4DE9UYM", i.token);
+            assertEquals(DiscoveryQr.Kind.DISCOVERY, DiscoveryQr.kindOf(f));
+        }
+    }
+
+    @Test
+    public void webFormRejectsLookalikes() {
+        String params = "v=1&h=10.0.0.98&p=27183";
+        String[] bad = {
+            "https://jinyule.github.io/android-tv-mirror/tv/?" + params,      // 参数在 ? 里（不是我们生成的）
+            "https://jinyule.github.io/android-tv-mirror/tv/" + params,
+            "https://jinyule.github.io/android-tv-mirror/TV/#" + params,      // 路径区分大小写
+            "https://jinyule.github.io/android-tv-mirror/tvx/#" + params,
+            "https://jinyule.github.io/android-tv-mirror/tvindex.html#" + params,
+            "https://jinyule.github.io/other/tv/#" + params,
+            "https://jinyule.github.io.evil.com/android-tv-mirror/tv/#" + params,
+            "https://evil.com/jinyule.github.io/android-tv-mirror/tv/#" + params,
+            "https://evil.com/#https://jinyule.github.io/android-tv-mirror/tv/#" + params,
+            "ftp://jinyule.github.io/android-tv-mirror/tv/#" + params,
+            "jinyule.github.io/android-tv-mirror/tv/#" + params,
+        };
+        for (String b : bad) assertNull(b, DiscoveryQr.parse(b));
+        assertEquals(DiscoveryQr.Kind.OTHER, DiscoveryQr.kindOf("https://jinyule.github.io/android-tv-mirror/"));
+        assertEquals(DiscoveryQr.Kind.OTHER, DiscoveryQr.kindOf("https://jinyule.github.io/android-tv-mirror/tvx/#" + params));
+        assertEquals(DiscoveryQr.Kind.OTHER, DiscoveryQr.kindOf("https://jinyule.github.io.evil.com/android-tv-mirror/tv/#" + params));
+        // 是说明页的网址，但版本不认识或没参数：当作镜投太旧
+        assertEquals(DiscoveryQr.Kind.DISCOVERY_UNSUPPORTED,
+                DiscoveryQr.kindOf("https://jinyule.github.io/android-tv-mirror/tv/#v=2&h=1.2.3.4&p=5"));
+        assertEquals(DiscoveryQr.Kind.DISCOVERY_UNSUPPORTED, DiscoveryQr.kindOf("https://jinyule.github.io/android-tv-mirror/tv/"));
+        assertEquals(DiscoveryQr.Kind.DISCOVERY_UNSUPPORTED, DiscoveryQr.kindOf("https://jinyule.github.io/android-tv-mirror/tv"));
+    }
+
+    @Test
+    public void toAppLinkMovesParamsAfterQuestionMark() {
+        String web = DiscoveryQr.build(Arrays.asList("10.0.0.98"), 27183, ID, "示例电视 电视", "W4DE9UYM");
+        String app = DiscoveryQr.toAppLink(web);
+        assertEquals("jingtou://tv?" + web.substring(DiscoveryQr.PREFIX.length()), app);
+        assertEquals(DiscoveryQr.parse(web).toString(), DiscoveryQr.parse(app).toString());
+        assertEquals(app, DiscoveryQr.toAppLink(app));
+        assertNull(DiscoveryQr.toAppLink("https://jinyule.github.io/android-tv-mirror/tv/#v=2&h=1.2.3.4&p=5"));
+        assertNull(DiscoveryQr.toAppLink("hello"));
+        assertNull(DiscoveryQr.toAppLink(null));
     }
 
     @Test
@@ -190,8 +270,10 @@ public class DiscoveryQrTest {
         Random r = new Random(42);
         String alphabet = "jingtou:/?&=,.%+v1hpntid0123456789AF电😀\u0000\n#";
         String base = "jingtou://tv?v=1&h=192.168.1.2&p=27183&n=%E7%94%B5&t=ABCD";
-        for (int k = 0; k < 20000; k++) {
-            StringBuilder sb = new StringBuilder(r.nextBoolean() ? base : "");
+        String web = "https://jinyule.github.io/android-tv-mirror/tv/#v=1&h=192.168.1.2&p=27183&n=%E7%94%B5&t=ABCD";
+        for (int k = 0; k < 30000; k++) {
+            int pick = r.nextInt(3);
+            StringBuilder sb = new StringBuilder(pick == 0 ? base : pick == 1 ? web : "");
             int len = r.nextInt(40);
             for (int i = 0; i < len; i++) {
                 int pos = sb.length() == 0 ? 0 : r.nextInt(sb.length() + 1);
@@ -199,6 +281,7 @@ public class DiscoveryQrTest {
             }
             DiscoveryQr.parse(sb.toString());
             DiscoveryQr.kindOf(sb.toString());
+            DiscoveryQr.toAppLink(sb.toString());
         }
         StringBuilder huge = new StringBuilder("jingtou://tv?v=1&h=1.2.3.4&p=5&n=");
         for (int i = 0; i < 100000; i++) huge.append('a');
@@ -208,6 +291,7 @@ public class DiscoveryQrTest {
     @Test
     public void kindOf() {
         assertEquals(DiscoveryQr.Kind.DISCOVERY, DiscoveryQr.kindOf("jingtou://tv?v=1&h=1.2.3.4&p=5"));
+        assertEquals(DiscoveryQr.Kind.DISCOVERY, DiscoveryQr.kindOf("https://jinyule.github.io/android-tv-mirror/tv/#v=1&h=1.2.3.4&p=5"));
         assertEquals(DiscoveryQr.Kind.DISCOVERY_UNSUPPORTED, DiscoveryQr.kindOf("jingtou://tv?v=2&h=1.2.3.4&p=5"));
         assertEquals(DiscoveryQr.Kind.DISCOVERY_UNSUPPORTED, DiscoveryQr.kindOf("jingtou://tv?v=1&h=1.2.3&p=5"));
         assertEquals(DiscoveryQr.Kind.DISCOVERY_UNSUPPORTED, DiscoveryQr.kindOf("jingtou://tv"));

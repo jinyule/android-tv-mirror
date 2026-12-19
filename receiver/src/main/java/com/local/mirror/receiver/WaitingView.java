@@ -300,6 +300,23 @@ final class WaitingView {
         return i;
     }
 
+    /**
+     * 第 2 步「选择「电视名」」：名字最多 {@link Space#NAME_MAX_STEP_TV}；显示二维码时三步整行也不能伸到码左边
+     * {@link Space#QR_NAME_GAP} 以内（和电视名同一条规则）。码改成 https 网址后变大，长名字要再缩一点。
+     */
+    private void fitStep2(String tvName, int rowMaxW) {
+        String key = tvName + '\u0000' + rowMaxW;
+        if (key.equals(stepTv)) return;
+        stepTv = key;
+        String tpl = TvText.TV_WAIT_STEP2.replace("{tv}", "{phone}");
+        TvViews.setText(step2, TvViews.fitName(step2.getPaint(), tpl, tvName, 0, Space.NAME_MAX_STEP_TV));
+        steps.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        int over = steps.getMeasuredWidth() - rowMaxW;
+        if (over <= 0) return;
+        float nameW = Math.min(Space.NAME_MAX_STEP_TV, step2.getPaint().measureText(tvName));
+        TvViews.setText(step2, TvViews.fitName(step2.getPaint(), tpl, tvName, 0, Math.max(1f, nameW - over)));
+    }
+
     private LinearLayout step(Context c, String num, String text, String sub, TextView textView) {
         LinearLayout r = TvViews.row(c);
         r.setGravity(Gravity.TOP);
@@ -581,19 +598,16 @@ final class WaitingView {
         TvViews.setText(eyebrow, ebText);
         boolean showQr = waiting && st.qr != null;
         bindQr(showQr ? st.qr : null, st.qrScannedBy);
-        bindTvName(st.tvName, showQr
+        int titleMaxW = showQr
                 ? Space.TV_NAME_MAX_W - DiscoveryQrView.tileSize(qrView.modulesPerSide()) - Space.QR_NAME_GAP
-                : Space.TV_NAME_MAX_W);
+                : Space.TV_NAME_MAX_W;
+        bindTvName(st.tvName, titleMaxW);
         boolean first = waiting && st.firstTime;
         lead.setVisibility(first ? View.GONE : View.VISIBLE);
         TvViews.setText(lead, leadText);
         steps.setVisibility(first ? View.VISIBLE : View.GONE);
         screensaver.setVisibility(first ? View.VISIBLE : View.GONE);
-        if (first && !st.tvName.equals(stepTv)) {
-            stepTv = st.tvName;
-            TvViews.setText(step2, TvViews.fitName(step2.getPaint(), TvText.TV_WAIT_STEP2.replace("{tv}", "{phone}"),
-                    st.tvName, 0, Space.NAME_MAX_STEP_TV));
-        }
+        if (first) fitStep2(st.tvName, titleMaxW);
         // A18 / 检视 m4：没网时也保留「上次」（时间已按不可信省掉）
         boolean showLast = (waiting || noNet) && !st.firstTime && st.lastTemplate != null;
         last.setVisibility(showLast ? View.VISIBLE : View.GONE);

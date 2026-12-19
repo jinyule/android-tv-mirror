@@ -88,6 +88,7 @@ public class ScanActivityTest {
 
     @Test public void deepLinkAddsTvAndGoesHome() {
         String qr = DiscoveryQr.build(Arrays.asList("10.0.0.96"), 27183, ID, "示例电视", "ABCD2345");
+        assertTrue(qr, qr.startsWith("https://"));
         Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(qr));
         ActivityController<ScanActivity> c = Robolectric.buildActivity(ScanActivity.class, i).setup();
         ScanActivity a = c.get();
@@ -101,6 +102,56 @@ public class ScanActivityTest {
         assertEquals("示例电视", list.get(0).target.name);
         assertEquals("10.0.0.96", list.get(0).target.host);
         assertEquals("ABCD2345", ScanAdded.tokenFor(list.get(0).target, null, android.os.SystemClock.elapsedRealtime()));
+    }
+
+    /** 清单里的两个 VIEW intent-filter：电视上的 https 码、说明页拉起用的 jingtou:// 都落到扫码页；别的网址不抢。 */
+    @Test public void intentFiltersResolveBothForms() {
+        PackageManager pm = RuntimeEnvironment.getApplication().getPackageManager();
+        String web = DiscoveryQr.build(Arrays.asList("10.0.0.98"), 27183, ID, "示例电视", "ABCD2345");
+        assertTrue(web, web.startsWith("https://jinyule.github.io/android-tv-mirror/tv/#"));
+        String[] ours = {
+            web,
+            "https://jinyule.github.io/android-tv-mirror/tv",
+            "https://jinyule.github.io/android-tv-mirror/tv/index.html#v=1&h=1.2.3.4&p=5",
+            DiscoveryQr.toAppLink(web),
+        };
+        for (String u : ours) {
+            List<android.content.pm.ResolveInfo> r = pm.queryIntentActivities(view(u), 0);
+            assertEquals(u, 1, r.size());
+            assertEquals(u, ScanActivity.class.getName(), r.get(0).activityInfo.name);
+        }
+        String[] others = {
+            "https://jinyule.github.io/android-tv-mirror/",
+            "https://jinyule.github.io/other/tv/#v=1&h=1.2.3.4&p=5",
+            "https://example.com/android-tv-mirror/tv/#v=1&h=1.2.3.4&p=5",
+            "http://jinyule.github.io/android-tv-mirror/tv/#v=1&h=1.2.3.4&p=5",
+            "jingtou://phone?v=1",
+        };
+        for (String u : others) {
+            for (android.content.pm.ResolveInfo ri : pm.queryIntentActivities(view(u), 0)) {
+                assertTrue(u, !ScanActivity.class.getName().equals(ri.activityInfo.name));
+            }
+        }
+    }
+
+    private static Intent view(String u) {
+        return new Intent(Intent.ACTION_VIEW, Uri.parse(u)).addCategory(Intent.CATEGORY_BROWSABLE)
+                .setPackage(RuntimeEnvironment.getApplication().getPackageName());
+    }
+
+    /** 旧电视的 jingtou:// 码（和说明页拉起用的）照样直接加好回首页。 */
+    @Test public void legacyDeepLinkStillWorks() {
+        String web = DiscoveryQr.build(Arrays.asList("10.0.0.97"), 27183, ID, "备用电视", "WXYZ2345");
+        String app = DiscoveryQr.toAppLink(web);
+        assertTrue(app, app.startsWith("jingtou://tv?v=1&"));
+        ScanActivity a = Robolectric.buildActivity(ScanActivity.class, new Intent(Intent.ACTION_VIEW, Uri.parse(app)))
+                .setup().get();
+        assertTrue(a.isFinishing());
+        List<TvList.Item> list = new ArrayList<>();
+        ScanAdded.addTo(list, -1, false);
+        assertEquals(1, list.size());
+        assertEquals("备用电视", list.get(0).target.name);
+        assertEquals("10.0.0.97", list.get(0).target.host);
     }
 
     @Test public void deepLinkWithWrongCodeStaysAndSays() {

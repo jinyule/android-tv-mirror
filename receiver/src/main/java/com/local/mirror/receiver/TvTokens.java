@@ -293,6 +293,11 @@ final class TvTokens {
         // 发现二维码（扫码添加电视）：在右侧、按键图例上方，底边离分隔线 16；左边是两行说明（右对齐）
         /** 码本身（不含空白边）的最小边长；模块取整数像素，实际 264–300 左右。 */
         static final int QR_MIN = 264;
+        /**
+         * 每个模块至少几像素。码改成 https 网址后变长（41 → 45～49 模块），按 QR_MIN 算模块会从 7 变 6；
+         * 12-19 用户 3 米外扫通的是 7 像素的模块，所以模块不小于 7，码跟着变大（实际 315–343 左右）。
+         */
+        static final int QR_MIN_MODULE_PX = 7;
         /** 四周空白边按模块数算（QR 标准是 4 个）。 */
         static final int QR_QUIET_MODULES = 4;
         static final int QR_RADIUS = 12;
