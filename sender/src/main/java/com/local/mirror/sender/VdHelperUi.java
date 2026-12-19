@@ -56,6 +56,8 @@ final class VdHelperUi {
         PREPARING(CopyVdHelper.VD_HM_STATE_PREPARING, null, null, CardAction.NONE, Badge.BUSY),
         STOPPED(CopyVdHelper.VD_HM_STATE_STOPPED, CopyVdHelper.VD_HM_STATE_STOPPED_SUB, CopyVdHelper.VD_HM_START,
                 CardAction.PREPARE, Badge.IDLE),
+        /** 这一轮没准备好（检视 m5）：副文按失败原因换，见 {@link #cardSub}。 */
+        FAILED(CopyVdHelper.VD_HM_STATE_FAILED, null, CopyVdHelper.VD_HM_START, CardAction.PREPARE, Badge.ATTENTION),
         REPAIR(CopyVdHelper.VD_HM_STATE_REPAIR, CopyVdHelper.VD_HM_STATE_REPAIR_SUB, CopyVdHelper.VD_HM_REPAIR_BTN,
                 CardAction.REPAIR, Badge.ATTENTION),
         UNPAIRED(CopyVdHelper.VD_HM_STATE_UNPAIRED, CopyVdHelper.VD_HM_STATE_UNPAIRED_SUB, CopyVdHelper.VD_HM_SETUP_BTN,
@@ -87,8 +89,21 @@ final class VdHelperUi {
         if (s.pairing == Pairing.UNPAIRED) return StateCard.UNPAIRED;
         if (s.pairing == Pairing.REVOKED || s.pairing == Pairing.KEY_BAD) return StateCard.REPAIR;
         if (s.helper == Helper.PREPARING) return StateCard.PREPARING;
-        // 没运行、这一轮失败：都给「现在准备」（USER_RETRY 会清掉失败记录再试一轮）
+        // 这一轮失败：说原因（检视 m5）；按钮同样是「现在准备」（USER_RETRY 会清掉失败记录再试一轮）
+        if (s.helper == Helper.FAILED) return StateCard.FAILED;
         return StateCard.STOPPED;
+    }
+
+    /** 状态卡副文：FAILED 按失败原因（不在 Wi‑Fi、无线调试关着沿用首页 vd_hr_row_* 的说法），其余用卡自带的。 */
+    static String cardSub(StateCard card, VdBuiltinSnapshot s) {
+        if (card != StateCard.FAILED) return card.sub;
+        switch (s.failCause) {
+            case NO_WIFI: return CopyVdSetup.VD_HR_ROW_WIFI;
+            case WIRELESS_OFF: return CopyVdSetup.VD_HR_ROW_WIRELESS;
+            case CONNECT_FAILED: return CopyVdHelper.VD_HM_FAIL_CONNECT;
+            case STOPPED_AGAIN: return CopyVdHelper.VD_HM_FAIL_STOPPED;
+            default: return CopyVdHelper.VD_HM_FAIL_OTHER;
+        }
     }
 
     /** 开关卡的显示。 */
@@ -113,6 +128,13 @@ final class VdHelperUi {
             String hint = brand == Brand.XIAOMI ? CopyVdHelper.VD_HM_AUTO_HINT_XIAOMI
                     : brand == Brand.OPPO ? CopyVdHelper.VD_HM_AUTO_HINT_OPPO : null;
             return new Toggle(false, false, CopyVdHelper.VD_HM_AUTO_REFUSED, hint);
+        }
+        // 检视 m4：按实际授权显示。拨关没做成（助手没准备好）、权限还在 → 仍显示开，副文说还没关掉；
+        // 想开但还没给上（没配对、助手还没准备好）→ 显示开，副文说还没生效（引擎在助手就绪后补上）
+        boolean granted = s.secureSettings == Grant.GRANTED;
+        if (!s.autoPrepare && granted) return new Toggle(true, true, CopyVdHelper.VD_HM_AUTO_PENDING_OFF, null);
+        if (s.autoPrepare && s.secureSettings == Grant.NOT_GRANTED) {
+            return new Toggle(true, true, CopyVdHelper.VD_HM_AUTO_PENDING_ON, null);
         }
         return new Toggle(s.autoPrepare, true, CopyVdHelper.VD_HM_AUTO_SUB, null);
     }
@@ -171,6 +193,15 @@ final class VdHelperUi {
     /** 「重启后自动准备」拨动后的轻提示：成功不提示（开关自己变）；系统拒绝不提示（副文换成拒绝说明）；其余没做成。 */
     static String autoSnack(VdBuiltinActions.Result r) {
         return r == VdBuiltinActions.Result.OK || r == VdBuiltinActions.Result.REFUSED ? null : CopyVdHelper.VD_HC_FAIL;
+    }
+
+    /**
+     * 拨完以后的轻提示（检视 m4）：开关按实际授权显示，拨完后显示的已经是想要的（例如没配对时拨开、拨关时本来就没授权），
+     * 就不报「没改成」。
+     */
+    static String autoSnack(VdBuiltinActions.Result r, boolean wanted, Toggle now) {
+        if (now.enabled && now.on == wanted) return null;
+        return autoSnack(r);
     }
 
     /**

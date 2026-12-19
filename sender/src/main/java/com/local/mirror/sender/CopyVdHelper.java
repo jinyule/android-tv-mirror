@@ -22,6 +22,11 @@ final class CopyVdHelper {
     static final String VD_HM_STATE_PREPARING = "正在准备镜投助手…";
     static final String VD_HM_STATE_STOPPED = "镜投助手没在运行";
     static final String VD_HM_STATE_STOPPED_SUB = "已配对 · 下次单独投时会自动准备";
+    /** 检视 m5：这一轮没准备好时，状态卡按失败原因说清楚（无线调试、Wi‑Fi 沿用首页 vd_hr_row_*）。 */
+    static final String VD_HM_STATE_FAILED = "镜投助手没准备好";
+    static final String VD_HM_FAIL_CONNECT = "连不上「无线调试」：看看它和开发者选项是不是开着，再点「现在准备」";
+    static final String VD_HM_FAIL_STOPPED = "刚启动就被系统关掉了。再点「现在准备」，一般两三次就好";
+    static final String VD_HM_FAIL_OTHER = "这次没准备好，点「现在准备」再试一次";
     static final String VD_HM_STATE_REPAIR = "配对失效了";
     static final String VD_HM_STATE_REPAIR_SUB = "下次单独投时会带你重新配对，约 1 分钟";
     static final String VD_HM_STATE_UNPAIRED = "还没设置";
@@ -33,6 +38,10 @@ final class CopyVdHelper {
     static final String VD_HM_SETUP_BTN = "现在设置";
     static final String VD_HM_AUTO_TITLE = "重启后自动准备";
     static final String VD_HM_AUTO_SUB = "需要时自动打开「无线调试」，镜投助手不被省电清理；手机重启后一般不用操作";
+    /** 检视 m4：开关按实际授权显示。想开但还没给上（助手没准备好）时开关开着、副文说还没生效。 */
+    static final String VD_HM_AUTO_PENDING_ON = "还没生效：镜投助手准备好后会自动补上";
+    /** 检视 m4：拨关时助手没准备好，权限还在：开关仍显示开。 */
+    static final String VD_HM_AUTO_PENDING_OFF = "还没关掉：给过的权限还在，再点一次试试";
     static final String VD_HM_AUTO_REFUSED = "这台手机不让镜投自动打开「无线调试」，重启后要你打开一次。";
     static final String VD_HM_AUTO_HINT_XIAOMI = "可以在开发者选项里打开「USB 调试（安全设置）」，再回来打开这一项。";
     static final String VD_HM_AUTO_HINT_OPPO = "可以在开发者选项里打开「禁止权限监控」，再回来打开这一项。";
@@ -42,7 +51,8 @@ final class CopyVdHelper {
     /** POC 修订 2：系统里本来就是不过期（有的手机出厂就是这样），不说「是你在开发者选项里打开的」。 */
     static final String VD_HM_EXPIRE_SUB_SYSTEM = "系统里已设置：配对不会过期（不是镜投改的）";
     static final String VD_HM_STOP = "停止镜投助手";
-    static final String VD_HM_STOP_SUB = "停了以后，下次单独投时会自动再启动。";
+    /** 检视 M6：开着「重启后自动准备」时开机也会再启动。 */
+    static final String VD_HM_STOP_SUB = "停了以后，下次单独投时会自动再启动；开着「重启后自动准备」时，手机重启后也会。";
     static final String VD_HM_STOP_ASK_TITLE = "停止镜投助手？";
     static final String VD_HM_STOP_ASK_BODY = "正在单独投「%1$s」，停止后这次投屏会结束。";
     static final String VD_HM_STOP_ASK_OK = "停止并结束投屏";
@@ -120,10 +130,16 @@ final class CopyVdHelper {
             + "别的 App 找它一概不理；每次启动都要对上镜投给的一次性暗号；它还会核对镜投的签名，镜投被换成别的 App，"
             + "它就自己退出。";
     static final String VD_HX_OFF_TITLE = "怎么关掉";
-    /** 协调者裁定：关掉「无线调试」时，USB 调试开着则助手不受影响、关着则 adbd 停掉连带清掉助手，所以写「不一定跟着停」。 */
-    static final String VD_HX_OFF = "在「镜投助手设置」里点「停止镜投助手」，或者重启手机，它就停了；点「解除配对」，配对和给过的授权一起收回。\n"
-            + "关掉「无线调试」，或者在「无线调试 › 已配对的设备」里删掉名字以 jingtou 开头的那一条（jingtou 是「镜投」的拼音），"
-            + "镜投就不能再启动它；但正在运行的不一定跟着停，要确保停下，请点「停止镜投助手」或者重启手机。";
+    /**
+     * 按实际行为写（协调者裁定；检视 M6）：重启会停，但开着「重启后自动准备」时开机 / 更新后会再启动，需要时还会自己打开
+     * 「无线调试」；以后不用 = 解除配对。关掉无线调试时助手停不停看 USB 调试，所以不拿它当关掉的办法。
+     */
+    static final String VD_HX_OFF = "在「镜投助手设置」里点「停止镜投助手」，它就停了；重启手机也会停。\n"
+            + "不过开着「重启后自动准备」时，手机重启或镜投更新后它会自己再启动，需要时镜投还会自己打开「无线调试」。"
+            + "不想这样，就关掉这一项。\n"
+            + "以后不再用，就点「解除配对」，配对和给过的授权一起收回。也可以在「无线调试 › 已配对的设备」里删掉名字以 jingtou "
+            + "开头的那一条（jingtou 是「镜投」的拼音），镜投就再也启动不了它；这样删的话，正在运行的还要点「停止镜投助手」"
+            + "或者重启手机才会停。";
     static final String VD_HX_CLOSE = "知道了";
 
     // ---------------- 投屏中镜投助手停了（V59，§12.10.7；眉题沿用 Copy.VD_END_LOST_EB） ----------------

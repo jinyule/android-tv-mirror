@@ -1398,6 +1398,14 @@ public class MainActivity extends Activity {
     }
 
     /**
+     * V58 授权 Shizuku 成功后（UI-B）：首次设置 / 恢复页还开着就按做完收掉（检视 m8：已经能用 Shizuku 单独投，
+     * 别留着要求「用配对码配对」的页面）。
+     */
+    void finishBuiltinSetupIfOpen() {
+        if (vdPages.builtinOpen()) vdPages.builtinDone();
+    }
+
+    /**
      * 先停止投屏再做 {@code then}（V56 停止镜投助手、V57 解除配对；IMPL-SPEC §12.10.9）：等会话真正结束（最多 3 秒）
      * 再停助手，免得投屏中途助手先没了、结果卡变成「镜投助手停了」。没在投屏直接做。
      */
