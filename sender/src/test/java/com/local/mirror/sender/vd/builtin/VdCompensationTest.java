@@ -13,12 +13,15 @@ import org.junit.Test;
 public class VdCompensationTest {
     static final class Mem implements VdCompensation.Store {
         Boolean auto;
+        /** 开关的目标值（正式是 auto_prepare）。 */
+        Boolean target;
         String step;
         boolean byUs;
         String original = "\u0000none";
 
         @Override public Boolean autoPending() { return auto; }
         @Override public void setAutoPending(Boolean t) { auto = t; }
+        @Override public void beginAuto(boolean on) { target = on; auto = on; }
         @Override public String noExpiryPending() { return step; }
         @Override public void setNoExpiryPending(String s) { step = s; }
         @Override public boolean noExpiryByUs() { return byUs; }
@@ -33,6 +36,8 @@ public class VdCompensationTest {
         boolean idle;
         String timeout = "604800000";
         boolean grantFails;
+        /** 授予的结果码（grantFails 时用）。 */
+        int grantCode = VdCompensation.GRANT_REFUSED;
         boolean idleFails;
         boolean putFails;
         /** 写进去了但返回失败（读回不对）。 */
@@ -41,10 +46,10 @@ public class VdCompensationTest {
         boolean dieBeforePut;
 
         @Override
-        public boolean setSecureSettingsGrant(boolean g) {
-            if (grantFails) return false;
+        public int grantSecureSettings(boolean g) {
+            if (grantFails) return grantCode;
             grant = g;
-            return true;
+            return VdCompensation.GRANT_OK;
         }
 
         @Override
@@ -193,5 +198,106 @@ public class VdCompensationTest {
         assertTrue(new VdCompensation(store).observe("0"));
         assertFalse(new VdCompensation(store).observe("3600000"));
         assertFalse(store.byUs);
+    }
+
+    // ---- 复检 F11 ----
+
+    @Test
+    public void switchingOffRecordsTargetAndPendingBeforeTheHelper() {
+        sys.grant = true;
+        sys.idle = true;
+        // 用户拨关：目标和待办一次落盘，然后进程在取助手时被杀
+        new VdCompensation(store).beginAuto(false);
+        assertEquals(Boolean.FALSE, store.target);
+        assertEquals(Boolean.FALSE, store.auto);
+        // 重启后就绪：仍知道要撤
+        assertEquals(Result.OK, new VdCompensation(store).resume(sys));
+        assertFalse(sys.grant);
+        assertFalse(sys.idle);
+        assertNull(store.auto);
+    }
+
+    @Test
+    public void timedOutOrFailedGrantIsNotRefusalAndSkipsTheWhitelist() {
+        for (int code : new int[]{VdCompensation.GRANT_TIMED_OUT, VdCompensation.GRANT_FAILED}) {
+            Mem m = new Mem();
+            FakeSystem f = new FakeSystem();
+            f.grantFails = true;
+            f.grantCode = code;
+            new VdCompensation(m).beginAuto(true);
+            assertEquals(Result.FAILED, new VdCompensation(m).setAuto(f, true));
+            // 不当成被拒：待办留着，白名单没加
+            assertEquals(Boolean.TRUE, m.auto);
+            assertFalse(f.idle);
+            // 下次就绪重试成功
+            f.grantFails = false;
+            assertEquals(Result.OK, new VdCompensation(m).resume(f));
+            assertTrue(f.grant);
+            assertTrue(f.idle);
+            assertNull(m.auto);
+        }
+    }
+
+    @Test
+    public void refusedGrantLeavesNoWhitelistBehind() {
+        sys.grantFails = true;
+        sys.grantCode = VdCompensation.GRANT_REFUSED;
+        assertEquals(Result.REFUSED, new VdCompensation(store).setAuto(sys, true));
+        assertFalse(sys.idle);
+        assertNull(store.auto);
+    }
+
+    @Test
+    public void unpairWithoutHelperStillRestoresTheOriginalLater() throws Exception {
+        // 此前成功写了 0：没有待办
+        assertEquals(Result.OK, new VdCompensation(store).noExpiryOn(sys));
+        assertNull(store.step);
+        // 解除配对：取助手之前转成「恢复原值」待办；拿不到助手，原值和待办留着（clearAfterUnpair 看 noExpiryPending）
+        new VdCompensation(store).beginUnpair();
+        assertEquals(VdCompensation.OFF, store.step);
+        assertTrue(new VdCompensation(store).noExpiryPending());
+        assertEquals("604800000", store.original);
+        // 下次配对就绪：恢复原值
+        new VdCompensation(store).resume(sys);
+        assertEquals("604800000", sys.timeout);
+        assertNull(store.step);
+        assertFalse(store.byUs);
+    }
+
+    @Test
+    public void unfinishedOnAtUnpairBecomesRestoreNotAnotherZero() {
+        sys.dieBeforePut = true;
+        try {
+            new VdCompensation(store).noExpiryOn(sys);
+        } catch (Exception expected) {
+        }
+        assertEquals(VdCompensation.ON, store.step);
+        sys.dieBeforePut = false;
+        new VdCompensation(store).beginUnpair();
+        assertEquals(VdCompensation.OFF, store.step);
+        // 下次就绪：实际不是 0，不再补写 0
+        assertTrue(new VdCompensation(store).resumeNoExpiry(sys));
+        assertEquals("604800000", sys.timeout);
+        assertNull(store.step);
+        assertFalse(store.byUs);
+    }
+
+    @Test
+    public void unpairDoesNotTouchValuesTheMirrorDidNotWrite() throws Exception {
+        sys.timeout = "0";
+        new VdCompensation(store).noExpiryOn(sys);
+        new VdCompensation(store).beginUnpair();
+        assertNull(store.step);
+        assertTrue(new VdCompensation(store).resumeNoExpiry(sys));
+        assertEquals("0", sys.timeout);
+        // 镜投写的 0 之后别人改成了别的值：解除时按实际值确认，不覆盖
+        Mem m = new Mem();
+        FakeSystem f = new FakeSystem();
+        new VdCompensation(m).noExpiryOn(f);
+        f.timeout = "3600000";
+        new VdCompensation(m).beginUnpair();
+        assertTrue(new VdCompensation(m).resumeNoExpiry(f));
+        assertEquals("3600000", f.timeout);
+        assertFalse(m.byUs);
     }
 }

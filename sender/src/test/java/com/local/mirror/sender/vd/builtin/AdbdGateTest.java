@@ -96,4 +96,20 @@ public class AdbdGateTest {
         assertTrue(AdbdGate.LAUNCH_NEED_MS <= 6_000);
         assertTrue(AdbdGate.CONFIRM_NEED_MS >= HelperRound.CONFIRM_MS + HelperRound.POST_CLOSE_MS);
     }
+
+    /** 复检 F4：失败的端口和退避一起记，连上之后清掉；最多记 16 个。 */
+    @Test
+    public void failedPortsAreRememberedUntilConnected() {
+        AdbdGate g = new AdbdGate();
+        g.onHandshakeFailed(0, 5555);
+        assertTrue(g.recentlyFailed(5555));
+        assertFalse(g.recentlyFailed(5556));
+        assertEquals(1, g.handshakeFailures());
+        for (int p = 1; p <= 20; p++) g.onHandshakeFailed(0, 40000 + p);
+        assertFalse(g.recentlyFailed(5555));
+        assertTrue(g.recentlyFailed(40020));
+        g.onConnected(1);
+        assertFalse(g.recentlyFailed(40020));
+        assertEquals(0, g.handshakeFailures());
+    }
 }

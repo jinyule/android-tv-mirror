@@ -131,6 +131,39 @@ public class AdbConnectionTest {
             AdbConnectionException e = assertThrows(AdbConnectionException.class,
                     () -> AdbConnection.open("127.0.0.1", d.port(), tls, 10_000));
             assertEquals(AdbConnectionException.Reason.UNAUTHORIZED, e.reason);
+            // 复检 F4：假 adbd 握手后直接断开（不是证书类告警）：算含糊的拒绝，不是明确拒绝；带上对端证书供调用方对照
+            assertFalse(e.definite);
+            assertNotNull(e.peerCert);
+            assertEquals(64, e.peerCert.length());
+        }
+    }
+
+    /** 复检 F4：只有证书类的 TLS 告警算明确拒绝；别的 SSLException（连接被重置、协议错误）不算。 */
+    @Test
+    public void onlyCertificateAlertsCountAsRejection() {
+        assertTrue(AdbConnection.certificateRejected(new javax.net.ssl.SSLException(
+                "error:10000416:SSL routines:OPENSSL_internal:SSLV3_ALERT_CERTIFICATE_UNKNOWN")));
+        assertTrue(AdbConnection.certificateRejected(new javax.net.ssl.SSLException("x",
+                new javax.net.ssl.SSLException("Received fatal alert: bad_certificate"))));
+        assertTrue(AdbConnection.certificateRejected(new javax.net.ssl.SSLException("TLSV13_ALERT_CERTIFICATE_REQUIRED")));
+        assertFalse(AdbConnection.certificateRejected(new javax.net.ssl.SSLException("Connection reset by peer")));
+        assertFalse(AdbConnection.certificateRejected(new javax.net.ssl.SSLException(
+                "Read error: ssl=0x7: I/O error during system call, Broken pipe")));
+        assertFalse(AdbConnection.certificateRejected(new javax.net.ssl.SSLException("Received fatal alert: decode_error")));
+        assertFalse(AdbConnection.certificateRejected(new javax.net.ssl.SSLException((String) null)));
+    }
+
+    /** 复检 F5：openWithin 的总时长是硬上限，对面接了连接却一直不说话也会按时放弃，记成 ABORTED（不记退避）。 */
+    @Test
+    public void openWithinGivesUpAtTheDeadline() throws Exception {
+        try (ServerSocket silent = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            long t0 = System.nanoTime();
+            AdbConnectionException e = assertThrows(AdbConnectionException.class,
+                    () -> AdbConnection.openWithin("127.0.0.1", silent.getLocalPort(), tls, 300, null));
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            assertTrue(e.reason == AdbConnectionException.Reason.ABORTED || e.reason == AdbConnectionException.Reason.PROTOCOL);
+            assertTrue("用了 " + ms + " ms", ms < 1_500);
+            assertFalse(e.reason == AdbConnectionException.Reason.ABORTED && e.handshakeFailure());
         }
     }
 
@@ -340,18 +373,21 @@ public class AdbConnectionTest {
         assertEquals(Arrays.asList(3001, 3002), tried);
     }
 
-    /** 集成检视 A2：对方明确拒绝证书时不再探测别的候选；闸门拦下也立刻停。 */
+    /**
+     * 复检 F4：明确拒绝也接着试别的候选（对端是谁还没确认，可能是冒充的）；都不行时报明确拒绝优先。闸门拦下立刻停。
+     */
     @Test
-    public void connectPortStopsOnDefiniteRejectionOrAbort() throws Exception {
+    public void connectPortKeepsProbingAfterRejectionButStopsOnAbort() throws Exception {
         List<Integer> tried = new ArrayList<>();
         AdbConnectPort cp = new AdbConnectPort(() -> 5001, finder(5002), new MemCache(), () -> 5003, 10);
         AdbConnectionException e = assertThrows(AdbConnectionException.class, () -> cp.connect((h, port, src) -> {
             tried.add(port);
-            throw new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED, "alert", null, true);
+            if (port == 5002) throw new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED, "alert", null, true);
+            throw new AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED, "closed");
         }));
         assertEquals(AdbConnectionException.Reason.UNAUTHORIZED, e.reason);
         assertTrue(e.definite);
-        assertEquals(Collections.singletonList(5001), tried);
+        assertEquals(Arrays.asList(5001, 5002, 5003), tried);
 
         tried.clear();
         AdbConnectionException a = assertThrows(AdbConnectionException.class, () -> cp.connect((h, port, src) -> {
@@ -361,6 +397,59 @@ public class AdbConnectionTest {
         }));
         assertEquals(AdbConnectionException.Reason.ABORTED, a.reason);
         assertEquals(Arrays.asList(5001, 5002), tried);
+    }
+
+    /** 复检 F2：连上但对端身份没通过的候选不写缓存，接着试后面的；通过的那个才写缓存。 */
+    @Test
+    public void connectPortCachesOnlyAVerifiedPeer() throws Exception {
+        MemCache cache = new MemCache();
+        cache.port = 6001;
+        List<String> closed = new ArrayList<>();
+        AdbConnectPort cp = new AdbConnectPort(() -> null, finder(6002, 6003), cache, () -> null, 10);
+        String r = cp.connect((h, port, src) -> "p" + port, (res, port, src) -> {
+            if (port != 6003) {
+                closed.add(res);
+                assertEquals(Integer.valueOf(6001), cache.port);
+                return false;
+            }
+            return true;
+        }, null);
+        assertEquals("p6003", r);
+        assertEquals(Arrays.asList("p6001", "p6002"), closed);
+        assertEquals(Integer.valueOf(6003), cache.port);
+
+        // 一个都没通过：缓存不动，报身份没确认
+        MemCache c2 = new MemCache();
+        c2.port = 6101;
+        AdbConnectPort cp2 = new AdbConnectPort(() -> null, finder(6102), c2, () -> null, 10);
+        AdbConnectionException e = assertThrows(AdbConnectionException.class,
+                () -> cp2.connect((h, port, src) -> "p" + port, (res, port, src) -> false, null));
+        assertEquals(AdbConnectionException.Reason.PROTOCOL, e.reason);
+        assertEquals(Integer.valueOf(6101), c2.port);
+    }
+
+    /** 复检 F4：最近握手失败过的端口排到最后试（缓存的坏端口不会总挡在前面）。 */
+    @Test
+    public void connectPortTriesRecentlyFailedPortsLast() throws Exception {
+        MemCache cache = new MemCache();
+        cache.port = 7001;
+        List<Integer> tried = new ArrayList<>();
+        AdbConnectPort cp = new AdbConnectPort(() -> 7001, finder(7002, 7003), cache, () -> null, 10);
+        String r = cp.connect((h, port, src) -> {
+            tried.add(port);
+            if (port == 7003) return "ok";
+            throw new AdbConnectionException(AdbConnectionException.Reason.TLS_FAILED, "x");
+        }, null, port -> port == 7001);
+        assertEquals("ok", r);
+        assertEquals(Arrays.asList(7002, 7003), tried);
+        // 后面的都不行时，排后的端口最后还是会试
+        tried.clear();
+        assertThrows(AdbConnectionException.class, () -> cp.connect((h, port, src) -> {
+            tried.add(port);
+            throw new AdbConnectionException(AdbConnectionException.Reason.TLS_FAILED, "x");
+        }, null, port -> port == 7001));
+        // 上一次连上的 7003 已写进缓存，排在前面；7001 仍然最后
+        assertEquals(Arrays.asList(7003, 7002, 7001), tried);
     }
 
     @Test
@@ -408,5 +497,31 @@ public class AdbConnectionTest {
                 "127.0.0.1 x", "[127.0.0.1]", "example.com", "fe80::1%wlan0", "::ffff:127.0.0.1", "[::1", null}) {
             assertNull(String.valueOf(bad), AdbHosts.ownAddress(bad, locals));
         }
+    }
+
+    /** 走查：adbd 每次握手新签一张证书；同一把钥匙签出的两张不同证书，指纹要相同（固定公钥，不固定整张证书）。 */
+    @Test
+    public void sameKeyDifferentCertificatesHaveTheSameFingerprint() throws Exception {
+        java.security.KeyPairGenerator g = java.security.KeyPairGenerator.getInstance("RSA");
+        g.initialize(2048);
+        java.security.PublicKey key = g.generateKeyPair().getPublic();
+        java.security.PublicKey other = g.generateKeyPair().getPublic();
+        java.security.cert.Certificate a = fakeCert(key, new byte[] {1, 2, 3});
+        java.security.cert.Certificate b = fakeCert(key, new byte[] {4, 5, 6, 7});
+        assertNotNull(AdbConnection.keyFingerprint(a));
+        assertEquals(AdbConnection.keyFingerprint(a), AdbConnection.keyFingerprint(b));
+        assertFalse(AdbConnection.keyFingerprint(a).equals(AdbConnection.keyFingerprint(fakeCert(other, new byte[] {1, 2, 3}))));
+        assertNull(AdbConnection.keyFingerprint(null));
+    }
+
+    /** 公钥相同、编码（签发时间等）不同的证书。 */
+    private static java.security.cert.Certificate fakeCert(java.security.PublicKey key, byte[] encoded) {
+        return new java.security.cert.Certificate("X.509") {
+            @Override public byte[] getEncoded() { return encoded.clone(); }
+            @Override public void verify(java.security.PublicKey k) { }
+            @Override public void verify(java.security.PublicKey k, String p) { }
+            @Override public String toString() { return "fake"; }
+            @Override public java.security.PublicKey getPublicKey() { return key; }
+        };
     }
 }

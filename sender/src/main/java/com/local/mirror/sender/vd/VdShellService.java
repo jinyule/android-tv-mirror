@@ -29,7 +29,7 @@ import java.util.List;
 public final class VdShellService extends IVdService.Stub {
     private static final String TAG = "镜投.虚拟屏服务";
     /** 接口版本：IVdService 有不兼容改动时加一。 */
-    public static final int VERSION = 6;
+    public static final int VERSION = 7;
 
     private final Object lock = new Object();
     private final int appUid;
@@ -62,7 +62,6 @@ public final class VdShellService extends IVdService.Stub {
     private final Runnable watchApp = this::watchApp;
 
     private int audioUid = -1;
-    private int audioGeneration;
     /**
      * 镜投助手（内置，经本机无线调试起）：常驻。镜投主进程死了只按 StopPlan 收尾、清掉回调，进程留着等镜投回来重新交接
      * （设计决策 9；POC 已知限制）。Shizuku UserService 不常驻：客户端死了就 destroy 退出（原行为）。
@@ -182,21 +181,30 @@ public final class VdShellService extends IVdService.Stub {
      * 返回会话号，收尾时用 {@link #closeSession(int)} 带回来。
      */
     @Override
-    public int openSession(IVdCallback cb) {
+    public int openSession(IVdCallback cb, long order) {
         synchronized (lock) {
+            // 复检 F8：迟到的旧绑定（序号比已登记过的旧）不收，也不清当前会话（那是新投屏）
+            if (!sessions.admits(order)) {
+                Log.i(TAG, "旧绑定迟到的开会话（序号 " + order + "），当前是会话 " + sessions.current() + "，不收");
+                return 0;
+            }
             if (sessions.current() != 0) {
                 Log.i(TAG, "开新会话前先收掉上一次（会话 " + sessions.current() + "）");
                 cleanupLocked();
             }
-            return openSessionLocked(cb);
+            return openSessionLocked(cb, order);
         }
     }
 
-    /** 持 lock：换成新会话，客户端 Binder 上登记带会话号的死亡监听。 */
     private int openSessionLocked(IVdCallback cb) {
+        return openSessionLocked(cb, null);
+    }
+
+    /** 持 lock：换成新会话，客户端 Binder 上登记带会话号的死亡监听。order 为 null = Shizuku 路径（不按序号）。 */
+    private int openSessionLocked(IVdCallback cb, Long order) {
         unlinkClientLocked();
         IBinder client = cb == null ? null : cb.asBinder();
-        int session = sessions.open(client);
+        int session = order == null ? sessions.open(client) : sessions.open(client, order);
         callback = cb;
         if (client != null) {
             IBinder.DeathRecipient d = () -> onClientDied(session, client);
@@ -455,8 +463,11 @@ public final class VdShellService extends IVdService.Stub {
                 closeQuietly(sink);
                 throw toRemote(VdError.AUDIO_PIPE_BROKEN, e);
             }
+            // 复检 F8：起采音时就捕获会话、客户端和这个采音实例，异步的检查和通知都用这一组，不读彼时的当前值
+            AudioRun run = new AudioRun(generation, sessions.current(), clientBinder, callback);
             ShellAudio a = new ShellAudio(env.context, uid, own,
-                    (error, detail) -> main.post(() -> onAudioStopped(generation, error, detail)));
+                    (error, detail) -> main.post(() -> onAudioStopped(run, error, detail)));
+            run.audio = a;
             // AudioPolicy 在本进程检查 Binder 调用者权限，采音应以 UserService 的 shell 身份执行。
             long identity = Binder.clearCallingIdentity();
             try {
@@ -468,7 +479,6 @@ public final class VdShellService extends IVdService.Stub {
             }
             audio = a;
             audioUid = uid;
-            audioGeneration = generation;
         }
     }
 
@@ -493,29 +503,38 @@ public final class VdShellService extends IVdService.Stub {
         else destroy();
     }
 
-    private void onAudioStopped(int generation, VdError err, String detail) {
+    /** 一次采音：起的时候的代次、会话、客户端、回调和采音实例（复检 F8）。 */
+    private static final class AudioRun {
+        final int generation;
+        final int session;
+        final IBinder client;
+        final IVdCallback callback;
+        volatile ShellAudio audio;
+
+        AudioRun(int generation, int session, IBinder client, IVdCallback callback) {
+            this.generation = generation;
+            this.session = session;
+            this.client = client;
+            this.callback = callback;
+        }
+    }
+
+    private void onAudioStopped(AudioRun run, VdError err, String detail) {
         if (err == VdError.AUDIO_PIPE_BROKEN) {
             // 真机走查 §6.3 第 2 条 / 复检 r1：主进程被杀时管道先断、死亡通知后到。先可靠地确认主进程死没死
             // （pingBinder，必要时 300 ms 后再探），死了就保留策略（声音进回环后没人读），由死亡回调或 Shizuku 的
-            // destroy 按 StopPlan 先暂停再撤；3 秒内都没等到就自己收尾。
-            int session;
-            IBinder client;
-            synchronized (lock) {
-                session = sessions.current();
-                client = clientBinder;
-            }
-            PipeBreakCheck.onPipeBroken(this::clientAlive, main::postDelayed, () -> {
+            // destroy 按 StopPlan 先暂停再撤；3 秒内都没等到就自己收尾。复检 F8：会话和客户端用起采音时捕获的
+            PipeBreakCheck.onPipeBroken(() -> alive(run.callback), main::postDelayed, () -> {
                 Log.w(TAG, "采音管道断开且镜投已退出，保留音频策略，等收尾时先暂停再撤销");
-                main.postDelayed(() -> onClientGone(session, client), 10L * StopPlan.SETTLE_MS);
-            }, () -> stopAudioAfterFailure(generation, err, detail));
+                main.postDelayed(() -> onClientGone(run.session, run.client), 10L * StopPlan.SETTLE_MS);
+            }, () -> stopAudioAfterFailure(run, err, detail));
             return;
         }
-        stopAudioAfterFailure(generation, err, detail);
+        stopAudioAfterFailure(run, err, detail);
     }
 
     /** 镜投主进程是否还活着：pingBinder 真的发一次事务，不读 isBinderAlive 的缓存标志（复检 r1）。 */
-    private boolean clientAlive() {
-        IVdCallback cb = callback;
+    private static boolean alive(IVdCallback cb) {
         if (cb == null) return false;
         try {
             return cb.asBinder().pingBinder();
@@ -524,18 +543,20 @@ public final class VdShellService extends IVdService.Stub {
         }
     }
 
-    private void stopAudioAfterFailure(int generation, VdError err, String detail) {
+    private void stopAudioAfterFailure(AudioRun run, VdError err, String detail) {
+        IVdCallback cb;
         synchronized (lock) {
-            if (generation != audioGeneration || audio == null) return;
+            // 复检 F8：只认起的那个采音实例（代次可能被不同的采音源重用），而且仍是起采音时的会话
+            if (audio == null || audio != run.audio) return;
             ShellAudio a = audio;
             audio = null;
             audioUid = -1;
-            if (a != null) a.stop();
+            a.stop();
+            cb = sessions.audioStopApplies(a, run.audio, run.session) ? run.callback : null;
         }
-        IVdCallback cb = callback;
         if (cb != null) {
             try {
-                cb.onAudioStopped(generation, err.code, detail);
+                cb.onAudioStopped(run.generation, err.code, detail);
             } catch (RemoteException e) {
                 Log.w(TAG, "回调 onAudioStopped 失败", e);
             }
@@ -695,6 +716,21 @@ public final class VdShellService extends IVdService.Stub {
         } catch (IOException | InterruptedException | RuntimeException e) {
             Log.w(TAG, "pm grant/revoke 出错", e);
             return false;
+        }
+    }
+
+    @Override
+    public int grantSecureSettings(boolean grant) {
+        try {
+            int r = ops().grantSecureSettings(grant);
+            Log.i(TAG, (grant ? "授予" : "收回") + " WRITE_SECURE_SETTINGS：" + r);
+            return r;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return ShellOps.GRANT_FAILED;
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "pm grant/revoke 出错", e);
+            return ShellOps.GRANT_FAILED;
         }
     }
 

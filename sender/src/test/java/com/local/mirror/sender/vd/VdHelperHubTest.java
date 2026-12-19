@@ -191,16 +191,50 @@ public class VdHelperHubTest {
         String t = hub().issueChallenge();
         assertTrue(t.matches("[0-9a-f]{32}"));
         assertFalse(hub().challengeAnswered(t));
-        // 非 shell 调用不算，且口令随之作废
+        // 复检 F3：非 shell 调用不算，也不消耗口令（先核 uid、再动状态）
         assertFalse(hub().verify(t, 10123).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
-        assertFalse(hub().verify(t, SHELL).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
-        assertFalse(hub().challengeAnswered(t));
+        assertTrue(hub().verify(t, SHELL).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
+        assertTrue(hub().challengeAnswered(t));
         String u = hub().issueChallenge();
         assertFalse(hub().verify("bogus", SHELL).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
         assertTrue(hub().verify(u, SHELL).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
         assertTrue(hub().challengeAnswered(u));
         assertFalse(hub().challengeAnswered(u));
         assertFalse(hub().verify(u, SHELL).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
+    }
+
+    /** 复检 F3：待答和已答用同一个截止时间；答上之后过了截止也取不走；取消把两种记录都清掉。 */
+    @Test
+    public void answeredChallengeExpiresWithTheSameDeadlineAndCancelCleansUp() {
+        hub().setClock(now::get);
+        String t = hub().issueChallenge();
+        now.addAndGet(VdHelperHub.CHALLENGE_TTL_MS - 10);
+        assertTrue(hub().verify(t, SHELL).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
+        now.addAndGet(20);
+        // 调用方晚了：已经过了原来的截止时间
+        assertFalse(hub().challengeAnswered(t));
+        // 过期的到点就清掉
+        hub().issueChallenge();
+        assertEquals(1, hub().challengeRecords());
+
+        String u = hub().issueChallenge();
+        assertTrue(hub().verify(u, SHELL).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
+        hub().cancelChallenge(u);
+        assertFalse(hub().challengeAnswered(u));
+        String w = hub().issueChallenge();
+        hub().cancelChallenge(w);
+        assertFalse(hub().verify(w, SHELL).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
+        assertEquals(1, hub().challengeRecords());
+    }
+
+    /** 复检 F3：过了截止才来的 shell 回调不算。 */
+    @Test
+    public void lateShellAnswerIsRejected() {
+        hub().setClock(now::get);
+        String t = hub().issueChallenge();
+        now.addAndGet(VdHelperHub.CHALLENGE_TTL_MS);
+        assertFalse(hub().verify(t, SHELL).getBoolean(VdHelperHandoff.KEY_ACCEPTED));
+        assertFalse(hub().challengeAnswered(t));
     }
 
     @Test

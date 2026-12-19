@@ -172,4 +172,16 @@ public class ShellOpsTest {
         // 移出白名单的「not in」容错不能吞掉超时
         assertFalse(ops.setIdleWhitelist(false));
     }
+
+    @Test
+    public void grantOutcomeSeparatesRefusalFromTimeoutAndFailure() {
+        assertEquals(ShellOps.GRANT_OK, ShellOps.grantOutcome(new ShellOps.Result(0, "")));
+        assertEquals(ShellOps.GRANT_TIMED_OUT, ShellOps.grantOutcome(new ShellOps.Result(ShellOps.Result.TIMED_OUT, "")));
+        assertEquals(ShellOps.GRANT_REFUSED, ShellOps.grantOutcome(new ShellOps.Result(255,
+                "Exception occurred while executing 'grant':\njava.lang.SecurityException: grantRuntimePermission")));
+        assertEquals(ShellOps.GRANT_REFUSED, ShellOps.grantOutcome(new ShellOps.Result(0, "Permission Denial: not allowed")));
+        assertEquals(ShellOps.GRANT_FAILED, ShellOps.grantOutcome(new ShellOps.Result(0, "Error: unknown permission")));
+        assertEquals(ShellOps.GRANT_FAILED, ShellOps.grantOutcome(new ShellOps.Result(1, "")));
+        assertEquals(ShellOps.GRANT_FAILED, ShellOps.grantOutcome(null));
+    }
 }

@@ -76,6 +76,8 @@ public final class VdHelperHub {
     private final Probe probe;
     private Sink sink;
     private final String appApk;
+    /** 单调时钟（确认口令的截止时间用；单测可换）。 */
+    private java.util.function.LongSupplier clock = SystemClock::elapsedRealtime;
 
     public static synchronized VdHelperHub get(Context context) {
         if (instance == null) instance = new VdHelperHub(context);
@@ -87,6 +89,11 @@ public final class VdHelperHub {
         nonces = new VdHelperNonces(new VdHelperNonces.PrefsStore(app), SystemClock::elapsedRealtime);
         probe = BINDER_PROBE;
         appApk = app.getApplicationInfo().sourceDir;
+    }
+
+    /** 单测用：换时钟。 */
+    void setClock(java.util.function.LongSupplier c) {
+        clock = c;
     }
 
     /** 单测用。 */
@@ -162,30 +169,45 @@ public final class VdHelperHub {
 
     // ---- 集成检视 A1：对端确认 ----
 
-    /** 确认口令的有效期。 */
+    /** 确认口令的有效期（待答和已答用同一个截止时间，复检 F3）。 */
     static final long CHALLENGE_TTL_MS = 15_000;
+    /** 口令 → 截止时间（单调时钟）：待答的。 */
     private final java.util.Map<String, Long> challenges = new java.util.HashMap<>();
-    private final java.util.Set<String> answered = new java.util.HashSet<>();
+    /** 口令 → 截止时间：已被 shell 答上、还没被取走的。 */
+    private final java.util.Map<String, Long> answered = new java.util.HashMap<>();
+
+    private void purgeLocked(long now) {
+        challenges.values().removeIf(until -> now >= until);
+        answered.values().removeIf(until -> now >= until);
+    }
 
     /** 发一枚确认口令（16 字节随机数的十六进制）。 */
     public synchronized String issueChallenge() {
-        long now = SystemClock.elapsedRealtime();
-        challenges.values().removeIf(at -> now - at > CHALLENGE_TTL_MS || now < at);
+        long now = clock.getAsLong();
+        purgeLocked(now);
         byte[] b = new byte[16];
         new java.security.SecureRandom().nextBytes(b);
         String t = VdHelperHandoff.hex(b);
-        challenges.put(t, now);
+        challenges.put(t, now + CHALLENGE_TTL_MS);
         return t;
     }
 
-    /** provider 的 verify：只认 shell 身份（uid 2000）、口令在有效期内且只用一次。 */
+    /**
+     * provider 的 verify：只认 shell 身份（uid 2000）、口令在有效期内且只用一次。复检 F3：先核 uid，不是 shell 就什么都不动
+     * （不能让别的调用方把口令消耗掉）；答上的记录沿用同一个截止时间。
+     */
     public Bundle verify(String token, int callingUid) {
-        boolean ok;
-        synchronized (this) {
-            Long at = token == null ? null : challenges.remove(token);
-            long now = SystemClock.elapsedRealtime();
-            ok = at != null && callingUid == VdHelperHandoff.SHELL_UID && now >= at && now - at <= CHALLENGE_TTL_MS;
-            if (ok) answered.add(token);
+        boolean ok = false;
+        if (callingUid == VdHelperHandoff.SHELL_UID && token != null) {
+            synchronized (this) {
+                long now = clock.getAsLong();
+                purgeLocked(now);
+                Long until = challenges.remove(token);
+                if (until != null && now < until) {
+                    answered.put(token, until);
+                    ok = true;
+                }
+            }
         }
         AdbLog.i(TAG, "对端确认：uid " + callingUid + (ok ? "，通过" : "，不通过"));
         Bundle b = new Bundle();
@@ -193,9 +215,27 @@ public final class VdHelperHub {
         return b;
     }
 
-    /** 这枚确认口令有没有被 shell 答上（查一次就用掉）。 */
+    /** 这枚确认口令有没有在截止之前被 shell 答上（查到就用掉）。 */
     public synchronized boolean challengeAnswered(String token) {
-        return token != null && answered.remove(token);
+        if (token == null) return false;
+        long now = clock.getAsLong();
+        purgeLocked(now);
+        Long until = answered.get(token);
+        if (until == null || now >= until) return false;
+        answered.remove(token);
+        return true;
+    }
+
+    /** 调用方不等了（超时、被中断、放弃）：待答和已答的记录一起清掉（复检 F3）。 */
+    public synchronized void cancelChallenge(String token) {
+        if (token == null) return;
+        challenges.remove(token);
+        answered.remove(token);
+    }
+
+    /** 单测用：还挂着几条记录。 */
+    synchronized int challengeRecords() {
+        return challenges.size() + answered.size();
     }
 
     private static Bundle reject(int callingUid, int callingPid, VdHelperHandoff.Reject why) {

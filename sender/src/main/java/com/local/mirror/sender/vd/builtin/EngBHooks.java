@@ -43,8 +43,9 @@ final class EngBHooks {
         return new HelperWriterImpl(service);
     }
 
-    static void onUnpaired(Context app) {
-        AdbPairingCoordinator.get(app).onUnpaired();
+    /** 返回 ENG-B 的「解除中」句柄（复检 F9），解除做完时 close。 */
+    static AdbPairingCoordinator.Unpairing onUnpaired(Context app) {
+        return AdbPairingCoordinator.get(app).onUnpaired();
     }
 
     /** 经助手写设置的那一半（ENG-B {@link WirelessDebugSwitch.HelperWriter}）：只走 IVdService 写死的 setWirelessDebugging。 */

@@ -98,6 +98,26 @@ public final class ShellOps {
         return !(o.contains("Exception") || o.contains("Error:") || o.contains("Failure") || o.contains("Unknown"));
     }
 
+    // 授予结果（复检 F11）
+    public static final int GRANT_OK = 0;
+    public static final int GRANT_REFUSED = 1;
+    public static final int GRANT_FAILED = 2;
+    public static final int GRANT_TIMED_OUT = 3;
+
+    /**
+     * pm grant / revoke 的结果：超时 → 超时；输出里有系统拒绝的字样（SecurityException、Permission Denial、
+     * not allowed，有的 ROM 不让给这项权限，退出码是 0 也算）→ 被拒；成功 → 成功；其余（命令出错、权限名不认识等）→ 失败。只有「被拒」才该关开关。
+     */
+    static int grantOutcome(Result r) {
+        if (r == null) return GRANT_FAILED;
+        if (r.timedOut()) return GRANT_TIMED_OUT;
+        String o = r.out;
+        if (o.contains("SecurityException") || o.contains("Permission Denial") || o.contains("not allowed")) {
+            return GRANT_REFUSED;
+        }
+        return succeeded(r) ? GRANT_OK : GRANT_FAILED;
+    }
+
     /** {@code settings get} 的输出：键不存在打印 "null" → 返回 null；数字 → 原样；其他 → 抛异常（读不准）。 */
     static String parseTimeout(Result r) throws IOException {
         if (r == null || r.exit != 0) throw new IOException("settings get 失败（退出码 " + (r == null ? "?" : r.exit) + "）");
@@ -110,7 +130,12 @@ public final class ShellOps {
     // ---- 动作 ----
 
     public boolean setSecureSettingsGrant(boolean grant) throws IOException, InterruptedException {
-        return succeeded(runner.run(grantArgv(packageName, grant)));
+        return grantSecureSettings(grant) == GRANT_OK;
+    }
+
+    /** 复检 F11：给 / 收回的结果分成成功、被系统拒绝、失败、超时，见 {@link #grantOutcome}。 */
+    public int grantSecureSettings(boolean grant) throws IOException, InterruptedException {
+        return grantOutcome(runner.run(grantArgv(packageName, grant)));
     }
 
     public boolean setIdleWhitelist(boolean add) throws IOException, InterruptedException {
