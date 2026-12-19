@@ -248,6 +248,8 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     private Handoff launchHandoff;
     /** 准备中收到、等正在跑的尝试认领的 resume 交接（集成检视 A4）。 */
     private Handoff pendingResume;
+    /** pendingResume 记下时的代次（复检 F7：认领和结算只认同一代）。 */
+    private int pendingResumeGen = -1;
     /** 这个进程里 adbd 是不是 root 已经核过（只核一次）。 */
     private boolean rootChecked;
     /** 窗口不够时推迟的启动：下次 {@link #request} 补做。 */
@@ -568,6 +570,11 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                     AdbLog.i(TAG, "启动口令来的交接不是当前这一代等的（pid " + pid + "），不收");
                     return false;
                 }
+                if (pendingResume != null && pendingResumeGen == launchGen) {
+                    // 复检 F7：这一代已经收了旧助手的重新交接，等它被认领；新起的这个不收（它收到拒绝自己退出），两边只成一个
+                    AdbLog.i(TAG, "这一代已收到重新交接，启动口令来的交接（pid " + pid + "）不收");
+                    return false;
+                }
                 launchHandoff = new Handoff(p, pid);
                 return true;
             }
@@ -576,8 +583,14 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                 case LAUNCHING:
                 case WAITING_HANDOFF:
                     if (round.adoptedGeneration(round.generation())) break;
+                    if (launchHandoff != null && launchGen >= 0 && round.current(launchGen)) {
+                        // 复检 F7：这一代新起的助手已经交接成功，旧助手的 resume 不收，免得两次交接都回成功
+                        AdbLog.i(TAG, "这一代已收到新助手的交接，重新交接（pid " + pid + "）不收");
+                        return false;
+                    }
                     AdbLog.i(TAG, "准备中收到助手的重新交接（pid " + pid + "），交给正在跑的尝试认领");
                     pendingResume = new Handoff(p, pid);
+                    pendingResumeGen = round.generation();
                     return true;
                 case HOLDING:
                 case CONFIRMING:
@@ -620,7 +633,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     /** 这一代的尝试有待认领的 resume 交接就认领它（尝试的每个检查点、失败结算之前都调）。返回是否认领了。 */
     private boolean claimPending(int g, String why) {
         synchronized (this) {
-            if (pendingResume == null || !round.current(g)) return false;
+            if (pendingResume == null || !round.current(g) || pendingResumeGen != g) return false;
             Handoff h = pendingResume;
             pendingResume = null;
             adoptLocked(h, why + "（pid " + h.pid + "），确认中");
@@ -1059,6 +1072,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         HelperRound.Lost lost;
         int pid;
         int shortLives;
+        int genAtLoss;
         synchronized (this) {
             notifyAll();
             if (peer != p || peerGen != g) return;
@@ -1072,13 +1086,15 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             dropPeerLocked();
             lost = (HelperRound.Lost) r;
             shortLives = round.shortLives();
+            genAtLoss = round.generation();
         }
         AdbLog.w(TAG, "助手死亡，就绪后 " + lost.upMs / 1000 + " 秒（pid " + pid + "，连续短命 " + shortLives + " 次）");
         Events ev = events;
         HelperRound.AfterLost what = ev != null ? ev.onLost(lost.upMs, shortLives)
                 : HelperRound.afterLost(inCast, env.foreground(), shortLives);
         synchronized (this) {
-            watchdogLocked(what, round.generation(), shortLives, "助手死亡");
+            // 复检 F7：按死亡时的代次结算；锁外算 onLost 期间已经开了新一轮就什么都不动（不取消新一轮的任务）
+            watchdogLocked(what, genAtLoss, shortLives, "助手死亡");
         }
     }
 
@@ -1088,6 +1104,10 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
      */
     private void watchdogLocked(HelperRound.AfterLost what, int genAtLoss, int shortLives, String why) {
         if (userStopped) return;
+        if (round.generation() != genAtLoss || round.phase() != HelperRound.Phase.IDLE) {
+            AdbLog.i(TAG, why + "：期间已经开了新一轮（" + round.phase() + "），旧事件不动它");
+            return;
+        }
         switch (what) {
             case RESTART_NOW:
                 changed(why + "，投屏中，立刻重启");
@@ -1132,7 +1152,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
      */
     private void fail(int g, FailCause cause, String why) {
         synchronized (this) {
-            if (pendingResume != null && round.current(g)) {
+            if (pendingResume != null && round.current(g) && pendingResumeGen == g) {
                 Handoff h = pendingResume;
                 pendingResume = null;
                 adoptLocked(h, why + "；但已收到助手的重新交接（pid " + h.pid + "），认领它");
@@ -1177,6 +1197,14 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     private void defer(int g, String why) {
         synchronized (this) {
             if (!round.current(g)) return;
+            // 复检 F7：最后一个检查点之后、推迟之前到的 resume 交接已经回了成功：认领它，不推迟、不留无主的待认领
+            if (pendingResume != null && pendingResumeGen == g) {
+                Handoff h = pendingResume;
+                pendingResume = null;
+                adoptLocked(h, why + "；但已收到助手的重新交接（pid " + h.pid + "），认领它");
+                return;
+            }
+            pendingResume = null;
             round.stop();
             deferred = true;
             launchGen = -1;

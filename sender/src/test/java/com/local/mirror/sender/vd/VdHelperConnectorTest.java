@@ -230,6 +230,13 @@ public class VdHelperConnectorTest {
                 synchronized (connectScript) {
                     o = connectScript.poll();
                 }
+                // 脚本里的 Runnable：连接期间要发生的事（复检 F7），做完再取下一项
+                if (o instanceof Runnable) {
+                    ((Runnable) o).run();
+                    synchronized (connectScript) {
+                        o = connectScript.poll();
+                    }
+                }
                 VdHelperConnector.Guard counting = new VdHelperConnector.Guard() {
                     @Override public long deadline() { return guard.deadline(); }
                     @Override public boolean later(int port) { return guard.later(port); }
@@ -1138,5 +1145,107 @@ public class VdHelperConnectorTest {
         synchronized (c) {
             return f.get(c);
         }
+    }
+
+    // ---- 复检 F7 ----
+
+    /** 旧死亡事件在锁外算 onLost 时，正常调用已经开了新一轮：旧事件的「稍后重启」不能取消新一轮。 */
+    @Test
+    public void oldDeathEventDoesNotCancelTheNewRound() throws Exception {
+        AtomicInteger lost = new AtomicInteger();
+        CountDownLatch busy = new CountDownLatch(1);
+        connector().setEvents(new VdHelperConnector.Events() {
+            @Override public void onChanged() { }
+            @Override public void onAdbdConnected(long wallNow) { }
+
+            @Override
+            public HelperRound.AfterLost onLost(long upMs, int shortLives) {
+                // 让连接线程先忙着，新一轮的任务排在后面还没开始跑（这时被取消就永远不跑了）
+                busyWorker(busy);
+                // 锁外：这时用户点了投屏，开了新一轮
+                connector().request(false, true);
+                lost.incrementAndGet();
+                return HelperRound.AfterLost.RESTART_LATER;
+            }
+        });
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        ((Peer) peerOf(connector())).kill();
+        assertTrue(waitFor(() -> lost.get() == 1, 1_000));
+        Thread.sleep(50);
+        busy.countDown();
+        // 新一轮照常走到就绪，不会卡在 CONNECTING
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertEquals(2, launches.get());
+    }
+
+    /** 往连接器的单线程连接执行器里塞一个等 latch 的任务（测试用反射，制造「新任务已排队还没开始」）。 */
+    private void busyWorker(CountDownLatch latch) {
+        try {
+            java.lang.reflect.Field f = VdHelperConnector.class.getDeclaredField("worker");
+            f.setAccessible(true);
+            ((java.util.concurrent.ExecutorService) f.get(connector())).submit(() -> {
+                try {
+                    latch.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                }
+            });
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /** 最后一个检查点之后、推迟之前到的 resume 交接：推迟时认领它，不留无主的待认领。 */
+    @Test
+    public void resumeJustBeforeDeferIsClaimed() throws Exception {
+        connectScript.add((Runnable) () -> {
+            queuePeer();
+            assertTrue(connector().onHandoff(null, 931, 2000, true));
+            // 同时镜投到了后台、没有窗口：这一轮要推迟
+            env.foreground = false;
+        });
+        connectScript.add(ex(AdbConnectionException.Reason.ABORTED));
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertEquals(931, connector().helperPid());
+        assertFalse(connector().deferred());
+        assertEquals(0, launches.get());
+    }
+
+    /** 同一代先收了 resume 交接：之后新起的助手的启动口令交接不收（两次交接只成一个）。 */
+    @Test
+    public void launchHandoffIsRefusedOnceTheGenerationHasAResume() throws Exception {
+        AtomicInteger launchAccepted = new AtomicInteger(-1);
+        onLaunch = n -> {
+            queuePeer();
+            new Thread(() -> {
+                connector().onHandoff(null, 941, 2000, true);
+                launchAccepted.set(connector().onHandoff(null, 942, 2000, false) ? 1 : 0);
+            }).start();
+        };
+        connector().request(false, true);
+        assertTrue(waitFor(() -> launchAccepted.get() >= 0, 3_000));
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertEquals(0, launchAccepted.get());
+        assertEquals(941, connector().helperPid());
+    }
+
+    /** 反过来：这一代新起的助手已经交接成功，旧助手的 resume 不收。 */
+    @Test
+    public void resumeIsRefusedOnceTheGenerationHasALaunchHandoff() throws Exception {
+        AtomicInteger resumeAccepted = new AtomicInteger(-1);
+        onLaunch = n -> {
+            queuePeer();
+            new Thread(() -> {
+                connector().onHandoff(null, 952, 2000, false);
+                resumeAccepted.set(connector().onHandoff(null, 951, 2000, true) ? 1 : 0);
+            }).start();
+        };
+        connector().request(false, true);
+        assertTrue(waitFor(() -> resumeAccepted.get() >= 0, 3_000));
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertEquals(0, resumeAccepted.get());
+        assertEquals(952, connector().helperPid());
     }
 }
