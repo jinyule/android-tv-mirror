@@ -74,6 +74,15 @@ public class RenderParityTest {
         renderOverlays(out, "overlay-strip", m.snapshot(500, TakeoverPolicy.Prompt.NONE, 500000L));
     }
 
+    /** T38「已接上手机的声音」加大版（琥珀喇叭图标，走 TvViews.icon 的染色分支）。 */
+    @Test
+    public void overlayAudioJoined() throws IOException {
+        File out = outDir();
+        PlayerModel m = playing();
+        m.onAudioJoined(5000, 5000);
+        renderOverlays(out, "overlay-t38", m.snapshot(5100, TakeoverPolicy.Prompt.NONE, 5100000L));
+    }
+
     @Test
     public void overlayPromptBar() throws IOException {
         File out = outDir();
