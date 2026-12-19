@@ -63,6 +63,10 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private final Handler work;
     /** 复检 F9：停止 / 解除配对的代次边界。 */
     private final PrepareGate prepGate = new PrepareGate();
+    /** 配对侧那一次成功的凭据（夜间复检 Major 3）。 */
+    private final PairedTokens tokens;
+    /** 当前 work 任务绑定的那一次配对成功（0 = 没绑定；只在 work 线程读写）。 */
+    private long taskPairedToken;
     /** 当前 work 任务排队时领的代次（只在 work 线程读写）。 */
     private long taskTicket;
     /** 当前 work 任务就是解除配对本身（只在 work 线程读写）。 */
@@ -91,6 +95,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private VdBuiltinEngine(Context context) {
         app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         prefs = new Prefs(app);
+        tokens = EngBHooks.pairedTokens(app);
         comp = new VdCompensation(prefs);
         HandlerThread t = new HandlerThread("镜投-引擎");
         t.start();
@@ -321,7 +326,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             synchronized (this) {
                 envCause = FailCause.NONE;
             }
-            postWork(() -> onPaired(qrPaired));
+            // 夜间复检 Major 3：本方法由配对侧线程同步调——当场取那次成功的凭据和 PrepareGate 的票，一起交给 work 线程
+            long token = tokens.pairedToken();
+            postWork(prepGate.ticket(), token, () -> onPaired(qrPaired));
         }
         publish();
     }
@@ -449,7 +456,8 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             publish();
             return false;
         }
-        String early = prepGate.stale(taskTicket, taskForUnpair);
+        java.util.function.BooleanSupplier origin = taskOrigin();
+        String early = prepGate.stale(taskTicket, taskForUnpair, origin);
         if (early != null) {
             AdbLog.i(TAG, "prepare(" + why + ")：" + early + "，不启动");
             publish();
@@ -477,7 +485,8 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         }
         if (why == Trigger.FOREGROUND) noteAppOpened();
         // 复检 F9：排队之后停过助手或开始解除配对就作废；复核和 request 在同一把锁里，和停止互斥
-        String stale = prepGate.startIfCurrent(taskTicket, taskForUnpair, () -> {
+        // 夜间复检 Major 3：绑定了配对成功的准备（onPaired、填码广播）还要那次成功仍算数；不算数就不起、不清「用户停了」
+        String stale = prepGate.startIfCurrent(taskTicket, taskForUnpair, origin, () -> {
             if (qrPaired) connector.requestAfterQrPairing();
             else connector.request(clearFailed, user);
             if (user) prefs.setUserStopped(false);
@@ -533,9 +542,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
      * 绝对截止时间就是 until；排着的准备轮到时凭据已失效就不再开始。
      */
     @Override
-    public VdBuiltin.Window prepareWithin(long untilElapsedRealtime) {
+    public VdBuiltin.Window prepareWithin(long untilElapsedRealtime, long pairedToken) {
         AdbdGate.Ticket t = connector.openWindow("填码广播", untilElapsedRealtime);
-        postWork(() -> {
+        postWork(prepGate.ticket(), pairedToken, () -> {
             if (!t.valid(SystemClock.elapsedRealtime()) && !foreground()) {
                 AdbLog.i(TAG, "prepareWithin：轮到时窗口已过（" + t + "），等回到镜投");
                 return;
@@ -1078,12 +1087,27 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     /** 在 work 线程上跑并等它跑完（最多 timeoutMs）。调用方不能就在 work 线程上。 */
     /** 排进 work 线程，带上排队时的代次（复检 F9：执行时起助手之前按它复核）。 */
     private void postWork(Runnable r) {
-        long t = prepGate.ticket();
+        postWork(prepGate.ticket(), 0, r);
+    }
+
+    /** 同上，票和配对凭据由调用方当场取好（配对成功的回报，夜间复检 Major 3）。 */
+    private void postWork(long ticket, long pairedToken, Runnable r) {
         work.post(() -> {
-            taskTicket = t;
+            taskTicket = ticket;
             taskForUnpair = false;
+            taskPairedToken = pairedToken;
             r.run();
         });
+    }
+
+    /** 这个 work 任务绑定的那一次配对成功还算不算数（没绑定为 null，不核对）。在 PrepareGate 锁里调。 */
+    private java.util.function.BooleanSupplier taskOrigin() {
+        long t = taskPairedToken;
+        return originOf(tokens, t);
+    }
+
+    static java.util.function.BooleanSupplier originOf(PairedTokens tokens, long token) {
+        return token == 0 ? null : () -> tokens.pairedStillCurrent(token);
     }
 
     private void runOnWork(Runnable r, long timeoutMs) {

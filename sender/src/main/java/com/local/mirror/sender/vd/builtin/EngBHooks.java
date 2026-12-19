@@ -56,6 +56,14 @@ final class EngBHooks {
         return AdbPairingCoordinator.get(app).beginUnpairing();
     }
 
+    /**
+     * 夜间复检 Major 3：配对侧那一次成功的凭据（协调器的 pairedToken / pairedStillCurrent，由 night-eng-b 提供）。
+     * 协调器的这两个方法合入之前先不绑定（token 恒为 0，行为同原来）。
+     */
+    static PairedTokens pairedTokens(Context app) {
+        return PairedTokens.NONE;
+    }
+
     /** 经助手写设置的那一半（ENG-B {@link WirelessDebugSwitch.HelperWriter}）：只走 IVdService 写死的 setWirelessDebugging。 */
     private static final class HelperWriterImpl implements WirelessDebugSwitch.HelperWriter {
         private final Supplier<IVdService> service;
