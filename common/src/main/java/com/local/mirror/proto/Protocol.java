@@ -53,6 +53,13 @@ public final class Protocol {
     /** 画面填充方式（KV: fit=contain|cover|stretch）。S 是权威：R 发出是请求，S 应用后回发确认。 */
     public static final int VIEW = 0x51;
     public static final int STATS = 0x60;
+    /**
+     * 让电视显示 / 撤掉无线调试配对二维码（S→R，KV，见 {@link PairQr}）。单独开一条连接、首条消息就是它（不发 HELLO），
+     * 负载按握手上限 {@link #MAX_HANDSHAKE_PAYLOAD}。老电视按「第一条不是 HELLO」断开。DESIGN-qr-pairing §7、BEHAVIOR-SPEC §5 P11。
+     */
+    public static final int PAIR_QR = 0x70;
+    /** 电视回的二维码状态（R→S，KV：shown / hidden / refused），只在 {@link #PAIR_QR} 那条连接上发。 */
+    public static final int PAIR_QR_STATE = 0x71;
     public static final int BYE = 0x7F;
 
     // VIDEO_DATA 的 flags
@@ -123,6 +130,68 @@ public final class Protocol {
     /** tvId 的最大长度（UUID 是 36）；超长视为没带。 */
     public static final int MAX_TV_ID_LENGTH = 64;
 
+    // ---- 二维码配对（DESIGN-qr-pairing §7，BEHAVIOR-SPEC §5 P10、P11；proto 仍为 1）----
+    // 拼和解析请用 PairQr / ProtocolFields，不要手写键名。
+
+    /** MIRROR_HERE、HELLO_ACK（R→S）：电视能显示配对二维码时带，值是二维码协议版本。P10。 */
+    public static final String KEY_PAIR_QR = "pairQr";
+    /** 二维码协议版本（pairQr 字段的值，也是 PAIR_QR / PAIR_QR_STATE 里 v 的值）。 */
+    public static final int PAIR_QR_VERSION = 1;
+    /** 手机发的显示期：5 分钟（用户 12-19 拍板 Q2-B）。 */
+    public static final long PAIR_QR_TTL_MS = 300_000L;
+    /** 电视把 ttlMs 钳到 [MIN, MAX]。MAX 不小于 {@link #PAIR_QR_TTL_MS}。 */
+    public static final long PAIR_QR_TTL_MIN_MS = 30_000L;
+    public static final long PAIR_QR_TTL_MAX_MS = 300_000L;
+    /** 二维码内容（UTF-8 字节）的上限。 */
+    public static final int PAIR_QR_MAX_BYTES = 256;
+
+    /** PAIR_QR 的 op。 */
+    public static final String PAIR_QR_OP_SHOW = "show";
+    public static final String PAIR_QR_OP_HIDE = "hide";
+
+    /** PAIR_QR_STATE 的 state。 */
+    public static final String PAIR_QR_SHOWN = "shown";
+    public static final String PAIR_QR_HIDDEN = "hidden";
+    public static final String PAIR_QR_REFUSED = "refused";
+
+    // PAIR_QR op=hide 的 why（S→R）。未知取值电视按 cancel。
+    /** 配好了：电视显示 T54 后关页。 */
+    public static final String PAIR_QR_WHY_PAIRED = "paired";
+    /** 手机取消（不配了、页面停止、解除配对等）：电视直接关页。 */
+    public static final String PAIR_QR_WHY_CANCEL = "cancel";
+    /** 改用配对码：电视直接关页。 */
+    public static final String PAIR_QR_WHY_FALLBACK = "fallback";
+    /** 手机这边显示期到点：电视直接关页（电视自己的 ttl 多半已经先到）。 */
+    public static final String PAIR_QR_WHY_TIMEOUT = "timeout";
+    /** 这次没配上：电视显示 T55 failed 变体后关页。 */
+    public static final String PAIR_QR_WHY_FAILED = "failed";
+
+    // PAIR_QR_STATE 的 why（R→S）。手机收到未知取值按 error。
+    /** refused：另一台手机的码在显示。hidden：换手机请求出现，二维码页自己关掉。 */
+    public static final String PAIR_QR_WHY_BUSY = "busy";
+    /** refused：电视正在显示换手机请求。 */
+    public static final String PAIR_QR_WHY_PROMPT = "prompt";
+    /** refused：限频。 */
+    public static final String PAIR_QR_WHY_RATE = "rate";
+    /** refused：字段不合法。 */
+    public static final String PAIR_QR_WHY_BAD = "bad";
+    /** refused：v 不支持。 */
+    public static final String PAIR_QR_WHY_VERSION = "version";
+    /** hidden：手机发了 hide。 */
+    public static final String PAIR_QR_WHY_PHONE = "phone";
+    /** hidden：遥控器返回键。 */
+    public static final String PAIR_QR_WHY_USER = "user";
+    /** hidden：二维码页被切走（主页键、别的 App、播放页盖上来等）。 */
+    public static final String PAIR_QR_WHY_LEFT = "left";
+    /** hidden：显示期到点。 */
+    public static final String PAIR_QR_WHY_TTL = "ttl";
+    /** hidden：同一台手机发了新码。 */
+    public static final String PAIR_QR_WHY_REPLACED = "replaced";
+    /** hidden：sid 不认识（已经撤了）。 */
+    public static final String PAIR_QR_WHY_GONE = "gone";
+    /** hidden / refused：页面拉不起来等。 */
+    public static final String PAIR_QR_WHY_ERROR = "error";
+
     // 编码
     public static final String CODEC_AVC = "avc";
     public static final String CODEC_HEVC = "hevc";
@@ -149,6 +218,8 @@ public final class Protocol {
             case MODE: return "MODE";
             case VIEW: return "VIEW";
             case STATS: return "STATS";
+            case PAIR_QR: return "PAIR_QR";
+            case PAIR_QR_STATE: return "PAIR_QR_STATE";
             case BYE: return "BYE";
             default: return "UNKNOWN(0x" + Integer.toHexString(type) + ")";
         }

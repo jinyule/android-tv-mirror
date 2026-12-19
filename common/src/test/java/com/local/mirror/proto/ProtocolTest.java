@@ -445,4 +445,68 @@ public class ProtocolTest {
         assertEquals("u", h.get("id", ""));
         assertEquals(Protocol.MODE_QUALITY, h.get("mode", ""));
     }
+
+    // ---------------- 二维码配对的能力字段（DESIGN-qr-pairing §7.1，P10） ----------------
+
+    @Test
+    public void discoveryResponseWithPairQr() {
+        byte[] resp = Discovery.buildResponse("示例电视", 27183, "tv-1", true);
+        KeyValues kv = Discovery.parseResponse(resp, 0, resp.length);
+        assertNotNull(kv);
+        assertEquals(1, ProtocolFields.pairQrVersion(kv));
+        assertEquals("tv-1", ProtocolFields.tvId(kv));
+        assertEquals("示例电视", kv.get("name", ""));
+        assertEquals(27183, kv.getInt("port", 0));
+        // 不带时和老格式一模一样
+        assertArrayEquals(Discovery.buildResponse("示例电视", 27183, "tv-1"),
+                Discovery.buildResponse("示例电视", 27183, "tv-1", false));
+        byte[] old = Discovery.buildResponse("示例电视", 27183, null, false);
+        assertFalse(new String(old, Protocol.UTF8).contains(Protocol.KEY_PAIR_QR));
+        assertEquals(0, ProtocolFields.pairQrVersion(Discovery.parseResponse(old, 0, old.length)));
+        // 老电视的应答
+        byte[] legacy = "MIRROR_HERE\nproto=1\nname=镜投-示例电视\nport=27183\n".getBytes(Protocol.UTF8);
+        assertEquals(0, ProtocolFields.pairQrVersion(Discovery.parseResponse(legacy, 0, legacy.length)));
+    }
+
+    @Test
+    public void pairQrVersionParsing() {
+        assertEquals(0, ProtocolFields.pairQrVersion(null));
+        assertEquals(0, ProtocolFields.pairQrVersion(kv("name=x\n")));
+        assertEquals(0, ProtocolFields.pairQrVersion(kv("pairQr=\n")));
+        assertEquals(0, ProtocolFields.pairQrVersion(kv("pairQr=yes\n")));
+        assertEquals(0, ProtocolFields.pairQrVersion(kv("pairQr=0\n")));
+        assertEquals(0, ProtocolFields.pairQrVersion(kv("pairQr=-3\n")));
+        assertEquals(0, ProtocolFields.pairQrVersion(kv("pairQr=1.5\n")));
+        assertEquals(1, ProtocolFields.pairQrVersion(kv("pairQr= 1 \n")));
+        assertEquals(2, ProtocolFields.pairQrVersion(kv("pairQr=2\n")));
+        assertEquals(Integer.MAX_VALUE, ProtocolFields.pairQrVersion(kv("pairQr=99999999999\n")));
+        KeyValues ack = new KeyValues().put("accepted", 1);
+        ProtocolFields.putPairQr(ack);
+        assertEquals(String.valueOf(Protocol.PAIR_QR_VERSION), ack.get(Protocol.KEY_PAIR_QR, ""));
+        assertEquals(Protocol.PAIR_QR_VERSION, ProtocolFields.pairQrVersion(ack));
+    }
+
+    @Test
+    public void ackWithPairQrSurvivesWireAndOldLogic() throws Exception {
+        KeyValues ack = new KeyValues().put("proto", 1).put("accepted", 1);
+        ProtocolFields.putPairQr(ack);
+        KeyValues back = wire(Protocol.HELLO_ACK, ack);
+        assertEquals(1, back.getInt("accepted", 0));
+        assertEquals(1, ProtocolFields.pairQrVersion(back));
+    }
+
+    @Test
+    public void pairQrTypesAndConstants() {
+        assertEquals(0x70, Protocol.PAIR_QR);
+        assertEquals(0x71, Protocol.PAIR_QR_STATE);
+        assertEquals("PAIR_QR", Protocol.typeName(Protocol.PAIR_QR));
+        assertEquals("PAIR_QR_STATE", Protocol.typeName(Protocol.PAIR_QR_STATE));
+        // 用户 12-19 拍板：显示 5 分钟；MAX 不能比它小
+        assertEquals(300_000L, Protocol.PAIR_QR_TTL_MS);
+        assertTrue(Protocol.PAIR_QR_TTL_MAX_MS >= Protocol.PAIR_QR_TTL_MS);
+        assertTrue(Protocol.PAIR_QR_TTL_MIN_MS < Protocol.PAIR_QR_TTL_MS);
+        // 控制类上限（首条消息还要再收紧到握手上限）
+        assertEquals(Protocol.MAX_CONTROL_PAYLOAD, Protocol.maxPayload(Protocol.PAIR_QR));
+        assertEquals(1, Protocol.VERSION);
+    }
 }
