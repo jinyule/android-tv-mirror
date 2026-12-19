@@ -128,4 +128,38 @@ public class VdBuiltinUnpairSeamTest {
             AdbSeamAccess.idleAll();
         }
     }
+
+    /**
+     * 今晚复检 M3：「解除中」从引擎 unpair 一开头（排进 work 之前）就开始，封住用的是同一个句柄，清完钥匙和引擎记录之后
+     * 才结束（AndroidAdb.forget 不再结束它）。
+     */
+    @Test public void unpairingHoldStartsAtTheEntryAndEndsAfterTheRecordsAreCleared() throws Exception {
+        VdBuiltin.get(RuntimeEnvironment.getApplication());
+        AdbPairingCoordinator c = AdbSeamAccess.freshCoordinator(RuntimeEnvironment.getApplication());
+        Context app = AdbSeamAccess.appOf(c);
+        AdbSeamAccess.MemKeys keys = new AdbSeamAccess.MemKeys();
+        Runnable restore = AdbSeamAccess.useMemoryKeys(keys);
+        try {
+            AndroidAdb.forget(app);
+            assertTrue(AndroidAdb.commitPairing(app, AndroidAdb.pairingKey(app), 7));
+            // 引擎 unpair 的入口：调用线程上同步拿句柄（work 还没轮到）
+            AdbPairingCoordinator.Unpairing u = EngBHooks.beginUnpairing(app);
+            assertTrue("入口一调就算解除中", c.unpairing());
+            AtomicReference<String> wrong = new AtomicReference<>();
+            VdBuiltinEngine.UnpairSteps steps = VdBuiltinEngine.realUnpairSteps(app, u, () -> false, () -> { }, () -> {
+                // 清引擎记录时（AndroidAdb.forget 已经做完）还在解除中
+                if (!c.unpairing()) wrong.set("清钥匙就结束了解除中");
+            });
+            Thread work = new Thread(() -> VdBuiltinEngine.unpairSteps(steps));
+            work.start();
+            work.join(10_000);
+            assertNull(wrong.get(), wrong.get());
+            assertFalse("清完记录后结束解除中", c.unpairing());
+            assertFalse(AndroidAdb.paired(app));
+        } finally {
+            restore.run();
+            AdbSeamAccess.dropCoordinator();
+            AdbSeamAccess.idleAll();
+        }
+    }
 }

@@ -50,8 +50,18 @@ public final class VdHelperHub {
         /**
          * 核对通过的一次交接。resumed：用的是 resume 口令（镜投重启后助手主动来）还是启动口令。返回 false = 不收
          * （集成检视 A6：用户停了、这一代已作废、已有助手），hub 回拒绝，助手退出。
+         *
+         * <p>复检 M2：nonce 是助手带来的口令（连接器拿它核对是不是这一代签发的启动口令）。口令在 hub 这边只核对、不用掉；
+         * 连接器决定收下时，在自己的锁里调 commit.consume() 用掉口令、换发 resume 口令，拿到非 null 才算收下并返回 true。
+         * 这样认领、成功回执和口令轮换是同一次接受；不收的交接不轮换，已在跑的助手手里的 resume 口令保留。
          */
-        boolean onHandoff(IVdService service, int pid, int uid, boolean resumed);
+        boolean onHandoff(IVdService service, int pid, int uid, boolean resumed, String nonce, Commit commit);
+    }
+
+    /** 收下交接时用掉口令（复检 M2）。 */
+    interface Commit {
+        /** 口令仍有效就用掉它（几枚一起作废）并返回换发的 resume 口令；已失效（被别的交接用掉、被 forget）返回 null。 */
+        String consume();
     }
 
     /** 调对方 Binder 拿身份（单测可替换）。 */
@@ -146,18 +156,35 @@ public final class VdHelperHub {
         VdHelperHandoff.Reject why = VdHelperHandoff.checkService(id == null ? null : id[0], id == null ? null : id[1],
                 id == null ? null : id[2], callingPid, VdShellService.VERSION);
         if (why != null) return reject(callingUid, callingPid, why);
-        String next;
         synchronized (this) {
-            // 锁外那段时间里口令可能已被别的交接用掉，或者被 forget 作废：这里再核一次
-            next = nonces.accept(nonce);
+            // 锁外那段时间里口令可能已被别的交接用掉，或者被 forget 作废：先核一次再交给连接器（用掉时还会再核）
+            if (nonces.isResume(nonce) == null) return reject(callingUid, callingPid, VdHelperHandoff.Reject.BAD_NONCE);
         }
-        if (next == null) return reject(callingUid, callingPid, VdHelperHandoff.Reject.BAD_NONCE);
-        // 集成检视 A6：连接器还要这一代才回成功（先问连接器，再回复）
-        if (!sink().onHandoff(service, callingPid, callingUid, resumed)) {
-            synchronized (this) {
-                nonces.revokeResume(next);
+        // 复检 M2：口令在这里不用掉；连接器决定收下时在它的锁里用掉并换发（认领、回执和轮换是同一次接受）
+        String[] issued = {null};
+        boolean[] tried = {false};
+        boolean wanted = sink().onHandoff(service, callingPid, callingUid, resumed, nonce, () -> {
+            synchronized (VdHelperHub.this) {
+                // 锁外那段时间里口令可能已被别的交接用掉，或者被 forget 作废：这里再核一次
+                tried[0] = true;
+                issued[0] = nonces.accept(nonce);
+                return issued[0];
             }
-            return reject(callingUid, callingPid, VdHelperHandoff.Reject.NOT_WANTED);
+        });
+        String next = issued[0];
+        if (!wanted || next == null) {
+            if (wanted) {
+                // 连接器说收却没用掉口令（不该有）：按口令失效拒绝
+                AdbLog.w(TAG, "连接器收下交接但口令已失效，按拒绝处理");
+            }
+            boolean stale = tried[0] && next == null;
+            synchronized (this) {
+                // 不收的启动口令作废（这一代不等它了）；resume 口令不动：可能还有别的助手拿着它
+                if (!resumed) nonces.revokeLaunch(nonce);
+                if (next != null) nonces.revokeResume(next);
+            }
+            return reject(callingUid, callingPid, stale ? VdHelperHandoff.Reject.BAD_NONCE
+                    : VdHelperHandoff.Reject.NOT_WANTED);
         }
         Bundle reply = new Bundle();
         reply.putBoolean(VdHelperHandoff.KEY_ACCEPTED, true);

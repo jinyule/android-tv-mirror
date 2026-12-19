@@ -46,4 +46,20 @@ public class RenewWaitTest {
         assertTrue(wait.waiting());
         assertTrue(wait.settled(false));
     }
+
+    /** 复检 m3：touchAdbd 说「正在准备」之后、登记之前那一轮已经结算：要马上重判，不能只记推迟。 */
+    @Test
+    public void preparingSkipWhoseRoundAlreadySettledAsksForARecheck() {
+        // 结算发生在登记之前：那时没有登记，结算什么都没排
+        assertFalse(wait.settled(false));
+        // 登记时已经不在准备：要调用方马上重判
+        assertTrue(wait.recheckAfterPreparingSkip(() -> false));
+        assertFalse(wait.waiting());
+    }
+
+    @Test
+    public void preparingSkipWhileStillPreparingWaitsForTheSettlement() {
+        assertFalse(wait.recheckAfterPreparingSkip(() -> true));
+        assertTrue(wait.settled(false));
+    }
 }

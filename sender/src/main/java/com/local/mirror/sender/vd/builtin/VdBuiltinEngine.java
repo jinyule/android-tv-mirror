@@ -79,6 +79,8 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private VdBuiltinSnapshot.Builder reported = new VdBuiltinSnapshot.Builder();
     /** prepare 的预检拦下来的原因（无线调试关着、不在 Wi‑Fi）；下次 prepare 清掉。 */
     private FailCause envCause = FailCause.NONE;
+    /** {@link #envCause} 那次预检失败的 elapsedRealtime（预检就失败也算新开的一轮，今晚复检 M7）。 */
+    private long envCauseAt;
     /** 集成检视 A7：快照在「镜投-引擎快照」线程上拼（读系统设置、权限、电池优化），主线程只拿已发布的。 */
     private final SnapshotPublisher<VdBuiltinSnapshot> publisher;
     /** 配对会话的调用（ENG-B 那边会落盘、发通知）排在单独一条线程上，不占主线程也不排在 work 后面。 */
@@ -149,14 +151,17 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private VdBuiltinSnapshot build() {
         VdBuiltinSnapshot.Builder b;
         FailCause env;
+        long envAt;
         boolean inCast;
         synchronized (this) {
             b = reported.build().toBuilder();
             env = envCause;
+            envAt = envCauseAt;
             inCast = castLeases > 0;
         }
         HelperRound r = connector.round();
         HelperRound.Phase ph = r.phase();
+        long started = r.startedAt();
         Pairing pairing = pairing();
         switch (ph) {
             case READY:
@@ -175,6 +180,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 break;
         }
         return b.pairing(pairing)
+                .roundStartedAt(roundStartedAt(ph, started, env, envAt))
                 .maxAttempts(HelperRound.MAX_ATTEMPTS)
                 .noWd(noWirelessDebugging())
                 .romBlocked(romBlocked())
@@ -259,6 +265,16 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     /** 收到配对成功、磁盘上的旧失败记录还没清完。 */
     private volatile boolean pairedClearing;
+
+    /**
+     * 快照里 helper / failCause 说的那一轮的开始时刻（今晚复检 M7）：空闲且预检失败时是那次预检的时刻
+     * （预检就失败也是新的一轮）；空闲没失败为 0；其余是 HelperRound 这一轮的开始时刻。每次都按当前状态现算，
+     * 不沿用上一份快照里的值。
+     */
+    static long roundStartedAt(HelperRound.Phase ph, long roundStartedAt, FailCause env, long envAt) {
+        if (ph == HelperRound.Phase.IDLE) return env != FailCause.NONE ? envAt : 0;
+        return roundStartedAt;
+    }
 
     private static long wallOf(long elapsed) {
         if (elapsed < 0) return 0;
@@ -375,19 +391,14 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         IVdService s = connector.service();
         if (s == null) return;
         // 集成检视 A9：先按实际状态补做上次没做完的（拨关没撤完、写 0 / 恢复原值中途失败或被杀）
-        Result pending = comp.resume(helper(s));
-        if (pending == Result.REFUSED) refused();
-        if (pending == null && prefs.autoPrepare() && !prefs.grantRefused() && grant() != Grant.GRANTED) {
-            if (comp.setAuto(helper(s), true) == Result.REFUSED) refused();
+        // 复检 M4：补做的是「撤销」（拨关没撤完，或解除配对时没收回）时，之后仍按当前开关决定要不要授予
+        Boolean target = prefs.autoPending();
+        comp.resume(helper(s));
+        if (!Boolean.TRUE.equals(target) && prefs.autoPrepare() && !prefs.grantRefused() && grant() != Grant.GRANTED) {
+            comp.setAuto(helper(s), true);
         }
         readNoExpiry(s);
         publish();
-    }
-
-    /** 授予被系统拒绝（P14）：记下，并关掉「重启后自动准备」。 */
-    private void refused() {
-        prefs.setGrantRefused(true);
-        prefs.setAutoPrepare(false);
     }
 
     /** 经助手做补偿里的几件事。 */
@@ -455,6 +466,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             if (pre != FailCause.NONE) {
                 synchronized (this) {
                     envCause = pre;
+                    envCauseAt = SystemClock.elapsedRealtime();
                 }
                 AdbLog.i(TAG, "prepare(" + why + ")：预检不过 " + pre);
                 publish();
@@ -575,10 +587,16 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     public void setAutoPrepare(boolean on, Done done) {
         postWork(() -> {
             // 复检 F11：开关的目标值和待办一次落盘，在取助手之前；助手不在或只做成一部分时留着，下次就绪补做
-            comp.beginAuto(on);
+            if (!comp.beginAuto(on)) {
+                // 复检 M4：目标和待办没落盘就不动系统
+                AdbLog.w(TAG, "重启后自动准备 → " + (on ? "开" : "关") + "：记录没写进去，不动系统");
+                publish();
+                reply(done, Result.FAILED);
+                return;
+            }
             IVdService s = ensureHelper(PREPARE_WAIT_MS);
+            // 被系统拒绝时，拒绝、关开关和清待办已在补偿里一次落盘（复检 M4）
             Result r = comp.setAuto(helper(s), on);
-            if (r == Result.REFUSED) refused();
             AdbLog.i(TAG, "重启后自动准备 → " + (on ? "开" : "关") + "：" + r);
             publish();
             reply(done, r);
@@ -674,9 +692,14 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             Thread.currentThread().interrupt();
             return false;
         }
-        // 复检 F12：判断之后才开始了一轮准备（touchAdbd 因此没连）：同样登记等结算，不写 DEFERRED 了事
-        if (t == VdHelperConnector.Touch.SKIPPED && renewWait.deferIfPreparing(() -> connector.round().preparing())) {
-            AdbLog.i(TAG, "静默续期：刚开始准备助手，等这一轮结束再判断");
+        // 复检 F12 / m3：判断之后才开始了一轮准备（touchAdbd 因此没连）：登记等结算；那一轮已经结算了就马上重判
+        if (t == VdHelperConnector.Touch.PREPARING) {
+            if (renewWait.recheckAfterPreparingSkip(() -> connector.round().preparing())) {
+                AdbLog.i(TAG, "静默续期：刚才那一轮准备已经结束，马上再判断一次");
+                postWork(this::maybeRenew);
+            } else {
+                AdbLog.i(TAG, "静默续期：刚开始准备助手，等这一轮结束再判断");
+            }
             return false;
         }
         if (t == VdHelperConnector.Touch.SKIPPED) {
@@ -772,33 +795,37 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     @Override
     public void unpair(Done done) {
+        // 今晚复检 M3：配对侧的「解除中」从调用这一刻算起（work 忙时，排队的这段里也不开新的配对会话、不收填码）
+        AdbPairingCoordinator.Unpairing u = EngBHooks.beginUnpairing(app);
         // 复检 F9：调用时就进入「解除中」并让代次加一：之前排着的、解除期间新来的准备都不起，直到解除做完
         long mine = prepGate.beginUnpair();
         work.post(() -> {
             taskTicket = mine;
             taskForUnpair = true;
             try {
-                unpairNow(done);
+                unpairNow(done, u);
             } finally {
                 taskForUnpair = false;
                 prepGate.endUnpair();
+                // 正常在 unpairSteps 的 finally 里已经 close 过（清完引擎记录之后）；这里兜底，重复调只做一次
+                u.close();
             }
         });
     }
 
-    private void unpairNow(Done done) {
+    private void unpairNow(Done done, AdbPairingCoordinator.Unpairing u) {
         {
             // 复检 F11：先把镜投写的授权超时 0 转成「恢复原值」待办，再取助手；拿不到助手时原值和待办留着，下次就绪恢复
-            comp.beginUnpair();
-            boolean partial = unpairSteps(realUnpairSteps(app, () -> {
+            if (!comp.beginUnpair()) AdbLog.w(TAG, "解除配对：撤销待办没写进去，没收回的项目之后补不了");
+            boolean partial = unpairSteps(realUnpairSteps(app, u, () -> {
                 boolean part = false;
                 IVdService s = ensureHelper(UNPAIR_PREPARE_MS);
                 if (s == null) return true;
                 try {
                     // 待办已在 beginUnpair 里转成 OFF：按实际值恢复（已经不是 0 就不覆盖别人改的值）
                     part |= !comp.resumeNoExpiry(helper(s));
-                    part |= s.grantSecureSettings(false) != VdCompensation.GRANT_OK;
-                    part |= !s.setIdleWhitelist(false);
+                    // 复检 M4：两项按实际结果清待办（都收回才清，否则留着下次配对就绪后补撤）
+                    part |= comp.setAuto(helper(s), false) != Result.OK;
                 } catch (Exception e) {
                     AdbLog.w(TAG, "解除配对：经助手收回失败", e);
                     part = true;
@@ -806,7 +833,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 return part;
             }, connector::stop, () -> {
                 // 集成检视 A9：授权超时没恢复成原值时留着原值和待办，下次配对就绪后补做
-                prefs.clearAfterUnpair(comp.noExpiryPending());
+                prefs.clearAfterUnpair(comp.noExpiryPending(), comp.autoPending());
                 connector.round().clearFailed();
                 synchronized (VdBuiltinEngine.this) {
                     envCause = FailCause.NONE;
@@ -841,19 +868,23 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
      */
     static UnpairSteps realUnpairSteps(Context app, java.util.function.BooleanSupplier revoke, Runnable stop,
             Runnable clearRecords) {
-        return new UnpairSteps() {
-            private AdbPairingCoordinator.Unpairing hold;
+        return realUnpairSteps(app, EngBHooks.beginUnpairing(app), revoke, stop, clearRecords);
+    }
 
+    /** hold：引擎 unpair 一开头拿到的「解除中」（今晚复检 M3）。 */
+    static UnpairSteps realUnpairSteps(Context app, AdbPairingCoordinator.Unpairing hold,
+            java.util.function.BooleanSupplier revoke, Runnable stop, Runnable clearRecords) {
+        return new UnpairSteps() {
             @Override
             public void seal() {
-                // ENG-B：同步封住配对会话和在途的配对结果（代次加一），之后晚到的成功结果不会把已配对标记写回来；
-                // 返回的「解除中」句柄挡住解除期间新开的配对会话和填码（复检 F9）
-                hold = EngBHooks.onUnpaired(app);
+                // ENG-B：同步封住配对会话和在途的配对结果（代次加一），之后晚到的成功结果不会把已配对标记写回来
+                hold.seal();
             }
 
             @Override
             public void release() {
-                if (hold != null) hold.close();
+                // 清完引擎记录之后才结束「解除中」（今晚复检 M3：AndroidAdb.forget 不再结束它）
+                hold.close();
             }
 
             @Override
@@ -1111,7 +1142,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         long noExpiryReadAt() { return p.getLong("no_expiry_at", 0); }
         void setNoExpiry(NoExpiry v, long at) { p.edit().putString("no_expiry", v.name()).putLong("no_expiry_at", at).apply(); }
         @Override public boolean noExpiryByUs() { return p.getBoolean("no_expiry_by_us", false); }
-        @Override public void setNoExpiryByUs(boolean v) { commit(p.edit().putBoolean("no_expiry_by_us", v)); }
+        @Override public boolean setNoExpiryByUs(boolean v) { return commit(p.edit().putBoolean("no_expiry_by_us", v)); }
 
         /** 原值：null = 键不存在（系统默认）。 */
         @Override
@@ -1121,7 +1152,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         }
 
         @Override
-        public void saveNoExpiryOriginal(String v) { commit(p.edit().putString("no_expiry_original", v == null ? DEFAULT : v)); }
+        public boolean saveNoExpiryOriginal(String v) {
+            return commit(p.edit().putString("no_expiry_original", v == null ? DEFAULT : v));
+        }
 
         BootTrigger bootTrigger() { return enumOf(BootTrigger.class, p.getString("boot_trigger", null), BootTrigger.NONE); }
         BootOutcome bootOutcome() { return enumOf(BootOutcome.class, p.getString("boot_outcome", null), BootOutcome.NONE); }
@@ -1138,11 +1171,13 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
          * 解除配对后：开关回默认，配对相关的记录全清（「重启后自动准备」仍是默认开）。keepNoExpiry：授权超时还没恢复成原值，
          * 留着原值、「是镜投改的」和待办（集成检视 A9）。
          */
-        void clearAfterUnpair(boolean keepNoExpiry) {
+        void clearAfterUnpair(boolean keepNoExpiry, boolean keepAutoPending) {
             SharedPreferences.Editor e = p.edit().remove("revoked").remove("key_bad").remove("grant_refused")
                     .remove("no_expiry").remove("no_expiry_at").remove("user_stopped")
                     .remove("renew").remove("renew_at").remove("last_connect_at").remove("cast_via_helper")
-                    .remove("auto_prepare").remove("auto_pending");
+                    .remove("auto_prepare");
+            // 复检 M4：授权和白名单没收回时留着撤销待办（开关本身回默认）
+            if (!keepAutoPending) e.remove("auto_pending");
             if (!keepNoExpiry) e.remove("no_expiry_by_us").remove("no_expiry_original").remove("no_expiry_pending");
             commit(e);
         }
@@ -1155,19 +1190,22 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         }
 
         @Override
-        public void beginAuto(boolean on) {
+        public boolean beginAuto(boolean on) {
             SharedPreferences.Editor e = p.edit().putBoolean("auto_prepare", on).putBoolean("auto_pending", on);
             if (on) e.remove("grant_refused");
-            commit(e);
+            return commit(e);
         }
 
         @Override
-        public void setAutoPending(Boolean target) {
-            if (target == null) {
-                if (p.contains("auto_pending")) commit(p.edit().remove("auto_pending"));
-            } else if (!target.equals(autoPending())) {
-                commit(p.edit().putBoolean("auto_pending", target));
-            }
+        public boolean refuseAuto() {
+            return commit(p.edit().putBoolean("grant_refused", true).putBoolean("auto_prepare", false)
+                    .remove("auto_pending"));
+        }
+
+        @Override
+        public boolean setAutoPending(Boolean target) {
+            if (target == null) return !p.contains("auto_pending") || commit(p.edit().remove("auto_pending"));
+            return target.equals(autoPending()) || commit(p.edit().putBoolean("auto_pending", target));
         }
 
         @Override
@@ -1176,17 +1214,16 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         }
 
         @Override
-        public void setNoExpiryPending(String step) {
-            if (step == null) {
-                if (p.contains("no_expiry_pending")) commit(p.edit().remove("no_expiry_pending"));
-            } else if (!step.equals(noExpiryPending())) {
-                commit(p.edit().putString("no_expiry_pending", step));
-            }
+        public boolean setNoExpiryPending(String step) {
+            if (step == null) return !p.contains("no_expiry_pending") || commit(p.edit().remove("no_expiry_pending"));
+            return step.equals(noExpiryPending()) || commit(p.edit().putString("no_expiry_pending", step));
         }
 
         @SuppressLint("ApplySharedPref")
-        private static void commit(SharedPreferences.Editor e) {
-            e.commit();
+        private static boolean commit(SharedPreferences.Editor e) {
+            boolean ok = e.commit();
+            if (!ok) AdbLog.w(TAG, "记录落盘失败");
+            return ok;
         }
 
         private static <E extends Enum<E>> E enumOf(Class<E> c, String name, E dflt) {

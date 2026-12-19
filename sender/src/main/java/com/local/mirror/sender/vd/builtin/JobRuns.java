@@ -77,4 +77,12 @@ final class JobRuns<T> {
     synchronized int running() {
         return runs.size();
     }
+
+    /**
+     * 复检 m2：后台做完时不在后台线程判定，而是把「判定 + 回报」排到停止回调所在的线程（主线程）：判定和 onStopJob 按处理
+     * 顺序结算，不会出现「判定要回报 → 期间 onStopJob 查不到这次运行 → 仍回报 jobFinished」。
+     */
+    void settle(Run<T> r, java.util.concurrent.Executor stopThread, java.util.function.Consumer<Finish<T>> report) {
+        stopThread.execute(() -> report.accept(finish(r)));
+    }
 }

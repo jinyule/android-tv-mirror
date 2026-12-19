@@ -75,4 +75,36 @@ public class JobRunsTest {
         // 新的那次还在，停止找到的是它
         assertEquals("new", runs.stop(7));
     }
+
+    /**
+     * 复检 m2：后台做完、判定排到主线程之前，主线程先处理了 onStopJob：判定要按这个顺序看到「已停止」，不再回报完成。
+     */
+    @Test
+    public void stopHandledBeforeTheQueuedSettlementWins() {
+        java.util.ArrayDeque<Runnable> mainQueue = new java.util.ArrayDeque<>();
+        JobRuns.Run<String> r = runs.start(7);
+        runs.attach(r, "t");
+        java.util.List<JobRuns.Finish<String>> reported = new java.util.ArrayList<>();
+        // 后台线程做完：判定排进主线程
+        runs.settle(r, mainQueue::add, reported::add);
+        assertTrue(reported.isEmpty());
+        // 主线程先处理已经排着的 onStopJob
+        assertEquals("t", runs.stop(7));
+        while (!mainQueue.isEmpty()) mainQueue.poll().run();
+        assertEquals(1, reported.size());
+        assertFalse(reported.get(0).reportFinished);
+        assertNull(reported.get(0).ticket);
+    }
+
+    @Test
+    public void settlementWithoutStopReportsFinished() {
+        java.util.ArrayDeque<Runnable> mainQueue = new java.util.ArrayDeque<>();
+        JobRuns.Run<String> r = runs.start(7);
+        runs.attach(r, "t");
+        java.util.List<JobRuns.Finish<String>> reported = new java.util.ArrayList<>();
+        runs.settle(r, mainQueue::add, reported::add);
+        mainQueue.poll().run();
+        assertTrue(reported.get(0).reportFinished);
+        assertEquals("t", reported.get(0).ticket);
+    }
 }

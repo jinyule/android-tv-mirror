@@ -48,6 +48,14 @@ final class EngBHooks {
         return AdbPairingCoordinator.get(app).onUnpaired();
     }
 
+    /**
+     * 今晚复检 M3：引擎 unpair 一开头（调用线程上，主线程也行，只拿一把小锁）就进入配对侧的「解除中」；封住在 work 线程上
+     * 做（{@link AdbPairingCoordinator.Unpairing#seal}），清完引擎记录后 close。
+     */
+    static AdbPairingCoordinator.Unpairing beginUnpairing(Context app) {
+        return AdbPairingCoordinator.get(app).beginUnpairing();
+    }
+
     /** 经助手写设置的那一半（ENG-B {@link WirelessDebugSwitch.HelperWriter}）：只走 IVdService 写死的 setWirelessDebugging。 */
     private static final class HelperWriterImpl implements WirelessDebugSwitch.HelperWriter {
         private final Supplier<IVdService> service;

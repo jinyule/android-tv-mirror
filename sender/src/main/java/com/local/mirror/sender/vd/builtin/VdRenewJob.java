@@ -39,6 +39,8 @@ public final class VdRenewJob extends JobService {
 
     /** 每次运行的可撤销状态，按 job id 记（复检 F6）。 */
     private static final JobRuns<AdbdGate.Ticket> RUNS = new JobRuns<>();
+    /** onStartJob / onStopJob 所在的线程。 */
+    private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
 
     @Override
     public boolean onStartJob(JobParameters params) {
@@ -61,10 +63,12 @@ public final class VdRenewJob extends JobService {
             } catch (RuntimeException e) {
                 AdbLog.w(TAG, "续期检查出错", e);
             } finally {
-                JobRuns.Finish<AdbdGate.Ticket> f = RUNS.finish(run);
-                if (f.ticket != null) VdBuiltinEngine.get(app).closeWindow(f.ticket);
-                // 被系统停掉的不再 jobFinished（停止约定：onStopJob 之后系统已不认这次运行）
-                if (f.reportFinished) jobFinished(params, false);
+                // 复检 m2：判定和回报排到主线程（onStopJob 也在主线程），按处理顺序和停止结算
+                RUNS.settle(run, main::post, f -> {
+                    if (f.ticket != null) VdBuiltinEngine.get(app).closeWindow(f.ticket);
+                    // 被系统停掉的不再 jobFinished（停止约定：onStopJob 之后系统已不认这次运行）
+                    if (f.reportFinished) jobFinished(params, false);
+                });
             }
         }, "镜投-续期").start();
         return true;

@@ -56,8 +56,8 @@ public class VdHelperConnectorTest {
 
         @Override
         public String issueNonce() {
-            nonces.incrementAndGet();
-            return "nonce";
+            // 复检 M2：每次签发不同的口令（连接器只收这一代签发的那枚）
+            return "nonce" + nonces.incrementAndGet();
         }
         @Override public boolean mayResume() { return mayResume; }
         @Override public void forgetNonces() { forgets.incrementAndGet(); }
@@ -98,12 +98,15 @@ public class VdHelperConnectorTest {
         volatile boolean alive = true;
         volatile Runnable death;
         volatile boolean destroyed;
+        /** 连接器收下了它（盯死亡）。 */
+        volatile boolean linked;
 
         @Override public boolean ping() { return alive; }
 
         @Override
         public boolean linkToDeath(Runnable onDeath) {
             if (!alive) return false;
+            linked = true;
             death = onDeath;
             return true;
         }
@@ -144,7 +147,8 @@ public class VdHelperConnectorTest {
         }
 
         @Override
-        public void launch(String command, byte[] stdinLine) {
+        public void launch(String command, byte[] stdinLine, long timeoutMs) {
+            launchTimeouts.add(timeoutMs);
             int n = launches.incrementAndGet();
             if (onLaunch != null) onLaunch.launched(n);
         }
@@ -215,6 +219,8 @@ public class VdHelperConnectorTest {
     private final AtomicInteger handshakes = new AtomicInteger();
     /** 握手本身用多久（模拟慢握手）。 */
     private volatile long handshakeMs;
+    /** 每次起助手拿到的启动流时限（复检 M1）。 */
+    private final java.util.List<Long> launchTimeouts = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final AtomicLong handoffAt = new AtomicLong(-1);
     private final AdbdGate gate = new AdbdGate();
     private final ReentrantLock lock = new ReentrantLock(true);
@@ -813,12 +819,13 @@ public class VdHelperConnectorTest {
 
     @Test
     public void handoffAfterTwentyTwoSecondScanSurvivesBudgetCutoff() throws Exception {
+        // 今晚热修 M1：二维码刚配好的那一轮按前台算——窗口快到期、启动后剩下的不够盯完确认，晚到的同代交接照样接住
         env.foreground = false;
         VdHelperConnector connector = connector();
         connector.openWindow("配对广播", env.elapsed() + 30_000);
         env.elapsedOffset.addAndGet(22_000);
         onLaunch = n -> env.elapsedOffset.addAndGet(3_750);
-        connector.request(true, true);
+        connector.requestAfterQrPairing();
 
         assertTrue(waitFor(() -> round.phase() == Phase.WAITING_HANDOFF || connector.deferred(), 1_000));
         assertTrue(connector.budget() < AdbdGate.CONFIRM_NEED_MS);
@@ -826,6 +833,22 @@ public class VdHelperConnectorTest {
         assertTrue("已经启动的助手仍可交接", connector.onHandoff(null, 1001, 2000, false));
         assertFalse("同一代只能交接一次", connector.onHandoff(null, 1002, 2000, false));
         assertTrue(phaseIs(Phase.READY, 1_000));
+    }
+
+    @Test
+    public void sameCutoffOutsideQrPairingKeepsTheDeadline() throws Exception {
+        // 复检 M1：不是二维码刚配好的那一轮（填码广播、续期等），同样的处境仍受截止时间约束：不收、推迟
+        env.foreground = false;
+        VdHelperConnector connector = connector();
+        connector.openWindow("配对广播", env.elapsed() + 30_000);
+        env.elapsedOffset.addAndGet(22_000);
+        onLaunch = n -> env.elapsedOffset.addAndGet(3_750);
+        connector.request(true, true);
+
+        assertTrue(waitFor(connector::deferred, 2_000));
+        env.elapsedOffset.addAndGet(90);
+        assertFalse("推迟之后旧一代的交接不收", connector.onHandoff(null, 1001, 2000, false));
+        assertEquals(Phase.IDLE, round.phase());
     }
 
     @Test
@@ -897,7 +920,30 @@ public class VdHelperConnectorTest {
         connectGate = new CountDownLatch(1);
         connector().request(false, true);
         assertTrue(waitFor(() -> connects.get() == 1, 1_000));
-        assertEquals(VdHelperConnector.Touch.SKIPPED, connector().touchAdbd());
+        // 复检 m3：因为正在起助手才没连的，单独一种结果
+        assertEquals(VdHelperConnector.Touch.PREPARING, connector().touchAdbd());
+        connectGate.countDown();
+    }
+
+    @Test
+    public void eachNewRoundTakesAFreshStartTime() throws Exception {
+        // 复检 M7：每开一轮都记下新的开始时刻（快照的 roundStartedAt）
+        connectGate = new CountDownLatch(1);
+        long t0 = env.elapsed();
+        connector().request(false, true);
+        long t1 = env.elapsed();
+        assertTrue(waitFor(() -> connects.get() == 1, 1_000));
+        long first = connector().round().startedAt();
+        assertTrue(first >= t0 && first <= t1);
+        connector().stop();
+        assertEquals(0, connector().round().startedAt());
+        connectGate.countDown();
+        Thread.sleep(5);
+        connectGate = new CountDownLatch(1);
+        long t2 = env.elapsed();
+        connector().request(false, true);
+        assertTrue(connector().round().startedAt() >= t2);
+        assertTrue(connector().round().startedAt() > first);
         connectGate.countDown();
     }
 
@@ -1298,5 +1344,159 @@ public class VdHelperConnectorTest {
         assertTrue(phaseIs(Phase.READY, 3_000));
         // 第二次不再确认
         assertEquals(1, env.challenges.get());
+    }
+
+    // ---- 复检 M2 ----
+
+    /** 旧一代的启动口令交接迟到（那一代已经停了），新一代正在等交接：不收。新一代自己的口令照收。 */
+    @Test
+    public void lateLaunchHandoffWithAnOldGenerationsNonceIsRefused() throws Exception {
+        AtomicInteger staleResult = new AtomicInteger(-1);
+        java.util.concurrent.atomic.AtomicReference<String> first = new java.util.concurrent.atomic.AtomicReference<>();
+        onLaunch = n -> {
+            if (n == 1) {
+                // 第一代：记下它的口令，然后这一轮被停掉
+                first.set("nonce" + env.nonces.get());
+                new Thread(() -> connector().stop()).start();
+                return;
+            }
+            queuePeer();
+            new Thread(() -> {
+                // 第一代的助手这才到：带的是旧口令
+                staleResult.set(connector().onHandoff(null, 961, 2000, false, first.get(), () -> "r") ? 1 : 0);
+                connector().onHandoff(null, 962, 2000, false, "nonce" + env.nonces.get(), () -> "r");
+            }).start();
+        };
+        connector().request(false, true);
+        assertTrue(waitFor(() -> connector().userStopped(), 2_000));
+        assertTrue(waitFor(() -> round.phase() == Phase.IDLE, 2_000));
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertEquals(0, staleResult.get());
+        assertEquals(962, connector().helperPid());
+    }
+
+    /** 口令在连接器决定收下时才用掉；用不掉（已失效）就不收，状态也不改。 */
+    @Test
+    public void handoffIsNotTakenWhenItsNonceCannotBeConsumed() throws Exception {
+        AtomicInteger result = new AtomicInteger(-1);
+        AtomicInteger consumed = new AtomicInteger();
+        onLaunch = n -> {
+            queuePeer();
+            new Thread(() -> {
+                String mine = "nonce" + env.nonces.get();
+                result.set(connector().onHandoff(null, 971, 2000, false, mine, () -> {
+                    consumed.incrementAndGet();
+                    return null;
+                }) ? 1 : 0);
+            }).start();
+        };
+        connector().request(false, true);
+        assertTrue(waitFor(() -> result.get() >= 0, 3_000));
+        assertEquals(0, result.get());
+        assertEquals(1, consumed.get());
+        // 这一代没收到交接：到时按没交接结算，不会把 971 当成助手
+        assertTrue(waitFor(() -> round.phase() != Phase.WAITING_HANDOFF && round.phase() != Phase.LAUNCHING, 3_000));
+        assertTrue(connector().helperPid() != 971);
+    }
+
+    /** 不收的交接不调 consume（不轮换口令，已在跑的助手的 resume 口令保留）。 */
+    @Test
+    public void refusedHandoffNeverConsumesTheNonce() throws Exception {
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        AtomicInteger consumed = new AtomicInteger();
+        // 已有助手就绪时别的助手来重新交接：不收，也不动口令
+        assertFalse(connector().onHandoff(null, 981, 2000, true, "r-old", () -> {
+            consumed.incrementAndGet();
+            return "r-new";
+        }));
+        assertEquals(0, consumed.get());
+    }
+
+    // ---- 复检 M1：截止时间贯穿启动流和确认 ----
+
+    /** 启动流的时限按剩余时间收紧，不是固定 5 秒。 */
+    @Test
+    public void launchStreamTimeoutFollowsTheDeadline() throws Exception {
+        env.foreground = false;
+        handshakeMs = 1_300;
+        handoffOnLaunch();
+        long until = env.elapsed() + AdbdGate.LAUNCH_NEED_MS + 100;
+        connector().openWindow("开机恢复", until);
+        connector().request(false, false);
+        assertTrue(waitFor(() -> launches.get() == 1, 4_000));
+        long t = launchTimeouts.get(0);
+        assertTrue("启动流时限 " + t, t < VdHelperConnector.LAUNCH_IO_MS);
+        assertTrue(t > 0 && t <= until - (env.elapsed() - 1_000));
+    }
+
+    /** 交接到的时候凭据已被撤销：不收这个助手（叫它退出），推迟，不进入确认。 */
+    @Test
+    public void handoffAfterWindowRevokedIsNotConfirmed() throws Exception {
+        env.foreground = false;
+        AdbdGate.Ticket[] t = new AdbdGate.Ticket[1];
+        Peer[] launched = new Peer[1];
+        onLaunch = n -> {
+            launched[0] = queuePeer();
+            new Thread(() -> {
+                connector().closeWindow(t[0]);
+                connector().onHandoff(null, 1100 + n, 2000, false);
+            }).start();
+        };
+        t[0] = connector().openWindow("续期任务", env.elapsed() + 20_000);
+        connector().request(false, false);
+        assertTrue(waitFor(() -> connector().deferred(), 3_000));
+        Thread.sleep(200);
+        assertTrue(round.phase() != Phase.READY);
+        assertTrue(waitFor(() -> launched[0] != null && launched[0].destroyed, 1_000));
+        // 等交接那里就没收（不是收下之后在确认段才放弃）：合入二维码热修后非二维码那一轮仍看剩余时间
+        assertFalse(launched[0].linked);
+    }
+
+    /** 盯确认期间凭据被撤销：放弃这一轮，叫助手退出，推迟；不会在截止之后继续盯完、变成就绪。 */
+    @Test
+    public void windowRevokedDuringConfirmAbandonsTheRound() throws Exception {
+        env.foreground = false;
+        AdbdGate.Ticket[] t = new AdbdGate.Ticket[1];
+        Peer[] launched = new Peer[1];
+        onLaunch = n -> {
+            launched[0] = queuePeer();
+            new Thread(() -> {
+                connector().onHandoff(null, 1200 + n, 2000, false);
+                try {
+                    waitFor(() -> round.phase() == Phase.HOLDING, 1_000);
+                } catch (InterruptedException ignored) {
+                }
+                connector().closeWindow(t[0]);
+            }).start();
+        };
+        t[0] = connector().openWindow("续期任务", env.elapsed() + 20_000);
+        connector().request(false, false);
+        assertTrue(waitFor(() -> connector().deferred(), 3_000));
+        Thread.sleep(200);
+        assertTrue(round.phase() != Phase.READY);
+        assertTrue(waitFor(() -> launched[0] != null && launched[0].destroyed, 1_000));
+    }
+
+    /** mDNS 的时长在调用那一刻按剩余时间算。 */
+    @Test
+    public void mdnsTimeoutIsTakenWhenItIsActuallyCalled() throws Exception {
+        java.util.List<Long> asked = new java.util.ArrayList<>();
+        com.local.mirror.sender.adb.AdbServiceFinder real = (type, ms) -> {
+            asked.add(ms);
+            return java.util.Collections.singletonList(5555);
+        };
+        AtomicLong left = new AtomicLong(10_000);
+        com.local.mirror.sender.adb.AdbServiceFinder f = VdHelperConnector.clampedFinder(real, left::get);
+        // 属性、缓存花掉了时间：轮到 mDNS 时只剩 800 ms
+        left.set(800);
+        f.findPorts(com.local.mirror.sender.adb.AdbServiceFinder.CONNECT, VdHelperConnector.MDNS_MAX_MS);
+        assertEquals(Long.valueOf(800), asked.get(0));
+        // 不到 200 ms 就不找
+        left.set(150);
+        assertTrue(f.findPorts(com.local.mirror.sender.adb.AdbServiceFinder.CONNECT, 3_000).isEmpty());
+        assertEquals(1, asked.size());
     }
 }
