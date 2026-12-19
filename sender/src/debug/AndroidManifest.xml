@@ -17,6 +17,25 @@
             </intent-filter>
         </activity>
 
+        <!-- WP-POC-inapp-adb：内置配对 + shell 助手的调试页（不进正式 UI） -->
+        <activity
+            android:name=".AdbPairDebugActivity"
+            android:exported="true"
+            android:label="镜投·内置配对调试"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.local.mirror.sender.adbdebug"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 配对通知输入框（RemoteInput）填的配对码 -->
+        <receiver
+            android:name=".adb.AdbPairingCodeReceiver"
+            android:exported="false" />
+
         <!-- shell 助手交接 Binder 的入口：shell 有 INTERACT_ACROSS_USERS_FULL，普通 App 没有；
              进来后还要核对调用方 uid、pid、APK 和一次性口令，见 VdHelperHub.offer -->
         <provider
