@@ -22,6 +22,16 @@ final class VdSetupFixtures {
         final Flow open;
         int sdk = 34;
         boolean options, manual, wdAck, fromStart, prepTarget, shizukuWasReady, shizukuInstalled;
+        /** 能显示二维码的电视（空 = 没找到，第 3 步是配对码版）。 */
+        java.util.List<VdBuiltinUi.QrTv> qrTvs = java.util.Collections.emptyList();
+        /** 倒计时用的固定时刻（elapsedRealtime）。 */
+        long clock = QR_CLOCK;
+        /** V68：打开选电视面板。 */
+        boolean qrPick;
+        /** V41 qr_back：用户点过「用配对码」。 */
+        boolean codeChosen;
+        /** V67：画中画小窗。 */
+        boolean pip;
 
         Fixture(VdBuiltinUi.State state, VdBuiltinUi.Sys sys, Flow open) {
             this.engine = new VdBuiltinUi.Fake(state);
@@ -40,17 +50,26 @@ final class VdSetupFixtures {
             case V39: return new String[] {"", "shizuku"};
             case V40: return new String[] {"", "nowifi", "unread"};
             case V45: return new String[] {"", "window", "locked", "timeout", "nowifi", "unknown"};
-            case V46: return new String[] {"", "off", "low"};
+            case V46: return new String[] {"", "off", "low", "qr", "qr_off"};
             case V47: return new String[] {"", "port"};
             case V48: return new String[] {"", "retry", "confirm"};
             case V49: return new String[] {"", "stopped", "home"};
             case V50: return new String[] {"", "na"};
-            case V52: return new String[] {"", "key"};
+            case V52: return new String[] {"", "key", "qr"};
+            case V41: return new String[] {"", "qr_back"};
+            case V62: return new String[] {"", "multi", "repair"};
+            case V64: return new String[] {"", "locked", "foreign", "stuck"};
+            case V66: return new String[] {"", "failed", "hijack", "tvclosed", "nowifi", "tvoff", "tvold", "tvbusy"};
+            case V67: return new String[] {"", "full", "working", "done", "failed"};
             case V10: return new String[] {"", "repair", "refused"};
             case V02: return new String[] {"nowd"};
             default: return new String[] {""};
         }
     }
+
+    /** 二维码夹具的固定时刻和到点（还剩 2:41；显示期 5 分钟，用户 12-19 拍板）。 */
+    static final long QR_CLOCK = 10_000_000L;
+    static final long QR_LEFT_MS = 161_000L;
 
     private static VdBuiltinUi.Sys sys(boolean wifi, boolean dev, Wd wd) { return new VdBuiltinUi.Sys(wifi, dev, wd); }
 
@@ -96,8 +115,68 @@ final class VdSetupFixtures {
                     case "unread": return new Fixture(new VdBuiltinUi.Builder().build(), sys(true, true, Wd.UNKNOWN), Flow.SETUP);
                     default: return new Fixture(new VdBuiltinUi.Builder().build(), sys(true, true, Wd.OFF), Flow.SETUP);
                 }
-            case V41:
-                return pairing(Pair.NONE, Notif.OK);
+            case V41: {
+                // 默认：没找到能显示二维码的电视（用户 12-19 拍板 Q4-A：配对码版下面一行「没找到… · 找电视」）
+                f = pairing(Pair.NONE, Notif.OK);
+                if (r.equals("qr_back")) {
+                    f.qrTvs = java.util.Collections.singletonList(TestExtras.QR_TV);
+                    f.codeChosen = true;
+                }
+                return f;
+            }
+            case V62: {
+                f = qr(new VdBuiltinUi.Builder().pair(Pair.NONE), r.equals("multi"));
+                if (r.equals("repair")) return repairQr(f);
+                return f;
+            }
+            case V63:
+                return qr(qrState(Pair.TV_PENDING), false);
+            case V64:
+                // stuck：点了 3 次「扫完二维码后点这里」还在等（协调者 12-19 裁定 4）
+                return qr(qrState(Pair.QR_WAITING).qrLocked(r.equals("locked")).qrForeign(r.equals("foreign"))
+                        .qrKicks(r.equals("stuck") ? 3 : 0), false);
+            case V65:
+                return qr(qrState(Pair.QR_WORKING), false);
+            case V66: {
+                Pair p;
+                switch (r) {
+                    case "failed": p = Pair.ERR_QR_FAILED; break;
+                    case "hijack": p = Pair.ERR_QR_HIJACK; break;
+                    case "tvclosed": p = Pair.ERR_QR_TVCLOSED; break;
+                    case "nowifi": p = Pair.ERR_QR_NOWIFI; break;
+                    case "tvoff": p = Pair.ERR_QR_TVOFF; break;
+                    case "tvold": p = Pair.ERR_QR_TVOLD; break;
+                    case "tvbusy": p = Pair.ERR_QR_TVBUSY; break;
+                    default: p = Pair.ERR_QR_TIMEOUT; break;
+                }
+                f = qr(qrState(p).qrDeadline(0), false);
+                if (p == Pair.ERR_QR_NOWIFI) {
+                    Fixture g = new Fixture(f.engine.state, sys(false, true, Wd.ON), Flow.SETUP);
+                    g.shizukuInstalled = true;
+                    g.qrTvs = f.qrTvs;
+                    return g;
+                }
+                return f;
+            }
+            case V67: {
+                VdBuiltinUi.Builder b;
+                switch (r) {
+                    case "working": b = qrState(Pair.QR_WORKING); break;
+                    case "done": b = paired().helper(Helper.PREPARING).justPaired(true); break;
+                    case "failed": b = qrState(Pair.ERR_QR_FAILED).qrDeadline(0); break;
+                    // 刚进小窗的第一帧：还剩 5:00（协调者 12-19 裁定 3）
+                    case "full": b = qrState(Pair.QR_WAITING).qrDeadline(QR_CLOCK + com.local.mirror.proto.Protocol.PAIR_QR_TTL_MS); break;
+                    default: b = qrState(Pair.QR_WAITING); break;
+                }
+                f = qr(b, false);
+                f.pip = true;
+                return f;
+            }
+            case V68: {
+                f = qr(new VdBuiltinUi.Builder().pair(Pair.NONE), true);
+                f.qrPick = true;
+                return f;
+            }
             case V42:
                 return pairing(Pair.WAITING, Notif.OK);
             case V43:
@@ -116,6 +195,9 @@ final class VdSetupFixtures {
             case V46:
                 switch (r) {
                     case "off": return pairing(Pair.NONE, Notif.OFF);
+                    // 二维码版的 V46（协调者 12-19 裁定 1）
+                    case "qr": return qr(new VdBuiltinUi.Builder().pair(Pair.NONE).notif(Notif.PERM), false);
+                    case "qr_off": return qr(new VdBuiltinUi.Builder().pair(Pair.NONE).notif(Notif.OFF), false);
                     case "low": return pairing(Pair.NONE, Notif.LOW);
                     default: return pairing(Pair.NONE, Notif.PERM);
                 }
@@ -147,6 +229,7 @@ final class VdSetupFixtures {
             case V51:
                 return new Fixture(paired().hotspot(Boolean.TRUE).build(), sys(false, true, Wd.OFF), Flow.WIFI);
             case V52:
+                if (r.equals("qr")) return repairQr(qr(new VdBuiltinUi.Builder().pair(Pair.NONE), false));
                 return new Fixture(paired().revoked(!r.equals("key")).keyBad(r.equals("key")).build(), GOOD, Flow.REPAIR);
             case V53:
                 return new Fixture(paired().build(), sys(true, false, Wd.OFF), Flow.DEV);
@@ -164,6 +247,27 @@ final class VdSetupFixtures {
             default:
                 return null;
         }
+    }
+
+    /** 二维码会话中的状态：在「示例电视」上，还剩 2:41。 */
+    private static VdBuiltinUi.Builder qrState(Pair p) {
+        return new VdBuiltinUi.Builder().pair(p).qrTv(TestExtras.QR_TV.name).qrDeadline(QR_CLOCK + QR_LEFT_MS);
+    }
+
+    /** 二维码版第 3 步当前；{@code multi}：有两台能显示二维码的电视（出现「换一台」）。 */
+    private static Fixture qr(VdBuiltinUi.Builder b, boolean multi) {
+        Fixture f = new Fixture(b.build(), GOOD, Flow.SETUP);
+        f.shizukuInstalled = true;
+        f.qrTvs = multi ? java.util.Arrays.asList(TestExtras.QR_TV, TestExtras.QR_TV2)
+                : java.util.Collections.singletonList(TestExtras.QR_TV);
+        return f;
+    }
+
+    /** 同一个二维码夹具放进 V52 重新配对页（配对失效了）。 */
+    private static Fixture repairQr(Fixture q) {
+        Fixture f = new Fixture(q.engine.state.toBuilder().paired(true).revoked(true).build(), GOOD, Flow.REPAIR);
+        f.qrTvs = q.qrTvs;
+        return f;
     }
 
     /** 第 3 步当前（开发者选项、无线调试都好、没配对）；装了 Shizuku（「遇到问题？」里多一条）。 */

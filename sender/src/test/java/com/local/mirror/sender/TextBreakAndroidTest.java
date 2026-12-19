@@ -230,6 +230,31 @@ public class TextBreakAndroidTest {
         }
     }
 
+    /**
+     * DESIGN-qr-pairing §3.8：倒计时「还剩 5:00」「还剩 2:41」整段不拆开（数字是 {@link Copy#f} 登记的动态内容），
+     * 正常和 1.5 倍字号、180–352 dp 正文宽度下都不在「还剩」和时间之间、时间中间换行（协调者 12-19 裁定 3）。
+     */
+    @Test public void countdownStaysTogether() throws Exception {
+        for (float scale : new float[] {1f, 1.5f}) {
+            Context ctx = scaled(scale);
+            for (String left : new String[] {"5:00", "2:41"}) {
+                String raw = Copy.f(CopyVdSetup.VD_HQ_WAITING, "示例电视", left);
+                for (int dp = 180; dp <= 352; dp += 4) {
+                    PhoneType.Text text = newText(ctx, raw);
+                    PhoneType.apply(text, PhoneType.VD_STATE);
+                    measure(text, dp);
+                    List<String> laidOut = lines(text);
+                    assertEquals(raw, String.join("", laidOut));
+                    boolean together = false;
+                    for (String line : laidOut) if (line.contains(left)) together = true;
+                    assertTrue(scale + "x " + dp + "dp: " + laidOut, together);
+                    for (String line : laidOut) assertFalse(scale + "x " + dp + "dp: " + laidOut, line.endsWith("还剩 ")
+                            || line.endsWith("还剩"));
+                }
+            }
+        }
+    }
+
     /** 补检视 m5（REVIEW-textbreak m5）：清缓存时还在读的旧任务，读完不能把已清掉的图标写回缓存。 */
     @Test
     @Config(shadows = DelayedPackageManager.class)

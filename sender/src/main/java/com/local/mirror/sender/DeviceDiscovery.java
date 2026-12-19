@@ -41,13 +41,20 @@ final class DeviceDiscovery {
         final int port;
         /** P6 电视标识（可选），老电视为 null。 */
         final String tvId;
+        /** 能显示配对二维码的版本（应答里的 pairQr；没带 / 老电视为 0；DESIGN-qr-pairing §7.1）。 */
+        final int pairQr;
 
         Found(String name, String host, int port, String tvId) {
+            this(name, host, port, tvId, 0);
+        }
+
+        Found(String name, String host, int port, String tvId, int pairQr) {
             Target t = Target.of(name, host, port);
             this.name = t.name;
             this.host = host;
             this.port = port;
             this.tvId = tvId;
+            this.pairQr = pairQr;
         }
     }
 
@@ -144,7 +151,7 @@ final class DeviceDiscovery {
                 int port = kv.getInt("port", Protocol.DEFAULT_PORT);
                 String tvId = ProtocolFields.tvId(kv);
                 String key = tvId == null ? Target.key(host, port) : tvId;
-                result.putIfAbsent(key, new Found(kv.get("name", null), host, port, tvId));
+                result.putIfAbsent(key, new Found(kv.get("name", null), host, port, tvId, ProtocolFields.pairQrVersion(kv)));
             }
         } catch (Exception e) {
             Log.w(TAG, "发现失败", e);

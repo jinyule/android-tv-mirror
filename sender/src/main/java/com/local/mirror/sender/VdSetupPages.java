@@ -65,14 +65,28 @@ final class VdSetupPages {
         final VdBuiltinUi.Sys sys;
         final VdRoute.Route route;
         final boolean shizukuWasReady, shizukuInstalled;
+        /**
+         * 新鲜的、能显示二维码的电视（30 秒内应答带 pairQr；按「正在投屏的 → 首页选中的 → 最近连过的」排好；
+         * DESIGN-qr-pairing §2.1）。空 = 没有，第 3 步是配对码版。
+         */
+        final List<VdBuiltinUi.QrTv> qrTvs;
+        /** 本机名字（和投屏时报给电视的同源；V64 foreign 的提醒里用）。 */
+        final String phone;
 
         Model(VdBuiltinUi.State s, VdBuiltinUi.Sys sys, VdRoute.Route route, boolean shizukuWasReady,
                 boolean shizukuInstalled) {
+            this(s, sys, route, shizukuWasReady, shizukuInstalled, java.util.Collections.emptyList(), "");
+        }
+
+        Model(VdBuiltinUi.State s, VdBuiltinUi.Sys sys, VdRoute.Route route, boolean shizukuWasReady,
+                boolean shizukuInstalled, List<VdBuiltinUi.QrTv> qrTvs, String phone) {
             this.s = s;
             this.sys = sys;
             this.route = route;
             this.shizukuWasReady = shizukuWasReady;
             this.shizukuInstalled = shizukuInstalled;
+            this.qrTvs = qrTvs == null ? java.util.Collections.emptyList() : qrTvs;
+            this.phone = phone == null ? "" : phone;
         }
     }
 
@@ -101,6 +115,18 @@ final class VdSetupPages {
     boolean expireOn;
     /** 点「开始配对」时先弹了通知授权框，授权后接着开始。 */
     private boolean startAfterPermission;
+    /** 弹授权框前点的是「在电视上显示二维码」：授权后开的是二维码会话（null = 配对码会话）。 */
+    private VdBuiltinUi.QrTv startQrAfterPermission;
+    /** 这次打开设置页后点过「用配对码」（V62 →V41 qr_back）；页面关掉重进才重新判断（§2.1）。 */
+    boolean codeChosen;
+    /** V68 里选的电视（键）；null = 按默认顺序。 */
+    String qrPickKey;
+    /** V41 qr_none 点了「找电视」，正在找（≤ 1.5 秒）。 */
+    boolean qrFinding;
+    /** 点了显示二维码、还在等电视回话：电视显示后进画中画并打开无线调试（§3.1 第 3 条）。 */
+    private boolean qrAwaitShown;
+    /** 这一页上次开二维码会话用的电视：「再显示一次」时它不在名单里了也接着用它。 */
+    private VdBuiltinUi.QrTv lastQrTv;
     private Object drawn;
 
     VdSetupPages(VdPages host, MainActivity activity, PhoneUi ui) {
@@ -119,6 +145,12 @@ final class VdSetupPages {
         repairSessionSeen = false;
         expireOn = false;
         startAfterPermission = false;
+        startQrAfterPermission = null;
+        codeChosen = false;
+        qrPickKey = null;
+        qrFinding = false;
+        qrAwaitShown = false;
+        lastQrTv = null;
         drawn = null;
     }
 
@@ -156,13 +188,20 @@ final class VdSetupPages {
         return at < steps.size() ? steps.get(at) : null;
     }
 
+    /** 第 3 步用哪一版（§2.1）。 */
+    VdSetupFlow.PairVariant variant(Model m, VdBuiltinUi.State s) {
+        return VdSetupFlow.pairVariant(s.pair, codeChosen, !m.qrTvs.isEmpty());
+    }
+
     void render(Model m) {
         if (flow == null) return;
         VdSetupFlow.Ctx c = ctx(m);
+        qrShownCheck(c.s);
         List<Step> steps = VdSetupFlow.steps(flow, c.sys.dev);
         int current = VdSetupFlow.current(flow, c);
         Object state = Arrays.asList(flow, current, c.s, c.sys, wdAck, helpChoice, expireOn, host.hasNext(),
-                m.shizukuWasReady, m.shizukuInstalled, host.selected() == null);
+                m.shizukuWasReady, m.shizukuInstalled, host.selected() == null, m.qrTvs, m.phone, codeChosen,
+                qrPickKey, qrFinding);
         if (state.equals(drawn)) return;
         drawn = state;
         if (current >= steps.size() && flow.endsWithDone()) {
@@ -180,7 +219,8 @@ final class VdSetupPages {
         }
         content.addView(group, ui.topMargin(PhoneUi.fillW(), lead == null ? 8 : 16));
         Step now = current < steps.size() ? steps.get(current) : null;
-        if (now == Step.PAIR) content.addView(help(c.s, m), ui.topMargin(PhoneUi.fillW(), 8));
+        if (now == Step.PAIR) content.addView(variant(m, c.s).qr() ? qrHelp(c.s, m) : help(c.s, m),
+                ui.topMargin(PhoneUi.fillW(), 8));
         if (flow == Flow.WIFI) {
             content.addView(ui.tip("wifi", CopyVdSetup.VD_HR_WIFI_HOTSPOT), ui.topMargin(PhoneUi.fillW(), 12));
             content.addView(ui.link(CopyVdSetup.VD_HR_WIFI_TOSCREEN, null, true, false, v -> host.toScreen()),
@@ -227,9 +267,17 @@ final class VdSetupPages {
         row.addView(number, PhoneUi.lp(ui.dp(26), ui.dp(26)));
 
         LinearLayout words = ui.vbox();
-        words.addView(titleLine(VdSetupFlow.stepTitle(flow, st), complete ? null : VdSetupFlow.stepTime(flow, st),
-                active), PhoneUi.fillW());
-        if (active && st == Step.PAIR) {
+        String title = VdSetupFlow.stepTitle(flow, st);
+        String time = complete ? null : VdSetupFlow.stepTime(flow, st);
+        if (st == Step.PAIR) {
+            VdSetupFlow.PairVariant v = variant(m, s);
+            title = VdSetupFlow.pairTitle(v);
+            if (time != null) time = VdSetupFlow.pairTime(v);
+        }
+        words.addView(titleLine(title, time, active), PhoneUi.fillW());
+        if (active && st == Step.PAIR && variant(m, s).qr()) {
+            qrBody(words, c, m);
+        } else if (active && st == Step.PAIR) {
             pairBody(words, c, m);
         } else {
             String body = VdSetupFlow.stepBody(flow, st);
@@ -261,7 +309,7 @@ final class VdSetupPages {
      */
     private void pairBody(LinearLayout words, VdSetupFlow.Ctx c, Model m) {
         VdBuiltinUi.State s = c.s;
-        if (VdSetupFlow.notifText(s.notif) != null) words.addView(notifCard(s.notif), ui.topMargin(PhoneUi.fillW(), 8));
+        if (VdSetupFlow.notifText(s.notif) != null) words.addView(notifCard(s.notif, false), ui.topMargin(PhoneUi.fillW(), 8));
         String body = VdSetupFlow.stepBody(flow, Step.PAIR);
         if (body != null) words.addView(stepBody(body), ui.topMargin(PhoneUi.fillW(), 3));
         int gap = 3;
@@ -275,6 +323,47 @@ final class VdSetupPages {
         View status = statusRow(Step.PAIR, c);
         if (status != null) words.addView(status, ui.topMargin(PhoneUi.fillW(), 10));
         actions(words, Step.PAIR, c, m);
+        View toQr = codeQrLine(variant(m, s));
+        if (toQr != null) words.addView(toQr, ui.topMargin(PhoneUi.fillW(), 4));
+    }
+
+    /**
+     * 配对码版主按钮下面的那一行（V41 两个变体）：有能显示二维码的电视时是文字链接「电视在旁边？扫二维码更快」；
+     * 没找到时是「没找到能显示二维码的电视 · 找电视」（用户 12-19 拍板 Q4-A）。其余（会话开着、有结果）没有。
+     */
+    private View codeQrLine(VdSetupFlow.PairVariant v) {
+        if (v == VdSetupFlow.PairVariant.CODE_QR_BACK) {
+            return ui.link(CopyVdSetup.VD_HP_TOQR, null, true, false, x -> {
+                codeChosen = false;
+                drawn = null;
+                host.refreshBuiltin();
+            });
+        }
+        if (v != VdSetupFlow.PairVariant.CODE_QR_NONE) return null;
+        // 放不下一行时「找电视」整个换到下一行，不挤扁
+        PhoneUi.Flow line = new PhoneUi.Flow(activity, 0, 0);
+        TextView none = ui.text(CopyVdSetup.VD_HP_QR_NONE + " ·", PhoneType.VD_QR_NOTE, ui.c.text3);
+        none.setMinHeight(ui.dp(48));
+        none.setGravity(Gravity.CENTER_VERTICAL);
+        line.addView(none, PhoneUi.wrap());
+        TextView find = ui.link(qrFinding ? CopyVdSetup.VD_HP_QR_FINDING : CopyVdSetup.VD_HP_QR_FIND,
+                qrFinding ? "refresh" : null, !qrFinding, qrFinding, x -> findQrTv());
+        line.addView(find, PhoneUi.wrap());
+        return line;
+    }
+
+    /** 「找电视」：立即发一轮发现，找到就换成二维码版，找不到原样不动、轻提示（§3.2 V41 qr_none）。 */
+    private void findQrTv() {
+        if (qrFinding) return;
+        qrFinding = true;
+        drawn = null;
+        host.refreshBuiltin();
+        host.findQrTv(found -> {
+            qrFinding = false;
+            drawn = null;
+            if (!found) activity.showSnack(CopyVdSetup.VD_HP_QR_FIND_NONE, "info", 3000);
+            host.refreshBuiltin();
+        });
     }
 
     private static String path(Step st) {
@@ -500,8 +589,12 @@ final class VdSetupPages {
     void permissionResult(boolean granted) {
         if (!startAfterPermission) return;
         startAfterPermission = false;
+        VdBuiltinUi.QrTv qr = startQrAfterPermission;
+        startQrAfterPermission = null;
         drawn = null;
-        if (granted) {
+        if (granted && qr != null) {
+            beginQr(qr);
+        } else if (granted) {
             repairSessionSeen = repairAgain;
             host.engine().startPairing();
             host.wirelessDebugging();
@@ -510,7 +603,7 @@ final class VdSetupPages {
     }
 
     /** V46 提醒卡（§3.1.6 notice 的 warn 样式，没有标题）：正文 + 去处按钮。 */
-    private View notifCard(Notif n) {
+    private View notifCard(Notif n, boolean qr) {
         LinearLayout card = ui.hbox();
         card.setGravity(Gravity.TOP);
         card.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
@@ -520,7 +613,7 @@ final class VdSetupPages {
         ic.addView(ui.icon("bell", 16, ui.c.amberText), new FrameLayout.LayoutParams(ui.dp(16), ui.dp(16), Gravity.CENTER));
         card.addView(ic, PhoneUi.lp(ui.dp(28), ui.dp(28)));
         LinearLayout words = ui.vbox();
-        words.addView(ui.text(VdSetupFlow.notifText(n), PhoneType.NOTICE_BODY, ui.c.text1));
+        words.addView(ui.text(VdSetupFlow.notifText(n, qr), PhoneType.NOTICE_BODY, ui.c.text1));
         words.addView(ui.nbtn(VdSetupFlow.notifButton(n), v -> fixNotifications(n)), ui.topMargin(PhoneUi.wrap(), 8));
         LinearLayout.LayoutParams wp = PhoneUi.weight1();
         wp.leftMargin = ui.dp(10);
@@ -619,6 +712,28 @@ final class VdSetupPages {
     /** 「遇到问题？」折叠（§12.10.3）：一行 48 dp；展开后每条前加粗短标题，条间 10 dp。 */
     private View help(VdBuiltinUi.State s, Model m) {
         boolean open = VdSetupFlow.helpExpanded(s.pair, s.notif, helpChoice);
+        LinearLayout box = helpHead(open);
+        if (!open) return box;
+        LinearLayout items = ui.vbox();
+        items.setPadding(ui.dp(32), 0, ui.dp(4), ui.dp(4));
+        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_NONOTIF), PhoneUi.fillW());
+        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_NOBTN), ui.topMargin(PhoneUi.fillW(), 10));
+        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_LOCKED), ui.topMargin(PhoneUi.fillW(), 10));
+        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_MANUAL), ui.topMargin(PhoneUi.fillW(), 10));
+        items.addView(ui.link(CopyVdSetup.VD_HP_MANUAL_LINK, null, true, false, v -> host.openManual()), PhoneUi.wrap());
+        if (variant(m, s) == VdSetupFlow.PairVariant.CODE_QR_NONE) {
+            items.addView(helpItem(CopyVdSetup.VD_HP_HELP_QR_NONE), ui.topMargin(PhoneUi.fillW(), 6));
+        }
+        if (m.shizukuInstalled) {
+            items.addView(helpItem(CopyVdSetup.VD_HP_HELP_SHIZUKU), ui.topMargin(PhoneUi.fillW(), 6));
+            items.addView(ui.link(CopyVdHelper.VD_HZ_LINK, null, true, false, v -> links.shizuku()), PhoneUi.wrap());
+        }
+        box.addView(items, PhoneUi.fillW());
+        return box;
+    }
+
+    /** 「遇到问题？」的标题行（可点展开 / 收起）。 */
+    private LinearLayout helpHead(boolean open) {
         LinearLayout box = ui.vbox();
         LinearLayout row = ui.hbox();
         row.setMinimumHeight(ui.dp(48));
@@ -636,14 +751,198 @@ final class VdSetupPages {
         row.setContentDescription(CopyVdSetup.VD_HP_HELP_TITLE);
         if (Build.VERSION.SDK_INT >= 30) row.setStateDescription(open ? "已展开" : "已收起");
         box.addView(row, PhoneUi.fillW());
+        return box;
+    }
+
+    private TextView helpItem(String value) {
+        return ui.text(host.marked(value, ui.c.text1), PhoneType.NOTICE_BODY, ui.c.text2);
+    }
+
+    // ---------------- 第 3 步 · 二维码版（DESIGN-qr-pairing §3.1–§3.7）----------------
+
+    /** 二维码版第 3 步的整块内容（V62–V66）：通知提示卡、①②③、电视示意图、目标行、状态行、按钮、文字链接。 */
+    private void qrBody(LinearLayout words, VdSetupFlow.Ctx c, Model m) {
+        VdBuiltinUi.State s = c.s;
+        if (VdSetupFlow.notifText(s.notif, true) != null) words.addView(notifCard(s.notif, true),
+                ui.topMargin(PhoneUi.fillW(), 8));
+        int gap = 3;
+        for (String line : new String[] {CopyVdSetup.VD_HQ3_A, CopyVdSetup.VD_HQ3_B, CopyVdSetup.VD_HQ3_C}) {
+            words.addView(numbered(line), ui.topMargin(PhoneUi.fillW(), gap));
+            gap = 6;
+        }
+        words.addView(ui.text(CopyVdSetup.VD_HQ3_NOLOCK, PhoneType.VD_STEP_NOTE, ui.c.text3),
+                ui.topMargin(PhoneUi.fillW(), 6));
+        words.addView(tvSketch(), ui.topMargin(PhoneUi.fillW(), 10));
+        VdBuiltinUi.QrTv tv = VdSetupFlow.pickQrTv(m.qrTvs, qrPickKey);
+        if (s.pair == Pair.NONE && tv != null) words.addView(qrTarget(tv, m.qrTvs.size() > 1), ui.topMargin(PhoneUi.fillW(), 10));
+        String tvName = s.qrTv != null ? s.qrTv : tv != null ? tv.name : null;
+        View status = qrStatusRow(s, tvName);
+        if (status != null) words.addView(status, ui.topMargin(PhoneUi.fillW(), 10));
+        String warn = VdSetupFlow.qrWarn(s, m.phone);
+        if (warn != null) words.addView(statusLine(warn, Mark.ERROR, s.qrForeign ? ui.c.red : ui.c.amberText),
+                ui.topMargin(PhoneUi.fillW(), 8));
+        String label = VdSetupFlow.qrButtonLabel(s.pair);
+        VdSetupFlow.QrAct act = VdSetupFlow.qrButton(s.pair);
+        if (label != null) {
+            boolean enabled = c.sys.wifi || !VdSetupFlow.qrNeedsWifi(act);
+            TextView b = primary(label, () -> { if (enabled) qrDo(act, s, tv); });
+            if (!enabled) b.setAlpha(.4f);
+            words.addView(b, ui.topMargin(PhoneUi.wrap(), 10));
+        }
+        String link = VdSetupFlow.qrLinkLabel(s.pair);
+        if (link != null) {
+            VdSetupFlow.QrAct la = VdSetupFlow.qrLink(s.pair);
+            boolean enabled = c.sys.wifi || !VdSetupFlow.qrNeedsWifi(la) || la == VdSetupFlow.QrAct.CODE_PAGE;
+            TextView l = ui.link(link, null, enabled, false, v -> qrDo(la, s, tv));
+            // V62 的后备链接在主按钮正下方 10 dp、居中（§3.1）；其余跟着按钮左对齐
+            LinearLayout.LayoutParams lp = s.pair == Pair.NONE ? ui.topMargin(PhoneUi.fillW(), 10)
+                    : ui.topMargin(PhoneUi.wrap(), label != null ? 4 : 10);
+            if (s.pair == Pair.NONE) l.setGravity(Gravity.CENTER);
+            words.addView(l, lp);
+        }
+    }
+
+    /** 目标行：「二维码会显示在「示例电视」上」+ 右侧「换一台」（不止一台时；§3.1、§3.7）。 */
+    private View qrTarget(VdBuiltinUi.QrTv tv, boolean many) {
+        LinearLayout line = ui.hbox();
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        TextView t = ui.text(Copy.f(CopyVdSetup.VD_HQ_TV, tv.name), PhoneType.VD_QR_TV, ui.c.text2);
+        // 不截断：电视名是动态内容，断行规则保证整名不拆开；放不下整段换行
+        line.addView(t, PhoneUi.weight1());
+        if (many) {
+            LinearLayout.LayoutParams lp = PhoneUi.wrap();
+            lp.leftMargin = ui.dp(12);
+            line.addView(ui.link(CopyVdSetup.VD_HQ_TV_CHANGE, null, true, false, v -> host.pickQrTv()), lp);
+        }
+        return line;
+    }
+
+    /** 状态行；等扫码时带 m:ss 倒计时，每秒只改字（§3.7）。 */
+    private View qrStatusRow(VdBuiltinUi.State s, String tv) {
+        long left = s.qrDeadline - host.clock();
+        String text = VdSetupFlow.qrStatus(s.pair, tv, VdSetupFlow.countdown(left));
+        if (text == null) return null;
+        Mark mark = VdSetupFlow.qrMark(s.pair);
+        LinearLayout line = statusLine(text, mark, mark == Mark.ERROR ? ui.c.red : ui.c.amberText);
+        if (s.pair == Pair.QR_WAITING && !host.testing()) {
+            TextView label = (TextView) line.getChildAt(line.getChildCount() - 1);
+            Runnable[] tick = new Runnable[1];
+            tick[0] = () -> {
+                if (!label.isAttachedToWindow()) return;
+                label.setText(VdSetupFlow.qrStatus(s.pair, tv, VdSetupFlow.countdown(s.qrDeadline - host.clock())));
+                label.postDelayed(tick[0], 1000);
+            };
+            label.postDelayed(tick[0], 1000 - Math.floorMod(left, 1000L));
+            // 倒计时每秒变：读屏不跟着每秒播报
+            line.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
+        }
+        return line;
+    }
+
+    /** 一行状态（§12.10.3）：14 dp 图标（转圈 / 铃铛 / info）+ 12.5 sp 600 文字。 */
+    private LinearLayout statusLine(String text, Mark mark, int color) {
+        LinearLayout line = ui.hbox();
+        line.setGravity(Gravity.TOP);
+        TextView label = ui.text(text, PhoneType.VD_STATE, color);
+        LinearLayout.LayoutParams ip = PhoneUi.lp(ui.dp(14), ui.dp(14));
+        ip.topMargin = Math.max(0, Math.round((label.getLineHeight() - ui.dp(14)) / 2f));
+        ip.rightMargin = ui.dp(6);
+        if (mark == Mark.SPIN) {
+            ProgressBar spin = new ProgressBar(activity);
+            spin.setIndeterminate(true);
+            spin.setIndeterminateTintList(ColorStateList.valueOf(ui.c.amber));
+            if (!PhoneUi.animationsOn() || host.testing()) spin.setIndeterminateDrawable(
+                    ui.iconDrawable("refresh", 14, ui.c.amber));
+            line.addView(spin, ip);
+        } else if (mark != Mark.NONE) {
+            line.addView(ui.icon(mark == Mark.BELL ? "bell" : "info", 14, color), ip);
+        }
+        line.addView(label, PhoneUi.weight1());
+        line.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        return line;
+    }
+
+    private void qrDo(VdSetupFlow.QrAct act, VdBuiltinUi.State s, VdBuiltinUi.QrTv tv) {
+        switch (act) {
+            case START:
+                // 「再显示一次」「再试一次」：出错后用上次那台（V68 换过就用换的那台）
+                startQr(s.notif, s.pair == Pair.NONE || lastQrTv == null || qrPickKey != null && tv != null ? tv : lastQrTv);
+                break;
+            case REOPEN:
+                if (!host.testing()) host.openQrPip(true);
+                break;
+            case TO_CODE:
+                if (host.testing()) return;
+                host.engine().switchToCode();
+                host.wirelessDebugging();
+                break;
+            case CODE_PAGE:
+                codeChosen = true;
+                drawn = null;
+                host.refreshBuiltin();
+                break;
+            default:
+                break;
+        }
+    }
+
+    /**
+     * 「在电视上显示二维码」（§3.1，同一次点击里按顺序）：通知权限检查同配对码版 → 开二维码会话（V63）→
+     * 电视显示后由 {@link #qrShownCheck} 进画中画、打开无线调试。
+     */
+    private void startQr(Notif notif, VdBuiltinUi.QrTv tv) {
+        if (host.testing() || tv == null) return;
+        if (notif == Notif.PERM && Build.VERSION.SDK_INT >= 33) {
+            startAfterPermission = true;
+            startQrAfterPermission = tv;
+            activity.requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, REQ_PAIR_NOTIF);
+            return;
+        }
+        if (!VdSetupFlow.canStartPairing(notif)) {
+            helpChoice = null;
+            drawn = null;
+            host.refreshBuiltin();
+            return;
+        }
+        beginQr(tv);
+    }
+
+    private void beginQr(VdBuiltinUi.QrTv tv) {
+        repairSessionSeen = repairAgain;
+        qrAwaitShown = true;
+        lastQrTv = tv;
+        host.engine().startQrPairing(tv);
+    }
+
+    /** 等到电视显示了二维码（V63 → V64）：进画中画、0.5 秒后打开无线调试；别的结果（出错、取消）就不跳了。 */
+    private void qrShownCheck(VdBuiltinUi.State s) {
+        if (!qrAwaitShown || s.pair == Pair.TV_PENDING) return;
+        qrAwaitShown = false;
+        if (s.pair == Pair.QR_WAITING && !host.testing()) host.openQrPip(false);
+    }
+
+    /** 二维码版「遇到问题？」（§3.6）。 */
+    private View qrHelp(VdBuiltinUi.State s, Model m) {
+        boolean open = VdSetupFlow.qrHelpExpanded(s, helpChoice);
+        LinearLayout box = helpHead(open);
         if (!open) return box;
         LinearLayout items = ui.vbox();
         items.setPadding(ui.dp(32), 0, ui.dp(4), ui.dp(4));
-        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_NONOTIF), PhoneUi.fillW());
-        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_NOBTN), ui.topMargin(PhoneUi.fillW(), 10));
-        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_LOCKED), ui.topMargin(PhoneUi.fillW(), 10));
-        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_MANUAL), ui.topMargin(PhoneUi.fillW(), 10));
-        items.addView(ui.link(CopyVdSetup.VD_HP_MANUAL_LINK, null, true, false, v -> host.openManual()), PhoneUi.wrap());
+        items.addView(helpItem(CopyVdSetup.VD_HQ_HELP_NOENTRY), PhoneUi.fillW());
+        items.addView(helpItem(CopyVdSetup.VD_HQ_HELP_NOTV), ui.topMargin(PhoneUi.fillW(), 10));
+        View stuck = helpItem(CopyVdSetup.VD_HQ_HELP_STUCK);
+        if (VdSetupFlow.qrStuck(s)) {
+            // 点了 3 次通知还没配好：突出这一条（协调者 12-19 裁定 4）
+            stuck.setBackground(ui.rect(ui.c.amberSoft, 10, ui.c.amberLine, 1));
+            stuck.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
+            ((TextView) stuck).setTextColor(ui.c.text1);
+        }
+        items.addView(stuck, ui.topMargin(PhoneUi.fillW(), 10));
+        items.addView(helpItem(CopyVdSetup.VD_HQ_HELP_PIP), ui.topMargin(PhoneUi.fillW(), 10));
+        items.addView(helpItem(CopyVdSetup.VD_HQ_HELP_CODE), ui.topMargin(PhoneUi.fillW(), 10));
+        VdSetupFlow.QrAct toCode = s.pair == Pair.NONE ? VdSetupFlow.QrAct.CODE_PAGE : VdSetupFlow.QrAct.TO_CODE;
+        items.addView(ui.link(CopyVdSetup.VD_HQ_TOCODE_LINK, null, true, false, v -> qrDo(toCode, s, null)),
+                PhoneUi.wrap());
         if (m.shizukuInstalled) {
             items.addView(helpItem(CopyVdSetup.VD_HP_HELP_SHIZUKU), ui.topMargin(PhoneUi.fillW(), 6));
             items.addView(ui.link(CopyVdHelper.VD_HZ_LINK, null, true, false, v -> links.shizuku()), PhoneUi.wrap());
@@ -652,8 +951,128 @@ final class VdSetupPages {
         return box;
     }
 
-    private TextView helpItem(String value) {
-        return ui.text(host.marked(value, ui.c.text1), PhoneType.NOTICE_BODY, ui.c.text2);
+    /**
+     * 电视示意图（§3.7）：和配对码版通知示意图同宽，画面高 120 dp；下面一行说明，读屏整块只读这一句。
+     * 不是真二维码，扫不出东西。
+     */
+    private View tvSketch() {
+        LinearLayout box = ui.vbox();
+        box.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
+        box.setBackground(ui.rect(ui.c.bg, 14, ui.c.line2, 1));
+        box.addView(new TvSketchView(activity, ui), new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                ui.dp(120)));
+        box.addView(ui.text(CopyVdSetup.VD_HQ_SKETCH_CAP, PhoneType.VD_STEP_NOTE, ui.c.text2),
+                ui.topMargin(PhoneUi.fillW(), 8));
+        box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        for (int i = 0; i < box.getChildCount(); i++) {
+            box.getChildAt(i).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        }
+        box.setScreenReaderFocusable(true);
+        box.setContentDescription(CopyVdSetup.VD_HQ_SKETCH_CAP);
+        return box;
+    }
+
+    /** 画一台电视：16 : 9 外框、底座、屏幕左侧两条短横（示意文字）、右侧白色方块里三个定位角，方块下面「电视」。 */
+    @android.annotation.SuppressLint("ViewConstructor") // 只在代码里建，不从 XML 填充
+    static final class TvSketchView extends View {
+        private final PhoneUi ui;
+        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.text.TextPaint label = new android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.RectF r = new android.graphics.RectF();
+
+        TvSketchView(android.content.Context ctx, PhoneUi ui) {
+            super(ctx);
+            this.ui = ui;
+            label.setColor(ui.c.text3);
+            label.setTextSize(android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 10,
+                    ctx.getResources().getDisplayMetrics()));
+            label.setTextAlign(android.graphics.Paint.Align.CENTER);
+        }
+
+        @Override protected void onDraw(android.graphics.Canvas c) {
+            float d = ui.dp(1);
+            float w = getWidth();
+            float h = getHeight();
+            float baseH = 3 * d;
+            float gap = 4 * d;
+            float screenH = h - baseH - gap;
+            float screenW = Math.min(w - 32 * d, screenH * 16f / 9f);
+            float left = (w - screenW) / 2f;
+            // 外框
+            r.set(left, 0, left + screenW, screenH);
+            paint.setStyle(android.graphics.Paint.Style.FILL);
+            paint.setColor(ui.c.surface2);
+            c.drawRoundRect(r, 10 * d, 10 * d, paint);
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setStrokeWidth(1.5f * d);
+            paint.setColor(ui.c.line);
+            r.inset(.75f * d, .75f * d);
+            c.drawRoundRect(r, 10 * d, 10 * d, paint);
+            // 底座
+            paint.setStyle(android.graphics.Paint.Style.FILL);
+            paint.setColor(ui.c.line);
+            r.set(w / 2f - 20 * d, screenH + gap, w / 2f + 20 * d, h);
+            c.drawRoundRect(r, 1.5f * d, 1.5f * d, paint);
+            // 左侧两条短横（text3 40%）
+            paint.setColor(ui.c.text3);
+            paint.setAlpha(102);
+            float lx = left + 16 * d;
+            float cy = screenH / 2f;
+            r.set(lx, cy - 10 * d, lx + Math.min(72 * d, screenW * .35f), cy - 5 * d);
+            c.drawRoundRect(r, 2.5f * d, 2.5f * d, paint);
+            r.set(lx, cy + 2 * d, lx + Math.min(48 * d, screenW * .24f), cy + 7 * d);
+            c.drawRoundRect(r, 2.5f * d, 2.5f * d, paint);
+            paint.setAlpha(255);
+            // 右侧白色方块 + 三个定位角
+            float sq = 44 * d;
+            float labelH = label.getTextSize() + 4 * d;
+            float sx = left + screenW - 16 * d - sq;
+            float sy = (screenH - sq - labelH) / 2f;
+            paint.setColor(0xFFFFFFFF);
+            r.set(sx, sy, sx + sq, sy + sq);
+            c.drawRoundRect(r, 4 * d, 4 * d, paint);
+            float f = 12 * d;
+            float pad = 5 * d;
+            finder(c, sx + pad, sy + pad, f, d);
+            finder(c, sx + sq - pad - f, sy + pad, f, d);
+            finder(c, sx + pad, sy + sq - pad - f, f, d);
+            c.drawText(CopyVdSetup.VD_HQ_SKETCH_TV, sx + sq / 2f, sy + sq + labelH - label.descent(), label);
+        }
+
+        private void finder(android.graphics.Canvas c, float x, float y, float size, float d) {
+            paint.setColor(0xFF1A1A1A);
+            c.drawRect(x, y, x + size, y + size, paint);
+            paint.setColor(0xFFFFFFFF);
+            c.drawRect(x + 2 * d, y + 2 * d, x + size - 2 * d, y + size - 2 * d, paint);
+            paint.setColor(0xFF1A1A1A);
+            c.drawRect(x + 4 * d, y + 4 * d, x + size - 4 * d, y + size - 4 * d, paint);
+        }
+    }
+
+    /** V68 选电视面板的内容（§3.4）：每台一行（名字 +「在线」点），当前的打勾；点一台 = 选中并关面板。 */
+    View qrPickPanel(List<VdBuiltinUi.QrTv> tvs, Runnable onDone) {
+        LinearLayout view = ui.vbox();
+        LinearLayout group = ui.group();
+        VdBuiltinUi.QrTv cur = VdSetupFlow.pickQrTv(tvs, qrPickKey);
+        for (VdBuiltinUi.QrTv tv : tvs) {
+            boolean checked = cur != null && cur.key().equals(tv.key());
+            CharSequence sub = PhoneUi.numSpan(null, tv.host, " · " + CopyVdSetup.VD_HQ_PICK_ONLINE, ui.c.amberText,
+                    PhoneType.ROW_SUB, PhoneType.ROW_ADDR);
+            LinearLayout row = ui.row(ui.iconBox("tv", checked, false), Copy.verbatim(tv.name), sub, ui.radio(checked),
+                    false, v -> {
+                        qrPickKey = tv.key();
+                        drawn = null;
+                        onDone.run();
+                        host.refreshBuiltin();
+                    });
+            row.setSelected(checked);
+            group.addView(row);
+        }
+        view.addView(group, PhoneUi.fillW());
+        TextView note = ui.text(CopyVdSetup.VD_HQ_PICK_NOTE, PhoneType.SECTION_NOTE, ui.c.text3);
+        note.setPadding(ui.dp(4), 0, ui.dp(4), 0);
+        view.addView(note, ui.topMargin(PhoneUi.fillW(), 10));
+        return view;
     }
 
     // ---------------- 设置好了（V10 改）----------------

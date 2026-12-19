@@ -122,6 +122,12 @@ final class PhoneType {
     static final Style VD_TIMER_NUM = new Style(13, NUM, 0, 0);
     /** 全屏操作层按钮说明和竖屏标题 {@code .vfull small / .fcap}：11 sp、行高 1.4。 */
     static final Style VD_FULL_CAP = new Style(11, REGULAR, 0, 1.4f);
+    /** 二维码版目标行「二维码会显示在「…」上」、配对码版「没找到能显示二维码的电视」（DESIGN-qr-pairing §3.1、§3.2）。 */
+    static final Style VD_QR_TV = new Style(13, REGULAR, 0, 1.5f);
+    static final Style VD_QR_NOTE = new Style(13, REGULAR, 0, 0);
+    /** 画中画小窗（V67）：第一行 13 sp 600，第二行 12 sp。 */
+    static final Style VD_PIP_TITLE = new Style(13, SEMIBOLD, 0, 0);
+    static final Style VD_PIP_SUB = new Style(12, REGULAR, 0, 0);
 
     static void apply(TextView tv, Style s) {
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, s.sp);
@@ -328,6 +334,8 @@ final class PhoneType {
             "清理", "开发者选项", "软件版本号", "版本号", "配对码弹框", "锁屏密码", "始终允许", "填配对码",
             // UI-B 报告建议补的（镜投助手设置页）
             "已配对", "授权超时", "安全设置",
+            // DESIGN-qr-pairing §3.8：二维码配对
+            "二维码", "扫码", "扫码页", "画中画", "使用二维码配对设备", "已配对的设备", "抢先",
     };
 
     /** 在 {@code base} 的分词上去掉落在 {@link #GLOSSARY} 词内部的边界。 */

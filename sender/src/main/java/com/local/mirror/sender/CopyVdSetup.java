@@ -74,9 +74,10 @@ final class CopyVdSetup {
     static final String VD_HP_ERR_UNKNOWN = "这次没配上。点「重新开始配对」再试一次。";
     static final String VD_HP_NOTIF_PERM = "配对码要在镜投的通知里填，先允许镜投发通知。";
     static final String VD_HP_NOTIF_PERM_BTN = "允许发通知";
-    static final String VD_HP_NOTIF_OFF = "镜投的「配对码」通知被关掉了，打开后才能填配对码。";
-    static final String VD_HP_NOTIF_OFF_BTN = "打开「配对码」通知";
-    static final String VD_HP_NOTIF_LOW = "镜投的「配对码」通知现在不会在屏幕顶部弹出。可以去打开「横幅」或「悬浮通知」；不打开也行，到时从屏幕顶部往下拉，在通知栏里填。";
+    /** 频道从「配对码」改名「配对」（DESIGN-qr-pairing §3.5；协调者 12-19 裁定 1）。 */
+    static final String VD_HP_NOTIF_OFF = "镜投的「配对」通知被关掉了，打开后才能填配对码。";
+    static final String VD_HP_NOTIF_OFF_BTN = "打开「配对」通知";
+    static final String VD_HP_NOTIF_LOW = "镜投的「配对」通知现在不会在屏幕顶部弹出。可以去打开「横幅」或「悬浮通知」；不打开也行，到时从屏幕顶部往下拉，在通知栏里填。";
     static final String VD_HP_NOTIF_LOW_BTN = "去打开";
     static final String VD_HP_HELP_TITLE = "遇到问题？";
     static final String VD_HP_HELP_NONOTIF = "**没看到镜投的通知**：从屏幕顶部往下拉，在通知栏里找「镜投 · 填配对码」。它是不响的通知，可能排在通知栏下面。往下拉不会关掉配对码弹框。";
@@ -99,6 +100,75 @@ final class CopyVdSetup {
     static final String VD_HP_SKETCH_BTN = "填配对码";
     static final String VD_HP_SKETCH_FIELD = "6 位数字";
     static final String VD_HP_SKETCH_CAP = "示意图：镜投的通知长这样。先点①「填配对码」，再在②里填 6 位数字，点发送。";
+
+    // ---------------- 第 3 步 · 二维码版（vd_hq_*；DESIGN-qr-pairing §3.8，用户 12-19 拍板：二维码显示 5 分钟）----------------
+
+    static final String VD_HQ3_TITLE = "扫电视上的二维码";
+    static final String VD_HQ3_TIME = "约 30 秒";
+    static final String VD_HQ3_A = "① 点下面的按钮，电视上会出现一个二维码；镜投会缩成小窗，带你回到「无线调试」。";
+    static final String VD_HQ3_B = "② 在「无线调试」里点**「使用二维码配对设备」**，对准电视上的二维码扫。";
+    static final String VD_HQ3_C = "③ 扫到后停在那一页等几秒，会自己配好。没反应就从屏幕顶部往下拉，点一下镜投的通知。";
+    static final String VD_HQ3_NOLOCK = "扫码时别锁屏：一锁屏，系统就会关掉扫码页，要重新扫一次。";
+    static final String VD_HQ_SKETCH_CAP = "示意图：电视右边会出现一个二维码，用手机的「使用二维码配对设备」扫它。";
+    /** 电视示意图里白色方块下面的小字。 */
+    static final String VD_HQ_SKETCH_TV = "电视";
+    static final String VD_HQ_TV = "二维码会显示在「%1$s」上";
+    static final String VD_HQ_TV_CHANGE = "换一台";
+    static final String VD_HQ_BTN = "在电视上显示二维码";
+    static final String VD_HQ_TOCODE = "电视不在旁边？用配对码";
+    static final String VD_HQ_ASKING = "正在让「%1$s」显示二维码…";
+    static final String VD_HQ_WAITING = "「%1$s」上已经显示二维码，还剩 %2$s。到「无线调试」里点「使用二维码配对设备」扫它。";
+    static final String VD_HQ_REOPEN = "回去扫码";
+    static final String VD_HQ_STOP = "改用配对码";
+    static final String VD_HQ_WARN_LOCKED = "锁屏后扫码页关掉了。点「回去扫码」，再扫一次电视上的二维码。";
+    /** {@code %1$s} 是本机名字（和投屏时报给电视的名字同源），电视上写着「来自…」。 */
+    static final String VD_HQ_WARN_FOREIGN = "你扫到的可能不是镜投的二维码。先在扫码页按返回退出，只扫电视上写着来自「%1$s」的那一个。";
+    static final String VD_HQ_WORKING = "扫到了，正在配对…";
+    static final String VD_HQ_ERR_TIMEOUT = "5 分钟没扫，电视上的二维码已经收起来了。准备好了点「再显示一次」；手机还停在「正在配对」的话，先按返回退出。";
+    static final String VD_HQ_ERR_FAILED = "扫到了，但这次没配上。先在扫码页按返回退出，再点「再显示一次」重新扫；还不行就用配对码。";
+    /** 状态行整行已是 600 字重，不再用 **…** 加粗（设计稿里的加粗在状态行里看不出来）。 */
+    static final String VD_HQ_ERR_HIJACK = "没配上，而且可能被同一个 Wi‑Fi 里的别的设备抢先了。请到「无线调试 › 已配对的设备」看看，删掉不认识的设备，再点「再显示一次」。";
+    static final String VD_HQ_ERR_TVCLOSED = "电视上的二维码被关掉了（按了遥控器的返回键，或者电视切到了别的画面）。点「再显示一次」。";
+    static final String VD_HQ_ERR_NOWIFI = "手机断开了 Wi‑Fi，配对停下了，电视上的二维码也收起来了。连上 Wi‑Fi 后点「再显示一次」。";
+    static final String VD_HQ_ERR_TVOFF = "连不上「%1$s」。确认电视开着，并且和手机连着同一个 Wi‑Fi；不方便的话用配对码，不用电视也能配。";
+    static final String VD_HQ_ERR_TVOLD = "「%1$s」上的镜投接收端是旧版本，显示不了二维码。先用配对码配对，不用电视也能配。";
+    static final String VD_HQ_ERR_TVBUSY = "「%1$s」这会儿显示不了：可能正在给另一台手机显示二维码，或者正在处理别的投屏请求。稍等一下再试，或者用配对码。";
+    static final String VD_HQ_AGAIN = "再显示一次";
+    static final String VD_HQ_RETRY = "再试一次";
+    static final String VD_HQ_TOCODE_BTN = "用配对码配对";
+    static final String VD_HQ_TOCODE_LINK = "用配对码配对";
+    static final String VD_HQ_PICK_TITLE = "在哪台电视上显示二维码";
+    static final String VD_HQ_PICK_NOTE = "只列出开着、能显示二维码的电视。";
+    static final String VD_HQ_PICK_ONLINE = "在线";
+    static final String VD_HQ_PIP_TITLE = "镜投 · 等你扫码";
+    static final String VD_HQ_PIP_LEFT = "还剩 %1$s";
+    static final String VD_HQ_PIP_WORKING = "扫到了，正在配对…";
+    static final String VD_HQ_PIP_DONE = "配好了";
+    static final String VD_HQ_PIP_BACK = "正在回到镜投…";
+    static final String VD_HQ_PIP_FAILED = "没配上";
+    static final String VD_HQ_PIP_OPEN = "点开小窗看看怎么办";
+    static final String VD_HQ_HELP_NOENTRY = "**找不到「使用二维码配对设备」**：它在「无线调试」那一页里，要先打开「无线调试」开关才会出现。有的手机没有这一项，改用配对码就行。";
+    static final String VD_HQ_HELP_NOTV = "**电视上没出现二维码**：电视要开着，和手机连同一个 Wi‑Fi，电视上的镜投接收端也要是新版。都确认了还不行，就用配对码。";
+    static final String VD_HQ_HELP_STUCK = "**扫了以后一直「正在配对」**：从屏幕顶部往下拉，点一下镜投的通知「扫完二维码后点这里」。还不行就在扫码页按返回退出，回到镜投点「再显示一次」。";
+    static final String VD_HQ_HELP_PIP = "**小窗挡住了**：按住小窗拖到屏幕边上。扫码时别点开它，点开了扫码页会关掉。";
+    static final String VD_HQ_HELP_CODE = "**不想用电视**：也可以用配对码配对，在通知里填 6 位数字。";
+    /**
+     * 二维码版的 V46（协调者 12-19 裁定 1：不提「填配对码」）。按钮沿用 {@link #VD_HP_NOTIF_PERM_BTN} /
+     * {@link #VD_HP_NOTIF_OFF_BTN}。不在屏幕顶部弹出（LOW）的那种二维码版不提醒：N11 本来就是静静放进通知栏的。
+     */
+    static final String VD_HQ_NOTIF_PERM = "配对要用到镜投的通知：扫完二维码后没反应，要点一下它。先允许镜投发通知。";
+    static final String VD_HQ_NOTIF_OFF = "镜投的「配对」通知被关掉了。扫完二维码后没反应时要点一下这条通知，先把它打开。";
+
+    // ---------------- 配对码版里和二维码有关的两种变体（V41 qr_back / qr_none）----------------
+
+    static final String VD_HP_TOQR = "电视在旁边？扫二维码更快";
+    /** 用户 12-19 拍板（Q4-A）：找不到能显示二维码的电视时直接是配对码版，下面一行「没找到能显示二维码的电视 · 找电视」。 */
+    static final String VD_HP_QR_NONE = "没找到能显示二维码的电视";
+    static final String VD_HP_QR_FIND = "找电视";
+    static final String VD_HP_QR_FINDING = "正在找电视…";
+    static final String VD_HP_QR_FIND_NONE = "还是没找到，先用配对码吧";
+    /** 配对码版「遇到问题？」里的一条（没找到能显示二维码的电视时；协调者 12-19 裁定 2：括号那句挪到这里）。 */
+    static final String VD_HP_HELP_QR_NONE = "**没找到能显示二维码的电视**：电视要开着，和手机连同一个 Wi‑Fi，电视上的镜投接收端也要是新版。找到以后第 3 步会换成扫电视上的二维码，不用填数字。";
 
     // ---------------- 恢复（vd_hr_*）----------------
 

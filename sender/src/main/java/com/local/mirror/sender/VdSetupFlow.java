@@ -258,6 +258,20 @@ final class VdSetupFlow {
         }
     }
 
+    /**
+     * 二维码版的 V46 正文（协调者 12-19 裁定 1：不提「填配对码」）；LOW 不提醒（N11 本来就静静放进通知栏，
+     * 不需要横幅），返回 null。
+     */
+    static String notifText(Notif n, boolean qr) {
+        if (!qr) return notifText(n);
+        switch (n) {
+            case PERM:
+            case PERM_DENIED: return CopyVdSetup.VD_HQ_NOTIF_PERM;
+            case OFF: return CopyVdSetup.VD_HQ_NOTIF_OFF;
+            default: return null;
+        }
+    }
+
     static String notifButton(Notif n) {
         switch (n) {
             case PERM:
@@ -277,6 +291,166 @@ final class VdSetupFlow {
     static boolean helpExpanded(Pair p, Notif n, Boolean userChoice) {
         if (userChoice != null) return userChoice;
         return p.error() || n != Notif.OK;
+    }
+
+    // ---------------- 第 3 步 · 二维码版（DESIGN-qr-pairing §2.1、§3.2）----------------
+
+    /** 第 3 步用哪一版。 */
+    enum PairVariant {
+        /** 二维码版（V62–V66）。 */
+        QR,
+        /** 配对码版，会话开着或有结果（V42–V45），不显示二维码相关链接。 */
+        CODE,
+        /** 配对码版，有能显示二维码的电视（用户点过「用配对码」；V41 qr_back）。 */
+        CODE_QR_BACK,
+        /** 配对码版，没找到能显示二维码的电视（V41 qr_none；用户 12-19 拍板 Q4-A）。 */
+        CODE_QR_NONE;
+
+        boolean qr() { return this == QR; }
+    }
+
+    /**
+     * §2.1 选哪一版：会话开着（或有结果）跟着会话的模式，不中途换；用户这次点过「用配对码」→ 配对码版；
+     * 有新鲜的、能显示二维码的电视 → 二维码版；都没有 → 配对码版，下面一行「没找到能显示二维码的电视 · 找电视」。
+     */
+    static PairVariant pairVariant(Pair p, boolean codeChosen, boolean hasQrTv) {
+        if (p.qr()) return PairVariant.QR;
+        if (p != Pair.NONE) return PairVariant.CODE;
+        if (codeChosen) return hasQrTv ? PairVariant.CODE_QR_BACK : PairVariant.CODE_QR_NONE;
+        return hasQrTv ? PairVariant.QR : PairVariant.CODE_QR_NONE;
+    }
+
+    static String pairTitle(PairVariant v) { return v.qr() ? CopyVdSetup.VD_HQ3_TITLE : CopyVdSetup.VD_HS3_TITLE; }
+
+    static String pairTime(PairVariant v) { return v.qr() ? CopyVdSetup.VD_HQ3_TIME : CopyVdSetup.VD_HS3_TIME; }
+
+    /**
+     * 选哪台电视显示：用户在 V68 里选过、还在名单里的那台；否则名单第一台（名单已按「正在投屏的 → 首页选中的 →
+     * 最近连过的」排好，§2.1）。名单空返回 null。
+     */
+    static VdBuiltinUi.QrTv pickQrTv(List<VdBuiltinUi.QrTv> tvs, String chosenKey) {
+        if (tvs == null || tvs.isEmpty()) return null;
+        if (chosenKey != null) for (VdBuiltinUi.QrTv t : tvs) if (t.key().equals(chosenKey)) return t;
+        return tvs.get(0);
+    }
+
+    /** 倒计时 m:ss（向上取整：还剩 0.4 秒也显示 0:01，到点才是 0:00）。 */
+    static String countdown(long leftMs) {
+        long sec = leftMs <= 0 ? 0 : (leftMs + 999) / 1000;
+        long m = sec / 60;
+        long r = sec % 60;
+        return m + ":" + (r < 10 ? "0" : "") + r;
+    }
+
+    /** 二维码版的状态行（V63–V66）；V62 没有。{@code left} 是倒计时（只有 V64 用）。 */
+    static String qrStatus(Pair p, String tv, String left) {
+        String name = tv == null || tv.isEmpty() ? CopyVdSetup.VD_HQ_SKETCH_TV : tv;
+        switch (p) {
+            case TV_PENDING: return Copy.f(CopyVdSetup.VD_HQ_ASKING, name);
+            case QR_WAITING: return Copy.f(CopyVdSetup.VD_HQ_WAITING, name, left);
+            case QR_WORKING: return CopyVdSetup.VD_HQ_WORKING;
+            case ERR_QR_TIMEOUT: return CopyVdSetup.VD_HQ_ERR_TIMEOUT;
+            case ERR_QR_FAILED: return CopyVdSetup.VD_HQ_ERR_FAILED;
+            case ERR_QR_HIJACK: return CopyVdSetup.VD_HQ_ERR_HIJACK;
+            case ERR_QR_TVCLOSED: return CopyVdSetup.VD_HQ_ERR_TVCLOSED;
+            case ERR_QR_NOWIFI: return CopyVdSetup.VD_HQ_ERR_NOWIFI;
+            case ERR_QR_TVOFF: return Copy.f(CopyVdSetup.VD_HQ_ERR_TVOFF, name);
+            case ERR_QR_TVOLD: return Copy.f(CopyVdSetup.VD_HQ_ERR_TVOLD, name);
+            case ERR_QR_TVBUSY: return Copy.f(CopyVdSetup.VD_HQ_ERR_TVBUSY, name);
+            default: return null;
+        }
+    }
+
+    /** 状态行图标：等电视、正在配对转圈；等扫码铃铛；出错 info。 */
+    static Mark qrMark(Pair p) {
+        if (p.error()) return Mark.ERROR;
+        switch (p) {
+            case TV_PENDING:
+            case QR_WORKING: return Mark.SPIN;
+            case QR_WAITING: return Mark.BELL;
+            default: return Mark.NONE;
+        }
+    }
+
+    /** V64 的提醒行（锁过屏 / 见过陌生码）；没有返回 null。陌生码比锁屏要紧，两个都有时只说陌生码。 */
+    static String qrWarn(VdBuiltinUi.State s, String phone) {
+        if (s.pair != Pair.QR_WAITING) return null;
+        if (s.qrForeign) return Copy.f(CopyVdSetup.VD_HQ_WARN_FOREIGN, phone);
+        if (s.qrLocked) return CopyVdSetup.VD_HQ_WARN_LOCKED;
+        return null;
+    }
+
+    /** 二维码版按钮做什么。 */
+    enum QrAct {
+        NONE,
+        /** 开二维码会话（「在电视上显示二维码」「再显示一次」「再试一次」）。 */
+        START,
+        /** 回去扫码：重新进小窗 + 打开无线调试，不换新码。 */
+        REOPEN,
+        /** 改用配对码：撤码、开配对码会话（引擎）。 */
+        TO_CODE,
+        /** 还没开会话时换成配对码版（只改页面，不开会话）。 */
+        CODE_PAGE
+    }
+
+    /** 实心按钮做什么（§3.2 表 + 主次规则：「电视用不了」时主按钮是「用配对码配对」）。 */
+    static QrAct qrButton(Pair p) {
+        if (p == Pair.NONE) return QrAct.START;
+        if (p == Pair.QR_WAITING) return QrAct.REOPEN;
+        if (p.tvUnusable()) return QrAct.TO_CODE;
+        if (p.qr() && p.error()) return QrAct.START;
+        return QrAct.NONE;
+    }
+
+    static String qrButtonLabel(Pair p) {
+        switch (qrButton(p)) {
+            case START: return p == Pair.NONE ? CopyVdSetup.VD_HQ_BTN : CopyVdSetup.VD_HQ_AGAIN;
+            case REOPEN: return CopyVdSetup.VD_HQ_REOPEN;
+            case TO_CODE: return CopyVdSetup.VD_HQ_TOCODE_BTN;
+            default: return null;
+        }
+    }
+
+    /** 主按钮下面的文字链接做什么。 */
+    static QrAct qrLink(Pair p) {
+        switch (p) {
+            case NONE: return QrAct.CODE_PAGE;
+            case TV_PENDING:
+            case QR_WAITING: return QrAct.TO_CODE;
+            case ERR_QR_TVOFF:
+            case ERR_QR_TVBUSY: return QrAct.START;
+            case ERR_QR_TVOLD: return QrAct.NONE;
+            default: return p.qr() && p.error() ? QrAct.TO_CODE : QrAct.NONE;
+        }
+    }
+
+    static String qrLinkLabel(Pair p) {
+        switch (p) {
+            case NONE:
+            case TV_PENDING: return CopyVdSetup.VD_HQ_TOCODE;
+            case QR_WAITING: return CopyVdSetup.VD_HQ_STOP;
+            case ERR_QR_TVOFF:
+            case ERR_QR_TVBUSY: return CopyVdSetup.VD_HQ_RETRY;
+            default: return qrLink(p) == QrAct.TO_CODE ? CopyVdSetup.VD_HQ_TOCODE_LINK : null;
+        }
+    }
+
+    /** 这一个动作要不要连着 Wi‑Fi（开会话、改用配对码都要；没 Wi‑Fi 时按钮不可点，连上后自动可点）。 */
+    static boolean qrNeedsWifi(QrAct a) { return a == QrAct.START || a == QrAct.TO_CODE; }
+
+    /**
+     * 二维码版「遇到问题？」默认收起；V66 任一变体、V64 locked / foreign、通知不能用时自动展开；
+     * 点了 3 次「扫完二维码后点这里」还没配好也展开（§5.3「镜投被冻结」）。
+     */
+    static boolean qrHelpExpanded(VdBuiltinUi.State s, Boolean userChoice) {
+        if (userChoice != null) return userChoice;
+        return s.pair.error() || notifText(s.notif, true) != null
+                || s.pair == Pair.QR_WAITING && (s.qrLocked || s.qrForeign || qrStuck(s));
+    }
+
+    /** 点了 3 次「扫完二维码后点这里」还在等：「遇到问题？」自动展开并突出第 3 条（协调者 12-19 裁定 4）。 */
+    static boolean qrStuck(VdBuiltinUi.State s) {
+        return s.pair == Pair.QR_WAITING && s.qrKicks >= 3;
     }
 
     // ---------------- 第 4 步：准备镜投助手 ----------------

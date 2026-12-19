@@ -113,7 +113,10 @@ public class VdSetupPagesTest {
         m.put("V40/nowifi", new String[] {CopyVdSetup.VD_HS2_NOWIFI, CopyVdSetup.VD_HS2_WIFI_BTN});
         m.put("V40/unread", new String[] {CopyVdSetup.VD_HS2_NEXT});
         m.put("V41", new String[] {plain(CopyVdSetup.VD_HS3_A), plain(CopyVdSetup.VD_HS3_B), CopyVdSetup.VD_HS3_C,
-                CopyVdSetup.VD_HP_SKETCH_CAP, CopyVdSetup.VD_HS3_BTN, CopyVdSetup.VD_HP_HELP_TITLE, CopyVdSetup.VD_HS3_NOLOCK});
+                CopyVdSetup.VD_HP_SKETCH_CAP, CopyVdSetup.VD_HS3_BTN, CopyVdSetup.VD_HP_HELP_TITLE, CopyVdSetup.VD_HS3_NOLOCK,
+                CopyVdSetup.VD_HP_QR_NONE + " ·", CopyVdSetup.VD_HP_QR_FIND});
+        // 没找到能显示二维码的电视：配对码版下面一行（用户 12-19 拍板 Q4-A）
+        m.put("V41/qr_back", new String[] {CopyVdSetup.VD_HS3_TITLE, CopyVdSetup.VD_HS3_BTN, CopyVdSetup.VD_HP_TOQR});
         m.put("V42", new String[] {CopyVdSetup.VD_HP_WAITING, CopyVdSetup.VD_HS3_REOPEN});
         m.put("V43", new String[] {CopyVdSetup.VD_HP_FOUND});
         m.put("V44", new String[] {CopyVdSetup.VD_HP_WORKING});
@@ -127,6 +130,9 @@ public class VdSetupPagesTest {
                 plain(CopyVdSetup.VD_HP_HELP_MANUAL), plain(CopyVdSetup.VD_HP_HELP_LOCKED), CopyVdSetup.VD_HP_MANUAL_LINK, CopyVdHelper.VD_HZ_LINK});
         m.put("V46/off", new String[] {CopyVdSetup.VD_HP_NOTIF_OFF, CopyVdSetup.VD_HP_NOTIF_OFF_BTN});
         m.put("V46/low", new String[] {CopyVdSetup.VD_HP_NOTIF_LOW, CopyVdSetup.VD_HP_NOTIF_LOW_BTN});
+        m.put("V46/qr", new String[] {CopyVdSetup.VD_HQ3_TITLE, CopyVdSetup.VD_HQ_NOTIF_PERM, CopyVdSetup.VD_HP_NOTIF_PERM_BTN,
+                CopyVdSetup.VD_HQ_BTN});
+        m.put("V46/qr_off", new String[] {CopyVdSetup.VD_HQ_NOTIF_OFF, CopyVdSetup.VD_HP_NOTIF_OFF_BTN});
         m.put("V47", new String[] {CopyVdSetup.VD_HP_MANUAL_TITLE, CopyVdSetup.VD_HP_MANUAL_DESC,
                 CopyVdSetup.VD_HP_MANUAL_SUBMIT});
         m.put("V47/port", new String[] {CopyVdSetup.VD_HP_MANUAL_PORT, CopyVdSetup.VD_HP_MANUAL_PORT_HINT});
@@ -143,6 +149,36 @@ public class VdSetupPagesTest {
                 CopyVdSetup.VD_HR_WIFI_TOSCREEN});
         m.put("V52", new String[] {CopyVdSetup.VD_HR_REPAIR_TITLE, plain(CopyVdSetup.VD_HR_REPAIR_LEAD), CopyVdSetup.VD_HS3_BTN});
         m.put("V52/key", new String[] {CopyVdSetup.VD_HR_REPAIR_LEAD_KEY});
+        m.put("V52/qr", new String[] {CopyVdSetup.VD_HR_REPAIR_TITLE, CopyVdSetup.VD_HQ3_TITLE, CopyVdSetup.VD_HQ_BTN});
+        // DESIGN-qr-pairing §3.9：二维码版
+        m.put("V62", new String[] {CopyVdSetup.VD_HQ3_TITLE, CopyVdSetup.VD_HQ3_TIME, plain(CopyVdSetup.VD_HQ3_A),
+                plain(CopyVdSetup.VD_HQ3_B), CopyVdSetup.VD_HQ3_C, CopyVdSetup.VD_HQ3_NOLOCK, CopyVdSetup.VD_HQ_SKETCH_CAP,
+                "二维码会显示在「示例电视」上", CopyVdSetup.VD_HQ_BTN, CopyVdSetup.VD_HQ_TOCODE, CopyVdSetup.VD_HP_HELP_TITLE});
+        m.put("V62/multi", new String[] {CopyVdSetup.VD_HQ_TV_CHANGE});
+        m.put("V62/repair", new String[] {CopyVdSetup.VD_HR_REPAIR_TITLE, CopyVdSetup.VD_HQ_BTN});
+        m.put("V63", new String[] {"正在让「示例电视」显示二维码…", CopyVdSetup.VD_HQ_TOCODE});
+        m.put("V64", new String[] {"「示例电视」上已经显示二维码，还剩 2:41。", CopyVdSetup.VD_HQ_REOPEN, CopyVdSetup.VD_HQ_STOP});
+        m.put("V64/locked", new String[] {CopyVdSetup.VD_HQ_WARN_LOCKED, plain(CopyVdSetup.VD_HQ_HELP_STUCK)});
+        m.put("V64/foreign", new String[] {"只扫电视上写着来自「" + TestExtras.PHONE_NAME + "」的那一个"});
+        m.put("V64/stuck", new String[] {plain(CopyVdSetup.VD_HQ_HELP_STUCK), plain(CopyVdSetup.VD_HQ_HELP_NOENTRY)});
+        m.put("V65", new String[] {CopyVdSetup.VD_HQ_WORKING});
+        m.put("V66", new String[] {CopyVdSetup.VD_HQ_ERR_TIMEOUT, CopyVdSetup.VD_HQ_AGAIN, CopyVdSetup.VD_HQ_TOCODE_LINK,
+                plain(CopyVdSetup.VD_HQ_HELP_PIP)});
+        m.put("V66/failed", new String[] {CopyVdSetup.VD_HQ_ERR_FAILED, CopyVdSetup.VD_HQ_AGAIN});
+        m.put("V66/hijack", new String[] {plain(CopyVdSetup.VD_HQ_ERR_HIJACK), CopyVdSetup.VD_HQ_AGAIN});
+        m.put("V66/tvclosed", new String[] {CopyVdSetup.VD_HQ_ERR_TVCLOSED});
+        m.put("V66/nowifi", new String[] {CopyVdSetup.VD_HQ_ERR_NOWIFI, CopyVdSetup.VD_HQ_AGAIN});
+        m.put("V66/tvoff", new String[] {Copy.f(CopyVdSetup.VD_HQ_ERR_TVOFF, "示例电视"), CopyVdSetup.VD_HQ_TOCODE_BTN,
+                CopyVdSetup.VD_HQ_RETRY});
+        m.put("V66/tvold", new String[] {Copy.f(CopyVdSetup.VD_HQ_ERR_TVOLD, "示例电视"), CopyVdSetup.VD_HQ_TOCODE_BTN});
+        m.put("V66/tvbusy", new String[] {Copy.f(CopyVdSetup.VD_HQ_ERR_TVBUSY, "示例电视"), CopyVdSetup.VD_HQ_RETRY});
+        // V67 小窗本身在 QrPairPipActivityTest 里看；这里是小窗后面的设置页
+        m.put("V67", new String[] {CopyVdSetup.VD_HQ_REOPEN});
+        m.put("V67/full", new String[] {"还剩 5:00"});
+        m.put("V67/working", new String[] {CopyVdSetup.VD_HQ_WORKING});
+        m.put("V67/done", new String[] {CopyVdSetup.VD_HS4_WORKING});
+        m.put("V67/failed", new String[] {CopyVdSetup.VD_HQ_ERR_FAILED});
+        m.put("V68", new String[] {CopyVdSetup.VD_HQ_PICK_TITLE, "备用电视", CopyVdSetup.VD_HQ_PICK_NOTE});
         m.put("V53", new String[] {CopyVdSetup.VD_HR_DEV_TITLE, CopyVdSetup.VD_HR_DEV_LEAD, CopyVdSetup.VD_HS1_TITLE,
                 CopyVdSetup.VD_HS2_TITLE});
         m.put("V10", new String[] {Copy.VD_OK_TITLE, CopyVdSetup.VD_HS_OK_BODY, CopyVdSetup.VD_HS_OK_AUTO,
@@ -631,6 +667,172 @@ public class VdSetupPagesTest {
         a.showVdOptions();
         ShadowLooper.idleMainLooper();
         assertTrue(texts(a).contains(Copy.VD_OPT_APP_DESC));
+    }
+
+    // ---------------- 第 3 步 · 二维码版（DESIGN-qr-pairing §2.1、§3.1–§3.4；协调者 12-19 裁定）----------------
+
+    private static final java.util.List<VdBuiltinUi.QrTv> TWO_TVS = java.util.Arrays.asList(TestExtras.QR_TV, TestExtras.QR_TV2);
+
+    /** 第 3 步当前（开发者选项、无线调试都好、没配对），能显示二维码的电视按 {@code tvs}。 */
+    private MainActivity qrSetup(VdBuiltinUi.State s, VdBuiltinUi.Sys sys, java.util.List<VdBuiltinUi.QrTv> tvs) {
+        MainActivity a = real(s, sys, true);
+        pages(a).qrTvsOverride = tvs;
+        pages(a).openBuiltinSetup(false);
+        ShadowLooper.idleMainLooper();
+        return a;
+    }
+
+    private static void click(MainActivity a, String text) {
+        View v = find(a.getWindow().getDecorView(), text);
+        assertNotNull("找不到「" + text + "」", v);
+        clickable(v).performClick();
+        ShadowLooper.idleMainLooper();
+    }
+
+    /** 文字本身不可点时点它所在的那一行。 */
+    private static View clickable(View v) {
+        View at = v;
+        while (at != null && !at.isClickable() && at.getParent() instanceof View) at = (View) at.getParent();
+        return at != null && at.isClickable() ? at : v;
+    }
+
+    private static boolean pipStarted(MainActivity a) {
+        Intent i;
+        while ((i = org.robolectric.Shadows.shadowOf(a).getNextStartedActivity()) != null) {
+            if (i.getComponent() != null && i.getComponent().getClassName().equals(QrPairPipActivity.class.getName())) return true;
+        }
+        return false;
+    }
+
+    /** 点主按钮：开二维码会话（默认第一台）→ V63；电视显示后才进画中画（§3.1 第 2、3 条）。 */
+    @Test public void showQrStartsSessionThenPipAfterShown() {
+        MainActivity a = qrSetup(new VdBuiltinUi.Builder().build(), GOOD, TWO_TVS);
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HQ3_TITLE));
+        click(a, CopyVdSetup.VD_HQ_BTN);
+        assertEquals(1, engine.qrStarts);
+        assertEquals(TestExtras.QR_TV, engine.lastQrTv);
+        assertEquals(0, engine.starts);
+        set(new VdBuiltinUi.Builder().pair(Pair.TV_PENDING).qrTv("示例电视").build());
+        assertTrue(texts(a).contains("正在让「示例电视」显示二维码…"));
+        assertFalse("电视还没显示，不进小窗", pipStarted(a));
+        set(new VdBuiltinUi.Builder().pair(Pair.QR_WAITING).qrTv("示例电视")
+                .qrDeadline(android.os.SystemClock.elapsedRealtime() + 300_000).build());
+        assertTrue(pipStarted(a));
+        assertTrue(texts(a).contains("还剩 5:00"));
+    }
+
+    /** 电视没显示成（连不上）：不进小窗，主按钮是「用配对码配对」，次要「再试一次」（§3.2 主次规则）。 */
+    @Test public void unusableTvMakesCodeThePrimary() {
+        MainActivity a = qrSetup(new VdBuiltinUi.Builder().build(), GOOD, TWO_TVS);
+        click(a, CopyVdSetup.VD_HQ_BTN);
+        set(new VdBuiltinUi.Builder().pair(Pair.ERR_QR_TVOFF).qrTv("示例电视").build());
+        assertFalse(pipStarted(a));
+        click(a, CopyVdSetup.VD_HQ_TOCODE_BTN);
+        assertEquals(1, engine.toCode);
+        click(a, CopyVdSetup.VD_HQ_RETRY);
+        assertEquals(2, engine.qrStarts);
+        assertEquals("再试一次用同一台", TestExtras.QR_TV, engine.lastQrTv);
+    }
+
+    /** V68：换一台 → 面板里点「备用电视」→ 再点主按钮显示在它上面。 */
+    @Test public void pickAnotherTv() {
+        MainActivity a = qrSetup(new VdBuiltinUi.Builder().build(), GOOD, TWO_TVS);
+        click(a, CopyVdSetup.VD_HQ_TV_CHANGE);
+        Dialog d = ShadowDialog.getLatestDialog();
+        assertTrue(d.isShowing());
+        clickable(find(d.getWindow().getDecorView(), "备用电视")).performClick();
+        ShadowLooper.idleMainLooper();
+        assertEquals("只选中，不立即显示", 0, engine.qrStarts);
+        assertTrue(texts(a).contains("二维码会显示在「备用电视」上"));
+        click(a, CopyVdSetup.VD_HQ_BTN);
+        assertEquals(TestExtras.QR_TV2, engine.lastQrTv);
+    }
+
+    /** 只有一台时没有「换一台」。 */
+    @Test public void singleTvHasNoChangeLink() {
+        MainActivity a = qrSetup(new VdBuiltinUi.Builder().build(), GOOD, java.util.Collections.singletonList(TestExtras.QR_TV));
+        assertFalse(texts(a).contains(CopyVdSetup.VD_HQ_TV_CHANGE));
+    }
+
+    /** 「电视不在旁边？用配对码」只换页面、不开会话；V41 qr_back 的链接换回二维码版（§2.1）。 */
+    @Test public void fallbackLinkSwitchesVariantWithoutSession() {
+        MainActivity a = qrSetup(new VdBuiltinUi.Builder().build(), GOOD, TWO_TVS);
+        click(a, CopyVdSetup.VD_HQ_TOCODE);
+        String t = texts(a);
+        assertTrue(t.contains(CopyVdSetup.VD_HS3_TITLE));
+        assertTrue(t.contains(CopyVdSetup.VD_HP_TOQR));
+        assertFalse(t.contains(CopyVdSetup.VD_HP_QR_NONE));
+        assertEquals(0, engine.starts + engine.qrStarts + engine.toCode);
+        click(a, CopyVdSetup.VD_HP_TOQR);
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HQ_BTN));
+        // 关页重进重新判断
+        click(a, CopyVdSetup.VD_HQ_TOCODE);
+        pages(a).close();
+        pages(a).openBuiltinSetup(false);
+        ShadowLooper.idleMainLooper();
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HQ_BTN));
+    }
+
+    /** 用户 12-19 拍板 Q4-A：没找到能显示二维码的电视 → 配对码版 + 一行「没找到… · 找电视」；找到了换成二维码版。 */
+    @Test public void noQrTvShowsCodeWithFindLink() {
+        MainActivity a = qrSetup(new VdBuiltinUi.Builder().build(), GOOD, java.util.Collections.emptyList());
+        String t = texts(a);
+        assertTrue(t.contains(CopyVdSetup.VD_HS3_BTN));
+        assertTrue(t.contains(CopyVdSetup.VD_HP_QR_NONE + " ·"));
+        assertFalse(t.contains(CopyVdSetup.VD_HQ_BTN));
+        click(a, CopyVdSetup.VD_HP_QR_FIND);
+        assertTrue("还是没找到：原样不动", texts(a).contains(CopyVdSetup.VD_HS3_BTN));
+        pages(a).qrTvsOverride = TWO_TVS;
+        click(a, CopyVdSetup.VD_HP_QR_FIND);
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HQ_BTN));
+        // 括号那句挪进「遇到问题？」（协调者 12-19 裁定 2）
+        pages(a).qrTvsOverride = java.util.Collections.emptyList();
+        pages(a).refreshBuiltin();
+        ShadowLooper.idleMainLooper();
+        click(a, CopyVdSetup.VD_HP_HELP_TITLE);
+        assertTrue(texts(a).contains(plain(CopyVdSetup.VD_HP_HELP_QR_NONE)));
+    }
+
+    /** V64：「回去扫码」不换新码（只进小窗）；「改用配对码」交给引擎（撤码、开配对码会话）。 */
+    @Test public void waitingReopenAndSwitch() {
+        VdBuiltinUi.State waiting = new VdBuiltinUi.Builder().pair(Pair.QR_WAITING).qrTv("示例电视")
+                .qrDeadline(android.os.SystemClock.elapsedRealtime() + 161_000).build();
+        MainActivity a = qrSetup(waiting, GOOD, TWO_TVS);
+        click(a, CopyVdSetup.VD_HQ_REOPEN);
+        assertTrue(pipStarted(a));
+        assertEquals(0, engine.qrStarts);
+        click(a, CopyVdSetup.VD_HQ_STOP);
+        assertEquals(1, engine.toCode);
+    }
+
+    /** 协调者 12-19 裁定 5：二维码会话中点返回 = 取消（电视撤码、撤通知）；配对码会话返回不取消。 */
+    @Test public void backCancelsOnlyQrSession() {
+        MainActivity a = qrSetup(new VdBuiltinUi.Builder().pair(Pair.QR_WAITING).qrTv("示例电视").build(), GOOD, TWO_TVS);
+        assertTrue(pages(a).back());
+        assertEquals(1, engine.cancels);
+        tearDown();
+        VdBuiltinUi.override = true;
+        controller = null;
+        a = qrSetup(new VdBuiltinUi.Builder().pair(Pair.WAITING).build(), GOOD, TWO_TVS);
+        pages(a).back();
+        assertEquals(0, engine.cancels);
+    }
+
+    /** V66 nowifi：没 Wi‑Fi 时「再显示一次」不可点。 */
+    @Test public void againNeedsWifi() {
+        MainActivity a = qrSetup(new VdBuiltinUi.Builder().pair(Pair.ERR_QR_NOWIFI).qrTv("示例电视").build(),
+                new VdBuiltinUi.Sys(false, true, Wd.ON), TWO_TVS);
+        click(a, CopyVdSetup.VD_HQ_AGAIN);
+        assertEquals(0, engine.qrStarts);
+    }
+
+    /** 会话开着时跟着会话的模式：二维码会话中电视从名单里消失也还是二维码版（§2.1）。 */
+    @Test public void openSessionKeepsVariant() {
+        MainActivity a = qrSetup(new VdBuiltinUi.Builder().pair(Pair.QR_WORKING).qrTv("示例电视").build(), GOOD,
+                java.util.Collections.emptyList());
+        String t = texts(a);
+        assertTrue(t.contains(CopyVdSetup.VD_HQ_WORKING));
+        assertFalse(t.contains(CopyVdSetup.VD_HP_QR_NONE));
     }
 
     private static View find(View v, String text) {
