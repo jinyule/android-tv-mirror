@@ -60,13 +60,19 @@ final class VdCaptureSources implements CaptureSources, MirrorSession.VdSource, 
     private VdParams params;
 
     VdCaptureSources(Context context, String pkg, String label, boolean withAudio) {
+        this(context, pkg, label, withAudio, h -> new ShizukuDisplaySource(context, h));
+    }
+
+    /** 单测用：换掉虚拟屏来源。 */
+    VdCaptureSources(Context context, String pkg, String label, boolean withAudio,
+                     java.util.function.Function<Handler, VirtualDisplaySource> sourceFactory) {
         this.withAudio = withAudio;
         audio = new AudioCapture();
         this.context = context.getApplicationContext();
         app = new VdUi.App(pkg, label);
         thread.start();
         handler = new Handler(thread.getLooper());
-        source = new ShizukuDisplaySource(context, handler);
+        source = sourceFactory.apply(handler);
     }
 
     /** 界面拿当前会话的单独投来源（整屏会话、没有会话时为 null）。 */
@@ -146,13 +152,19 @@ final class VdCaptureSources implements CaptureSources, MirrorSession.VdSource, 
         return bindAndLaunch(false);
     }
 
-    /** @param recovering UserService 重绑后恢复：App 的任务还在（落到了主屏）就移回来，不重新启动 */
+    /**
+     * 开始投屏和 UserService 重绑后恢复都走这里。App 已有任务（上次停止投屏时退到了手机后台、或重绑时落到了主屏）
+     * 就把同一个任务移到虚拟屏，不重新启动，接着原来的页面（用户 12-20 反馈）；没有任务才启动。
+     *
+     * @param recovering UserService 重绑后恢复（只影响日志）
+     */
     private int bindAndLaunch(boolean recovering) throws VdError.VdException {
         int id = source.bindSurface(encoderInput, params.width, params.height, params.dpi);
         audioReleasedForPhone = false;
         startAudio(app.pkg);
         try {
-            source.launchApp(app.pkg, recovering);
+            if (recovering) Log.i(TAG, "重绑后恢复 " + app.pkg + "，已有任务就移回来");
+            source.launchApp(app.pkg, true);
             VdUi.rememberApp(context, app.pkg);
             location = Location.UNKNOWN;
         } catch (VdError.VdException e) {

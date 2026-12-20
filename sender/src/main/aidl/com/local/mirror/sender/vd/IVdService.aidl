@@ -29,7 +29,7 @@ interface IVdService {
 
     /**
      * 在虚拟屏上启动该包的启动 Activity，返回启动的组件名。该包已有任务时先移到虚拟屏；reuseExisting 为 true
-     * （重绑后恢复）且移成功时不再 startActivity，保留 App 原来的页面。
+     * （再投、重绑后恢复）且移成功时不再 startActivity，保留 App 原来的页面。
      */
     String startApp(String packageName, boolean reuseExisting) = 8;
 
@@ -98,6 +98,12 @@ interface IVdService {
      * 复检 F11：给（true）/ 收回（false）WRITE_SECURE_SETTINGS，返回 ShellOps.GRANT_*：0 成功、1 被系统拒绝、2 失败、3 超时。
      */
     int grantSecureSettings(boolean grant) = 27;
+
+    /**
+     * 停止投屏（用户 12-20 反馈）：把虚拟屏上的任务移回主屏后台，手机原来的前台不变，返回移动的任务数。
+     * 之后释放虚拟屏时这些任务已不在上面，不会被销毁；下次再投时 startApp 把它移回来。
+     */
+    int moveAppsToMainBackground() = 28;
 
     /** Shizuku 约定的销毁事务（16777115 = FIRST_CALL_TRANSACTION + 16777114）：收尾后退出进程。 */
     void destroy() = 16777114;

@@ -444,7 +444,7 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
             if (s == null || !has && !audioOn) return;
             sm.on(VdStateMachine.Event.STOP);
             List<StopPlan.Step> plan = StopPlan.plan(moveToPhone, has, audioOn, appStarted, appOnPhone);
-            Log.i(TAG, "结束虚拟屏（" + (moveToPhone ? "移回手机" : "销毁") + "）：" + plan);
+            Log.i(TAG, "结束虚拟屏（" + (moveToPhone ? "移回手机" : "退到手机后台") + "）：" + plan);
             for (StopPlan.Step step : plan) {
                 try {
                     switch (step) {
@@ -456,6 +456,9 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
                             break;
                         case MOVE_TO_PHONE:
                             Log.i(TAG, "移回主屏的任务数：" + s.moveAppsToMainDisplay());
+                            break;
+                        case PARK_ON_PHONE:
+                            Log.i(TAG, "退到手机后台的任务数：" + s.moveAppsToMainBackground());
                             break;
                         case STOP_AUDIO:
                             stopAudioLocked();
