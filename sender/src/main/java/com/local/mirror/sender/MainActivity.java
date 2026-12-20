@@ -380,6 +380,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        com.local.mirror.sender.a11y.A11yAssist.setAppVisible(true);
         if (ui == null) return;
         if (!deferredResults.isEmpty()) {
             List<java.util.function.Consumer<MainActivity>> results = new ArrayList<>(deferredResults);
@@ -400,6 +401,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        com.local.mirror.sender.a11y.A11yAssist.setAppVisible(false);
         handler.removeCallbacks(refresher);
         if (vdPages != null) vdPages.pause();
         if (vdHelper != null) vdHelper.pause();

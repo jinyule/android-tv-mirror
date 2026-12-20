@@ -92,6 +92,44 @@ public final class A11yAssist {
     static final int ARM_QUIET_TICKS = 6;
     /** 连续这么多次看到前台不是设置才算用户离开（切页面的瞬间可能短暂看错）。 */
     static final int OTHER_TICKS = 3;
+    /** 回镜投：startActivity 后多久看一眼回没回来。 */
+    static final long RETURN_CHECK_MS = 800;
+    /** 回镜投：最多按几次「返回」（设置里一般两三层）。 */
+    static final int MAX_BACKS = 5;
+    /** 回镜投：最多看几次（含等弹框、等窗口）。 */
+    static final int MAX_RETURN_CHECKS = 15;
+
+    /** 镜投界面在不在前台（MainActivity onResume / onPause 报）。 */
+    private static volatile boolean appVisible;
+
+    public static void setAppVisible(boolean v) {
+        appVisible = v;
+    }
+
+    /** 回镜投的一步怎么走。 */
+    enum BackStep { DONE, BACK, WAIT, GIVE_UP }
+
+    /**
+     * 回镜投时每看一次决定怎么走（纯函数，单测）。startActivity 在一些系统上被后台启动限制悄悄拦掉（iQOO 12-20 实测），
+     * 所以没回来时在系统设置里按「返回」一层层退出来（设置是从镜投打开的，退完就回到镜投）。
+     * 只在前台是系统设置、没有弹框时按；前台是别的 App 就不按；系统界面、拿不到窗口时等一下。
+     */
+    static BackStep backStep(boolean appVisible, MirrorA11yService.FrontKind kind, boolean modal, int backs, int checks) {
+        if (appVisible) return BackStep.DONE;
+        if (checks >= MAX_RETURN_CHECKS) return BackStep.GIVE_UP;
+        if (kind == null) return BackStep.GIVE_UP;
+        switch (kind) {
+            case SETTINGS:
+                if (modal) return BackStep.WAIT;
+                return backs >= MAX_BACKS ? BackStep.GIVE_UP : BackStep.BACK;
+            case SYSTEM:
+            case UNKNOWN:
+                return BackStep.WAIT;
+            case OTHER:
+            default:
+                return BackStep.GIVE_UP;
+        }
+    }
 
     @android.annotation.SuppressLint("StaticFieldLeak") // 只存 Application Context，服务是弱引用
     private static A11yAssist instance;
@@ -125,6 +163,11 @@ public final class A11yAssist {
     private int otherTicks;
     private int armQuiet;
     private final Runnable armWait = this::armWait;
+    private final Runnable returnCheck = this::returnCheck;
+    private boolean returning;
+    private boolean removeAfterReturn;
+    private int backs;
+    private int returnChecks;
 
     private A11yAssist(Context app) {
         this.app = app;
@@ -170,6 +213,9 @@ public final class A11yAssist {
         settingsSeen = false;
         otherTicks = 0;
         main.removeCallbacks(armWait);
+        main.removeCallbacks(returnCheck);
+        returning = false;
+        removeAfterReturn = false;
         tempEnabled = false;
         lastWhy = null;
         if (service() != null) {
@@ -470,27 +516,76 @@ public final class A11yAssist {
         set(end);
         if (!wasActive && end == Phase.FAILED && service() == null) return;
         MirrorA11yService s = service();
+        returning = false;
         if (end == Phase.DONE || end == Phase.FAILED) {
-            // 回到镜投（服务在时从服务里起，后台也能起）
-            if (s != null) main.postDelayed(() -> backToApp(s), end == Phase.DONE ? 800 : 300);
+            // 回到镜投：先 startActivity，没回来再在设置里按「返回」退出来（要用服务，拿掉无障碍放到回来之后）
+            if (s != null) {
+                returning = true;
+                backs = 0;
+                returnChecks = 0;
+                main.postDelayed(() -> backToApp(s), end == Phase.DONE ? 800 : 300);
+            }
         }
         // 用完拿掉（能拿掉才拿；拿不掉的留着但闲着，等助手就绪时再拿）
-        if (A11ySwitch.canWrite(app) && (tempEnabled || A11ySwitch.listed(app))) {
-            main.postDelayed(() -> worker.execute(() -> {
-                if (phase.active()) return;
-                boolean ok = A11ySwitch.set(app, false);
-                AdbLog.i(TAG, "用完拿掉无障碍：" + (ok ? "成功" : "没成"));
-            }), 2_000);
-        }
+        boolean remove = A11ySwitch.canWrite(app) && (tempEnabled || A11ySwitch.listed(app));
+        removeAfterReturn = remove && returning;
+        if (remove && !returning) scheduleRemove(2_000);
         tempEnabled = false;
     }
 
+    private void scheduleRemove(long delayMs) {
+        main.postDelayed(() -> worker.execute(() -> {
+            if (phase.active()) return;
+            boolean ok = A11ySwitch.set(app, false);
+            AdbLog.i(TAG, "用完拿掉无障碍：" + (ok ? "成功" : "没成"));
+        }), delayMs);
+    }
+
     private void backToApp(MirrorA11yService s) {
+        if (!returning) return;
         try {
             s.startActivity(new Intent().setClassName(s, "com.local.mirror.sender.MainActivity")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
         } catch (RuntimeException e) {
             AdbLog.w(TAG, "回不到镜投", e);
+        }
+        main.postDelayed(returnCheck, RETURN_CHECK_MS);
+    }
+
+    private void returnCheck() {
+        if (!returning) return;
+        MirrorA11yService s = service();
+        BackStep step;
+        if (s == null) {
+            step = appVisible ? BackStep.DONE : BackStep.GIVE_UP;
+        } else {
+            MirrorA11yService.Front f = settingsPkg == null ? null : s.front(settingsPkg);
+            step = backStep(appVisible, f == null ? null : f.kind, f != null && f.page != null && f.page.modal(),
+                    backs, returnChecks);
+        }
+        returnChecks++;
+        switch (step) {
+            case BACK:
+                backs++;
+                AdbLog.i(TAG, "回镜投：没回来，在设置里按返回（第 " + backs + " 次）");
+                s.back();
+                main.postDelayed(returnCheck, 600);
+                return;
+            case WAIT:
+                main.postDelayed(returnCheck, TICK_MS);
+                return;
+            case DONE:
+                AdbLog.i(TAG, "回镜投：回来了" + (backs > 0 ? "（按了 " + backs + " 次返回）" : ""));
+                break;
+            case GIVE_UP:
+            default:
+                AdbLog.i(TAG, "回镜投：没回来，不再按（按过 " + backs + " 次返回）");
+                break;
+        }
+        returning = false;
+        if (removeAfterReturn) {
+            removeAfterReturn = false;
+            scheduleRemove(500);
         }
     }
 

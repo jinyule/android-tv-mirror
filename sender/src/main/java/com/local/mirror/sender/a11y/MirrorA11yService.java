@@ -203,6 +203,15 @@ public final class MirrorA11yService extends AccessibilityService {
         return s == null ? null : s.toString();
     }
 
+    /** 系统「返回」（回镜投时从设置里一层层退出来用）。 */
+    boolean back() {
+        try {
+            return performGlobalAction(GLOBAL_ACTION_BACK);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     boolean click(UiNode n) {
         AccessibilityNodeInfo h = handle(n);
         try {
