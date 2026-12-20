@@ -14,7 +14,7 @@
 | 4 | Gradle Wrapper | Apache-2.0 | `gradlew`、`gradlew.bat`、`gradle/wrapper/gradle-wrapper.jar` | 否（只用于构建） | 原样 |
 | 5 | Mika | Apache-2.0 | `sender/src/main/java/com/local/mirror/sender/adb/` 下除 `AdbLog.java` 外的 25 个文件、`vd/` 下 6 个 `VdHelper*` 文件、`sender/src/test/java/com/local/mirror/sender/adb/` 下 4 个测试和 `sender/src/test/resources/adb/spake2-vectors.txt` | 是（手机端；测试文件不打进 APK） | Kotlin 改写成 Java，有修改 |
 | 6 | QR Code generator（Nayuki） | MIT | `receiver/src/main/java/io/nayuki/qrcodegen/` 下 4 个文件 | 是（电视端） | 原样照搬，没有修改 |
-| 7 | ZXing core | Apache-2.0 | Maven 依赖 `com.google.zxing:core:3.5.4`（`sender/build.gradle`） | 是（手机端） | 原样使用的库，未修改 |
+| 7 | ZXing core | Apache-2.0 | Maven 依赖 `com.google.zxing:core:3.5.4`（`sender/build.gradle` 的运行时依赖、`receiver/build.gradle` 的测试依赖） | 是（手机端）；电视端只在单测类路径 | 原样使用的库，未修改 |
 
 许可证全文：
 
@@ -141,14 +141,14 @@
 - 来源：https://github.com/zxing/zxing （Maven `com.google.zxing:core`，版本 3.5.4，标签 `zxing-3.5.4`）
 - 版权声明：Copyright ZXing authors（各源文件头按年份写，例如 `Copyright 2007 ZXing authors`）
 - 许可证：Apache License 2.0，全文见 [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt)。3.5.4 的发布包里没有 `NOTICE` 文件。
-- 用途：手机端「扫码添加电视」页面解码电视等待页上的二维码（`ScanActivity` 用 `MultiFormatReader`、`PlanarYUVLuminanceSource`、`HybridBinarizer`；手机端单测还用它的 `QRCodeWriter` 生成测试码）。
+- 用途：手机端「扫码添加电视」页面解码电视等待页上的二维码（`ScanActivity` 用 `MultiFormatReader`、`PlanarYUVLuminanceSource`、`HybridBinarizer`；手机端单测还用它的 `QRCodeWriter` 生成测试码）。电视端只在 `QrEncoderTest`、`QrPairRenderTest` 等 JVM 单测中用于解码校验，不进入电视 APK。
 - 方式：作为 Maven 依赖原样打进手机端 APK，没有改动源码。电视端不依赖它。
 
 ---
 
 ## 依赖库
 
-- **打进 APK 的运行时依赖**：电视端（`receiver`）只依赖本仓库的 `:common` 模块，电视端的二维码编码器是以源码形式收录的第 6 项，不是依赖库；手机端（`sender`）除 `:common` 外另外依赖第 7 项 ZXing core（扫码添加电视用，纯 Java，没有传递依赖）。都没有 AndroidX，也没有 Kotlin 标准库。Android Gradle Plugin 9 默认开启内置 Kotlin，会自动给模块加上 `kotlin-stdlib` 和 `org.jetbrains:annotations`；本仓库全是 Java，所以两个模块的 `build.gradle` 都设了 `enableKotlin = false` 把它关掉。debug 版 APK 里还有一些 `android.*` 类，那是构建工具按 Android SDK 生成的接口桩，不是第三方代码。
+- **打进 APK 的运行时依赖**：电视端（`receiver`）只依赖本仓库的 `:common` 模块，电视端的二维码编码器是以源码形式收录的第 6 项，不是依赖库；手机端（`sender`）除 `:common` 外另外依赖第 7 项 ZXing core（扫码添加电视用，纯 Java，没有传递依赖）。`receiver` 也声明了同版本 ZXing，但只用于 JVM 单测，不进入 APK。都没有 AndroidX，也没有 Kotlin 标准库。Android Gradle Plugin 9 默认开启内置 Kotlin，会自动给模块加上 `kotlin-stdlib` 和 `org.jetbrains:annotations`；本仓库全是 Java，所以两个模块的 `build.gradle` 都设了 `enableKotlin = false` 把它关掉。debug 版 APK 里还有一些 `android.*` 类，那是构建工具按 Android SDK 生成的接口桩，不是第三方代码。
 - **只在测试时使用、不分发**：JUnit 4.13.2（Eclipse Public License 1.0）、Robolectric 4.17（MIT，只用于手机端单元测试）、Conscrypt 2.6.2（`org.conscrypt:conscrypt-openjdk-uber`，Apache-2.0，只在手机端 JVM 单测里提供 TLS 1.3 和导出密钥）以及它们的传递依赖。
 - **只在构建时使用、不分发**：Android Gradle Plugin 9.5.0（Apache-2.0）、Gradle 9.8.2（Apache-2.0）、Android SDK（只编译时引用 `android.jar`，不打进 APK）。
 - `tools/testsender`、`tools/testreceiver` 是开发机上用的测试工具，同样只依赖 `:common`。`tools/testsender/gen-streams.sh` 会调用本机装好的 ffmpeg 生成测试码流，仓库里不包含 ffmpeg，也不包含它生成的码流。

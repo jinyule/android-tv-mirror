@@ -31,9 +31,9 @@ import org.robolectric.annotation.GraphicsMode;
 public class DockTextTest {
     private static final String[] LONG_NAMES = {
         "Example TV TV 4K Ultra",
-        "我家二楼主卧室里那台特别大的智能电视机",
+        "示例房间里那台智能电视机",
         "示例电视 Example TV 智能电视 4K Ultra HD",
-        "Bedroom 备用电视👩‍💻 Android TV Box",
+        "Spare TV 备用电视👩‍💻 Android TV Box",
     };
 
     @Test public void longNamesKeepWholeEllipsis() {

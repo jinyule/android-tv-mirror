@@ -12,7 +12,7 @@ import java.util.Locale;
  * API 19/21 上 getRunningAppProcesses 还能看到其他应用的进程（API 22 起只返回自己），电视正是 API 19/21。
  *
  * 两种认法（任一成立即算屏保）：
- * 1. 前台进程的包名是屏保（原来的判断，酷开示例电视的 com.coocaa.screensaver）；
+ * 1. 前台进程的包名是屏保（原来的判断，示例电视的 com.coocaa.screensaver）；
  * 2. 前台进程的进程名是屏保：创维 / 新版酷开的屏保是 com.tianci.ad 包里的 ScreensaverActivity，
  *    包名本身不像屏保（这个包还负责开屏广告和下载），但跑在单独的进程 com.tianci.ad:screensaver 里。
  */

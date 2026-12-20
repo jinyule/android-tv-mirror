@@ -18,7 +18,7 @@ public class DiscoveryQrTest {
     public void compactExactFormat() {
         String s = DiscoveryQr.build(Arrays.asList("10.0.0.98"), 27183, "ABCD2345");
         assertEquals("https://jinyule.github.io/android-tv-mirror/tv/#2:H10.0.0.98:TABCD2345", s);
-        assertEquals(73, s.length());
+        assertEquals(70, s.length());
         // 非默认端口才写 P；地址最多两个
         assertEquals("https://jinyule.github.io/android-tv-mirror/tv/#2:H10.0.0.98+192.168.6.10:TABCD2345:P8000",
                 DiscoveryQr.build(Arrays.asList("10.0.0.98", "bad", "192.168.6.10", "10.0.0.1"), 8000, "ABCD2345"));
@@ -81,7 +81,7 @@ public class DiscoveryQrTest {
         assertEquals("示例电视", b.name);
         // 旧的 jingtou:// 码（12-19 之前的电视）
         DiscoveryQr.Info c = DiscoveryQr.parse("jingtou://tv?v=1&h=10.0.0.96,192.168.1.11&p=27183&id=" + ID
-                + "&n=%E5%AE%A2%E5%8E%85&t=ABCD2345");
+                + "&n=%E7%A4%BA%E4%BE%8B%E7%94%B5%E8%A7%86&t=ABCD2345");
         assertEquals(a.hosts, c.hosts);
         assertEquals("示例电视", c.name);
     }
@@ -125,7 +125,7 @@ public class DiscoveryQrTest {
     /** 新码不带电视名：电视名多长都不影响码的长短（旧格式里长名字会把码撑大，见下面 totalBytesCapped…）。 */
     @Test
     public void compactLengthIndependentOfName() {
-        assertEquals(73, DiscoveryQr.build(Arrays.asList("10.0.0.98"), 27183, "ABCD2345").length());
+        assertEquals(70, DiscoveryQr.build(Arrays.asList("10.0.0.98"), 27183, "ABCD2345").length());
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < 30; i++) sb.append('电');
         String legacy = DiscoveryQr.buildLegacy(Arrays.asList("10.0.0.98"), 27183, ID, sb.toString(), "ABCD2345");
@@ -138,19 +138,19 @@ public class DiscoveryQrTest {
     public void buildExactFormat() {
         String s = DiscoveryQr.buildLegacy(Arrays.asList("10.0.0.96", "192.168.1.11"), 27183, ID, "示例电视 电视", "ABCD2345");
         assertEquals("https://jinyule.github.io/android-tv-mirror/tv/#v=1&h=10.0.0.96,192.168.1.11&p=27183&id=" + ID
-                + "&n=%E5%AE%A2%E5%8E%85%20%E7%94%B5%E8%A7%86&t=ABCD2345", s);
+                + "&n=%E7%A4%BA%E4%BE%8B%E7%94%B5%E8%A7%86%20%E7%94%B5%E8%A7%86&t=ABCD2345", s);
     }
 
     @Test
     public void roundTrip() {
-        String s = DiscoveryQr.buildLegacy(Arrays.asList("10.0.0.5"), 27183, ID, "Example TV TV (2)", "tok9Z");
+        String s = DiscoveryQr.buildLegacy(Arrays.asList("10.0.0.5"), 27183, ID, "Example TV (2)", "tok9Z");
         DiscoveryQr.Info i = DiscoveryQr.parse(s);
         assertNotNull(i);
         assertEquals(Collections.singletonList("10.0.0.5"), i.hosts);
         assertEquals("10.0.0.5", i.firstHost());
         assertEquals(27183, i.port);
         assertEquals(ID, i.tvId);
-        assertEquals("Example TV TV (2)", i.name);
+        assertEquals("Example TV (2)", i.name);
         assertEquals("tok9Z", i.token);
         assertEquals(DiscoveryQr.Kind.DISCOVERY, DiscoveryQr.kindOf(s));
     }
@@ -259,7 +259,7 @@ public class DiscoveryQrTest {
 
     @Test
     public void buildIsHttpsWithParamsAfterHash() {
-        String s = DiscoveryQr.buildLegacy(Arrays.asList("10.0.0.98"), 27183, ID, "Example TV 1_9410", "W4DE9UYM");
+        String s = DiscoveryQr.buildLegacy(Arrays.asList("10.0.0.98"), 27183, ID, "Example TV 1", "W4DE9UYM");
         assertTrue(s.startsWith("https://jinyule.github.io/android-tv-mirror/tv/#v=1&"));
         // 局域网地址、令牌都只在 # 后面（浏览器不发给服务器），没有 ? 查询串
         int hash = s.indexOf('#');
@@ -271,7 +271,7 @@ public class DiscoveryQrTest {
 
     @Test
     public void parsesBothFormsTheSame() {
-        String params = "v=1&h=10.0.0.98,192.168.6.11&p=27183&id=" + ID + "&n=%E5%AE%A2%E5%8E%85&t=W4DE9UYM";
+        String params = "v=1&h=10.0.0.98,192.168.6.11&p=27183&id=" + ID + "&n=%E7%A4%BA%E4%BE%8B%E7%94%B5%E8%A7%86&t=W4DE9UYM";
         String[] forms = {
             "jingtou://tv?" + params,
             "jingtou://tv/?" + params,

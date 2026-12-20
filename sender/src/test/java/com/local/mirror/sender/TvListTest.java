@@ -42,10 +42,10 @@ public class TvListTest {
     @Test
     public void historyNotFoundAndNewFound() {
         List<TvList.Item> l = TvList.merge(
-                hist(new DeviceHistory.Entry("卧室", "192.168.1.12", 27183)),
+                hist(new DeviceHistory.Entry("备用电视", "192.168.1.12", 27183)),
                 found(new DeviceDiscovery.Found("示例电视", "192.168.1.11", 27183, null)));
         assertEquals(2, l.size());
-        assertEquals("卧室", l.get(0).target.name);
+        assertEquals("备用电视", l.get(0).target.name);
         assertFalse(l.get(0).found);
         assertEquals("示例电视", l.get(1).target.name);
         assertFalse(l.get(1).inHistory);
