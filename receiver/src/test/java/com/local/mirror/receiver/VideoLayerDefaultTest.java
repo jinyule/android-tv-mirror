@@ -6,7 +6,8 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 /**
- * 管线选择：4.4（API 19/20）缺省走 MediaCodec（主卧 4.4 上视频层画面不可见），5.0+ 缺省走视频层；
+ * 管线选择：4.4（API 19/20）检测到海思视频层能力时缺省走视频层，否则走 MediaCodec；
+ * 5.0+ 缺省走视频层；
  * debug.mirror.vo=0 / 1 在任何版本上都能强制。
  */
 public class VideoLayerDefaultTest {
@@ -17,6 +18,18 @@ public class VideoLayerDefaultTest {
         assertFalse(Session.useVideoLayer(20, ""));
         assertFalse(Session.useVideoLayer(19, null));
         assertFalse(Session.useVideoLayer(19, "  "));
+    }
+
+    @Test
+    public void kitkatUsesVideoLayerWhenHiSiliconIsAvailable() {
+        assertTrue(Session.useVideoLayer(19, "", true));
+        assertTrue(Session.useVideoLayer(20, "  ", true));
+    }
+
+    @Test
+    public void kitkatStaysMediaCodecWhenVideoLayerIsUnavailable() {
+        assertFalse(Session.useVideoLayer(19, "", false));
+        assertFalse(Session.useVideoLayer(20, null, false));
     }
 
     @Test

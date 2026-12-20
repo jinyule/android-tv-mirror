@@ -58,6 +58,14 @@ public class ApiLevelCompatTest {
         return Build.VERSION.SDK_INT >= 21;
     }
 
+    /** 4.4 的海思 VO 需要透明 Surface 打洞；5.0+ 保留原来的 Surface 格式。 */
+    @Test
+    public void videoSurfaceFormatOnlyChangesOnKitkat() {
+        assertEquals(!lollipop(), PlayerActivity.usesLegacyVideoSurfaceFormat(Build.VERSION.SDK_INT));
+        assertFalse(PlayerActivity.usesLegacyVideoSurfaceFormat(21));
+        assertTrue(PlayerActivity.usesLegacyVideoSurfaceFormat(19));
+    }
+
     /** 主题：21+ 和改动前的 Theme.Material.NoActionBar.Fullscreen 每个框架属性都一样；19 上是 Holo 全屏。 */
     @Test
     public void themeMatchesPlatformParentAttrByAttr() throws Exception {

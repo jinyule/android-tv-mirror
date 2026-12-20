@@ -115,8 +115,9 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private static final long FALLBACK_OLD_STOP_WAIT_MS = 500;
 
     Session(Socket socket) {
-        // 缺省：5.0+ 走视频层管线，4.4 走 MediaCodec（4.4 上视频层画面不可见）；debug.mirror.vo=0/1 强制。每个连接读一次
-        this(socket, useVideoLayer(android.os.Build.VERSION.SDK_INT, VideoPipeline.sysProp("debug.mirror.vo")));
+        // 缺省按版本和硬件能力选管线；debug.mirror.vo=0/1 强制。每个连接读一次
+        this(socket, useVideoLayer(android.os.Build.VERSION.SDK_INT,
+                VideoPipeline.sysProp("debug.mirror.vo"), HiVoVideoPipeline.availableOnThisDevice()));
     }
 
     /** vo：这个连接用视频层管线（true）还是 MediaCodec 管线（false）。测试可以直接指定。 */
@@ -151,7 +152,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         });
     }
 
-    /** 视频层管线最低要求的 API：4.4（API 19/20）上视频层画面不可见（主卧 Hi3751V500 实测，原因待查），缺省走 MediaCodec。 */
+    /** 视频层管线在 API 19/20 上只在检测到海思硬件和 /proc/msp 时缺省启用。 */
     static final int VO_MIN_SDK = 21;
 
     /**
@@ -159,10 +160,14 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
      * 其余（缺省、空、别的值）按系统版本：API 21+ 用视频层，更低用 MediaCodec。
      */
     static boolean useVideoLayer(int sdk, String voProp) {
+        return useVideoLayer(sdk, voProp, false);
+    }
+
+    static boolean useVideoLayer(int sdk, String voProp, boolean voAvailable) {
         String p = voProp == null ? "" : voProp.trim();
         if ("0".equals(p)) return false;
         if ("1".equals(p)) return true;
-        return sdk >= VO_MIN_SDK;
+        return sdk >= VO_MIN_SDK || voAvailable;
     }
 
     /** 两条管线第一次真正显示一帧（MediaCodec：releaseOutputBuffer(render=true)；视频层：/proc/msp 显示帧计数首次增加）。 */
