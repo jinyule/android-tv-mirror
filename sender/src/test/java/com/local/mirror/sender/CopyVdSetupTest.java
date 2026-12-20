@@ -106,6 +106,19 @@ public class CopyVdSetupTest {
         assertEquals("第一次要设置，约 3 分钟", CopyVdSetup.VD_STATE_SETUP_IN);
     }
 
+    @Test public void wirelessOffCopyExplainsRoamingAndRecovery() {
+        String[] copies = new String[] {
+                CopyVdSetup.VD_HR_ROW_WIRELESS, CopyVdSetup.VD_HR_DOCK_WIRELESS,
+                CopyVdSetup.VD_HR_WD_LEAD, CopyVdSetup.VD_HR_WD_STEP_BODY,
+                CopyVdSetup.VD_HS4_WD_OFF, CopyVdHelper.VD_HM_FAIL_CONNECT,
+                Copy.VD_REACT1_BODY
+        };
+        for (String copy : copies) {
+            assertTrue(copy, copy.contains("换了房间或路由器"));
+            assertTrue(copy, copy.contains("重新打开"));
+        }
+    }
+
     /** 面板状态行和首页行副文是一条文案一个 key，内容相同。 */
     @Test public void stateKeysMirrorRowKeys() {
         assertEquals(CopyVdSetup.VD_HR_ROW_PREPARING, CopyVdSetup.VD_HR_STATE_PREPARING);

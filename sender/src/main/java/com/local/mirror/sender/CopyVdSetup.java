@@ -12,14 +12,14 @@ final class CopyVdSetup {
 
     // ---------------- 首次设置（vd_hs_*）----------------
 
-    static final String VD_HS_LEAD = "单独投要在手机后台开一块看不见的屏幕，这要用到安卓给开发者准备的「无线调试」。**第一次约 3 分钟**，照下面做一次就行，不用装别的 App；以后镜投会自己准备好。";
-    static final String VD_HS_LEAD_FROM_SHIZUKU = "镜投现在自带「镜投助手」，**不用再启动 Shizuku**。照下面设置一次（约 3 分钟），以后手机重启一般也不用再操作。";
+    static final String VD_HS_LEAD = "单独投要在手机后台开一块看不见的屏幕，这要用到安卓给开发者准备的「无线调试」。**第一次约 3 分钟**，照下面做一次就行，不用装别的 App；以后镜投会自己准备好。换了房间或路由器后，手机可能会自动关掉无线调试，重新打开就好。";
+    static final String VD_HS_LEAD_FROM_SHIZUKU = "镜投现在自带「镜投助手」，**不用再启动 Shizuku**。照下面设置一次（约 3 分钟），以后手机重启一般也不用再操作。换了房间或路由器后，手机可能会自动关掉无线调试，重新打开就好。";
     static final String VD_HS1_TITLE = "打开「开发者选项」";
     static final String VD_HS1_TIME = "约 1 分钟";
     static final String VD_HS1_BODY = "在「关于手机」里连续点 7 次「软件版本号」，看到「已处于开发者模式」就行。要你输入锁屏密码时，照常输入。";
     static final String VD_HS2_TITLE = "打开「无线调试」";
     static final String VD_HS2_TIME = "约 30 秒";
-    static final String VD_HS2_BODY = "手机连着 Wi‑Fi 就行（不用能上网）。在开发者选项里打开「无线调试」；系统问「允许在此网络上使用无线调试吗」时，**勾上「始终允许使用此网络」**再点「允许」，以后镜投才能自己打开它。";
+    static final String VD_HS2_BODY = "手机连着 Wi‑Fi 就行（不用能上网）。在开发者选项里打开「无线调试」；系统问「允许在此网络上使用无线调试吗」时，**勾上「始终允许使用此网络」**再点「允许」，以后镜投才能自己打开它。换了房间或路由器后，手机可能会自动关掉无线调试，重新打开就好。";
     static final String VD_HS2_NOWIFI = "手机现在没连 Wi‑Fi，「无线调试」打不开。先连上家里的 Wi‑Fi，和电视连同一个最好。";
     static final String VD_HS2_WIFI_BTN = "打开 Wi‑Fi 设置";
     static final String VD_HS2_NEXT = "已经打开了，下一步";
@@ -49,15 +49,15 @@ final class CopyVdSetup {
     static final String VD_HS4_FAILED_ONE = "试了 5 次都没准备好。先点「再试一次」；还不行，就点「重新配对」，再配对一次。";
     static final String VD_HS4_FAILED_STOPPED = "镜投助手刚启动就被系统关掉了。点「再试一次」，一般两三次就好。";
     /** 集成检视 M5：第 4 步失败是因为无线调试关着（引擎不自动重试），不说「试了 5 次」。 */
-    static final String VD_HS4_WD_OFF = "「无线调试」现在关着，镜投助手起不来（手机重启或换了网络后常会这样）。打开后镜投会自己接着准备。";
+    static final String VD_HS4_WD_OFF = "「无线调试」现在关着。换了房间或路由器后，手机可能会自动关掉它，重新打开就好。打开后镜投会自己接着准备。";
     static final String VD_HS4_RETRY = "再试一次";
     static final String VD_HS4_REPAIR = "重新配对";
     static final String VD_HS_WHY = "为什么要这么做：安卓不允许普通 App 在后台打开别的 App 的画面，只有「调试」身份可以。镜投借「无线调试」拿到这个身份，交给它自带的「镜投助手」。";
     /** 限定在「投屏时」，其余用途指向 V61（协调者 12-19：和 V61「它会做什么」一致）。 */
     static final String VD_HS_SCOPE = "投屏时，镜投助手只做四件事：开后台屏幕、在里面打开你选的 App、把这个 App 的声音转到电视、把你在预览上的点按传过去。其他用到它的地方，都写在「它是什么、安全吗」里。";
-    static final String VD_HS_OK_BODY = "以后每次投屏都不用再设置。手机重启后，镜投会自己打开「无线调试」、准备好镜投助手；偶尔要你点一下，打开镜投时会告诉你。";
+    static final String VD_HS_OK_BODY = "以后每次投屏都不用再设置。手机重启后，镜投会自己打开「无线调试」、准备好镜投助手。换了房间或路由器后，手机可能会自动关掉无线调试，打开镜投时会告诉你，重新打开就好。";
     static final String VD_HS_OK_AUTO = "为了能自己恢复，镜投打开了两项：需要时自动打开「无线调试」、镜投助手不被省电清理。可以在「镜投助手设置」里关掉。";
-    static final String VD_HS_OK_AUTO_REFUSED = "这台手机不让镜投自动打开「无线调试」，所以重启后要你打开一次，打开镜投时会告诉你。";
+    static final String VD_HS_OK_AUTO_REFUSED = "这台手机不让镜投自动打开「无线调试」。换了房间或路由器后如果它被关掉，要你打开一次，打开镜投时会告诉你。";
     static final String VD_HS_OK_CTA_START = "接着投屏";
 
     // ---------------- 配对步骤和失败（vd_hp_*）----------------
@@ -179,8 +179,8 @@ final class CopyVdSetup {
     static final String VD_HR_ROW_IDLE = "点「开始投屏」时会先准备好镜投助手";
     static final String VD_HR_DOCK_IDLE = "点开始时会先准备好镜投助手，再连电视";
     static final String VD_HR_CONNECTING_PREP = "先准备镜投助手，几秒就好";
-    static final String VD_HR_ROW_WIRELESS = "要先打开「无线调试」";
-    static final String VD_HR_DOCK_WIRELESS = "点开始后，先打开「无线调试」，一步就好";
+    static final String VD_HR_ROW_WIRELESS = "「无线调试」关了，重新打开就好（换了房间或路由器后可能会这样）";
+    static final String VD_HR_DOCK_WIRELESS = "点开始后重新打开「无线调试」就好（换了房间或路由器后可能会自动关掉）";
     static final String VD_HR_ROW_WIFI = "要先连上 Wi‑Fi";
     static final String VD_HR_DOCK_WIFI = "手机要先连上 Wi‑Fi";
     static final String VD_HR_ROW_REPAIR = "配对失效了，要重新配对";
@@ -199,10 +199,10 @@ final class CopyVdSetup {
     static final String VD_HR_STATE_NOWD = "这台手机没有「无线调试」，用不了单独投";
     static final String VD_HR_SNACK_READY = "镜投助手已准备好";
     static final String VD_HR_WD_TITLE = "打开「无线调试」";
-    static final String VD_HR_WD_LEAD = "镜投助手要借「无线调试」启动。它现在关着（手机重启或换了网络后常会这样），打开后镜投会自己接着准备；一般不用重新配对，要的话镜投会告诉你。";
-    static final String VD_HR_WD_LEAD_NA = "镜投想替你打开「无线调试」，但这个 Wi‑Fi 还没被允许。请亲手打开一次，系统问时**勾上「始终允许使用此网络」**，以后在这个 Wi‑Fi 上镜投就能自己打开。";
+    static final String VD_HR_WD_LEAD = "镜投助手要借「无线调试」启动。换了房间或路由器后，手机可能会自动关掉无线调试，重新打开就好。打开后镜投会自己接着准备，一般不用重新配对。";
+    static final String VD_HR_WD_LEAD_NA = "镜投想替你打开「无线调试」，但这个 Wi‑Fi 还没被允许。换了房间或路由器后可能要重新允许，请亲手打开一次，系统问时**勾上「始终允许使用此网络」**。";
     static final String VD_HR_WD_STEP_TITLE = "打开「无线调试」开关";
-    static final String VD_HR_WD_STEP_BODY = "手机要连着 Wi‑Fi。系统问是否允许时，勾上「始终允许使用此网络」再点「允许」。";
+    static final String VD_HR_WD_STEP_BODY = "手机要连着 Wi‑Fi。换了房间或路由器后，手机可能会自动关掉无线调试，重新打开就好。系统问是否允许时，勾上「始终允许使用此网络」再点「允许」。";
     static final String VD_HR_WIFI_TITLE = "先连上 Wi‑Fi";
     static final String VD_HR_WIFI_LEAD = "镜投助手要借「无线调试」启动，它只在连着 Wi‑Fi 时能用（不用能上网）。连上后镜投会自己接着准备。";
     static final String VD_HR_WIFI_BTN = "打开 Wi‑Fi 设置";
