@@ -371,6 +371,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             if (first) {
                 EngBHooks.setHelperWriter(connector::service, true);
                 postWork(this::afterReady);
+                postWork(() -> EngBHooks.afterReadyA11y(app));
             }
         } else {
             boolean was;

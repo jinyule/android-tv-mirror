@@ -133,6 +133,22 @@ final class VdSetupFlow {
         return open;
     }
 
+    /**
+     * 「让镜投帮你点」卡（DAY-a11y-pairing，用户 12-20 选定）要帮到哪一步；null = 这时不显示卡。
+     * 当前步是开发者选项、无线调试或配对时显示：这一页有配对那一步、还没配好 → 一路帮到配好；否则帮到无线调试打开。
+     * 二维码会话或配对正在进行时不显示（不和它抢）；无线调试那一步没连 Wi‑Fi 时先连 Wi‑Fi。
+     */
+    static com.local.mirror.sender.a11y.SettingsNav.Goal assistGoal(Flow flow, Step now, Ctx c) {
+        if (now != Step.DEV && now != Step.WD && now != Step.PAIR) return null;
+        if (now == Step.WD && !c.sys.wifi) return null;
+        Pair p = c.s.pair;
+        if (p == Pair.TV_PENDING || p == Pair.QR_WAITING || p == Pair.QR_WORKING || p == Pair.WORKING) return null;
+        List<Step> steps = steps(flow, c.sys.dev);
+        if (steps.contains(Step.PAIR) && !done(Step.PAIR, c)) return com.local.mirror.sender.a11y.SettingsNav.Goal.PAIR;
+        if (steps.contains(Step.WD)) return com.local.mirror.sender.a11y.SettingsNav.Goal.WD;
+        return com.local.mirror.sender.a11y.SettingsNav.Goal.DEV;
+    }
+
     // ---------------- 文案选择 ----------------
 
     static String title(Flow flow) {

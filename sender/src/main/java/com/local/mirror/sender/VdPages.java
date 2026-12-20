@@ -66,6 +66,8 @@ final class VdPages {
     private final PhoneUi ui;
     private final ShizukuClient shizuku;
     private final ShizukuClient.Listener listener = state -> statusChanged();
+    /** 「让镜投帮你点」状态变了（主线程）：重画设置页上的卡。 */
+    private final com.local.mirror.sender.a11y.A11yAssist.Listener assistListener = this::statusChanged;
     private Page page = Page.NONE;
     /** 配对页是从哪一页（第一次设置 / 重新激活）进来的，返回时回到那一页。 */
     private Page pairParent = Page.NONE;
@@ -507,6 +509,7 @@ final class VdPages {
         clearIconCache();
         shizuku.addListener(listener);
         engine().addListener(engineListener);
+        if (test == null) com.local.mirror.sender.a11y.A11yAssist.get(activity).addListener(assistListener);
         autoPrepared = null;
         if (test == null && sdk() >= 31 && VdBuiltinUi.enabled()) {
             // 通知能不能用：带 Activity 读一次、回报引擎并缓存（P5a 永久拒绝要 Activity 才分得出；m9 不在每次重画时读）
@@ -534,6 +537,7 @@ final class VdPages {
         resumed = false;
         shizuku.removeListener(listener);
         engine().removeListener(engineListener);
+        if (test == null) com.local.mirror.sender.a11y.A11yAssist.get(activity).removeListener(assistListener);
         main.removeCallbacks(tick);
     }
 

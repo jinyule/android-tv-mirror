@@ -33,9 +33,30 @@ final class EngBHooks {
         return null;
     }
 
-    /** on 为 false 时撤掉写入器（助手停了）。 */
+    /** on 为 false 时撤掉写入器（助手停了）。同时接上 / 拿掉无障碍的写入器（DAY-a11y-pairing「用时才打开」）。 */
     static void setHelperWriter(Supplier<IVdService> service, boolean on) {
         WirelessDebugSwitch.setHelperWriter(on ? writer(service) : null);
+        com.local.mirror.sender.a11y.A11ySwitch.setHelperWriter(on ? a11yWriter(service) : null);
+    }
+
+    /** 助手就绪后（work 线程）：首次设置时用户在系统里亲手开的无障碍，没在帮用户点时替用户拿掉（平时关着）。 */
+    static void afterReadyA11y(Context app) {
+        com.local.mirror.sender.a11y.A11yAssist.helperReady(app);
+    }
+
+    /** 经助手开关镜投自己的无障碍（只走 IVdService 写死的 setOwnAccessibility，组件名由助手按包名拼）。 */
+    static com.local.mirror.sender.a11y.A11ySwitch.HelperWriter a11yWriter(Supplier<IVdService> service) {
+        return new com.local.mirror.sender.a11y.A11ySwitch.HelperWriter() {
+            @Override public boolean ready() {
+                IVdService s = service.get();
+                return s != null && s.asBinder().pingBinder();
+            }
+
+            @Override public int setOwnAccessibility(boolean on) throws Exception {
+                IVdService s = service.get();
+                return s == null ? 2 : s.setOwnAccessibility(on);
+            }
+        };
     }
 
     /** 经助手写设置的写入器（单测用）。 */

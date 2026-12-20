@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DAY-a11y-pairing：「让镜投帮你点」。只收系统设置的窗口变化（连上时再按解析到的系统设置包缩一次），不截屏。
+     点 OriginOS 的开关要注入触摸（canPerformGestures）；认前台是不是系统设置要看窗口列表（flagRetrieveInteractiveWindows）。 -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeWindowsChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRetrieveInteractiveWindows|flagReportViewIds|flagIncludeNotImportantViews"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/a11y_service_description"
+    android:notificationTimeout="100"
+    android:packageNames="com.android.settings,com.android.systemui,android" />

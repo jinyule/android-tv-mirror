@@ -99,6 +99,12 @@ interface IVdService {
      */
     int grantSecureSettings(boolean grant) = 27;
 
+    /**
+     * DAY-a11y-pairing：把镜投自己的无障碍服务加进（true）/ 移出（false）系统已开列表（别的服务不动），读回核对。
+     * 返回 ShellOps.A11Y_*：0 成功、1 写了读回不对、2 失败。
+     */
+    int setOwnAccessibility(boolean on) = 28;
+
     /** Shizuku 约定的销毁事务（16777115 = FIRST_CALL_TRANSACTION + 16777114）：收尾后退出进程。 */
     void destroy() = 16777114;
 }

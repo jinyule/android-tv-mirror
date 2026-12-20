@@ -29,7 +29,7 @@ import java.util.List;
 public final class VdShellService extends IVdService.Stub {
     private static final String TAG = "镜投.虚拟屏服务";
     /** 接口版本：IVdService 有不兼容改动时加一。 */
-    public static final int VERSION = 7;
+    public static final int VERSION = 8;
 
     private final Object lock = new Object();
     private final int appUid;
@@ -776,6 +776,21 @@ public final class VdShellService extends IVdService.Stub {
         } catch (IOException | InterruptedException | RuntimeException e) {
             Log.w(TAG, "写无线调试开关出错", e);
             return false;
+        }
+    }
+
+    @Override
+    public int setOwnAccessibility(boolean on) {
+        try {
+            int r = ops().setOwnAccessibility(on);
+            Log.i(TAG, (on ? "打开" : "关掉") + "镜投的无障碍：" + r);
+            return r;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return ShellOps.A11Y_FAILED;
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "写无障碍列表出错", e);
+            return ShellOps.A11Y_FAILED;
         }
     }
 
