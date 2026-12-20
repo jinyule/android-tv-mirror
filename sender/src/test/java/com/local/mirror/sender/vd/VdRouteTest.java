@@ -87,6 +87,12 @@ public class VdRouteTest {
         assertEquals(Route.NEED_DEV, of(good().dev(false).wd(Wd.OFF).launchFailed(true)));
     }
 
+    @Test public void previouslyPairedWirelessOffUsesRecoveryBeforeSetup() {
+        // 已经配对过的手机只需重新打开无线调试，不能被当成首次设置。
+        assertEquals(Route.NEED_WIRELESS, of(good().wd(Wd.OFF).autoOn(false)));
+        assertTrue(Route.NEED_WIRELESS != Route.SETUP);
+    }
+
     @Test public void wirelessOffAutoOrAsk() {
         assertEquals(Route.AUTO_ENABLE, of(good().wd(Wd.OFF)));
         assertEquals(Route.NEED_WIRELESS, of(good().wd(Wd.OFF).autoOn(false)));

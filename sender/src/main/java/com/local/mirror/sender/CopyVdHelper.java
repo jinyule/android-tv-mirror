@@ -24,7 +24,7 @@ final class CopyVdHelper {
     static final String VD_HM_STATE_STOPPED_SUB = "已配对 · 下次单独投时会自动准备";
     /** 检视 m5：这一轮没准备好时，状态卡按失败原因说清楚（无线调试、Wi‑Fi 沿用首页 vd_hr_row_*）。 */
     static final String VD_HM_STATE_FAILED = "镜投助手没准备好";
-    static final String VD_HM_FAIL_CONNECT = "连不上「无线调试」：看看它和开发者选项是不是开着，再点「现在准备」";
+    static final String VD_HM_FAIL_CONNECT = "连不上「无线调试」：手机连到另一台路由器时可能会自动关掉，重新打开后再点「现在准备」";
     static final String VD_HM_FAIL_STOPPED = "刚启动就被系统关掉了。再点「现在准备」，一般两三次就好";
     static final String VD_HM_FAIL_OTHER = "这次没准备好，点「现在准备」再试一次";
     static final String VD_HM_STATE_REPAIR = "配对失效了";
@@ -37,12 +37,12 @@ final class CopyVdHelper {
     static final String VD_HM_REPAIR_BTN = "重新配对";
     static final String VD_HM_SETUP_BTN = "现在设置";
     static final String VD_HM_AUTO_TITLE = "重启后自动准备";
-    static final String VD_HM_AUTO_SUB = "需要时自动打开「无线调试」，镜投助手不被省电清理；手机重启后一般不用操作";
+    static final String VD_HM_AUTO_SUB = "需要时自动打开「无线调试」，镜投助手不被省电清理；手机重启后一般不用操作，连到另一台路由器时可能要重新打开一次";
     /** 检视 m4：开关按实际授权显示。想开但还没给上（助手没准备好）时开关开着、副文说还没生效。 */
     static final String VD_HM_AUTO_PENDING_ON = "还没生效：镜投助手准备好后会自动补上";
     /** 检视 m4：拨关时助手没准备好，权限还在：开关仍显示开。 */
     static final String VD_HM_AUTO_PENDING_OFF = "还没关掉：给过的权限还在，再点一次试试";
-    static final String VD_HM_AUTO_REFUSED = "这台手机不让镜投自动打开「无线调试」，重启后要你打开一次。";
+    static final String VD_HM_AUTO_REFUSED = "这台手机不让镜投自动打开「无线调试」，重启后要你打开一次，连到另一台路由器后也一样。";
     static final String VD_HM_AUTO_HINT_XIAOMI = "可以在开发者选项里打开「USB 调试（安全设置）」，再回来打开这一项。";
     static final String VD_HM_AUTO_HINT_OPPO = "可以在开发者选项里打开「禁止权限监控」，再回来打开这一项。";
     static final String VD_HM_EXPIRE_TITLE = "不让配对过期";
@@ -145,7 +145,7 @@ final class CopyVdHelper {
     // ---------------- 投屏中镜投助手停了（V59，§12.10.7；眉题沿用 Copy.VD_END_LOST_EB） ----------------
 
     static final String VD_HR_END_TITLE = "镜投助手停了，投屏结束了";
-    static final String VD_HR_END_BODY = "可能是系统清理了后台、关掉了「无线调试」或开发者选项，或者断开了 Wi‑Fi。点「重新准备」，"
+    static final String VD_HR_END_BODY = "可能是系统清理了后台、关掉了「无线调试」或开发者选项，或者断开了 Wi‑Fi。手机连到另一台路由器时，系统也可能自动关掉无线调试。点「重新准备」，"
             + "镜投会自己再启动它。";
     static final String VD_HR_END_ACT = "重新准备";
 }

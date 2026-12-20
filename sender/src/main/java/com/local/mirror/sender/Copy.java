@@ -138,7 +138,7 @@ final class Copy {
     static final String VD_STATE_SETUP = "第一次要设置，约 5 分钟";
     static final String VD_STATE_UNAUTH = "还差一步：允许镜投使用 Shizuku";
     static final String VD_STATE_OLDSHIZUKU = "Shizuku 版本太旧，要先更新";
-    static final String VD_STATE_REACT = "Shizuku 没在运行（手机重启过？），要重新激活，可能要 1 分钟左右";
+    static final String VD_STATE_REACT = "Shizuku 没在运行（连到另一台路由器后无线调试可能会自动关掉），要重新激活，可能要 1 分钟左右";
     static final String VD_STATE_OLD = "需要 Android 11 及以上，这台手机是 Android %1$d";
     static final String VD_DONE = "完成";
     static final String VD_HELP_TIP_TITLE = "想锁屏也不停、手机照常用？";
@@ -176,7 +176,7 @@ final class Copy {
     static final String VD_REACT_TITLE = "重新激活 Shizuku";
     static final String VD_REACT_LEAD = "手机重启后，Shizuku 会停下来，**每次重启都要重新激活一次**（安卓系统的限制）；被系统清理后台时也一样。一般在 Shizuku 里点一次「启动」就行；启动页一直在等、或者回到首页还是「未运行」，先关掉启动页再点一次。**Shizuku 提示配对或连接失败，或者试了几次还不行**，再按页面下面的「重新配对」做一次。";
     static final String VD_REACT1_TITLE = "打开「无线调试」";
-    static final String VD_REACT1_BODY = "打开「无线调试」开关，手机要连着 Wi‑Fi。打开后从最近任务切回「镜投」。";
+    static final String VD_REACT1_BODY = "手机要连着 Wi‑Fi；连到另一台路由器时（比如走到别的房间），系统可能会自动关掉无线调试，重新打开就好。打开后从最近任务切回「镜投」。";
     static final String VD_REACT1_BTN = "打开无线调试";
     static final String VD_REACT1_PATH = "设置 › 系统管理 › 开发者选项 › 无线调试";
     static final String VD_REACT2_TITLE = "在 Shizuku 里点「启动」";
@@ -307,7 +307,7 @@ final class Copy {
     static final String VD_SNACK_TOSCREEN = "已改成投整个屏幕，点「开始投屏」就行";
     static final String VD_END_LOST_EB = "后台投屏服务停止了";
     static final String VD_END_LOST_TITLE = "Shizuku 停止运行，投屏结束了";
-    static final String VD_END_LOST_BODY = "可能是系统清理了后台，或者手机重启、关掉了无线调试。重新激活 Shizuku 后再点开始投屏。";
+    static final String VD_END_LOST_BODY = "可能是系统清理了后台，或者手机重启、关掉了无线调试。手机连到另一台路由器时（比如走到别的房间），系统也可能自动关掉无线调试。重新激活 Shizuku 后再点开始投屏。";
     static final String VD_END_LOST_ACT_REACT = "重新激活";
     static final String VD_END_LOST_ACT_SCREEN = "改投整个屏幕";
     static final String VD_APP_ACTION_FAILED = "没能在电视上打开这个 App，请再试一次。";
