@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
 import android.media.projection.MediaProjection;
 import android.os.Handler;
 import android.os.Looper;
@@ -112,7 +113,18 @@ final class ProjectionCaptureSources implements CaptureSources {
 
     @Override
     public AudioSlot.Capture createAudio() {
-        return AudioPipeline.create(PlaybackCapturePcmSource.create(context, projection));
+        AudioPipeline p = AudioPipeline.create(PlaybackCapturePcmSource.create(context, projection), this::mediaPlaying);
+        if (p != null) p.setLevelLog(TestExtras.enabled(context.getApplicationInfo().flags));
+        return p;
+    }
+
+    /**
+     * 持续静音诊断（DAY-audio-silent）：普通 App 拿不到别的播放器的播放状态（getPlayerState 是系统接口），
+     * 用「媒体音频流正在出声」判断；App 自己静音的预览也算在播，所以只记日志。
+     */
+    private boolean mediaPlaying() {
+        AudioManager am = context.getSystemService(AudioManager.class);
+        return am != null && am.isMusicActive();
     }
 
     @Override
