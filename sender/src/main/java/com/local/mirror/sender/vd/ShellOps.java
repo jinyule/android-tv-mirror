@@ -1,5 +1,7 @@
 package com.local.mirror.sender.vd;
 
+import com.local.mirror.sender.a11y.A11yList;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -76,6 +78,20 @@ public final class ShellOps {
 
     static List<String> getWifiArgv() {
         return Arrays.asList("settings", "get", "global", WIFI_KEY);
+    }
+
+    static List<String> getA11yArgv() {
+        return Arrays.asList("settings", "get", "secure", A11yList.KEY);
+    }
+
+    /** list 为空时删键（照 Mika：不留空字符串）。 */
+    static List<String> putA11yArgv(String list) {
+        if (list == null || list.isEmpty()) return Arrays.asList("settings", "delete", "secure", A11yList.KEY);
+        return Arrays.asList("settings", "put", "secure", A11yList.KEY, list);
+    }
+
+    static List<String> putA11yOnArgv(boolean on) {
+        return Arrays.asList("settings", "put", "secure", A11yList.ENABLED_KEY, on ? "1" : "0");
     }
 
     static boolean validPackage(String pkg) {
@@ -165,6 +181,34 @@ public final class ShellOps {
         if (r == null || r.exit != 0) return false;
         Result back = runner.run(getWifiArgv());
         return back != null && back.exit == 0 && back.out.trim().equals(on ? "1" : "0");
+    }
+
+    // 无障碍（DAY-a11y-pairing，用户 12-20 选定「用时才打开」）
+    public static final int A11Y_OK = 0;
+    /** 写了读回不对（系统不让改这一项）。 */
+    public static final int A11Y_REFUSED = 1;
+    public static final int A11Y_FAILED = 2;
+
+    /**
+     * 把镜投<b>自己的</b>无障碍服务加进（true）/ 移出（false）系统的已开列表，别的服务原样保留，再读回核对。
+     * 组件名按包名拼（{@link A11yList#component}），不收外面传进来的组件。加进时同时把总开关写成 1；移出后列表空了写 0。
+     */
+    public int setOwnAccessibility(boolean on) throws IOException, InterruptedException {
+        String me = A11yList.component(packageName);
+        Result cur = runner.run(getA11yArgv());
+        if (cur == null || cur.exit != 0) return A11Y_FAILED;
+        String now = cur.out.trim();
+        if (A11yList.contains(now, me) == on) {
+            if (on) runner.run(putA11yOnArgv(true));
+            return A11Y_OK;
+        }
+        String next = on ? A11yList.with(now, me) : A11yList.without(now, me);
+        Result put = runner.run(putA11yArgv(next));
+        if (put == null || put.exit != 0 || put.timedOut()) return A11Y_FAILED;
+        if (on || next.isEmpty()) runner.run(putA11yOnArgv(on));
+        Result back = runner.run(getA11yArgv());
+        if (back == null || back.exit != 0) return A11Y_FAILED;
+        return A11yList.contains(back.out.trim(), me) == on ? A11Y_OK : A11Y_REFUSED;
     }
 
     /**

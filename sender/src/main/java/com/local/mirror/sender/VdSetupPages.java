@@ -28,6 +28,8 @@ import com.local.mirror.sender.VdBuiltinUi.Pair;
 import com.local.mirror.sender.VdSetupFlow.Flow;
 import com.local.mirror.sender.VdSetupFlow.Mark;
 import com.local.mirror.sender.VdSetupFlow.Step;
+import com.local.mirror.sender.a11y.A11yAssist;
+import com.local.mirror.sender.a11y.SettingsNav;
 import com.local.mirror.sender.vd.VdRoute;
 import com.local.mirror.sender.vd.builtin.VdBuiltinActions;
 
@@ -210,9 +212,13 @@ final class VdSetupPages {
         qrShownCheck(c.s);
         List<Step> steps = VdSetupFlow.steps(flow, c.sys.dev);
         int current = VdSetupFlow.current(flow, c);
+        Step at = current < steps.size() ? steps.get(current) : null;
+        SettingsNav.Goal assistGoal = at == null || host.testing() ? null : VdSetupFlow.assistGoal(flow, at, c);
+        A11yAssist assist = assistGoal == null ? null : A11yAssist.get(activity);
         Object state = Arrays.asList(flow, current, c.s, c.sys, wdAck, helpChoice, expireOn, host.hasNext(),
                 m.shizukuWasReady, m.shizukuInstalled, host.selected() == null, m.qrTvs, m.phone, codeChosen,
-                qrPickKey, qrFinding);
+                qrPickKey, qrFinding, assistGoal, assist == null ? null : assist.phase(),
+                assist == null ? null : assist.mode());
         if (state.equals(drawn)) return;
         drawn = state;
         if (current >= steps.size() && flow.endsWithDone()) {
@@ -222,6 +228,7 @@ final class VdSetupPages {
         LinearLayout content = host.page(VdSetupFlow.title(flow));
         String lead = VdSetupFlow.lead(flow, c.s, m.shizukuWasReady, repairVoluntary);
         if (lead != null) content.addView(host.lead(lead), PhoneUi.fillW());
+        if (assist != null) content.addView(assistCard(assist, assistGoal), ui.topMargin(PhoneUi.fillW(), lead == null ? 8 : 14));
         LinearLayout group = host.steps();
         for (int i = 0; i < steps.size(); i++) {
             Step st = steps.get(i);
@@ -245,6 +252,105 @@ final class VdSetupPages {
             content.addView(ui.link(CopyVdHelper.VD_HM_ENTRY, "gear", true, false, v -> links.manage()),
                     ui.topMargin(PhoneUi.wrap(), 12));
         }
+    }
+
+    // ---------------- 让镜投帮你点（DAY-a11y-pairing） ----------------
+
+    /**
+     * 「让镜投帮你点」卡：无障碍能用（已连上或镜投能临时打开）时一键「帮我点」；首次设置只能请用户在系统里打开时，
+     * 先一句话说清只做什么，再一键直达镜投的无障碍详情页，打开后由服务自己接着点（{@link A11yAssist#armAfterEnable}）。
+     * 不开无障碍时下面的步骤照旧。
+     */
+    private View assistCard(A11yAssist a, SettingsNav.Goal goal) {
+        LinearLayout card = ui.hbox();
+        card.setGravity(Gravity.TOP);
+        card.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
+        card.setBackground(ui.rect(ui.c.surface1, 14, ui.c.amberLine, 1));
+        FrameLayout ic = new FrameLayout(activity);
+        ic.setBackground(ui.rect(ui.c.amberSoft, 14));
+        ic.addView(ui.icon("bolt", 16, ui.c.amberText), new FrameLayout.LayoutParams(ui.dp(16), ui.dp(16), Gravity.CENTER));
+        card.addView(ic, PhoneUi.lp(ui.dp(28), ui.dp(28)));
+        LinearLayout words = ui.vbox();
+        words.addView(ui.text(CopyA11y.A11Y_TITLE, PhoneType.ROW_ADDR, ui.c.ink), PhoneUi.fillW());
+        A11yAssist.Phase p = a.phase();
+        if (p.active()) {
+            String body = p == A11yAssist.Phase.CONFIRM ? CopyA11y.A11Y_CONFIRM
+                    : p == A11yAssist.Phase.READING || p == A11yAssist.Phase.PAIRING ? CopyA11y.A11Y_READING
+                    : CopyA11y.A11Y_RUNNING;
+            words.addView(assistText(body), ui.topMargin(PhoneUi.fillW(), 4));
+            words.addView(ui.link(CopyA11y.A11Y_STOP, null, true, false, v -> a.stop()), ui.topMargin(PhoneUi.wrap(), 6));
+        } else {
+            A11yAssist.Mode mode = a.mode();
+            if (p == A11yAssist.Phase.FAILED) {
+                words.addView(assistText(CopyA11y.A11Y_FAILED), ui.topMargin(PhoneUi.fillW(), 4));
+            }
+            if (mode == A11yAssist.Mode.MANUAL) {
+                words.addView(assistText(CopyA11y.A11Y_BODY_NEED), ui.topMargin(PhoneUi.fillW(), 4));
+                words.addView(ui.text(CopyA11y.A11Y_ENABLE_HINT, PhoneType.VD_STEP_NOTE, ui.c.text3),
+                        ui.topMargin(PhoneUi.fillW(), 4));
+                words.addView(primary(CopyA11y.A11Y_BTN_ENABLE, () -> enableAssist(a, goal)), ui.topMargin(PhoneUi.wrap(), 10));
+                if (Build.VERSION.SDK_INT >= 33) {
+                    words.addView(ui.text(CopyA11y.A11Y_RESTRICTED, PhoneType.VD_STEP_NOTE, ui.c.text3),
+                            ui.topMargin(PhoneUi.fillW(), 8));
+                    words.addView(ui.link(CopyA11y.A11Y_RESTRICTED_BTN, null, true, false, v -> appInfo()), PhoneUi.wrap());
+                }
+            } else {
+                if (p != A11yAssist.Phase.FAILED) {
+                    words.addView(assistText(CopyA11y.A11Y_BODY_ON), ui.topMargin(PhoneUi.fillW(), 4));
+                }
+                words.addView(primary(p == A11yAssist.Phase.FAILED ? CopyA11y.A11Y_RETRY : CopyA11y.A11Y_BTN_GO,
+                        () -> startAssist(a, goal)), ui.topMargin(PhoneUi.wrap(), 10));
+            }
+        }
+        LinearLayout.LayoutParams wp = PhoneUi.weight1();
+        wp.leftMargin = ui.dp(10);
+        card.addView(words, wp);
+        return card;
+    }
+
+    private TextView assistText(String body) {
+        return ui.text(host.marked(body, ui.c.text1), PhoneType.NOTICE_BODY, ui.c.text1);
+    }
+
+    private void startAssist(A11yAssist a, SettingsNav.Goal goal) {
+        if (host.testing()) return;
+        a.acknowledge();
+        if (goal == SettingsNav.Goal.PAIR) {
+            chooseCodeForPairing();
+            repairSessionSeen = repairAgain;
+        }
+        a.start(goal);
+    }
+
+    /** 首次设置：记下要帮到哪一步，直达镜投的无障碍详情页（不认就退到无障碍列表）。 */
+    private void enableAssist(A11yAssist a, SettingsNav.Goal goal) {
+        if (host.testing()) return;
+        a.acknowledge();
+        if (goal == SettingsNav.Goal.PAIR) {
+            chooseCodeForPairing();
+            repairSessionSeen = repairAgain;
+        }
+        a.armAfterEnable(goal);
+        String component = com.local.mirror.sender.a11y.A11ySwitch.component(activity);
+        Intent details = new Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
+                .putExtra(Intent.EXTRA_COMPONENT_NAME, component);
+        Intent list = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+        for (Intent i : new Intent[]{details, list}) {
+            try {
+                activity.startActivity(new Intent(i).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return;
+            } catch (android.content.ActivityNotFoundException | SecurityException e) {
+                // 试下一个
+            }
+        }
+        activity.showSnack(CopyA11y.A11Y_SNACK_NO_PAGE, "alert", 5000);
+    }
+
+    /** Android 13+ 侧载：「允许受限制的设置」在应用信息右上角菜单里。 */
+    private void appInfo() {
+        if (host.testing()) return;
+        host.settings(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.fromParts("package", activity.getPackageName(), null)));
     }
 
     /** 「为什么要这么做」提示，末尾带文字链接「它是什么、安全吗」→ V61。 */

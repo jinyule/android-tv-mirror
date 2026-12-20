@@ -1,0 +1,552 @@
+package com.local.mirror.sender.a11y;
+
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.Settings;
+
+import com.local.mirror.sender.R;
+import com.local.mirror.sender.adb.AdbLog;
+import com.local.mirror.sender.adb.AdbPairingCoordinator;
+import com.local.mirror.sender.adb.AdbPairingSession;
+import com.local.mirror.sender.adb.WirelessDebugSwitch;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * 「让镜投帮你点」的一次过程（DAY-a11y-pairing，用户 12-20 选定）：用户在镜投里点了「帮我点」之后，替用户在系统设置里
+ * 连点版本号打开开发者选项 → 进无线调试 → 拨开关 → 点「使用配对码配对设备」→ 读码配对 → 回到镜投。
+ *
+ * <p>规矩：只在用户点了之后的这一段时间里干活（{@link #active}），服务平时收到事件直接丢；只看系统设置的窗口，别的窗口只看
+ * 是哪个包；系统确认框（允许此网络、允许 USB 调试、锁屏密码）停手等用户；读到的码只交给配对，不写日志、不落地；
+ * 找不到、超时、用户离开设置 → 交回手动。「用时才打开」：服务原本不在系统列表里时临时加进去，做完拿掉
+ * （{@link A11ySwitch}）。全部在主线程上跑（写系统设置、等配对结果在后台线程）。
+ */
+public final class A11yAssist {
+    private static final String TAG = "镜投.帮你点";
+
+    public enum Phase {
+        IDLE,
+        /** 正在把镜投临时加进无障碍列表、等服务连上。 */
+        ENABLING,
+        /** 正在点。 */
+        RUNNING,
+        /** 系统弹框、密码框在等用户。 */
+        CONFIRM,
+        /** 配对码弹框开着，在读码。 */
+        READING,
+        /** 读到码，正在配对。 */
+        PAIRING,
+        DONE,
+        /** 没点成，交回手动。 */
+        FAILED,
+        /** 用户离开了设置或点了「我自己来」。 */
+        STOPPED;
+
+        public boolean active() {
+            return this == ENABLING || this == RUNNING || this == CONFIRM || this == READING || this == PAIRING;
+        }
+    }
+
+    /** 页面上能给哪种入口。 */
+    public enum Mode {
+        /** 服务已连上：直接帮你点。 */
+        READY,
+        /** 服务没开，但镜投能临时打开它（助手在跑或镜投有修改系统设置的授权）。 */
+        TEMP,
+        /** 只能请用户在系统里打开（首次设置）。 */
+        MANUAL
+    }
+
+    public interface Listener {
+        void onAssistChanged();
+    }
+
+    static final long TICK_MS = 400;
+    static final long TAP_GAP_MS = 250;
+    static final long SWITCH_SETTLE_MS = 1_200;
+    static final long SCROLL_MS = 700;
+    /** 点的阶段（含等用户点系统框）最长多久。 */
+    static final long NAV_MS = 120_000;
+    /** 读码、配对最长多久。 */
+    static final long READ_MS = 180_000;
+    /** 临时打开后等服务连上多久。 */
+    static final long ENABLE_WAIT_MS = 8_000;
+    /** 首次设置：点「去打开无障碍」后多久之内连上就接着帮你点。 */
+    static final long ARM_MS = 5 * 60_000;
+    static final long PAIR_WAIT_S = 30;
+    /**
+     * 首次设置用户刚打开开关：有的系统（vivo）点开关时服务就连上了，「允许」框随后才出来。
+     * 前台连续这么多次没有系统框、详情页上镜投的开关也已打开才开始，免得盖掉用户要自己点的框（vivo 的确认框对服务不可见）。
+     */
+    static final int ARM_QUIET_TICKS = 6;
+    /** 连续这么多次看到前台不是设置才算用户离开（切页面的瞬间可能短暂看错）。 */
+    static final int OTHER_TICKS = 3;
+
+    @android.annotation.SuppressLint("StaticFieldLeak") // 只存 Application Context，服务是弱引用
+    private static A11yAssist instance;
+
+    public static synchronized A11yAssist get(Context context) {
+        if (instance == null) instance = new A11yAssist(context.getApplicationContext());
+        return instance;
+    }
+
+    private final Context app;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> new Thread(r, "镜投-帮你点"));
+    private final List<Listener> listeners = new CopyOnWriteArrayList<>();
+    private final Runnable tick = this::tick;
+
+    /** 弱引用：单例不留住服务（lint StaticFieldLeak）。 */
+    private java.lang.ref.WeakReference<MirrorA11yService> serviceRef = new java.lang.ref.WeakReference<>(null);
+    private Phase phase = Phase.IDLE;
+    private SettingsNav.Goal goal;
+    private SettingsNav nav;
+    private SettingsNav.Labels labels;
+    private String settingsPkg;
+    private long navDeadline, readDeadline, enableDeadline;
+    private boolean settingsSeen;
+    /** 这一次是镜投临时把服务加进列表的：做完拿掉。 */
+    private boolean tempEnabled;
+    private final Set<String> tried = new HashSet<>();
+    private SettingsNav.Goal armedGoal;
+    private long armedUntil;
+    private String lastWhy;
+    private int otherTicks;
+    private int armQuiet;
+    private final Runnable armWait = this::armWait;
+
+    private A11yAssist(Context app) {
+        this.app = app;
+    }
+
+    private MirrorA11yService service() {
+        return serviceRef.get();
+    }
+
+    // ---- 给页面用 ----
+
+    public void addListener(Listener l) { listeners.add(l); }
+
+    public void removeListener(Listener l) { listeners.remove(l); }
+
+    public Phase phase() { return phase; }
+
+    public SettingsNav.Goal goal() { return goal; }
+
+    public boolean active() { return phase.active(); }
+
+    public boolean connected() { return service() != null; }
+
+    /** 此刻能给哪种入口（实时查）。 */
+    public Mode mode() {
+        if (service() != null) return Mode.READY;
+        return A11ySwitch.canWrite(app) ? Mode.TEMP : Mode.MANUAL;
+    }
+
+    /** 首次设置：用户点了「去打开无障碍」，{@link #ARM_MS} 内服务连上就自动接着做 {@code g}。 */
+    public void armAfterEnable(SettingsNav.Goal g) {
+        armedGoal = g;
+        armedUntil = SystemClock.elapsedRealtime() + ARM_MS;
+        AdbLog.i(TAG, "等用户在系统里打开无障碍，连上后接着帮你点（" + g + "）");
+    }
+
+    /** 帮你点（主线程）。已经在做就不重来。 */
+    public void start(SettingsNav.Goal g) {
+        if (phase.active()) return;
+        armedGoal = null;
+        goal = g;
+        tried.clear();
+        settingsSeen = false;
+        otherTicks = 0;
+        main.removeCallbacks(armWait);
+        tempEnabled = false;
+        lastWhy = null;
+        if (service() != null) {
+            begin();
+            return;
+        }
+        if (!A11ySwitch.canWrite(app)) {
+            AdbLog.i(TAG, "无障碍没开，也没有办法临时打开");
+            finish(Phase.FAILED, "无障碍没开");
+            return;
+        }
+        set(Phase.ENABLING);
+        enableDeadline = SystemClock.elapsedRealtime() + ENABLE_WAIT_MS;
+        worker.execute(() -> {
+            boolean ok = A11ySwitch.set(app, true);
+            main.post(() -> {
+                if (phase != Phase.ENABLING) return;
+                if (!ok) {
+                    finish(Phase.FAILED, "临时打开无障碍没成");
+                    return;
+                }
+                tempEnabled = true;
+                if (service() != null) begin();
+                else schedule(TICK_MS);
+            });
+        });
+    }
+
+    /** 用户点了「不用了，我自己来」。 */
+    public void stop() {
+        if (!phase.active()) return;
+        finish(Phase.STOPPED, "用户自己来");
+    }
+
+    /** 页面看过结果后清掉（回到可以再点的样子）。 */
+    public void acknowledge() {
+        if (!phase.active() && phase != Phase.IDLE) set(Phase.IDLE);
+    }
+
+    /**
+     * 助手就绪后（不在主线程）：服务在列表里、又没在帮用户点，就拿掉（「用时才打开」：首次设置时用户在系统里亲手开的，
+     * 配好后替用户关掉）。
+     */
+    public static void helperReady(Context context) {
+        A11yAssist a = get(context);
+        a.main.post(() -> {
+            if (a.phase.active() || a.armedGoal != null) return;
+            if (!A11ySwitch.listed(a.app)) return;
+            a.worker.execute(() -> {
+                boolean ok = A11ySwitch.set(a.app, false);
+                AdbLog.i(TAG, "助手就绪：拿掉无障碍（平时关着）" + (ok ? "" : "没成，留着但闲着"));
+            });
+        });
+    }
+
+    // ---- 服务 ----
+
+    void attach(MirrorA11yService s) {
+        serviceRef = new java.lang.ref.WeakReference<>(s);
+        AdbLog.i(TAG, "无障碍服务连上");
+        if (phase == Phase.ENABLING) {
+            begin();
+        } else if (!phase.active() && armedGoal != null && SystemClock.elapsedRealtime() < armedUntil) {
+            armQuiet = 0;
+            main.removeCallbacks(armWait);
+            main.postDelayed(armWait, TICK_MS);
+        } else if (!phase.active() && A11ySwitch.canWrite(app) && armedGoal == null) {
+            // 不是镜投要用的时候被打开（比如上次没来得及拿掉）：能拿掉就拿掉，平时关着
+            worker.execute(() -> A11ySwitch.set(app, false));
+        }
+        notifyListeners();
+    }
+
+    void detach(MirrorA11yService s) {
+        if (service() != s) return;
+        serviceRef = new java.lang.ref.WeakReference<>(null);
+        main.removeCallbacks(armWait);
+        AdbLog.i(TAG, "无障碍服务断开");
+        if (phase.active() && phase != Phase.PAIRING) finish(Phase.FAILED, "无障碍断了");
+        notifyListeners();
+    }
+
+    /** 设置窗口有变化：尽快看一眼（不在帮用户点时服务不会调到这里）。 */
+    void onEvent() {
+        if (!phase.active() || phase == Phase.ENABLING) return;
+        main.removeCallbacks(tick);
+        main.postDelayed(tick, 150);
+    }
+
+    // ---- 过程 ----
+
+    /** 刚打开开关：等系统的确认框都没了再开始（框留给用户点）。 */
+    private void armWait() {
+        MirrorA11yService s = service();
+        SettingsNav.Goal g = armedGoal;
+        if (s == null || g == null || phase.active()) return;
+        if (SystemClock.elapsedRealtime() > armedUntil) {
+            armedGoal = null;
+            AdbLog.i(TAG, "等太久，不自动接着点了");
+            return;
+        }
+        String pkg = s.settingsPackage();
+        MirrorA11yService.Front f = pkg == null ? null : s.front(pkg);
+        boolean quiet = f != null && (f.kind == MirrorA11yService.FrontKind.OTHER
+                || (f.kind == MirrorA11yService.FrontKind.SETTINGS && !f.page.modal()
+                        && !f.page.labelledSwitchOff(app.getString(R.string.a11y_service_label))));
+        String seen = f == null ? "null" : f.kind + (f.page == null ? "" : "/" + f.page.title + "/modal=" + f.page.modal()
+                + "/n=" + f.page.size());
+        if (!seen.equals(lastWhy)) {
+            AdbLog.i(TAG, "等系统框：" + seen);
+            lastWhy = seen;
+        }
+        armQuiet = quiet ? armQuiet + 1 : 0;
+        if (armQuiet >= ARM_QUIET_TICKS) start(g);
+        else main.postDelayed(armWait, TICK_MS);
+    }
+
+    private void begin() {
+        MirrorA11yService s = service();
+        if (s == null) return;
+        settingsPkg = s.settingsPackage();
+        if (settingsPkg == null) {
+            finish(Phase.FAILED, "找不到系统设置");
+            return;
+        }
+        labels = s.labels(settingsPkg);
+        nav = new SettingsNav(goal, labels);
+        long now = SystemClock.elapsedRealtime();
+        navDeadline = now + NAV_MS;
+        readDeadline = 0;
+        set(Phase.RUNNING);
+        AdbLog.i(TAG, "开始帮你点（" + goal + "）");
+        try {
+            android.widget.Toast.makeText(app, R.string.a11y_toast_running, android.widget.Toast.LENGTH_LONG).show();
+        } catch (RuntimeException ignored) {
+            // 轻提示出不来不影响
+        }
+        if (goal == SettingsNav.Goal.PAIR) AdbPairingCoordinator.get(app).begin();
+        boolean dev = devOn();
+        if (!open(dev ? wirelessIntents() : aboutIntents())) {
+            finish(Phase.FAILED, "打不开设置");
+            return;
+        }
+        schedule(800);
+    }
+
+    private void tick() {
+        if (!phase.active()) return;
+        long now = SystemClock.elapsedRealtime();
+        MirrorA11yService s = service();
+        if (phase == Phase.ENABLING) {
+            if (s != null) begin();
+            else if (now > enableDeadline) finish(Phase.FAILED, "临时打开后服务没连上");
+            else schedule(TICK_MS);
+            return;
+        }
+        if (s == null) {
+            finish(Phase.FAILED, "无障碍断了");
+            return;
+        }
+        if (phase == Phase.PAIRING) {
+            schedule(TICK_MS);
+            return;
+        }
+        if (pairedNow()) {
+            finish(Phase.DONE, "已配好");
+            return;
+        }
+        boolean reading = phase == Phase.READING;
+        if (reading ? now > readDeadline : now > navDeadline) {
+            finish(Phase.FAILED, reading ? "读码超时" : "点的阶段超时");
+            return;
+        }
+        MirrorA11yService.Front front = s.front(settingsPkg);
+        if (front.kind == MirrorA11yService.FrontKind.UNKNOWN) {
+            schedule(TICK_MS);
+            return;
+        }
+        if (front.kind != MirrorA11yService.FrontKind.OTHER) otherTicks = 0;
+        if (front.kind == MirrorA11yService.FrontKind.SETTINGS) {
+            settingsSeen = true;
+        } else if (front.kind == MirrorA11yService.FrontKind.SYSTEM) {
+            if (!reading) set(Phase.CONFIRM);
+            schedule(TICK_MS);
+            return;
+        } else {
+            if (settingsSeen && ++otherTicks >= OTHER_TICKS) {
+                finish(Phase.STOPPED, "离开了设置");
+                return;
+            }
+            schedule(TICK_MS);
+            return;
+        }
+        // 配对码弹框（可能是用户自己点开的）：读码
+        if (goal == SettingsNav.Goal.PAIR && tryRead(s)) return;
+        if (reading) {
+            schedule(TICK_MS);
+            return;
+        }
+        SettingsNav.Action a = nav.next(front.page, devOn(), WirelessDebugSwitch.read(app));
+        if (!a.why.equals(lastWhy)) {
+            AdbLog.i(TAG, a.toString());
+            lastWhy = a.why;
+        }
+        long next = TICK_MS;
+        switch (a.kind) {
+            case CONFIRM:
+                set(Phase.CONFIRM);
+                break;
+            case CLICK:
+                set(Phase.RUNNING);
+                if (!s.click(a.node)) s.tap(a.node);
+                next = nav.versionTaps() > 0 && !devOn() ? TAP_GAP_MS : TICK_MS;
+                break;
+            case TAP:
+                set(Phase.RUNNING);
+                s.tap(a.node);
+                next = nav.versionTaps() > 0 && !devOn() ? TAP_GAP_MS : SWITCH_SETTLE_MS;
+                break;
+            case SCROLL:
+                set(Phase.RUNNING);
+                s.scroll(a.node);
+                next = SCROLL_MS;
+                break;
+            case OPEN_WIRELESS:
+                set(Phase.RUNNING);
+                settingsSeen = false;
+                if (!open(wirelessIntents())) {
+                    finish(Phase.FAILED, "打不开无线调试页");
+                    return;
+                }
+                next = 800;
+                break;
+            case DONE:
+                finish(Phase.DONE, a.why);
+                return;
+            case FAIL:
+                finish(Phase.FAILED, a.why);
+                return;
+            default:
+                set(Phase.RUNNING);
+                break;
+        }
+        schedule(next);
+    }
+
+    /** 每个设置窗口各读一次；读到该配的码就去配。返回 true = 这一轮交给配对了。 */
+    private boolean tryRead(MirrorA11yService s) {
+        boolean dialog = false;
+        for (List<String> texts : s.settingsTexts(settingsPkg)) {
+            PairingScreen.Reading r = PairingScreen.read(texts);
+            if (r.code == null) continue;
+            dialog = true;
+            String code = PairingScreen.attempt(r, portFound(), tried);
+            if (code == null) continue;
+            tried.add(code);
+            pair(code, r.port);
+            return true;
+        }
+        if (dialog && phase != Phase.READING) {
+            AdbLog.i(TAG, "配对码弹框开着，读码");
+            readDeadline = SystemClock.elapsedRealtime() + READ_MS;
+            set(Phase.READING);
+        }
+        return false;
+    }
+
+    private void pair(String code, Integer port) {
+        set(Phase.PAIRING);
+        AdbLog.i(TAG, "读到配对码，去配对（码不记）");
+        if (readDeadline == 0) readDeadline = SystemClock.elapsedRealtime() + READ_MS;
+        worker.execute(() -> {
+            Boolean ok = null;
+            try {
+                Future<Boolean> f = AdbPairingCoordinator.get(app).submit(code, port, null, false);
+                if (f != null) ok = f.get(PAIR_WAIT_S, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                AdbLog.w(TAG, "等配对结果出错：" + e.getClass().getSimpleName());
+            }
+            Boolean result = ok;
+            main.post(() -> {
+                if (phase != Phase.PAIRING) return;
+                if (Boolean.TRUE.equals(result) || pairedNow()) {
+                    finish(Phase.DONE, "配好了");
+                } else {
+                    AdbLog.i(TAG, "这个码没配上，等弹框换新码");
+                    set(Phase.READING);
+                    schedule(TICK_MS);
+                }
+            });
+        });
+    }
+
+    private void finish(Phase end, String why) {
+        main.removeCallbacks(tick);
+        boolean wasActive = phase.active();
+        AdbLog.i(TAG, "帮你点结束：" + end + "（" + why + "）");
+        set(end);
+        if (!wasActive && end == Phase.FAILED && service() == null) return;
+        MirrorA11yService s = service();
+        if (end == Phase.DONE || end == Phase.FAILED) {
+            // 回到镜投（服务在时从服务里起，后台也能起）
+            if (s != null) main.postDelayed(() -> backToApp(s), end == Phase.DONE ? 800 : 300);
+        }
+        // 用完拿掉（能拿掉才拿；拿不掉的留着但闲着，等助手就绪时再拿）
+        if (A11ySwitch.canWrite(app) && (tempEnabled || A11ySwitch.listed(app))) {
+            main.postDelayed(() -> worker.execute(() -> {
+                if (phase.active()) return;
+                boolean ok = A11ySwitch.set(app, false);
+                AdbLog.i(TAG, "用完拿掉无障碍：" + (ok ? "成功" : "没成"));
+            }), 2_000);
+        }
+        tempEnabled = false;
+    }
+
+    private void backToApp(MirrorA11yService s) {
+        try {
+            s.startActivity(new Intent().setClassName(s, "com.local.mirror.sender.MainActivity")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+        } catch (RuntimeException e) {
+            AdbLog.w(TAG, "回不到镜投", e);
+        }
+    }
+
+    private boolean open(Intent[] chain) {
+        MirrorA11yService svc = service();
+        Context c = svc != null ? svc : app;
+        for (Intent i : chain) {
+            try {
+                c.startActivity(new Intent(i).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+                return true;
+            } catch (ActivityNotFoundException | SecurityException e) {
+                // 试下一个
+            }
+        }
+        return false;
+    }
+
+    static Intent[] aboutIntents() {
+        return new Intent[]{new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS), new Intent(Settings.ACTION_SETTINGS)};
+    }
+
+    /** 同 VdPages.wirelessDebuggingIntents：无线调试页，不行退到开发者选项（高亮无线调试那一行）。 */
+    static Intent[] wirelessIntents() {
+        return new Intent[]{
+                new Intent().setClassName("com.android.settings", "com.android.settings.Settings$WirelessDebuggingActivity"),
+                new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                        .putExtra(":settings:fragment_args_key", "toggle_adb_wireless"),
+                new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+        };
+    }
+
+    private boolean devOn() {
+        return Settings.Global.getInt(app.getContentResolver(), Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1;
+    }
+
+    private boolean portFound() {
+        return AdbPairingCoordinator.get(app).state() == AdbPairingSession.Phase.FOUND;
+    }
+
+    private boolean pairedNow() {
+        return goal == SettingsNav.Goal.PAIR && AdbPairingCoordinator.get(app).state().paired()
+                && !tried.isEmpty();
+    }
+
+    private void schedule(long ms) {
+        main.removeCallbacks(tick);
+        main.postDelayed(tick, ms);
+    }
+
+    private void set(Phase p) {
+        if (phase == p) return;
+        phase = p;
+        notifyListeners();
+    }
+
+    private void notifyListeners() {
+        for (Listener l : listeners) l.onAssistChanged();
+    }
+}

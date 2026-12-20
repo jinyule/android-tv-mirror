@@ -842,6 +842,21 @@ public final class VdShellService extends IVdService.Stub {
         }
     }
 
+    @Override
+    public int setOwnAccessibility(boolean on) {
+        try {
+            int r = ops().setOwnAccessibility(on);
+            Log.i(TAG, (on ? "打开" : "关掉") + "镜投的无障碍：" + r);
+            return r;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return ShellOps.A11Y_FAILED;
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "写无障碍列表出错", e);
+            return ShellOps.A11Y_FAILED;
+        }
+    }
+
     private static void closeQuietly(ParcelFileDescriptor fd) {
         try {
             if (fd != null) fd.close();
