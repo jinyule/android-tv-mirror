@@ -279,7 +279,7 @@ public final class AdbPairDebugActivity extends Activity
                 endPair();
                 break;
             case "qr_begin": {
-                // --es host 10.0.0.96 [--ei port 27183] [--es tv 示例电视]
+                // --es host 10.0.0.96 [--ei port 27183] [--es tv ExampleTV]
                 String host = i.getStringExtra("host");
                 qrBegin(host != null ? host : lastQrHost, i.getIntExtra("port", Protocol.DEFAULT_PORT),
                         i.getStringExtra("tv") != null ? i.getStringExtra("tv") : "调试电视");

@@ -54,7 +54,7 @@ public class DiscoveryQrWaitingTest {
     private static WaitingView.State state(boolean first, String qr) {
         WaitingView.State st = new WaitingView.State();
         st.page = WaitingView.Page.WAITING;
-        st.tvName = "Skyworth 8H84 E6200";
+        st.tvName = "Example TV Model";
         st.ips = Arrays.asList("10.0.0.98", "192.168.1.12");
         st.clock = "18:42";
         st.date = "12 月 19 日 星期六";
@@ -138,7 +138,7 @@ public class DiscoveryQrWaitingTest {
         assertEquals(big, decodeMatrix(DiscoveryQrView.matrix(big)));
         assertEquals(11, DiscoveryQrView.moduleSize(n));
         // 对照：旧格式（12-20 之前）同一台电视的码是版本 7
-        String legacy = DiscoveryQr.buildLegacy(Arrays.asList("10.0.0.98"), 27183, ID, "Skyworth 8H84 E6200",
+        String legacy = DiscoveryQr.buildLegacy(Arrays.asList("10.0.0.98"), 27183, ID, "Example TV Model",
                 "ABCD2345");
         assertEquals(45, DiscoveryQrView.matrix(legacy).length);
         // 不是紧凑格式的内容（# 后面有小写）照常整串编码
@@ -151,7 +151,7 @@ public class DiscoveryQrWaitingTest {
             WaitingView w = new WaitingView(ctx());
             WaitingView.State st = state(first, CONTENT);
             // 长电视名：显示码时名字不能伸到码底下
-            st.tvName = "示例电视里那台很大很大的创维酷开智能电视 Skyworth 8H84 E6200 Pro Max";
+            st.tvName = "示例电视 Example TV Pro Max";
             w.bind(st);
             render(w.content);
             DiscoveryQrView qv = find(w.content, DiscoveryQrView.class);

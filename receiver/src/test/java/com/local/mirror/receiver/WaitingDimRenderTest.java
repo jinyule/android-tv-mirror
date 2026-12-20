@@ -43,7 +43,7 @@ public class WaitingDimRenderTest {
     private static WaitingView.State state() {
         WaitingView.State st = new WaitingView.State();
         st.page = WaitingView.Page.WAITING;
-        st.tvName = "Skyworth 8H84 E6200";
+        st.tvName = "Example TV Model";
         st.ips = Arrays.asList("10.0.0.98");
         st.clock = "23:42";
         st.date = "12 月 19 日 星期六";
@@ -128,7 +128,7 @@ public class WaitingDimRenderTest {
     public void dimWithoutTrustedClockShowsNameOnly() throws Exception {
         WaitingView w = new WaitingView(ctx());
         w.bind(state());
-        w.bindDim(null, "Skyworth 8H84 E6200");
+        w.bindDim(null, "Example TV Model");
         w.showDim(true, false);
         int[] box = brightBox(render(w.content), 8);
         assertNotNull(box);

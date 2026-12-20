@@ -93,7 +93,7 @@ public class AddressParserTest {
     /** 检视 m9：带前导零的 IPv4 规范化成系统认得的写法，存的「上次手填」也是规范化后的。 */
     @Test
     public void leadingZerosAreCanonicalized() {
-        AddressParser.Result r = ok("192.168.001.096");
+        AddressParser.Result r = ok("010.000.000.096");
         assertEquals("10.0.0.96", r.host);
         assertEquals("10.0.0.96", r.normalized);
         r = ok("010.000.000.001:27183");
@@ -107,7 +107,7 @@ public class AddressParserTest {
     @Test
     public void ipv4Literal() {
         assertTrue(AddressParser.isIpv4Literal("10.0.0.96"));
-        assertFalse(AddressParser.isIpv4Literal("192.168.001.096"));
+        assertFalse(AddressParser.isIpv4Literal("010.000.000.096"));
         assertFalse(AddressParser.isIpv4Literal("tv.local"));
         assertFalse(AddressParser.isIpv4Literal("192.168.1"));
         assertFalse(AddressParser.isIpv4Literal(""));

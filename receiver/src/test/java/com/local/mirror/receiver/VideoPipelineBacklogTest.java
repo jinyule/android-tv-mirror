@@ -13,7 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * MediaCodec 管线 quality 模式的积压（主卧 4.4 12-20 实测）：转屏时旧解码器释放约 0.9 秒，队列积压约 30 帧，
+ * MediaCodec 管线 quality 模式的积压（备用房间 4.4 12-20 实测）：转屏时旧解码器释放约 0.9 秒，队列积压约 30 帧，
  * V500 解 1080p 只比实时快一点，积压要 10 多秒才消化完，期间每帧都严重迟到被丢、画面不动。
  * 现在 quality 积压超过 {@link VideoPipeline#QUALITY_MAX_BACKLOG_US} 也请求关键帧，关键帧一到就丢掉之前的积压。
  * 不启动管线线程，只看读线程侧的队列处理。

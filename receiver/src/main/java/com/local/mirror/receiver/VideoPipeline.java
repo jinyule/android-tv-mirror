@@ -28,7 +28,7 @@ final class VideoPipeline implements VideoSink {
     private static final long LOW_LATENCY_MAX_BACKLOG_US = 300000L;
     /**
      * quality 下队列积压超过这个跨度也跳到最新关键帧：这些帧解出来也早已晚于 {@link LateFramePolicy#HARD_LATE_US}、
-     * 会被整段丢掉，硬解只会拖长停顿。主卧 4.4（V500）转屏时旧解码器释放约 0.9 秒、积压约 30 帧，
+     * 会被整段丢掉，硬解只会拖长停顿。示例 4.4（V500）转屏时旧解码器释放约 0.9 秒、积压约 30 帧，
      * 而 1080p 只比实时快一点点，要 10 多秒才消化完，这期间画面一直不动。
      */
     static final long QUALITY_MAX_BACKLOG_US = 600000L;
@@ -574,7 +574,7 @@ final class VideoPipeline implements VideoSink {
 
         /**
          * 这个解码器第一次真正显示一帧之前调用：这时才让播放页按新宽高摆框。只解出来不算——
-         * 解出来的帧可能因迟到被丢，屏幕上还是旧格式的最后一帧，先改框会把它拉伸 / 压扁好几秒（主卧 4.4 实测）。
+         * 解出来的帧可能因迟到被丢，屏幕上还是旧格式的最后一帧，先改框会把它拉伸 / 压扁好几秒（示例 4.4 实测）。
          */
         private void beforeRender() {
             if (sizeReported) return;

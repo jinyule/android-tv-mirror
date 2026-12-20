@@ -17,7 +17,7 @@ import java.util.Arrays;
 /** §4 状态 → 界面（方案 2 影院暗场 IMPL-SPEC §4–§6）：银幕卡、操作坞、提示卡、切换卡、通知（A29–A32）、结果卡（A25–A27）、A13 判定。 */
 public class SessionUiTest {
     private static final Target X = Target.of("镜投-示例电视", "192.168.1.11", 27183);
-    private static final Target Y = Target.of("卧室", "192.168.1.12", 27183);
+    private static final Target Y = Target.of("备用电视", "192.168.1.12", 27183);
 
     private static SessionStatus st(SessionStatus.Phase p, ConnectFailure f, SessionStatus.Switching sw) {
         return new SessionStatus(p, X, 14_000, p == SessionStatus.Phase.RECONNECTING ? 30_000 : 120_000, f, sw,
@@ -89,14 +89,14 @@ public class SessionUiTest {
                 ConnectFailure.NEED_CONFIRM, SessionStatus.Old.CASTING);
         SessionStatus s = st(SessionStatus.Phase.CONNECTED, null, sw);
         SessionUi.Notif n = SessionUi.notification(s);
-        assertEquals("正在切换到「卧室」", n.title);
+        assertEquals("正在切换到「备用电视」", n.title);
         assertEquals("仍在投「示例电视」", n.text);
         assertTrue("检视 PH-m1：还在投 X 时通知继续显示投屏时长", n.chronometerSinceWallMs > 0);
         assertEquals(Arrays.asList(SessionUi.NotifAction.CANCEL_SWITCH, SessionUi.NotifAction.STOP), n.actions);
         SessionUi.SwitchCard c = SessionUi.switchCard(s);
         assertEquals("等对方电视确认", c.eyebrow);
-        assertEquals("请在「卧室」上按确认键", c.title);
-        assertEquals("「示例电视」上的画面会继续，直到「卧室」接上", c.sub);
+        assertEquals("请在「备用电视」上按确认键", c.title);
+        assertEquals("「示例电视」上的画面会继续，直到「备用电视」接上", c.sub);
         assertEquals("已等 0:05 · 最多 2:00", c.meta);
         assertEquals("取消切换", c.button);
         assertEquals(SessionUi.SwitchAction.CANCEL_SWITCH, c.action);
@@ -104,11 +104,11 @@ public class SessionUiTest {
         assertEquals("停止投屏", SessionUi.sessionDock(s).label);
         assertEquals(SessionUi.DockVariant.STOP, SessionUi.sessionDock(s).variant);
         SessionUi.Ask a = SessionUi.ask(st(SessionStatus.Phase.CONNECTED, null, null), Y);
-        assertEquals("正在投屏到「示例电视」，切换到「卧室」？", a.title);
-        assertEquals("「卧室」接上之前，「示例电视」上的画面会继续；接上后「示例电视」立即断开。", a.body);
+        assertEquals("正在投屏到「示例电视」，切换到「备用电视」？", a.title);
+        assertEquals("「备用电视」接上之前，「示例电视」上的画面会继续；接上后「示例电视」立即断开。", a.body);
         assertEquals("切换", a.ok);
         a = SessionUi.ask(st(SessionStatus.Phase.CONNECTING, null, null), Y);
-        assertEquals("改为投到「卧室」？", a.title);
+        assertEquals("改为投到「备用电视」？", a.title);
         assertEquals("改投", a.ok);
 
         // 只剩候选（X 重连失败）
@@ -116,12 +116,12 @@ public class SessionUiTest {
                 null, SessionStatus.Old.GONE, false);
         SessionStatus g = st(SessionStatus.Phase.RECONNECTING, null, lost);
         assertEquals(Arrays.asList(SessionUi.NotifAction.STOP), SessionUi.notification(g).actions);
-        assertEquals("「示例电视」已断开，正在等「卧室」", SessionUi.notification(g).text);
+        assertEquals("「示例电视」已断开，正在等「备用电视」", SessionUi.notification(g).text);
         assertEquals("只剩候选时不计时", 0, SessionUi.notification(g).chronometerSinceWallMs);
         c = SessionUi.switchCard(g);
         assertEquals("停止投屏", c.button);
         assertEquals(SessionUi.SwitchAction.STOP, c.action);
-        assertEquals("「示例电视」没能重连上，正在等「卧室」", c.sub);
+        assertEquals("「示例电视」没能重连上，正在等「备用电视」", c.sub);
         SessionUi.Screen scr = SessionUi.sessionScreen(g, 0);
         assertEquals("没能重连上", scr.eyebrow);
         assertEquals("已断开", scr.meta);
@@ -130,7 +130,7 @@ public class SessionUiTest {
         SessionStatus.Switching ended = new SessionStatus.Switching(Y, SessionStatus.Phase.CONNECTING, 5_000, 120_000,
                 null, SessionStatus.Old.GONE, true);
         SessionStatus e = st(SessionStatus.Phase.RECONNECTING, null, ended);
-        assertEquals("「示例电视」那边结束了投屏，正在等「卧室」", SessionUi.switchCard(e).sub);
+        assertEquals("「示例电视」那边结束了投屏，正在等「备用电视」", SessionUi.switchCard(e).sub);
         assertEquals("已结束", SessionUi.sessionScreen(e, 0).eyebrow);
         assertEquals("「示例电视」那边结束了投屏，正在等切换的那台", SessionUi.sessionScreen(e, 0).sub);
     }
@@ -138,7 +138,7 @@ public class SessionUiTest {
     /** 检视 m6：只剩候选时的三处边界（结束原因、改投第三台的确认、选回 X 的通知）。 */
     @Test
     public void onlyCandidateLeftEdgeCases() {
-        Target z = Target.of("书房", "192.168.1.13", 27183);
+        Target z = Target.of("另一房间", "192.168.1.13", 27183);
         EndReason xLost = EndReason.timeout(false, X, ConnectFailure.UNREACHABLE, 7);
         // 用户点停止：直接用旧电视的原始原因 → 「断线后 30 秒没能重连」
         assertEquals("断线后 30 秒没能重连", SessionUi.resultCard(xLost, 1080, 0).title);
@@ -147,7 +147,7 @@ public class SessionUiTest {
         assertEquals(EndReason.Kind.SWITCH_FAILED_OLD_LOST, r.kind);
         assertTrue(z.sameAddress(r.other));
         assertEquals(ConnectFailure.UNREACHABLE, r.failure);
-        assertEquals("和「示例电视」的连接断了，「书房」也没有接上", SessionUi.resultCard(r, 1080, 0).title);
+        assertEquals("和「示例电视」的连接断了，「另一房间」也没有接上", SessionUi.resultCard(r, 1080, 0).title);
         // 旧电视那边结束的（BYE）照用旧原因；没有旧原因时用候选的
         EndReason bye = EndReason.bye(Protocol.BYE_USER, X, 3);
         assertTrue(bye == MirrorSession.onlyCandidateFailedReason(bye, X, z, null));
@@ -157,8 +157,8 @@ public class SessionUiTest {
                 null, SessionStatus.Old.GONE, false);
         SessionStatus g = st(SessionStatus.Phase.RECONNECTING, null, lost);
         SessionUi.Ask a = SessionUi.ask(g, z);
-        assertEquals("改为切换到「书房」？", a.title);
-        assertEquals("正在等「卧室」，确认后放弃它，改连「书房」。", a.body);
+        assertEquals("改为切换到「另一房间」？", a.title);
+        assertEquals("正在等「备用电视」，确认后放弃它，改连「另一房间」。", a.body);
 
         SessionStatus.Switching back = new SessionStatus.Switching(X, SessionStatus.Phase.CONNECTING, 1_000, 120_000,
                 null, SessionStatus.Old.GONE, false);
@@ -177,7 +177,7 @@ public class SessionUiTest {
         assertEquals(SessionUi.RowRole.CANDIDATE, SessionUi.rowRole(false, true, g));
         SessionUi.Ask a = SessionUi.ask(g, X);
         assertEquals("改为重新连接「示例电视」？", a.title);
-        assertEquals("正在等「卧室」，确认后放弃它，重新连接「示例电视」。", a.body);
+        assertEquals("正在等「备用电视」，确认后放弃它，重新连接「示例电视」。", a.body);
         // 选回 X 之后：候选就是 X
         SessionStatus.Switching back = new SessionStatus.Switching(X, SessionStatus.Phase.CONNECTING, 1_000, 120_000,
                 null, SessionStatus.Old.GONE, false);
@@ -287,7 +287,7 @@ public class SessionUiTest {
         assertTrue(c.buttons.isEmpty());
         c = SessionUi.resultCard(EndReason.timeout(false, X, ConnectFailure.UNREACHABLE, 0), 1080, 0);
         assertEquals("断线后 30 秒没能重连", c.title);
-        assertEquals("和「示例电视」的连接断了，「卧室」也没有接上",
+        assertEquals("和「示例电视」的连接断了，「备用电视」也没有接上",
                 SessionUi.resultCard(EndReason.switchFailedOldLost(X, Y, null, 0), 1080, 0).title);
         c = SessionUi.resultCard(EndReason.of(EndReason.Kind.AUTH_CANCELLED, X, 0), 1080, 0);
         assertEquals("没有开始投屏", c.title);
@@ -303,10 +303,10 @@ public class SessionUiTest {
     @Test
     public void switchNotices() {
         EndReason denied = EndReason.rejected(new Connection.RejectedException(Protocol.REASON_DENIED), Y, 0);
-        assertEquals("「卧室」拒绝了，仍在投「示例电视」", ConnectFailure.switchRejectedText(Y, denied, X));
-        assertEquals("连不上「卧室」（连不上），仍在投「示例电视」",
+        assertEquals("「备用电视」拒绝了，仍在投「示例电视」", ConnectFailure.switchRejectedText(Y, denied, X));
+        assertEquals("连不上「备用电视」（连不上），仍在投「示例电视」",
                 ConnectFailure.switchGiveUpText(Y, ConnectFailure.UNREACHABLE, X));
-        assertEquals("连不上「卧室」（没人确认），仍在投「示例电视」",
+        assertEquals("连不上「备用电视」（没人确认），仍在投「示例电视」",
                 ConnectFailure.switchGiveUpText(Y, ConnectFailure.NEED_CONFIRM, X));
         assertEquals(4000, SessionUi.snackDurationMs(MirrorSession.Notice.Kind.FAIL));
         assertEquals(3000, SessionUi.snackDurationMs(MirrorSession.Notice.Kind.INFO));

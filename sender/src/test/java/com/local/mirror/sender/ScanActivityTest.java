@@ -54,7 +54,7 @@ public class ScanActivityTest {
     /** 把码画进一帧亮度（stride 比宽多 64，模拟相机的行对齐），放在帧中间，再用扫码页同一条路解出来。 */
     @Test public void decodesTvCodeFromCameraLuma() throws Exception {
         String qr = DiscoveryQr.buildLegacy(Arrays.asList("10.0.0.96", "192.168.6.11"), 27183, ID,
-                "示例电视里那台很大的创维电视机加长名字测试一下", "ABCD2345");
+                "示例电视加长名字测试一下", "ABCD2345");
         Map<EncodeHintType, Object> hints = new EnumMap<>(EncodeHintType.class);
         hints.put(EncodeHintType.ERROR_CORRECTION, ErrorCorrectionLevel.M);
         hints.put(EncodeHintType.MARGIN, 4);

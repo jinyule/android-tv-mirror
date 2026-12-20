@@ -85,13 +85,13 @@ public class PhoneTypeTest {
     /** Copy.f 套进去的名字、Copy.verbatim 登记的名字：一个字符都不插（REVIEW-textbreak M1 / m2）。 */
     @Test
     public void dynamicContentIsLeftAlone() {
-        String name = "我家示例电视里那台很大的电视机";
+        String name = "示例房间里那台很大的电视机";
         String text = Copy.f(Copy.VD_PREV_ONPHONE, name);
         int at = text.indexOf(name);
         for (int p : PhoneType.gluePoints(text, Copy.dynamicRanges(text))) {
             assertFalse(text + " @" + p, p >= at && p <= at + name.length());
         }
-        String alone = Copy.verbatim("示例电视里那台很大的创维电视机呀");
+        String alone = Copy.verbatim("示例电视呀");
         assertTrue(PhoneType.gluePoints(alone, Copy.dynamicRanges(alone)).isEmpty());
         // 换行落在名字里面时也不按分词补粘
         assertTrue(PhoneType.wordSplits(alone, new int[] {3}, s -> new int[] {0, s.length()},

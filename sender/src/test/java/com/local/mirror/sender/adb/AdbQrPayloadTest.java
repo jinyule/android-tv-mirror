@@ -52,19 +52,19 @@ public class AdbQrPayloadTest {
     }
 
     @Test public void matchesOwnNameAndMdnsRenameOnly() {
-        assertTrue(AdbQrPayload.matches("studio-abc", "studio-abc"));
-        assertTrue(AdbQrPayload.matches("studio-abc (2)", "studio-abc"));
-        assertFalse(AdbQrPayload.matches("studio-abcd", "studio-abc"));
-        assertFalse(AdbQrPayload.matches("studio-abc (x)", "studio-abc"));
-        assertFalse(AdbQrPayload.matches("studio-abc ()", "studio-abc"));
-        assertFalse(AdbQrPayload.matches(null, "studio-abc"));
-        assertFalse(AdbQrPayload.matches("studio-abc", ""));
+        assertTrue(AdbQrPayload.matches("studio-k3j9x2m7qa", "studio-k3j9x2m7qa"));
+        assertTrue(AdbQrPayload.matches("studio-k3j9x2m7qa (2)", "studio-k3j9x2m7qa"));
+        assertFalse(AdbQrPayload.matches("studio-k3j9x2m7qad", "studio-k3j9x2m7qa"));
+        assertFalse(AdbQrPayload.matches("studio-k3j9x2m7qa (x)", "studio-k3j9x2m7qa"));
+        assertFalse(AdbQrPayload.matches("studio-k3j9x2m7qa ()", "studio-k3j9x2m7qa"));
+        assertFalse(AdbQrPayload.matches(null, "studio-k3j9x2m7qa"));
+        assertFalse(AdbQrPayload.matches("studio-k3j9x2m7qa", ""));
     }
 
     @Test public void foreignIsNeitherOursNorTheCodeDialog() {
-        assertTrue(AdbQrPayload.isForeign("studio-other", "studio-abc"));
-        assertFalse(AdbQrPayload.isForeign("studio-abc (2)", "studio-abc"));
-        assertFalse("配对码弹框的 adb- 服务不算陌生", AdbQrPayload.isForeign("adb-1234ABCD-xyz", "studio-abc"));
-        assertFalse(AdbQrPayload.isForeign("", "studio-abc"));
+        assertTrue(AdbQrPayload.isForeign("studio-other", "studio-k3j9x2m7qa"));
+        assertFalse(AdbQrPayload.isForeign("studio-k3j9x2m7qa (2)", "studio-k3j9x2m7qa"));
+        assertFalse("配对码弹框的 adb- 服务不算陌生", AdbQrPayload.isForeign("adb-1234ABCD-xyz", "studio-k3j9x2m7qa"));
+        assertFalse(AdbQrPayload.isForeign("", "studio-k3j9x2m7qa"));
     }
 }

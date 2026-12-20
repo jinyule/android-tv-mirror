@@ -11,14 +11,14 @@ public class DeviceHistoryTest {
     @Test
     public void mergeMovesToFrontAndKeepsName() {
         String raw = DeviceHistory.merge("", "示例电视", "192.168.1.11", 27183);
-        raw = DeviceHistory.merge(raw, "卧室", "192.168.1.12", 27183);
+        raw = DeviceHistory.merge(raw, "备用电视", "192.168.1.12", 27183);
         // 手动输入地址时没有名字：沿用历史里的名字
         raw = DeviceHistory.merge(raw, null, "192.168.1.11", 27183);
         List<DeviceHistory.Entry> l = DeviceHistory.parse(raw);
         assertEquals(2, l.size());
         assertEquals("示例电视", l.get(0).name);
         assertEquals("192.168.1.11:27183", l.get(0).address());
-        assertEquals("卧室", l.get(1).name);
+        assertEquals("备用电视", l.get(1).name);
     }
 
     @Test
@@ -72,13 +72,13 @@ public class DeviceHistoryTest {
     @Test
     public void renameAfterTvAnswered() {
         // 手填地址：名字先写成地址，连上后用 HELLO_ACK 的名字回填（不改顺序）
-        String raw = DeviceHistory.merge("", "卧室", "192.168.1.12", 27183);
+        String raw = DeviceHistory.merge("", "备用电视", "192.168.1.12", 27183);
         raw = DeviceHistory.merge(raw, null, "192.168.1.11", 27183);
         assertEquals("192.168.1.11", DeviceHistory.parse(raw).get(0).name);
         raw = DeviceHistory.renamed(raw, "192.168.1.11", 27183, "镜投-示例电视");
         List<DeviceHistory.Entry> l = DeviceHistory.parse(raw);
         assertEquals("示例电视", l.get(0).name);
-        assertEquals("卧室", l.get(1).name);
+        assertEquals("备用电视", l.get(1).name);
         assertEquals(raw, DeviceHistory.renamed(raw, "10.0.0.1", 27183, "不存在"));
         // 之后不带名字再写入，沿用回填的名字
         raw = DeviceHistory.merge(raw, null, "192.168.1.11", 27183);
