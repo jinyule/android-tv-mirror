@@ -105,6 +105,12 @@ interface IVdService {
      */
     int moveAppsToMainBackground() = 28;
 
+    /** 按精确的钥匙指纹删掉一条无线调试配对记录（DAY-unpair-clean），成功返回 true。 */
+    boolean unpairAdbDevice(String fingerprint) = 29;
+
+    /** 读系统自己的已配对设备列表，每行「指纹<TAB>名称」；读不到返回 null。 */
+    String getAdbPairedDevices() = 30;
+
     /** Shizuku 约定的销毁事务（16777115 = FIRST_CALL_TRANSACTION + 16777114）：收尾后退出进程。 */
     void destroy() = 16777114;
 }

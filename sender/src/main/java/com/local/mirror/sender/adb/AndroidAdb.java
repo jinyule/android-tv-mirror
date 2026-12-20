@@ -32,6 +32,8 @@ import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.Key;
 import java.security.KeyStore;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import javax.crypto.KeyGenerator;
@@ -47,6 +49,7 @@ public final class AndroidAdb {
     private static final String KEY_PAIRED = "paired";
     private static final String KEY_PAIRED_SESSION = "paired_session";
     private static final String KEY_PORT = "port";
+    private static final String KEY_PAIRING_FINGERPRINTS = "pairing_fingerprints";
     /** 安卓原版 adbd 把无线调试的连接端口写在这个系统属性里。 */
     private static final String TLS_PORT_PROPERTY = "service.adb.tls.port";
 
@@ -70,6 +73,11 @@ public final class AndroidAdb {
 
     static String pairingName() {
         return "jingtou@" + Build.MODEL;
+    }
+
+    /** 名称用于从系统诊断文本中精确筛选镜投记录。 */
+    public static String pairingNameForCleanup() {
+        return pairingName();
     }
 
     /** 本进程唯一的一份身份来源：配对和连接都从这里拿，拿到的是同一把钥匙。 */
@@ -112,7 +120,10 @@ public final class AndroidAdb {
      * 返回 false，不写标记（检视 A6、A8）。标记连同写它的配对会话号一起写（{@link #setPairedFor}，集成检视 a4）。
      */
     public static boolean commitPairing(Context context, AdbIdentitySource.PairingKey key, int sessionId) {
-        return identities(context).commitPairing(key, () -> pairedMarker.write(context, sessionId));
+        return identities(context).commitPairing(key, () -> {
+            rememberFingerprint(context, AdbPairingCleanup.fingerprint(key.identity.adbPublicKey()));
+            return pairedMarker.write(context, sessionId);
+        });
     }
 
     /**
@@ -123,6 +134,7 @@ public final class AndroidAdb {
     public static boolean commitPairing(Context context, AdbIdentitySource.PairingKey key, int sessionId,
             java.util.function.BooleanSupplier inTime) {
         return identities(context).commitPairing(key, () -> {
+            rememberFingerprint(context, AdbPairingCleanup.fingerprint(key.identity.adbPublicKey()));
             if (!inTime.getAsBoolean()) {
                 AdbLog.i(TAG, "配对成功了，但写已配对标记前已过截止（或被撤掉）：不写");
                 return false;
@@ -212,6 +224,34 @@ public final class AndroidAdb {
 
     public static boolean paired(Context context) {
         return prefs(context).getBoolean(KEY_PAIRED, false);
+    }
+
+    /** 配对成功过的镜投钥匙指纹，跨解除配对保留，用来识别旧记录。 */
+    public static Set<String> pairingFingerprints(Context context) {
+        Set<String> saved = prefs(context).getStringSet(KEY_PAIRING_FINGERPRINTS, null);
+        return saved == null ? new LinkedHashSet<>() : new LinkedHashSet<>(saved);
+    }
+
+    /** 把当前已读出的镜投钥匙登记为历史指纹，供删除前核对归属。 */
+    public static void rememberCurrentFingerprint(Context context) {
+        try {
+            rememberFingerprint(context, currentFingerprint(context));
+        } catch (AdbKeyUnreadableException ignored) {
+            // 没有可读钥匙时不创建删除候选。
+        }
+    }
+
+    private static void rememberFingerprint(Context context, String fingerprint) {
+        if (fingerprint == null) return;
+        Set<String> all = pairingFingerprints(context);
+        if (!all.add(fingerprint)) return;
+        // 保留最近 32 把，避免极端重复配对让偏好无限增长。
+        while (all.size() > 32) all.remove(all.iterator().next());
+        prefs(context).edit().putStringSet(KEY_PAIRING_FINGERPRINTS, all).apply();
+    }
+
+    public static String currentFingerprint(Context context) throws AdbKeyUnreadableException {
+        return AdbPairingCleanup.fingerprint(identity(context).adbPublicKey());
     }
 
     /**
