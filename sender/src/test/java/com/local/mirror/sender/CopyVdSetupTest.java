@@ -106,16 +106,22 @@ public class CopyVdSetupTest {
         assertEquals("第一次要设置，约 3 分钟", CopyVdSetup.VD_STATE_SETUP_IN);
     }
 
-    @Test public void wirelessOffCopyExplainsRoamingAndRecovery() {
+    @Test public void wirelessOffCopyExplainsRouterChangeAndRecovery() {
         String[] copies = new String[] {
                 CopyVdSetup.VD_HR_ROW_WIRELESS, CopyVdSetup.VD_HR_DOCK_WIRELESS,
-                CopyVdSetup.VD_HR_WD_LEAD, CopyVdSetup.VD_HR_WD_STEP_BODY,
-                CopyVdSetup.VD_HS4_WD_OFF, CopyVdHelper.VD_HM_FAIL_CONNECT,
-                Copy.VD_REACT1_BODY
+                CopyVdSetup.VD_HR_WD_LEAD, CopyVdSetup.VD_HS4_WD_OFF,
+                CopyVdHelper.VD_HM_FAIL_CONNECT, Copy.VD_REACT1_BODY
         };
         for (String copy : copies) {
-            assertTrue(copy, copy.contains("换了房间或路由器"));
+            assertTrue(copy, copy.contains("另一台路由器"));
+            assertTrue(copy, copy.contains("无线调试"));
             assertTrue(copy, copy.contains("重新打开"));
+        }
+        assertTrue(CopyVdSetup.VD_HR_WD_LEAD_NA.contains("每台路由器要分别允许一次"));
+        assertTrue(CopyVdSetup.VD_HR_WD_LEAD_NA.contains("始终允许使用此网络"));
+        for (String firstSetup : new String[] {CopyVdSetup.VD_HS_LEAD, CopyVdSetup.VD_HS_LEAD_FROM_SHIZUKU,
+                CopyVdSetup.VD_HS2_BODY, Copy.VD_PAIR1_BODY, CopyVdSetup.VD_HR_WD_STEP_BODY}) {
+            assertFalse(firstSetup, firstSetup.contains("另一台路由器"));
         }
     }
 
