@@ -3,6 +3,7 @@ package com.local.mirror.receiver;
 import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.PixelFormat;
 import android.os.Bundle;
 import android.os.Handler;
 import android.util.Log;
@@ -76,6 +77,10 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         root.setBackgroundColor(Color.BLACK);
 
         surfaceView = new SurfaceView(this);
+        // 海思播放器把视频送到独立的 VO 层。API 19 上若沿用 SurfaceView 默认
+        // RGB_565（format=4），SurfaceFlinger 会把这层标成不透明黑层，盖住 VO。
+        // 系统海思播放器使用 RGBA_8888（format=1），让 SurfaceView 保持透明打洞。
+        surfaceView.getHolder().setFormat(PixelFormat.RGBA_8888);
         surfaceView.getHolder().addCallback(this);
         root.addView(surfaceView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
@@ -443,6 +448,7 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         MirrorHub.clearSurface(old.getHolder().getSurface());
         root.removeView(old);
         surfaceView = new SurfaceView(this);
+        surfaceView.getHolder().setFormat(PixelFormat.RGBA_8888);
         surfaceView.getHolder().addCallback(this);
         root.addView(surfaceView, 0, new FrameLayout.LayoutParams(lp));
     }
