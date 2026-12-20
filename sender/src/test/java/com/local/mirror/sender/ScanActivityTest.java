@@ -85,7 +85,7 @@ public class ScanActivityTest {
         Size[] yuv = {new Size(4000, 3000), new Size(1920, 1440), new Size(1920, 1080), new Size(1280, 720),
                 new Size(640, 480), new Size(1080, 1080)};
         Size a = ScanActivity.choose(yuv, null);
-        assertEquals(new Size(1920, 1440), a);
+        assertEquals(new Size(4000, 3000), a);
         Size[] prev = {new Size(1920, 1080), new Size(1440, 1080), new Size(960, 720)};
         assertEquals(new Size(1440, 1080), ScanActivity.choose(prev, a));
         assertEquals("没有同比例的就退回 4:3 / 16:9 最大", new Size(1920, 1080),

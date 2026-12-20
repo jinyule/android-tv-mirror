@@ -41,6 +41,7 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.Range;
 import android.util.Size;
 import android.view.Gravity;
 import android.view.Surface;
@@ -81,9 +82,9 @@ public class ScanActivity extends Activity {
     /** 同一个不对的码，提示多久以内不再重复提示。 */
     private static final long SAME_MESSAGE_MS = 3_000;
     private static final long MESSAGE_SHOW_MS = 3_000;
-    /** 分析用的 YUV 尺寸上限（长边）：太大解码慢，太小远处扫不到。 */
-    private static final int MAX_ANALYSIS_LONG = 1920;
-    /** 每帧解码结果打到 logcat 的标签（只走 logcat，不进 App 日志文件和界面；真机对账用）。 */
+    /** 分析用的 YUV 尺寸上限。高分辨率流只复制中间正方形到解码线程。 */
+    private static final int MAX_ANALYSIS_LONG = 4096;
+    /** 每帧解码结果的标签，同时进入 logcat 和 debug 包的 App 日志文件。 */
     private static final String FRAME_TAG = "镜投.扫码帧";
 
     /** 单测 / 渲染图用：不开相机，用这个背景假装预览（null = 正常开相机）。 */
@@ -117,13 +118,19 @@ public class ScanActivity extends Activity {
     private CaptureRequest.Builder request;
     private Rect activeArray;
     private Size analysisSize;
+    /** 从高分辨率分析流复制的中间正方形边长。 */
+    private int decodeSide;
     /** 相机支持的对焦区域个数（0 = 不能设）。 */
     private int maxAfRegions;
     /** 本次开相机以来分析过的帧数和开始时间（日志用）。 */
     private int frames;
     private long scanStartMs;
+    private long firstRecognitionMs = -1;
+    private String scanResult = "未识别";
     /** 相机支持连续对焦才设（定焦相机设了会让请求失败）。 */
     private boolean continuousAf;
+    /** API 30+ 的系统变焦范围。可用时让相机选择长焦，避免只做 SCALER_CROP_REGION 数码裁切。 */
+    private Range<Float> zoomRatioRange;
     private Size previewSize;
     private final AtomicBoolean decoding = new AtomicBoolean();
     private QrFrameDecoder decoder;
@@ -137,6 +144,7 @@ public class ScanActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        FileLog.init(this);
         ui = new PhoneUi(this, PhoneColors.of(this));
         // 深链（系统相机扫到电视上的 https 网址，或说明页拉起 jingtou://tv?...）：码对就直接加好回首页，不开相机；不对就照常进扫码页并提示
         String link = linkText(getIntent());
@@ -413,7 +421,9 @@ public class ScanActivity extends Activity {
         if (kind == DiscoveryQr.Kind.DISCOVERY) {
             DiscoveryQr.Info info = DiscoveryQr.parse(text);
             String host = ScanAdded.pickHost(info.hosts, phoneNets(this));
-            Log.i(TAG, "扫到发现码：" + info + "，用 " + host + String.format(Locale.ROOT, "（第 %d 帧，%dms，变焦 %.2f）",
+            scanResult = "发现码";
+            if (firstRecognitionMs < 0) firstRecognitionMs = scanStartMs == 0 ? 0 : SystemClock.elapsedRealtime() - scanStartMs;
+            Log.i(TAG, String.format(Locale.ROOT, "扫码结果=发现码（第 %d 帧，%dms，变焦 %.2f）",
                     frames, scanStartMs == 0 ? 0 : SystemClock.elapsedRealtime() - scanStartMs, zoom.zoom()));
             ScanAdded.add(info, host, SystemClock.elapsedRealtime());
             // 同 tvId 的历史条目地址跟着码走（和搜索应答同一条规则）
@@ -432,6 +442,7 @@ public class ScanActivity extends Activity {
         if (text != null && text.equals(lastWrong) && now - lastWrongAtMs < SAME_MESSAGE_MS) return false;
         lastWrong = text;
         lastWrongAtMs = now;
+        scanResult = "非发现码/" + kind;
         Log.i(TAG, "扫到的不是发现码（" + kind + "）");
         if (state == null) showState(State.CAMERA);
         showMessage(msg);
@@ -508,6 +519,9 @@ public class ScanActivity extends Activity {
         }
         activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
         analysisSize = analysis;
+        decodeSide = Math.min(analysis.getWidth(), analysis.getHeight());
+        zoomRatioRange = android.os.Build.VERSION.SDK_INT >= 30
+                ? chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) : null;
         continuousAf = false;
         int[] afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
         if (afModes != null) {
@@ -519,6 +533,10 @@ public class ScanActivity extends Activity {
         decoder = new QrFrameDecoder();
         frames = 0;
         scanStartMs = SystemClock.elapsedRealtime();
+        firstRecognitionMs = -1;
+        scanResult = "未识别";
+        Log.i(TAG, "扫码段开始：分析流 " + analysis + "，解码区 " + decodeSide + "×" + decodeSide
+                + "，系统变焦 " + (zoomRatioRange == null ? "不可用" : zoomRatioRange));
         logCamera(id, chars, analysis);
 
         final int gen = ++cameraGen;
@@ -584,9 +602,10 @@ public class ScanActivity extends Activity {
             fov = String.format(Locale.ROOT, "%.1f°×%.1f°（焦距 %.2fmm，传感器 %.2f×%.2fmm）", l, s, focal[0],
                     phys.getWidth(), phys.getHeight());
         }
-        Log.i(TAG, "开相机 " + id + "：有效区 " + activeArray + "，分析 " + analysis + "，预览 " + previewSize
-                + "，视角 " + fov + "，最大数码变焦 " + maxDigital + "，对焦区域 " + maxAfRegions
-                + "，连续对焦 " + continuousAf);
+        Log.i(TAG, "开相机 " + id + "：有效区 " + activeArray + "，分析 " + analysis + "，解码区 "
+                + decodeSide + "×" + decodeSide + "，预览 " + previewSize + "，视角 " + fov
+                + "，最大数码变焦 " + maxDigital + "，系统变焦 " + zoomRatioRange + "，对焦区域 "
+                + maxAfRegions + "，连续对焦 " + continuousAf);
     }
 
     /** 和分析尺寸同比例、长边不超过上限的最大尺寸；match 为 null 时取 4:3 或 16:9 里最大的一个。 */
@@ -706,9 +725,19 @@ public class ScanActivity extends Activity {
     }
 
     /** 当前时刻的裁切区域（变焦过渡中按 {@link ScanZoom#cropAt} 插值）写进请求。 */
+    @android.annotation.SuppressLint("NewApi")
     private void applyZoom() {
         if (request == null || activeArray == null) return;
-        request.set(CaptureRequest.SCALER_CROP_REGION, toArray(zoom.cropAt(SystemClock.elapsedRealtime())));
+        float z = zoom.zoom();
+        if (zoomRatioRange != null) {
+            // Android 11 起由逻辑多摄自行选择长焦 / 光学路径。该 key 与 SCALER_CROP_REGION
+            // 同时设置会再次裁切，所以系统变焦可用时保持传感器中心，避免二次放大。
+            float ratio = Math.max(zoomRatioRange.getLower(), Math.min(zoomRatioRange.getUpper(), z));
+            request.set(CaptureRequest.CONTROL_ZOOM_RATIO, ratio);
+            request.set(CaptureRequest.SCALER_CROP_REGION, new Rect(0, 0, activeArray.width(), activeArray.height()));
+        } else {
+            request.set(CaptureRequest.SCALER_CROP_REGION, toArray(zoom.cropAt(SystemClock.elapsedRealtime())));
+        }
     }
 
     /**
@@ -815,12 +844,23 @@ public class ScanActivity extends Activity {
             int h = img.getHeight();
             int stride = y.getRowStride();
             ByteBuffer buf = y.getBuffer();
-            byte[] data = new byte[stride * h];
-            buf.get(data, 0, Math.min(buf.remaining(), data.length));
+            // 高分辨率流只拷中心正方形。取景框和解码器本来就只看这里，避免把边缘无关像素
+            // 复制到解码线程。坐标仍以这个正方形为准，onOutcome 用同样的宽高换算可见区域。
+            int side = Math.min(w, h);
+            int left = (w - side) / 2;
+            int top = (h - side) / 2;
+            byte[] data = new byte[side * side];
+            ByteBuffer copy = buf.duplicate();
+            for (int row = 0; row < side; row++) {
+                int pos = (top + row) * stride + left;
+                if (pos < 0 || pos + side > copy.limit()) throw new IllegalStateException("Y 平面越界");
+                copy.position(pos);
+                copy.get(data, row * side, side);
+            }
             final int gen = cameraGen;
             final QrFrameDecoder d = decoder;
             final Handler dh = decodeHandler;
-            if (d == null || dh == null || !dh.post(() -> decode(d, data, stride, w, h, gen))) decoding.set(false);
+            if (d == null || dh == null || !dh.post(() -> decode(d, data, side, side, side, gen))) decoding.set(false);
         } catch (RuntimeException e) {
             decoding.set(false);
         } finally {
@@ -843,14 +883,25 @@ public class ScanActivity extends Activity {
             if (gen != cameraGen || isFinishing()) return;
             frames++;
             // 每帧一行，只走 logcat（真机对账：分析尺寸、用时、定位点、变焦）
-            android.util.Log.d(FRAME_TAG, String.format(Locale.ROOT, "#%d %dx%d %s 变焦 %.2f%s 对焦 %d/%.2f", frames, w, h,
+            Log.d(FRAME_TAG, String.format(Locale.ROOT, "#%d 解码区 %dx%d %s 变焦 %.2f%s 对焦 %d/%.2f", frames, w, h,
                     r, zoom.zoom(), zoom.auto() ? "自动" : "", afState, focusDiopter));
-            if (r.text != null) onScanned(r.text);
+            if (r.text != null) {
+                if (firstRecognitionMs < 0) firstRecognitionMs = scanStartMs == 0 ? 0 : SystemClock.elapsedRealtime() - scanStartMs;
+                onScanned(r.text);
+            }
             else onOutcome(r, w, h);
         });
     }
 
     private void stopCamera() {
+        if (scanStartMs != 0) {
+            long elapsed = Math.max(0, SystemClock.elapsedRealtime() - scanStartMs);
+            Log.i(TAG, String.format(Locale.ROOT,
+                    "扫码段结束：分析流 %s，帧数 %d，首次识别 %s，结果 %s，总耗时 %dms，当前变焦 %.2f",
+                    analysisSize == null ? "?" : analysisSize.toString(), frames,
+                    firstRecognitionMs < 0 ? "未识别" : firstRecognitionMs + "ms", scanResult, elapsed, zoom.zoom()));
+            scanStartMs = 0;
+        }
         cameraGen++;
         if (session != null) {
             try {
