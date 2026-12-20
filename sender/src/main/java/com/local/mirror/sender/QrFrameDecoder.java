@@ -56,7 +56,7 @@ final class QrFrameDecoder {
 
         @Override
         public String toString() {
-            return (text != null ? "解出(" + pass + ")" : "没解出") + " 定位点=" + finders
+            return pass + (text != null ? " 解出" : " 没解出") + " 定位点=" + finders
                     + String.format(java.util.Locale.ROOT, " 每格=%.1f 中心=(%.0f,%.0f) %dms", modulePx, cx, cy, ms);
         }
     }

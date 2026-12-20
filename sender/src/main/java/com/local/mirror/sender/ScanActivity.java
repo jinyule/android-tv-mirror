@@ -22,6 +22,8 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
@@ -63,7 +65,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <ul>
  *   <li>相机用 Camera2 直接写（TextureView 预览 + ImageReader 取 YUV 亮度），解码用 ZXing core，不依赖 Google Play 服务。</li>
  *   <li>远处扫码（DAY-scan-range）：解码见 {@link QrFrameDecoder}（整块 / 中间放大 2 倍按帧交替），
- *       看到定位点但码太小就自动拉近并把码移到中间（{@link ScanZoom}），对焦和测光区域跟着取景中间。</li>
+ *       看到码但一直解不出就平滑拉近（{@link ScanZoom}），拉近时锁住对焦；对焦区域固定在取景中间。</li>
  *   <li>第一次进来申请相机权限；被拒绝时给说明和「打开设置」；从设置回来已允许就直接开相机。</li>
  *   <li>扫到发现码：记进 {@link ScanAdded}、选中它、回到首页；配对码（WIFI:T:ADB;）和其他码只提示，继续扫。</li>
  *   <li>深链：系统相机扫到 {@code https://jinyule.github.io/android-tv-mirror/tv/#...}，或说明页「用镜投打开」的
@@ -115,9 +117,8 @@ public class ScanActivity extends Activity {
     private CaptureRequest.Builder request;
     private Rect activeArray;
     private Size analysisSize;
-    /** 相机支持的对焦 / 测光区域个数（0 = 不能设）。 */
+    /** 相机支持的对焦区域个数（0 = 不能设）。 */
     private int maxAfRegions;
-    private int maxAeRegions;
     /** 本次开相机以来分析过的帧数和开始时间（日志用）。 */
     private int frames;
     private long scanStartMs;
@@ -513,7 +514,6 @@ public class ScanActivity extends Activity {
             for (int m : afModes) if (m == CameraCharacteristics.CONTROL_AF_MODE_CONTINUOUS_PICTURE) continuousAf = true;
         }
         maxAfRegions = intOr(chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF));
-        maxAeRegions = intOr(chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE));
         Float maxDigital = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
         zoom = zoom.withMax(maxDigital == null ? 1f : maxDigital);
         decoder = new QrFrameDecoder();
@@ -572,7 +572,7 @@ public class ScanActivity extends Activity {
         return v == null ? 0 : v;
     }
 
-    /** 开相机时记一笔：分析尺寸、短边视角（焦距和传感器尺寸算）、最大数码变焦、能不能设对焦/测光区域。 */
+    /** 开相机时记一笔：分析尺寸、短边视角（焦距和传感器尺寸算）、最大数码变焦、能不能设对焦区域。 */
     private void logCamera(String id, CameraCharacteristics chars, Size analysis) {
         float[] focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
         android.util.SizeF phys = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
@@ -586,7 +586,7 @@ public class ScanActivity extends Activity {
         }
         Log.i(TAG, "开相机 " + id + "：有效区 " + activeArray + "，分析 " + analysis + "，预览 " + previewSize
                 + "，视角 " + fov + "，最大数码变焦 " + maxDigital + "，对焦区域 " + maxAfRegions
-                + "，测光区域 " + maxAeRegions + "，连续对焦 " + continuousAf);
+                + "，连续对焦 " + continuousAf);
     }
 
     /** 和分析尺寸同比例、长边不超过上限的最大尺寸；match 为 null 时取 4:3 或 16:9 里最大的一个。 */
@@ -652,6 +652,7 @@ public class ScanActivity extends Activity {
                 request.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
             }
             applyZoom();
+            applyRegions();
             camera.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outs,
                     cameraHandler::post, new CameraCaptureSession.StateCallback() {
                         @Override
@@ -682,29 +683,67 @@ public class ScanActivity extends Activity {
         }
     }
 
+    /** 最近一帧的对焦状态和对焦距离（屈光度，0 = 无穷远），只进帧日志，看拉近后变糊是不是重新对焦。 */
+    private volatile int afState = -1;
+    private volatile float focusDiopter = -1;
+    private final CameraCaptureSession.CaptureCallback focusWatch = new CameraCaptureSession.CaptureCallback() {
+        @Override
+        public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r, TotalCaptureResult res) {
+            Integer st = res.get(CaptureResult.CONTROL_AF_STATE);
+            Float d = res.get(CaptureResult.LENS_FOCUS_DISTANCE);
+            afState = st == null ? -1 : st;
+            focusDiopter = d == null ? -1 : d;
+        }
+    };
+
     private void repeat() {
         if (session == null || request == null) return;
         try {
-            session.setRepeatingRequest(request.build(), null, cameraHandler);
+            session.setRepeatingRequest(request.build(), focusWatch, cameraHandler);
         } catch (CameraAccessException | RuntimeException e) {
             Log.w(TAG, "相机预览失败: " + e);
         }
     }
 
-    /** 裁切区域（变焦 + 中心）和对焦/测光区域（裁切中间三分之一见方）写进请求。 */
+    /** 当前时刻的裁切区域（变焦过渡中按 {@link ScanZoom#cropAt} 插值）写进请求。 */
     private void applyZoom() {
         if (request == null || activeArray == null) return;
-        Rect crop = toArray(zoom.crop());
-        request.set(CaptureRequest.SCALER_CROP_REGION, crop);
-        int side = Math.min(crop.width(), crop.height()) / 3;
-        int cx = crop.centerX(), cy = crop.centerY();
+        request.set(CaptureRequest.SCALER_CROP_REGION, toArray(zoom.cropAt(SystemClock.elapsedRealtime())));
+    }
+
+    /**
+     * 对焦区域：传感器正中间 1/6 见方（取景框中间那块），开相机时设一次，变焦时不跟着改——
+     * 区域一变对焦就可能重新搜一遍、画面糊一下（第一版跟着裁切改，用户反馈拉近后反而更差）。
+     * 不设测光区域：等待页大片暗底，只测中间会把画面提亮、白底冲掉、黑格变细（第一版 3 米反而变差的嫌疑之一）。
+     */
+    private void applyRegions() {
+        if (request == null || activeArray == null) return;
+        int side = Math.min(activeArray.width(), activeArray.height()) / 6;
+        int cx = activeArray.width() / 2, cy = activeArray.height() / 2;
         MeteringRectangle[] mid = {new MeteringRectangle(new Rect(cx - side / 2, cy - side / 2, cx + side / 2,
                 cy + side / 2), MeteringRectangle.METERING_WEIGHT_MAX - 1)};
         if (maxAfRegions > 0) request.set(CaptureRequest.CONTROL_AF_REGIONS, mid);
-        if (maxAeRegions > 0) request.set(CaptureRequest.CONTROL_AE_REGIONS, mid);
     }
 
-    /** 整幅比例 {左, 上, 右, 下} → 裁切/测光区域坐标（以有效区左上角为 0,0，不加 activeArray.left/top）。 */
+    /** 变焦过渡：每 33ms 刷一次裁切，直到过渡结束。 */
+    private final Runnable zoomStep = new Runnable() {
+        @Override
+        public void run() {
+            if (session == null || request == null) return;
+            applyZoom();
+            repeat();
+            if (zoom.animating(SystemClock.elapsedRealtime())) main.postDelayed(this, 33);
+            else applyZoomFinal();
+        }
+    };
+
+    private void applyZoomFinal() {
+        if (request == null) return;
+        applyZoom();
+        repeat();
+    }
+
+    /** 整幅比例 {左, 上, 右, 下} → 裁切区域坐标（以有效区左上角为 0,0，不加 activeArray.left/top）。 */
     private Rect toArray(float[] r) {
         int aw = activeArray.width(), ah = activeArray.height();
         int l = Math.round(r[0] * aw), t = Math.round(r[1] * ah);
@@ -713,15 +752,17 @@ public class ScanActivity extends Activity {
     }
 
     private void toggleZoom() {
+        boolean wasAuto = zoom.auto();
         zoom.toggle(SystemClock.elapsedRealtime());
+        if (wasAuto) afTrigger(CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
         Log.i(TAG, "手动变焦 → " + zoom);
         zoomChanged();
     }
 
     private void zoomChanged() {
         if (zoomBtn != null) zoomBtn.setText(zoom.zoomedIn() ? CopyScan.SC_ZOOM_OUT : CopyScan.SC_ZOOM_IN);
-        applyZoom();
-        repeat();
+        main.removeCallbacks(zoomStep);
+        zoomStep.run();
     }
 
     /** 主线程：一帧没解出来，交给自动拉近看看要不要变焦。 */
@@ -731,7 +772,22 @@ public class ScanActivity extends Activity {
                 analysisSize.getWidth(), analysisSize.getHeight());
         if (zoom.onFrame(o, w, h, vis, SystemClock.elapsedRealtime())) {
             Log.i(TAG, "自动变焦 → " + zoom + "（" + o + "）");
+            // 拉近前锁住对焦（码已经看得到，焦点是对的）：裁切一变，连续对焦可能重新搜一遍、画面糊一下；退回时解锁
+            afTrigger(zoom.auto() ? CaptureRequest.CONTROL_AF_TRIGGER_START : CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
             zoomChanged();
+        }
+    }
+
+    /** 发一次对焦触发（锁住 / 解锁连续对焦）；重复请求里不带触发。 */
+    private void afTrigger(int trigger) {
+        if (!continuousAf || session == null || request == null) return;
+        try {
+            request.set(CaptureRequest.CONTROL_AF_TRIGGER, trigger);
+            session.capture(request.build(), null, cameraHandler);
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.w(TAG, "对焦触发失败: " + e);
+        } finally {
+            request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
         }
     }
 
@@ -787,8 +843,8 @@ public class ScanActivity extends Activity {
             if (gen != cameraGen || isFinishing()) return;
             frames++;
             // 每帧一行，只走 logcat（真机对账：分析尺寸、用时、定位点、变焦）
-            android.util.Log.d(FRAME_TAG, String.format(Locale.ROOT, "#%d %dx%d %s %s 变焦 %.2f", frames, w, h,
-                    r.pass, r, zoom.zoom()));
+            android.util.Log.d(FRAME_TAG, String.format(Locale.ROOT, "#%d %dx%d %s 变焦 %.2f%s 对焦 %d/%.2f", frames, w, h,
+                    r, zoom.zoom(), zoom.auto() ? "自动" : "", afState, focusDiopter));
             if (r.text != null) onScanned(r.text);
             else onOutcome(r, w, h);
         });

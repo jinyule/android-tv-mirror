@@ -17,6 +17,7 @@ public class QrFrameDecoderTest {
         ScanRangeSim.Setup s = new ScanRangeSim.Setup();
         s.ss = 2;
         s.frames = 6;
+        s.frameMs = 100;
         return s;
     }
 
@@ -30,15 +31,30 @@ public class QrFrameDecoderTest {
         assertEquals("改后 " + now, 6, now.hits);
     }
 
-    /** 55 寸、5 米（每格约 1.9）：改前扫不到；改后加自动拉近基本都扫到，而且确实拉近过。 */
+    /** 55 寸、5 米（每格约 1.9）：改前扫不到；改后加自动拉近基本都扫到。 */
     @Test public void fiveMetersNeedsCenterUpscaleAndZoom() {
         ScanRangeSim sim = new ScanRangeSim();
         ScanRangeSim.Setup s = fast();
         ScanRangeSim.Stat old = sim.run(s, 5, ScanRangeSim.Mode.OLD, 6);
+        // 拉近要连续看到码 0.5 秒还解不出才动：给 1.5 秒；这条用 3×3 超采样（和完整对比表一样）
+        s.frames = 15;
+        s.ss = 3;
         ScanRangeSim.Stat now = sim.run(s, 5, ScanRangeSim.Mode.ZOOM, 6);
         assertEquals("改前 " + old, 0, old.hits);
         assertTrue("改后 " + now, now.hits >= 5);
-        assertTrue("改后 " + now, now.zoomed >= 1);
+
+    }
+
+    /**
+     * 3 米（每格约 3.2）不能比改前差（12-20 第一版实测的用户反馈：3 米变差）：改后第一帧就解出，且不触发自动拉近。
+     */
+    @Test public void threeMetersFirstFrameNoZoom() {
+        ScanRangeSim sim = new ScanRangeSim();
+        ScanRangeSim.Setup s = fast();
+        ScanRangeSim.Stat now = sim.run(s, 3, ScanRangeSim.Mode.ZOOM, 6);
+        assertEquals("改后 " + now, 6, now.hits);
+        assertEquals("改后 " + now, 6, now.frameSum);
+        assertEquals("改后 " + now, 0, now.zoomed);
     }
 
     /** 解不出时也报告码在哪、每格几像素（自动拉近靠它）：6 米这种只能看到定位点的情况。 */

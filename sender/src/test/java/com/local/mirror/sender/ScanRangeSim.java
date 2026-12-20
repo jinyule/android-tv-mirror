@@ -31,7 +31,9 @@ class ScanRangeSim {
         double fovShortDeg = 59;
         /** 合并后传感器像素 / 1 倍分析像素。 */
         double nativePerPx = 2.13;
-        int frames = 8;
+        /** 每次扫码分析几帧、帧间隔（真机约 30 帧每秒，这里按 15 帧每秒算，偏保守）。 */
+        int frames = 15;
+        long frameMs = 66;
         long seed = 1;
         /** 每个分析像素超采样 ss×ss（积分成传感器像素）；单测用 2 省时间。 */
         int ss = 3;
@@ -179,7 +181,7 @@ class ScanRangeSim {
             long now = 0;
             st.tries++;
             boolean zoomedThisTry = false;
-            for (int f = 0; f < s.frames; f++, now += 100) {
+            for (int f = 0; f < s.frames; f++, now += s.frameMs) {
                 byte[] y = frame(s, h, ppt, zoom.zoom(), offX, offY, r);
                 QrFrameDecoder.Outcome o = dec.decode(y, W, W, H);
                 st.msSum += o.ms;
@@ -199,7 +201,7 @@ class ScanRangeSim {
                         offY = (codeNy - zoom.centerY()) * H * zoom.zoom();
                         vis = zoom.crop();
                         zoomedThisTry = true;
-                        now += 300; // 变焦后的下一帧（中间那几帧还是旧裁切，跳过）
+                        now += ScanZoom.ANIM_MS + ScanZoom.SETTLE_MS; // 过渡中的帧（裁切还在变）跳过，直接看过渡完的帧
                     }
                 }
             }
