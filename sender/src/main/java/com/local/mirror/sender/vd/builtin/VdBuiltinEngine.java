@@ -412,27 +412,42 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         publish();
     }
 
-    /** 助手就绪后只移除历史指纹或精确名称匹配的镜投记录，失败静默放过。 */
+    /** 助手就绪后只移除镜投历史里、且系统列表中名称一致的旧记录，失败静默放过。 */
     private void cleanupOldPairingRecords(IVdService s) {
         try {
             String current = AndroidAdb.currentFingerprint(app);
-            java.util.Set<String> candidates = AndroidAdb.pairingFingerprints(app);
-            try {
-                candidates.addAll(AdbPairingCleanup.fingerprintsForExactName(
-                        s.dumpAdbPairings(), AndroidAdb.pairingNameForCleanup()));
-            } catch (RuntimeException ignored) {
-                // 设备不提供可解析的 dumpsys 时仍按历史指纹清理。
-            }
-            for (String fp : candidates) {
-                if (fp.equalsIgnoreCase(current)) continue;
-                try {
-                    s.unpairAdbDevice(fp);
-                } catch (RuntimeException ignored) {
-                    // 清理失败不能影响助手就绪和投屏流程。
-                }
-            }
+            unpairOwned(s, current, false);
         } catch (Exception ignored) {
             // 没有钥匙或系统接口不可用时安静跳过。
+        }
+    }
+
+    /**
+     * 删除前后都经系统 getPairedDevices 核对。读不到列表（接口不可用）就一条也不删。
+     * onlyCurrent=true 时只删 key 这一条，否则删历史里除 key 之外的条目。
+     */
+    private void unpairOwned(IVdService s, String key, boolean onlyCurrent) throws android.os.RemoteException {
+        java.util.Map<String, String> before = AdbPairingCleanup.pairedDevices(s.getAdbPairedDevices());
+        if (before == null) return;
+        java.util.Set<String> history = AndroidAdb.pairingFingerprints(app);
+        String name = AndroidAdb.pairingNameForCleanup();
+        java.util.List<String> targets;
+        if (onlyCurrent) {
+            targets = new java.util.ArrayList<>();
+            if (AdbPairingCleanup.removable(before, history, key, name)) targets.add(key);
+        } else {
+            targets = AdbPairingCleanup.toRemove(before, history, key, name);
+        }
+        for (String fp : targets) {
+            try {
+                boolean ok = s.unpairAdbDevice(fp);
+                java.util.Map<String, String> after = AdbPairingCleanup.pairedDevices(s.getAdbPairedDevices());
+                if (ok && !AdbPairingCleanup.confirmedGone(after, fp)) {
+                    AdbLog.w(TAG, "系统接口返回成功但无法确认记录已移除");
+                }
+            } catch (RuntimeException | android.os.RemoteException ignored) {
+                // 清理失败不能影响助手就绪、解除配对和投屏流程。
+            }
         }
     }
 
@@ -947,8 +962,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private void removeCurrentPairingRecord(IVdService s) {
         if (s == null) return;
         try {
+            AndroidAdb.rememberCurrentFingerprint(app);
             String fp = AndroidAdb.currentFingerprint(app);
-            if (fp != null) s.unpairAdbDevice(fp);
+            if (fp != null) unpairOwned(s, fp, true);
         } catch (Exception ignored) {
             // 记录删不掉时继续正常解除配对。
         }

@@ -69,6 +69,7 @@ public final class VdShellService extends IVdService.Stub {
     private final boolean resident;
     private final String appPackage;
     private ShellOps ops;
+    private AdbManagerBridge adbManager;
 
     /** Shizuku UserService 用（反射构造，签名不能改）。 */
     public VdShellService(Context context) {
@@ -737,22 +738,40 @@ public final class VdShellService extends IVdService.Stub {
     @Override
     public boolean unpairAdbDevice(String fingerprint) {
         try {
-            boolean ok = ops().unpairAdbDevice(fingerprint);
+            if (fingerprint == null || !fingerprint.matches("[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){15}")) return false;
+            AdbManagerBridge m = adbManager();
+            java.util.Map<String, String> before = m.pairedDevices();
+            // 读不到系统列表，或列表里没有这条指纹，就不调用删除。
+            if (before == null || !before.containsKey(fingerprint.toUpperCase(java.util.Locale.US))) return false;
+            boolean ok = m.unpair(fingerprint.toUpperCase(java.util.Locale.US));
             Log.i(TAG, "移除一条配对记录：" + (ok ? "成功" : "失败"));
             return ok;
-        } catch (IOException | InterruptedException | RuntimeException e) {
+        } catch (RuntimeException e) {
             Log.w(TAG, "移除配对记录失败", e);
             return false;
         }
     }
 
     @Override
-    public String dumpAdbPairings() {
+    public String getAdbPairedDevices() {
         try {
-            return ops().dumpAdbPairings();
-        } catch (IOException | InterruptedException | RuntimeException e) {
+            java.util.Map<String, String> devices = adbManager().pairedDevices();
+            if (devices == null) return null;
+            StringBuilder out = new StringBuilder();
+            for (java.util.Map.Entry<String, String> e : devices.entrySet()) {
+                out.append(e.getKey()).append('\t').append(e.getValue()).append('\n');
+            }
+            return out.toString();
+        } catch (RuntimeException e) {
             Log.w(TAG, "读取配对记录失败", e);
             throw new IllegalStateException("读取配对记录失败", e);
+        }
+    }
+
+    private AdbManagerBridge adbManager() {
+        synchronized (lock) {
+            if (adbManager == null) adbManager = AdbManagerBridge.open();
+            return adbManager;
         }
     }
 

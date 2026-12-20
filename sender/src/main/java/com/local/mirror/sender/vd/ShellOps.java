@@ -78,14 +78,6 @@ public final class ShellOps {
         return Arrays.asList("settings", "get", "global", WIFI_KEY);
     }
 
-    static List<String> unpairAdbArgv(String fingerprint) {
-        return Arrays.asList("service", "call", "adb", "7", "s16", fingerprint);
-    }
-
-    static List<String> dumpAdbArgv() {
-        return Arrays.asList("dumpsys", "adb");
-    }
-
     static boolean validPackage(String pkg) {
         return pkg != null && pkg.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+");
     }
@@ -173,21 +165,6 @@ public final class ShellOps {
         if (r == null || r.exit != 0) return false;
         Result back = runner.run(getWifiArgv());
         return back != null && back.exit == 0 && back.out.trim().equals(on ? "1" : "0");
-    }
-
-    /** Android 11+ IAdbManager.unpairDevice，事务号 7。只传一个指纹，绝不调用清空授权。 */
-    public boolean unpairAdbDevice(String fingerprint) throws IOException, InterruptedException {
-        if (fingerprint == null || !fingerprint.matches("[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){15}")) {
-            throw new IllegalArgumentException("指纹格式不对");
-        }
-        return succeeded(runner.run(unpairAdbArgv(fingerprint)));
-    }
-
-    /** 读取系统 ADB 状态，供调用方按精确设备名筛选钥匙。 */
-    public String dumpAdbPairings() throws IOException, InterruptedException {
-        Result r = runner.run(dumpAdbArgv());
-        if (!succeeded(r)) throw new IOException("dumpsys adb 失败");
-        return r.out;
     }
 
     /**

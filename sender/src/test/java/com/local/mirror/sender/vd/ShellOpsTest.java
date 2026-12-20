@@ -49,10 +49,6 @@ public class ShellOpsTest {
                 ShellOps.putTimeoutArgv("0"));
         assertEquals(Arrays.asList("settings", "delete", "global", "adb_allowed_connection_time"),
                 ShellOps.putTimeoutArgv(null));
-        assertEquals(Arrays.asList("service", "call", "adb", "7", "s16",
-                        "01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF"),
-                ShellOps.unpairAdbArgv("01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF"));
-        assertEquals(Arrays.asList("dumpsys", "adb"), ShellOps.dumpAdbArgv());
     }
 
     @Test
@@ -175,21 +171,6 @@ public class ShellOpsTest {
         assertFalse(ops.setSecureSettingsGrant(true));
         // 移出白名单的「not in」容错不能吞掉超时
         assertFalse(ops.setIdleWhitelist(false));
-    }
-
-    @Test
-    public void unpairUsesOneFingerprintAndFailureIsQuiet() throws Exception {
-        String fp = "01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF";
-        Fake f = new Fake().reply(0, "Result: Parcel(00000000 '...')").reply(1, "Permission Denial");
-        ShellOps ops = new ShellOps(f, PKG);
-        assertTrue(ops.unpairAdbDevice(fp));
-        assertFalse(ops.unpairAdbDevice(fp));
-        assertEquals(Arrays.asList("service", "call", "adb", "7", "s16", fp), f.calls.get(0));
-        try {
-            ops.unpairAdbDevice("all");
-            fail();
-        } catch (IllegalArgumentException expected) {
-        }
     }
 
     @Test

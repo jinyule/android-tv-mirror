@@ -232,6 +232,15 @@ public final class AndroidAdb {
         return saved == null ? new LinkedHashSet<>() : new LinkedHashSet<>(saved);
     }
 
+    /** 把当前已读出的镜投钥匙登记为历史指纹，供删除前核对归属。 */
+    public static void rememberCurrentFingerprint(Context context) {
+        try {
+            rememberFingerprint(context, currentFingerprint(context));
+        } catch (AdbKeyUnreadableException ignored) {
+            // 没有可读钥匙时不创建删除候选。
+        }
+    }
+
     private static void rememberFingerprint(Context context, String fingerprint) {
         if (fingerprint == null) return;
         Set<String> all = pairingFingerprints(context);
