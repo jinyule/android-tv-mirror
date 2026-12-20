@@ -52,22 +52,19 @@ final class ShellActivities {
     /**
      * 在 displayId 上启动 pkg 的启动 Activity，返回组件名。
      *
-     * @param reuseExisting 已有任务移过来就不再 startActivity（重绑后恢复：保留 App 原来的页面和播放位置）
+     * @param reuseExisting 已有任务移过来就不再 startActivity（停止投屏后再投、重绑后恢复：保留 App 原来的页面和播放位置）
      */
     String startApp(String pkg, int displayId, boolean reuseExisting) throws VdError.VdException {
         Intent intent = pm.getLaunchIntentForPackage(pkg);
         if (intent == null || intent.getComponent() == null) throw new VdError.VdException(VdError.APP_NOT_FOUND, pkg);
         ComponentName comp = intent.getComponent();
         // 应用已有任务在别的屏（多半是手机主屏）上：先整个移过来，否则启动可能只是把主屏上的任务拉到前台
-        boolean moved = false;
-        for (TaskRef t : tasks()) {
-            if (pkg.equals(t.pkg) && t.displayId != displayId) {
-                Log.i(TAG, pkg + " 已有任务 " + t.taskId + " 在屏 " + t.displayId + "，先移到虚拟屏");
-                moveTask(t.taskId, displayId);
-                moved = true;
-            }
+        List<Integer> existing = tasksToBring(tasks(), pkg, displayId);
+        for (int taskId : existing) {
+            Log.i(TAG, pkg + " 已有任务 " + taskId + "，先移到虚拟屏 " + displayId);
+            moveTask(taskId, displayId);
         }
-        if (moved && reuseExisting) {
+        if (!needLaunch(!existing.isEmpty(), reuseExisting)) {
             Log.i(TAG, pkg + " 的已有任务已移回虚拟屏，不重新启动");
             return comp.flattenToShortString();
         }
@@ -122,6 +119,74 @@ final class ShellActivities {
             // OriginOS 把任务移到主屏后可能保留桌面焦点，需要再将原前台任务拉到最上面。
             moveTaskToFront(frontTask);
         }
+        return n;
+    }
+
+    /** 该包在别的屏上的任务（要移到 displayId）。纯逻辑，单测用。 */
+    static List<Integer> tasksToBring(List<TaskRef> tasks, String pkg, int displayId) {
+        List<Integer> out = new ArrayList<>();
+        for (TaskRef t : tasks) {
+            if (pkg.equals(t.pkg) && t.displayId != displayId) out.add(t.taskId);
+        }
+        return out;
+    }
+
+    /** 移过已有任务、又要求复用时不再启动；没有已有任务（被系统清掉了）才启动。 */
+    static boolean needLaunch(boolean moved, boolean reuseExisting) {
+        return !(moved && reuseExisting);
+    }
+
+    /** 停止投屏时要退到手机后台的任务，以及之后要拉回前台的手机原前台任务（-1 = 不用拉）。 */
+    static final class Park {
+        final List<Integer> move;
+        final int front;
+
+        Park(List<Integer> move, int front) {
+            this.move = move;
+            this.front = front;
+        }
+    }
+
+    /**
+     * 纯逻辑：displayId 上的任务全部移回主屏；主屏原来最上面的任务（getRunningTasks 按从上到下排）记下来，
+     * 移完再拉回前台，App 就留在它下面（后台）。读不到屏号（-1）的任务不动。
+     */
+    static Park parkPlan(List<TaskRef> tasks, int displayId) {
+        List<Integer> move = new ArrayList<>();
+        int front = -1;
+        for (TaskRef t : tasks) {
+            if (t.displayId == displayId) move.add(t.taskId);
+            else if (t.displayId == 0 && front < 0) front = t.taskId;
+        }
+        return new Park(move, move.isEmpty() ? -1 : front);
+    }
+
+    /**
+     * 停止投屏（用户 12-20 反馈）：虚拟屏上的任务移回手机主屏、留在后台，手机原来的前台拉回最上面。
+     * 返回移动成功的个数。一个都没移成功时抛最后的错误（调用方照旧释放虚拟屏，任务随之销毁）。
+     */
+    @SuppressLint("MissingPermission") // shell 有 REORDER_TASKS
+    int moveAllToMainBackground(int displayId) throws VdError.VdException {
+        Park park = parkPlan(tasks(), displayId);
+        int n = 0;
+        VdError.VdException last = null;
+        for (int taskId : park.move) {
+            try {
+                moveTask(taskId, 0);
+                n++;
+            } catch (VdError.VdException e) {
+                last = e;
+            }
+        }
+        if (n == 0 && last != null) throw last;
+        if (n > 0 && park.front >= 0) {
+            try {
+                moveTaskToFront(park.front);
+            } catch (VdError.VdException e) {
+                Log.w(TAG, "恢复主屏前台任务失败", e);
+            }
+        }
+        Log.i(TAG, "停止投屏：" + n + " 个任务退到手机后台，前台恢复为任务 " + park.front);
         return n;
     }
 

@@ -29,7 +29,7 @@ import java.util.List;
 public final class VdShellService extends IVdService.Stub {
     private static final String TAG = "镜投.虚拟屏服务";
     /** 接口版本：IVdService 有不兼容改动时加一。 */
-    public static final int VERSION = 7;
+    public static final int VERSION = 8;
 
     private final Object lock = new Object();
     private final int appUid;
@@ -448,6 +448,20 @@ public final class VdShellService extends IVdService.Stub {
     }
 
     @Override
+    public int moveAppsToMainBackground() {
+        synchronized (lock) {
+            try {
+                int id = display().requireVd().getDisplay().getDisplayId();
+                return activities.moveAllToMainBackground(id);
+            } catch (VdError.VdException e) {
+                throw toRemote(e);
+            } catch (RuntimeException e) {
+                throw toRemote(VdError.MOVE_FAILED, e);
+            }
+        }
+    }
+
+    @Override
     public void startAudioCapture(int uid, ParcelFileDescriptor sink, int generation) {
         synchronized (lock) {
             if (audio != null) {
@@ -646,13 +660,21 @@ public final class VdShellService extends IVdService.Stub {
         }
     }
 
-    /** 按 StopPlan 收尾：先暂停并释放虚拟屏，再撤销回环。持 lock 调用。 */
+    /**
+     * 按 StopPlan 收尾：先暂停、把任务退到手机后台（用户 12-20 反馈：不销毁，下次再投接着原来的页面），再释放虚拟屏，
+     * 最后撤销回环。持 lock 调用。
+     */
     private void cleanupLocked() {
         int id = display != null ? display.displayId() : -1;
         if (id >= 0 && activePackage != null
                 && locateApp(activePackage, id, false) != VdAppState.Location.PHONE) {
             pauseMedia(id);
             SystemClock.sleep(StopPlan.SETTLE_MS);
+            try {
+                activities.moveAllToMainBackground(id);
+            } catch (VdError.VdException | RuntimeException e) {
+                Log.w(TAG, "收尾时把任务退到手机后台失败，随虚拟屏一起结束", e);
+            }
         }
         if (display != null) display.release();
         if (audio != null) {

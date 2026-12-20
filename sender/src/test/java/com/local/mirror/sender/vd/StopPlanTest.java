@@ -1,6 +1,7 @@
 package com.local.mirror.sender.vd;
 
 import static com.local.mirror.sender.vd.StopPlan.Step.MOVE_TO_PHONE;
+import static com.local.mirror.sender.vd.StopPlan.Step.PARK_ON_PHONE;
 import static com.local.mirror.sender.vd.StopPlan.Step.PAUSE_MEDIA;
 import static com.local.mirror.sender.vd.StopPlan.Step.RELEASE_DISPLAY;
 import static com.local.mirror.sender.vd.StopPlan.Step.SETTLE;
@@ -17,7 +18,7 @@ public class StopPlanTest {
     @Test
     public void endCastPausesBeforeReleasingAndUnregistersAudioLast() {
         List<StopPlan.Step> p = StopPlan.plan(false, true, true, true, false);
-        assertEquals(Arrays.asList(PAUSE_MEDIA, SETTLE, RELEASE_DISPLAY, SETTLE, STOP_AUDIO), p);
+        assertEquals(Arrays.asList(PAUSE_MEDIA, SETTLE, PARK_ON_PHONE, RELEASE_DISPLAY, SETTLE, STOP_AUDIO), p);
         // 调研实测的坑：撤销策略时还在播的音轨会落回扬声器 → 撤销必须在暂停和销毁之后
         assertTrue(p.indexOf(STOP_AUDIO) > p.indexOf(RELEASE_DISPLAY));
         assertTrue(p.indexOf(PAUSE_MEDIA) < p.indexOf(RELEASE_DISPLAY));
@@ -36,7 +37,8 @@ public class StopPlanTest {
 
     @Test
     public void noAudio() {
-        assertEquals(Arrays.asList(PAUSE_MEDIA, SETTLE, RELEASE_DISPLAY), StopPlan.plan(false, true, false, true, false));
+        assertEquals(Arrays.asList(PAUSE_MEDIA, SETTLE, PARK_ON_PHONE, RELEASE_DISPLAY),
+                StopPlan.plan(false, true, false, true, false));
     }
 
     @Test
@@ -51,5 +53,23 @@ public class StopPlanTest {
         assertEquals(Arrays.asList(RELEASE_DISPLAY), StopPlan.plan(false, true, false, true, true));
         assertEquals(Arrays.asList(RELEASE_DISPLAY, STOP_AUDIO), StopPlan.plan(false, true, true, true, true));
         assertEquals(Arrays.asList(RELEASE_DISPLAY), StopPlan.plan(true, true, false, true, true));
+    }
+
+    /**
+     * 用户 12-20 反馈：停止投屏后再投，App 从首页重新开始。停止时要先暂停、再把任务退到手机后台（保留任务），
+     * 最后才释放虚拟屏（DESTROY_CONTENT_ON_REMOVAL 只会销毁还留在虚拟屏上的任务）。
+     */
+    @Test
+    public void stopKeepsTaskByParkingItOnPhoneBeforeRelease() {
+        List<StopPlan.Step> p = StopPlan.plan(false, true, true, true, false);
+        assertTrue(p.contains(PARK_ON_PHONE));
+        assertTrue("先暂停再移：" + p, p.indexOf(PAUSE_MEDIA) < p.indexOf(PARK_ON_PHONE));
+        assertTrue("移走之后才释放虚拟屏：" + p, p.indexOf(PARK_ON_PHONE) < p.indexOf(RELEASE_DISPLAY));
+        // 退到后台不是移回前台：不抢手机前台
+        assertTrue(!p.contains(MOVE_TO_PHONE));
+        // 没启动过 App、App 已在手机上、移回手机前台：都不退后台
+        assertTrue(!StopPlan.plan(false, true, true, false, false).contains(PARK_ON_PHONE));
+        assertTrue(!StopPlan.plan(false, true, true, true, true).contains(PARK_ON_PHONE));
+        assertTrue(!StopPlan.plan(true, true, true, true, false).contains(PARK_ON_PHONE));
     }
 }
