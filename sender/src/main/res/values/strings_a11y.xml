@@ -3,4 +3,6 @@
     <!-- 系统无障碍列表里镜投那一项的说明（DAY-a11y-pairing §3.5；不出现 adb、shell、端口、Binder） -->
     <string name="a11y_service_label">镜投帮你点</string>
     <string name="a11y_service_description">镜投只在你点了「帮我点」之后，用它在系统「设置」里替你打开开发者选项和「无线调试」、点开配对窗口、读出配对码。不看别的 App，不保存读到的内容；配好后镜投会替你关掉它。系统问你的框，镜投不会替你点。</string>
+    <!-- 开始帮你点时的轻提示（用户这时在系统设置里，看不到镜投的卡） -->
+    <string name="a11y_toast_running">镜投正在帮你点，请稍等，别锁屏</string>
 </resources>

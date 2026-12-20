@@ -302,6 +302,11 @@ public final class A11yAssist {
         readDeadline = 0;
         set(Phase.RUNNING);
         AdbLog.i(TAG, "开始帮你点（" + goal + "）");
+        try {
+            android.widget.Toast.makeText(app, R.string.a11y_toast_running, android.widget.Toast.LENGTH_LONG).show();
+        } catch (RuntimeException ignored) {
+            // 轻提示出不来不影响
+        }
         if (goal == SettingsNav.Goal.PAIR) AdbPairingCoordinator.get(app).begin();
         boolean dev = devOn();
         if (!open(dev ? wirelessIntents() : aboutIntents())) {

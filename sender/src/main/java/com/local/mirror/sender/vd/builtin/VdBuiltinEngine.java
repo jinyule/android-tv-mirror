@@ -838,6 +838,10 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                     part |= !comp.resumeNoExpiry(helper(s));
                     // 复检 M4：两项按实际结果清待办（都收回才清，否则留着下次配对就绪后补撤）
                     part |= comp.setAuto(helper(s), false) != Result.OK;
+                    // DAY-a11y：镜投的无障碍还在系统列表里（首次设置用户亲手开、没等到拿掉）也一并拿掉
+                    if (com.local.mirror.sender.a11y.A11ySwitch.listed(app)) {
+                        part |= s.setOwnAccessibility(false) != ShellOps.A11Y_OK;
+                    }
                 } catch (Exception e) {
                     AdbLog.w(TAG, "解除配对：经助手收回失败", e);
                     part = true;
