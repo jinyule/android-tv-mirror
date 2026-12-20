@@ -22,6 +22,7 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
@@ -48,29 +49,21 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import com.google.zxing.BarcodeFormat;
-import com.google.zxing.BinaryBitmap;
-import com.google.zxing.DecodeHintType;
-import com.google.zxing.MultiFormatReader;
-import com.google.zxing.PlanarYUVLuminanceSource;
-import com.google.zxing.ReaderException;
-import com.google.zxing.Result;
-import com.google.zxing.common.HybridBinarizer;
 import com.local.mirror.proto.DiscoveryQr;
 
 import java.net.Inet4Address;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.EnumMap;
 import java.util.List;
-import java.util.Map;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 扫码添加电视（WP-SCAN D-Phone）：全屏相机预览 + 取景框，扫电视等待页上的发现二维码（{@link DiscoveryQr}）。
  * <ul>
  *   <li>相机用 Camera2 直接写（TextureView 预览 + ImageReader 取 YUV 亮度），解码用 ZXing core，不依赖 Google Play 服务。</li>
+ *   <li>远处扫码（DAY-scan-range）：解码见 {@link QrFrameDecoder}（整块 / 中间放大 2 倍按帧交替），
+ *       看到定位点但码太小就自动拉近并把码移到中间（{@link ScanZoom}），对焦和测光区域跟着取景中间。</li>
  *   <li>第一次进来申请相机权限；被拒绝时给说明和「打开设置」；从设置回来已允许就直接开相机。</li>
  *   <li>扫到发现码：记进 {@link ScanAdded}、选中它、回到首页；配对码（WIFI:T:ADB;）和其他码只提示，继续扫。</li>
  *   <li>深链：系统相机扫到 {@code https://jinyule.github.io/android-tv-mirror/tv/#...}，或说明页「用镜投打开」的
@@ -88,8 +81,8 @@ public class ScanActivity extends Activity {
     private static final long MESSAGE_SHOW_MS = 3_000;
     /** 分析用的 YUV 尺寸上限（长边）：太大解码慢，太小远处扫不到。 */
     private static final int MAX_ANALYSIS_LONG = 1920;
-    /** 「拉近」的数码变焦倍数（远处扫码时一个模块要占够像素）。 */
-    static final float ZOOM = 2f;
+    /** 每帧解码结果打到 logcat 的标签（只走 logcat，不进 App 日志文件和界面；真机对账用）。 */
+    private static final String FRAME_TAG = "镜投.扫码帧";
 
     /** 单测 / 渲染图用：不开相机，用这个背景假装预览（null = 正常开相机）。 */
     static android.graphics.drawable.Drawable fakePreview;
@@ -105,7 +98,8 @@ public class ScanActivity extends Activity {
     private TextView message;
     private TextView zoomBtn;
     private State state;
-    private boolean zoomed;
+    /** 变焦（手动按钮 + 自动拉近），主线程用；相机重开时保留手动档。 */
+    private ScanZoom zoom = new ScanZoom(1f);
     private String lastWrong;
     private long lastWrongAtMs;
     private boolean done;
@@ -120,11 +114,18 @@ public class ScanActivity extends Activity {
     private ImageReader reader;
     private CaptureRequest.Builder request;
     private Rect activeArray;
+    private Size analysisSize;
+    /** 相机支持的对焦 / 测光区域个数（0 = 不能设）。 */
+    private int maxAfRegions;
+    private int maxAeRegions;
+    /** 本次开相机以来分析过的帧数和开始时间（日志用）。 */
+    private int frames;
+    private long scanStartMs;
     /** 相机支持连续对焦才设（定焦相机设了会让请求失败）。 */
     private boolean continuousAf;
     private Size previewSize;
     private final AtomicBoolean decoding = new AtomicBoolean();
-    private MultiFormatReader decoder;
+    private QrFrameDecoder decoder;
     /** 相机会话的代次：onPause 关掉后，旧回调不再动界面。 */
     private int cameraGen;
 
@@ -285,7 +286,7 @@ public class ScanActivity extends Activity {
         // 底部：拉近 + 改用搜索
         LinearLayout bottom = ui.hbox();
         bottom.setGravity(Gravity.CENTER);
-        zoomBtn = pill(zoomed ? CopyScan.SC_ZOOM_OUT : CopyScan.SC_ZOOM_IN, v -> toggleZoom());
+        zoomBtn = pill(zoom.zoomedIn() ? CopyScan.SC_ZOOM_OUT : CopyScan.SC_ZOOM_IN, v -> toggleZoom());
         bottom.addView(zoomBtn);
         TextView back = pill(CopyScan.SC_USE_SEARCH, v -> finish());
         LinearLayout.LayoutParams bp = PhoneUi.wrap();
@@ -411,7 +412,8 @@ public class ScanActivity extends Activity {
         if (kind == DiscoveryQr.Kind.DISCOVERY) {
             DiscoveryQr.Info info = DiscoveryQr.parse(text);
             String host = ScanAdded.pickHost(info.hosts, phoneNets(this));
-            Log.i(TAG, "扫到发现码：" + info + "，用 " + host);
+            Log.i(TAG, "扫到发现码：" + info + "，用 " + host + String.format(Locale.ROOT, "（第 %d 帧，%dms，变焦 %.2f）",
+                    frames, scanStartMs == 0 ? 0 : SystemClock.elapsedRealtime() - scanStartMs, zoom.zoom()));
             ScanAdded.add(info, host, SystemClock.elapsedRealtime());
             // 同 tvId 的历史条目地址跟着码走（和搜索应答同一条规则）
             if (info.tvId != null) {
@@ -504,12 +506,20 @@ public class ScanActivity extends Activity {
             return;
         }
         activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        analysisSize = analysis;
         continuousAf = false;
         int[] afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
         if (afModes != null) {
             for (int m : afModes) if (m == CameraCharacteristics.CONTROL_AF_MODE_CONTINUOUS_PICTURE) continuousAf = true;
         }
-        decoder = newDecoder();
+        maxAfRegions = intOr(chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF));
+        maxAeRegions = intOr(chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE));
+        Float maxDigital = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
+        zoom = zoom.withMax(maxDigital == null ? 1f : maxDigital);
+        decoder = new QrFrameDecoder();
+        frames = 0;
+        scanStartMs = SystemClock.elapsedRealtime();
+        logCamera(id, chars, analysis);
 
         final int gen = ++cameraGen;
         cameraThread = new HandlerThread("镜投-扫码相机");
@@ -556,6 +566,27 @@ public class ScanActivity extends Activity {
             stopCamera();
             showState(State.CAMERA_FAILED);
         }
+    }
+
+    private static int intOr(Integer v) {
+        return v == null ? 0 : v;
+    }
+
+    /** 开相机时记一笔：分析尺寸、短边视角（焦距和传感器尺寸算）、最大数码变焦、能不能设对焦/测光区域。 */
+    private void logCamera(String id, CameraCharacteristics chars, Size analysis) {
+        float[] focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+        android.util.SizeF phys = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+        Float maxDigital = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
+        String fov = "?";
+        if (focal != null && focal.length > 0 && phys != null && focal[0] > 0) {
+            double s = Math.toDegrees(2 * Math.atan(Math.min(phys.getWidth(), phys.getHeight()) / 2 / focal[0]));
+            double l = Math.toDegrees(2 * Math.atan(Math.max(phys.getWidth(), phys.getHeight()) / 2 / focal[0]));
+            fov = String.format(Locale.ROOT, "%.1f°×%.1f°（焦距 %.2fmm，传感器 %.2f×%.2fmm）", l, s, focal[0],
+                    phys.getWidth(), phys.getHeight());
+        }
+        Log.i(TAG, "开相机 " + id + "：有效区 " + activeArray + "，分析 " + analysis + "，预览 " + previewSize
+                + "，视角 " + fov + "，最大数码变焦 " + maxDigital + "，对焦区域 " + maxAfRegions
+                + "，测光区域 " + maxAeRegions + "，连续对焦 " + continuousAf);
     }
 
     /** 和分析尺寸同比例、长边不超过上限的最大尺寸；match 为 null 时取 4:3 或 16:9 里最大的一个。 */
@@ -660,21 +691,48 @@ public class ScanActivity extends Activity {
         }
     }
 
+    /** 裁切区域（变焦 + 中心）和对焦/测光区域（裁切中间三分之一见方）写进请求。 */
     private void applyZoom() {
         if (request == null || activeArray == null) return;
-        float z = zoomed ? ZOOM : 1f;
-        int w = Math.round(activeArray.width() / z);
-        int h = Math.round(activeArray.height() / z);
-        int l = activeArray.left + (activeArray.width() - w) / 2;
-        int t = activeArray.top + (activeArray.height() - h) / 2;
-        request.set(CaptureRequest.SCALER_CROP_REGION, new Rect(l, t, l + w, t + h));
+        Rect crop = toArray(zoom.crop());
+        request.set(CaptureRequest.SCALER_CROP_REGION, crop);
+        int side = Math.min(crop.width(), crop.height()) / 3;
+        int cx = crop.centerX(), cy = crop.centerY();
+        MeteringRectangle[] mid = {new MeteringRectangle(new Rect(cx - side / 2, cy - side / 2, cx + side / 2,
+                cy + side / 2), MeteringRectangle.METERING_WEIGHT_MAX - 1)};
+        if (maxAfRegions > 0) request.set(CaptureRequest.CONTROL_AF_REGIONS, mid);
+        if (maxAeRegions > 0) request.set(CaptureRequest.CONTROL_AE_REGIONS, mid);
+    }
+
+    /** 整幅比例 {左, 上, 右, 下} → 裁切/测光区域坐标（以有效区左上角为 0,0，不加 activeArray.left/top）。 */
+    private Rect toArray(float[] r) {
+        int aw = activeArray.width(), ah = activeArray.height();
+        int l = Math.round(r[0] * aw), t = Math.round(r[1] * ah);
+        int ri = Math.round(r[2] * aw), b = Math.round(r[3] * ah);
+        return new Rect(l, t, Math.max(l + 1, ri), Math.max(t + 1, b));
     }
 
     private void toggleZoom() {
-        zoomed = !zoomed;
-        if (zoomBtn != null) zoomBtn.setText(zoomed ? CopyScan.SC_ZOOM_OUT : CopyScan.SC_ZOOM_IN);
+        zoom.toggle(SystemClock.elapsedRealtime());
+        Log.i(TAG, "手动变焦 → " + zoom);
+        zoomChanged();
+    }
+
+    private void zoomChanged() {
+        if (zoomBtn != null) zoomBtn.setText(zoom.zoomedIn() ? CopyScan.SC_ZOOM_OUT : CopyScan.SC_ZOOM_IN);
         applyZoom();
         repeat();
+    }
+
+    /** 主线程：一帧没解出来，交给自动拉近看看要不要变焦。 */
+    private void onOutcome(QrFrameDecoder.Outcome o, int w, int h) {
+        if (activeArray == null || analysisSize == null || state != State.CAMERA) return;
+        float[] vis = ScanZoom.visible(zoom.crop(), activeArray.width(), activeArray.height(),
+                analysisSize.getWidth(), analysisSize.getHeight());
+        if (zoom.onFrame(o, w, h, vis, SystemClock.elapsedRealtime())) {
+            Log.i(TAG, "自动变焦 → " + zoom + "（" + o + "）");
+            zoomChanged();
+        }
     }
 
     /** 预览铺满（居中裁切，不变形）。相机帧经系统旋转后是竖的：宽高互换。 */
@@ -704,7 +762,7 @@ public class ScanActivity extends Activity {
             byte[] data = new byte[stride * h];
             buf.get(data, 0, Math.min(buf.remaining(), data.length));
             final int gen = cameraGen;
-            final MultiFormatReader d = decoder;
+            final QrFrameDecoder d = decoder;
             final Handler dh = decodeHandler;
             if (d == null || dh == null || !dh.post(() -> decode(d, data, stride, w, h, gen))) decoding.set(false);
         } catch (RuntimeException e) {
@@ -714,42 +772,26 @@ public class ScanActivity extends Activity {
         }
     }
 
-    /** 解码线程：只看中间的正方形（取景框那块），省一半时间。 */
-    private void decode(MultiFormatReader decoder, byte[] data, int stride, int w, int h, int gen) {
-        String text;
+    /** 解码线程：只看中间的正方形（取景框那块），见 {@link QrFrameDecoder}。 */
+    private void decode(QrFrameDecoder decoder, byte[] data, int stride, int w, int h, int gen) {
+        QrFrameDecoder.Outcome o;
         try {
-            text = decodeLuma(decoder, data, stride, w, h);
+            o = decoder.decode(data, stride, w, h);
+        } catch (RuntimeException e) {
+            o = new QrFrameDecoder.Outcome();
         } finally {
             decoding.set(false);
         }
-        if (text == null) return;
-        final String t = text;
+        final QrFrameDecoder.Outcome r = o;
         main.post(() -> {
-            if (gen == cameraGen && !isFinishing()) onScanned(t);
+            if (gen != cameraGen || isFinishing()) return;
+            frames++;
+            // 每帧一行，只走 logcat（真机对账：分析尺寸、用时、定位点、变焦）
+            android.util.Log.d(FRAME_TAG, String.format(Locale.ROOT, "#%d %dx%d %s %s 变焦 %.2f", frames, w, h,
+                    r.pass, r, zoom.zoom()));
+            if (r.text != null) onScanned(r.text);
+            else onOutcome(r, w, h);
         });
-    }
-
-    /** 一帧亮度（每行 stride 字节）中间正方形里的二维码文字；没有码时 null。 */
-    static String decodeLuma(MultiFormatReader decoder, byte[] data, int stride, int w, int h) {
-        try {
-            int side = Math.min(w, h);
-            PlanarYUVLuminanceSource src = new PlanarYUVLuminanceSource(data, stride, h, (w - side) / 2,
-                    (h - side) / 2, side, side, false);
-            Result res = decoder.decodeWithState(new BinaryBitmap(new HybridBinarizer(src)));
-            return res.getText();
-        } catch (ReaderException | RuntimeException ignored) {
-            return null; // 这一帧没有码
-        } finally {
-            decoder.reset();
-        }
-    }
-
-    static MultiFormatReader newDecoder() {
-        Map<DecodeHintType, Object> hints = new EnumMap<>(DecodeHintType.class);
-        hints.put(DecodeHintType.POSSIBLE_FORMATS, Collections.singletonList(BarcodeFormat.QR_CODE));
-        MultiFormatReader r = new MultiFormatReader();
-        r.setHints(hints);
-        return r;
     }
 
     private void stopCamera() {

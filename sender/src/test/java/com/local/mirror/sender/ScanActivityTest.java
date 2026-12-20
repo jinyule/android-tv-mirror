@@ -68,11 +68,17 @@ public class ScanActivityTest {
                 luma[(oy + y) * stride + ox + x] = (byte) (m.get(x, y) ? 20 : 220);
             }
         }
-        String text = ScanActivity.decodeLuma(ScanActivity.newDecoder(), luma, stride, w, h);
-        assertEquals(qr, text);
-        assertEquals(DiscoveryQr.Kind.DISCOVERY, DiscoveryQr.kindOf(text));
+        // 整块、中间放大两种看法按帧交替，两种都要解得出
+        QrFrameDecoder d = new QrFrameDecoder();
+        for (String pass : new String[] {"whole", "center2"}) {
+            QrFrameDecoder.Outcome o = d.decode(luma, stride, w, h);
+            assertEquals(pass, o.pass);
+            assertEquals(pass, qr, o.text);
+            assertEquals(DiscoveryQr.Kind.DISCOVERY, DiscoveryQr.kindOf(o.text));
+        }
         byte[] blank = new byte[stride * h];
-        assertNull(ScanActivity.decodeLuma(ScanActivity.newDecoder(), blank, stride, w, h));
+        assertNull(d.decode(blank, stride, w, h).text);
+        assertNull(d.decode(blank, stride, w, h).text);
     }
 
     @Test public void chooseSizeKeepsAspectAndCap() {
