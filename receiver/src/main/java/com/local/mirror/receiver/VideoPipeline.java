@@ -27,6 +27,12 @@ final class VideoPipeline implements VideoSink {
     /** low_latency 下队列积压超过这个跨度就跳到队列里最新的关键帧。 */
     private static final long LOW_LATENCY_MAX_BACKLOG_US = 300000L;
     /**
+     * quality 下队列积压超过这个跨度也跳到最新关键帧：这些帧解出来也早已晚于 {@link LateFramePolicy#HARD_LATE_US}、
+     * 会被整段丢掉，硬解只会拖长停顿。主卧 4.4（V500）转屏时旧解码器释放约 0.9 秒、积压约 30 帧，
+     * 而 1080p 只比实时快一点点，要 10 多秒才消化完，这期间画面一直不动。
+     */
+    static final long QUALITY_MAX_BACKLOG_US = 600000L;
+    /**
      * 解码器卡死判断按"喂入帧数"而不是时间：海思解码器固定要攒约 4 帧才出帧，
      * 输入帧率低时（如手机画面静止时 10fps）单帧解码耗时可达 400ms，但并没有卡住。
      * 连续喂入 STUCK_FRAMES 帧都没有任何输出，才认为卡死；或喂入 STALL_FRAMES 帧且超过 STALL_US 没有输出。
@@ -101,7 +107,7 @@ final class VideoPipeline implements VideoSink {
     private long lastInputUs;
     /**
      * 已经通知播放页的视频宽高（播放页按它摆 SurfaceView）。第一份格式立即通知；之后的格式变化（横竖屏切换）
-     * 等新格式的解码器出第一帧时才通知——旧格式的帧还在队列和解码器里，先改框会把旧画面拉伸 / 压扁显示
+     * 等新格式的解码器第一次显示帧时才通知——旧格式的帧还在队列和解码器里，先改框会把旧画面拉伸 / 压扁显示
      * 零点几秒（解码慢时更久）。读线程和输出线程都会访问，用 sizeLock 保护。
      */
     private final Object sizeLock = new Object();
@@ -222,16 +228,18 @@ final class VideoPipeline implements VideoSink {
 
     @Override
     public void enqueue(Message m) {
-        if (!m.hasFlag(Protocol.FLAG_CODEC_CONFIG) && !host.isQualityMode()
-                && queue.videoSpanUs() > LOW_LATENCY_MAX_BACKLOG_US) {
-            // low_latency 积压：新来的是关键帧就丢掉之前所有帧；否则跳到队列里最新的关键帧；
-            // 队列里没有关键帧时立即请求一个（不用干等 2 秒一次的周期 IDR）
+        boolean quality = host.isQualityMode();
+        if (!m.hasFlag(Protocol.FLAG_CODEC_CONFIG)
+                && queue.videoSpanUs() > (quality ? QUALITY_MAX_BACKLOG_US : LOW_LATENCY_MAX_BACKLOG_US)) {
+            // 积压：新来的是关键帧就丢掉之前所有帧；否则跳到队列里最新的关键帧；
+            // 队列里没有关键帧时立即请求一个（手机周期 IDR 要 10 秒）
+            String what = quality ? "画质模式积压" : "低延迟模式积压";
             int n = m.hasFlag(Protocol.FLAG_KEY_FRAME) ? queue.dropAllFrames() : queue.dropBeforeLastKeyFrame();
             if (n > 0) {
                 stats.dropped.addAndGet(n);
-                Log.w(TAG, "低延迟模式积压，跳到最新关键帧，丢 " + n + " 帧");
+                Log.w(TAG, what + "，跳到最新关键帧，丢 " + n + " 帧");
             } else {
-                host.requestKeyframe("低延迟模式积压");
+                host.requestKeyframe(what);
             }
         }
         offer(m);
@@ -495,7 +503,7 @@ final class VideoPipeline implements VideoSink {
 
     private final class OutputLoop implements Runnable {
         private final MediaCodec codec;
-        /** 这个解码器对应的格式：出第一帧时把宽高通知播放页。 */
+        /** 这个解码器对应的格式：第一次显示帧时把宽高通知播放页。 */
         private final Format format;
         private boolean sizeReported;
         private final Thread thread;
@@ -545,6 +553,7 @@ final class VideoPipeline implements VideoSink {
                     if (idx < 0) continue;
                     onDecoded();
                     if (noRender) {
+                        beforeRender();
                         codec.releaseOutputBuffer(idx, false);
                         stats.onRendered(info.presentationTimeUs, clock.hasOffset()
                                 ? Protocol.nowUs() - clock.senderToLocal(info.presentationTimeUs) : -1);
@@ -563,12 +572,17 @@ final class VideoPipeline implements VideoSink {
             }
         }
 
+        /**
+         * 这个解码器第一次真正显示一帧之前调用：这时才让播放页按新宽高摆框。只解出来不算——
+         * 解出来的帧可能因迟到被丢，屏幕上还是旧格式的最后一帧，先改框会把它拉伸 / 压扁好几秒（主卧 4.4 实测）。
+         */
+        private void beforeRender() {
+            if (sizeReported) return;
+            sizeReported = true;
+            reportVideoSize(format.width, format.height);
+        }
+
         private void onDecoded() {
-            if (!sizeReported) {
-                // 新格式的第一帧解出来了：这时才让播放页按新宽高摆框（旧格式的帧已随旧解码器一起释放）
-                sizeReported = true;
-                reportVideoSize(format.width, format.height);
-            }
             stats.decoded.incrementAndGet();
             fedSinceOutput.set(0);
             lastOutputUs = Protocol.nowUs();
@@ -612,6 +626,7 @@ final class VideoPipeline implements VideoSink {
             boolean onlyLatest = n > 2;
             for (int i = 0; i < n; i++) {
                 boolean render = !onlyLatest || i == n - 1;
+                if (render) beforeRender();
                 codec.releaseOutputBuffer(burstIdx[i], render);
                 if (render) {
                     long now = Protocol.nowUs();
@@ -637,6 +652,7 @@ final class VideoPipeline implements VideoSink {
                 long early = target - now;
                 if (early > 1500000L) {
                     // 时钟异常（如 offset 跳变），不要长期占住缓冲
+                    beforeRender();
                     codec.releaseOutputBuffer(idx, true);
                     stats.onRendered(pts, now - clock.senderToLocal(pts));
                     return;
@@ -660,6 +676,7 @@ final class VideoPipeline implements VideoSink {
                             ? "视频连续迟到（这一帧晚 " + (-early) / 1000 + "ms），迟到帧照常显示，不再丢"
                             : "视频恢复准时");
                 }
+                beforeRender();
                 if (timedApi) codec.releaseOutputBuffer(idx, target * 1000L);
                 else codec.releaseOutputBuffer(idx, true);
                 stats.onRendered(pts, target - clock.senderToLocal(pts));
@@ -669,6 +686,7 @@ final class VideoPipeline implements VideoSink {
                 codec.releaseOutputBuffer(idx, false);
             } else {
                 // 等待期间切到了 low_latency：立即显示
+                beforeRender();
                 codec.releaseOutputBuffer(idx, true);
                 long now = Protocol.nowUs();
                 stats.onRendered(pts, now - clock.senderToLocal(pts));
