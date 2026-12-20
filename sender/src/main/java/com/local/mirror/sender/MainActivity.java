@@ -236,6 +236,7 @@ public class MainActivity extends Activity {
         // 到这里再 applyOverrideConfiguration 必然抛 IllegalStateException（补检视 n2），所以不一致就 recreate()
         if (debugThemeOverride != appliedThemeOverride) recreatingForTheme = true;
         super.onCreate(savedInstanceState);
+        com.local.mirror.sender.a11y.A11yAssist.get(this).recoverPendingCleanup();
         if (recreatingForTheme) {
             if (savedInstanceState == null) pendingReplay = getIntent();
             transitionalState = savedInstanceState;

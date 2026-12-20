@@ -53,6 +53,8 @@ public final class VdShellService extends IVdService.Stub {
     private final VdSessions sessions = new VdSessions();
     private String lastApp;
     private String activePackage;
+    /** 最近一次停止时的逐任务移回结果，供状态页明确显示部分失败。 */
+    private volatile String lastMoveStatus;
     private long launchedAt;
     private Object sessionManager;
     private java.lang.reflect.Method getSessions;
@@ -453,10 +455,14 @@ public final class VdShellService extends IVdService.Stub {
         synchronized (lock) {
             try {
                 int id = display().requireVd().getDisplay().getDisplayId();
-                return activities.moveAllToMainBackground(id);
+                int moved = activities.moveAllToMainBackground(id);
+                lastMoveStatus = "全部成功（" + moved + " 个）";
+                return moved;
             } catch (VdError.VdException e) {
+                lastMoveStatus = e.getMessage();
                 throw toRemote(e);
             } catch (RuntimeException e) {
+                lastMoveStatus = e.toString();
                 throw toRemote(VdError.MOVE_FAILED, e);
             }
         }
@@ -645,6 +651,7 @@ public final class VdShellService extends IVdService.Stub {
             } catch (RuntimeException e) {
                 sb.append("；列任务失败 ").append(e);
             }
+            if (lastMoveStatus != null) sb.append("；任务收尾状态 ").append(lastMoveStatus);
             return sb.toString();
         }
     }
@@ -672,8 +679,10 @@ public final class VdShellService extends IVdService.Stub {
             pauseMedia(id);
             SystemClock.sleep(StopPlan.SETTLE_MS);
             try {
-                activities.moveAllToMainBackground(id);
+                int moved = activities.moveAllToMainBackground(id);
+                lastMoveStatus = "全部成功（" + moved + " 个）";
             } catch (VdError.VdException | RuntimeException e) {
+                lastMoveStatus = e.getMessage() == null ? e.toString() : e.getMessage();
                 Log.w(TAG, "收尾时把任务退到手机后台失败，随虚拟屏一起结束", e);
             }
         }

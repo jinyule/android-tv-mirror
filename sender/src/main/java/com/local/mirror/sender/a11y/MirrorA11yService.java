@@ -159,15 +159,27 @@ public final class MirrorA11yService extends AccessibilityService {
     List<List<String>> settingsTexts(String pkg) {
         List<List<String>> out = new ArrayList<>();
         try {
+            AccessibilityWindowInfo top = null;
             for (AccessibilityWindowInfo w : getWindows()) {
                 AccessibilityNodeInfo root = w.getRoot();
-                if (root == null || root.getPackageName() == null || !pkg.contentEquals(root.getPackageName())) continue;
-                out.add(new SettingsNav.Page(null, copy(root, pkg), pkg).texts());
+                if (root == null || root.getPackageName() == null
+                        || !isForegroundSettingsWindow(w.isActive(), w.isFocused(), pkg, root.getPackageName().toString())) {
+                    continue;
+                }
+                if (top == null || w.getLayer() > top.getLayer()) top = w;
+            }
+            if (top != null) {
+                AccessibilityNodeInfo root = top.getRoot();
+                if (root != null) out.add(new SettingsNav.Page(null, copy(root, pkg), pkg).texts());
             }
         } catch (RuntimeException e) {
             return Collections.emptyList();
         }
         return out;
+    }
+
+    static boolean isForegroundSettingsWindow(boolean active, boolean focused, String settingsPkg, String rootPkg) {
+        return (active || focused) && settingsPkg != null && settingsPkg.equals(rootPkg);
     }
 
     /** 把系统设置的节点树抄成 {@link UiNode}（宽度不限、总数最多 {@link #MAX_NODES}）。 */

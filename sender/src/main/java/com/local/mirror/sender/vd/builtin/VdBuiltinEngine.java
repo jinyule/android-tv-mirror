@@ -49,6 +49,8 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     static final long UNPAIR_PREPARE_MS = 15_000;
     /** 自动打开无线调试：写完看多久（§12.10.2 notAllowed：3 秒内被拨回）。 */
     static final long AUTO_ON_WATCH_MS = 3_000;
+    static final int UNPAIR_CONFIRM_ATTEMPTS = 5;
+    static final long UNPAIR_CONFIRM_INTERVAL_MS = 200;
     private static final String WIRELESS_KEY = "adb_wifi_enabled";
 
     @SuppressLint("StaticFieldLeak") // 只存 Application Context
@@ -442,9 +444,17 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         for (String fp : targets) {
             try {
                 boolean ok = s.unpairAdbDevice(fp);
-                java.util.Map<String, String> after = AdbPairingCleanup.pairedDevices(s.getAdbPairedDevices());
-                if (ok && !AdbPairingCleanup.confirmedGone(after, fp)) {
-                    AdbLog.w(TAG, "系统接口返回成功但无法确认记录已移除");
+                if (ok) {
+                    boolean gone = false;
+                    for (int attempt = 0; attempt < UNPAIR_CONFIRM_ATTEMPTS; attempt++) {
+                        java.util.Map<String, String> after = AdbPairingCleanup.pairedDevices(s.getAdbPairedDevices());
+                        gone = AdbPairingCleanup.confirmedGone(after, fp);
+                        if (gone || attempt == UNPAIR_CONFIRM_ATTEMPTS - 1) break;
+                        android.os.SystemClock.sleep(UNPAIR_CONFIRM_INTERVAL_MS);
+                    }
+                    if (!gone) {
+                        AdbLog.d(TAG, "系统接口已返回成功，短时间内仍未读到记录移除确认");
+                    }
                 }
             } catch (RuntimeException | android.os.RemoteException ignored) {
                 // 清理失败不能影响助手就绪、解除配对和投屏流程。

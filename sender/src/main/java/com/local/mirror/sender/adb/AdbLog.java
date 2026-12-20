@@ -29,6 +29,11 @@ public final class AdbLog {
         android.util.Log.i(tag, msg);
     }
 
+    public static void d(String tag, String msg) {
+        add('D', tag, msg, null);
+        android.util.Log.d(tag, msg);
+    }
+
     public static void w(String tag, String msg) {
         add('W', tag, msg, null);
         android.util.Log.w(tag, msg);

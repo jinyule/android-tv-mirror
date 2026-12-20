@@ -34,6 +34,8 @@ import java.util.concurrent.TimeUnit;
  */
 public final class A11yAssist {
     private static final String TAG = "镜投.帮你点";
+    private static final String CLEANUP_PREFS = "a11y_assist";
+    private static final String PENDING_CLEANUP = "temporary_enable_pending_cleanup";
 
     public enum Phase {
         IDLE,
@@ -171,6 +173,7 @@ public final class A11yAssist {
 
     private A11yAssist(Context app) {
         this.app = app;
+        recoverPendingCleanup();
     }
 
     private MirrorA11yService service() {
@@ -190,6 +193,14 @@ public final class A11yAssist {
     public boolean active() { return phase.active(); }
 
     public boolean connected() { return service() != null; }
+
+    /** 进程启动、助手绑定或服务重新连上时补做上次临时打开留下的幂等清理。 */
+    public void recoverPendingCleanup() {
+        main.post(() -> {
+            if (phase.active()) return;
+            scheduleRemove(0);
+        });
+    }
 
     /** 此刻能给哪种入口（实时查）。 */
     public Mode mode() {
@@ -227,17 +238,24 @@ public final class A11yAssist {
             finish(Phase.FAILED, "无障碍没开");
             return;
         }
+        // 先记下这次是镜投尝试打开的，进程在 set(true) 返回前被杀也不能丢掉待清理。
+        boolean wasListed = A11ySwitch.listed(app);
+        if (ownsTemporaryEnable(wasListed)) markCleanupPending();
         set(Phase.ENABLING);
         enableDeadline = SystemClock.elapsedRealtime() + ENABLE_WAIT_MS;
         worker.execute(() -> {
             boolean ok = A11ySwitch.set(app, true);
             main.post(() -> {
-                if (phase != Phase.ENABLING) return;
                 if (!ok) {
-                    finish(Phase.FAILED, "临时打开无障碍没成");
+                    if (phase == Phase.ENABLING) finish(Phase.FAILED, "临时打开无障碍没成");
                     return;
                 }
-                tempEnabled = true;
+                tempEnabled = isCleanupPending();
+                // set(true) 可能在用户点停止后才完成，仍要检查并补 set(false)。
+                if (shouldCleanupAfterEnable(phase == Phase.ENABLING, isCleanupPending(), true)) {
+                    scheduleRemove(0);
+                    return;
+                }
                 if (service() != null) begin();
                 else schedule(TICK_MS);
             });
@@ -263,11 +281,7 @@ public final class A11yAssist {
         A11yAssist a = get(context);
         a.main.post(() -> {
             if (a.phase.active() || a.armedGoal != null) return;
-            if (!A11ySwitch.listed(a.app)) return;
-            a.worker.execute(() -> {
-                boolean ok = A11ySwitch.set(a.app, false);
-                AdbLog.i(TAG, "助手就绪：拿掉无障碍（平时关着）" + (ok ? "" : "没成，留着但闲着"));
-            });
+            a.scheduleRemove(0);
         });
     }
 
@@ -282,9 +296,8 @@ public final class A11yAssist {
             armQuiet = 0;
             main.removeCallbacks(armWait);
             main.postDelayed(armWait, TICK_MS);
-        } else if (!phase.active() && A11ySwitch.canWrite(app) && armedGoal == null) {
-            // 不是镜投要用的时候被打开（比如上次没来得及拿掉）：能拿掉就拿掉，平时关着
-            worker.execute(() -> A11ySwitch.set(app, false));
+        } else if (!phase.active() && armedGoal == null) {
+            recoverPendingCleanup();
         }
         notifyListeners();
     }
@@ -295,6 +308,7 @@ public final class A11yAssist {
         main.removeCallbacks(armWait);
         AdbLog.i(TAG, "无障碍服务断开");
         if (phase.active() && phase != Phase.PAIRING) finish(Phase.FAILED, "无障碍断了");
+        recoverPendingCleanup();
         notifyListeners();
     }
 
@@ -526,8 +540,8 @@ public final class A11yAssist {
                 main.postDelayed(() -> backToApp(s), end == Phase.DONE ? 800 : 300);
             }
         }
-        // 用完拿掉（能拿掉才拿；拿不掉的留着但闲着，等助手就绪时再拿）
-        boolean remove = A11ySwitch.canWrite(app) && (tempEnabled || A11ySwitch.listed(app));
+        // 只清理本次由镜投记下的临时打开。用户自己打开的服务没有待办，不会被误关。
+        boolean remove = isCleanupPending();
         removeAfterReturn = remove && returning;
         if (remove && !returning) scheduleRemove(2_000);
         tempEnabled = false;
@@ -535,9 +549,15 @@ public final class A11yAssist {
 
     private void scheduleRemove(long delayMs) {
         main.postDelayed(() -> worker.execute(() -> {
-            if (phase.active()) return;
+            if (phase.active() || !isCleanupPending()) return;
+            if (!A11ySwitch.listed(app)) {
+                clearCleanupPending();
+                return;
+            }
+            if (!shouldAttemptCleanup(isCleanupPending(), true, A11ySwitch.canWrite(app))) return;
             boolean ok = A11ySwitch.set(app, false);
-            AdbLog.i(TAG, "用完拿掉无障碍：" + (ok ? "成功" : "没成"));
+            if (ok && !A11ySwitch.listed(app)) clearCleanupPending();
+            AdbLog.i(TAG, "用完拿掉无障碍：" + (ok ? "成功" : "没成，保留待办"));
         }), delayMs);
     }
 
@@ -643,5 +663,37 @@ public final class A11yAssist {
 
     private void notifyListeners() {
         for (Listener l : listeners) l.onAssistChanged();
+    }
+
+    /** 只有镜投在原本关闭时发起的那次打开才拥有后续清理权。 */
+    static boolean ownsTemporaryEnable(boolean listedBeforeAttempt) {
+        return !listedBeforeAttempt;
+    }
+
+    /** 待办、仍在列表中且此刻有写权限时才尝试关闭，权限掉线时待办继续保留。 */
+    static boolean shouldAttemptCleanup(boolean pending, boolean listed, boolean canWrite) {
+        return pending && listed && canWrite;
+    }
+
+    /** 打开写入晚到时，只有流程已离开 ENABLING 才直接转入清理，避免丢掉停止竞态。 */
+    static boolean shouldCleanupAfterEnable(boolean stillEnabling, boolean pending, boolean setSucceeded) {
+        return setSucceeded && pending && !stillEnabling;
+    }
+
+    private boolean isCleanupPending() {
+        return app.getSharedPreferences(CLEANUP_PREFS, Context.MODE_PRIVATE)
+                .getBoolean(PENDING_CLEANUP, false);
+    }
+
+    @android.annotation.SuppressLint("ApplySharedPref")
+    private void markCleanupPending() {
+        app.getSharedPreferences(CLEANUP_PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(PENDING_CLEANUP, true).commit();
+    }
+
+    @android.annotation.SuppressLint("ApplySharedPref")
+    private void clearCleanupPending() {
+        app.getSharedPreferences(CLEANUP_PREFS, Context.MODE_PRIVATE)
+                .edit().remove(PENDING_CLEANUP).commit();
     }
 }

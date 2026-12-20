@@ -469,7 +469,17 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
                     }
                 } catch (RemoteException | RuntimeException e) {
                     // 一步失败不影响后面的步骤（尤其是最后撤销音频策略）
-                    Log.w(TAG, "结束步骤 " + step + " 失败", e);
+                    if (step == StopPlan.Step.MOVE_TO_PHONE || step == StopPlan.Step.PARK_ON_PHONE) {
+                        String state;
+                        try {
+                            state = s.status();
+                        } catch (RemoteException | RuntimeException ignored) {
+                            state = "状态读取失败";
+                        }
+                        Log.w(TAG, "结束步骤 " + step + " 失败，当前状态：" + state, e);
+                    } else {
+                        Log.w(TAG, "结束步骤 " + step + " 失败", e);
+                    }
                 }
             }
             displayId = -1;

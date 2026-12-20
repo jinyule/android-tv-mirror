@@ -21,6 +21,7 @@ public class AdbPairingCleanupTest {
     private static final String FP = "01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF";
     private static final String OTHER = "FE:DC:BA:98:76:54:32:10:FE:DC:BA:98:76:54:32:10";
     private static final String NAME = "jingtou@TestPhone";
+    private static final String SPACED_NAME = "jingtou@Test Phone 16";
 
     private static java.util.Set<String> history(String... fps) {
         return new LinkedHashSet<>(java.util.Arrays.asList(fps));
@@ -61,6 +62,14 @@ public class AdbPairingCleanupTest {
                 FP + "\t" + NAME + "\n" + OTHER + "\t" + NAME);
         assertEquals(java.util.Collections.singletonList(OTHER),
                 AdbPairingCleanup.toRemove(paired, history(FP, OTHER), FP, NAME));
+    }
+
+    @Test
+    public void spacedModelNameUsesNormalizedPairingName() {
+        String normalized = AdbIdentity.normalizePairingName(SPACED_NAME);
+        assertEquals("jingtou@Test_Phone_16", normalized);
+        assertTrue(AdbPairingCleanup.removable(
+                AdbPairingCleanup.pairedDevices(FP + "\t" + normalized), history(FP), FP, normalized));
     }
 
     @Test

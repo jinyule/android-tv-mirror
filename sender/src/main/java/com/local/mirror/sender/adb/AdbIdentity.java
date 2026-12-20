@@ -68,6 +68,11 @@ public final class AdbIdentity {
         return name;
     }
 
+    /** ADB 设备名按一行字段保存，所有空白统一成下划线。 */
+    public static String normalizePairingName(String value) {
+        return value == null ? null : value.replaceAll("\\s", "_");
+    }
+
     public RSAPublicKey publicKey() {
         return (RSAPublicKey) keyPair.getPublic();
     }
@@ -84,7 +89,7 @@ public final class AdbIdentity {
     public synchronized String adbPublicKey() {
         if (adbPublicKey == null) {
             adbPublicKey = Base64.getEncoder().encodeToString(AdbPublicKey.encode(publicKey())) + " "
-                    + name.replaceAll("\\s", "_");
+                    + normalizePairingName(name);
         }
         return adbPublicKey;
     }

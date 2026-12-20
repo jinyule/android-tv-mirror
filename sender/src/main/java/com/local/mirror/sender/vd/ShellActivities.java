@@ -147,6 +147,45 @@ final class ShellActivities {
         }
     }
 
+    interface TaskMover {
+        void move(int taskId) throws VdError.VdException;
+    }
+
+    static final class MoveResult {
+        final int taskId;
+        final int attempts;
+        final boolean moved;
+        final VdError.VdException error;
+
+        MoveResult(int taskId, int attempts, boolean moved, VdError.VdException error) {
+            this.taskId = taskId;
+            this.attempts = attempts;
+            this.moved = moved;
+            this.error = error;
+        }
+    }
+
+    /** 每个任务最多重试一次，返回逐任务结果供收尾记录和调用方判定。 */
+    static List<MoveResult> moveEach(List<Integer> taskIds, TaskMover mover) {
+        List<MoveResult> out = new ArrayList<>();
+        for (int taskId : taskIds) {
+            VdError.VdException last = null;
+            int attempts = 0;
+            boolean moved = false;
+            while (attempts < 2 && !moved) {
+                attempts++;
+                try {
+                    mover.move(taskId);
+                    moved = true;
+                } catch (VdError.VdException e) {
+                    last = e;
+                }
+            }
+            out.add(new MoveResult(taskId, attempts, moved, last));
+        }
+        return out;
+    }
+
     /**
      * 纯逻辑：displayId 上的任务全部移回主屏；主屏原来最上面的任务（getRunningTasks 按从上到下排）记下来，
      * 移完再拉回前台，App 就留在它下面（后台）。读不到屏号（-1）的任务不动。
@@ -163,22 +202,26 @@ final class ShellActivities {
 
     /**
      * 停止投屏（用户 12-20 反馈）：虚拟屏上的任务移回手机主屏、留在后台，手机原来的前台拉回最上面。
-     * 返回移动成功的个数。一个都没移成功时抛最后的错误（调用方照旧释放虚拟屏，任务随之销毁）。
+     * 返回移动成功的个数。每个任务失败重试一次，仍失败时抛异常让调用方知道部分收尾失败。
      */
     @SuppressLint("MissingPermission") // shell 有 REORDER_TASKS
     int moveAllToMainBackground(int displayId) throws VdError.VdException {
         Park park = parkPlan(tasks(), displayId);
+        List<MoveResult> results = moveEach(park.move, taskId -> moveTask(taskId, 0));
         int n = 0;
+        StringBuilder failed = new StringBuilder();
         VdError.VdException last = null;
-        for (int taskId : park.move) {
-            try {
-                moveTask(taskId, 0);
+        for (MoveResult result : results) {
+            if (result.moved) {
                 n++;
-            } catch (VdError.VdException e) {
-                last = e;
+                Log.i(TAG, "停止投屏：任务 " + result.taskId + " 移回手机成功（尝试 " + result.attempts + " 次）");
+            } else {
+                if (failed.length() > 0) failed.append(',');
+                failed.append(result.taskId);
+                last = result.error;
+                Log.w(TAG, "停止投屏：任务 " + result.taskId + " 两次移回手机都失败");
             }
         }
-        if (n == 0 && last != null) throw last;
         if (n > 0 && park.front >= 0) {
             try {
                 moveTaskToFront(park.front);
@@ -187,6 +230,9 @@ final class ShellActivities {
             }
         }
         Log.i(TAG, "停止投屏：" + n + " 个任务退到手机后台，前台恢复为任务 " + park.front);
+        if (failed.length() > 0) {
+            throw new VdError.VdException(VdError.MOVE_FAILED, "任务移回手机失败：" + failed, last);
+        }
         return n;
     }
 

@@ -59,4 +59,10 @@ public class VdBuiltinUnpairTest {
         // 复检 F9：「解除中」一定会结束
         assertEquals(List.of("seal", "revoke", "stop", "forget", "release"), order);
     }
+
+    @Test
+    public void asyncDeleteConfirmationUsesShortOneSecondWindow() {
+        assertTrue(VdBuiltinEngine.UNPAIR_CONFIRM_ATTEMPTS > 1);
+        assertTrue(VdBuiltinEngine.UNPAIR_CONFIRM_ATTEMPTS * VdBuiltinEngine.UNPAIR_CONFIRM_INTERVAL_MS <= 1_000);
+    }
 }

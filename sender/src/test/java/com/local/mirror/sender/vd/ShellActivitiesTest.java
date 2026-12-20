@@ -11,6 +11,7 @@ import org.junit.Test;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.ArrayList;
 
 /** 用户 12-20 反馈：停止投屏后任务退到手机后台保留，再投时把同一个任务移回虚拟屏，不重新启动。 */
 public class ShellActivitiesTest {
@@ -73,5 +74,22 @@ public class ShellActivitiesTest {
     public void taskAlreadyOnDisplayIsNotMoved() {
         List<TaskRef> tasks = Collections.singletonList(new TaskRef(58088, 9, YT));
         assertTrue(ShellActivities.tasksToBring(tasks, YT, 9).isEmpty());
+    }
+
+    @Test
+    public void failedTaskIsRetriedOnceAndReportedPerTask() {
+        List<Integer> attempts = new ArrayList<>();
+        List<ShellActivities.MoveResult> results = ShellActivities.moveEach(
+                Arrays.asList(10, 11), taskId -> {
+                    attempts.add(taskId);
+                    if (taskId == 10 || attempts.stream().filter(id -> id == 11).count() == 1) {
+                        throw new VdError.VdException(VdError.MOVE_FAILED, "task " + taskId);
+                    }
+                });
+        assertEquals(Arrays.asList(10, 10, 11, 11), attempts);
+        assertFalse(results.get(0).moved);
+        assertTrue(results.get(1).moved);
+        assertEquals(2, results.get(0).attempts);
+        assertEquals(2, results.get(1).attempts);
     }
 }

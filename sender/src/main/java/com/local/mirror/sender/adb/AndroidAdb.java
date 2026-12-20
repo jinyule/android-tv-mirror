@@ -72,7 +72,7 @@ public final class AndroidAdb {
     };
 
     static String pairingName() {
-        return "jingtou@" + Build.MODEL;
+        return AdbIdentity.normalizePairingName("jingtou@" + Build.MODEL);
     }
 
     /** 名称用于从系统诊断文本中精确筛选镜投记录。 */
