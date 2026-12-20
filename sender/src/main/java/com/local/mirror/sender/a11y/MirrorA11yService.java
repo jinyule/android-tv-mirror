@@ -29,7 +29,8 @@ public final class MirrorA11yService extends AccessibilityService {
     static final int MAX_NODES = 400;
     private static final String SYSTEM_UI = "com.android.systemui";
 
-    enum FrontKind { SETTINGS, SYSTEM, OTHER }
+    /** UNKNOWN：切页面的瞬间拿不到焦点窗口或根节点，等一下再看。 */
+    enum FrontKind { SETTINGS, SYSTEM, OTHER, UNKNOWN }
 
     /** 前台是什么。只有 {@link FrontKind#SETTINGS} 时带页面。 */
     static final class Front {
@@ -138,12 +139,13 @@ public final class MirrorA11yService extends AccessibilityService {
                 if (top == null || w.getLayer() > top.getLayer()) top = w;
             }
         } catch (RuntimeException e) {
-            return new Front(FrontKind.OTHER, null);
+            return new Front(FrontKind.UNKNOWN, null);
         }
-        if (top == null) return new Front(FrontKind.OTHER, null);
+        if (top == null) return new Front(FrontKind.UNKNOWN, null);
         if (top.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) return new Front(FrontKind.SYSTEM, null);
         AccessibilityNodeInfo root = top.getRoot();
-        String rootPkg = root == null || root.getPackageName() == null ? null : root.getPackageName().toString();
+        if (root == null || root.getPackageName() == null) return new Front(FrontKind.UNKNOWN, null);
+        String rootPkg = root.getPackageName().toString();
         if (pkg.equals(rootPkg)) {
             CharSequence title = top.getTitle();
             return new Front(FrontKind.SETTINGS, new SettingsNav.Page(title == null ? null : title.toString(),

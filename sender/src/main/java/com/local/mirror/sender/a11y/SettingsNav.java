@@ -158,6 +158,25 @@ public final class SettingsNav {
 
         public boolean empty() { return nodes.isEmpty(); }
 
+        public int size() { return nodes.size(); }
+
+        /**
+         * 标题正好是 {@code label} 的那个开关还关着（无障碍详情页上镜投自己的开关）。有的系统在用户点「允许」之前
+         * 服务就连上了、确认框又对服务不可见，这时开关还显示关着，用它判断「框还在」。
+         */
+        public boolean labelledSwitchOff(String label) {
+            Set<String> t = Collections.singleton(label);
+            List<UiNode> sws = new ArrayList<>();
+            for (UiNode n : nodes) if (isSwitch(n) && ownLabel(n, t)) sws.add(n);
+            for (UiNode n : sws) {
+                boolean nested = false;
+                UiNode p = n.parent;
+                for (int i = 0; i < 4 && p != null; i++, p = p.parent) if (sws.contains(p)) nested = true;
+                if (!nested && !checkedDeep(n)) return true;
+            }
+            return false;
+        }
+
         /** 有弹框控件、密码框、PIN 框、图案锁。 */
         public boolean modal() {
             for (UiNode n : nodes) if (n.password || MODAL_IDS.contains(n.shortId())) return true;
@@ -413,6 +432,25 @@ public final class SettingsNav {
     /** 开关或它里面的开关控件是勾上的。 */
     private static boolean checkedDeep(UiNode sw) {
         for (UiNode n : sw.breadthFirst(ROW_NODES)) if (n.checkable && n.checked) return true;
+        return false;
+    }
+
+    /** 开关自己（或它里面）写着这个标题；或它的上一层只有它一个开关、写着这个标题。 */
+    private static boolean ownLabel(UiNode sw, Set<String> titles) {
+        for (UiNode n : sw.breadthFirst(ROW_NODES)) if (matches(n, titles)) return true;
+        UiNode row = sw.parent;
+        if (row == null) return false;
+        int switches = 0;
+        boolean has = false;
+        for (UiNode n : row.breadthFirst(ROW_NODES)) {
+            if (isSwitch(n) && !isInside(n, sw)) switches++;
+            if (!isSwitch(n) && matches(n, titles)) has = true;
+        }
+        return has && switches == 0;
+    }
+
+    private static boolean isInside(UiNode n, UiNode sw) {
+        for (UiNode p = n; p != null; p = p.parent) if (p == sw) return true;
         return false;
     }
 

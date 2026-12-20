@@ -8,6 +8,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 
+import com.local.mirror.sender.R;
 import com.local.mirror.sender.adb.AdbLog;
 import com.local.mirror.sender.adb.AdbPairingCoordinator;
 import com.local.mirror.sender.adb.AdbPairingSession;
@@ -84,6 +85,13 @@ public final class A11yAssist {
     /** 首次设置：点「去打开无障碍」后多久之内连上就接着帮你点。 */
     static final long ARM_MS = 5 * 60_000;
     static final long PAIR_WAIT_S = 30;
+    /**
+     * 首次设置用户刚打开开关：有的系统（vivo）点开关时服务就连上了，「允许」框随后才出来。
+     * 前台连续这么多次没有系统框、详情页上镜投的开关也已打开才开始，免得盖掉用户要自己点的框（vivo 的确认框对服务不可见）。
+     */
+    static final int ARM_QUIET_TICKS = 6;
+    /** 连续这么多次看到前台不是设置才算用户离开（切页面的瞬间可能短暂看错）。 */
+    static final int OTHER_TICKS = 3;
 
     @android.annotation.SuppressLint("StaticFieldLeak") // 只存 Application Context，服务是弱引用
     private static A11yAssist instance;
@@ -114,6 +122,9 @@ public final class A11yAssist {
     private SettingsNav.Goal armedGoal;
     private long armedUntil;
     private String lastWhy;
+    private int otherTicks;
+    private int armQuiet;
+    private final Runnable armWait = this::armWait;
 
     private A11yAssist(Context app) {
         this.app = app;
@@ -157,6 +168,8 @@ public final class A11yAssist {
         goal = g;
         tried.clear();
         settingsSeen = false;
+        otherTicks = 0;
+        main.removeCallbacks(armWait);
         tempEnabled = false;
         lastWhy = null;
         if (service() != null) {
@@ -220,8 +233,9 @@ public final class A11yAssist {
         if (phase == Phase.ENABLING) {
             begin();
         } else if (!phase.active() && armedGoal != null && SystemClock.elapsedRealtime() < armedUntil) {
-            SettingsNav.Goal g = armedGoal;
-            start(g);
+            armQuiet = 0;
+            main.removeCallbacks(armWait);
+            main.postDelayed(armWait, TICK_MS);
         } else if (!phase.active() && A11ySwitch.canWrite(app) && armedGoal == null) {
             // 不是镜投要用的时候被打开（比如上次没来得及拿掉）：能拿掉就拿掉，平时关着
             worker.execute(() -> A11ySwitch.set(app, false));
@@ -232,6 +246,7 @@ public final class A11yAssist {
     void detach(MirrorA11yService s) {
         if (service() != s) return;
         serviceRef = new java.lang.ref.WeakReference<>(null);
+        main.removeCallbacks(armWait);
         AdbLog.i(TAG, "无障碍服务断开");
         if (phase.active() && phase != Phase.PAIRING) finish(Phase.FAILED, "无障碍断了");
         notifyListeners();
@@ -245,6 +260,32 @@ public final class A11yAssist {
     }
 
     // ---- 过程 ----
+
+    /** 刚打开开关：等系统的确认框都没了再开始（框留给用户点）。 */
+    private void armWait() {
+        MirrorA11yService s = service();
+        SettingsNav.Goal g = armedGoal;
+        if (s == null || g == null || phase.active()) return;
+        if (SystemClock.elapsedRealtime() > armedUntil) {
+            armedGoal = null;
+            AdbLog.i(TAG, "等太久，不自动接着点了");
+            return;
+        }
+        String pkg = s.settingsPackage();
+        MirrorA11yService.Front f = pkg == null ? null : s.front(pkg);
+        boolean quiet = f != null && (f.kind == MirrorA11yService.FrontKind.OTHER
+                || (f.kind == MirrorA11yService.FrontKind.SETTINGS && !f.page.modal()
+                        && !f.page.labelledSwitchOff(app.getString(R.string.a11y_service_label))));
+        String seen = f == null ? "null" : f.kind + (f.page == null ? "" : "/" + f.page.title + "/modal=" + f.page.modal()
+                + "/n=" + f.page.size());
+        if (!seen.equals(lastWhy)) {
+            AdbLog.i(TAG, "等系统框：" + seen);
+            lastWhy = seen;
+        }
+        armQuiet = quiet ? armQuiet + 1 : 0;
+        if (armQuiet >= ARM_QUIET_TICKS) start(g);
+        else main.postDelayed(armWait, TICK_MS);
+    }
 
     private void begin() {
         MirrorA11yService s = service();
@@ -298,6 +339,11 @@ public final class A11yAssist {
             return;
         }
         MirrorA11yService.Front front = s.front(settingsPkg);
+        if (front.kind == MirrorA11yService.FrontKind.UNKNOWN) {
+            schedule(TICK_MS);
+            return;
+        }
+        if (front.kind != MirrorA11yService.FrontKind.OTHER) otherTicks = 0;
         if (front.kind == MirrorA11yService.FrontKind.SETTINGS) {
             settingsSeen = true;
         } else if (front.kind == MirrorA11yService.FrontKind.SYSTEM) {
@@ -305,7 +351,7 @@ public final class A11yAssist {
             schedule(TICK_MS);
             return;
         } else {
-            if (settingsSeen) {
+            if (settingsSeen && ++otherTicks >= OTHER_TICKS) {
                 finish(Phase.STOPPED, "离开了设置");
                 return;
             }

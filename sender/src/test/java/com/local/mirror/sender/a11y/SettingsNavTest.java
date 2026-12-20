@@ -1,6 +1,7 @@
 package com.local.mirror.sender.a11y;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -178,5 +179,25 @@ public class SettingsNavTest {
         UiNode.Builder other = UiNode.node().pkg("com.example.chat").text("软件版本号").clickable(true);
         Page p = new Page("关于手机", UiNode.node().pkg(S).add(other).add(row("型号", null)).build(), S);
         assertNull(SettingsNav.findRow(p, SettingsNav.Labels.defaults().build, null));
+    }
+
+    /** vivo 无障碍详情页：上面是镜投自己的开关，下面是「快捷方式」开关（一直关着）。 */
+    @Test
+    public void ownAccessibilitySwitchOffMeansConfirmPending() {
+        Page off = page("镜投帮你点", originSwitchLabelled("镜投帮你点", false),
+                originSwitchLabelled("镜投帮你点快捷方式", false), row("应用信息", null));
+        assertTrue(off.labelledSwitchOff("镜投帮你点"));
+        Page on = page("镜投帮你点", originSwitchLabelled("镜投帮你点", true),
+                originSwitchLabelled("镜投帮你点快捷方式", false), row("应用信息", null));
+        assertFalse(on.labelledSwitchOff("镜投帮你点"));
+        // 别的页（只有一个不相干的开关）不算
+        Page other = page("无线调试", originSwitch(false));
+        assertFalse(other.labelledSwitchOff("镜投帮你点"));
+    }
+
+    private static UiNode.Builder originSwitchLabelled(String title, boolean on) {
+        return UiNode.node().clickable(true).checkable(true).checked(on).cls("android.widget.LinearLayout")
+                .add(text(title))
+                .add(UiNode.node().id(S + ":id/switch_btn").cls("android.view.View").bounds(600, 10, 680, 40));
     }
 }

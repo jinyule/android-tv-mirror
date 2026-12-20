@@ -14,7 +14,7 @@ final class CopyA11y {
     static final String A11Y_BODY_NEED = "要先在系统里打开镜投的「无障碍」。镜投**只在配对时**用它点设置里的开关，**不看别的 App**，配好后会替你关掉。";
     static final String A11Y_BTN_GO = "帮我点";
     static final String A11Y_BTN_ENABLE = "去打开无障碍";
-    static final String A11Y_ENABLE_HINT = "下一页打开「镜投帮你点」，系统提醒时点「允许」。打开后镜投会自己接着点，不用回来。";
+    static final String A11Y_ENABLE_HINT = "下一页找到「镜投帮你点」并打开（若是一张列表，往下翻，一般在最后几项），系统提醒时点「允许」。打开后镜投会自己接着点，不用回来。";
     static final String A11Y_RESTRICTED = "打不开、提示「受限制的设置」？先在应用信息里点右上角「⋮」→「允许受限制的设置」，再回来点一次。";
     static final String A11Y_RESTRICTED_BTN = "打开应用信息";
     static final String A11Y_RUNNING = "镜投正在帮你点，请稍等，**别锁屏**。";
