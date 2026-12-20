@@ -347,6 +347,8 @@ final class VdSetupFlow {
     static VdBuiltinUi.QrTv pickQrTv(List<VdBuiltinUi.QrTv> tvs, String chosenKey) {
         if (tvs == null || tvs.isEmpty()) return null;
         if (chosenKey != null) for (VdBuiltinUi.QrTv t : tvs) if (t.key().equals(chosenKey)) return t;
+        // 多台电视且用户之前的选择失效时不要把二维码静默发到名单第一台，先让用户明确选择目标。
+        if (chosenKey != null && tvs.size() > 1) return null;
         return tvs.get(0);
     }
 

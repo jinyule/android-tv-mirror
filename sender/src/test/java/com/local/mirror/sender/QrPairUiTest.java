@@ -59,9 +59,10 @@ public class QrPairUiTest {
         assertNull(VdSetupFlow.pickQrTv(Collections.emptyList(), null));
         assertEquals(TestExtras.QR_TV, VdSetupFlow.pickQrTv(two, null));
         assertEquals(TestExtras.QR_TV2, VdSetupFlow.pickQrTv(two, TestExtras.QR_TV2.key()));
-        // 选过的那台不在名单里了：退回第一台
+        // 只有一台时可以安全退回它；多台且选择失效时必须让用户明确选择，不能静默发到另一台
         assertEquals(TestExtras.QR_TV, VdSetupFlow.pickQrTv(Collections.singletonList(TestExtras.QR_TV),
                 TestExtras.QR_TV2.key()));
+        assertNull(VdSetupFlow.pickQrTv(two, "missing"));
     }
 
     // ---------------- §3.2 状态行、按钮、链接 ----------------

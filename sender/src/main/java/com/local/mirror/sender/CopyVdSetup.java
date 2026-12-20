@@ -138,6 +138,7 @@ final class CopyVdSetup {
     static final String VD_HQ_TOCODE_BTN = "用配对码配对";
     static final String VD_HQ_TOCODE_LINK = "用配对码配对";
     static final String VD_HQ_PICK_TITLE = "在哪台电视上显示二维码";
+    static final String VD_HQ_PICK_REQUIRED = "先选一台电视";
     static final String VD_HQ_PICK_NOTE = "只列出开着、能显示二维码的电视。";
     static final String VD_HQ_PICK_ONLINE = "在线";
     static final String VD_HQ_PIP_TITLE = "镜投 · 等你扫码";

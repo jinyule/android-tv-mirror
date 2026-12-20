@@ -897,7 +897,11 @@ final class VdSetupPages {
                 ui.topMargin(PhoneUi.fillW(), 6));
         words.addView(tvSketch(), ui.topMargin(PhoneUi.fillW(), 10));
         VdBuiltinUi.QrTv tv = VdSetupFlow.pickQrTv(m.qrTvs, qrPickKey);
-        if (s.pair == Pair.NONE && tv != null) words.addView(qrTarget(tv, m.qrTvs.size() > 1), ui.topMargin(PhoneUi.fillW(), 10));
+        if (s.pair == Pair.NONE && tv != null) {
+            words.addView(qrTarget(tv, m.qrTvs.size() > 1), ui.topMargin(PhoneUi.fillW(), 10));
+        } else if (s.pair == Pair.NONE && m.qrTvs.size() > 1) {
+            words.addView(qrTargetRequired(), ui.topMargin(PhoneUi.fillW(), 10));
+        }
         String tvName = s.qrTv != null ? s.qrTv : tv != null ? tv.name : null;
         View status = qrStatusRow(s, tvName);
         if (status != null) words.addView(status, ui.topMargin(PhoneUi.fillW(), 10));
@@ -937,6 +941,16 @@ final class VdSetupPages {
             lp.leftMargin = ui.dp(12);
             line.addView(ui.link(CopyVdSetup.VD_HQ_TV_CHANGE, null, true, false, v -> host.pickQrTv()), lp);
         }
+        return line;
+    }
+
+    private View qrTargetRequired() {
+        LinearLayout line = ui.hbox();
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        line.addView(ui.text(CopyVdSetup.VD_HQ_PICK_REQUIRED, PhoneType.VD_QR_TV, ui.c.text2), PhoneUi.weight1());
+        LinearLayout.LayoutParams lp = PhoneUi.wrap();
+        lp.leftMargin = ui.dp(12);
+        line.addView(ui.link(CopyVdSetup.VD_HQ_TV_CHANGE, null, true, false, v -> host.pickQrTv()), lp);
         return line;
     }
 

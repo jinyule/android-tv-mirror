@@ -1554,10 +1554,19 @@ public final class AdbPairingCoordinator {
     }
 
     private void persistLocked(AdbPairingSession s) {
-        SharedPreferences.Editor e = app.getSharedPreferences(SESSION_PREFS, Context.MODE_PRIVATE).edit().clear();
-        for (Map.Entry<String, String> kv : s.toMap().entrySet()) e.putString(kv.getKey(), kv.getValue());
-        // 同步写：镜投随时可能被冻住或杀掉（检视 M9）
-        if (!e.commit()) AdbLog.w(TAG, "配对会话没写进去");
+        SharedPreferences prefs = app.getSharedPreferences(SESSION_PREFS, Context.MODE_PRIVATE);
+        Map<String, String> values = s.toMap();
+        // 同步写：镜投随时可能被冻住或杀掉（检视 M9）。部分 ROM 在配对线程第一次 fsync
+        // 竞争时会返回 false，但已经把内存更新了，紧接着重写一次通常即可落盘。
+        if (!commitSession(prefs, values) && !commitSession(prefs, values)) {
+            AdbLog.w(TAG, "配对会话没写进去");
+        }
+    }
+
+    static boolean commitSession(SharedPreferences prefs, Map<String, String> values) {
+        SharedPreferences.Editor e = prefs.edit().clear();
+        for (Map.Entry<String, String> kv : values.entrySet()) e.putString(kv.getKey(), kv.getValue());
+        return e.commit();
     }
 
     /** @param round 这一轮助手准备开始的时刻（elapsedRealtime）；引擎没带时为 0。 */
