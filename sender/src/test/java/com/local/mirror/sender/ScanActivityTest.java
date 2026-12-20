@@ -53,7 +53,7 @@ public class ScanActivityTest {
 
     /** 把码画进一帧亮度（stride 比宽多 64，模拟相机的行对齐），放在帧中间，再用扫码页同一条路解出来。 */
     @Test public void decodesTvCodeFromCameraLuma() throws Exception {
-        String qr = DiscoveryQr.build(Arrays.asList("10.0.0.96", "192.168.6.11"), 27183, ID,
+        String qr = DiscoveryQr.buildLegacy(Arrays.asList("10.0.0.96", "192.168.6.11"), 27183, ID,
                 "示例电视里那台很大的创维电视机加长名字测试一下", "ABCD2345");
         Map<EncodeHintType, Object> hints = new EnumMap<>(EncodeHintType.class);
         hints.put(EncodeHintType.ERROR_CORRECTION, ErrorCorrectionLevel.M);
@@ -87,7 +87,7 @@ public class ScanActivityTest {
     }
 
     @Test public void deepLinkAddsTvAndGoesHome() {
-        String qr = DiscoveryQr.build(Arrays.asList("10.0.0.96"), 27183, ID, "示例电视", "ABCD2345");
+        String qr = DiscoveryQr.buildLegacy(Arrays.asList("10.0.0.96"), 27183, ID, "示例电视", "ABCD2345");
         assertTrue(qr, qr.startsWith("https://"));
         Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(qr));
         ActivityController<ScanActivity> c = Robolectric.buildActivity(ScanActivity.class, i).setup();
@@ -107,7 +107,7 @@ public class ScanActivityTest {
     /** 清单里的两个 VIEW intent-filter：电视上的 https 码、说明页拉起用的 jingtou:// 都落到扫码页；别的网址不抢。 */
     @Test public void intentFiltersResolveBothForms() {
         PackageManager pm = RuntimeEnvironment.getApplication().getPackageManager();
-        String web = DiscoveryQr.build(Arrays.asList("10.0.0.98"), 27183, ID, "示例电视", "ABCD2345");
+        String web = DiscoveryQr.buildLegacy(Arrays.asList("10.0.0.98"), 27183, ID, "示例电视", "ABCD2345");
         assertTrue(web, web.startsWith("https://jinyule.github.io/android-tv-mirror/tv/#"));
         String[] ours = {
             web,
@@ -139,9 +139,37 @@ public class ScanActivityTest {
                 .setPackage(RuntimeEnvironment.getApplication().getPackageName());
     }
 
+    /**
+     * 新电视的紧凑码（12-20 起，不带名字和 tvId）：https 网址和说明页拉起用的 jingtou://tv?2:… 都直接加好回首页；
+     * 列表里先按地址显示，轻提示不拿地址冒充电视名。
+     */
+    @Test public void compactDeepLinkBothForms() {
+        String web = DiscoveryQr.build(Arrays.asList("10.0.0.98", "192.168.6.10"), 27183, "ABCD2345");
+        assertEquals("https://jinyule.github.io/android-tv-mirror/tv/#2:H10.0.0.98+192.168.6.10:TABCD2345", web);
+        PackageManager pm = RuntimeEnvironment.getApplication().getPackageManager();
+        for (String u : new String[] {web, DiscoveryQr.toAppLink(web)}) {
+            ScanAdded.clear();
+            List<android.content.pm.ResolveInfo> r = pm.queryIntentActivities(view(u), 0);
+            assertEquals(u, 1, r.size());
+            assertEquals(u, ScanActivity.class.getName(), r.get(0).activityInfo.name);
+            ScanActivity a = Robolectric.buildActivity(ScanActivity.class, new Intent(Intent.ACTION_VIEW, Uri.parse(u)))
+                    .setup().get();
+            assertTrue(u, a.isFinishing());
+            List<TvList.Item> list = new ArrayList<>();
+            ScanAdded.addTo(list, -1, false);
+            assertEquals(1, list.size());
+            assertEquals("10.0.0.98", list.get(0).target.host);
+            assertEquals("10.0.0.98", list.get(0).target.name);
+            assertNull(list.get(0).tvId);
+            assertNull("码里没名字时不拿地址当名字提示", ScanAdded.takeAddedName());
+            assertEquals("ABCD2345", ScanAdded.tokenFor(list.get(0).target, null,
+                    android.os.SystemClock.elapsedRealtime()));
+        }
+    }
+
     /** 旧电视的 jingtou:// 码（和说明页拉起用的）照样直接加好回首页。 */
     @Test public void legacyDeepLinkStillWorks() {
-        String web = DiscoveryQr.build(Arrays.asList("10.0.0.97"), 27183, ID, "备用电视", "WXYZ2345");
+        String web = DiscoveryQr.buildLegacy(Arrays.asList("10.0.0.97"), 27183, ID, "备用电视", "WXYZ2345");
         String app = DiscoveryQr.toAppLink(web);
         assertTrue(app, app.startsWith("jingtou://tv?v=1&"));
         ScanActivity a = Robolectric.buildActivity(ScanActivity.class, new Intent(Intent.ACTION_VIEW, Uri.parse(app)))

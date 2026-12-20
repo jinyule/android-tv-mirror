@@ -82,7 +82,8 @@ final class ScanAdded {
         while (entries.size() > MAX) entries.remove(entries.size() - 1);
         TvList.Item item = new TvList.Item(t, info.tvId, false, true);
         pendingSelection = item;
-        pendingName = t.name;
+        // 码里没名字（新电视的紧凑码）时不拿地址冒充名字，首页按列表里的名字或通用说法提示
+        pendingName = info.name != null ? t.name : null;
         return item;
     }
 
@@ -123,7 +124,7 @@ final class ScanAdded {
         return p;
     }
 
-    /** 刚扫到的电视名（首页轻提示用，只取一次）；没有时 null。 */
+    /** 刚扫到的电视名（首页轻提示用，只取一次）；没有（或码里没带名字）时 null。 */
     static synchronized String takeAddedName() {
         String n = pendingName;
         pendingName = null;

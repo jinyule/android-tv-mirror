@@ -37,7 +37,7 @@ public class ScanQrPairSeamTest {
     @After public void tearDown() { ScanAdded.clear(); }
 
     private static TvList.Item scan(String hosts, String phoneIp) {
-        String code = DiscoveryQr.build(Arrays.asList(hosts.split(",")), 27183, ID, "示例电视", "ABCD2345");
+        String code = DiscoveryQr.buildLegacy(Arrays.asList(hosts.split(",")), 27183, ID, "示例电视", "ABCD2345");
         DiscoveryQr.Info info = DiscoveryQr.parse(code);
         assertNotNull(info);
         List<int[]> nets = Collections.singletonList(new int[] {ScanAdded.ipv4(phoneIp), 24});
