@@ -151,6 +151,18 @@ final class HiVoVideoPipeline implements VideoSink {
     /** 读线程写、监控线程读：最近一次断流恢复的时刻（0 = 没有）。 */
     private volatile long stallRecoveredAtUs;
 
+    /**
+     * API 19 没有统一的海思播放器能力声明。V500 设备同时暴露海思硬件属性和
+     * /proc/msp，非海思盒子即使是 4.4 也不应缺省创建视频层管线。
+     */
+    static boolean availableOnThisDevice() {
+        String hardware = VideoPipeline.sysProp("ro.hardware").trim().toLowerCase(Locale.US);
+        String board = VideoPipeline.sysProp("ro.board.platform").trim().toLowerCase(Locale.US);
+        boolean hisilicon = hardware.startsWith("hi") || hardware.contains("hisilicon")
+                || board.startsWith("hi") || board.contains("hisilicon");
+        return hisilicon && new File("/proc/msp").isDirectory();
+    }
+
     private static final class Client {
         final Socket socket;
         final OutputStream out;
