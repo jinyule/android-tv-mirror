@@ -99,6 +99,12 @@ interface IVdService {
      */
     int grantSecureSettings(boolean grant) = 27;
 
+    /** Remove one wireless-debugging pairing record by its exact key fingerprint. */
+    boolean unpairAdbDevice(String fingerprint) = 28;
+
+    /** Read the system ADB dump for exact-name pairing cleanup. */
+    String dumpAdbPairings() = 29;
+
     /** Shizuku 约定的销毁事务（16777115 = FIRST_CALL_TRANSACTION + 16777114）：收尾后退出进程。 */
     void destroy() = 16777114;
 }

@@ -17,6 +17,7 @@ import android.provider.Settings;
 
 import com.local.mirror.sender.VdBuiltinBridge;
 import com.local.mirror.sender.adb.AdbLog;
+import com.local.mirror.sender.adb.AdbPairingCleanup;
 import com.local.mirror.sender.adb.AdbPairingCoordinator;
 import com.local.mirror.sender.adb.AndroidAdb;
 import com.local.mirror.sender.vd.IVdService;
@@ -407,7 +408,32 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         // 复检 M4（夜间）：撤销补做后仍没撤完（比如权限撤了、白名单没移掉）就不授予，免得覆盖还没做完的撤销待办
         comp.afterReady(helper(s), () -> prefs.autoPrepare() && !prefs.grantRefused() && grant() != Grant.GRANTED);
         readNoExpiry(s);
+        cleanupOldPairingRecords(s);
         publish();
+    }
+
+    /** 助手就绪后只移除历史指纹或精确名称匹配的镜投记录，失败静默放过。 */
+    private void cleanupOldPairingRecords(IVdService s) {
+        try {
+            String current = AndroidAdb.currentFingerprint(app);
+            java.util.Set<String> candidates = AndroidAdb.pairingFingerprints(app);
+            try {
+                candidates.addAll(AdbPairingCleanup.fingerprintsForExactName(
+                        s.dumpAdbPairings(), AndroidAdb.pairingNameForCleanup()));
+            } catch (RuntimeException ignored) {
+                // 设备不提供可解析的 dumpsys 时仍按历史指纹清理。
+            }
+            for (String fp : candidates) {
+                if (fp.equalsIgnoreCase(current)) continue;
+                try {
+                    s.unpairAdbDevice(fp);
+                } catch (RuntimeException ignored) {
+                    // 清理失败不能影响助手就绪和投屏流程。
+                }
+            }
+        } catch (Exception ignored) {
+            // 没有钥匙或系统接口不可用时安静跳过。
+        }
     }
 
     /** 经助手做补偿里的几件事。 */
@@ -832,6 +858,8 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 boolean part = false;
                 IVdService s = ensureHelper(UNPAIR_PREPARE_MS);
                 if (s == null) return true;
+                // 助手还活着时先删掉当前钥匙对应的系统记录，再做授权收回和本地钥匙清理。
+                removeCurrentPairingRecord(s);
                 try {
                     // 待办已在 beginUnpair 里转成 OFF：按实际值恢复（已经不是 0 就不覆盖别人改的值）
                     part |= !comp.resumeNoExpiry(helper(s));
@@ -914,6 +942,16 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 clearRecords.run();
             }
         };
+    }
+
+    private void removeCurrentPairingRecord(IVdService s) {
+        if (s == null) return;
+        try {
+            String fp = AndroidAdb.currentFingerprint(app);
+            if (fp != null) s.unpairAdbDevice(fp);
+        } catch (Exception ignored) {
+            // 记录删不掉时继续正常解除配对。
+        }
     }
 
     /** 按 A6 的顺序做；返回是否有没收回的项目。 */

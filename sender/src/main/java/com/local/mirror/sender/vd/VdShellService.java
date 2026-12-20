@@ -29,7 +29,7 @@ import java.util.List;
 public final class VdShellService extends IVdService.Stub {
     private static final String TAG = "镜投.虚拟屏服务";
     /** 接口版本：IVdService 有不兼容改动时加一。 */
-    public static final int VERSION = 7;
+    public static final int VERSION = 8;
 
     private final Object lock = new Object();
     private final int appUid;
@@ -731,6 +731,28 @@ public final class VdShellService extends IVdService.Stub {
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "pm grant/revoke 出错", e);
             return ShellOps.GRANT_FAILED;
+        }
+    }
+
+    @Override
+    public boolean unpairAdbDevice(String fingerprint) {
+        try {
+            boolean ok = ops().unpairAdbDevice(fingerprint);
+            Log.i(TAG, "移除一条配对记录：" + (ok ? "成功" : "失败"));
+            return ok;
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            Log.w(TAG, "移除配对记录失败", e);
+            return false;
+        }
+    }
+
+    @Override
+    public String dumpAdbPairings() {
+        try {
+            return ops().dumpAdbPairings();
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            Log.w(TAG, "读取配对记录失败", e);
+            throw new IllegalStateException("读取配对记录失败", e);
         }
     }
 
