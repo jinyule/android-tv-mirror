@@ -36,6 +36,7 @@ public final class A11yAssist {
     private static final String TAG = "镜投.帮你点";
     private static final String CLEANUP_PREFS = "a11y_assist";
     private static final String PENDING_CLEANUP = "temporary_enable_pending_cleanup";
+    private static final String LEGACY_MIGRATION_DONE = "legacy_cleanup_migration_done";
 
     public enum Phase {
         IDLE,
@@ -161,6 +162,8 @@ public final class A11yAssist {
     private final Set<String> tried = new HashSet<>();
     private SettingsNav.Goal armedGoal;
     private long armedUntil;
+    /** arm 前系统列表是否已经有镜投，避免把用户原本手动开的服务认成镜投打开。 */
+    private boolean armWasListed;
     private String lastWhy;
     private int otherTicks;
     private int armQuiet;
@@ -173,6 +176,7 @@ public final class A11yAssist {
 
     private A11yAssist(Context app) {
         this.app = app;
+        migrateLegacyOpen();
         recoverPendingCleanup();
     }
 
@@ -212,6 +216,7 @@ public final class A11yAssist {
     public void armAfterEnable(SettingsNav.Goal g) {
         armedGoal = g;
         armedUntil = SystemClock.elapsedRealtime() + ARM_MS;
+        armWasListed = A11ySwitch.listed(app);
         AdbLog.i(TAG, "等用户在系统里打开无障碍，连上后接着帮你点（" + g + "）");
     }
 
@@ -293,6 +298,7 @@ public final class A11yAssist {
         if (phase == Phase.ENABLING) {
             begin();
         } else if (!phase.active() && armedGoal != null && SystemClock.elapsedRealtime() < armedUntil) {
+            if (ownsArmedEnable(armWasListed, A11ySwitch.listed(app))) markCleanupPending();
             armQuiet = 0;
             main.removeCallbacks(armWait);
             main.postDelayed(armWait, TICK_MS);
@@ -328,6 +334,7 @@ public final class A11yAssist {
         if (s == null || g == null || phase.active()) return;
         if (SystemClock.elapsedRealtime() > armedUntil) {
             armedGoal = null;
+            recoverPendingCleanup();
             AdbLog.i(TAG, "等太久，不自动接着点了");
             return;
         }
@@ -670,6 +677,11 @@ public final class A11yAssist {
         return !listedBeforeAttempt;
     }
 
+    /** arm 前没开、attach 时已开，说明这次服务是用户按镜投引导打开的。 */
+    static boolean ownsArmedEnable(boolean listedBeforeArm, boolean listedOnAttach) {
+        return !listedBeforeArm && listedOnAttach;
+    }
+
     /** 待办、仍在列表中且此刻有写权限时才尝试关闭，权限掉线时待办继续保留。 */
     static boolean shouldAttemptCleanup(boolean pending, boolean listed, boolean canWrite) {
         return pending && listed && canWrite;
@@ -678,6 +690,10 @@ public final class A11yAssist {
     /** 打开写入晚到时，只有流程已离开 ENABLING 才直接转入清理，避免丢掉停止竞态。 */
     static boolean shouldCleanupAfterEnable(boolean stillEnabling, boolean pending, boolean setSucceeded) {
         return setSucceeded && pending && !stillEnabling;
+    }
+
+    static boolean shouldMigrateLegacyOpen(boolean upgraded, boolean listed, boolean pending) {
+        return upgraded && listed && !pending;
     }
 
     private boolean isCleanupPending() {
@@ -695,5 +711,25 @@ public final class A11yAssist {
     private void clearCleanupPending() {
         app.getSharedPreferences(CLEANUP_PREFS, Context.MODE_PRIVATE)
                 .edit().remove(PENDING_CLEANUP).commit();
+    }
+
+    @android.annotation.SuppressLint("ApplySharedPref")
+    private void migrateLegacyOpen() {
+        android.content.SharedPreferences p = app.getSharedPreferences(CLEANUP_PREFS, Context.MODE_PRIVATE);
+        if (p.getBoolean(LEGACY_MIGRATION_DONE, false)) return;
+        if (shouldMigrateLegacyOpen(isUpgradeInstall(), A11ySwitch.listed(app),
+                p.getBoolean(PENDING_CLEANUP, false))) {
+            p.edit().putBoolean(PENDING_CLEANUP, true).commit();
+        }
+        p.edit().putBoolean(LEGACY_MIGRATION_DONE, true).commit();
+    }
+
+    private boolean isUpgradeInstall() {
+        try {
+            android.content.pm.PackageInfo info = app.getPackageManager().getPackageInfo(app.getPackageName(), 0);
+            return info.firstInstallTime > 0 && info.lastUpdateTime > info.firstInstallTime;
+        } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException e) {
+            return false;
+        }
     }
 }
