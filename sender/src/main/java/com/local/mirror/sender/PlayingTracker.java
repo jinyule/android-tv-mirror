@@ -7,8 +7,9 @@ import android.os.Handler;
 import java.util.List;
 
 /**
- * A34：数「在播的媒体播放器」个数。{@link AudioManager.AudioPlaybackCallback} 只回调正在播放的播放器（普通 App
- * 拿到的是匿名信息，但个数和用途是真的）；还没收到回调时按 {@link AudioManager#getActivePlaybackConfigurations()} 估。
+ * A34：数「在播的媒体播放器」个数：{@link AudioManager.AudioPlaybackCallback} 的最新列表，还没收到回调时用
+ * {@link AudioManager#getActivePlaybackConfigurations()}。注意 Android 16（iQOO 实测）普通 App 在这里数不到别的 App
+ * 的播放器（一直是 0），调用方要再用 {@link AudioManager#isMusicActive()} 兜底。
  */
 final class PlayingTracker {
     private final AudioManager am;

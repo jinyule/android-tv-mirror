@@ -155,7 +155,14 @@ final class ProjectionCaptureSources implements CaptureSources {
             nudge = new MediaNudge(new MediaNudge.Env() {
                 @Override
                 public int playingCount() {
-                    return playing.count();
+                    // Android 16 实测：普通 App 拿到的播放回调 / 列表里数不到别的 App 的播放器（DAY-audio-silent §A34），
+                    // 数到了就用个数，数不到就用「媒体音频流有没有在出声」当 0 / 1
+                    int n = playing.count();
+                    int music = am.isMusicActive() ? 1 : 0;
+                    if (TestExtras.enabled(context.getApplicationInfo().flags)) {
+                        Log.i("镜投.音频", "在播个数：回调 / 列表 " + n + "，媒体流 " + music);
+                    }
+                    return Math.max(n, music);
                 }
 
                 @Override
