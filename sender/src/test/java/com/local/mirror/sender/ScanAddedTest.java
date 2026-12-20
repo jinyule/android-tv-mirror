@@ -26,7 +26,7 @@ public class ScanAddedTest {
     @After public void tearDown() { ScanAdded.clear(); }
 
     private static DiscoveryQr.Info info(String hosts, String id, String name, String token) {
-        String qr = DiscoveryQr.build(Arrays.asList(hosts.split(",")), 27183, id, name, token);
+        String qr = DiscoveryQr.buildLegacy(Arrays.asList(hosts.split(",")), 27183, id, name, token);
         DiscoveryQr.Info i = DiscoveryQr.parse(qr);
         assertNotNull(qr, i);
         return i;

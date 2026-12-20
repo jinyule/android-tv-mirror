@@ -42,7 +42,6 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
             DiscoveryScans.get().issued(token);
         }
     });
-    private String tvId;
 
     /** 二维码配对页出来 / 关掉（{@link QrPairHub.PageWatcher}）：出来时叫醒暗场，开着期间不变暗、不清常亮。 */
     private final QrPairHub.PageWatcher qrPage = new QrPairHub.PageWatcher() {
@@ -72,7 +71,6 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         MirrorService.start(this);
-        tvId = DeviceInfo.tvId(this);
         view = new WaitingView(this);
         TvViews.Stage stage = new TvViews.Stage(this);
         stage.setBackgroundColor(TvTokens.Colors.PAGE_BG);
@@ -311,7 +309,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         // 发现二维码：只在等待手机连接（WAITING）时显示；没网、监听失败、启动中不显示
         if (st.page == WaitingView.Page.WAITING) {
             long now = SystemClock.elapsedRealtime();
-            st.qr = qr.update(now, st.ips, Protocol.DEFAULT_PORT, tvId, st.tvName);
+            st.qr = qr.update(now, st.ips, Protocol.DEFAULT_PORT);
             if (st.qr != null) st.qrScannedBy = DiscoveryScans.get().notice(now);
         }
         // A18：第一次（还没出过首帧）显示三步引导；之后显示「上次」一行

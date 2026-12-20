@@ -44,8 +44,8 @@ import java.util.Map;
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class DiscoveryQrWaitingTest {
     private static final String ID = "3f2a9c1e-7b4d-4e8a-9f00-1234567890ab";
-    private static final String CONTENT = DiscoveryQr.build(Arrays.asList("10.0.0.98", "192.168.1.12"), 27183, ID,
-            "Skyworth 8H84 E6200", "ABCD2345");
+    private static final String CONTENT = DiscoveryQr.build(Arrays.asList("10.0.0.98", "192.168.1.12"), 27183,
+            "ABCD2345");
 
     private static Context ctx() {
         return RuntimeEnvironment.getApplication();
@@ -100,18 +100,49 @@ public class DiscoveryQrWaitingTest {
     }
 
     @Test
-    public void moduleNeverSmallerThanSeven() {
-        assertEquals(10, DiscoveryQrView.moduleSize(29));   // 版本 3：按 QR_MIN 算更大
-        assertEquals(7, DiscoveryQrView.moduleSize(41));    // 版本 6：旧 jingtou:// 码，12-19 用户 3 米实测
-        assertEquals(7, DiscoveryQrView.moduleSize(45));    // 版本 7：按 QR_MIN 算只有 6
-        assertEquals(7, DiscoveryQrView.moduleSize(49));
-        assertEquals(7, DiscoveryQrView.moduleSize(57));    // 版本 10：MAX_BYTES 的上限
-        // 最长的码（235 字节）也放得下：整块不超过 455，在日期下面
-        String longest = DiscoveryQr.build(Arrays.asList("192.168.100.200", "192.168.101.201", "172.16.200.100",
-                "10.200.200.200"), 65535, ID, "电视电视电视电视电视电视电视电视电视电视电视电视", "ABCD2345ABCD2345");
-        int n = DiscoveryQrView.matrix(longest).length;
-        assertTrue("模块数 " + n, n <= 57);
-        assertTrue(DiscoveryQrView.tileSize(n) <= 455);
+    public void moduleSizeByVersion() {
+        assertEquals(12, DiscoveryQrView.moduleSize(29));   // 版本 3
+        assertEquals(12, DiscoveryQrView.moduleSize(33));   // 版本 4：紧凑码，整块 41 × 12 = 492
+        assertEquals(11, DiscoveryQrView.moduleSize(37));   // 版本 5：两个长地址 + 非默认端口
+        assertEquals(10, DiscoveryQrView.moduleSize(41));
+        assertEquals(9, DiscoveryQrView.moduleSize(45));    // 版本 7：旧格式的码要这么大
+        assertEquals(7, DiscoveryQrView.moduleSize(57));    // 版本 10：不再缩到 7 以下
+        assertEquals(7, DiscoveryQrView.moduleSize(77));
+        for (int n = 21; n <= 57; n += 4) {
+            assertTrue(n + " 模块整块 " + DiscoveryQrView.tileSize(n),
+                    DiscoveryQrView.tileSize(n) <= TvTokens.Space.QR_TILE_MAX);
+        }
+    }
+
+    /** 紧凑码分两段编码（前缀字节 + 参数字母数字）：常见情况都是版本 4（33 模块），旧格式要版本 7（45 模块）。 */
+    @Test
+    public void compactCodeIsVersion4() throws Exception {
+        String[][] cases = {
+            {"10.0.0.98"},
+            {"192.168.100.123"},
+            {"10.0.0.98", "192.168.1.12"},
+            {"10.0.0.5", "172.16.0.5"},
+        };
+        for (String[] hosts : cases) {
+            String c = DiscoveryQr.build(Arrays.asList(hosts), 27183, "ABCD2345");
+            assertEquals(c, 33, DiscoveryQrView.matrix(c).length);
+            assertEquals(c, decodeMatrix(DiscoveryQrView.matrix(c)));
+        }
+        // 最长的单地址 + 非默认端口也还是版本 4
+        String c = DiscoveryQr.build(Arrays.asList("192.168.100.123"), 65535, "ABCD2345");
+        assertEquals(c, 33, DiscoveryQrView.matrix(c).length);
+        // 两个最长的地址 + 非默认端口：版本 5，模块 11，整块仍在上限内
+        String big = DiscoveryQr.build(Arrays.asList("192.168.100.200", "192.168.101.201"), 65535, "ABCD2345");
+        int n = DiscoveryQrView.matrix(big).length;
+        assertEquals(big, 37, n);
+        assertEquals(big, decodeMatrix(DiscoveryQrView.matrix(big)));
+        assertEquals(11, DiscoveryQrView.moduleSize(n));
+        // 对照：旧格式（12-20 之前）同一台电视的码是版本 7
+        String legacy = DiscoveryQr.buildLegacy(Arrays.asList("10.0.0.98"), 27183, ID, "Skyworth 8H84 E6200",
+                "ABCD2345");
+        assertEquals(45, DiscoveryQrView.matrix(legacy).length);
+        // 不是紧凑格式的内容（# 后面有小写）照常整串编码
+        assertEquals(legacy, decodeMatrix(DiscoveryQrView.matrix(legacy)));
     }
 
     @Test
@@ -126,10 +157,11 @@ public class DiscoveryQrWaitingTest {
             DiscoveryQrView qv = find(w.content, DiscoveryQrView.class);
             int n = qv.modulesPerSide();
             int m = DiscoveryQrView.moduleSize(n);
-            assertTrue("码边长 ≥ 260：" + n * m, n * m >= 260);
-            // https 网址形式变长后模块不能比 12-19 实测 3 米能扫的 7 像素小
-            assertTrue(qv.content(), qv.content().startsWith("https://jinyule.github.io/android-tv-mirror/tv/#v=1&"));
-            assertTrue("模块 ≥ 7 像素：" + m, m >= TvTokens.Space.QR_MIN_MODULE_PX);
+            // 紧凑码：版本 4、每格 12 像素（3 米外 65 寸能扫），码本身 396 像素
+            assertTrue(qv.content(), qv.content().startsWith("https://jinyule.github.io/android-tv-mirror/tv/#2:H"));
+            assertEquals(33, n);
+            assertEquals(TvTokens.Space.QR_MODULE_PX, m);
+            assertEquals(396, n * m);
             assertTrue("空白边 ≥ 4 个模块", qv.getWidth() >= (n + 8) * m);
             Rect qr = abs(qv);
             assertEquals(1920 - TvTokens.Space.SAFE_X, qr.right);
@@ -137,7 +169,7 @@ public class DiscoveryQrWaitingTest {
             assertTrue(qr.bottom <= 1080 - TvTokens.Space.FOOT_BOTTOM - TvTokens.Space.FOOT_H);
             // 在日期之下
             View date = w.content.getChildAt(1);
-            assertTrue(qr.top > abs(date).bottom);
+            assertTrue(qr + " / 日期 " + abs(date), qr.top >= abs(date).bottom + 16);
             // 和标题块（电视名、步骤、上次）都不相交
             View title = w.content.getChildAt(2);
             assertNoOverlap(title, qr);
@@ -267,6 +299,25 @@ public class DiscoveryQrWaitingTest {
         Bitmap bmp = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888);
         v.draw(new Canvas(bmp));
         return bmp;
+    }
+
+    /** 按模块矩阵（每格 4 像素、4 格空白）画成位图再解码。 */
+    private static String decodeMatrix(boolean[][] m) throws Exception {
+        int n = m.length, s = 4, q = 4, w = (n + 2 * q) * s;
+        int[] px = new int[w * w];
+        Arrays.fill(px, 0xFFFFFFFF);
+        for (int y = 0; y < n; y++) {
+            for (int x = 0; x < n; x++) {
+                if (!m[y][x]) continue;
+                for (int dy = 0; dy < s; dy++) {
+                    for (int dx = 0; dx < s; dx++) px[((q + y) * s + dy) * w + (q + x) * s + dx] = 0xFF000000;
+                }
+            }
+        }
+        Map<DecodeHintType, Object> hints = new EnumMap<DecodeHintType, Object>(DecodeHintType.class);
+        hints.put(DecodeHintType.CHARACTER_SET, "UTF-8");
+        return new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(w, w, px))), hints)
+                .getText();
     }
 
     private static String decode(Bitmap bmp) throws Exception {

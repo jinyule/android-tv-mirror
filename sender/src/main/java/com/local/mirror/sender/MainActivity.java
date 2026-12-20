@@ -764,7 +764,11 @@ public class MainActivity extends Activity {
         manualItem = scanned;
         renderedListKey = null;
         String name = ScanAdded.takeAddedName();
-        if (name != null) showSnack(Copy.f(CopyScan.SC_ADDED, name), "check", 4000);
+        // 新电视的码不带名字：列表里那一行（历史或已搜到）有真名字就用它，否则用通用说法
+        if (name == null && !scanned.target.name.equals(Target.addressText(scanned.target.host, scanned.target.port))) {
+            name = scanned.target.name;
+        }
+        showSnack(name != null ? Copy.f(CopyScan.SC_ADDED, name) : CopyScan.SC_ADDED_NONAME, "check", 4000);
         refreshStatus();
     }
 

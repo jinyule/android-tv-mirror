@@ -91,8 +91,7 @@ public class ScanShotsTest {
         cam.get().onScanned("https://example.com/");
         write(render(cam.get()), new File(out, "scan-camera-wrong-other" + sfx + ".png"));
         // 扫到发现码 → 回首页（选中 + 轻提示）
-        cam.get().onScanned(DiscoveryQr.build(Arrays.asList("10.0.0.96"), 27183,
-                "11111111-1111-1111-1111-111111111111", "示例电视", "ABCD2345"));
+        cam.get().onScanned(DiscoveryQr.build(Arrays.asList("10.0.0.96"), 27183, "ABCD2345"));
         cam.pause().stop().destroy();
         ScanActivity.fakePreview = null;
 

@@ -105,21 +105,37 @@
 
   function show(id) { document.getElementById(id).hidden = false; }
 
-  // 参数：# 后面，只允许网址安全的字符（和电视生成的一样），不认识的一律当作不完整
+  // 参数：# 后面，只允许网址安全的字符（和电视生成的一样），不认识的一律当作不完整。两种格式：
+  //   新（12-20 起的电视）：2:H<IPv4>[+<IPv4>]:T<令牌>[:P<端口>]，字段名不区分大小写，不带电视名
+  //   旧：v=1&h=<IPv4，逗号分隔>&p=<端口>&id=…&n=<电视名>&t=…
   var raw = (location.hash || '').replace(/^#/, '');
   var cut = raw.indexOf('#');
   if (cut >= 0) raw = raw.substring(0, cut);
   var params = {};
-  var ok = raw.length > 0 && raw.length <= 400 && /^[A-Za-z0-9._~%,=&+-]+$/.test(raw);
-  if (ok) {
+  var newer = false;
+  var IP = '\\d{1,3}(\\.\\d{1,3}){3}';
+  var ok = raw.length > 0 && raw.length <= 400 && /^[A-Za-z0-9._~%,=&+:-]+$/.test(raw);
+  if (ok && raw.indexOf('=') < 0) {
+    var fields = raw.split(':');
+    fields.slice(1).forEach(function (f) {
+      if (!f) return;
+      var k = f.charAt(0).toUpperCase();
+      if (!(k in params)) params[k] = f.substring(1);
+    });
+    newer = /^\d+$/.test(fields[0]) && fields[0] !== '2';
+    ok = fields[0] === '2'
+      && new RegExp('^' + IP + '(\\+' + IP + '){0,3}$').test(params.H || '')
+      && (params.P === undefined || /^\d{1,5}$/.test(params.P));
+  } else if (ok) {
     raw.split('&').forEach(function (kv) {
       if (!kv) return;
       var i = kv.indexOf('=');
       var k = i < 0 ? kv : kv.substring(0, i);
       if (!(k in params)) params[k] = i < 0 ? '' : kv.substring(i + 1);
     });
+    newer = !!params.v && params.v !== '1';
     ok = params.v === '1'
-      && /^\d{1,3}(\.\d{1,3}){3}(,\d{1,3}(\.\d{1,3}){3}){0,3}$/.test(params.h || '')
+      && new RegExp('^' + IP + '(,' + IP + '){0,3}$').test(params.h || '')
       && /^\d{1,5}$/.test(params.p || '');
   }
 
@@ -127,7 +143,7 @@
     if (raw.length > 0) {
       document.getElementById('plain-title').textContent = '这个码打不开';
       document.getElementById('plain-text').textContent =
-        params.v && params.v !== '1'
+        newer
           ? '这个码比较新，先把手机上的镜投更新到最新版，再打开镜投点「扫码」扫电视上的码。'
           : '网址不完整。请打开手机上的镜投，点「扫码」直接扫电视上的二维码。';
     }
@@ -135,8 +151,8 @@
     return;
   }
 
-  // 电视名只用来显示（textContent，不当 HTML）
-  if (params.n) {
+  // 电视名只用来显示（textContent，不当 HTML）；新格式的码不带名字，显示「这台电视」
+  if (params.n && params.v === '1') {
     try {
       var name = decodeURIComponent(params.n.replace(/\+/g, ' ')).replace(/[\u0000-\u001f\u007f]/g, '').trim();
       if (name) document.getElementById('tv-name').textContent = name.length > 24 ? name.substring(0, 24) : name;
