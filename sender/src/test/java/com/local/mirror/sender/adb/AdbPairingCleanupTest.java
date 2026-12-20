@@ -82,4 +82,27 @@ public class AdbPairingCleanupTest {
         assertFalse(AdbPairingCleanup.confirmedGone(AdbPairingCleanup.pairedDevices(FP + "\t" + NAME), FP));
         assertFalse(AdbPairingCleanup.confirmedGone(null, FP));
     }
+
+    @Test
+    public void recordFingerprintPrefersGuid() {
+        // Android 16 真机：keyFingerprint 是整把公钥，guid 是冒号指纹。
+        String key = Base64.getEncoder().encodeToString(new byte[300]) + " " + NAME;
+        assertEquals(FP, AdbPairingCleanup.recordFingerprint(key, FP));
+        assertEquals(FP, AdbPairingCleanup.recordFingerprint(key, FP.toLowerCase()));
+    }
+
+    @Test
+    public void recordFingerprintFallsBackToKeyField() {
+        String key = Base64.getEncoder().encodeToString(new byte[300]);
+        // guid 不是冒号指纹（比如 mDNS 名字）时，用公钥算出的指纹，和系统显示的一致。
+        assertEquals("4A:A0:9C:46:DB:22:8E:7F:61:0A:D4:40:CD:89:C1:03",
+                AdbPairingCleanup.recordFingerprint(key + " " + NAME, "adb-EXAMPLEDEVICE0001-UzMaWT"));
+        assertEquals("4A:A0:9C:46:DB:22:8E:7F:61:0A:D4:40:CD:89:C1:03",
+                AdbPairingCleanup.recordFingerprint(key + " " + NAME, null));
+        // keyFingerprint 本身就是冒号指纹（AOSP 字段名的本意）。
+        assertEquals(FP, AdbPairingCleanup.recordFingerprint(FP.toLowerCase(), null));
+        // 都认不出来：不进候选。
+        assertNull(AdbPairingCleanup.recordFingerprint("garbage", "also-garbage"));
+        assertNull(AdbPairingCleanup.recordFingerprint(null, null));
+    }
 }

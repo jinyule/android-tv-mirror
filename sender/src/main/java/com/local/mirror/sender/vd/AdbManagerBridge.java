@@ -5,6 +5,8 @@ import android.os.IBinder;
 import android.os.Parcel;
 import android.os.Parcelable;
 
+import com.local.mirror.sender.adb.AdbPairingCleanup;
+
 import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -117,8 +119,9 @@ public final class AdbManagerBridge {
                 // 个别版本返回 Map<指纹, PairDevice>。
                 for (Map.Entry<?, ?> e : ((Map<?, ?>) value).entrySet()) {
                     if (!(e.getKey() instanceof String)) continue;
+                    String fp = AdbPairingCleanup.recordFingerprint((String) e.getKey(), text(e.getValue(), "guid"));
                     String name = text(e.getValue(), "name");
-                    out.put((String) e.getKey(), name == null ? "" : name);
+                    if (fp != null) out.put(fp, name == null ? "" : name);
                 }
                 return out;
             }
@@ -126,9 +129,11 @@ public final class AdbManagerBridge {
             int n = value == null ? 0 : Array.getLength(value);
             for (int i = 0; i < n; i++) {
                 Object entry = Array.get(value, i);
-                String fp = text(entry, "keyFingerprint");
-                String name = text(field(entry, "device"), "name");
-                if (fp != null && !fp.isEmpty()) out.put(fp, name == null ? "" : name);
+                Object device = field(entry, "device");
+                // 真机（Android 16）上 keyFingerprint 装的是整把公钥，冒号指纹在 device.guid 里；两种都认。
+                String fp = AdbPairingCleanup.recordFingerprint(text(entry, "keyFingerprint"), text(device, "guid"));
+                String name = text(device, "name");
+                if (fp != null) out.put(fp, name == null ? "" : name);
             }
             return out;
         } catch (Throwable ignored) {

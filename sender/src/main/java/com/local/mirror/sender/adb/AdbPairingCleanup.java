@@ -33,6 +33,20 @@ public final class AdbPairingCleanup {
         }
     }
 
+    /**
+     * 从系统 getPairedDevices 的一条记录里取冒号格式指纹（大写）。优先 device.guid（系统设置删除时用的也是它），
+     * 要求是冒号指纹；否则看 keyFingerprint：本身是冒号指纹就用，是公钥（「base64 名字」）就按系统算法算 MD5 指纹。
+     * 都不成立返回 null，这条记录不进候选。
+     */
+    public static String recordFingerprint(String keyFingerprint, String guid) {
+        if (guid != null && FINGERPRINT.matcher(guid.trim()).matches()) return guid.trim().toUpperCase(java.util.Locale.US);
+        if (keyFingerprint == null) return null;
+        String k = keyFingerprint.trim();
+        if (FINGERPRINT.matcher(k).matches()) return k.toUpperCase(java.util.Locale.US);
+        if (k.length() < 300) return null;
+        return fingerprint(k);
+    }
+
     /** 解析助手通过框架接口读出的 fingerprint<TAB>name 列表；null 表示助手读不到系统列表。 */
     public static Map<String, String> pairedDevices(String text) {
         if (text == null) return null;
