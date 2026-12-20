@@ -29,7 +29,7 @@ interface IVdService {
 
     /**
      * 在虚拟屏上启动该包的启动 Activity，返回启动的组件名。该包已有任务时先移到虚拟屏；reuseExisting 为 true
-     * （重绑后恢复）且移成功时不再 startActivity，保留 App 原来的页面。
+     * （再投、重绑后恢复）且移成功时不再 startActivity，保留 App 原来的页面。
      */
     String startApp(String packageName, boolean reuseExisting) = 8;
 
@@ -100,10 +100,22 @@ interface IVdService {
     int grantSecureSettings(boolean grant) = 27;
 
     /**
+     * 停止投屏（用户 12-20 反馈）：把虚拟屏上的任务移回主屏后台，手机原来的前台不变，返回移动的任务数。
+     * 之后释放虚拟屏时这些任务已不在上面，不会被销毁；下次再投时 startApp 把它移回来。
+     */
+    int moveAppsToMainBackground() = 28;
+
+    /** 按精确的钥匙指纹删掉一条无线调试配对记录（DAY-unpair-clean），成功返回 true。 */
+    boolean unpairAdbDevice(String fingerprint) = 29;
+
+    /** 读系统自己的已配对设备列表，每行「指纹<TAB>名称」；读不到返回 null。 */
+    String getAdbPairedDevices() = 30;
+
+    /**
      * DAY-a11y-pairing：把镜投自己的无障碍服务加进（true）/ 移出（false）系统已开列表（别的服务不动），读回核对。
      * 返回 ShellOps.A11Y_*：0 成功、1 写了读回不对、2 失败。
      */
-    int setOwnAccessibility(boolean on) = 28;
+    int setOwnAccessibility(boolean on) = 31;
 
     /** Shizuku 约定的销毁事务（16777115 = FIRST_CALL_TRANSACTION + 16777114）：收尾后退出进程。 */
     void destroy() = 16777114;

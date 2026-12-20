@@ -52,7 +52,7 @@ public interface VirtualDisplaySource {
         return launchApp(packageName, false);
     }
 
-    /** @param reuseExisting 已有任务移到虚拟屏后就不再重新启动（UserService 重绑后恢复用，真机走查 §6.3 第 7 条） */
+    /** @param reuseExisting 已有任务移到虚拟屏后就不再重新启动（再投、UserService 重绑后恢复用，真机走查 §6.3 第 7 条；用户 12-20 反馈） */
     String launchApp(String packageName, boolean reuseExisting) throws VdError.VdException;
 
     void parkApp(String packageName) throws VdError.VdException;
@@ -77,7 +77,7 @@ public interface VirtualDisplaySource {
     TouchMapper touchMapper();
 
     /**
-     * 结束（按 {@link StopPlan}）：moveToPhone=true 把应用移回手机继续，否则先暂停再销毁。之后回到 READY，
+     * 结束（按 {@link StopPlan}）：moveToPhone=true 把应用移回手机继续，否则先暂停、再把任务退到手机后台（不销毁，下次再投接着用）、最后释放虚拟屏。之后回到 READY，
      * 可以再建屏；服务进程保留，直到 {@link #close}。
      */
     void stop(boolean moveToPhone);

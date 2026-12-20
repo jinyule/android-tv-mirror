@@ -35,6 +35,8 @@ final class CopyScan {
     static final String SC_WRONG_OLD = "这个码要先更新手机上的镜投才能用";
     /** 回到首页的轻提示；%s 是电视名。 */
     static final String SC_ADDED = "已添加 %s，可以开始投屏了";
+    /** 同上，码里没有电视名（新电视的码为了远处好扫不带名字）、列表里也还没搜到名字时。 */
+    static final String SC_ADDED_NONAME = "已添加这台电视，可以开始投屏了";
 
     // ---- 相机 ----
     static final String SC_CAM_ASK_TITLE = "扫码要用相机";

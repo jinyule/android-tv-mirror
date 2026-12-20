@@ -13,7 +13,6 @@ import org.junit.Test;
 /** 发现二维码的刷新规则（协调者规则 2）。 */
 public class DiscoveryQrRefreshTest {
     private static final List<String> IPS = Arrays.asList("10.0.0.98");
-    private static final String ID = "3f2a9c1e-7b4d-4e8a-9f00-1234567890ab";
     private final List<String> issued = new ArrayList<String>();
     private final DiscoveryQrRefresh r = new DiscoveryQrRefresh(new Random(7), new DiscoveryQrRefresh.Issued() {
         @Override
@@ -23,7 +22,7 @@ public class DiscoveryQrRefreshTest {
     });
 
     private String at(long now) {
-        return r.update(now, IPS, 27183, ID, "示例电视");
+        return r.update(now, IPS, 27183);
     }
 
     @Test
@@ -41,8 +40,9 @@ public class DiscoveryQrRefreshTest {
         DiscoveryQr.Info i = DiscoveryQr.parse(c);
         assertEquals(IPS, i.hosts);
         assertEquals(27183, i.port);
-        assertEquals(ID, i.tvId);
-        assertEquals("示例电视", i.name);
+        // 紧凑码不带 tvId 和名字（手机扫到后单播搜一次拿到）
+        assertNull(i.tvId);
+        assertNull(i.name);
         assertEquals(r.token(), i.token);
         assertEquals(Collections.singletonList(r.token()), issued);
     }
@@ -67,15 +67,15 @@ public class DiscoveryQrRefreshTest {
     public void ipChangeRegeneratesImmediately() {
         r.start();
         String c0 = at(1000);
-        String c1 = r.update(3000, Arrays.asList("192.168.1.11"), 27183, ID, "示例电视");
+        String c1 = r.update(3000, Arrays.asList("192.168.1.11"), 27183);
         assertNotEquals(c0, c1);
         assertEquals("192.168.1.11", DiscoveryQr.parse(c1).firstHost());
         assertNotEquals(DiscoveryQr.parse(c0).token, DiscoveryQr.parse(c1).token);
         // 计时从换码那一刻重新开始
         assertEquals(DiscoveryQr.REFRESH_MS, r.msUntilRefresh(3000));
-        // 名字变了也立刻换
-        String c2 = r.update(5000, Arrays.asList("192.168.1.11"), 27183, ID, "备用电视");
-        assertEquals("备用电视", DiscoveryQr.parse(c2).name);
+        // 端口变了也立刻换
+        String c2 = r.update(5000, Arrays.asList("192.168.1.11"), 27184);
+        assertEquals(27184, DiscoveryQr.parse(c2).port);
         assertEquals(3, issued.size());
     }
 
@@ -83,8 +83,8 @@ public class DiscoveryQrRefreshTest {
     public void noUsableAddressHidesThenComesBackAtOnce() {
         r.start();
         assertNotNull(at(1000));
-        assertNull(r.update(3000, Collections.<String>emptyList(), 27183, ID, "示例电视"));
-        assertNull(r.update(5000, Arrays.asList("127.0.0.1"), 27183, ID, "示例电视"));
+        assertNull(r.update(3000, Collections.<String>emptyList(), 27183));
+        assertNull(r.update(5000, Arrays.asList("127.0.0.1"), 27183));
         assertNull(r.token());
         String back = at(7000);
         assertNotNull(back);

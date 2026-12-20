@@ -1570,7 +1570,7 @@ public class SwitchLoopbackTest {
         return i;
     }
 
-    /** 停止投屏：先执行来源的 StopPlan（暂停、销毁虚拟屏），再停编码、最后放掉声音（不外放）。 */
+    /** 停止投屏：先执行来源的 StopPlan（暂停、任务退到手机后台、释放虚拟屏），再停编码、最后放掉声音（不外放）。 */
     @Test
     public void vdStopReleasesSourceBeforeEncoderAndAudio() throws Exception {
         FakeTv x = new FakeTv("X");
@@ -1582,7 +1582,7 @@ public class SwitchLoopbackTest {
         assertTrue("虚拟屏先于声音停止：" + vdOrder, release < indexOf(vdOrder, "capture.end"));
         assertEquals(1, vd.count("vd.release(false)"));
         assertEquals(EndReason.CODE_VD_STOPPED, cb.ended.code);
-        assertEquals("已停止投屏，「哔哩哔哩」已关闭", SessionUi.localStopSnack(cb.ended));
+        assertEquals("已停止投屏，「哔哩哔哩」已退到手机后台", SessionUi.localStopSnack(cb.ended));
         assertEquals(Protocol.BYE_USER, x.accepted().byeReason());
         session = null;
     }

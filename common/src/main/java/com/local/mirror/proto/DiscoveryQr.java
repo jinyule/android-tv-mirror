@@ -13,24 +13,36 @@ import java.util.Random;
 /**
  * 发现二维码（扫码添加电视）：电视等待页一直显示，手机镜投自己的扫码页（或系统相机深链）扫到后直接记住这台电视。
  *
- * <p>格式（电视生成）：{@code https://jinyule.github.io/android-tv-mirror/tv/#v=1&h=<IPv4，多个用逗号>&p=<端口>&id=<tvId>&n=<电视名，百分号编码>&t=<令牌>}。
- * 用开源仓库 GitHub Pages 上的网址，手机系统相机、微信扫一扫都认 https；装了镜投的手机由清单里的 https intent-filter
- * 拉起镜投，没装或系统先进了浏览器时，说明页（仓库 docs/tv/index.html）负责把人带回镜投或指去下载。
+ * <p>网址用开源仓库 GitHub Pages 上的说明页：手机系统相机、微信扫一扫都认 https；装了镜投的手机由清单里的 https
+ * intent-filter 拉起镜投，没装或系统先进了浏览器时，说明页（仓库 docs/tv/index.html）负责把人带回镜投或指去下载。
  * 参数放在 {@code #} 后面：浏览器不会把 # 后面的内容发给服务器，局域网地址和令牌不出家门。
  *
- * <p>旧格式 {@code jingtou://tv?<同样的参数>} 继续认（老电视的码、说明页拉起镜投用的也是它）。
+ * <p><b>紧凑格式（版本 2，12-20 起电视生成）</b>：{@code https://jinyule.github.io/android-tv-mirror/tv/#2:H<IPv4>[+<IPv4>]:T<令牌>[:P<端口>]}。
+ * 为了 3 米外也扫得到，码要尽量小（模块少、每个模块就能画得大）：
  * <ul>
- *   <li>v：版本，现在只认 1；不认识的版本解析返回 null（手机提示更新）。</li>
+ *   <li># 后面只用 QR「字母数字」模式的字符（0–9、A–Z、{@code + - . / :} 等），电视按两段编码（前缀字节模式 +
+ *       参数字母数字模式），每字符 5.5 位而不是 8 位；</li>
+ *   <li>不带 tvId、电视名：手机扫到后马上单播搜一次，应答里有名字和 tvId（和搜到的电视一样处理）；</li>
+ *   <li>端口是默认值 {@link Protocol#DEFAULT_PORT} 时不写；地址最多写 {@link #BUILD_MAX_HOSTS} 个。</li>
+ * </ul>
+ * 典型内容 73 字符，QR 版本 4（33 × 33 模块，低纠错），旧格式要版本 7（45 × 45）。
+ * 字段之间用 {@code :} 分隔，第一段是版本号，其余每段第一个字母是字段名（不区分大小写）：
+ * H 地址（必需，{@code +} 分隔），T 令牌（可选，不合法当作没带），P 端口（可选，缺省 {@link Protocol#DEFAULT_PORT}）。
+ * 不认识的字段忽略，同一字段出现多次取第一个。版本号不认识时解析返回 null（手机提示更新）。
+ *
+ * <p><b>旧格式（版本 1，已发布的老电视还会显示，继续认）</b>：{@code …/tv/#v=1&h=<IPv4，多个用逗号>&p=<端口>&id=<tvId>&n=<电视名，百分号编码>&t=<令牌>}，
+ * 以及更早的 {@code jingtou://tv?<同样的参数>}（说明页拉起镜投也用 {@code jingtou://tv?<# 后面的原样内容>}，两种版本都行）。
+ * <ul>
+ *   <li>v：版本，只认 1。</li>
  *   <li>h：一个或多个 IPv4（点分十进制），逗号分隔；必须全部合法，最多 {@link #MAX_HOSTS} 个。</li>
  *   <li>p：TCP 端口 1–65535。</li>
  *   <li>id：可选，规则同 {@link ProtocolFields#isValidTvId}；不合法当作没带。</li>
  *   <li>n：可选，电视名，UTF-8 百分号编码（空格写成 %20，解析时也接受 '+'）；最多 {@link #MAX_NAME_CHARS} 个字符。</li>
- *   <li>t：可选，令牌，{@link #isValidToken} 规则；不合法当作没带。这一版只用来区分新旧码，不做校验。</li>
+ *   <li>t：可选，令牌，{@link #isValidToken} 规则；不合法当作没带。</li>
  * </ul>
- * 整串不超过 {@link #MAX_BYTES} 字节（码越小越容易在远处扫到）：太长时先截短电视名，再去掉多余的地址。
- * 未知参数忽略（以后加字段老手机不受影响）；scheme 和 host 不区分大小写。
+ * 未知参数忽略；scheme 和 host 不区分大小写。
  *
- * <p>手机连上时可以在 HELLO 里带 {@link #KEY_QR_TOKEN}（可选，老电视忽略）。
+ * <p>令牌只用来让电视认出「是扫了哪个码来的」（手机连上时在 HELLO 里带 {@link #KEY_QR_TOKEN}，可选，老电视忽略）。
  * 纯 Java 8，不依赖 Android（两端共用，JVM 单测）。
  */
 public final class DiscoveryQr {
@@ -46,9 +58,14 @@ public final class DiscoveryQr {
     public static final String WEB_PATH = "/android-tv-mirror/tv";
     /** 码的固定前缀（build 产出的就是它），参数在 # 后面。 */
     public static final String PREFIX = "https://" + WEB_HOST + WEB_PATH + "/#";
-    public static final int VERSION = 1;
+    /** 电视现在生成的格式版本（紧凑格式）。 */
+    public static final int VERSION = 2;
+    /** 旧格式（v=1&amp;h=…）的版本号。 */
+    public static final int VERSION_LEGACY = 1;
+    /** 紧凑格式里电视最多写几个地址（多了码会大一圈；其余地址手机靠搜索也找得到）。 */
+    public static final int BUILD_MAX_HOSTS = 2;
 
-    /** 电视名最多保留的字符数（按 Unicode 码点算），超出截短。 */
+    /** 旧格式电视名最多保留的字符数（按 Unicode 码点算），超出截短。 */
     public static final int MAX_NAME_CHARS = 24;
     /** 参数部分（前缀后面）的字节上限，和旧格式整串 200 字节时一样。 */
     static final int MAX_PARAM_BYTES = 200 - APP_PREFIX.length();
@@ -73,6 +90,13 @@ public final class DiscoveryQr {
     static final String KEY_ID = "id";
     static final String KEY_N = "n";
     static final String KEY_T = "t";
+
+    /** 紧凑格式的分隔符和字段名。 */
+    static final char SEP = ':';
+    static final char HOST_SEP = '+';
+    static final char F_HOST = 'H';
+    static final char F_PORT = 'P';
+    static final char F_TOKEN = 'T';
 
     /** 令牌字母表：去掉易混的 0/O/1/I/L，全大写（码里只占很少几个字节）。 */
     private static final String TOKEN_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -122,22 +146,48 @@ public final class DiscoveryQr {
     // ---------------- 生成（电视） ----------------
 
     /**
-     * 拼码。不合法的地址跳过（去重、最多 {@link #MAX_HOSTS} 个）；tvId、token 不合法时不写；
+     * 拼码（紧凑格式，见类注释）。不合法的地址跳过（去重、最多 {@link #BUILD_MAX_HOSTS} 个）；token 不合法时不写；
+     * 端口是 {@link Protocol#DEFAULT_PORT} 时不写。
+     *
+     * @throws IllegalArgumentException 没有任何合法地址，或端口不在 1–65535
+     */
+    public static String build(List<String> hosts, int port, String token) {
+        if (!isValidPort(port)) throw new IllegalArgumentException("端口不合法: " + port);
+        List<String> hs = cleanHosts(hosts, BUILD_MAX_HOSTS);
+        StringBuilder sb = new StringBuilder(PREFIX);
+        sb.append(VERSION).append(SEP).append(F_HOST);
+        for (int i = 0; i < hs.size(); i++) {
+            if (i > 0) sb.append(HOST_SEP);
+            sb.append(hs.get(i));
+        }
+        if (isValidToken(token)) sb.append(SEP).append(F_TOKEN).append(token);
+        if (port != Protocol.DEFAULT_PORT) sb.append(SEP).append(F_PORT).append(port);
+        return sb.toString();
+    }
+
+    private static List<String> cleanHosts(List<String> hosts, int max) {
+        List<String> hs = new ArrayList<String>();
+        if (hosts != null) {
+            for (String h : hosts) {
+                String t = h == null ? "" : h.trim();
+                if (isValidIpv4(t) && !hs.contains(t) && hs.size() < max) hs.add(t);
+            }
+        }
+        if (hs.isEmpty()) throw new IllegalArgumentException("没有合法的 IPv4 地址");
+        return hs;
+    }
+
+    /**
+     * 旧格式（版本 1，12-20 之前的电视生成的码）。电视已经不用了，留着给兼容单测（「老电视的码照样认」）。
+     * 不合法的地址跳过（去重、最多 {@link #MAX_HOSTS} 个）；tvId、token 不合法时不写；
      * name 去掉控制字符、截到 {@link #MAX_NAME_CHARS} 个字符，为空时不写。
      * 超过 {@link #MAX_BYTES} 时先继续截短电视名，再从后往前去掉地址（至少留一个）。
      *
      * @throws IllegalArgumentException 没有任何合法地址，或端口不在 1–65535
      */
-    public static String build(List<String> hosts, int port, String tvId, String name, String token) {
+    public static String buildLegacy(List<String> hosts, int port, String tvId, String name, String token) {
         if (!isValidPort(port)) throw new IllegalArgumentException("端口不合法: " + port);
-        List<String> hs = new ArrayList<String>();
-        if (hosts != null) {
-            for (String h : hosts) {
-                String t = h == null ? "" : h.trim();
-                if (isValidIpv4(t) && !hs.contains(t) && hs.size() < MAX_HOSTS) hs.add(t);
-            }
-        }
-        if (hs.isEmpty()) throw new IllegalArgumentException("没有合法的 IPv4 地址");
+        List<String> hs = cleanHosts(hosts, MAX_HOSTS);
         String id = ProtocolFields.isValidTvId(tvId) ? tvId : null;
         String tk = isValidToken(token) ? token : null;
         String nm = truncate(cleanName(name), MAX_NAME_CHARS);
@@ -177,7 +227,7 @@ public final class DiscoveryQr {
     }
 
     private static void appendParams(StringBuilder sb, List<String> hosts, int port, String id, String name, String token) {
-        sb.append(KEY_V).append('=').append(VERSION);
+        sb.append(KEY_V).append('=').append(VERSION_LEGACY);
         sb.append('&').append(KEY_H).append('=');
         for (int i = 0; i < hosts.size(); i++) {
             if (i > 0) sb.append(',');
@@ -211,6 +261,43 @@ public final class DiscoveryQr {
     private static Info parseOrNull(String text) {
         String q = paramsOf(text);
         if (q == null) return null;
+        // 旧格式是 key=value；紧凑格式里没有 '='
+        return q.indexOf('=') >= 0 ? parseLegacy(q) : parseCompact(q);
+    }
+
+    /** 紧凑格式：{@code 2:H<IPv4>[+<IPv4>…][:T<令牌>][:P<端口>]}。 */
+    private static Info parseCompact(String q) {
+        String[] fields = q.split(String.valueOf(SEP), -1);
+        if (!Integer.toString(VERSION).equals(fields[0])) return null;
+        String h = null, p = null, t = null;
+        for (int i = 1; i < fields.length; i++) {
+            String f = fields[i];
+            if (f.isEmpty()) continue;
+            char k = Character.toUpperCase(f.charAt(0));
+            String val = f.substring(1);
+            if (k == F_HOST) { if (h == null) h = val; }
+            else if (k == F_PORT) { if (p == null) p = val; }
+            else if (k == F_TOKEN) { if (t == null) t = val; }
+        }
+        List<String> hosts = parseHosts(h, String.valueOf(HOST_SEP));
+        if (hosts == null) return null;
+        int port = p == null ? Protocol.DEFAULT_PORT : parsePort(p);
+        if (port < 0) return null;
+        return new Info(hosts, port, null, null, isValidToken(t) ? t : null);
+    }
+
+    /** 地址列表：非空、全部合法、去重后不超过 {@link #MAX_HOSTS} 个；否则 null。 */
+    private static List<String> parseHosts(String h, String sep) {
+        if (h == null || h.isEmpty()) return null;
+        List<String> hosts = new ArrayList<String>();
+        for (String one : h.split(java.util.regex.Pattern.quote(sep), -1)) {
+            if (!isValidIpv4(one)) return null;
+            if (!hosts.contains(one)) hosts.add(one);
+        }
+        return hosts.size() > MAX_HOSTS ? null : hosts;
+    }
+
+    private static Info parseLegacy(String q) {
         String v = null, h = null, p = null, id = null, n = null, t = null;
         for (String part : q.split("&", -1)) {
             if (part.isEmpty()) continue;
@@ -225,14 +312,9 @@ public final class DiscoveryQr {
             else if (KEY_N.equals(k)) { if (n == null) n = val; }
             else if (KEY_T.equals(k)) { if (t == null) t = val; }
         }
-        if (!Integer.toString(VERSION).equals(v)) return null;
-        if (h == null || h.isEmpty()) return null;
-        List<String> hosts = new ArrayList<String>();
-        for (String one : h.split(",", -1)) {
-            if (!isValidIpv4(one)) return null;
-            if (!hosts.contains(one)) hosts.add(one);
-        }
-        if (hosts.size() > MAX_HOSTS) return null;
+        if (!Integer.toString(VERSION_LEGACY).equals(v)) return null;
+        List<String> hosts = parseHosts(h, ",");
+        if (hosts == null) return null;
         int port = parsePort(p);
         if (port < 0) return null;
         String tvId = ProtocolFields.isValidTvId(id) ? id : null;

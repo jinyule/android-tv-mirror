@@ -34,8 +34,7 @@ import java.util.Arrays;
 @Config(sdk = 33, qualifiers = "w1920dp-h1080dp-land-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class WaitingDimRenderTest {
-    private static final String QR = DiscoveryQr.build(Arrays.asList("10.0.0.98"), 27183,
-            "3f2a9c1e-7b4d-4e8a-9f00-1234567890ab", "Skyworth 8H84 E6200", "ABCD2345");
+    private static final String QR = DiscoveryQr.build(Arrays.asList("10.0.0.98"), 27183, "ABCD2345");
 
     private static Context ctx() {
         return RuntimeEnvironment.getApplication();

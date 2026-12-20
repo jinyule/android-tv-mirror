@@ -1552,12 +1552,12 @@ public final class Fonts {
 | A19 / A21 选电视、搜索 | 不变 |
 | A20 换一台电视 | 不变（V21）。**只换传输连接，来源不重建**：手机端的视频 / 音频来源是接口，虚拟屏、App、音频策略这个来源实例原样接到新连接上；切换期间 App 继续在虚拟屏里放。虚拟屏尺寸不随新电视变 |
 | A24 首页首屏 | 只多「投什么」一行 |
-| A25 轻提示 | 新增：`vd_snack_picked`、`vd_snack_swapped`、`vd_snack_reactivated`、`vd_snack_moved`、`vd_snack_busy`（§12.5）；停止投屏的轻提示换成 `vd_snack_stopped`「已停止投屏，「X」已关闭」，App 在手机上（V27）时换成 `vd_snack_stopped_onphone`「已停止投屏，「X」留在手机上」 |
+| A25 轻提示 | 新增：`vd_snack_picked`、`vd_snack_swapped`、`vd_snack_reactivated`、`vd_snack_moved`、`vd_snack_busy`（§12.5）；停止投屏的轻提示换成 `vd_snack_stopped`「已停止投屏，「X」已退到手机后台」（用户 12-20 反馈后改，原为「已关闭」），App 在手机上（V27）时换成 `vd_snack_stopped_onphone`「已停止投屏，「X」留在手机上」 |
 | A29 通知 | 投屏中通知标题不变，正文 `n_vd_casting_body`「单独投「X」· 观影模式」；按钮三个：停止投屏 / 暂停·播放（`n_act_vd_pause` / `n_act_vd_play`，播放状态未知时 `n_act_vd_pp`；发 `injectKey(KEYCODE_MEDIA_PLAY_PAUSE)`，文字跟着 App 的播放状态）/ 切到跟手·观影（同整屏）。其余阶段（连接中、重连中、切换中）同整屏 |
 | A31 结果卡 | 新增 `vd_end_lost`（V24）；锁屏结果卡 `p_end_lock` 加按钮「锁屏也不停的投法」（`vd_lock_cta`，打开「投什么」面板），两种模式都适用；**Android 10 及以下不出这个按钮**（单独投不可用，验证 m9） |
 | C1 锁屏必停 | 13+ 不停（V20）；11–12 可能停（V30，待真机）。如果 11–12 实测会停，按 `onDisplayChanged` 走「重连中」，不出新的结果卡。虚拟屏关着（OFF）期间**暂停重连计时**、不发起重连、不累计「已等 N 秒」；首次连上之前收到的 OFF 先记下，连上后按 OFF 处理；ON 后重新开始一轮重连。「N 秒没有新帧就进重连」的兜底本轮不做，等 11–12 真机 |
 | C3 系统「屏幕共享中」胶囊 | 本模式没有（不走 MediaProjection） |
-| 停止投屏（A25） | 调 `stop(false)`：先暂停 App，再销毁虚拟屏（App 随之关闭），最后撤销音频策略。轻提示 `vd_snack_stopped`。App 在手机上（V27）时**不发暂停**（不能暂停用户正在手机上看的 App），只销毁虚拟屏，轻提示 `vd_snack_stopped_onphone` |
+| 停止投屏（A25） | 调 `stop(false)`：先暂停 App，再把它的任务**移回手机主屏、留在后台**（移完把手机原来的前台任务拉回最上面，不抢前台；手机最近任务里能看到它），然后释放虚拟屏，最后撤销音频策略。**再投同一个 App** 时把这个任务移到新虚拟屏、不重新启动，接着原来的页面和播放位置；任务不在了（被系统清掉、用户在最近任务里划掉）才启动（用户 12-20 反馈：原来是销毁虚拟屏时 App 页面随之销毁，再投从首页开始）。退后台失败时照旧释放虚拟屏（任务随之结束）。轻提示 `vd_snack_stopped`。App 在手机上（V27）时**不发暂停**（不能暂停用户正在手机上看的 App），只销毁虚拟屏，轻提示 `vd_snack_stopped_onphone` |
 | 「移回手机」 | 调 `stop(true)`：App 移到手机主屏前台继续放，投屏结束（BYE `user`），轻提示 `vd_snack_moved`（带 `ic_tophone`）（V23） |
 | 投屏中改「投什么」 | 面板说明写「从下一次投屏开始生效」，这次不变 |
 | 电视按键 | 全部不变；电视上的「返回」仍是结束投屏，不会发给 App |
@@ -1622,7 +1622,7 @@ public final class Fonts {
 - 「旧配对失效」（Shizuku 报 `CERTIFICATE_UNKNOWN`）镜投检测不到，靠「点了启动一段时间仍未就绪」引导重新配对。
 - 判定只看 binder 事件，不看 Shizuku 管理器的界面；以后由镜投自己启动服务端（B7 方案 D，另行评估）时把事件接到新来源即可。
 
-**Shizuku 中途断开**（V24、T50）：UserService 断开 → 按 验证记录 自动重绑（**同一会话 60 秒内最多 1 次、整个会话最多 3 次**，重绑本身又失败也算在内，验证 m7 定论；重绑后 App 的任务还在就移回新虚拟屏，不重新启动，真机走查 §6.3 第 7 条）；超出或仍失败 → 结束投屏，结果卡 `vd_end_lost`（按钮「重新激活」进重新激活页、「改投整个屏幕」把「投什么」改回整屏并轻提示 `vd_snack_toscreen`），电视收到 BYE `vd_lost` 显示 T50。首页「投什么」行变成「要重新激活」。
+**Shizuku 中途断开**（V24、T50）：UserService 断开 → 按 验证记录 自动重绑（**同一会话 60 秒内最多 1 次、整个会话最多 3 次**，重绑本身又失败也算在内，验证 m7 定论；重绑后 App 的任务还在就移回新虚拟屏，不重新启动，真机走查 §6.3 第 7 条；后台服务 / 镜投助手进程意外退出时虚拟屏随进程一起被系统收走，带 DESTROY_CONTENT_ON_REMOVAL 的屏上任务会被销毁，所以这种情况下 App 仍会从首页重开——不去掉这个标志，因为不带它时系统会把任务放到手机**最上面**（AOSP `TaskDisplayArea.removeAllTasks` 用 POSITION_TOP），App 会在手机前台突然弹出、没暂停的声音从手机外放，直到新助手起来，用户 12-20 定的「不能抢手机前台」优先）；超出或仍失败 → 结束投屏，结果卡 `vd_end_lost`（按钮「重新激活」进重新激活页、「改投整个屏幕」把「投什么」改回整屏并轻提示 `vd_snack_toscreen`），电视收到 BYE `vd_lost` 显示 T50。首页「投什么」行变成「要重新激活」。
 
 **12+ 内置路径上镜投助手中途断开**：「重绑」= 重启镜投助手，计数规则同上（同一会话 60 秒内 1 次、整个会话 3 次）；超出或仍失败 → 结束投屏，结果卡用 V59（`vd_hr_end_*`，§12.10.7），电视照旧 BYE `vd_lost` → T50。adbd 自己崩溃把助手一起清掉（验证项）也按这条走。
 
@@ -1818,7 +1818,7 @@ public final class Fonts {
 | `vd_snack_no_shizuku` | 打不开 Shizuku，请从桌面打开它（打开 Shizuku 失败；新增，验证记录 m1） |
 | `vd_snack_no_settings` | 打不开设置，请从桌面打开「设置」，按页面上的路径找（设置的各页和首页都打不开；新增，验证记录 m2） |
 | `vd_snack_moved` | 「{app}」已移回手机，电视停止了投屏 |
-| `vd_snack_stopped` | 已停止投屏，「{app}」已关闭 |
+| `vd_snack_stopped` | 已停止投屏，「{app}」已退到手机后台 |
 | `vd_snack_stopped_onphone` | 已停止投屏，「{app}」留在手机上（V27 时停止，产品负责人定论 / 验证 M3） |
 | `vd_snack_busy` | 正在恢复后台投屏，请稍后再试（重绑中或还没有虚拟屏时点「重新打开 / 放回电视 / 换 App」，验证 m8） |
 | `vd_snack_toscreen` | 已改成投整个屏幕，点「开始投屏」就行 |
