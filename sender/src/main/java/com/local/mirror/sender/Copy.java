@@ -572,6 +572,10 @@ final class Copy {
     static final String P_AUDIO_ENABLE = "去开启";
     static final String P_AUDIO_JOINED = "已接上声音";
     static final String P_AUDIO_JOIN_FAILED = "这次没能接上声音，下次投屏起会有声音";
+    /** A34：自动暂停没把握（不确定按到了谁）或次数用完仍没声音时，请用户自己暂停再播放（轻提示）。 */
+    static final String P_AUDIO_SILENT_PAUSE_PLAY = "电视上没有声音的话，请在手机上把视频暂停一下再播放";
+    /** A34：自动暂停后发了播放，但视频没接着放。 */
+    static final String P_AUDIO_SILENT_TAP_PLAY = "视频暂停了，请在手机上点一下播放";
     static final String P_COMPAT = "电视改用了兼容播放，这次最高 30 帧";
     static final String P_NOTIF_OFF_TITLE = "通知栏里看不到投屏";
     static final String P_NOTIF_OFF_BODY = "没有通知权限：通知栏里不显示投屏状态，也不能从那里停止。要停止，回到这里点「停止投屏」。";

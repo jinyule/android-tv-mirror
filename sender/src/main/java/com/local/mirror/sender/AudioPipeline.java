@@ -27,6 +27,10 @@ final class AudioPipeline implements Runnable, AudioSlot.Capture {
     interface SilenceGuard {
         /** 此刻系统里有没有媒体声音在播放。在采集线程上调用。 */
         boolean othersPlaying();
+
+        /** 每段「有媒体在播却持续全零」记一次警告时调用（A34 自动暂停 / 播放）。在采集线程上调用，不要阻塞。 */
+        default void onSilentWhilePlaying() {
+        }
     }
 
     /** 「有媒体在播」期间连续多少帧全零才算持续静音（3 秒）。 */
@@ -158,6 +162,7 @@ final class AudioPipeline implements Runnable, AudioSlot.Capture {
                         silentAlerts++;
                         Log.w(TAG, "采到的声音连续 " + (SILENT_FRAMES / RATE)
                                 + " 秒全是静音，但有媒体声音在播放（开始投屏前就在播的 App 要暂停再继续才会被采到，也可能是 App 自己静音）");
+                        guard.onSilentWhilePlaying();
                     }
                 }
             }

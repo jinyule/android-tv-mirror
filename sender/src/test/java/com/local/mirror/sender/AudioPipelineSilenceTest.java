@@ -122,6 +122,26 @@ public class AudioPipelineSilenceTest {
     }
 
     @Test
+    public void alertCallsGuardOncePerEpisode() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        AudioPipeline.SilenceGuard g = new AudioPipeline.SilenceGuard() {
+            @Override
+            public boolean othersPlaying() {
+                return true;
+            }
+
+            @Override
+            public void onSilentWhilePlaying() {
+                calls.incrementAndGet();
+            }
+        };
+        Seq src = new Seq(new Pcm(SILENT_BLOCKS * 2, (byte) 0), new Pcm(20, (byte) 4), new Pcm(SILENT_BLOCKS + 5, (byte) 0));
+        AudioPipeline p = AudioPipeline.create(src, g);
+        runUntil(p, (int) (SILENT_BLOCKS * 3 + 25));
+        assertEquals(2, calls.get());
+    }
+
+    @Test
     public void silentWithNobodyPlayingDoesNotAlert() throws Exception {
         AudioPipeline p = AudioPipeline.create(new Pcm(SILENT_BLOCKS * 2, (byte) 0), () -> false);
         runUntil(p, (int) SILENT_BLOCKS * 2);
