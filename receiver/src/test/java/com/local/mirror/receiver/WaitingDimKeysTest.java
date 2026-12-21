@@ -52,9 +52,24 @@ public class WaitingDimKeysTest {
         return ctl.get().dispatchKeyEvent(new KeyEvent(action, code));
     }
 
+    private DiscoveryQrRefresh qr() {
+        return ReflectionHelpers.getField(ctl.get(), "qr");
+    }
+
     private void dim() {
         idle(WaitingAwake.DIM_AFTER_MS);
         assertTrue("闲置 10 分钟变暗", dimShown());
+        assertTrue("变暗时发现二维码暂停换码", qr().paused());
+    }
+
+    /**
+     * 叫醒后发现二维码恢复换码（第 38 轮，DAY2-review6 m3：WOKE / WOKE_PASS 同一个断言；叫醒分支漏了 qr.resume() 时失败）。
+     * 码本身要本机有 IPv4 地址才生成（DeviceInfo.ipv4Addresses 读的是跑测试的机器），所以「换了新码」只在变暗前有码时比；
+     * resume 之后下一次 update 立刻换令牌由 DiscoveryQrRefresh 自己的单测管。
+     */
+    private void assertQrResumed(String what, String before) {
+        assertFalse(what + "：发现二维码恢复换码", qr().paused());
+        if (before != null) assertNotEquals(what + "：换了新码", before, qr().token());
     }
 
     @Test
@@ -62,9 +77,11 @@ public class WaitingDimKeysTest {
         for (int code : new int[] {KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_TV_INPUT, KeyEvent.KEYCODE_SETTINGS}) {
             String what = KeyEvent.keyCodeToString(code);
             dim();
+            String before = qr().token();
             assertFalse(what + "：按下不消费", key(KeyEvent.ACTION_DOWN, code));
             idle(0);
             assertFalse(what + "：页面被叫醒", dimShown());
+            assertQrResumed(what, before);
             assertFalse(what + "：抬起不消费", key(KeyEvent.ACTION_UP, code));
             assertFalse(what + "：等待页没关", ctl.get().isFinishing());
         }
@@ -77,9 +94,11 @@ public class WaitingDimKeysTest {
         for (int code : codes) {
             String what = KeyEvent.keyCodeToString(code);
             dim();
+            String before = qr().token();
             assertTrue(what + "：按下吞掉", key(KeyEvent.ACTION_DOWN, code));
             idle(0);
             assertFalse(what + "：页面被叫醒", dimShown());
+            assertQrResumed(what, before);
             assertTrue(what + "：抬起吞掉", key(KeyEvent.ACTION_UP, code));
             WaitingView v = ReflectionHelpers.getField(ctl.get(), "view");
             assertFalse(what + "：叫醒那次不打开按键说明", v.helpOpen());

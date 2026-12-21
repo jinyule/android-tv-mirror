@@ -29,6 +29,19 @@ public class AdbQrTvLinkTest {
     private static final String QR = "WIFI:T:ADB;S:example-session;P:Abc123def456;;";
     private ServerSocket server;
 
+    /**
+     * 假电视 accept / 读的上限（DAY2-review6：有一次客户端没连上，{@code accept()} 没有超时、整个测试挂了 20 分钟）。
+     * 卡住时抛 {@link java.net.SocketTimeoutException}、这条用例失败，不再挂死；正常每一步都在 1 秒内。
+     * 个别用例自己把读超时设得更短（2 / 3 秒）的照旧。
+     */
+    private static final int FAKE_TV_TIMEOUT_MS = 10_000;
+
+    private static ServerSocket fakeTv() throws IOException {
+        ServerSocket s = new ServerSocket(0);
+        s.setSoTimeout(FAKE_TV_TIMEOUT_MS);
+        return s;
+    }
+
     /** 假电视的一条连接。 */
     private static final class Tv {
         final Socket s;
@@ -37,6 +50,7 @@ public class AdbQrTvLinkTest {
 
         Tv(Socket s) throws IOException {
             this.s = s;
+            s.setSoTimeout(FAKE_TV_TIMEOUT_MS);
             r = new MessageReader(new BufferedInputStream(s.getInputStream()));
             w = new MessageWriter(new BufferedOutputStream(s.getOutputStream()));
         }
@@ -67,7 +81,7 @@ public class AdbQrTvLinkTest {
     }
 
     private AdbQrTvLink link(int replyMs, long pingMs) throws IOException {
-        server = new ServerSocket(0);
+        server = fakeTv();
         return new AdbQrTvLink("127.0.0.1", server.getLocalPort(), 1_000, replyMs, pingMs);
     }
 
@@ -170,7 +184,7 @@ public class AdbQrTvLinkTest {
     }
 
     @Test public void hideOnceUsesFreshConnection() throws Exception {
-        server = new ServerSocket(0);
+        server = fakeTv();
         Thread t = new Thread(() -> AdbQrTvLink.hideOnce("127.0.0.1", server.getLocalPort(), "abcd1234efgh", "phone-1",
                 Protocol.PAIR_QR_WHY_FAILED, 1_000, 1_000));
         t.start();
@@ -264,7 +278,7 @@ public class AdbQrTvLinkTest {
             }
         };
         try {
-            server = new ServerSocket(0);
+            server = fakeTv();
             AdbQrTvLink l = new AdbQrTvLink("127.0.0.1", server.getLocalPort(), 1_000, 2_000, 60_000, 300);
             Rec rec = new Rec();
             l.show("abcd1234efgh", "phone-1", "", QR.toCharArray(), 300_000L, rec);
@@ -364,7 +378,7 @@ public class AdbQrTvLinkTest {
      * 修之前清缓冲只拿缓冲区自己的锁，和写帧的锁不同，帧头被清成 0。
      */
     @Test public void wipeDoesNotCorruptHideFrameInProgress() throws Exception {
-        server = new ServerSocket(0);
+        server = fakeTv();
         AdbQrTvLink l = new AdbQrTvLink("127.0.0.1", server.getLocalPort(), 1_000, 2_000, 60_000, 2_000);
         java.util.concurrent.CountDownLatch headerIn = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.atomic.AtomicBoolean armed = new java.util.concurrent.atomic.AtomicBoolean();

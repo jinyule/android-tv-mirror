@@ -91,26 +91,92 @@ public class QrPairKeysTest {
         c.destroy();
     }
 
-    /** T54：主页键不再当「其余键」提前关页（关了会落到等待页、不回桌面）；方向键照旧立即关。 */
-    @Test
-    public void homeOnPairedDoesNotCloseButOtherKeyDoes() {
-        QrPairHubTest.FakeEnv env = new QrPairHubTest.FakeEnv();
-        QrPairHub hub = new QrPairHub(env);
-        QrPairHub.install(hub);
-        QrPairHubTest.FakePeer p = show(hub);
-        ActivityController<QrPairActivity> c = Robolectric.buildActivity(QrPairActivity.class).setup();
-        QrPairActivity a = c.get();
-        hub.onHide(p, new com.local.mirror.proto.PairQr.Hide("sid0000a", "phone-a",
-                com.local.mirror.proto.Protocol.PAIR_QR_WHY_PAIRED));
-        assertTrue("T54", hub.view().isAfterState());
+    /** 主页 / 信源 / 设置：按下、长按重复、抬起都交给系统（不消费）。 */
+    private static void pressSystemKeys(QrPairActivity a, String what) {
+        for (int code : new int[] {KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_TV_INPUT, KeyEvent.KEYCODE_SETTINGS}) {
+            String k = what + "：" + KeyEvent.keyCodeToString(code);
+            long t = android.os.SystemClock.uptimeMillis();
+            assertFalse(k + " 按下", a.dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, code, 0)));
+            assertFalse(k + " 重复", a.dispatchKeyEvent(new KeyEvent(t, t + 500, KeyEvent.ACTION_DOWN, code, 3)));
+            assertFalse(k + " 抬起", a.dispatchKeyEvent(new KeyEvent(t, t + 900, KeyEvent.ACTION_UP, code, 0)));
+        }
+    }
 
-        assertFalse(press(a, KeyEvent.KEYCODE_HOME));
-        assertTrue("主页键不关 T54", hub.view().isAfterState());
-        assertFalse(a.isFinishing());
-        assertTrue(press(a, KeyEvent.KEYCODE_DPAD_RIGHT));
-        assertSame(QrPairHub.View.Phase.NONE, hub.view().phase);
-        assertTrue("方向键照旧立即关", a.isFinishing());
-        c.pause().stop().destroy();
+    /**
+     * T54：主页、信源、设置都不再当「其余键」提前关页（关了会落到等待页、不回桌面），2 秒到点照旧关；
+     * 方向键照旧立即关。第 38 轮（DAY2-review6 m2）：三个键都按一遍，含长按重复。
+     */
+    @Test
+    public void systemKeysOnPairedDoNotCloseButOtherKeyDoes() {
+        for (boolean byKey : new boolean[] {true, false}) {
+            QrPairHubTest.FakeEnv env = new QrPairHubTest.FakeEnv();
+            QrPairHub hub = new QrPairHub(env);
+            QrPairHub.install(hub);
+            QrPairHubTest.FakePeer p = show(hub);
+            ActivityController<QrPairActivity> c = Robolectric.buildActivity(QrPairActivity.class).setup();
+            QrPairActivity a = c.get();
+            hub.onHide(p, new com.local.mirror.proto.PairQr.Hide("sid0000a", "phone-a",
+                    com.local.mirror.proto.Protocol.PAIR_QR_WHY_PAIRED));
+            assertSame("T54", QrPairHub.View.Phase.PAIRED, hub.view().phase);
+
+            pressSystemKeys(a, "T54");
+            assertTrue("主页 / 信源 / 设置不关 T54", hub.view().isAfterState());
+            assertFalse(a.isFinishing());
+            if (byKey) {
+                assertTrue(press(a, KeyEvent.KEYCODE_DPAD_RIGHT));
+                assertSame(QrPairHub.View.Phase.NONE, hub.view().phase);
+                assertTrue("方向键照旧立即关", a.isFinishing());
+            } else {
+                env.advance(TvTokens.Motion.QR_DONE_MS - 1);
+                assertTrue(hub.view().isAfterState());
+                env.advance(1);
+                assertSame(QrPairHub.View.Phase.NONE, hub.view().phase);
+                assertTrue("2 秒到点照旧关", a.isFinishing());
+            }
+            c.pause().stop().destroy();
+            QrPairHub.install(null);
+        }
+    }
+
+    /** T55 到点版 / 失败版（第 38 轮，DAY2-review6 m2）：主页、信源、设置、音量不关页，3 秒到点照旧关；数字键照旧立即关。 */
+    @Test
+    public void systemKeysOnGoneDoNotCloseButOtherKeyDoes() {
+        for (boolean failed : new boolean[] {false, true}) {
+            for (boolean byKey : new boolean[] {true, false}) {
+                String what = (failed ? "T55 失败版" : "T55 到点版") + (byKey ? "、按键关" : "、到点关");
+                QrPairHubTest.FakeEnv env = new QrPairHubTest.FakeEnv();
+                QrPairHub hub = new QrPairHub(env);
+                QrPairHub.install(hub);
+                QrPairHubTest.FakePeer p = show(hub);
+                ActivityController<QrPairActivity> c = Robolectric.buildActivity(QrPairActivity.class).setup();
+                QrPairActivity a = c.get();
+                if (failed) {
+                    hub.onHide(p, new com.local.mirror.proto.PairQr.Hide("sid0000a", "phone-a",
+                            com.local.mirror.proto.Protocol.PAIR_QR_WHY_FAILED));
+                    assertSame(what, QrPairHub.View.Phase.FAILED, hub.view().phase);
+                } else {
+                    env.advance(com.local.mirror.proto.Protocol.PAIR_QR_TTL_MS);
+                    assertSame(what, QrPairHub.View.Phase.EXPIRED, hub.view().phase);
+                }
+                pressSystemKeys(a, what);
+                assertFalse(what, press(a, KeyEvent.KEYCODE_VOLUME_DOWN));
+                assertTrue(what + "：交给系统的键不关页", hub.view().isAfterState());
+                assertFalse(what, a.isFinishing());
+                if (byKey) {
+                    assertTrue(what, press(a, KeyEvent.KEYCODE_1));
+                    assertSame(what, QrPairHub.View.Phase.NONE, hub.view().phase);
+                    assertTrue(what + "：其余键照旧立即关", a.isFinishing());
+                } else {
+                    env.advance(TvTokens.Motion.QR_GONE_MS - 1);
+                    assertTrue(what, hub.view().isAfterState());
+                    env.advance(1);
+                    assertSame(what, QrPairHub.View.Phase.NONE, hub.view().phase);
+                    assertTrue(what + "：3 秒到点照旧关", a.isFinishing());
+                }
+                c.pause().stop().destroy();
+                QrPairHub.install(null);
+            }
+        }
     }
 
     /** 返回键照旧 = 关掉二维码（why=user）。 */
