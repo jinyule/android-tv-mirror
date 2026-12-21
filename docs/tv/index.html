@@ -46,14 +46,49 @@
   ol, ul { margin: 0; padding-left: 1.3em; }
   li { margin: 4px 0; }
   .note { font-size: 15px; color: var(--sub); }
-  .wx {
-    border-color: var(--accent); font-size: 16px;
+  /* 微信等 App 内浏览器拉不起镜投：页顶引导换到浏览器 */
+  .inapp {
+    background: var(--card); border: 2px solid var(--accent); border-radius: 16px;
+    padding: 12px 20px 18px; margin: 0 0 20px;
+  }
+  .inapp .arrow { display: block; width: 72px; height: 56px; margin: 0 -8px 0 auto; color: var(--accent); }
+  .inapp h1 { margin: 0 0 4px; }
+  .inapp .why { font-size: 16px; color: var(--sub); margin: 0 0 12px; }
+  .steps { list-style: none; padding: 0; margin: 0 0 12px; }
+  .steps li { display: flex; align-items: center; gap: 12px; font-size: 21px; font-weight: 600; margin: 10px 0; line-height: 1.35; }
+  .steps .num {
+    flex: none; width: 34px; height: 34px; border-radius: 50%; text-align: center; line-height: 34px;
+    background: var(--accent); color: var(--accent-text); font-size: 18px;
+  }
+  .steps .dots {
+    display: inline-block; padding: 0 8px; border: 2px solid var(--text); border-radius: 8px;
+    line-height: 1.1; letter-spacing: .05em;
+  }
+  .btn.minor {
+    background: transparent; color: var(--sub); border: 2px solid var(--line);
+    font-size: 17px; font-weight: 500; padding: 12px;
   }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <main>
+  <!-- 微信 / QQ 等 App 内浏览器：拉不起镜投，先引导换到系统浏览器（只在扫码进来时显示） -->
+  <section class="inapp" id="inapp" hidden>
+    <svg class="arrow" viewBox="0 0 72 56" aria-hidden="true">
+      <path d="M8 52 C 22 48, 40 34, 50 12" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+      <path d="M38 16 L 52 6 L 58 22" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <h1>先换到浏览器打开</h1>
+    <p class="why">在<span id="inapp-app">微信</span>里打不开镜投，按下面两步：</p>
+    <ol class="steps">
+      <li><span class="num">1</span><span>点右上角 <span class="dots">…</span></span></li>
+      <li><span class="num">2</span><span>选「<span id="inapp-verb">在浏览器打开</span>」</span></li>
+    </ol>
+    <p class="note" style="margin:0 0 6px">浏览器打开这一页以后，再点「用镜投打开」。</p>
+    <p class="note" style="margin:0">也可以直接打开镜投，点「扫码」扫电视上的码。</p>
+  </section>
+
   <div class="brand">镜投 · 安卓手机投屏到电视</div>
 
   <!-- 扫电视上的码进来（网址 # 后面带着电视的信息） -->
@@ -63,12 +98,8 @@
       <p class="tv">在手机「镜投」里添加</p>
       <p class="tv-name" id="tv-name">这台电视</p>
       <a class="btn" id="open" href="#">用镜投打开</a>
-      <p class="alt">没反应？<a id="open-alt" href="#">点这里再试一次</a></p>
-    </div>
-
-    <div class="card wx" id="wechat" hidden>
-      <h2>在微信里打不开镜投</h2>
-      <p class="note" style="margin:0">点右上角「…」，选「在浏览器打开」，再点「用镜投打开」。也可以直接打开镜投，点「扫码」扫电视上的码。</p>
+      <p class="alt" id="alt-line">没反应？<a id="open-alt" href="#">点这里再试一次</a></p>
+      <p class="alt" id="inapp-hint" hidden>在<span id="inapp-app2">微信</span>里点这个没反应，先按上面两步换到浏览器。</p>
     </div>
 
     <div class="card">
@@ -91,6 +122,7 @@
       <li>到 <a href="https://github.com/jinyule/android-tv-mirror/releases/latest" rel="noreferrer">镜投的下载页</a> 下载「镜投」手机端安装包（APK），装好。</li>
       <li>再扫一次电视上的二维码，或者打开镜投点「扫码」。</li>
     </ol>
+    <p class="note" id="inapp-dl" style="margin:10px 0 0" hidden>在<span id="inapp-app3">微信</span>里点下载可能没反应：点右上角 …，选「<span id="inapp-verb2">在浏览器打开</span>」再下载。</p>
     <p class="note" style="margin:10px 0 0">手机要求安卓 10 或更新的版本。电视端（镜投接收端）也在同一个下载页。</p>
   </div>
 
@@ -104,6 +136,34 @@
   var DOWNLOAD = 'https://github.com/jinyule/android-tv-mirror/releases/latest';
 
   function show(id) { document.getElementById(id).hidden = false; }
+  function setText(id, t) { document.getElementById(id).textContent = t; }
+
+  // 已知会拦截 intent:// 和自定义网址拉起 App 的 App 内浏览器，按 UA 关键字认，前面的先匹配。
+  // 以后要加就往这里加一行；verb 是那个 App 菜单里的叫法，不写就用通用说法。
+  var IN_APP = [
+    { re: /wxwork/i, name: '企业微信' },            // 企业微信的 UA 里也带 MicroMessenger，要排在微信前面
+    { re: /MicroMessenger/i, name: '微信', verb: '在浏览器打开' },
+    { re: /\bQQ\/\d/, name: 'QQ', verb: '用浏览器打开' },   // 手机 QQ 内置页；QQ 浏览器本身是 MQQBrowser，不算
+    { re: /DingTalk/i, name: '钉钉' },
+    { re: /Weibo/i, name: '微博' },
+    { re: /AlipayClient/i, name: '支付宝' },
+    { re: /aweme/i, name: '抖音' },
+    { re: /BytedanceWebview/i, name: '这个 App' }
+  ];
+  var VERB = '在浏览器中打开';
+
+  var ua = navigator.userAgent || '';
+  var inApp = null;
+  for (var a = 0; a < IN_APP.length; a++) {
+    if (IN_APP[a].re.test(ua)) { inApp = IN_APP[a]; break; }
+  }
+  if (inApp) {
+    // 中文里夹的英文名两边留空格：「在 QQ 里」
+    inApp.label = (/^[A-Za-z]/.test(inApp.name) ? ' ' : '') + inApp.name + (/[A-Za-z]$/.test(inApp.name) ? ' ' : '');
+    setText('inapp-app3', inApp.label);
+    setText('inapp-verb2', inApp.verb || VERB);
+    show('inapp-dl');
+  }
 
   // 参数：# 后面，只允许网址安全的字符（和电视生成的一样），不认识的一律当作不完整。两种格式：
   //   新（12-20 起的电视）：2:H<IPv4>[+<IPv4>]:T<令牌>[:P<端口>]，字段名不区分大小写，不带电视名
@@ -164,13 +224,21 @@
   var appLink = 'jingtou://tv?' + raw;
   var intentLink = 'intent://tv?' + raw + '#Intent;scheme=jingtou;package=' + PKG
     + ';S.browser_fallback_url=' + encodeURIComponent(DOWNLOAD) + ';end';
-  var ua = navigator.userAgent || '';
   var isAndroid = /Android/i.test(ua);
   var open = document.getElementById('open');
   var alt = document.getElementById('open-alt');
   open.href = isAndroid ? intentLink : appLink;
   alt.href = appLink;
-  if (/MicroMessenger/i.test(ua)) show('wechat');
+  if (inApp) {
+    // 这里点「用镜投打开」没反应：引导放最上面，按钮降成次要并注明
+    setText('inapp-app', inApp.label);
+    setText('inapp-app2', inApp.label);
+    setText('inapp-verb', inApp.verb || VERB);
+    open.className = 'btn minor';
+    document.getElementById('alt-line').hidden = true;
+    show('inapp-hint');
+    show('inapp');
+  }
   show('found');
 })();
 </script>
