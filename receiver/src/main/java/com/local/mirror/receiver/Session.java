@@ -740,6 +740,9 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         return (long) (depth * interval) + 15000L;
     }
 
+    /** quality 下音画偏差超过这么多时视频延后一步跟上（平常每秒只跟一半，免得来回摆）。 */
+    private static final long AV_FAST_FOLLOW_US = 100000L;
+
     /** low_latency 下允许音频比画面晚的量：超过才延后视频（视频延迟优先，偏差只压到这个值）。 */
     private static final long LL_AV_ALLOW_US = 60000L;
 
@@ -766,7 +769,9 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         long allow = isQualityMode() ? 0 : llAvAllowUs;
         long err = diff - allow;
         if (err > 10000L || (err < -10000L && avPaceUs > 0)) {
-            avPaceUs = Math.max(0, Math.min(400000L, avPaceUs + err / 2));
+            // quality 下偏差大（声音晚到后慢慢追回期间，音频延迟一下高了几百毫秒）时一步跟上，不然要几秒才对齐
+            long step = isQualityMode() && Math.abs(err) > AV_FAST_FOLLOW_US ? err : err / 2;
+            avPaceUs = Math.max(0, Math.min(400000L, avPaceUs + step));
             v.setPaceUs(avPaceUs);
         }
         stats.avOffsetMs = (int) (diff / 1000L);

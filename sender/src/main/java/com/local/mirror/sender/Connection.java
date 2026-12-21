@@ -24,9 +24,14 @@ import java.util.ArrayDeque;
  * <ul>
  *   <li>调用方线程：{@link #open} 里同步完成前导和 HELLO/HELLO_ACK 握手。</li>
  *   <li>读线程：处理 PING/RECV_REPORT/KEYFRAME_REQUEST/MODE/BYE。</li>
- *   <li>写线程：唯一写 socket 的线程。控制消息队列优先于媒体队列；媒体队列有界，满了按拥塞规则丢弃。
+ *   <li>写线程：唯一写 socket 的线程。优先级：控制消息 &gt; 音频 &gt; 视频；媒体队列有界，满了按拥塞规则丢弃。
  *       编码输出线程、音频线程只做非阻塞入队，绝不会被网络阻塞。</li>
  * </ul>
+ *
+ * <p>发送缓冲（DAY2 音画拥塞）：系统默认的 TCP 发送缓冲很大（实测 iQOO 默认 4MB、自动增长到 8MB），写 socket 从不阻塞，
+ * 视频码率一冲高，积压全堆在内核里（实测 0.5～1.1MB），后写的音频只能排在这些视频后面，到电视晚 0.4～0.7 秒、被切掉。
+ * 所以把发送缓冲限制到约 {@link #SEND_BUFFER_MS} 毫秒的码率（{@link #sendBufferBytes}），积压留在本进程的队列里，
+ * 音频可以插到排队的视频前面。拥塞控制的积压时延从入队时刻算（{@link CongestionController#onSent}），和原来积压在内核里时一样。
  */
 final class Connection {
     private static final String TAG = "镜投.连接";
@@ -92,6 +97,19 @@ final class Connection {
     private static final int READ_TIMEOUT_MS = 5000;
     private static final long LL_QUEUE_LIMIT_BYTES = 1L << 20;
     private static final long Q_QUEUE_LIMIT_BYTES = 8L << 20;
+    /** 音频队列上限：约 1.3 秒（48k 立体声 16bit 每 10ms 1936 字节），再晚的声音拥塞控制也会丢。 */
+    private static final long AUDIO_QUEUE_LIMIT_BYTES = 256L << 10;
+    /** 发送缓冲按目标码率留多少毫秒（系统还会再翻倍记账），见类说明。 */
+    static final long SEND_BUFFER_MS = 50;
+    static final int SEND_BUFFER_MIN = 64 << 10;
+    static final int SEND_BUFFER_MAX = 192 << 10;
+
+    /** 发送缓冲大小：目标码率（视频 + 音频）{@link #SEND_BUFFER_MS} 毫秒的量，限制在 64KB～192KB。 */
+    static int sendBufferBytes(long videoBps) {
+        long bps = Math.max(0, videoBps) + CongestionController.AUDIO_BPS;
+        long b = bps / 8 * SEND_BUFFER_MS / 1000;
+        return (int) Math.max(SEND_BUFFER_MIN, Math.min(SEND_BUFFER_MAX, b));
+    }
 
     /** 媒体队列里的一项。 */
     private static final class MediaItem {
@@ -126,8 +144,13 @@ final class Connection {
 
     private final Object lock = new Object();
     private final ArrayDeque<ControlItem> control = new ArrayDeque<>();
-    private final ArrayDeque<MediaItem> media = new ArrayDeque<>();
-    private long mediaQueuedBytes;
+    /** 音频（含 AUDIO_FORMAT）和视频（含 VIDEO_FORMAT）各一个队列，各自保持顺序；写线程先写音频。 */
+    private final ArrayDeque<MediaItem> audioQ = new ArrayDeque<>();
+    private final ArrayDeque<MediaItem> videoQ = new ArrayDeque<>();
+    private long audioQueuedBytes;
+    private long videoQueuedBytes;
+    /** 当前设置的发送缓冲（写线程维护）。 */
+    private int sendBuffer;
     private boolean closing;
     private volatile boolean closed;
     /** 对端发来 BYE 时的 reason（A20 候选连接判断「Y 结束了这次投屏」）。 */
@@ -138,6 +161,11 @@ final class Connection {
     private volatile KeyValues lastCaps;
     private Thread readThread;
     private Thread writeThread;
+
+    /** 音频在手机上等了多久（写线程维护），每秒超过 {@link #AUDIO_WAIT_LOG_US} 时记一行，便于看拥塞时声音卡在哪。 */
+    private long audioWaitMaxUs;
+    private long audioWriteMaxUs;
+    private static final long AUDIO_WAIT_LOG_US = 150_000;
 
     // 统计（写线程维护）
     private volatile long sendBps;
@@ -302,8 +330,10 @@ final class Connection {
     private void enqueueMedia(Message m, boolean video, boolean mustSend) {
         synchronized (lock) {
             if (closing) return;
-            long limit = Protocol.MODE_QUALITY.equals(cc.mode()) ? Q_QUEUE_LIMIT_BYTES : LL_QUEUE_LIMIT_BYTES;
-            if (!mustSend && mediaQueuedBytes + m.wireSize() > limit) {
+            long limit = !video ? AUDIO_QUEUE_LIMIT_BYTES
+                    : Protocol.MODE_QUALITY.equals(cc.mode()) ? Q_QUEUE_LIMIT_BYTES : LL_QUEUE_LIMIT_BYTES;
+            long queued = video ? videoQueuedBytes : audioQueuedBytes;
+            if (!mustSend && queued + m.wireSize() > limit) {
                 if (video) {
                     cc.onLocalVideoDrop();
                 } else {
@@ -311,8 +341,14 @@ final class Connection {
                 }
                 return;
             }
-            media.addLast(new MediaItem(m, video, mustSend, Protocol.nowUs()));
-            mediaQueuedBytes += m.wireSize();
+            MediaItem item = new MediaItem(m, video, mustSend, Protocol.nowUs());
+            if (video) {
+                videoQ.addLast(item);
+                videoQueuedBytes += m.wireSize();
+            } else {
+                audioQ.addLast(item);
+                audioQueuedBytes += m.wireSize();
+            }
             lock.notifyAll();
         }
     }
@@ -328,6 +364,7 @@ final class Connection {
     // ---------------- 写线程 ----------------
 
     private void writeLoop() {
+        adjustSendBuffer();
         long nextPingUs = Protocol.nowUs() + 200_000;
         long nextStatsUs = Protocol.nowUs() + 1_000_000;
         long rateWindowStartUs = Protocol.nowUs();
@@ -339,7 +376,7 @@ final class Connection {
                 MediaItem item = null;
                 boolean exitAfter = false;
                 synchronized (lock) {
-                    while (control.isEmpty() && media.isEmpty() && !closing) {
+                    while (control.isEmpty() && audioQ.isEmpty() && videoQ.isEmpty() && !closing) {
                         long now = Protocol.nowUs();
                         long wait = Math.min(nextPingUs, nextStatsUs) - now;
                         if (wait <= 0) break;
@@ -350,9 +387,12 @@ final class Connection {
                         ctl = control.pollFirst();
                     } else if (closing) {
                         exitAfter = true;
-                    } else if (!media.isEmpty()) {
-                        item = media.pollFirst();
-                        mediaQueuedBytes -= item.msg.wireSize();
+                    } else if (!audioQ.isEmpty()) {
+                        item = audioQ.pollFirst();
+                        audioQueuedBytes -= item.msg.wireSize();
+                    } else if (!videoQ.isEmpty()) {
+                        item = videoQ.pollFirst();
+                        videoQueuedBytes -= item.msg.wireSize();
                     }
                 }
                 if (exitAfter) break;
@@ -376,8 +416,13 @@ final class Connection {
                 if (out != null) {
                     long t = Protocol.nowUs();
                     writer.write(out);
-                    cc.onSent(out.wireSize(), t);
+                    // 媒体从入队算起：积压现在留在本进程队列里，排队的时间也是积压（见类说明）
+                    cc.onSent(out.wireSize(), item != null ? Math.min(t, item.enqueueUs) : t);
                     rateWindowBytes += out.wireSize();
+                    if (item != null && !item.video) {
+                        audioWaitMaxUs = Math.max(audioWaitMaxUs, t - item.enqueueUs);
+                        audioWriteMaxUs = Math.max(audioWriteMaxUs, Protocol.nowUs() - t);
+                    }
                 }
                 if (byeSent) break;
 
@@ -390,6 +435,13 @@ final class Connection {
                     cc.onSent(ping.wireSize(), t1);
                 }
                 if (now >= nextStatsUs) {
+                    if (audioWaitMaxUs + audioWriteMaxUs > AUDIO_WAIT_LOG_US) {
+                        Log.i(TAG, "近 1 秒音频在手机上最多排队 " + audioWaitMaxUs / 1000 + "ms、写出 " + audioWriteMaxUs / 1000
+                                + "ms（网络积压 " + cc.netDelayMs() + "ms）");
+                    }
+                    audioWaitMaxUs = 0;
+                    audioWriteMaxUs = 0;
+                    adjustSendBuffer();
                     nextStatsUs = now + 1_000_000;
                     long dt = now - rateWindowStartUs;
                     sendBps = dt > 0 ? rateWindowBytes * 8L * 1_000_000L / dt : 0;
@@ -407,6 +459,22 @@ final class Connection {
             return;
         }
         closeSocket();
+    }
+
+    /** 按当前码率调整发送缓冲（写线程，启动时和每秒一次；差得不多不动）。 */
+    private void adjustSendBuffer() {
+        int want = sendBufferBytes(cc.bitrate());
+        if (sendBuffer > 0 && Math.abs(want - sendBuffer) < sendBuffer / 4) return;
+        try {
+            socket.setSendBufferSize(want);
+            boolean first = sendBuffer == 0;
+            sendBuffer = want;
+            if (first) Log.i(TAG, "发送缓冲 " + want / 1024 + "KB（系统报 " + socket.getSendBufferSize() / 1024 + "KB）");
+        } catch (IOException | RuntimeException e) {
+            // 设不了就按系统默认，只是拥塞时音频可能排在视频后面
+            sendBuffer = want;
+            Log.w(TAG, "设置发送缓冲失败: " + e);
+        }
     }
 
     private KeyValues buildStats() {
@@ -520,8 +588,10 @@ final class Connection {
                 control.addLast(() -> bye);
             }
             closing = true;
-            media.clear();
-            mediaQueuedBytes = 0;
+            audioQ.clear();
+            videoQ.clear();
+            audioQueuedBytes = 0;
+            videoQueuedBytes = 0;
             lock.notifyAll();
         }
         if (byeReason != null && writeThread != null && Thread.currentThread() != writeThread) {

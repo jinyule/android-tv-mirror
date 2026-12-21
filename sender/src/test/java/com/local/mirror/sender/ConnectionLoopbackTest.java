@@ -184,6 +184,61 @@ public class ConnectionLoopbackTest {
         assertEquals("lost", ev.next());
     }
 
+    /**
+     * DAY2 音画拥塞：网络卡住、视频排了好几帧时，后来的音频插到排队的视频前面（修前单一媒体队列，音频排在全部视频之后；
+     * 发送缓冲也没限制，积压全在内核里）。假电视先不读，等手机写满发送缓冲再读，看音频在第几帧视频之前到。
+     */
+    @Test
+    public void audioOvertakesQueuedVideoWhenLinkIsBlocked() throws Exception {
+        final int frames = 8;
+        final int frameBytes = 200 * 1024;
+        server.setReceiveBufferSize(64 * 1024);
+        CountDownLatch startReading = new CountDownLatch(1);
+        BlockingQueue<Message> fromPhone = new LinkedBlockingQueue<>();
+        fakeTv(null, (s, r, w) -> {
+            w.writePreamble();
+            w.write(Message.kv(Protocol.HELLO_ACK, ack()));
+            startReading.await(5, TimeUnit.SECONDS);
+            Message m;
+            while ((m = r.read()) != null) {
+                if (m.type == Protocol.VIDEO_DATA || m.type == Protocol.AUDIO_DATA) fromPhone.add(m);
+            }
+        });
+        KeyValues hello = new KeyValues().put("proto", Protocol.VERSION).put("name", "测试手机").put("mode",
+                Protocol.MODE_QUALITY);
+        conn = Connection.open(new Socket(), "127.0.0.1", port(), hello, Protocol.MODE_QUALITY, 1080, true,
+                NO_ACTIONS, new Events());
+        for (int i = 0; i < frames; i++) {
+            conn.sendVideo(new byte[frameBytes], i == 0 ? Protocol.FLAG_KEY_FRAME : 0, i);
+        }
+        Thread.sleep(300); // 写线程写满发送缓冲、卡在某一帧上
+        conn.sendAudio(new byte[1920], 1000);
+        Thread.sleep(50);
+        startReading.countDown();
+        int videosBeforeAudio = -1;
+        int videos = 0;
+        long deadline = System.currentTimeMillis() + 3000;
+        while (System.currentTimeMillis() < deadline && (videosBeforeAudio < 0 || videos < frames)) {
+            Message m = fromPhone.poll(200, TimeUnit.MILLISECONDS);
+            if (m == null) continue;
+            if (m.type == Protocol.AUDIO_DATA) videosBeforeAudio = videos;
+            else videos++;
+        }
+        assertTrue("没收到音频", videosBeforeAudio >= 0);
+        assertEquals("视频帧不该丢", frames, videos);
+        assertTrue("音频应插到排队的视频前面，实际在第 " + videosBeforeAudio + " 帧视频之后才到",
+                videosBeforeAudio <= frames / 2);
+    }
+
+    @Test
+    public void sendBufferFollowsBitrateWithinBounds() {
+        assertEquals(Connection.SEND_BUFFER_MIN, Connection.sendBufferBytes(0));
+        assertEquals(Connection.SEND_BUFFER_MIN, Connection.sendBufferBytes(4_000_000));
+        int mid = Connection.sendBufferBytes(18_000_000);
+        assertTrue(mid > Connection.SEND_BUFFER_MIN && mid < Connection.SEND_BUFFER_MAX);
+        assertEquals(Connection.SEND_BUFFER_MAX, Connection.sendBufferBytes(60_000_000));
+    }
+
     @Test
     public void stopDuringHandshakeInterruptsImmediately() throws Exception {
         // 假电视接受连接、读了 HELLO 却一直不回 HELLO_ACK（例如接收端卡住）

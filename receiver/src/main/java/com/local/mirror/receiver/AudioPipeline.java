@@ -28,6 +28,13 @@ import java.io.IOException;
  * 新 track 要等缓冲写满才开始放，所以先垫至少一整个缓冲的静音让它马上放；这样多出来的延迟从新来的声音开头整块跳过
  * （还没出声，听不出来），而不是放起来以后再切。
  *
+ * 晚到（DAY2 音画拥塞）：采集时刻连续、只是送到得晚（网络短暂拥塞，相邻两块到达间隔超过 {@link #LATE_GAP_US}）时，
+ * quality 模式下优先保证声音连续：多出来的延迟不超过 {@link #CATCHUP_MAX_US} 的部分不切，而是慢慢追回——静音块整块
+ * 跳过（听不出来）、有声音的块最多变速 2%（{@link #CATCHUP_STRETCH_FRAMES}），视频按音频延后跟上（{@link Session} 的音画对齐），
+ * 音画仍然对齐，代价是这几秒整体延迟高一些；超过 {@link #CATCHUP_MAX_US} 的部分照旧交叉淡化切掉（视频最多只能延后这么多）。
+ * 晚到超过 {@link #RESYNC_GAP_US} 也照旧重建输出，但开头只跳过超出 {@link #CATCHUP_MAX_US} 的部分。low_latency 模式延迟优先、
+ * 视频不等音频，照旧切。采集时刻也断开的（助手被杀那种真断流）照旧当新起点。
+ *
  * L 用 AudioTimestamp 估计（拿不到时用播放头位置 + 输出延迟），本机 HAL 一次取 4096 帧（约 85ms），
  * 估计值有锯齿，所以用 0.5 秒左右的指数平滑后再控制。
  */
@@ -54,6 +61,21 @@ final class AudioPipeline {
     private static final long RESYNC_SETTLE_US = 500000L;
     /** 每块最多增减的采样数（480 个里的 5 个 ≈ 1% 变速）。 */
     private static final int MAX_STRETCH_FRAMES = 5;
+    /** 晚到判定：相邻两块到达间隔超过这么久，而采集时刻差不超过 {@link #LATE_PTS_TOLERANCE_US}。 */
+    static final long LATE_GAP_US = 150000L;
+    static final long LATE_PTS_TOLERANCE_US = 30000L;
+    /** 晚到后慢慢追回：多出来的延迟最多留这么多（Session 的视频延后上限也是 400ms，再多音画就对不齐了）。 */
+    static final long CATCHUP_MAX_US = 400000L;
+    /** 慢慢追回时每块最多删的采样数（480 个里的 10 个 ≈ 2% 变速）。 */
+    private static final int CATCHUP_STRETCH_FRAMES = 10;
+    /** 晚到超出 {@link #CATCHUP_MAX_US} 不到这么多时不切，一样慢慢追。 */
+    private static final long CATCHUP_CUT_MIN_US = 20000L;
+    /** 误差超过这么多才算开始追（之后回到死区内就算追回了，追回期结束）。 */
+    private static final long CATCHUP_START_US = 30000L;
+    /** 追回期最长多久，过了还没追回就按平常的跳变处理。 */
+    private static final long CATCHUP_WINDOW_US = 30000000L;
+    /** 峰值低于这个（约 -40dBFS）的块算静音块，追回时整块跳过。 */
+    private static final int QUIET_PEAK = 330;
     /** 每增减 1 个采样对应的误差。 */
     private static final long US_PER_STRETCH_FRAME = 4000L;
     private static final double SMOOTH_ALPHA = 0.02;
@@ -126,6 +148,12 @@ final class AudioPipeline {
     private long startSkipFrames;
     /** 新起点之后到这个时刻之前不测误差（见 {@link #RESYNC_SETTLE_US}）。 */
     private long settleUntilUs;
+    /** 晚到后慢慢追回到这个时刻为止（0 = 不在追回期）。 */
+    private long catchUpUntilUs;
+    /** 这个追回期里已经在追（误差超过过 {@link #CATCHUP_START_US}）；之后误差回到死区内就算追回了。 */
+    private boolean catchingUp;
+    /** 这次新起点是晚到（采集时刻连续）：开头只跳过超出 {@link #CATCHUP_MAX_US} 的部分。 */
+    private boolean resyncKeep;
     /** 连续写入出错的块数，达到 {@link #MAX_WRITE_ERRORS} 就重建 track。 */
     private int writeErrors;
     private static final int MAX_WRITE_ERRORS = 3;
@@ -305,11 +333,24 @@ final class AudioPipeline {
         long arrivalGap = now - lastChunkAtUs;
         long ptsGap = m.ptsUs - lastPtsEndUs;
         boolean gap = lastChunkAtUs != 0 && (arrivalGap > RESYNC_GAP_US || Math.abs(ptsGap) > RESYNC_GAP_US);
+        boolean late = lastChunkAtUs != 0 && arrivalGap > LATE_GAP_US && Math.abs(ptsGap) <= LATE_PTS_TOLERANCE_US
+                && host.isQualityMode() && !legacy;
         lastChunkAtUs = now;
         lastPtsEndUs = m.ptsUs + durUs;
+        if (late && track != null && started) {
+            if (catchUpUntilUs == 0) {
+                Log.i(TAG, "声音晚到 " + arrivalGap / 1000 + "ms（采集时刻连续）：多出来的延迟不切，慢慢追回（最多留 "
+                        + CATCHUP_MAX_US / 1000 + "ms）");
+            }
+            catchUpUntilUs = now + CATCHUP_WINDOW_US;
+        }
         if (!gap || legacy || track == null || !started) return;
+        resyncKeep = late;
+        catchUpUntilUs = 0;
+        catchingUp = false;
         Log.i(TAG, "声音中断 " + arrivalGap / 1000 + "ms（采集时刻差 " + ptsGap / 1000
-                + "ms），这一块当新起点：重建输出，直接垫到目标延迟");
+                + "ms），这一块当新起点：重建输出，直接垫到目标延迟" + (late ? "（晚到：开头只跳过超出 "
+                + CATCHUP_MAX_US / 1000 + "ms 的部分）" : ""));
         releaseTrack();
         pendingCutFrames = 0;
         pendingInsertFrames = 0;
@@ -409,10 +450,12 @@ final class AudioPipeline {
         long hear = estimateHearLocal(written, now);
         long rawL = hear - captureLocal;
 
-        // 积压过大（如网络卡顿后一下涌来）：整段丢弃，只在这种情况下丢整块
-        if (haveClock && rawL > target + BACKLOG_DROP_US && timestampOk) {
+        // 积压过大（如网络卡顿后一下涌来）：整段丢弃，只在这种情况下丢整块。晚到追回期里本来就留着最多
+        // CATCHUP_MAX_US 的多余延迟，门槛相应抬高，丢也只丢到留着的那一档
+        long keepUs = catchUpUntilUs != 0 ? CATCHUP_MAX_US : 0;
+        if (haveClock && rawL > target + keepUs + BACKLOG_DROP_US && timestampOk) {
             int n = 1;
-            while (queue.size() > 0 && rawL - n * 10000L > target + 50000L) {
+            while (queue.size() > 0 && rawL - n * 10000L > target + keepUs + 50000L) {
                 try {
                     Object o = queue.poll(0);
                     if (o instanceof Format) {
@@ -441,9 +484,38 @@ final class AudioPipeline {
         }
         decode(m, frames, ch);
         int outFrames = frames;
+        boolean dropQuiet = false;
+        if (catchUpUntilUs != 0 && (now > catchUpUntilUs || !host.isQualityMode()
+                || (catchingUp && !Double.isNaN(smoothErrUs) && smoothErrUs < DEADBAND_US))) {
+            if (catchingUp) Log.i(TAG, now > catchUpUntilUs ? "晚到追回期到了，按平常纠偏" : "晚到多出来的延迟已追回");
+            catchUpUntilUs = 0;
+            catchingUp = false;
+        }
         if (!Double.isNaN(smoothErrUs) && pendingCutFrames == 0 && pendingInsertFrames == 0 && now >= holdUntilUs) {
             double e = smoothErrUs;
-            if (Math.abs(e) > JUMP_THRESHOLD_US) {
+            boolean gentle = catchUpUntilUs != 0 && e > 0;
+            if (gentle && e > CATCHUP_START_US) catchingUp = true;
+            if (gentle && e > CATCHUP_MAX_US + CATCHUP_CUT_MIN_US) {
+                // 晚到太多：超出能留的部分照旧切掉，余下的慢慢追回
+                long jumpFrames = (long) (e - CATCHUP_MAX_US) * format.rate / 1000000L;
+                pendingCutFrames += jumpFrames;
+                stats.audioJumps.incrementAndGet();
+                holdUntilUs = now + 300000L;
+                Log.i(TAG, String.format(java.util.Locale.US, "声音晚到 %.0fms，超出 %dms 的 %dms 切掉（交叉淡化），余下慢慢追回",
+                        e / 1000, CATCHUP_MAX_US / 1000, jumpFrames * 1000 / format.rate));
+                smoothErrUs -= jumpFrames * 1e6 / format.rate;
+            } else if (gentle && e >= DEADBAND_US) {
+                if (isQuiet(frames, ch) && e >= frames * 1e6 / format.rate) {
+                    // 静音块整块跳过：听不出来
+                    dropQuiet = true;
+                    smoothErrUs -= frames * 1e6 / format.rate;
+                } else {
+                    int k = (int) Math.min(CATCHUP_STRETCH_FRAMES, Math.round(e / US_PER_STRETCH_FRAME));
+                    if (k == 0) k = 1;
+                    outFrames = frames - k;
+                    smoothErrUs -= k * 1e6 / format.rate;
+                }
+            } else if (Math.abs(e) > JUMP_THRESHOLD_US) {
                 // 大偏差：一次性跳变（交叉淡化），然后重新平滑
                 long jumpFrames = (long) (Math.abs(e) - 10000L) * format.rate / 1000000L;
                 if (e > 0) {
@@ -466,7 +538,10 @@ final class AudioPipeline {
             }
         }
         long before = stats.audioFramesDropped.get() - stats.audioFramesInserted.get();
-        if (pendingCutFrames > 0) {
+        if (dropQuiet) {
+            outFrames = 0;
+            stats.audioFramesDropped.addAndGet(frames);
+        } else if (pendingCutFrames > 0) {
             outFrames = cut(frames, ch);
         } else if (pendingInsertFrames > 0) {
             outFrames = insert(frames, ch);
@@ -499,29 +574,55 @@ final class AudioPipeline {
      * 才开始放（AudioFlinger 的 FS_FILLING），垫得比一个缓冲少的话真正开始放的时刻会被后来的声音拖后、延迟超过目标，
      * 放起来以后还得切。所以垫 max（到目标差的那段，一整个缓冲）的静音，让它马上开始放；垫多了的部分从接下来的声音开头
      * 整块跳过（{@link #startSkipFrames}）。拿不到时钟就不垫，交给平常的纠偏。这一块之后淡入。
+     *
+     * <p>晚到（采集时刻连续，{@link #resyncKeep}）时队列里已经积着晚到的声音，缓冲由它们马上填满，只垫不够的部分；
+     * 多出来的延迟留下不超过 {@link #CATCHUP_MAX_US} 的部分慢慢追回，只跳过超出的部分，不一下跳过大段开头。
      */
     private void padToTarget(Message m, int ch) {
+        boolean keep = resyncKeep;
+        resyncKeep = false;
         if (!clock.hasOffset()) return;
         long now = Protocol.nowUs();
         settleUntilUs = now + RESYNC_SETTLE_US;
         long target = targetUs();
         long rawL = estimateHearLocal(written, now) - clock.senderToLocal(m.ptsUs);
         long bufUs = (long) bufferFrames * 1000000L / format.rate;
-        long padUs = Math.min(MAX_PAD_US, Math.max(bufUs, target - rawL));
+        long fillUs = bufUs;
+        if (keep) {
+            long blockUs = (long) (m.length / bytesPerFrame) * 1000000L / format.rate;
+            fillUs = Math.max(0, bufUs - (queue.size() + 1) * blockUs);
+            catchUpUntilUs = now + CATCHUP_WINDOW_US;
+        }
+        long padUs = Math.min(MAX_PAD_US, Math.max(fillUs, target - rawL));
         fadeIn = true;
-        if (padUs < DEADBAND_US) return;
-        int frames = (int) (padUs * format.rate / 1000000L);
-        int n = frames * ch;
-        if (work.length < n) work = new short[n];
-        java.util.Arrays.fill(work, 0, n, (short) 0);
-        java.util.Arrays.fill(lastFrame, (short) 0);
-        // 垫的是静音：不算「接上了手机的声音」，等第一块真声音写出去才回调（DAY2 检视 Minor 4）
-        writeWork(frames, ch, false);
-        stats.audioFramesInserted.addAndGet(frames);
-        long skipUs = Math.max(0, rawL + padUs - target);
+        if (padUs >= DEADBAND_US) {
+            int frames = (int) (padUs * format.rate / 1000000L);
+            int n = frames * ch;
+            if (work.length < n) work = new short[n];
+            java.util.Arrays.fill(work, 0, n, (short) 0);
+            java.util.Arrays.fill(lastFrame, (short) 0);
+            // 垫的是静音：不算「接上了手机的声音」，等第一块真声音写出去才回调（DAY2 检视 Minor 4）
+            writeWork(frames, ch, false);
+            stats.audioFramesInserted.addAndGet(frames);
+        } else {
+            padUs = 0;
+        }
+        long keepUs = keep ? CATCHUP_MAX_US : 0;
+        long skipUs = Math.max(0, rawL + padUs - target - keepUs);
         startSkipFrames = skipUs * format.rate / 1000000L;
         Log.i(TAG, "新起点垫静音 " + padUs / 1000 + "ms（缓冲 " + bufUs / 1000 + "ms），开头跳过 " + skipUs / 1000
-                + "ms，到目标音频延迟 " + target / 1000 + "ms");
+                + "ms，到目标音频延迟 " + target / 1000 + "ms" + (keep ? "（晚到：多出来的最多留 " + keepUs / 1000
+                + "ms 慢慢追回）" : ""));
+    }
+
+    /** work[] 里这一块的峰值低于 {@link #QUIET_PEAK}。 */
+    private boolean isQuiet(int frames, int ch) {
+        int n = frames * ch;
+        for (int i = 0; i < n; i++) {
+            int v = work[i];
+            if (v > QUIET_PEAK || v < -QUIET_PEAK) return false;
+        }
+        return true;
     }
 
     /** 把消息里的 PCM 解成 work[]（交错 short）。 */
