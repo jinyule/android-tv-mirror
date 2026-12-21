@@ -492,6 +492,47 @@ public class QrPairHubTest {
         assertFalse("新的投屏已经开始：播放页会盖上来", ui.last().thenWaiting());
     }
 
+    /**
+     * 第 35 轮（DAY2-review5 m1）：页面已 onPause、还没 onStop（按了主页键还没切走、系统弹窗盖在上面）时到点关页，
+     * 不拉起等待页；又 onResume 回到前台后到点关页照旧拉起。
+     */
+    @Test
+    public void rootFlagIgnoredWhenPagePausedButNotStopped() {
+        // 配好后 T54 到点
+        FakePeer a = castThenPlayerGone("sid0000a", true, true);
+        hub.onHide(a, new PairQr.Hide("sid0000a", "A", Protocol.PAIR_QR_WHY_PAIRED));
+        hub.uiPaused(page);
+        env.advance(TvTokens.Motion.QR_DONE_MS);
+        assertSame(QrPairHub.View.Phase.NONE, ui.last().phase);
+        assertFalse("T54 到点时页面已 onPause：不拉起等待页", ui.last().thenWaiting());
+
+        // 显示期到点后 T55 到点
+        setUp();
+        castThenPlayerGone("sid0000b", false, true);
+        hub.uiPaused(page);
+        env.advance(Protocol.PAIR_QR_TTL_MS);
+        env.advance(TvTokens.Motion.QR_GONE_MS);
+        assertSame(QrPairHub.View.Phase.NONE, ui.last().phase);
+        assertFalse("T55 到点时页面已 onPause：不拉", ui.last().thenWaiting());
+
+        // 手机撤码
+        setUp();
+        FakePeer c = castThenPlayerGone("sid0000c", true, true);
+        hub.uiPaused(page);
+        hub.onHide(c, new PairQr.Hide("sid0000c", "A", Protocol.PAIR_QR_WHY_CANCEL));
+        assertSame(QrPairHub.View.Phase.NONE, ui.last().phase);
+        assertFalse("手机撤码时页面已 onPause：不拉", ui.last().thenWaiting());
+
+        // onPause 之后又 onResume（弹窗收起）：回到前台，到点照旧拉起
+        setUp();
+        FakePeer d = castThenPlayerGone("sid0000d", true, true);
+        hub.uiPaused(page);
+        hub.uiResumed(page);
+        hub.onHide(d, new PairQr.Hide("sid0000d", "A", Protocol.PAIR_QR_WHY_PAIRED));
+        env.advance(TvTokens.Motion.QR_DONE_MS);
+        assertTrue("回到前台后 T54 到点：先拉起等待页", ui.last().thenWaiting());
+    }
+
     /** 二维码页已经关了才收到播放页结束（没码）：什么都不记，下一个码照常。 */
     @Test
     public void playerGoneWithoutPageRecordsNothing() {

@@ -229,8 +229,8 @@ final class QrPairHub {
     /** 投屏版页面上第一次看到「不在投屏」的时刻（{@link Env#nowMs}）；-1 = 没在数（第 32 轮）。 */
     private long notCastingSinceMs = -1;
     /**
-     * 有作为任务根的播放页在二维码页下面结束过（第 34 轮，{@link #onPlayerGone}）：二维码页下面没有等待页，关页时
-     * 页面要先拉起等待页。每次关页清掉。不靠二维码页自己的 isTaskRoot()：4.4 上它不跳过正在结束的页面，
+     * 有作为任务根的播放页在二维码页下面结束过（第 34 轮，{@link #onPlayerGone}）：二维码页下面没有等待页，页面在前台
+     * （onResume 了、没 onPause）关掉时要先拉起等待页。每次关页清掉。不靠二维码页自己的 isTaskRoot()：4.4 上它不跳过正在结束的页面，
      * 只关掉的播放页这时可能还没销毁。
      */
     private boolean waitingGoneBelow;
@@ -626,9 +626,10 @@ final class QrPairHub {
         }
         View posted = v;
         if (v.phase == View.Phase.NONE) {
-            // 第 34 轮：下面的等待页没了（作为根的播放页结束过）、页面还在前台（不是被切走）、也没有新的投屏（新播放页会盖上来）
-            // → 让页面先拉起等待页再关
-            if (wasUp && waitingGoneBelow && uiToken != null && !env.casting()) {
+            // 第 34 轮：下面的等待页没了（作为根的播放页结束过）、页面还在前台、也没有新的投屏（新播放页会盖上来）
+            // → 让页面先拉起等待页再关。第 35 轮：「在前台」看 uiResumed（已 onPause 还没 onStop 不算：按了主页键、
+            // 或系统弹窗盖在上面时到点关页，不从后台把等待页拉出来 / 盖到弹窗上）
+            if (wasUp && waitingGoneBelow && uiResumed && !env.casting()) {
                 Log.i(TAG, "二维码页关掉，下面没有等待页：先拉起等待页");
                 posted = View.NONE_THEN_WAITING;
             }
