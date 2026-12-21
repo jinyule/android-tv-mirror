@@ -17,7 +17,7 @@ import android.widget.FrameLayout;
  * 界面在 {@link QrPairView}。
  * <ul>
  *   <li>onResume 告诉 hub「真的显示出来了」（hub 这时才回 shown）；onStop = 被切走（hidden left）；</li>
- *   <li>返回键 = 关掉二维码（hidden user）；其余键吞掉不做事（音量键照常）；T54 / T55 时任意键立即关；</li>
+ *   <li>返回键 = 关掉二维码（hidden user）；音量、主页、信源、设置交给系统（{@link #passToSystem}）；其余键吞掉不做事，T54 / T55 时立即关；</li>
  *   <li>每秒刷新倒计时；投屏版页面下面的投屏会话结束、连续不在投屏 2 秒，换成不在投屏版（{@link QrPairHub#uiTick}）；</li>
  *   <li>下面作为任务根的播放页结束过时，关页前先拉起等待页（{@link QrPairHub.View#thenWaiting}）；</li>
  *   <li>页面在时 FLAG_KEEP_SCREEN_ON，挡屏保；不进最近任务；没有可聚焦控件。</li>
@@ -131,10 +131,7 @@ public class QrPairActivity extends Activity implements QrPairHub.UiListener {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
-        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN
-                || code == KeyEvent.KEYCODE_VOLUME_MUTE) {
-            return super.dispatchKeyEvent(event);
-        }
+        if (passToSystem(code)) return super.dispatchKeyEvent(event);
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && hub != null) {
             if (PlayerKeys.classify(code) == PlayerKeys.Key.BACK) {
                 hub.uiBack(this);
@@ -143,6 +140,25 @@ public class QrPairActivity extends Activity implements QrPairHub.UiListener {
             }
         }
         return true;
+    }
+
+    /**
+     * 不消费、原样交给系统的键：音量；主页、信源、设置（第 36 轮）。酷开 / 创维 Android 5.0 的按键策略先把主页键交给前台应用，
+     * 应用不处理才回主页，二维码页吃掉它就回不了桌面。播放页、等待页都不处理这几个键，二维码页和它们一致：
+     * 按主页键回桌面，二维码页随之 onStop，照原有规则撤码（why=left）。也不当成「其余键」关 T54 / T55。
+     */
+    static boolean passToSystem(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_VOLUME_UP:
+            case KeyEvent.KEYCODE_VOLUME_DOWN:
+            case KeyEvent.KEYCODE_VOLUME_MUTE:
+            case KeyEvent.KEYCODE_HOME:
+            case KeyEvent.KEYCODE_TV_INPUT:
+            case KeyEvent.KEYCODE_SETTINGS:
+                return true;
+            default:
+                return false;
+        }
     }
 
     @android.annotation.SuppressLint("GestureBackNavigation")
