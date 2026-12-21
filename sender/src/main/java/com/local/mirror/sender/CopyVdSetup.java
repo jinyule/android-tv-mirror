@@ -136,7 +136,7 @@ final class CopyVdSetup {
     static final String VD_HQ_ERR_HIJACK = "没配上，而且可能被同一个 Wi‑Fi 里的别的设备抢先了。请到「无线调试 › 已配对的设备」看看，删掉不认识的设备，再点「再显示一次」。";
     static final String VD_HQ_ERR_TVCLOSED = "电视上的二维码被关掉了（按了遥控器的返回键，或者电视切到了别的画面）。点「再显示一次」。";
     /** 第 29 轮 N1：连接断了、重连没接上。用户什么都没按，不说「按了返回」。 */
-    static final String VD_HQ_ERR_TVLOST = "和「%1$s」的连接断了，这次的二维码作废了。确认电视开着、和手机连着同一个 Wi‑Fi，再点「再显示一次」。";
+    static final String VD_HQ_ERR_TVLOST = "和「%1$s」的连接断了，这次的二维码作废了。确认电视开着、和手机连在同一个网络，再点「再显示一次」。";
     static final String VD_HQ_ERR_NOWIFI = "手机断开了 Wi‑Fi，配对停下了，电视上的二维码也收起来了。连上 Wi‑Fi 后点「再显示一次」。";
     static final String VD_HQ_ERR_TVOFF = "连不上「%1$s」。确认电视开着，并且和手机连着同一个 Wi‑Fi；不方便的话用配对码，不用电视也能配。";
     static final String VD_HQ_ERR_TVOLD = "「%1$s」上的镜投接收端是旧版本，显示不了二维码。先用配对码配对，不用电视也能配。";
