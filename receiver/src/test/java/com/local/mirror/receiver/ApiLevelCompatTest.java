@@ -282,8 +282,7 @@ public class ApiLevelCompatTest {
             assertEquals(2, qv.idleStep1().getMaxLines());
             assertEquals("① 在手机「设置」的「无线调试」里，\n点「使用二维码配对设备」", qv.idleStep1().getText().toString());
             assertTrue(qv.fromText(), qv.fromText().startsWith("来自「iQOO 12」 · 还剩 "));
-            // 检视 m4：左栏每一行真实排版都没有省略
-            assertNoEllipsis(qv.idleTexts());
+            // 左栏每一行放不放得下要真实字体才量得出来（这里每个字只算 1 px），在 QrPairTextFitRenderTest（第 34 轮）
             // 检视 m1：不在投屏版时整个舞台也是不透明底
             assertEquals(TvTokens.Colors.QR_SCRIM, stageColor(a));
             // 第 33 轮：别的手机在投屏 → 右侧卡片（T53），版本 3 放大到 17 px 模块、629 px，卡片上下都在页面里
@@ -392,17 +391,6 @@ public class ApiLevelCompatTest {
             c.pause().stop().destroy();
         } finally {
             QrPairHub.install(null);
-        }
-    }
-
-    private static void assertNoEllipsis(android.widget.TextView[] ts) {
-        for (android.widget.TextView t : ts) {
-            if (t.getVisibility() != View.VISIBLE) continue;
-            android.text.Layout l = t.getLayout();
-            assertNotNull(t.getText().toString(), l);
-            for (int i = 0; i < l.getLineCount(); i++) {
-                assertEquals("「" + t.getText() + "」第 " + i + " 行没有省略", 0, l.getEllipsisCount(i));
-            }
         }
     }
 

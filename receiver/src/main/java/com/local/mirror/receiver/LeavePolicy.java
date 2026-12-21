@@ -41,17 +41,18 @@ final class LeavePolicy {
     enum WaitingHow {
         /** 拉起等待页（CLEAR_TOP，盖在它上面的页面一起清掉）再关播放页：原来的做法。 */
         CLEAR_TOP,
-        /** 只关播放页：等待页本来就在它下面，二维码页留在最上面，码和手机的配对会话都不断。 */
+        /** 只关播放页：二维码页留在最上面，码和手机的配对会话都不断（等待页在下面，或二维码页关掉时再拉起等待页）。 */
         FINISH_ONLY
     }
 
     /**
-     * 二维码页开着（投屏中叠码，会话中途结束）时不能用 CLEAR_TOP：二维码页和播放页在同一个任务里、在等待页上面，会被一起清掉，
-     * 电视撤码 why=left，手机当成「电视上关了码」。这时只关播放页。播放页是任务的根（下面没有等待页）时照旧拉起等待页，
-     * 否则二维码页撤掉后任务就空了。没有二维码页时行为完全不变。
+     * 二维码页开着（投屏中叠码，会话中途结束）时不能用 CLEAR_TOP：等待页在下面时二维码页会和播放页一起被清掉，播放页是任务的根
+     * （电视停在桌面时投屏）时二维码页会被拉起来的等待页盖住，电视都会撤码 why=left，手机当成「电视上关了码」。这时只关播放页
+     * （第 34 轮起播放页是根也一样）；播放页是根的话，二维码页关掉时由 {@link QrPairHub} 让它先拉起等待页，最后照样落在等待页。
+     * 没有二维码页时行为完全不变。
      */
-    static WaitingHow waitingHow(boolean qrPageUp, boolean playerIsTaskRoot) {
-        return qrPageUp && !playerIsTaskRoot ? WaitingHow.FINISH_ONLY : WaitingHow.CLEAR_TOP;
+    static WaitingHow waitingHow(boolean qrPageUp) {
+        return qrPageUp ? WaitingHow.FINISH_ONLY : WaitingHow.CLEAR_TOP;
     }
 
     static Action onStop(boolean leaving, boolean changingConfig, boolean hasSession, String screenSaver) {

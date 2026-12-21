@@ -380,11 +380,13 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
             return;
         }
         leaving = true;
-        if (LeavePolicy.waitingHow(QrPairHub.pageUp(), isTaskRoot()) == LeavePolicy.WaitingHow.FINISH_ONLY) {
-            // 第 32 轮：二维码页开着，只关播放页（等待页就在下面），码留着；二维码页这时换成不在投屏版
-            Log.i(TAG, "二维码页还开着：只关播放页回等待页，码留着");
+        if (LeavePolicy.waitingHow(QrPairHub.pageUp()) == LeavePolicy.WaitingHow.FINISH_ONLY) {
+            // 第 32 轮：二维码页开着，只关播放页，码留着；二维码页这时换成不在投屏版。
+            // 第 34 轮：播放页是任务的根（电视停在桌面时投屏）也只关自己，告诉 hub 下面没有等待页，二维码页关掉时先拉起等待页
+            boolean root = isTaskRoot();
+            Log.i(TAG, "二维码页还开着：只关播放页，码留着" + (root ? "（播放页是任务的根，二维码页关掉时再拉起等待页）" : ""));
             QrPairHub qr = QrPairHub.get();
-            if (qr != null) qr.onPlayerGone();
+            if (qr != null) qr.onPlayerGone(root);
             finish();
             return;
         }

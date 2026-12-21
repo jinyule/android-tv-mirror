@@ -14,8 +14,9 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 
 /**
- * 第 32 轮：播放页回等待页时（这里用「onStart 时已经没有会话」触发 goWaiting），二维码页开着且等待页在下面就只关播放页、
- * 码留着、二维码页当场换成不在投屏版；没有二维码页、或播放页是任务根时照旧 CLEAR_TOP 拉起等待页。sdk 19 / 21 两条路径。
+ * 第 32 轮：播放页回等待页时（这里用「onStart 时已经没有会话」触发 goWaiting），二维码页开着就只关播放页、码留着、
+ * 二维码页当场换成不在投屏版；没有二维码页时照旧 CLEAR_TOP 拉起等待页。第 34 轮：播放页是任务的根也只关自己，
+ * 二维码页关掉时先拉起等待页。sdk 19 / 21 两条路径。
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {19, 21})
@@ -78,15 +79,72 @@ public class PlayerGoWaitingTest {
         assertFalse(p.closed);
     }
 
+    /** 第 34 轮：播放页是任务的根（电视停在桌面时投屏）也只关自己，码留着（修前照旧 CLEAR_TOP，二维码页被盖住撤码）。 */
     @Test
-    public void qrPageUpButPlayerIsTaskRootClearsTop() {
+    public void qrPageUpAndPlayerIsTaskRootAlsoOnlyFinishesPlayer() {
         QrPairHubTest.FakeEnv env = new QrPairHubTest.FakeEnv();
         QrPairHub hub = new QrPairHub(env);
         QrPairHub.install(hub);
-        showCastingQr(env, hub);
+        QrPairHubTest.FakePeer p = showCastingQr(env, hub);
         ActivityController<PlayerActivity> c = start(true);
-        Intent next = shadowOf(c.get()).getNextStartedActivity();
-        assertNotNull("下面没有等待页：照旧拉起", next);
-        assertTrue((next.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0);
+        assertNull("不拉起等待页（会盖住二维码页）", shadowOf(c.get()).getNextStartedActivity());
+        assertTrue(c.get().isFinishing());
+        assertSame("码还在", QrPairHub.View.Phase.QR, hub.view().phase);
+        assertFalse(hub.view().casting);
+        assertTrue("手机没收到撤码", p.last().isShown());
+        assertFalse(p.closed);
+    }
+
+    /**
+     * 第 34 轮：真实的播放页 + 真实的二维码页，根 / 非根 × 配好 / 返回 / 到时：播放页是根的，二维码页关掉时先拉起等待页
+     * （CLEAR_TOP，和没码时一样落到等待页）再关自己；等待页在下面的只关自己。
+     */
+    @Test
+    public void qrPageClosingAfterRootPlayerGoneLaunchesWaiting() {
+        String[] hows = {"配好", "返回", "到时"};
+        for (boolean root : new boolean[] {false, true}) {
+            for (String how : hows) {
+                String what = (root ? "播放页是根" : "等待页在下面") + "、" + how;
+                QrPairHubTest.FakeEnv env = new QrPairHubTest.FakeEnv();
+                QrPairHub hub = new QrPairHub(env);
+                QrPairHub.install(hub);
+                env.casting = true;
+                QrPairHubTest.FakePeer p = new QrPairHubTest.FakePeer();
+                hub.onShow(p, new com.local.mirror.proto.PairQr.Show("sid0000a", "phone-a", "iQOO 12", QrPairHubTest.QR,
+                        com.local.mirror.proto.Protocol.PAIR_QR_TTL_MS), QrMatrix.encode(QrPairHubTest.QR, 10));
+                ActivityController<QrPairActivity> qc = Robolectric.buildActivity(QrPairActivity.class).setup();
+                QrPairActivity qa = qc.get();
+                assertTrue(what, p.last().isShown());
+                env.casting = false;
+                ActivityController<PlayerActivity> c = start(root);
+                assertNull(what, shadowOf(c.get()).getNextStartedActivity());
+                assertTrue(what, c.get().isFinishing());
+                assertFalse(what + "：二维码页还开着", qa.isFinishing());
+                if (how.equals("配好")) {
+                    hub.onHide(p, new com.local.mirror.proto.PairQr.Hide("sid0000a", "phone-a",
+                            com.local.mirror.proto.Protocol.PAIR_QR_WHY_PAIRED));
+                    assertFalse(what + "：T54 期间页面还在", qa.isFinishing());
+                    env.advance(TvTokens.Motion.QR_DONE_MS);
+                } else if (how.equals("返回")) {
+                    qa.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN,
+                            android.view.KeyEvent.KEYCODE_BACK));
+                } else {
+                    env.advance(com.local.mirror.proto.Protocol.PAIR_QR_TTL_MS);
+                    assertFalse(what + "：T55 期间页面还在", qa.isFinishing());
+                    env.advance(TvTokens.Motion.QR_GONE_MS);
+                }
+                assertTrue(what + "：二维码页关掉", qa.isFinishing());
+                Intent next = shadowOf(qa).getNextStartedActivity();
+                if (root) {
+                    assertNotNull(what + "：先拉起等待页", next);
+                    assertEquals(what, MainActivity.class.getName(), next.getComponent().getClassName());
+                    assertTrue(what, (next.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0);
+                } else {
+                    assertNull(what + "：等待页本来就在下面，不拉", next);
+                }
+                qc.pause().stop().destroy();
+                QrPairHub.install(null);
+            }
+        }
     }
 }

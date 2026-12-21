@@ -12,12 +12,14 @@ import android.widget.FrameLayout;
 
 /**
  * 二维码配对页（DESIGN-qr-pairing §4.1）：半透明 Activity（{@code TvTheme.Translucent}），盖在等待页或播放页上；
- * 投屏中只让播放页 onPause，不触发「离开播放页就结束投屏」。内容从 {@link QrPairHub} 取（二维码不经 Intent 传），
+ * 投屏中只让播放页 onPause，不触发「离开播放页就结束投屏」。版面分不在投屏版（T52 整页大码，不透明底；没在投屏、或要配对的
+ * 就是正在投屏的这台手机）和投屏版（T53 右侧卡片，透明底；别的手机在投屏），见 {@link QrPairHub.View#casting}。内容从 {@link QrPairHub} 取（二维码不经 Intent 传），
  * 界面在 {@link QrPairView}。
  * <ul>
  *   <li>onResume 告诉 hub「真的显示出来了」（hub 这时才回 shown）；onStop = 被切走（hidden left）；</li>
  *   <li>返回键 = 关掉二维码（hidden user）；其余键吞掉不做事（音量键照常）；T54 / T55 时任意键立即关；</li>
  *   <li>每秒刷新倒计时；投屏版页面下面的投屏会话结束、连续不在投屏 2 秒，换成不在投屏版（{@link QrPairHub#uiTick}）；</li>
+ *   <li>下面作为任务根的播放页结束过时，关页前先拉起等待页（{@link QrPairHub.View#thenWaiting}）；</li>
  *   <li>页面在时 FLAG_KEEP_SCREEN_ON，挡屏保；不进最近任务；没有可聚焦控件。</li>
  * </ul>
  */
@@ -91,13 +93,22 @@ public class QrPairActivity extends Activity implements QrPairHub.UiListener {
         if (view != null) view.bind(QrPairHub.View.NONE, 0);
     }
 
-    /** hub 换了内容（主线程）。NONE = 关页。 */
+    /** hub 换了内容（主线程）。NONE = 关页；{@link QrPairHub.View#thenWaiting} = 先拉起等待页再关（第 34 轮）。 */
     @Override
     public void onQrView(QrPairHub.View v) {
         current = v;
         if (v.phase == QrPairHub.View.Phase.NONE) {
             if (view != null) view.bind(v, 0);
-            if (!isFinishing()) finish();
+            if (!isFinishing()) {
+                if (v.thenWaiting()) {
+                    // 下面的播放页是任务的根、已经关了：不拉起等待页的话任务就空了、回到系统桌面。
+                    // 和没码时投屏结束一样落到等待页（PlayerActivity.goWaiting 的老做法）
+                    Intent i = new Intent(this, MainActivity.class);
+                    i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    startActivity(i);
+                }
+                finish();
+            }
             return;
         }
         render();

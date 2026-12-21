@@ -8,13 +8,11 @@ import org.junit.Test;
 public class LeavePolicyTest {
     private static final String SAVER = ScreenSaverCheck.COOCAA_SCREENSAVER;
 
-    /** 第 32 轮：二维码页开着、等待页在播放页下面时只关播放页；没有二维码页、或播放页是任务根时照旧 CLEAR_TOP。 */
+    /** 第 32 轮：二维码页开着时只关播放页；第 34 轮起播放页是任务根也一样。没有二维码页时照旧 CLEAR_TOP。 */
     @Test
-    public void waitingHowKeepsQrPageOnlyWhenWaitingPageIsBelow() {
-        assertEquals(LeavePolicy.WaitingHow.FINISH_ONLY, LeavePolicy.waitingHow(true, false));
-        assertEquals(LeavePolicy.WaitingHow.CLEAR_TOP, LeavePolicy.waitingHow(false, false));
-        assertEquals(LeavePolicy.WaitingHow.CLEAR_TOP, LeavePolicy.waitingHow(false, true));
-        assertEquals("下面没有等待页：照旧拉起等待页", LeavePolicy.WaitingHow.CLEAR_TOP, LeavePolicy.waitingHow(true, true));
+    public void waitingHowKeepsQrPageWheneverItIsUp() {
+        assertEquals(LeavePolicy.WaitingHow.FINISH_ONLY, LeavePolicy.waitingHow(true));
+        assertEquals(LeavePolicy.WaitingHow.CLEAR_TOP, LeavePolicy.waitingHow(false));
     }
 
     @Test

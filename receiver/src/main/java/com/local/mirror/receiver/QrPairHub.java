@@ -95,6 +95,11 @@ final class QrPairHub {
         }
 
         static final View NONE = new View(Phase.NONE, null, "", null, 0, false);
+        /**
+         * 只发给页面、不存进 hub 的「关页」：页面先拉起等待页再关自己（第 34 轮）。作为任务根的播放页在二维码页下面结束过，
+         * 二维码页一关任务就空了、会回到系统桌面；没有码时投屏结束都是落到等待页，这里保持一样。
+         */
+        static final View NONE_THEN_WAITING = new View(Phase.NONE, null, "", null, 0, false);
 
         final Phase phase;
         final String sid;
@@ -104,7 +109,10 @@ final class QrPairHub {
         final QrMatrix matrix;
         /** QR 阶段的到点时刻（{@link Env#nowMs} 时钟），页面每秒算剩余。 */
         final long deadlineMs;
-        /** 投屏中（T53 卡片 / T54 字幕条位）。 */
+        /**
+         * 用投屏版版面（T53 右侧卡片、投屏版 T54 / T55，透明底）。第 33 轮起不等于「在投屏」：同一台手机投屏中配对
+         * 用的是不在投屏版（T52 整页大码），这里是 false。
+         */
         final boolean casting;
 
         View(Phase phase, String sid, String name, QrMatrix matrix, long deadlineMs, boolean casting) {
@@ -114,6 +122,11 @@ final class QrPairHub {
             this.matrix = matrix;
             this.deadlineMs = deadlineMs;
             this.casting = casting;
+        }
+
+        /** 关页时要先拉起等待页（{@link #NONE_THEN_WAITING}）。 */
+        boolean thenWaiting() {
+            return this == NONE_THEN_WAITING;
         }
 
         boolean isAfterState() {
@@ -127,7 +140,8 @@ final class QrPairHub {
 
         @Override
         public String toString() {
-            return "View{" + phase + (sid != null ? " " + sid : "") + (casting ? " 投屏中" : "") + "}";
+            return "View{" + phase + (sid != null ? " " + sid : "") + (casting ? " 投屏版" : "")
+                    + (thenWaiting() ? " 再拉起等待页" : "") + "}";
         }
     }
 
@@ -214,6 +228,12 @@ final class QrPairHub {
     private Cancellable afterTimer;
     /** 投屏版页面上第一次看到「不在投屏」的时刻（{@link Env#nowMs}）；-1 = 没在数（第 32 轮）。 */
     private long notCastingSinceMs = -1;
+    /**
+     * 有作为任务根的播放页在二维码页下面结束过（第 34 轮，{@link #onPlayerGone}）：二维码页下面没有等待页，关页时
+     * 页面要先拉起等待页。每次关页清掉。不靠二维码页自己的 isTaskRoot()：4.4 上它不跳过正在结束的页面，
+     * 只关掉的播放页这时可能还没销毁。
+     */
+    private boolean waitingGoneBelow;
     /** 最近结束的码：sid → {id, why}，最多 {@link #ENDED_MEMORY} 个，最老的先丢。 */
     private final java.util.LinkedHashMap<String, String[]> ended = new java.util.LinkedHashMap<String, String[]>();
 
@@ -514,11 +534,15 @@ final class QrPairHub {
     }
 
     /**
-     * 播放页关掉了、二维码页留着（第 32 轮，{@link LeavePolicy.WaitingHow#FINISH_ONLY}）：投屏已经结束，下面露出来的是等待页，
-     * 投屏版的页面当场换成不在投屏版，不等 {@link #CAST_END_SWITCH_MS}。又有了新的投屏会话（不会走到这里，保险起见）就不换。
+     * 播放页关掉了、二维码页留着（第 32 轮，{@link LeavePolicy.WaitingHow#FINISH_ONLY}）：投屏已经结束，投屏版的页面当场换成
+     * 不在投屏版，不等 {@link #CAST_END_SWITCH_MS}。又有了新的投屏会话（不会走到这里，保险起见）就不换。
+     * {@code playerWasTaskRoot}：关掉的播放页是任务的根（第 34 轮：电视停在桌面时投屏，下面没有等待页），记下来，
+     * 二维码页关掉时（配好、返回、到时……）让页面先拉起等待页。
      */
-    synchronized void onPlayerGone() {
-        if (view.phase == View.Phase.NONE || !view.casting || env.casting()) return;
+    synchronized void onPlayerGone(boolean playerWasTaskRoot) {
+        if (view.phase == View.Phase.NONE) return;
+        if (playerWasTaskRoot) waitingGoneBelow = true;
+        if (!view.casting || env.casting()) return;
         Log.i(TAG, "播放页关了，二维码页换成不在投屏版 " + view);
         setView(view.withCasting(false));
     }
@@ -600,17 +624,26 @@ final class QrPairHub {
                 });
             }
         }
+        View posted = v;
         if (v.phase == View.Phase.NONE) {
+            // 第 34 轮：下面的等待页没了（作为根的播放页结束过）、页面还在前台（不是被切走）、也没有新的投屏（新播放页会盖上来）
+            // → 让页面先拉起等待页再关
+            if (wasUp && waitingGoneBelow && uiToken != null && !env.casting()) {
+                Log.i(TAG, "二维码页关掉，下面没有等待页：先拉起等待页");
+                posted = View.NONE_THEN_WAITING;
+            }
+            waitingGoneBelow = false;
             uiResumed = false;
             uiToken = null;
             cancelAfterTimer();
         }
         final UiListener l = ui;
         if (l == null) return;
+        final View fp = posted;
         env.postUi(new Runnable() {
             @Override
             public void run() {
-                l.onQrView(v);
+                l.onQrView(fp);
             }
         });
     }

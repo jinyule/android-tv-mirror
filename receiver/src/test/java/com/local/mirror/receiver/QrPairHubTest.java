@@ -255,7 +255,7 @@ public class QrPairHubTest {
         // 之后投屏结束、播放页关掉：本来就是整页版，什么都不换
         int views = ui.views.size();
         env.casting = false;
-        hub.onPlayerGone();
+        hub.onPlayerGone(false);
         hub.uiTick();
         tickSeconds(3);
         assertEquals(views, ui.views.size());
@@ -326,7 +326,7 @@ public class QrPairHubTest {
         // 会话结束，播放页结束卡 2 秒到点只关自己：二维码页当场换成 T52，码、显示期不变，手机不收到任何撤码
         env.casting = false;
         env.advance(2000);
-        hub.onPlayerGone();
+        hub.onPlayerGone(false);
         assertFalse(hub.view().casting);
         assertSame(QrPairHub.View.Phase.QR, hub.view().phase);
         assertSame(before.matrix, hub.view().matrix);
@@ -336,7 +336,7 @@ public class QrPairHubTest {
         assertFalse(a.closed);
         // 再来一次不动
         int views = ui.views.size();
-        hub.onPlayerGone();
+        hub.onPlayerGone(false);
         tickSeconds(3);
         assertEquals(views, ui.views.size());
         // 之后配好：T54 不在投屏版，2 秒关页
@@ -348,17 +348,17 @@ public class QrPairHubTest {
 
     @Test
     public void playerGoneNoOpWhenCastingOrIdleOrNoPage() {
-        hub.onPlayerGone();
+        hub.onPlayerGone(false);
         assertSame(QrPairHub.View.Phase.NONE, hub.view().phase);
         showAndResume("sid0000a", "A", "x");
         int views = ui.views.size();
-        hub.onPlayerGone();
+        hub.onPlayerGone(false);
         assertEquals("不在投屏版：不动", views, ui.views.size());
         hub.uiBack(page);
         env.casting = true;
         showAndResume("sid0000b", "A", "x");
         views = ui.views.size();
-        hub.onPlayerGone();
+        hub.onPlayerGone(false);
         assertTrue("还在投屏（新会话）：不换", hub.view().casting);
         assertEquals(views, ui.views.size());
     }
@@ -410,6 +410,95 @@ public class QrPairHubTest {
         assertFalse(hub.view().casting);
         env.advance(TvTokens.Motion.QR_GONE_MS - 2000);
         assertSame("换了版也照样 3 秒到点关页", QrPairHub.View.Phase.NONE, hub.view().phase);
+    }
+
+    // ---------------- 第 34 轮：播放页是任务的根时也只关播放页，二维码页关掉时先拉起等待页 ----------------
+
+    /** 投屏中叠码（samePhone：同一台手机 → 整页版；否则卡片版），会话结束、播放页只关自己（root：播放页是任务的根）。 */
+    FakePeer castThenPlayerGone(String sid, boolean samePhone, boolean root) {
+        env.casting = true;
+        env.castingPhone = samePhone ? "A" : "other-phone";
+        FakePeer a = showAndResume(sid, "A", "x");
+        assertEquals(!samePhone, hub.view().casting);
+        env.casting = false;
+        env.advance(2000);
+        hub.onPlayerGone(root);
+        assertSame("码还在", QrPairHub.View.Phase.QR, hub.view().phase);
+        assertFalse("不在投屏版", hub.view().casting);
+        return a;
+    }
+
+    /** 根 / 非根 × 配好 / 返回 / 到时（× 整页版 / 卡片版）：只有根才让页面先拉起等待页；hub 里存的还是普通的 NONE。 */
+    @Test
+    public void closingAfterRootPlayerGoneLaunchesWaiting() {
+        String[] hows = {"配好", "返回", "到时"};
+        int n = 0;
+        for (boolean root : new boolean[] {false, true}) {
+            for (boolean same : new boolean[] {false, true}) {
+                for (String how : hows) {
+                    setUp();
+                    String sid = "sid000" + (char) ('a' + n++) + "x";
+                    String what = (root ? "播放页是根" : "等待页在下面") + (same ? "、整页版" : "、卡片版") + "、" + how;
+                    FakePeer a = castThenPlayerGone(sid, same, root);
+                    int views = ui.views.size();
+                    if (how.equals("配好")) {
+                        hub.onHide(a, new PairQr.Hide(sid, "A", Protocol.PAIR_QR_WHY_PAIRED));
+                        assertSame(what, QrPairHub.View.Phase.PAIRED, ui.last().phase);
+                        env.advance(TvTokens.Motion.QR_DONE_MS);
+                    } else if (how.equals("返回")) {
+                        hub.uiBack(page);
+                    } else {
+                        env.advance(Protocol.PAIR_QR_TTL_MS);
+                        assertSame(what, QrPairHub.View.Phase.EXPIRED, ui.last().phase);
+                        env.advance(TvTokens.Motion.QR_GONE_MS);
+                    }
+                    assertTrue(what, ui.views.size() > views);
+                    assertSame(what, QrPairHub.View.Phase.NONE, ui.last().phase);
+                    assertEquals(what + "：先拉起等待页", root, ui.last().thenWaiting());
+                    assertSame(what + "：hub 里存的是普通 NONE", QrPairHub.View.NONE, hub.view());
+                    for (int i = views; i < ui.views.size() - 1; i++) {
+                        assertFalse(what + "：只在最后关页那一下", ui.views.get(i).thenWaiting());
+                    }
+                }
+            }
+        }
+    }
+
+    /** 标志关一次页就清掉：下一个码（没有播放页在它下面结束过）关页时不再拉起等待页。 */
+    @Test
+    public void rootFlagClearsAfterOneClose() {
+        castThenPlayerGone("sid0000a", true, true);
+        hub.uiBack(page);
+        assertTrue(ui.last().thenWaiting());
+        showAndResume("sid0000b", "A", "x");
+        hub.uiBack(page);
+        assertSame(QrPairHub.View.Phase.NONE, ui.last().phase);
+        assertFalse(ui.last().thenWaiting());
+    }
+
+    /** 被切走（主页键、屏保、新的播放页盖上来）不拉起等待页；关页时又在投屏（新播放页会盖上来）也不拉。 */
+    @Test
+    public void rootFlagIgnoredWhenPageLeftOrCastingAgain() {
+        castThenPlayerGone("sid0000a", false, true);
+        hub.uiPaused(page);
+        hub.uiStopped(page);
+        assertSame(QrPairHub.View.Phase.NONE, ui.last().phase);
+        assertFalse("被切走：不把镜投拉回前台", ui.last().thenWaiting());
+
+        setUp();
+        castThenPlayerGone("sid0000b", false, true);
+        env.casting = true;
+        hub.uiBack(page);
+        assertFalse("新的投屏已经开始：播放页会盖上来", ui.last().thenWaiting());
+    }
+
+    /** 二维码页已经关了才收到播放页结束（没码）：什么都不记，下一个码照常。 */
+    @Test
+    public void playerGoneWithoutPageRecordsNothing() {
+        hub.onPlayerGone(true);
+        showAndResume("sid0000a", "A", "x");
+        hub.uiBack(page);
+        assertFalse(ui.last().thenWaiting());
     }
 
     // ---------------- Q3-A：一个码、别人换不掉、限频 ----------------
