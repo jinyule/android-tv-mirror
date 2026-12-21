@@ -17,6 +17,7 @@ import android.widget.FrameLayout;
  * <ul>
  *   <li>onResume 告诉 hub「真的显示出来了」（hub 这时才回 shown）；onStop = 被切走（hidden left）；</li>
  *   <li>返回键 = 关掉二维码（hidden user）；其余键吞掉不做事（音量键照常）；T54 / T55 时任意键立即关；</li>
+ *   <li>每秒刷新倒计时；投屏版页面下面的投屏会话结束、连续不在投屏 2 秒，换成不在投屏版（{@link QrPairHub#uiTick}）；</li>
  *   <li>页面在时 FLAG_KEEP_SCREEN_ON，挡屏保；不进最近任务；没有可聚焦控件。</li>
  * </ul>
  */
@@ -29,6 +30,8 @@ public class QrPairActivity extends Activity implements QrPairHub.UiListener {
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
+            // 第 32 轮：投屏中叠码时会话结束了，连续不在投屏 2 秒就换成不在投屏版（hub 换了内容会回 onQrView）
+            if (hub != null) hub.uiTick();
             render();
             handler.postDelayed(this, 1000 - SystemClock.elapsedRealtime() % 1000 + 5);
         }

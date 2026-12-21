@@ -114,11 +114,22 @@ final class QrPairHub {
             return phase == Phase.PAIRED || phase == Phase.EXPIRED || phase == Phase.FAILED;
         }
 
+        /** 同样的内容，换成投屏版 / 不在投屏版（第 32 轮：投屏中叠码时会话中途结束）。 */
+        View withCasting(boolean c) {
+            return new View(phase, sid, name, matrix, deadlineMs, c);
+        }
+
         @Override
         public String toString() {
             return "View{" + phase + (sid != null ? " " + sid : "") + (casting ? " 投屏中" : "") + "}";
         }
     }
+
+    /**
+     * 投屏版二维码页（T53 / 投屏版 T54、T55）下面的投屏会话结束后，连续不在投屏这么久才换成不在投屏版（第 32 轮）。
+     * 换手机接管时旧会话关掉、新会话还没建起来有个空档，不能让页面在两版之间闪一下。
+     */
+    static final long CAST_END_SWITCH_MS = 2000;
 
     /** 记住最近这么多个已经结束的码（sid → 结束原因），给断线重连的手机一个准话（第 29 轮）。 */
     static final int ENDED_MEMORY = 8;
@@ -195,6 +206,8 @@ final class QrPairHub {
     private Object uiToken;
     private boolean uiResumed;
     private Cancellable afterTimer;
+    /** 投屏版页面上第一次看到「不在投屏」的时刻（{@link Env#nowMs}）；-1 = 没在数（第 32 轮）。 */
+    private long notCastingSinceMs = -1;
     /** 最近结束的码：sid → {id, why}，最多 {@link #ENDED_MEMORY} 个，最老的先丢。 */
     private final java.util.LinkedHashMap<String, String[]> ended = new java.util.LinkedHashMap<String, String[]>();
 
@@ -456,6 +469,41 @@ final class QrPairHub {
         run(out);
     }
 
+    /**
+     * 页面每秒刷新时调（主线程，第 32 轮）：投屏版的页面发现已经不在投屏、且连续不在投屏 ≥ {@link #CAST_END_SWITCH_MS}，
+     * 就换成不在投屏版（T53 → T52，投屏版 T54 / T55 → 不在投屏版），码、来自、显示期都不变。只看每秒的采样：
+     * 中间又投上了（换手机接管的空档）就重新数，不换。平常是播放页结束卡到点关页时走 {@link #onPlayerGone} 当场换，
+     * 这里兜住播放页没走那条路的情况。
+     */
+    synchronized void uiTick() {
+        if (view.phase == View.Phase.NONE || !view.casting) {
+            notCastingSinceMs = -1;
+            return;
+        }
+        if (env.casting()) {
+            notCastingSinceMs = -1;
+            return;
+        }
+        long now = env.nowMs();
+        if (notCastingSinceMs < 0) {
+            notCastingSinceMs = now;
+            return;
+        }
+        if (now - notCastingSinceMs < CAST_END_SWITCH_MS) return;
+        Log.i(TAG, "投屏已结束，二维码页换成不在投屏版 " + view);
+        setView(view.withCasting(false));
+    }
+
+    /**
+     * 播放页关掉了、二维码页留着（第 32 轮，{@link LeavePolicy.WaitingHow#FINISH_ONLY}）：投屏已经结束，下面露出来的是等待页，
+     * 投屏版的页面当场换成不在投屏版，不等 {@link #CAST_END_SWITCH_MS}。又有了新的投屏会话（不会走到这里，保险起见）就不换。
+     */
+    synchronized void onPlayerGone() {
+        if (view.phase == View.Phase.NONE || !view.casting || env.casting()) return;
+        Log.i(TAG, "播放页关了，二维码页换成不在投屏版 " + view);
+        setView(view.withCasting(false));
+    }
+
     /** 其余按键：显示二维码时吞掉不做事；T54 / T55 时立即关页（§4.2）。 */
     synchronized void uiOtherKey(Object token) {
         if (view.isAfterState()) setView(View.NONE);
@@ -487,7 +535,8 @@ final class QrPairHub {
             @Override
             public void run() {
                 synchronized (QrPairHub.this) {
-                    if (view == v) setView(View.NONE);
+                    // 第 32 轮：投屏结束后换了版（同一阶段、同一个码的新快照）也照样到点关
+                    if (view == v || (view.phase == v.phase && v.sid.equals(view.sid))) setView(View.NONE);
                 }
             }
         }, after == View.Phase.PAIRED ? TvTokens.Motion.QR_DONE_MS : TvTokens.Motion.QR_GONE_MS);
@@ -520,6 +569,7 @@ final class QrPairHub {
         final boolean wasUp = view.phase != View.Phase.NONE;
         final boolean up = v.phase != View.Phase.NONE;
         view = v;
+        if (!up || !v.casting) notCastingSinceMs = -1;
         if (wasUp != up) {
             final PageWatcher w = pageWatcher();
             if (w != null) {

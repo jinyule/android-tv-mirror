@@ -37,6 +37,23 @@ final class LeavePolicy {
         return liveSession ? GoWaiting.STAY : GoWaiting.GO;
     }
 
+    /** 回等待页的做法（第 32 轮）。 */
+    enum WaitingHow {
+        /** 拉起等待页（CLEAR_TOP，盖在它上面的页面一起清掉）再关播放页：原来的做法。 */
+        CLEAR_TOP,
+        /** 只关播放页：等待页本来就在它下面，二维码页留在最上面，码和手机的配对会话都不断。 */
+        FINISH_ONLY
+    }
+
+    /**
+     * 二维码页开着（投屏中叠码，会话中途结束）时不能用 CLEAR_TOP：二维码页和播放页在同一个任务里、在等待页上面，会被一起清掉，
+     * 电视撤码 why=left，手机当成「电视上关了码」。这时只关播放页。播放页是任务的根（下面没有等待页）时照旧拉起等待页，
+     * 否则二维码页撤掉后任务就空了。没有二维码页时行为完全不变。
+     */
+    static WaitingHow waitingHow(boolean qrPageUp, boolean playerIsTaskRoot) {
+        return qrPageUp && !playerIsTaskRoot ? WaitingHow.FINISH_ONLY : WaitingHow.CLEAR_TOP;
+    }
+
     static Action onStop(boolean leaving, boolean changingConfig, boolean hasSession, String screenSaver) {
         if (leaving || changingConfig || !hasSession) return Action.NONE;
         return screenSaver != null ? Action.WATCH : Action.EXIT;

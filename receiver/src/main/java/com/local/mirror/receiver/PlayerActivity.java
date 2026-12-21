@@ -380,6 +380,14 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
             return;
         }
         leaving = true;
+        if (LeavePolicy.waitingHow(QrPairHub.pageUp(), isTaskRoot()) == LeavePolicy.WaitingHow.FINISH_ONLY) {
+            // 第 32 轮：二维码页开着，只关播放页（等待页就在下面），码留着；二维码页这时换成不在投屏版
+            Log.i(TAG, "二维码页还开着：只关播放页回等待页，码留着");
+            QrPairHub qr = QrPairHub.get();
+            if (qr != null) qr.onPlayerGone();
+            finish();
+            return;
+        }
         Intent i = new Intent(this, MainActivity.class);
         i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
         startActivity(i);

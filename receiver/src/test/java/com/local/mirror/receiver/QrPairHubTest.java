@@ -236,6 +236,141 @@ public class QrPairHubTest {
         assertTrue(hub.view().casting);
     }
 
+    // ---------------- 第 32 轮：投屏中叠码时会话中途结束 ----------------
+
+    /** 页面每秒刷新一次：拨 1 秒、tick。 */
+    void tickSeconds(int n) {
+        for (int i = 0; i < n; i++) {
+            env.advance(1000);
+            hub.uiTick();
+        }
+    }
+
+    @Test
+    public void castEndSwitchesToIdleAfterTwoSeconds() {
+        env.casting = true;
+        FakePeer a = showAndResume("sid0000a", "A", "手机A");
+        QrPairHub.View before = hub.view();
+        hub.uiTick();
+        tickSeconds(3);
+        assertTrue("一直在投屏：不换", hub.view().casting);
+        env.casting = false;
+        hub.uiTick(); // 第一次看到不在投屏：开始数
+        assertTrue(hub.view().casting);
+        tickSeconds(1);
+        assertTrue("才 1 秒：不换", hub.view().casting);
+        tickSeconds(1);
+        QrPairHub.View v = hub.view();
+        assertFalse("连续 2 秒不在投屏：换成不在投屏版（T52）", v.casting);
+        assertFalse(ui.last().casting);
+        assertSame(QrPairHub.View.Phase.QR, v.phase);
+        assertSame("码不变", before.matrix, v.matrix);
+        assertEquals("显示期不变", before.deadlineMs, v.deadlineMs);
+        assertEquals("sid0000a", v.sid);
+        assertEquals("手机A", v.name);
+        int views = ui.views.size();
+        tickSeconds(3);
+        assertEquals("换过就不再换", views, ui.views.size());
+        // 之后配好：T54 用不在投屏版
+        hub.onHide(a, new PairQr.Hide("sid0000a", "A", Protocol.PAIR_QR_WHY_PAIRED));
+        assertSame(QrPairHub.View.Phase.PAIRED, hub.view().phase);
+        assertFalse(hub.view().casting);
+    }
+
+    @Test
+    public void playerGoneSwitchesAtOnceAndCodeStays() {
+        env.casting = true;
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        QrPairHub.View before = hub.view();
+        // 会话结束，播放页结束卡 2 秒到点只关自己：二维码页当场换成 T52，码、显示期不变，手机不收到任何撤码
+        env.casting = false;
+        env.advance(2000);
+        hub.onPlayerGone();
+        assertFalse(hub.view().casting);
+        assertSame(QrPairHub.View.Phase.QR, hub.view().phase);
+        assertSame(before.matrix, hub.view().matrix);
+        assertEquals(before.deadlineMs, hub.view().deadlineMs);
+        assertTrue("只回过 shown", a.last().isShown());
+        assertEquals(1, a.got.size());
+        assertFalse(a.closed);
+        // 再来一次不动
+        int views = ui.views.size();
+        hub.onPlayerGone();
+        tickSeconds(3);
+        assertEquals(views, ui.views.size());
+        // 之后配好：T54 不在投屏版，2 秒关页
+        hub.onHide(a, new PairQr.Hide("sid0000a", "A", Protocol.PAIR_QR_WHY_PAIRED));
+        assertFalse(hub.view().casting);
+        env.advance(TvTokens.Motion.QR_DONE_MS);
+        assertSame(QrPairHub.View.Phase.NONE, hub.view().phase);
+    }
+
+    @Test
+    public void playerGoneNoOpWhenCastingOrIdleOrNoPage() {
+        hub.onPlayerGone();
+        assertSame(QrPairHub.View.Phase.NONE, hub.view().phase);
+        showAndResume("sid0000a", "A", "x");
+        int views = ui.views.size();
+        hub.onPlayerGone();
+        assertEquals("不在投屏版：不动", views, ui.views.size());
+        hub.uiBack(page);
+        env.casting = true;
+        showAndResume("sid0000b", "A", "x");
+        views = ui.views.size();
+        hub.onPlayerGone();
+        assertTrue("还在投屏（新会话）：不换", hub.view().casting);
+        assertEquals(views, ui.views.size());
+    }
+
+    @Test
+    public void castBackWithinOneSecondDoesNotSwitch() {
+        env.casting = true;
+        showAndResume("sid0000a", "A", "x");
+        int views = ui.views.size();
+        // 换手机接管的空档：旧会话关了，1 秒内新会话建起来
+        env.casting = false;
+        hub.uiTick();
+        env.advance(1000);
+        env.casting = true;
+        hub.uiTick();
+        tickSeconds(1);
+        // 又断一下、又投上：重新数，不累计
+        env.casting = false;
+        hub.uiTick();
+        env.advance(1000);
+        hub.uiTick();
+        env.casting = true;
+        tickSeconds(3);
+        assertTrue("一直是投屏版", hub.view().casting);
+        assertEquals("页面没收到新内容（没闪）", views, ui.views.size());
+    }
+
+    @Test
+    public void idleQrNeverSwitches() {
+        showAndResume("sid0000a", "A", "x");
+        int views = ui.views.size();
+        hub.uiTick();
+        tickSeconds(3);
+        assertFalse(hub.view().casting);
+        assertEquals(views, ui.views.size());
+    }
+
+    @Test
+    public void castT55SwitchesAndStillClosesOnTime() {
+        env.casting = true;
+        showAndResume("sid0000a", "A", "x");
+        env.advance(Protocol.PAIR_QR_TTL_MS);
+        assertSame(QrPairHub.View.Phase.EXPIRED, hub.view().phase);
+        assertTrue(hub.view().casting);
+        env.casting = false;
+        hub.uiTick();
+        tickSeconds(2);
+        assertSame("投屏版 T55 换成不在投屏版", QrPairHub.View.Phase.EXPIRED, hub.view().phase);
+        assertFalse(hub.view().casting);
+        env.advance(TvTokens.Motion.QR_GONE_MS - 2000);
+        assertSame("换了版也照样 3 秒到点关页", QrPairHub.View.Phase.NONE, hub.view().phase);
+    }
+
     // ---------------- Q3-A：一个码、别人换不掉、限频 ----------------
 
     @Test

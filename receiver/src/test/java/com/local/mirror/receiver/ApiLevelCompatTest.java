@@ -330,6 +330,54 @@ public class ApiLevelCompatTest {
         }
     }
 
+    /** 页面每秒刷新：假时钟和主线程各拨 1 秒（ticker 在每秒边界 +5 ms 跑一次）。 */
+    private static void tick(QrPairHubTest.FakeEnv env) {
+        env.advance(1000);
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(1000, java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+
+    /** 第 32 轮：投屏中叠码（T53）时投屏会话结束，连续不在投屏 2 秒后页面换成不在投屏版（T52）；1 秒内又投上不换。 */
+    @Test
+    public void qrPairActivitySwitchesToIdleAfterCastEnds() {
+        QrPairHubTest.FakeEnv env = new QrPairHubTest.FakeEnv();
+        QrPairHub hub = new QrPairHub(env);
+        QrPairHub.install(hub);
+        try {
+            env.casting = true;
+            showQr(env, hub, "iQOO 12");
+            org.robolectric.android.controller.ActivityController<QrPairActivity> c =
+                    org.robolectric.Robolectric.buildActivity(QrPairActivity.class).setup();
+            QrPairActivity a = c.get();
+            View root = a.getWindow().getDecorView();
+            QrPairView qv = findView(a);
+            drawAt(root, 1920, 1080);
+            assertTrue("投屏中：T53", qv.isCastLayout());
+            // 换手机接管的空档：断 1 秒又投上，不换
+            env.casting = false;
+            tick(env);
+            env.casting = true;
+            for (int i = 0; i < 3; i++) tick(env);
+            drawAt(root, 1920, 1080);
+            assertTrue("1 秒内又投上：还是投屏版", qv.isCastLayout());
+            // 会话真的结束了：第一次看到不在投屏开始数，满 2 秒换版
+            env.casting = false;
+            tick(env);
+            tick(env);
+            drawAt(root, 1920, 1080);
+            assertTrue("才 1 秒：不换", qv.isCastLayout());
+            tick(env);
+            drawAt(root, 1920, 1080);
+            assertFalse("连续 2 秒不在投屏：换成 T52", qv.isCastLayout());
+            assertEquals("码挪到 T52 的大卡", 851, qv.visibleQr().getMeasuredWidth());
+            assertTrue(qv.fromText(), qv.fromText().startsWith("来自「iQOO 12」 · 还剩 "));
+            assertSame(QrPairHub.View.Phase.QR, hub.view().phase);
+            assertFalse(a.isFinishing());
+            c.pause().stop().destroy();
+        } finally {
+            QrPairHub.install(null);
+        }
+    }
+
     private static QrPairView findView(QrPairActivity a) {
         try {
             Field f = QrPairActivity.class.getDeclaredField("view");
