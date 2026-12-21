@@ -115,6 +115,8 @@ public final class AdbPairingCoordinator {
     /** Wi‑Fi 掉了以后等这么久还没回来才算断开（漫游、切频段时会短暂掉线）。 */
     static final long WIFI_LOST_GRACE_MS = 3_000L;
     private static final String SESSION_PREFS = "adb_pairing_session";
+    /** 会话 prefs 里记「这次会话是帮你点开的、帮你点还在进行」的会话号（DAY2 新问题 B）。 */
+    static final String ASSIST_KEY = "assist_session";
     /** 结果（成功、没准备好、失败）在进程里最多留这么久，之后回到「没有会话」（检视 m1；进程重启时 restore 同样处理）。 */
     static final long RESULT_KEEP_MS = AdbPairingSession.WINDOW_MS;
 
@@ -204,6 +206,11 @@ public final class AdbPairingCoordinator {
     // —— 以下都受 this 锁保护 ——
     private AdbPairingSession session = AdbPairingSession.NONE;
     private boolean restored;
+    /**
+     * 帮你点开的、帮你点还在进行的那次会话号（0 = 没有）。帮你点结束（交回手动或配好）、用户自己点开始配对都清掉；
+     * 持久化，镜投中途被杀后回来时据此结束没人管的会话（DAY2 新问题 B）。
+     */
+    private int assistSessionId;
     /**
      * 配对代次：每次填码开始配对、停止、超时、断网、解除配对都加一。配对结果只有代次还对得上才算数，
      * 晚到的成功也不写已配对标记（检视 A6）。
@@ -455,12 +462,37 @@ public final class AdbPairingCoordinator {
         offMain(this::beginNow);
     }
 
+    /**
+     * 「帮你点」开始配对（同 {@link #begin()}），记下这次会话是帮你点开的：帮你点做到一半镜投被杀，下次进程起来时
+     * 帮你点肯定已经不在了，恢复时直接结束这次会话、撤掉常驻的填码通知（DAY2 新问题 B）。帮你点结束时调
+     * {@link #assistEnded()}。
+     */
+    public void beginForAssist() {
+        offMain(() -> beginNow(-1, true));
+    }
+
+    /** 帮你点结束（配好、没点成交回手动、用户离开）：这次会话从此当用户自己的，进程重启也照常恢复。 */
+    public void assistEnded() {
+        offMain(() -> {
+            synchronized (this) {
+                ensureRestoredLocked();
+                if (assistSessionId == 0) return;
+                assistSessionId = 0;
+                persistLocked(session);
+            }
+        });
+    }
+
     private void beginNow() {
         beginNow(-1);
     }
 
-    /** {@code replay} 是解除做完时排回放的入口代次；用户直接点的是 -1。 */
     private void beginNow(long replay) {
+        beginNow(replay, false);
+    }
+
+    /** {@code replay} 是解除做完时排回放的入口代次；用户直接点的是 -1。{@code assist}：帮你点开的。 */
+    private void beginNow(long replay, boolean assist) {
         if (!AndroidAdb.supported()) {
             AdbLog.w(TAG, "系统是 Android " + Build.VERSION.RELEASE + "（API " + Build.VERSION.SDK_INT
                     + "），内置配对需要 Android 12（API 31）及以上");
@@ -495,6 +527,8 @@ public final class AdbPairingCoordinator {
             AdbPairingSession next = session.begin(clock(), wifi, notif);
             if (wasOpen && next.phase.open()) {
                 AdbLog.i(TAG, "已在配对，时限从现在起延长到 10 分钟（不重来）");
+                // 用户自己开的会话，帮你点接着用也还是用户的；用户自己再点开始，帮你点开的会话就归用户
+                if (!assist) assistSessionId = 0;
                 // 寻找已经停了而且没在配对、也没有端口：接着找
                 if (discovery == null && pairing == null && found.isEmpty()) startDiscoveryLocked();
                 applyLocked(next, false);
@@ -502,10 +536,12 @@ public final class AdbPairingCoordinator {
             }
             if (!next.phase.open()) {
                 AdbLog.i(TAG, "不开始配对：" + next.failure + "（Wi‑Fi " + wifi + "，通知 " + notif + "）");
+                assistSessionId = 0;
                 applyLocked(next, false);
                 return;
             }
             resetSessionLocked();
+            assistSessionId = assist ? next.id : 0;
             AdbLog.i(TAG, "开始配对：先静静放好填码通知，再找配对弹框（时限 10 分钟，再次开始会延长）"
                     + (notif == AdbPairingNotifCheck.Result.LOW ? "；通知不会弹横幅，要下拉通知栏" : ""));
             // 马上发（还没找到端口）：系统可能在用户切到系统设置后冻结镜投，等找到弹框再发就发不出去了
@@ -1493,6 +1529,13 @@ public final class AdbPairingCoordinator {
         // 集成检视 a4：中途被杀时，已配对标记是这次会话写的就按配上了接着走
         AdbPairingSession next = saved.restore(clock(),
                 AdbPairingSession.pairedDuring(saved, AndroidAdb.paired(app), AndroidAdb.pairedSession(app)));
+        assistSessionId = 0;
+        if (orphanedAssist(saved, next, parseId(m.get(ASSIST_KEY)))) {
+            // DAY2 新问题 B：帮你点做到一半镜投被杀（force-stop、被系统回收），进程重新起来帮你点已经不在了，
+            // 用户也不在配对：直接结束，不再挂 10 分钟的填码通知
+            AdbLog.i(TAG, "恢复配对会话：" + saved + " 是帮你点开的，帮你点已经不在进行，结束会话、撤通知");
+            next = next.cancel(clock());
+        }
         notifNow = AdbPairingNotifCheck.read(app);
         {
             session = saved;
@@ -1553,9 +1596,29 @@ public final class AdbPairingCoordinator {
         }
     }
 
+    /**
+     * 纯逻辑（DAY2 新问题 B）：进程起来恢复会话时，读回的会话是帮你点开的（记的会话号对得上）、恢复后还开着（等填码一类），
+     * 就该结束。二维码会话帮你点不开；已经配上的（中途被杀但这次配上了）照常接着准备。
+     */
+    static boolean orphanedAssist(AdbPairingSession saved, AdbPairingSession next, int assistId) {
+        return assistId != 0 && assistId == saved.id && !saved.isQr() && saved.phase.open() && next.phase.open();
+    }
+
+    private static int parseId(String v) {
+        if (v == null || v.isEmpty()) return 0;
+        try {
+            return Integer.parseInt(v);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
     private void persistLocked(AdbPairingSession s) {
         SharedPreferences prefs = app.getSharedPreferences(SESSION_PREFS, Context.MODE_PRIVATE);
         Map<String, String> values = s.toMap();
+        if (assistSessionId != 0 && assistSessionId == s.id && s.phase.open()) {
+            values.put(ASSIST_KEY, Integer.toString(assistSessionId));
+        }
         // 同步写：镜投随时可能被冻住或杀掉（检视 M9）。部分 ROM 在配对线程第一次 fsync
         // 竞争时会返回 false，但已经把内存更新了，紧接着重写一次通常即可落盘。
         if (!commitSession(prefs, values) && !commitSession(prefs, values)) {

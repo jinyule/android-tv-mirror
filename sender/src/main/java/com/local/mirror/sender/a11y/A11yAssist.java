@@ -374,7 +374,8 @@ public final class A11yAssist {
         } catch (RuntimeException ignored) {
             // 轻提示出不来不影响
         }
-        if (goal == SettingsNav.Goal.PAIR) AdbPairingCoordinator.get(app).begin();
+        // 记下这次配对会话是帮你点开的：中途镜投被杀，下次起来时结束它、撤掉常驻的填码通知（DAY2 新问题 B）
+        if (goal == SettingsNav.Goal.PAIR) AdbPairingCoordinator.get(app).beginForAssist();
         boolean dev = devOn();
         if (!open(dev ? wirelessIntents() : aboutIntents())) {
             finish(Phase.FAILED, "打不开设置");
@@ -535,6 +536,8 @@ public final class A11yAssist {
         boolean wasActive = phase.active();
         AdbLog.i(TAG, "帮你点结束：" + end + "（" + why + "）");
         set(end);
+        // 帮你点不在了：配对会话（如果还开着，交回手动）从此算用户自己的
+        if (goal == SettingsNav.Goal.PAIR && wasActive) AdbPairingCoordinator.get(app).assistEnded();
         if (!wasActive && end == Phase.FAILED && service() == null) return;
         MirrorA11yService s = service();
         returning = false;

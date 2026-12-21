@@ -41,6 +41,8 @@ final class ShellAudio implements Runnable {
     private AudioRecord record;
     private Thread thread;
     private volatile boolean stopped;
+    /** 客户端已经不读了（{@link #detach()}）：接着读回环、丢掉，不写管道。 */
+    private volatile boolean discard;
 
     ShellAudio(Context shellContext, int uid, ParcelFileDescriptor sink, StopListener stopListener) {
         this.ctx = shellContext;
@@ -159,8 +161,15 @@ final class ShellAudio implements Runnable {
                         ? (ts.nanoTime + (framesRead - ts.framePosition) * 1_000_000_000L / PcmFraming.RATE) / 1000
                         : nowNs / 1000 - 10_000;
                 framesRead += PcmFraming.BLOCK_FRAMES;
-                PcmFraming.write(out, block, block.length, ptsUs);
-                out.flush();
+                if (discard) continue;
+                try {
+                    PcmFraming.write(out, block, block.length, ptsUs);
+                    out.flush();
+                } catch (IOException e) {
+                    // detach 和写撞上：管道是我们自己关的，接着读回环
+                    if (discard) continue;
+                    throw e;
+                }
             }
         } catch (IOException e) {
             if (!stopped) {
@@ -179,6 +188,19 @@ final class ShellAudio implements Runnable {
             Log.w(TAG, "采音线程出错：" + detail);
             stopListener.onAudioStopped(err, detail);
         }
+    }
+
+    /**
+     * 停止投屏但还要留着策略的时候（DAY2 新问题 A）：不再往管道写（客户端已经不读了），回环接着读、读到的丢掉。
+     * 这时被投的 App 再出声也只进回环、不落到手机扬声器；确认它停稳后再 {@link #stop()}。
+     */
+    void detach() {
+        discard = true;
+        close();
+    }
+
+    int uid() {
+        return uid;
     }
 
     /** 停止并撤销策略（调用方保证此前已暂停 / 移走播放）。 */
