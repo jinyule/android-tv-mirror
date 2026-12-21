@@ -32,7 +32,7 @@ import java.io.OutputStream;
 @Config(sdk = 33, qualifiers = "w1920dp-h1080dp-land-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class QrPairRenderTest {
-    static final String QR = "WIFI:T:ADB;S:studio-k3j9x2m7qa;P:Xy7Qp2Lm9Rt4;;";
+    static final String QR = "WIFI:T:ADB;S:studio-k3j9x;P:Xy7Qp2Lm9Rt4;;";
 
     private static File outDir() {
         String dir = System.getenv("RENDER_OUT");

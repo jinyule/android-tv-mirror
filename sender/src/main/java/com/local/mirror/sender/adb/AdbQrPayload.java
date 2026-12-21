@@ -13,14 +13,20 @@ import java.util.Random;
  * {@code WIFI:T:ADB;S:<服务名>;P:<密码>;;}。手机系统扫到后按这个服务名注册 {@code _adb-tls-pairing._tcp}、
  * 用这个密码开配对服务；镜投按服务名找到它（只认本机地址），用同一个密码走 SPAKE2。
  *
- * <p>约束（比系统窄，免得撞上转义和厂商改动）：服务名 {@link #PREFIX} + 10 位 {@code [a-z0-9]}；
+ * <p>约束（比系统窄，免得撞上转义和厂商改动）：服务名 {@link #PREFIX} + 5 位 {@code [a-z0-9]}；
  * 密码 12 位 {@code [A-Za-z0-9]}（约 71 比特），不含要转义的字符。密码只用 {@code char[]}，用完调用方 {@link #wipe}。
+ *
+ * <p>长度（第 30 轮，远处好扫）：整串 {@link #CONTENT_LEN} = 42 字节，正好是版本 3（29 模块）纠错 M 字节模式的容量，
+ * 电视按「同样版本里纠错能多高就多高」编成 3-M；原来服务名随机 10 位、共 47 字节，是 4-M（33 模块）。服务名不是秘密
+ * （mDNS 里谁都看得见），只用来在本机冒出的配对服务里认出自己的那个，5 位约 26 比特足够；密码不动。
  */
 public final class AdbQrPayload {
     /** 服务名前缀，照 Android Studio（防厂商有特判；改前缀只改这一个常量，真机待确认 #14）。 */
     public static final String PREFIX = "studio-";
-    static final int NAME_RANDOM_LEN = 10;
+    static final int NAME_RANDOM_LEN = 5;
     public static final int PASSWORD_LEN = 12;
+    /** 我们生成的二维码内容的长度（不用转义）：13 + 7 + 5 + 3 + 12 + 2。 */
+    static final int CONTENT_LEN = 42;
     static final int MAX_NAME_BYTES = 63;
     /** 配对码弹框（「使用配对码配对设备」）的服务名前缀：{@code adb-<序列号>-<随机>}（真机待确认 #15）。 */
     static final String CODE_DIALOG_PREFIX = "adb-";

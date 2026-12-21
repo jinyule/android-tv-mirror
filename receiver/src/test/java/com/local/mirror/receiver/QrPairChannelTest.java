@@ -201,7 +201,7 @@ public class QrPairChannelTest {
         assertEquals(300_000L, st.ttlMs);
         assertSame(QrPairHub.View.Phase.QR, hub.view().phase);
         assertEquals("iQOO 12", hub.view().name);
-        assertEquals(33, hub.view().matrix.size);
+        assertEquals("47 字节（老格式）按纠错 L 起是版本 3", 29, hub.view().matrix.size);
         p.w.write(PairQr.hide("sid0000a", "phone-a", Protocol.PAIR_QR_WHY_PAIRED));
         st = p.state();
         assertTrue(st.isHidden());

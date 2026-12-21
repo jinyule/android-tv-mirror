@@ -351,16 +351,19 @@ final class TvTokens {
         static final int QR_TOP = 300;
         /** T52 两行步骤之间。 */
         static final int QR_STEP_GAP = 18;
-        /** T52 二维码卡最大边长（含静区），右 96、垂直居中。 */
-        static final int QR_CARD = 574;
+        /**
+         * T52 二维码卡最大边长（含静区），右 96、垂直居中。第 30 轮（远处好扫）从 574 放大到 852：码占页面主体，
+         * 版本 3（29 模块）每模块 23 px、卡 851（55 寸上每模块约 14.6 mm，原来版本 4 是 14 px、约 8.9 mm）。
+         */
+        static final int QR_CARD = 852;
         /** T53 投屏中卡片里的二维码最大边长。 */
         static final int QR_CAST_CARD = 492;
         /** 四边静区：4 个模块，包含在白卡内。 */
         static final int QR_QUIET = 4;
         /** 模块边长下限（整像素）。 */
         static final int QR_MODULE_MIN = 10;
-        /** T52 模块边长上限（spike 真扫 16 px 在 3 米一次扫上）。 */
-        static final int QR_MODULE_MAX = 16;
+        /** T52 模块边长上限（spike 真扫 16 px 在 3 米一次扫上；第 30 轮放到 24，实际由 {@link #QR_CARD} 限住）。 */
+        static final int QR_MODULE_MAX = 24;
         /** T53 模块边长上限。 */
         static final int QR_CAST_MODULE_MAX = 14;
         static final int QR_CARD_RADIUS = 12;

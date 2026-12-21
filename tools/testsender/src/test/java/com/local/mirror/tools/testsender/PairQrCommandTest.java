@@ -49,6 +49,7 @@ public class PairQrCommandTest {
         assertEquals("mac-1", s.id);
         assertEquals(300_000L, s.ttlMs);
         assertTrue("随机生成的内容是镜投的格式", s.qr.startsWith("WIFI:T:ADB;S:studio-"));
+        assertEquals("和镜投一样 42 字节（版本 3-M）", 42, s.qr.length());
         assertEquals(Protocol.PAIR_QR_WHY_PAIRED, tv.lastHide().why);
         String o = output();
         assertTrue(o, o.contains("shown"));

@@ -23,7 +23,10 @@ final class QrPairPolicy {
     static final int MAX_SHOWS_PER_WINDOW = 5;
     static final long RATE_WINDOW_MS = 60_000L;
     static final int MAX_CHANNELS = 2;
-    /** 二维码版本超过这个视为不合法（refused bad）。镜投的内容约 47 字节，是版本 4。 */
+    /**
+     * 二维码版本超过这个视为不合法（refused bad）。镜投的内容 42 字节，是版本 3（第 30 轮之前 47 字节，版本 4）；
+     * 纠错从 L 起时版本 10 能放 271 字节，比协议上限 256 字节大，所以合法内容都放得下。
+     */
     static final int MAX_QR_VERSION = 10;
 
     enum Kind {

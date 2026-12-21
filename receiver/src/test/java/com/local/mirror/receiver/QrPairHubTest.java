@@ -17,7 +17,7 @@ import org.junit.Test;
  * （含用户 12-19 拍板 Q3-A 的「一个码、别人换不掉、写来自谁、限频」和 Q2-B 的 5 分钟）。
  */
 public class QrPairHubTest {
-    static final String QR = "WIFI:T:ADB;S:studio-k3j9x2m7qa;P:Xy7Qp2Lm9Rt4;;";
+    static final String QR = "WIFI:T:ADB;S:studio-k3j9x;P:Xy7Qp2Lm9Rt4;;";
 
     /** 假连接：记下收到的 PAIR_QR_STATE。 */
     static final class FakePeer implements QrPairHub.Peer {

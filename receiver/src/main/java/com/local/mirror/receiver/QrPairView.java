@@ -27,6 +27,7 @@ final class QrPairView {
 
     // T52 / T54 / T55（不在投屏）
     private final FrameLayout idle;
+    private final LinearLayout idleLeft;
     private final View idleDot;
     private final TextView idleEyebrow;
     private final TextView idleTitle;
@@ -59,6 +60,7 @@ final class QrPairView {
 
         int leftW = QrPairLayout.idleLeftColumn(Space.QR_CARD);
         LinearLayout left = TvViews.column(c);
+        idleLeft = left;
         idle.addView(left, TvViews.at(leftW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START,
                 Space.SAFE_X, Space.QR_TOP, 0, 0));
         LinearLayout eb = TvViews.row(c);
@@ -71,6 +73,10 @@ final class QrPairView {
         idleTitle = TvViews.text(c, Size.QR_TITLE, Fonts.BOLD, Colors.TEXT1);
         left.addView(idleTitle, TvViews.margins(0, 20, 0, 0));
         idleStep1 = TvViews.text(c, Size.QR_STEP, Fonts.REGULAR, Colors.TEXT2);
+        // 第 30 轮码放大后左栏只有约 780 px，步骤 ① 放不下一行：在逗号后折成两行，第二行和 ① 后面的字对齐
+        idleStep1.setSingleLine(false);
+        idleStep1.setMaxLines(2);
+        idleStep1.setLineSpacing(idleStep1.getPaddingTop() * 2, 1f);
         left.addView(idleStep1, TvViews.margins(0, 40, 0, 0));
         idleStep2 = TvViews.text(c, Size.QR_STEP, Fonts.REGULAR, Colors.TEXT2);
         left.addView(idleStep2, TvViews.margins(0, Space.QR_STEP_GAP, 0, 0));
@@ -173,16 +179,19 @@ final class QrPairView {
         idleNote.setVisibility(qr ? View.VISIBLE : View.GONE);
         if (qr) {
             idleQr.setMatrix(v.matrix, false);
+            int leftW = QrPairLayout.idleLeftColumn(idleQr.side());
+            setLeftWidth(leftW);
             TvViews.setText(idleEyebrow, TvText.TV_QR_EB);
             TvViews.setText(idleTitle, TvText.TV_QR_TITLE);
-            TvViews.setText(idleStep1, TvText.TV_QR_STEP1);
+            TvViews.setText(idleStep1, stepLines(TvText.TV_QR_STEP1, idleStep1.getPaint()));
             TvViews.setText(idleStep2, TvText.TV_QR_STEP2);
-            int leftW = QrPairLayout.idleLeftColumn(idleQr.side());
             TvViews.setText(idleFrom, fromLine(idleFrom, v, nowMs, false, leftW));
             TvViews.setText(idleNote, TvText.TV_QR_NOTE);
             return;
         }
         idleQr.clear();
+        // T54 / T55 没有码：左栏用满整页宽（「二维码过期了」的副文约 850 px）
+        setLeftWidth(TvTokens.STAGE_W - 2 * Space.SAFE_X);
         TvViews.setText(idleEyebrow, TvText.TV_QR_DONE_EB);
         TvViews.setText(idleTitle, titleOf(v.phase));
         TvViews.setText(idleStep1, subOf(v.phase, false));
@@ -205,6 +214,31 @@ final class QrPairView {
         TvViews.setDot(castStripDot, v.phase == QrPairHub.View.Phase.PAIRED ? Colors.AMBER : Colors.TEXT2, false);
         TvViews.setText(castStripTitle, titleOf(v.phase));
         TvViews.setText(castStripSub, subOf(v.phase, true));
+    }
+
+    private void setLeftWidth(int w) {
+        ViewGroup.LayoutParams p = idleLeft.getLayoutParams();
+        if (p.width == w) return;
+        p.width = w;
+        idleLeft.setLayoutParams(p);
+    }
+
+    /**
+     * 步骤 ①（第 30 轮）：在第一个「，」后面折行，第二行左边缩进到 ① 和空格之后（悬挂缩进），不在「」中间断开。
+     * 没有逗号时原样返回。
+     */
+    static CharSequence stepLines(String s, android.graphics.Paint p) {
+        int comma = s.indexOf('，');
+        if (comma < 0 || comma == s.length() - 1) return s;
+        int space = s.indexOf(' ');
+        int indent = space < 0 || space > comma ? 0 : Math.round(p.measureText(s, 0, space + 1));
+        android.text.SpannableStringBuilder b = new android.text.SpannableStringBuilder(s.substring(0, comma + 1));
+        b.append('\n');
+        int start = b.length();
+        b.append(s.substring(comma + 1));
+        b.setSpan(new android.text.style.LeadingMarginSpan.Standard(indent), start, b.length(),
+                android.text.Spanned.SPAN_INCLUSIVE_EXCLUSIVE);
+        return b;
     }
 
     /** 「来自「名字」 · 还剩 m:ss」：名字是唯一能截断的部分（§4.5），最宽 420 px、整句不超过 maxW。 */
@@ -232,6 +266,15 @@ final class QrPairView {
         if (cast.getVisibility() == View.VISIBLE) return castCard.getVisibility() == View.VISIBLE ? castQr : null;
         if (idle.getVisibility() == View.VISIBLE) return idleQr.getVisibility() == View.VISIBLE ? idleQr : null;
         return null;
+    }
+
+    /** 单测用：T52 左栏的宽、步骤 ① 的文字。 */
+    int idleLeftWidth() {
+        return idleLeft.getLayoutParams().width;
+    }
+
+    TextView idleStep1() {
+        return idleStep1;
     }
 
     boolean isCastLayout() {

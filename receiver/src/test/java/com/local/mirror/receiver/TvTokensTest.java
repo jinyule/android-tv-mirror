@@ -121,14 +121,19 @@ public class TvTokensTest {
         assertEquals(0xFF000000, TvTokens.Colors.QR_INK);
         assertEquals(TvTokens.Colors.PAGE_BG & 0xFFFFFF, TvTokens.Colors.QR_SCRIM & 0xFFFFFF);
         assertEquals(0.92, (TvTokens.Colors.QR_SCRIM >>> 24) / 255.0, 0.005);
-        assertEquals(574, TvTokens.Space.QR_CARD);
+        assertEquals(852, TvTokens.Space.QR_CARD);
         assertEquals(492, TvTokens.Space.QR_CAST_CARD);
         assertEquals(4, TvTokens.Space.QR_QUIET);
-        // 版本 4（33 模块）：T52 每模块 14 px、卡 574；T53 12 px、492
-        assertEquals(14, Math.max(TvTokens.Space.QR_MODULE_MIN, Math.min(TvTokens.Space.QR_MODULE_MAX, 574 / 41)));
-        assertEquals(12, Math.max(TvTokens.Space.QR_MODULE_MIN, Math.min(TvTokens.Space.QR_CAST_MODULE_MAX, 492 / 41)));
-        int leftCol = TvTokens.STAGE_W - 3 * TvTokens.Space.SAFE_X - TvTokens.Space.QR_CARD;
-        assertTrue("最长的步骤行（约 27 字 × 34 px）放得下", 27 * TvTokens.Size.QR_STEP <= leftCol);
+        // 第 30 轮：版本 3（29 模块）T52 每模块 23 px、卡 851，T53 13 px、481；老手机的版本 4（33 模块）T52 20 px、820
+        assertEquals(23, QrPairLayout.idleModule(29));
+        assertEquals(851, QrPairLayout.cardSide(29, QrPairLayout.idleModule(29)));
+        assertEquals(13, QrPairLayout.castModule(29));
+        assertEquals(20, QrPairLayout.idleModule(33));
+        assertEquals("T53 版本 4 照旧", 12, QrPairLayout.castModule(33));
+        assertTrue("卡上下都在页面里", QrPairLayout.cardSide(29, 23) <= TvTokens.STAGE_H - 2 * 96);
+        int leftCol = QrPairLayout.idleLeftColumn(TvTokens.Space.QR_CARD);
+        assertTrue("大字（10 字 × 72 px）放得下", 10 * TvTokens.Size.QR_TITLE <= leftCol);
+        assertTrue("步骤 ① 逗号前（约 17 字 × 34 px）、步骤 ②（约 20 字）放得下", 20 * TvTokens.Size.QR_STEP <= leftCol);
         assertEquals(2000, TvTokens.Motion.QR_DONE_MS);
         assertEquals(3000, TvTokens.Motion.QR_GONE_MS);
     }

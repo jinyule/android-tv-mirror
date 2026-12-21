@@ -271,14 +271,23 @@ public class ApiLevelCompatTest {
             QrPairView qv = findView(a);
             assertNotNull(qv.visibleQr());
             assertFalse(qv.isCastLayout());
-            assertEquals("版本 4：14 px 模块、574 px 卡", 574, qv.visibleQr().getMeasuredWidth());
+            // 第 30 轮：版本 3（29 模块）23 px 模块、851 px 卡，码占页面主体；左栏 781，步骤 ① 在逗号后折两行
+            assertEquals("版本 3：23 px 模块、851 px 卡", 851, qv.visibleQr().getMeasuredWidth());
+            int[] at = new int[2];
+            qv.visibleQr().getLocationInWindow(at);
+            assertEquals("右 96", 1920 - 96 - 851, at[0]);
+            assertTrue("上下都在页面里：" + at[1], at[1] >= 96 && at[1] + 851 <= 1080 - 96);
+            assertEquals(781, qv.idleLeftWidth());
+            assertTrue("左栏和码之间留 96", 96 + qv.idleLeftWidth() + 96 <= at[0]);
+            assertEquals(2, qv.idleStep1().getMaxLines());
+            assertEquals("① 在手机「设置」的「无线调试」里，\n点「使用二维码配对设备」", qv.idleStep1().getText().toString());
             assertTrue(qv.fromText(), qv.fromText().startsWith("来自「iQOO 12」 · 还剩 "));
-            // 投屏中：右侧卡片（T53），12 px 模块、492 px
+            // 投屏中：右侧卡片（T53），版本 3 是 13 px 模块、481 px
             env.casting = true;
             showQr(env, hub, "iQOO 12", "sid0000b");
             drawAt(root, 1920, 1080);
             assertTrue(qv.isCastLayout());
-            assertEquals(492, qv.visibleQr().getMeasuredWidth());
+            assertEquals(481, qv.visibleQr().getMeasuredWidth());
             // 其余键吞掉
             assertTrue(a.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN,
                     android.view.KeyEvent.KEYCODE_DPAD_CENTER)));
@@ -311,6 +320,7 @@ public class ApiLevelCompatTest {
             View root = a.getWindow().getDecorView();
             drawAt(root, 1920, 1080);
             assertNull("码已撤", qv.visibleQr());
+            assertEquals("T54 没有码：左栏用满整页宽", 1920 - 2 * 96, qv.idleLeftWidth());
             assertFalse(a.isFinishing());
             env.advance(TvTokens.Motion.QR_DONE_MS);
             assertTrue("2 秒后关页", a.isFinishing());

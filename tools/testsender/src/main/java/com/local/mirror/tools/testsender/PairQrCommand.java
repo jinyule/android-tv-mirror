@@ -23,7 +23,7 @@ import java.security.SecureRandom;
  * testsender pairqr hide --host 电视IP --sid SID --id 手机id [--why cancel]
  * </pre>
  * show：等 shown（5 秒），然后保持连接（醒着的手机每 5 秒 PING 一次），直到电视撤码（打印 hidden why）或 --hold 秒到了
- * （发 hide --end-why，默认 cancel）。--hold 0 = 一直等电视撤码。不给 --qr 时按镜投的格式随机生成（服务名 studio-xxxxxxxxxx、12 位密码）。
+ * （发 hide --end-why，默认 cancel）。--hold 0 = 一直等电视撤码。不给 --qr 时按镜投的格式随机生成（服务名 studio-xxxxx、12 位密码）。
  * 二维码内容（含密码）不打印。退出码：0 正常，2 参数错，3 被拒绝，4 电视没回就关了（多半是老电视），5 超时 / 连不上。
  */
 final class PairQrCommand {
@@ -136,9 +136,9 @@ final class PairQrCommand {
         return true;
     }
 
-    /** 镜投的格式：服务名 studio- + 10 位 [a-z0-9]，密码 12 位 [A-Za-z0-9]（DESIGN-qr-pairing §8.1）。 */
+    /** 镜投的格式：服务名 studio- + 5 位 [a-z0-9]，密码 12 位 [A-Za-z0-9]（DESIGN-qr-pairing §8.1）。 */
     static String randomQr() {
-        return PairQr.QR_PREFIX + "studio-" + random(LOWER, 10) + PairQr.QR_PASSWORD_MARK + random(ALNUM, 12) + PairQr.QR_SUFFIX;
+        return PairQr.QR_PREFIX + "studio-" + random(LOWER, 5) + PairQr.QR_PASSWORD_MARK + random(ALNUM, 12) + PairQr.QR_SUFFIX;
     }
 
     private static String random(String chars, int n) {

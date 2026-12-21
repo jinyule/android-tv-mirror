@@ -44,24 +44,48 @@ class ScanRangeSim {
     /** 解出的文字要以这个结尾（换成真机截图时改成截图里的令牌）。 */
     String expectSuffix = CONTENT;
     static final int TILE_X = 1332, TILE_Y = 294, MOD = 12, QUIET = 4;
+    /** 这一次模拟的码：格子左上角、每格像素、深 / 浅 / 页面底的亮度（默认是等待页的发现码）。 */
+    final int tileX, tileY, mod, darkLum, lightLum, pageLum;
 
     ScanRangeSim() {
+        this(encode(CONTENT, ErrorCorrectionLevel.L), TILE_X, TILE_Y, MOD, 22, 232, 14, CONTENT);
+        if (qr.getWidth() != 33) throw new IllegalStateException("不是版本 4: " + qr.getWidth());
+    }
+
+    /** 任意一个码（DAY2-pairqr-far：电视上的配对码，改前改后的版本、每格像素、位置不同）。 */
+    ScanRangeSim(ByteMatrix qr, int tileX, int tileY, int mod, int darkLum, int lightLum, int pageLum, String expect) {
+        this.qr = qr;
+        this.tileX = tileX;
+        this.tileY = tileY;
+        this.mod = mod;
+        this.darkLum = darkLum;
+        this.lightLum = lightLum;
+        this.pageLum = pageLum;
+        this.expectSuffix = expect;
+    }
+
+    static ByteMatrix encode(String text, ErrorCorrectionLevel ecl) {
         try {
-            qr = Encoder.encode(CONTENT, ErrorCorrectionLevel.L).getMatrix();
+            return Encoder.encode(text, ecl).getMatrix();
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
-        if (qr.getWidth() != 33) throw new IllegalStateException("不是版本 4: " + qr.getWidth());
+    }
+
+    /** 含静区的格子边长（电视像素）。 */
+    int tileSide() {
+        return (QUIET * 2 + qr.getWidth()) * mod;
     }
 
     /** 电视上 (x, y) 处的亮度（0～255，线性）。 */
     int tv(double x, double y) {
-        double tx = x - TILE_X, ty = y - TILE_Y;
-        int tile = (QUIET * 2 + 33) * MOD;
-        if (tx < 0 || ty < 0 || tx >= tile || ty >= tile) return 14;
-        int mx = (int) (tx / MOD) - QUIET, my = (int) (ty / MOD) - QUIET;
-        if (mx >= 0 && my >= 0 && mx < 33 && my < 33 && qr.get(mx, my) == 1) return 22;
-        return 232;
+        double tx = x - tileX, ty = y - tileY;
+        int n = qr.getWidth();
+        int tile = tileSide();
+        if (tx < 0 || ty < 0 || tx >= tile || ty >= tile) return pageLum;
+        int mx = (int) (tx / mod) - QUIET, my = (int) (ty / mod) - QUIET;
+        if (mx >= 0 && my >= 0 && mx < n && my < n && qr.get(mx, my) == 1) return darkLum;
+        return lightLum;
     }
 
     /** 一次扫码的拿法。 */
@@ -88,7 +112,7 @@ class ScanRangeSim {
     byte[] frame(Setup s, Hold h, double pxPerTv, double zoom, double offX, double offY, Random r) {
         double scale = pxPerTv * zoom;
         double fcx = W / 2.0 + offX, fcy = H / 2.0 + offY;
-        double tcx = TILE_X + 246, tcy = TILE_Y + 246;
+        double tcx = tileX + tileSide() / 2.0, tcy = tileY + tileSide() / 2.0;
         double cos = Math.cos(h.rot), sin = Math.sin(h.rot);
         int x0 = (W - H) / 2;
         float[] img = new float[H * H];
