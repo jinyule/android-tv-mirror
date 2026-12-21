@@ -65,6 +65,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private volatile Message lastCodecConfig;
     /** quality 下视频延后多少写给视频层（对齐音频），控制线程每秒调整。 */
     private long avPaceUs;
+    /** 视频层管线的延后上限和进出统计（DAY2-review2 m2；MediaCodec 管线的在 AudioPipeline 里）。 */
+    private final AvFollowCap hiVoCap = new AvFollowCap(stats, "视频层延后");
     private long llAvAllowUs = LL_AV_ALLOW_US;
 
     /** HELLO 里手机的持久随机标识（缺失时为空串，按"不同设备"处理）。 */
@@ -769,23 +771,32 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         long allow = isQualityMode() ? 0 : llAvAllowUs;
         long err = diff - allow;
         if (err > 10000L || (err < -10000L && avPaceUs > 0)) {
-            // quality 下偏差大（声音晚到后慢慢追回期间，音频延迟一下高了几百毫秒）时一步跟上，不然要几秒才对齐
-            long step = isQualityMode() && Math.abs(err) > AV_FAST_FOLLOW_US ? err : err / 2;
-            avPaceUs = Math.max(0, Math.min(400000L, avPaceUs + step));
+            avPaceUs = hiVoCap.apply(nextAvPaceUs(avPaceUs, err, isQualityMode()), Protocol.nowUs());
             v.setPaceUs(avPaceUs);
         }
         stats.avOffsetMs = (int) (diff / 1000L);
     }
 
+    /**
+     * 视频层管线下一次想要的视频延后量（还没套 {@link AvFollowCap} 的上限）：每秒跟上一半误差；quality 下偏差大
+     * （声音晚到后慢慢追回期间，音频延迟一下高了几百毫秒）时一步跟上，不然要几秒才对齐。
+     */
+    static long nextAvPaceUs(long paceUs, long errUs, boolean quality) {
+        long step = quality && Math.abs(errUs) > AV_FAST_FOLLOW_US ? errUs : errUs / 2;
+        return paceUs + step;
+    }
+
     /** 每 5 秒打一行统计日志，便于用 logcat 验证。 */
     private void logStats() {
         String audioLine = String.format(java.util.Locale.US,
-                "音频块%d 整块丢%d（积压%d次） 微调删%d 插%d 跳变%d 重对齐%d 音频延迟%dms 目标%dms 偏差%dms 音画偏差%s 视频延后%dms",
+                "音频块%d 整块丢%d（积压%d次） 微调删%d 插%d 跳变%d 重对齐%d 音频延迟%dms 目标%dms 偏差%dms 音画偏差%s 视频延后%dms"
+                        + " 延后到顶%d次共%dms%s",
                 stats.audioChunks.get(), stats.audioDropped.get(), stats.audioBacklogDrops.get(),
                 stats.audioFramesDropped.get(), stats.audioFramesInserted.get(), stats.audioJumps.get(),
                 stats.audioResyncs.get(),
                 stats.audioLatencyMs, stats.audioTargetMs, stats.audioErrMs,
-                stats.avOffsetMs == Stats.AV_OFFSET_UNKNOWN ? "未知" : stats.avOffsetMs + "ms", avPaceUs / 1000);
+                stats.avOffsetMs == Stats.AV_OFFSET_UNKNOWN ? "未知" : stats.avOffsetMs + "ms", avPaceUs / 1000,
+                stats.avCapEnters.get(), stats.avCapMs.get(), stats.avCapped ? "（正在顶）" : "");
         HiVoVideoPipeline v = hiVo;
         if (v != null) {
             Log.i(TAG, String.format(java.util.Locale.US,

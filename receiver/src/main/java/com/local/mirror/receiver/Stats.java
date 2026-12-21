@@ -31,6 +31,10 @@ final class Stats {
     /** 声音中断后按新起点重新对齐的次数。 */
     final AtomicLong audioResyncs = new AtomicLong();
     final AtomicLong audioBacklogDrops = new AtomicLong();
+    /** 视频跟着音频延后到了上限（{@link AvFollowCap}）的次数、累计在上限的毫秒数、此刻是否在上限。 */
+    final AtomicLong avCapEnters = new AtomicLong();
+    final AtomicLong avCapMs = new AtomicLong();
+    volatile boolean avCapped;
     /** 尚未计算目标时为 -1，0 是有效目标。 */
     volatile int audioTargetMs = -1;
     /** 音频延迟相对目标的偏差（平滑后，毫秒）。 */

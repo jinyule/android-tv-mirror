@@ -96,7 +96,8 @@ public final class VdHelperMain {
         VdHelperHandoff.Args a = VdHelperHandoff.parseArgs(args);
         // 先排队、拿到包信息再决定写不写（只 debug 构建写）；logcat 照常
         LogFile logFile = a == null ? null
-                : HelperLogFile.begin(HelperLogFile.DIR, a.packageName, Process.myPid(), ZoneId.systemDefault());
+                : HelperLogFile.begin(HelperLogFile.DIR, a.packageName, Process.myPid(), System.currentTimeMillis(),
+                ZoneId.systemDefault());
         Log.i(TAG, "助手进程起来了：pid " + Process.myPid() + " uid " + Process.myUid() + " SDK " + Build.VERSION.SDK_INT);
         if (a == null) {
             Log.e(TAG, "参数不对：要 <包名> <uid> <签名指纹>（口令走标准输入），退出");
@@ -144,7 +145,7 @@ public final class VdHelperMain {
         Log.i(TAG, "镜投包 Context 就绪：" + a.packageName + " uid " + ctxUid);
         if (HelperLogFile.decide(logFile,
                 (appContext.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0)) {
-            Log.i(TAG, "助手日志另写一份到 " + new File(HelperLogFile.DIR, HelperLogFile.fileName(a.packageName)));
+            Log.i(TAG, "助手日志另写一份到 " + logFile.file());
         }
         VdShellService service = new VdShellService(appContext, true);
         Helper helper = new Helper(service, new ShellEnv.ShellContext(system), a.packageName, a.appUid, a.certPin);

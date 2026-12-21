@@ -128,6 +128,12 @@ public class ConnectionLoopbackTest {
         void run(Socket s, MessageReader r, MessageWriter w) throws IOException, InterruptedException;
     }
 
+    /** 假电视主动回一个 PONG，让手机测出约 rttUs 的 RTT（t1 取现在往前 rttUs）。 */
+    private static Message fakePong(long rttUs) {
+        long t1 = Protocol.nowUs() - rttUs;
+        return com.local.mirror.proto.ClockSync.makePong(t1, t1 + rttUs / 2, t1 + rttUs / 2);
+    }
+
     private static KeyValues ack() {
         return new KeyValues().put("proto", Protocol.VERSION).put("accepted", 1).put("maxFps", 60)
                 .put("maxSize", "1920x1080").put("maxBitrate", 20_000_000);
@@ -198,12 +204,15 @@ public class ConnectionLoopbackTest {
         fakeTv(null, (s, r, w) -> {
             w.writePreamble();
             w.write(Message.kv(Protocol.HELLO_ACK, ack()));
+            // 让手机先测出 RTT（约 5ms）：发送缓冲按实测 RTT 设，不按没测出时的 100ms（DAY2-review2 M3）
+            w.write(fakePong(5_000));
             startReading.await(5, TimeUnit.SECONDS);
             Message m;
             while ((m = r.read()) != null) {
                 if (m.type == Protocol.VIDEO_DATA || m.type == Protocol.AUDIO_DATA) fromPhone.add(m);
             }
         });
+        Thread.sleep(100); // 读线程处理完 PONG
         KeyValues hello = new KeyValues().put("proto", Protocol.VERSION).put("name", "测试手机").put("mode",
                 Protocol.MODE_QUALITY);
         conn = Connection.open(new Socket(), "127.0.0.1", port(), hello, Protocol.MODE_QUALITY, 1080, true,
@@ -232,11 +241,127 @@ public class ConnectionLoopbackTest {
 
     @Test
     public void sendBufferFollowsBitrateWithinBounds() {
-        assertEquals(Connection.SEND_BUFFER_MIN, Connection.sendBufferBytes(0));
-        assertEquals(Connection.SEND_BUFFER_MIN, Connection.sendBufferBytes(4_000_000));
-        int mid = Connection.sendBufferBytes(18_000_000);
-        assertTrue(mid > Connection.SEND_BUFFER_MIN && mid < Connection.SEND_BUFFER_MAX);
-        assertEquals(Connection.SEND_BUFFER_MAX, Connection.sendBufferBytes(60_000_000));
+        // RTT 很小（本机实测 5ms）时按码率 50ms：和 DAY2 音画拥塞时一样
+        long rtt5 = 5_000;
+        assertEquals(Connection.SEND_BUFFER_MIN, Connection.sendBufferBytes(0, rtt5));
+        assertEquals(Connection.SEND_BUFFER_MIN, Connection.sendBufferBytes(4_000_000, rtt5));
+        int mid = Connection.sendBufferBytes(18_000_000, rtt5);
+        assertEquals((18_000_000 + CongestionController.AUDIO_BPS) / 8 * 50 / 1000, mid);
+        assertEquals(Connection.SEND_BUFFER_MAX, Connection.sendBufferBytes(500_000_000, rtt5));
+    }
+
+    /**
+     * DAY2-review2 M3：设了发送缓冲内核就不再自动扩大，发送窗口受它限制。高 RTT 时要装得下 2 × 带宽时延积，
+     * 否则吞吐被压到码率以下（修前固定 64～192KB：47Mbps、100ms 要约 1.2MB 却只给 192KB）。
+     */
+    @Test
+    public void sendBufferCoversBandwidthDelayProduct() {
+        long bps = 47_000_000;
+        long bytesPerSec = (bps + CongestionController.AUDIO_BPS) / 8;
+        // 5ms：按 50ms（RTT 很小时不放大，音频照样能插队）
+        assertEquals(bytesPerSec * 50 / 1000, Connection.sendBufferBytes(bps, 5_000));
+        // 50ms：2 × RTT = 100ms 的量
+        assertEquals(bytesPerSec * 100 / 1000, Connection.sendBufferBytes(bps, 50_000));
+        // 100ms、300ms：超过 1MB 上限，按上限
+        assertEquals(Connection.SEND_BUFFER_MAX, Connection.sendBufferBytes(bps, 100_000));
+        assertEquals(Connection.SEND_BUFFER_MAX, Connection.sendBufferBytes(bps, 300_000));
+        for (long rtt : new long[] {5_000, 50_000, 100_000, 300_000}) {
+            int b = Connection.sendBufferBytes(bps, rtt);
+            long need = Math.min(Connection.SEND_BUFFER_MAX, bytesPerSec * rtt / 1_000_000);
+            assertTrue("RTT " + rtt / 1000 + "ms：缓冲 " + b + " 至少一个带宽时延积 " + need, b >= need);
+        }
+        // 低码率 + 高 RTT：4Mbps、300ms → 2 × 0.3s × 约 0.69MB/s
+        long low = (4_000_000 + CongestionController.AUDIO_BPS) / 8;
+        assertEquals(low * 600 / 1000, Connection.sendBufferBytes(4_000_000, 300_000));
+    }
+
+    /** 码率升降时跟着变；RTT 还没测出来时按 100ms 算，不一开始就压得很小。 */
+    @Test
+    public void sendBufferTracksBitrateAndUnknownRtt() {
+        int up = Connection.sendBufferBytes(30_000_000, 50_000);
+        int down = Connection.sendBufferBytes(10_000_000, 50_000);
+        assertTrue("码率降了缓冲跟着降：" + up + " → " + down, down < up);
+        assertTrue(Connection.sendBufferBytes(40_000_000, 50_000) > up);
+        assertEquals(Connection.sendBufferBytes(18_000_000, Connection.ASSUMED_RTT_US),
+                Connection.sendBufferBytes(18_000_000, -1));
+        assertTrue("没测出 RTT 时不小于 18Mbps × 200ms", Connection.sendBufferBytes(18_000_000, -1)
+                >= (18_000_000 + CongestionController.AUDIO_BPS) / 8 / 5);
+    }
+
+    /**
+     * 真 socket 上设置后系统实际给的大小（Linux / Android 一般翻倍，macOS 原样）：至少是设的值，并进了 STATS 的 sndBufKB。
+     */
+    @Test
+    public void actualSendBufferIsReportedInStats() throws Exception {
+        BlockingQueue<Message> stats = new LinkedBlockingQueue<>();
+        fakeTv(null, (s, r, w) -> {
+            w.writePreamble();
+            w.write(Message.kv(Protocol.HELLO_ACK, ack()));
+            Message m;
+            while ((m = r.read()) != null) {
+                if (m.type == Protocol.STATS) stats.add(m);
+            }
+        });
+        conn = open(new Socket(), new Events());
+        Message m = stats.poll(3, TimeUnit.SECONDS);
+        assertNotNull("1 秒内应收到 STATS", m);
+        long kb = m.kv().getLong("sndBufKB", -2);
+        assertTrue("STATS 带系统实际给的发送缓冲：" + kb, kb >= Connection.SEND_BUFFER_MIN / 1024);
+    }
+
+    /**
+     * DAY2-review2 M1 / m3：网络卡住、音频视频都排着时，视频队列里的 VIDEO_FORMAT、codec config、关键帧、普通帧
+     * 照原来的顺序到，音频也照原来的顺序到（两个队列各自 FIFO，调度只决定交错）。
+     */
+    @Test
+    public void videoConfigKeyFrameOrderSurvivesAudioInterleaving() throws Exception {
+        server.setReceiveBufferSize(32 * 1024);
+        CountDownLatch startReading = new CountDownLatch(1);
+        BlockingQueue<Message> fromPhone = new LinkedBlockingQueue<>();
+        fakeTv(null, (s, r, w) -> {
+            w.writePreamble();
+            w.write(Message.kv(Protocol.HELLO_ACK, ack()));
+            startReading.await(5, TimeUnit.SECONDS);
+            Message m;
+            while ((m = r.read()) != null) {
+                if (m.type == Protocol.VIDEO_DATA || m.type == Protocol.AUDIO_DATA || m.type == Protocol.VIDEO_FORMAT) {
+                    fromPhone.add(m);
+                }
+            }
+        });
+        KeyValues hello = new KeyValues().put("proto", Protocol.VERSION).put("name", "测试手机").put("mode",
+                Protocol.MODE_QUALITY);
+        conn = Connection.open(new Socket(), "127.0.0.1", port(), hello, Protocol.MODE_QUALITY, 1080, true,
+                NO_ACTIONS, new Events());
+        // 先用一个大关键帧把发送缓冲塞满，后面的都排在进程队列里
+        conn.sendVideo(new byte[400 * 1024], Protocol.FLAG_KEY_FRAME, 0);
+        Thread.sleep(200);
+        conn.sendVideoFormat(new KeyValues().put("width", 720));
+        conn.sendVideo(new byte[64], Protocol.FLAG_CODEC_CONFIG, 1);
+        conn.sendAudio(new byte[1920], 100);
+        conn.sendVideo(new byte[30 * 1024], Protocol.FLAG_KEY_FRAME, 2);
+        conn.sendAudio(new byte[1920], 110);
+        for (int i = 3; i < 6; i++) conn.sendVideo(new byte[8 * 1024], 0, i);
+        conn.sendAudio(new byte[1920], 120);
+        Thread.sleep(50);
+        startReading.countDown();
+        StringBuilder video = new StringBuilder();
+        StringBuilder audio = new StringBuilder();
+        int videos = 0;
+        int audios = 0;
+        long deadline = System.currentTimeMillis() + 3000;
+        while (System.currentTimeMillis() < deadline && (videos < 7 || audios < 3)) {
+            Message m = fromPhone.poll(200, TimeUnit.MILLISECONDS);
+            if (m == null) continue;
+            if (m.type == Protocol.AUDIO_DATA) audios++;
+            else videos++;
+            if (m.type == Protocol.AUDIO_DATA) audio.append(m.ptsUs).append(',');
+            else if (m.type == Protocol.VIDEO_FORMAT) video.append("F,");
+            else video.append(m.hasFlag(Protocol.FLAG_CODEC_CONFIG) ? "C" : m.hasFlag(Protocol.FLAG_KEY_FRAME) ? "K" : "P")
+                    .append(m.ptsUs).append(',');
+        }
+        assertEquals("K0,F,C1,K2,P3,P4,P5,", video.toString());
+        assertEquals("100,110,120,", audio.toString());
     }
 
     @Test

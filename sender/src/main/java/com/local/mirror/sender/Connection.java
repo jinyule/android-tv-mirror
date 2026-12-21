@@ -24,7 +24,8 @@ import java.util.ArrayDeque;
  * <ul>
  *   <li>调用方线程：{@link #open} 里同步完成前导和 HELLO/HELLO_ACK 握手。</li>
  *   <li>读线程：处理 PING/RECV_REPORT/KEYFRAME_REQUEST/MODE/BYE。</li>
- *   <li>写线程：唯一写 socket 的线程。优先级：控制消息 &gt; 音频 &gt; 视频；媒体队列有界，满了按拥塞规则丢弃。
+ *   <li>写线程：唯一写 socket 的线程。优先级：控制消息 &gt; 媒体；媒体里音频低延迟、视频不饿死（{@link MediaScheduler}：
+ *       音频插到排队的视频前面，但视频排着时音频连续插队最多约 100ms，到了先发一条视频）；媒体队列有界，满了按拥塞规则丢弃。
  *       编码输出线程、音频线程只做非阻塞入队，绝不会被网络阻塞。</li>
  * </ul>
  *
@@ -32,6 +33,9 @@ import java.util.ArrayDeque;
  * 视频码率一冲高，积压全堆在内核里（实测 0.5～1.1MB），后写的音频只能排在这些视频后面，到电视晚 0.4～0.7 秒、被切掉。
  * 所以把发送缓冲限制到约 {@link #SEND_BUFFER_MS} 毫秒的码率（{@link #sendBufferBytes}），积压留在本进程的队列里，
  * 音频可以插到排队的视频前面。拥塞控制的积压时延从入队时刻算（{@link CongestionController#onSent}），和原来积压在内核里时一样。
+ * 设了发送缓冲内核就不再自动扩大它，而发送窗口受它限制：高 RTT 链路上要装得下带宽时延积，否则吞吐被压到码率以下
+ * （DAY2-review2 M3），所以同时不小于「目标码率 × 实测 RTT × 2」，RTT 还没测出来时按 {@link #ASSUMED_RTT_US} 算，
+ * 上限 {@link #SEND_BUFFER_MAX}。每次设置后记下系统实际给的大小（日志、STATS 的 sndBufKB）。
  */
 final class Connection {
     private static final String TAG = "镜投.连接";
@@ -99,15 +103,22 @@ final class Connection {
     private static final long Q_QUEUE_LIMIT_BYTES = 8L << 20;
     /** 音频队列上限：约 1.3 秒（48k 立体声 16bit 每 10ms 1936 字节），再晚的声音拥塞控制也会丢。 */
     private static final long AUDIO_QUEUE_LIMIT_BYTES = 256L << 10;
-    /** 发送缓冲按目标码率留多少毫秒（系统还会再翻倍记账），见类说明。 */
+    /** 发送缓冲按目标码率至少留多少毫秒（系统还会再翻倍记账），见类说明。 */
     static final long SEND_BUFFER_MS = 50;
     static final int SEND_BUFFER_MIN = 64 << 10;
-    static final int SEND_BUFFER_MAX = 192 << 10;
+    static final int SEND_BUFFER_MAX = 1 << 20;
+    /** RTT 还没测出来时按这么多算（不把缓冲一开始就压得很小）。 */
+    static final long ASSUMED_RTT_US = 100_000;
 
-    /** 发送缓冲大小：目标码率（视频 + 音频）{@link #SEND_BUFFER_MS} 毫秒的量，限制在 64KB～192KB。 */
-    static int sendBufferBytes(long videoBps) {
-        long bps = Math.max(0, videoBps) + CongestionController.AUDIO_BPS;
-        long b = bps / 8 * SEND_BUFFER_MS / 1000;
+    /**
+     * 发送缓冲大小：目标码率（视频 + 音频）下 max（{@link #SEND_BUFFER_MS} 毫秒，2 × RTT）的量，限制在 64KB～1MB。
+     *
+     * @param rttUs 实测的路径 RTT（窗口内最小值）；&lt;= 0 表示还没测出来，按 {@link #ASSUMED_RTT_US}
+     */
+    static int sendBufferBytes(long videoBps, long rttUs) {
+        long bytesPerSec = (Math.max(0, videoBps) + CongestionController.AUDIO_BPS) / 8;
+        long rtt = rttUs > 0 ? rttUs : ASSUMED_RTT_US;
+        long b = Math.max(bytesPerSec * SEND_BUFFER_MS / 1000, bytesPerSec * rtt * 2 / 1_000_000);
         return (int) Math.max(SEND_BUFFER_MIN, Math.min(SEND_BUFFER_MAX, b));
     }
 
@@ -151,6 +162,13 @@ final class Connection {
     private long videoQueuedBytes;
     /** 当前设置的发送缓冲（写线程维护）。 */
     private int sendBuffer;
+    /** 系统实际给的发送缓冲（getSendBufferSize，Linux 一般是设置值的 2 倍；未知时 -1）。 */
+    private volatile int sendBufferActual = -1;
+    /** 读线程收到第一个 RTT 样本后置位，写线程看到就立刻按实测 RTT 重设发送缓冲（不等每秒一次）。 */
+    private volatile boolean firstRttPending;
+    private boolean rttSeen;
+    /** 音频 / 视频之间的调度（写线程，持锁时用）。 */
+    private final MediaScheduler scheduler = new MediaScheduler();
     private boolean closing;
     private volatile boolean closed;
     /** 对端发来 BYE 时的 reason（A20 候选连接判断「Y 结束了这次投屏」）。 */
@@ -376,7 +394,7 @@ final class Connection {
                 MediaItem item = null;
                 boolean exitAfter = false;
                 synchronized (lock) {
-                    while (control.isEmpty() && audioQ.isEmpty() && videoQ.isEmpty() && !closing) {
+                    while (control.isEmpty() && audioQ.isEmpty() && videoQ.isEmpty() && !closing && !firstRttPending) {
                         long now = Protocol.nowUs();
                         long wait = Math.min(nextPingUs, nextStatsUs) - now;
                         if (wait <= 0) break;
@@ -387,12 +405,15 @@ final class Connection {
                         ctl = control.pollFirst();
                     } else if (closing) {
                         exitAfter = true;
-                    } else if (!audioQ.isEmpty()) {
-                        item = audioQ.pollFirst();
-                        audioQueuedBytes -= item.msg.wireSize();
-                    } else if (!videoQ.isEmpty()) {
-                        item = videoQ.pollFirst();
-                        videoQueuedBytes -= item.msg.wireSize();
+                    } else if (!audioQ.isEmpty() || !videoQ.isEmpty()) {
+                        if (scheduler.pickAudio(!audioQ.isEmpty(), !videoQ.isEmpty(), Protocol.nowUs())) {
+                            item = audioQ.pollFirst();
+                            audioQueuedBytes -= item.msg.wireSize();
+                            scheduler.onAudioTaken(item.msg.wireSize());
+                        } else {
+                            item = videoQ.pollFirst();
+                            videoQueuedBytes -= item.msg.wireSize();
+                        }
                     }
                 }
                 if (exitAfter) break;
@@ -425,6 +446,10 @@ final class Connection {
                     }
                 }
                 if (byeSent) break;
+                if (firstRttPending) {
+                    firstRttPending = false;
+                    adjustSendBuffer();
+                }
 
                 now = Protocol.nowUs();
                 if (now >= nextPingUs) {
@@ -461,15 +486,22 @@ final class Connection {
         closeSocket();
     }
 
-    /** 按当前码率调整发送缓冲（写线程，启动时和每秒一次；差得不多不动）。 */
+    /** 按当前码率和实测 RTT 调整发送缓冲（写线程，启动时和每秒一次；差得不多不动）。 */
     private void adjustSendBuffer() {
-        int want = sendBufferBytes(cc.bitrate());
+        long bitrate = cc.bitrate();
+        long rttUs;
+        synchronized (clock) {
+            rttUs = clock.bestRttUs();
+        }
+        int want = sendBufferBytes(bitrate, rttUs);
         if (sendBuffer > 0 && Math.abs(want - sendBuffer) < sendBuffer / 4) return;
         try {
             socket.setSendBufferSize(want);
-            boolean first = sendBuffer == 0;
             sendBuffer = want;
-            if (first) Log.i(TAG, "发送缓冲 " + want / 1024 + "KB（系统报 " + socket.getSendBufferSize() / 1024 + "KB）");
+            sendBufferActual = socket.getSendBufferSize();
+            Log.i(TAG, "发送缓冲设为 " + want / 1024 + "KB（码率 " + bitrate / 1000 + "kbps、RTT "
+                    + (rttUs > 0 ? String.format(java.util.Locale.US, "%.1fms", rttUs / 1000.0) : "未测出、按 "
+                    + ASSUMED_RTT_US / 1000 + "ms") + "），系统实际给 " + sendBufferActual / 1024 + "KB");
         } catch (IOException | RuntimeException e) {
             // 设不了就按系统默认，只是拥塞时音频可能排在视频后面
             sendBuffer = want;
@@ -490,7 +522,8 @@ final class Connection {
                 .put("congested", s.congested ? 1 : 0)
                 .put("encDropped", s.droppedVideo)
                 .put("audioDropped", s.droppedAudio)
-                .put("congestionEvents", s.congestionEvents);
+                .put("congestionEvents", s.congestionEvents)
+                .put("sndBufKB", sendBufferActual < 0 ? -1 : sendBufferActual / 1024);
         StatsSource src = statsSource;
         if (src != null) src.fill(kv);
         return kv;
@@ -523,6 +556,13 @@ final class Connection {
                             rtt = clock.addSample(m.ptsUs, t[0], t[1], now);
                         }
                         if (rtt > 0) cc.onRttSample(Math.max(rtt, 1000));
+                        if (rtt > 0 && !rttSeen) {
+                            rttSeen = true;
+                            firstRttPending = true;
+                            synchronized (lock) {
+                                lock.notifyAll();
+                            }
+                        }
                         break;
                     }
                     case Protocol.RECV_REPORT:

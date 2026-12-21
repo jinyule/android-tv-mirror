@@ -9,7 +9,7 @@ import java.time.ZoneId;
  * App 内日志文件（只在 debug 构建启用）：{@code files/logs/mirror.log}，单个约 2MB，保留 2 个（mirror.log、mirror.log.1）。
  * 有些 ROM 上 logcat 读不到本应用的日志，真机排查用这个。读取：
  * {@code adb exec-out run-as com.local.mirror.sender cat files/logs/mirror.log}
- * 镜投助手进程（shell 身份）写不进这里，它的日志在 {@code /data/local/tmp/com.local.mirror.sender.vdhelper.log}（见 vd.HelperLogFile）。
+ * 镜投助手进程（shell 身份）写不进这里，它的日志在 {@code /data/local/tmp/com.local.mirror.sender.vdhelper.<启动时刻>-<pid>.log}（每个助手进程一个，见 vd.HelperLogFile）。
  */
 final class FileLog {
     static final long MAX_BYTES = 2L << 20;

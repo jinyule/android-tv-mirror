@@ -39,6 +39,10 @@ public final class LogFile {
     private long droppedReported;
     private OutputStream out;
     private long size;
+    /** 新建的文件改成只有属主能读写（0600）。 */
+    private volatile boolean ownerOnly;
+    /** 每次滚动之后在写线程上调用（助手用来清理别的进程留下的旧文件）。 */
+    private volatile Runnable onRotate;
     private volatile boolean closed;
     private Thread thread;
 
@@ -55,6 +59,25 @@ public final class LogFile {
         this.keep = Math.max(1, keep);
         this.zone = zone;
         this.queue = new ArrayBlockingQueue<>(queueCapacity);
+    }
+
+    /** 新建的文件改成 0600（只有属主能读写）。启动前设置。 */
+    public void setOwnerOnly(boolean ownerOnly) {
+        this.ownerOnly = ownerOnly;
+    }
+
+    /** 每次滚动之后调用 r（写线程上）。启动前设置。 */
+    public void setOnRotate(Runnable r) {
+        onRotate = r;
+    }
+
+    public Runnable onRotate() {
+        return onRotate;
+    }
+
+    /** 当前文件（name）。 */
+    public File file() {
+        return new File(dir, name);
     }
 
     /** 启动后台写线程。{@link #discard} 之后不再启动。 */
@@ -161,13 +184,31 @@ public final class LogFile {
             rotateFiles();
             size = 0;
         }
+        boolean created = !f.exists();
         out = new FileOutputStream(f, true);
+        if (created && ownerOnly) restrict(f);
+    }
+
+    /** chmod 0600：先去掉所有人的读写执行，再给属主读写。 */
+    static boolean restrict(File f) {
+        boolean ok = f.setExecutable(false, false);
+        ok &= f.setReadable(false, false) && f.setReadable(true, true);
+        ok &= f.setWritable(false, false) && f.setWritable(true, true);
+        return ok;
     }
 
     private void rotate() throws IOException {
         closeFile();
         rotateFiles();
         size = 0;
+        Runnable r = onRotate;
+        if (r != null) {
+            try {
+                r.run();
+            } catch (RuntimeException ignored) {
+                // 清理失败不影响写日志
+            }
+        }
     }
 
     /** name → name.1 → name.2 …，超出 keep 个的删掉。 */
