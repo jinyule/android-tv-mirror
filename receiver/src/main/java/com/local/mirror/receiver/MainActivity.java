@@ -231,13 +231,15 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (resumed) {
             WaitingAwake.KeyResult r = awake.onKey(event.getAction(), event.getKeyCode(), SystemClock.elapsedRealtime());
-            if (r == WaitingAwake.KeyResult.WOKE) {
-                // 这次按键只用来叫醒：恢复正常等待页、马上换新码，不再交给页面处理
+            if (r == WaitingAwake.KeyResult.WOKE || r == WaitingAwake.KeyResult.WOKE_PASS) {
+                // 恢复正常等待页、马上换新码。一般的键只用来叫醒、不再交给页面处理；
+                // 主页 / 信源 / 设置（WOKE_PASS，第 37 轮）叫醒的同时照常交给系统，一次就回主页
                 view.showDim(false, true);
                 qr.resume();
                 refresh();
                 applyAwake();
-                return true;
+                if (r == WaitingAwake.KeyResult.WOKE) return true;
+                return super.dispatchKeyEvent(event);
             }
             if (r == WaitingAwake.KeyResult.SWALLOW) return true;
             if (event.getAction() == KeyEvent.ACTION_DOWN) applyAwake();

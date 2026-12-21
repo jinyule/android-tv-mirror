@@ -100,6 +100,38 @@ public class WaitingAwakeTest {
         assertEquals("返回键只叫醒，不离开等待页", WaitingAwake.KeyResult.SWALLOW, a.onKey(UP, BACK, D + 10));
     }
 
+    /** 第 37 轮：主页、信源、设置叫醒的同时不吞，按下、重复、抬起都照常交给系统；叫醒后重新计时。 */
+    @Test
+    public void leaveKeysWakeWithoutSwallowing() {
+        for (int code : new int[] {KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_TV_INPUT, KeyEvent.KEYCODE_SETTINGS}) {
+            String what = KeyEvent.keyCodeToString(code);
+            WaitingAwake a = new WaitingAwake();
+            a.onVisible(0);
+            assertTrue(a.dimmed(D));
+            assertEquals(what, WaitingAwake.KeyResult.WOKE_PASS, a.onKey(DOWN, code, D));
+            assertFalse(what + "：叫醒了", a.dimmed(D));
+            assertEquals(what, WaitingAwake.KeyResult.PASS, a.onKey(DOWN, code, D + 50));
+            assertEquals(what + "：抬起不吞", WaitingAwake.KeyResult.PASS, a.onKey(UP, code, D + 80));
+            // 叫醒后重新计时（之后那次重复按下也算按键，从它算起）
+            assertFalse(a.dimmed(D + 50 + D - 1));
+            assertTrue(a.dimmed(D + 50 + D));
+        }
+    }
+
+    /** 第 37 轮：别的键叫醒时照旧整个吞掉（确认、方向、菜单、返回、数字、频道、音量）。 */
+    @Test
+    public void nonLeaveKeysStillSwallowedOnWake() {
+        int[] codes = {OK, BACK, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_MENU,
+                KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_VOLUME_UP};
+        for (int code : codes) {
+            String what = KeyEvent.keyCodeToString(code);
+            WaitingAwake a = new WaitingAwake();
+            a.onVisible(0);
+            assertEquals(what, WaitingAwake.KeyResult.WOKE, a.onKey(DOWN, code, D));
+            assertEquals(what, WaitingAwake.KeyResult.SWALLOW, a.onKey(UP, code, D + 10));
+        }
+    }
+
     @Test
     public void otherKeyAfterWakePassesButOriginalUpStillSwallowed() {
         WaitingAwake a = new WaitingAwake();

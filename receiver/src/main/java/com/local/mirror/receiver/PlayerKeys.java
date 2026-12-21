@@ -79,6 +79,23 @@ final class PlayerKeys {
 
     private PlayerKeys() {}
 
+    /**
+     * 「离开当前页」的系统键：主页、信源（创维机身按键有）、设置（{@code KEYCODE_SETTINGS}，原装遥控器没有，齿轮键是菜单 82）。
+     * 酷开 / 创维 Android 5.0 先把它们交给前台应用、应用不处理才由系统处理（回主页、切信源…），所以页面一律不消费（第 36 轮）：
+     * 播放页、等待页本来就归 {@link Key#OTHER} 交给系统；二维码页放行（{@code QrPairActivity.passToSystem}）；
+     * 等待页变暗时叫醒页面的同时也不吞（{@link WaitingAwake#onKey}，第 37 轮）。
+     */
+    static boolean leavesPage(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_HOME:
+            case KeyEvent.KEYCODE_TV_INPUT:
+            case KeyEvent.KEYCODE_SETTINGS:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     static Key classify(int keyCode) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_DPAD_CENTER:

@@ -146,18 +146,16 @@ public class QrPairActivity extends Activity implements QrPairHub.UiListener {
      * 不消费、原样交给系统的键：音量；主页、信源、设置（第 36 轮）。酷开 / 创维 Android 5.0 的按键策略先把主页键交给前台应用，
      * 应用不处理才回主页，二维码页吃掉它就回不了桌面。播放页、等待页都不处理这几个键，二维码页和它们一致：
      * 按主页键回桌面，二维码页随之 onStop，照原有规则撤码（why=left）。也不当成「其余键」关 T54 / T55。
+     * 数字、频道、媒体键和创维自定义键码（长按主页、语音等）仍然吞掉：二维码显示期间不让误触把页面切走、撤掉码（第 37 轮维持）。
      */
     static boolean passToSystem(int keyCode) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_VOLUME_UP:
             case KeyEvent.KEYCODE_VOLUME_DOWN:
             case KeyEvent.KEYCODE_VOLUME_MUTE:
-            case KeyEvent.KEYCODE_HOME:
-            case KeyEvent.KEYCODE_TV_INPUT:
-            case KeyEvent.KEYCODE_SETTINGS:
                 return true;
             default:
-                return false;
+                return PlayerKeys.leavesPage(keyCode);
         }
     }
 

@@ -10,7 +10,8 @@ import android.view.KeyEvent;
  * <ul>
  *   <li>最后一次按键 / 手机连接之后闲置 {@link #DIM_AFTER_MS}（10 分钟）变暗；网络变化、监听状态变化也重新计时，但不会把已经变暗的页面叫醒；</li>
  *   <li>变暗后每 {@link TvTokens.Dim#DRIFT_MS} 换一个位置（{@link #driftStep}），由界面按 {@link #driftOffset} 平移；</li>
- *   <li>遥控器任意键或有手机连上来立刻恢复；按键唤醒时这次按键（按下、长按重复、抬起）整个吞掉，不再触发别的操作。</li>
+ *   <li>遥控器任意键或有手机连上来立刻恢复；按键唤醒时这次按键（按下、长按重复、抬起）整个吞掉，不再触发别的操作；
+ *       主页、信源、设置这几个「离开当前页」的键（{@link PlayerKeys#leavesPage}）例外，叫醒的同时照常交给系统（第 37 轮）。</li>
  * </ul>
  * 闲置满 {@link #HOLD_MS}（2 小时）放手：清掉常亮标志，让电视按自己的设置进屏保、待机（用户 12-19 拍板）；
  * 之后任意键或手机连上来照样叫醒，并重新常亮。
@@ -118,6 +119,11 @@ final class WaitingAwake {
         PASS,
         /** 这次按键把变暗的页面叫醒了：吞掉，调用方恢复正常等待页并换新码。 */
         WOKE,
+        /**
+         * 第 37 轮：主页、信源、设置把变暗的页面叫醒了：调用方同样恢复正常等待页、换新码，但这次按键**不吞**，照常交给系统
+         * （酷开 / 创维先把主页键交给应用，吞掉的话变暗时要按两次主页键才回桌面）。抬起也不吞。
+         */
+        WOKE_PASS,
         /** 叫醒那次按键的后续（长按重复、抬起）：吞掉。 */
         SWALLOW
     }
@@ -125,6 +131,7 @@ final class WaitingAwake {
     /**
      * 遥控器按键（在 dispatchKeyEvent 里调，先于页面自己的按键处理）。
      * 变暗时任意键按下 → {@link KeyResult#WOKE}；同一个键的重复和抬起都 {@link KeyResult#SWALLOW}，直到抬起为止。
+     * 主页、信源、设置（{@link PlayerKeys#leavesPage}）按下 → {@link KeyResult#WOKE_PASS}，重复和抬起都照常 PASS（第 37 轮）。
      * 没变暗时的按下重新计时、照常处理。
      */
     KeyResult onKey(int action, int keyCode, long now) {
@@ -138,6 +145,7 @@ final class WaitingAwake {
         if (dimmed(now)) {
             dimmed = false;
             idleSince = now;
+            if (PlayerKeys.leavesPage(keyCode)) return KeyResult.WOKE_PASS;
             swallowing = keyCode;
             return KeyResult.WOKE;
         }
