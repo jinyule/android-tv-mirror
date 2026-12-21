@@ -17,12 +17,12 @@ final class QrPairLayout {
         return Math.max(min, Math.min(max, m));
     }
 
-    /** T52（不在投屏）：卡最大 574，模块 10–16 px。 */
+    /** T52（不在投屏，或要配对的就是正在投屏的这台手机）：卡最大 852，模块 10–24 px。 */
     static int idleModule(int n) {
         return moduleSize(n, TvTokens.Space.QR_CARD, TvTokens.Space.QR_MODULE_MIN, TvTokens.Space.QR_MODULE_MAX);
     }
 
-    /** T53（投屏中）：卡最大 492，模块 10–14 px。 */
+    /** T53（别的手机在投屏）：卡最大 640，模块 10–17 px。 */
     static int castModule(int n) {
         return moduleSize(n, TvTokens.Space.QR_CAST_CARD, TvTokens.Space.QR_MODULE_MIN, TvTokens.Space.QR_CAST_MODULE_MAX);
     }

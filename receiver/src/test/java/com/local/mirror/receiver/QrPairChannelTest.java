@@ -58,6 +58,11 @@ public class QrPairChannelTest {
         }
 
         @Override
+        public String castingPhoneId() {
+            return null;
+        }
+
+        @Override
         public boolean launchUi() {
             launches++;
             if (resumeDelayMs >= 0) {

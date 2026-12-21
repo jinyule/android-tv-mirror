@@ -282,12 +282,29 @@ public class ApiLevelCompatTest {
             assertEquals(2, qv.idleStep1().getMaxLines());
             assertEquals("① 在手机「设置」的「无线调试」里，\n点「使用二维码配对设备」", qv.idleStep1().getText().toString());
             assertTrue(qv.fromText(), qv.fromText().startsWith("来自「iQOO 12」 · 还剩 "));
-            // 投屏中：右侧卡片（T53），版本 3 是 13 px 模块、481 px
+            // 检视 m4：左栏每一行真实排版都没有省略
+            assertNoEllipsis(qv.idleTexts());
+            // 检视 m1：不在投屏版时整个舞台也是不透明底
+            assertEquals(TvTokens.Colors.QR_SCRIM, stageColor(a));
+            // 第 33 轮：别的手机在投屏 → 右侧卡片（T53），版本 3 放大到 17 px 模块、629 px，卡片上下都在页面里
             env.casting = true;
             showQr(env, hub, "iQOO 12", "sid0000b");
             drawAt(root, 1920, 1080);
             assertTrue(qv.isCastLayout());
-            assertEquals(481, qv.visibleQr().getMeasuredWidth());
+            assertEquals(629, qv.visibleQr().getMeasuredWidth());
+            int[] card = new int[2];
+            qv.castCard().getLocationInWindow(card);
+            int cardH = qv.castCard().getMeasuredHeight();
+            assertTrue("卡片上下都在页面里：" + card[1] + " + " + cardH, card[1] >= 96 && card[1] + cardH <= 1080 - 96);
+            assertEquals("右 96", 1920 - 96 - qv.castCard().getMeasuredWidth(), card[0]);
+            assertEquals("投屏版不压暗画面", android.graphics.Color.TRANSPARENT, stageColor(a));
+            // 第 33 轮：要配对的就是正在投屏的这台手机 → T52 整页大码（底不透明，投屏在下面照常跑）
+            env.castingPhone = "phone-a";
+            showQr(env, hub, "iQOO 12", "sid0000c");
+            drawAt(root, 1920, 1080);
+            assertFalse("同一台手机：整页版", qv.isCastLayout());
+            assertEquals(851, qv.visibleQr().getMeasuredWidth());
+            assertEquals(TvTokens.Colors.QR_SCRIM, stageColor(a));
             // 其余键吞掉
             assertTrue(a.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN,
                     android.view.KeyEvent.KEYCODE_DPAD_CENTER)));
@@ -375,6 +392,29 @@ public class ApiLevelCompatTest {
             c.pause().stop().destroy();
         } finally {
             QrPairHub.install(null);
+        }
+    }
+
+    private static void assertNoEllipsis(android.widget.TextView[] ts) {
+        for (android.widget.TextView t : ts) {
+            if (t.getVisibility() != View.VISIBLE) continue;
+            android.text.Layout l = t.getLayout();
+            assertNotNull(t.getText().toString(), l);
+            for (int i = 0; i < l.getLineCount(); i++) {
+                assertEquals("「" + t.getText() + "」第 " + i + " 行没有省略", 0, l.getEllipsisCount(i));
+            }
+        }
+    }
+
+    private static int stageColor(QrPairActivity a) {
+        try {
+            Field f = QrPairActivity.class.getDeclaredField("stage");
+            f.setAccessible(true);
+            android.graphics.drawable.Drawable d = ((View) f.get(a)).getBackground();
+            return d instanceof android.graphics.drawable.ColorDrawable
+                    ? ((android.graphics.drawable.ColorDrawable) d).getColor() : android.graphics.Color.TRANSPARENT;
+        } catch (Exception e) {
+            throw new AssertionError(e);
         }
     }
 

@@ -45,6 +45,8 @@ public class QrPairHubTest {
         long now = 1_000_000;
         boolean prompt;
         boolean casting;
+        /** 正在投屏的手机 id（第 33 轮）；null = 投屏会话没带 id（按「另一台」处理）。 */
+        String castingPhone = "other-phone";
         boolean launchOk = true;
         int launches;
         final List<long[]> due = new ArrayList<long[]>();
@@ -63,6 +65,12 @@ public class QrPairHubTest {
         @Override
         public boolean casting() {
             return casting;
+        }
+
+        @Override
+        public String castingPhoneId() {
+            if (!casting) return null;
+            return castingPhone == null ? "" : castingPhone;
         }
 
         @Override
@@ -234,6 +242,39 @@ public class QrPairHubTest {
         env.casting = true;
         showAndResume("sid0000a", "A", "x");
         assertTrue(hub.view().casting);
+    }
+
+    /** 第 33 轮：要配对的就是正在投屏的这台手机 → T52 整页大码；别的手机在投、或判断不了 → T53 卡片。 */
+    @Test
+    public void samePhoneCastingGetsFullPageOtherPhoneGetsCard() {
+        env.casting = true;
+        env.castingPhone = "A";
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        assertFalse("同一台手机在投：整页版", hub.view().casting);
+        assertTrue(a.last().isShown());
+        // 之后投屏结束、播放页关掉：本来就是整页版，什么都不换
+        int views = ui.views.size();
+        env.casting = false;
+        hub.onPlayerGone();
+        hub.uiTick();
+        tickSeconds(3);
+        assertEquals(views, ui.views.size());
+        hub.uiBack(page);
+
+        env.casting = true;
+        env.castingPhone = "B";
+        showAndResume("sid0000b", "A", "x");
+        assertTrue("别的手机在投：卡片版", hub.view().casting);
+        hub.uiBack(page);
+
+        env.castingPhone = "";
+        showAndResume("sid0000c", "A", "x");
+        assertTrue("投屏的手机没带 id：判断不了，按别的手机", hub.view().casting);
+        hub.uiBack(page);
+
+        env.castingPhone = "A";
+        showAndResume("sid0000d", "", "x");
+        assertTrue("要配对的手机没带 id：按别的手机", hub.view().casting);
     }
 
     // ---------------- 第 32 轮：投屏中叠码时会话中途结束 ----------------

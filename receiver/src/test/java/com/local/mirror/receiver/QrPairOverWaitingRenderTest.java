@@ -120,7 +120,8 @@ public class QrPairOverWaitingRenderTest {
             Bitmap expect = render(ref);
             assertEquals(name + "：叠着时下面等待页一点都不透出来（和叠在空白底上逐像素一样）",
                     0, diffPixels(over, expect));
-            assertTrue(name + "：二维码页自己的标题是亮的", maxLuma(over, 96, 330, 1000, 470) > 200);
+            // 检视 m2：区域右边界在 T52 码卡（x = 973 起）左边，免得白卡代替标题满足断言
+            assertTrue(name + "：二维码页自己的标题是亮的", maxLuma(over, 96, 330, 880, 470) > 200);
         }
 
         // 撤掉：等待页恢复原样

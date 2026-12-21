@@ -25,6 +25,7 @@ public class QrPairActivity extends Activity implements QrPairHub.UiListener {
     private final Handler handler = new Handler();
     private QrPairHub hub;
     private QrPairView view;
+    private TvViews.Stage stage;
     private QrPairHub.View current = QrPairHub.View.NONE;
 
     private final Runnable ticker = new Runnable() {
@@ -47,7 +48,7 @@ public class QrPairActivity extends Activity implements QrPairHub.UiListener {
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         view = new QrPairView(this);
-        TvViews.Stage stage = new TvViews.Stage(this);
+        stage = new TvViews.Stage(this);
         stage.addView(view.content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(stage);
@@ -103,8 +104,18 @@ public class QrPairActivity extends Activity implements QrPairHub.UiListener {
     }
 
     private void render() {
-        if (view != null) view.bind(current, SystemClock.elapsedRealtime());
+        if (view == null) return;
+        view.bind(current, SystemClock.elapsedRealtime());
+        // 第 33 轮（m1）：不在投屏版时整个舞台（含非 16:9 屏上舞台外那一圈）也铺不透明底，下面的页面一点都不露；
+        // 投屏版不压暗画面，舞台透明
+        int bg = view.isIdleLayout() ? TvTokens.Colors.QR_SCRIM : android.graphics.Color.TRANSPARENT;
+        if (bg != stageBg) {
+            stageBg = bg;
+            stage.setBackgroundColor(bg);
+        }
     }
+
+    private int stageBg = android.graphics.Color.TRANSPARENT;
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {

@@ -49,8 +49,14 @@ final class QrPairHub {
 
         boolean takeoverPromptVisible();
 
-        /** 当前有投屏会话（T53 而不是 T52）。 */
+        /** 当前有投屏会话。 */
         boolean casting();
+
+        /**
+         * 当前投屏会话那台手机的 id（HELLO 的 {@code id}，和 {@code PAIR_QR show} 的 {@code id} 是同一个值）；
+         * 没有投屏会话返回 null，手机没带 id 返回空串（第 33 轮）。
+         */
+        String castingPhoneId();
 
         /** 拉起二维码页（任意线程调用）；拉不起来返回 false。 */
         boolean launchUi();
@@ -269,6 +275,19 @@ final class QrPairHub {
         }
     }
 
+    /**
+     * 新码用不用投屏版版面（第 33 轮）：没有投屏 → 不在投屏版（T52）；要配对的就是正在投屏的这台手机 → 也用 T52 整页大码
+     * （扫码那几分钟手机屏上是系统扫码器的取景画面，投到电视上没什么可看的；二维码页窗口仍是半透明的，播放页只 onPause，
+     * 投屏照常跑，撤码后画面回来）；别的手机在投、或判断不了是不是同一台 → 投屏版（T53 右侧卡片，放大过）。
+     */
+    private boolean castLayoutFor(String phoneId) {
+        if (!env.casting()) return false;
+        String castId = env.castingPhoneId();
+        boolean same = castId != null && !castId.isEmpty() && phoneId != null && castId.equals(phoneId);
+        if (same) Log.i(TAG, "要配对的就是正在投屏的这台手机：用整页大码");
+        return !same;
+    }
+
     /** 在锁内：按判定接受新码（返回新条目），或回 refused（返回 null）。原来 onShow 的主体。 */
     private Entry acceptShowLocked(Peer peer, PairQr.Show s, QrMatrix matrix, List<Runnable> out) {
         Entry e = null;
@@ -299,7 +318,7 @@ final class QrPairHub {
                     }
                 }, d.ttlMs + SHOWN_WAIT_MS);
                 setView(new View(View.Phase.QR, e.sid, e.name, matrix, env.nowMs() + d.ttlMs + SHOWN_WAIT_MS,
-                        env.casting()));
+                        castLayoutFor(s.id)));
                 if (uiResumed) {
                     // 页面已经在前台（同一台手机「再显示一次」）：同一个页面直接换码
                     markShownLocked(e, out);

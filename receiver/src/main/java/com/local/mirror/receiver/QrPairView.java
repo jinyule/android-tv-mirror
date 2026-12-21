@@ -144,6 +144,11 @@ final class QrPairView {
         return p;
     }
 
+    /** 不在投屏版（T52 / T54 / T55）在显示：Activity 据此把整个舞台的底也设成不透明（第 33 轮，m1）。 */
+    boolean isIdleLayout() {
+        return idle.getVisibility() == View.VISIBLE;
+    }
+
     /** 按页面快照刷新；nowMs 用来算「还剩 m:ss」（每秒调一次）。 */
     void bind(QrPairHub.View v, long nowMs) {
         if (v == null || v.phase == QrPairHub.View.Phase.NONE) {
@@ -275,6 +280,16 @@ final class QrPairView {
 
     TextView idleStep1() {
         return idleStep1;
+    }
+
+    /** 单测用：T52 左栏的每一行字（眉题、大字、两步、来自、说明）。 */
+    TextView[] idleTexts() {
+        return new TextView[] {idleEyebrow, idleTitle, idleStep1, idleStep2, idleFrom, idleNote};
+    }
+
+    /** 单测用：T53 卡片（含下面三行字）。 */
+    View castCard() {
+        return castCard;
     }
 
     boolean isCastLayout() {

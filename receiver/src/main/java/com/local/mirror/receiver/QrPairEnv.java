@@ -61,6 +61,14 @@ final class QrPairEnv implements QrPairHub.Env {
         return s != null && !s.isClosed();
     }
 
+    @Override
+    public String castingPhoneId() {
+        Session s = MirrorHub.current();
+        if (s == null || s.isClosed()) return null;
+        String id = s.deviceId;
+        return id == null ? "" : id;
+    }
+
     /** NEW_TASK | SINGLE_TOP，默认 taskAffinity：落到接收端自己的任务里，叠在等待页或播放页上（§4.1）。二维码不经 Intent 传。 */
     @Override
     public boolean launchUi() {

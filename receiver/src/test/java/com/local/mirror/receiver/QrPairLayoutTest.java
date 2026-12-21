@@ -12,8 +12,9 @@ public class QrPairLayoutTest {
         assertEquals(37, QrPairLayout.withQuiet(29));
         assertEquals(23, QrPairLayout.idleModule(29));
         assertEquals(851, QrPairLayout.cardSide(29, 23));
-        assertEquals(13, QrPairLayout.castModule(29));
-        assertEquals(481, QrPairLayout.cardSide(29, 13));
+        // 第 33 轮：T53（别的手机在投屏）放大到 17 px、629（原来 13 px、481）
+        assertEquals(17, QrPairLayout.castModule(29));
+        assertEquals(629, QrPairLayout.cardSide(29, 17));
         assertEquals("左栏 780 px", 780, QrPairLayout.idleLeftColumn(852));
     }
 
@@ -23,16 +24,16 @@ public class QrPairLayoutTest {
         assertEquals(41, QrPairLayout.withQuiet(33));
         assertEquals(20, QrPairLayout.idleModule(33));
         assertEquals(820, QrPairLayout.cardSide(33, 20));
-        assertEquals(12, QrPairLayout.castModule(33));
-        assertEquals(492, QrPairLayout.cardSide(33, 12));
+        assertEquals("T53 第 33 轮（原来 12 px / 492）", 15, QrPairLayout.castModule(33));
+        assertEquals(615, QrPairLayout.cardSide(33, 15));
     }
 
     @Test
     public void clampedToIntegerModuleRange() {
-        // 版本 1（21 模块）：852 / 29 = 29 → 钳到 24；投屏中 492 / 29 = 16 → 14
+        // 版本 1（21 模块）：852 / 29 = 29 → 钳到 24；投屏中 640 / 29 = 22 → 17
         assertEquals(24, QrPairLayout.idleModule(21));
-        assertEquals(14, QrPairLayout.castModule(21));
-        // 版本 10（57 模块）：852 / 65 = 13；投屏中 492 / 65 = 7 → 钳到 10（卡 650，比 492 大，但模块不小于 10 px）
+        assertEquals(17, QrPairLayout.castModule(21));
+        // 版本 10（57 模块）：852 / 65 = 13；投屏中 640 / 65 = 9 → 钳到 10（卡 650，比 640 大，但模块不小于 10 px）
         assertEquals(13, QrPairLayout.idleModule(57));
         assertEquals(845, QrPairLayout.cardSide(57, 13));
         assertEquals(10, QrPairLayout.castModule(57));

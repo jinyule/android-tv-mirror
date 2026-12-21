@@ -122,14 +122,15 @@ public class TvTokensTest {
         assertEquals(TvTokens.Colors.PAGE_BG & 0xFFFFFF, TvTokens.Colors.QR_SCRIM & 0xFFFFFF);
         assertEquals("不在投屏版整页底不透明", 0xFF, TvTokens.Colors.QR_SCRIM >>> 24);
         assertEquals(852, TvTokens.Space.QR_CARD);
-        assertEquals(492, TvTokens.Space.QR_CAST_CARD);
+        assertEquals(640, TvTokens.Space.QR_CAST_CARD);
         assertEquals(4, TvTokens.Space.QR_QUIET);
-        // 第 30 轮：版本 3（29 模块）T52 每模块 23 px、卡 851，T53 13 px、481；老手机的版本 4（33 模块）T52 20 px、820
+        // 第 30 轮：版本 3（29 模块）T52 每模块 23 px、卡 851；老手机的版本 4（33 模块）T52 20 px、820
+        // 第 33 轮：T53（别的手机在投屏）版本 3 17 px、629，版本 4 15 px、615
         assertEquals(23, QrPairLayout.idleModule(29));
         assertEquals(851, QrPairLayout.cardSide(29, QrPairLayout.idleModule(29)));
-        assertEquals(13, QrPairLayout.castModule(29));
+        assertEquals(17, QrPairLayout.castModule(29));
         assertEquals(20, QrPairLayout.idleModule(33));
-        assertEquals("T53 版本 4 照旧", 12, QrPairLayout.castModule(33));
+        assertEquals(15, QrPairLayout.castModule(33));
         assertTrue("卡上下都在页面里", QrPairLayout.cardSide(29, 23) <= TvTokens.STAGE_H - 2 * 96);
         int leftCol = QrPairLayout.idleLeftColumn(TvTokens.Space.QR_CARD);
         assertTrue("大字（10 字 × 72 px）放得下", 10 * TvTokens.Size.QR_TITLE <= leftCol);
