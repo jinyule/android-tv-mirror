@@ -74,7 +74,7 @@ public class AdbQrTvLinkTest {
     @Test public void showThenShownThenHideFromPhone() throws Exception {
         AdbQrTvLink l = link(2_000, 60_000);
         Rec rec = new Rec();
-        l.show("abcd1234efgh", "phone-1", "示例手机", QR, 300_000L, rec);
+        l.show("abcd1234efgh", "phone-1", "示例手机", QR.toCharArray(), 300_000L, rec);
         Tv tv = new Tv(server.accept());
         Message first = tv.handshake();
         assertEquals(Protocol.PAIR_QR, first.type);
@@ -97,7 +97,7 @@ public class AdbQrTvLinkTest {
     @Test public void refusedAndHiddenByTv() throws Exception {
         AdbQrTvLink l = link(2_000, 60_000);
         Rec rec = new Rec();
-        l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+        l.show("abcd1234efgh", "phone-1", "", QR.toCharArray(), 300_000L, rec);
         Tv tv = new Tv(server.accept());
         tv.handshake();
         tv.w.write(PairQr.state("abcd1234efgh", Protocol.PAIR_QR_REFUSED, Protocol.PAIR_QR_WHY_BUSY, 0));
@@ -106,7 +106,7 @@ public class AdbQrTvLinkTest {
 
         AdbQrTvLink l2 = new AdbQrTvLink("127.0.0.1", server.getLocalPort(), 1_000, 2_000, 60_000);
         Rec rec2 = new Rec();
-        l2.show("abcd1234efgi", "phone-1", "", QR, 300_000L, rec2);
+        l2.show("abcd1234efgi", "phone-1", "", QR.toCharArray(), 300_000L, rec2);
         Tv tv2 = new Tv(server.accept());
         tv2.handshake();
         tv2.w.write(PairQr.state("abcd1234efgi", Protocol.PAIR_QR_SHOWN, null, 300_000L));
@@ -121,7 +121,7 @@ public class AdbQrTvLinkTest {
     @Test public void oldTvClosesWithoutReply() throws Exception {
         AdbQrTvLink l = link(2_000, 60_000);
         Rec rec = new Rec();
-        l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+        l.show("abcd1234efgh", "phone-1", "", QR.toCharArray(), 300_000L, rec);
         Tv tv = new Tv(server.accept());
         tv.handshake(); // 老电视：读到首条不是 HELLO，直接断开
         tv.s.close();
@@ -131,7 +131,7 @@ public class AdbQrTvLinkTest {
     @Test public void noReplyOrNoTvIsUnreachable() throws Exception {
         AdbQrTvLink l = link(300, 60_000);
         Rec rec = new Rec();
-        l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+        l.show("abcd1234efgh", "phone-1", "", QR.toCharArray(), 300_000L, rec);
         Tv tv = new Tv(server.accept());
         tv.handshake();
         assertEquals("failed UNREACHABLE", rec.next());
@@ -140,14 +140,14 @@ public class AdbQrTvLinkTest {
         server.close();
         AdbQrTvLink gone = new AdbQrTvLink("127.0.0.1", port, 500, 300, 60_000);
         Rec rec2 = new Rec();
-        gone.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec2);
+        gone.show("abcd1234efgh", "phone-1", "", QR.toCharArray(), 300_000L, rec2);
         assertEquals("failed UNREACHABLE", rec2.next());
     }
 
     @Test public void lostAfterShownAndMissedPings() throws Exception {
         AdbQrTvLink l = link(2_000, 100);
         Rec rec = new Rec();
-        l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+        l.show("abcd1234efgh", "phone-1", "", QR.toCharArray(), 300_000L, rec);
         Tv tv = new Tv(server.accept());
         tv.handshake();
         tv.w.write(PairQr.state("abcd1234efgh", Protocol.PAIR_QR_SHOWN, null, 300_000L));
@@ -160,7 +160,7 @@ public class AdbQrTvLinkTest {
 
         AdbQrTvLink l2 = new AdbQrTvLink("127.0.0.1", server.getLocalPort(), 1_000, 2_000, 60_000);
         Rec rec2 = new Rec();
-        l2.show("abcd1234efgi", "phone-1", "", QR, 300_000L, rec2);
+        l2.show("abcd1234efgi", "phone-1", "", QR.toCharArray(), 300_000L, rec2);
         Tv tv2 = new Tv(server.accept());
         tv2.handshake();
         tv2.w.write(PairQr.state("abcd1234efgi", Protocol.PAIR_QR_SHOWN, null, 300_000L));
@@ -187,13 +187,13 @@ public class AdbQrTvLinkTest {
 
     @Test(expected = IllegalArgumentException.class)
     public void badArgumentsThrowBeforeConnecting() throws Exception {
-        link(1_000, 60_000).show("bad", "phone-1", "", QR, 300_000L, new Rec());
+        link(1_000, 60_000).show("bad", "phone-1", "", QR.toCharArray(), 300_000L, new Rec());
     }
 
     @Test public void closedLinkStaysQuiet() throws Exception {
         AdbQrTvLink l = link(2_000, 60_000);
         Rec rec = new Rec();
-        l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+        l.show("abcd1234efgh", "phone-1", "", QR.toCharArray(), 300_000L, rec);
         Tv tv = new Tv(server.accept());
         tv.handshake();
         l.close();
@@ -208,7 +208,7 @@ public class AdbQrTvLinkTest {
         long pingMs = 300;
         AdbQrTvLink l = link(2_000, pingMs);
         Rec rec = new Rec();
-        l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+        l.show("abcd1234efgh", "phone-1", "", QR.toCharArray(), 300_000L, rec);
         Tv tv = new Tv(server.accept());
         tv.handshake();
         tv.w.write(PairQr.state("abcd1234efgh", Protocol.PAIR_QR_SHOWN, null, 300_000L));
@@ -226,7 +226,7 @@ public class AdbQrTvLinkTest {
     @Test public void answeringTvStaysAlive() throws Exception {
         AdbQrTvLink l = link(2_000, 100);
         Rec rec = new Rec();
-        l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+        l.show("abcd1234efgh", "phone-1", "", QR.toCharArray(), 300_000L, rec);
         Tv tv = new Tv(server.accept());
         tv.handshake();
         tv.w.write(PairQr.state("abcd1234efgh", Protocol.PAIR_QR_SHOWN, null, 300_000L));
@@ -267,7 +267,7 @@ public class AdbQrTvLinkTest {
             server = new ServerSocket(0);
             AdbQrTvLink l = new AdbQrTvLink("127.0.0.1", server.getLocalPort(), 1_000, 2_000, 60_000, 300);
             Rec rec = new Rec();
-            l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+            l.show("abcd1234efgh", "phone-1", "", QR.toCharArray(), 300_000L, rec);
             Tv tv = new Tv(server.accept());
             tv.handshake();
             tv.w.write(PairQr.state("abcd1234efgh", Protocol.PAIR_QR_SHOWN, null, 300_000L));
@@ -292,7 +292,7 @@ public class AdbQrTvLinkTest {
         AdbQrTvLink l = link(2_000, 60_000);
         Rec rec = new Rec();
         byte[] pw = "Abc123def456".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+        l.show("abcd1234efgh", "phone-1", "", QR.toCharArray(), 300_000L, rec);
         Tv tv = new Tv(server.accept());
         Message first = tv.handshake();
         assertEquals(QR, PairQr.parseShow(first.kv()).qr);
@@ -312,7 +312,7 @@ public class AdbQrTvLinkTest {
         AdbQrTvLink l = new AdbQrTvLink("127.0.0.1", port, 500, 500, 60_000);
         Rec rec = new Rec();
         byte[] pw = "Abc123def456".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+        l.show("abcd1234efgh", "phone-1", "", QR.toCharArray(), 300_000L, rec);
         assertEquals("failed UNREACHABLE", rec.next());
         for (int i = 0; i < 50 && l.holdsForTest(pw); i++) Thread.sleep(20);
         assertFalse(l.holdsForTest(pw));
@@ -343,7 +343,7 @@ public class AdbQrTvLinkTest {
             long pingMs = 300;
             AdbQrTvLink l = link(2_000, pingMs);
             Rec rec = new Rec();
-            l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+            l.show("abcd1234efgh", "phone-1", "", QR.toCharArray(), 300_000L, rec);
             Tv tv = new Tv(server.accept());
             tv.handshake();
             stuck.set(true); // 下一次真正写出去的就是第一枚 PING
@@ -389,7 +389,7 @@ public class AdbQrTvLinkTest {
         };
         try {
             Rec rec = new Rec();
-            l.show("abcd1234efgh", "phone-1", "", QR, 300_000L, rec);
+            l.show("abcd1234efgh", "phone-1", "", QR.toCharArray(), 300_000L, rec);
             Tv tv = new Tv(server.accept());
             Message show = tv.handshake();
             assertEquals(Protocol.PAIR_QR, show.type);

@@ -157,13 +157,26 @@ public final class AdbIdentitySource {
     }
 
     /** 解除配对：钥匙和缓存一起删掉，代次加一，下次配对用新钥匙。 */
-    public synchronized void forget() {
+    public void forget() {
+        forget(null);
+    }
+
+    /**
+     * 同上，在清钥匙之前、同一把锁里先跑 {@code clearMark}（清已配对标记；O40）。顺序是：代次加一（之后解除前取的钥匙
+     * 提交不了）→ 清标记 → 清钥匙。两步之间别的线程读到的是「没配对、钥匙还在」（和配对前一样），不会是「已配对、没钥匙」；
+     * {@link #commitPairing} 和它互斥，插不进两步之间把标记写回来。{@code clearMark} 抛出也照样清钥匙。
+     */
+    public synchronized void forget(Runnable clearMark) {
         epoch++;
         cached = null;
         pending = null;
-        store.clear();
-        state = State.NOT_LOADED;
-        problem = null;
+        try {
+            if (clearMark != null) clearMark.run();
+        } finally {
+            store.clear();
+            state = State.NOT_LOADED;
+            problem = null;
+        }
     }
 
     /** 读存着的那把；没有返回 null。 */

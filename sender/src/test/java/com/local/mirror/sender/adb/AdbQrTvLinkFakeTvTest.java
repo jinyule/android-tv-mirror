@@ -43,7 +43,7 @@ public class AdbQrTvLinkFakeTvTest {
         try (FakeQrTv tv = FakeQrTv.start()) {
             AdbQrTvLink l = link(tv);
             Rec rec = new Rec();
-            l.show("abcd1234efgh", "phone-1", "示例手机", QR, Protocol.PAIR_QR_TTL_MS, rec);
+            l.show("abcd1234efgh", "phone-1", "示例手机", QR.toCharArray(), Protocol.PAIR_QR_TTL_MS, rec);
             assertEquals("shown " + Protocol.PAIR_QR_TTL_MS, rec.next());
             PairQr.Show show = tv.lastShow();
             assertNotNull(show);
@@ -67,7 +67,7 @@ public class AdbQrTvLinkFakeTvTest {
     @Test public void tvLeavesPage() throws Exception {
         try (FakeQrTv tv = FakeQrTv.start()) {
             Rec rec = new Rec();
-            link(tv).show("abcd1234efgh", "phone-1", "", QR, Protocol.PAIR_QR_TTL_MS, rec);
+            link(tv).show("abcd1234efgh", "phone-1", "", QR.toCharArray(), Protocol.PAIR_QR_TTL_MS, rec);
             assertEquals("shown " + Protocol.PAIR_QR_TTL_MS, rec.next());
             tv.hideFromTv(Protocol.PAIR_QR_WHY_LEFT);
             assertEquals("hidden " + Protocol.PAIR_QR_WHY_LEFT, rec.next());
@@ -78,7 +78,7 @@ public class AdbQrTvLinkFakeTvTest {
         try (FakeQrTv tv = FakeQrTv.start()) {
             tv.mode(FakeQrTv.Mode.REFUSE).refuse(Protocol.PAIR_QR_WHY_BUSY);
             Rec rec = new Rec();
-            link(tv).show("abcd1234efgh", "phone-1", "", QR, Protocol.PAIR_QR_TTL_MS, rec);
+            link(tv).show("abcd1234efgh", "phone-1", "", QR.toCharArray(), Protocol.PAIR_QR_TTL_MS, rec);
             assertEquals("refused " + Protocol.PAIR_QR_WHY_BUSY, rec.next());
         }
     }
@@ -86,10 +86,10 @@ public class AdbQrTvLinkFakeTvTest {
     @Test public void anotherPhoneIsBusy() throws Exception {
         try (FakeQrTv tv = FakeQrTv.start()) {
             Rec a = new Rec();
-            link(tv).show("abcd1234efgh", "phone-1", "", QR, Protocol.PAIR_QR_TTL_MS, a);
+            link(tv).show("abcd1234efgh", "phone-1", "", QR.toCharArray(), Protocol.PAIR_QR_TTL_MS, a);
             assertEquals("shown " + Protocol.PAIR_QR_TTL_MS, a.next());
             Rec b = new Rec();
-            link(tv).show("zzzz1234efgh", "phone-2", "", QR, Protocol.PAIR_QR_TTL_MS, b);
+            link(tv).show("zzzz1234efgh", "phone-2", "", QR.toCharArray(), Protocol.PAIR_QR_TTL_MS, b);
             assertEquals("refused " + Protocol.PAIR_QR_WHY_BUSY, b.next());
         }
     }
@@ -98,7 +98,7 @@ public class AdbQrTvLinkFakeTvTest {
         try (FakeQrTv tv = FakeQrTv.start()) {
             tv.mode(FakeQrTv.Mode.OLD_TV);
             Rec rec = new Rec();
-            link(tv).show("abcd1234efgh", "phone-1", "", QR, Protocol.PAIR_QR_TTL_MS, rec);
+            link(tv).show("abcd1234efgh", "phone-1", "", QR.toCharArray(), Protocol.PAIR_QR_TTL_MS, rec);
             assertEquals("failed " + QrDisplay.Failure.UNSUPPORTED, rec.next());
         }
     }

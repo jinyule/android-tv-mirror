@@ -979,20 +979,25 @@ public final class AdbPairingCoordinator {
             }
             resetSessionLocked();
             char[] pw = AdbQrPayload.newPassword(rnd);
-            String content = AdbQrPayload.content(service, pw);
             qrPassword = pw;
             QrDisplay link = qrDisplays.open(t.host, t.port);
             qrLink = link;
             int id = next.id;
             AdbLog.i(TAG, "开始二维码配对：请「" + t.tvName + "」显示二维码（sid " + sid + "，服务 " + service + "）");
             applyLocked(next, false);
+            // O39：二维码内容（含密码）是 char[]，show 当场拼进消息负载；交出去的这份 show 一返回就清零，
+            // 配对要用的密码只留 qrPassword 一份（会话结束时清零）
+            char[] content = null;
             try {
+                content = AdbQrPayload.content(service, pw);
                 link.show(sid, t.phoneId, t.phoneName, content, Protocol.PAIR_QR_TTL_MS, qrEvents(id, link));
             } catch (IllegalArgumentException e) {
                 AdbLog.w(TAG, "二维码请求的参数不对，不发：" + e.getMessage());
                 endQrLocked(null);
                 applyLocked(session.qrLinkFailed(clock(), QrDisplay.Failure.UNREACHABLE), false);
                 return;
+            } finally {
+                AdbQrPayload.wipe(content);
             }
         }
         // 先把钥匙准备好（同配对码版），找到服务后的那一下就不用再花这段时间

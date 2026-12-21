@@ -74,27 +74,47 @@ public final class AdbQrPayload {
     }
 
     /**
-     * 二维码内容（含密码：只交给 {@code PairQr.show}，不进日志）。{@code \ ; , : "} 按 ZXing 约定加反斜杠
-     * （AdbQrCode.removeBackSlash 会去掉；我们生成的名字和密码里本来没有）。
+     * 二维码内容（含密码：只交给 {@code PairQr.show}，不进日志；O39：是 {@code char[]}，调用方用完 {@link #wipe}，
+     * 中间不经过 String / StringBuilder）。{@code \ ; , : "} 按 ZXing 约定加反斜杠（AdbQrCode.removeBackSlash 会去掉；
+     * 我们生成的名字和密码里本来没有）。
      */
-    public static String content(String name, char[] pwd) {
+    public static char[] content(String name, char[] pwd) {
         if (!validName(name)) throw new IllegalArgumentException("服务名不对");
         if (!validPassword(pwd)) throw new IllegalArgumentException("密码不对");
-        StringBuilder sb = new StringBuilder(64);
-        sb.append("WIFI:T:ADB;S:");
-        escape(sb, name);
-        sb.append(";P:");
-        for (char c : pwd) escapeChar(sb, c);
-        return sb.append(";;").toString();
+        int n = QR_HEAD.length() + escapedLength(name) + QR_PWD.length() + QR_TAIL.length();
+        for (char c : pwd) n += needsEscape(c) ? 2 : 1;
+        char[] out = new char[n];
+        int i = put(out, 0, QR_HEAD);
+        for (int k = 0; k < name.length(); k++) i = putEscaped(out, i, name.charAt(k));
+        i = put(out, i, QR_PWD);
+        for (char c : pwd) i = putEscaped(out, i, c);
+        put(out, i, QR_TAIL);
+        return out;
     }
 
-    private static void escape(StringBuilder sb, String s) {
-        for (int i = 0; i < s.length(); i++) escapeChar(sb, s.charAt(i));
+    private static final String QR_HEAD = "WIFI:T:ADB;S:";
+    private static final String QR_PWD = ";P:";
+    private static final String QR_TAIL = ";;";
+
+    private static int escapedLength(String s) {
+        int n = 0;
+        for (int i = 0; i < s.length(); i++) n += needsEscape(s.charAt(i)) ? 2 : 1;
+        return n;
     }
 
-    private static void escapeChar(StringBuilder sb, char c) {
-        if (c == '\\' || c == ';' || c == ',' || c == ':' || c == '"') sb.append('\\');
-        sb.append(c);
+    private static boolean needsEscape(char c) {
+        return c == '\\' || c == ';' || c == ',' || c == ':' || c == '"';
+    }
+
+    private static int put(char[] out, int at, String s) {
+        s.getChars(0, s.length(), out, at);
+        return at + s.length();
+    }
+
+    private static int putEscaped(char[] out, int at, char c) {
+        if (needsEscape(c)) out[at++] = '\\';
+        out[at++] = c;
+        return at;
     }
 
     /** SPAKE2 口令的字节（ASCII）；调用方用完清零。 */

@@ -174,6 +174,68 @@ public class AdbIdentitySourceTest {
         assertFalse(src.commitPairing(null, mark(marked)));
     }
 
+    /** O40：解除配对先在锁里清已配对标记（代次已加一）再清钥匙，两步之间不会出现「已配对、没钥匙」。 */
+    @Test public void forgetClearsTheMarkBeforeTheKey() throws Exception {
+        MemStore m = storedKey();
+        AdbIdentitySource src = new AdbIdentitySource(m, "jingtou@x");
+        AdbIdentitySource.PairingKey k = src.forPairing();
+        long e0 = src.epoch();
+        boolean[] keyAtMark = new boolean[1];
+        long[] epochAtMark = new long[1];
+        src.forget(() -> {
+            keyAtMark[0] = m.bytes != null;
+            epochAtMark[0] = src.epoch(); // 同一线程重入锁
+        });
+        assertTrue("清标记时钥匙还在（先标记后清钥匙）", keyAtMark[0]);
+        assertEquals("清标记前代次已加一", e0 + 1, epochAtMark[0]);
+        assertNull(m.bytes);
+        assertEquals(1, m.clears);
+        assertFalse(src.commitPairing(k, () -> true));
+    }
+
+    /** 清标记出错也照样清钥匙（解除配对不能留下钥匙）。 */
+    @Test public void forgetStillClearsTheKeyWhenClearingTheMarkThrows() throws Exception {
+        MemStore m = storedKey();
+        AdbIdentitySource src = new AdbIdentitySource(m, "jingtou@x");
+        src.forPairing();
+        assertThrows(IllegalStateException.class, () -> src.forget(() -> {
+            throw new IllegalStateException("模拟：清标记出错");
+        }));
+        assertNull(m.bytes);
+        assertEquals(1, m.clears);
+    }
+
+    /** 清标记和配对提交互斥：forget 卡在清标记时，解除前取的钥匙提交不进来，放行后也不写标记。 */
+    @Test public void commitWaitsForTheWholeForget() throws Exception {
+        MemStore m = storedKey();
+        AdbIdentitySource src = new AdbIdentitySource(m, "jingtou@x");
+        AdbIdentitySource.PairingKey k = src.forPairing();
+        java.util.concurrent.CountDownLatch inMark = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        Thread f = new Thread(() -> src.forget(() -> {
+            inMark.countDown();
+            try {
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }));
+        f.start();
+        assertTrue(inMark.await(5, java.util.concurrent.TimeUnit.SECONDS));
+        AtomicInteger marked = new AtomicInteger();
+        java.util.concurrent.atomic.AtomicReference<Boolean> ok = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread c = new Thread(() -> ok.set(src.commitPairing(k, mark(marked))));
+        c.start();
+        c.join(200);
+        assertTrue("forget 没做完时提交要等着", c.isAlive());
+        release.countDown();
+        f.join(5_000);
+        c.join(5_000);
+        assertEquals(Boolean.FALSE, ok.get());
+        assertEquals(0, marked.get());
+        assertNull(m.bytes);
+    }
+
     @Test public void failedWriteOfFreshKeyIsNotCommitted() throws Exception {
         MemStore m = new MemStore();
         m.readError = permanent();

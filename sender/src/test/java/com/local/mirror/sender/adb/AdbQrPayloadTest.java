@@ -35,9 +35,15 @@ public class AdbQrPayloadTest {
 
     @Test public void contentIsAospFormatAndAcceptedByCommon() {
         char[] pw = "Abc123def456".toCharArray();
-        String q = AdbQrPayload.content("example-session", pw);
-        assertEquals("WIFI:T:ADB;S:example-session;P:Abc123def456;;", q);
+        char[] q = AdbQrPayload.content("example-session", pw);
+        assertEquals("WIFI:T:ADB;S:example-session;P:Abc123def456;;", new String(q));
         assertTrue(PairQr.isValidQr(q));
+        // O39：内容是 char[]，调用方用完清零；密码原数组不动
+        AdbQrPayload.wipe(q);
+        for (char c : q) assertEquals('\0', c);
+        assertEquals("Abc123def456", new String(pw));
+        // 要转义的字符（我们生成的名字和密码里没有，系统规则照做）
+        assertEquals("WIFI:T:ADB;S:a-b;P:x\\;y\\:z\\\\w\\\"v\\,u;;", new String(AdbQrPayload.content("a-b", "x;y:z\\w\"v,u".toCharArray())));
         assertThrows(IllegalArgumentException.class, () -> AdbQrPayload.content("bad name", pw));
         assertThrows(IllegalArgumentException.class, () -> AdbQrPayload.content("studio-x", "123".toCharArray()));
     }

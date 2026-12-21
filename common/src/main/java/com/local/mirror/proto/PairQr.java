@@ -12,6 +12,11 @@ import java.util.Random;
  *
  * <p>安全：{@code qr} 里含无线调试配对密码。<b>任何日志都不能直接打 KV 或 {@code qr}</b>，
  * 用 {@link #redact(KeyValues)}；{@link Show#toString()} 也已打码。
+ *
+ * <p>清零（O39）：手机端拼 show 用 {@link #show(String, String, String, char[], long)}，二维码内容从 {@code char[]} 直接写进
+ * 消息负载，中间不经过 String / StringBuilder；调用方用完自己的数组清零，负载由发送方写完清零。
+ * String 版只给命令行工具和单测用（内容本来就是命令行参数 / 常量）。电视端解析出的 {@link Show#qr} 仍是 String：
+ * KV 解码本身就出 String，二维码要显示在屏幕上、线路上是明文，清不清内存意义不大，不改。
  */
 public final class PairQr {
     private PairQr() {}
@@ -48,7 +53,10 @@ public final class PairQr {
         public final String sid;
         public final String id;
         public final String name;
-        /** 二维码内容，含密码：不进日志、不进 Intent。 */
+        /**
+         * 二维码内容，含密码：不进日志、不进 Intent。电视端的边界（O39）：KV 解码出来就是 String，要编码成屏幕上的
+         * 二维码，所以这里不用 char[]。
+         */
         public final String qr;
         public final long ttlMs;
 
@@ -127,19 +135,43 @@ public final class PairQr {
      * 手机发 op=show。ttlMs 先钳到 [MIN, MAX]。参数不合法（sid / id / qr 不符合 §7.3）抛 IllegalArgumentException：
      * 这是调用方的错，不该发出去。name 为 null 当空串。
      */
-    public static Message show(String sid, String id, String name, String qr, long ttlMs) {
+    public static Message show(String sid, String id, String name, char[] qr, long ttlMs) {
         requireSid(sid);
         requireId(id);
-        if (!isValidQr(qr)) throw new IllegalArgumentException("qr 格式不对（长度 " + (qr == null ? 0 : qr.length()) + "）");
-        KeyValues kv = new KeyValues()
+        if (!isValidQr(qr)) throw new IllegalArgumentException("qr 格式不对（长度 " + (qr == null ? 0 : qr.length) + "）");
+        // 负载和 KeyValues 拼出来的逐字节相同（键的顺序 v、op、sid、id、name、qr、ttlMs）；qr 那一行从 char[] 直接写字节
+        // （已校验只含可打印 ASCII：一个字符一个字节，不用转义换行）
+        byte[] head = new KeyValues()
                 .put(KEY_V, Protocol.PAIR_QR_VERSION)
                 .put(KEY_OP, Protocol.PAIR_QR_OP_SHOW)
                 .put(KEY_SID, sid)
                 .put(KEY_ID, id)
                 .put(KEY_NAME, name == null ? "" : name)
-                .put(KEY_QR, qr)
-                .put(KEY_TTL_MS, clampTtl(ttlMs));
-        return Message.kv(Protocol.PAIR_QR, kv);
+                .encode();
+        byte[] tail = new KeyValues().put(KEY_TTL_MS, clampTtl(ttlMs)).encode();
+        int qrStart = head.length + KEY_QR.length() + 1;
+        byte[] payload = new byte[qrStart + qr.length + 1 + tail.length];
+        System.arraycopy(head, 0, payload, 0, head.length);
+        int i = head.length;
+        for (int k = 0; k < KEY_QR.length(); k++) payload[i++] = (byte) KEY_QR.charAt(k);
+        payload[i++] = '=';
+        for (char c : qr) payload[i++] = (byte) c;
+        payload[i++] = '\n';
+        System.arraycopy(tail, 0, payload, i, tail.length);
+        return new Message(Protocol.PAIR_QR, 0, 0L, payload);
+    }
+
+    /**
+     * 同上，二维码内容是 String。只给命令行工具（testsender：内容来自命令行参数）和单测用，这里的 String 是那一侧的边界，
+     * 清不掉；手机 App 用 char[] 版（O39）。临时转出的数组用完清零。
+     */
+    public static Message show(String sid, String id, String name, String qr, long ttlMs) {
+        char[] c = qr == null ? null : qr.toCharArray();
+        try {
+            return show(sid, id, name, c, ttlMs);
+        } finally {
+            if (c != null) java.util.Arrays.fill(c, '\0');
+        }
     }
 
     /** 手机发 op=hide。why 必须是 §7.3 hide 的五个取值之一，否则抛 IllegalArgumentException。 */
@@ -254,16 +286,36 @@ public final class PairQr {
      * 以 {@code WIFI:T:ADB;S:} 开头、{@code ;;} 结尾，中间有 {@code ;P:}。
      */
     public static boolean isValidQr(String qr) {
-        if (qr == null) return false;
-        if (qr.length() > Protocol.PAIR_QR_MAX_BYTES) return false; // 全是 ASCII 时字符数 = 字节数
-        for (int i = 0; i < qr.length(); i++) {
+        return qr != null && validQr(qr);
+    }
+
+    /** 同上，内容在 char[] 里（CharBuffer.wrap 不复制、不转 String；O39）。 */
+    public static boolean isValidQr(char[] qr) {
+        return qr != null && validQr(java.nio.CharBuffer.wrap(qr));
+    }
+
+    private static boolean validQr(CharSequence qr) {
+        int len = qr.length();
+        if (len > Protocol.PAIR_QR_MAX_BYTES) return false; // 全是 ASCII 时字符数 = 字节数
+        for (int i = 0; i < len; i++) {
             char c = qr.charAt(i);
             if (c < 0x20 || c > 0x7E) return false;
         }
-        if (!qr.startsWith(QR_PREFIX) || !qr.endsWith(QR_SUFFIX)) return false;
-        if (qr.length() < QR_PREFIX.length() + QR_SUFFIX.length()) return false;
-        int p = qr.indexOf(QR_PASSWORD_MARK, QR_PREFIX.length());
-        return p > QR_PREFIX.length() && p + QR_PASSWORD_MARK.length() <= qr.length() - QR_SUFFIX.length();
+        if (len < QR_PREFIX.length() + QR_SUFFIX.length()) return false;
+        if (!regionIs(qr, 0, QR_PREFIX) || !regionIs(qr, len - QR_SUFFIX.length(), QR_SUFFIX)) return false;
+        // 同 String.indexOf：前缀之后第一个 ;P:，要在前缀之后至少隔一个字符（服务名非空），且不压到结尾的 ;;
+        int last = len - QR_SUFFIX.length() - QR_PASSWORD_MARK.length();
+        for (int p = QR_PREFIX.length(); p + QR_PASSWORD_MARK.length() <= len; p++) {
+            if (regionIs(qr, p, QR_PASSWORD_MARK)) return p > QR_PREFIX.length() && p <= last;
+        }
+        return false;
+    }
+
+    private static boolean regionIs(CharSequence s, int from, String what) {
+        for (int k = 0; k < what.length(); k++) {
+            if (s.charAt(from + k) != what.charAt(k)) return false;
+        }
+        return true;
     }
 
     /** 显示期钳到 [{@link Protocol#PAIR_QR_TTL_MIN_MS}, {@link Protocol#PAIR_QR_TTL_MAX_MS}]。 */

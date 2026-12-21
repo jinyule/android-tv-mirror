@@ -204,11 +204,14 @@ public final class AndroidAdb {
             AdbLog.w(TAG, "等握手锁被打断，照样清钥匙");
         }
         try {
-            identities(context).forget();
+            // O40：先清已配对标记、再清钥匙，两步在钥匙来源的同一把锁里（代次先加一，配对提交插不进来写回标记）。
+            // 两步之间别的线程（握手前复核、引擎读配对状态）看到的是「没配对」，不会是「已配对、钥匙没了」。
             // 同步写：之后马上会结束配对会话、收回授权，标记不能晚于钥匙落盘（检视 A6）
-            if (!prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PAIRED_SESSION).remove(KEY_PORT).commit()) {
-                AdbLog.w(TAG, "已配对标记没清掉");
-            }
+            identities(context).forget(() -> {
+                if (!prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PAIRED_SESSION).remove(KEY_PORT).commit()) {
+                    AdbLog.w(TAG, "已配对标记没清掉");
+                }
+            });
         } finally {
             if (locked) lock.unlock();
         }

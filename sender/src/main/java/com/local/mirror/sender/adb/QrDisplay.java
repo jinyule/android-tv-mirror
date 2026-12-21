@@ -42,10 +42,11 @@ public interface QrDisplay {
     }
 
     /**
-     * 连电视、发 {@code show}（后台线程，立即返回）。{@code qr} 含密码：实现不记日志、不保留超过这次连接。
-     * 参数不合法（{@code PairQr.show} 拒绝）抛 IllegalArgumentException，不连电视。
+     * 连电视、发 {@code show}（后台线程，立即返回）。{@code qr} 含密码（O39：{@code char[]}，不转 String）：
+     * 实现在返回前就把它拼进消息负载，不记日志、不留这个数组；数组归调用方，返回后由调用方清零。
+     * 负载由实现写完清零。参数不合法（{@code PairQr.show} 拒绝）抛 IllegalArgumentException，不连电视。
      */
-    void show(String sid, String phoneId, String phoneName, String qr, long ttlMs, Events events);
+    void show(String sid, String phoneId, String phoneName, char[] qr, long ttlMs, Events events);
 
     /** 发 {@code hide}（不等回包，立即返回）：收到 hidden 或 2 秒后关连接；之后不再回调。没连上时什么都不做。 */
     void hide(String why);

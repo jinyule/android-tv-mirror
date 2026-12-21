@@ -160,6 +160,8 @@ final class PairQrCommand {
             MessageReader r = new MessageReader(s.getInputStream());
             w.writePreamble();
             r.readPreamble();
+            // O39：命令行工具的 qr 来自命令行参数或随机生成的测试码，本来就是 String，这里是边界，用 String 版；
+            // 手机 App 走 char[] 版
             w.write(PairQr.show(sid, id, name, qr, ttlMs));
             out.println("已发 show sid=" + sid + " id=" + id + " name=" + name + " ttl=" + PairQr.clampTtl(ttlMs) / 1000
                     + " 秒（二维码内容不打印，长度 " + qr.length() + "）");

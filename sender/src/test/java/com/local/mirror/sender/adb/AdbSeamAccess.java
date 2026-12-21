@@ -138,7 +138,7 @@ public final class AdbSeamAccess {
             hides.add(h);
             return new QrDisplay() {
                 @Override
-                public void show(String sid, String phoneId, String phoneName, String qr, long ttlMs, Events ev) {
+                public void show(String sid, String phoneId, String phoneName, char[] qr, long ttlMs, Events ev) {
                     events.add(ev);
                 }
 

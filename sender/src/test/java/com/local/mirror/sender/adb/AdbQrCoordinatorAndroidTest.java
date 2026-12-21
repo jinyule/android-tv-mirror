@@ -11,6 +11,7 @@ import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.Context;
 
+import com.local.mirror.proto.PairQr;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.sender.CopyPairNotif;
 import com.local.mirror.sender.vd.builtin.VdBuiltin;
@@ -48,15 +49,19 @@ public class AdbQrCoordinatorAndroidTest {
         final List<String> hides = new CopyOnWriteArrayList<>();
         final List<String> titleAtHide = new CopyOnWriteArrayList<>();
         volatile Events events;
+        /** show 那一刻二维码内容的副本（只在单测里转成 String）。 */
         volatile String qr;
+        /** 协调者交过来的那个数组本身：show 返回后应已清零（O39）。 */
+        volatile char[] qrArg;
         volatile long ttlMs;
         volatile boolean closed;
         volatile String sid;
 
         @Override
-        public void show(String sid, String phoneId, String phoneName, String qr, long ttlMs, Events ev) {
+        public void show(String sid, String phoneId, String phoneName, char[] qr, long ttlMs, Events ev) {
             this.sid = sid;
-            this.qr = qr;
+            this.qr = new String(qr);
+            this.qrArg = qr;
             this.ttlMs = ttlMs;
             this.events = ev;
         }
@@ -873,6 +878,18 @@ public class AdbQrCoordinatorAndroidTest {
         idle();
         for (char ch : secret) assertEquals("撤掉配对时副本清零", 0, ch);
         release.countDown();
+    }
+
+    /**
+     * O39：交给电视连接的二维码内容（含密码）是 char[]，show 返回后协调者当场清零，不留一份 String 或数组活到会话结束；
+     * 密码本身（配对时要用）由协调者自己那份持有，会话结束时清零。
+     */
+    @Test public void qrContentHandedToTheTvIsWipedRightAfterShow() throws Exception {
+        FakeTv tv = showQr(300_000L);
+        assertTrue(tv.qr, PairQr.isValidQr(tv.qr));
+        assertNotNull(tv.qrArg);
+        for (char ch : tv.qrArg) assertEquals("show 返回后交出去的内容已清零", 0, ch);
+        assertTrue("配对要用的密码还在", c.qrPasswordHeld());
     }
 
     /** m5：旧 N11 的三个动作带着旧会话号，落到新开的二维码会话上时不动它。 */

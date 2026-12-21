@@ -26,8 +26,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>判断电视没了（复检 m4）：从最后一次收到电视的消息（PONG、状态）起 {@code MAX_MISSED × PING_MS}（10 秒）还没
  * 收到任何东西就算没了，到点当场判，不再等下一轮 PING。
  *
- * <p>密码（复检 m6）：show 消息的负载和写出缓冲区写完就清零，不跟着读线程活到连接结束。传进来的 {@code qr} 是
- * {@code String}（common 的 {@link PairQr#show} 要求），清不掉，只是不再持有。
+ * <p>密码（复检 m6、O39）：传进来的 {@code qr} 是 {@code char[]}，{@link #show} 返回前就由 common 的
+ * {@link PairQr#show(String, String, String, char[], long)} 直接拼进消息负载（中间不经过 String），这个数组不留、
+ * 归调用方清零；负载和写出缓冲区写完就清零，不跟着读线程活到连接结束。
  *
  * <p>冻结（§6 规则 4）：镜投被冻住时两个线程都不跑，TCP 连接由内核照常应答；解冻后 PING 线程发现自己睡过了头，
  * 这一轮不算「没回」，免得刚解冻就误判电视没了。
@@ -178,8 +179,8 @@ public final class AdbQrTvLink implements QrDisplay {
     }
 
     @Override
-    public void show(String sid, String phoneId, String phoneName, String qr, long ttlMs, Events ev) {
-        // 先拼好（参数不对当场抛，不连电视）；Message 里的 qr 只活到这次写完
+    public void show(String sid, String phoneId, String phoneName, char[] qr, long ttlMs, Events ev) {
+        // 先拼好（参数不对当场抛，不连电视）；Message 里的 qr 只活到这次写完，传进来的数组不留（调用方清零）
         Message msg = PairQr.show(sid, phoneId, phoneName, qr, ttlMs);
         synchronized (lock) {
             showPayload = msg.payload;

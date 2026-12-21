@@ -113,7 +113,7 @@ public class PairQrTest {
         assertTrue(PairQr.isValidQr("WIFI:T:ADB;S:a;P:b;;"));
         // 转义过的特殊字符（AOSP 的反斜杠转义）也是可打印 ASCII
         assertTrue(PairQr.isValidQr("WIFI:T:ADB;S:a\\;b;P:c\\:d;;"));
-        assertFalse(PairQr.isValidQr(null));
+        assertFalse(PairQr.isValidQr((String) null));
         assertFalse(PairQr.isValidQr(""));
         assertFalse(PairQr.isValidQr("WIFI:T:ADB;S:;;"));
         assertFalse(PairQr.isValidQr("WIFI:T:ADB;S:a;P:b;")); // 没有 ;; 结尾
@@ -224,6 +224,43 @@ public class PairQrTest {
         assertNull(PairQr.op(null));
         assertNull(PairQr.op(kv("op=blink\n")));
         assertSame(Protocol.PAIR_QR_OP_HIDE, PairQr.op(kv("op=hide\n")));
+    }
+
+    /** O39：char[] 版拼出的负载和 String 版逐字节相同；不改动调用方的数组（调用方自己清零）。 */
+    @Test
+    public void showFromCharsMatchesStringVersion() throws Exception {
+        char[] qr = QR.toCharArray();
+        Message m = PairQr.show(SID, ID, "我的 iQOO\n12", qr, 300_000);
+        assertArrayEquals(PairQr.show(SID, ID, "我的 iQOO\n12", QR, 300_000).payloadCopy(), m.payloadCopy());
+        assertArrayEquals("调用方的数组原样", QR.toCharArray(), qr);
+        PairQr.Show s = PairQr.parseShow(wire(m).kv());
+        assertNotNull(s);
+        assertEquals(QR, s.qr);
+        assertEquals("我的 iQOO 12", s.name);
+        assertEquals(300_000L, s.ttlMs);
+        // name 为 null、ttl 钳范围同 String 版
+        assertArrayEquals(PairQr.show(SID, ID, null, QR, 1).payloadCopy(), PairQr.show(SID, ID, null, qr, 1).payloadCopy());
+    }
+
+    /** O39：char[] 版同样校验；拒绝时不把内容写进异常信息。 */
+    @Test
+    public void showFromCharsValidates() {
+        assertThrows(IllegalArgumentException.class, () -> PairQr.show("bad", ID, "x", QR.toCharArray(), 1));
+        assertThrows(IllegalArgumentException.class, () -> PairQr.show(SID, "", "x", QR.toCharArray(), 1));
+        assertThrows(IllegalArgumentException.class, () -> PairQr.show(SID, ID, "x", (char[]) null, 1));
+        assertThrows(IllegalArgumentException.class, () -> PairQr.show(SID, ID, "x", "WIFI:T:ADB;S:x;;".toCharArray(), 1));
+        assertThrows(IllegalArgumentException.class, () -> PairQr.show(SID, ID, "x", (QR + "\u00e9").toCharArray(), 1));
+        assertThrows(IllegalArgumentException.class, () -> PairQr.show(SID, ID, "x", QR.replace("P:", "P:\n").toCharArray(), 1));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> PairQr.show(SID, ID, "x", (QR + "\u00e9").toCharArray(), 1));
+        assertFalse(String.valueOf(e.getMessage()).contains(PASSWORD));
+        assertTrue(PairQr.isValidQr(QR.toCharArray()));
+        assertFalse(PairQr.isValidQr((char[]) null));
+        assertFalse(PairQr.isValidQr("WIFI:T:ADB;S:;P:x;;".toCharArray()));
+        // 两个版本判定一致（包括「服务名为空、后面又有一个 ;P:」这类边角）
+        String[] samples = {QR, "WIFI:T:ADB;S:;P:x;P:y;;", "WIFI:T:ADB;S:a;P:;;", "WIFI:T:ADB;S:a;P;;", "WIFI:T:ADB;S:;;",
+                "WIFI:T:ADB;S:a;P:b;", "WIFI:T:ADB;S:a;P:b;;x", "wifi:T:ADB;S:a;P:b;;", "WIFI:T:ADB;S:a;P:b;P:c;;", ""};
+        for (String q : samples) assertEquals(q, PairQr.isValidQr(q), PairQr.isValidQr(q.toCharArray()));
     }
 
     @Test
