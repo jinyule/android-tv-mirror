@@ -1656,6 +1656,11 @@ public class MainActivity extends Activity {
             BreakScan.run(ui, intent.getFloatExtra("break_scale", 1f));
             return;
         }
+        if (intent.getBooleanExtra(TestExtras.EXTRA_REPAIR, false)) {
+            // 不让助手失败、不解除配对就进「重新配对」页（投屏中叠码、日夜截图等真机自测用，DAY2-selftest）
+            vdPages.openBuiltinSetup(true);
+            return;
+        }
         if (intent.hasExtra(TestExtras.EXTRA_VD_STATE)) {
             String key = intent.getStringExtra(TestExtras.EXTRA_VD_STATE);
             // WP-P1-UI-B：V54–V61 由镜投助手设置页的夹具处理，首页背景用它指定的现有状态

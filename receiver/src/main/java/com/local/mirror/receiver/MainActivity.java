@@ -32,6 +32,8 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     private int failuresAtRetry;
     /** 等待页常亮（系统屏保不出现）+ 闲置 10 分钟自己变暗（用户 12-19 拍板，见 {@link WaitingAwake}）。 */
     private final WaitingAwake awake = new WaitingAwake();
+    /** debug 构建的 {@link DebugExtras#EXTRA_FIRST_GUIDE}：强制显示首次引导版（release 恒为 false）。 */
+    private boolean forceFirstGuide;
     private boolean keepingOn;
     /** 上一次刷新时的地址列表，变了算网络事件（重新计时）。 */
     private String lastIps;
@@ -70,6 +72,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        forceFirstGuide = DebugExtras.forceFirstGuide(getApplicationInfo().flags, getIntent());
         MirrorService.start(this);
         view = new WaitingView(this);
         TvViews.Stage stage = new TvViews.Stage(this);
@@ -79,6 +82,13 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         setContentView(stage);
         QrPairHub.setPageWatcher(qrPage);
         if (QrPairHub.pageUp()) awake.onQrShown(SystemClock.elapsedRealtime());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        forceFirstGuide = DebugExtras.forceFirstGuide(getApplicationInfo().flags, intent);
     }
 
     @Override
@@ -313,7 +323,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
             if (st.qr != null) st.qrScannedBy = DiscoveryScans.get().notice(now);
         }
         // A18：第一次（还没出过首帧）显示三步引导；之后显示「上次」一行
-        st.firstTime = !CastHistory.everCast(this);
+        st.firstTime = forceFirstGuide || !CastHistory.everCast(this);
         if (!st.firstTime) {
             CastHistory.Last last = CastHistory.last(this);
             if (last.kind != null) {

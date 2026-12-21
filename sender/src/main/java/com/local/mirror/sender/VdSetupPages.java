@@ -264,6 +264,14 @@ final class VdSetupPages {
      * 先一句话说清只做什么，再一键直达镜投的无障碍详情页，打开后由服务自己接着点（{@link A11yAssist#armAfterEnable}）。
      * 不开无障碍时下面的步骤照旧。
      */
+    /**
+     * 卡片标题。卡底是 {@code surface1}，标题用正文色 {@code text1}：原来用的 {@code ink} 是琥珀底上的字色，
+     * 深色模式下和卡底几乎同色（约 1.0 : 1，DAY2-selftest O41）。
+     */
+    static TextView assistTitle(PhoneUi ui) {
+        return ui.text(CopyA11y.A11Y_TITLE, PhoneType.ROW_ADDR, ui.c.text1);
+    }
+
     private View assistCard(A11yAssist a, SettingsNav.Goal goal) {
         LinearLayout card = ui.hbox();
         card.setGravity(Gravity.TOP);
@@ -274,7 +282,7 @@ final class VdSetupPages {
         ic.addView(ui.icon("bolt", 16, ui.c.amberText), new FrameLayout.LayoutParams(ui.dp(16), ui.dp(16), Gravity.CENTER));
         card.addView(ic, PhoneUi.lp(ui.dp(28), ui.dp(28)));
         LinearLayout words = ui.vbox();
-        words.addView(ui.text(CopyA11y.A11Y_TITLE, PhoneType.ROW_ADDR, ui.c.ink), PhoneUi.fillW());
+        words.addView(assistTitle(ui), PhoneUi.fillW());
         A11yAssist.Phase p = a.phase();
         if (p.active()) {
             String body = p == A11yAssist.Phase.CONFIRM ? CopyA11y.A11Y_CONFIRM

@@ -80,6 +80,8 @@ final class TestExtras {
     }
 
     static final String EXTRA_VD_STATE = "vd_state";
+    /** {@code --ez debug_repair true}：直接打开「重新配对」页（同 V49 的「重新配对」，不改配对状态；仅 debug）。 */
+    static final String EXTRA_REPAIR = "debug_repair";
     /** 夹具变体：{@code --es vd_reason wifi} 等（IMPL-SPEC §12.10.11）。 */
     static final String EXTRA_VD_REASON = "vd_reason";
     static final Target TV = Target.of("示例电视", "192.0.2.40", 27183);

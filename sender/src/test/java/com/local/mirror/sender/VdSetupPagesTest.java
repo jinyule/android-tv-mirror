@@ -316,6 +316,21 @@ public class VdSetupPagesTest {
         assertTrue(texts(a).contains(CopyVdSetup.VD_HR_FAILED_TITLE));
     }
 
+    /** debug 的 {@code debug_repair}：已就绪也能直接进「重新配对」页；release 构建不处理。 */
+    @Test public void debugRepairExtraOpensRepairOnlyInDebug() {
+        MainActivity a = real(new VdBuiltinUi.Builder().paired(true).helper(Helper.READY).build(), GOOD, true);
+        a.getApplicationInfo().flags &= ~ApplicationInfo.FLAG_DEBUGGABLE;
+        a.onNewIntent(new Intent().putExtra(TestExtras.EXTRA_REPAIR, true));
+        ShadowLooper.idleMainLooper();
+        assertEquals("NONE", page(a));
+        a.getApplicationInfo().flags |= ApplicationInfo.FLAG_DEBUGGABLE;
+        a.onNewIntent(new Intent().putExtra(TestExtras.EXTRA_REPAIR, true));
+        ShadowLooper.idleMainLooper();
+        assertEquals("BUILTIN", page(a));
+        assertEquals(VdSetupFlow.Flow.REPAIR, pages(a).builtin.flow);
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HR_REPAIR_TITLE));
+    }
+
     @Test public void needWirelessPageClosesWhenReady() {
         VdBuiltinUi.Sys off = new VdBuiltinUi.Sys(true, true, Wd.OFF);
         MainActivity a = real(new VdBuiltinUi.Builder().paired(true).autoOn(false).build(), off, true);
