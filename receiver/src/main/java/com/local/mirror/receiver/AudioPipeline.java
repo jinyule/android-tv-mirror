@@ -23,6 +23,11 @@ import java.io.IOException;
  * 3. |e| > 60ms（起播时缓冲必须先填满、断流后等）：做一次 5ms 交叉淡化的跳变，切掉或补上多出来的部分；
  * 只有积压超过 L* + 500ms 才整段丢弃队列里的块。
  *
+ * 声音中断超过 {@link #RESYNC_GAP_US}（比如手机那边的采集重启）后来的第一块当新起点：重建输出，按这一块的采集时刻
+ * 直接对到 L*，不沿用旧 track（欠载很久的 track 时间戳会偏几百毫秒，按它纠偏会先插一大段静音、再整段丢，DAY2 问题 D）。
+ * 新 track 要等缓冲写满才开始放，所以先垫至少一整个缓冲的静音让它马上放；这样多出来的延迟从新来的声音开头整块跳过
+ * （还没出声，听不出来），而不是放起来以后再切。
+ *
  * L 用 AudioTimestamp 估计（拿不到时用播放头位置 + 输出延迟），本机 HAL 一次取 4096 帧（约 85ms），
  * 估计值有锯齿，所以用 0.5 秒左右的指数平滑后再控制。
  */
@@ -41,6 +46,12 @@ final class AudioPipeline {
     private static final long DEADBAND_US = 3000L;
     private static final long JUMP_THRESHOLD_US = 60000L;
     private static final long BACKLOG_DROP_US = 500000L;
+    /** 相邻两块到达间隔或采集时刻断开超过这么久，就当新起点重新对齐。 */
+    static final long RESYNC_GAP_US = 500000L;
+    /** 新起点一次最多垫多少静音。 */
+    private static final long MAX_PAD_US = 500000L;
+    /** 新起点之后这么久内不测误差（新 track 头几次时间戳不准，真机上见过刚开始放就报 -78ms 而补静音）。 */
+    private static final long RESYNC_SETTLE_US = 500000L;
     /** 每块最多增减的采样数（480 个里的 5 个 ≈ 1% 变速）。 */
     private static final int MAX_STRETCH_FRAMES = 5;
     /** 每增减 1 个采样对应的误差。 */
@@ -106,6 +117,15 @@ final class AudioPipeline {
     /** 跳变后这段时间内不再判断（等测量跟上）。 */
     private long holdUntilUs;
     private boolean fadeIn;
+    /** 上一块交给 play 的本机时刻和它的采集结束时刻（新起点判断用；0 = 还没有）。 */
+    private long lastChunkAtUs;
+    private long lastPtsEndUs;
+    /** 新起点：下一块先垫静音到目标延迟。 */
+    private boolean resyncPad;
+    /** 新起点垫了一整个缓冲后，新来的声音开头还要整块跳过多少帧（还没出声）。 */
+    private long startSkipFrames;
+    /** 新起点之后到这个时刻之前不测误差（见 {@link #RESYNC_SETTLE_US}）。 */
+    private long settleUntilUs;
     /** 连续写入出错的块数，达到 {@link #MAX_WRITE_ERRORS} 就重建 track。 */
     private int writeErrors;
     private static final int MAX_WRITE_ERRORS = 3;
@@ -265,6 +285,7 @@ final class AudioPipeline {
             stats.audioDropped.incrementAndGet();
             return;
         }
+        resyncIfGap(m);
         if (track == null && !createTrack()) {
             stats.audioDropped.incrementAndGet();
             sleepQuietly(200);
@@ -274,6 +295,29 @@ final class AudioPipeline {
         // play() 里遇到格式变化或写错误时会释放 track
         AudioSink t = track;
         if (t != null) stats.audioHeadFrames = t.headFrames();
+    }
+
+    /** 声音断开太久：丢掉旧 track 和纠偏状态，这一块按新起点处理（见类说明）。 */
+    private void resyncIfGap(Message m) {
+        long now = Protocol.nowUs();
+        int bpf = 2 * format.channels;
+        long durUs = (long) (m.length / bpf) * 1000000L / format.rate;
+        long arrivalGap = now - lastChunkAtUs;
+        long ptsGap = m.ptsUs - lastPtsEndUs;
+        boolean gap = lastChunkAtUs != 0 && (arrivalGap > RESYNC_GAP_US || Math.abs(ptsGap) > RESYNC_GAP_US);
+        lastChunkAtUs = now;
+        lastPtsEndUs = m.ptsUs + durUs;
+        if (!gap || legacy || track == null || !started) return;
+        Log.i(TAG, "声音中断 " + arrivalGap / 1000 + "ms（采集时刻差 " + ptsGap / 1000
+                + "ms），这一块当新起点：重建输出，直接垫到目标延迟");
+        releaseTrack();
+        pendingCutFrames = 0;
+        pendingInsertFrames = 0;
+        startSkipFrames = 0;
+        holdUntilUs = 0;
+        smoothErrUs = Double.NaN;
+        resyncPad = true;
+        stats.audioResyncs.incrementAndGet();
     }
 
     private void releaseTrackQuietly() {
@@ -331,6 +375,18 @@ final class AudioPipeline {
             started = true;
             startedAtUs = Protocol.nowUs();
         }
+        if (resyncPad) {
+            resyncPad = false;
+            padToTarget(m, ch);
+        }
+        if (startSkipFrames > 0) {
+            if (startSkipFrames >= frames) {
+                startSkipFrames -= frames;
+                stats.audioFramesDropped.addAndGet(frames);
+                return;
+            }
+            startSkipFrames = 0; // 不足一块的余数交给微调
+        }
         if (legacy) {
             long head = track.headFrames();
             long pendingUs = (written - head) * 1000000L / format.rate;
@@ -379,7 +435,7 @@ final class AudioPipeline {
 
         // 平滑误差。播放头动起来之前（缓冲首次填满前）估计值不可靠，不参与控制
         boolean playing = track.headFrames() > 0;
-        if (haveClock && playing) {
+        if (haveClock && playing && now >= settleUntilUs) {
             double err = rawL - target;
             smoothErrUs = Double.isNaN(smoothErrUs) ? err : smoothErrUs + (err - smoothErrUs) * SMOOTH_ALPHA;
         }
@@ -436,6 +492,35 @@ final class AudioPipeline {
         }
         stats.audioTargetMs = (int) (target / 1000);
         stats.audioErrMs = Double.isNaN(smoothErrUs) ? 0 : (int) Math.round(smoothErrUs / 1000);
+    }
+
+    /**
+     * 新起点（刚重建的 track、什么都还没写）：按这一块的采集时刻算出它现在写进去会在多久后被听到。新 track 要等缓冲写满
+     * 才开始放（AudioFlinger 的 FS_FILLING），垫得比一个缓冲少的话真正开始放的时刻会被后来的声音拖后、延迟超过目标，
+     * 放起来以后还得切。所以垫 max（到目标差的那段，一整个缓冲）的静音，让它马上开始放；垫多了的部分从接下来的声音开头
+     * 整块跳过（{@link #startSkipFrames}）。拿不到时钟就不垫，交给平常的纠偏。这一块之后淡入。
+     */
+    private void padToTarget(Message m, int ch) {
+        if (!clock.hasOffset()) return;
+        long now = Protocol.nowUs();
+        settleUntilUs = now + RESYNC_SETTLE_US;
+        long target = targetUs();
+        long rawL = estimateHearLocal(written, now) - clock.senderToLocal(m.ptsUs);
+        long bufUs = (long) bufferFrames * 1000000L / format.rate;
+        long padUs = Math.min(MAX_PAD_US, Math.max(bufUs, target - rawL));
+        fadeIn = true;
+        if (padUs < DEADBAND_US) return;
+        int frames = (int) (padUs * format.rate / 1000000L);
+        int n = frames * ch;
+        if (work.length < n) work = new short[n];
+        java.util.Arrays.fill(work, 0, n, (short) 0);
+        java.util.Arrays.fill(lastFrame, (short) 0);
+        writeWork(frames, ch);
+        stats.audioFramesInserted.addAndGet(frames);
+        long skipUs = Math.max(0, rawL + padUs - target);
+        startSkipFrames = skipUs * format.rate / 1000000L;
+        Log.i(TAG, "新起点垫静音 " + padUs / 1000 + "ms（缓冲 " + bufUs / 1000 + "ms），开头跳过 " + skipUs / 1000
+                + "ms，到目标音频延迟 " + target / 1000 + "ms");
     }
 
     /** 把消息里的 PCM 解成 work[]（交错 short）。 */

@@ -235,6 +235,7 @@ final class VdCaptureSources implements CaptureSources, MirrorSession.VdSource, 
         static final int MAX_PER_SESSION = 3;
         private long lastMs = -1;
         private int used;
+        private int rolledBack;
 
         boolean tryUse(long nowMs) {
             if (used >= MAX_PER_SESSION || lastMs >= 0 && nowMs - lastMs < WINDOW_MS) return false;
@@ -242,11 +243,30 @@ final class VdCaptureSources implements CaptureSources, MirrorSession.VdSource, 
             lastMs = nowMs;
             return true;
         }
+
+        /**
+         * 乐观恢复回滚（DAY2 问题 D）：重绑后先暂用、还没确认的助手又死了，算同一次重绑的继续，不另扣额度；
+         * 每次重绑最多回滚一次（连接器那边这一轮之后的尝试已不再乐观，这里再兜一层，不会无限循环）。
+         */
+        boolean tryRollback() {
+            if (rolledBack >= used) return false;
+            rolledBack++;
+            return true;
+        }
     }
 
     private void handleFailure(VdError error) {
         synchronized (operations) {
             if (closed) return;
+            if (error == VdError.SERVICE_DIED && source.unconfirmedLoss() && rebinds.tryRollback()) {
+                // 乐观恢复：交接后先接上的助手在确认窗口里又死了，撤掉这次接上，回到等确认好的助手（同一次重绑）
+                Log.i(TAG, "重绑后先接上的镜投助手确认前又停了，撤回去等确认好的助手（不另算重绑）");
+                recovering = true;
+                resetAppState();
+                source.resetService();
+                source.start(this);
+                return;
+            }
             if (error.retryable && rebinds.tryUse(android.os.SystemClock.elapsedRealtime())) {
                 Log.i(TAG, "后台服务断开（" + error + "），自动重绑");
                 recovering = true;

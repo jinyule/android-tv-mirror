@@ -62,6 +62,14 @@ public interface VirtualDisplaySource {
     /** 解绑失败的 UserService，允许下一次 start()。 */
     void resetService();
 
+    /**
+     * 刚断开的服务是乐观恢复中暂用、还没确认过的镜投助手（确认前又死了）：调用方把这次断开当成同一次重绑的回滚，
+     * 不另算一次重绑（见 {@link VdServiceBinding#unconfirmedLoss()}）。在 {@link #resetService()} 之前问。
+     */
+    default boolean unconfirmedLoss() {
+        return false;
+    }
+
     /** 只采集该应用的声音（手机不外放）。 */
     void startAudio(String packageName, PcmSink sink) throws VdError.VdException;
 

@@ -17,6 +17,10 @@ import com.local.mirror.sender.vd.builtin.VdBuiltinSnapshot.FailCause;
  * 「就绪后丢了」（{@link Lost}），由看门狗按 {@link #afterLost} 决定怎么办，不算这一轮的结论。
  *
  * <p>代次：每次开新一轮、主动交接、停止都换代；回调带上开始时拿到的代次，代次变了的结果一概不用。
+ *
+ * <p>乐观恢复（{@link #begin(boolean, long, boolean)} 的 optimistic）：投屏中助手就绪后丢了、立刻重启的那一轮，第一次尝试
+ * 收到交接后就算「暂用」（{@link #provisional}），投屏那边可以先接着用这个 Binder，确认窗口照常走；确认前断开照旧按
+ * 「起来又停了」失败，而且这一轮之后的尝试不再乐观（回到原来的确认语义）。首次准备、刚配好、开机恢复都不乐观。
  */
 public final class HelperRound {
     public static final int MAX_ATTEMPTS = 5;
@@ -153,6 +157,10 @@ public final class HelperRound {
     private long readyAt = -1;
     /** 这一代是主动来交接的助手（没有 adb 流、不计尝试次数）。 */
     private boolean adopted;
+    /** 这一轮是投屏中就绪后丢了的乐观恢复，且还没失败过（见类说明）。 */
+    private boolean optimistic;
+    /** 最近一次走到 READY 的代次（-1 没有）。 */
+    private int readyGeneration = -1;
 
     /** 这一轮开始的时刻，见 {@link #startedAt()}。 */
     private long startedAt;
@@ -216,6 +224,14 @@ public final class HelperRound {
 
     /** 同 {@link #begin(boolean)}，并记下这一轮开始的 elapsedRealtime（{@link #startedAt()}，今晚复检 M7）。 */
     public synchronized int begin(boolean clearFailed, long now) {
+        return begin(clearFailed, now, false);
+    }
+
+    /**
+     * 同 {@link #begin(boolean, long)}；optimistic 为真表示这一轮是投屏中就绪后丢了的立刻重启（看门狗 RESTART_NOW），
+     * 第一次尝试交接后即可暂用（{@link #provisional}）。
+     */
+    public synchronized int begin(boolean clearFailed, long now, boolean optimistic) {
         if (isPreparing(phase) || phase == Phase.READY) return -1;
         if (phase == Phase.FAILED && !clearFailed) return -1;
         generation++;
@@ -227,6 +243,7 @@ public final class HelperRound {
         roundCause = FailCause.NONE;
         confirmAt = -1;
         adopted = false;
+        this.optimistic = optimistic;
         phase = Phase.CONNECTING;
         startedAt = now;
         return generation;
@@ -240,6 +257,7 @@ public final class HelperRound {
         generation++;
         attempt = 0;
         adopted = true;
+        optimistic = false;
         phase = Phase.CONFIRMING;
         confirmAt = now + confirmMs;
         startedAt = now;
@@ -256,6 +274,16 @@ public final class HelperRound {
 
     public synchronized boolean adoptedGeneration(int gen) {
         return gen == generation && adopted;
+    }
+
+    /** 这一代是乐观恢复、已收到交接还在确认（HOLDING / CONFIRMING）：投屏那边可以先暂用它的 Binder。 */
+    public synchronized boolean provisional(int gen) {
+        return gen == generation && optimistic && (phase == Phase.HOLDING || phase == Phase.CONFIRMING);
+    }
+
+    /** 这一代是否走到过 READY（之后又丢了也算）。暂用的 Binder 断开时据此区分「确认前又死了」和「就绪后丢了」。 */
+    public synchronized boolean reachedReady(int gen) {
+        return gen >= 0 && gen == readyGeneration;
     }
 
     /** CONNECTING → LAUNCHING → WAITING_HANDOFF 的推进。代次不对或不在准备中返回 false。 */
@@ -324,6 +352,8 @@ public final class HelperRound {
         if (pingOk) {
             phase = Phase.READY;
             readyAt = now;
+            readyGeneration = generation;
+            optimistic = false;
             failures = 0;
             return null;
         }
@@ -347,6 +377,8 @@ public final class HelperRound {
         confirmAt = -1;
         holdUntil = -1;
         held = false;
+        // 乐观恢复的这一次没站住：这一轮之后的尝试回到原来的确认语义（不再暂用）
+        optimistic = false;
         if (adopted) {
             // 主动交接的助手没站住：不算这一轮的尝试，交给调用方按看门狗规则决定要不要自己起一个
             adopted = false;
@@ -401,6 +433,7 @@ public final class HelperRound {
         confirmAt = -1;
         readyAt = -1;
         adopted = false;
+        optimistic = false;
     }
 
     /** 清掉「这一轮失败」（换网络、重新配对成功、解除配对）；不在 FAILED 时不动。 */
@@ -462,6 +495,7 @@ public final class HelperRound {
     @Override
     public synchronized String toString() {
         return "HelperRound{gen " + generation + ", " + phase + ", #" + attempt + ", failures " + failures
-                + ", last " + lastCause + ", round " + roundCause + (adopted ? ", adopted" : "") + "}";
+                + ", last " + lastCause + ", round " + roundCause + (adopted ? ", adopted" : "")
+                + (optimistic ? ", optimistic" : "") + "}";
     }
 }

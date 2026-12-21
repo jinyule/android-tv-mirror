@@ -346,6 +346,36 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         return round.phase() == HelperRound.Phase.READY && peer != null && peerGen == round.generation() ? peer.service() : null;
     }
 
+    /** 投屏用的助手：哪一代、是不是还在确认中的暂用（见 {@link #castHelper()}）。 */
+    public static final class CastHelper {
+        public final IVdService service;
+        public final int generation;
+        /** 乐观恢复中暂用（还没确认）。 */
+        public final boolean provisional;
+
+        CastHelper(IVdService service, int generation, boolean provisional) {
+            this.service = service;
+            this.generation = generation;
+            this.provisional = provisional;
+        }
+    }
+
+    /**
+     * 投屏拿助手用：READY 时同 {@link #service()}；投屏中就绪后丢了、立刻重启的那一轮（乐观恢复）在收到交接、还在确认时
+     * 也给出，标成暂用（{@link HelperRound#provisional}），投屏那边可以先接上画面和声音，确认窗口在后台照常走。没有时 null。
+     */
+    public synchronized CastHelper castHelper() {
+        if (peer == null || peerGen != round.generation()) return null;
+        if (round.phase() == HelperRound.Phase.READY) return new CastHelper(peer.service(), peerGen, false);
+        if (round.provisional(peerGen)) return new CastHelper(peer.service(), peerGen, true);
+        return null;
+    }
+
+    /** 这一代助手确认过（走到过 READY）。暂用的 Binder 断开时用来判断是不是「确认前又死了」。 */
+    public boolean confirmed(int generation) {
+        return round.reachedReady(generation);
+    }
+
     public synchronized int helperPid() {
         return round.phase() == HelperRound.Phase.READY ? helperPid : -1;
     }
@@ -1274,15 +1304,18 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                 : HelperRound.afterLost(inCast, env.foreground(), shortLives);
         synchronized (this) {
             // 复检 F7：按死亡时的代次结算；锁外算 onLost 期间已经开了新一轮就什么都不动（不取消新一轮的任务）
-            watchdogLocked(what, genAtLoss, shortLives, "助手死亡");
+            // 就绪后丢了：投屏中立刻重启的这一轮可以乐观恢复（交接后先给投屏暂用，确认照常）
+            watchdogLocked(what, genAtLoss, shortLives, "助手死亡", true);
         }
     }
 
     /**
      * 持锁调用：看门狗的三种决定（集成检视 a1）。延时重启到点时复核：代次没变（期间没人开过新一轮、没停）、没被用户停，
-     * 并按那一刻的前台 / 投屏状态重算一次（切到后台了就不起）。
+     * 并按那一刻的前台 / 投屏状态重算一次（切到后台了就不起）。afterReady：就绪后丢了（不是主动交接的助手没站住），
+     * 这时投屏中的立刻重启走乐观恢复。
      */
-    private void watchdogLocked(HelperRound.AfterLost what, int genAtLoss, int shortLives, String why) {
+    private void watchdogLocked(HelperRound.AfterLost what, int genAtLoss, int shortLives, String why,
+            boolean afterReady) {
         if (userStopped) return;
         if (round.generation() != genAtLoss || round.phase() != HelperRound.Phase.IDLE) {
             AdbLog.i(TAG, why + "：期间已经开了新一轮（" + round.phase() + "），旧事件不动它");
@@ -1290,8 +1323,8 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         }
         switch (what) {
             case RESTART_NOW:
-                changed(why + "，投屏中，立刻重启");
-                beginLocked(true);
+                changed(why + "，投屏中，立刻重启" + (afterReady ? "（交接后先接上投屏，确认照常）" : ""));
+                beginLocked(true, afterReady);
                 break;
             case RESTART_LATER:
                 changed(why + "，" + HelperRound.WATCHDOG_DELAY_MS / 1000 + " 秒后重启");
@@ -1307,7 +1340,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                             changed(why + "：到点时镜投已在后台，等下次要用时再起");
                             return;
                         }
-                        beginLocked(false);
+                        beginLocked(false, false);
                     }
                 }, HelperRound.WATCHDOG_DELAY_MS, TimeUnit.MILLISECONDS);
                 break;
@@ -1318,8 +1351,8 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     }
 
     /** 持锁调用。 */
-    private void beginLocked(boolean clearFailed) {
-        int g = round.begin(clearFailed, env.elapsed());
+    private void beginLocked(boolean clearFailed, boolean optimistic) {
+        int g = round.begin(clearFailed, env.elapsed(), optimistic);
         if (g < 0) return;
         cancelPending();
         changed("第 1 次：准备");
@@ -1368,7 +1401,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                 // 主动交接的助手没站住：按看门狗规则决定要不要自己起一个（a1：延时就是延时）
                 changed(why);
                 HelperRound.AfterLost what = HelperRound.afterLost(inCast, env.foreground(), 0);
-                watchdogLocked(what, round.generation(), 0, why);
+                watchdogLocked(what, round.generation(), 0, why, false);
                 break;
             }
             default:

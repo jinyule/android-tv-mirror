@@ -10,4 +10,9 @@ public interface VdServiceBinding {
 
     /** 解绑：Shizuku 路径让服务进程退出；镜投助手只收尾这次投屏，进程留着（常驻）。不再回调。 */
     void unbind();
+
+    /** 拿到的是乐观恢复中暂用的镜投助手，而它至今没确认过（Shizuku 路径恒为假）。 */
+    default boolean unconfirmedLoss() {
+        return false;
+    }
 }

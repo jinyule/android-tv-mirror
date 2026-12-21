@@ -156,6 +156,15 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
     }
 
     @Override
+    public boolean unconfirmedLoss() {
+        VdServiceBinding c;
+        synchronized (lock) {
+            c = connector;
+        }
+        return c != null && c.unconfirmedLoss();
+    }
+
+    @Override
     public void resetService() {
         VdServiceBinding previous;
         synchronized (lock) {

@@ -63,12 +63,79 @@ public class VdResumeTest {
         surface.release();
     }
 
+    /**
+     * DAY2 问题 D：重绑后先接上的（暂用、还没确认的）助手在确认窗口里又死了，按同一次重绑回滚：撤掉、再接，
+     * 不另扣 60 秒 1 次的重绑额度；同一次重绑只回滚一次，再断照旧结束投屏。
+     */
+    @Test
+    public void provisionalHelperDyingRollsBackWithoutUsingRebind() throws Exception {
+        FakeSource fake = new FakeSource();
+        VdCaptureSources vd = new VdCaptureSources(RuntimeEnvironment.getApplication(), YT, "YouTube", false,
+                h -> fake);
+        List<EndReason> ended = new CopyOnWriteArrayList<>();
+        MirrorSession session = new MirrorSession(stubEnv(), null, Protocol.MODE_QUALITY, Protocol.FIT_CONTAIN, 1080,
+                true, new MirrorSession.Callback() {
+                    @Override public void onStateChanged(MirrorSession s) {}
+                    @Override public void onSessionEnded(MirrorSession s, EndReason reason) { ended.add(reason); }
+                });
+        vd.start(session);
+        assertTrue(fake.started.await(3, TimeUnit.SECONDS));
+        vd.configure(1920, 1080);
+        Surface surface = new Surface(new SurfaceTexture(0));
+        vd.createFrameSource().bind(surface, 1920, 1080, 240);
+        assertEquals(1, fake.launches.size());
+
+        // 助手就绪后丢了：重绑（用掉这 60 秒里唯一的一次）
+        vd.onStateChanged(State.FAILED, VdError.SERVICE_DIED);
+        assertEquals(2, fake.launches.size());
+        assertEquals(1, fake.resets);
+
+        // 重绑后先接上的助手确认前又死了：回滚再接，不算第二次重绑
+        fake.unconfirmed = true;
+        vd.onStateChanged(State.FAILED, VdError.SERVICE_DIED);
+        assertEquals(2, fake.resets);
+        assertEquals(3, fake.launches.size());
+
+        // 同一次重绑里第二次回滚不行：60 秒内再断照旧结束投屏（不再重开 App）
+        vd.onStateChanged(State.FAILED, VdError.SERVICE_DIED);
+        assertEquals(2, fake.resets);
+        assertEquals(3, fake.launches.size());
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertTrue("投屏结束：" + ended, waitEnded(ended));
+        assertEquals(EndReason.Kind.VD_LOST, ended.get(0).kind);
+        vd.release(false);
+        surface.release();
+    }
+
+    private static boolean waitEnded(List<EndReason> ended) throws InterruptedException {
+        for (int i = 0; i < 200 && ended.isEmpty(); i++) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            Thread.sleep(10);
+        }
+        return !ended.isEmpty();
+    }
+
+    /** 只给 onVdLost 用的会话环境：时钟取 0，其余都是空实现。 */
+    private static MirrorSession.Env stubEnv() {
+        return (MirrorSession.Env) java.lang.reflect.Proxy.newProxyInstance(MirrorSession.Env.class.getClassLoader(),
+                new Class<?>[] {MirrorSession.Env.class}, (proxy, method, args) -> {
+                    Class<?> r = method.getReturnType();
+                    if (r == long.class) return 0L;
+                    if (r == int.class) return 0;
+                    if (r == boolean.class) return false;
+                    return null;
+                });
+    }
+
     private static final class FakeSource implements VirtualDisplaySource {
         final CountDownLatch started = new CountDownLatch(1);
         final List<String> launches = new CopyOnWriteArrayList<>();
         final List<String> ends = new CopyOnWriteArrayList<>();
         volatile int resets;
+        volatile boolean unconfirmed;
         private volatile State state = State.IDLE;
+
+        @Override public boolean unconfirmedLoss() { return unconfirmed; }
 
         @Override public void start(Listener listener) {
             state = State.READY;

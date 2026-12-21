@@ -1,0 +1,195 @@
+package com.local.mirror.receiver;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+import com.local.mirror.proto.Message;
+import com.local.mirror.proto.Protocol;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.After;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+
+/**
+ * DAY2 问题 D：手机那边的采集断了几秒又接上（镜投助手被杀后重启），电视不能先按欠载的旧 track 插一大段静音、
+ * 再整段丢：断开超过 {@link AudioPipeline#RESYNC_GAP_US} 后来的第一块当新起点，重建输出、一次垫到目标延迟。
+ * 4.4 和 5.0 两个 API 级别都跑。
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = {19, 21})
+public class AudioResyncTest {
+    private static final int RATE = 48000;
+    private static final long HAL_US = 50_000L;
+
+    /**
+     * 按实时播放的假输出：新建的 track 要等缓冲（8192 帧）写满才开始放（AudioFlinger 的 FS_FILLING），之后播放头只在
+     * 有数据时前进（欠载时停在已写的位置，再来数据接着放），没有 AudioTimestamp。
+     */
+    static final class RealtimeSink implements AudioSink {
+        private long written;
+        private double head;
+        private long lastNs = -1;
+        private boolean playing;
+        private boolean filled;
+        /** 第一次写进来的若干字节里有多少是全零（垫的静音）。 */
+        volatile long leadingZeroBytes;
+        private boolean seenSound;
+        /** 开始放以后这么久内报一个偏早 185ms 的 AudioTimestamp（模拟新 track 头几次时间戳不准）；0 = 从不报。 */
+        long bogusTsNs;
+        private long playStartNs = -1;
+
+        private synchronized void advance() {
+            long now = System.nanoTime();
+            if (!filled && written >= bufferFrames()) filled = true;
+            if (playing && filled && lastNs >= 0) head = Math.min(written, head + (now - lastNs) * (double) RATE / 1e9);
+            if (playing && filled && playStartNs < 0) playStartNs = now;
+            lastNs = now;
+        }
+
+        @Override public synchronized void play() {
+            advance();
+            playing = true;
+        }
+
+        @Override public synchronized void pause() {
+            advance();
+            playing = false;
+        }
+
+        @Override public void flush() {}
+
+        @Override public void release() {}
+
+        @Override
+        public synchronized int write(byte[] b, int off, int len) {
+            advance();
+            if (!seenSound) {
+                for (int i = off; i < off + len; i++) {
+                    if (b[i] != 0) {
+                        seenSound = true;
+                        break;
+                    }
+                    leadingZeroBytes++;
+                }
+            }
+            written += len / 4;
+            return len;
+        }
+
+        @Override public synchronized long headFrames() {
+            advance();
+            return (long) head;
+        }
+
+        @Override public synchronized boolean timestamp(long[] out) {
+            advance();
+            long now = System.nanoTime();
+            if (bogusTsNs <= 0 || playStartNs < 0 || now - playStartNs > bogusTsNs || head < 1) return false;
+            // 播放头 head 处的采样「在 100ms 前就放过了」，而实际还要等 HAL 的 50ms：偏早 150ms
+            out[0] = (long) head;
+            out[1] = now - 100_000_000L;
+            return true;
+        }
+
+        @Override public int bufferFrames() {
+            return 8192;
+        }
+
+        @Override public long halLatencyUs() {
+            return HAL_US;
+        }
+    }
+
+    private final List<RealtimeSink> sinks = new ArrayList<>();
+    private AudioPipeline pipeline;
+
+    @After
+    public void tearDown() {
+        if (pipeline != null) pipeline.stop();
+    }
+
+    private static final AudioPipeline.Host HOST = new AudioPipeline.Host() {
+        @Override public boolean isQualityMode() { return false; }
+        @Override public boolean audioIsMasterClock() { return false; }
+        @Override public void onAudioPlaying() {}
+    };
+
+    private static Message chunk(long ptsUs) {
+        byte[] pcm = new byte[480 * 4];
+        for (int i = 0; i < pcm.length; i += 2) pcm[i] = 40; // 有声音（不是全零）
+        return new Message(Protocol.AUDIO_DATA, 0, ptsUs, pcm);
+    }
+
+    /** 像手机那样按实时每 10ms 送一块，采集时刻就是送出的时刻。 */
+    private void feed(long durationMs) throws InterruptedException {
+        long start = Protocol.nowUs();
+        for (int i = 0; i * 10L < durationMs; i++) {
+            long at = start + i * 10_000L;
+            long wait = at - Protocol.nowUs();
+            if (wait > 0) Thread.sleep(wait / 1000, (int) (wait % 1000) * 1000);
+            pipeline.enqueue(chunk(at));
+        }
+    }
+
+    private Stats startPipeline(long bogusOnSecondNs) {
+        PlayoutClock clock = new PlayoutClock();
+        long now = Protocol.nowUs();
+        clock.addPong(now, now, now, now);
+        Stats stats = new Stats();
+        pipeline = new AudioPipeline(HOST, stats, clock, null, (rate, ch) -> {
+            RealtimeSink s = new RealtimeSink();
+            synchronized (sinks) {
+                if (!sinks.isEmpty()) s.bogusTsNs = bogusOnSecondNs;
+                sinks.add(s);
+            }
+            return s;
+        });
+        return stats;
+    }
+
+    /** 真机第 3 次杀助手时见过：新 track 刚开始放就报一个偏早的时间戳，按它马上补了 67ms 静音。新起点之后先别测。 */
+    @Test
+    public void earlyBogusTimestampsAfterRestartDoNotTriggerJumps() throws Exception {
+        Stats stats = startPipeline(300_000_000L);
+        pipeline.start();
+        feed(1_000);
+        Thread.sleep(50);
+        long jumpsBefore = stats.audioJumps.get();
+        Thread.sleep(800);
+        feed(1_500);
+        Thread.sleep(100);
+        assertEquals(1, stats.audioResyncs.get());
+        assertEquals("新起点头几次时间戳不准也不跳变", jumpsBefore, stats.audioJumps.get());
+        assertTrue("误差已收敛：" + stats.audioErrMs, Math.abs(stats.audioErrMs) < 30);
+    }
+
+    @Test
+    public void gapAfterCaptureRestartRealignsWithoutInsertThenDrop() throws Exception {
+        Stats stats = startPipeline(0);
+        pipeline.start();
+        feed(1_500);
+        Thread.sleep(50);
+        long jumpsBefore = stats.audioJumps.get();
+        long insertedBefore = stats.audioFramesInserted.get();
+        // 助手被杀：声音断 1.2 秒
+        Thread.sleep(1_200);
+        feed(1_500);
+        Thread.sleep(100);
+
+        assertEquals("新起点之后不再靠跳变插静音（修前这里会先补上一大段）", jumpsBefore, stats.audioJumps.get());
+        assertEquals("断开后按新起点重新对齐一次", 1, stats.audioResyncs.get());
+        assertEquals("重建了输出", 2, sinks.size());
+        assertEquals("也不会整段丢积压", 0, stats.audioBacklogDrops.get());
+        // 新 track 要写满缓冲才放：垫一整个缓冲（8192 帧 ≈ 170ms）让它马上放，比目标多出来的约 20ms 从新声音开头整块跳过
+        long padMs = sinks.get(1).leadingZeroBytes / 4 * 1000 / RATE;
+        assertTrue("垫了 " + padMs + "ms", padMs >= 165 && padMs <= 180);
+        long insertedMs = (stats.audioFramesInserted.get() - insertedBefore) * 1000 / RATE;
+        assertTrue("新起点之后净插 " + insertedMs + "ms，应该基本就是垫的那段", insertedMs <= padMs + 30);
+        assertTrue("误差已收敛：" + stats.audioErrMs, Math.abs(stats.audioErrMs) < 30);
+    }
+}

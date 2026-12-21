@@ -645,6 +645,60 @@ public class VdHelperConnectorTest {
         assertTrue(phaseIs(Phase.READY, 3_000));
     }
 
+    /** DAY2 问题 D：投屏中就绪后丢了，新助手一交接就先给投屏暂用，确认窗口照常走完才 READY。 */
+    @Test
+    public void lostDuringCastHandsOverProvisionallyBeforeConfirmation() throws Exception {
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertFalse(connector().castHelper().provisional);
+        connector().setInCast(true);
+        ((Peer) peerOf(connector())).kill();
+        assertTrue(waitFor(() -> connector().castHelper() != null && connector().castHelper().provisional, 1_000));
+        VdHelperConnector.CastHelper h = connector().castHelper();
+        assertTrue(round.confirming());
+        assertFalse(connector().confirmed(h.generation));
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertFalse(connector().castHelper().provisional);
+        assertEquals(h.generation, connector().castHelper().generation);
+        assertTrue(connector().confirmed(h.generation));
+        assertEquals(2, launches.get());
+    }
+
+    /** DAY2 问题 D：暂用的助手在确认窗口里又死了 → 撤掉暂用、照旧退避重试，重试的那次不再暂用，确认完才给。 */
+    @Test
+    public void provisionalHelperDyingInWindowRollsBackToConfirmedOnly() throws Exception {
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        connector().setInCast(true);
+        ((Peer) peerOf(connector())).kill();
+        assertTrue(waitFor(() -> connector().castHelper() != null && connector().castHelper().provisional, 1_000));
+        int g = connector().castHelper().generation;
+        ((Peer) peerOf(connector())).kill();
+        assertNull("死了就撤掉暂用", connector().castHelper());
+        assertFalse(connector().confirmed(g));
+        assertEquals(FailCause.STOPPED_AGAIN, round.cause());
+        // 重试的那次：交接后不暂用
+        assertTrue(waitFor(() -> launches.get() == 3, 1_000));
+        assertTrue(waitFor(round::confirming, 1_000));
+        assertNull("回滚后回到原来的确认语义", connector().castHelper());
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertFalse(connector().castHelper().provisional);
+        assertTrue(connector().confirmed(g));
+    }
+
+    @Test
+    public void firstPreparationIsNeverProvisional() throws Exception {
+        handoffOnLaunch();
+        connector().setInCast(true);
+        connector().request(false, true);
+        assertTrue(waitFor(round::confirming, 2_000));
+        assertNull("首次准备照旧确认完才给", connector().castHelper());
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertNotNull(connector().castHelper());
+    }
+
     @Test
     public void lostInBackgroundWaits() throws Exception {
         handoffOnLaunch();

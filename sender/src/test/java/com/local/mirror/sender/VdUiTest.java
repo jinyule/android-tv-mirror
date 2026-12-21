@@ -217,6 +217,18 @@ public class VdUiTest {
         assertFalse("整个会话最多 3 次", b.tryUse(500_000));
     }
 
+    /** DAY2 问题 D：乐观恢复回滚不另扣重绑额度，但每次重绑最多回滚一次；没重绑过不能回滚。 */
+    @Test public void rollbackOfOptimisticRebindIsFreeButOncePerRebind() {
+        VdCaptureSources.RebindBudget b = new VdCaptureSources.RebindBudget();
+        assertFalse("还没重绑过", b.tryRollback());
+        assertTrue(b.tryUse(0));
+        assertTrue("重绑后先接上的助手确认前又死了：撤回，不扣额度", b.tryRollback());
+        assertFalse("同一次重绑只回滚一次", b.tryRollback());
+        assertFalse("60 秒内的真断开照旧结束", b.tryUse(5_000));
+        assertTrue(b.tryUse(60_000));
+        assertTrue(b.tryRollback());
+    }
+
     @Test public void serviceLossAndScreenLockHaveExplicitActions() {
         EndReason lost = EndReason.of(EndReason.Kind.VD_LOST, TestExtras.TV, 4);
         assertEquals(Protocol.BYE_VD_LOST, lost.byeCodeForVd());

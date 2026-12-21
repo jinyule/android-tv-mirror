@@ -28,6 +28,8 @@ final class Stats {
     final AtomicLong audioFramesDropped = new AtomicLong();
     final AtomicLong audioFramesInserted = new AtomicLong();
     final AtomicLong audioJumps = new AtomicLong();
+    /** 声音中断后按新起点重新对齐的次数。 */
+    final AtomicLong audioResyncs = new AtomicLong();
     final AtomicLong audioBacklogDrops = new AtomicLong();
     /** 尚未计算目标时为 -1，0 是有效目标。 */
     volatile int audioTargetMs = -1;

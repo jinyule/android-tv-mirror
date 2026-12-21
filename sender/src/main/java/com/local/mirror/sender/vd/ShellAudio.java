@@ -43,6 +43,8 @@ final class ShellAudio implements Runnable {
     private volatile boolean stopped;
     /** 客户端已经不读了（{@link #detach()}）：接着读回环、丢掉，不写管道。 */
     private volatile boolean discard;
+    /** startRecording 返回的时刻（System.nanoTime），开头积压按它核对。 */
+    private long recordStartNs;
 
     ShellAudio(Context shellContext, int uid, ParcelFileDescriptor sink, StopListener stopListener) {
         this.ctx = shellContext;
@@ -103,6 +105,7 @@ final class ShellAudio implements Runnable {
                 throw new IllegalStateException("AudioRecord 未初始化");
             }
             record.startRecording();
+            recordStartNs = System.nanoTime();
         } catch (ReflectiveOperationException | RuntimeException e) {
             stop();
             throw new VdError.VdException(VdError.AUDIO_RECORD_FAILED, e.toString(), e);
@@ -141,6 +144,8 @@ final class ShellAudio implements Runnable {
         long framesRead = 0;
         long lastTsQueryNs = 0;
         boolean haveTs = false;
+        StartBacklog backlog = new StartBacklog(recordStartNs, PcmFraming.RATE);
+        boolean backlogLogged = false;
         VdError err = null;
         String detail = null;
         try {
@@ -153,7 +158,8 @@ final class ShellAudio implements Runnable {
                 }
                 if (stopped) break;
                 long nowNs = System.nanoTime();
-                if (nowNs - lastTsQueryNs > 200_000_000L) {
+                // 刚开始录时时间戳常常还拿不到：拿到之前每块都再问一次（否则头 200ms 都按「刚读到」打时间）
+                if (!haveTs || nowNs - lastTsQueryNs > 200_000_000L) {
                     haveTs = record.getTimestamp(ts, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS;
                     lastTsQueryNs = nowNs;
                 }
@@ -162,6 +168,14 @@ final class ShellAudio implements Runnable {
                         : nowNs / 1000 - 10_000;
                 framesRead += PcmFraming.BLOCK_FRAMES;
                 if (discard) continue;
+                // DAY2 问题 D：开头一口气交出的积压是过去的声音，丢掉（帧位置照常累计，时间戳不受影响）
+                boolean stale = backlog.drop(nowNs, PcmFraming.BLOCK_FRAMES);
+                if (!backlogLogged && backlog.done()) {
+                    backlogLogged = true;
+                    Log.i(TAG, "采音开头 1 秒：读到 " + backlog.readMs() + "ms 声音，最多领先墙钟 " + backlog.maxAheadMs()
+                            + "ms，丢掉开头积压 " + backlog.dropped() + " 块");
+                }
+                if (stale) continue;
                 try {
                     PcmFraming.write(out, block, block.length, ptsUs);
                     out.flush();

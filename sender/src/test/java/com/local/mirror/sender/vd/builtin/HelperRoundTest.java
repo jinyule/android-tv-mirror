@@ -330,4 +330,74 @@ public class HelperRoundTest {
         int g = r.begin(false);
         r.to(g, Phase.READY);
     }
+    /** DAY2 问题 D：投屏中就绪后丢了的乐观恢复，交接后即可暂用；确认前死了照旧「起来又停了」，之后的尝试不再乐观。 */
+    @Test
+    public void optimisticRoundIsProvisionalAfterHandoffAndFallsBackAfterFailure() {
+        int g = r.begin(true, 0, true);
+        assertTrue(r.to(g, Phase.LAUNCHING));
+        assertFalse("交接之前不能暂用", r.provisional(g));
+        assertTrue(r.to(g, Phase.WAITING_HANDOFF));
+        assertTrue(r.handoff(g, 1_000));
+        assertTrue("交接后就能先接上投屏", r.provisional(g));
+        assertFalse(r.reachedReady(g));
+        // 确认窗口里死了：照旧按「起来又停了」退避重试（确认语义不变），并撤掉暂用
+        Object d = r.died(g, 1_500);
+        assertTrue(d instanceof Decision);
+        assertEquals(Phase.RETRY_WAIT, ((Decision) d).phase);
+        assertEquals(FailCause.STOPPED_AGAIN, ((Decision) d).cause);
+        assertFalse(r.provisional(g));
+        assertFalse(r.reachedReady(g));
+        // 这一轮之后的尝试回到原来的语义：交接后不暂用，确认完才给
+        assertTrue(r.retryNow(g));
+        assertEquals(2, r.attempt());
+        assertTrue(r.to(g, Phase.LAUNCHING));
+        assertTrue(r.to(g, Phase.WAITING_HANDOFF));
+        assertTrue(r.handoff(g, 5_000));
+        assertFalse("回滚过一次后不再乐观", r.provisional(g));
+        assertNull(r.hold(g, 5_000 + HelperRound.CONFIRM_MS, true));
+        assertTrue(r.streamClosed(g, 5_000 + HelperRound.CONFIRM_MS));
+        assertNull(r.confirm(g, 5_000 + HelperRound.CONFIRM_MS + HelperRound.POST_CLOSE_MS, true));
+        assertEquals(Phase.READY, r.phase());
+        assertTrue(r.reachedReady(g));
+    }
+
+    @Test
+    public void optimisticRoundConfirmsNormally() {
+        int g = r.begin(true, 0, true);
+        assertTrue(r.to(g, Phase.LAUNCHING));
+        assertTrue(r.to(g, Phase.WAITING_HANDOFF));
+        assertTrue(r.handoff(g, 0));
+        assertTrue(r.provisional(g));
+        assertNull(r.hold(g, HelperRound.CONFIRM_MS, true));
+        assertTrue(r.streamClosed(g, HelperRound.CONFIRM_MS));
+        assertTrue("关流后的确认段也还是暂用", r.provisional(g));
+        assertNull(r.confirm(g, HelperRound.CONFIRM_MS + HelperRound.POST_CLOSE_MS, true));
+        assertEquals(Phase.READY, r.phase());
+        assertFalse(r.provisional(g));
+        assertTrue(r.reachedReady(g));
+        // 确认过以后再死是「就绪后丢了」，reachedReady 仍为真（暂用方据此不当成回滚）
+        assertTrue(r.died(g, 99_000) instanceof HelperRound.Lost);
+        assertTrue(r.reachedReady(g));
+    }
+
+    @Test
+    public void nonOptimisticRoundsNeverProvisional() {
+        // 首次准备 / 刚配好 / 开机恢复：交接后照旧要确认完才给
+        int g = r.begin(true, 0);
+        assertTrue(r.to(g, Phase.LAUNCHING));
+        assertTrue(r.to(g, Phase.WAITING_HANDOFF));
+        assertTrue(r.handoff(g, 0));
+        assertFalse(r.provisional(g));
+        // 主动交接的助手也不乐观
+        int a = r.adopt(10);
+        assertFalse(r.provisional(a));
+        // 停止后旧代次作废
+        r.stop();
+        int o = r.begin(true, 20, true);
+        assertTrue(r.to(o, Phase.LAUNCHING));
+        assertTrue(r.to(o, Phase.WAITING_HANDOFF));
+        assertTrue(r.handoff(o, 20));
+        r.stop();
+        assertFalse(r.provisional(o));
+    }
 }
