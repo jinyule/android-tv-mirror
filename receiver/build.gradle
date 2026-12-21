@@ -2,6 +2,26 @@ plugins {
     id 'com.android.application'
 }
 
+def signingPropertiesPath = providers.gradleProperty('releaseSigningProperties').orNull
+if (signingPropertiesPath == null || signingPropertiesPath.trim().isEmpty()) {
+    signingPropertiesPath = System.getenv('JINGTOU_SIGNING_PROPERTIES')
+        ?: "${System.getProperty('user.home')}/.jingtou-release/signing.properties"
+}
+def signingProperties = new Properties()
+def signingPropertiesFile = project.file(signingPropertiesPath)
+if (signingPropertiesFile.isFile()) {
+    signingPropertiesFile.withInputStream { signingProperties.load(it) }
+}
+def signingValue = { String propertyName, String environmentName ->
+    signingProperties.getProperty(propertyName) ?: System.getenv(environmentName)
+}
+def releaseStoreFile = signingValue('storeFile', 'JINGTOU_STORE_FILE')
+def releaseStorePassword = signingValue('storePassword', 'JINGTOU_STORE_PASSWORD')
+def releaseKeyAlias = signingValue('keyAlias', 'JINGTOU_KEY_ALIAS')
+def releaseKeyPassword = signingValue('keyPassword', 'JINGTOU_KEY_PASSWORD')
+def releaseSigningReady = [releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword]
+    .every { it != null && !it.trim().isEmpty() }
+
 android {
     // 纯 Java 模块：关掉 AGP 9 内置 Kotlin，否则会自动把 kotlin-stdlib 和 org.jetbrains:annotations 打进 APK
     enableKotlin = false
@@ -15,6 +35,27 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = '0.1'
+    }
+
+    signingConfigs {
+        if (releaseSigningReady) {
+            release {
+                storeFile project.file(releaseStoreFile)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            if (releaseSigningReady) {
+                signingConfig signingConfigs.getByName('release')
+            }
+        }
     }
 
     compileOptions {
