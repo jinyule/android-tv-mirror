@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Notification;
@@ -56,6 +57,14 @@ public class AdbQrCoordinatorAndroidTest {
         volatile long ttlMs;
         volatile boolean closed;
         volatile String sid;
+        /** 是用 reattach 发的（断线后同 sid 重连，第 29 轮）。 */
+        volatile boolean reattach;
+
+        @Override
+        public void reattach(String sid, String phoneId, String phoneName, char[] qr, long ttlMs, Events ev) {
+            reattach = true;
+            show(sid, phoneId, phoneName, qr, ttlMs, ev);
+        }
 
         @Override
         public void show(String sid, String phoneId, String phoneName, char[] qr, long ttlMs, Events ev) {
@@ -400,13 +409,137 @@ public class AdbQrCoordinatorAndroidTest {
         assertEquals(VdBuiltinSnapshot.PairError.QR_TV_CLOSED, VdBuiltin.get(ctx).snapshot().pairError);
     }
 
-    @Test public void phoneDisconnectLinkLostEndsSession() {
+    /** 第 29 轮 N1：连接断了（OriginOS 冻结时被重置）先用同一个 sid 重连电视接着管，不结束会话。 */
+    @Test public void linkLostReattachesWithSameSidAndKeepsSession() {
+        FakeTv tv = showQr(300_000L);
+        String sid = tv.sid;
+        String qr = tv.qr;
+        ShadowLooper.idleMainLooper(40, TimeUnit.SECONDS);
+        runOffMain(() -> tv.events.onFailed(QrDisplay.Failure.LOST));
+        idle();
+        assertEquals("会话照旧在等扫码", AdbPairingSession.Phase.WAITING, c.session().phase);
+        assertEquals(2, tvs.opened.size());
+        FakeTv again = tvs.last();
+        assertTrue(again.reattach);
+        assertEquals("同一个 sid", sid, again.sid);
+        assertEquals("同一个码", qr, again.qr);
+        assertTrue("显示期给剩下的那段", again.ttlMs <= 260_000L && again.ttlMs > 250_000L);
+        assertTrue(tv.closed);
+        assertTrue(c.qrPasswordHeld());
+        assertEquals("N11 还在", CopyPairNotif.N_PAIR_QR_TITLE, String.valueOf(currentTitle()));
+        runOffMain(() -> again.events.onShown(260_000L));
+        idle();
+        assertEquals(AdbPairingSession.Phase.WAITING, c.session().phase);
+        assertSame(again, c.qrLink());
+        // 接着管：用户取消 → hide 走新连接
+        runOffMain(() -> c.end());
+        idle();
+        assertEquals(Collections.singletonList(Protocol.PAIR_QR_WHY_CANCEL), again.hides);
+        assertTrue(tv.hides.isEmpty());
+    }
+
+    @Test public void reattachedLinkCarriesPairedHide() throws Exception {
         FakeTv tv = showQr(300_000L);
         runOffMain(() -> tv.events.onFailed(QrDisplay.Failure.LOST));
         idle();
+        FakeTv again = tvs.last();
+        runOffMain(() -> again.events.onShown(250_000L));
+        finder.scanned = 40001;
+        for (int i = 0; i < 100 && c.session().phase != AdbPairingSession.Phase.PAIRING; i++) Thread.sleep(20);
+        idle();
+        assertEquals(AdbPairingSession.Phase.PAIRING, c.session().phase);
+        AdbIdentitySource.PairingKey key = AndroidAdb.pairingKey(AdbSeamAccess.appOf(c));
+        assertTrue(AdbSeamAccess.deliverSuccess(c, c.session().id, AdbSeamAccess.pairGen(c), key));
+        idle();
+        assertEquals(AdbPairingSession.Phase.PREPARING, c.session().phase);
+        assertEquals("电视出 T54 靠这条", Collections.singletonList(Protocol.PAIR_QR_WHY_PAIRED), again.hides);
+        assertTrue(tvs.hideOnce.isEmpty());
+    }
+
+    @Test public void reattachFailsEndsAsLinkLostNotTvClosed() {
+        FakeTv tv = showQr(300_000L);
+        runOffMain(() -> tv.events.onFailed(QrDisplay.Failure.LOST));
+        idle();
+        FakeTv again = tvs.last();
+        runOffMain(() -> again.events.onFailed(QrDisplay.Failure.UNREACHABLE));
+        idle();
+        assertEquals("只重连一次", 2, tvs.opened.size());
+        assertEquals(AdbPairingSession.Phase.FAILED, c.session().phase);
+        assertEquals("不冤枉用户按了返回", AdbPairingFailure.QR_TV_LOST, c.session().failure);
+        assertEquals(VdBuiltinSnapshot.PairError.QR_TV_LOST, VdBuiltin.get(ctx).snapshot().pairError);
+        assertNull("撤 N11", notification());
+        assertFalse(c.qrPasswordHeld());
+    }
+
+    @Test public void reattachRefusedEndsAsLinkLost() {
+        FakeTv tv = showQr(300_000L);
+        runOffMain(() -> tv.events.onFailed(QrDisplay.Failure.LOST));
+        idle();
+        runOffMain(() -> tvs.last().events.onRefused(Protocol.PAIR_QR_WHY_BUSY));
+        idle();
+        assertEquals(AdbPairingFailure.QR_TV_LOST, c.session().failure);
+        assertNull(notification());
+    }
+
+    @Test public void reattachToldTvBackWasPressedEndsTvClosed() {
+        FakeTv tv = showQr(300_000L);
+        runOffMain(() -> tv.events.onFailed(QrDisplay.Failure.LOST));
+        idle();
+        // 断着的时候电视上按了返回：电视记着，重连时照实回 hidden user
+        runOffMain(() -> tvs.last().events.onHidden(Protocol.PAIR_QR_WHY_USER));
+        idle();
         assertEquals(AdbPairingFailure.QR_TV_CLOSED, c.session().failure);
         assertNull(notification());
-        assertFalse(c.qrPasswordHeld());
+        // 断着的时候到点了：按超时
+        FakeTv tv2 = showQr(300_000L);
+        runOffMain(() -> tv2.events.onFailed(QrDisplay.Failure.LOST));
+        idle();
+        runOffMain(() -> tvs.last().events.onHidden(Protocol.PAIR_QR_WHY_TTL));
+        idle();
+        assertEquals(AdbPairingFailure.TIMEOUT, c.session().failure);
+    }
+
+    @Test public void lostAgainAfterReattachReattachesAgain() {
+        FakeTv tv = showQr(300_000L);
+        runOffMain(() -> tv.events.onFailed(QrDisplay.Failure.LOST));
+        idle();
+        FakeTv second = tvs.last();
+        runOffMain(() -> second.events.onShown(250_000L));
+        idle();
+        // 又被冻了一次
+        runOffMain(() -> second.events.onFailed(QrDisplay.Failure.LOST));
+        idle();
+        assertEquals(3, tvs.opened.size());
+        assertTrue(tvs.last().reattach);
+        assertEquals(AdbPairingSession.Phase.WAITING, c.session().phase);
+    }
+
+    @Test public void reattachFailedWhilePairingHidesOnNewConnectionAtEnd() throws Exception {
+        reachQrPairing();
+        FakeTv tv = tvs.last();
+        runOffMain(() -> tv.events.onFailed(QrDisplay.Failure.LOST));
+        idle();
+        FakeTv again = tvs.last();
+        assertTrue("配对中也重连（配完要发 hide paired）", again.reattach);
+        runOffMain(() -> again.events.onFailed(QrDisplay.Failure.UNREACHABLE));
+        idle();
+        assertEquals("正在配对不打断", AdbPairingSession.Phase.PAIRING, c.session().phase);
+        AdbIdentitySource.PairingKey key = AndroidAdb.pairingKey(AdbSeamAccess.appOf(c));
+        assertTrue(AdbSeamAccess.deliverSuccess(c, c.session().id, AdbSeamAccess.pairGen(c), key));
+        idle();
+        for (int i = 0; i < 100 && tvs.hideOnce.isEmpty(); i++) Thread.sleep(20);
+        assertEquals("电视也许还留着码：新开连接补发", Collections.singletonList(again.sid + "/" + Protocol.PAIR_QR_WHY_PAIRED),
+                tvs.hideOnce);
+    }
+
+    @Test public void linkLostAfterDeadlineDoesNotReattach() {
+        FakeTv tv = showQr(300_000L);
+        ShadowLooper.idleMainLooper(0, TimeUnit.SECONDS);
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(301));
+        runOffMain(() -> tv.events.onFailed(QrDisplay.Failure.LOST));
+        idle();
+        assertEquals(1, tvs.opened.size());
+        assertEquals(AdbPairingSession.Phase.FAILED, c.session().phase);
     }
 
     @Test public void phoneLeftWifiHidesCancelAndCancelsN11() {

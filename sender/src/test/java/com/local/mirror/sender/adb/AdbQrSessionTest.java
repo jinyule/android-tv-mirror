@@ -71,7 +71,11 @@ public class AdbQrSessionTest {
         assertEquals(AdbPairingFailure.QR_TV_CLOSED, w.qrHidden(at(5), Protocol.PAIR_QR_WHY_USER).failure);
         assertEquals(AdbPairingFailure.QR_TV_CLOSED, w.qrHidden(at(5), Protocol.PAIR_QR_WHY_LEFT).failure);
         assertEquals(AdbPairingFailure.TIMEOUT, w.qrHidden(at(5), Protocol.PAIR_QR_WHY_TTL).failure);
-        assertEquals(AdbPairingFailure.QR_TV_CLOSED, w.qrLinkFailed(at(5), QrDisplay.Failure.LOST).failure);
+        // 第 29 轮 N1：连接断了（重连也没接上）不再说成「按了返回」
+        assertEquals(AdbPairingFailure.QR_TV_LOST, w.qrLinkFailed(at(5), QrDisplay.Failure.LOST).failure);
+        assertEquals("tvlost", new AdbPairingSnapshot(w.qrLinkFailed(at(5), QrDisplay.Failure.LOST), T0, null, false).pageReason());
+        assertEquals(VdBuiltinSnapshot.PairError.QR_TV_LOST,
+                new AdbPairingSnapshot(w.qrLinkFailed(at(5), QrDisplay.Failure.LOST), T0, null, false).engineError());
         assertEquals(AdbPairingFailure.NO_WIFI, w.wifiLost(at(5)).failure);
         AdbPairingSession l = w.screenLocked(at(5));
         assertTrue(l.locked);

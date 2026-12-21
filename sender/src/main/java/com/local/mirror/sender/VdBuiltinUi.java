@@ -55,8 +55,10 @@ final class VdBuiltinUi {
         ERR_QR_FAILED,
         /** 疑似被别的设备抢先（V66 hijack，§8.2）。 */
         ERR_QR_HIJACK,
-        /** 电视上的二维码被关掉（遥控器返回、切走、断开；V66 tvclosed）。 */
+        /** 电视上的二维码被关掉（遥控器返回、切走；V66 tvclosed）。 */
         ERR_QR_TVCLOSED,
+        /** 到电视的连接断了、重连没接上（V66 tvlost，第 29 轮 N1）。 */
+        ERR_QR_TVLOST,
         /** 会话中断了 Wi‑Fi（V66 nowifi）。 */
         ERR_QR_NOWIFI,
         /** 连不上电视 / 电视没回话（V66 tvoff）。 */
@@ -546,6 +548,7 @@ final class VdBuiltinUi {
                     case QR_TV_UNSUPPORTED: return Pair.ERR_QR_TVOLD;
                     case QR_TV_BUSY: return Pair.ERR_QR_TVBUSY;
                     case QR_TV_CLOSED: return Pair.ERR_QR_TVCLOSED;
+                    case QR_TV_LOST: return Pair.ERR_QR_TVLOST;
                     case QR_HIJACK: return Pair.ERR_QR_HIJACK;
                     // P5 通知不能用：没开始成，页面显示 V46（同配对码版）
                     case NOTIF_PERMISSION:

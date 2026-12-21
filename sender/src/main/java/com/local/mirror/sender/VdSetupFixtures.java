@@ -59,7 +59,7 @@ final class VdSetupFixtures {
             case V41: return new String[] {"", "qr_back"};
             case V62: return new String[] {"", "multi", "repair"};
             case V64: return new String[] {"", "locked", "foreign", "stuck"};
-            case V66: return new String[] {"", "failed", "hijack", "tvclosed", "nowifi", "tvoff", "tvold", "tvbusy"};
+            case V66: return new String[] {"", "failed", "hijack", "tvclosed", "tvlost", "nowifi", "tvoff", "tvold", "tvbusy"};
             case V67: return new String[] {"", "full", "working", "done", "failed"};
             case V10: return new String[] {"", "repair", "refused"};
             case V02: return new String[] {"nowd"};
@@ -143,6 +143,7 @@ final class VdSetupFixtures {
                     case "failed": p = Pair.ERR_QR_FAILED; break;
                     case "hijack": p = Pair.ERR_QR_HIJACK; break;
                     case "tvclosed": p = Pair.ERR_QR_TVCLOSED; break;
+                    case "tvlost": p = Pair.ERR_QR_TVLOST; break;
                     case "nowifi": p = Pair.ERR_QR_NOWIFI; break;
                     case "tvoff": p = Pair.ERR_QR_TVOFF; break;
                     case "tvold": p = Pair.ERR_QR_TVOLD; break;

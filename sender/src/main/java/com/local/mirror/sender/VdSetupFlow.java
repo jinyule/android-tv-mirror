@@ -372,6 +372,7 @@ final class VdSetupFlow {
             case ERR_QR_FAILED: return CopyVdSetup.VD_HQ_ERR_FAILED;
             case ERR_QR_HIJACK: return CopyVdSetup.VD_HQ_ERR_HIJACK;
             case ERR_QR_TVCLOSED: return CopyVdSetup.VD_HQ_ERR_TVCLOSED;
+            case ERR_QR_TVLOST: return Copy.f(CopyVdSetup.VD_HQ_ERR_TVLOST, name);
             case ERR_QR_NOWIFI: return CopyVdSetup.VD_HQ_ERR_NOWIFI;
             case ERR_QR_TVOFF: return Copy.f(CopyVdSetup.VD_HQ_ERR_TVOFF, name);
             case ERR_QR_TVOLD: return Copy.f(CopyVdSetup.VD_HQ_ERR_TVOLD, name);

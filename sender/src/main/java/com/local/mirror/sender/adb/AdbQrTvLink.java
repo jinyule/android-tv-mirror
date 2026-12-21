@@ -30,8 +30,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@link PairQr#show(String, String, String, char[], long)} 直接拼进消息负载（中间不经过 String），这个数组不留、
  * 归调用方清零；负载和写出缓冲区写完就清零，不跟着读线程活到连接结束。
  *
- * <p>冻结（§6 规则 4）：镜投被冻住时两个线程都不跑，TCP 连接由内核照常应答；解冻后 PING 线程发现自己睡过了头，
- * 这一轮不算「没回」，免得刚解冻就误判电视没了。
+ * <p>冻结（§6 规则 4）：镜投被冻住时两个线程都不跑；解冻后 PING 线程发现自己睡过了头，这一轮不算「没回」，免得刚解冻
+ * 就误判电视没了。真机（第 29 轮 N1，OriginOS 6）：冻结时系统会把镜投的 TCP 连接重置，解冻后读线程报连接出错
+ * （{@link Failure#LOST}），协调者用同一个 sid 重连（{@link #reattach}）。电视不再因为连接断开撤码，所以撤码一律发
+ * {@code hide}：还没连上的重连连接、写不出去的 hide，都新开一条连接补发（{@link #hideOnce}）。
  *
  * <p>日志不记 {@code qr}（含密码），只记 sid 和状态。
  */
@@ -88,6 +90,8 @@ public final class AdbQrTvLink implements QrDisplay {
     private volatile String phoneIdForHide = "";
     private volatile Events events;
     private volatile boolean shown;
+    /** 这是断线后用同一个 sid 重连的连接（{@link #reattach}）：电视那边可能留着码，撤码不能只靠关连接。 */
+    private volatile boolean tvMayHold;
 
     AdbQrTvLink(String host, int port, int connectMs, int replyMs, long pingMs) {
         this(host, port, connectMs, replyMs, pingMs, HIDE_WAIT_MS);
@@ -191,6 +195,12 @@ public final class AdbQrTvLink implements QrDisplay {
         Thread t = new Thread(() -> run(msg), "镜投-二维码电视");
         t.setDaemon(true);
         t.start();
+    }
+
+    @Override
+    public void reattach(String sid, String phoneId, String phoneName, char[] qr, long ttlMs, Events ev) {
+        tvMayHold = true;
+        show(sid, phoneId, phoneName, qr, ttlMs, ev);
     }
 
     private void run(Message showMsg) {
@@ -372,21 +382,24 @@ public final class AdbQrTvLink implements QrDisplay {
             if (closed || hiding) return;
             hiding = true;
             w = writer;
+            // 还没连上：同一把锁里关掉，读线程不会再把 show 写出去（第 29 轮：电视不再因为连接断开撤码，不能让 show 漏出去）
+            if (w == null) closed = true;
         }
         if (w == null) {
-            // 还没连上：直接关（电视那边连接一断立即撤码，§6 规则 1）
-            close();
+            closeQuietly();
+            // 重连的连接：电视那边还留着这个会话的码，新开一条连接补发 hide
+            if (tvMayHold) hideOnceAsync(why);
             return;
         }
         Message msg;
         try {
             msg = PairQr.hide(sid, phoneIdForHide, why);
         } catch (IllegalArgumentException e) {
-            AdbLog.w(TAG, "撤码消息参数不对，直接关连接（电视因 EOF 撤码）：" + e.getMessage());
+            AdbLog.w(TAG, "撤码消息参数不对，直接关连接（电视上的码留到到点）：" + e.getMessage());
             close();
             return;
         }
-        // 复检 m4：从现在起 hideWaitMs 一定关（写卡住也关；关连接本身就让电视撤码）
+        // 复检 m4：从现在起 hideWaitMs 一定关（写卡住也关）
         Thread closer = new Thread(() -> {
             try {
                 Thread.sleep(hideWaitMs);
@@ -403,8 +416,11 @@ public final class AdbQrTvLink implements QrDisplay {
                 w.write(msg);
                 AdbLog.i(TAG, "请电视撤码：" + why + "（sid " + sid + "）");
             } catch (IOException | RuntimeException e) {
-                AdbLog.i(TAG, "撤码消息没发出去（连接已断，电视那边会因 EOF 撤码）：" + e.getClass().getSimpleName());
+                // 第 29 轮：电视不再因为连接断开撤码（等同一会话重连），新开一条连接补发
+                AdbLog.i(TAG, "撤码消息没发出去（连接已断），新开连接补发：" + e.getClass().getSimpleName());
                 close();
+                sent.countDown();
+                hideOnce(host, port, sid, phoneIdForHide, why, connectMs, (int) hideWaitMs);
             } finally {
                 sent.countDown();
             }
@@ -442,6 +458,14 @@ public final class AdbQrTvLink implements QrDisplay {
         }
     }
 
+    private void hideOnceAsync(String why) {
+        String sidNow = sid;
+        String idNow = phoneIdForHide;
+        Thread t = new Thread(() -> hideOnce(host, port, sidNow, idNow, why, connectMs, (int) hideWaitMs), "镜投-二维码补发撤码");
+        t.setDaemon(true);
+        t.start();
+    }
+
     /** 新开一条连接只发一条 hide（§7.2 末）。阻塞。 */
     static void hideOnce(String host, int port, String sid, String phoneId, String why, int connectMs, int waitMs) {
         Message msg;
@@ -463,7 +487,7 @@ public final class AdbQrTvLink implements QrDisplay {
             PairQr.State st = m != null && m.type == Protocol.PAIR_QR_STATE ? PairQr.parseState(m.kv()) : null;
             AdbLog.i(TAG, "补发撤码（sid " + sid + "，" + why + "）：电视回 " + (st == null ? "无" : st.state + "/" + st.why));
         } catch (IOException | RuntimeException e) {
-            AdbLog.i(TAG, "补发撤码没成（电视多半已经因为连接断开撤了）：" + e.getClass().getSimpleName());
+            AdbLog.i(TAG, "补发撤码没成（电视多半不在线，码会留到到点）：" + e.getClass().getSimpleName());
         }
     }
 }

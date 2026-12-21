@@ -30,7 +30,7 @@ import org.junit.Test;
 
 /**
  * 回环上走一遍二维码配对连接（DESIGN-qr-pairing §7.2、§7.3）：握手线程读到首条 PAIR_QR → 交给 {@link QrPairChannel}
- * → show / shown、hide / hidden、EOF 撤码、replaced、busy、bad、version、PING、首条 hide；日志不含密码。
+ * → show / shown、hide / hidden、EOF 不撤码、同 sid 重连、replaced、busy、bad、version、PING、首条 hide；日志不含密码。
  */
 public class QrPairChannelTest {
     static final String PASSWORD = "Xy7Qp2Lm9Rt4";
@@ -211,15 +211,41 @@ public class QrPairChannelTest {
     }
 
     @Test(timeout = 15000)
-    public void phoneDisconnectHidesImmediately() throws Exception {
+    public void phoneDisconnectKeepsCodeAndSameSidReconnectResumes() throws Exception {
+        // 第 29 轮 N1：手机这边的连接被重置（OriginOS 冻结镜投）→ 码留着；同一 sid 重连上来接着管
         Phone p = phone();
         p.w.write(show("sid0000a", "phone-a"));
         assertTrue(p.state().isShown());
+        p.c.setSoLinger(true, 0); // 关时发 RST，和真机上电视收到的 ECONNRESET 一样
         p.c.close();
-        awaitPhase(QrPairHub.View.Phase.NONE);
+        Thread.sleep(300);
+        assertSame("码还在", QrPairHub.View.Phase.QR, hub.view().phase);
         // 连接数也还回去了：再开两条都行
         assertTrue(hub.openChannel());
         assertTrue(hub.openChannel());
+        hub.onPeerClosed(new FakePeerForCount());
+        hub.onPeerClosed(new FakePeerForCount());
+        Phone again = phone();
+        again.w.write(show("sid0000a", "phone-a"));
+        PairQr.State st = again.state();
+        assertTrue("接着管", st.isShown());
+        assertTrue(st.ttlMs <= 300_000L);
+        assertEquals("不重新拉起页面", 1, env.launches);
+        again.w.write(PairQr.hide("sid0000a", "phone-a", Protocol.PAIR_QR_WHY_PAIRED));
+        assertEquals(Protocol.PAIR_QR_WHY_PHONE, again.state().why);
+        again.expectClosed();
+        awaitPhase(QrPairHub.View.Phase.PAIRED);
+    }
+
+    /** 只为把 openChannel 的名额还回去。 */
+    static final class FakePeerForCount implements QrPairHub.Peer {
+        @Override
+        public void send(Message m) {
+        }
+
+        @Override
+        public void close() {
+        }
     }
 
     @Test(timeout = 15000)

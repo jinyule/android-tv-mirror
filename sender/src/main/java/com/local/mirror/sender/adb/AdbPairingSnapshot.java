@@ -108,7 +108,7 @@ public final class AdbPairingSnapshot {
         }
         if ("V45".equals(st)) return failure != null && failure.pageReason != null ? failure.pageReason : "unknown";
         if ("V66".equals(st)) {
-            // timeout / nowifi 复用配对码版的名字；其余是 QR_* 自己的（tvoff / tvold / tvbusy / tvclosed / failed / hijack）
+            // timeout / nowifi 复用配对码版的名字；其余是 QR_* 自己的（tvoff / tvold / tvbusy / tvclosed / tvlost / failed / hijack）
             if (failure == null || failure.pageReason == null || failure == AdbPairingFailure.UNKNOWN) return "failed";
             return failure.pageReason;
         }
@@ -195,6 +195,8 @@ public final class AdbPairingSnapshot {
                 return VdBuiltinSnapshot.PairError.QR_TV_BUSY;
             case QR_TV_CLOSED:
                 return VdBuiltinSnapshot.PairError.QR_TV_CLOSED;
+            case QR_TV_LOST:
+                return VdBuiltinSnapshot.PairError.QR_TV_LOST;
             case QR_FAILED:
                 return VdBuiltinSnapshot.PairError.QR_FAILED;
             case QR_HIJACK:

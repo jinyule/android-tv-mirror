@@ -176,6 +176,7 @@ public class VdSetupPagesTest {
         m.put("V66/hijack", new String[] {plain(CopyVdSetup.VD_HQ_ERR_HIJACK), CopyVdSetup.VD_HQ_AGAIN});
         m.put("V66/tvclosed", new String[] {CopyVdSetup.VD_HQ_ERR_TVCLOSED});
         m.put("V66/nowifi", new String[] {CopyVdSetup.VD_HQ_ERR_NOWIFI, CopyVdSetup.VD_HQ_AGAIN});
+        m.put("V66/tvlost", new String[] {Copy.f(CopyVdSetup.VD_HQ_ERR_TVLOST, "示例电视"), CopyVdSetup.VD_HQ_AGAIN});
         m.put("V66/tvoff", new String[] {Copy.f(CopyVdSetup.VD_HQ_ERR_TVOFF, "示例电视"), CopyVdSetup.VD_HQ_TOCODE_BTN,
                 CopyVdSetup.VD_HQ_RETRY});
         m.put("V66/tvold", new String[] {Copy.f(CopyVdSetup.VD_HQ_ERR_TVOLD, "示例电视"), CopyVdSetup.VD_HQ_TOCODE_BTN});

@@ -487,15 +487,153 @@ public class QrPairHubTest {
     }
 
     @Test
-    public void connectionDropHidesWithoutT55() {
+    public void connectionDropKeepsCodeUntilTtl() {
+        // 第 29 轮 N1：OriginOS 冻结镜投时手机系统把连接重置，电视不撤码，留到原定的显示期到点
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        long deadline = hub.view().deadlineMs;
+        env.advance(5_500);
+        hub.onPeerClosed(a);
+        assertSame("码还在", QrPairHub.View.Phase.QR, hub.view().phase);
+        assertEquals("显示期不动", deadline, hub.view().deadlineMs);
+        env.advance(deadline - env.now - 1);
+        assertSame(QrPairHub.View.Phase.QR, hub.view().phase);
+        env.advance(2);
+        assertSame("到点照常 T55", QrPairHub.View.Phase.EXPIRED, hub.view().phase);
+        // 到点后手机才重连上来：照实告诉它是到点撤的
+        FakePeer late = new FakePeer();
+        hub.onShow(late, show("sid0000a", "A", "x"), matrix());
+        assertTrue(late.last().isHidden());
+        assertEquals(Protocol.PAIR_QR_WHY_TTL, late.last().why);
+        assertTrue(late.closed);
+        assertEquals("不再拉起页面", 1, env.launches);
+    }
+
+    @Test
+    public void sameSidReconnectResumesWithRemainingTtl() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        long deadline = hub.view().deadlineMs;
+        env.advance(60_000);
+        hub.onPeerClosed(a);
+        FakePeer b = new FakePeer();
+        hub.onShow(b, show("sid0000a", "A", "x"), matrix());
+        PairQr.State st = b.last();
+        assertTrue("接着管：当场回 shown", st.isShown());
+        assertEquals("剩下的显示期", 240_000L, st.ttlMs);
+        assertEquals("显示期不重新起算", deadline, hub.view().deadlineMs);
+        assertEquals("不重新拉起页面", 1, env.launches);
+        assertFalse(b.closed);
+        assertEquals("旧连接只收过最初那条 shown", 1, a.got.size());
+        // 新连接上的 hide paired 照常 → T54
+        hub.onHide(b, new PairQr.Hide("sid0000a", "A", Protocol.PAIR_QR_WHY_PAIRED));
+        assertSame(QrPairHub.View.Phase.PAIRED, hub.view().phase);
+        assertEquals(Protocol.PAIR_QR_WHY_PHONE, b.last().why);
+        assertTrue(b.closed);
+    }
+
+    @Test
+    public void reconnectedPhoneGetsTvEvents() {
         FakePeer a = showAndResume("sid0000a", "A", "x");
         hub.onPeerClosed(a);
-        assertSame("立即关页，不显示 T55", QrPairHub.View.Phase.NONE, hub.view().phase);
-        // 别人的连接断了不影响当前的码
-        FakePeer b = showAndResume("sid0000b", "B", "y");
-        hub.onPeerClosed(new FakePeer());
+        FakePeer b = new FakePeer();
+        hub.onShow(b, show("sid0000a", "A", "x"), matrix());
+        hub.uiBack(page);
+        assertEquals("遥控器返回告诉新连接", Protocol.PAIR_QR_WHY_USER, b.last().why);
+        assertTrue(b.closed);
+    }
+
+    @Test
+    public void tvEventsWhileDisconnectedAreToldOnReconnect() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        hub.onPeerClosed(a);
+        hub.uiBack(page);
+        assertSame(QrPairHub.View.Phase.NONE, hub.view().phase);
+        assertEquals("断着的连接什么都收不到", 1, a.got.size());
+        FakePeer b = new FakePeer();
+        hub.onShow(b, show("sid0000a", "A", "x"), matrix());
+        assertTrue(b.last().isHidden());
+        assertEquals("按了返回就说按了返回", Protocol.PAIR_QR_WHY_USER, b.last().why);
+        assertTrue(b.closed);
+        assertSame("码不会再出来", QrPairHub.View.Phase.NONE, hub.view().phase);
+        assertEquals(1, env.launches);
+
+        FakePeer c = showAndResume("sid0000c", "A", "x");
+        hub.onPeerClosed(c);
+        hub.uiStopped(page);
+        FakePeer d = new FakePeer();
+        hub.onShow(d, show("sid0000c", "A", "x"), matrix());
+        assertEquals("切走就说切走", Protocol.PAIR_QR_WHY_LEFT, d.last().why);
+    }
+
+    @Test
+    public void reconnectBeforeShownGetsShownLater() {
+        FakePeer a = new FakePeer();
+        hub.onShow(a, show("sid0000a", "A", "x"), matrix());
+        hub.onPeerClosed(a);
+        FakePeer b = new FakePeer();
+        hub.onShow(b, show("sid0000a", "A", "x"), matrix());
+        assertTrue("页面还没显示出来：先不回", b.got.isEmpty());
+        assertEquals(1, env.launches);
+        hub.uiResumed(page);
+        assertTrue(b.last().isShown());
+        assertEquals(300_000L, b.last().ttlMs);
+        assertTrue(a.got.isEmpty());
+    }
+
+    @Test
+    public void reconnectWhileOldConnectionStillOpenClosesItQuietly() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        FakePeer b = new FakePeer();
+        hub.onShow(b, show("sid0000a", "A", "x"), matrix());
+        assertTrue(b.last().isShown());
+        assertTrue("电视还没发现旧连接断了：悄悄关掉", a.closed);
+        assertEquals("旧连接不收 hidden", 1, a.got.size());
+        hub.onPeerClosed(a);
+        assertSame("旧连接晚到的断开不影响新连接管的码", QrPairHub.View.Phase.QR, hub.view().phase);
+        env.advance(300_001);
+        assertEquals(Protocol.PAIR_QR_WHY_TTL, b.last().why);
+    }
+
+    @Test
+    public void reconnectNeedsSameIdAndDoesNotUseRateQuota() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        hub.onPeerClosed(a);
+        FakePeer evil = new FakePeer();
+        hub.onShow(evil, show("sid0000a", "B", "y"), matrix());
+        assertEquals("id 对不上不算重连", Protocol.PAIR_QR_WHY_BUSY, evil.last().why);
+        // 冻结、解冻来回很多次：重连不占限频名额（每分钟 5 次）
+        for (int i = 0; i < QrPairPolicy.MAX_SHOWS_PER_WINDOW + 2; i++) {
+            FakePeer p = new FakePeer();
+            hub.onShow(p, show("sid0000a", "A", "x"), matrix());
+            assertTrue("第 " + i + " 次重连", p.last().isShown());
+            hub.onPeerClosed(p);
+        }
         assertSame(QrPairHub.View.Phase.QR, hub.view().phase);
-        assertFalse(b.closed);
+    }
+
+    @Test
+    public void byeStillHides() {
+        FakePeer a = showAndResume("sid0000a", "A", "x");
+        hub.onBye(a);
+        assertSame("BYE 是手机明说要走：撤码，不显示 T55", QrPairHub.View.Phase.NONE, hub.view().phase);
+        hub.onBye(new FakePeer());
+    }
+
+    @Test
+    public void endedMemoryIsBounded() {
+        for (int i = 0; i <= QrPairHub.ENDED_MEMORY; i++) {
+            env.advance(QrPairPolicy.RATE_WINDOW_MS); // 别撞限频
+            FakePeer p = showAndResume("sidold0" + i, "A", "x");
+            hub.onHide(p, new PairQr.Hide("sidold0" + i, "A", Protocol.PAIR_QR_WHY_CANCEL));
+        }
+        FakePeer newest = new FakePeer();
+        hub.onShow(newest, show("sidold0" + QrPairHub.ENDED_MEMORY, "A", "x"), matrix());
+        assertEquals(Protocol.PAIR_QR_WHY_PHONE, newest.last().why);
+        // 最老的那个忘了：当新码显示（电视重启后也是这样，手机发的显示期是剩下的那段）
+        env.advance(QrPairPolicy.RATE_WINDOW_MS);
+        FakePeer oldest = new FakePeer();
+        hub.onShow(oldest, show("sidold00", "A", "x"), matrix());
+        assertSame(QrPairHub.View.Phase.QR, hub.view().phase);
+        assertEquals("sidold00", hub.view().sid);
     }
 
     @Test

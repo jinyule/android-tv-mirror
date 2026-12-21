@@ -275,6 +275,15 @@ public final class AdbPairingCoordinator {
     private char[] qrPassword;
     /** 二维码模式：到电视的连接（显示中）；没有为 null。 */
     private QrDisplay qrLink;
+    /**
+     * 二维码模式：{@link #qrLink} 是连接断了以后用同一个 sid 重连出来的、电视还没回话（第 29 轮 N1）。这一条再失败
+     * 就不再重连，结束会话（{@link AdbPairingFailure#QR_TV_LOST}）；电视回了 shown 以后当普通连接，之后再断还能再重连。
+     */
+    private boolean qrReattaching;
+    /** 二维码模式：正在配对时重连没接上、电视那边也许还留着码：结束时新开一条连接补发 hide（第 29 轮）。 */
+    private boolean qrTvMayHold;
+    /** 二维码模式：这次会话发给电视的手机名字（重连时原样带上）。 */
+    private String qrPhoneName = "";
     /** 二维码模式：这次配对每一下握手的迹象（判「可能被抢先」，复检 M6）。每次开始配对换新的。 */
     private AdbQrPairEvidence qrEvidence = new AdbQrPairEvidence();
     /** 二维码模式：正在跑（或跑成了还没结算）的那一下握手属于哪个配对代次；没有为 -1（复检 M5）。 */
@@ -994,6 +1003,9 @@ public final class AdbPairingCoordinator {
             qrPassword = pw;
             QrDisplay link = qrDisplays.open(t.host, t.port);
             qrLink = link;
+            qrReattaching = false;
+            qrTvMayHold = false;
+            qrPhoneName = t.phoneName == null ? "" : t.phoneName;
             int id = next.id;
             AdbLog.i(TAG, "开始二维码配对：请「" + t.tvName + "」显示二维码（sid " + sid + "，服务 " + service + "）");
             applyLocked(next, false);
@@ -1031,23 +1043,68 @@ public final class AdbPairingCoordinator {
 
             @Override
             public void onRefused(String why) {
-                onQrEnded(id, link, s -> s.qrRefused(clock(), why), "电视不显示：" + why);
+                // 重连时电视不接（正给别的手机显示等）：按连接断了结束（等扫码时 qrRefused 不认）
+                onQrEnded(id, link, (s, reattach) -> reattach ? s.qrLinkFailed(clock(), QrDisplay.Failure.LOST)
+                        : s.qrRefused(clock(), why), "电视不显示：" + why, false);
             }
 
             @Override
             public void onHidden(String why) {
-                onQrEnded(id, link, s -> s.qrHidden(clock(), why), "电视撤码：" + why);
+                onQrEnded(id, link, (s, reattach) -> s.qrHidden(clock(), why), "电视撤码：" + why, false);
             }
 
             @Override
             public void onFailed(QrDisplay.Failure f) {
-                onQrEnded(id, link, s -> s.qrLinkFailed(clock(), f), "到电视的连接：" + f);
+                if (f == QrDisplay.Failure.LOST && reattachQr(id, link)) return;
+                onQrEnded(id, link, (s, reattach) -> s.qrLinkFailed(clock(), reattach ? QrDisplay.Failure.LOST : f),
+                        "到电视的连接：" + f, true);
             }
         };
     }
 
+    /**
+     * 到电视的二维码连接断了（第 29 轮 N1：OriginOS 冻结镜投时系统把它的连接重置，解冻后才发现）：先用同一个 sid
+     * 重连电视、重发 show（显示期带剩下的那段），电视认出是同一个会话就接着管（码一直在，hide / 已配好照常）；
+     * 返回 false 时（这条本身就是重连出来的、不在等扫码 / 配对、密码没了、过了显示期）调用方照旧结束。
+     */
+    private boolean reattachQr(int id, QrDisplay lost) {
+        synchronized (this) {
+            if (session.id != id || qrLink != lost || !session.isQr() || qrReattaching) return false;
+            AdbPairingSession.Phase ph = session.phase;
+            if (ph != AdbPairingSession.Phase.WAITING && ph != AdbPairingSession.Phase.PAIRING) return false;
+            long left = session.qrDeadline() - now();
+            if (qrPassword == null || left <= 0) return false;
+            AdbPairingSession.Qr q = session.qr;
+            lost.close();
+            QrDisplay link = qrDisplays.open(q.host, q.port);
+            qrLink = link;
+            qrReattaching = true;
+            AdbLog.i(TAG, "到电视的二维码连接断了（" + ph + "）：用同一个 sid 重连电视接着管（sid " + q.sid + "，还剩 "
+                    + sec(left) + " 秒）");
+            char[] content = null;
+            try {
+                content = AdbQrPayload.content(q.service, qrPassword);
+                link.reattach(q.sid, q.phoneId, qrPhoneName, content, left, qrEvents(id, link));
+            } catch (IllegalArgumentException e) {
+                AdbLog.w(TAG, "重连电视的参数不对，不重连：" + e.getMessage());
+                qrLink = lost;
+                qrReattaching = false;
+                link.close();
+                return false;
+            } finally {
+                AdbQrPayload.wipe(content);
+            }
+            return true;
+        }
+    }
+
     private void onQrShown(int id, QrDisplay link, long ttlMs) {
         synchronized (this) {
+            if (session.id == id && qrLink == link && qrReattaching) {
+                qrReattaching = false;
+                AdbLog.i(TAG, "重连上电视了，接着管这个码（" + session.phase + "，电视说还剩 " + ttlMs / 1000 + " 秒）");
+                return;
+            }
             if (session.id != id || qrLink != link || session.phase != AdbPairingSession.Phase.TV_PENDING) return;
             AdbPairingSession next = session.qrShown(clock(), ttlMs);
             AdbLog.i(TAG, "电视已显示二维码，等扫码（显示期 " + ttlMs / 1000 + " 秒，距开始 " + sec(now() - session.beganAt) + " 秒）");
@@ -1058,20 +1115,29 @@ public final class AdbPairingCoordinator {
     }
 
     private interface QrTransition {
-        AdbPairingSession apply(AdbPairingSession s);
+        /** {@code reattach}：结束的这条是重连出来的、电视还没回话的那条（第 29 轮）。 */
+        AdbPairingSession apply(AdbPairingSession s, boolean reattach);
     }
 
-    /** 电视那边结束了（拒绝、撤码、连接断了）：等显示 / 等扫码时结束会话；正在配对时不打断（配对在本机做）。 */
-    private void onQrEnded(int id, QrDisplay link, QrTransition t, String why) {
+    /**
+     * 电视那边结束了（拒绝、撤码、连接断了）：等显示 / 等扫码时结束会话；正在配对时不打断（配对在本机做）。
+     * {@code linkDown}：是连接层面的失败（电视没明说码没了）。
+     */
+    private void onQrEnded(int id, QrDisplay link, QrTransition t, String why, boolean linkDown) {
         synchronized (this) {
             if (session.id != id || qrLink != link) return;
+            boolean reattach = qrReattaching;
             qrLink = null;
+            qrReattaching = false;
             link.close();
-            AdbPairingSession next = t.apply(session);
+            AdbPairingSession next = t.apply(session, reattach);
             if (next.equals(session)) {
-                AdbLog.i(TAG, why + "（正在配对，不打断）");
+                // 重连连不上电视（不是电视明说码没了）：配完要撤码时新开连接补发 hide
+                if (reattach && linkDown) qrTvMayHold = true;
+                AdbLog.i(TAG, why + (reattach ? (linkDown ? "（重连没接上）" : "（重连后电视说码已结束）") : "") + "（正在配对，不打断）");
                 return;
             }
+            if (reattach) AdbLog.i(TAG, linkDown ? "重连电视没接上" : "重连上了，电视说这个码已经结束");
             AdbLog.i(TAG, why + "，结束二维码会话");
             endQrLocked(null);
             stopWorkLocked();
@@ -1080,7 +1146,7 @@ public final class AdbPairingCoordinator {
     }
 
     /**
-     * 让电视撤码、丢掉密码（锁内）。{@code why} 为 null：只关连接（电视那边因 EOF 立即撤码）。
+     * 让电视撤码、丢掉密码（锁内）。{@code why} 为 null：只关连接（用在电视已经结束、或 show 根本没发出去的时候；第 29 轮起电视不因断连接撤码）。
      * 连接已经没了的（进程重启后）由 restore 补发。
      */
     private void endQrLocked(String why) {
@@ -1088,7 +1154,17 @@ public final class AdbPairingCoordinator {
         qrPassword = null;
         QrDisplay link = qrLink;
         qrLink = null;
-        if (link == null) return;
+        qrReattaching = false;
+        boolean mayHold = qrTvMayHold;
+        qrTvMayHold = false;
+        if (link == null) {
+            if (why != null && mayHold && session.isQr()) {
+                // 第 29 轮：重连没接上时电视也许还留着码（电视不因断连接撤码了），新开一条连接补发
+                AdbPairingSession.Qr q = session.qr;
+                worker.execute(() -> qrDisplays.hideOnce(q.host, q.port, q.sid, q.phoneId, why));
+            }
+            return;
+        }
         if (why != null) link.hide(why);
         else link.close();
     }
@@ -1570,7 +1646,7 @@ public final class AdbPairingCoordinator {
             if (notice != null && next.phase.open()) showLocked(notice, false);
             else if (saved.phase.open()) AdbPairingNotifier.cancel(app);
             if (saved.isQr() && saved.phase.open()) {
-                // §5.2 restore 行、§6「手机断开：进程被杀」：密码没了接不下去，新连接补发 hide（电视多半已经因为 EOF 撤了）
+                // §5.2 restore 行、§6「手机断开：进程被杀」：密码没了接不下去，新连接补发 hide（第 29 轮起电视不因断连接撤码，码还在的话靠这条撤）
                 AdbPairingSession.Qr q = saved.qr;
                 String why = next.phase.paired() ? Protocol.PAIR_QR_WHY_PAIRED : Protocol.PAIR_QR_WHY_FAILED;
                 worker.execute(() -> qrDisplays.hideOnce(q.host, q.port, q.sid, q.phoneId, why));

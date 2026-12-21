@@ -120,9 +120,13 @@ final class QrPairHub {
         }
     }
 
+    /** 记住最近这么多个已经结束的码（sid → 结束原因），给断线重连的手机一个准话（第 29 轮）。 */
+    static final int ENDED_MEMORY = 8;
+
     /** 当前码。 */
     private static final class Entry {
-        final Peer owner;
+        /** 管这个码的连接；连接异常断开后为 null（码留着等同一会话的手机重连，第 29 轮 N1）。 */
+        Peer owner;
         final String sid;
         final String id;
         final String name;
@@ -191,6 +195,8 @@ final class QrPairHub {
     private Object uiToken;
     private boolean uiResumed;
     private Cancellable afterTimer;
+    /** 最近结束的码：sid → {id, why}，最多 {@link #ENDED_MEMORY} 个，最老的先丢。 */
+    private final java.util.LinkedHashMap<String, String[]> ended = new java.util.LinkedHashMap<String, String[]>();
 
     QrPairHub(Env env) {
         this.env = env;
@@ -203,12 +209,57 @@ final class QrPairHub {
         return policy.openChannel();
     }
 
-    /** 连接线程收到合法的 {@code show}（字段已校验、矩阵已编码）。 */
+    /**
+     * 连接线程收到合法的 {@code show}（字段已校验、矩阵已编码）。sid 每次 show 新生成（DESIGN 第 5 节），所以带着
+     * <b>当前码的 sid</b>（且 id 对上）来的 show 是断线重连的手机要接着管（第 29 轮 N1，{@link #reattachLocked}）；
+     * 带着最近结束过的 sid 来的回 {@code hidden <当时的原因>} 并关；其余按 {@link QrPairPolicy} 判定。
+     */
     void onShow(Peer peer, PairQr.Show s, QrMatrix matrix) {
         List<Runnable> out = new ArrayList<Runnable>();
         Entry e = null;
         boolean launch = false;
         synchronized (this) {
+            Entry cur = entry;
+            String endedWhy = endedWhyLocked(s.sid, s.id);
+            if (cur != null && cur.sid.equals(s.sid) && cur.id.equals(s.id)) {
+                reattachLocked(cur, peer, out);
+            } else if (endedWhy != null) {
+                // 这个会话的码已经结束了（断线期间按了返回、切走、到点……）：照实告诉重连上来的手机，不再显示
+                String why = endedWhy;
+                Log.i(TAG, "重连的手机要接着管 " + s.sid + "，这个码已经结束（" + why + "）");
+                out.add(hidden(peer, s.sid, why, true));
+            } else {
+                e = acceptShowLocked(peer, s, matrix, out);
+                launch = e != null && !e.shown;
+            }
+        }
+        run(out);
+        if (launch && !env.launchUi()) {
+            Log.w(TAG, "二维码页拉不起来");
+            onShownTimeout(e);
+        }
+    }
+
+    /**
+     * 同一个会话（sid、id 都对上）的手机重连上来（第 29 轮 N1：镜投被系统冻住时，手机把它的连接重置了）：
+     * 换成新连接管这个码，显示期、限频名额都不动；已经显示出来的当场回 {@code shown}（剩下的显示期），
+     * 还没显示出来的等页面 onResume 时回给新连接。旧连接还开着（电视还没发现它断了）就悄悄关掉，不回 hidden。
+     */
+    private void reattachLocked(Entry cur, Peer peer, List<Runnable> out) {
+        Peer old = cur.owner;
+        cur.owner = peer;
+        Log.i(TAG, "同一会话的手机重连上来，接着管 " + cur.sid + (old != null && old != peer ? "（关掉旧连接）" : ""));
+        if (old != null && old != peer) out.add(closer(old));
+        if (cur.shown) {
+            long left = Math.max(0, policy.deadlineMs() - env.nowMs());
+            out.add(send(peer, PairQr.state(cur.sid, Protocol.PAIR_QR_SHOWN, null, left)));
+        }
+    }
+
+    /** 在锁内：按判定接受新码（返回新条目），或回 refused（返回 null）。原来 onShow 的主体。 */
+    private Entry acceptShowLocked(Peer peer, PairQr.Show s, QrMatrix matrix, List<Runnable> out) {
+        Entry e = null;
+        {
             QrPairPolicy.Decision d = policy.onShow(s, env.nowMs(), env.takeoverPromptVisible());
             Log.i(TAG, "show " + s + " → " + d);
             if (!d.accepted()) {
@@ -219,7 +270,8 @@ final class QrPairHub {
                     cancelTimers(old);
                     // REPLACE：同一台手机的新码；SHOW 而 old 还在：旧码已过显示期、计时还没走到
                     String why = d.kind == QrPairPolicy.Kind.REPLACE ? Protocol.PAIR_QR_WHY_REPLACED : Protocol.PAIR_QR_WHY_TTL;
-                    out.add(hidden(old.owner, old.sid, why, old.owner != peer));
+                    if (old.owner != null) out.add(hidden(old.owner, old.sid, why, old.owner != peer));
+                    rememberEndedLocked(old, why);
                     old.matrix = null;
                 }
                 e = new Entry(peer, s, matrix, d.ttlMs);
@@ -245,15 +297,10 @@ final class QrPairHub {
                             onShownTimeout(fe);
                         }
                     }, SHOWN_WAIT_MS);
-                    launch = true;
                 }
             }
         }
-        run(out);
-        if (launch && !env.launchUi()) {
-            Log.w(TAG, "二维码页拉不起来");
-            onShownTimeout(e);
-        }
+        return e;
     }
 
     /** 连接线程收到合法的 {@code hide}（新连接首条也可以是它，§7.2）。按 sid + id 匹配，对不上回 {@code hidden gone}。 */
@@ -265,9 +312,9 @@ final class QrPairHub {
                 Log.i(TAG, "手机撤码 " + h);
                 View.Phase after = Protocol.PAIR_QR_WHY_PAIRED.equals(h.why) ? View.Phase.PAIRED
                         : Protocol.PAIR_QR_WHY_FAILED.equals(h.why) ? View.Phase.FAILED : View.Phase.NONE;
-                hideLocked(after);
+                hideLocked(after, Protocol.PAIR_QR_WHY_PHONE);
                 out.add(hidden(peer, h.sid, Protocol.PAIR_QR_WHY_PHONE, true));
-                if (e.owner != peer) out.add(hidden(e.owner, e.sid, Protocol.PAIR_QR_WHY_PHONE, true));
+                if (e.owner != null && e.owner != peer) out.add(hidden(e.owner, e.sid, Protocol.PAIR_QR_WHY_PHONE, true));
             } else {
                 Log.i(TAG, "hide 对不上当前的码 " + h);
                 out.add(hidden(peer, h.sid, Protocol.PAIR_QR_WHY_GONE, true));
@@ -276,13 +323,28 @@ final class QrPairHub {
         run(out);
     }
 
-    /** 连接断了（EOF、读出错、读超时、被关）：它的码立即撤掉，不显示 T55（§7.4）。每条连接只调一次。 */
+    /**
+     * 连接断了（EOF、读出错、读超时、被关）。每条连接只调一次。第 29 轮（N1）起<b>不撤码</b>：OriginOS 冻结镜投时
+     * 手机系统会把它到电视的连接重置（电视收到 ECONNRESET），用户还没来得及扫码就撤掉不对。码留到原定的显示期到点
+     * （或遥控器返回、切走），同一个会话（sid）的手机重连上来就接着管（{@link #onShow}）；手机真的走了的话码挂满
+     * 显示期。手机主动撤码一律发 {@code hide}，不靠断连接。
+     */
     void onPeerClosed(Peer peer) {
         synchronized (this) {
             policy.closeChannel();
             if (entry != null && entry.owner == peer) {
-                Log.i(TAG, "二维码连接断开，撤码 " + entry.sid);
-                hideLocked(View.Phase.NONE);
+                Log.i(TAG, "二维码连接断开，码留到到点，等同一会话的手机重连 " + entry.sid);
+                entry.owner = null;
+            }
+        }
+    }
+
+    /** 手机在这条连接上发了 {@code BYE}（明说要走，不是异常断开）：它管的码撤掉，不显示 T55。 */
+    void onBye(Peer peer) {
+        synchronized (this) {
+            if (entry != null && entry.owner == peer) {
+                Log.i(TAG, "手机发了 BYE，撤码 " + entry.sid);
+                hideLocked(View.Phase.NONE, Protocol.PAIR_QR_WHY_PHONE);
             }
         }
     }
@@ -294,7 +356,7 @@ final class QrPairHub {
             Entry e = entry;
             if (e != null) {
                 Log.i(TAG, "换手机提示出现，撤码 " + e.sid);
-                hideLocked(View.Phase.NONE);
+                hideLocked(View.Phase.NONE, Protocol.PAIR_QR_WHY_BUSY);
                 out.add(hidden(e.owner, e.sid, Protocol.PAIR_QR_WHY_BUSY, true));
             } else if (view.isAfterState()) {
                 setView(View.NONE);
@@ -308,7 +370,7 @@ final class QrPairHub {
         synchronized (this) {
             if (entry != e) return;
             Log.i(TAG, "显示期到点，撤码 " + e.sid);
-            hideLocked(View.Phase.EXPIRED);
+            hideLocked(View.Phase.EXPIRED, Protocol.PAIR_QR_WHY_TTL);
             out.add(hidden(e.owner, e.sid, Protocol.PAIR_QR_WHY_TTL, true));
         }
         run(out);
@@ -319,8 +381,8 @@ final class QrPairHub {
         synchronized (this) {
             if (e == null || entry != e || e.shown) return;
             Log.w(TAG, "二维码页 " + SHOWN_WAIT_MS + "ms 内没显示出来 " + e.sid);
-            hideLocked(View.Phase.NONE);
-            out.add(refuse(e.owner, e.sid, Protocol.PAIR_QR_WHY_ERROR));
+            hideLocked(View.Phase.NONE, Protocol.PAIR_QR_WHY_ERROR);
+            if (e.owner != null) out.add(refuse(e.owner, e.sid, Protocol.PAIR_QR_WHY_ERROR));
         }
         run(out);
     }
@@ -369,7 +431,7 @@ final class QrPairHub {
             Entry e = entry;
             if (e != null) {
                 Log.i(TAG, "二维码页被切走，撤码 " + e.sid);
-                hideLocked(View.Phase.NONE);
+                hideLocked(View.Phase.NONE, Protocol.PAIR_QR_WHY_LEFT);
                 out.add(hidden(e.owner, e.sid, Protocol.PAIR_QR_WHY_LEFT, true));
             } else if (view.isAfterState()) {
                 setView(View.NONE);
@@ -385,7 +447,7 @@ final class QrPairHub {
             Entry e = entry;
             if (e != null && view.phase == View.Phase.QR) {
                 Log.i(TAG, "遥控器关掉二维码 " + e.sid);
-                hideLocked(View.Phase.NONE);
+                hideLocked(View.Phase.NONE, Protocol.PAIR_QR_WHY_USER);
                 out.add(hidden(e.owner, e.sid, Protocol.PAIR_QR_WHY_USER, true));
             } else if (view.isAfterState()) {
                 setView(View.NONE);
@@ -401,11 +463,15 @@ final class QrPairHub {
 
     // ---------------- 内部 ----------------
 
-    /** 在锁内：撤掉当前码，页面换成 after（NONE = 直接关页；PAIRED 2 秒、EXPIRED / FAILED 3 秒后关页）。 */
-    private void hideLocked(View.Phase after) {
+    /**
+     * 在锁内：撤掉当前码，页面换成 after（NONE = 直接关页；PAIRED 2 秒、EXPIRED / FAILED 3 秒后关页）。
+     * {@code why} 记进「最近结束的码」，断线重连的手机来问时照实回。
+     */
+    private void hideLocked(View.Phase after, String why) {
         Entry e = entry;
         if (e == null) return;
         entry = null;
+        rememberEndedLocked(e, why);
         policy.clear(e.sid);
         cancelTimers(e);
         e.matrix = null;
@@ -480,6 +546,22 @@ final class QrPairHub {
         });
     }
 
+    private void rememberEndedLocked(Entry e, String why) {
+        ended.remove(e.sid);
+        ended.put(e.sid, new String[] {e.id, why});
+        while (ended.size() > ENDED_MEMORY) {
+            java.util.Iterator<String> it = ended.keySet().iterator();
+            it.next();
+            it.remove();
+        }
+    }
+
+    /** 这个 sid（且是同一个 id）最近结束过：返回结束原因；没有返回 null。 */
+    private String endedWhyLocked(String sid, String id) {
+        String[] r = ended.get(sid);
+        return r != null && r[0].equals(id) ? r[1] : null;
+    }
+
     private void cancelAfterTimer() {
         if (afterTimer != null) afterTimer.cancel();
         afterTimer = null;
@@ -492,21 +574,35 @@ final class QrPairHub {
         e.shownTimer = null;
     }
 
+    /** 发一条消息；p 为 null（码的连接已断，等重连）时什么都不做。 */
     private static Runnable send(final Peer p, final Message m) {
         return new Runnable() {
             @Override
             public void run() {
-                p.send(m);
+                if (p != null) p.send(m);
             }
         };
     }
 
-    /** 回 {@code hidden why}；close=true 时随后关这条连接（§7.2「电视在 hidden 之后关连接」）。 */
+    private static Runnable closer(final Peer p) {
+        return new Runnable() {
+            @Override
+            public void run() {
+                p.close();
+            }
+        };
+    }
+
+    /**
+     * 回 {@code hidden why}；close=true 时随后关这条连接（§7.2「电视在 hidden 之后关连接」）。
+     * p 为 null（码的连接已断，等重连）时什么都不做：手机重连上来会从「最近结束的码」里拿到 why。
+     */
     private static Runnable hidden(final Peer p, String sid, String why, final boolean close) {
         final Message m = PairQr.state(sid, Protocol.PAIR_QR_HIDDEN, why, 0);
         return new Runnable() {
             @Override
             public void run() {
+                if (p == null) return;
                 p.send(m);
                 if (close) p.close();
             }

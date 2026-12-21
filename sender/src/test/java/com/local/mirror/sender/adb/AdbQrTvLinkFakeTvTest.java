@@ -102,4 +102,90 @@ public class AdbQrTvLinkFakeTvTest {
             assertEquals("failed " + QrDisplay.Failure.UNSUPPORTED, rec.next());
         }
     }
+
+    /** 第 29 轮 N1：手机系统把连接重置（OriginOS 冻结）→ 读线程报 LOST；同一个 sid 重连接着管，hide 走新连接。 */
+    @Test public void resetThenReattachSameSidAndHide() throws Exception {
+        try (FakeQrTv tv = FakeQrTv.start()) {
+            Rec a = new Rec();
+            link(tv).show("abcd1234efgh", "phone-1", "示例手机", QR.toCharArray(), Protocol.PAIR_QR_TTL_MS, a);
+            assertEquals("shown " + Protocol.PAIR_QR_TTL_MS, a.next());
+            tv.resetConnections();
+            assertEquals("failed " + QrDisplay.Failure.LOST, a.next());
+            assertEquals("码还在", "abcd1234efgh", tv.currentSid());
+            AdbQrTvLink again = link(tv);
+            Rec b = new Rec();
+            again.reattach("abcd1234efgh", "phone-1", "示例手机", QR.toCharArray(), 200_000L, b);
+            assertEquals("shown 200000", b.next());
+            assertEquals(1, tv.reattaches());
+            again.hide(Protocol.PAIR_QR_WHY_PAIRED);
+            assertTrue(tv.awaitReceived(3, 3_000));
+            assertEquals(Protocol.PAIR_QR_WHY_PAIRED, tv.lastHide().why);
+            for (int i = 0; i < 150 && tv.currentSid() != null; i++) Thread.sleep(20); // 收下和撤码之间有一小段
+            assertNull(tv.currentSid());
+        }
+    }
+
+    @Test public void reattachAfterTvBackGetsUser() throws Exception {
+        try (FakeQrTv tv = FakeQrTv.start()) {
+            Rec a = new Rec();
+            link(tv).show("abcd1234efgh", "phone-1", "", QR.toCharArray(), Protocol.PAIR_QR_TTL_MS, a);
+            assertEquals("shown " + Protocol.PAIR_QR_TTL_MS, a.next());
+            tv.resetConnections();
+            assertEquals("failed " + QrDisplay.Failure.LOST, a.next());
+            tv.hideFromTv(Protocol.PAIR_QR_WHY_USER);
+            Rec b = new Rec();
+            link(tv).reattach("abcd1234efgh", "phone-1", "", QR.toCharArray(), 200_000L, b);
+            assertEquals("hidden " + Protocol.PAIR_QR_WHY_USER, b.next());
+        }
+    }
+
+    /** hide 写不出去（连接已被重置、读线程还没发现）：新开一条连接补发，电视照样撤码（电视不再因断连接撤码）。 */
+    @Test public void hideOnResetConnectionIsResentOnNewConnection() throws Exception {
+        try (FakeQrTv tv = FakeQrTv.start()) {
+            AdbQrTvLink l = link(tv);
+            Rec a = new Rec();
+            l.show("abcd1234efgh", "phone-1", "", QR.toCharArray(), Protocol.PAIR_QR_TTL_MS, a);
+            assertEquals("shown " + Protocol.PAIR_QR_TTL_MS, a.next());
+            tv.resetConnections();
+            assertEquals("failed " + QrDisplay.Failure.LOST, a.next());
+            l.hide(Protocol.PAIR_QR_WHY_PAIRED);
+            for (int i = 0; i < 150 && tv.currentSid() != null; i++) Thread.sleep(20);
+            assertNull("补发的 hide 到了", tv.currentSid());
+            assertEquals(Protocol.PAIR_QR_WHY_PAIRED, tv.lastHide().why);
+        }
+    }
+
+    /** 重连的连接还没连上就要撤码：不让 show 漏出去，新开连接补发 hide。 */
+    @Test public void hideBeforeReattachConnectsIsResent() throws Exception {
+        try (FakeQrTv tv = FakeQrTv.start()) {
+            Rec a = new Rec();
+            link(tv).show("abcd1234efgh", "phone-1", "", QR.toCharArray(), Protocol.PAIR_QR_TTL_MS, a);
+            assertEquals("shown " + Protocol.PAIR_QR_TTL_MS, a.next());
+            tv.resetConnections();
+            assertEquals("failed " + QrDisplay.Failure.LOST, a.next());
+            java.util.concurrent.CountDownLatch gate = new java.util.concurrent.CountDownLatch(1);
+            java.util.function.UnaryOperator<java.io.OutputStream> was = AdbQrTvLink.outWrap;
+            AdbQrTvLink.outWrap = o -> {
+                try {
+                    gate.await(3, TimeUnit.SECONDS); // 卡在连上之后、拿到写出流之前
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return o;
+            };
+            try {
+                AdbQrTvLink again = link(tv);
+                again.reattach("abcd1234efgh", "phone-1", "", QR.toCharArray(), 200_000L, new Rec());
+                Thread.sleep(200);
+                again.hide(Protocol.PAIR_QR_WHY_CANCEL);
+                gate.countDown();
+                for (int i = 0; i < 150 && tv.currentSid() != null; i++) Thread.sleep(20);
+            } finally {
+                AdbQrTvLink.outWrap = was;
+            }
+            assertNull(tv.currentSid());
+            assertEquals(Protocol.PAIR_QR_WHY_CANCEL, tv.lastHide().why);
+            assertEquals("重连的 show 没漏出去", 0, tv.reattaches());
+        }
+    }
 }

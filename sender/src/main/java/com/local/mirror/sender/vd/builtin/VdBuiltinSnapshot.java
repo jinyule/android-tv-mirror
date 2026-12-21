@@ -114,8 +114,13 @@ public final class VdBuiltinSnapshot {
         QR_TV_UNSUPPORTED,
         /** P15 电视正在给另一台手机显示、正在显示换手机请求，或限频（refused busy / prompt / rate；V66 {@code tvbusy}）。 */
         QR_TV_BUSY,
-        /** P16 电视上的二维码被关掉：遥控器返回、切到别的页、连接断开、醒着时 2 次 PING 没回（V66 {@code tvclosed}）。 */
+        /** P16 电视上的二维码被关掉：遥控器返回、切到别的页、换手机提示盖上来（V66 {@code tvclosed}）。 */
         QR_TV_CLOSED,
+        /**
+         * P16b 到电视的连接断了（被系统冻住时连接被重置、醒着时 2 次 PING 没回），重连电视也没接上（V66 {@code tvlost}，
+         * 第 29 轮 N1）。
+         */
+        QR_TV_LOST,
         /** P17 扫到了、找到了自己的服务，但没配上；或进程被杀后会话接不下去（V66 {@code failed}，N12）。 */
         QR_FAILED,
         /** P18 疑似被同一 Wi‑Fi 里的别的设备抢先：服务连不上 / 握手前被关 / 连上前消失 / 密码不对（V66 {@code hijack}，N12 hijack）。 */

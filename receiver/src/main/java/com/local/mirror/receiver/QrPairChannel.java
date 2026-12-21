@@ -16,10 +16,11 @@ import java.net.Socket;
 /**
  * 一条二维码配对连接（DESIGN-qr-pairing §7.2）：首条消息是 {@code PAIR_QR}，握手线程认出后交给这里，
  * 握手槽位随即释放。单独一个读线程，处理 {@code PAIR_QR}（show / hide / 同 id 的新 show）、{@code PING}（回 PONG）、
- * {@code BYE}（直接关），其余类型忽略；回 {@code PAIR_QR_STATE}。
+ * {@code BYE}（撤它的码、关），其余类型忽略；回 {@code PAIR_QR_STATE}。
  *
  * <p>读超时：显示期 + 拉起时限 + 5 秒，不要求心跳（冻住的手机发不出东西，但连接还在，§6 原则 4）；SO_KEEPALIVE 打开。
- * 连接 EOF / 读出错 / 读超时 → {@link QrPairHub#onPeerClosed}，它的码立即撤掉。
+ * 连接 EOF / 读出错 / 读超时 → {@link QrPairHub#onPeerClosed}：第 29 轮起码不撤，留到到点、等同一会话的手机重连
+ * （首条是带同一 sid 的 show）。
  *
  * <p>日志里的 KV 一律用 {@link PairQr#redact}，不打 qr。
  */
@@ -92,6 +93,7 @@ final class QrPairChannel implements QrPairHub.Peer, Runnable {
                 break;
             case Protocol.BYE:
                 Log.i(TAG, tag + " 手机发了 BYE");
+                hub.onBye(this); // 手机明说要走：撤它的码（只有异常断开才留码，第 29 轮）
                 close();
                 break;
             default:

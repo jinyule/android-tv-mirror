@@ -29,6 +29,9 @@ import java.util.List;
  *   <li>{@link Mode#SILENT}：收了不回（测手机等 shown 的 5 秒时限）。</li>
  * </ul>
  * 电视这边主动撤码用 {@link #hideFromTv}（遥控器返回 user、到点 ttl、被切走 left、换手机提示 busy），断开用 {@link #dropAll}。
+ * 第 29 轮（N1）起和真电视一样：手机的连接断了<b>码不撤</b>，同一个 sid + id 的 show 是重连接着管（回 shown）；
+ * 码结束后（hide / hideFromTv）同一个 sid 再来回 {@code hidden <当时的原因>}。{@link #resetConnections} 模拟手机系统
+ * 重置连接（码留着）。
  * 收到的每条 PAIR_QR 都记在 {@link #received()}（含 qr，测试自己别打印）。
  */
 public final class FakeQrTv implements Closeable {
@@ -46,6 +49,9 @@ public final class FakeQrTv implements Closeable {
     private String curSid;
     private String curId;
     private Conn curConn;
+    /** 最近结束的码：sid → why（同真电视的 QrPairHub，第 29 轮）。 */
+    private final java.util.Map<String, String> ended = new java.util.LinkedHashMap<String, String>();
+    private volatile int reattaches;
 
     private FakeQrTv(ServerSocket server) {
         this.server = server;
@@ -135,6 +141,27 @@ public final class FakeQrTv implements Closeable {
         }
     }
 
+    /** 同一个 sid 重连接着管的次数。 */
+    public int reattaches() {
+        return reattaches;
+    }
+
+    /** 手机这边的系统把连接重置了（OriginOS 冻结镜投）：所有连接发 RST 关掉，码留着（第 29 轮）。 */
+    public void resetConnections() {
+        List<Socket> all;
+        synchronized (this) {
+            all = new ArrayList<Socket>(sockets);
+            curConn = null;
+        }
+        for (Socket s : all) {
+            try {
+                s.setSoLinger(true, 0);
+            } catch (IOException ignored) {
+            }
+            closeQuietly(s);
+        }
+    }
+
     /** 电视这边撤码（user / ttl / left / busy / error…）：给当前码的连接回 hidden why 后关。没有码时什么都不做。 */
     public void hideFromTv(String why) {
         Conn c;
@@ -142,6 +169,7 @@ public final class FakeQrTv implements Closeable {
         synchronized (this) {
             c = curConn;
             sid = curSid;
+            if (sid != null) ended.put(sid, why);
             clearLocked();
         }
         if (c != null) {
@@ -254,7 +282,7 @@ public final class FakeQrTv implements Closeable {
             // 断开
         } finally {
             synchronized (this) {
-                if (curConn == c) clearLocked();
+                if (curConn == c) curConn = null; // 第 29 轮：码不撤，等同一会话重连
                 sockets.remove(s);
             }
             closeQuietly(s);
@@ -280,6 +308,7 @@ public final class FakeQrTv implements Closeable {
                 match = h.sid.equals(curSid) && h.id.equals(curId);
                 if (match) {
                     owner = curConn;
+                    ended.put(curSid, Protocol.PAIR_QR_WHY_PHONE);
                     clearLocked();
                 }
             }
@@ -303,6 +332,28 @@ public final class FakeQrTv implements Closeable {
         }
         Conn old = null;
         String oldSid = null;
+        String endedWhy = null;
+        boolean reattach = false;
+        synchronized (this) {
+            if (show.sid.equals(curSid) && show.id.equals(curId)) {
+                // 同一会话重连：换连接，不重新计时
+                old = curConn;
+                curConn = c;
+                reattaches++;
+                reattach = true;
+            } else {
+                endedWhy = ended.get(show.sid);
+            }
+        }
+        if (endedWhy != null) {
+            c.send(PairQr.state(show.sid, Protocol.PAIR_QR_HIDDEN, endedWhy, 0));
+            return false;
+        }
+        if (reattach) {
+            if (old != null && old != c) old.close();
+            c.send(PairQr.state(show.sid, Protocol.PAIR_QR_SHOWN, null, PairQr.clampTtl(show.ttlMs)));
+            return true;
+        }
         synchronized (this) {
             if (curSid != null && !show.id.equals(curId)) {
                 c.send(PairQr.state(show.sid, Protocol.PAIR_QR_REFUSED, Protocol.PAIR_QR_WHY_BUSY, 0));
@@ -311,6 +362,7 @@ public final class FakeQrTv implements Closeable {
             if (curSid != null) {
                 old = curConn;
                 oldSid = curSid;
+                ended.put(curSid, Protocol.PAIR_QR_WHY_REPLACED);
             }
             curSid = show.sid;
             curId = show.id;

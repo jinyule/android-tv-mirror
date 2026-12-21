@@ -242,8 +242,13 @@ public class ApiLevelCompatTest {
     }
 
     private QrPairHubTest.FakePeer showQr(QrPairHubTest.FakeEnv env, QrPairHub hub, String name) {
+        return showQr(env, hub, name, "sid0000a");
+    }
+
+    /** sid 每次 show 新生成；同一个 sid 再来是断线重连（第 29 轮，不换页面），要换码就换 sid。 */
+    private QrPairHubTest.FakePeer showQr(QrPairHubTest.FakeEnv env, QrPairHub hub, String name, String sid) {
         QrPairHubTest.FakePeer p = new QrPairHubTest.FakePeer();
-        hub.onShow(p, new com.local.mirror.proto.PairQr.Show("sid0000a", "phone-a", name, QrPairHubTest.QR,
+        hub.onShow(p, new com.local.mirror.proto.PairQr.Show(sid, "phone-a", name, QrPairHubTest.QR,
                 com.local.mirror.proto.Protocol.PAIR_QR_TTL_MS), QrMatrix.encode(QrPairHubTest.QR, 10));
         return p;
     }
@@ -270,7 +275,7 @@ public class ApiLevelCompatTest {
             assertTrue(qv.fromText(), qv.fromText().startsWith("来自「iQOO 12」 · 还剩 "));
             // 投屏中：右侧卡片（T53），12 px 模块、492 px
             env.casting = true;
-            showQr(env, hub, "iQOO 12");
+            showQr(env, hub, "iQOO 12", "sid0000b");
             drawAt(root, 1920, 1080);
             assertTrue(qv.isCastLayout());
             assertEquals(492, qv.visibleQr().getMeasuredWidth());

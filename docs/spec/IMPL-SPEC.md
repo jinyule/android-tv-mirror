@@ -833,7 +833,7 @@ public final class Fonts {
 | T54 | 已配好（二维码已消失） | 同 T52 / 字幕条位 | 收到 `hide why=paired`：码卡同一帧消失，2 秒后关页 | §3A.3.1 | `tv-T54-qr-paired.png` |
 | T55 | 二维码收起提示 | 同 T54 | 显示期到点（5 分钟），或收到 `hide why=failed`；3 秒后关页，期间按任意键立即关 | §3A.3.1 | `tv-T55-qr-gone.png`（变体 `failed`） |
 
-其余撤码原因（手机取消、改用配对码、遥控器返回、切走、断开、被替换）**直接关页，不显示任何东西**。
+其余撤码原因（手机取消、改用配对码、遥控器返回、切走、被替换、手机发 `BYE`）**直接关页，不显示任何东西**。二维码连接异常断开（EOF、读出错，例如 OriginOS 冻结镜投时手机系统把连接重置，电视收到 `ECONNRESET`）**不撤码**（第 29 轮，N1）：码留到原定的显示期到点（或遥控器返回、切走），同一个会话（`sid`、`id` 都对上）的手机重连上来发 `show` 就接着管——不重新拉起页面、不重新计时、不占限频名额，已显示的当场回 `shown`（剩下的显示期）；电视记住最近 8 个结束的码和原因，带着这些 `sid` 来的 `show` 回 `hidden why=<当时的原因>` 并关。手机真的走了的话码挂满显示期，电视上不额外提示（`QrPairHub.onPeerClosed` / `onShow`，`QrPairHubTest`、`QrPairChannelTest`）。
 
 - **页面形态**：新 `QrPairActivity`，**半透明 Activity**，主题 `TvTheme.Translucent`（父主题 `@android:style/Theme.Holo.NoActionBar.Fullscreen`，加 `windowIsTranslucent=true`、`windowBackground=@android:color/transparent`、`windowAnimationStyle=@null`）。半透明是为了投屏中盖在 `PlayerActivity` 上只让它 `onPause`，不触发「离开播放页就结束投屏」（`LeavePolicy` 看 `onStop`）。`MirrorService` 用 `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_SINGLE_TOP` 拉起，默认 `taskAffinity`，`excludeFromRecents=true`，`launchMode=singleTop`。二维码数据**不经 Intent 传**，Activity 按 `sid` 从 `QrPairHub` 取已编码的矩阵。`FLAG_KEEP_SCREEN_ON` 挡屏保。不可聚焦控件，按键在 `dispatchKeyEvent` 里处理：**返回** = 关掉二维码（`hidden why=user`）；其余键吞掉（投屏中这段时间确认 / 左右 / 上下不起作用，二维码关掉后恢复）。
 - **T52 布局**（1920 × 1080 px）：底 `PAGE_BG` 92% 不透明铺满（下面的页面隐约可见）。左栏从 (96, 300) 起：眉题 `tv_qr_eb` 30 `AMBER`（前置 14 px 实心 `AMBER` 圆点）→ 大字 `tv_qr_title` 72 Bold `TEXT1` → `tv_qr_step1`、`tv_qr_step2` 34 `TEXT2`（行距 18）→ `tv_qr_from` 28 `TEXT2`（名字截断 420 px，计时 `tnum`）→ `tv_qr_note` 24 `TEXT3`；左下 (96, 底 72) `tv_qr_keys` 28 `TEXT2`（键帽 §3.2.1）。右侧二维码卡右 96、垂直居中。左栏宽 ≈ 1058 px，所有行单行（TV-m6）。
@@ -2192,7 +2192,8 @@ else                                 → LAUNCH           // 启动镜投助手 
 | `timeout` | 5 分钟没扫到（P4 的二维码版） | `vd_hq_err_timeout` | `vd_hq_again`「再显示一次」 | 文字链接 `vd_hq_tocode_link`「用配对码配对」 |
 | `failed` | 扫到了、找到了服务，但没配上（P17） | `vd_hq_err_failed` | `vd_hq_again` | 同上 |
 | `hijack` | 疑似被别的设备抢先（P18） | `vd_hq_err_hijack` | `vd_hq_again` | 同上 |
-| `tvclosed` | 电视上的二维码被关掉（遥控器返回、切走、断开；P16） | `vd_hq_err_tvclosed` | `vd_hq_again` | 同上 |
+| `tvclosed` | 电视上的二维码被关掉（遥控器返回、切走、换手机提示；P16） | `vd_hq_err_tvclosed` | `vd_hq_again` | 同上 |
+| `tvlost` | 到电视的连接断了，用同一个 `sid` 重连也没接上（P16b，第 29 轮） | `vd_hq_err_tvlost` | `vd_hq_again` | 同上 |
 | `nowifi` | 会话中断开 Wi‑Fi（P6 的二维码版） | `vd_hq_err_nowifi` | `vd_hq_again`（没 Wi‑Fi 时不可点，连上后自动可点） | 同上 |
 | `tvoff` | 连不上电视 / 电视 5 秒没回包（P15a） | `vd_hq_err_tvoff` | **`vd_hq_tocode_btn`「用配对码配对」** | 文字链接 `vd_hq_retry`「再试一次」 |
 | `tvold` | 电视的接收端不认识二维码（老版本，连接被直接断开；P15b） | `vd_hq_err_tvold` | **`vd_hq_tocode_btn`** | 无 |
@@ -2330,11 +2331,12 @@ else                                 → LAUNCH           // 启动镜投助手 
 | P15a | 二维码版 · 连不上电视（第 13 轮） | 连电视 3 秒超时 / 被拒；或电视 5 秒没回包（`QR_TV_UNREACHABLE`） | V66 `tvoff`；不进画中画、不跳设置 | `vd_hq_err_tvoff` | **主按钮「用配对码配对」**；次要「再试一次」 |
 | P15b | 二维码版 · 电视是老版本 | 连上后没回包就断开（老电视按「第一条不是 HELLO」断开），或 `refused why=version`（`QR_TV_UNSUPPORTED`）；把这台电视记为「不支持」，直到下次发现应答带 `pairQr` | V66 `tvold` | `vd_hq_err_tvold` | 主按钮「用配对码配对」 |
 | P15c | 二维码版 · 电视忙 / 限频 | `refused why=busy / prompt / rate`（`QR_TV_BUSY`）：另一台手机的码正在显示、正在显示换手机请求、或整台电视每分钟超过 5 次 | V66 `tvbusy` | `vd_hq_err_tvbusy` | 主按钮「用配对码配对」；次要「再试一次」 |
-| P16 | 二维码版 · 电视上的二维码被关掉 | 会话中收到 `hidden why=user / left / busy / error`、连接 EOF，或醒着时连续 2 次 PING（10 秒）没回（`QR_TV_CLOSED`） | 撤 N11；V66 `tvclosed` | `vd_hq_err_tvclosed` | 主按钮「再显示一次」；次要「用配对码配对」 |
+| P16 | 二维码版 · 电视上的二维码被关掉 | 会话中收到 `hidden why=user / left / busy / error`（含重连时电视照实回的这些原因）（`QR_TV_CLOSED`） | 撤 N11；V66 `tvclosed` | `vd_hq_err_tvclosed` | 主按钮「再显示一次」；次要「用配对码配对」 |
+| P16b | 二维码版 · 到电视的连接断了（第 29 轮，N1） | 等扫码 / 配对时连接断了（读出错、EOF、醒着时 10 秒没收到电视的消息）：**先用同一个 `sid` 重连电视、重发 `show`（显示期带剩下的那段）接着管**，不结束会话、N11 不动；重连连不上、电视不接（`refused`）才结束（`QR_TV_LOST`）。重连收到 `hidden why=ttl` 按 P4 超时、`user / left / busy` 按 P16。重连成功后再断还能再重连；正在配对时重连没接上不打断配对，配完新开连接补发 `hide` | 撤 N11；V66 `tvlost` | `vd_hq_err_tvlost` | 主按钮「再显示一次」；次要「用配对码配对」 |
 | P17 | 二维码版 · 扫到了但没配上 | 找到自己的服务后 SPAKE2 出了「被抢先」以外的错；或会话中镜投进程被杀、重新起来（密码已经没了，接不下去）（`QR_FAILED`） | 电视 T55 `failed`；N12；V66 `failed` | `vd_hq_err_failed` / `n_pair_qr_failed_*` | 主按钮「再显示一次」；次要「用配对码配对」 |
 | P18 | 二维码版 · 疑似被抢先 | 找到自己的服务后端口连不上、握手前对方关连接、服务在连上前消失，或密码不对（只可能是二维码被换掉）（`QR_HIJACK`） | 电视 T55 `failed`；N12 `hijack`；V66 `hijack` | `vd_hq_err_hijack` / `n_pair_qr_hijack_*` | 先到「无线调试 › 已配对的设备」**删掉不认识的设备**，再「再显示一次」 |
 
-二维码版复用的失败：**P4 等太久**的二维码版是「5 分钟显示期到点还在等扫码」（`TIMEOUT`；电视 T55 3 秒、N11 同一时刻消失、V66 `timeout`）；**P6 不在 Wi‑Fi**的二维码版是 V66 `nowifi`（`NO_WIFI`；尽力发 `hide why=cancel`，撤 N11）；锁屏（`SCREEN_LOCKED`）在二维码版**不结束会话**：二维码还在电视上、还在显示期内，N11 换 `locked`、V64 `locked`，解锁后「回去扫码」再扫一次即可。「镜投被冻结」不算失败（第 ② 层：下拉点 N11）。「找不到『使用二维码配对设备』」读不到，只在「遇到问题？」第 1 条说。`PairError` / `AdbPairingFailure` 新值：`QR_TV_UNREACHABLE`、`QR_TV_UNSUPPORTED`、`QR_TV_BUSY`、`QR_TV_CLOSED`、`QR_FAILED`、`QR_HIJACK`。
+二维码版复用的失败：**P4 等太久**的二维码版是「5 分钟显示期到点还在等扫码」（`TIMEOUT`；电视 T55 3 秒、N11 同一时刻消失、V66 `timeout`）；**P6 不在 Wi‑Fi**的二维码版是 V66 `nowifi`（`NO_WIFI`；尽力发 `hide why=cancel`，撤 N11）；锁屏（`SCREEN_LOCKED`）在二维码版**不结束会话**：二维码还在电视上、还在显示期内，N11 换 `locked`、V64 `locked`，解锁后「回去扫码」再扫一次即可。「镜投被冻结」不算失败（第 ② 层：下拉点 N11）。「找不到『使用二维码配对设备』」读不到，只在「遇到问题？」第 1 条说。`PairError` / `AdbPairingFailure` 新值：`QR_TV_UNREACHABLE`、`QR_TV_UNSUPPORTED`、`QR_TV_BUSY`、`QR_TV_CLOSED`、`QR_TV_LOST`（第 29 轮）、`QR_FAILED`、`QR_HIJACK`。
 
 注意：这里的 P1–P18 是**配对失败**的编号，和 BEHAVIOR-SPEC §5 的**协议变更** P1–P11 是两套，不要混。
 
@@ -2554,7 +2556,7 @@ P2 / P3 / P4 的页面文案只在镜投页面在前台时看得到；通知里�
 | V63 | 设置 · 扫码配对 · 正在让电视显示 | 首次设置页 | 状态行转圈 `vd_hq_asking`；主按钮隐藏 | `vd-in-qr-asking` |
 | V64 | 设置 · 扫码配对 · 等扫码 | 首次设置页 | 状态行 `ic_bell` `vd_hq_waiting`（倒计时）+「回去扫码」+「改用配对码」；变体 `locked` / `foreign` | `vd-in-qr-waiting` |
 | V65 | 设置 · 扫码配对 · 正在配对 | 首次设置页 | 状态行转圈 `vd_hq_working`，无按钮 | `vd-in-qr-working` |
-| V66 | 设置 · 扫码配对 · 出错 | 首次设置页 | 出错样式；变体 `timeout`（默认）/ `failed` / `hijack` / `tvclosed` / `nowifi` / `tvoff` / `tvold` / `tvbusy`；「遇到问题？」展开 | `vd-in-qr-error` |
+| V66 | 设置 · 扫码配对 · 出错 | 首次设置页 | 出错样式；变体 `timeout`（默认）/ `failed` / `hijack` / `tvclosed` / `tvlost` / `nowifi` / `tvoff` / `tvold` / `tvbusy`；「遇到问题？」展开 | `vd-in-qr-error` |
 | V67 | 扫码配对 · 画中画小窗 | 小窗（夹具按 2 : 1、宽 240 dp 渲染） | 变体 默认 / `working` / `done` / `failed` | `vd-in-qr-pip` |
 | V68 | 选在哪台电视上显示 | 面板 | 默认两台（「客厅电视」「主卧电视」） | `vd-in-qr-pick` |
 | V41（变体，第 13 轮） | 配对码版 · 有可用电视 / 没找到电视 | 首次设置页 | `qr_back`（「电视在旁边？扫二维码更快」）/ `qr_none`（「没找到能显示二维码的电视 · 找电视」） | `vd-in-pair-start-qr_back` 等 |
@@ -2795,6 +2797,7 @@ P2 / P3 / P4 的页面文案只在镜投页面在前台时看得到；通知里�
 | `vd_hq_err_failed` | 扫到了，但这次没配上。先在扫码页按返回退出，再点「再显示一次」重新扫；还不行就用配对码。 |
 | `vd_hq_err_hijack` | 没配上，而且可能被同一个 Wi‑Fi 里的别的设备抢先了。请到「无线调试 › 已配对的设备」看看，**删掉不认识的设备**，再点「再显示一次」。 |
 | `vd_hq_err_tvclosed` | 电视上的二维码被关掉了（按了遥控器的返回键，或者电视切到了别的画面）。点「再显示一次」。 |
+| `vd_hq_err_tvlost` | 和「{tv}」的连接断了，这次的二维码作废了。确认电视开着、和手机连着同一个 Wi‑Fi，再点「再显示一次」。（第 29 轮：用户什么都没按，不说「按了返回」） |
 | `vd_hq_err_nowifi` | 手机断开了 Wi‑Fi，配对停下了，电视上的二维码也收起来了。连上 Wi‑Fi 后点「再显示一次」。 |
 | `vd_hq_err_tvoff` | 连不上「{tv}」。确认电视开着，并且和手机连着同一个 Wi‑Fi；不方便的话用配对码，不用电视也能配。 |
 | `vd_hq_err_tvold` | 「{tv}」上的镜投接收端是旧版本，显示不了二维码。先用配对码配对，不用电视也能配。 |
@@ -2955,8 +2958,8 @@ POC 报告 `reports/WP-POC-inapp-adb.md`（§7.0 POC-1 / POC-6、§7.0.1 POC-5 �
 | 7 | 投屏中叠码：套娃画面会不会干扰识别；`PlayerActivity` 在半透明页下只 `onPause`、视频层继续播 | T53 | **部分**：电视端通过（见上表情况 b）。2026-12-21（iQOO 整屏投到创维 Android 5.0 电视，模拟扫码）：投屏中叠出 T53，播放页只收到 `onPause`（事件日志没有 `onStop`，也没走「离开播放页就断开」），叠码 50 秒里每秒统计照常（收约 55～60 帧、显示约 45 帧，丢帧数不变）；配好后出投屏版 T54（左下角小卡），撤码后播放页 `onResume`，投屏不断。截图里视频层是黑的，叠码卡上的码用截图能解出。套娃画面会不会干扰摄像头识别要真扫：**待测** |
 | 8 | 创维 4.4：Holo 半透明主题；`FLAG_KEEP_SCREEN_ON` 能否挡住屏保；14 px 模块 3 米能否一次扫上 | T52、两台电视同一 APK | **部分**：创维 Android 4.4 电视上 T52 显示正常，真扫配对通过（2026-12-19 晚）。屏保：二维码页一直常亮，屏保程序看到亮屏锁就不出屏保（2026-12-21 反编译 + 5.0 电视只读核对，§11.3），4.4 上没单独看。14 px 模块 3 米外能否一次扫上：真扫时的距离没记，**待确认** |
 | 9 | 酷开：二维码页能否叠在屏保 / 别的 App 上拉起；主页键离开时 `onStop` → 撤码并通知手机 | 「电视切到别的页」 | **待测**：没在酷开电视上测 |
-| 10 | 电视断电 / 拔网时醒着的手机 2 次 PING（约 10 秒）判断出电视没了 | `tvclosed` | **待测**：配对中断电 / 拔网没测。（开始前电视不在线已测：强停接收端后点按钮，手机 25 ms 内显示「连不上」） |
-| 11 | OriginOS 冻结时镜投的 TCP 连接是否保持；解冻后 `hide` 能否发出 | 配好（冻住）时撤码 | **不保持**（2026-12-21，iQOO / OriginOS 6，2 次都一样）：没有小窗时镜投离开前台约 5.5 秒被冻结，同时到电视的二维码连接被手机这边重置（电视收到 `ECONNRESET`），电视立刻撤码；解冻后镜投才发现连接断了，会话按 P16「电视关掉」结束，页面写「按了遥控器的返回键…」。小窗在时不冻、连接一直在（#22 的 5 分钟、T54 那一轮晚扫 36 秒都没断）。影响第 ② 层：用户把小窗拖掉、或进不成小窗时，电视上的码几秒后就没了，见 `reports/DAY2-selftest.md` |
+| 10 | 电视断电 / 拔网时醒着的手机 2 次 PING（约 10 秒）判断出电视没了 | `tvlost`（第 29 轮起：先重连，连不上才结束；以前是 `tvclosed`） | **待测**：配对中断电 / 拔网没测。（开始前电视不在线已测：强停接收端后点按钮，手机 25 ms 内显示「连不上」） |
+| 11 | OriginOS 冻结时镜投的 TCP 连接是否保持；解冻后 `hide` 能否发出 | 配好（冻住）时撤码 | **不保持**（2026-12-21，iQOO / OriginOS 6，2 次都一样）：没有小窗时镜投离开前台约 5.5 秒被冻结，同时到电视的二维码连接被手机这边重置（电视收到 `ECONNRESET`），电视立刻撤码；解冻后镜投才发现连接断了，会话按 P16「电视关掉」结束，页面写「按了遥控器的返回键…」。小窗在时不冻、连接一直在（#22 的 5 分钟、T54 那一轮晚扫 36 秒都没断）。影响第 ② 层：用户把小窗拖掉、或进不成小窗时，电视上的码几秒后就没了，见 `reports/DAY2-selftest.md`。**第 29 轮已改（N1）**：电视对异常断开不再撤码、同一 `sid` 重连接着管，手机解冻后先重连再结束（P16b）。真机（2026-12-21 18:04–18:13，iQOO + 创维 Android 5.0 / 4.4）：拖掉小窗约 5.4 秒后电视照样收到 `ECONNRESET`，码留着；冻结中模拟扫码、20～30 秒后下拉点 N11 → 镜投解冻，约 0.06 秒重连上电视、0.4 秒找到系统的配对服务、0.1 秒配好，电视出 T54、手机回 V10（2/2）；冻结期间电视按返回 → 解冻重连时电视回 `hidden user` → V66 `tvclosed`；冻结期间强停接收端 → 重连连不上 → V66 `tvlost`、N11 撤掉；Android 4.4 电视重连一样。冻结期间系统的配对服务（adbd 起的，不在镜投进程里）不受影响，第 ② 层成立 |
 | 12 | OriginOS 扫码页「正在配对」有没有自己的超时 | V66「先按返回退出」 | **待确认**（报告里没找到） |
 | 13 | 系统扫码页 `AdbQrCodeActivity` 是否导出（只读） | 下一期可省一步 | **不导出**（2026-12-21，iQOO / OriginOS 6，只读：读系统设置 APK 的清单）：`com.android.settings.development.AdbQrCodeActivity` 没写 `exported`、没有 intent-filter，按规则就是不导出，别的应用打不开它，「下一期省一步」不成立，仍从无线调试页进 |
 | 14 | 服务名前缀改成 `jingtou-` 是否被接受（可选） | 一个常量 | **没做**（可选）：服务名仍是 `studio-` 前缀 |

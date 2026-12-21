@@ -350,14 +350,18 @@ public final class AdbPairingSession {
         return fail(c, AdbPairingFailure.QR_TV_CLOSED, false);
     }
 
-    /** 到电视的连接出了问题（连不上、老电视、连接断了）。 */
+    /**
+     * 到电视的连接出了问题（连不上、老电视、连接断了）。等扫码时连接断了：协调者先用同一个 sid 重连电视接着管，
+     * 重连也没接上才走到这里，按「连接断了」（{@link AdbPairingFailure#QR_TV_LOST}，第 29 轮 N1；以前按
+     * 「电视上的二维码被关掉」，冤枉用户按了返回）。
+     */
     public AdbPairingSession qrLinkFailed(Clock c, QrDisplay.Failure f) {
         if (qr == null) return this;
         if (phase == Phase.TV_PENDING) {
             return fail(c, f == QrDisplay.Failure.UNSUPPORTED ? AdbPairingFailure.QR_TV_UNSUPPORTED
                     : AdbPairingFailure.QR_TV_UNREACHABLE, false);
         }
-        if (phase == Phase.WAITING) return fail(c, AdbPairingFailure.QR_TV_CLOSED, false);
+        if (phase == Phase.WAITING) return fail(c, AdbPairingFailure.QR_TV_LOST, false);
         return this;
     }
 

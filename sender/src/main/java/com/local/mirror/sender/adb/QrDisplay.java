@@ -14,7 +14,7 @@ public interface QrDisplay {
         UNREACHABLE,
         /** 连上了，电视没回任何东西就断开（老电视按「第一条不是 HELLO」断开；V66 tvold）。 */
         UNSUPPORTED,
-        /** 已显示以后连接断了（EOF、读出错、醒着时连续 2 次 PING 没回；V66 tvclosed）。 */
+        /** 已显示以后连接断了（EOF、读出错、醒着时连续 2 次 PING 没回）：协调者先重连（{@link #reattach}），没接上才 V66 tvlost。 */
         LOST,
     }
 
@@ -47,6 +47,16 @@ public interface QrDisplay {
      * 负载由实现写完清零。参数不合法（{@code PairQr.show} 拒绝）抛 IllegalArgumentException，不连电视。
      */
     void show(String sid, String phoneId, String phoneName, char[] qr, long ttlMs, Events events);
+
+    /**
+     * 同 {@link #show}，但这是到电视的连接断了以后、用<b>同一个 sid</b> 重连接着管（第 29 轮 N1）：电视认出是同一个会话就
+     * 不重新显示、不重新计时，回 {@code shown}（剩下的显示期）；码已经结束了回 {@code hidden <当时的原因>}。
+     * {@code ttlMs} 给剩下的显示期（电视忘了这个码时——比如重启过——按它显示）。实现要记住「电视可能留着这个码」：
+     * 这条连接还没连上、或 hide 写不出去时，新开一条连接补发 hide（电视不再因为连接断开撤码）。
+     */
+    default void reattach(String sid, String phoneId, String phoneName, char[] qr, long ttlMs, Events events) {
+        show(sid, phoneId, phoneName, qr, ttlMs, events);
+    }
 
     /** 发 {@code hide}（不等回包，立即返回）：收到 hidden 或 2 秒后关连接；之后不再回调。没连上时什么都不做。 */
     void hide(String why);
