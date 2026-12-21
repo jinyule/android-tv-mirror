@@ -10,7 +10,6 @@ import android.hardware.display.VirtualDisplay;
 import android.os.Handler;
 import android.os.PowerManager;
 import android.util.DisplayMetrics;
-import android.util.Log;
 import android.view.Display;
 import android.view.Surface;
 

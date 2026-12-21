@@ -19,9 +19,10 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * 滚动日志文件（纯 Java，便于单测）。调用方线程只做格式化和非阻塞入队，队列满了就丢弃并计数；
  * 写文件在后台单线程上。当前文件超过 maxBytes 时改名为 name.1（更早的依次后移，只保留 keep 个文件）。
- * 只记 tag 以"镜投"开头的日志。
+ * 只记 tag 以"镜投"开头的日志。镜投进程用它写 files/logs（{@link FileLog}），助手进程用它写自己的文件
+ * （{@code vd.HelperLogFile}）。
  */
-final class LogFile {
+public final class LogFile {
     static final String TAG_PREFIX = "镜投";
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss.SSS");
 
@@ -30,6 +31,8 @@ final class LogFile {
     private final long maxBytes;
     private final int keep;
     private final ZoneId zone;
+    /** 加在线程名前面（助手用来标 pid）；空串表示不加。 */
+    private final String threadPrefix;
     private final ArrayBlockingQueue<String> queue;
     private final AtomicLong dropped = new AtomicLong();
     /** 已经写进文件提示过的丢弃行数。只在写线程上访问。 */
@@ -40,7 +43,13 @@ final class LogFile {
     private Thread thread;
 
     LogFile(File dir, String name, long maxBytes, int keep, int queueCapacity, ZoneId zone) {
+        this(dir, name, maxBytes, keep, queueCapacity, zone, "");
+    }
+
+    public LogFile(File dir, String name, long maxBytes, int keep, int queueCapacity, ZoneId zone,
+                   String threadPrefix) {
         this.dir = dir;
+        this.threadPrefix = threadPrefix == null ? "" : threadPrefix;
         this.name = name;
         this.maxBytes = maxBytes;
         this.keep = Math.max(1, keep);
@@ -48,9 +57,9 @@ final class LogFile {
         this.queue = new ArrayBlockingQueue<>(queueCapacity);
     }
 
-    /** 启动后台写线程。 */
-    synchronized void start() {
-        if (thread != null) return;
+    /** 启动后台写线程。{@link #discard} 之后不再启动。 */
+    public synchronized void start() {
+        if (thread != null || closed) return;
         thread = new Thread(this::loop, "镜投-日志");
         thread.setDaemon(true);
         thread.setPriority(Thread.MIN_PRIORITY);
@@ -58,9 +67,10 @@ final class LogFile {
     }
 
     /** 入队一行（不阻塞）。不是本应用的 tag 或队列满时返回 false。 */
-    boolean offer(long timeMs, char level, String tag, String threadName, String msg, Throwable tr) {
+    public boolean offer(long timeMs, char level, String tag, String threadName, String msg, Throwable tr) {
         if (closed || tag == null || !tag.startsWith(TAG_PREFIX)) return false;
-        if (queue.offer(format(timeMs, level, tag, threadName, msg, tr, zone))) return true;
+        String t = threadPrefix.isEmpty() ? threadName : threadPrefix + threadName;
+        if (queue.offer(format(timeMs, level, tag, t, msg, tr, zone))) return true;
         dropped.incrementAndGet();
         return false;
     }
@@ -105,8 +115,14 @@ final class LogFile {
         closeFile();
     }
 
+    /** 不写了：丢掉队列里的行，以后的 offer 一律不收，也不再建文件（没启动过写线程时用）。 */
+    public void discard() {
+        closed = true;
+        queue.clear();
+    }
+
     /** 把队列里的行全部写出（写线程调用；单测在没启动线程时直接调用）。 */
-    void writePending() {
+    public void writePending() {
         List<String> batch = new ArrayList<>();
         queue.drainTo(batch);
         if (!batch.isEmpty()) write(batch);
@@ -175,7 +191,7 @@ final class LogFile {
     }
 
     /** 停止写线程，写完队列里剩下的行（最多等 2 秒）。 */
-    void close() {
+    public void close() {
         closed = true;
         Thread t;
         synchronized (this) {

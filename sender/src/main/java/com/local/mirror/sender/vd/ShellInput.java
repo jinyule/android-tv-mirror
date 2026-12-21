@@ -5,7 +5,6 @@ package com.local.mirror.sender.vd;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.hardware.input.InputManager;
-import android.util.Log;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyCharacterMap;

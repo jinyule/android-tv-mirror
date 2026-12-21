@@ -29,6 +29,7 @@ import android.annotation.SuppressLint;
 import android.app.ActivityManager;
 import android.content.AttributionSource;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
@@ -43,7 +44,9 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.Process;
 import android.os.UserHandle;
-import android.util.Log;
+
+import com.local.mirror.sender.LogFile;
+
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -57,6 +60,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -89,8 +93,11 @@ public final class VdHelperMain {
     /** Looper.prepareMainLooper 自 API 30 标为弃用，但裸 app_process 里没有别人替我们建主线程 Looper。 */
     @SuppressWarnings("deprecation")
     public static void main(String[] args) {
-        Log.i(TAG, "助手进程起来了：pid " + Process.myPid() + " uid " + Process.myUid() + " SDK " + Build.VERSION.SDK_INT);
         VdHelperHandoff.Args a = VdHelperHandoff.parseArgs(args);
+        // 先排队、拿到包信息再决定写不写（只 debug 构建写）；logcat 照常
+        LogFile logFile = a == null ? null
+                : HelperLogFile.begin(HelperLogFile.DIR, a.packageName, Process.myPid(), ZoneId.systemDefault());
+        Log.i(TAG, "助手进程起来了：pid " + Process.myPid() + " uid " + Process.myUid() + " SDK " + Build.VERSION.SDK_INT);
         if (a == null) {
             Log.e(TAG, "参数不对：要 <包名> <uid> <签名指纹>（口令走标准输入），退出");
             System.exit(2);
@@ -135,6 +142,10 @@ public final class VdHelperMain {
             return;
         }
         Log.i(TAG, "镜投包 Context 就绪：" + a.packageName + " uid " + ctxUid);
+        if (HelperLogFile.decide(logFile,
+                (appContext.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0)) {
+            Log.i(TAG, "助手日志另写一份到 " + new File(HelperLogFile.DIR, HelperLogFile.fileName(a.packageName)));
+        }
         VdShellService service = new VdShellService(appContext, true);
         Helper helper = new Helper(service, new ShellEnv.ShellContext(system), a.packageName, a.appUid, a.certPin);
         helper.start(launchNonce);

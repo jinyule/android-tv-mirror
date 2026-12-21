@@ -2913,6 +2913,7 @@ Q2 合并前代码里还没有这些常量（`CopyPairNotif`）。频道名和�
 | 32 | **`PAIR_QR` / `PAIR_QR_STATE` 协议**（BEHAVIOR-SPEC §5 P10、P11）：common `Protocol` 常量、`PairQr` 拼 / 解析 / 校验 / `redact`、`ProtocolFields.pairQrVersion`、`Discovery.buildResponse(…, pairQr)`；`PAIR_QR_TTL_MS = 300_000L`，`PAIR_QR_TTL_MAX_MS ≥ 300_000L` | 两端 | 新增（Q1 第一个提交） |
 | 33 | **画中画**：`QrPairPipActivity`（2 : 1，进入失败走第 ② 层，配好后拉起 `MainActivity`，展开即关）；`VdBuiltinActions.setQrPip` | V67 | 新增（Q3） |
 | 34 | **电视二维码页**：`QrPairActivity`（半透明 Holo、API 19 / 21 同一个 APK）、`QrPairHub` / `QrPairChannel` / `QrPairPolicy`（先到先得、同 `id` 替换、限频、钳 ttl、到点撤）、`QrMatrixView`、Nayuki v1.8.0 编码器 4 个文件原样照搬；`tools/testsender pairqr show` / `hide` | T52–T55 | 新增（Q1） |
+| 35 | **助手日志文件**（DAY2-logcat，只在 debug 构建）：助手进程（shell 身份，写不进镜投的 `files/logs`）把 `镜投.*` 日志另写一份到 `/data/local/tmp/<包名>.vdhelper.log`（约 2 MB × 2 个滚动，每行线程名前带 pid，几代助手写同一个文件），参数解析后先排队、拿到镜投包信息确认是 debug 构建才写盘，release 构建不建文件；`System.exit` 时写完队列。原因：OriginOS 的 logcat 对 adb 读者是过滤过的（系统进程只放出少数几个 tag），真机偶尔整个助手进程在 logcat 里一行都看不到。读取：`adb shell cat /data/local/tmp/com.local.mirror.sender.vdhelper.log` | 真机排查 | 新增（`vd.Log`、`vd.HelperLogFile`，复用 `LogFile`） |
 
 #### 12.10.14 依赖 POC 的点（现状 2026-12-19）
 

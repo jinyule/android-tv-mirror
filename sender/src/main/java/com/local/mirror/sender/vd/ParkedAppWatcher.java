@@ -1,7 +1,6 @@
 package com.local.mirror.sender.vd;
 
 import android.media.session.PlaybackState;
-import android.util.Log;
 
 import java.util.HashMap;
 import java.util.Map;

@@ -6,7 +6,6 @@ import android.annotation.SuppressLint;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.SystemClock;
-import android.util.Log;
 
 import java.lang.reflect.Method;
 

@@ -9,7 +9,6 @@ import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTimestamp;
 import android.os.ParcelFileDescriptor;
-import android.util.Log;
 
 import java.io.BufferedOutputStream;
 import java.io.IOException;
