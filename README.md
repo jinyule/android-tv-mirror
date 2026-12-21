@@ -31,6 +31,8 @@ Release 签名是可选的。构建时如果能读到 `~/.jingtou-release/signin
 ./gradlew :sender:assembleDebug :receiver:assembleDebug
 ```
 
+打 APK 用 JDK 17 及以上即可；跑单测要 JDK 21 或更新（手机端单测按 Android 16 跑，Robolectric 要 Java 21+；电视端单测为了覆盖 Android 4.4 固定在 Robolectric 4.12.2，靠换新版 ASM 支持新 JDK）。原因、提交前的门禁命令和 lint 基线口径见 [docs/DESIGN.md](docs/DESIGN.md) §3。
+
 ## 使用
 
 1. 在电视上打开「镜投接收端」，停留在等待页。

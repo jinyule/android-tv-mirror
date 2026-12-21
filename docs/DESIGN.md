@@ -59,18 +59,40 @@ Mac 侧测试工具需要经 nc 中转（见 `tools/testsender/nc-relay.sh`）�
 ```
 common/                 纯 Java 库（--release 8）：协议常量、消息读写、KV 编码、时钟同步、发现报文
 sender/                 手机 App，包名 com.local.mirror.sender，minSdk 29，Java
-receiver/               电视 App，包名 com.local.mirror.receiver，minSdk 21，Java
+receiver/               电视 App，包名 com.local.mirror.receiver，minSdk 19（Android 4.4），Java
 tools/testreceiver/     Mac 上的假电视：接收手机推流，落盘 H.264/PCM，打印统计（手机端 worker 用来自测）
 tools/testsender/       Mac 上的假手机：把 H.264 文件 + PCM 按协议推给电视（电视端 worker 用来自测）
 ```
 
 构建：`./gradlew :common:test :sender:assembleDebug :receiver:assembleDebug :tools:testsender:installDist :tools:testreceiver:installDist`
-（`gradle.properties` 指定 JDK 17；AGP 9.5.0；compileSdk 36。）
+（AGP 9.5.0；Gradle 用仓库里的 wrapper；compileSdk 36。仓库没有固定 JDK，Gradle 用当前环境的 `JAVA_HOME` / `java`；AGP 本身要 JDK 17 及以上。）
 
 代码约束：
 - `common/` 和 `receiver/` 只能用 API 21 有的 Java API：**不要用** `java.util.function`、`java.util.stream`、`java.time`、`Optional`、`String.join` 等 API 24+ 的类/方法（没开 core library desugaring）。
 - 注释、日志、界面文字用中文；标识符用英文。
 - 不引入第三方依赖，除非确有必要且在汇报里说明（体积要小，电视空间紧张）。
+
+### 3.1 单测对 JDK 的要求
+
+**跑单测（以及下面的门禁）要 JDK 21 或更新。** 只打 APK 不受这一条限制。
+
+| 模块 | 单测框架 | 对 JDK 的要求和原因 |
+|---|---|---|
+| `sender` | Robolectric 4.17 | 单测按 Android 16（API 36）跑；Robolectric 跑 API 36 要 Java 21+，所以在 JDK 17 上 sender 单测会失败 |
+| `receiver` | Robolectric 4.12.2（故意不升级） | 4.12.x 是最后一个支持 API 19 的版本（4.13 起最低 API 21），而有的单测要在 sdk 19 和 21 上各跑一遍。4.12 自带的 ASM 9.6 读不了新 JDK（如 JDK 27）编出的类文件，所以 `receiver/build.gradle` 在单测类路径上把 `org.ow2.asm` 换成 9.11.1（向后兼容），JDK 17 和 27 都能跑。以后 JDK 再升级、ASM 9.11.1 也读不了时，要再升这个 ASM 版本 |
+| `common`、`tools/*` | JUnit 4 | 没有额外要求；`tools/*` 用 `options.release = 17` 产出 Java 17 字节码，不要求本机装 JDK 17 |
+
+### 3.2 门禁
+
+改动提交前跑一次（`--offline` 离线跑）：
+
+```sh
+./gradlew --offline :common:test :sender:testDebugUnitTest :sender:assembleDebug :sender:lintDebug :receiver:assembleDebug :receiver:testDebugUnitTest :receiver:lintDebug :tools:testsender:installDist :tools:testreceiver:installDist
+```
+
+- 单测 0 失败。
+- **lint 基线按条数算**：数 `sender/build/reports/lint-results-debug.xml`、`receiver/build/reports/lint-results-debug.xml` 里 `<issue` 的条数，就是 `grep -c '<issue' <文件>` 的结果（同一个 issue id 出现几次就算几条，不按 id 去重）。注意这个数**含根元素 `<issues>` 那一行**，所以比真正的问题条数多 1。要离线跑：联网时 lint 可能多报「依赖有新版本」一类的条目，条数会随网络变。
+- **当前基线：sender 5、receiver 12**（按上面的 `grep -c` 数；去掉根元素，是 sender 4 条问题、receiver 11 条问题；2026-12-21 定）。新改动不得增加这个数；出现了新的 issue id，要在提交说明里解释为什么留着。
 
 ## 4. 连接与发现
 
