@@ -233,9 +233,15 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     private volatile Events events;
     private volatile VdHelperHandoff.Variant variant = VdHelperHandoff.DEFAULT_VARIANT;
     private volatile Integer manualPort;
+    /** 有没有单独投会话在用助手（= {@link #castLeases} > 0；闸门等不拿锁读）。只在本对象的锁里改。 */
     private volatile boolean inCast;
 
     // 以下字段由 this 的锁保护
+    /**
+     * 单独投会话租约个数（DAY2 检视 Major 2）：引擎结束投屏时先在这里减、再减自己的，看门狗立刻重启前在锁里复核它，
+     * 所以停止投屏与助手死亡交错时不会按「投屏中」开乐观的一轮。
+     */
+    private int castLeases;
     private String detail = "";
     private boolean userStopped;
     /** 正在跑的尝试的代次（没有时 -1）。 */
@@ -312,9 +318,22 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         return gate;
     }
 
-    /** 投屏那边告诉连接器：有单独投会话在用助手（看门狗、闸门都要知道）。 */
-    public void setInCast(boolean on) {
+    /** 投屏那边告诉连接器：有单独投会话在用助手（看门狗、闸门都要知道）。on 为假时清掉所有租约（单测、兜底）。 */
+    public synchronized void setInCast(boolean on) {
+        castLeases = on ? Math.max(1, castLeases) : 0;
         inCast = on;
+    }
+
+    /** 单独投会话开始用助手（引擎 acquireCast 调）。 */
+    public synchronized void castLeaseAcquired() {
+        castLeases++;
+        inCast = true;
+    }
+
+    /** 单独投会话不用助手了（引擎 releaseCast 先调这个、再减自己的计数）。 */
+    public synchronized void castLeaseReleased() {
+        castLeases = Math.max(0, castLeases - 1);
+        inCast = castLeases > 0;
     }
 
     public synchronized boolean userStopped() {
@@ -1320,6 +1339,11 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         if (round.generation() != genAtLoss || round.phase() != HelperRound.Phase.IDLE) {
             AdbLog.i(TAG, why + "：期间已经开了新一轮（" + round.phase() + "），旧事件不动它");
             return;
+        }
+        if (what == HelperRound.AfterLost.RESTART_NOW && castLeases == 0) {
+            // DAY2 检视 Major 2：锁外算 onLost 时还在投屏，到这里投屏已经停了（停止和助手死亡交错）→ 不乐观，按不在投屏的规则
+            what = HelperRound.afterLost(false, env.foreground(), shortLives);
+            AdbLog.i(TAG, why + "：复核时已不在投屏（停止投屏和助手死亡交错），不立刻重启，按不在投屏处理 → " + what);
         }
         switch (what) {
             case RESTART_NOW:

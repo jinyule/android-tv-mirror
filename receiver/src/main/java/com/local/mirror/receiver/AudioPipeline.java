@@ -396,7 +396,7 @@ final class AudioPipeline {
                 return;
             }
             decode(m, frames, ch);
-            writeWork(frames, ch);
+            writeWork(frames, ch, true);
             if (clock.hasOffset()) {
                 stats.audioLatencyMs = (int) ((Protocol.nowUs() + pendingUs + halLatencyUs - clock.senderToLocal(m.ptsUs)) / 1000L);
             }
@@ -483,7 +483,7 @@ final class AudioPipeline {
             applyFadeIn(outFrames, ch);
             fadeIn = false;
         }
-        writeWork(outFrames, ch);
+        writeWork(outFrames, ch, true);
         if (haveClock) {
             int lat = (int) (rawL / 1000L);
             stats.audioLatencyMs = lat;
@@ -515,7 +515,8 @@ final class AudioPipeline {
         if (work.length < n) work = new short[n];
         java.util.Arrays.fill(work, 0, n, (short) 0);
         java.util.Arrays.fill(lastFrame, (short) 0);
-        writeWork(frames, ch);
+        // 垫的是静音：不算「接上了手机的声音」，等第一块真声音写出去才回调（DAY2 检视 Minor 4）
+        writeWork(frames, ch, false);
         stats.audioFramesInserted.addAndGet(frames);
         long skipUs = Math.max(0, rawL + padUs - target);
         startSkipFrames = skipUs * format.rate / 1000000L;
@@ -613,7 +614,8 @@ final class AudioPipeline {
         }
     }
 
-    private void writeWork(int frames, int ch) {
+    /** @param sound 写的是手机的声音（不是垫的静音）：第一次写出去时回调 {@link Host#onAudioPlaying}。 */
+    private void writeWork(int frames, int ch, boolean sound) {
         if (frames <= 0) return;
         int bytes = frames * ch * 2;
         if (out.length < bytes) out = new byte[bytes * 2];
@@ -644,7 +646,7 @@ final class AudioPipeline {
         } else if (done > 0) {
             writeErrors = 0;
         }
-        if (done > 0 && !playingReported) {
+        if (sound && done > 0 && !playingReported) {
             playingReported = true;
             host.onAudioPlaying();
         }

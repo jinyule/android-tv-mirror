@@ -24,7 +24,7 @@ import java.lang.reflect.Method;
  * <p>撤销策略时正在播放的音轨会落回手机扬声器（调研 §5），所以调用方要先暂停 / 销毁虚拟屏再 {@link #stop}。
  */
 @SuppressLint({"PrivateApi", "DiscouragedPrivateApi", "BlockedPrivateApi", "SoonBlockedPrivateApi"})
-final class ShellAudio implements Runnable {
+final class ShellAudio implements Runnable, ParkedAppWatcher.Held {
     private static final String TAG = "镜投.虚拟屏服务";
 
     interface StopListener {
@@ -179,8 +179,8 @@ final class ShellAudio implements Runnable {
                 try {
                     PcmFraming.write(out, block, block.length, ptsUs);
                     out.flush();
-                } catch (IOException e) {
-                    // detach 和写撞上：管道是我们自己关的，接着读回环
+                } catch (IOException | RuntimeException e) {
+                    // detach 和写撞上：管道是我们自己关的（别的线程关流也可能抛运行时异常），接着读回环
                     if (discard) continue;
                     throw e;
                 }
@@ -208,17 +208,20 @@ final class ShellAudio implements Runnable {
      * 停止投屏但还要留着策略的时候（DAY2 新问题 A）：不再往管道写（客户端已经不读了），回环接着读、读到的丢掉。
      * 这时被投的 App 再出声也只进回环、不落到手机扬声器；确认它停稳后再 {@link #stop()}。
      */
-    void detach() {
+    @Override
+    public void detach() {
         discard = true;
         close();
     }
 
-    int uid() {
+    @Override
+    public int uid() {
         return uid;
     }
 
     /** 停止并撤销策略（调用方保证此前已暂停 / 移走播放）。 */
-    void stop() {
+    @Override
+    public void stop() {
         stopped = true;
         AudioRecord r = record;
         record = null;

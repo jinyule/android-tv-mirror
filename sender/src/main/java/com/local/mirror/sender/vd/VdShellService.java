@@ -21,9 +21,7 @@ import android.view.Surface;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Shizuku UserService：由 Shizuku 用 app_process 以 shell 身份（uid 2000）在单独进程里构造（需要
@@ -70,11 +68,9 @@ public final class VdShellService extends IVdService.Stub {
 
     private int audioUid = -1;
     /**
-     * DAY2 新问题 A：停止后还在盯的 App（包名 → 这一轮，见 {@link ParkedPlaybackGuard}）。在 {@link #main} 上跑，受 lock 保护。
+     * DAY2 新问题 A：停止后盯被投的 App、留着它的回环（见 {@link ParkedAppWatcher}）。在 {@link #main} 上跑，受 lock 保护。
      */
-    private final Map<String, ParkWatch> parkWatches = new HashMap<>();
-    /** 停止时先留着的回环（uid → 采音）：盯着的 App 这时再出声也只进回环、不外放，确认它停稳再撤。受 lock 保护。 */
-    private final Map<Integer, ShellAudio> heldAudio = new HashMap<>();
+    private final ParkedAppWatcher parked;
     /** AudioPlaybackConfiguration 上的几个 SystemApi（反射，第一次用时取）。 */
     private Method clientUid;
     private Method playerState;
@@ -103,6 +99,10 @@ public final class VdShellService extends IVdService.Stub {
         main = new Handler(l != null ? l : Looper.myLooper());
         env = new ShellEnv(context);
         activities = new ShellActivities(env.context);
+        parked = new ParkedAppWatcher(lock, new ParkProbe(), new ParkedAppWatcher.Scheduler() {
+            @Override public void postDelayed(Runnable r, long delayMs) { main.postDelayed(r, delayMs); }
+            @Override public void remove(Runnable r) { main.removeCallbacks(r); }
+        }, SystemClock::uptimeMillis);
         Log.i(TAG, "虚拟屏服务启动，uid " + android.os.Process.myUid() + " pid " + android.os.Process.myPid());
     }
 
@@ -334,7 +334,7 @@ public final class VdShellService extends IVdService.Stub {
                         activities.moveToMainBackground(pkg, id);
                     } finally {
                         // 换投别的 App：旧的退到手机后台，同样可能换屏重建后自己接着播
-                        watchParkedLocked(pkg);
+                        parked.watchLocked(pkg);
                     }
                 }
             } catch (VdError.VdException e) {
@@ -344,7 +344,7 @@ public final class VdShellService extends IVdService.Stub {
     }
 
     private void observe(String pkg) {
-        cancelWatchLocked(pkg, "又投了它");
+        parked.cancelLocked(pkg, "又投了它");
         activePackage = pkg;
         launchedAt = SystemClock.uptimeMillis();
         reportedLocation = VdAppState.Location.UNKNOWN;
@@ -483,7 +483,7 @@ public final class VdShellService extends IVdService.Stub {
                     moved = activities.moveAllToMainBackground(id);
                 } finally {
                     // DAY2 新问题 A：移回手机后被投的 App 可能换屏重建、自己接着播，盯一会儿（移失败的也盯：可能部分移回来了）
-                    watchParkedLocked(pkg);
+                    parked.watchLocked(pkg);
                 }
                 setMoveStatusLocked("全部成功（" + moved + " 个）");
                 return moved;
@@ -501,7 +501,7 @@ public final class VdShellService extends IVdService.Stub {
     public void startAudioCapture(int uid, ParcelFileDescriptor sink, int generation) {
         synchronized (lock) {
             // 停止时留着的同一个 uid 的回环先撤掉（再投、重绑）；同一 uid 不能挂两条回环
-            releaseHeldLocked(uid, "又开始采这个 App 的声音");
+            parked.releaseHeldLocked(uid, "又开始采这个 App 的声音");
             if (audio != null) {
                 closeQuietly(sink);
                 throw new IllegalStateException(VdError.encode(VdError.AUDIO_POLICY_FAILED, "已经在采集 uid " + audioUid));
@@ -621,7 +621,7 @@ public final class VdShellService extends IVdService.Stub {
             ShellAudio a = audio;
             audio = null;
             audioUid = -1;
-            if (a != null) stopOrHoldLocked(a);
+            if (a != null) parked.stopOrHoldLocked(a);
         }
     }
 
@@ -683,8 +683,7 @@ public final class VdShellService extends IVdService.Stub {
                 sb.append("；列任务失败 ").append(e);
             }
             if (lastMoveStatus != null) sb.append("；任务收尾状态 ").append(lastMoveStatus);
-            if (!parkWatches.isEmpty()) sb.append("；停止后盯着 ").append(parkWatches.keySet());
-            if (!heldAudio.isEmpty()) sb.append("；留着的回环 uid ").append(heldAudio.keySet());
+            parked.describeLocked(sb);
             return sb.toString();
         }
     }
@@ -718,7 +717,7 @@ public final class VdShellService extends IVdService.Stub {
                 setMoveStatusLocked(e.getMessage() == null ? e.toString() : e.getMessage());
                 Log.w(TAG, "收尾时把任务退到手机后台失败，随虚拟屏一起结束", e);
             }
-            watchParkedLocked(activePackage);
+            parked.watchLocked(activePackage);
         }
         if (display != null) display.release();
         if (audio != null) {
@@ -726,7 +725,7 @@ public final class VdShellService extends IVdService.Stub {
             ShellAudio a = audio;
             audio = null;
             audioUid = -1;
-            stopOrHoldLocked(a);
+            parked.stopOrHoldLocked(a);
         }
         activePackage = null;
         main.removeCallbacks(watchApp);
@@ -738,118 +737,61 @@ public final class VdShellService extends IVdService.Stub {
         Log.i(TAG, "任务收尾状态：" + status);
     }
 
-    // —— DAY2 新问题 A：停止后盯着被投的 App，在手机后台自己接着播就再暂停 ——
+    // —— DAY2 新问题 A：停止后盯着被投的 App，在手机后台自己接着播就再暂停（逻辑在 ParkedAppWatcher）——
 
-    /** 一轮盯：哪个 App、它的 uid、开始时它是不是已经在手机前台、判断逻辑。 */
-    private final class ParkWatch implements Runnable {
-        final String pkg;
-        final int uid;
-        final boolean frontAtStart;
-        final ParkedPlaybackGuard guard;
-
-        ParkWatch(String pkg, int uid, boolean frontAtStart, ParkedPlaybackGuard guard) {
-            this.pkg = pkg;
-            this.uid = uid;
-            this.frontAtStart = frontAtStart;
-            this.guard = guard;
+    /** 盯梢读状态、暂停的生产实现：AudioPlaybackConfiguration 反射、媒体会话、任务列表。都在 lock 里调。 */
+    private final class ParkProbe implements ParkedAppWatcher.Probe {
+        @Override
+        public int resolveUid(String pkg) {
+            try {
+                return activities.resolveUid(pkg);
+            } catch (VdError.VdException | RuntimeException e) {
+                return -1;
+            }
         }
 
         @Override
-        public void run() {
-            onParkTick(this);
+        public int startedPlayers(int uid) {
+            return VdShellService.this.startedPlayers(uid);
         }
-    }
 
-    /** 持 lock：任务刚退到手机后台，开始盯 pkg（同一个包已在盯就从头算）。 */
-    private void watchParkedLocked(String pkg) {
-        if (pkg == null) return;
-        int uid;
-        try {
-            uid = activities.resolveUid(pkg);
-        } catch (VdError.VdException | RuntimeException e) {
-            uid = -1;
-        }
-        ParkWatch old = parkWatches.remove(pkg);
-        if (old != null) main.removeCallbacks(old);
-        ParkWatch w = new ParkWatch(pkg, uid, frontOnPhone(pkg), new ParkedPlaybackGuard(SystemClock.uptimeMillis()));
-        parkWatches.put(pkg, w);
-        Log.i(TAG, "停止投屏：盯着 " + pkg + "（uid " + uid + "）至少 " + ParkedPlaybackGuard.WINDOW_MS
-                + " ms，在手机后台接着播就再暂停");
-        main.postDelayed(w, ParkedPlaybackGuard.POLL_MS);
-    }
-
-    /** 持 lock：不盯了（又投了它），留着的回环一并撤。 */
-    private void cancelWatchLocked(String pkg, String why) {
-        ParkWatch w = pkg == null ? null : parkWatches.remove(pkg);
-        if (w == null) return;
-        main.removeCallbacks(w);
-        Log.i(TAG, "停止后盯 " + pkg + " 提前结束：" + why + "（补发暂停 " + w.guard.pauses() + " 次）");
-        releaseHeldLocked(w.uid, why);
-    }
-
-    private void onParkTick(ParkWatch w) {
-        synchronized (lock) {
-            if (parkWatches.get(w.pkg) != w) return;
-            int started = startedPlayers(w.uid);
-            boolean sessionPlaying;
-            MediaController c = null;
+        @Override
+        public int sessionState(String pkg) {
             try {
-                c = controller(w.pkg);
-                sessionPlaying = state(c) == PlaybackState.STATE_PLAYING;
+                MediaController c = controller(pkg);
+                return c == null ? -1 : state(c);
             } catch (RuntimeException e) {
-                sessionPlaying = false;
-            }
-            boolean playing = started > 0 || sessionPlaying;
-            boolean watching = !w.frontAtStart && frontOnPhone(w.pkg);
-            ParkedPlaybackGuard.Action a = w.guard.tick(SystemClock.uptimeMillis(), playing, watching);
-            switch (a) {
-                case PAUSE:
-                    String how = pauseParked(w, c);
-                    Log.i(TAG, "停止投屏后 " + w.pkg + " 在手机后台接着播（播放器 " + started + " 个 started，媒体会话"
-                            + (sessionPlaying ? "在播" : "没在播") + "），补发暂停第 " + w.guard.pauses() + " 次：" + how);
-                    main.postDelayed(w, ParkedPlaybackGuard.POLL_MS);
-                    break;
-                case WAIT:
-                    main.postDelayed(w, ParkedPlaybackGuard.POLL_MS);
-                    break;
-                case DONE:
-                default:
-                    parkWatches.remove(w.pkg);
-                    if (!w.guard.settled()) {
-                        // 放弃前最后一下：直接停这个 uid 的播放器（只动它自己的），再撤回环
-                        Log.w(TAG, "停止后盯 " + w.pkg + "：" + w.guard.reason() + "，直接停它的播放器 "
-                                + pausePlayers(w.uid) + " 个");
-                    } else {
-                        Log.i(TAG, "停止后盯 " + w.pkg + " 结束：" + w.guard.reason());
-                    }
-                    releaseHeldLocked(w.uid, w.guard.reason());
-                    break;
+                return -1;
             }
         }
-    }
 
-    /**
-     * 只暂停这一个 App：优先它自己的媒体会话（transportControls.pause）；没有会话、或补发过还在播，再直接停它 uid 下
-     * started 的播放器（AudioPlaybackConfiguration 的 PlayerProxy，shell 有 MODIFY_AUDIO_ROUTING）。
-     * 不发全局媒体键：那会落到「最近在播」的会话上，可能把用户的音乐暂停掉。
-     */
-    private String pauseParked(ParkWatch w, MediaController c) {
-        StringBuilder how = new StringBuilder();
-        boolean viaSession = false;
-        if (c != null) {
+        @Override
+        public int pauseSession(String pkg) {
+            MediaController c;
+            try {
+                c = controller(pkg);
+            } catch (RuntimeException e) {
+                return -1;
+            }
+            if (c == null) return 0;
             try {
                 c.getTransportControls().pause();
-                viaSession = true;
-                how.append("媒体会话");
+                return 1;
             } catch (RuntimeException e) {
-                how.append("媒体会话失败 ").append(e);
+                Log.w(TAG, "停止后暂停 " + pkg + " 的媒体会话失败", e);
+                return -1;
             }
         }
-        if (!viaSession || w.guard.pauses() > 1) {
-            if (how.length() > 0) how.append("，");
-            how.append("直接停播放器 ").append(pausePlayers(w.uid)).append(" 个");
+
+        @Override
+        public int pausePlayers(int uid) {
+            return VdShellService.this.pausePlayers(uid);
         }
-        return how.toString();
+
+        @Override
+        public boolean frontOnPhone(String pkg) {
+            return VdShellService.this.frontOnPhone(pkg);
+        }
     }
 
     /** uid 下状态是 started 的播放器个数；读不到（反射失败、系统抹掉了 uid）返回 -1。持 lock。 */
@@ -905,7 +847,7 @@ public final class VdShellService extends IVdService.Stub {
     private void logPlaybackError(Throwable e) {
         if (playbackErrorLogged) return;
         playbackErrorLogged = true;
-        Log.w(TAG, "读播放器状态失败，停止后只按媒体会话判断在不在播", e);
+        Log.w(TAG, "读播放器状态失败，停止后按媒体会话判断在不在播；没有会话就当读不到、可能在播（回环留到最长时限）", e);
     }
 
     /** 这个包是不是手机主屏最上面的任务（getRunningTasks 从上到下排）。 */
@@ -914,29 +856,6 @@ public final class VdShellService extends IVdService.Stub {
             if (t.displayId == 0) return pkg.equals(t.pkg);
         }
         return false;
-    }
-
-    /** 持 lock：撤采音；这个 uid 还在停止后的盯梢里就先留着回环（不写管道），等盯完再撤。 */
-    private void stopOrHoldLocked(ShellAudio a) {
-        int uid = a.uid();
-        boolean watched = false;
-        for (ParkWatch w : parkWatches.values()) watched |= w.uid == uid;
-        if (!watched) {
-            a.stop();
-            return;
-        }
-        a.detach();
-        ShellAudio prev = heldAudio.put(uid, a);
-        if (prev != null && prev != a) prev.stop();
-        Log.i(TAG, "停止投屏：uid " + uid + " 的回环先留着（这时再出声也不会外放），等确认 App 停稳再撤");
-    }
-
-    /** 持 lock：撤掉停止时留着的 uid 回环。 */
-    private void releaseHeldLocked(int uid, String why) {
-        ShellAudio h = heldAudio.remove(uid);
-        if (h == null) return;
-        Log.i(TAG, "撤掉停止时留着的 uid " + uid + " 回环：" + why);
-        h.stop();
     }
 
     /** 收当前会话（旧接口，没有会话号）。镜投自己已改用 {@link #closeSession(int)}。 */

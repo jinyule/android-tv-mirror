@@ -151,4 +151,29 @@ public class ParkedPlaybackGuardTest {
         assertEquals(ParkedPlaybackGuard.Action.DONE, g.tick(ParkedPlaybackGuard.MAX_MS + 1, true, false));
         assertFalse(g.settled());
     }
+
+    /** DAY2 检视 Major 1：读不到播放状态不算停稳，窗口过了也接着盯，到最长时限收工且 settled 为假。 */
+    @Test
+    public void unknownIsNotSettled() {
+        ParkedPlaybackGuard.Playback u = ParkedPlaybackGuard.Playback.UNKNOWN;
+        ParkedPlaybackGuard g = new ParkedPlaybackGuard(0);
+        assertEquals(ParkedPlaybackGuard.Action.WAIT, g.tick(150, u, false));
+        assertEquals(ParkedPlaybackGuard.Action.WAIT, g.tick(ParkedPlaybackGuard.WINDOW_MS + 150, u, false));
+        assertEquals(ParkedPlaybackGuard.Action.WAIT, g.tick(ParkedPlaybackGuard.MAX_MS - 1, u, false));
+        assertEquals(ParkedPlaybackGuard.Action.DONE, g.tick(ParkedPlaybackGuard.MAX_MS, u, false));
+        assertFalse(g.settled());
+        assertTrue(g.endedUnknown());
+        assertEquals(0, g.pauses());
+        assertEquals(4, g.unknowns());
+    }
+
+    /** 中途读到了、确认没在播：窗口过了就照旧收工（settled）。 */
+    @Test
+    public void unknownThenQuietSettlesAfterWindow() {
+        ParkedPlaybackGuard g = new ParkedPlaybackGuard(0);
+        assertEquals(ParkedPlaybackGuard.Action.WAIT, g.tick(ParkedPlaybackGuard.WINDOW_MS, ParkedPlaybackGuard.Playback.UNKNOWN, false));
+        assertEquals(ParkedPlaybackGuard.Action.DONE, g.tick(ParkedPlaybackGuard.WINDOW_MS + 150, ParkedPlaybackGuard.Playback.QUIET, false));
+        assertTrue(g.settled());
+        assertFalse(g.endedUnknown());
+    }
 }

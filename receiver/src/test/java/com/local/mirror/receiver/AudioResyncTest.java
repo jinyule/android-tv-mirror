@@ -42,6 +42,8 @@ public class AudioResyncTest {
         /** 开始放以后这么久内报一个偏早 185ms 的 AudioTimestamp（模拟新 track 头几次时间戳不准）；0 = 从不报。 */
         long bogusTsNs;
         private long playStartNs = -1;
+        /** 写不进去（write 返回 0，例如刚建的 track 还没就绪）。 */
+        volatile boolean rejectWrites;
 
         private synchronized void advance() {
             long now = System.nanoTime();
@@ -68,6 +70,7 @@ public class AudioResyncTest {
         @Override
         public synchronized int write(byte[] b, int off, int len) {
             advance();
+            if (rejectWrites) return 0;
             if (!seenSound) {
                 for (int i = off; i < off + len; i++) {
                     if (b[i] != 0) {
@@ -94,6 +97,10 @@ public class AudioResyncTest {
             out[0] = (long) head;
             out[1] = now - 100_000_000L;
             return true;
+        }
+
+        synchronized boolean seenSound() {
+            return seenSound;
         }
 
         @Override public int bufferFrames() {
@@ -191,5 +198,56 @@ public class AudioResyncTest {
         long insertedMs = (stats.audioFramesInserted.get() - insertedBefore) * 1000 / RATE;
         assertTrue("新起点之后净插 " + insertedMs + "ms，应该基本就是垫的那段", insertedMs <= padMs + 30);
         assertTrue("误差已收敛：" + stats.audioErrMs, Math.abs(stats.audioErrMs) < 30);
+    }
+
+    /**
+     * DAY2 检视 Minor 4：「已接上手机的声音」要在第一块真声音写出去时才回调，新起点垫的静音不算。这里第一个 track 写不进去
+     * （还没回调过），断开 600ms 后新起点先垫一整个缓冲的静音：修前垫静音时就回调了（那时 track 里只有零）。
+     */
+    @Test
+    public void playingCallbackWaitsForRealSoundNotResyncPadding() throws Exception {
+        PlayoutClock clock = new PlayoutClock();
+        long now = Protocol.nowUs();
+        clock.addPong(now, now, now, now);
+        Stats stats = new Stats();
+        List<Boolean> soundAtCallback = new ArrayList<>();
+        AudioPipeline.Host host = new AudioPipeline.Host() {
+            @Override public boolean isQualityMode() { return false; }
+            @Override public boolean audioIsMasterClock() { return false; }
+
+            @Override
+            public void onAudioPlaying() {
+                RealtimeSink s;
+                synchronized (sinks) {
+                    s = sinks.get(sinks.size() - 1);
+                }
+                synchronized (soundAtCallback) {
+                    soundAtCallback.add(s.seenSound());
+                }
+            }
+        };
+        pipeline = new AudioPipeline(host, stats, clock, null, (rate, ch) -> {
+            RealtimeSink s = new RealtimeSink();
+            synchronized (sinks) {
+                s.rejectWrites = sinks.isEmpty();
+                sinks.add(s);
+            }
+            return s;
+        });
+        pipeline.start();
+        feed(300);
+        Thread.sleep(600);
+        synchronized (soundAtCallback) {
+            assertTrue("第一个 track 什么都没写进去：还没回调", soundAtCallback.isEmpty());
+        }
+        feed(800);
+        Thread.sleep(100);
+        assertEquals(1, stats.audioResyncs.get());
+        assertEquals(2, sinks.size());
+        assertTrue("新起点垫了静音", sinks.get(1).leadingZeroBytes > 0);
+        synchronized (soundAtCallback) {
+            assertEquals("只回调一次", 1, soundAtCallback.size());
+            assertTrue("回调时真声音已经写进去了（不是只有垫的静音）", soundAtCallback.get(0));
+        }
     }
 }

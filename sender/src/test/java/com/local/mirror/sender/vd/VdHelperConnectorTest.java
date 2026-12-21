@@ -22,6 +22,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
@@ -686,6 +687,63 @@ public class VdHelperConnectorTest {
         assertTrue(phaseIs(Phase.READY, 3_000));
         assertFalse(connector().castHelper().provisional);
         assertTrue(connector().confirmed(g));
+    }
+
+    /**
+     * DAY2 检视 Major 2：助手死亡时（锁外）onLost 还看到投屏中、算出立刻重启，执行前投屏停了（停止和死亡交错）→ 看门狗在锁里
+     * 复核租约，不开乐观的一轮，按不在投屏的规则（这里镜投在前台：延时重启，起来后也不暂用）。修前这里会立刻重启、交接后暂用。
+     */
+    @Test
+    public void castStoppedWhileDeathIsDecidedDoesNotRestartOptimistically() throws Exception {
+        AtomicInteger lost = new AtomicInteger();
+        connector().setEvents(new VdHelperConnector.Events() {
+            @Override public void onChanged() { }
+            @Override public void onAdbdConnected(long wallNow) { }
+
+            @Override
+            public HelperRound.AfterLost onLost(long upMs, int shortLives) {
+                // 引擎读到的租约还 > 0；返回前投屏那边收尾、撤了租约
+                connector().castLeaseReleased();
+                lost.incrementAndGet();
+                return HelperRound.AfterLost.RESTART_NOW;
+            }
+        });
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        connector().castLeaseAcquired();
+        AtomicBoolean everProvisional = new AtomicBoolean();
+        connector().addListener((state, detail) -> {
+            VdHelperConnector.CastHelper h = connector().castHelper();
+            if (h != null && h.provisional) everProvisional.set(true);
+        });
+        ((Peer) peerOf(connector())).kill();
+        assertTrue(waitFor(() -> lost.get() == 1, 500));
+        Thread.sleep(500);
+        assertEquals("不立刻重启", 1, connects.get());
+        assertEquals(Phase.IDLE, round.phase());
+        assertNull(connector().castHelper());
+        assertTrue(connector().describe().contains("投屏中：false"));
+        // 前台：按不在投屏的看门狗规则延时重启，这一轮不乐观
+        assertTrue(phaseIs(Phase.READY, HelperRound.WATCHDOG_DELAY_MS + 2_000));
+        assertEquals(2, connects.get());
+        assertFalse(connector().castHelper().provisional);
+        assertFalse(everProvisional.get());
+    }
+
+    /** 同上，但死亡确实在停止之前（复核时租约还在）：照旧立刻重启并暂用。 */
+    @Test
+    public void deathBeforeCastStopStillRestartsOptimistically() throws Exception {
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        connector().castLeaseAcquired();
+        connector().castLeaseAcquired();
+        connector().castLeaseReleased();
+        env.foreground = false;
+        ((Peer) peerOf(connector())).kill();
+        assertTrue(waitFor(() -> connector().castHelper() != null && connector().castHelper().provisional, 1_000));
+        assertEquals(2, connects.get());
     }
 
     @Test

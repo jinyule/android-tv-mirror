@@ -8,6 +8,8 @@ package com.local.mirror.sender.vd;
  * 这个 App（按 uid / 包名）在播就再暂停，最多 {@link #MAX_PAUSES} 次；暂停后再静 {@link #QUIET_AFTER_PAUSE_MS} 才收，
  * 全程不超过 {@link #MAX_MS}。用户在手机上把它打开到前台（自己要看）、或又投了它，就不管了。
  *
+ * <p>读不到播放状态时（{@link Playback#UNKNOWN}）当「可能在播」：不算停稳，盯到最长时限再补一次暂停、撤回环。
+ *
  * <p>只看、只暂停这一个 App：用户别的正在播的东西（音乐 App）不在判断里，也不会被暂停。
  */
 public final class ParkedPlaybackGuard {
@@ -18,6 +20,16 @@ public final class ParkedPlaybackGuard {
         PAUSE,
         /** 收工（{@link #reason()} 说明为什么）。 */
         DONE
+    }
+
+    /**
+     * 这一刻读到的播放状态（DAY2 检视 Major 1）：读不到（反射、权限、OEM 的 AudioManager 调用失败，又没有可用的媒体会话）
+     * 是 {@link #UNKNOWN}，当「可能在播」——不算停稳、回环接着留，到 {@link #MAX_MS} 才放弃。
+     */
+    public enum Playback {
+        PLAYING,
+        QUIET,
+        UNKNOWN
     }
 
     /** 多久看一次。 */
@@ -38,6 +50,8 @@ public final class ParkedPlaybackGuard {
     private int pauses;
     private String reason;
     private boolean settled;
+    private int unknowns;
+    private boolean endedUnknown;
 
     /** @param parkedAt 任务退到手机后台的时刻（uptimeMillis） */
     public ParkedPlaybackGuard(long parkedAt) {
@@ -48,14 +62,31 @@ public final class ParkedPlaybackGuard {
      * 看一次。
      *
      * @param now          此刻（与 parkedAt 同一个钟）
-     * @param playing      这个 App 此刻在播（它的 uid 有 started 的播放器，或它的媒体会话是 PLAYING）
+     * @param playing      这个 App 此刻在播（它的 uid 有 started 的播放器，或它的媒体会话是 PLAYING）；假 = 确认没在播
      * @param userWatching 用户在手机上把它打开到了前台（这时在播是用户要的）
      */
     public Action tick(long now, boolean playing, boolean userWatching) {
+        return tick(now, playing ? Playback.PLAYING : Playback.QUIET, userWatching);
+    }
+
+    /**
+     * 看一次（三态）。{@link Playback#UNKNOWN}：不补发暂停（不知道它在不在播），也不算停稳；一直读不到就到 {@link #MAX_MS}
+     * 收工、{@link #settled()} 为假、{@link #endedUnknown()} 为真，由调用方补一次暂停再撤回环（不能无限留着，否则这个 App
+     * 在手机上一直没声音）。
+     */
+    public Action tick(long now, Playback playback, boolean userWatching) {
         if (reason != null) return Action.DONE;
         long elapsed = now - start;
         if (userWatching) return done("用户在手机上打开了它", true);
-        if (playing) {
+        if (playback == Playback.UNKNOWN) {
+            unknowns++;
+            if (elapsed >= MAX_MS) {
+                endedUnknown = true;
+                return done("到了最长时限仍读不到播放状态（读不到 " + unknowns + " 次）", false);
+            }
+            return Action.WAIT;
+        }
+        if (playback == Playback.PLAYING) {
             if (lastPause >= 0 && now - lastPause < PAUSE_GRACE_MS) return Action.WAIT;
             if (pauses >= MAX_PAUSES) return done("补发 " + pauses + " 次暂停后还在播，不再管", false);
             if (elapsed >= MAX_MS) return done("到了最长时限还在播", false);
@@ -74,6 +105,16 @@ public final class ParkedPlaybackGuard {
         reason = why;
         settled = stopped;
         return Action.DONE;
+    }
+
+    /** 读不到播放状态的次数。 */
+    public int unknowns() {
+        return unknowns;
+    }
+
+    /** 是不是因为一直读不到播放状态、到最长时限才收工。 */
+    public boolean endedUnknown() {
+        return endedUnknown;
     }
 
     /** 补发了几次暂停。 */

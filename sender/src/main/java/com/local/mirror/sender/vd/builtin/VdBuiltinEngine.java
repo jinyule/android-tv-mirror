@@ -1090,18 +1090,18 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         synchronized (this) {
             castLeases++;
         }
-        connector.setInCast(true);
+        connector.castLeaseAcquired();
         prefs.setCastViaHelper(true);
         publish();
     }
 
     void releaseCast() {
-        boolean none;
+        // DAY2 检视 Major 2：先在连接器里撤租约、再减自己的。onLost 读到这里的计数还 > 0 时，连接器那边要么还没撤
+        // （助手确实死在停止之前），要么已经撤了、看门狗在锁里复核时能看到，不会按投屏中开乐观的一轮
+        connector.castLeaseReleased();
         synchronized (this) {
             castLeases = Math.max(0, castLeases - 1);
-            none = castLeases == 0;
         }
-        if (none) connector.setInCast(false);
         publish();
     }
 

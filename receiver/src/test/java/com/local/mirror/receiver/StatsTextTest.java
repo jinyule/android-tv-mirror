@@ -76,7 +76,10 @@ public class StatsTextTest {
         assertEquals("采集→显示 125 ms", detail.get(TvText.TV_STATS_KD_LATENCY));
         assertEquals("0.0 Mbps · 往返 2 ms", brief(s).get(TvText.TV_STATS_K_NET));
         assertMissing(detail, TvText.TV_STATS_KD_AUDIO, TvText.TV_STATS_KD_AV);
-        assertEquals("收 0 · 整块丢 0", detail.get(TvText.TV_STATS_KD_ABLOCK));
+        assertEquals("收 0 · 整块丢 0 · 重对齐 0", detail.get(TvText.TV_STATS_KD_ABLOCK));
+        // DAY2 检视 Minor 5：断流重对齐次数进详细统计
+        s.stats.audioResyncs.addAndGet(2);
+        assertEquals("收 0 · 整块丢 0 · 重对齐 2", detail(s).get(TvText.TV_STATS_KD_ABLOCK));
     }
 
     @Test

@@ -775,9 +775,10 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     /** 每 5 秒打一行统计日志，便于用 logcat 验证。 */
     private void logStats() {
         String audioLine = String.format(java.util.Locale.US,
-                "音频块%d 整块丢%d（积压%d次） 微调删%d 插%d 跳变%d 音频延迟%dms 目标%dms 偏差%dms 音画偏差%s 视频延后%dms",
+                "音频块%d 整块丢%d（积压%d次） 微调删%d 插%d 跳变%d 重对齐%d 音频延迟%dms 目标%dms 偏差%dms 音画偏差%s 视频延后%dms",
                 stats.audioChunks.get(), stats.audioDropped.get(), stats.audioBacklogDrops.get(),
                 stats.audioFramesDropped.get(), stats.audioFramesInserted.get(), stats.audioJumps.get(),
+                stats.audioResyncs.get(),
                 stats.audioLatencyMs, stats.audioTargetMs, stats.audioErrMs,
                 stats.avOffsetMs == Stats.AV_OFFSET_UNKNOWN ? "未知" : stats.avOffsetMs + "ms", avPaceUs / 1000);
         HiVoVideoPipeline v = hiVo;

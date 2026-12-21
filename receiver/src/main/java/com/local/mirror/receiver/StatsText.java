@@ -79,7 +79,9 @@ final class StatsText {
         String offset = avOffset == Stats.AV_OFFSET_UNKNOWN ? DASH : "偏差 " + signed(avOffset) + " ms";
         rows.set(TvText.TV_STATS_KD_AV, join(offset, adjustments,
                 chunks > 0 ? number(st.audioJumps.get(), "跳变 %d") : DASH));
-        rows.set(TvText.TV_STATS_KD_ABLOCK, join(number(chunks, "收 %d"), number(st.audioDropped.get(), "整块丢 %d")));
+        // DAY2 检视 Minor 5：断流后按新起点重对齐的次数（区分正常断流和反复误触发）
+        rows.set(TvText.TV_STATS_KD_ABLOCK, join(number(chunks, "收 %d"), number(st.audioDropped.get(), "整块丢 %d"),
+                number(st.audioResyncs.get(), "重对齐 %d")));
         KeyValues phone = st.senderStats;
         rows.set(TvText.TV_STATS_KD_BACKLOG, join(number(phone.getLong("netDelayMs", -1), "%d ms"),
                 congestion(phone.get("congested", ""))));
