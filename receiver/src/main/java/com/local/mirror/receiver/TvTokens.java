@@ -316,6 +316,8 @@ final class TvTokens {
         static final int STEP_GAP = 64;
         static final int STEP_MAX_W = 470;
         static final int INFO_ICON = 28;
+        /** 首次引导屏保提示第二行和第一行的间距（两行同字号 LAST）。 */
+        static final int SAVER_LINE_GAP = 10;
         // 等待页背景（检视 TV-m7，原型取值）：四周压暗椭圆、左下琥珀地光椭圆
         static final int VIGNETTE_CX = 960;
         static final int VIGNETTE_CY = 486;

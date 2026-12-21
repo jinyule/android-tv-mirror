@@ -457,7 +457,7 @@ final class Copy {
     static final String P_EXPLAIN_UNREACHABLE_T = "连不上电视";
     static final String P_EXPLAIN_UNREACHABLE_B = "确认电视已开机、地址没变，手机和电视连在同一个网络。电视刚开机时，网络大约要 30 秒才通。";
     static final String P_EXPLAIN_REFUSED_T = "电视刚开机？不用做任何事";
-    static final String P_EXPLAIN_REFUSED_B = "电视主页出现后（约 1 分钟），接收端会自动启动，手机这边会自动连上。等了很久还不行，就在电视上打开一次「镜投接收端」。";
+    static final String P_EXPLAIN_REFUSED_B = "电视主页出现后（约 1 分钟），接收端会自动启动，手机这边会自动连上。等了很久还不行，或者电视进过屏保（接收端可能被系统关掉了），就在电视上打开一次「镜投接收端」。";
     static final String P_EXPLAIN_HANDSHAKE_T = "电视没有正常应答";
     static final String P_EXPLAIN_HANDSHAKE_B = "在电视上重新打开一次「镜投接收端」；还不行，确认手机和电视装的是同一版本的镜投。";
     static final String P_EXPLAIN_NEED_CONFIRM_T = "电视正在投另一台手机";

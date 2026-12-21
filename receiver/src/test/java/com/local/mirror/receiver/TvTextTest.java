@@ -89,7 +89,8 @@ public class TvTextTest {
     @Test
     public void specWording() throws Exception {
         assertEquals("在手机「镜投」里选择这台电视，就能开始投屏", get("tv_wait_lead"));
-        assertEquals("dev-verify-5-user C10：说清是屏保吞了确认键", "出现屏保时按确认没反应，先按 [返回] 关掉屏保",
+        assertEquals("dev-verify-5-user C10：说清是屏保吞了确认键；第 16 轮：关掉屏保后可能不在等待页",
+                "出现屏保时先按 [返回] 关掉（确认键没反应）；没回到这一页就重新打开镜投",
                 get("tv_wait_first_screensaver"));
         assertEquals("按 [确认] 立即重试 · 按 [菜单] 看按键说明", get("tv_retry_hint"));
         assertEquals("端口 27183（默认值，一般不用填）", get("tv_port"));

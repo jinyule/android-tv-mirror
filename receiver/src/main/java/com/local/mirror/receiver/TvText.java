@@ -45,8 +45,15 @@ final class TvText {
     /**
      * 酷开屏保会吞掉确认键，只认返回键（dev-verify-5-user C10 第 3 步）；原「按遥控器没反应时，先按一下 [返回] 关掉屏保」
      * 没说清是屏保、是确认键，改直白（第 9 轮）。
+     * 第 16 轮加后半句：有的电视屏保一出现，系统自带的清理程序就会把镜投关掉，按返回回到的是主页、不是这一页（DAY2-tv98-saver）。
+     * 等待页上在「；」处断成两行显示（{@link #screensaverLines}），「；」本身不显示。
      */
-    static final String TV_WAIT_FIRST_SCREENSAVER = "出现屏保时按确认没反应，先按 [返回] 关掉屏保";
+    static final String TV_WAIT_FIRST_SCREENSAVER = "出现屏保时先按 [返回] 关掉（确认键没反应）；没回到这一页就重新打开镜投";
+
+    /** {@link #TV_WAIT_FIRST_SCREENSAVER} 在「；」处断成的两行（没有「；」时就是一行）。 */
+    static String[] screensaverLines() {
+        return TV_WAIT_FIRST_SCREENSAVER.split("；", 2);
+    }
     /** %1$s = {@code tv_reason_*}；%2$s = 今天 21:30 / 昨天 / 12 月 16 日。名字为空、时间不可信时由 {@link #waitLast} 省掉对应段。 */
     static final String TV_WAIT_LAST = "上次：{phone} · %1$s · %2$s";
     /** 检视 TV-M2：手机名为空时。 */

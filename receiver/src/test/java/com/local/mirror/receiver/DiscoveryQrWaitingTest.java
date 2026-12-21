@@ -197,6 +197,74 @@ public class DiscoveryQrWaitingTest {
         assertFalse(v + " " + a + " 压到 " + r, Rect.intersects(a, r));
     }
 
+    /**
+     * 首次引导的屏保提示（第 16 轮加长，在「；」处断成两行）：4.4 和 5.0 两种排版都排得下——每段字都不被挤、不省略，
+     * 两行都不碰到发现二维码和它左边的说明（有码时可用宽度最窄），第二行和第一行的字左对齐。
+     */
+    @Test
+    public void screensaverLineFits21() throws Exception {
+        assertScreensaverLineFits("21");
+    }
+
+    @Test
+    public void screensaverLineFits19Path() throws Exception {
+        render(new WaitingView(ctx()).content);
+        int old = Build.VERSION.SDK_INT;
+        ReflectionHelpers.setStaticField(Build.VERSION.class, "SDK_INT", 19);
+        try {
+            assertScreensaverLineFits("19");
+        } finally {
+            ReflectionHelpers.setStaticField(Build.VERSION.class, "SDK_INT", old);
+        }
+    }
+
+    private void assertScreensaverLineFits(String sdk) throws Exception {
+        String[] lines = TvText.screensaverLines();
+        assertEquals(2, lines.length);
+        for (String qr : new String[] {CONTENT, null}) {
+            WaitingView w = new WaitingView(ctx());
+            WaitingView.State st = state(true, qr);
+            st.tvName = "示例电视 Example TV Pro Max";
+            w.bind(st);
+            Bitmap bmp = render(w.content);
+            save(bmp, "waiting-first-screensaver-" + (qr == null ? "noqr-" : "qr-") + sdk);
+            int limit = 1920 - TvTokens.Space.SAFE_X;
+            if (qr != null) {
+                DiscoveryQrView qv = find(w.content, DiscoveryQrView.class);
+                View cap = ((android.view.ViewGroup) qv.getParent()).getChildAt(0);
+                limit = Math.min(abs(qv).left, abs(cap).left) - 16;
+            }
+            int[] lefts = new int[2];
+            int[] tops = new int[2];
+            for (int n = 0; n < 2; n++) {
+                String head = lines[n].substring(0, 4);
+                android.widget.TextView first = findText(w.content, head);
+                assertNotNull(head, first);
+                android.view.ViewGroup line = (android.view.ViewGroup) first.getParent();
+                lefts[n] = abs(first).left;
+                tops[n] = abs(first).top;
+                StringBuilder all = new StringBuilder();
+                int right = 0;
+                for (int i = 0; i < line.getChildCount(); i++) {
+                    android.widget.TextView t = (android.widget.TextView) line.getChildAt(i);
+                    all.append(t.getText());
+                    if (t.getLayout() == null) continue;
+                    assertEquals(sdk + " " + t.getText() + " 不省略", 0, t.getLayout().getEllipsisCount(0));
+                    float need = t.getLayout().getLineWidth(0) + t.getPaddingLeft() + t.getPaddingRight();
+                    assertTrue(sdk + " 「" + t.getText() + "」要 " + need + "，只给了 " + t.getWidth(),
+                            need <= t.getWidth() + 0.5f);
+                    right = Math.max(right, abs(t).left + t.getPaddingLeft() + (int) Math.ceil(need));
+                }
+                // 键帽在 Robolectric 里不出字（图标），按去掉方括号里内容比
+                assertEquals(lines[n].replaceAll("\\[[^\\]]*\\]", "").replace(" ", ""),
+                        all.toString().replace("返回", "").replace(" ", ""));
+                assertTrue(sdk + " 第 " + (n + 1) + " 行右边 " + right + " 超过 " + limit, right <= limit);
+            }
+            assertEquals(sdk + " 第二行和第一行的字左对齐", lefts[0], lefts[1]);
+            assertTrue(sdk + " 第二行在第一行下面", tops[1] > tops[0]);
+        }
+    }
+
     @Test
     public void hiddenUnlessWaiting() {
         WaitingView w = new WaitingView(ctx());

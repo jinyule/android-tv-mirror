@@ -165,10 +165,17 @@ final class WaitingView {
         steps.addView(step(c, "03", TvText.TV_WAIT_STEP3, TvText.TV_WAIT_STEP3_SUB, null),
                 TvViews.margins(Space.STEP_GAP, 0, 0, 0));
         title.addView(steps, TvViews.margins(0, 40, 0, 0));
-        screensaver = TvViews.row(c);
-        screensaver.addView(infoIcon(c), TvViews.lp(Space.INFO_ICON, Space.INFO_ICON));
-        screensaver.addView(TvViews.keyLine(c, TvText.TV_WAIT_FIRST_SCREENSAVER, Size.LAST, Colors.TEXT2),
-                TvViews.margins(14, 0, 0, 0));
+        // 屏保提示排两行（第 16 轮加了后半句，一行会压到发现二维码的说明）：在「；」处断开，第二行和第一行的字对齐
+        String[] saverLines = TvText.screensaverLines();
+        screensaver = TvViews.column(c);
+        LinearLayout saver1 = TvViews.row(c);
+        saver1.addView(infoIcon(c), TvViews.lp(Space.INFO_ICON, Space.INFO_ICON));
+        saver1.addView(TvViews.keyLine(c, saverLines[0], Size.LAST, Colors.TEXT2), TvViews.margins(14, 0, 0, 0));
+        screensaver.addView(saver1, TvViews.lpWrap());
+        if (saverLines.length > 1) {
+            screensaver.addView(TvViews.keyLine(c, saverLines[1], Size.LAST, Colors.TEXT2),
+                    TvViews.margins(Space.INFO_ICON + 14, Space.SAVER_LINE_GAP, 0, 0));
+        }
         title.addView(screensaver, TvViews.margins(0, 22, 0, 0));
 
         last = TvViews.row(c);
