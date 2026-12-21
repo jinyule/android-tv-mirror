@@ -66,8 +66,11 @@ final class TvTokens {
         static final int QR_BG = 0xFFFFFFFF;
         /** 二维码深色模块：纯黑。 */
         static final int QR_INK = 0xFF000000;
-        /** T52 整页暗场：PAGE_BG 92% 不透明（下面的等待页 / 别的 App 隐约可见）。 */
-        static final int QR_SCRIM = 0xEB08080A;
+        /**
+         * T52 / T54 / T55（不在投屏）整页底：PAGE_BG 不透明。原来 92%，下面等待页的「等待投屏」、大号电视名、「上次：…」
+         * 会透出来夹在二维码页的文字之间（第 31 轮改成不透明，下面什么都看不见；窗口仍是半透明的，下面的页面照样只 onPause）。
+         */
+        static final int QR_SCRIM = 0xFF08080A;
     }
 
     /** §2.3.2 字号（px）。 */

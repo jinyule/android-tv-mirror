@@ -114,13 +114,13 @@ public class TvTokensTest {
         assertEquals(8, TvTokens.Motion.COUNTDOWN_STEPS);
     }
 
-    /** DESIGN-qr-pairing §4.2：白底黑码、暗场 92%、卡片和模块边长、左栏放得下。 */
+    /** DESIGN-qr-pairing §4.2：白底黑码、整页底不透明（第 31 轮，原 92%）、卡片和模块边长、左栏放得下。 */
     @Test
     public void qrTokens() {
         assertEquals(0xFFFFFFFF, TvTokens.Colors.QR_BG);
         assertEquals(0xFF000000, TvTokens.Colors.QR_INK);
         assertEquals(TvTokens.Colors.PAGE_BG & 0xFFFFFF, TvTokens.Colors.QR_SCRIM & 0xFFFFFF);
-        assertEquals(0.92, (TvTokens.Colors.QR_SCRIM >>> 24) / 255.0, 0.005);
+        assertEquals("不在投屏版整页底不透明", 0xFF, TvTokens.Colors.QR_SCRIM >>> 24);
         assertEquals(852, TvTokens.Space.QR_CARD);
         assertEquals(492, TvTokens.Space.QR_CAST_CARD);
         assertEquals(4, TvTokens.Space.QR_QUIET);

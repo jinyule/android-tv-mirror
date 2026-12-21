@@ -26,7 +26,7 @@ import java.io.OutputStream;
  * 只在设了环境变量 RENDER_OUT 时运行。Robolectric 的真实渲染只支持 sdk 26+，画出来的是 5.0+ 那条路径；
  * 4.4 的分支在 {@link ApiLevelCompatTest} 里按 sdk 19 / 21 各量一遍、画一遍（不出图）。
  * 长名字的截断不出图：Robolectric 把 TextUtils.ellipsize 换成了原样返回，画出来不代表真机（真机走 TvViews.fitName，同现有页面）。
- * 背景：WAIT = 等待页（T52 叠在它上面，92% 暗场），CAST = 一张中灰的「投屏画面」（T53 不压暗）。
+ * 背景：WAIT = 等待页（T52 / T54 / T55 叠在它上面，整页不透明底），CAST = 一张中灰的「投屏画面」（T53 不压暗）。
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, qualifiers = "w1920dp-h1080dp-land-mdpi")
