@@ -179,6 +179,19 @@ public class StatsTextTest {
         assertEquals("— · 发送 1.5 Mbps", detail(s).get(TvText.TV_STATS_KD_ENCODE));
     }
 
+    /** O6：丢掉的异常延迟采样、视频层跳过的无效 SrcPTS 有了才显示次数，平时版式不变。 */
+    @Test
+    public void rejectedLatencySamplesShownOnlyWhenPresent() {
+        Session s = session("测试手机");
+        for (int i = 0; i < 5; i++) s.stats.onLatencySample(130_000L);
+        assertEquals("采集→显示 130 ms", detail(s).get(TvText.TV_STATS_KD_LATENCY));
+        String vo = detail(s).get(TvText.TV_STATS_KD_VO);
+        s.stats.onLatencySample(380_000_000L);
+        s.hiVo.invalidPtsSamples = 3;
+        assertEquals("采集→显示 130 ms（丢异常采样 1）", detail(s).get(TvText.TV_STATS_KD_LATENCY));
+        assertEquals(vo + " · 无效 PTS 3", detail(s).get(TvText.TV_STATS_KD_VO));
+    }
+
     private static Session session(String name) {
         // 这组用例测视频层管线的统计面板，显式指定视频层（单测 JVM 里 SDK_INT 是 0，缺省会走 MediaCodec）
         Session s = new Session(new Socket() {

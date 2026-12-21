@@ -36,6 +36,16 @@ final class Stats {
     /** 音频延迟相对目标的偏差（平滑后，毫秒）。 */
     volatile int audioErrMs;
 
+    /**
+     * 采集→显示延迟采样的合理范围（微秒）：超出的丢掉、计入 {@link #latencyRejected}（O6 保底）。
+     * 两条管线都有积压上限（low_latency 300ms、quality 600ms、视频层追帧），真实延迟到不了 10 秒；
+     * 时钟偏移估计有误差，略小于 0 是可能的，低于 −1 秒就不可能了。
+     */
+    static final long MAX_PLAUSIBLE_LATENCY_US = 10000000L;
+    static final long MIN_PLAUSIBLE_LATENCY_US = -1000000L;
+    /** 因超出合理范围而丢掉的延迟采样数。 */
+    final AtomicLong latencyRejected = new AtomicLong();
+
     volatile long lastVideoPts;
     volatile long lastRenderedPts;
     /** 采集→显示延迟（毫秒，平滑后），未知时 -1。 */
@@ -100,7 +110,9 @@ final class Stats {
 
     private synchronized void onRenderedLatency(long ptsUs, long latencyUs) {
         lastRenderedPts = ptsUs;
-        if (latencyUs >= 0) {
+        if (latencyUs > MAX_PLAUSIBLE_LATENCY_US) {
+            latencyRejected.incrementAndGet();
+        } else if (latencyUs >= 0) {
             double ms = latencyUs / 1000.0;
             latencyEma = latencyEma < 0 ? ms : latencyEma + (ms - latencyEma) * 0.1;
             latencyMs = Math.round(latencyEma);
@@ -109,9 +121,17 @@ final class Stats {
 
     /** 视频层管线：监控线程按 /proc/msp 的显示 PTS 估算的采集→显示延迟（不计入显示帧数）。 */
     synchronized void onLatencySample(long latencyUs) {
+        if (!plausibleLatency(latencyUs)) {
+            latencyRejected.incrementAndGet();
+            return;
+        }
         double ms = latencyUs / 1000.0;
         latencyEma = latencyEma < 0 ? ms : latencyEma + (ms - latencyEma) * 0.2;
         latencyMs = Math.round(latencyEma);
+    }
+
+    static boolean plausibleLatency(long latencyUs) {
+        return latencyUs >= MIN_PLAUSIBLE_LATENCY_US && latencyUs <= MAX_PLAUSIBLE_LATENCY_US;
     }
 
     synchronized void onDecodeDepth(int frames) {

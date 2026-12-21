@@ -146,6 +146,8 @@ final class HiVoVideoPipeline implements VideoSink {
     volatile String videoRect = "";
     volatile long prepareMs = -1;
     volatile long catchups;
+    /** /proc/msp 读到无效 SrcPTS（0xffffffff）而跳过的监控拍数（O6）。 */
+    volatile long invalidPtsSamples;
     /** 读线程：上一条视频数据到达的时刻（联调 O1 断流判定）。 */
     private long lastArrivalUs;
     /** 读线程写、监控线程读：最近一次断流恢复的时刻（0 = 没有）。 */
@@ -795,7 +797,15 @@ final class HiVoVideoPipeline implements VideoSink {
             videoRect = field(txt, "Video(X/Y/W/H)");
             long cfg = num(txt, "Config");
             long under = num(txt, "Underload");
-            long dispPtsMs = hexField(txt, "SrcPTS/PTS");
+            long rawDispPtsMs = hexField(txt, "SrcPTS/PTS");
+            long dispPtsMs = VoChecks.validDispPtsMs(rawDispPtsMs);
+            if (dispPtsMs < 0 && rawDispPtsMs >= 0) {
+                // O6：发送端卡顿后追帧那一秒间歇读到无效 SrcPTS，这一拍当作没有显示 PTS（不算延迟、不做追帧 / 停住判断）
+                long n = ++invalidPtsSamples;
+                if (n == 1 || n % 100 == 0) {
+                    Log.w(TAG, "视频层 SrcPTS 无效（0x" + Long.toHexString(rawDispPtsMs) + "），跳过这一拍，累计 " + n + " 次");
+                }
+            }
             if (lastCfg >= 0 && cfg >= lastCfg && under >= lastUnder) {
                 long dCfg = cfg - lastCfg;
                 double dt = (now - lastSampleUs) / 1e6;
@@ -891,9 +901,9 @@ final class HiVoVideoPipeline implements VideoSink {
     }
 
     String describe() {
-        return String.format(Locale.US, "视频层 %s low delay %s 管线延迟 %dms 重复 %.1f/s 起播 %dms 追帧 %d 重建 %d 延后 %dms 画面 %s",
+        return String.format(Locale.US, "视频层 %s low delay %s 管线延迟 %dms 重复 %.1f/s 起播 %dms 追帧 %d 重建 %d 延后 %dms 无效PTS %d 画面 %s",
                 winName.isEmpty() ? "(无)" : winName, lowDelay ? "开" : "关", pipeLatencyMs, repeatFps,
-                prepareMs, catchups, playerRebuilds, paceUs / 1000, videoRect);
+                prepareMs, catchups, playerRebuilds, paceUs / 1000, invalidPtsSamples, videoRect);
     }
 
     // ---------------- 工具 ----------------

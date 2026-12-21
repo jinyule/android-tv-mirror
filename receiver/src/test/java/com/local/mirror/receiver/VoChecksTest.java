@@ -41,6 +41,30 @@ public class VoChecksTest {
         assertEquals(110000L, VoChecks.pipeLatencyUs(written, base, dispMs), 1500L);
     }
 
+    /**
+     * O6：发送端卡顿后追帧那一秒，/proc/msp 间歇读到 SrcPTS = 0xffffffff（.97、.98 实测）。
+     * 它不是显示时刻：当真值算，管线延迟约等于开播以来的时长（这里 380 秒），要当作这一拍没有显示 PTS。
+     */
+    @Test
+    public void invalidSrcPtsIsNotADisplayTime() {
+        long base = 7000000L;
+        long written = base + 380000000L; // 开播 380 秒
+        long raw = 0xffffffffL;
+        long naive = VoChecks.pipeLatencyUs(written, base, raw);
+        assertTrue("按真值算是几百秒：" + naive, naive > 300000000L);
+        assertEquals(-1, VoChecks.validDispPtsMs(raw));
+        assertEquals(-1, VoChecks.validDispPtsMs(-1));
+    }
+
+    @Test
+    public void validSrcPtsPassesThrough() {
+        assertEquals(0, VoChecks.validDispPtsMs(0));
+        assertEquals(376945, VoChecks.validDispPtsMs(376945));
+        // 回绕前最后的毫秒值仍然合法
+        long last = (WRAP_TICKS - 1) / 90;
+        assertEquals(last, VoChecks.validDispPtsMs(last));
+    }
+
     // ---------------- R5 ----------------
 
     @Test

@@ -679,7 +679,7 @@ final class VideoPipeline implements VideoSink {
                 beforeRender();
                 if (timedApi) codec.releaseOutputBuffer(idx, target * 1000L);
                 else codec.releaseOutputBuffer(idx, true);
-                stats.onRendered(pts, target - clock.senderToLocal(pts));
+                stats.onRendered(pts, timedShownLatencyUs(target, Protocol.nowUs(), clock.senderToLocal(pts)));
                 return;
             }
             if (stop) {
@@ -695,6 +695,16 @@ final class VideoPipeline implements VideoSink {
     }
 
     // ---------------- 工具 ----------------
+
+    /**
+     * quality 定时显示的一帧实际的采集→显示延迟：提前交出去的按定的显示时刻 target 算；迟到（容忍范围内照常显示）的
+     * 是现在才交给 Surface，按交出时刻 now 算。O7：原来一律按 target 算，迟到帧也报成「准时」，
+     * 4.4 海思 V500 上解码要到采集后约 250ms 才出帧、比音频定的显示时刻晚约 30ms（在 40ms 容忍内），
+     * quality 就一直报约 221ms，看起来比 low_latency（按交出时刻算，约 249ms）还快。
+     */
+    static long timedShownLatencyUs(long targetLocalUs, long nowUs, long captureLocalUs) {
+        return Math.max(targetLocalUs, nowUs) - captureLocalUs;
+    }
 
     static String sysProp(String key) {
         try {

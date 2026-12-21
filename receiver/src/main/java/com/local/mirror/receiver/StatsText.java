@@ -40,7 +40,10 @@ final class StatsText {
                 number(st.senderBitrate / 1e6, "%.1f Mbps")));
         rows.set(TvText.TV_STATS_KD_FPS, join(number(st.recvFps, "收 %.1f"), number(st.decodeFps, "解 %.1f"),
                 number(st.renderFps, "显 %.1f")));
-        rows.set(TvText.TV_STATS_KD_LATENCY, number(st.latencyMs, "采集→显示 %d ms"));
+        // O6：丢掉的异常延迟采样（超出合理范围）有了才显示
+        long rejected = st.latencyRejected.get();
+        rows.set(TvText.TV_STATS_KD_LATENCY, number(st.latencyMs, "采集→显示 %d ms")
+                + (rejected > 0 ? TvText.format("（丢异常采样 %d）", rejected) : ""));
         rows.set(TvText.TV_STATS_KD_DECODE, join(number(st.decodeDelayMs, "%d ms"), number(st.decodeDepth, "%.1f 帧")));
         String pipeline;
         if (vo != null) pipeline = vo.lowDelay() ? TvText.TV_STATS_V_PIPELINE : "视频层 · low delay 关";
@@ -48,7 +51,8 @@ final class StatsText {
         else pipeline = "解码器";
         rows.set(TvText.TV_STATS_KD_PIPELINE, pipeline);
         rows.set(TvText.TV_STATS_KD_VO, vo == null ? DASH : join(number(vo.repeatFps, "重复 %.1f/s"),
-                number(vo.catchups, "追帧 %d"), number(vo.playerRebuilds, "重建 %d"), number(vo.pipeLatencyMs, "管线 %d ms")));
+                number(vo.catchups, "追帧 %d"), number(vo.playerRebuilds, "重建 %d"), number(vo.pipeLatencyMs, "管线 %d ms"))
+                + (vo.invalidPtsSamples > 0 ? TvText.format(" · 无效 PTS %d", vo.invalidPtsSamples) : ""));
 
         rows.set(TvText.TV_STATS_KD_RATE, number(st.recvBitrate / 1e6, "%.2f Mbps"));
         long transit = clock.transitP98Us();

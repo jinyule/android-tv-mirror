@@ -38,6 +38,19 @@ final class VoChecks {
         return d * 100 / 9;
     }
 
+    /** 合法的显示 PTS（毫秒）不会超过这个值：33 位 90kHz 计数换成毫秒约 95443 秒，之后回绕。 */
+    static final long MAX_DISP_PTS_MS = PTS_WRAP_TICKS / 90L;
+
+    /**
+     * /proc/msp 的 SrcPTS（毫秒）→ 可用的显示 PTS；读不到（-1）或是无效值时返回 -1，这一拍不算延迟、不做追帧判断。
+     * O6：发送端卡顿后补发积压那一秒，海思播放器显示的帧里间歇出现 SrcPTS = 0xffffffff（没有源 PTS，.97 4.4、.98 5.0 都有），
+     * 1 秒里 2–8 次。按真值算出的管线延迟约等于开播以来的时长（几百秒），单个采样就把报告的延迟拉到几十到上百秒，
+     * 并让视频层音画对齐把视频延后量清零。这个值远超 33 位 PTS 的范围，不可能是真的显示时刻。
+     */
+    static long validDispPtsMs(long srcPtsMs) {
+        return srcPtsMs < 0 || srcPtsMs > MAX_DISP_PTS_MS ? -1 : srcPtsMs;
+    }
+
     /** 非负取模（API 21 没有 Math.floorMod）。 */
     private static long mod(long a, long m) {
         long r = a % m;
