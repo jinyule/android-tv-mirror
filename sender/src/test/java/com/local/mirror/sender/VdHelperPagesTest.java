@@ -223,6 +223,20 @@ public class VdHelperPagesTest {
         assertFalse(shows(CopyVdHelper.VD_HC_FAIL));
     }
 
+    /** 走查 A9（第 25 轮）：拨关后结果回来前（要先启动镜投助手），副文说正在关，不说「再点一次试试」。 */
+    @Test public void autoBusySaysWorkingNotTryAgain() {
+        launch("V55", null);
+        click(activityRoot(), CopyVdHelper.VD_HM_AUTO_TITLE);
+        // 假引擎同正式引擎：先记下「关」，权限 300ms 后才收回——这段里权限还在
+        assertFalse(snapshot().autoPrepare);
+        assertEquals(VdBuiltinSnapshot.Grant.GRANTED, snapshot().secureSettings);
+        assertFalse(shows(CopyVdHelper.VD_HM_AUTO_PENDING_OFF));
+        assertTrue(shows(CopyVdHelper.VD_HM_AUTO_WORKING_OFF));
+        idle(500);
+        assertTrue(shows(CopyVdHelper.VD_HM_AUTO_SUB));
+        assertFalse(shows(CopyVdHelper.VD_HM_AUTO_WORKING_OFF));
+    }
+
     @Test public void autoToggleOffAndOn() {
         launch("V55", null);
         assertTrue(snapshot().autoPrepare);

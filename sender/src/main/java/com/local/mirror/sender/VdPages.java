@@ -1754,6 +1754,20 @@ final class VdPages {
     private LinearLayout pageRoot;
 
     LinearLayout page(String title) {
+        return page(title, null);
+    }
+
+    /** 上一次 {@link #page} 的滚动区和它的「同一页」标识（{@code keepKey}）。 */
+    private ScrollView pageScroll;
+    private Object pageScrollKey;
+
+    /**
+     * @param keepKey 同一页按新状态重画时传同一个标识：和上一页相同、上一页还在屏幕上时保留滚动位置（走查 #11，第 25 轮：
+     *                点「遇到问题？」展开后整页重建，原来会跳回顶部）；null = 新页面，从顶部开始
+     */
+    LinearLayout page(String title, Object keepKey) {
+        int keepY = keepKey != null && keepKey.equals(pageScrollKey) && pageScroll != null
+                && pageScroll.isAttachedToWindow() ? pageScroll.getScrollY() : 0;
         LinearLayout root = ui.vbox();
         root.setFocusableInTouchMode(true);
         root.setBackgroundColor(ui.c.bg);
@@ -1775,10 +1789,24 @@ final class VdPages {
         content.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), ui.dp(24));
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        pageScroll = scroll;
+        pageScrollKey = keepKey;
+        if (keepY > 0) keepScroll(scroll, keepY);
         pageRoot = root;
         activity.showVdOverlay(root);
         root.requestFocus();
         return content;
+    }
+
+    /** 新内容排好以后滚到原来的位置（排版前 scrollTo 会被内容高度 0 夹回顶部）；超出新内容的部分由 ScrollView 夹住。 */
+    private static void keepScroll(ScrollView scroll, int y) {
+        scroll.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                v.removeOnLayoutChangeListener(this);
+                scroll.scrollTo(0, y);
+            }
+        });
     }
 
     private void renderApps(String query) {

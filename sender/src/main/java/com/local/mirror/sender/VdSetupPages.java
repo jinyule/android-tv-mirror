@@ -227,7 +227,8 @@ final class VdSetupPages {
             renderDone(c.s);
             return;
         }
-        LinearLayout content = host.page(VdSetupFlow.title(flow));
+        // 同一流程、同一步按新状态重画（展开「遇到问题？」、引擎状态变化）时保留滚动位置
+        LinearLayout content = host.page(VdSetupFlow.title(flow), Arrays.asList("setup", flow, current));
         String lead = VdSetupFlow.lead(flow, c.s, m.shizukuWasReady, repairVoluntary);
         if (lead != null) content.addView(host.lead(lead), PhoneUi.fillW());
         if (assist != null) content.addView(assistCard(assist, assistGoal), ui.topMargin(PhoneUi.fillW(), lead == null ? 8 : 14));
@@ -1225,7 +1226,7 @@ final class VdSetupPages {
         auto.setPadding(ui.dp(4), 0, ui.dp(4), 0);
         content.addView(auto, ui.topMargin(PhoneUi.fillW(), 12));
         if (expireCardShown == null) expireCardShown = VdSetupFlow.showExpireCard(s);
-        if (expireCardShown) content.addView(expireCard(expireOn || s.expireOff), ui.topMargin(PhoneUi.fillW(), 12));
+        if (expireCardShown) content.addView(expireCard(expireOn || s.expireOff, s), ui.topMargin(PhoneUi.fillW(), 12));
         content.addView(ui.link(CopyVdHelper.VD_HM_ENTRY, "gear", true, false, v -> links.manage()),
                 ui.topMargin(PhoneUi.wrap(), 8));
         content.addView(ui.tip("shield", CopyVdSetup.VD_HS_SCOPE), ui.topMargin(PhoneUi.fillW(), 12));
@@ -1234,14 +1235,14 @@ final class VdSetupPages {
 
     /** 开关卡「不让配对过期」（§3.1.11 开关行 + 副文）：默认关，拨开 = 打开 V54；重新配对过来的描边强调。 */
     /** @param on 开关显示的值：这一页里打开过，或者实际已经不过期（比如在镜投助手设置里打开的） */
-    private View expireCard(boolean on) {
+    private View expireCard(boolean on, VdBuiltinUi.State s) {
         LinearLayout card = ui.hbox();
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
         card.setBackground(ui.rect(ui.c.surface1, 14, flow == Flow.REPAIR ? ui.c.amberLine : ui.c.line, 1));
         LinearLayout words = ui.vbox();
         words.addView(ui.text(CopyVdSetup.VD_HC_CARD_TITLE, PhoneType.ROW_TITLE_SMALL, ui.c.text1));
-        words.addView(ui.text(VdSetupFlow.expireBody(flow, repairVoluntary), PhoneType.ROW_SUB, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 3));
+        words.addView(ui.text(VdSetupFlow.expireBody(flow, repairVoluntary, s, expireOn), PhoneType.ROW_SUB, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 3));
         LinearLayout.LayoutParams wp = PhoneUi.weight1();
         wp.rightMargin = ui.dp(12);
         card.addView(words, wp);

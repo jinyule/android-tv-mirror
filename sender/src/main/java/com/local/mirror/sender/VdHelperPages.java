@@ -74,6 +74,8 @@ final class VdHelperPages {
     private boolean shizukuReadyAtOpen;
 
     private boolean autoBusy;
+    /** autoBusy 时正在拨向的值。 */
+    private boolean autoTarget;
     private boolean expiryBusy;
     private boolean unpairBusy;
 
@@ -379,7 +381,7 @@ final class VdHelperPages {
         ShizukuClient.Snapshot z = shizukuSnapshot();
         boolean zReady = shizukuReady(z);
         VdHelperUi.StateCard card = VdHelperUi.stateCard(s, zReady);
-        VdHelperUi.Toggle auto = VdHelperUi.auto(s, brand());
+        VdHelperUi.Toggle auto = VdHelperUi.auto(s, brand(), autoBusy ? autoTarget : null);
         VdHelperUi.Toggle expire = VdHelperUi.expire(s);
         String cardSub = VdHelperUi.cardSub(card, s);
         Object key = Arrays.asList(Page.MANAGE, card, cardSub, auto.on, auto.enabled, auto.sub, auto.hint, expire.on, expire.sub,
@@ -542,6 +544,7 @@ final class VdHelperPages {
         if (autoBusy || fixture != null && fixture.kind != VdHelperFixture.Case.V55) return;
         boolean on = !VdHelperUi.auto(snapshot(), brand()).on;
         autoBusy = true;
+        autoTarget = on;
         render(false);
         actions.setAutoPrepare(on, r -> {
             autoBusy = false;

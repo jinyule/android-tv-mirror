@@ -42,6 +42,9 @@ final class CopyVdHelper {
     static final String VD_HM_AUTO_PENDING_ON = "还没生效：镜投助手准备好后会自动补上";
     /** 检视 m4：拨关时助手没准备好，权限还在：开关仍显示开。 */
     static final String VD_HM_AUTO_PENDING_OFF = "还没关掉：给过的权限还在，再点一次试试";
+    /** 走查 A9（第 25 轮）：拨动后镜投还在处理（要先启动镜投助手，约几秒），不说「再点一次」。 */
+    static final String VD_HM_AUTO_WORKING_OFF = "正在关掉…";
+    static final String VD_HM_AUTO_WORKING_ON = "正在打开…";
     static final String VD_HM_AUTO_REFUSED = "这台手机不让镜投自动打开「无线调试」，重启后要你打开一次，连到另一台路由器后也一样。";
     static final String VD_HM_AUTO_HINT_XIAOMI = "可以在开发者选项里打开「USB 调试（安全设置）」，再回来打开这一项。";
     static final String VD_HM_AUTO_HINT_OPPO = "可以在开发者选项里打开「禁止权限监控」，再回来打开这一项。";
@@ -58,7 +61,8 @@ final class CopyVdHelper {
     static final String VD_HM_STOP_ASK_OK = "停止并结束投屏";
     static final String VD_HM_CANCEL = "取消";
     static final String VD_HM_SNACK_STOPPED = "镜投助手已停止";
-    static final String VD_HM_SHIZUKU = "已经在用 Shizuku";
+    /** 走查 #32（第 25 轮）：是入口不是状态，用问句；Shizuku 没允许镜投、没装时也不会读成「镜投已经在用」。 */
+    static final String VD_HM_SHIZUKU = "已经在用 Shizuku？";
     static final String VD_HM_SHIZUKU_SUB = "Shizuku 在运行并允许镜投时，镜投会优先用它";
     static final String VD_HM_UNPAIR = "解除配对";
     static final String VD_HM_UNPAIR_SUB = "收回配对和给过的授权，以后要重新设置";
@@ -98,10 +102,11 @@ final class CopyVdHelper {
     static final String VD_HC_SYSTEM = "系统里已设置：这台手机的配对本来就不会过期，不用再改。";
     static final String VD_HC_SYSTEM_OK = "知道了";
 
-    // ---------------- 已经在用 Shizuku（vd_hz_*，§12.10.9 V58） ----------------
+    // ---------------- 借用 Shizuku（vd_hz_*，§12.10.9 V58） ----------------
 
-    static final String VD_HZ_LINK = "已经在用 Shizuku";
-    static final String VD_HZ_TITLE = "已经在用 Shizuku";
+    static final String VD_HZ_LINK = "已经在用 Shizuku？";
+    /** 第 25 轮：这一页也给没装的人看（变体 none），标题不说「已经在用」。 */
+    static final String VD_HZ_TITLE = "借用 Shizuku";
     static final String VD_HZ_LEAD = "手机上已经装好并在用 Shizuku 的话，镜投可以直接借它，不用配对。它在运行、并允许了镜投时，"
             + "镜投会优先用它；它停了，镜投会自动改用自带的「镜投助手」。";
     static final String VD_HZ_NONE = "这台手机没有装 Shizuku。不用特意去装，用镜投自带的方式就行。";

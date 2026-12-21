@@ -104,4 +104,22 @@ public class RecoveryPolicyTest {
         assertFalse(RecoveryPolicy.noWirelessDebugging(null, true, false));
         assertFalse(RecoveryPolicy.romBlocked("vivo", "V2229A", 34));
     }
+    /**
+     * 走查 WALK-P1 #21（第 25 轮）：OriginOS 强行停止后补发的 BOOT_COMPLETED 不当开机。真机两次（Shizuku 撤销授权杀进程、
+     * am force-stop 后重开）都在同一次开机里，开机计数早已记过；修之前每次都当开机，清掉「用户停了」再起助手。
+     */
+    @Test
+    public void replayedBootIsNotABoot() {
+        // 这次开机（计数 57）已记过：补发
+        assertTrue(RecoveryPolicy.bootReplay(57, 57, 3 * 3600_000L));
+        assertTrue("刚开机不久被强停后补发的也认得出", RecoveryPolicy.bootReplay(57, 57, 90_000));
+        // 新的一次开机：上次记的是 56
+        assertFalse(RecoveryPolicy.bootReplay(57, 56, 40_000));
+        assertFalse("慢 ROM 开机后十几分钟才送到，计数没记过照样当开机", RecoveryPolicy.bootReplay(57, 56, 15 * 60_000L));
+        // 从没记过（新装、清过数据）
+        assertFalse(RecoveryPolicy.bootReplay(57, -2, 40_000));
+        // 读不到开机计数：按开机时长
+        assertFalse(RecoveryPolicy.bootReplay(-1, -1, 60_000));
+        assertTrue(RecoveryPolicy.bootReplay(-1, -1, RecoveryPolicy.BOOT_REPLAY_AFTER_MS + 1));
+    }
 }

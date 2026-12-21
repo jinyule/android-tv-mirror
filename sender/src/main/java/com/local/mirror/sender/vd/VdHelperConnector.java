@@ -269,6 +269,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     private boolean rootChecked;
     /** 窗口不够时推迟的启动：下次 {@link #request} 补做。 */
     private boolean deferred;
+    private int deferCount;
 
     private VdHelperConnector(Context context) {
         this(new AndroidEnv(context), new RealAdbd(context), RealPeer::new, new HelperRound(),
@@ -402,6 +403,11 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     /** 有推迟着没做的启动（窗口不够时）。 */
     public synchronized boolean deferred() {
         return deferred;
+    }
+
+    /** 到目前为止推迟过几次（只增不减；填码广播据此知道这次已经推迟，见 {@code VdBuiltinSnapshot#deferrals}）。 */
+    public synchronized int deferCount() {
+        return deferCount;
     }
 
     public void setManualPort(Integer port) {
@@ -1455,6 +1461,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             pendingResume = null;
             round.stop();
             deferred = true;
+            deferCount++;
             launchGen = -1;
             launchHandoff = null;
         }

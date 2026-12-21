@@ -140,6 +140,19 @@ final class VdHelperUi {
     }
 
     /**
+     * 拨动「重启后自动准备」后、结果回来前（要先启动镜投助手，约几秒）：开关位置照实际授权，副文说正在处理，
+     * 不显示「再点一次试试」（走查 A9，第 25 轮；那句只在这次处理完还没关掉时才对）。
+     *
+     * @param busyTarget 正在拨向的值；没在处理为 null
+     */
+    static Toggle auto(VdBuiltinSnapshot s, Brand brand, Boolean busyTarget) {
+        Toggle t = auto(s, brand);
+        if (busyTarget == null || s.secureSettings == Grant.REFUSED) return t;
+        return new Toggle(t.on, t.enabled, busyTarget ? CopyVdHelper.VD_HM_AUTO_WORKING_ON : CopyVdHelper.VD_HM_AUTO_WORKING_OFF,
+                null);
+    }
+
+    /**
      * 「不让配对过期」（§12.10.8 表：实际值 0 → 开；是镜投改的说「这是整台手机的设置」，不是的说「系统里已设置」
      * ——POC 修订 2；没读到过按关着显示）。
      */

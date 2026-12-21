@@ -873,6 +873,8 @@ public final class AdbPairingCoordinator {
         long t0 = now();
         AdbPairingHelperBridge.Observed o;
         VdBuiltin.Window window;
+        // 走查 WALK-P1 #1（第 25 轮）：起之前记下引擎推迟过几次，之后变多就是这次推迟了（锁外读，快照不碰这把锁）
+        int deferralsBefore = bridge.observe().deferrals;
         // 今晚复检 M3：起助手和停止、解除的封住在同一把锁里排先后；配上之后已经停了、解除了或又开了新会话，就不起、不回报
         synchronized (this) {
             if (!successCurrentLocked(job)) {
@@ -883,7 +885,7 @@ public final class AdbPairingCoordinator {
         }
         // 集成复检 F5：引擎给回的窗口在广播结束（这里返回）时撤掉，排着的步骤不再开始
         try (VdBuiltin.Window w = window) {
-            o = waitForHelperStage(t0, leftMs);
+            o = waitForHelperStage(t0, leftMs, deferralsBefore);
         }
         AdbLog.i(TAG, "填码广播里准备助手：" + o.stage + "，用了 " + sec(now() - t0) + " 秒（给了 " + sec(leftMs) + " 秒）");
         onHelperStageFor(job, o.stage, o.roundStartedAt);
@@ -892,7 +894,7 @@ public final class AdbPairingCoordinator {
 
     /** 二维码成功的状态回报已触发准备；通知广播只在自己的时限内等结果，最后只替 {@code job} 的成功回报（今晚夜检 Major 3）。 */
     AdbPairingHelperBridge.Stage awaitQrHelper(Future<?> job, long leftMs) throws InterruptedException {
-        AdbPairingHelperBridge.Observed o = waitForHelperStage(now(), leftMs);
+        AdbPairingHelperBridge.Observed o = waitForHelperStage(now(), leftMs, Integer.MAX_VALUE);
         onHelperStageFor(job, o.stage, o.roundStartedAt);
         return o.stage;
     }
@@ -908,11 +910,21 @@ public final class AdbPairingCoordinator {
         }
     }
 
-    private AdbPairingHelperBridge.Observed waitForHelperStage(long t0, long leftMs) throws InterruptedException {
+    /**
+     * @param deferralsBefore 起助手前引擎推迟过几次；之后变多且这会儿空闲，就是引擎已经推迟到下次打开镜投，不再干等
+     *                        （走查 WALK-P1 #1：原来一直轮询到窗口结束，广播挂着时被系统冻住，挂了 48 秒）；
+     *                        {@link Integer#MAX_VALUE} = 不看
+     */
+    private AdbPairingHelperBridge.Observed waitForHelperStage(long t0, long leftMs, int deferralsBefore)
+            throws InterruptedException {
         AdbPairingHelperBridge.Observed o = bridge.observe();
         // 配对成功前那一轮的失败（引擎还没清）不算结果，接着等（走查 WALK-P1 #11；今晚复检 M7 按这一轮的开始时刻认）
         while (!(currentStage(o.stage, o.roundStartedAt)
                 && (o.stage == AdbPairingHelperBridge.Stage.READY || failure(o.stage)))) {
+            if (o.stage == AdbPairingHelperBridge.Stage.IDLE && o.deferrals > deferralsBefore) {
+                AdbLog.i(TAG, "填码广播里准备助手：引擎已推迟到下次打开镜投，不再等");
+                break;
+            }
             long left = leftMs - (now() - t0);
             if (left <= 0) break;
             Thread.sleep(Math.min(100, left));

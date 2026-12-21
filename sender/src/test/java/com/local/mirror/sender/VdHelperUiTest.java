@@ -106,6 +106,31 @@ public class VdHelperUiTest {
         assertEquals(CopyVdHelper.VD_HM_AUTO_SUB, off.sub);
     }
 
+    /** 走查 A9（第 25 轮）：拨动后还在处理时不说「再点一次试试」，说正在关 / 正在打开；开关位置照实际授权。 */
+    @Test public void autoBusySaysWorking() {
+        VdHelperUi.Brand o = VdHelperUi.Brand.OTHER;
+        VdBuiltinSnapshot pendingOff = paired().autoPrepare(false).secureSettings(Grant.GRANTED).build();
+        VdHelperUi.Toggle busyOff = VdHelperUi.auto(pendingOff, o, false);
+        assertTrue(busyOff.on);
+        assertEquals(CopyVdHelper.VD_HM_AUTO_WORKING_OFF, busyOff.sub);
+        assertFalse(busyOff.sub.contains("再点一次"));
+        assertEquals(CopyVdHelper.VD_HM_AUTO_WORKING_ON,
+                VdHelperUi.auto(paired().secureSettings(Grant.NOT_GRANTED).build(), o, true).sub);
+        // 处理完（不忙）还没关掉，才说再点一次
+        assertEquals(CopyVdHelper.VD_HM_AUTO_PENDING_OFF, VdHelperUi.auto(pendingOff, o, null).sub);
+        // 被系统拒绝的说明不被盖掉
+        assertEquals(CopyVdHelper.VD_HM_AUTO_REFUSED,
+                VdHelperUi.auto(paired().secureSettings(Grant.REFUSED).build(), o, true).sub);
+    }
+
+    /** 走查 #32 / WALK-final m5（第 25 轮）：Shizuku 入口是问句，不读成「镜投已经在用 Shizuku」；V58 没装时也看，标题不说已经在用。 */
+    @Test public void shizukuEntryIsAQuestion() {
+        assertTrue(CopyVdHelper.VD_HM_SHIZUKU.endsWith("？"));
+        assertTrue(CopyVdHelper.VD_HZ_LINK.endsWith("？"));
+        assertTrue(CopyVdSetup.VD_HP_HELP_SHIZUKU.startsWith("**已经在用 Shizuku？**"));
+        assertFalse(CopyVdHelper.VD_HZ_TITLE.contains("已经在用"));
+    }
+
     /** 检视 m4：拨完以后显示的已经是想要的，就不报「没改成」。 */
     @Test public void autoSnackOnlyWhenDisplayDiffers() {
         Result nr = Result.NOT_READY;

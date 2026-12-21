@@ -74,6 +74,8 @@ final class CopyVdSetup {
     static final String VD_HP_ERR_UNKNOWN = "这次没配上。点「重新开始配对」再试一次。";
     static final String VD_HP_NOTIF_PERM = "配对码要在镜投的通知里填，先允许镜投发通知。";
     static final String VD_HP_NOTIF_PERM_BTN = "允许发通知";
+    /** P5a 永久拒绝（拒绝两次后系统不再弹框）：按钮打开 App 通知设置，文字也说去设置（走查 #5，第 25 轮）。 */
+    static final String VD_HP_NOTIF_DENIED_BTN = "打开通知设置";
     /** 频道从「配对码」改名「配对」（DESIGN-qr-pairing §3.5；协调者 12-19 裁定 1）。 */
     static final String VD_HP_NOTIF_OFF = "镜投的「配对」通知被关掉了，打开后才能填配对码。";
     static final String VD_HP_NOTIF_OFF_BTN = "打开「配对」通知";
@@ -85,7 +87,7 @@ final class CopyVdSetup {
     static final String VD_HP_HELP_LOCKED = "**锁屏后弹框没了**：一锁屏，系统就会关掉配对码弹框，锁屏时也填不了。解锁后回到「无线调试」，重新点「使用配对码配对设备」。";
     static final String VD_HP_HELP_MANUAL = "**通知怎么都不出来**：也可以在镜投里手动填。";
     static final String VD_HP_MANUAL_LINK = "在镜投里填";
-    static final String VD_HP_HELP_SHIZUKU = "**已经在用 Shizuku**：启动它并允许镜投使用，镜投会直接用它，不用配对。";
+    static final String VD_HP_HELP_SHIZUKU = "**已经在用 Shizuku？**启动它并允许镜投使用，镜投会直接用它，不用配对。";
     static final String VD_HP_MANUAL_TITLE = "在镜投里填配对码";
     static final String VD_HP_MANUAL_DESC = "配对码弹框一离开就会关掉，所以要让「设置」和镜投同时显示：用分屏或小窗打开其中一个，一边看 6 位数字，一边在这里填。";
     static final String VD_HP_MANUAL_CODE = "6 位配对码";

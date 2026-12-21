@@ -265,6 +265,11 @@ public final class VdBuiltinSnapshot {
      * 字段由 ENG-B 加，赋值归 ENG-A（HelperRound 开始时）。
      */
     public final long roundStartedAt;
+    /**
+     * 连接器到目前为止推迟过几次启动（后台窗口不够、推迟到打开镜投；只增不减）。填码广播起助手前记下，之后变大就说明
+     * 这次已经推迟、不会在广播里就绪了，广播不再干等（走查 WALK-P1 #1，第 25 轮）。
+     */
+    public final int deferrals;
     /** 用户在设置页点过「停止镜投助手」且之后还没再准备过。 */
     public final boolean stoppedByUser;
     /** 当前有单独投会话在用镜投助手（投屏中断开要走「重绑」，结束时 V59）。 */
@@ -326,6 +331,7 @@ public final class VdBuiltinSnapshot {
         failCause = b.failCause;
         readySince = b.readySince;
         roundStartedAt = b.roundStartedAt;
+        deferrals = b.deferrals;
         stoppedByUser = b.stoppedByUser;
         inCast = b.inCast;
         castViaHelper = b.castViaHelper;
@@ -439,6 +445,7 @@ public final class VdBuiltinSnapshot {
         private FailCause failCause = FailCause.NONE;
         private long readySince;
         private long roundStartedAt;
+        private int deferrals;
         private boolean stoppedByUser;
         private boolean inCast;
         private boolean castViaHelper;
@@ -484,6 +491,7 @@ public final class VdBuiltinSnapshot {
             failCause = s.failCause;
             readySince = s.readySince;
             roundStartedAt = s.roundStartedAt;
+            deferrals = s.deferrals;
             stoppedByUser = s.stoppedByUser;
             inCast = s.inCast;
             castViaHelper = s.castViaHelper;
@@ -538,6 +546,7 @@ public final class VdBuiltinSnapshot {
         public Builder maxAttempts(int v) { maxAttempts = v; return this; }
         public Builder readySince(long v) { readySince = v; return this; }
         public Builder roundStartedAt(long v) { roundStartedAt = v; return this; }
+        public Builder deferrals(int v) { deferrals = v; return this; }
         public Builder stoppedByUser(boolean v) { stoppedByUser = v; return this; }
         public Builder inCast(boolean v) { inCast = v; return this; }
         public Builder castViaHelper(boolean v) { castViaHelper = v; return this; }

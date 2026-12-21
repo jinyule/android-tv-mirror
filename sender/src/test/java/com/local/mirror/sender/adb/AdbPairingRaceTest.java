@@ -445,6 +445,61 @@ public class AdbPairingRaceTest {
         assertEquals(AdbPairingSession.Phase.DONE, c.session().phase);
     }
 
+    /**
+     * 走查 WALK-P1 #1（第 25 轮）：引擎已经推迟到下次打开镜投（推迟次数变多、阶段回到空闲）后，填码广播不再轮询到窗口结束。
+     * 修之前一直等到 READY / 失败或窗口用完（真机上广播挂着时被冻住，挂了 48 秒）。
+     */
+    @Test public void broadcastStopsWaitingOnceEngineDeferred() throws Exception {
+        AtomicInteger polls = new AtomicInteger();
+        AdbPairingCoordinator.setHelperBridge(new FakeBridge() {
+            @Override
+            public Observed observe() {
+                int n = polls.getAndIncrement();
+                if (n == 0) return new Observed(Stage.IDLE, 0, 3); // 起之前：以前推迟过 3 次
+                if (n < 4) return new Observed(Stage.PREPARING, 0, 3);
+                if (n < 40) return new Observed(Stage.IDLE, 0, 4); // 这次推迟了
+                return new Observed(Stage.READY, 0, 4); // 兜底：修之前也能结束
+            }
+        });
+        fresh();
+        assertTrue(submitOff(AdbPairingDeadline.NONE).get(5, TimeUnit.SECONDS));
+        AtomicReference<AdbPairingHelperBridge.Stage> st = new AtomicReference<>();
+        runOff(() -> {
+            try {
+                st.set(c.startHelperAfterPairing(60_000));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertEquals(AdbPairingHelperBridge.Stage.IDLE, st.get());
+        assertTrue("看到推迟就不再轮询：" + polls.get(), polls.get() <= 6);
+    }
+
+    /** 同上：以前推迟过（次数没变）、这会儿空闲，是还没轮到起，不算这次推迟，接着等。 */
+    @Test public void broadcastKeepsWaitingOnOldDeferral() throws Exception {
+        AtomicInteger polls = new AtomicInteger();
+        AdbPairingCoordinator.setHelperBridge(new FakeBridge() {
+            @Override
+            public Observed observe() {
+                int n = polls.getAndIncrement();
+                if (n < 5) return new Observed(Stage.IDLE, 0, 2);
+                if (n < 7) return new Observed(Stage.PREPARING, 0, 2);
+                return new Observed(Stage.READY, 0, 2);
+            }
+        });
+        fresh();
+        assertTrue(submitOff(AdbPairingDeadline.NONE).get(5, TimeUnit.SECONDS));
+        AtomicReference<AdbPairingHelperBridge.Stage> st = new AtomicReference<>();
+        runOff(() -> {
+            try {
+                st.set(c.startHelperAfterPairing(60_000));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertEquals(AdbPairingHelperBridge.Stage.READY, st.get());
+    }
+
     private String shownTitle() {
         android.app.NotificationManager nm = app.getSystemService(android.app.NotificationManager.class);
         android.app.Notification n = Shadows.shadowOf(nm).getNotification(AdbPairingNotifier.ID);

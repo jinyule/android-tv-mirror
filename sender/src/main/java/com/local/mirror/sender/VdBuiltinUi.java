@@ -169,6 +169,8 @@ final class VdBuiltinUi {
         final boolean autoRefused;
         /** 授权超时已经是 0（不管是谁改的）：V10 的「不让配对过期」卡不显示。 */
         final boolean expireOff;
+        /** 授权超时是 0、且不是镜投改的（ON_BY_SYSTEM）：V10 卡副文说「系统里已设置」（走查 #7）。 */
+        final boolean expireBySystem;
         /** 上一次准备失败的原因（没失败为 NONE）。 */
         final Cause cause;
         /** 上一次连本机无线调试连不上（无线调试读不到时据此当作关着，落到 V50）。 */
@@ -206,6 +208,7 @@ final class VdBuiltinUi {
             autoOn = b.autoOn;
             autoRefused = b.autoRefused;
             expireOff = b.expireOff;
+            expireBySystem = b.expireBySystem;
             cause = b.cause;
             connectFailed = b.cause == Cause.CONNECT_FAILED;
             hotspot = b.hotspot;
@@ -233,6 +236,7 @@ final class VdBuiltinUi {
             b.autoOn = autoOn;
             b.autoRefused = autoRefused;
             b.expireOff = expireOff;
+            b.expireBySystem = expireBySystem;
             b.cause = cause;
             b.hotspot = hotspot;
             b.askPort = askPort;
@@ -256,6 +260,7 @@ final class VdBuiltinUi {
             return paired == x.paired && keyBad == x.keyBad && revoked == x.revoked && pair == x.pair
                     && helper == x.helper && attempt == x.attempt && notif == x.notif && notAllowed == x.notAllowed
                     && autoOn == x.autoOn && autoRefused == x.autoRefused && expireOff == x.expireOff
+                    && expireBySystem == x.expireBySystem
                     && cause == x.cause && Objects.equals(hotspot, x.hotspot) && askPort == x.askPort
                     && noWd == x.noWd && romBlocked == x.romBlocked && Objects.equals(qrTv, x.qrTv)
                     && qrDeadline == x.qrDeadline && qrLocked == x.qrLocked && qrForeign == x.qrForeign
@@ -264,7 +269,7 @@ final class VdBuiltinUi {
 
         @Override public int hashCode() {
             return Objects.hash(paired, keyBad, revoked, pair, helper, attempt, notif, notAllowed, autoOn,
-                    autoRefused, expireOff, cause, hotspot, askPort, noWd, romBlocked, qrTv, qrDeadline, qrLocked,
+                    autoRefused, expireOff, expireBySystem, cause, hotspot, askPort, noWd, romBlocked, qrTv, qrDeadline, qrLocked,
                     qrForeign, qrKicks, justPaired);
         }
     }
@@ -277,7 +282,7 @@ final class VdBuiltinUi {
         Notif notif = Notif.OK;
         boolean notAllowed;
         boolean autoOn = true;
-        boolean autoRefused, expireOff;
+        boolean autoRefused, expireOff, expireBySystem;
         Cause cause = Cause.NONE;
         Boolean hotspot;
         boolean askPort, noWd, romBlocked;
@@ -298,6 +303,7 @@ final class VdBuiltinUi {
         Builder autoOn(boolean v) { autoOn = v; return this; }
         Builder autoRefused(boolean v) { autoRefused = v; return this; }
         Builder expireOff(boolean v) { expireOff = v; return this; }
+        Builder expireBySystem(boolean v) { expireBySystem = v; return this; }
         Builder cause(Cause v) { cause = v; return this; }
         Builder connectFailed(boolean v) { cause = v ? Cause.CONNECT_FAILED : Cause.NONE; return this; }
         Builder hotspot(Boolean v) { hotspot = v; return this; }
@@ -501,6 +507,7 @@ final class VdBuiltinUi {
                         : snap.hotspot == VdBuiltinSnapshot.Tri.OFF ? Boolean.FALSE : null)
                 .autoRefused(snap.secureSettings == VdBuiltinSnapshot.Grant.REFUSED)
                 .expireOff(snap.noExpiryOn())
+                .expireBySystem(snap.noExpiry == VdBuiltinSnapshot.NoExpiry.ON_BY_SYSTEM)
                 .cause(snap.helper == VdBuiltinSnapshot.Helper.FAILED ? cause(snap.failCause) : Cause.NONE);
         switch (snap.helper) {
             case PREPARING:

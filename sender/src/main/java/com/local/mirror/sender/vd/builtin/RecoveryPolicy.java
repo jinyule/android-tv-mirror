@@ -27,6 +27,24 @@ public final class RecoveryPolicy {
         return null;
     }
 
+    /** 开机计数读不到时，开机多久以后到的 BOOT_COMPLETED 当补发（真开机一般几十秒内到，慢的 ROM 也在几分钟内）。 */
+    public static final long BOOT_REPLAY_AFTER_MS = 10 * 60_000L;
+
+    /**
+     * 这条 BOOT_COMPLETED 是不是系统补发的、不是这次开机（走查 WALK-P1 #21，第 25 轮）：OriginOS 在 App 被强行停止后、
+     * 下次进程启动时补发一条只给这个包的 BOOT_COMPLETED（紧接着 PACKAGE_UNSTOPPED），开机早就过了。
+     * 按开机计数认：这次开机已经记过（开机恢复、更新后恢复或打开镜投时记下的开机计数和现在一样）就是补发；
+     * 读不到开机计数（-1）时退到开机时长，超过 {@link #BOOT_REPLAY_AFTER_MS} 算补发。
+     *
+     * @param bootCount         现在的开机计数（Settings.Global.BOOT_COUNT；读不到为 -1）
+     * @param recordedBootCount 上次记下的开机计数（没记过为负）
+     * @param sinceBootMs       {@code SystemClock.elapsedRealtime()}
+     */
+    public static boolean bootReplay(int bootCount, int recordedBootCount, long sinceBootMs) {
+        if (bootCount >= 0) return recordedBootCount == bootCount;
+        return sinceBootMs > BOOT_REPLAY_AFTER_MS;
+    }
+
     // ---- #29 静默续期 ----
 
     /** 距上次成功连接多久要续一次（§12.10.7：≥ 5 天；系统 7 天收回）。 */

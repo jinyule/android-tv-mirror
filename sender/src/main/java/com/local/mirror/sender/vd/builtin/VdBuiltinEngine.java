@@ -186,6 +186,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 .lastConnectAt(prefs.lastConnectAt())
                 .lastRenew(prefs.lastRenew(), prefs.lastRenewAt())
                 .boot(prefs.bootTrigger(), prefs.bootOutcome(), prefs.bootAt(), prefs.bootSkip())
+                .deferrals(connector.deferCount())
                 .detail(v.detail + (connector.deferred() ? " deferred" : ""))
                 .build();
     }
@@ -807,6 +808,12 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
      */
     void recoverAfterBoot(BootTrigger trigger, long receivedAt) {
         long start = SystemClock.elapsedRealtime();
+        if (trigger == BootTrigger.BOOT && RecoveryPolicy.bootReplay(bootCount(), prefs.bootCountRecorded(), receivedAt)) {
+            // 走查 #21（第 25 轮）：被强行停止后系统补发的开机广播。不当开机：不清「用户停了」、不起助手、不改开机记录
+            AdbLog.i(TAG, "收到的开机广播是补发的（这次开机已记过，开机计数 " + bootCount() + "，开机 "
+                    + receivedAt / 1000 + " 秒），不当开机处理");
+            return;
+        }
         long until = receivedAt + RecoveryPolicy.BOOT_BUDGET_MS;
         String skip = RecoveryPolicy.bootSkipReason(AndroidAdb.supported(), pairing(),
                 VdBuiltinBridge.singleAppSelected(app), prefs.autoPrepare());

@@ -3,6 +3,7 @@ package com.local.mirror.sender;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -941,6 +942,39 @@ public class VdSetupPagesTest {
         assertSame(setup, field(a, "vdOverlay"));
         assertTrue(texts(a).contains(CopyVdSetup.VD_HS3_BTN));
         assertFalse(texts(a).contains(CopyVdSetup.VD_HQ_BTN));
+    }
+
+    /** 走查 #11（第 25 轮）：往下翻后点「遇到问题？」展开，整页重画但停在原处，不跳回顶部。 */
+    @Test public void helpExpandKeepsScrollPosition() {
+        MainActivity a = real(new VdBuiltinUi.Builder().build(), GOOD, true);
+        pages(a).openBuiltinSetup(false);
+        ShadowLooper.idleMainLooper(100, java.util.concurrent.TimeUnit.MILLISECONDS);
+        android.widget.ScrollView before = scrollOf((View) field(a, "vdOverlay"));
+        assertNotNull(before);
+        int max = before.getChildAt(0).getHeight() - before.getHeight();
+        assertTrue("页面要比屏幕长：" + max + " " + before.getHeight() + " " + before.getChildAt(0).getHeight()
+                + " " + before.isLaidOut(), max > 50);
+        before.scrollTo(0, max);
+        int y = before.getScrollY();
+        assertTrue(y > 0);
+        click(a, CopyVdSetup.VD_HP_HELP_TITLE);
+        ShadowLooper.idleMainLooper(100, java.util.concurrent.TimeUnit.MILLISECONDS);
+        android.widget.ScrollView after = scrollOf((View) field(a, "vdOverlay"));
+        assertNotSame("展开时整页重画", before, after);
+        assertTrue(texts(a).contains(plain(CopyVdSetup.VD_HP_HELP_MANUAL)));
+        assertEquals(y, after.getScrollY());
+    }
+
+    private static android.widget.ScrollView scrollOf(View v) {
+        if (v instanceof android.widget.ScrollView) return (android.widget.ScrollView) v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                android.widget.ScrollView s = scrollOf(g.getChildAt(i));
+                if (s != null) return s;
+            }
+        }
+        return null;
     }
 
     @Test public void discoveryKeepsCodeStepWhileTypingManually() {

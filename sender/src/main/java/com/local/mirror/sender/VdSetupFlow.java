@@ -290,8 +290,9 @@ final class VdSetupFlow {
 
     static String notifButton(Notif n) {
         switch (n) {
-            case PERM:
-            case PERM_DENIED: return CopyVdSetup.VD_HP_NOTIF_PERM_BTN;
+            case PERM: return CopyVdSetup.VD_HP_NOTIF_PERM_BTN;
+            // 永久拒绝时点了打开 App 通知设置（§12.10.6 P5a），文字也说去设置（走查 #5，第 25 轮）
+            case PERM_DENIED: return CopyVdSetup.VD_HP_NOTIF_DENIED_BTN;
             case OFF: return CopyVdSetup.VD_HP_NOTIF_OFF_BTN;
             case LOW: return CopyVdSetup.VD_HP_NOTIF_LOW_BTN;
             default: return null;
@@ -543,6 +544,18 @@ final class VdSetupFlow {
     /** @param voluntary 用户自己点的「重新配对」：不是因为 7 天过期，卡片副文用首次设置那句 */
     static String expireBody(Flow flow, boolean voluntary) {
         return flow == Flow.REPAIR && !voluntary ? CopyVdSetup.VD_HC_CARD_BODY_REPAIR : CopyVdSetup.VD_HC_CARD_BODY;
+    }
+
+    /**
+     * V10 卡片副文按实际值（走查 #7，第 25 轮）：开关显示开时和「镜投助手设置」（V55）同一句——系统本来就是不过期说
+     * 「系统里已设置」，镜投改的（或这一页刚打开的）说「这是整台手机的设置」；关着才是介绍这一项的那句。
+     *
+     * @param pageOn 这一页里刚在 V54 打开过（快照可能还没跟上）
+     */
+    static String expireBody(Flow flow, boolean voluntary, VdBuiltinUi.State s, boolean pageOn) {
+        if (s.expireOff) return s.expireBySystem ? CopyVdHelper.VD_HM_EXPIRE_SUB_SYSTEM : CopyVdHelper.VD_HM_EXPIRE_SUB_ON;
+        if (pageOn) return CopyVdHelper.VD_HM_EXPIRE_SUB_ON;
+        return expireBody(flow, voluntary);
     }
 
     static String doneCta(boolean fromStart, VdUi.App app) {

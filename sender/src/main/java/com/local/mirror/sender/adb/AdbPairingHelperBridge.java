@@ -48,9 +48,17 @@ public interface AdbPairingHelperBridge {
         /** 不知道为 0。 */
         public final long roundStartedAt;
 
+        /** 引擎到目前为止推迟过几次启动（只增不减，见 {@code VdBuiltinSnapshot#deferrals}）；不知道为 0。 */
+        public final int deferrals;
+
         public Observed(Stage stage, long roundStartedAt) {
+            this(stage, roundStartedAt, 0);
+        }
+
+        public Observed(Stage stage, long roundStartedAt, int deferrals) {
             this.stage = stage;
             this.roundStartedAt = roundStartedAt;
+            this.deferrals = deferrals;
         }
     }
 
@@ -105,7 +113,7 @@ public interface AdbPairingHelperBridge {
             @Override
             public Observed observe() {
                 VdBuiltinSnapshot s = VdBuiltin.get(app).snapshot();
-                return new Observed(ofSnapshot(s), roundOf(s));
+                return new Observed(ofSnapshot(s), roundOf(s), s == null ? 0 : s.deferrals);
             }
 
             @Override
