@@ -1253,8 +1253,8 @@ public class MainActivity extends Activity {
     /** V47 手动填码面板（IMPL-SPEC §12.10.4）。 */
     void showVdManual(View body) {
         if (sheet != null) Overlays.dismissNow(sheet);
-        trackSheet(Panel.VD_MANUAL, Overlays.sheet(this, ui, CopyVdSetup.VD_HP_MANUAL_TITLE,
-                CopyVdSetup.VD_HP_MANUAL_DESC, body));
+        // 说明在 body 里（VdSetupPages.manualPanel）：窗口矮（分屏半屏）时收起
+        trackSheet(Panel.VD_MANUAL, Overlays.sheet(this, ui, CopyVdSetup.VD_HP_MANUAL_TITLE, null, body));
     }
 
     void closeVdManual() {

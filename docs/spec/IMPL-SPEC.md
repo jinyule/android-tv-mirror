@@ -457,7 +457,7 @@ public final class Fonts {
 
 #### 3.1.11 底部面板 sheet（输入地址、画面设置、使用提示）
 
-自绘（`Dialog` + 底部对齐的 `FrameLayout`）：上两角圆角 24，内边距 10/20/34（+ 手势条 inset），底 `sheetBg`；36 × 4 拖把（`line2`）；标题 `DIALOG_TITLE`，说明 13 sp `text2`。最大高 86% 屏高，可滚动。动效见 §2.6。画面设置面板最底部加一行开关行样式的 `p_settings_capsule`（只在条件满足时出现，检视 PH-m11）。
+自绘（`Dialog` + 底部对齐的 `FrameLayout`）：上两角圆角 24，内边距 10/20/34（+ 手势条 inset），底 `sheetBg`；36 × 4 拖把（`line2`）；标题 `DIALOG_TITLE`，说明 13 sp `text2`。最大高 86% 屏高，可滚动；窗口高 < 600 dp（分屏半屏、小窗）时放宽到 94%（2026-12-21，V47 自带键盘半屏放得下，见 §12.10.4）。动效见 §2.6。画面设置面板最底部加一行开关行样式的 `p_settings_capsule`（只在条件满足时出现，检视 PH-m11）。
 
 - 地址输入框：高 56，圆角 14，底 `bg`，1.5 dp **`text3`**（检视 PH-m4：`line2` 对底只有 1.45–1.54:1）；聚焦描边 `amberLine`；出错描边 `red`，下方说明变红。输入法 `TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_URI`，`imeOptions=actionGo`（回车 = 连接）。
 - **输入法**（检视 PH-M2）：面板的 Dialog 窗口同样按 §2.1.1 设成 edge-to-edge、宽高 `MATCH_PARENT`、背景透明；底部内边距 = 34 + max(系统栏底部 inset, 输入法 inset)：API 30+ 用 `Type.ime()`，API 29 用 `SOFT_INPUT_ADJUST_RESIZE` + `getSystemWindowInsetBottom()`。遮罩用 `window.setDimAmount(夜 0.60 / 日 0.45)`，不自己画。保持用 Dialog（改成 Activity 内覆盖层的话，targetSdk 36 在 Android 16 上不再调 `onBackPressed`，要另接 `OnBackInvokedDispatcher`）。
@@ -2110,8 +2110,13 @@ else                                 → LAUNCH           // 启动镜投助手 
 
 **手动填码面板**（V47；§3.1.11 面板）：
 
+> **产品决定（2026-12-21，走查 #11「键盘挡住验证码」）**：V47 面板**自带数字键盘，不弹系统输入法**。原因：分屏时镜投一弹系统输入法，系统就把另一半屏（「设置」的配对码弹框）压成一条，镜投在上半屏时输入法又直接盖住下半屏的「设置」，6 位数字看不见；这是系统分屏的行为，镜投改 inset / softInputMode / 滚动都管不到对面的 App。长按粘贴、实体键盘、通知栏填码那条路都不受影响。
+
 - 标题 `vd_hp_manual_title`，说明 `vd_hp_manual_desc`（分屏、小窗）。
-- 输入框（§3.1.11 地址输入框样式）：`vd_hp_manual_code`，`TYPE_CLASS_NUMBER`，最多 6 位，满 6 位自动可提交。
+- 输入框（§3.1.11 地址输入框样式）：`vd_hp_manual_code`，`TYPE_CLASS_NUMBER`，最多 6 位，满 6 位「配对」立即可点，**不自动提交**（避免误配）。`showSoftInputOnFocus=false`（点框不弹系统输入法），`imeOptions=actionDone`（实体键盘回车 / 输入法「完成」= 点「配对」）。面板一打开光标就在这个框里。
+- **焦点样式**：正在填的框 2.5 dp `amber` 描边 + `amberSoft` 底；另一个框照旧 1.5 dp `text3` 描边 + `bg` 底（有端口框时两个框共用一个键盘，要一眼看出在填哪个）。
+- **数字键盘**（输入框和「配对」之间，上边距 14）：两行六列——`1 2 3 4 5 6` / `7 8 9 0` + 删除（占两格加中间那道缝，和上一行 5、6 两键对齐）。键高 48 dp、缝 6 dp、圆角 12，底 `surface1`、1 dp `line` 描边；数字用 `FIELD` 字体（NUM 20 sp）`text1`，删除是 22 dp 图标 `del`（`text2`）。键不抢输入框的焦点，按下有 `KEYBOARD_TAP` 触感；输进最后一个拿到焦点的框，有选中就替换选中。删除 = 删光标前一位，长按删除 = 清空这个框。读屏：数字键读数字，删除键读 `vd_hp_manual_del`「删除」。
+- **矮窗口（窗口高 < 600 dp：分屏半屏、小窗）紧凑排法**：收起说明（已经在分屏里了）；有端口框时两个框并排（6 位码 3 : 端口 2，缝 8 dp），端口标签和说明收成框下面一行 `vd_hp_manual_port_side`；键高 44 dp；「取消」「配对」并排一行（「配对」在右，缝 10 dp）。面板高度上限在矮窗口里放宽到 94%（§3.1.11）。框拿到焦点、或面板滚动区变高变矮时，滚到「输入框 … 配对」整段可见（放不下时先保证输入框）。进出分屏不重建面板，按当前窗口高度即时换排法。
 - 端口输入框：**默认不显示**；提交后 5 秒内没找到配对弹框（P3）才出现，标签 `vd_hp_manual_port`，说明 `vd_hp_manual_port_hint`。
 - 主按钮 `vd_hp_manual_submit`「配对」；格式不对时输入框下面红字 `vd_hp_manual_bad` / `vd_hp_manual_badport`。
 - 提交后面板关掉，第 3 步进入 V44；结果同通知填码。
@@ -2497,7 +2502,7 @@ P2 / P3 / P4 的页面文案只在镜投页面在前台时看得到；通知里�
 | V44 | 设置 · 配对 · 正在配对 | 首次设置页 | 状态行转圈 `vd_hp_working`，无按钮 | `vd-in-pair-working` |
 | V45 | 设置 · 配对 · 出错 | 首次设置页 | 第 3 步出错样式；变体 `code`（默认）/ `window` / `timeout` / `nowifi` / `unknown` | `vd-in-pair-error` |
 | V46 | 设置 · 配对 · 通知不能用 | 首次设置页 | 第 3 步上方提醒卡；「遇到问题？」展开；变体 `perm`（默认）/ `off` / `low` | `vd-in-pair-notif` |
-| V47 | 手动填码面板 | 面板 | 6 位输入框；变体 `port`（多出端口框 + 说明） | `vd-in-pair-manual` |
+| V47 | 手动填码面板 | 面板 | 6 位输入框 + 自带数字键盘；变体 `port`（多出端口框 + 说明）；半屏紧凑排法（`VdManualKeypadTest` 出 `-full` / `-split-top` / `-split-bottom` / `-ime` 图） | `vd-in-pair-manual` |
 | V48 | 设置 · 正在准备镜投助手 | 首次设置页 | 1–3 打勾，4 当前转圈；变体 `retry`（第 3 次）/ `confirm`（确认中） | `vd-in-preparing` |
 | V49 | 设置 · 镜投助手没准备好 | 首次设置页 | 第 4 步出错 + 「再试一次」+「重新配对」；变体 `stopped`；变体 `home`（从首页进的一步页） | `vd-in-prepare-failed` |
 | V50 | 恢复 · 打开无线调试 | 一步页 | 变体 `na`（这个 Wi‑Fi 没被允许） | `vd-in-recover-wd` |
@@ -2594,6 +2599,8 @@ P2 / P3 / P4 的页面文案只在镜投页面在前台时看得到；通知里�
 | `vd_hp_manual_desc` | 配对码弹框一离开就会关掉，所以要让「设置」和镜投同时显示：用分屏或小窗打开其中一个，一边看 6 位数字，一边在这里填。 |
 | `vd_hp_manual_code` | 6 位配对码 |
 | `vd_hp_manual_port` / `_hint` | 弹框里「IP 地址和端口」冒号后面的数字 / 镜投找不到弹框时才要填 |
+| `vd_hp_manual_port_side` | 右边填弹框里「IP 地址和端口」冒号后面的数字（矮窗口两个框并排时，代替上面两行） |
+| `vd_hp_manual_del` | 删除（V47 数字键盘删除键的读屏标签） |
 | `vd_hp_manual_submit` | 配对 |
 | `vd_hp_manual_bad` / `vd_hp_manual_badport` | 要填 6 位数字 / 冒号后面的数字不对 |
 | `vd_hp_sketch_app` / `_title` / `_btn` / `_field` | 镜投 / 填配对码 / 填配对码 / 6 位数字（示意图画的是主路径的 N1；示意图里的字；`通知栏（示意）` 沿用 `vd_sketch_head`） |
@@ -2803,7 +2810,7 @@ Q2 合并前代码里还没有这些常量（`CopyPairNotif`）。频道名和�
 3. V52 重新配对页在开发者选项被关掉时，前面多一步「打开开发者选项」（同首次设置第 1 步，`vd_hs1_*`）。
 4. V51 一步页的步骤标题用 `vd_hr_wifi_title`「先连上 Wi‑Fi」（原来只有页标题）。
 5. V02「没有无线调试」变体：点「开始投屏」打开「投什么」面板（单独投那一项置灰，状态行 `vd_hr_state_nowd`）。
-6. V47 端口框里不放提示字（放不下）；`vd_hp_manual_port` 标签、`vd_hp_manual_port_hint` 说明照旧在框上面。
+6. V47 端口框里不放提示字（放不下）；`vd_hp_manual_port` 标签、`vd_hp_manual_port_hint` 说明照旧在框上面（矮窗口里两个框并排，标签和说明收成框下面一行 `vd_hp_manual_port_side`，见 §12.10.4 V47）。
 7. V49 一步页（从首页进）的红字改用 `vd_hs4_failed_one`「……就点「重新配对」，再配对一次。」；首次设置 / 重新配对页第 4 步仍用 `vd_hs4_failed`。
 
 另：集成时发现代码里 `vd_hs3_c`、`vd_hs4_body`、`vd_hp_help_nonotif`、`vd_hr_repair_lead_key`、`n_pair_preparing` 落后于本表（还是「镜投会自己在后台启动」、旧的那条「镜投」等说法），已按本表改了代码，本表不动。

@@ -63,8 +63,27 @@ final class Overlays {
      * 再扣一次会白白浪费约 14% 屏高（检视 M3）。
      */
     static int sheetContentMax(int screenHeight, int room, int chrome, int navBottom) {
-        int cap = Math.max(0, Math.round(screenHeight * 0.86f) - chrome - navBottom);
+        return sheetContentMax(screenHeight, room, chrome, navBottom, 0.86f);
+    }
+
+    static int sheetContentMax(int screenHeight, int room, int chrome, int navBottom, float fraction) {
+        int cap = Math.max(0, Math.round(screenHeight * fraction) - chrome - navBottom);
         return Math.max(0, Math.min(room, cap));
+    }
+
+    /** 窗口高度（dp）不到这个数算矮窗口：分屏上下各半、小窗。竖屏手机全屏都在 640 dp 以上。 */
+    static final int SHORT_WINDOW_DP = 600;
+
+    static boolean shortWindow(int screenHeightDp) {
+        return screenHeightDp > 0 && screenHeightDp < SHORT_WINDOW_DP;
+    }
+
+    /**
+     * 底部面板最多占窗口高的比例：平时 86%（IMPL-SPEC §3.1.11）；矮窗口（分屏半屏约 380 dp）里 86% 只剩约 240 dp
+     * 能滚动的内容，V47 手动填码的输入框、数字键盘和「配对」放不下，放宽到 94%（上面仍露一条遮罩，点它照样关面板）。
+     */
+    static float sheetCapFraction(int screenHeightDp) {
+        return shortWindow(screenHeightDp) ? 0.94f : 0.86f;
     }
 
     @SuppressWarnings("deprecation")
@@ -235,7 +254,8 @@ final class Overlays {
             protected void onMeasure(int widthSpec, int heightSpec) {
                 int room = MeasureSpec.getSize(heightSpec);
                 int max = sheetContentMax(getResources().getDisplayMetrics().heightPixels, room,
-                        ui.dp(28) + ui.dp(34), navBottom[0]);
+                        ui.dp(28) + ui.dp(34), navBottom[0],
+                        sheetCapFraction(getResources().getConfiguration().screenHeightDp));
                 super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(max, MeasureSpec.AT_MOST));
             }
         };

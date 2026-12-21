@@ -201,6 +201,7 @@ final class PhoneUi {
             case "search": return R.drawable.ic_ui_search;
             case "power": return R.drawable.ic_ui_power;
             case "scan": return R.drawable.ic_ui_scan;
+            case "del": return R.drawable.ic_ui_del;
             default: return R.drawable.ic_ui_info;
         }
     }

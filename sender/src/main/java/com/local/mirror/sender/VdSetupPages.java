@@ -15,7 +15,9 @@ import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.TypefaceSpan;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -1260,30 +1262,68 @@ final class VdSetupPages {
 
     // ---------------- 手动填码面板（V47）----------------
 
-    /** 面板内容：6 位输入框；找不到弹框后多一个端口框。提交后由调用方关面板，第 3 步进入 V44。 */
+    /**
+     * 面板内容：6 位输入框；找不到弹框后多一个端口框；下面是自带数字键盘（产品决定 12-21：分屏时系统输入法会把另一半屏的
+     * 配对码弹框压扁或盖住，所以输入框不弹系统输入法，长按粘贴和实体键盘照常）。满 6 位不自动提交。
+     * 窗口矮（分屏半屏、小窗）时换紧凑排法，见 {@link ManualBox}。提交后由调用方关面板，第 3 步进入 V44。
+     */
     View manualPanel(boolean askPort, Runnable onDone, Runnable onCancel) {
-        LinearLayout view = ui.vbox();
+        ManualBox view = new ManualBox();
+        view.desc = ui.text(CopyVdSetup.VD_HP_MANUAL_DESC, PhoneType.SHEET_DESC, ui.c.text2);
+        // 面板外壳给 body 留了 10 dp 上边距；说明原来离标题 4 dp、离输入框 14 dp（Overlays.sheet 带说明时的排法）
+        LinearLayout.LayoutParams descLp = ui.topMargin(PhoneUi.fillW(), -6);
+        descLp.bottomMargin = ui.dp(14);
+        view.addView(view.desc, descLp);
+        view.fields = new LinearLayout(activity);
+        view.addView(view.fields, PhoneUi.fillW());
+        view.codeCol = ui.vbox();
+        view.fields.addView(view.codeCol);
         EditText code = field(CopyVdSetup.VD_HP_MANUAL_CODE, 6);
-        view.addView(code, PhoneUi.fillW());
+        view.code = code;
+        view.codeCol.addView(code, PhoneUi.fillW());
         TextView codeErr = ui.text(CopyVdSetup.VD_HP_MANUAL_BAD, PhoneType.HELP, ui.c.red);
         codeErr.setVisibility(View.GONE);
         codeErr.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        view.addView(codeErr, ui.topMargin(PhoneUi.fillW(), 6));
+        view.codeCol.addView(codeErr, ui.topMargin(PhoneUi.fillW(), 6));
         EditText port = null;
         TextView portErr = null;
         if (askPort) {
-            view.addView(ui.text(CopyVdSetup.VD_HP_MANUAL_PORT, PhoneType.HELP, ui.c.text1), ui.topMargin(PhoneUi.fillW(), 14));
+            view.portCol = ui.vbox();
+            view.fields.addView(view.portCol);
+            view.portLabel = ui.text(CopyVdSetup.VD_HP_MANUAL_PORT, PhoneType.HELP, ui.c.text1);
+            view.portCol.addView(view.portLabel, ui.topMargin(PhoneUi.fillW(), 14));
             // 标签在上面，框里不再放提示字（放不下）；读屏读标签
             port = field(null, 5);
             port.setContentDescription(CopyVdSetup.VD_HP_MANUAL_PORT);
-            view.addView(port, ui.topMargin(PhoneUi.fillW(), 6));
-            view.addView(ui.text(CopyVdSetup.VD_HP_MANUAL_PORT_HINT, PhoneType.HELP, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 6));
+            view.port = port;
+            view.portCol.addView(port, ui.topMargin(PhoneUi.fillW(), 6));
+            view.portHint = ui.text(CopyVdSetup.VD_HP_MANUAL_PORT_HINT, PhoneType.HELP, ui.c.text2);
+            view.portCol.addView(view.portHint, ui.topMargin(PhoneUi.fillW(), 6));
             portErr = ui.text(CopyVdSetup.VD_HP_MANUAL_BADPORT, PhoneType.HELP, ui.c.red);
             portErr.setVisibility(View.GONE);
-            view.addView(portErr, ui.topMargin(PhoneUi.fillW(), 4));
+            view.portCol.addView(portErr, ui.topMargin(PhoneUi.fillW(), 4));
+            // 紧凑排法：两个框并排，标签收成框下面一行
+            view.sideLabel = ui.text(CopyVdSetup.VD_HP_MANUAL_PORT_SIDE, PhoneType.HELP, ui.c.text1);
+            view.addView(view.sideLabel, ui.topMargin(PhoneUi.fillW(), 6));
         }
-        TextView submit = ui.btn2(CopyVdSetup.VD_HP_MANUAL_SUBMIT, true, null);
+        // 键盘输进最后一个拿到焦点的框（默认 6 位码那个）
+        EditText[] typing = {code};
         EditText portField = port;
+        for (EditText f : port == null ? new EditText[] {code} : new EditText[] {code, port}) {
+            View.OnFocusChangeListener border = f.getOnFocusChangeListener();
+            f.setOnFocusChangeListener((v, focused) -> {
+                border.onFocusChange(v, focused);
+                if (!focused) return;
+                typing[0] = f;
+                // 放不下整块时，滚到「输入框 … 配对按钮」都看得见（输入框优先）
+                v.post(view::reveal);
+            });
+        }
+        view.pad = PhoneNumPad.build(ui, () -> typing[0]);
+        view.addView(view.pad, ui.topMargin(PhoneUi.fillW(), 14));
+        // 面板一出来就把光标放进 6 位码框（不弹系统输入法），用户直接点键盘就行
+        code.post(code::requestFocus);
+        TextView submit = ui.btn2(CopyVdSetup.VD_HP_MANUAL_SUBMIT, true, null);
         TextView portError = portErr;
         Runnable refreshButton = () -> submit.setAlpha(code.length() == 6 ? 1f : .4f);
         refreshButton.run();
@@ -1310,9 +1350,137 @@ final class VdSetupPages {
             if (!host.testing()) host.engine().submitCode(c, p);
             onDone.run();
         });
-        view.addView(submit);
-        view.addView(ui.btn2(Copy.P_MANUAL_CANCEL, false, v -> onCancel.run()));
+        // 实体键盘的回车 / 输入法的「完成」= 点「配对」
+        TextView.OnEditorActionListener done = (v, action, event) -> {
+            if (action == EditorInfo.IME_ACTION_DONE || (event != null
+                    && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                submit.performClick();
+                return true;
+            }
+            return false;
+        };
+        code.setOnEditorActionListener(done);
+        if (port != null) port.setOnEditorActionListener(done);
+        view.submit = submit;
+        view.cancel = ui.btn2(Copy.P_MANUAL_CANCEL, false, v -> onCancel.run());
+        view.actions = ui.vbox();
+        view.actions.addView(submit);
+        view.actions.addView(view.cancel);
+        view.addView(view.actions, PhoneUi.fillW());
         return view;
+    }
+
+    /**
+     * V47 面板 body。窗口矮时（{@link Overlays#shortWindow}，分屏半屏约 380 dp）换紧凑排法，让输入框、数字键盘和「配对」
+     * 一屏放下：收起说明（已经在分屏里了，说明讲的就是怎么分屏）；有端口框时两个框并排（6 位码 3 : 端口 2），标签和
+     * 端口说明收成框下面一行 {@code VD_HP_MANUAL_PORT_SIDE}；键高 48 → 44 dp；「取消」「配对」并排一行（配对在右）。
+     * 每次量尺寸时按当前配置判断，进出分屏不用重建面板；只改布局参数和显隐，不挪 View（挪了会丢焦点）。
+     */
+    private final class ManualBox extends LinearLayout {
+        TextView desc;
+        LinearLayout fields;
+        LinearLayout codeCol;
+        EditText code;
+        LinearLayout portCol;
+        TextView portLabel;
+        EditText port;
+        TextView portHint;
+        TextView sideLabel;
+        LinearLayout pad;
+        LinearLayout actions;
+        TextView submit;
+        TextView cancel;
+        private Boolean compact;
+
+        ManualBox() {
+            super(activity);
+            setOrientation(VERTICAL);
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            boolean now = Overlays.shortWindow(getResources().getConfiguration().screenHeightDp);
+            if (compact == null || compact != now) apply(now);
+            super.onMeasure(widthSpec, heightSpec);
+        }
+
+        private void apply(boolean small) {
+            compact = small;
+            desc.setVisibility(small ? GONE : VISIBLE);
+            boolean side = small && port != null;
+            fields.setOrientation(side ? HORIZONTAL : VERTICAL);
+            codeCol.setLayoutParams(side ? new LinearLayout.LayoutParams(0, -2, 3) : PhoneUi.fillW());
+            if (port != null) {
+                LinearLayout.LayoutParams pc = side ? new LinearLayout.LayoutParams(0, -2, 2) : PhoneUi.fillW();
+                if (side) pc.leftMargin = ui.dp(8);
+                portCol.setLayoutParams(pc);
+                portLabel.setVisibility(side ? GONE : VISIBLE);
+                portHint.setVisibility(side ? GONE : VISIBLE);
+                LinearLayout.LayoutParams pf = (LinearLayout.LayoutParams) port.getLayoutParams();
+                pf.topMargin = side ? 0 : ui.dp(6);
+                port.setLayoutParams(pf);
+                sideLabel.setVisibility(side ? VISIBLE : GONE);
+            }
+            PhoneNumPad.keyHeight(pad, ui.dp(small ? 44 : PhoneNumPad.KEY_DP));
+            actions.setOrientation(small ? HORIZONTAL : VERTICAL);
+            LinearLayout.LayoutParams s = small ? new LinearLayout.LayoutParams(0, -2, 1) : PhoneUi.fillW();
+            LinearLayout.LayoutParams c = small ? new LinearLayout.LayoutParams(0, -2, 1) : PhoneUi.fillW();
+            s.topMargin = c.topMargin = ui.dp(10);
+            if (small) s.leftMargin = ui.dp(10);
+            // 竖排「配对」在上；并排时「配对」在右（同确认框）
+            actions.removeAllViews();
+            if (small) {
+                actions.addView(cancel, c);
+                actions.addView(submit, s);
+            } else {
+                actions.addView(submit, s);
+                actions.addView(cancel, c);
+            }
+        }
+
+        private final View.OnLayoutChangeListener viewport = (v, l, t, r, b, ol, ot, or, ob) -> {
+            if (b - t != ob - ot) post(this::reveal);
+        };
+        private View scroller;
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            // 滚动区变高变矮（进出分屏、面板刚弹出）时重新对一下位置
+            for (android.view.ViewParent p = getParent(); p instanceof View; p = p.getParent()) {
+                if (p instanceof android.widget.ScrollView) {
+                    scroller = (View) p;
+                    scroller.addOnLayoutChangeListener(viewport);
+                    break;
+                }
+            }
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (scroller != null) scroller.removeOnLayoutChangeListener(viewport);
+            scroller = null;
+            super.onDetachedFromWindow();
+        }
+
+        /** 让「输入框 … 配对按钮」这一段在滚动区里看得见；放不下时先保证输入框。 */
+        void reveal() {
+            if (fields.getHeight() == 0 || actions.getHeight() == 0) return;
+            View focused = findFocus();
+            if (focused != code && (port == null || focused != port)) return;
+            View from = focused == port && port != null && fields.getOrientation() == VERTICAL ? port : code;
+            int top = fieldsTop(from);
+            int bottom = actions.getTop() + submit.getBottom();
+            android.graphics.Rect r = new android.graphics.Rect(0, top, getWidth(), bottom);
+            requestRectangleOnScreen(r, false);
+        }
+
+        private int fieldsTop(View f) {
+            int y = 0;
+            for (View v = f; v != this && v != null; v = (View) v.getParent()) y += v.getTop();
+            return y;
+        }
+    }
+
+    private android.graphics.drawable.Drawable fieldBg(boolean focused) {
+        return focused ? ui.rect(ui.c.amberSoft, 14, ui.c.amber, 2.5f) : ui.rect(ui.c.bg, 14, ui.c.text3, 1.5f);
     }
 
     private EditText field(String hint, int max) {
@@ -1320,6 +1488,9 @@ final class VdSetupPages {
         f.setInputType(InputType.TYPE_CLASS_NUMBER);
         f.setFilters(new InputFilter[] {new InputFilter.LengthFilter(max)});
         f.setSingleLine(true);
+        f.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        // 用面板自带的数字键盘，不弹系统输入法（见 manualPanel）
+        f.setShowSoftInputOnFocus(false);
         PhoneType.apply(f, PhoneType.FIELD);
         f.setTextColor(ui.c.text1);
         f.setHintTextColor(ui.c.text3);
@@ -1328,9 +1499,10 @@ final class VdSetupPages {
         f.setTypeface(PhoneType.NUM, Typeface.NORMAL);
         f.setMinHeight(ui.dp(56));
         f.setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(6));
-        f.setBackground(ui.rect(ui.c.bg, 14, ui.c.text3, 1.5f));
-        f.setOnFocusChangeListener((v, focused) -> f.setBackground(ui.rect(ui.c.bg, 14,
-                focused ? ui.c.amberLine : ui.c.text3, 1.5f)));
+        f.setHighlightColor(ui.c.amberSoft);
+        // 正在填的框：琥珀色粗边 + 浅琥珀底（端口框也在时两个框共用一个键盘，要一眼看出在填哪个）
+        f.setBackground(fieldBg(false));
+        f.setOnFocusChangeListener((v, focused) -> f.setBackground(fieldBg(focused)));
         return f;
     }
 }

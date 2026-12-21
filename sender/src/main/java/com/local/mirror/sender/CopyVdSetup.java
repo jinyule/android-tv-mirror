@@ -91,9 +91,13 @@ final class CopyVdSetup {
     static final String VD_HP_MANUAL_CODE = "6 位配对码";
     static final String VD_HP_MANUAL_PORT = "弹框里「IP 地址和端口」冒号后面的数字";
     static final String VD_HP_MANUAL_PORT_HINT = "镜投找不到弹框时才要填";
+    /** 分屏半屏时两个框并排，端口框的标签收成框下面一行（V47 紧凑排法，产品决定 12-21）。 */
+    static final String VD_HP_MANUAL_PORT_SIDE = "右边填弹框里「IP 地址和端口」冒号后面的数字";
     static final String VD_HP_MANUAL_SUBMIT = "配对";
     static final String VD_HP_MANUAL_BAD = "要填 6 位数字";
     static final String VD_HP_MANUAL_BADPORT = "冒号后面的数字不对";
+    /** V47 自带数字键盘上退格键的读屏标签（产品决定 12-21）。 */
+    static final String VD_HP_MANUAL_DEL = "删除";
     static final String VD_HP_SKETCH_APP = "镜投";
     /** 示意图画主路径的 N1（§12.10.12；集成时按规格表改，原来画的是 N2 的标题）。 */
     static final String VD_HP_SKETCH_TITLE = "填配对码";
