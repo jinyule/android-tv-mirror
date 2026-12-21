@@ -68,6 +68,12 @@ public class CopyVdSetupTest {
         assertFalse(CopyVdSetup.VD_HQ_ERR_TVLOST, CopyVdSetup.VD_HQ_ERR_TVLOST.contains("Wi\u2011Fi"));
     }
 
+    /** V66 tvoff 同样说「同一个网络」（电视可能走网线），不说「同一个 Wi‑Fi」。 */
+    @Test public void tvOffSaysSameNetwork() {
+        assertTrue(CopyVdSetup.VD_HQ_ERR_TVOFF, CopyVdSetup.VD_HQ_ERR_TVOFF.contains("和手机连在同一个网络"));
+        assertFalse(CopyVdSetup.VD_HQ_ERR_TVOFF, CopyVdSetup.VD_HQ_ERR_TVOFF.contains("Wi\u2011Fi"));
+    }
+
     /** 全角标点：中文文案里不用半角逗号、分号、冒号、问号、感叹号、括号。 */
     @Test public void fullWidthPunctuation() {
         Pattern half = Pattern.compile("[,;:?!()]");
