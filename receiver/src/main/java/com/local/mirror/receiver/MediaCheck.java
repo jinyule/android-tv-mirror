@@ -40,10 +40,16 @@ final class MediaCheck {
      * 所以放宽；真卡住的永远不返回，晚一点提示没关系。
      */
     static final long STUCK_AFTER_MS = 30_000;
-    /** 刚开机、刚从待机醒来不到这么久不下结论：这时什么都慢（开机后桌面约 60～65 秒才出来）。 */
-    static final long SETTLE_MS = 120_000;
+    /**
+     * 刚开机、刚从待机醒来不到这么久不下结论：这时什么都慢（开机后桌面约 60～65 秒才出来）。要比手机首次连接肯等的 120 秒
+     * 早一截：开电视的同时就点开始，手机也能在放弃之前（每 2 秒试一次，一次最多 3 秒）拿到真原因。开机 65 秒才起来的镜投，
+     * 读满 30 秒是 95 秒，也在 100 秒以内。
+     */
+    static final long SETTLE_MS = 100_000;
     /** 睡眠时间多出这么多才算待机过：两个钟不是同一瞬间读的，差几毫秒不算。 */
     static final long SLEPT_MS = 1_000;
+    /** 拒绝手机时最多每隔这么久刷新一次等待页：有设备一直来连，也不让页面一直重画。 */
+    static final long REFUSED_EVERY_MS = 1_000;
     /** 等的时候每隔这么久看一次有没有待机过。 */
     private static final long POLL_MS = 1_000;
 
@@ -69,6 +75,7 @@ final class MediaCheck {
     private boolean stuck;
     private String decoders;
     private int refusals;
+    private long lastRefusalMs;
 
     MediaCheck(Clock clock) {
         this.clock = clock;
@@ -143,12 +150,20 @@ final class MediaCheck {
         return decoders;
     }
 
-    /** 因为没读到清单，又拒绝了一台手机。 */
-    synchronized void refused() {
+    /**
+     * 因为没读到清单，又拒绝了一台手机。
+     *
+     * @return 要不要叫醒、刷新等待页；离上一次要刷新不到 {@link #REFUSED_EVERY_MS} 的不用（刚叫醒过），也不计数
+     */
+    synchronized boolean refused() {
+        long now = clock.awakeMs();
+        if (now - lastRefusalMs < REFUSED_EVERY_MS) return false;
+        lastRefusalMs = now;
         refusals++;
+        return true;
     }
 
-    /** 拒绝过多少次：等待页看它变没变，变了就把变暗的页面叫醒。 */
+    /** 拒绝过多少次（挨得太近的算一次）：等待页看它变没变，变了就把变暗的页面叫醒。 */
     synchronized int refusals() {
         return refusals;
     }

@@ -4,6 +4,8 @@ import static org.junit.Assert.*;
 
 import android.util.Log;
 
+import com.local.mirror.proto.Protocol;
+
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -84,23 +86,45 @@ public class MediaCheckTest {
         assertEquals("avc,hevc", check.decodersIfReady());
     }
 
-    /** 刚开机本来就慢：不到 120 秒不下结论；快到 120 秒才开始读的，也要读满 30 秒。 */
+    /** 刚开机本来就慢：不到 100 秒不下结论；快到 100 秒才开始读的，也要读满 30 秒。 */
     @Test
     public void waitsForBootToSettle() {
-        assertEquals(120_000, MediaCheck.stuckAtMs(41_000, 0));
-        assertEquals(120_000, MediaCheck.stuckAtMs(90_000, 0));
-        assertEquals(145_000, MediaCheck.stuckAtMs(115_000, 0));
+        assertEquals(100_000, MediaCheck.stuckAtMs(41_000, 0));
+        assertEquals(100_000, MediaCheck.stuckAtMs(70_000, 0));
+        assertEquals(125_000, MediaCheck.stuckAtMs(95_000, 0));
         assertEquals(3_630_000, MediaCheck.stuckAtMs(3_600_000, 0));
         now.set(41_000);
         startBlocked();
-        now.set(119_999);
+        now.set(99_999);
         assertEquals(MediaCheck.State.READING, check.state());
-        now.set(120_000);
+        now.set(100_000);
         assertEquals(MediaCheck.State.STUCK, check.state());
         release.countDown();
     }
 
-    /** 读到一半待机了：睡着的时间不算读，醒来以后重新给 120 秒宽限。 */
+    /** 开电视的同时手机就点开始：桌面出来（约 65 秒）才起来的镜投，也要在手机放弃之前判定，留够手机再试几次的时间。 */
+    @Test
+    public void decidesBeforePhoneGivesUp() {
+        long phoneGivesUp = Protocol.MAX_WAIT_LEFT_MS;
+        for (long start = 40_000; start <= 65_000; start += 1000) {
+            assertTrue("镜投 " + start + " 时开始读", MediaCheck.stuckAtMs(start, 0) <= phoneGivesUp - 15_000);
+        }
+    }
+
+    /** 有设备一直来连：最多每秒刷新一次等待页，过了一秒又照常。 */
+    @Test
+    public void refusalsRefreshAtMostOncePerSecond() {
+        assertTrue(check.refused());
+        for (int i = 0; i < 50; i++) assertFalse(check.refused());
+        now.addAndGet(MediaCheck.REFUSED_EVERY_MS - 1);
+        assertFalse(check.refused());
+        assertEquals("没刷新的不计数", 1, check.refusals());
+        now.addAndGet(1);
+        assertTrue("从上一次刷新算起，不被中间的往后推", check.refused());
+        assertEquals(2, check.refusals());
+    }
+
+    /** 读到一半待机了：睡着的时间不算读，醒来以后重新给 100 秒宽限。 */
     @Test
     public void sleepWhileReadingStartsGraceOver() {
         startBlocked();

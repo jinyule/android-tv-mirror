@@ -308,8 +308,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 session.rejectMediaStuck(this.tv.withDecoders(DeviceInfo.DEFAULT_DECODERS), MAX_BITRATE);
                 closeQuietly(s);
                 // 等待页可能已经变暗：叫醒它，让人看到怎么办
-                media.refused();
-                MirrorHub.notifyChanged();
+                if (media.refused()) MirrorHub.notifyChanged();
                 return;
             }
             TvIdentity tv = this.tv.withDecoders(decoders);

@@ -41,6 +41,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 第 58 节：系统媒体服务卡住时，真的 {@link MirrorService} 和等待页一起走一遍——页面照常出来、手机连不上（会自己重试），
@@ -269,6 +270,8 @@ public class MediaStuckTest {
         for (int round = 0; round < 2; round++) {
             ShadowLooper.idleMainLooper(10 * 60_000L + 5000, TimeUnit.MILLISECONDS);
             assertTrue("闲置久了变暗", view().dimShown());
+            // 假的钟不跟着走：两次来投隔开，不然第二次被当成挨得太近
+            clock.awake.addAndGet(10 * 60_000L);
             assertTrue(ProtocolFields.isMediaStuck(helloWhenListening()));
             for (int i = 0; i < 100 && view().dimShown(); i++) {
                 Thread.sleep(20);
@@ -277,6 +280,57 @@ public class MediaStuckTest {
             assertFalse("被拒时叫醒", view().dimShown());
             String t = texts();
             assertTrue(t, t.contains(TvText.TV_MEDIA_STUCK_EB));
+        }
+    }
+
+    /** 等待页不在前台时拒绝过手机：回到前台就算看过了，以后变暗了，一次普通的网络变化不能把它叫醒。 */
+    @Test(timeout = 60000)
+    public void refusalWhileHiddenDoesNotWakeLater() throws Exception {
+        up();
+        becomeStuck();
+        texts();
+        page.pause();
+        assertTrue(ProtocolFields.isMediaStuck(helloWhenListening()));
+        for (int i = 0; i < 200 && media.refusals() == 0; i++) Thread.sleep(20);
+        assertEquals(1, media.refusals());
+        ShadowLooper.idleMainLooper();
+        page.resume();
+        ShadowLooper.idleMainLooper(10 * 60_000L + 5000, TimeUnit.MILLISECONDS);
+        assertTrue(view().dimShown());
+        MirrorHub.notifyChanged();
+        ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
+        assertTrue("还是暗的", view().dimShown());
+    }
+
+    /** 被拒的手机挨着来：每次都回原因，但等待页只刷新一次。 */
+    @Test(timeout = 60000)
+    public void burstOfRefusalsRefreshesOnce() throws Exception {
+        up();
+        becomeStuck();
+        helloWhenListening();
+        for (int i = 0; i < 200 && media.refusals() == 0; i++) Thread.sleep(20);
+        ShadowLooper.idleMainLooper();
+        AtomicInteger changes = new AtomicInteger();
+        MirrorHub.Listener l = (MirrorHub.Listener) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[] {MirrorHub.Listener.class}, (p, m, a) -> {
+                    if (m.getName().equals("onChanged")) changes.incrementAndGet();
+                    return m.getName().equals("equals") ? (Object) (p == a[0]) : m.getName().equals("hashCode") ? (Object) 1 : null;
+                });
+        MirrorHub.addListener(l);
+        try {
+            for (int i = 0; i < 10; i++) assertTrue(ProtocolFields.isMediaStuck(hello()));
+            Thread.sleep(200);
+            ShadowLooper.idleMainLooper();
+            assertEquals("一秒之内不再刷新", 0, changes.get());
+            clock.awake.addAndGet(MediaCheck.REFUSED_EVERY_MS);
+            assertTrue(ProtocolFields.isMediaStuck(hello()));
+            for (int i = 0; i < 100 && changes.get() == 0; i++) {
+                Thread.sleep(20);
+                ShadowLooper.idleMainLooper();
+            }
+            assertEquals(1, changes.get());
+        } finally {
+            MirrorHub.removeListener(l);
         }
     }
 
