@@ -99,7 +99,7 @@ public final class A11yAssist {
     static final int ARM_QUIET_TICKS = 6;
     /** 详情页内容系统不给看、只能凭窗口标题认时，多看几次再开始。 */
     static final int ARM_HIDDEN_TICKS = 10;
-    /** 等用户自己打开开关时，隔多久再提示一次（用户这时在系统设置里，看不到镜投的卡，所以等多久就提示多久）。 */
+    /** 加不上浮层时用轻提示：等用户自己打开开关，隔多久再提示一次（等多久就提示多久）。 */
     static final long USER_SWITCH_TOAST_MS = 10_000;
     /** 等的时候读到无线调试打开了：时限顺延这么久，够重开设置页、点到配对入口（真机约 5 秒）。一次帮你点只顺延一次。 */
     static final long WD_ON_EXTRA_MS = 30_000;
@@ -180,6 +180,7 @@ public final class A11yAssist {
     private long switchToastAt;
     /** 「请打开开关」的轻提示：一离开那个状态就撤掉，免得盖在别的页面上让人点错开关。 */
     private Toast switchToast;
+    private final HintOverlay hint;
     private boolean wdSeenOff, wdExtended;
     private int otherTicks;
     private int armQuiet;
@@ -192,7 +193,12 @@ public final class A11yAssist {
 
     /** 单测直接造；App 里用 {@link #get}。 */
     A11yAssist(Context app) {
+        this(app, new HintOverlay());
+    }
+
+    A11yAssist(Context app, HintOverlay hint) {
         this.app = app;
+        this.hint = hint;
         migrateLegacyOpen();
         recoverPendingCleanup();
     }
@@ -448,7 +454,7 @@ public final class A11yAssist {
                 perform(s, h, now);
                 return;
             }
-            nav.interrupted();
+            leftWireless();
             note("拿不到前台窗口", "拿不到前台窗口");
             schedule(TICK_MS);
             return;
@@ -462,7 +468,7 @@ public final class A11yAssist {
             schedule(TICK_MS);
             return;
         } else {
-            nav.interrupted();
+            leftWireless();
             if (settingsSeen && ++otherTicks >= OTHER_TICKS) {
                 finish(Phase.STOPPED, "离开了设置");
                 return;
@@ -489,6 +495,12 @@ public final class A11yAssist {
         navDeadline += WD_ON_EXTRA_MS;
     }
 
+    /** 前台不是设置页了（别的 App、桌面、拿不到窗口）：时间重新数，「请打开开关」不留在别的界面上。 */
+    private void leftWireless() {
+        nav.interrupted();
+        if (phase == Phase.USER_SWITCH) set(Phase.RUNNING);
+    }
+
     /** 和上一句不同才写日志。 */
     private void note(String why, String line) {
         if (!why.equals(lastWhy)) AdbLog.i(TAG, line);
@@ -507,7 +519,8 @@ public final class A11yAssist {
                 userAsked = true;
                 if (phase != Phase.USER_SWITCH) switchToastAt = now; // 刚到这一步、或离开过又回来：马上提示
                 set(Phase.USER_SWITCH);
-                if (now >= switchToastAt) {
+                // 浮层一直显示到离开这个状态；系统不让加时才隔 10 秒弹轻提示
+                if (!hint.show(s, app.getString(R.string.a11y_toast_user_switch)) && now >= switchToastAt) {
                     switchToastAt = now + USER_SWITCH_TOAST_MS;
                     switchToast = toast(R.string.a11y_toast_user_switch);
                 }
@@ -744,8 +757,9 @@ public final class A11yAssist {
         if (phase == p) return;
         phase = p;
         // 离开「请用户打开」的路都经过这里：重开设置页、系统的框、结束、交回手动、服务断开
-        if (p != Phase.USER_SWITCH && switchToast != null) {
-            switchToast.cancel();
+        if (p != Phase.USER_SWITCH) {
+            hint.hide();
+            if (switchToast != null) switchToast.cancel();
             switchToast = null;
         }
         notifyListeners();

@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
@@ -16,8 +17,13 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.os.Looper;
 import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import com.local.mirror.sender.R;
@@ -33,8 +39,11 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowPackageManager;
 import org.robolectric.shadows.ShadowToast;
+import org.robolectric.shadows.ShadowWindowManagerImpl;
+import org.robolectric.shadow.api.Shadow;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -54,6 +63,8 @@ public class A11yAssistFlowTest {
     private A11yAssist assist;
     private MirrorA11yService service;
     private String prompt;
+    /** true = 系统不让加浮层。 */
+    private boolean overlayRefused;
     private final List<String> clicked = new ArrayList<>();
 
     @Before
@@ -69,7 +80,12 @@ public class A11yAssistFlowTest {
         prompt = app.getString(R.string.a11y_toast_user_switch);
         Settings.Global.putInt(app.getContentResolver(), Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 1);
         wirelessOn(false);
-        assist = new A11yAssist(app);
+        assist = new A11yAssist(app, new HintOverlay() {
+            @Override void add(WindowManager wm, View v, WindowManager.LayoutParams p) {
+                if (overlayRefused) throw new WindowManager.BadTokenException("不让加");
+                super.add(wm, v, p);
+            }
+        });
         service = Robolectric.buildService(MirrorA11yService.class).get();
         windows();
         assist.attach(service);
@@ -144,7 +160,16 @@ public class A11yAssistFlowTest {
 
     // ---- 轻提示、重开 ----
 
+    private List<View> overlays() {
+        return ((ShadowWindowManagerImpl) Shadow.extract(service.getSystemService(WindowManager.class))).getViews();
+    }
+
+    /** 屏幕上有没有「请打开开关」：浮层，或者（加不上浮层时）没撤掉的轻提示。 */
     private boolean prompting() {
+        return !overlays().isEmpty() || toasting();
+    }
+
+    private boolean toasting() {
         Toast t = ShadowToast.getLatestToast();
         return t != null && prompt.equals(ShadowToast.getTextOfLatestToast()) && !shadowOf(t).isCancelled();
     }
@@ -198,15 +223,109 @@ public class A11yAssistFlowTest {
         assertTrue(clicked.contains("使用配对码配对设备"));
     }
 
-    /** 等用户的 2 分钟里一直隔 10 秒提示一次，不是只提示 3 次。 */
+    /** 浮层一直在，不用反复弹轻提示（轻提示在镜投通知关着时出不来，真机确认过）。 */
     @Test
-    public void promptsEveryTenSecondsWhileWaiting() {
+    public void overlayStaysWhileWaitingWithoutToasts() {
+        askUser(Goal.PAIR);
+        assertEquals(1, overlays().size());
+        View first = overlays().get(0);
+        int toasts = ShadowToast.shownToastCount();
+        for (int i = 0; i < 100; i++) {
+            run(1_000);
+            assertEquals("第 " + i + " 秒", 1, overlays().size());
+        }
+        assertSame("同一个，不反复加", first, overlays().get(0));
+        assertEquals(toasts, ShadowToast.shownToastCount());
+        assertFalse(toasting());
+    }
+
+    /** 浮层不可点、不抢焦点、放在屏幕下方；TalkBack 出现时能读到。 */
+    @Test
+    public void overlayDoesNotGetInTheWay() {
+        askUser(Goal.PAIR);
+        View v = overlays().get(0);
+        WindowManager.LayoutParams p = (WindowManager.LayoutParams) v.getLayoutParams();
+        assertEquals(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, p.type);
+        int must = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        assertEquals(must, p.flags & must);
+        assertEquals(Gravity.BOTTOM, p.gravity & Gravity.VERTICAL_GRAVITY_MASK);
+        assertEquals(HintOverlay.TITLE, p.getTitle().toString());
+        assertEquals(prompt, String.valueOf(v.getAccessibilityPaneTitle()));
+    }
+
+    /** 小屏加最大字体：文字全部显示，也只占屏幕下半部分，盖不到最上面的开关。 */
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-mdpi", fontScale = 2f)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void overlayKeepsAwayFromTheSwitchWithHugeText() {
+        askUser(Goal.PAIR);
+        View v = overlays().get(0);
+        WindowManager.LayoutParams p = (WindowManager.LayoutParams) v.getLayoutParams();
+        v.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.AT_MOST));
+        assertEquals(2f, v.getResources().getConfiguration().fontScale, 0f);
+        TextView t = (TextView) ((ViewGroup) v).getChildAt(0);
+        assertTrue("排成 " + t.getLineCount() + " 行", t.getLineCount() >= 3);
+        assertEquals("没有省略", 0, t.getLayout().getEllipsisCount(t.getLineCount() - 1));
+        assertTrue("高 " + v.getMeasuredHeight() + "，离底 " + p.y, v.getMeasuredHeight() + p.y < 320);
+    }
+
+    /** 自己的浮层也在窗口列表里、还在最上层：认前台窗口时跳过它。 */
+    @Test
+    public void ownOverlayIsNotMistakenForASystemWindow() {
+        askUser(Goal.PAIR);
+        AccessibilityWindowInfo own = window(AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY, HintOverlay.TITLE, true, null);
+        shadowOf(own).setLayer(9);
+        AccessibilityNodeInfo empty = node(null, false, node("无线调试", false));
+        windows(own, window(AccessibilityWindowInfo.TYPE_APPLICATION, "无线调试", true, empty));
+        run(5_000);
+        assertEquals(Phase.USER_SWITCH, assist.phase());
+        assertEquals(1, overlays().size());
+        // 用户打开后整页看不到：照样重开设置页
+        wirelessOn(true);
+        windows(own, window(AccessibilityWindowInfo.TYPE_APPLICATION, "无线调试", true, null));
+        run(3_000);
+        assertNotNull(opened());
+        assist.stop();
+        wirelessOn(false);
+        // 别人的浮层（标题不同）照旧当系统窗口，只等
+        askUser(Goal.PAIR);
+        AccessibilityWindowInfo other = window(AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY, "别的服务", true, null);
+        shadowOf(other).setLayer(9);
+        windows(other, window(AccessibilityWindowInfo.TYPE_APPLICATION, "无线调试", true, null));
+        run(500);
+        assertEquals(Phase.CONFIRM, assist.phase());
+    }
+
+    /** 用户去了别的 App、桌面，或一时拿不到窗口：下一次看到就撤，不留在别的界面上。 */
+    @Test
+    public void overlayDoesNotFollowTheUserElsewhere() {
+        askUser(Goal.PAIR);
+        AccessibilityNodeInfo other = node("别的 App", false);
+        other.setPackageName("com.example.other");
+        windows(window(AccessibilityWindowInfo.TYPE_APPLICATION, "别的 App", true, other));
+        run(A11yAssist.TICK_MS + 50);
+        assertTrue("还没算离开", assist.active());
+        assertFalse(prompting());
+        page("无线调试");
+        run(3_000);
+        assertTrue("回来后接着提示", prompting());
+        windows();
+        run(A11yAssist.TICK_MS + 50);
+        assertFalse(prompting());
+    }
+
+    /** 加不上浮层：退回轻提示，等用户的 2 分钟里一直隔 10 秒提示一次，不是只提示 3 次。 */
+    @Test
+    public void promptsEveryTenSecondsWhenOverlayIsRefused() {
+        overlayRefused = true;
         askUser(Goal.PAIR);
         int before = ShadowToast.shownToastCount();
         for (int i = 1; i <= 10; i++) {
             run(A11yAssist.USER_SWITCH_TOAST_MS);
             assertEquals("第 " + (i * 10) + " 秒", before + i, ShadowToast.shownToastCount());
         }
+        assertTrue(overlays().isEmpty());
         assertEquals(Phase.USER_SWITCH, assist.phase());
     }
 
@@ -243,8 +362,19 @@ public class A11yAssistFlowTest {
     }
 
     @Test
-    public void promptGoesAwayWheneverWaitingEnds() {
+    public void overlayGoesAwayWheneverWaitingEnds() {
+        promptGoesAwayWheneverWaitingEnds();
+    }
+
+    @Test
+    public void toastGoesAwayWheneverWaitingEnds() {
+        overlayRefused = true;
+        promptGoesAwayWheneverWaitingEnds();
+    }
+
+    private void promptGoesAwayWheneverWaitingEnds() {
         askUser(Goal.PAIR);
+        assertEquals(overlayRefused, toasting());
         assist.stop();
         assertFalse("用户自己来", prompting());
 
@@ -267,6 +397,14 @@ public class A11yAssistFlowTest {
         run(A11yAssist.NAV_MS);
         assertEquals(Phase.FAILED, assist.phase());
         assertFalse("超时交回手动", prompting());
+
+        askUser(Goal.WD);
+        wirelessOn(true);
+        page("无线调试", row("设备名称"));
+        run(500);
+        assertEquals(Phase.DONE, assist.phase());
+        assertFalse("做完了", prompting());
+        wirelessOn(false);
 
         askUser(Goal.PAIR);
         assist.detach(service);
@@ -392,7 +530,7 @@ public class A11yAssistFlowTest {
             run(LookTimer.QUIET_MS);
         }
         assertEquals(Phase.RUNNING, assist.phase());
-        assertNotEquals(prompt, ShadowToast.getTextOfLatestToast());
+        assertFalse(prompting());
     }
 
     /** 只帮到打开无线调试：用户打开后就算完成。 */

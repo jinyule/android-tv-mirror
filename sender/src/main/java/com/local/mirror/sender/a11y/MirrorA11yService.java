@@ -148,7 +148,7 @@ public final class MirrorA11yService extends AccessibilityService {
         AccessibilityWindowInfo top = null;
         try {
             for (AccessibilityWindowInfo w : getWindows()) {
-                if (!(w.isActive() || w.isFocused())) continue;
+                if (!(w.isActive() || w.isFocused()) || ownHint(w)) continue;
                 if (top == null || w.getLayer() > top.getLayer()) top = w;
             }
         } catch (RuntimeException e) {
@@ -169,6 +169,13 @@ public final class MirrorA11yService extends AccessibilityService {
         }
         if (SYSTEM_UI.equals(rootPkg) || "android".equals(rootPkg)) return new Front(FrontKind.SYSTEM, null);
         return new Front(FrontKind.OTHER, null);
+    }
+
+    /** 镜投自己的提示浮层（{@link HintOverlay}）：看前台是什么时不算它，别的服务的浮层照旧算系统窗口。 */
+    private static boolean ownHint(AccessibilityWindowInfo w) {
+        CharSequence t = w.getTitle();
+        return w.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY && t != null
+                && HintOverlay.TITLE.contentEquals(t);
     }
 
     /** 每个系统设置窗口的全部文字（读码用；配对码和端口要在同一个窗口里）。 */
