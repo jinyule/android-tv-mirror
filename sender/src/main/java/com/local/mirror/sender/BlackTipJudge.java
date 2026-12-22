@@ -20,6 +20,12 @@ final class BlackTipJudge {
     /** 一次投屏最多说几次，免得换着看几个不让录屏的 App 时一直弹。 */
     static final int MAX_PER_SESSION = 3;
 
+    /**
+     * 说出去以后还要再连续黑这么久，才让电视也写上（第 60 节）。弹横幅的手机上，横幅会先被投出去；
+     * 不等的话电视上的字会先出来、被横幅顶掉、再出来。
+     */
+    static final long TV_DELAY_MS = 2_000;
+
     /** 起点抖动在这以内算同一段黑（取样时钟和会话时钟换算有几毫秒误差）。 */
     private static final long SAME_START_MS = 300;
 
@@ -28,6 +34,7 @@ final class BlackTipJudge {
     private int soundTicks;
     private long clearSinceMs = -1;
     private long graceUntilMs;
+    private long saidAtMs;
     private boolean spoken;
     private boolean on;
     private int count;
@@ -74,6 +81,7 @@ final class BlackTipJudge {
         spoken = true;
         on = true;
         count++;
+        saidAtMs = nowMs;
         graceUntilMs = nowMs + POPUP_GRACE_MS;
     }
 
@@ -90,5 +98,10 @@ final class BlackTipJudge {
     /** 此刻正黑着。 */
     boolean black() {
         return startMs >= 0;
+    }
+
+    /** 电视上此刻该写着（第 60 节）：手机上还说着，而且画面正黑着；一亮就不写，不等手机上的提示撤掉。 */
+    boolean onTv(long nowMs) {
+        return on && startMs >= 0 && nowMs - Math.max(startMs, saidAtMs) >= TV_DELAY_MS;
     }
 }

@@ -10,6 +10,7 @@ import com.local.mirror.proto.MessageWriter;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
 import com.local.mirror.proto.TrustProof;
+import com.local.mirror.proto.TvTip;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -81,6 +82,12 @@ public final class Main {
     String byeReason = "testsender_done";
     /** HELLO 不带 waitMs / waitLeftMs（模拟老手机，P1）。 */
     boolean noWaitFields;
+    /** 第 60 节：第 A 秒让电视写黑屏说明、第 B 秒收起（--tv-tip A,B[,怎么发]）；null = 不发。 */
+    double[] tvTip;
+    /** ok = 照手机的发法；drop = 到 B 只是不再重说；bad = 发认不得的；flood = 连发「写 / 收」。 */
+    String tvTipHow = "ok";
+    /** 电视没说认得也照发（试老电视）。 */
+    boolean tvTipForce;
     /** 等电视确认的预算（秒），默认 120 = 手机首次连接的预算。 */
     double waitBudget = 120;
 
@@ -167,6 +174,9 @@ public final class Main {
                 "  --no-wait-fields      HELLO 不带 waitMs / waitLeftMs（模拟老手机）",
                 "  --qr-token T          HELLO 带扫码令牌 T（电视码里 t= 后面那段）：扫过码的手机不用在电视上确认",
                 "  --trust-file F        按新手机走：电视发的密钥存进文件 F，以后带证明；和 --id 一起用。不给 = 老手机，电视只按 id 认",
+                "  --tv-tip A,B[,HOW]    第 A 秒让电视写「电视上是黑的」的说明，第 B 秒收起；HOW：ok（默认，每 2 秒重说一遍）、",
+                "                        drop（到 B 不再重说、也不说收起）、bad（一直发认不得的内容）、flood（每 5 毫秒来回写 / 收）",
+                "  --tv-tip-force        电视没说认得也照发（试老电视会不会断）",
                 "  --replay              配合 --trust-file：不加计数，重放上一次的证明（电视应当不认）"));
     }
 
@@ -208,6 +218,13 @@ public final class Main {
                     case "--qr-token": qrToken = a[++i]; break;
                     case "--trust-file": trustFile = a[++i]; break;
                     case "--replay": replay = true; break;
+                    case "--tv-tip": {
+                        String[] p = a[++i].split(",");
+                        tvTip = new double[] {Double.parseDouble(p[0]), Double.parseDouble(p[1])};
+                        if (p.length > 2) tvTipHow = p[2];
+                        break;
+                    }
+                    case "--tv-tip-force": tvTipForce = true; break;
                     case "-h":
                     case "--help": return false;
                     default:
@@ -230,6 +247,10 @@ public final class Main {
         }
         if (audioAfter > 0 && !audio) {
             System.err.println("--audio-after 和 --no-audio 不能同时用");
+            return false;
+        }
+        if (!java.util.Arrays.asList("ok", "drop", "bad", "flood").contains(tvTipHow)) {
+            System.err.println("--tv-tip 的 HOW 只能是 ok、drop、bad、flood");
             return false;
         }
         if (byeReason.isEmpty()) {
@@ -434,6 +455,16 @@ public final class Main {
         st.setDaemon(true);
         st.start();
 
+        if (tvTip != null) {
+            boolean known = TvTip.supported(ak);
+            log("电视" + (known ? "认得" : "没说认得") + "黑屏说明" + (known || tvTipForce ? "" : "，不发"));
+            if (known || tvTipForce) {
+                Thread tt = new Thread(() -> tvTipLoop(baseUs), "tv-tip");
+                tt.setDaemon(true);
+                tt.start();
+            }
+        }
+
         try {
             videoLoop(f1, f2, baseUs);
         } catch (IOException e) {
@@ -451,6 +482,45 @@ public final class Main {
         socket.close();
         printSummary();
         return 0;
+    }
+
+    private void tvTipLoop(long baseUs) {
+        long from = baseUs + (long) (tvTip[0] * 1e6);
+        long to = baseUs + (long) (tvTip[1] * 1e6);
+        long step = tvTipHow.equals("flood") ? 5_000 : tvTipHow.equals("bad") ? 100_000 : TvTip.REPEAT_MS * 1000;
+        Message[] bad = badTips();
+        long sent = 0;
+        try {
+            for (long t = from; t < to && running.get(); t += step) {
+                sleepUntil(t);
+                Message m = tvTipHow.equals("bad") ? bad[(int) (sent % bad.length)]
+                        : TvTip.message(tvTipHow.equals("flood") && sent % 2 == 1 ? TvTip.NONE : TvTip.BLACK);
+                writer.write(m);
+                if (sent++ == 0) log("开始发黑屏说明（" + tvTipHow + "）");
+            }
+            sleepUntil(to);
+            if (!running.get()) return;
+            boolean say = !tvTipHow.equals("drop") && !tvTipHow.equals("bad");
+            if (say) writer.write(TvTip.message(TvTip.NONE));
+            log("黑屏说明发了 " + sent + " 条，" + (say ? "已说收起" : "没说收起"));
+        } catch (IOException | InterruptedException e) {
+            if (running.get()) log("发黑屏说明失败：" + e.getMessage());
+        }
+    }
+
+    /** 电视不该写出任何东西的几种：不认识的代号、夹带文字、空的、不是文字的、超长的（代号对也不认）。 */
+    private static Message[] badTips() {
+        byte[] noise = new byte[200];
+        new java.util.Random(1).nextBytes(noise);
+        StringBuilder big = new StringBuilder();
+        for (int i = 0; i < 60_000; i++) big.append('x');
+        return new Message[] {
+                TvTip.message("任意文字"),
+                Message.kv(Protocol.TV_TIP, new KeyValues().put("text", "任意文字")),
+                Message.empty(Protocol.TV_TIP),
+                new Message(Protocol.TV_TIP, 0xFF, -1, noise),
+                Message.kv(Protocol.TV_TIP, new KeyValues().put(TvTip.KEY, TvTip.BLACK).put("pad", big.toString())),
+        };
     }
 
     private void sendAudioFormat() throws IOException {

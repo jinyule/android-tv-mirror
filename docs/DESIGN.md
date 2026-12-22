@@ -201,7 +201,7 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 | type | 名称 | 方向 | flags | ptsUs | 负载 |
 |---|---|---|---|---|---|
 | 0x01 | HELLO | S→R | 0 | 0 | KV：`proto=1` `id`（手机的持久随机标识）`name` `model` `sdk` `mode` `fit` `waitMs` `waitLeftMs`。后两个是本轮等待已过去 / 预算还剩的毫秒数（相对时长，分别钳到 [0, 600000]、[0, 120000]，解析失败当没带；首次连接从会话开始算，切换电视从开始切换算），见第 4 节；老手机不带。可选（第 4 节「第一次来访」）：`qrToken`（扫发现码得到的令牌，有密钥后不再带）`trustV=1` `trustCtr`（正整数，只增不减）`trustMac`（64 位小写十六进制）。日志里 `id` 和这几个值都打码 |
-| 0x02 | HELLO_ACK | R→S | 0 | 0 | KV：`proto=1` `name` `screen=1920x1080` `decoders=avc,hevc` `maxBitrate`（bps，建议上限）`maxFps` `maxSize`（如 `1920x1080`）以及**分模式能力** `maxFps.low_latency` `maxSize.low_latency` `maxFps.quality` `maxSize.quality` `accepted=1\|0` `reason` `pipeline=vo\|codec`（当前播放管线：视频层 / MediaCodec 兼容播放）`tvId`（可选，同发现应答）；`reason=denied` 时还带 `retryAfterMs`（∈ [0, 60000]）和 `denyScope=busy\|idle`（见第 4 节）。`accepted=1` 时带 `trustV=1`，第一次信任时另带 `trustKey`（32 位小写十六进制，只发一次，不进日志）；`accepted=0` 且是第一次来访时带 `confirmFor=first`，`reason=busy` 时另带 `firstWait=queue\|scan`（在排队 / 等到放弃也不会问、只能扫码；没带按 `queue`）。老电视没有这几个字段，也没有 `pipeline` / `tvId` / `retryAfterMs` / `denyScope`。S 必须按**当前模式**的 `maxFps.<mode>`/`maxSize.<mode>` 限制编码参数；没有分模式字段时用 `maxFps`/`maxSize`；都没有时按 30fps、1920×1080 处理。本机视频层管线：两种模式都是 60fps/1920x1080（实际分辨率由手机端用户选择，不超过此上限）；退回 MediaCodec 时两种模式都是 30fps/1920x1080 |
+| 0x02 | HELLO_ACK | R→S | 0 | 0 | KV：`proto=1` `name` `screen=1920x1080` `decoders=avc,hevc` `maxBitrate`（bps，建议上限）`maxFps` `maxSize`（如 `1920x1080`）以及**分模式能力** `maxFps.low_latency` `maxSize.low_latency` `maxFps.quality` `maxSize.quality` `accepted=1\|0` `reason` `pipeline=vo\|codec`（当前播放管线：视频层 / MediaCodec 兼容播放）`tvId`（可选，同发现应答）`tvTip=1`（可选，认得 `TV_TIP`；不是整数或小于 1 当没带。不是编码能力，CAPS 里不带，S 按连接记 HELLO_ACK 里的）；`reason=denied` 时还带 `retryAfterMs`（∈ [0, 60000]）和 `denyScope=busy\|idle`（见第 4 节）。`accepted=1` 时带 `trustV=1`，第一次信任时另带 `trustKey`（32 位小写十六进制，只发一次，不进日志）；`accepted=0` 且是第一次来访时带 `confirmFor=first`，`reason=busy` 时另带 `firstWait=queue\|scan`（在排队 / 等到放弃也不会问、只能扫码；没带按 `queue`）。老电视没有这几个字段，也没有 `pipeline` / `tvId` / `retryAfterMs` / `denyScope`。S 必须按**当前模式**的 `maxFps.<mode>`/`maxSize.<mode>` 限制编码参数；没有分模式字段时用 `maxFps`/`maxSize`；都没有时按 30fps、1920×1080 处理。本机视频层管线：两种模式都是 60fps/1920x1080（实际分辨率由手机端用户选择，不超过此上限）；退回 MediaCodec 时两种模式都是 30fps/1920x1080 |
 | 0x03 | CAPS | R→S | 0 | 0 | KV：字段同 HELLO_ACK 中的能力字段（`maxFps*` `maxSize*` `maxBitrate`）和变化后的 `pipeline=vo\|codec`。S 判定「电视改用了兼容播放」：CAPS 带 `pipeline=codec` 且之前（HELLO_ACK 或上一条 CAPS）是 `vo`；CAPS 没有 `pipeline`（老电视）时按当前模式的 `maxFps` 比之前低且 ≤30 推断；HELLO_ACK 一开始就是 `codec` 不算「改用」。R 的播放管线变化（如视频层出错退回 MediaCodec）时发送，S 收到后按新能力重建编码器（发新的 VIDEO_FORMAT + CODEC_CONFIG + 关键帧）。语义是**整体替换**能力字段，只有没给 `maxBitrate` 时沿用旧值 |
 | 0x10 | VIDEO_FORMAT | S→R | 0 | 0 | KV：`codec=avc\|hevc` `width` `height` `fps` `bitrate` `rotation`。分辨率/编码器变化（如旋转）时必须先发它，再发新的 CODEC_CONFIG |
 | 0x11 | VIDEO_DATA | S→R | 0x01=KEY_FRAME，0x02=CODEC_CONFIG | 采集时间 | Annex-B 码流（MediaCodec 输出原样）。CODEC_CONFIG 帧携带 SPS/PPS（hevc 含 VPS） |
@@ -213,6 +213,7 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 | 0x41 | KEYFRAME_REQUEST | R→S | 0 | 0 | 空 |
 | 0x50 | MODE | 双向 | 0 | 0 | KV：`mode=low_latency\|quality` |
 | 0x51 | VIEW | 双向 | 0 | 0 | KV：`fit=contain\|cover\|stretch`（画面填充方式）。约定同 MODE：**S 是权威**，R 发出只是请求（遥控器左右键），S 应用、持久化后回发确认；S 主动修改（手机界面）时直接发。HELLO 里也带当前 `fit` |
+| 0x52 | TV_TIP | S→R | 0 | 0 | KV：`tip=black\|none`。让电视在画面中间写一段说明，或收起（BEHAVIOR-SPEC §60）。**只传代号，字由电视自己写**。负载 ≤ 256 字节才解析；除了 `black`，其余（不认识的代号、没带、空的、超长、不是文字）一律按 `none`，不断开。S 只对 HELLO_ACK 带了 `tvTip` 的电视发；要一直写着就每 2 秒重发，R 满 6 秒没再收到自己收起。每条新连接从「没写」开始。老电视忽略不认识的消息类型 |
 | 0x60 | STATS | S→R | 0 | 0 | KV：`bitrate` `fps` `encDropped` 等，供电视叠加层显示（可选） |
 | 0x70 | PAIR_QR | S→R | 0 | 0 | KV（只在二维码配对的单独连接上，首条消息，负载 ≤ 4 KB，第 4 节「二维码配对」）：`v=1` `op=show\|hide` `sid`（8–16 位 `[0-9a-z]`，每次 `show` 新生成）`id`（同 HELLO 的持久 id，不是认证）；`show` 另带 `name`（手机显示名）`qr`（二维码内容 `WIFI:T:ADB;S:<服务名>;P:<密码>;;`，≤ 256 字节、只含可打印 ASCII）`ttlMs`（显示期，手机发 300000，电视钳到 [30000, 300000]）；`hide` 另带 `why=paired\|cancel\|fallback\|timeout\|failed`（未知取值按 `cancel`）。`v` 不支持回 `refused why=version`，其余字段不合法回 `refused why=bad`。老电视当协议错误断开 |
 | 0x71 | PAIR_QR_STATE | R→S | 0 | 0 | KV：`v=1` `sid` `state=shown\|hidden\|refused`；`shown` 带 `ttlMs`（电视实际用的显示期）；`refused` 带 `why=busy`（另一台手机的码在显示）`\|prompt`（换手机提示在显示）`\|rate`（限频）`\|bad`（字段不合法）`\|version`（`v` 不支持）`\|error`；`hidden` 带 `why=phone`（手机发了 hide）`\|user`（遥控器返回）`\|left`（页面被切走）`\|busy`（换手机提示出现）`\|ttl`（到点）`\|replaced`（同一台手机发了新码）`\|gone`（`sid` 不认识）`\|error`。手机收到未知 `why` 按 `error` |
@@ -222,6 +223,7 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 `MIRROR_HERE`（R→S）KV：`proto=1` `name`（设备名，不加前缀）`port`（TCP 端口）`tvId`（可选）`pairQr`（可选，能显示配对二维码时为 1）。
 
 本节字段的常量和解析（钳范围、缺字段 / 非法值当没带、未知 `denyScope` 按 `busy`）在 `common` 的 `Protocol` / `ProtocolFields` 里，两端都用它；
+`TV_TIP` 的代号、长度和取值检查、重发和过期的时间在 `common` 的 `TvTip` 里；
 `PAIR_QR` / `PAIR_QR_STATE` 的拼装、解析、校验和日志打码在 `common` 的 `PairQr` 里。
 
 ### 时序

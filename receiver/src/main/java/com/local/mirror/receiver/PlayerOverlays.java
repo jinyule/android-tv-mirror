@@ -59,6 +59,7 @@ final class PlayerOverlays {
     private boolean endTimeTrusted;
     // 浮层
     private final OverlayLayer layer;
+    private final LinearLayout blackTip;
     private final StripView strip;
     private final StripView note;
     private final StripView restoring;
@@ -135,6 +136,17 @@ final class PlayerOverlays {
         phint.addView(TvViews.dot(c, Colors.TEXT2, false), TvViews.lp(Space.DOT, Space.DOT));
         phint.addView(TvViews.keyLine(c, TvText.TV_PROMPT_OTHER_KEY, Size.KEYS, Colors.TEXT1),
                 TvViews.margins(14, 0, 0, 0));
+        // 第 60 节：黑画面中间的一段字。只有字、没有底：万一画面已经回来了，挡得最少
+        blackTip = TvViews.column(c);
+        blackTip.setGravity(Gravity.CENTER_HORIZONTAL);
+        blackTip.setVisibility(View.GONE);
+        TextView blackTitle = TvViews.text(c, Size.BLACK_TITLE, Fonts.BOLD, Colors.TEXT1);
+        blackTitle.setText(TvText.TV_BLACK_TITLE);
+        blackTip.addView(blackTitle, TvViews.lpWrap());
+        TextView blackSub = TvViews.text(c, Size.CENTER_SUB, Fonts.REGULAR, Colors.BODY);
+        blackSub.setText(TvText.TV_BLACK_SUB);
+        blackTip.addView(blackSub, TvViews.margins(0, 16, 0, 0));
+        layer.setBlackTip(blackTip);
         layer.set(strip, note, restoring, fill, statsBrief, statsDetail, prompt, chip, phint, new Runnable() {
             @Override
             public void run() {
@@ -202,6 +214,7 @@ final class PlayerOverlays {
         strip.bind(playing ? v.strip : null, s);
         note.bind(playing ? v.note : null, s);
         restoring.bind(playing ? v.restoring : null, s);
+        TvViews.showOverlay(blackTip, v.blackTip);
         fill.bind(playing && v.fill, v.fillFit, v.fillPending, videoW, videoH);
         bindStats(v.stats, s, now);
         prompt.bind(v);
@@ -226,12 +239,12 @@ final class PlayerOverlays {
 
     /** 换了会话：旧会话的交互浮层立即收掉，详情按新会话立即重画（检视 M2、M4）。 */
     void onSessionChanged() {
-        for (View x : new View[] {strip, note, restoring, fill, prompt, chip, phint}) TvViews.hideNow(x);
+        for (View x : new View[] {strip, note, restoring, fill, prompt, chip, phint, blackTip}) TvViews.hideNow(x);
         statsSession = null;
     }
 
     private void hideAllNow() {
-        for (View x : new View[] {strip, note, restoring, fill, prompt, chip, phint, statsBrief, statsDetail}) {
+        for (View x : new View[] {strip, note, restoring, fill, prompt, chip, phint, statsBrief, statsDetail, blackTip}) {
             TvViews.hideNow(x);
         }
     }
@@ -364,6 +377,7 @@ final class PlayerOverlays {
      * 浮层叠放：底部从下往上 换手机长条 → A5 一句说明 → 填充面板 → 字幕条 → 说明条（→「正在恢复画面…」），离底 72、间距 24；
      * 长条、填充面板和 T38 加大版水平居中，其余左对齐 96；
      * 左上播放详情简要档，详细档铺满上方；换手机角卡右上，详细档开着时排到它下方 24；角卡在时 A5 说明排在角卡下方 16。
+     * 黑屏说明（第 60 节）在正中，垫在最下面，碰上别的浮层时只有它让开。
      */
     static final class OverlayLayer extends ViewGroup {
         private StripView strip;
@@ -375,6 +389,7 @@ final class PlayerOverlays {
         private View prompt;
         private View chip;
         private View phint;
+        private View blackTip;
         private boolean detailOpen;
         private Runnable onLayoutDone;
         /** 底部叠放 6 项（长条、A5 说明、填充面板、字幕条、说明条、正在恢复画面）的预分配数组。 */
@@ -387,6 +402,12 @@ final class PlayerOverlays {
             super(c);
             setClipChildren(false);
             setClipToPadding(false);
+        }
+
+        /** 第 60 节的说明，在 {@link #set} 之前调用：垫在别的浮层下面。 */
+        void setBlackTip(View v) {
+            blackTip = v;
+            addView(v, new ViewGroup.LayoutParams(WRAP, WRAP));
         }
 
         void set(StripView strip, StripView note, StripView restoring, View fill, View statsBrief,
@@ -427,6 +448,7 @@ final class PlayerOverlays {
             measure(prompt, MeasureSpec.EXACTLY, Space.PROMPT_W, h);
             measure(chip, MeasureSpec.AT_MOST, Space.CHIP_MAX_W, h);
             measure(phint, MeasureSpec.AT_MOST, safeW, h);
+            measure(blackTip, MeasureSpec.AT_MOST, safeW, h);
         }
 
         private static void measure(View v, int mode, int w, int hSpec) {
@@ -471,7 +493,33 @@ final class PlayerOverlays {
                             chipTop + chip.getMeasuredHeight() + Space.PHINT_BELOW_CHIP);
                 }
             }
+            placeBlackTip(w, h);
             if (onLayoutDone != null) onLayoutDone.run();
+        }
+
+        /** 黑屏说明放在正中；和别的浮层碰上时只有它挪开，挪不开就这会儿不画。 */
+        private void placeBlackTip(int w, int h) {
+            if (blackTip.getVisibility() == GONE) return;
+            int tw = blackTip.getMeasuredWidth();
+            int th = blackTip.getMeasuredHeight();
+            int x = (w - tw) / 2;
+            int top = 0;
+            int bottom = h;
+            for (int i = 0; i < getChildCount(); i++) {
+                View v = getChildAt(i);
+                if (v == blackTip || v.getVisibility() == GONE || v.getRight() <= x || v.getLeft() >= x + tw) continue;
+                if (v.getTop() + v.getBottom() < h) top = Math.max(top, v.getBottom() + Space.OVERLAY_GAP);
+                else bottom = Math.min(bottom, v.getTop() - Space.OVERLAY_GAP);
+            }
+            int y = centerBetween(h, th, top, bottom);
+            if (y < 0) blackTip.layout(0, 0, 0, 0);
+            else blackTip.layout(x, y, x + tw, y + th);
+        }
+
+        /** 高 height 的一块尽量放在正中，但要整个在 [top, bottom] 里；放不下返回 -1。 */
+        static int centerBetween(int stageH, int height, int top, int bottom) {
+            if (bottom - top < height) return -1;
+            return Math.max(top, Math.min((stageH - height) / 2, bottom - height));
         }
 
         /**

@@ -9,6 +9,7 @@ import com.local.mirror.proto.MessageWriter;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
 import com.local.mirror.proto.TrustProof;
+import com.local.mirror.proto.TvTip;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -363,6 +364,12 @@ final class Connection {
 
     void sendView(String fit) {
         final Message m = Message.kv(Protocol.VIEW, new KeyValues().put("fit", fit));
+        enqueueControl(() -> m);
+    }
+
+    /** 让电视写 / 收起一段说明（第 60 节），只能是 {@link TvTip} 的代号。 */
+    void sendTvTip(String code) {
+        final Message m = TvTip.message(code);
         enqueueControl(() -> m);
     }
 

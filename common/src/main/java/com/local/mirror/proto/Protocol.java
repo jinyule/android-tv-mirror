@@ -52,6 +52,8 @@ public final class Protocol {
     public static final int MODE = 0x50;
     /** 画面填充方式（KV: fit=contain|cover|stretch）。S 是权威：R 发出是请求，S 应用后回发确认。 */
     public static final int VIEW = 0x51;
+    /** 让电视在画面上写一段说明 / 收起（S→R，KV：tip=代号，见 {@link TvTip}）。只发给说自己认得的电视；老电视忽略。 */
+    public static final int TV_TIP = 0x52;
     public static final int STATS = 0x60;
     /**
      * 让电视显示 / 撤掉无线调试配对二维码（S→R，KV，见 {@link PairQr}）。单独开一条连接、首条消息就是它（不发 HELLO），
@@ -217,6 +219,7 @@ public final class Protocol {
             case KEYFRAME_REQUEST: return "KEYFRAME_REQUEST";
             case MODE: return "MODE";
             case VIEW: return "VIEW";
+            case TV_TIP: return "TV_TIP";
             case STATS: return "STATS";
             case PAIR_QR: return "PAIR_QR";
             case PAIR_QR_STATE: return "PAIR_QR_STATE";

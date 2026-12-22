@@ -50,6 +50,83 @@ public class CastTipsTest {
         assertEquals(k, tips.show().kind);
     }
 
+    // ---------------- 电视上也写（第 60 节） ----------------
+
+    private boolean onTv() {
+        return tips.blackOnTv(now);
+    }
+
+    @Test
+    public void tvFollowsTwoSecondsLaterAndStopsAtOnce() {
+        picture(5);
+        black(5);
+        showing(CastTips.Kind.BLACK);
+        assertFalse("先等横幅", onTv());
+        run(1);
+        assertFalse(onTv());
+        run(1);
+        assertTrue(onTv());
+        run(60);
+        assertTrue(onTv());
+        picture(1);
+        assertFalse("亮了就收，不等 8 秒", onTv());
+        showing(CastTips.Kind.BLACK);
+        black(1);
+        assertFalse(onTv());
+        run(1);
+        assertTrue("还是同一段，手机上还说着：接着写", onTv());
+    }
+
+    /** 横幅自己被投出去的那几秒：电视上的字还没出来，不会先出来再被顶掉。 */
+    @Test
+    public void bannerDoesNotMakeTvBlink() {
+        picture(5);
+        black(5);
+        showing(CastTips.Kind.BLACK);
+        run(1);
+        assertFalse(onTv());
+        for (int i = 0; i < 5; i++) {
+            picture(1);
+            assertFalse(onTv());
+        }
+        black(2);
+        assertTrue("横幅走了以后写上", onTv());
+    }
+
+    @Test
+    public void tvClearsWithThePhone() {
+        picture(5);
+        black(10);
+        assertTrue(onTv());
+        assertTrue(tips.dismissBlack());
+        assertFalse("点了叉", onTv());
+        run(30);
+        assertFalse(onTv());
+
+        picture(40);
+        black(10);
+        assertTrue(onTv());
+        usable = false;
+        run(1);
+        assertFalse("锁屏、息屏", onTv());
+        usable = true;
+        run(1);
+        assertFalse(onTv());
+        run(2);
+        assertTrue(onTv());
+        steady = false;
+        run(1);
+        assertFalse("重连中、换电视", onTv());
+    }
+
+    @Test
+    public void tvIsNotToldAboutSlowNetwork() {
+        slowNet = true;
+        run(60);
+        showing(CastTips.Kind.SLOW);
+        assertFalse(onTv());
+    }
+
     // ---------------- 电视上是黑的？ ----------------
 
     @Test

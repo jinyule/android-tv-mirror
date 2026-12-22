@@ -7,6 +7,7 @@ import com.local.mirror.proto.MessageReader;
 import com.local.mirror.proto.MessageWriter;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
+import com.local.mirror.proto.TvTip;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -118,6 +119,7 @@ final class ReceiverSession implements Runnable {
                     .put("maxFps", opt.maxFps).put("maxSize", opt.maxSize);
             if (opt.pipeline != null) ProtocolFields.putPipeline(ack, opt.pipeline);
             ProtocolFields.putTvId(ack, opt.tvId);
+            TvTip.putSupport(ack);
             for (java.util.Map.Entry<String, String> e : opt.caps.entrySet()) ack.put(e.getKey(), e.getValue());
             if (opt.rejectReason != null) {
                 ack.put("accepted", 0).put("reason", opt.rejectReason);
@@ -236,6 +238,9 @@ final class ReceiverSession implements Runnable {
                         viewRequestSentUs = -1;
                         log("发送端确认画面填充: " + m.kv().get("fit", "?") + extra);
                     }
+                    break;
+                case Protocol.TV_TIP:
+                    log("手机让电视" + (TvTip.code(m) == TvTip.BLACK ? "写上黑屏说明" : "收起说明"));
                     break;
                 case Protocol.STATS:
                     synchronized (this) {

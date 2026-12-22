@@ -120,6 +120,8 @@ final class TvTokens {
         static final int CHIP_TITLE = 30;
         static final int CENTER_BIG = 64;
         static final int CENTER_SUB = 32;
+        /** 画面中间的黑屏说明（第 60 节）标题，副文用 CENTER_SUB。 */
+        static final int BLACK_TITLE = 44;
         static final int MENU_TITLE = 44;
         static final int MENU_ROW = 30;
         static final int MENU_SUB = 28;

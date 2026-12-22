@@ -418,4 +418,10 @@ final class TvText {
     static final String TV_PHONES_DONE_ALL = "已全部忘掉";
     static final String TV_PHONES_EMPTY = "现在没有记住的手机";
     static final String TV_PHONES_EMPTY_SUB = "有新手机来投，电视会先问你";
+
+    // ================= 电视上是黑的（BEHAVIOR-SPEC 第 60 节） =================
+
+    /** 说「手机上的」：光说「这个 App」，看电视的人会以为是电视上的镜投。 */
+    static final String TV_BLACK_TITLE = "手机上的这个 App 可能不让投屏，所以电视上是黑的";
+    static final String TV_BLACK_SUB = "不是电视坏了，也不是镜投坏了。声音可能还在，换个 App 试试";
 }

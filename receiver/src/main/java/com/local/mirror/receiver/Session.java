@@ -12,6 +12,7 @@ import com.local.mirror.proto.PairQr;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
 import com.local.mirror.proto.TrustProof;
+import com.local.mirror.proto.TvTip;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -114,6 +115,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private volatile EndReason endReason;
     /** 最近一次收到手机任何消息的时刻（A12 断流提示用）；会话开始时置为开始时刻。 */
     private volatile long lastRecvUs;
+    /** 第 60 节：手机最近一次说「电视上是黑的」的时刻（Protocol.nowUs），0 = 没说或已经收起。播放页按节拍来看，不逐条通知。 */
+    private volatile long blackTipUs;
     /** 电视发的 BYE 已经写出（没有异常）。 */
     private volatile boolean byeWritten;
     /** 首帧已显示（A11），每个会话只通知一次。 */
@@ -202,6 +205,11 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     /** A28 c：取走「中途接上了声音」的时刻（Protocol.nowUs；没有时为 0，只返回一次）。 */
     long takeAudioJoinedUs() {
         return audioJoinedAtUs.getAndSet(0);
+    }
+
+    /** 第 60 节：见 {@link #blackTipUs}。 */
+    long blackTipUs() {
+        return blackTipUs;
     }
 
     boolean firstFrameShown() {
@@ -348,7 +356,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         return proto;
     }
 
-    /** HELLO_ACK 的公共字段：能力（含 P3 pipeline）、电视名（A33 不带前缀）、P6 tvId（可选）、P10 pairQr（能显示二维码时）。 */
+    /** HELLO_ACK 的公共字段：能力（含 P3 pipeline）、电视名（A33 不带前缀）、P6 tvId（可选）、P10 pairQr（能显示二维码时）、tvTip（第 60 节）。 */
     KeyValues ackFields(TvIdentity tv) {
         KeyValues kv = capabilities(hiVo != null)
                 .put("proto", Protocol.VERSION)
@@ -356,6 +364,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                 .put("screen", tv.screen)
                 .put("decoders", tv.decoders);
         if (tv.pairQr) ProtocolFields.putPairQr(kv);
+        TvTip.putSupport(kv);
         return ProtocolFields.putTvId(kv, tv.tvId);
     }
 
@@ -663,6 +672,9 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                         MirrorHub.onViewConfirmed(this, f);
                         break;
                     }
+                    case Protocol.TV_TIP:
+                        blackTipUs = TvTip.code(m) == TvTip.BLACK ? now : 0;
+                        break;
                     case Protocol.STATS:
                         stats.senderStats = m.kv();
                         break;

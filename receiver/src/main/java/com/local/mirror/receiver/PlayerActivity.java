@@ -46,6 +46,8 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     private Session shown;
     /** 最近一次画出来的换手机提示轮次（-1 = 没画）：按键只对画出来的那一轮生效（检视 M2）。 */
     private int drawnPromptCycle = -1;
+    /** 黑屏说明（第 60 节）此刻写着没有，只用来在变化时记日志。 */
+    private boolean blackTipDrawn;
 
     /** 屏保盖住播放页后定时检查：屏保走了而播放页没回来，结束投屏（Fable 复检 N6）。 */
     private final Runnable leaveWatcher = new Runnable() {
@@ -370,6 +372,8 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         long now = nowUs / 1000L;
         Session s = MirrorHub.current();
         long since = s == null || s.isClosed() ? -1 : (nowUs - s.lastRecvUs()) / 1000L;
+        long blackUs = s == null || s != shown || s.isClosed() ? 0 : s.blackTipUs();
+        model.blackTip(blackUs == 0 ? -1 : blackUs / 1000L, now);
         boolean gaveUpBefore = model.gaveUpFirstFrame();
         if (model.tick(now, since, MirrorHub.takeoverPrompt(), nowUs)) {
             goWaiting();
@@ -392,6 +396,10 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         Session s = MirrorHub.current();
         overlays.bind(v, s != null && !s.isClosed() ? s : null, now, videoW, videoH);
         drawnPromptCycle = v.prompt ? p.cycle : -1;
+        if (v.blackTip != blackTipDrawn) {
+            blackTipDrawn = v.blackTip;
+            Log.i(TAG, v.blackTip ? "写上黑屏说明" : "收起黑屏说明");
+        }
     }
 
     // ---------------- 连接事件 ----------------

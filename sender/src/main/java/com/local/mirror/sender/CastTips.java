@@ -108,6 +108,11 @@ final class CastTips {
         return true;
     }
 
+    /** 电视上此刻该写「电视上是黑的」（第 60 节）。 */
+    boolean blackOnTv(long now) {
+        return black.onTv(now);
+    }
+
     /** 任意线程。 */
     Show show() {
         return show;

@@ -4,6 +4,7 @@ import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
 import com.local.mirror.proto.TrustProof;
+import com.local.mirror.proto.TvTip;
 import com.local.mirror.sender.vd.VdAppState.Location;
 import com.local.mirror.sender.vd.builtin.VdBuiltin;
 
@@ -258,6 +259,9 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     /** 实际隔多久看一次；只有测试会改（测试的会话时钟走得更快）。 */
     long tipTickMs = TIP_TICK_MS;
     private ScheduledFuture<?> tipFuture;
+    /** 「电视上是黑的」也写在电视上（第 60 节）。 */
+    private final TvTipSender tvTip = new TvTipSender();
+    private boolean tvTipWatching;
     /** 画面黑着的时候最近一次采到声音的时刻（Env.nowMs）。 */
     private volatile long heardAtMs = Long.MIN_VALUE / 2;
 
@@ -903,6 +907,33 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         if (tips.tick(now, in)) {
             Log.i(TAG, "投屏提示：" + tips.show().kind + (tips.show().popup ? "（弹通知）" : ""));
             changed();
+        }
+        syncTvTip();
+    }
+
+    /**
+     * 控制线程：电视上该写就写、该收就收（第 60 节）。写着的时候每 1/4 个节拍再看一眼画面，亮了马上收，不等下一秒。
+     */
+    private void syncTvTip() {
+        if (stopped) return;
+        Connection c = current;
+        VideoSource v = video;
+        long now = env.nowMs();
+        boolean want = c != null && v != null && tips.blackOnTv(now) && v.blackForMs() > 0;
+        boolean before = tvTip.on();
+        String code = tvTip.next(now, c, c != null && TvTip.supported(c.helloAck), want);
+        if (code != null) {
+            c.sendTvTip(code);
+            if (tvTip.on() != before) Log.i(TAG, tvTip.on() ? "让电视写上黑屏说明" : "让电视收起黑屏说明");
+        }
+        if (!tvTip.on() || tvTipWatching) return;
+        try {
+            ctl.schedule(guard(() -> {
+                tvTipWatching = false;
+                syncTvTip();
+            }), Math.max(1, tipTickMs / 4), TimeUnit.MILLISECONDS);
+            tvTipWatching = true;
+        } catch (RejectedExecutionException ignored) {
         }
     }
 
