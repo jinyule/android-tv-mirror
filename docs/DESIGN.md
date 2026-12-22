@@ -24,15 +24,15 @@
 | 屏幕 | 1260×2800 竖屏，120Hz | 1920×1080，UI 层报告 30fps |
 | 编解码 | 骁龙 8 Gen 3 硬件编码（avc/hevc） | `OMX.hisi.video.decoder`：avc、hevc 硬件解码 |
 | CPU/内存 | — | 2× Cortex-A53（32 位 armeabi-v7a），1.5GB，/data 剩余约 480MB |
-| 网络 | Wi‑Fi 6 连 5G 路由器，192.168.6.x | **只有 2.4G**，连 2.4G 热点，192.168.1.11，链路 72Mbps |
-| adb | 无线调试，端口会变：`adb mdns services` 查 `_adb-tls-connect` 后 `adb connect` | `adb connect 192.168.1.11:5555` |
+| 网络 | Wi‑Fi 6 连 5G 路由器，和电视不在同一网段 | **只有 2.4G**，连 2.4G 热点，链路 72Mbps |
+| adb | 无线调试，端口会变：`adb mdns services` 查 `_adb-tls-connect` 后 `adb connect` | `adb connect <电视地址>:5555` |
 
 网络实测：手机→电视 ping 平均 14ms（最大 60ms+）；**TCP 有效吞吐约 44Mbps（电视侧测得）**。
 两个网段之间的路由器会缓存 TCP 数据（手机侧瞬间"写完"40MB，电视侧 7.6s 才收完），
 所以 **TCP 写不阻塞不代表数据已送达**，发送端必须依据接收端回报（`RECV_REPORT`）做拥塞控制。
 手机和电视不在同一网段，UDP 广播发现会失效，必须支持手动输入 IP（并记住历史）。
 
-Mac 开发机：192.168.1.94（en0，与电视同网段）和 192.168.6.238（en7，与手机同网段），装有 ffmpeg/ffprobe/ffplay。
+Mac 开发机两张网卡，一张与电视同网段，一张与手机同网段，装有 ffmpeg/ffprobe/ffplay。
 **注意**：macOS"本地网络"隐私限制会让 Mac 上的 java/python 访问局域网失败（No route to host），nc 和 adb 不受影响；
 Mac 侧测试工具需要经 nc 中转（见 `tools/testsender/nc-relay.sh`），或给终端/Orca 授予本地网络权限。
 
