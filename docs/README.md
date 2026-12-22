@@ -9,6 +9,8 @@
 - [`spec/QR-PAIRING-DESIGN.md`](spec/QR-PAIRING-DESIGN.md) 规定二维码配对首选、配对码后备和协议要求。
 - [`spec/INAPP-PAIRING-FLOW-DESIGN.md`](spec/INAPP-PAIRING-FLOW-DESIGN.md) 规定内置配对与镜投助手的选路、设置、恢复和验证要求。
 
+`docs/index.html` 是给普通用户看的宣传页，也是 GitHub Pages 的首页；`docs/img/` 是宣传页和仓库说明共用的图。
+
 `docs/DESIGN.md` 是现有总体设计说明，`docs/tv/` 保留 GitHub Pages 的发现码页面。规格中的原型截图不复制到公开仓库，界面状态表中的截图文件名只用于追踪状态。
 
 规格的公开副本经过脱敏处理。协调目录中的原件仍是私有资料，未在本次搬运中修改或删除。后续建议由产品负责人指定一份协调目录文件作为规格正本，并在公开仓库变更时同步更新，避免两处内容分叉。
