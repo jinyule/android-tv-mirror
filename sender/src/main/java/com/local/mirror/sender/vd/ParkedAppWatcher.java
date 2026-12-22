@@ -122,7 +122,7 @@ final class ParkedAppWatcher {
         int uid = probe.resolveUid(pkg);
         Watch w = new Watch(pkg, uid, new ParkedPlaybackGuard(clock.getAsLong()));
         watches.put(pkg, w);
-        Log.i(TAG, "停止投屏：盯着 " + pkg + "（uid " + uid + "）至少 " + ParkedPlaybackGuard.WINDOW_MS
+        Log.i(TAG, "停止投屏：盯着 " + pkg + "（uid " + uid + "）最多 " + ParkedPlaybackGuard.MAX_MS
                 + " ms，在手机后台接着播就再暂停");
         scheduler.postDelayed(w, ParkedPlaybackGuard.POLL_MS);
     }

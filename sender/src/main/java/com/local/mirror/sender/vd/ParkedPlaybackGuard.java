@@ -4,9 +4,12 @@ package com.local.mirror.sender.vd;
  * 停止投屏后盯一会儿刚被投的那个 App（纯逻辑，DAY2 新问题 A）。
  *
  * <p>真机（iQOO，B 站）：停止时先往虚拟屏发了暂停、也生效了，可任务移回手机主屏后 B 站换屏重建播放页，约 1.5 秒后
- * 在手机后台自己接着播（扬声器）。停止前的那次暂停被它丢掉了。所以任务退到手机后台以后，助手再盯 {@link #WINDOW_MS}：
- * 这个 App（按 uid / 包名）在播就再暂停，最多 {@link #MAX_PAUSES} 次；暂停后再静 {@link #QUIET_AFTER_PAUSE_MS} 才收，
- * 全程不超过 {@link #MAX_MS}。用户在手机上把它打开到前台（自己要看）、或又投了它，就不管了。
+ * 在手机后台自己接着播（扬声器）。停止前的那次暂停被它丢掉了。所以任务退到手机后台以后，助手接着盯：这个 App（按 uid /
+ * 包名）在播就再暂停，最多 {@link #MAX_PAUSES} 次；暂停后再静 {@link #QUIET_AFTER_PAUSE_MS} 就收。用户在手机上把它打开到
+ * 前台（自己要看）、或又投了它，就不管了。
+ *
+ * <p>一直没见它开播时不能早收（DAY3，真机）：重建播放页后要重新缓冲，网络慢时 3.67 秒才开播，原来盯满 3 秒就收工，正好
+ * 漏掉、从扬声器一直放。安静说明不了它停稳了，可能还在缓冲，所以盯到 {@link #MAX_MS} 才收。
  *
  * <p>读不到播放状态时（{@link Playback#UNKNOWN}）当「可能在播」：不算停稳，盯到最长时限再补一次暂停、撤回环。
  *
@@ -34,7 +37,7 @@ public final class ParkedPlaybackGuard {
 
     /** 多久看一次。 */
     public static final long POLL_MS = 150;
-    /** 退到后台后至少盯这么久（B 站实测在 1.5 秒左右接着播）。 */
+    /** 退到后台后至少盯这么久，补发过暂停、已经停住了也一样（B 站网络好时在 1.5 秒左右接着播）。 */
     public static final long WINDOW_MS = 3_000;
     /** 补发暂停后，要再静这么久才收（换屏重建的播放器可能再起一次）。 */
     public static final long QUIET_AFTER_PAUSE_MS = 1_500;
@@ -42,8 +45,8 @@ public final class ParkedPlaybackGuard {
     public static final long PAUSE_GRACE_MS = 450;
     /** 最多补发几次暂停，之后不再管（不死循环）。 */
     public static final int MAX_PAUSES = 3;
-    /** 最长盯多久。 */
-    public static final long MAX_MS = 6_000;
+    /** 一直没见它开播（或一直读不到）时盯多久；到了还在播也不再补发。这之后才开播的就拦不住了。 */
+    public static final long MAX_MS = 20_000;
 
     private final long start;
     private long lastPause = -1;
@@ -94,8 +97,8 @@ public final class ParkedPlaybackGuard {
             lastPause = now;
             return Action.PAUSE;
         }
-        boolean quiet = lastPause < 0 || now - lastPause >= QUIET_AFTER_PAUSE_MS;
-        if (elapsed >= MAX_MS || elapsed >= WINDOW_MS && quiet) {
+        // 没见它开播过：可能还在缓冲，等到上限。见过、停住了：再静一会儿就收（补发次数有限，不会拖过上限太久）
+        if (pauses == 0 ? elapsed >= MAX_MS : elapsed >= WINDOW_MS && now - lastPause >= QUIET_AFTER_PAUSE_MS) {
             return done(pauses == 0 ? "一直没在播" : "补发 " + pauses + " 次暂停后停住了", true);
         }
         return Action.WAIT;

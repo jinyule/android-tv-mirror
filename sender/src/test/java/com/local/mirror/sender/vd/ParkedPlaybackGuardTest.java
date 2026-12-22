@@ -152,6 +152,17 @@ public class ParkedPlaybackGuardTest {
         assertFalse(g.settled());
     }
 
+    /** 快到上限才开播、被停住：照样静够 1.5 秒才收，不在上限那一刻就撤。 */
+    @Test
+    public void pauseJustBeforeMaxStillGetsQuietPeriod() {
+        long max = ParkedPlaybackGuard.MAX_MS;
+        ParkedPlaybackGuard g = new ParkedPlaybackGuard(0);
+        assertEquals(ParkedPlaybackGuard.Action.PAUSE, g.tick(max - 100, true, false));
+        assertEquals(ParkedPlaybackGuard.Action.WAIT, g.tick(max + 50, false, false));
+        assertEquals(ParkedPlaybackGuard.Action.DONE, g.tick(max - 100 + ParkedPlaybackGuard.QUIET_AFTER_PAUSE_MS, false, false));
+        assertTrue(g.settled());
+    }
+
     /** DAY2 检视 Major 1：读不到播放状态不算停稳，窗口过了也接着盯，到最长时限收工且 settled 为假。 */
     @Test
     public void unknownIsNotSettled() {
@@ -167,12 +178,13 @@ public class ParkedPlaybackGuardTest {
         assertEquals(4, g.unknowns());
     }
 
-    /** 中途读到了、确认没在播：窗口过了就照旧收工（settled）。 */
+    /** 中途读到了、确认没在播：没见它开播过，照样盯到上限，收工时算停稳（settled）。 */
     @Test
-    public void unknownThenQuietSettlesAfterWindow() {
+    public void unknownThenQuietSettlesAtMax() {
         ParkedPlaybackGuard g = new ParkedPlaybackGuard(0);
         assertEquals(ParkedPlaybackGuard.Action.WAIT, g.tick(ParkedPlaybackGuard.WINDOW_MS, ParkedPlaybackGuard.Playback.UNKNOWN, false));
-        assertEquals(ParkedPlaybackGuard.Action.DONE, g.tick(ParkedPlaybackGuard.WINDOW_MS + 150, ParkedPlaybackGuard.Playback.QUIET, false));
+        assertEquals(ParkedPlaybackGuard.Action.WAIT, g.tick(ParkedPlaybackGuard.WINDOW_MS + 150, ParkedPlaybackGuard.Playback.QUIET, false));
+        assertEquals(ParkedPlaybackGuard.Action.DONE, g.tick(ParkedPlaybackGuard.MAX_MS, ParkedPlaybackGuard.Playback.QUIET, false));
         assertTrue(g.settled());
         assertFalse(g.endedUnknown());
     }

@@ -20,6 +20,10 @@ public class ParkedAppWatcherTest {
     private static final String PKG = "tv.example.video";
     private static final int UID = 10329;
 
+    /** 到上限后的第一次检查（每 POLL_MS 看一次）。 */
+    private static final long FIRST_TICK_AT_MAX = (ParkedPlaybackGuard.MAX_MS + ParkedPlaybackGuard.POLL_MS - 1)
+            / ParkedPlaybackGuard.POLL_MS * ParkedPlaybackGuard.POLL_MS;
+
     private final Object lock = new Object();
     private long now;
     private final List<Object[]> queue = new ArrayList<>();
@@ -144,7 +148,7 @@ public class ParkedAppWatcherTest {
         runUntil(ParkedPlaybackGuard.MAX_MS + 300, null);
         assertTrue("到最长时限照样撤（不能无限留）", a.stoppedAt >= ParkedPlaybackGuard.MAX_MS);
         assertEquals("撤之前补一次暂停（按 uid 停播放器）", 1, probe.playerPauses);
-        assertEquals(List.of(ParkedPlaybackGuard.MAX_MS + " 停播放器", ParkedPlaybackGuard.MAX_MS + " 撤回环"), events);
+        assertEquals(List.of(FIRST_TICK_AT_MAX + " 停播放器", FIRST_TICK_AT_MAX + " 撤回环"), events);
         synchronized (lock) {
             assertFalse(watcher.watchingLocked(PKG));
             assertFalse(watcher.holdingLocked(UID));
@@ -161,17 +165,17 @@ public class ParkedAppWatcherTest {
         runUntil(ParkedPlaybackGuard.MAX_MS + 300, null);
         assertEquals(1, probe.sessionPauses);
         assertEquals(1, probe.playerPauses);
-        assertEquals(ParkedPlaybackGuard.MAX_MS, a.stoppedAt);
+        assertEquals(FIRST_TICK_AT_MAX, a.stoppedAt);
     }
 
-    /** 读不到播放器、但媒体会话明确说暂停：算没在播，照旧 3 秒左右撤。 */
+    /** 读不到播放器、但媒体会话明确说暂停：算没在播，到上限撤，不补暂停。 */
     @Test
     public void unreadablePlayersButPausedSessionCountsAsQuiet() {
         probe.started = -1;
         probe.session = PlaybackState.STATE_PAUSED;
         FakeHeld a = stopCast();
         runUntil(ParkedPlaybackGuard.MAX_MS + 300, null);
-        assertTrue(a.stoppedAt >= ParkedPlaybackGuard.WINDOW_MS && a.stoppedAt < ParkedPlaybackGuard.WINDOW_MS + 200);
+        assertEquals(FIRST_TICK_AT_MAX, a.stoppedAt);
         assertEquals(0, probe.sessionPauses + probe.playerPauses);
     }
 
@@ -191,12 +195,12 @@ public class ParkedAppWatcherTest {
         assertTrue(a.stoppedAt >= ParkedPlaybackGuard.WINDOW_MS);
     }
 
-    /** 一直没在播：3 秒窗口后撤，不发暂停。 */
+    /** 一直没在播：可能还在缓冲，留到上限才撤，不发暂停。 */
     @Test
-    public void quietAppReleasedAfterWindow() {
+    public void quietAppIsHeldUntilMaxThenReleased() {
         FakeHeld a = stopCast();
-        runUntil(ParkedPlaybackGuard.MAX_MS, null);
-        assertTrue(a.stoppedAt >= ParkedPlaybackGuard.WINDOW_MS && a.stoppedAt < ParkedPlaybackGuard.WINDOW_MS + 200);
+        runUntil(ParkedPlaybackGuard.MAX_MS + 300, null);
+        assertEquals(FIRST_TICK_AT_MAX, a.stoppedAt);
         assertEquals(0, probe.playerPauses);
     }
 
@@ -229,6 +233,67 @@ public class ParkedAppWatcherTest {
         assertTrue(a.stoppedAt >= 1_200 && a.stoppedAt < 1_200 + ParkedPlaybackGuard.POLL_MS + 20);
         assertEquals(0, probe.playerPauses);
         assertTrue(queue.isEmpty());
+    }
+
+    /** 从手机扬声器放出来的时长：回环已经撤了、它在播、又不是用户在前台看着。 */
+    private long leakedMs;
+
+    private void countLeak(FakeHeld a) {
+        if (a.stoppedAt >= 0 && probe.started > 0 && !probe.front) leakedMs += 10;
+    }
+
+    /**
+     * 真机时间线（12-22，B 站竖屏视频页，手机刚换到另一台路由器）：退到后台后播放页重建、重新缓冲，3.67 秒才在后台开播。
+     * 修前盯满 3 秒「一直没在播」就收工、撤回环，0.5 秒后它从手机扬声器放出来，一直放到用户把它划掉。
+     */
+    @Test
+    public void slowRebufferingResumeNeverReachesSpeaker() {
+        assertLateResumeStaysSilent(3_670);
+    }
+
+    /** 网络更慢，12 秒才缓冲好：一样不外放。 */
+    @Test
+    public void evenSlowerResumeNeverReachesSpeaker() {
+        assertLateResumeStaysSilent(12_000);
+    }
+
+    private void assertLateResumeStaysSilent(long resumeAt) {
+        FakeHeld a = stopCast();
+        runUntil(40_000, () -> {
+            if (now == resumeAt) probe.started = 1;
+            countLeak(a);
+        });
+        assertEquals("从手机扬声器放出来的毫秒数", 0, leakedMs);
+        assertEquals("停住了", 0, probe.started);
+        assertEquals("只停一次", 1, probe.playerPauses);
+        assertTrue("停住、再静 1.5 秒就撤回环，不用等到上限", a.stoppedAt >= resumeAt + ParkedPlaybackGuard.QUIET_AFTER_PAUSE_MS
+                && a.stoppedAt < resumeAt + ParkedPlaybackGuard.QUIET_AFTER_PAUSE_MS + 500);
+        assertTrue(queue.isEmpty());
+    }
+
+    /** 盯得久了以后，用户第 5 秒打开它（一直没播过）：马上撤回环，接着开播不拦。 */
+    @Test
+    public void userOpeningItLateReleasesAtOnceAndIsNotPaused() {
+        FakeHeld a = stopCast();
+        runUntil(40_000, () -> {
+            if (now == 5_000) probe.front = true;
+            if (now == 5_600) probe.started = 1;
+        });
+        assertTrue("到前台就撤", a.stoppedAt >= 5_000 && a.stoppedAt < 5_000 + ParkedPlaybackGuard.POLL_MS + 20);
+        assertEquals(0, probe.playerPauses + probe.sessionPauses);
+        assertEquals(1, probe.started);
+    }
+
+    /** 没打开 App，用耳机或通知点播放：分不出是不是它自己播的，拦一次；停住收工以后再点就不拦了。 */
+    @Test
+    public void playFromHeadsetIsStoppedOnceThenLeftAlone() {
+        FakeHeld a = stopCast();
+        runUntil(40_000, () -> {
+            if (now == 8_000 || now == 10_500) probe.started = 1;
+        });
+        assertEquals(1, probe.playerPauses);
+        assertEquals("第二次点播放照常出声", 1, probe.started);
+        assertTrue(a.stoppedAt < 10_500);
     }
 
     /** 又投了它：马上撤留着的回环，之后的 tick 不再动。 */
