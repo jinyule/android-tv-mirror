@@ -16,6 +16,8 @@ final class CopyHome {
     /** 只在 Android 13 及以上写。 */
     static final String HM_APP_LOCK = "锁屏不断";
     static final String HM_APP_PRIVATE = "消息不上电视";
+    /** 选着只投一个 App、这台手机又做不到时点了开始。 */
+    static final String HM_APP_CANT = "这台手机不能只投一个 App，可以改投整个屏幕";
     static final String HM_APP_PICKED = "现在选的是「%1$s」";
     /** 选的是整个屏幕时，写上次单独投的 App。 */
     static final String HM_APP_LAST = "上次选的是「%1$s」";
@@ -23,9 +25,9 @@ final class CopyHome {
     // ---- 第一次投整个屏幕前提醒 ----
     static final String HM_REMIND_TITLE = "弹出的消息，电视上也看得到";
     static final String HM_REMIND_BODY = "投整个屏幕时，手机上看到的都会出现在电视上，包括微信、短信弹出的提醒。锁屏会停止投屏。";
-    static final String HM_REMIND_TIP = "怕别人看到，可以只投一个 App，或者先打开手机的「勿扰」。";
+    static final String HM_REMIND_TIP = "怕别人看到，可以只投一个 App，或者先打开手机的「勿扰（免打扰）」。";
     /** 这台手机不能只投一个 App。 */
-    static final String HM_REMIND_TIP_OLD = "怕别人看到，可以先打开手机的「勿扰」。";
+    static final String HM_REMIND_TIP_OLD = "怕别人看到，可以先打开手机的「勿扰（免打扰）」。";
     static final String HM_REMIND_GO = "知道了，继续";
     static final String HM_REMIND_APP = "改用只投一个 App";
     static final String HM_REMIND_ONCE = "只提醒这一次";
@@ -56,7 +58,7 @@ final class CopyHome {
     static final String HM_FIND_SCAN_B = "电视上打开「镜投接收端」，扫屏幕上的二维码，不用填地址。";
     static final String HM_FIND_SCAN_BTN = "扫电视上的码";
     static final String HM_FIND_NET_T = "扫不了，就对一下网络名字";
-    static final String HM_FIND_STEP1 = "电视上打开「镜投接收端」，左下角、IP 地址旁边写着电视连的网络";
+    static final String HM_FIND_STEP1 = "电视上打开「镜投接收端」，看左下角「电视连的网络」后面写的是什么";
     static final String HM_FIND_STEP2 = "再看手机连的是哪个 Wi‑Fi";
     static final String HM_FIND_WIFI_BTN = "看手机的 Wi‑Fi";
     static final String HM_FIND_DIFF = "**名字不一样**：把手机换到和电视一样的 Wi‑Fi。";

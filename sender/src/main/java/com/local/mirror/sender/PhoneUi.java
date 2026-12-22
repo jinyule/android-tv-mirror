@@ -150,6 +150,7 @@ final class PhoneUi {
             view.setSingleLine(lines == 1);
             view.setMaxLines(lines);
             view.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            view.setContentDescription(name); // 截短了也读完整的名字
             addView(view);
         }
 

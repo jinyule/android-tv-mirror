@@ -398,7 +398,7 @@ final class VdPages {
         if (continuation != null) {
             VdUi.App app = selected();
             if (app == null) openApps(false, continuation, "");
-            else activity.beginStart(continuation, app);
+            else startApp(continuation, app);
         } else if (pick || !recovered && selected() == null) {
             openApps(false, null, "");
         } else if (!recovered) {
@@ -453,6 +453,15 @@ final class VdPages {
         if (test != null) return new ShizukuClient.Snapshot(0, test.shizuku(), test.startPhase(), -1, test.startTries(), 0);
         return shizuku.snapshot(shizuku.now());
     }
+    /** 这次要投的是一个 App：选的就是它，或者正为它准备（从提醒里「改用」的，准备好了才记下投法）。 */
+    boolean wantsSingle() { return single() || prepTarget != null; }
+
+    /** 真的开始投这个 App：到这一步才算选了「只投一个 App」。 */
+    private void startApp(Target target, VdUi.App app) {
+        if (test == null) VdUi.setSingle(activity, true);
+        activity.beginStart(target, app);
+    }
+
     boolean single() { return test == null ? VdUi.single(activity) : test.single(); }
     /**
      * 检视 m6：已选 App 的名字缓存起来（首页每 500 ms 刷新一次，不能每次都查 PackageManager）；
@@ -771,11 +780,12 @@ final class VdPages {
     }
 
     void start(Target target) {
-        if (single() && VdUi.supported(sdk())) {
+        if (wantsSingle() && VdUi.supported(sdk())) {
             Route r = route();
             if (r == Route.NO_WIRELESS) {
-                // 这台手机没有无线调试：单独投用不了，打开「投什么」让用户看到原因、改投整个屏幕
+                // 这台手机没有无线调试：单独投用不了，带用户去「投什么」看原因、改投整个屏幕。那一块可能本来就在眼前，再说一句
                 activity.showVdOptions();
+                activity.showSnack(CopyHome.HM_APP_CANT, "info", 4000);
                 return;
             }
             if (r != Route.SHIZUKU_LEGACY) {
@@ -801,7 +811,7 @@ final class VdPages {
         if (r.ready()) {
             prepTarget = null;
             if (app == null) openApps(false, target, "");
-            else activity.beginStart(target, app);
+            else startApp(target, app);
             return;
         }
         if (r.preparing() || r == Route.LAUNCH_FAILED && !prepRetried) {
@@ -845,7 +855,7 @@ final class VdPages {
             prepRetried = false;
             VdUi.App app = selected();
             if (app == null) openApps(false, target, "");
-            else activity.beginStart(target, app);
+            else startApp(target, app);
             return;
         }
         if (r == Route.LAUNCH_FAILED && !prepSawLaunching) return; // 再试的那一轮还没开始
@@ -881,16 +891,21 @@ final class VdPages {
     }
 
     void selectScreen() {
+        // 正等着助手准备好接着投 App 时改成了整个屏幕：不等了
+        prepTarget = null;
+        prepRetried = false;
+        main.removeCallbacks(prepGiveUp);
         if (test == null) VdUi.setSingle(activity, false);
         activity.refreshStatus();
     }
 
-    private void selectSingle() {
+    /** @param again 已经选着「只投一个 App」、又没别的要做时再点一次：做什么 */
+    private void selectSingle(Runnable again) {
         if (test != null || !VdUi.supported(sdk())) return;
         Route r = route();
         if (r == Route.NO_WIRELESS) return;
         if (r != Route.SHIZUKU_LEGACY) {
-            selectBuiltin(r);
+            selectBuiltin(r, again);
             return;
         }
         VdUi.App app = selected();
@@ -898,9 +913,8 @@ final class VdPages {
         VdUi.Start start = VdUi.start(true, sdk(), s.status, wasReady(), app != null, s.phase);
         switch (start) {
             case APP:
-                // 已经是单独投「X」时再点一次 = 换 App（协调者 12-19 夜，和下面的「换一个 App」并存）
                 if (VdUi.single(activity)) {
-                    changeApp();
+                    again.run();
                     break;
                 }
                 VdUi.setSingle(activity, true);
@@ -923,7 +937,7 @@ final class VdPages {
      * 12+ 内置路径 / 已就绪时在面板里选单独投（§12.10.2「什么时候自动启动」：选单独投时已配对就自动准备）：
      * 没设置过 → 首次设置页；要用户做一步 → 对应的一步页（做完回首页）；其余记下选择，没选过 App 就去选。
      */
-    private void selectBuiltin(Route r) {
+    private void selectBuiltin(Route r, Runnable again) {
         if (r == Route.SETUP) {
             activity.closeVdOptionsNow();
             openBuiltin(VdSetupFlow.Flow.SETUP, true, null);
@@ -943,7 +957,7 @@ final class VdPages {
             return;
         }
         if (VdUi.single(activity)) {
-            changeApp(); // 已选中的单独投再点一次 = 换 App（同 Shizuku 那支）
+            again.run();
             return;
         }
         VdUi.setSingle(activity, true);
@@ -981,7 +995,6 @@ final class VdPages {
                 openBuiltin(flow, true, target);
                 return;
             }
-            if (selected() != null) VdUi.setSingle(activity, true);
             startBuiltin(target, r);
             return;
         }
@@ -990,8 +1003,7 @@ final class VdPages {
         VdUi.Start start = VdUi.start(true, sdk(), s.status, wasReady(), app != null, s.phase);
         switch (start) {
             case APP:
-                VdUi.setSingle(activity, true);
-                activity.beginStart(target, app);
+                startApp(target, app);
                 break;
             case PICK_APP: openApps(false, target, ""); break;
             case SETUP:
@@ -1042,7 +1054,8 @@ final class VdPages {
             homeState(one, r, app);
         }
         body.addView(HomePanels.choice(ui, one, v -> {
-            selectSingle();
+            // 卡大、容易误点，下面又有「换一个 App」：已经选着就不动
+            selectSingle(() -> { });
             refresh.run();
         }), ui.topMargin(PhoneUi.fillW(), 10));
 
@@ -1102,14 +1115,15 @@ final class VdPages {
         ShizukuClient.Snapshot s = snapshot();
         Route r = VdUi.supported(sdk()) ? route() : Route.UNSUPPORTED;
         if (builtinUi(r)) {
-            body.addView(builtinOption(r, single, app, () -> { selectSingle(); refresh.run(); }),
+            body.addView(builtinOption(r, single, app, () -> { selectSingle(this::changeApp); refresh.run(); }),
                     ui.topMargin(PhoneUi.fillW(), 10));
         } else {
             String state = VdUi.optionState(sdk(), s.status, s.phase, wasReady(), app);
             boolean settled = s.status.ready() && s.phase != ShizukuStartWatch.Phase.CONFIRMING;
-            body.addView(option(true, single, state, settled, () -> { selectSingle(); refresh.run(); }),
+            body.addView(option(true, single, state, settled, () -> { selectSingle(this::changeApp); refresh.run(); }),
                     ui.topMargin(PhoneUi.fillW(), 10));
         }
+        // 投屏中的面板里，已经选着时再点一次 = 换 App（协调者 12-19 夜）
         // 用户 12-19 夜：选过一次 App 之后，再点单独投只会选上它，面板里再也换不了别的 App——在选项卡下面给「换一个 App」
         if (VdUi.changeAppLink(r, app)) {
             body.addView(ui.link(Copy.VD_OPT_CHANGE_APP, "apps", true, false, v -> changeApp()), PhoneUi.wrap());
@@ -1333,7 +1347,7 @@ final class VdPages {
                 if (continuation != null) {
                     VdUi.App app = selected();
                     if (app == null) openApps(false, continuation, "");
-                    else activity.beginStart(continuation, app);
+                    else startApp(continuation, app);
                 } else if (pick) openApps(false, null, "");
             } else {
                 renderSetup(s);

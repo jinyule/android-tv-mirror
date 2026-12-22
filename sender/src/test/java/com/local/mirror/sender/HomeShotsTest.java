@@ -47,6 +47,7 @@ public class HomeShotsTest {
     private static final DeviceDiscovery.Found LONG = new DeviceDiscovery.Found("名字特别长的那台示例智能电视 65 英寸",
             "10.0.0.113", 27183, "c8d20000-0000-4000-8000-000000000003");
     private static final VdBuiltinUi.State READY = new VdBuiltinUi.Builder().paired(true).helper(Helper.READY).build();
+    private static final VdBuiltinUi.State NO_WD = new VdBuiltinUi.Builder().noWd(true).build();
     private static final VdBuiltinUi.State NEW = new VdBuiltinUi.Builder().build();
 
     private File out;
@@ -86,6 +87,14 @@ public class HomeShotsTest {
         shot("home-android12", 32, READY, a -> { }, TV2);
         shot("home-android10", 29, READY, a -> { }, TV2);
         shot("home-empty", 36, READY, a -> { });
+        shot("home-empty-again", 36, READY, a -> { // 上一轮没搜到，正在再搜
+            FakeLan.get().hold();
+            ReflectionHelpers.callInstanceMethod(a, "discover");
+        });
+        FakeLan.install(); // 后面的画面照常搜得到
+        VdUi.setSingle(app, true);
+        shot("home-cannot-single", 36, NO_WD, a -> ((View) ReflectionHelpers.getField(a, "primary")).performClick(), TV2);
+        VdUi.setSingle(app, false);
         shotFromShortcut(app);
         shot("rename", 36, READY, a -> open(a, "showRename", LONG), TV, TV2, LONG);
         shot("rename-again", 36, READY, a -> {

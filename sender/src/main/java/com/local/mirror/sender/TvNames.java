@@ -34,6 +34,9 @@ final class TvNames {
     private static final String BY_ADDRESS = "addr/";
     private static final Pattern CODE_SUFFIX = Pattern.compile("-[0-9A-Z_.]{" + TvLabel.CODE_CHARS + "}$");
 
+    /** 不含 U+200D：表情靠它拼在一起。 */
+    private static final Pattern BLANK = Pattern.compile("[\\s\\p{Z}\\u200b\\u2060\\ufeff]+");
+
     private static final Map<String, String> names = new HashMap<>();
     private static final Map<String, String> ids = new HashMap<>();
     private static boolean loaded;
@@ -64,6 +67,11 @@ final class TvNames {
         edit.apply();
     }
 
+    /** 这个地址上的电视应答了、但没报 tvId：以前登记的那台已经不在这里（换了地址），别把它的名字写到这台上。 */
+    static synchronized void forget(String host, int port) {
+        ids.remove(Target.key(host, port));
+    }
+
     static void learn(Context ctx, List<DeviceHistory.Entry> history) {
         for (DeviceHistory.Entry e : history) learn(ctx, e.host, e.port, e.tvId);
     }
@@ -82,12 +90,15 @@ final class TvNames {
         }
     }
 
-    /** 去掉首尾空白，中间的换行和连续空白并成一个空格，最多 {@link #MAX_CHARS} 个字。 */
+    /** 去掉首尾空白，中间的换行和连续空白（全角空格、看不见的零宽字符也算）并成一个空格，最多 {@link #MAX_CHARS} 个字。 */
     static String clean(String name) {
         if (name == null) return "";
-        String n = name.trim().replaceAll("\\s+", " ");
-        if (n.codePointCount(0, n.length()) > MAX_CHARS) n = n.substring(0, n.offsetByCodePoints(0, MAX_CHARS)).trim();
-        return n;
+        return clip(BLANK.matcher(name).replaceAll(" ").trim()).trim();
+    }
+
+    /** 最多留 {@link #MAX_CHARS} 个字。按字数，不按 UTF-16 单位数：一个表情算一个字，也不会截成半个。 */
+    static String clip(String s) {
+        return s.codePointCount(0, s.length()) <= MAX_CHARS ? s : s.substring(0, s.offsetByCodePoints(0, MAX_CHARS));
     }
 
     /** 显示名（见类说明）。 */

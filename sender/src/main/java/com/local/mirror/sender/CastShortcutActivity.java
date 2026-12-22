@@ -177,9 +177,7 @@ public final class CastShortcutActivity extends Activity {
         finder.find(app, FIND_WINDOW_MS, hosts,
                 f -> match(history, index, java.util.Collections.singletonList(f), pinnedKey) != null, found -> {
                     Target t = match(history, index, found, pinnedKey);
-                    for (DeviceDiscovery.Found f : found) {
-                        if (f.tvId != null) DeviceHistory.onDiscovered(app, f.host, f.port, f.tvId, f.name);
-                    }
+                    DeviceHistory.onFound(app, found);
                     handler.post(() -> found(t, ref, name));
                 });
     }

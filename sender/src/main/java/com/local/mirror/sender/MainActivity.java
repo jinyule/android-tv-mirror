@@ -43,7 +43,7 @@ import java.util.List;
  * <ul>
  *   <li>A19：点电视只选中，主按钮「开始投屏 · 电视名」；没手动选时默认选中上次用过的。</li>
  *   <li>A21：回前台自动搜（10 秒节流），「重新搜索」不节流；广播 + 单播历史地址。</li>
- *   <li>A22 / A23：「找不到？输入电视地址」面板，就地报错。</li>
+ *   <li>A22 / A23：「输入电视地址」面板，就地报错。</li>
  *   <li>A20：投屏中列表收起成「换一台电视」，点另一台确认后切换；切换中有「取消切换」。</li>
  *   <li>A25–A27：自己停止只弹轻提示；其他结束留结果卡（被拒倒数、编码出错用 720p 重试）。</li>
  *   <li>A28：没有声音时常驻「去开启」，授权后回到这里本次中途接上声音。</li>
@@ -709,8 +709,10 @@ public class MainActivity extends Activity {
         // WP-SCAN：「搜索 / 扫码」切换（代替原来的「重新搜索」链接）；搜不到时空态把扫码放在第一条并给按钮
         View search = ScanToggle.header(ui, discovering, !noNetwork, v -> discover(), v -> openScan());
         tvSection.addView(ui.sectionHeader(Copy.P_SECTION_TV, search));
-        boolean none = list.isEmpty() && !noNetwork && !discovering;
+        // 第一次还没搜完只写「正在搜索」；上一轮就没搜到的，再搜时说明留着，只在上面加一行（不然每次搜都缩回去再弹出来）
+        boolean none = list.isEmpty() && !noNetwork && (!discovering || searchedOnce);
         if (none) {
+            if (discovering) tvSection.addView(ui.empty(Copy.P_LIST_SEARCHING));
             tvSection.addView(HomePanels.findTv(ui, v -> openScan(), v -> openWifiSettings()));
         } else if (list.isEmpty() || noNetwork) {
             tvSection.addView(ui.empty(noNetwork ? Copy.P_LIST_NONET : Copy.P_LIST_SEARCHING));
@@ -782,6 +784,9 @@ public class MainActivity extends Activity {
             TextView title = (TextView) texts.getChildAt(0);
             texts.removeViewAt(0);
             texts.addView(new PhoneUi.NameBox(title, shown, tight ? 2 : 1), 0, PhoneUi.fillW());
+            // 读屏读完整的字：上面为了不断行插了看不见的字符，会被一个字一个字地读
+            texts.getChildAt(1).setContentDescription((was == null ? "" : was) + item.target.address()
+                    + (meta.text == null ? "" : " · " + meta.text));
             if (tight) { // 电视图标是装饰，让出来给名字
                 row.getChildAt(0).setVisibility(View.GONE);
                 ((LinearLayout.LayoutParams) texts.getLayoutParams()).leftMargin = 0;
@@ -868,9 +873,7 @@ public class MainActivity extends Activity {
         final android.content.Context app = getApplicationContext();
         discoverer.discover(app, DISCOVER_WINDOW_MS, hosts, found -> {
             // A19 tvId 规则：带 tvId 的应答更新历史（换了 IP 的电视地址跟着走）
-            for (DeviceDiscovery.Found f : found) {
-                if (f.tvId != null) DeviceHistory.onDiscovered(app, f.host, f.port, f.tvId, f.name);
-            }
+            DeviceHistory.onFound(app, found);
             handler.post(() -> {
                 if (gen == discoveryGen) finishDiscovery(found);
             });
@@ -945,7 +948,7 @@ public class MainActivity extends Activity {
             home.resolution = resolution;
             home.fit = fit;
             SessionUi.Screen homeCard = SessionUi.homeScreen(home);
-            if (vdPages.preparingTarget() != null && vdPages.single()) {
+            if (vdPages.preparingTarget() != null) {
                 // 点了开始、镜投助手还在准备：就绪后接着连（IMPL-SPEC §12.10.2 路线表 vd_hr_connecting_prep）
                 homeCard.sub = CopyVdSetup.VD_HR_CONNECTING_PREP;
                 homeCard.subNum = false;
@@ -953,7 +956,7 @@ public class MainActivity extends Activity {
             }
             screen.bind(homeCard);
             SessionUi.Dock dock = SessionUi.homeDock(home);
-            if (dock.action == SessionUi.DockAction.START && vdPages.single() && !dock.pre.isEmpty()) {
+            if (dock.action == SessionUi.DockAction.START && vdPages.wantsSingle() && !dock.pre.isEmpty()) {
                 VdRoute.Route route = vdRoute();
                 dock = new SessionUi.Dock(vdPages.builtinUi(route)
                         ? VdSetupFlow.dock(route, vdPages.sdk(), vdPages.helperBusy())

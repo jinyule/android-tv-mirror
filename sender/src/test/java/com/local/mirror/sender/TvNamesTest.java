@@ -49,6 +49,32 @@ public class TvNamesTest {
         assertNull(TvNames.given(TV, null));
     }
 
+    /** 空白都算空白：全角空格、不断行空格、看不见的零宽字符；拼表情用的那个不动。 */
+    @Test public void cleanKnowsEveryKindOfBlank() {
+        for (String s : new String[] {" ", "\u3000", "\u00a0\u3000 \n", "\u200b", "\u2060\ufeff"}) {
+            assertEquals("", TvNames.clean(s));
+        }
+        assertEquals("客厅 大电视", TvNames.clean("\u3000客厅\u3000\u200b 大电视\u200b"));
+        assertEquals("客厅", TvNames.clean("\ufeff客厅\u3000"));
+        String family = "\ud83d\udc68\u200d\ud83d\udc67";
+        assertEquals(family, TvNames.clean(family));
+    }
+
+    /** 电视换了地址，原来的地址上来了一台不报 tvId 的老电视：不能顶着前一台的名字和短号，改名也不能改到前一台。 */
+    @Test public void oldAddressDoesNotNameAnotherTv() {
+        DeviceHistory.remember(ctx(), TV.name, TV.host, TV.port, ID);
+        TvNames.rename(ctx(), TV, ID, "客厅");
+        Target old = Target.of("老电视", TV.host, TV.port);
+        DeviceHistory.onFound(ctx(), java.util.Arrays.asList(
+                new DeviceDiscovery.Found(TV.name, MOVED.host, MOVED.port, ID),
+                new DeviceDiscovery.Found(old.name, old.host, old.port, null)));
+        assertEquals("客厅", TvNames.show(MOVED));
+        assertEquals("老电视", TvNames.show(new TvList.Item(old, null, false, true)));
+        TvNames.rename(ctx(), old, null, "书房");
+        assertEquals("书房", TvNames.show(old));
+        assertEquals("客厅", TvNames.show(MOVED));
+    }
+
     @Test public void addressOnlyNameHasNoCode() {
         TvNames.load(ctx());
         Target t = Target.of(null, TV.host, TV.port);

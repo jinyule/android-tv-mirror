@@ -421,7 +421,7 @@ final class Copy {
     /** 检视 PH-M5。 */
     static final String P_LIST_NONET = "没有连接网络，搜不到电视。";
     static final String P_MANUAL_ROW = "输入电视地址";
-    static final String P_MANUAL_ROW_SUB = "电视和手机不在同一网段时用";
+    static final String P_MANUAL_ROW_SUB = "扫不了码、也搜不到时用";
     static final String P_SWITCH_ROW = "换一台电视";
     static final String P_SWITCH_ROW_SUB = "附近和最近用过的 %1$d 台";
     static final String P_SWITCH_ROW_OPEN = "点一台电视，确认后切换过去";

@@ -147,6 +147,17 @@ final class DeviceHistory {
         }
     }
 
+    /**
+     * 搜到的每一台都交给这里：带 tvId 的按 {@link #onDiscovered} 更新历史；不带的只清掉这个地址以前登记的 tvId
+     * （历史里这个地址还记着 tvId 的不动：列表把它们当成同一台，见 {@link TvList#merge}）。
+     */
+    static void onFound(Context ctx, List<DeviceDiscovery.Found> found) {
+        for (DeviceDiscovery.Found f : found) {
+            if (f.tvId != null) onDiscovered(ctx, f.host, f.port, f.tvId, f.name);
+            else TvNames.forget(f.host, f.port);
+        }
+    }
+
     static String merge(String raw, String name, String host, int port) {
         return merge(raw, name, host, port, null);
     }

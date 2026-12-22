@@ -99,6 +99,11 @@ public class VdChangeAppTest {
         controller.get().getApplicationInfo().flags |= ApplicationInfo.FLAG_DEBUGGABLE;
         controller.setup();
         ShadowLooper.idleMainLooper();
+        shizukuReady();
+    }
+
+    /** Shizuku 启动了，并过了确认期。 */
+    private void shizukuReady() {
         ShizukuTestHooks.deliver(client, new FakeShizukuBinder());
         ShizukuTestHooks.bind(client, true);
         ShadowLooper.idleMainLooper();
@@ -211,11 +216,21 @@ public class VdChangeAppTest {
         assertTrue(find(home(), Copy.VD_OPT_CHANGE_APP) == null);
     }
 
-    /** 协调者 12-19 夜：已经是单独投「X」时，再点一次这张已选中的选项卡也进选 App 页（两种入口并存）。 */
-    @Test public void tappingSelectedSingleOptionOpensPicker() throws InterruptedException {
+    /** 首页的卡大、容易误点，下面就有「换一个 App」：已经选着时再点不动。 */
+    @Test public void tappingSelectedCardOnHomeDoesNothing() {
         VdUi.chooseApp(RuntimeEnvironment.getApplication(), new VdUi.App(BILI, "哔哩哔哩"));
         launchReady();
         click(home(), Copy.VD_OPT_APP);
+        assertEquals("NONE", page());
+        assertTrue(VdUi.single(RuntimeEnvironment.getApplication()));
+    }
+
+    /** 协调者 12-19 夜：投屏中的面板里，已经是单独投「X」时再点一次这张选项卡也进选 App 页（两种入口并存）。 */
+    @Test public void tappingSelectedOptionInSheetOpensPicker() throws InterruptedException {
+        VdUi.chooseApp(RuntimeEnvironment.getApplication(), new VdUi.App(BILI, "哔哩哔哩"));
+        launchReady();
+        VdPages pages = (VdPages) field(controller.get(), "vdPages");
+        click(pages.options(() -> { }, () -> { }), Copy.VD_OPT_APP);
         assertEquals("APPS", page());
         waitFor("腾讯视频");
         click(root(), "腾讯视频");
@@ -233,6 +248,52 @@ public class VdChangeAppTest {
         assertEquals(BILI, VdUi.selectedPackage(RuntimeEnvironment.getApplication()));
     }
 
+    /** 第一次投整个屏幕的提醒里点「改用只投一个 App」（以前选过哔哩哔哩，现在选的是整个屏幕）。 */
+    private void switchFromReminder() {
+        ((View) field(controller.get(), "primary")).performClick();
+        ShadowLooper.idleMainLooper();
+        click(org.robolectric.shadows.ShadowDialog.getLatestDialog().getWindow().getDecorView(), CopyHome.HM_REMIND_APP);
+    }
+
+    private void assertCastingBili() {
+        assertEquals("10.0.0.11", field(controller.get(), "pendingHost"));
+        assertEquals(BILI, ((VdUi.App) field(controller.get(), "pendingVdApp")).pkg);
+        assertTrue(VdUi.single(RuntimeEnvironment.getApplication()));
+    }
+
+    private static void screenChosenAndTvFound() {
+        VdUi.chooseApp(RuntimeEnvironment.getApplication(), new VdUi.App(BILI, "哔哩哔哩"));
+        VdUi.setSingle(RuntimeEnvironment.getApplication(), false);
+        FakeLan.get().answer(new DeviceDiscovery.Found("示例电视", "10.0.0.11", 27183,
+                "3f2a9c1e-7b4d-4e8a-9f00-1234567890ab"));
+    }
+
+    /** 走 Shizuku、已经就绪：直接投那个 App，并记下投法。 */
+    @Test public void reminderSwitchesToSingleOverShizuku() {
+        screenChosenAndTvFound();
+        launchReady();
+        switchFromReminder();
+        assertCastingBili();
+    }
+
+    /** Android 11、Shizuku 停了：先去激活，这时投法不变；激活好了接着投那个 App，才记下。 */
+    @Test public void reminderSwitchOnAndroid11WaitsForShizuku() {
+        screenChosenAndTvFound();
+        controller = Robolectric.buildActivity(MainActivity.class, new Intent());
+        controller.get().getApplicationInfo().flags |= ApplicationInfo.FLAG_DEBUGGABLE;
+        controller.create();
+        VdPages pages = (VdPages) field(controller.get(), "vdPages");
+        pages.sdkOverride = 30;
+        controller.start().resume().visible();
+        ShadowLooper.idleMainLooper();
+        assertEquals(com.local.mirror.sender.vd.VdRoute.Route.SHIZUKU_LEGACY, pages.route());
+        switchFromReminder();
+        assertEquals("REACTIVATE", page());
+        assertTrue(!VdUi.single(RuntimeEnvironment.getApplication()));
+        shizukuReady();
+        assertCastingBili();
+    }
+
     /** 12+ 内置路径（助手就绪）：链接和再点已选中的选项卡都进选 App 页，选别的记下来。 */
     @Test public void builtinRouteCanChangeApp() throws InterruptedException {
         VdUi.chooseApp(RuntimeEnvironment.getApplication(), new VdUi.App(BILI, "哔哩哔哩"));
@@ -244,6 +305,8 @@ public class VdChangeAppTest {
         assertEquals(QQLIVE, VdUi.selectedPackage(RuntimeEnvironment.getApplication()));
 
         click(home(), Copy.VD_OPT_APP);
+        assertEquals("首页已经选着的卡再点不动", "NONE", page());
+        click(((VdPages) field(controller.get(), "vdPages")).options(() -> { }, () -> { }), Copy.VD_OPT_APP);
         assertEquals("APPS", page());
         waitFor("哔哩哔哩");
         click(root(), "哔哩哔哩");

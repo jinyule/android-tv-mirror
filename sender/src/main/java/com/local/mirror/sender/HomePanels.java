@@ -124,7 +124,7 @@ final class HomePanels {
             field.setInputType(InputType.TYPE_CLASS_TEXT);
             field.setSingleLine(true);
             field.setImeOptions(EditorInfo.IME_ACTION_DONE);
-            field.setFilters(new InputFilter[] {new InputFilter.LengthFilter(TvNames.MAX_CHARS)});
+            field.setFilters(new InputFilter[] {Rename::limit});
             field.setContentDescription(CopyHome.HM_NAME_TITLE);
             field.setText(value);
             field.setSelection(field.length());
@@ -142,6 +142,14 @@ final class HomePanels {
             view.addView(ui.btn2(CopyHome.HM_NAME_OK, true, v -> save.accept(field.getText().toString())));
             if (restorable) view.addView(ui.btn2(CopyHome.HM_NAME_RESTORE, false, v -> onSave.accept("")));
             view.addView(ui.btn2(CopyHome.HM_NAME_CANCEL, false, v -> onCancel.run()));
+        }
+
+        /** 只放得进剩下的字数（同 {@link TvNames#clip}，表情算一个字）；放得下返回 null = 照原样。 */
+        private static CharSequence limit(CharSequence add, int start, int end, android.text.Spanned now, int from, int to) {
+            int kept = Character.codePointCount(now, 0, from) + Character.codePointCount(now, to, now.length());
+            int room = Math.max(0, TvNames.MAX_CHARS - kept);
+            if (Character.codePointCount(add, start, end) <= room) return null;
+            return add.subSequence(start, Character.offsetByCodePoints(add, start, room));
         }
 
         private void heading(PhoneUi ui, String s, int top) {
