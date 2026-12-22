@@ -117,7 +117,7 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     protected void onStart() {
         super.onStart();
         started = true;
-        MirrorHub.onPlayerStarted();
+        MirrorHub.onPlayerStarted(this);
         handler.removeCallbacks(leaveWatcher);
         leaving = false;
         MirrorHub.addListener(this);
@@ -148,7 +148,7 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     protected void onStop() {
         super.onStop();
         started = false;
-        MirrorHub.onPlayerStopped();
+        MirrorHub.onPlayerStopped(this);
         MirrorHub.removeListener(this);
         handler.removeCallbacks(ticker);
         if (MirrorHub.playerVisible() && !isChangingConfigurations()) {
@@ -468,10 +468,13 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         applyAspect();
     }
 
-    /** 视频管线换了（视频层退回 MediaCodec）：换一个新的 SurfaceView，不复用可能还被 MediaPlayer 占着的旧 Surface。 */
+    /**
+     * 视频管线换了（视频层退回 MediaCodec）：换一个新的 SurfaceView，不复用可能还被 MediaPlayer 占着的旧 Surface。
+     * 待办只能取一次：两页并存时留给最后打开的那一页，旧页不取。
+     */
     @Override
     public void onRecreateSurface() {
-        if (MirrorHub.takeRecreatePending()) recreateSurfaceView();
+        if (MirrorHub.newestPlayer(this) && MirrorHub.takeRecreatePending()) recreateSurfaceView();
     }
 
     private void recreateSurfaceView() {

@@ -293,12 +293,14 @@ public class FirstVisitActivityTest {
         FirstVisitActivity.showIfNeeded(RuntimeEnvironment.getApplication());
         assertNull("没人来", launched());
         request(ID);
-        MirrorHub.onPlayerStarted();
-        MirrorHub.onPlayerStarted();
-        MirrorHub.onPlayerStopped(); // 背靠背两个会话：旧页的 onStop 晚到，新页还在
+        Object oldPlayer = new Object();
+        Object newPlayer = new Object();
+        MirrorHub.onPlayerStarted(oldPlayer);
+        MirrorHub.onPlayerStarted(newPlayer);
+        MirrorHub.onPlayerStopped(oldPlayer); // 背靠背两个会话：旧页的 onStop 晚到，新页还在
         FirstVisitActivity.showIfNeeded(RuntimeEnvironment.getApplication());
         assertNull("播放页（结束卡）还在，等它走完", launched());
-        MirrorHub.onPlayerStopped();
+        MirrorHub.onPlayerStopped(newPlayer);
         FirstVisitActivity.showIfNeeded(RuntimeEnvironment.getApplication());
         Intent i = launched();
         assertNotNull(i);

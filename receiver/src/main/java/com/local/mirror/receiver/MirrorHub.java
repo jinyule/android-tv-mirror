@@ -71,23 +71,29 @@ final class MirrorHub {
     /** 记住的手机（第 51 节）。服务启动时换成存盘的。 */
     private static volatile TrustStore trust = new TrustStore(new TextStorage.Memory(), "");
     private static final SecureRandom random = new SecureRandom();
-    /** 可见的播放页有几个（onStart 到 onStop，主线程）。背靠背的两个会话会有新旧两个，旧页的 onStop 可能晚到，所以要数。 */
-    private static int visiblePlayers;
+    /** 可见的播放页（onStart 到 onStop，主线程），最后打开的排最后。背靠背的两个会话会有新旧两个，旧页的 onStop 可能晚到。 */
+    private static final ArrayList<Object> visiblePlayers = new ArrayList<Object>();
     private static volatile java.io.File filesDir;
 
     private MirrorHub() {}
 
-    static void onPlayerStarted() {
-        visiblePlayers++;
+    static void onPlayerStarted(Object page) {
+        visiblePlayers.remove(page);
+        visiblePlayers.add(page);
     }
 
-    static void onPlayerStopped() {
-        if (visiblePlayers > 0) visiblePlayers--;
+    static void onPlayerStopped(Object page) {
+        visiblePlayers.remove(page);
+    }
+
+    /** 是不是最后打开的那个播放页：两页并存时，画面在它上面。 */
+    static boolean newestPlayer(Object page) {
+        return !visiblePlayers.isEmpty() && visiblePlayers.get(visiblePlayers.size() - 1) == page;
     }
 
     /** 播放页可见：这时不弹第一次来访的确认页，免得把结束卡当成「离开播放页」。 */
     static boolean playerVisible() {
-        return visiblePlayers > 0;
+        return !visiblePlayers.isEmpty();
     }
 
     static synchronized Session current() {
@@ -420,7 +426,7 @@ final class MirrorHub {
     static void resetTakeoverForTest() {
         takeover.reset();
         trust = new TrustStore(new TextStorage.Memory(), "tv-test-1");
-        visiblePlayers = 0;
+        visiblePlayers.clear();
         synchronized (MirrorHub.class) {
             lastEndIp = null;
             lastEndId = null;

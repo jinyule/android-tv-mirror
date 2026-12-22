@@ -201,7 +201,52 @@ public class PlayerStaleStopTest {
         assertLeavingStillEnds(now);
     }
 
+    private static Object videoView(ActivityController<PlayerActivity> p) {
+        return ReflectionHelpers.getField(p.get(), "surfaceView");
+    }
+
+    /** 两页并存时视频退回兼容播放：换画面控件的是新页，旧页不能把这件事拿走（新页会黑屏）。 */
+    @Test(timeout = 60000)
+    public void onlyNewestPageRecreatesSurface() {
+        ActivityController<PlayerActivity> old = open();
+        old.pause();
+        ActivityController<PlayerActivity> now = open();
+        Object oldView = videoView(old);
+        Object nowView = videoView(now);
+        MirrorHub.recreateSurface(casting);
+        idle(0);
+        assertNotSame("新页换了", nowView, videoView(now));
+        assertSame("旧页不动", oldView, videoView(old));
+        assertFalse("已经办过，不再留着", MirrorHub.takeRecreatePending());
+        // 旧页走了以后，新页照样收得到
+        old.stop().destroy();
+        nowView = videoView(now);
+        MirrorHub.recreateSurface(casting);
+        idle(0);
+        assertNotSame(nowView, videoView(now));
+    }
+
     // ---------------- 只有一个播放页：和原来一样 ----------------
+
+    @Test(timeout = 60000)
+    public void onlyPageRecreatesSurface() {
+        ActivityController<PlayerActivity> p = open();
+        Object v = videoView(p);
+        MirrorHub.recreateSurface(casting);
+        idle(0);
+        assertNotSame("开着时当场换", v, videoView(p));
+        // 屏保盖着时退回：回到前台再换
+        screenSaver(true);
+        p.pause().stop();
+        v = videoView(p);
+        MirrorHub.recreateSurface(casting);
+        idle(0);
+        assertSame(v, videoView(p));
+        screenSaver(false);
+        p.start().resume();
+        assertNotSame("回来补做", v, videoView(p));
+        assertFalse(casting.isClosed());
+    }
 
     @Test(timeout = 60000)
     public void leavingTheOnlyPageEndsCasting() {
