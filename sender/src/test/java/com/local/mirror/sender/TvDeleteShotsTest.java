@@ -116,6 +116,22 @@ public class TvDeleteShotsTest {
         return f;
     }
 
+    /** 按真手机的办法画：直接 draw 到位图上不会按卡片的圆角裁，划开的行会露出直角。 */
+    private static Bitmap onScreen(MainActivity a) {
+        View decor = a.getWindow().getDecorView();
+        Bitmap b = Bitmap.createBitmap(decor.getWidth(), decor.getHeight(), Bitmap.Config.ARGB_8888);
+        String key = "robolectric.pixelCopyRenderMode";
+        String old = System.getProperty(key);
+        System.setProperty(key, "hardware");
+        try {
+            android.view.PixelCopy.request(a.getWindow(), b, r -> { }, new android.os.Handler(android.os.Looper.getMainLooper()));
+        } finally {
+            if (old == null) System.clearProperty(key);
+            else System.setProperty(key, old);
+        }
+        return b;
+    }
+
     static void casting(Target tv) {
         MirrorSession.Env env = (MirrorSession.Env) java.lang.reflect.Proxy.newProxyInstance(
                 TvDeleteShotsTest.class.getClassLoader(), new Class<?>[] {MirrorSession.Env.class},
@@ -158,7 +174,7 @@ public class TvDeleteShotsTest {
         VdSetupShotsTest.render(a, 0);
         if (!name.startsWith("swipe")) scroll.scrollTo(0, list.getTop()); // 滚动会收回划开的行
         ShadowLooper.idleMainLooper(400, TimeUnit.MILLISECONDS);
-        Bitmap shot = VdSetupShotsTest.render(a, 0);
+        Bitmap shot = name.startsWith("swipe") ? onScreen(a) : VdSetupShotsTest.render(a, 0);
         VdSetupShotsTest.write(shot, new File(out, name + suffix + ".png"));
         controller.pause().stop().destroy();
         for (Dialog d : ShadowDialog.getShownDialogs()) if (d.isShowing()) d.dismiss();

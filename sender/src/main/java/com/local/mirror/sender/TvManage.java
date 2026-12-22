@@ -169,12 +169,17 @@ final class TvManage implements SwipeRow.Owner {
         FrameLayout bin = new FrameLayout(ui.ctx);
         ImageView icon = ui.icon("trash", 18, ui.c.text3);
         if (busy) icon.setAlpha(.4f);
-        bin.addView(icon, new FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.CENTER));
+        FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.CENTER);
+        ip.rightMargin = ui.dp(5);
+        bin.addView(icon, ip);
         bin.setContentDescription(Copy.f(busy ? CopyTvDelete.TD_ICON_BUSY : CopyTvDelete.TD_ICON, shown));
         ui.clickable(bin, ui.rect(0, 24), 24, v -> deleteOne(it));
-        LinearLayout.LayoutParams p = PhoneUi.lp(ui.dp(48), ui.dp(48));
-        p.rightMargin = ui.dp(4);
-        row.addView(bin, 3, p); // 图标、文字、笔后面
+        row.addView(bin, 3, PhoneUi.lp(ui.dp(48), ui.dp(48))); // 图标、文字、笔后面
+        // 笔、垃圾桶、圆圈看上去隔得一样远（约 20dp），可点范围挨着、不缩小；省下的宽度给名字
+        FrameLayout pen = (FrameLayout) row.getChildAt(2);
+        ((LinearLayout.LayoutParams) pen.getLayoutParams()).rightMargin = 0;
+        ((FrameLayout.LayoutParams) pen.getChildAt(0).getLayoutParams()).leftMargin = ui.dp(3);
+        ((LinearLayout.LayoutParams) row.getChildAt(1).getLayoutParams()).rightMargin = 0;
         if (row.isClickable()) {
             boolean pick = !casting;
             if (pick) {
