@@ -37,6 +37,8 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     /** debug 构建的 {@link DebugExtras#EXTRA_FIRST_GUIDE}：强制显示首次引导版（release 恒为 false）。 */
     private boolean forceFirstGuide;
     private boolean keepingOn;
+    /** 因为播放功能卡住拒绝过多少台手机（{@link MediaCheck#refusals}），变了就叫醒暗场（第 58 节）。 */
+    private int seenRefusals;
     /** 上一次刷新时的地址列表，变了算网络事件（重新计时）。 */
     private String lastIps;
     /** 发现二维码（扫码添加电视）：等待页开着时每 3 分钟换码，网络变了立刻换；离开等待页停止。 */
@@ -116,6 +118,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         awake.onVisible(SystemClock.elapsedRealtime());
         view.showDim(false, false);
         applyAwake();
+        seenRefusals = MediaCheck.get().refusals();
         MirrorHub.addListener(this);
         Session s = MirrorHub.current();
         if (s != null && !s.isClosed()) {
@@ -438,7 +441,13 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     @Override
     public void onChanged() {
         if (resumed) {
-            wake();
+            int refusals = MediaCheck.get().refusals();
+            if (refusals != seenRefusals) {
+                seenRefusals = refusals;
+                phoneActivity();
+            } else {
+                wake();
+            }
             refresh();
         }
     }

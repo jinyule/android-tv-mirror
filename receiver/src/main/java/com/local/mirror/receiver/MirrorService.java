@@ -41,13 +41,23 @@ public class MirrorService extends Service implements MirrorHub.Listener {
     private static final Object retryLock = new Object();
     private static boolean retryNow;
 
+    /** 监听哪里。只有单测改：换成本机回环的临时端口，不占真端口，也不在局域网里冒充电视。 */
+    private static volatile InetSocketAddress tcpAddr = new InetSocketAddress(Protocol.DEFAULT_PORT);
+    private static volatile InetSocketAddress udpAddr = new InetSocketAddress(Protocol.DISCOVERY_PORT);
+
     private volatile boolean running;
-    private ServerSocket serverSocket;
-    private DatagramSocket udpSocket;
+    private volatile ServerSocket serverSocket;
+    private volatile DatagramSocket udpSocket;
     private TvIdentity tv;
 
     static void start(Context ctx) {
         ctx.startService(new Intent(ctx, MirrorService.class));
+    }
+
+    /** 单测用；传 null 恢复成真端口。 */
+    static void listenAtForTest(InetSocketAddress tcp, InetSocketAddress udp) {
+        tcpAddr = tcp != null ? tcp : new InetSocketAddress(Protocol.DEFAULT_PORT);
+        udpAddr = udp != null ? udp : new InetSocketAddress(Protocol.DISCOVERY_PORT);
     }
 
     static boolean isListening() {
@@ -87,6 +97,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
         if (pairQr && QrPairHub.get() == null) QrPairHub.install(new QrPairHub(new QrPairEnv(this)));
         // 解码器清单另外读：系统媒体服务死锁时读不回来，不能占主线程（第 58 节）
         starting = true;
+        listenError = "";
         startMediaCheck();
         tv = new TvIdentity(DeviceInfo.deviceName(this), DeviceInfo.screen(this), "", DeviceInfo.tvId(this), pairQr);
         MirrorHub.useTrustStore(new TrustStore(new TextStorage.Prefs(this, "trusted_phones"), tv.tvId));
@@ -195,13 +206,15 @@ public class MirrorService extends Service implements MirrorHub.Listener {
         } catch (InterruptedException e) {
             return;
         }
+        // 等的时候服务停了：别再往下走，免得把新服务的监听标志盖掉
+        if (!running) return;
         while (running) {
             ServerSocket ss = null;
             try {
                 ss = new ServerSocket();
                 ss.setReuseAddress(true);
                 ss.setReceiveBufferSize(512 * 1024);
-                ss.bind(new InetSocketAddress(Protocol.DEFAULT_PORT));
+                ss.bind(tcpAddr);
                 serverSocket = ss;
                 listening = true;
                 starting = false;
@@ -209,7 +222,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 synchronized (retryLock) {
                     retryNow = false;
                 }
-                Log.i(TAG, "TCP 监听 " + Protocol.DEFAULT_PORT);
+                Log.i(TAG, "TCP 监听 " + ss.getLocalPort());
                 MirrorHub.notifyChanged();
                 while (running) {
                     final Socket s = ss.accept();
@@ -232,7 +245,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 starting = false;
                 listenError = "监听失败：" + e.getMessage();
                 listenFailures++;
-                Log.e(TAG, "TCP 监听 " + Protocol.DEFAULT_PORT + " 出错，2 秒后重试", e);
+                Log.e(TAG, "TCP 监听 " + tcpAddr.getPort() + " 出错，2 秒后重试", e);
                 MirrorHub.notifyChanged();
                 // 关本次新建的 ss（bind 失败时它还没赋给 serverSocket，以前会泄漏）
                 closeQuietly(ss);
@@ -289,13 +302,17 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 throw new MessageReader.ProtocolException("协议版本不符 " + session.proto());
             }
             MediaCheck media = MediaCheck.get();
-            TvIdentity tv = this.tv.withDecoders(media.decoders());
-            if (media.state() != MediaCheck.State.READY) {
+            String decoders = media.decodersIfReady();
+            if (decoders == null) {
                 Log.w(TAG, "#" + session.id + " " + session.senderName + " 不接：电视的播放功能卡住了");
-                session.rejectMediaStuck(tv, MAX_BITRATE);
+                session.rejectMediaStuck(this.tv.withDecoders(DeviceInfo.DEFAULT_DECODERS), MAX_BITRATE);
                 closeQuietly(s);
+                // 等待页可能已经变暗：叫醒它，让人看到怎么办
+                media.refused();
+                MirrorHub.notifyChanged();
                 return;
             }
+            TvIdentity tv = this.tv.withDecoders(decoders);
             TakeoverPolicy.Decision d = MirrorHub.admit(session);
             if (!d.accepted()) {
                 Log.i(TAG, "#" + session.id + " " + session.senderName + " 暂不接受：" + d);
@@ -360,9 +377,9 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 DatagramSocket ds = new DatagramSocket(null);
                 ds.setReuseAddress(true);
                 ds.setBroadcast(true);
-                ds.bind(new InetSocketAddress(Protocol.DISCOVERY_PORT));
+                ds.bind(udpAddr);
                 udpSocket = ds;
-                Log.i(TAG, "UDP 发现监听 " + Protocol.DISCOVERY_PORT);
+                Log.i(TAG, "UDP 发现监听 " + ds.getLocalPort());
                 byte[] resp = Discovery.buildResponse(tv.name, Protocol.DEFAULT_PORT, tv.tvId, tv.pairQr);
                 while (running) {
                     DatagramPacket p = new DatagramPacket(buf, buf.length);

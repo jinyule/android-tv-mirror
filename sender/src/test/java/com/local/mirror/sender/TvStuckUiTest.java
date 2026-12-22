@@ -11,6 +11,10 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.local.mirror.proto.KeyValues;
+import com.local.mirror.proto.Message;
+import com.local.mirror.proto.MessageReader;
+import com.local.mirror.proto.MessageWriter;
+import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
 
 import org.junit.Test;
@@ -23,7 +27,17 @@ import org.robolectric.annotation.GraphicsMode;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.Collections;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** 第 58 节：电视说它自带的播放功能卡住了，手机上写怎么办，不再重试。设了 STUCK_SHOTS_DIR 时另存渲染图。 */
 @RunWith(RobolectricTestRunner.class)
@@ -50,6 +64,79 @@ public class TvStuckUiTest {
     @Test public void switchNotice() {
         assertEquals("连不上「备用电视」（它的播放功能卡住了，要关机、拔电源再开），仍在投「示例电视」",
                 ConnectFailure.switchRejectedText(Y, EndReason.rejected(stuck(), Y, 0), X));
+    }
+
+    /**
+     * 电视还没读完清单（最长到开机满 2 分钟）时点开始：连接一直被拒，手机上从头到尾是同一句「接收端还在启动」，不结束、
+     * 不弹失败；电视一判定卡住，下一次就拿到原因，结束，不再连。手机的钟调快 10 倍，几秒里走完半分多钟。
+     */
+    @Test(timeout = 60000) public void waitsQuietlyThenSaysWhy() throws Exception {
+        InetAddress local = InetAddress.getByName("127.0.0.1");
+        int port;
+        try (ServerSocket probe = new ServerSocket(0, 1, local)) {
+            port = probe.getLocalPort();
+        }
+        SwitchLoopbackTest.FakeEnv env = new SwitchLoopbackTest.FakeEnv() {
+            @Override public long nowMs() {
+                return super.nowMs() * 10;
+            }
+        };
+        Set<String> seen = new CopyOnWriteArraySet<>();
+        Set<String> notices = new CopyOnWriteArraySet<>();
+        SwitchLoopbackTest.Recorder end = new SwitchLoopbackTest.Recorder();
+        MirrorSession session = new MirrorSession(env, Target.of("示例电视", "127.0.0.1", port), Protocol.MODE_LOW_LATENCY,
+                Protocol.FIT_CONTAIN, 1080, true, new MirrorSession.Callback() {
+            @Override public void onStateChanged(MirrorSession s) {
+                SessionStatus st = s.status();
+                if (st.failure != null) seen.add(st.phase + "|" + SessionUi.explainCard(st, "手机").title);
+                if (s.notice() != null) notices.add(s.notice().text);
+            }
+
+            @Override public void onSessionEnded(MirrorSession s, EndReason reason) {
+                end.onSessionEnded(s, reason);
+            }
+        });
+        session.start();
+        try {
+            long until = System.currentTimeMillis() + 20_000;
+            while (session.status().waitedMs < 40_000 && System.currentTimeMillis() < until) Thread.sleep(20);
+            assertTrue(session.status().waitedMs >= 40_000);
+            assertNull("还在等，没结束", end.ended);
+            assertEquals(Collections.singleton("CONNECTING|" + Copy.P_EXPLAIN_REFUSED_T), seen);
+            assertTrue(notices.toString(), notices.isEmpty());
+
+            AtomicInteger visits = new AtomicInteger();
+            try (ServerSocket tv = new ServerSocket()) {
+                tv.setReuseAddress(true);
+                tv.bind(new InetSocketAddress(local, port));
+                Thread t = new Thread(() -> {
+                    try {
+                        while (true) {
+                            Socket s = tv.accept();
+                            visits.incrementAndGet();
+                            MessageReader r = new MessageReader(s.getInputStream());
+                            MessageWriter w = new MessageWriter(s.getOutputStream());
+                            r.readPreamble();
+                            r.read();
+                            w.writePreamble();
+                            w.write(Message.kv(Protocol.HELLO_ACK, ProtocolFields.putMediaStuck(
+                                    new KeyValues().put("proto", Protocol.VERSION).put("name", "示例电视"), REASON)));
+                            s.close();
+                        }
+                    } catch (IOException ignored) {
+                    }
+                }, "假电视");
+                t.setDaemon(true);
+                t.start();
+                assertTrue(end.endLatch.await(10, TimeUnit.SECONDS));
+                assertEquals(CopyTvStuck.TS_T, SessionUi.resultCard(end.ended, 1080, 0, 36).title);
+                Thread.sleep(2500);
+                assertEquals("拿到原因以后不再连", 1, visits.get());
+            }
+        } finally {
+            session.stopByUser("测试结束");
+            env.video.stop();
+        }
     }
 
     /** 0.1.5 的手机不认 rejectCode，走的是下面这条：整句话写在括号里，读得通。 */

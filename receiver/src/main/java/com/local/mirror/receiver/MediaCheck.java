@@ -28,28 +28,47 @@ final class MediaCheck {
     }
 
     interface Clock {
-        /** 开机以来的毫秒数。 */
-        long nowMs();
+        /** 开机以来醒着的毫秒数，待机睡着的时间不算。读了多久、宽限多久都按它：睡着时系统媒体服务也没在干活。 */
+        long awakeMs();
+
+        /** 开机以来一共睡了多少毫秒。变大了就是刚从待机醒来。 */
+        long asleepMs();
     }
 
-    /** 等这么久还没读到就算卡住：平常几十毫秒就读到，系统自己等 App 也只等 5～20 秒。 */
-    static final long STUCK_AFTER_MS = 10_000;
     /**
-     * 开机不到这么久不下结论：媒体服务第一次建清单要把每个编解码器试一遍，又赶上开机时什么都慢
-     * （桌面约 60～65 秒才出来）。
+     * 读这么久还没读到才可能算卡住。系统媒体服务第一次被问到时才现建清单，要把每个编解码器试一遍，冷读多久没有实测，
+     * 所以放宽；真卡住的永远不返回，晚一点提示没关系。
      */
-    static final long BOOT_SETTLE_MS = 90_000;
+    static final long STUCK_AFTER_MS = 30_000;
+    /** 刚开机、刚从待机醒来不到这么久不下结论：这时什么都慢（开机后桌面约 60～65 秒才出来）。 */
+    static final long SETTLE_MS = 120_000;
+    /** 睡眠时间多出这么多才算待机过：两个钟不是同一瞬间读的，差几毫秒不算。 */
+    static final long SLEPT_MS = 1_000;
+    /** 等的时候每隔这么久看一次有没有待机过。 */
+    private static final long POLL_MS = 1_000;
 
     private static MediaCheck instance = new MediaCheck(new Clock() {
         @Override
-        public long nowMs() {
-            return SystemClock.elapsedRealtime();
+        public long awakeMs() {
+            return SystemClock.uptimeMillis();
+        }
+
+        @Override
+        public long asleepMs() {
+            return SystemClock.elapsedRealtime() - SystemClock.uptimeMillis();
         }
     });
 
     private final Clock clock;
     private long startMs = -1;
+    /** 宽限从这一刻算起：开机是 0，待机醒来是醒来那一刻。 */
+    private long settleFromMs;
+    /** 上次看时一共睡了多久。 */
+    private long asleepSeenMs;
+    /** 判定过卡住：之后只有读到才变，待机醒来也不收回（端口已经开了）。 */
+    private boolean stuck;
     private String decoders;
+    private int refusals;
 
     MediaCheck(Clock clock) {
         this.clock = clock;
@@ -66,15 +85,18 @@ final class MediaCheck {
         return old;
     }
 
-    /** 从 startMs 开始读的，到什么时候还没读到算卡住。 */
-    static long stuckAtMs(long startMs) {
-        return Math.max(startMs + STUCK_AFTER_MS, BOOT_SETTLE_MS);
+    /** 从 startMs 开始读、宽限从 settleFromMs 算起的，到什么时候还没读到算卡住。都是醒着的时间。 */
+    static long stuckAtMs(long startMs, long settleFromMs) {
+        return Math.max(startMs + STUCK_AFTER_MS, settleFromMs + SETTLE_MS);
     }
 
     /** 开始读，马上返回；已经开始过就不再读。onDone 在读的线程上回调。 */
     synchronized void start(final Source source, final Runnable onDone) {
         if (startMs >= 0) return;
-        startMs = clock.nowMs();
+        startMs = clock.awakeMs();
+        asleepSeenMs = clock.asleepMs();
+        // 开机后待机过，又不知道是什么时候醒的：当作刚醒
+        settleFromMs = asleepSeenMs >= SLEPT_MS ? startMs : 0;
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -95,29 +117,50 @@ final class MediaCheck {
     }
 
     private synchronized void done(String d) {
-        boolean late = state() == State.STUCK;
         decoders = d;
-        Log.i(TAG, "读到解码器 " + d + "，用时 " + (clock.nowMs() - startMs) + "ms" + (late ? "（之前当作卡住了，现在恢复）" : ""));
+        // 正式包也留着：电视自然冷开机后，从这一行取第一次读的真实耗时（第 58 节）
+        Log.i(TAG, "读到解码器 " + d + "，用时 " + (clock.awakeMs() - startMs) + "ms，开机 " + startMs / 1000 + " 秒时开始读，待机过 "
+                + clock.asleepMs() / 1000 + " 秒" + (stuck ? "（之前当作卡住了，现在恢复）" : ""));
         notifyAll();
     }
 
     synchronized State state() {
         if (startMs < 0) return State.IDLE;
         if (decoders != null) return State.READY;
-        return clock.nowMs() >= stuckAtMs(startMs) ? State.STUCK : State.READING;
+        if (stuck) return State.STUCK;
+        long now = clock.awakeMs();
+        long asleep = clock.asleepMs();
+        if (asleep - asleepSeenMs >= SLEPT_MS) {
+            asleepSeenMs = asleep;
+            settleFromMs = now;
+        }
+        stuck = now >= stuckAtMs(startMs, settleFromMs);
+        return stuck ? State.STUCK : State.READING;
     }
 
-    /** 读到的清单；没读到时是最基本的 avc。 */
-    synchronized String decoders() {
-        return decoders == null ? DeviceInfo.DEFAULT_DECODERS : decoders;
+    /** 读到的清单；没读到时是 null。能不能接手机只看这一个返回值，免得先看状态、再取清单时中间变了。 */
+    synchronized String decodersIfReady() {
+        return decoders;
+    }
+
+    /** 因为没读到清单，又拒绝了一台手机。 */
+    synchronized void refused() {
+        refusals++;
+    }
+
+    /** 拒绝过多少次：等待页看它变没变，变了就把变暗的页面叫醒。 */
+    synchronized int refusals() {
+        return refusals;
     }
 
     /** 等到读完或者确定卡住。不能在主线程上调。 */
     synchronized State awaitSettled() throws InterruptedException {
         State s;
-        while ((s = state()) == State.READING) wait(Math.max(1, stuckAtMs(startMs) - clock.nowMs()));
+        while ((s = state()) == State.READING) {
+            wait(Math.max(1, Math.min(POLL_MS, stuckAtMs(startMs, settleFromMs) - clock.awakeMs())));
+        }
         if (s == State.STUCK) {
-            Log.w(TAG, "等了 " + (clock.nowMs() - startMs) + "ms 还没读到解码器清单：当作电视的播放功能卡住了");
+            Log.w(TAG, "等了 " + (clock.awakeMs() - startMs) + "ms 还没读到解码器清单：当作电视的播放功能卡住了");
         }
         return s;
     }

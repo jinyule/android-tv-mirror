@@ -2,10 +2,13 @@ package com.local.mirror.receiver;
 
 import static org.junit.Assert.*;
 
+import android.util.Log;
+
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLog;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -16,9 +19,28 @@ import java.util.concurrent.atomic.AtomicLong;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 21)
 public class MediaCheckTest {
-    /** 早就开好机了。 */
-    private final AtomicLong now = new AtomicLong(3_600_000);
-    private final MediaCheck check = new MediaCheck(now::get);
+    /** 假的钟：醒着的时间和睡着的时间分开走。 */
+    static final class FakeClock implements MediaCheck.Clock {
+        final AtomicLong awake;
+        final AtomicLong asleep = new AtomicLong();
+
+        FakeClock(long awakeMs) {
+            awake = new AtomicLong(awakeMs);
+        }
+
+        @Override public long awakeMs() {
+            return awake.get();
+        }
+
+        @Override public long asleepMs() {
+            return asleep.get();
+        }
+    }
+
+    /** 早就开好机了，没待机过。 */
+    private final FakeClock clock = new FakeClock(3_600_000);
+    private final AtomicLong now = clock.awake;
+    private final MediaCheck check = new MediaCheck(clock);
     private final CountDownLatch release = new CountDownLatch(1);
     private final CountDownLatch done = new CountDownLatch(1);
     private final AtomicInteger reads = new AtomicInteger();
@@ -41,52 +63,129 @@ public class MediaCheckTest {
         assertEquals(MediaCheck.State.IDLE, check.state());
         startBlocked();
         assertEquals(MediaCheck.State.READING, check.state());
-        assertEquals("没读到时按最基本的报", "avc", check.decoders());
+        assertNull(check.decodersIfReady());
         finish();
         assertEquals(MediaCheck.State.READY, check.awaitSettled());
-        assertEquals("avc,hevc", check.decoders());
-        now.addAndGet(MediaCheck.BOOT_SETTLE_MS);
+        assertEquals("avc,hevc", check.decodersIfReady());
+        now.addAndGet(MediaCheck.SETTLE_MS);
         assertEquals("读到以后不再变", MediaCheck.State.READY, check.state());
     }
 
     @Test(timeout = 20000)
-    public void stuckAfterTenSecondsThenRecovers() throws Exception {
+    public void stuckAfterThirtySecondsThenRecovers() throws Exception {
         startBlocked();
-        now.addAndGet(MediaCheck.STUCK_AFTER_MS - 1);
+        now.addAndGet(29_999);
         assertEquals(MediaCheck.State.READING, check.state());
         now.addAndGet(1);
         assertEquals(MediaCheck.State.STUCK, check.awaitSettled());
+        assertNull(check.decodersIfReady());
         finish();
         assertEquals(MediaCheck.State.READY, check.state());
-        assertEquals("avc,hevc", check.decoders());
+        assertEquals("avc,hevc", check.decodersIfReady());
     }
 
-    /** 刚开机本来就慢：不到 90 秒不下结论；开机很久了只等 10 秒。 */
+    /** 刚开机本来就慢：不到 120 秒不下结论；快到 120 秒才开始读的，也要读满 30 秒。 */
     @Test
     public void waitsForBootToSettle() {
-        assertEquals(90_000, MediaCheck.stuckAtMs(41_000));
-        assertEquals(90_000, MediaCheck.stuckAtMs(80_000));
-        assertEquals(95_000, MediaCheck.stuckAtMs(85_000));
-        assertEquals(3_610_000, MediaCheck.stuckAtMs(3_600_000));
+        assertEquals(120_000, MediaCheck.stuckAtMs(41_000, 0));
+        assertEquals(120_000, MediaCheck.stuckAtMs(90_000, 0));
+        assertEquals(145_000, MediaCheck.stuckAtMs(115_000, 0));
+        assertEquals(3_630_000, MediaCheck.stuckAtMs(3_600_000, 0));
         now.set(41_000);
         startBlocked();
-        now.set(89_999);
+        now.set(119_999);
         assertEquals(MediaCheck.State.READING, check.state());
-        now.set(90_000);
+        now.set(120_000);
         assertEquals(MediaCheck.State.STUCK, check.state());
         release.countDown();
     }
 
-    /** 等着的线程到点自己醒，不靠别人叫。 */
+    /** 读到一半待机了：睡着的时间不算读，醒来以后重新给 120 秒宽限。 */
+    @Test
+    public void sleepWhileReadingStartsGraceOver() {
+        startBlocked();
+        now.addAndGet(20_000);
+        assertEquals(MediaCheck.State.READING, check.state());
+        clock.asleep.addAndGet(8 * 3_600_000);
+        now.addAndGet(15_000);
+        assertEquals("醒着的时间已经满 30 秒，但刚醒", MediaCheck.State.READING, check.state());
+        now.addAndGet(MediaCheck.SETTLE_MS - 1);
+        assertEquals(MediaCheck.State.READING, check.state());
+        now.addAndGet(1);
+        assertEquals(MediaCheck.State.STUCK, check.state());
+        release.countDown();
+    }
+
+    /** 开机后待机过、镜投才启动：不知道什么时候醒的，当作刚醒。 */
+    @Test
+    public void startedAfterSleepGetsGrace() {
+        clock.asleep.set(3_600_000);
+        startBlocked();
+        now.addAndGet(MediaCheck.SETTLE_MS - 1);
+        assertEquals(MediaCheck.State.READING, check.state());
+        now.addAndGet(1);
+        assertEquals(MediaCheck.State.STUCK, check.state());
+        release.countDown();
+    }
+
+    /** 两个钟不是同一瞬间读的，差几百毫秒不当成待机。 */
+    @Test
+    public void clockJitterIsNotSleep() {
+        clock.asleep.set(300);
+        startBlocked();
+        now.addAndGet(20_000);
+        clock.asleep.set(900);
+        assertEquals(MediaCheck.State.READING, check.state());
+        now.addAndGet(10_000);
+        assertEquals(MediaCheck.State.STUCK, check.state());
+        release.countDown();
+    }
+
+    /** 判定过卡住（端口已经开了）又待机：醒来不收回，还是写怎么办。 */
+    @Test
+    public void stuckSurvivesSleep() {
+        startBlocked();
+        now.addAndGet(MediaCheck.STUCK_AFTER_MS);
+        assertEquals(MediaCheck.State.STUCK, check.state());
+        clock.asleep.addAndGet(3_600_000);
+        now.addAndGet(100);
+        assertEquals(MediaCheck.State.STUCK, check.state());
+        release.countDown();
+    }
+
+    /** 等着的线程到点自己醒，不靠别人叫；中间醒来看有没有待机过。 */
     @Test(timeout = 20000)
     public void awaitWakesByItself() throws Exception {
-        MediaCheck real = new MediaCheck(() -> 3_600_000 + System.nanoTime() / 1_000_000 * 20);
+        final long t0 = System.nanoTime();
+        MediaCheck real = new MediaCheck(new MediaCheck.Clock() {
+            @Override public long awakeMs() {
+                return 3_600_000 + (System.nanoTime() - t0) / 1_000_000 * 20;
+            }
+
+            @Override public long asleepMs() {
+                return 0;
+            }
+        });
         real.start(() -> {
             release.await();
             return "avc";
         }, done::countDown);
         assertEquals(MediaCheck.State.STUCK, real.awaitSettled());
         release.countDown();
+    }
+
+    /** 以后靠这一行日志取电视冷开机时的真实耗时，正式包也要有。 */
+    @Test(timeout = 20000)
+    public void logsHowLongItTook() throws Exception {
+        now.set(41_000);
+        startBlocked();
+        now.addAndGet(2_500);
+        finish();
+        boolean found = false;
+        for (ShadowLog.LogItem i : ShadowLog.getLogsForTag("MediaCheck")) {
+            found |= i.type == Log.INFO && i.msg.equals("读到解码器 avc,hevc，用时 2500ms，开机 41 秒时开始读，待机过 0 秒");
+        }
+        assertTrue(found);
     }
 
     /** 报错说明有回应，不算卡住。 */
@@ -97,7 +196,7 @@ public class MediaCheckTest {
         }, done::countDown);
         assertTrue(done.await(5, TimeUnit.SECONDS));
         assertEquals(MediaCheck.State.READY, check.state());
-        assertEquals("avc", check.decoders());
+        assertEquals("avc", check.decodersIfReady());
     }
 
     /** 服务重建也不再问一次：每多问一次就多占住系统一个线程。 */

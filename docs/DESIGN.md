@@ -289,7 +289,7 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 - 开机自启一个前台 Service 监听连接（声明 BOOT_COMPLETED，但在酷开上实际靠主页的 `coocaa.intent.action.MAINPAGE_RESUME` 拉起，见第 2 节）；有连接时拉起全屏播放 Activity；
   从桌面打开时显示"等待连接"页：设备名、本机 IP、端口。需要同时声明 LAUNCHER 和 LEANBACK_LAUNCHER，并提供 banner。
 - 读解码器清单放在单独的线程（`MediaCheck`），一个进程只读一次：系统媒体服务死锁时每问一次就多占它一个线程，而且一直不返回。
-  读完才监听 TCP；10 秒没读到（且开机满 90 秒）就当作卡住，等待页写要重启电视，来投的手机一律回 `rejectCode=media_stuck`，读到后自动恢复（BEHAVIOR-SPEC 第 58 节）。
+  读完才监听 TCP；读了 30 秒没读到、且开机（或待机醒来）满 120 秒，就当作卡住，等待页写要重启电视，来投的手机一律回 `rejectCode=media_stuck`，读到后自动恢复（BEHAVIOR-SPEC 第 58 节）。
 - 视频默认走**视频层管线**（见第 2 节；两种模式都开 low delay，60fps），播放器出错、`/proc/msp` 读不到或连续追帧失败时，
   自动退回下面的 MediaCodec 路径（30fps），并通过新的 `HELLO_ACK` 等价信息告知发送端：发 `CAPS` 消息，见第 5 节。
 - 音频：默认不再按 10ms 整块丢弃或补静音（会听到杂音）。目标缓冲与视频延迟对齐，漂移用逐样本的微调纠正（丢或插单个采样点，或做短交叉淡化）；

@@ -34,51 +34,77 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.net.ConnectException;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 第 58 节：系统媒体服务卡住时，真的 {@link MirrorService} 和等待页一起走一遍——页面照常出来、手机连不上（会自己重试），
  * 判定卡住后页面写怎么办、来投的手机拿到原因，恢复后自己收起、能接手机。设了 RENDER_OUT 时另外写出渲染图。
+ * 服务只听本机回环的临时端口：不占真的 27183，别人占着也能跑，局域网里也找不到它。
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, qualifiers = "w1920dp-h1080dp-land-mdpi", shadows = MeasuringEllipsizeShadow.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class MediaStuckTest {
-    private final AtomicLong now = new AtomicLong(3_600_000);
+    private final MediaCheckTest.FakeClock clock = new MediaCheckTest.FakeClock(3_600_000);
     private final CountDownLatch release = new CountDownLatch(1);
     private MediaCheck media;
     private MediaCheck oldMedia;
     private QrPairHub oldHub;
     private ServiceController<MirrorService> service;
+    /** 占着服务要用的端口。 */
+    private ServerSocket blocker;
     private ActivityController<MainActivity> page;
 
     @Before
-    public void setUp() {
+    public void setUp() throws Exception {
         MirrorHub.resetTakeoverForTest();
         oldHub = QrPairHub.get();
         QrPairHub.install(new QrPairHub(new QrPairHubTest.FakeEnv()));
         FixedNics.wifi();
-        media = new MediaCheck(now::get);
+        media = new MediaCheck(clock);
         oldMedia = MediaCheck.installForTest(media);
         // 先占上：服务自己再来读就不算数了
         media.start(() -> {
             release.await();
             return "avc,hevc";
         }, MirrorHub::notifyChanged);
+        InetAddress local = InetAddress.getByName("127.0.0.1");
+        MirrorService.listenAtForTest(new InetSocketAddress(local, 0), new InetSocketAddress(local, 0));
+    }
+
+    private void up() {
         service = Robolectric.buildService(MirrorService.class).create();
         page = Robolectric.buildActivity(MainActivity.class).setup();
         ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
     }
 
+    /** 服务要听的端口先被别的应用占着。 */
+    private void upWithPortTaken() throws Exception {
+        blocker = new ServerSocket();
+        blocker.bind(new InetSocketAddress("127.0.0.1", 0));
+        MirrorService.listenAtForTest(new InetSocketAddress("127.0.0.1", blocker.getLocalPort()),
+                new InetSocketAddress("127.0.0.1", 0));
+        up();
+    }
+
+    private void awaitListenFailure(int before) throws Exception {
+        for (int i = 0; i < 200 && MirrorService.listenFailures() == before; i++) Thread.sleep(20);
+        assertTrue("端口被占，该监听失败", MirrorService.listenFailures() > before);
+    }
+
     @After
-    public void tearDown() {
+    public void tearDown() throws Exception {
         release.countDown();
-        page.pause().stop().destroy();
-        service.destroy();
+        if (page != null) page.pause().stop().destroy();
+        if (service != null) service.destroy();
+        if (blocker != null) blocker.close();
+        MirrorService.listenAtForTest(null, null);
         FixedNics.restore();
         MediaCheck.installForTest(oldMedia);
         QrPairHub.install(oldHub);
@@ -110,9 +136,13 @@ public class MediaStuckTest {
     }
 
     /** 像手机一样连一次，返回 HELLO_ACK。 */
-    private static KeyValues hello() throws Exception {
+    private KeyValues hello() throws Exception {
+        ServerSocket ss = ReflectionHelpers.getField(service.get(), "serverSocket");
+        if (ss == null) throw new ConnectException("服务还没开始监听");
+        assertTrue("只听本机回环", ss.getInetAddress().isLoopbackAddress());
+        assertNotEquals(Protocol.DEFAULT_PORT, ss.getLocalPort());
         try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress("127.0.0.1", Protocol.DEFAULT_PORT), 2000);
+            s.connect(new InetSocketAddress("127.0.0.1", ss.getLocalPort()), 2000);
             s.setSoTimeout(5000);
             MessageWriter w = new MessageWriter(s.getOutputStream());
             MessageReader r = new MessageReader(s.getInputStream());
@@ -126,7 +156,7 @@ public class MediaStuckTest {
         }
     }
 
-    private static KeyValues helloWhenListening() throws Exception {
+    private KeyValues helloWhenListening() throws Exception {
         for (int i = 0; ; i++) {
             try {
                 return hello();
@@ -138,7 +168,7 @@ public class MediaStuckTest {
     }
 
     private void becomeStuck() {
-        now.addAndGet(MediaCheck.STUCK_AFTER_MS);
+        clock.awake.addAndGet(MediaCheck.STUCK_AFTER_MS);
         // 假的钟不会叫醒等着的监听线程
         synchronized (media) {
             media.notifyAll();
@@ -147,14 +177,25 @@ public class MediaStuckTest {
 
     @Test(timeout = 60000)
     public void pageShowsPhoneRefusedThenExplainedThenRecovers() throws Exception {
+        up();
         // 还在读：二维码照常出；手机连不上，会自己重试
         assertTrue(texts(), qrShown());
         try {
             hello();
             fail("没读完就接了手机");
         } catch (ConnectException expected) {
+            assertFalse(MirrorService.isListening());
             // 手机显示「电视已开机，但接收端还没启动」
         }
+
+        // 找电视照常应答；单测只在本机回环上应答
+        DatagramSocket udp = null;
+        for (int i = 0; i < 100 && udp == null; i++) {
+            udp = ReflectionHelpers.getField(service.get(), "udpSocket");
+            Thread.sleep(20);
+        }
+        assertTrue(udp.getLocalAddress().isLoopbackAddress());
+        assertNotEquals(Protocol.DISCOVERY_PORT, udp.getLocalPort());
 
         becomeStuck();
         String t = texts();
@@ -165,6 +206,7 @@ public class MediaStuckTest {
         assertEquals(0, ack.getInt("accepted", 1));
         assertTrue(ProtocolFields.isMediaStuck(ack));
         assertEquals(TvText.TV_MEDIA_STUCK_REASON, ack.get("reason", ""));
+        assertEquals("avc", ack.get("decoders", ""));
         assertNull("没进播放页", MirrorHub.current());
         assertFalse("第一次来的手机也不问", MirrorHub.takeoverPromptVisible());
 
@@ -182,10 +224,89 @@ public class MediaStuckTest {
     @Test(timeout = 30000)
     public void stuckBeatsNoNetwork() {
         FixedNics.set();
+        up();
         assertTrue(texts().contains(TvText.TV_NONET_LEAD));
         becomeStuck();
         String t = texts();
         assertTrue(t, t.contains(TvText.TV_MEDIA_STUCK_EB) && !t.contains(TvText.TV_NONET_LEAD));
+    }
+
+    /** 端口也被占着：先写监听失败和「重试」（按了才有用），端口放开以后写播放功能卡住。 */
+    @Test(timeout = 60000)
+    public void listenFailureBeatsStuck() throws Exception {
+        int before = MirrorService.listenFailures();
+        upWithPortTaken();
+        assertTrue("还没去绑端口，二维码照常", qrShown());
+        becomeStuck();
+        awaitListenFailure(before);
+        String t = texts();
+        assertTrue(t, t.contains(TvText.TV_LISTENFAIL_EB) && !t.contains(TvText.TV_MEDIA_STUCK_EB));
+
+        blocker.close();
+        for (int i = 0; i < 300 && !MirrorService.isListening(); i++) Thread.sleep(20);
+        t = texts();
+        assertTrue(t, t.contains(TvText.TV_MEDIA_STUCK_EB) && !t.contains(TvText.TV_LISTENFAIL_EB));
+    }
+
+    /** 清单读到了、端口被占：出「重试」，不能还当成正在开始、出一张连不上的二维码。 */
+    @Test(timeout = 30000)
+    public void listenFailureEndsStarting() throws Exception {
+        int before = MirrorService.listenFailures();
+        upWithPortTaken();
+        release.countDown();
+        awaitListenFailure(before);
+        String t = texts();
+        assertTrue(t, t.contains(TvText.TV_LISTENFAIL_EB));
+        assertFalse(qrShown());
+    }
+
+    /** 等待页闲置变暗以后有手机来投：被拒的同时把页面叫醒，让人看到怎么办；之后照样会再变暗。 */
+    @Test(timeout = 60000)
+    public void refusedPhoneWakesDimmedPage() throws Exception {
+        up();
+        becomeStuck();
+        texts();
+        for (int round = 0; round < 2; round++) {
+            ShadowLooper.idleMainLooper(10 * 60_000L + 5000, TimeUnit.MILLISECONDS);
+            assertTrue("闲置久了变暗", view().dimShown());
+            assertTrue(ProtocolFields.isMediaStuck(helloWhenListening()));
+            for (int i = 0; i < 100 && view().dimShown(); i++) {
+                Thread.sleep(20);
+                ShadowLooper.idleMainLooper();
+            }
+            assertFalse("被拒时叫醒", view().dimShown());
+            String t = texts();
+            assertTrue(t, t.contains(TvText.TV_MEDIA_STUCK_EB));
+        }
+    }
+
+    /** 还在等清单时服务停了：它的监听线程醒来不再往下走，不能把后来那个服务的「正在监听」盖掉。 */
+    @Test(timeout = 30000)
+    public void stoppedWhileReadingLeavesFlagAlone() throws Exception {
+        java.util.Set<Thread> before = Thread.getAllStackTraces().keySet();
+        service = Robolectric.buildService(MirrorService.class).create();
+        Thread loop = null;
+        for (Thread t : Thread.getAllStackTraces().keySet()) {
+            if (t.getName().equals("镜投-TCP监听") && !before.contains(t)) loop = t;
+        }
+        assertNotNull(loop);
+        service.destroy();
+        service = null;
+        ReflectionHelpers.setStaticField(MirrorService.class, "listening", true);
+        try {
+            release.countDown();
+            loop.join(10_000);
+            assertFalse(loop.isAlive());
+            assertTrue(MirrorService.isListening());
+        } finally {
+            ReflectionHelpers.setStaticField(MirrorService.class, "listening", false);
+        }
+    }
+
+    /** 0.1.5 的手机把这句话写在「电视拒绝了这次连接（…）。」里，末尾不能再带标点。 */
+    @Test
+    public void reasonFitsInsideOldPhonesBrackets() {
+        assertTrue(TvText.TV_MEDIA_STUCK_REASON, TvText.TV_MEDIA_STUCK_REASON.matches(".*[\\u4e00-\\u9fa5]"));
     }
 
     /** 字都放得下，不截断、不换行。 */
