@@ -402,6 +402,8 @@ final class SessionUi {
         SHORTCUT_RETRY,
         /** 图标指的电视不在列表里：扫码添加（day4-shortcut）。 */
         SHORTCUT_SCAN,
+        /** 手机没让往桌面放图标：去打开「桌面快捷方式」（day4-shortcut2）。 */
+        SHORTCUT_ALLOW,
         /** 第 51 节「去扫码」：打开扫码页。 */
         SCAN,
     }

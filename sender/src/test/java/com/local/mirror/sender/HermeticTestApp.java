@@ -30,6 +30,7 @@ public class HermeticTestApp extends Application implements TestLifecycleApplica
         // day4-shortcut：图标同步直接在主线程做完，时序确定；上一个测试留下的提示不带过来
         CastShortcuts.worker = Runnable::run;
         HomeShortcut.clear();
+        ReflectionHelpers.setStaticField(HomeShortcut.class, "wentToSettings", false);
         HomeShortcut.takeSingle();
         // 图标入口的第一次提醒默认跳过，测提醒的自己换回来
         CastShortcutActivity.beforeWholeScreen = (activity, go, toSingle, quit) -> go.run();

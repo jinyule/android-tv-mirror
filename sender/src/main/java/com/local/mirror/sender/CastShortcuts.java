@@ -126,8 +126,16 @@ final class CastShortcuts {
     }
 
     static void sync(Context ctx) {
+        sync(ctx, null);
+    }
+
+    /** @param done 读完以后在主线程回调，这时 {@link #isPinned} 已经是新的；不需要时 null */
+    static void sync(Context ctx, Runnable done) {
         Context app = ctx.getApplicationContext();
-        worker.execute(() -> syncNow(app));
+        worker.execute(() -> {
+            syncNow(app);
+            if (done != null) new Handler(Looper.getMainLooper()).post(done);
+        });
     }
 
     /** 告诉系统这个图标被用了一次：有的桌面按使用情况决定怎么排、推荐哪些。 */
@@ -239,7 +247,7 @@ final class CastShortcuts {
 
     /**
      * 请系统把这台电视的图标放到桌面（桌面会再问用户一次）。{@code asked} 在主线程回调：true 只表示桌面收下了请求，
-     * 用户同不同意、有没有真放上去，要看之后的 {@link #isPinned}。
+     * 用户同不同意、有没有真放上去，要看之后的 {@link #isPinned}：没给「桌面快捷方式」权限时，有的桌面也回 true，然后什么都不做。
      */
     static void requestPin(Activity a, DeviceHistory.Entry e, Consumer<Boolean> asked) {
         Context app = a.getApplicationContext();

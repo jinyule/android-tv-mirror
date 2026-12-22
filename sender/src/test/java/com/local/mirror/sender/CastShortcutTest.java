@@ -13,11 +13,13 @@ import android.app.Application;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.net.ConnectivityManager;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
@@ -27,6 +29,7 @@ import com.local.mirror.sender.vd.builtin.VdBuiltin;
 import com.local.mirror.sender.vd.builtin.VdBuiltinActions;
 import com.local.mirror.sender.vd.builtin.VdBuiltinSnapshot;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -499,7 +502,7 @@ public class CastShortcutTest {
         ShadowLooper.idleMainLooper(3, TimeUnit.SECONDS);
         assertEquals(1, sm.getPinnedShortcuts().size());
         assertEquals(View.GONE, s.pinRow.getVisibility());
-        assertNull("放上去了就不教怎么拖", HomeShortcut.notice());
+        assertNull("放上去了就没有别的说明", HomeShortcut.notice());
 
         // 用户从桌面删掉图标，再回到镜投
         ReflectionHelpers.callStaticMethod(org.robolectric.shadows.ShadowShortcutManager.class, "reset");
@@ -522,28 +525,109 @@ public class CastShortcutTest {
         assertFalse(shows(PhonePanels.help(ui, "", () -> { }, () -> { }, () -> { }), CopyShortcut.SH_HELP_TITLE));
     }
 
-    /** 桌面收下请求却什么都不弹（没给「桌面快捷方式」权限）：过一会儿改教用户自己拖。 */
-    @Test public void silentLauncherTeachesDragging() {
+    private static final int DIRECT = 3;
+
+    /** 点「放到桌面」。单测里的系统一收到请求就算放上了，所以点完马上清掉，当成桌面没放。 */
+    private void pinWithoutResult(HomeShortcut s) {
+        View row = clickable(s.pinRow, CopyShortcut.SH_PIN_ROW);
+        assertNotNull(row);
+        row.performClick();
+        assertEquals(1, sm.getPinnedShortcuts().size());
+        unpin();
+    }
+
+    private void unpin() {
+        ReflectionHelpers.callStaticMethod(org.robolectric.shadows.ShadowShortcutManager.class, "reset");
+        shadowOf(sm).setIsRequestPinShortcutSupported(true);
+    }
+
+    private HomeShortcut readyToPin() {
         castedA();
         castWorkedOnce();
         MainActivity a = openHome();
-        HomeShortcut s = shortcut(a);
         home.windowFocusChanged(true);
         ShadowLooper.idleMainLooper();
-        assertTrue("焦点一直在镜投", a.hasWindowFocus());
-        // 图标没真放上去：同步先停住，已放过的那一份保持为空
-        java.util.concurrent.Executor real = CastShortcuts.worker;
-        clickable(s.pinRow, CopyShortcut.SH_PIN_ROW).performClick();
-        CastShortcuts.worker = r -> { };
-        ShadowLooper.idleMainLooper(HomeShortcut.PIN_SILENT_MS - 200, TimeUnit.MILLISECONDS);
-        assertFalse(shows(s.card, CopyShortcut.SH_DRAG_TITLE));
-        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS);
-        CastShortcuts.worker = real;
-        assertTrue(shows(s.card, CopyShortcut.SH_DRAG_TITLE));
+        return shortcut(a);
     }
 
-    /** 桌面临时拒绝（例如锁了应用）：教用户自己拖，不能点了没反应。 */
-    @Test public void refusedPinTeachesDragging() {
+    private static void idle(long ms) {
+        ShadowLooper.idleMainLooper(ms, TimeUnit.MILLISECONDS);
+    }
+
+    /** 桌面收下请求却什么都不做：说清楚手机没让放，不教拖。 */
+    @Test public void silentLauncherSaysThePhoneBlockedIt() {
+        HomeShortcut s = readyToPin();
+        pinWithoutResult(s);
+        idle(HomeShortcut.PIN_SILENT_MS - 200);
+        assertFalse(shows(s.card, CopyShortcut.SH_BLOCKED_TITLE));
+        idle(1000);
+        assertTrue(shows(s.card, CopyShortcut.SH_BLOCKED_TITLE));
+        assertTrue(shows(s.card, CopyShortcut.SH_BLOCKED_BODY));
+        assertEquals("那一行留着，回来还要再点", View.VISIBLE, s.pinRow.getVisibility());
+    }
+
+    /** iQOO 实测：桌面的确认页打开 43 毫秒就自己关掉，焦点离开过一下，也是没反应。 */
+    @Test public void aConfirmPageThatClosesItselfIsNotAPrompt() {
+        HomeShortcut s = readyToPin();
+        pinWithoutResult(s);
+        home.pause().windowFocusChanged(false);
+        idle(43);
+        home.resume().windowFocusChanged(true);
+        idle(2000);
+        assertTrue(shows(s.card, CopyShortcut.SH_BLOCKED_TITLE));
+    }
+
+    /** 询问开着、用户还没点：等多久都不说「没让放」；点了取消也不说。 */
+    @Test public void anOpenOrCancelledPromptIsNotBlocked() {
+        HomeShortcut s = readyToPin();
+        pinWithoutResult(s);
+        home.pause().windowFocusChanged(false);
+        idle(10_000);
+        assertNull(HomeShortcut.notice());
+        home.resume().windowFocusChanged(true);
+        idle(3000);
+        assertNull(HomeShortcut.notice());
+    }
+
+    /** 询问弹出来不到 1.5 秒就点了取消：焦点早回来了，也不算没反应。 */
+    @Test public void aQuicklyCancelledPromptIsNotBlocked() {
+        HomeShortcut s = readyToPin();
+        pinWithoutResult(s);
+        idle(200);
+        home.pause().windowFocusChanged(false);
+        idle(700);
+        home.resume().windowFocusChanged(true);
+        idle(3000);
+        assertNull(HomeShortcut.notice());
+    }
+
+    /** 给了权限的有的桌面不问、直接放上：没弹询问也不能说没让放。 */
+    @Test public void pinnedWithoutAPromptIsNotBlocked() {
+        HomeShortcut s = readyToPin();
+        clickable(s.pinRow, CopyShortcut.SH_PIN_ROW).performClick();
+        idle(3000);
+        assertNull(HomeShortcut.notice());
+        assertEquals(View.GONE, s.pinRow.getVisibility());
+        assertTrue(shows(home.get().getWindow().getDecorView(), CopyShortcut.SH_PINNED));
+    }
+
+    /** 系统还没读完就不下结论，读完发现放上了就不出提示。 */
+    @Test public void waitsForTheSystemBeforeSayingBlocked() {
+        HomeShortcut s = readyToPin();
+        clickable(s.pinRow, CopyShortcut.SH_PIN_ROW).performClick();
+        List<Runnable> slow = new ArrayList<>();
+        CastShortcuts.worker = slow::add;
+        idle(5000);
+        assertNull(HomeShortcut.notice());
+        CastShortcuts.worker = Runnable::run;
+        for (Runnable r : slow) r.run();
+        idle(1000);
+        assertNull(HomeShortcut.notice());
+        assertEquals(View.GONE, s.pinRow.getVisibility());
+    }
+
+    /** 桌面直接拒绝：马上说，不能点了没反应。 */
+    @Test public void refusedPinSaysThePhoneBlockedIt() {
         castedA();
         castWorkedOnce();
         MainActivity a = openHome();
@@ -551,7 +635,80 @@ public class CastShortcutTest {
         shadowOf(sm).setIsRequestPinShortcutSupported(false);
         clickable(s.pinRow, CopyShortcut.SH_PIN_ROW).performClick();
         ShadowLooper.idleMainLooper();
-        assertTrue(shows(s.card, CopyShortcut.SH_DRAG_TITLE));
+        assertTrue(shows(s.card, CopyShortcut.SH_BLOCKED_TITLE));
+    }
+
+    /** 从设置回来：图标已经放上了就收掉提示；没放上，提示留着。 */
+    @Test public void comingBackChecksWhetherItIsPinned() {
+        HomeShortcut s = readyToPin();
+        pinWithoutResult(s);
+        idle(2000);
+        clickable(s.card, CopyShortcut.SH_ALLOW).performClick();
+        home.pause().windowFocusChanged(false);
+        // 在设置里找了四分多钟，早过了等询问的 60 秒
+        idle(4 * 60_000 + 30_000);
+        home.resume().windowFocusChanged(true);
+        idle(1000);
+        assertTrue("还没放上，说明留着照着做", shows(s.card, CopyShortcut.SH_BLOCKED_TITLE));
+
+        home.pause();
+        DeviceHistory.Entry e = DeviceHistory.load(app).get(0);
+        CastShortcuts.requestPin(home.get(), e, ok -> { });
+        home.resume();
+        idle(1000);
+        assertNull(HomeShortcut.notice());
+        assertFalse(shows(s.card, CopyShortcut.SH_BLOCKED_TITLE));
+        assertTrue(shows(home.get().getWindow().getDecorView(), CopyShortcut.SH_PINNED));
+    }
+
+    /** 去过设置、回来再点还是没反应：换一种说法，不让人一直试；再去就直接到应用信息页。 */
+    @Test public void stillBlockedAfterSettingsOffersTheMenuInstead() {
+        HomeShortcut s = readyToPin();
+        MainActivity a = home.get();
+        pinWithoutResult(s);
+        idle(2000);
+        startedMain(a); // 清空之前打开过的页面
+        clickable(s.card, CopyShortcut.SH_ALLOW).performClick();
+        assertEquals("com.vivo.permissionmanager", shadowOf(a).getNextStartedActivity().getComponent().getPackageName());
+
+        pinWithoutResult(s);
+        assertFalse("再点一次先收掉旧说明", shows(s.card, CopyShortcut.SH_BLOCKED_TITLE));
+        idle(2000);
+        assertTrue(shows(s.card, CopyShortcut.SH_STILL_BLOCKED_BODY));
+        clickable(s.card, CopyShortcut.SH_ALLOW).performClick();
+        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, shadowOf(a).getNextStartedActivity().getAction());
+    }
+
+    /** 直达的页面都没有时退到镜投的应用信息页，再不行退到系统设置，全打不开才算失败。 */
+    @Test public void settingsFallBackPageByPage() throws Exception {
+        Activity a = Robolectric.buildActivity(Activity.class).setup().get();
+        shadowOf(app).checkActivities(true);
+        assertFalse(ShortcutSettings.open(a, true));
+        List<Intent> pages = ShortcutSettings.pages(app.getPackageName(), true);
+        assertEquals(DIRECT + 2, pages.size());
+        for (int i = pages.size() - 1; i >= 0; i--) {
+            Intent page = pages.get(i);
+            ComponentName c = page.getComponent() != null ? page.getComponent()
+                    : new ComponentName(page.getPackage() != null ? page.getPackage() : "com.android.settings", "test.Page" + i);
+            shadowOf(app.getPackageManager()).addActivityIfNotPresent(c);
+            if (page.getAction() != null) {
+                IntentFilter f = new IntentFilter(page.getAction());
+                f.addCategory(Intent.CATEGORY_DEFAULT);
+                if (page.getData() != null) f.addDataScheme(page.getData().getScheme());
+                shadowOf(app.getPackageManager()).addIntentFilterForActivity(c, f);
+            }
+            assertTrue(ShortcutSettings.open(a, true));
+            Intent opened = shadowOf(a).getNextStartedActivity();
+            assertEquals(page.getAction(), opened.getAction());
+            assertEquals(page.getComponent(), opened.getComponent());
+        }
+        for (Intent page : pages.subList(0, DIRECT)) {
+            String key = page.getAction() == null ? "packagename" : "extra_pkgname";
+            assertEquals("没带要看哪个 App，页面会一闪就关", app.getPackageName(), page.getStringExtra(key));
+        }
+        Intent details = pages.get(DIRECT);
+        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, details.getAction());
+        assertEquals("package:" + app.getPackageName(), details.getDataString());
     }
 
     // ---------------- 和首页接起来：起的名字、第一次提醒、只摆一张卡 ----------------
@@ -734,8 +891,8 @@ public class CastShortcutTest {
         assertFalse(shows(s.card, "没找到"));
     }
 
-    /** 结果卡还开着就点「放到桌面」：教怎么拖的卡要看得到，结果卡收掉。 */
-    @Test public void dragLessonReplacesTheResultCard() {
+    /** 结果卡还开着就点「放到桌面」：说明要看得到，结果卡收掉。 */
+    @Test public void blockedNoticeReplacesTheResultCard() {
         castedA();
         castWorkedOnce();
         MirrorService.showStartResult(EndReason.Kind.AUTH_CANCELLED, Target.of("示例甲", "10.0.0.8", PORT));
@@ -745,7 +902,7 @@ public class CastShortcutTest {
         shadowOf(sm).setIsRequestPinShortcutSupported(false);
         clickable(shortcut(a).pinRow, CopyShortcut.SH_PIN_ROW).performClick();
         ShadowLooper.idleMainLooper();
-        assertTrue(shows(page, CopyShortcut.SH_DRAG_TITLE));
+        assertTrue(shows(page, CopyShortcut.SH_BLOCKED_TITLE));
         assertFalse(shows(page, Copy.P_END_NONE_EB));
     }
 

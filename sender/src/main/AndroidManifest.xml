@@ -14,6 +14,9 @@
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
     <!-- P1-ENG-A：开机 / 更新后准备镜投助手（IMPL-SPEC §12.10.13 #28）；静默续期定时任务开机后保留（#29） -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 「放到桌面」（BEHAVIOR-SPEC §54.1）：标准接口不需要它，安装时自动给，也不会问用户。有开发者说小米要声明了，
+         系统设置里才有「桌面快捷方式」开关；没在真机上验证过，声明了没有坏处 -->
+    <uses-permission android:name="com.android.launcher.permission.INSTALL_SHORTCUT" />
     <!-- WP-SCAN 段落开始：扫码添加电视用相机（只在扫码页打开）；没有相机的手机也能装，改用搜索 -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature

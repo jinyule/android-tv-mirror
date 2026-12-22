@@ -9,8 +9,7 @@ import android.view.ViewParent;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 
-import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
@@ -29,8 +28,10 @@ final class HomeShortcut {
         REMOVED,
         /** 一台电视都没投过。 */
         NO_TV,
-        /** 点了「放到桌面」没反应，教用户自己拖。 */
-        DRAG,
+        /** 点了「放到桌面」，桌面没弹询问，图标也没放上去：多半是没给「桌面快捷方式」权限。 */
+        BLOCKED,
+        /** 去过设置、回来再点还是这样。 */
+        STILL_BLOCKED,
     }
 
     static final class Notice {
@@ -50,8 +51,13 @@ final class HomeShortcut {
 
     private static final String PREFS = "shortcut";
     private static final String KEY_CAST_ONCE = "castOnce";
-    /** 桌面收下请求以后，这么久还没弹询问（窗口焦点还在镜投）就当成没反应，改教用户自己拖。 */
+    /** 桌面收下请求以后，这么久还没弹询问、图标也没放上，就当成手机没让放。 */
     static final long PIN_SILENT_MS = 1500;
+    /**
+     * 窗口焦点离开镜投这么久才算弹了询问。没给权限时有的桌面会打开自己的确认页又马上关掉（iQOO 12 实测 43 毫秒），
+     * 用户什么都看不到；真弹了询问，看清再点取消不会这么快。
+     */
+    static final long PROMPT_MIN_MS = 500;
     /** 等用户在桌面的询问里点同意：这段时间里每 2 秒看一次放上去没有。 */
     private static final long PIN_WATCH_MS = 60_000;
     private static final long PIN_POLL_MS = 2000;
@@ -64,6 +70,8 @@ final class HomeShortcut {
     private static boolean fresh;
     /** 从图标进来，在第一次提醒里选了「改用只投一个 App」的那台电视；首页回到前台就接着投。 */
     private static TvList.Item single;
+    /** 点过「去打开」，图标还没放上。 */
+    private static boolean wentToSettings;
 
     final LinearLayout card;
     final LinearLayout pinRow;
@@ -71,6 +79,12 @@ final class HomeShortcut {
     private final PhoneUi ui;
     private Notice drawnNotice;
     private String drawnRow;
+    /** 第几次点「放到桌面」：前一次的判断晚到时不算数。 */
+    private int pinRequest;
+    /** 这次点了以后桌面弹过询问，用户已经答完了（见 {@link #PROMPT_MIN_MS}）。 */
+    private boolean pinPrompted;
+    /** 窗口焦点从什么时候起不在镜投，在的时候是 0。 */
+    private long unfocusedAtMs;
     private CastShortcuts.Ref waitingPin;
     private long waitingUntilMs;
     private long lastPollMs;
@@ -81,6 +95,11 @@ final class HomeShortcut {
         card = ui.vbox();
         pinRow = ui.group();
         pinRow.setVisibility(View.GONE);
+        pinRow.getViewTreeObserver().addOnWindowFocusChangeListener(has -> {
+            long now = SystemClock.elapsedRealtime();
+            if (has && unfocusedAtMs > 0 && now - unfocusedAtMs >= PROMPT_MIN_MS) pinPrompted = true;
+            unfocusedAtMs = has ? 0 : now;
+        });
         CastShortcuts.watch(activity);
     }
 
@@ -98,6 +117,10 @@ final class HomeShortcut {
     static void clear() {
         notice = null;
         fresh = false;
+    }
+
+    private static boolean blocked(Notice n) {
+        return n != null && (n.kind == Kind.BLOCKED || n.kind == Kind.STILL_BLOCKED);
     }
 
     /** 首页回到前台后，用只投一个 App 接着投这台电视。和提示一样只在进程里传，不经 Intent。 */
@@ -157,6 +180,7 @@ final class HomeShortcut {
      * @param fixture     debug 夹具：两处都不显示
      */
     void bind(SessionStatus status, TvList.Item selected, long lastFoundMs, boolean ended, boolean fixture) {
+        watchPin();
         // 开始投了，提示就过时了。结果卡也是：放提示时已经收掉旧的，还在就说明后来又投过一次（首页一次只摆一张卡）
         if (status != null || ended && !fixture) clear();
         if (status != null && status.phase == SessionStatus.Phase.CONNECTED && !castOnce()) {
@@ -190,6 +214,10 @@ final class HomeShortcut {
 
     private void onButton(SessionUi.CardAction action) {
         Notice n = notice;
+        if (action == SessionUi.CardAction.SHORTCUT_ALLOW) {
+            openSettings(n);
+            return;
+        }
         clear();
         if (action == SessionUi.CardAction.SHORTCUT_SCAN) activity.openScan();
         else activity.startActivity(CastShortcuts.intent(activity, n == null ? null : n.ref));
@@ -211,22 +239,21 @@ final class HomeShortcut {
                 return card("info", SessionUi.CardKind.NEUTRAL, CopyShortcut.SH_NO_TV_TITLE,
                         CopyShortcut.SH_NO_TV_BODY, CopyShortcut.SH_SCAN, SessionUi.CardAction.SHORTCUT_SCAN);
             default:
-                return card("info", SessionUi.CardKind.NEUTRAL, CopyShortcut.SH_DRAG_TITLE,
-                        Copy.f(CopyShortcut.SH_DRAG_BODY, n.tvName), null, null);
+                return card("info", SessionUi.CardKind.NEUTRAL, CopyShortcut.SH_BLOCKED_TITLE,
+                        n.kind == Kind.BLOCKED ? CopyShortcut.SH_BLOCKED_BODY : CopyShortcut.SH_STILL_BLOCKED_BODY,
+                        CopyShortcut.SH_ALLOW, SessionUi.CardAction.SHORTCUT_ALLOW);
         }
     }
 
     private static SessionUi.Card card(String icon, SessionUi.CardKind kind, String title, String body, String button,
             SessionUi.CardAction action) {
-        List<SessionUi.CardButton> buttons = button == null ? new ArrayList<>()
-                : Arrays.asList(new SessionUi.CardButton(button, action));
-        return new SessionUi.Card(null, SessionUi.CardTone.NONE, kind, icon, title, body, null, null, buttons, false);
+        return new SessionUi.Card(null, SessionUi.CardTone.NONE, kind, icon, title, body, null, null,
+                Collections.singletonList(new SessionUi.CardButton(button, action)), false);
     }
 
     // ---------------- 放到桌面 ----------------
 
     private void bindPinRow(TvList.Item selected) {
-        watchPin();
         DeviceHistory.Entry e = null;
         if (selected != null && selected.inHistory && CastShortcuts.pinSupported() && castOnce()) {
             List<DeviceHistory.Entry> history = DeviceHistory.load(activity);
@@ -247,34 +274,44 @@ final class HomeShortcut {
 
     private void pin(DeviceHistory.Entry tv) {
         CastShortcuts.Ref ref = CastShortcuts.Ref.of(tv);
+        int request = ++pinRequest;
+        pinPrompted = false;
+        unfocusedAtMs = 0;
+        if (blocked(notice)) dismiss(); // 又试一次：先收掉上次的说明，还是不行再出
         CastShortcuts.requestPin(activity, tv, asked -> {
-            if (activity.isDestroyed()) return;
-            if (!asked) {
-                teachDrag(ref, tv);
-                return;
-            }
+            if (activity.isDestroyed() || request != pinRequest) return;
             waitingPin = ref;
             lastPollMs = SystemClock.elapsedRealtime();
             waitingUntilMs = lastPollMs + PIN_WATCH_MS;
-            // 有的手机没给「桌面快捷方式」权限时，桌面收下请求却什么都不弹：焦点一直没离开镜投就算没反应
+            // 没给「桌面快捷方式」权限时，有的桌面收下请求却什么都不做；给了权限，有的桌面不问、直接放上。
+            // 所以没弹询问还不能算没放上，要向系统重新读过才知道
             pinRow.postDelayed(() -> {
-                if (waitingPin == ref && activity.hasWindowFocus() && !CastShortcuts.isPinned(ref)) {
-                    CastShortcuts.sync(activity);
-                    pinRow.postDelayed(() -> {
-                        if (waitingPin == ref && !CastShortcuts.isPinned(ref)) teachDrag(ref, tv);
-                    }, 300);
-                }
-            }, PIN_SILENT_MS);
+                if (asked && prompted()) return;
+                CastShortcuts.sync(activity, () -> {
+                    if (request == pinRequest && !(asked && prompted()) && !activity.isDestroyed()
+                            && !CastShortcuts.isPinned(ref)) sayBlocked(ref, tv);
+                });
+            }, asked ? PIN_SILENT_MS : 0);
         });
     }
 
+    /** 桌面的询问正开着，或者弹过、用户答完了：等结果就行，点了取消也不用再说什么。 */
+    private boolean prompted() {
+        return pinPrompted || unfocusedAtMs > 0;
+    }
+
+    /** 放上了就说一声、收掉「没让放」的提示。从设置回来时也靠这里：回到首页会重新读一次。 */
     private void watchPin() {
-        if (waitingPin == null) return;
+        CastShortcuts.Ref ref = waitingPin != null ? waitingPin : blocked(notice) ? notice.ref : null;
+        if (ref == null) return;
         long now = SystemClock.elapsedRealtime();
-        if (CastShortcuts.isPinned(waitingPin)) {
+        if (CastShortcuts.isPinned(ref)) {
             waitingPin = null;
-            if (notice != null && notice.kind == Kind.DRAG) clear();
+            wentToSettings = false;
+            if (blocked(notice)) clear();
             activity.showSnack(CopyShortcut.SH_PINNED, "check", 3000);
+        } else if (waitingPin == null) {
+            return;
         } else if (now > waitingUntilMs) {
             waitingPin = null;
         } else if (now - lastPollMs >= PIN_POLL_MS) {
@@ -283,11 +320,22 @@ final class HomeShortcut {
         }
     }
 
-    private void teachDrag(CastShortcuts.Ref ref, DeviceHistory.Entry tv) {
-        post(Kind.DRAG, ref, CastShortcuts.tvName(tv));
+    private void sayBlocked(CastShortcuts.Ref ref, DeviceHistory.Entry tv) {
+        post(wentToSettings ? Kind.STILL_BLOCKED : Kind.BLOCKED, ref, CastShortcuts.tvName(tv));
         fresh = false; // 首页就在前台，马上画出来
         toTop();
         activity.refreshStatus();
+    }
+
+    /** 「去打开」。提示留着，回来还能照着看；第二次点说明直达的那一页没帮上忙，改去系统的应用信息页。 */
+    private void openSettings(Notice n) {
+        if (!ShortcutSettings.open(activity, !wentToSettings)) {
+            activity.showSnack(Copy.P_SETTINGS_UNAVAILABLE, "info", 3000);
+            return;
+        }
+        wentToSettings = true;
+        // 从现在起重新算 5 分钟，在设置里找得久一点，回来提示也还在
+        if (n != null) notice = new Notice(n.kind, n.ref, n.tvName, SystemClock.elapsedRealtime());
     }
 
     private boolean castOnce() {
