@@ -120,8 +120,12 @@ public class FirstVisitRenderTest {
         w.bind(st);
         w.forget.opened();
         w.showHelp(true);
+        // 先挂到窗口上再按键：挂上去会触发「面板打开、从头来」，反过来就画不到二次确认
+        attach(w.content);
         if (ask) w.forget.onKey(PlayerKeys.Key.DOWN, 0, null);
-        show(w.content, name);
+        assertEquals(ask, w.forget.asking());
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS);
+        save(w.content, name);
         return w.forget.view;
     }
 

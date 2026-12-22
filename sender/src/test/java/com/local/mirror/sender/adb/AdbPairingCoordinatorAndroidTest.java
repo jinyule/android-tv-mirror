@@ -168,7 +168,16 @@ public class AdbPairingCoordinatorAndroidTest {
         }
     }
 
+    /**
+     * 推进各个 looper，并等协调者把手上这次改状态做完：它先发布会话，再在同一把锁里存盘、换通知，只看到新阶段就去读存盘，
+     * 电脑忙时会读到空的（和 AdbQrCoordinatorAndroidTest.settled 一样）。
+     */
     private static void idleAll() {
+        for (Looper l : ShadowLooper.getAllLoopers()) org.robolectric.Shadows.shadowOf(l).idle();
+        AdbPairingCoordinator c = AdbPairingCoordinator.get(RuntimeEnvironment.getApplication());
+        synchronized (c) {
+            c.session(); // 只为等锁放开
+        }
         for (Looper l : ShadowLooper.getAllLoopers()) org.robolectric.Shadows.shadowOf(l).idle();
     }
 

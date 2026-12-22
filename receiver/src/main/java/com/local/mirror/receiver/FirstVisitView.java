@@ -26,8 +26,8 @@ final class FirstVisitView {
     private static final int KEYS = 40;
     private static final int ICON_BOX = 128;
     private static final int ICON = 76;
-    /** 左边一栏最宽：再宽就碰到右边的码。 */
-    static final int TEXT_MAX_W = 1130;
+    /** 左边一栏最宽：右边留给发现码（和等待页用同一块码，那边改大小这里跟着让），中间至少空 60。 */
+    static final int TEXT_MAX_W = TvTokens.STAGE_W - 2 * Space.SAFE_X - Space.QR_TILE_MAX - 60;
 
     final FrameLayout content;
     private final TextView name;
