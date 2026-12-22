@@ -433,9 +433,15 @@ public final class A11yAssist {
         }
         MirrorA11yService.Front front = s.front(settingsPkg);
         if (front.kind == MirrorA11yService.FrontKind.UNKNOWN) {
-            String why = front.hiddenTitle != null ? "前台窗口的内容系统不给看" : "拿不到前台窗口";
-            if (!why.equals(lastWhy)) AdbLog.i(TAG, why);
-            lastWhy = why;
+            if (front.hiddenTitle != null && !reading) {
+                SettingsNav.Action h = nav.hidden(front.hiddenTitle, WirelessDebugSwitch.read(app));
+                note(h.why, h.toString());
+                // 等的时候不改状态：卡上还是「请你打开开关」
+                if (h.kind == SettingsNav.Kind.WAIT) schedule(TICK_MS);
+                else perform(s, h, now);
+                return;
+            }
+            note("拿不到前台窗口", "拿不到前台窗口");
             schedule(TICK_MS);
             return;
         }
@@ -461,10 +467,18 @@ public final class A11yAssist {
             return;
         }
         SettingsNav.Action a = nav.next(front.page, devOn(), WirelessDebugSwitch.read(app));
-        if (!a.why.equals(lastWhy)) {
-            AdbLog.i(TAG, a.toString());
-            lastWhy = a.why;
-        }
+        note(a.why, a.toString());
+        perform(s, a, now);
+    }
+
+    /** 和上一句不同才写日志。 */
+    private void note(String why, String line) {
+        if (!why.equals(lastWhy)) AdbLog.i(TAG, line);
+        lastWhy = why;
+    }
+
+    /** 照决定去点、去翻、去打开，或者结束。 */
+    private void perform(MirrorA11yService s, SettingsNav.Action a, long now) {
         long next = TICK_MS;
         switch (a.kind) {
             case CONFIRM:

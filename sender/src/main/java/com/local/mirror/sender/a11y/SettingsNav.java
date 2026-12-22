@@ -97,6 +97,8 @@ public final class SettingsNav {
     static final int MAX_OPEN_WIRELESS = 2;
     /** 连续这么多轮在无线调试页上一个开关都看不到，才请用户自己打开（页面刚出来时可能还没画完）。 */
     static final int NO_SWITCH_LOOKS = 3;
+    /** 看不到内容、但无线调试已经开着，连续这么多轮才重新打开设置页（系统可能正要问「允许此网络」）。 */
+    static final int HIDDEN_LOOKS = 3;
     static final int MAX_NODES = 400;
     static final int ROW_NODES = 24;
 
@@ -207,6 +209,7 @@ public final class SettingsNav {
     private final Goal goal;
     private final Labels labels;
     private int versionTaps, intermediateClicks, wirelessClicks, pairClicks, scrolls, idle, wirelessOpens, noSwitchLooks;
+    private int hiddenLooks, hiddenOpens;
     private boolean switchSettled, switchTapped, pairRowSeen;
 
     public SettingsNav(Goal goal, Labels labels) {
@@ -228,6 +231,7 @@ public final class SettingsNav {
      */
     public Action next(Page page, boolean devOn, Boolean wdOn) {
         if (page == null || page.empty()) return wait("没有设置窗口");
+        hiddenLooks = 0;
         if (page.modal()) return new Action(Kind.CONFIRM, null, "页面上有弹框或密码框");
         if (!devOn) return developer(page);
         if (goal == Goal.DEV) return done("开发者选项已开");
@@ -239,6 +243,25 @@ public final class SettingsNav {
         if (++wirelessOpens > MAX_OPEN_WIRELESS) return fail("打开无线调试页后仍认不出页面");
         resetPageCounters();
         return new Action(Kind.OPEN_WIRELESS, null, "去开发者选项里的无线调试");
+    }
+
+    /**
+     * 前台窗口在、内容系统不给看。荣耀 MagicOS 8 上用户亲手点过无线调试开关后，整页都变成这样，之后就看不到配对入口了；
+     * 重新打开的设置页是看得到的。所以无线调试已经打开时：只要到这一步的就算做到了，还要配对的重新打开设置页接着点。
+     * 只认标题是「无线调试」的窗口，别的一律等。
+     */
+    public Action hidden(String title, Boolean wdOn) {
+        if (title == null || !contains(labels.wireless, title.trim()) || !Boolean.TRUE.equals(wdOn)) {
+            hiddenLooks = 0;
+            return wait("前台窗口的内容系统不给看");
+        }
+        if (++hiddenLooks < HIDDEN_LOOKS) return wait("无线调试已开，等页面稳定");
+        hiddenLooks = 0;
+        if (goal != Goal.PAIR) return done("无线调试已开");
+        if (++hiddenOpens > MAX_OPEN_WIRELESS) return fail("重新打开无线调试页后还是看不到内容");
+        resetPageCounters();
+        wirelessClicks = 0;
+        return new Action(Kind.OPEN_WIRELESS, null, "无线调试已开，重新打开设置页接着点");
     }
 
     // ---- 开发者选项（关于手机里连点版本号） ----

@@ -281,4 +281,34 @@ public class SettingsNavTest {
         for (int i = 0; i < SettingsNav.MAX_IDLE; i++) a = n.next(two, true, false);
         assertEquals(Kind.FAIL, a.kind);
     }
+
+    /** 用户亲手点了开关后，整页内容系统不给看（真机 41/41 个节点）：无线调试开了就重新打开设置页接着点。 */
+    @Test
+    public void magicOsPageHiddenAfterUserTapReopensAndPairs() {
+        SettingsNav n = nav(Goal.PAIR);
+        Page off = magicPage("无线调试", false);
+        for (int i = 0; i < SettingsNav.NO_SWITCH_LOOKS; i++) n.next(off, true, false);
+        // 还没打开（比如用户在「允许此网络」里点了取消）、别的窗口：只等
+        for (int i = 0; i < 20; i++) assertEquals(Kind.WAIT, n.hidden("无线调试", false).kind);
+        for (int i = 0; i < 20; i++) assertEquals(Kind.WAIT, n.hidden("应用信息", true).kind);
+        for (int i = 1; i < SettingsNav.HIDDEN_LOOKS; i++) assertEquals(Kind.WAIT, n.hidden("无线调试", true).kind);
+        assertEquals(Kind.OPEN_WIRELESS, n.hidden("无线调试", true).kind);
+        assertEquals(Kind.CLICK, n.next(magicPage("开发人员选项", true, magicRow("无线调试")), true, true).kind);
+        Page on = magicPage("无线调试", false, magicPairRow("使用二维码配对设备"), magicPairRow("使用配对码配对设备"));
+        assertEquals(Kind.WAIT, n.next(on, true, true).kind);
+        assertEquals(Kind.CLICK, n.next(on, true, true).kind);
+    }
+
+    @Test
+    public void hiddenWirelessPageStopsReopeningOrFinishesForWirelessGoal() {
+        SettingsNav wd = nav(Goal.WD);
+        for (int i = 1; i < SettingsNav.HIDDEN_LOOKS; i++) wd.hidden("无线调试", true);
+        assertEquals(Kind.DONE, wd.hidden("无线调试", true).kind);
+        SettingsNav pair = nav(Goal.PAIR);
+        Kind last = null;
+        for (int i = 0; i < SettingsNav.HIDDEN_LOOKS * (SettingsNav.MAX_OPEN_WIRELESS + 1); i++) {
+            last = pair.hidden("无线调试", true).kind;
+        }
+        assertEquals(Kind.FAIL, last);
+    }
 }
