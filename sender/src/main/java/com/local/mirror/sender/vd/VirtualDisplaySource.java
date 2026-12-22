@@ -81,6 +81,11 @@ public interface VirtualDisplaySource {
     /** 注入按键（遥控器方向键、返回、媒体键等）。 */
     boolean injectKey(KeyEvent event);
 
+    /** 助手连着、虚拟屏也在：这时按键没发出去，才是 App 自己不收。 */
+    default boolean canReceiveKeys() {
+        return true;
+    }
+
     /** 当前的触控换算（随 onDisplayChanged 更新），没有虚拟屏时为 null。 */
     TouchMapper touchMapper();
 

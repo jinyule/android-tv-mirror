@@ -428,6 +428,12 @@ public final class ShizukuDisplaySource implements VirtualDisplaySource {
         }
     }
 
+    @Override
+    public boolean canReceiveKeys() {
+        IVdService s = service;
+        return s != null && sm.hasDisplay() && s.asBinder().pingBinder();
+    }
+
     private boolean tapKey(IVdService s, int keyCode) {
         long now = SystemClock.uptimeMillis();
         try {

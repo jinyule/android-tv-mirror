@@ -373,14 +373,22 @@ final class VdCaptureSources implements CaptureSources, MirrorSession.VdSource, 
         return sent;
     }
 
+    /** 镜投页面里按的：没发出去时在页面里提示。 */
     void key(int key) {
+        key(key, text -> session.captureNotice(text, !Copy.VD_SNACK_BUSY.equals(text)));
+    }
+
+    /** @param tell 播放 / 暂停没发出去时把原因告诉用户（通知上按的用系统轻提示，第 57 节），可能在后台线程上调用 */
+    void key(int key, java.util.function.Consumer<String> tell) {
+        boolean playPause = key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+        if (!closed && recovering && playPause) tell.accept(Copy.VD_SNACK_BUSY);
         if (closed || recovering || location == Location.EXITED || location == Location.PHONE) return;
         handler.post(() -> {
             long now = android.os.SystemClock.uptimeMillis();
             boolean sent = source.injectKey(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, key, 0));
             source.injectKey(new KeyEvent(now, now, KeyEvent.ACTION_UP, key, 0));
-            if (!sent && key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
-                session.captureNotice(CopyMediaKey.VD_NO_SESSION, true);
+            if (!sent && playPause && !closed) {
+                tell.accept(recovering || !source.canReceiveKeys() ? Copy.VD_SNACK_BUSY : CopyMediaKey.VD_NO_SESSION);
             }
         });
     }

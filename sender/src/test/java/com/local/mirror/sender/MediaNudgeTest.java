@@ -143,16 +143,17 @@ public class MediaNudgeTest {
         assertEquals(List.of(PAUSE), env.keys);
         assertEquals(0, n.playsSent());
         assertEquals(Set.of(), env.playing);
-        assertEquals(List.of(Copy.P_AUDIO_SILENT_PAUSE_PLAY), env.hints);
+        assertEquals(List.of(Copy.P_AUDIO_SILENT_TAP_PLAY), env.hints);
     }
 
+    /** 停得慢多半是被我们按停的：只要用户点一下播放，不用再「暂停一下」。 */
     @Test
     public void stoppingAfterPromptWindowIsNotTrusted() {
         FakeEnv env = new FakeEnv(VIDEO);
         env.pauseMs = MediaNudge.PROMPT_MS + 10;
         MediaNudge n = run(env);
         assertEquals(0, n.playsSent());
-        assertEquals(List.of(Copy.P_AUDIO_SILENT_PAUSE_PLAY), env.hints);
+        assertEquals(List.of(Copy.P_AUDIO_SILENT_TAP_PLAY), env.hints);
     }
 
     @Test
@@ -166,11 +167,22 @@ public class MediaNudgeTest {
         assertEquals(List.of(Copy.P_AUDIO_SILENT_PAUSE_PLAY), env.hints);
     }
 
-    /** 停下后紧接着换了下一段在播：新播放器是采集以后才开的，采得到，不用再按。 */
+    /** 停下后冒出了别的播放器（下一段、一声音效）：不发播放，但被按停的还停着，要告诉用户点一下播放。 */
     @Test
-    public void nextClipAlreadyPlayingNeedsNoPlayKey() {
+    public void otherSoundAfterPauseSendsNoPlayButTellsUser() {
         FakeEnv env = new FakeEnv(VIDEO);
         env.at(200, () -> env.playing.add(OTHER));
+        MediaNudge n = run(env);
+        assertEquals(List.of(PAUSE), env.keys);
+        assertEquals(0, n.playsSent());
+        assertEquals(List.of(Copy.P_AUDIO_SILENT_TAP_PLAY), env.hints);
+    }
+
+    /** 停下的自己马上又播了（用户手快点了播放）：什么都不用做，也不用说。 */
+    @Test
+    public void pausedPlayerResumingItselfNeedsNothing() {
+        FakeEnv env = new FakeEnv(VIDEO);
+        env.at(200, () -> env.playing.add(VIDEO));
         MediaNudge n = run(env);
         assertEquals(List.of(PAUSE), env.keys);
         assertEquals(0, n.playsSent());

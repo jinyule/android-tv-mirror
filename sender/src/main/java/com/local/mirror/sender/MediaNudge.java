@@ -109,9 +109,10 @@ final class MediaNudge {
                 Log.i(TAG, "暂停生效（" + took + "ms 内停下 " + stopped.size() + " 个），" + PLAY_DELAY_MS + "ms 后发播放");
                 env.postDelayed(() -> play(before, stopped), PLAY_DELAY_MS);
             } else if (!stopped.isEmpty()) {
-                giveUp("发暂停后 " + took + "ms 才停下，分不清是不是它自己放完了");
+                // 多半是停得慢，被我们按停了：用户只要点一下播放
+                giveUp("发暂停后 " + took + "ms 才停下，分不清是不是它自己放完了", Copy.P_AUDIO_SILENT_TAP_PLAY);
             } else if (took >= PAUSE_WAIT_MS) {
-                giveUp("暂停没让任何播放器停下（在播仍是 " + now.size() + " 个）");
+                giveUp("暂停没让任何播放器停下（在播仍是 " + now.size() + " 个）", Copy.P_AUDIO_SILENT_PAUSE_PLAY);
             } else {
                 waitPaused(before, sentAt);
             }
@@ -119,18 +120,24 @@ final class MediaNudge {
     }
 
     /** 没把握：不发播放，请用户自己来。 */
-    private void giveUp(String why) {
-        Log.i(TAG, why + "，不发播放，请用户自己暂停再播放");
+    private void giveUp(String why, String text) {
+        Log.i(TAG, why + "，不发播放，请用户自己来");
         busy = false;
-        if (env.casting()) hint(Copy.P_AUDIO_SILENT_PAUSE_PLAY);
+        if (env.casting()) hint(text);
     }
 
     private void play(Set<Object> before, Set<Object> stopped) {
         Set<Object> now = env.playing();
-        if (!minus(stopped, now).equals(stopped) || !minus(now, before).isEmpty()) {
-            // 停下的自己又播了，或换成了下一段：都是采集开始以后才起来的，采得到，不用管
-            Log.i(TAG, "暂停后已经有播放器自己在播，不发播放");
+        if (!minus(stopped, now).equals(stopped)) {
+            Log.i(TAG, "停下的播放器自己又播了，不用发播放");
             busy = false;
+            return;
+        }
+        if (!minus(now, before).isEmpty()) {
+            // 可能是换了下一段，也可能是一声音效、别的 App：分不清，被我们按停的那个还停着
+            Log.i(TAG, "暂停后冒出了别的播放器，不发播放，请用户点一下播放");
+            busy = false;
+            hint(Copy.P_AUDIO_SILENT_TAP_PLAY);
             return;
         }
         if (!env.casting()) {
@@ -183,10 +190,10 @@ final class MediaNudge {
                 if (sent < MAX_REPAUSE) {
                     repause(before, sent + 1);
                 } else {
-                    giveUp("补发 " + sent + " 次暂停仍没停住");
+                    giveUp("补发 " + sent + " 次暂停仍没停住", Copy.P_AUDIO_SILENT_PAUSE_PLAY);
                 }
             } else if (!strange && took >= REPAUSE_QUIET_MS) {
-                giveUp("叫错的 App 已停住（补发暂停 " + sent + " 次）");
+                giveUp("叫错的 App 已停住（补发暂停 " + sent + " 次）", Copy.P_AUDIO_SILENT_PAUSE_PLAY);
             } else {
                 waitQuiet(before, sent, sentAt);
             }

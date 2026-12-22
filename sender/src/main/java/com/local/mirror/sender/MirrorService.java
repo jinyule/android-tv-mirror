@@ -205,7 +205,11 @@ public class MirrorService extends Service implements MirrorSession.Callback {
         if (ACTION_VD_MEDIA.equals(action)) {
             MirrorSession s = session;
             VdCaptureSources vd = VdCaptureSources.of(s);
-            if (vd != null) vd.key(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+            // 从通知上按的，镜投页面多半没开着：没发出去时用系统轻提示说
+            if (vd != null) {
+                vd.key(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, text -> main.post(
+                        () -> android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()));
+            }
             if (s == null) stopSelf();
             return START_NOT_STICKY;
         }

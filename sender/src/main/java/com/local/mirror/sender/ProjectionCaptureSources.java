@@ -7,13 +7,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
-import android.media.AudioManager;
 import android.media.projection.MediaProjection;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
-
-import java.util.Set;
 
 /**
  * {@link CaptureSources} 的默认实现：一个 MediaProjection 同时提供整屏镜像（{@link ProjectionFrameSource}）和
@@ -24,6 +21,7 @@ final class ProjectionCaptureSources implements CaptureSources {
     private final Context context;
     private final MediaProjection projection;
     private final Handler main = new Handler(Looper.getMainLooper());
+    final AudioNudge nudge;
     private volatile Listener listener;
     private volatile ProjectionFrameSource frameSource;
 
@@ -40,9 +38,11 @@ final class ProjectionCaptureSources implements CaptureSources {
         }
     };
 
-    private ProjectionCaptureSources(Context context, MediaProjection projection) {
+    /** 正式只由 {@link #create} 调；单测直接建（不需要投屏授权）。 */
+    ProjectionCaptureSources(Context context, MediaProjection projection) {
         this.context = context.getApplicationContext();
         this.projection = projection;
+        nudge = new AudioNudge(this.context);
     }
 
     static ProjectionCaptureSources create(Context context, MediaProjection projection) {
@@ -115,93 +115,17 @@ final class ProjectionCaptureSources implements CaptureSources {
 
     @Override
     public AudioSlot.Capture createAudio() {
-        AudioPipeline p = AudioPipeline.create(PlaybackCapturePcmSource.create(context, projection), silenceGuard);
-        if (p != null) p.setLevelLog(TestExtras.enabled(context.getApplicationInfo().flags));
+        return createAudio(PlaybackCapturePcmSource.create(context, projection));
+    }
+
+    /** 整屏投开始和 A28 c 中途接上声音都走这里，共用一个 {@link AudioNudge}。 */
+    AudioPipeline createAudio(PcmSource source) {
+        AudioPipeline p = AudioPipeline.create(source, nudge);
+        if (p != null && TestExtras.enabled(context.getApplicationInfo().flags)) {
+            p.setLevelLog(true);
+            nudge.logStart();
+        }
         return p;
-    }
-
-    /**
-     * 持续静音诊断（DAY-audio-silent）：媒体音频流正在出声，而且列表里数得到在播的播放器。只有前一个成立时，
-     * 是 App 自己把声音调成了 0（见 {@link PlayingTracker}），不是没采到，不算。
-     */
-    private boolean mediaPlaying() {
-        AudioManager am = context.getSystemService(AudioManager.class);
-        if (am == null || !am.isMusicActive()) return false;
-        if (!PlayingTracker.active(am).isEmpty()) return true;
-        if (!selfMutedLogged) {
-            selfMutedLogged = true;
-            Log.i("镜投.音频", "媒体音频流在出声，但数不到在播的播放器：当作 App 自己静音，不自动暂停 / 播放");
-        }
-        return false;
-    }
-
-    private volatile boolean selfMutedLogged;
-
-    private final AudioPipeline.SilenceGuard silenceGuard = new AudioPipeline.SilenceGuard() {
-        @Override
-        public boolean othersPlaying() {
-            return mediaPlaying();
-        }
-
-        @Override
-        public void onSilentWhilePlaying() {
-            nudgeHandler.post(ProjectionCaptureSources.this::nudge);
-        }
-    };
-
-    /**
-     * A34 自动暂停 / 播放：一个会话一个（整屏投开始和 A28 c 中途接上声音都走 {@link #createAudio}，共用次数上限）。
-     * 用单独的 Handler：{@link #release} 清 {@code main} 的消息时，叫错 App 后的「再暂停」不能被截断。
-     */
-    private final Handler nudgeHandler = new Handler(Looper.getMainLooper());
-    private volatile boolean released;
-    private MediaNudge nudge;
-
-    private void nudge() {
-        AudioManager am = context.getSystemService(AudioManager.class);
-        if (am == null) return;
-        if (nudge == null) {
-            nudge = new MediaNudge(new MediaNudge.Env() {
-                @Override
-                public long nowMs() {
-                    return android.os.SystemClock.uptimeMillis();
-                }
-
-                @Override
-                public Set<Object> playing() {
-                    return PlayingTracker.active(am);
-                }
-
-                @Override
-                public boolean casting() {
-                    return !released;
-                }
-
-                @Override
-                public void sendKey(int keyCode) {
-                    long t = android.os.SystemClock.uptimeMillis();
-                    am.dispatchMediaKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_DOWN, keyCode, 0));
-                    am.dispatchMediaKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_UP, keyCode, 0));
-                }
-
-                @Override
-                public void postDelayed(Runnable r, long delayMs) {
-                    nudgeHandler.postDelayed(r, delayMs);
-                }
-
-                @Override
-                public void hint(String text) {
-                    // 整屏投时用户拿着手机、多半在别的 App 里：用系统轻提示（文字 Toast 后台也能显示）
-                    try {
-                        android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_LONG).show();
-                    } catch (RuntimeException e) {
-                        Log.w("镜投.音频", "提示没能显示", e);
-                    }
-                }
-            });
-        }
-        MediaNudge.Result r = nudge.trigger();
-        if (r == MediaNudge.Result.BUSY || r == MediaNudge.Result.NOTHING_PLAYING) Log.i("镜投.音频", "不自动暂停 / 播放：" + r);
     }
 
     @Override
@@ -211,7 +135,7 @@ final class ProjectionCaptureSources implements CaptureSources {
 
     @Override
     public void release() {
-        released = true;
+        nudge.release();
         main.post(() -> {
             // 会话已经结束：不再报停止，收掉还在等的锁屏复查
             stopReported = true;

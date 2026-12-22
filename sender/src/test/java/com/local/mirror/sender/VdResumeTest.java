@@ -127,6 +127,23 @@ public class VdResumeTest {
         vd.key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
         for (int i = 0; i < 200 && session.notice() == null; i++) Thread.sleep(10);
         assertEquals(CopyMediaKey.VD_NO_SESSION, session.notice().text);
+
+        // 从通知上按的（镜投页面多半没开着）：原因交给通知那边用系统轻提示说，每按一次只说一句
+        List<String> told = new CopyOnWriteArrayList<>();
+        vd.key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, told::add);
+        for (int i = 0; i < 200 && told.isEmpty(); i++) Thread.sleep(10);
+        assertEquals(List.of(CopyMediaKey.VD_NO_SESSION), told);
+
+        // 助手没连上（或还没有虚拟屏）时按键也发不出去，不能说成「这个 App 不能用按钮」
+        told.clear();
+        fake.helperReady = false;
+        vd.key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, told::add);
+        for (int i = 0; i < 200 && told.isEmpty(); i++) Thread.sleep(10);
+        assertEquals(List.of(Copy.VD_SNACK_BUSY), told);
+        told.clear();
+        vd.key(KeyEvent.KEYCODE_MEDIA_PAUSE, told::add);
+        Thread.sleep(200);
+        assertEquals("暂停键没发出去照旧不说", List.of(), told);
         vd.release(false);
     }
 
@@ -184,6 +201,8 @@ public class VdResumeTest {
         @Override public boolean injectTouch(MotionEvent surfaceEvent) { return true; }
         volatile boolean keysAccepted = true;
         @Override public boolean injectKey(KeyEvent event) { return keysAccepted; }
+        volatile boolean helperReady = true;
+        @Override public boolean canReceiveKeys() { return helperReady; }
         @Override public TouchMapper touchMapper() { return null; }
         @Override public void stop(boolean moveToPhone) { ends.add("stop(" + moveToPhone + ")"); }
         @Override public void close() { ends.add("close"); }

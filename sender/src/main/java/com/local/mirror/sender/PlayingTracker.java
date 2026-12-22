@@ -33,6 +33,15 @@ final class PlayingTracker {
         }
     }
 
+    /** 列表里有没有任何播放器（不分用途，导航播报、提示音也算）。13 及以下用来分辨「读不到」和「没有媒体在播」。 */
+    static boolean anyVisible(AudioManager am) {
+        try {
+            return !am.getActivePlaybackConfigurations().isEmpty();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     static Set<Object> keys(List<AudioPlaybackConfiguration> configs) {
         Set<Object> out = new HashSet<>();
         if (configs == null) return out;

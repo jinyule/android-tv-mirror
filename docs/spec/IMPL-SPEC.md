@@ -1665,7 +1665,7 @@ public final class Fonts {
 | A20 换一台电视 | 不变（V21）。**只换传输连接，来源不重建**：手机端的视频 / 音频来源是接口，虚拟屏、App、音频策略这个来源实例原样接到新连接上；切换期间 App 继续在虚拟屏里放。虚拟屏尺寸不随新电视变（检视 m10，见 §12.2 实时预览卡） |
 | A24 首页首屏 | 多「投什么」两张卡（第 45 轮起，原来是一行） |
 | A25 轻提示 | 新增：`vd_snack_picked`、`vd_snack_swapped`、`vd_snack_reactivated`、`vd_snack_moved`、`vd_snack_busy`（§12.5）；停止投屏的轻提示换成 `vd_snack_stopped`「已停止投屏，「X」已退到手机后台」（用户 12-20 反馈后改，原为「已关闭」），App 在手机上（V27）时换成 `vd_snack_stopped_onphone`「已停止投屏，「X」留在手机上」 |
-| A29 通知 | 投屏中通知标题不变，正文 `n_vd_casting_body`「单独投「X」· 观影模式」；按钮三个：停止投屏 / 暂停·播放（`n_act_vd_pause` / `n_act_vd_play`，播放状态未知时 `n_act_vd_pp`；发 `injectKey(KEYCODE_MEDIA_PLAY_PAUSE)`，只交给被投 App 的媒体会话，没有会话时不发、给轻提示 `vd_snack_no_session`；文字跟着 App 的播放状态）/ 切到跟手·观影（同整屏）。其余阶段（连接中、重连中、切换中）同整屏 |
+| A29 通知 | 投屏中通知标题不变，正文 `n_vd_casting_body`「单独投「X」· 观影模式」；按钮三个：停止投屏 / 暂停·播放（`n_act_vd_pause` / `n_act_vd_play`，播放状态未知时 `n_act_vd_pp`；发 `injectKey(KEYCODE_MEDIA_PLAY_PAUSE)`，只交给被投 App 的媒体会话，没有会话时不发、用系统轻提示说 `vd_snack_no_session`，助手没连上或正在恢复时说 `vd_snack_busy`；文字跟着 App 的播放状态）/ 切到跟手·观影（同整屏）。其余阶段（连接中、重连中、切换中）同整屏 |
 | A31 结果卡 | 新增 `vd_end_lost`（V24）；锁屏结果卡 `p_end_lock` 加按钮「锁屏也不停的投法」（`vd_lock_cta`，回首页「投什么」），两种模式都适用；**Android 10 及以下不出这个按钮**（单独投不可用，检视 m9） |
 | C1 锁屏必停 | 13+ 不停（V20）；11–12 可能停（V30，待真机）。如果 11–12 实测会停，按 `onDisplayChanged` 走「重连中」，不出新的结果卡。虚拟屏关着（OFF）期间**暂停重连计时**、不发起重连、不累计「已等 N 秒」；首次连上之前收到的 OFF 先记下，连上后按 OFF 处理；ON 后重新开始一轮重连（检视 m2 定论）。「N 秒没有新帧就进重连」的兜底本轮不做，等 11–12 真机 |
 | C3 系统「屏幕共享中」胶囊 | 本模式没有（不走 MediaProjection） |
@@ -1695,7 +1695,7 @@ public final class Fonts {
 | 按钮 | 做什么 |
 |---|---|
 | 返回 | `injectKey(KEYCODE_BACK)`。App 退到底会自己关掉 → 进入「App 已退出」 |
-| 暂停 / 播放 | `injectKey(KEYCODE_MEDIA_PLAY_PAUSE)`，只交给被投 App 的媒体会话；没有会话时不注入到虚拟屏（系统会转给别的 App，BEHAVIOR-SPEC 第 57 节），给轻提示 `vd_snack_no_session`；文字跟随 App 的播放状态（§12.8 第 4 条拿不到时固定写 `vd_bar_pp`「播放 / 暂停」） |
+| 暂停 / 播放 | `injectKey(KEYCODE_MEDIA_PLAY_PAUSE)`，只交给被投 App 的媒体会话；没有会话时不注入到虚拟屏（系统会转给别的 App，BEHAVIOR-SPEC 第 57 节），给轻提示 `vd_snack_no_session`，助手没连上或正在恢复时给 `vd_snack_busy`；文字跟随 App 的播放状态（§12.8 第 4 条拿不到时固定写 `vd_bar_pp`「播放 / 暂停」） |
 | 全屏操作 | 打开全屏层 |
 | 移回手机 | `stop(true)`，见 §12.4 |
 
@@ -1939,7 +1939,7 @@ public final class Fonts {
 | `vd_snack_moved` | 「{app}」已移回手机，电视停止了投屏 |
 | `vd_snack_stopped` | 已停止投屏，「{app}」已退到手机后台 |
 | `vd_snack_stopped_onphone` | 已停止投屏，「{app}」留在手机上（V27 时停止，协调者定论 / 检视 M3） |
-| `vd_snack_busy` | 正在恢复后台投屏，请稍后再试（重绑中或还没有虚拟屏时点「重新打开 / 放回电视 / 换 App」，检视 m8） |
+| `vd_snack_busy` | 正在恢复后台投屏，请稍后再试（重绑中或还没有虚拟屏时点「重新打开 / 放回电视 / 换 App」，检视 m8；没连上时按「播放 / 暂停」也用这句） |
 | `vd_snack_no_session` | 这个 App 不能用按钮播放或暂停，请点「全屏操作」，在画面上点（被投的 App 没有媒体会话，BEHAVIOR-SPEC 第 57 节；文案在 `CopyMediaKey`） |
 | `vd_snack_toscreen` | 已改成投整个屏幕，点「开始投屏」就行 |
 | `vd_end_lost_eb` / `_title` / `_body` | 后台投屏服务停止了 / Shizuku 停止运行，投屏结束了 / 可能是系统清理了后台，或者手机重启、关掉了无线调试。重新激活 Shizuku 后再点开始投屏。 |
