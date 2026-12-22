@@ -275,7 +275,7 @@ public class AdbQrCoordinatorAndroidTest {
         ShadowLooper.idleMainLooper(22, TimeUnit.SECONDS);
         finder.scanned = 40001;
         // 后台寻找找到自己的服务 → 正在配对（N6）
-        for (int i = 0; i < 100 && c.session().phase != AdbPairingSession.Phase.PAIRING; i++) Thread.sleep(20);
+        awaitPhaseNoTimer(AdbPairingSession.Phase.PAIRING);
         idle();
         assertEquals(AdbPairingSession.Phase.PAIRING, c.session().phase);
         assertEquals(CopyPairNotif.N_PAIR_WORKING, String.valueOf(currentTitle()));
@@ -323,7 +323,7 @@ public class AdbQrCoordinatorAndroidTest {
     private void reachQrPairing() throws Exception {
         showQr(300_000L);
         finder.scanned = 40001;
-        for (int i = 0; i < 100 && c.session().phase != AdbPairingSession.Phase.PAIRING; i++) Thread.sleep(20);
+        awaitPhaseNoTimer(AdbPairingSession.Phase.PAIRING);
         idle();
         assertEquals(AdbPairingSession.Phase.PAIRING, c.session().phase);
     }
@@ -445,7 +445,7 @@ public class AdbQrCoordinatorAndroidTest {
         FakeTv again = tvs.last();
         runOffMain(() -> again.events.onShown(250_000L));
         finder.scanned = 40001;
-        for (int i = 0; i < 100 && c.session().phase != AdbPairingSession.Phase.PAIRING; i++) Thread.sleep(20);
+        awaitPhaseNoTimer(AdbPairingSession.Phase.PAIRING);
         idle();
         assertEquals(AdbPairingSession.Phase.PAIRING, c.session().phase);
         AdbIdentitySource.PairingKey key = AndroidAdb.pairingKey(AdbSeamAccess.appOf(c));
@@ -625,6 +625,7 @@ public class AdbQrCoordinatorAndroidTest {
         showQr(300_000L);
         finder.foreign = "studio-someoneelse";
         for (int i = 0; i < 100 && !c.session().qr.foreign; i++) Thread.sleep(20);
+        settled();
         assertTrue(c.session().qr.foreign);
         ctx.sendBroadcast(new android.content.Intent(android.content.Intent.ACTION_SCREEN_OFF));
         idle();
@@ -632,6 +633,7 @@ public class AdbQrCoordinatorAndroidTest {
             Thread.sleep(20);
             idle();
         }
+        settled();
         assertTrue(c.session().locked);
         assertEquals(AdbPairingSession.Phase.WAITING, c.session().phase);
         assertEquals(CopyPairNotif.N_PAIR_QR_LOCKED,
@@ -768,7 +770,10 @@ public class AdbQrCoordinatorAndroidTest {
         return release;
     }
 
-    /** 不跑计时器，只等会话变成 {@code phase}（模拟计时器被冻住、到点检查还没跑）。 */
+    /**
+     * 不跑计时器，只等会话变成 {@code phase}，并等这次改状态在锁里整个做完（会话先发布、通知后换，见 {@link #settled}）。
+     * 后台线程改的状态都用它等，别自己写「看到新阶段就往下走」的循环；计时器被冻住（到点检查还没跑）时也能用。
+     */
     private void awaitPhaseNoTimer(AdbPairingSession.Phase phase) throws InterruptedException {
         for (int i = 0; i < 250 && c.session().phase != phase; i++) Thread.sleep(20);
         synchronized (c) {
@@ -1207,7 +1212,7 @@ public class AdbQrCoordinatorAndroidTest {
         android.content.Intent toCode = Shadows.shadowOf(notification().actions[0].actionIntent).getSavedIntent();
         assertEquals(id, toCode.getIntExtra(AdbPairingNotifier.EXTRA_SESSION, -1));
         finder.scanned = 40035;
-        for (int i = 0; i < 100 && c.session().phase != AdbPairingSession.Phase.PAIRING; i++) Thread.sleep(20);
+        awaitPhaseNoTimer(AdbPairingSession.Phase.PAIRING);
         idle();
         assertEquals(AdbPairingSession.Phase.PAIRING, c.session().phase);
         AdbIdentitySource.PairingKey key = AndroidAdb.pairingKey(AdbSeamAccess.appOf(c));
