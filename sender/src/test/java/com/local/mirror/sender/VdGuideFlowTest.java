@@ -142,11 +142,9 @@ public class VdGuideFlowTest {
         return find(controller.get().getWindow().getDecorView(), text);
     }
 
-    /** 「投什么」面板是单独的弹出层，在它的内容里找。 */
-    private boolean panelShows(String text) {
-        View body = (View) field(controller.get(), "vdOptionBody");
-        assertNotNull(body);
-        return find(body, text);
+    /** 在首页「投什么」那一块里找。 */
+    private boolean homeShows(String text) {
+        return find((View) field(controller.get(), "vdChoice"), text);
     }
 
     private static boolean find(View v, String text) {
@@ -381,20 +379,17 @@ public class VdGuideFlowTest {
     }
 
     /** 复检 M3：「投什么」面板副文和首页入口用同一份快照，确认中不说「已设置好」。 */
-    @Test public void optionsPanelSaysConfirmingWhileChecking() {
+    @Test public void homeChoiceSaysConfirmingWhileChecking() {
         VdUi.markReady(RuntimeEnvironment.getApplication());
         launch();
         ShizukuTestHooks.deliver(client, new FakeShizukuBinder());
         ShizukuTestHooks.bind(client, true);
         ShadowLooper.idleMainLooper();
-        controller.get().showVdOptions();
-        ShadowLooper.idleMainLooper();
-        assertTrue(panelShows(Copy.VD_STATE_CONFIRMING));
-        assertFalse(panelShows(Copy.VD_STATE_READY_SHORT));
+        assertTrue(homeShows(Copy.VD_STATE_CONFIRMING));
         now[0] += ShizukuStartWatch.CONFIRM_MS;
         ShadowLooper.idleMainLooper(ShizukuStartWatch.CONFIRM_MS, TimeUnit.MILLISECONDS);
-        assertFalse(panelShows(Copy.VD_STATE_CONFIRMING));
-        assertTrue(panelShows(Copy.VD_STATE_READY_SHORT));
+        assertFalse(homeShows(Copy.VD_STATE_CONFIRMING));
+        assertTrue("就绪了、还没选 App", homeShows(Copy.VD_NO_SELECTED_APP));
     }
 
     /** 打开重新激活 → 配对页，在后台保存后销毁（Activity 重建，进程还在）。 */

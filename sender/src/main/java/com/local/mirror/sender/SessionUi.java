@@ -1,6 +1,7 @@
 package com.local.mirror.sender;
 
 import com.local.mirror.proto.Protocol;
+import com.local.mirror.proto.TvLabel;
 import com.local.mirror.sender.vd.ShizukuStatus;
 
 import java.util.ArrayList;
@@ -72,10 +73,13 @@ final class SessionUi {
 
     /** 检视 PH-m7：对话框标题里的名字先截短（约 8 个字），保证后半句能显示。 */
     static String shortName(Target t) {
-        String n = t == null ? null : t.name;
+        String n = t == null ? null : TvNames.show(t);
         if (n == null || n.isEmpty()) return Copy.q((String) null);
+        // 末尾的短号要留住：两台同名电视就靠它分
+        String code = TvNames.endsWithCode(n) ? n.substring(n.length() - TvLabel.CODE_CHARS - 1) : "";
+        n = n.substring(0, n.length() - code.length());
         if (n.codePointCount(0, n.length()) > 8) n = n.substring(0, n.offsetByCodePoints(0, 7)) + "…";
-        return Copy.q(n);
+        return Copy.q(n + code);
     }
 
     /** 电视端版本拒绝的 reason（receiver 写的是「协议版本不支持: N」）。 */
@@ -236,9 +240,13 @@ final class SessionUi {
         } else {
             s.eyebrow = Copy.P_SCREEN_LAST_USED;
         }
-        s.title = Copy.verbatim(d.name);
+        s.title = Copy.verbatim(TvNames.show(d));
         s.titleIsName = true;
-        if (!d.nameIsAddress()) {
+        boolean named = TvNames.given(d, null) != null;
+        if (named && !d.nameIsAddress()) {
+            // 起过名：小字写原名好对照电视，地址在列表里
+            s.sub = Copy.f(CopyHome.HM_NAME_WAS, TvNames.original(d, null));
+        } else if (named || !d.nameIsAddress()) {
             s.sub = d.address();
             s.subNum = true;
         }
@@ -251,7 +259,7 @@ final class SessionUi {
     /** 投屏会话（连接中 / 投屏中 / 重连中）的银幕卡。 */
     static Screen sessionScreen(SessionStatus st, long nowWallMs) {
         Screen s = new Screen();
-        s.title = Copy.verbatim(st.target.name);
+        s.title = Copy.verbatim(TvNames.show(st.target));
         s.titleIsName = true;
         if (st.firstConnection()) {
             ConnectFailure k = st.failure;
@@ -771,7 +779,7 @@ final class SessionUi {
         }
         boolean retry = h.card != null && h.card.retry;
         return new Dock(retry ? "" : Copy.P_DOCK_START, retry ? Copy.P_CTA_RETRY : Copy.P_CTA_START,
-                h.selected.name, DockVariant.PRIMARY, DockAction.START);
+                TvNames.show(h.selected), DockVariant.PRIMARY, DockAction.START);
     }
 
     static Dock sessionDock(SessionStatus st) {

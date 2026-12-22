@@ -1,0 +1,7 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <!-- 给电视起名的笔，线宽和其他 ic_ui_* 一致 -->
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.75"
+        android:strokeLineJoin="round" android:strokeLineCap="round"
+        android:pathData="M5,19L6,15L16,5L19,8L9,18Z M14,7L17,10" />
+</vector>

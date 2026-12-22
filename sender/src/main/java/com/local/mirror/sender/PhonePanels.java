@@ -31,6 +31,27 @@ import java.util.function.IntConsumer;
 final class PhonePanels {
     private PhonePanels() {}
 
+    /** 输入框的样子（字号、颜色、光标和选择柄）；边框随状态变，各面板自己画。 */
+    static void dress(PhoneUi ui, EditText field, PhoneType.Style style) {
+        PhoneType.apply(field, style);
+        field.setTextColor(ui.c.text1);
+        field.setHighlightColor(ui.c.amberSoft);
+        field.setHintTextColor(ui.c.text3);
+        field.setMinHeight(ui.dp(56));
+        field.setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(6));
+        field.setTextCursorDrawable(tint(field.getTextCursorDrawable(), ui.c.amber));
+        field.setTextSelectHandle(tint(field.getTextSelectHandle(), ui.c.amber));
+        field.setTextSelectHandleLeft(tint(field.getTextSelectHandleLeft(), ui.c.amber));
+        field.setTextSelectHandleRight(tint(field.getTextSelectHandleRight(), ui.c.amber));
+    }
+
+    private static Drawable tint(Drawable drawable, int color) {
+        if (drawable == null) return null;
+        drawable = drawable.mutate();
+        drawable.setTintList(ColorStateList.valueOf(color));
+        return drawable;
+    }
+
     static final class Address {
         final LinearLayout view;
         final EditText field;
@@ -43,10 +64,7 @@ final class PhonePanels {
             field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
             field.setSingleLine(true);
             field.setImeOptions(EditorInfo.IME_ACTION_GO);
-            PhoneType.apply(field, PhoneType.FIELD);
-            field.setTextColor(ui.c.text1);
-            field.setHighlightColor(ui.c.amberSoft);
-            field.setHintTextColor(ui.c.text3);
+            dress(ui, field, PhoneType.FIELD);
             SpannableString hintText = new SpannableString(Copy.P_MANUAL_HINT);
             TextView hintStyle = ui.text("", PhoneType.FIELD_HINT, ui.c.text3);
             hintText.setSpan(new AbsoluteSizeSpan(Math.round(hintStyle.getTextSize())), 0, hintText.length(),
@@ -54,12 +72,6 @@ final class PhonePanels {
             hintText.setSpan(new TypefaceSpan(PhoneType.REGULAR), 0, hintText.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             field.setHint(hintText);
             field.setContentDescription(Copy.P_MANUAL_TITLE);
-            field.setMinHeight(ui.dp(56));
-            field.setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(6));
-            field.setTextCursorDrawable(tint(field.getTextCursorDrawable(), ui.c.amber));
-            field.setTextSelectHandle(tint(field.getTextSelectHandle(), ui.c.amber));
-            field.setTextSelectHandleLeft(tint(field.getTextSelectHandleLeft(), ui.c.amber));
-            field.setTextSelectHandleRight(tint(field.getTextSelectHandleRight(), ui.c.amber));
             field.setText(value);
             int length = field.length();
             field.setSelection(selectionStart < 0 ? length : Math.min(length, selectionStart),
@@ -108,13 +120,6 @@ final class PhonePanels {
 
         boolean hasError() {
             return invalid;
-        }
-
-        private static Drawable tint(Drawable drawable, int color) {
-            if (drawable == null) return null;
-            drawable = drawable.mutate();
-            drawable.setTintList(ColorStateList.valueOf(color));
-            return drawable;
         }
     }
 
@@ -283,7 +288,7 @@ final class PhonePanels {
     }
 
     /** @param vdTip「想锁屏也不停」那一条的说明：Android 12+ 内置路径用 vd_help_tip_in（不提 Shizuku）。 */
-    static View help(PhoneUi ui, String vdTip, Runnable done, Runnable openVdOptions) {
+    static View help(PhoneUi ui, String vdTip, Runnable done, Runnable openVdOptions, Runnable openFind) {
         LinearLayout items = ui.vbox();
         helpItem(ui, items, "lock", Copy.P_HELP_LOCK, Copy.P_HELP_LOCK_SUB);
         View vd = helpItem(ui, items, "vd", Copy.VD_HELP_TIP_TITLE, vdTip);
@@ -291,7 +296,8 @@ final class PhonePanels {
         helpItem(ui, items, "bell", Copy.P_HELP_NOTIF, Copy.P_HELP_NOTIF_SUB);
         helpItem(ui, items, "shield", Copy.P_HELP_PROTECTED, Copy.P_HELP_PROTECTED_SUB);
         helpItem(ui, items, "tv", Copy.P_HELP_BOOT, Copy.P_HELP_BOOT_SUB);
-        helpItem(ui, items, "wifi", Copy.P_HELP_SEARCH, Copy.P_HELP_SEARCH_SUB);
+        View find = helpItem(ui, items, "wifi", Copy.P_HELP_SEARCH, Copy.P_HELP_SEARCH_SUB);
+        ui.clickable(find, ui.rect(0, 12), 12, v -> openFind.run());
         items.addView(ui.btn2(Copy.P_HELP_OK, false, v -> done.run()));
         return items;
     }

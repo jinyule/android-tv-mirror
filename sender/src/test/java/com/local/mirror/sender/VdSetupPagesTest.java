@@ -560,7 +560,7 @@ public class VdSetupPagesTest {
         assertEquals(VdSetupFlow.Flow.REPAIR, pages(a).builtin.flow);
         String shown = texts(a);
         assertTrue("二维码版", shown.contains(CopyVdSetup.VD_HQ_BTN));
-        assertTrue("码显示在搜到的那台上", shown.contains(Copy.f(CopyVdSetup.VD_HQ_TV, "示例电视")));
+        assertTrue("码显示在搜到的那台上", shown.contains(Copy.f(CopyVdSetup.VD_HQ_TV, "示例电视-3F2A")));
         assertFalse("不是配对码版", shown.contains(CopyVdSetup.VD_HS3_BTN));
         assertFalse(shown.contains(CopyVdSetup.VD_HP_QR_NONE));
     }
@@ -839,23 +839,19 @@ public class VdSetupPagesTest {
         assertFalse(texts(a).contains(CopyVdSetup.VD_HC_CARD_TITLE));
     }
 
-    @Test public void panelUsesRouteTexts() {
+    @Test public void homeChoiceUsesRouteTexts() {
         MainActivity a = real(new VdBuiltinUi.Builder().paired(true).revoked(true).build(), GOOD, true);
-        a.showVdOptions();
-        ShadowLooper.idleMainLooper();
         String shown = texts(a);
         assertTrue(shown.contains(CopyVdSetup.VD_HR_STATE_REPAIR));
-        assertTrue(shown.contains(CopyVdSetup.VD_OPT_APP_DESC_IN));
-        assertFalse(shown.contains(Copy.VD_OPT_APP_DESC));
+        assertTrue(shown.contains(CopyHome.HM_APP_FREE));
+        assertTrue(shown.contains(CopyHome.HM_APP_LOCK));
     }
 
     @Test public void disabledBuiltinKeepsShizukuFlow() {
         VdBuiltinUi.override = false;
         MainActivity a = real(new VdBuiltinUi.Builder().build(), GOOD, true);
         assertEquals(0, engine.prepares);
-        a.showVdOptions();
-        ShadowLooper.idleMainLooper();
-        assertTrue(texts(a).contains(Copy.VD_OPT_APP_DESC));
+        assertTrue("首页那张卡写的是 Shizuku 那套", texts(a).contains(Copy.VD_ROW_APP_SETUP));
     }
 
     // ---------------- 第 3 步 · 二维码版（DESIGN-qr-pairing §2.1、§3.1–§3.4；协调者 12-19 裁定）----------------

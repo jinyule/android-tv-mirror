@@ -169,7 +169,10 @@ final class TvList {
         }
         out.addAll(left);
         List<VdBuiltinUi.QrTv> tvs = new ArrayList<>();
-        for (DeviceDiscovery.Found f : out) tvs.add(new VdBuiltinUi.QrTv(f.name, f.host, f.port, f.tvId));
+        for (DeviceDiscovery.Found f : out) {
+            // 这个名字只给人看（选电视、「请在某某上…」），不发给电视
+            tvs.add(new VdBuiltinUi.QrTv(TvNames.show(Target.of(f.name, f.host, f.port), f.tvId), f.host, f.port, f.tvId));
+        }
         return tvs;
     }
 

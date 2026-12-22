@@ -8,7 +8,7 @@ import android.widget.TextView;
 
 /**
  * 首页「电视」区块标题右侧的「搜索 / 扫码」切换（WP-SCAN D-Phone）：默认是搜索（点它重新搜），点「扫码」打开扫码页。
- * 扫码页关掉回来仍是搜索。另有搜不到电视时空态下面的「扫码添加电视」按钮。
+ * 扫码页关掉回来仍是搜索。
  * 只是拼视图，状态和动作由 {@link MainActivity} 传进来（入口钩子最小化，见 WP-SCAN 报告）。
  */
 final class ScanToggle {
@@ -63,17 +63,5 @@ final class ScanToggle {
         if (enabled && l != null) ui.clickable(tv, bg, 16, l);
         else tv.setBackground(bg);
         return tv;
-    }
-
-    /** 搜不到电视时空态下面的「扫码添加电视」按钮。 */
-    static View emptyButton(PhoneUi ui, View.OnClickListener onScan) {
-        TextView b = ui.nbtn(CopyScan.SC_EMPTY_BTN, onScan);
-        Drawable d = ui.iconDrawable("scan", 18, ui.c.amberText);
-        b.setCompoundDrawables(d, null, null, null);
-        b.setCompoundDrawablePadding(ui.dp(6));
-        LinearLayout wrap = ui.hbox();
-        wrap.setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(16));
-        wrap.addView(b, PhoneUi.wrap());
-        return wrap;
     }
 }

@@ -19,7 +19,7 @@ final class Copy {
     }
 
     static String q(Target t) {
-        return q(t == null ? null : t.name);
+        return q(t == null ? null : TvNames.show(t));
     }
 
     /**
@@ -104,9 +104,6 @@ final class Copy {
     // ---- 6.1 页面与顶栏 ----
     // IMPL-SPEC §12.7：单独投一个 App。
     static final String VD_SECTION = "投什么";
-    static final String VD_ROW_SCREEN = "整个屏幕";
-    static final String VD_ROW_SCREEN_SUB = "手机上看到的都会投过去";
-    static final String VD_ROW_APP = "单独投「%1$s」";
     static final String VD_ROW_APP_SUB = "手机照常用，锁屏也不停";
     static final String VD_ROW_APP_SUB_A12 = "手机照常用（这台手机锁屏可能会停）";
     static final String VD_ROW_APP_REACT = "Shizuku 没在运行，要重新激活";
@@ -127,7 +124,7 @@ final class Copy {
     static final String VD_SHEET_DESC_LIVE = "正在投屏，改动从下一次投屏开始生效。";
     static final String VD_OPT_SCREEN = "整个屏幕（默认）";
     static final String VD_OPT_SCREEN_DESC = "手机上看到的都会投过去，包括弹出的通知。锁屏会停止投屏。";
-    static final String VD_OPT_APP = "单独投一个 App";
+    static final String VD_OPT_APP = "只投一个 App";
     static final String VD_OPT_APP_DESC = "把视频 App 放到手机后台单独播放，只投它的画面和声音：手机照常用，别的画面和通知不会投过去，锁屏也不停。需要借助免费工具 Shizuku。";
     static final String VD_OPT_APP_DESC_A12 = "把视频 App 放到手机后台单独播放，只投它的画面和声音：手机照常用，别的画面和通知不会投过去，锁屏可能会停（Android 13 起才不停）。需要借助免费工具 Shizuku。";
     static final String VD_STATE_READY = "已设置好 · 上次选的是「%1$s」";
@@ -142,9 +139,9 @@ final class Copy {
     static final String VD_STATE_OLD = "需要 Android 11 及以上，这台手机是 Android %1$d";
     static final String VD_DONE = "完成";
     static final String VD_HELP_TIP_TITLE = "想锁屏也不停、手机照常用？";
-    static final String VD_HELP_TIP = "在首页「投什么」里选「单独投一个 App」（需要 Shizuku；Android 13 及以上锁屏不停）。";
+    static final String VD_HELP_TIP = "在首页「投什么」里选「只投一个 App」（需要 Shizuku；Android 13 及以上锁屏不停）。";
     static final String VD_LOCK_CTA = "锁屏也不停的投法";
-    static final String VD_SETUP_TITLE = "设置「单独投一个 App」";
+    static final String VD_SETUP_TITLE = "设置「只投一个 App」";
     static final String VD_SETUP_LEAD = "镜投要借助 **Shizuku**（免费、开源）在手机后台开一块看不见的屏幕，视频 App 在那里播放，画面和声音投到电视。**第一次约 5 分钟**，以后不用再设置。";
     static final String VD_STEP1_TITLE = "安装 Shizuku";
     static final String VD_STEP1_BODY = "从应用商店搜「Shizuku」，或者到它的官网下载。";
@@ -263,10 +260,9 @@ final class Copy {
     static final String VD_BAR_PAUSE = "暂停";
     static final String VD_BAR_PLAY = "播放";
     static final String VD_BAR_PP = "播放 / 暂停";
-    /** 检视 m3：一条文案一个 key——通知按钮（播放状态未知）、二级页顶栏返回的无障碍描述、首页没选 App 时的行标题。 */
+    /** 检视 m3：一条文案一个 key——通知按钮（播放状态未知）、二级页顶栏返回的无障碍描述。 */
     static final String N_ACT_VD_PP = "播放 / 暂停";
     static final String VD_PAGE_BACK = "返回";
-    static final String VD_ROW_APP_NONE = "单独投一个 App";
     static final String VD_BAR_FULL = "全屏操作";
     static final String VD_BAR_TOPHONE = "移回手机";
     static final String VD_FULL_EXIT = "退出全屏";
@@ -357,8 +353,8 @@ final class Copy {
     static final String P_SCREEN_SEARCHING_SUB = "手机和电视要连在同一个网络";
     static final String P_SCREEN_NONE_EB = "没有找到电视";
     static final String P_SCREEN_NONE_TITLE = "附近没有找到电视";
-    static final String P_SCREEN_NONE_SUB = "电视可能在另一个网段，或者接收端还没打开";
-    static final String P_SCREEN_NONE_FOOT = "可以在下面输入电视地址";
+    static final String P_SCREEN_NONE_SUB = "可能没连同一个网络，或者电视上还没打开接收端";
+    static final String P_SCREEN_NONE_FOOT = "最快的办法：扫电视上的码";
     static final String P_SCREEN_PICK_EB = "选择电视";
     static final String P_SCREEN_PICK_TITLE = "投到哪台电视？";
     static final String P_SCREEN_PICK_SUB = "在下面的列表里点一台，再点「开始投屏」";
@@ -422,11 +418,9 @@ final class Copy {
     static final String P_SEARCH = "重新搜索";
     static final String P_SEARCHING = "正在搜索…";
     static final String P_LIST_SEARCHING = "正在搜索同一网络里的电视…";
-    static final String P_LIST_EMPTY = "没有搜到电视。可以：\n· 确认手机和电视连在同一个 Wi‑Fi / 路由器\n"
-            + "· 在电视上打开「镜投接收端」，按页面底部的 IP 地址手动连接";
     /** 检视 PH-M5。 */
     static final String P_LIST_NONET = "没有连接网络，搜不到电视。";
-    static final String P_MANUAL_ROW = "找不到？输入电视地址";
+    static final String P_MANUAL_ROW = "输入电视地址";
     static final String P_MANUAL_ROW_SUB = "电视和手机不在同一网段时用";
     static final String P_SWITCH_ROW = "换一台电视";
     static final String P_SWITCH_ROW_SUB = "附近和最近用过的 %1$d 台";
@@ -681,7 +675,7 @@ final class Copy {
     static final String P_HELP_BOOT = "电视刚开机要等约 1 分钟";
     static final String P_HELP_BOOT_SUB = "电视主页出现后接收端才会启动；这期间点开始，手机会自动等它。";
     static final String P_HELP_SEARCH = "搜不到电视？";
-    static final String P_HELP_SEARCH_SUB = "手机和电视要连在同一个网络。不在同一网段时，用电视等待页上的 IP 地址手动连接。";
+    static final String P_HELP_SEARCH_SUB = "先扫电视上的码；扫不了，点这里看怎么对两边的网络。";
     static final String P_HELP_OK = "知道了";
     static final String P_CLOSE = "关闭";
 

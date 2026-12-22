@@ -96,6 +96,90 @@ final class PhoneUi {
         return tv;
     }
 
+    /** 文案里 **…** 的部分加粗、用 text1。 */
+    CharSequence marked(String value) {
+        VdUi.Marked marked = VdUi.marked(value);
+        SpannableStringBuilder text = new SpannableStringBuilder(marked.text);
+        for (int i = 0; i + 1 < marked.bold.length; i += 2) {
+            text.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), marked.bold[i],
+                    marked.bold[i + 1], Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            text.setSpan(new ForegroundColorSpan(c.text1), marked.bold[i], marked.bold[i + 1],
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return text;
+    }
+
+    /** 截短电视名：末尾有短号就截短号前面的部分，把短号留住（同名的两台就靠它分）；连短号都放不下时照常截尾。 */
+    static CharSequence ellipsizeName(String name, android.text.TextPaint paint, float width) {
+        if (TvNames.endsWithCode(name)) {
+            int cut = name.lastIndexOf('-');
+            String code = name.substring(cut);
+            CharSequence head = android.text.TextUtils.ellipsize(name.substring(0, cut), paint,
+                    width - paint.measureText(code), android.text.TextUtils.TruncateAt.END);
+            if (head.length() > 0) return head + code;
+        }
+        return android.text.TextUtils.ellipsize(name, paint, width, android.text.TextUtils.TruncateAt.END);
+    }
+
+    /** 宽度连大字号下的一行都紧张（窄屏加大字号）：去掉装饰、让文字折行。 */
+    boolean tight() {
+        return textWidthDp() < 270;
+    }
+
+    /** 屏幕宽度按字号折算：1.5 倍字的 384 dp 屏只相当于 256 dp。 */
+    float textWidthDp() {
+        android.content.res.Configuration cfg = ctx.getResources().getConfiguration();
+        return cfg.screenWidthDp / cfg.fontScale;
+    }
+
+    /**
+     * 装一个电视名：最多 {@code lines} 行，放不下时按 {@link #ellipsizeName} 的规矩截（末尾的短号留住）。
+     * 可用宽度要排版时才知道，所以在测量时定。
+     */
+    @android.annotation.SuppressLint("ViewConstructor") // 只在代码里建，不从布局文件加载
+    static final class NameBox extends FrameLayout {
+        private final TextView view;
+        private final String name;
+        private final int lines;
+
+        NameBox(TextView view, String name, int lines) {
+            super(view.getContext());
+            this.view = view;
+            this.name = name;
+            this.lines = lines;
+            view.setSingleLine(lines == 1);
+            view.setMaxLines(lines);
+            view.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            addView(view);
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            int width = MeasureSpec.getSize(widthSpec) - view.getPaddingLeft() - view.getPaddingRight();
+            if (MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED && width > 0) {
+                String fit = Copy.verbatim(fit(width));
+                if (!fit.contentEquals(view.getText())) view.setText(fit);
+            }
+            super.onMeasure(widthSpec, heightSpec);
+        }
+
+        private String fit(int width) {
+            android.text.TextPaint paint = view.getPaint();
+            if (lineCount(name, paint, width) <= lines) return name;
+            String fit = name;
+            // 从能排下的总宽度开始收，直到不超行
+            for (float w = width * (float) lines; w > 0; w -= paint.getTextSize() / 2) {
+                fit = ellipsizeName(name, paint, w).toString();
+                if (lineCount(fit, paint, width) <= lines) break;
+            }
+            return fit;
+        }
+
+        private static int lineCount(String s, android.text.TextPaint paint, int width) {
+            return android.text.StaticLayout.Builder.obtain(s, 0, s.length(), paint, width).build().getLineCount();
+        }
+    }
+
     static void updateText(TextView view, String value) {
         String text = value == null ? "" : value;
         if (!android.text.TextUtils.equals(view.getText(), text)) view.setText(text);
@@ -202,6 +286,7 @@ final class PhoneUi {
             case "power": return R.drawable.ic_ui_power;
             case "scan": return R.drawable.ic_ui_scan;
             case "del": return R.drawable.ic_ui_del;
+            case "pen": return R.drawable.ic_ui_pen;
             default: return R.drawable.ic_ui_info;
         }
     }
@@ -262,7 +347,9 @@ final class PhoneUi {
 
     /** 区块标题（IMPL-SPEC §4.1 sec-h）：左标题，右侧可选小字或链接。 */
     LinearLayout sectionHeader(String title, View right) {
-        LinearLayout h = hbox();
+        // 右边是一句说明、又放不下时，说明放到标题下面，不把标题挤成竖排
+        boolean stack = right instanceof TextView && tight();
+        LinearLayout h = stack ? vbox() : hbox();
         h.setMinimumHeight(dp(28));
         LinearLayout.LayoutParams p = fillW();
         p.topMargin = dp(14);
@@ -272,7 +359,7 @@ final class PhoneUi {
         h.setLayoutParams(p);
         TextView t = text(title, PhoneType.SECTION, c.text2);
         t.setAccessibilityHeading(true);
-        h.addView(t, weight1());
+        h.addView(t, stack ? fillW() : weight1());
         if (right != null) h.addView(right);
         return h;
     }
@@ -742,8 +829,7 @@ final class PhoneUi {
         float budget = Math.min(nameCap, maxWidth - android.text.Layout.getDesiredWidth(prefix, paint));
         // 每轮按超出的量收紧预算；截短只会让行变窄，几轮内就收敛
         for (int round = 0; round < 8 && budget > 0; round++) {
-            CharSequence shown = android.text.TextUtils.ellipsize(name, paint, budget,
-                    android.text.TextUtils.TruncateAt.END);
+            CharSequence shown = ellipsizeName(name, paint, budget);
             if (shown.length() == 0) break;
             CharSequence line = dockLine(label, shown, separatorColor, icon);
             float over = android.text.Layout.getDesiredWidth(line, paint) - maxWidth;

@@ -243,5 +243,5 @@ final class CopyVdSetup {
     static final String VD_STATE_SETUP_IN = "第一次要设置，约 3 分钟";
     static final String VD_ROW_APP_SETUP_IN = "第一次要设置，约 3 分钟";
     static final String VD_DOCK_PRE_SETUP_IN = "第一次要先设置，约 3 分钟";
-    static final String VD_HELP_TIP_IN = "在首页「投什么」里选「单独投一个 App」（第一次要设置一次；Android 13 及以上锁屏不停）。";
+    static final String VD_HELP_TIP_IN = "在首页「投什么」里选「只投一个 App」（第一次要设置一次；Android 13 及以上锁屏不停）。";
 }

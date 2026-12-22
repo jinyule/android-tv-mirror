@@ -118,8 +118,11 @@ final class DeviceHistory {
 
     static void remember(Context ctx, String name, String host, int port, String tvId) {
         synchronized (DeviceHistory.class) {
-            String raw = prefs(ctx).getString(KEY, "");
-            prefs(ctx).edit().putString(KEY, merge(raw, name, host, port, tvId)).apply();
+            String next = merge(prefs(ctx).getString(KEY, ""), name, host, port, tvId);
+            prefs(ctx).edit().putString(KEY, next).apply();
+            TvNames.load(ctx);
+            TvNames.learn(ctx, host, port, tvId);
+            TvNames.learn(ctx, parse(next));
         }
     }
 
@@ -137,6 +140,10 @@ final class DeviceHistory {
             String raw = prefs(ctx).getString(KEY, "");
             String next = applyDiscovery(raw, host, port, tvId, name, manualKey(ctx));
             if (!next.equals(raw)) prefs(ctx).edit().putString(KEY, next).apply();
+            // 应答的地址要记；历史里这一条可能留着手填的另一个地址，也要认得
+            TvNames.load(ctx);
+            TvNames.learn(ctx, host, port, tvId);
+            TvNames.learn(ctx, parse(next));
         }
     }
 

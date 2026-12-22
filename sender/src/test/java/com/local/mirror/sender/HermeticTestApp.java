@@ -26,6 +26,7 @@ public class HermeticTestApp extends Application implements TestLifecycleApplica
         FakeLan.install();
         resetDiscoveryState();
         ScanAdded.clear();
+        TvNames.clear();
     }
 
     @Override
@@ -44,6 +45,7 @@ public class HermeticTestApp extends Application implements TestLifecycleApplica
         List<Runnable> after = ReflectionHelpers.getStaticField(c, "afterDiscover");
         after.clear();
         ReflectionHelpers.setStaticField(c, "searchedOnce", false);
+        ReflectionHelpers.setStaticField(c, "manualItem", null);
         ReflectionHelpers.setStaticField(c, "discovering", false);
         int gen = ReflectionHelpers.getStaticField(c, "discoveryGen");
         ReflectionHelpers.setStaticField(c, "discoveryGen", gen + 1);

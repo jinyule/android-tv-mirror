@@ -325,7 +325,7 @@ public class SessionUiTest {
         h.searching = false;
         h.searchedOnce = true;
         assertEquals("没有找到电视", SessionUi.homeScreen(h).eyebrow);
-        assertEquals("可以在下面输入电视地址", SessionUi.homeScreen(h).foot);
+        assertEquals("最快的办法：扫电视上的码", SessionUi.homeScreen(h).foot);
         assertEquals("先选一台电视", SessionUi.homeDock(h).pre);
         h.foundCount = 2;
         assertEquals("投到哪台电视？", SessionUi.homeScreen(h).title);

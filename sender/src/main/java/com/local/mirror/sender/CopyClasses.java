@@ -18,7 +18,9 @@ final class CopyClasses {
             // WP-SCAN：扫码添加电视
             "CopyScan",
             // DAY-a11y-pairing：让镜投帮你点
-            "CopyA11y"};
+            "CopyA11y",
+            // 首页两种投法、起名、找不到电视
+            "CopyHome"};
 
     /** 一条文案：所在的类、常量名、内容。 */
     static final class Entry {

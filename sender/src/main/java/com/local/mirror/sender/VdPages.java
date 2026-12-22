@@ -3,7 +3,6 @@ package com.local.mirror.sender;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
-import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -14,7 +13,6 @@ import android.text.SpannableString;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
-import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
@@ -441,8 +439,11 @@ final class VdPages {
 
     int sdk() {
         if (fixture != null) return fixture.sdk;
+        if (sdkOverride != 0) return sdkOverride;
         return test == null ? Build.VERSION.SDK_INT : test.sdk();
     }
+    /** 单测用：当成别的系统版本（0 = 按真的）。 */
+    int sdkOverride;
     ShizukuStatus status() { return snapshot().status; }
     boolean wasReady() { return test == null ? VdUi.wasReady(activity) : test.wasReady(); }
     /**
@@ -949,6 +950,128 @@ final class VdPages {
         activity.refreshStatus();
     }
 
+    /** 这台手机能不能只投一个 App（Android 10 及以下、没有无线调试的不能）。 */
+    boolean canSingle() {
+        return VdUi.supported(sdk()) && !route().disabled();
+    }
+
+    /**
+     * 第一次投整个屏幕的提醒里选了「改用只投一个 App」：换成单独投，接着投这台电视。还要设置 / 选 App 的先去做，
+     * 做完接着投；中途退出来的，投法还是原来的整个屏幕（和首页点「只投一个 App」一样，做完才记下）。
+     */
+    void startSingle(Target target) {
+        if (!canSingle()) return;
+        Route r = route();
+        if (r != Route.SHIZUKU_LEGACY) {
+            VdSetupFlow.Flow flow = r == Route.LAUNCH_FAILED ? null : VdSetupFlow.flowFor(r);
+            if (flow != null) {
+                openBuiltin(flow, true, target);
+                return;
+            }
+            if (selected() != null) VdUi.setSingle(activity, true);
+            startBuiltin(target, r);
+            return;
+        }
+        VdUi.App app = selected();
+        ShizukuClient.Snapshot s = snapshot();
+        VdUi.Start start = VdUi.start(true, sdk(), s.status, wasReady(), app != null, s.phase);
+        switch (start) {
+            case APP:
+                VdUi.setSingle(activity, true);
+                activity.beginStart(target, app);
+                break;
+            case PICK_APP: openApps(false, target, ""); break;
+            case SETUP:
+            case REACTIVATE: setup(start == VdUi.Start.REACTIVATE, true, target); break;
+            default: break;
+        }
+    }
+
+    /** 首页「投什么」两张卡要不要重画。 */
+    List<Object> homeKey() {
+        VdUi.App app = selected();
+        List<Object> key = new ArrayList<>(optionKey());
+        key.add(app == null ? null : app.label);
+        return key;
+    }
+
+    /**
+     * 首页「投什么」：两种投法直接摆出来，点哪张就用哪种；和投屏中的「投什么」面板（{@link #options}）用同一套动作。
+     * 「只投一个 App」的好处只写这台手机做得到的；做不到单独投的手机只写原因。
+     */
+    View homeChoices(Runnable refresh) {
+        boolean single = single();
+        LinearLayout body = ui.vbox();
+        HomePanels.Choice screen = new HomePanels.Choice();
+        screen.title = CopyHome.HM_SCREEN;
+        screen.icon = ui.iconBox("phone", !single, false);
+        screen.selected = !single;
+        screen.plain = new String[] {CopyHome.HM_SCREEN_ALL, CopyHome.HM_SCREEN_COST};
+        body.addView(HomePanels.choice(ui, screen, v -> {
+            selectScreen();
+            refresh.run();
+        }), PhoneUi.fillW());
+
+        VdUi.App app = selected();
+        Route r = VdUi.supported(sdk()) ? route() : Route.UNSUPPORTED;
+        HomePanels.Choice one = new HomePanels.Choice();
+        one.title = Copy.VD_OPT_APP;
+        one.selected = single;
+        one.disabled = !canSingle();
+        one.icon = app != null && !one.disabled ? icon(app, single) : ui.iconBox("vd", single && !one.disabled, false);
+        if (one.disabled) {
+            one.state = r == Route.UNSUPPORTED ? VdUi.optionState(sdk(), status(), wasReady(), app)
+                    : VdSetupFlow.optionState(r, app, false);
+        } else {
+            one.good = VdUi.lockMayStop(sdk()) ? new String[] {CopyHome.HM_APP_FREE, CopyHome.HM_APP_PRIVATE}
+                    : new String[] {CopyHome.HM_APP_FREE, CopyHome.HM_APP_LOCK, CopyHome.HM_APP_PRIVATE};
+            if (app != null) one.picked = Copy.f(single ? CopyHome.HM_APP_PICKED : CopyHome.HM_APP_LAST, app.label);
+            homeState(one, r, app);
+        }
+        body.addView(HomePanels.choice(ui, one, v -> {
+            selectSingle();
+            refresh.run();
+        }), ui.topMargin(PhoneUi.fillW(), 10));
+
+        PhoneUi.Flow links = new PhoneUi.Flow(activity, ui.dp(8), 0);
+        if (VdUi.changeAppLink(r, app)) {
+            links.addView(ui.link(Copy.VD_OPT_CHANGE_APP, "apps", true, false, v -> changeApp()));
+        }
+        if (VdHelperUi.entryVisible(sdk(), activity.vdHelper().actions().snapshot().romBlocked)) {
+            links.addView(activity.vdHelper().entryLink());
+        }
+        if (links.getChildCount() > 0) {
+            // 链接的触摸区有 48 dp 高，下面的留白收一点，和别的区块间距一致
+            LinearLayout.LayoutParams p = PhoneUi.fillW();
+            p.bottomMargin = -ui.dp(14);
+            body.addView(links, p);
+        }
+        return body;
+    }
+
+    /** 状态行：选着单独投时写还差什么；没选它时只写「第一次要设置」（其余的点了自然会带过去，不占地方）。 */
+    private void homeState(HomePanels.Choice one, Route r, VdUi.App app) {
+        ShizukuClient.Snapshot s = snapshot();
+        if (builtinUi(r)) {
+            if (!r.ready() && (one.selected || r == Route.SETUP)) {
+                one.state = VdSetupFlow.rowSub(r, sdk(), helperBusy());
+                one.stateAmber = VdSetupFlow.rowAmber(r);
+                return;
+            }
+        } else if (one.selected && s.phase == ShizukuStartWatch.Phase.CONFIRMING) {
+            one.state = Copy.VD_STATE_CONFIRMING;
+            return;
+        } else if (VdUi.needsShizuku(s.status) && (one.selected || !wasReady())) {
+            one.state = VdUi.rowSub(sdk(), s.status, wasReady());
+            one.stateAmber = true;
+            return;
+        }
+        if (one.selected && app == null) {
+            one.state = Copy.VD_NO_SELECTED_APP;
+            one.stateAmber = true;
+        }
+    }
+
     /** 「投什么」面板要不要重画（和 {@link #options} 用同样的输入，一份快照）。 */
     List<Object> optionKey() {
         VdUi.App app = selected();
@@ -1303,15 +1426,7 @@ final class VdPages {
 
     /** 引导段：文案里 **…** 的部分加粗、用 text1（检视 m3）。 */
     TextView lead(String value) {
-        VdUi.Marked marked = VdUi.marked(value);
-        SpannableString text = new SpannableString(marked.text);
-        for (int i = 0; i + 1 < marked.bold.length; i += 2) {
-            int from = marked.bold[i];
-            int to = marked.bold[i + 1];
-            text.setSpan(new StyleSpan(Typeface.BOLD), from, to, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-            text.setSpan(new ForegroundColorSpan(ui.c.text1), from, to, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
-        TextView lead = ui.text(text, PhoneType.VD_LEAD, ui.c.text2);
+        TextView lead = ui.text(ui.marked(value), PhoneType.VD_LEAD, ui.c.text2);
         lead.setPadding(ui.dp(4), ui.dp(2), ui.dp(4), 0);
         return lead;
     }

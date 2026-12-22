@@ -1,7 +1,6 @@
 package com.local.mirror.sender;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
@@ -38,8 +37,8 @@ import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowLooper;
 
 /**
- * 用户 12-19 夜：「单独投一个 App」选过一次哔哩哔哩之后，「投什么」面板里再点单独投只会选上它，
- * 不再进选 App 页，换不了别的 App。面板里要有「换一个 App」，点了进选 App 页（列表是手机上全部有桌面图标的 App），
+ * 「只投一个 App」选过一次哔哩哔哩之后，「投什么」里再点它只会选上哔哩哔哩，
+ * 不再进选 App 页，换不了别的 App。首页「投什么」里要有「换一个 App」，点了进选 App 页（列表是手机上全部有桌面图标的 App），
  * 选别的就记下新的选择。真 MainActivity、真 PackageManager 查询（不用夹具的 App 列表）。
  */
 @RunWith(RobolectricTestRunner.class)
@@ -134,10 +133,9 @@ public class VdChangeAppTest {
         return field(field(controller.get(), "vdPages"), "page").toString();
     }
 
-    private View panel() {
-        View body = (View) field(controller.get(), "vdOptionBody");
-        assertNotNull(body);
-        return body;
+    /** 首页「投什么」那一块（day4：两种投法直接摆在首页，没在投屏时不再弹面板）。 */
+    private View home() {
+        return (View) field(controller.get(), "vdChoice");
     }
 
     private View root() {
@@ -175,16 +173,13 @@ public class VdChangeAppTest {
         assertNotNull("选 App 页没有：" + text, find(root(), text));
     }
 
-    @Test public void pickedAppCanBeChangedFromOptionsPanel() throws InterruptedException {
+    @Test public void pickedAppCanBeChangedFromHome() throws InterruptedException {
         VdUi.chooseApp(RuntimeEnvironment.getApplication(), new VdUi.App(BILI, "哔哩哔哩"));
         launchReady();
-        controller.get().showVdOptions();
-        ShadowLooper.idleMainLooper();
-        assertNotNull(find(panel(), Copy.f(Copy.VD_STATE_READY, "哔哩哔哩")));
+        assertNotNull(find(home(), Copy.f(CopyHome.HM_APP_PICKED, "哔哩哔哩")));
 
-        // 修之前：面板里只有两张选项卡，点单独投 = 继续用哔哩哔哩，没有别的路
-        click(panel(), Copy.VD_OPT_CHANGE_APP);
-        assertFalse("面板收起", controller.get().vdSheetOpen());
+        // 修之前：只有两张选项卡，点单独投 = 继续用哔哩哔哩，没有别的路
+        click(home(), Copy.VD_OPT_CHANGE_APP);
         assertEquals("APPS", page());
         waitFor("腾讯视频");
         // 「其他 App」默认收起，展开后能看到不是视频 App 的
@@ -202,9 +197,7 @@ public class VdChangeAppTest {
         VdUi.chooseApp(RuntimeEnvironment.getApplication(), new VdUi.App(BILI, "哔哩哔哩"));
         VdUi.setSingle(RuntimeEnvironment.getApplication(), false);
         launchReady();
-        controller.get().showVdOptions();
-        ShadowLooper.idleMainLooper();
-        click(panel(), Copy.VD_OPT_CHANGE_APP);
+        click(home(), Copy.VD_OPT_CHANGE_APP);
         waitFor("腾讯视频");
         click(root(), "腾讯视频");
         assertEquals(QQLIVE, VdUi.selectedPackage(RuntimeEnvironment.getApplication()));
@@ -214,20 +207,15 @@ public class VdChangeAppTest {
     /** 没选过 App：不给链接（点单独投本来就进选 App 页）。 */
     @Test public void noLinkBeforeFirstPick() {
         launchReady();
-        controller.get().showVdOptions();
-        ShadowLooper.idleMainLooper();
-        assertNotNull(find(panel(), Copy.VD_OPT_APP));
-        assertTrue(find(panel(), Copy.VD_OPT_CHANGE_APP) == null);
+        assertNotNull(find(home(), Copy.VD_OPT_APP));
+        assertTrue(find(home(), Copy.VD_OPT_CHANGE_APP) == null);
     }
 
     /** 协调者 12-19 夜：已经是单独投「X」时，再点一次这张已选中的选项卡也进选 App 页（两种入口并存）。 */
     @Test public void tappingSelectedSingleOptionOpensPicker() throws InterruptedException {
         VdUi.chooseApp(RuntimeEnvironment.getApplication(), new VdUi.App(BILI, "哔哩哔哩"));
         launchReady();
-        controller.get().showVdOptions();
-        ShadowLooper.idleMainLooper();
-        click(panel(), Copy.VD_OPT_APP);
-        assertFalse(controller.get().vdSheetOpen());
+        click(home(), Copy.VD_OPT_APP);
         assertEquals("APPS", page());
         waitFor("腾讯视频");
         click(root(), "腾讯视频");
@@ -239,12 +227,9 @@ public class VdChangeAppTest {
         VdUi.chooseApp(RuntimeEnvironment.getApplication(), new VdUi.App(BILI, "哔哩哔哩"));
         VdUi.setSingle(RuntimeEnvironment.getApplication(), false);
         launchReady();
-        controller.get().showVdOptions();
-        ShadowLooper.idleMainLooper();
-        click(panel(), Copy.VD_OPT_APP);
+        click(home(), Copy.VD_OPT_APP);
         assertTrue(VdUi.single(RuntimeEnvironment.getApplication()));
         assertEquals("NONE", page());
-        assertTrue(controller.get().vdSheetOpen());
         assertEquals(BILI, VdUi.selectedPackage(RuntimeEnvironment.getApplication()));
     }
 
@@ -252,17 +237,13 @@ public class VdChangeAppTest {
     @Test public void builtinRouteCanChangeApp() throws InterruptedException {
         VdUi.chooseApp(RuntimeEnvironment.getApplication(), new VdUi.App(BILI, "哔哩哔哩"));
         launchBuiltinReady();
-        controller.get().showVdOptions();
-        ShadowLooper.idleMainLooper();
-        click(panel(), Copy.VD_OPT_CHANGE_APP);
+        click(home(), Copy.VD_OPT_CHANGE_APP);
         assertEquals("APPS", page());
         waitFor("腾讯视频");
         click(root(), "腾讯视频");
         assertEquals(QQLIVE, VdUi.selectedPackage(RuntimeEnvironment.getApplication()));
 
-        controller.get().showVdOptions();
-        ShadowLooper.idleMainLooper();
-        click(panel(), Copy.VD_OPT_APP);
+        click(home(), Copy.VD_OPT_APP);
         assertEquals("APPS", page());
         waitFor("哔哩哔哩");
         click(root(), "哔哩哔哩");

@@ -13,11 +13,6 @@ final class CopyScan {
     static final String SC_TOGGLE_SCAN = "扫码";
     /** 读屏：切换按钮整体的说明。 */
     static final String SC_TOGGLE_DESC = "找电视的方式：搜索或扫码";
-    /** 搜不到电视时的空态（代替 {@link Copy#P_LIST_EMPTY}，把扫码放在第一条）。 */
-    static final String SC_LIST_EMPTY = "没有搜到电视。可以：\n· 扫电视等待页上的二维码，不用填地址\n"
-            + "· 确认手机和电视连在同一个 Wi‑Fi / 路由器";
-    /** 空态下面的主按钮。 */
-    static final String SC_EMPTY_BTN = "扫码添加电视";
 
     // ---- 扫码页 ----
     static final String SC_TITLE = "扫码添加电视";

@@ -159,13 +159,13 @@ public class VdSetupShotsTest {
         ShadowLooper.idleMainLooper();
     }
 
-    private static boolean dialogShown() {
+    static boolean dialogShown() {
         for (Dialog d : ShadowDialog.getShownDialogs()) if (d.isShowing()) return true;
         return false;
     }
 
     /** 页面里最高的滚动内容加上它上面的部分（没有滚动区时为 0）。 */
-    private static int contentHeight(MainActivity a) {
+    static int contentHeight(MainActivity a) {
         View decor = a.getWindow().getDecorView();
         int[] best = {0};
         scan(decor, decor, best);
@@ -186,7 +186,7 @@ public class VdSetupShotsTest {
     }
 
     /** 活动窗口 + 上面所有对话框窗口（按打开顺序叠，遮罩按各自的 dimAmount）；height > 0 时按这个高度重新排整页。 */
-    private static Bitmap render(MainActivity a, int height) {
+    static Bitmap render(MainActivity a, int height) {
         View decor = a.getWindow().getDecorView();
         int w = decor.getWidth();
         int h = decor.getHeight();
@@ -224,7 +224,7 @@ public class VdSetupShotsTest {
         v.layout(0, 0, w, h);
     }
 
-    private static void write(Bitmap bmp, File file) throws IOException {
+    static void write(Bitmap bmp, File file) throws IOException {
         try (OutputStream os = new FileOutputStream(file)) {
             bmp.compress(Bitmap.CompressFormat.PNG, 100, os);
         }

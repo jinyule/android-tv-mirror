@@ -64,7 +64,7 @@ public class ScanQrPairSeamTest {
         VdBuiltinActions.QrTarget t = VdBuiltinUi.target(RuntimeEnvironment.getApplication(), first);
         assertEquals("10.0.0.96", t.host);
         assertEquals(27183, t.port);
-        assertEquals("示例电视", t.tvName);
+        assertEquals("和电视上写的一样，带短号", "示例电视-2222", t.tvName);
         assertEquals(ID, t.tvId);
     }
 

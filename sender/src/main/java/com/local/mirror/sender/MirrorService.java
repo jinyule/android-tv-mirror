@@ -38,6 +38,8 @@ public class MirrorService extends Service implements MirrorSession.Callback {
     private static final int VD_TEST_NOTIFICATION_ID = 23;
     static final String ACTION_MODE = "com.local.mirror.sender.MODE";
     static final String ACTION_CANCEL_SWITCH = "com.local.mirror.sender.CANCEL_SWITCH";
+    /** 电视在这部手机上改了名，通知重画一次。 */
+    static final String ACTION_NAME_CHANGED = "com.local.mirror.sender.NAME_CHANGED";
     static final String EXTRA_HOST = "host";
     static final String EXTRA_PORT = "port";
     static final String EXTRA_NAME = "name";
@@ -127,6 +129,11 @@ public class MirrorService extends Service implements MirrorSession.Callback {
         if (s != null) s.stopByUser("界面停止");
     }
 
+    /** 用户给电视改了名：正在投时通知马上换成新名字。 */
+    static void nameChanged(Context ctx) {
+        if (session != null) ctx.startService(new Intent(ctx, MirrorService.class).setAction(ACTION_NAME_CHANGED));
+    }
+
     static void setMode(String mode) {
         MirrorSession s = session;
         if (s != null) s.setMode(mode);
@@ -172,6 +179,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         FileLog.init(this);
+        TvNames.load(this);
         String action = intent == null ? null : intent.getAction();
         if (ACTION_STOP.equals(action)) {
             stop(this);
@@ -206,6 +214,11 @@ public class MirrorService extends Service implements MirrorSession.Callback {
             }
             // 检视 m12：会话刚结束时点了通知按钮，服务被重新拉起 → 不空挂着
             if (session == null) stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_NAME_CHANGED.equals(action)) {
+            if (session == null) stopSelf();
+            else updateNotification(true);
             return START_NOT_STICKY;
         }
         if (ACTION_CANCEL_SWITCH.equals(action)) {

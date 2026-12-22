@@ -31,7 +31,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.local.mirror.proto.Protocol;
-import com.local.mirror.sender.vd.ShizukuStatus;
 import com.local.mirror.sender.vd.VdRoute;
 
 import java.util.ArrayList;
@@ -188,6 +187,14 @@ public class MainActivity extends Activity {
     private PhonePanels.Picture picture;
     private Dialog confirmation;
     private Target switchTarget;
+    private ScrollView scroll;
+    private HomePanels.Rename rename;
+    /** 正在给哪台电视起名。 */
+    private TvList.Item renaming;
+    /** 提醒面板开着时，点「继续」后要投的电视。 */
+    private Target remindTarget;
+    /** 联调用的自动开始不弹提醒（不然脚本停在面板上）。 */
+    private boolean skipReminder;
     private TextPaint dialogNamePaint;
     private TextPaint switchNamePaint;
 
@@ -244,6 +251,7 @@ public class MainActivity extends Activity {
             return;
         }
         FileLog.init(this);
+        TvNames.load(this);
         seenEnd = MirrorService.lastEnd();
         ui = new PhoneUi(this, PhoneColors.of(this));
         dialogNamePaint = ui.text("", PhoneType.DIALOG_TITLE, ui.c.text1).getPaint();
@@ -286,6 +294,16 @@ public class MainActivity extends Activity {
                 showPictureSettings();
             } else if (Panel.HELP.name().equals(panel)) {
                 showHelp();
+            } else if (Panel.FIND.name().equals(panel)) {
+                showFindTv();
+            } else if (Panel.RENAME.name().equals(panel)) {
+                TvList.Item item = new TvList.Item(Target.of(savedInstanceState.getString("renameTv"),
+                        savedInstanceState.getString("renameHost"), savedInstanceState.getInt("renamePort")),
+                        savedInstanceState.getString("renameTvId"), false, false);
+                showRename(item, savedInstanceState.getString("renameText"));
+            } else if (Panel.REMIND.name().equals(panel)) {
+                remind(Target.of(savedInstanceState.getString("remindTv"), savedInstanceState.getString("remindHost"),
+                        savedInstanceState.getInt("remindPort")));
             } else if (vdTest == null && Panel.VD_OPTIONS.name().equals(panel)) {
                 showVdOptions();
             }
@@ -328,6 +346,18 @@ public class MainActivity extends Activity {
                 out.putInt("addressStart", address.field.getSelectionStart());
                 out.putInt("addressEnd", address.field.getSelectionEnd());
                 out.putBoolean("addressError", address.hasError());
+            }
+            if (rename != null) {
+                out.putString("renameTv", renaming.target.name);
+                out.putString("renameHost", renaming.target.host);
+                out.putInt("renamePort", renaming.target.port);
+                out.putString("renameTvId", renaming.tvId);
+                out.putString("renameText", rename.field.getText().toString());
+            }
+            if (remindTarget != null) {
+                out.putString("remindTv", remindTarget.name);
+                out.putString("remindHost", remindTarget.host);
+                out.putInt("remindPort", remindTarget.port);
             }
         }
         if (confirmation != null && confirmation.isShowing() && switchTarget != null) {
@@ -439,7 +469,7 @@ public class MainActivity extends Activity {
         page.addView(top, PhoneUi.fillW());
 
         // 检视 m3：左右 20 dp 边距放在滚动区自己的内边距里（不裁内边距），日间银幕卡 4 dp 阴影不被硬切
-        ScrollView scroll = new ScrollView(this);
+        scroll = new ScrollView(this);
         scroll.setEdgeEffectColor(ui.c.amber);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setClipToPadding(false);
@@ -613,6 +643,8 @@ public class MainActivity extends Activity {
         ScanAdded.addTo(list, lastDiscoverStartMs, discovering);
         TvList.Item m = TvList.keepManual(list, manualItem);
         if (m != null) manualItem = m;
+        // 只拿到 Target 的地方（银幕卡、主按钮、通知）靠这份登记认出是哪台，和列表写一样的名字
+        for (TvList.Item it : list) TvNames.learn(this, it.target.host, it.target.port, it.tvId);
         return list;
     }
 
@@ -640,7 +672,7 @@ public class MainActivity extends Activity {
         key.addAll(Arrays.asList(status != null, expanded, discovering, searchedOnce, noNetwork,
                 selected == null ? null : selected.key()));
         for (TvList.Item item : list) {
-            key.addAll(Arrays.asList(item.key(), item.target.name, item.found, item.inHistory,
+            key.addAll(Arrays.asList(item.key(), TvNames.show(item), item.target.name, item.found, item.inHistory,
                     status == null ? null : rowRole(item, status)));
         }
         if (status != null) key.add(SessionUi.currentTag(status));
@@ -668,14 +700,22 @@ public class MainActivity extends Activity {
         // WP-SCAN：「搜索 / 扫码」切换（代替原来的「重新搜索」链接）；搜不到时空态把扫码放在第一条并给按钮
         View search = ScanToggle.header(ui, discovering, !noNetwork, v -> discover(), v -> openScan());
         tvSection.addView(ui.sectionHeader(Copy.P_SECTION_TV, search));
-        if (list.isEmpty() || noNetwork) {
-            String message = noNetwork ? Copy.P_LIST_NONET : discovering ? Copy.P_LIST_SEARCHING : CopyScan.SC_LIST_EMPTY;
-            tvSection.addView(ui.empty(message));
-            if (!noNetwork && !discovering) tvSection.addView(ScanToggle.emptyButton(ui, v -> openScan()));
+        boolean none = list.isEmpty() && !noNetwork && !discovering;
+        if (none) {
+            tvSection.addView(HomePanels.findTv(ui, v -> openScan(), v -> openWifiSettings()));
+        } else if (list.isEmpty() || noNetwork) {
+            tvSection.addView(ui.empty(noNetwork ? Copy.P_LIST_NONET : Copy.P_LIST_SEARCHING));
         }
         addTvRows(group, list, selected, status);
+        // 一台都没有时说明已经直接摆在上面了
+        if (!none) {
+            group.addView(ui.row(ui.iconBox("help", false, true), CopyHome.HM_FIND_ROW, CopyHome.HM_FIND_ROW_SUB,
+                    ui.chevron(false), true, ui.tight(), v -> showFindTv()));
+        } else {
+            group.setLayoutParams(ui.topMargin(PhoneUi.fillW(), 12));
+        }
         group.addView(ui.row(ui.iconBox("plus", false, true), Copy.P_MANUAL_ROW, Copy.P_MANUAL_ROW_SUB,
-                ui.chevron(false), true, v -> showAddressPanel(null, -1, -1, false)));
+                ui.chevron(false), true, ui.tight(), v -> showAddressPanel(null, -1, -1, false)));
         tvSection.addView(group);
     }
 
@@ -717,10 +757,32 @@ public class MainActivity extends Activity {
             }
             boolean lost = status != null && rowRole(item, status) == SessionUi.RowRole.CURRENT_GONE;
             SessionUi.RowMeta meta = SessionUi.rowMeta(item, discovering, searchedOnce, lost);
-            String suffix = meta.text == null ? null : " · " + meta.text;
-            CharSequence sub = PhoneUi.numSpan(null, item.target.address(), suffix,
+            boolean tight = ui.tight();
+            String suffix = meta.text == null ? null : " · " + (tight ? String.join("\u2060", meta.text.split("")) : meta.text);
+            String shown = TvNames.show(item);
+            // 起过名：小字先写电视原来的名字（带短号），好和电视上写的对照
+            String was = TvNames.given(item.target, item.tvId) == null || item.target.nameIsAddress() ? null
+                    : Copy.f(CopyHome.HM_NAME_WAS, TvNames.original(item.target, item.tvId)) + "\n";
+            CharSequence sub = PhoneUi.numSpan(was, item.target.address(), suffix,
                     meta.online ? ui.c.amberText : ui.c.text2, PhoneType.ROW_SUB, PhoneType.ROW_ADDR);
-            LinearLayout row = ui.row(ui.iconBox("tv", checked, false), Copy.verbatim(item.target.name), sub, right, false, onClick);
+            // 窄屏：「正在投」这类标签放到文字下面，不和笔一起挤掉名字
+            boolean tagBelow = right instanceof TextView && ui.textWidthDp() < 340;
+            LinearLayout row = ui.row(ui.iconBox("tv", checked, false), Copy.verbatim(shown), sub, tagBelow ? null : right, false,
+                    was != null || tight, onClick);
+            LinearLayout texts = (LinearLayout) row.getChildAt(1);
+            TextView title = (TextView) texts.getChildAt(0);
+            texts.removeViewAt(0);
+            texts.addView(new PhoneUi.NameBox(title, shown, tight ? 2 : 1), 0, PhoneUi.fillW());
+            if (tight) { // 电视图标是装饰，让出来给名字
+                row.getChildAt(0).setVisibility(View.GONE);
+                ((LinearLayout.LayoutParams) texts.getLayoutParams()).leftMargin = 0;
+            }
+            if (tagBelow) {
+                LinearLayout.LayoutParams p = PhoneUi.wrap();
+                p.topMargin = ui.dp(4);
+                texts.addView(right, p);
+            }
+            row.addView(HomePanels.pen(ui, shown, v -> showRename(item, null)), 2);
             row.setSelected(checked);
             group.addView(row);
         }
@@ -766,11 +828,11 @@ public class MainActivity extends Activity {
         if (scanned == null) return;
         manualItem = scanned;
         renderedListKey = null;
-        String name = ScanAdded.takeAddedName();
+        String added = ScanAdded.takeAddedName();
         // 新电视的码不带名字：列表里那一行（历史或已搜到）有真名字就用它，否则用通用说法
-        if (name == null && !scanned.target.name.equals(Target.addressText(scanned.target.host, scanned.target.port))) {
-            name = scanned.target.name;
-        }
+        Target t = scanned.target.nameIsAddress() && added != null ? scanned.target.withName(added) : scanned.target;
+        String name = TvNames.show(t, scanned.tvId);
+        if (t.nameIsAddress() && TvNames.given(t, scanned.tvId) == null) name = null;
         showSnack(name != null ? Copy.f(CopyScan.SC_ADDED, name) : CopyScan.SC_ADDED_NONAME, "check", 4000);
         refreshStatus();
     }
@@ -1198,7 +1260,8 @@ public class MainActivity extends Activity {
         }
         if ((isCurrentTv(target, null, status) && !status.onlyCandidateLeft())
                 || (status.switching != null && target.sameAddress(status.switching.to))) return;
-        SessionUi.Ask ask = SessionUi.ask(status, target, to -> to.nameIsAddress() && AddressParser.isIpv4Literal(to.host)
+        SessionUi.Ask ask = SessionUi.ask(status, target, to -> TvNames.given(to, null) == null && to.nameIsAddress()
+                && AddressParser.isIpv4Literal(to.host)
                 ? Copy.q(to.address()) : quotedName(to, dialogNamePaint, 144));
         if (confirmation != null) confirmation.dismiss();
         switchTarget = target;
@@ -1218,24 +1281,49 @@ public class MainActivity extends Activity {
     private String quotedName(Target target, TextPaint paint, int maxDp) {
         int windowWidth = getResources().getDisplayMetrics().widthPixels;
         int available = Math.max(ui.dp(24), (windowWidth - ui.dp(96)) * 4 / 9);
-        return Copy.q(TextUtils.ellipsize(target.name, paint, Math.min(ui.dp(maxDp), available),
-                TextUtils.TruncateAt.END).toString());
+        return Copy.q(PhoneUi.ellipsizeName(TvNames.show(target), paint, Math.min(ui.dp(maxDp), available)).toString());
     }
 
     // ---------------- 面板 ----------------
 
-    private enum Panel { ADDRESS, PICTURE, HELP, VD_OPTIONS, VD_MANUAL, VD_QR_PICK }
+    private enum Panel { ADDRESS, PICTURE, HELP, VD_OPTIONS, VD_MANUAL, VD_QR_PICK, FIND, RENAME, REMIND }
     private LinearLayout vdOptionBody;
     private List<Object> vdOptionKey;
 
+    /**
+     * 带用户去选投什么：没在投屏时两种投法就摆在首页，滚过去闪一下；投屏中首页没有这一块，弹面板（改动下次生效）。
+     */
     void showVdOptions() {
-        if (sheet != null) return;
+        if (sheet != null && sheet.isShowing() && !Overlays.isDismissing(sheet)) return;
+        if (vdTest == null && !isRunning()) {
+            refreshStatus();
+            root.post(this::revealChoice);
+            return;
+        }
         vdOptionBody = ui.vbox();
         vdOptionKey = null;
         refreshVdOptions();
         trackSheet(Panel.VD_OPTIONS, Overlays.sheet(this, ui, Copy.VD_SHEET_TITLE,
                 isRunning() || vdTest != null && vdTest.status() != null ? Copy.VD_SHEET_DESC_LIVE : Copy.VD_SHEET_DESC,
                 vdOptionBody));
+    }
+
+    private void revealChoice() {
+        if (isDestroyed() || vdChoice.getVisibility() != View.VISIBLE) return;
+        scroll.smoothScrollTo(0, Math.max(0, vdChoice.getTop() - ui.dp(8)));
+        if (!PhoneUi.animationsOn()) return;
+        GradientDrawable ring = ui.rect(0, 16, ui.c.amber, 2);
+        vdChoice.setForeground(ring);
+        android.animation.ValueAnimator fade = android.animation.ValueAnimator.ofInt(255, 0);
+        fade.setStartDelay(500);
+        fade.setDuration(700);
+        fade.addUpdateListener(a -> ring.setAlpha((int) a.getAnimatedValue()));
+        fade.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator a) {
+                if (vdChoice.getForeground() == ring) vdChoice.setForeground(null);
+            }
+        });
+        fade.start();
     }
 
     private void refreshVdOptions() {
@@ -1289,6 +1377,9 @@ public class MainActivity extends Activity {
                 openPanel = null;
                 address = null;
                 picture = null;
+                rename = null;
+                renaming = null;
+                remindTarget = null;
                 vdOptionBody = null;
                 vdOptionKey = null;
             }
@@ -1305,8 +1396,68 @@ public class MainActivity extends Activity {
                 ? CopyVdSetup.VD_HELP_TIP_IN : Copy.VD_HELP_TIP, this::closeSheet, () -> {
             Overlays.dismissNow(sheet);
             showVdOptions();
+        }, () -> {
+            Overlays.dismissNow(sheet);
+            showFindTv();
         });
         trackSheet(Panel.HELP, Overlays.sheet(this, ui, Copy.P_HELP, null, help));
+    }
+
+    // ---------------- 找不到电视、起名、第一次投整个屏幕前的提醒 ----------------
+
+    private boolean sheetOpen() {
+        return sheet != null && sheet.isShowing();
+    }
+
+    private void showFindTv() {
+        if (sheetOpen()) return;
+        LinearLayout view = ui.vbox();
+        view.addView(HomePanels.findTv(ui, v -> {
+            Overlays.dismissNow(sheet);
+            openScan();
+        }, v -> openWifiSettings()), PhoneUi.fillW());
+        view.addView(ui.btn2(Copy.P_HELP_OK, false, v -> closeSheet()));
+        trackSheet(Panel.FIND, Overlays.sheet(this, ui, CopyHome.HM_FIND_ROW, null, view));
+    }
+
+    /** 手机连的是哪个 Wi‑Fi 只带用户去系统设置里看：App 自己读名字要定位权限，不申请。 */
+    private void openWifiSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+        } catch (ActivityNotFoundException e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS));
+            } catch (ActivityNotFoundException e2) {
+                showSnack(Copy.P_SETTINGS_UNAVAILABLE, "info", 3000);
+            }
+        }
+    }
+
+    /** @param text 重建页面时输入框里原来的字；第一次打开传 null */
+    private void showRename(TvList.Item item, String text) {
+        if (sheetOpen() || vdTest != null) return;
+        String given = TvNames.given(item.target, item.tvId);
+        rename = new HomePanels.Rename(ui, text != null ? text : given == null ? "" : given, given != null,
+                name -> HomePanels.taken(items(), item.target, item.tvId, name), name -> {
+            TvNames.rename(this, item.target, item.tvId, name);
+            MirrorService.nameChanged(this);
+            closeSheet();
+            showSnack(Copy.f(name.isEmpty() ? CopyHome.HM_NAME_RESTORED : CopyHome.HM_NAME_DONE,
+                    TvNames.show(item)), "check", 3000);
+            refreshStatus();
+        }, this::closeSheet);
+        HomePanels.Rename opened = rename;
+        trackSheet(Panel.RENAME, Overlays.sheet(this, ui, CopyHome.HM_NAME_TITLE,
+                Copy.f(CopyHome.HM_NAME_WAS, TvNames.original(item.target, item.tvId)) + "\n" + CopyHome.HM_NAME_DESC,
+                opened.view));
+        renaming = item;
+    }
+
+    private void remind(Target t) {
+        if (sheet != null) Overlays.dismissNow(sheet);
+        trackSheet(Panel.REMIND, ScreenCastReminder.show(this, ui, vdPages.canSingle(),
+                () -> beginStart(t, null), () -> vdPages.startSingle(t)));
+        remindTarget = t;
     }
 
     private void showPictureSettings() {
@@ -1395,35 +1546,12 @@ public class MainActivity extends Activity {
     private void renderVdMethod(boolean visible) {
         vdChoice.setVisibility(visible ? View.VISIBLE : View.GONE);
         if (!visible) return;
-        VdUi.App app = vdPages.selected();
-        boolean single = vdPages.single();
-        ShizukuStatus shizuku = vdPages.status();
-        boolean wasReady = vdPages.wasReady();
-        int sdk = vdPages.sdk();
-        VdRoute.Route route = single ? vdRoute() : VdRoute.Route.UNSUPPORTED;
-        // 12+ 内置路径：副文按选路（§12.10.2 路线 → 界面）；Android 11 和 Shizuku 那套照旧
-        boolean builtin = single && vdPages.builtinUi(route);
-        boolean ready = builtin ? route.ready() : !VdUi.needsShizuku(shizuku);
-        boolean busy = builtin && vdPages.helperBusy();
-        List<Object> key = Arrays.asList(single, app == null ? null : app.pkg, app == null ? null : app.label,
-                shizuku, wasReady, sdk, route, busy);
+        List<Object> key = vdPages.homeKey();
         if (key.equals(vdChoiceKey)) return;
         vdChoiceKey = key;
         vdChoice.removeAllViews();
         vdChoice.addView(ui.sectionHeader(Copy.VD_SECTION, null));
-        LinearLayout group = ui.group();
-        String title = !single ? Copy.VD_ROW_SCREEN : app == null ? Copy.VD_ROW_APP_NONE
-                : Copy.f(Copy.VD_ROW_APP, app.label);
-        String sub = !single ? Copy.VD_ROW_SCREEN_SUB : app == null && ready ? Copy.VD_NO_SELECTED_APP
-                : builtin ? VdSetupFlow.rowSub(route, sdk, busy) : VdUi.rowSub(sdk, shizuku, wasReady);
-        View icon = single && app == null ? ui.iconBox("vd", false, false) : vdPages.icon(single ? app : null, false);
-        LinearLayout row = ui.row(icon, title, sub, ui.chevron(false), false, v -> showVdOptions());
-        if (single && !ready && (!builtin || VdSetupFlow.rowAmber(route))) {
-            LinearLayout labels = (LinearLayout) row.getChildAt(1);
-            ((TextView) labels.getChildAt(1)).setTextColor(ui.c.amberText);
-        }
-        group.addView(row);
-        vdChoice.addView(group);
+        vdChoice.addView(vdPages.homeChoices(this::refreshStatus), PhoneUi.fillW());
     }
 
     private void renderVdApp(VdUi.Live live) {
@@ -1719,7 +1847,11 @@ public class MainActivity extends Activity {
         if (intent.getBooleanExtra("autostart", false) && !isRunning()) {
             intent.removeExtra("autostart");
             TvList.Item sel = selected(items());
-            if (sel != null) requestStart(sel.target);
+            if (sel != null) {
+                skipReminder = true;
+                requestStart(sel.target);
+                skipReminder = false;
+            }
         }
     }
 
@@ -1729,6 +1861,11 @@ public class MainActivity extends Activity {
 
     void beginStart(Target t, VdUi.App app) {
         if (pendingHost != null) return;
+        // 投整个屏幕都从这里走：第一次先提醒消息也会上电视
+        if (app == null && !skipReminder && ScreenCastReminder.needed(this)) {
+            remind(t);
+            return;
+        }
         pendingVdApp = app;
         pendingName = t.nameIsAddress() ? null : t.name;
         pendingHost = t.host;

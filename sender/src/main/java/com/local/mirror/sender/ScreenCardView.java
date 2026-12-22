@@ -172,12 +172,8 @@ final class ScreenCardView extends FrameLayout {
         // 中：大字 + 副文
         LinearLayout mid = ui.vbox();
         TextView name = ui.text(s.title, PhoneType.SCREEN_NAME, c.screenText1);
-        if (s.titleIsName) {
-            name.setMaxLines(2);
-            name.setEllipsize(TextUtils.TruncateAt.END);
-        }
         if (s.remote != SessionUi.Remote.NONE) name.setPadding(0, 0, ui.dp(70), 0);
-        mid.addView(name);
+        mid.addView(s.titleIsName ? new PhoneUi.NameBox(name, s.title, 2) : name);
         if (s.sub != null) {
             TextView sub = ui.text(s.sub, s.subNum ? PhoneType.SCREEN_ADDR : PhoneType.SCREEN_SUB, c.screenText2);
             sub.setMinHeight(ui.dp(20));
