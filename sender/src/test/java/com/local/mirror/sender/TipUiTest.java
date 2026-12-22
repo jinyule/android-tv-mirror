@@ -218,6 +218,41 @@ public class TipUiTest {
         c.pause().stop().destroy();
     }
 
+    // ---------------- 一屏最多一张提示卡 ----------------
+
+    private void turnOffNotifications() {
+        Shadows.shadowOf(nm).setNotificationsEnabled(false);
+    }
+
+    @Test
+    public void slowCardHidesTheNotificationHintUntilAnswered() throws Exception {
+        turnOffNotifications();
+        waitForSlow();
+        ActivityController<MainActivity> c = open();
+        View root = c.get().getWindow().getDecorView();
+        assertNotNull(find(root, CopyTips.SLOW_TITLE));
+        assertNull("一屏只有一张", find(root, Copy.P_NOTIF_OFF_TITLE));
+        clickable(find(root, CopyTips.SLOW_NO)).performClick();
+        TipSessionTest.await("撤掉", () -> rig.session.tip().kind == CastTips.Kind.NONE);
+        ShadowLooper.idleMainLooper(1200, TimeUnit.MILLISECONDS);
+        assertNull(find(root, CopyTips.SLOW_TITLE));
+        assertNotNull("轮到通知没开的那张", find(root, Copy.P_NOTIF_OFF_TITLE));
+        c.pause().stop().destroy();
+    }
+
+    @Test
+    public void firstCardWinsInOrder() {
+        SessionUi.Card error = SessionUi.vdAppCard(new VdUi.Live(new VdUi.App("com.example.app", "示例"), null,
+                com.local.mirror.sender.vd.VdAppState.Location.EXITED, null, false, false, false, false, 36));
+        SessionUi.Card black = TipsUi.card(CastTips.Kind.BLACK);
+        SessionUi.Card off = SessionUi.notificationsOffCard();
+        assertNotNull(error);
+        assertEquals(error, SessionUi.first(error, black, off));
+        assertEquals(black, SessionUi.first(null, black, off));
+        assertEquals(off, SessionUi.first(null, null, off));
+        assertNull(SessionUi.first(null, null, null));
+    }
+
     // ---------------- 渲染图 ----------------
 
     @Test
@@ -239,17 +274,18 @@ public class TipUiTest {
     }
 
     private void shootAll(File out, String name) throws IOException {
-        shoot(new File(out, name + "-day.png"));
-        RuntimeEnvironment.setQualifiers("+night");
-        shoot(new File(out, name + "-night.png"));
-        RuntimeEnvironment.setQualifiers("+notnight");
-        RuntimeEnvironment.setFontScale(1.5f);
-        shoot(new File(out, name + "-font150.png"));
-        RuntimeEnvironment.setQualifiers("+w320dp-h640dp");
-        shoot(new File(out, name + "-narrow320-font150.png"));
+        for (String size : new String[] {"w384dp-h832dp", "w320dp-h640dp"}) {
+            for (float font : new float[] {1f, 1.5f}) {
+                for (String mode : new String[] {"notnight", "night"}) {
+                    RuntimeEnvironment.setQualifiers("+" + size + "-" + mode);
+                    RuntimeEnvironment.setFontScale(font);
+                    shoot(new File(out, name + (size.startsWith("w320") ? "-w320" : "") + (font > 1 ? "-x1.5" : "")
+                            + ("night".equals(mode) ? "-night" : "-day") + ".png"));
+                }
+            }
+        }
         RuntimeEnvironment.setFontScale(1f);
-        shoot(new File(out, name + "-narrow320.png"));
-        RuntimeEnvironment.setQualifiers("+w384dp-h832dp");
+        RuntimeEnvironment.setQualifiers("+w384dp-h832dp-notnight");
     }
 
     private void shoot(File file) throws IOException {

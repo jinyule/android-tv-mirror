@@ -95,7 +95,7 @@ public class TvTextTest {
                 get("tv_wait_first_screensaver"));
         assertEquals("按 [确认] 立即重试", get("tv_retry_hint"));
         assertEquals("在手机上点「开始投屏」", get("tv_wait_step3"));
-        assertFalse("单独投一个 App 不需要允许录屏", get("tv_wait_step3").contains("录屏"));
+        assertFalse("只投一个 App 不需要允许录屏", get("tv_wait_step3").contains("录屏"));
         assertEquals("电视连的网络", get("tv_net_label"));
         assertEquals("读不到名字不乱猜，告诉去哪里看", "Wi‑Fi（名字在电视的网络设置里看）", get("tv_net_wifi_unknown"));
         assertEquals("按 [确认] 看遥控器怎么用", get("tv_keys_head"));

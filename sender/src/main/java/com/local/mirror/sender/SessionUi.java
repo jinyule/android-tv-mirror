@@ -630,6 +630,12 @@ final class SessionUi {
     }
 
     /** P35：没有通知权限时投屏页的提示卡。 */
+    /** 一屏只摆一张提示卡：按先后给出候选（没有的传 null），取第一张。 */
+    static Card first(Card... candidates) {
+        for (Card c : candidates) if (c != null) return c;
+        return null;
+    }
+
     static Card notificationsOffCard() {
         return new Card(null, CardTone.NONE, CardKind.WARN, "bell", Copy.P_NOTIF_OFF_TITLE, Copy.P_NOTIF_OFF_BODY,
                 null, null, buttons(new CardButton(Copy.P_NOTIF_OFF_BTN, CardAction.NOTIF_SETTINGS)), false);

@@ -86,6 +86,7 @@ public class HomeShotsTest {
         shot("home-android12", 32, READY, a -> { }, TV2);
         shot("home-android10", 29, READY, a -> { }, TV2);
         shot("home-empty", 36, READY, a -> { });
+        shotFromShortcut(app);
         shot("rename", 36, READY, a -> open(a, "showRename", LONG), TV, TV2, LONG);
         shot("rename-again", 36, READY, a -> {
             open(a, "showRename", TV);
@@ -110,6 +111,33 @@ public class HomeShotsTest {
             ReflectionHelpers.callInstanceMethod(a, "refreshStatus");
         }, TV, TV2, LONG);
         ReflectionHelpers.setStaticField(MirrorService.class, "session", null);
+    }
+
+    /** 点了桌面图标：第一次提醒；电视没应答时首页的提示卡，同时有「放到桌面」那一行。 */
+    private void shotFromShortcut(Context app) throws IOException {
+        android.content.pm.ShortcutManager sm = app.getSystemService(android.content.pm.ShortcutManager.class);
+        org.robolectric.Shadows.shadowOf(sm).setIsRequestPinShortcutSupported(true);
+        app.getSharedPreferences("shortcut", Context.MODE_PRIVATE).edit().putBoolean("castOnce", true).apply();
+        DeviceHistory.remember(app, TV.name, TV.host, TV.port, TV.tvId);
+        DeviceHistory.Entry tv = DeviceHistory.load(app).get(0);
+        CastShortcuts.Ref ref = CastShortcuts.Ref.of(tv);
+        HomeShortcut.post(HomeShortcut.Kind.NOT_FOUND, ref, CastShortcuts.tvName(tv));
+        shot("home-card", 36, READY, a -> { }, TV2);
+        HomeShortcut.clear();
+
+        String only = System.getenv("HOME_SHOTS_ONLY");
+        if (only == null || only.isEmpty() || java.util.Arrays.asList(only.split(",")).contains("shortcut-remind")) {
+            FakeLan.get().answer(TV);
+            CastShortcutActivity.beforeWholeScreen = CastShortcutActivity::remind;
+            ActivityController<CastShortcutActivity> c = Robolectric.buildActivity(CastShortcutActivity.class,
+                    CastShortcuts.intent(app, ref)).setup();
+            ShadowLooper.idleMainLooper(400, TimeUnit.MILLISECONDS);
+            VdSetupShotsTest.write(VdSetupShotsTest.render(c.get(), 0), new File(out, "shortcut-remind" + suffix + ".png"));
+            c.pause().stop().destroy();
+            ShadowLooper.idleMainLooper();
+        }
+        // 后面的画面和原来一样，从没投过的样子开始
+        app.getSharedPreferences(DeviceHistory.PREFS, Context.MODE_PRIVATE).edit().clear().apply();
     }
 
     private static void open(MainActivity a, String method, DeviceDiscovery.Found tv) {

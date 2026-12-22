@@ -427,6 +427,7 @@ public class MainActivity extends Activity {
         if (vdTest == null) takeScanned();
         vdPages.resume();
         vdHelper.resume();
+        if (vdTest == null) castSingleFromShortcut();
         // A28 c：从设置 / 权限对话框回来，已授权录音 → 本次中途接上声音（只试一次，由会话判定）
         maybeEnableAudio();
         renderedListKey = null;
@@ -975,8 +976,15 @@ public class MainActivity extends Activity {
                 if (notice.kind == MirrorSession.Notice.Kind.AUDIO_JOINED) audioJoinedRecently = true;
             }
         }
-        tipSlot.bind(casting ? TipsUi.card(session) : null, TipsUi.onClose(session), this::onCardAction);
-        vdCard.bind(vdCasting ? SessionUi.vdAppCard(vdLive) : null, null, this::onCardAction);
+        // 提示卡一次最多一张（BEHAVIOR-SPEC §53.3）：错误 / 结束 > 不让录屏 > 网络慢 > 图标入口 > 通知没开。
+        // 中间两张谁先由 CastTips 定；结果卡、过程卡、图标入口的卡只在没投上时有，不会和下面几张碰上
+        SessionUi.Card error = vdCasting ? SessionUi.vdAppCard(vdLive) : null;
+        SessionUi.Card tip = casting ? TipsUi.card(session) : null;
+        SessionUi.Card notifOff = casting && status.switching == null && vdTest == null && !areNotificationsEnabled()
+                ? SessionUi.notificationsOffCard() : null;
+        SessionUi.Card one = SessionUi.first(error, tip, notifOff);
+        vdCard.bind(one == error ? one : null, null, this::onCardAction);
+        tipSlot.bind(one == tip ? one : null, TipsUi.onClose(session), this::onCardAction);
         if ((cards.indexOfChild(infoSlot) < cards.indexOfChild(switchSlot)) != vdCasting) {
             cards.removeView(infoSlot);
             cards.addView(infoSlot, cards.indexOfChild(switchSlot) + (vdCasting ? 0 : 1));
@@ -985,15 +993,14 @@ public class MainActivity extends Activity {
                 : SessionUi.infoRows(status, audioJoinedRecently));
         renderVdMethod(!running);
         renderVdApp(vdCasting ? vdLive : null);
-        notificationSlot.bind(casting && vdTest == null && !areNotificationsEnabled() ? SessionUi.notificationsOffCard() : null,
-                null, this::onCardAction);
+        notificationSlot.bind(one == notifOff ? one : null, null, this::onCardAction);
         renderLayout(running, casting, mode);
         renderList(list, selected, status);
         renderSettings(resolution, fit, crop);
         renderDetails(casting && session != null ? session.stats() : null, casting && status.compatPlayback, resolution);
         if (casting) renderCastTip(vdCasting ? vdLive : null);
         refreshVdOptions();
-        shortcut.bind(status, selected, lastFoundAtMs, vdTest != null);
+        shortcut.bind(status, selected, lastFoundAtMs, result != null, vdTest != null);
         if (picture != null) picture.bind(running, resolution, fit, crop);
         if (vdTest == null) showNotices(session);
     }
@@ -1452,6 +1459,7 @@ public class MainActivity extends Activity {
                 name -> HomePanels.taken(items(), item.target, item.tvId, name), name -> {
             TvNames.rename(this, item.target, item.tvId, name);
             MirrorService.nameChanged(this);
+            CastShortcuts.sync(this); // 长按图标的菜单和桌面图标上也写着电视名
             closeSheet();
             showSnack(Copy.f(name.isEmpty() ? CopyHome.HM_NAME_RESTORED : CopyHome.HM_NAME_DONE,
                     TvNames.show(item)), "check", 3000);
@@ -1469,6 +1477,16 @@ public class MainActivity extends Activity {
         trackSheet(Panel.REMIND, ScreenCastReminder.show(this, ui, vdPages.canSingle(),
                 () -> beginStart(t, null), () -> vdPages.startSingle(t)));
         remindTarget = t;
+    }
+
+    /** 从快捷图标进来，在第一次提醒里选了「改用只投一个 App」：和首页的提醒一样，接着投那台电视。 */
+    private void castSingleFromShortcut() {
+        TvList.Item tv = HomeShortcut.takeSingle();
+        if (tv == null || isRunning() || pendingHost != null) return;
+        if (sheet != null) Overlays.dismissNow(sheet);
+        manualItem = tv;
+        refreshStatus();
+        vdPages.startSingle(tv.target);
     }
 
     private void showPictureSettings() {

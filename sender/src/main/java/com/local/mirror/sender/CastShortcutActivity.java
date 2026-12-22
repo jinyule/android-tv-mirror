@@ -2,6 +2,7 @@ package com.local.mirror.sender;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -29,6 +30,7 @@ import java.util.function.Predicate;
  * 点了「投到 电视名」（长按图标的菜单或桌面图标）以后的入口（day4-shortcut，BEHAVIOR-SPEC §54）。自己没有页面：
  * 先找到那台电视 → 弹系统的录屏询问（整个屏幕）→ 开始投，打开投屏页。一共点两下。
  * <ul>
+ *   <li>第一次投整个屏幕，弹录屏询问之前和首页一样先提醒消息也会上电视（{@link ScreenCastReminder}）。</li>
  *   <li>先找电视再问录屏：电视没开时不让用户白点一次。找的时候按 tvId 认，换了地址也找得到，同一个地址换成了
  *       别的电视也不会投错。</li>
  *   <li>已经在投（包括连接中）：直接打开投屏页，不投第二遍。</li>
@@ -59,16 +61,17 @@ public final class CastShortcutActivity extends Activity {
             () -> done.accept(DeviceDiscovery.discover(app, timeoutMs, hosts, enough)), "镜投-图标找电视").start();
 
     /**
-     * 第一次投整个屏幕前的提醒。三个回调调且只调一个：{@code go} 继续投；{@code toHome} 改用只投一个 App，去首页；
+     * 第一次投整个屏幕前的提醒。三个回调最多调一个：{@code go} 继续投；{@code toSingle} 改用只投一个 App；
      * {@code quit} 关掉提醒、不投了。
      */
     interface BeforeWholeScreen {
-        void run(Activity activity, Runnable go, Runnable toHome, Runnable quit);
+        void run(CastShortcutActivity activity, Runnable go, Runnable toSingle, Runnable quit);
     }
 
-    /** 调用点：提醒由 day4-home 提供，合并时把这一行换成它的公共方法。现在直接继续。 */
-    static BeforeWholeScreen beforeWholeScreen = (activity, go, toHome, quit) -> go.run();
+    /** 单测可以换掉。 */
+    static BeforeWholeScreen beforeWholeScreen = CastShortcutActivity::remind;
 
+    private Dialog reminder;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Target target;
 
@@ -97,7 +100,25 @@ public final class CastShortcutActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        if (reminder != null) {
+            // 页面被系统收走，不是用户关掉的：不当成「不投了」
+            reminder.setOnDismissListener(null);
+            Overlays.dismissNow(reminder);
+        }
         super.onDestroy();
+    }
+
+    void remind(Runnable go, Runnable toSingle, Runnable quit) {
+        if (!ScreenCastReminder.needed(this)) {
+            go.run();
+            return;
+        }
+        reminder = ScreenCastReminder.show(this, null, VdPages.canSingle(this), go, toSingle);
+        reminder.setOnDismissListener(d -> {
+            reminder = null;
+            // 点了按钮就已经记下提醒过；还没记下 = 按返回、点外面关掉的
+            if (ScreenCastReminder.needed(this)) quit.run();
+        });
     }
 
     private static boolean casting() {
@@ -125,6 +146,8 @@ public final class CastShortcutActivity extends Activity {
             fail(HomeShortcut.Kind.NO_NETWORK, ref, name);
             return;
         }
+        // 能不能只投一个 App 是后台读的，第一次问只是让它先读：等会儿弹提醒时就有准数了
+        if (ScreenCastReminder.needed(this)) VdPages.canSingle(this);
         handler.postDelayed(() -> showFinding(name), FINDING_SHOW_MS);
         List<String> hosts = new ArrayList<>();
         // 要找的那台排最前；别的也问一声，和首页一样顺便更新它们的地址
@@ -160,7 +183,10 @@ public final class CastShortcutActivity extends Activity {
         beforeWholeScreen.run(this, () -> {
             target = t;
             askPermissions();
-        }, this::openMain, this::finish);
+        }, () -> {
+            HomeShortcut.castSingle(new TvList.Item(t, ref.tvId, true, true));
+            openMain();
+        }, this::notStarted);
     }
 
     /** 声音和通知权限只在从没问过时问一次：平时点图标不多出步骤，没声音时投屏页上有「去开启」。 */
@@ -198,9 +224,7 @@ public final class CastShortcutActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != REQ_CAPTURE) return;
         if (resultCode != RESULT_OK || data == null || target == null) {
-            // 从桌面来的，回桌面去；不打开首页
-            Toast.makeText(this, CopyShortcut.SH_NOT_STARTED, Toast.LENGTH_SHORT).show();
-            finish();
+            notStarted();
             return;
         }
         if (casting()) {
@@ -211,6 +235,12 @@ public final class CastShortcutActivity extends Activity {
         DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port);
         MirrorService.start(this, target, DeviceHistory.loadMode(this, Protocol.MODE_LOW_LATENCY), resultCode, data);
         openMainWhenStarted(SystemClock.elapsedRealtime() + SESSION_WAIT_MS);
+    }
+
+    /** 用户自己说不投：从桌面来的，回桌面去；不打开首页。 */
+    private void notStarted() {
+        Toast.makeText(this, CopyShortcut.SH_NOT_STARTED, Toast.LENGTH_SHORT).show();
+        finish();
     }
 
     private void openMainWhenStarted(long until) {

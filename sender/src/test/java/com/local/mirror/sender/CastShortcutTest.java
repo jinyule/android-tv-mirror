@@ -23,6 +23,9 @@ import android.view.ViewGroup;
 import android.widget.TextView;
 
 import com.local.mirror.proto.Protocol;
+import com.local.mirror.sender.vd.builtin.VdBuiltin;
+import com.local.mirror.sender.vd.builtin.VdBuiltinActions;
+import com.local.mirror.sender.vd.builtin.VdBuiltinSnapshot;
 
 import java.util.Collections;
 import java.util.List;
@@ -51,6 +54,27 @@ public class CastShortcutTest {
     private static final String ID_B = "b21c41c8-0000-4000-8000-000000000002";
     private static final int PORT = 27183;
 
+    /** HermeticTestApp 在每个测试前把它换成「跳过」；这个类加载时可能已经换过，所以照产品那样重新取。 */
+    private static final CastShortcutActivity.BeforeWholeScreen REAL_REMINDER = CastShortcutActivity::remind;
+
+    private Object realEngine;
+    private boolean engineSwapped;
+
+    /** 只投一个 App 的引擎换成固定状态（真的在后台读系统设置，进程里只有一份，测试之间会串）。 */
+    private void engine(boolean noWirelessDebugging) {
+        realEngine = ReflectionHelpers.getStaticField(VdBuiltin.class, "instance");
+        engineSwapped = true;
+        VdBuiltinSnapshot snap = new VdBuiltinSnapshot.Builder().noWd(noWirelessDebugging).build();
+        ReflectionHelpers.setStaticField(VdBuiltin.class, "instance", java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {VdBuiltinActions.class}, (p, m, a) -> {
+                    Class<?> r = m.getReturnType();
+                    if (r == VdBuiltinSnapshot.class) return snap;
+                    if (r == boolean.class) return false;
+                    if (r == int.class) return 0;
+                    return r == long.class ? (Object) 0L : null;
+                }));
+    }
+
     private Application app;
     private ShortcutManager sm;
     private ActivityController<MainActivity> home;
@@ -69,6 +93,7 @@ public class CastShortcutTest {
         ReflectionHelpers.setStaticField(MirrorService.class, "session", null);
         ReflectionHelpers.setStaticField(MainActivity.class, "manualItem", null);
         if (home != null) home.pause().stop().destroy();
+        if (engineSwapped) ReflectionHelpers.setStaticField(VdBuiltin.class, "instance", realEngine);
     }
 
     // ---------------- 辅助 ----------------
@@ -362,7 +387,7 @@ public class CastShortcutTest {
         castedA();
         FakeLan.get().answer(tv("示例甲", "10.0.0.8", ID_A));
         AtomicReference<Runnable> go = new AtomicReference<>();
-        CastShortcutActivity.beforeWholeScreen = (activity, ok, toHome, quit) -> go.set(ok);
+        CastShortcutActivity.beforeWholeScreen = (activity, ok, toSingle, quit) -> go.set(ok);
         CastShortcutActivity a = tap(ref(ID_A)).get();
         assertNull(prompt(a));
         go.get().run();
@@ -459,7 +484,7 @@ public class CastShortcutTest {
         assertEquals("只选过、没投成过", View.GONE, s.pinRow.getVisibility());
         Target t = Target.of("示例甲", "10.0.0.8", PORT);
         s.bind(new SessionStatus(SessionStatus.Phase.CONNECTED, t, 0, 0, null, null, Protocol.MODE_LOW_LATENCY,
-                Protocol.FIT_CONTAIN, 1080, SessionStatus.Audio.ON, 1, false, null), null, 0, false);
+                Protocol.FIT_CONTAIN, 1080, SessionStatus.Audio.ON, 1, false, null), null, 0, false, false);
         assertEquals("投屏中不显示", View.GONE, s.pinRow.getVisibility());
         a.refreshStatus();
         assertTrue(shows(s.pinRow, "以后点一下图标，就投到「示例甲-7F3A」"));
@@ -491,10 +516,10 @@ public class CastShortcutTest {
         MainActivity a = openHome();
         assertEquals(View.GONE, shortcut(a).pinRow.getVisibility());
         PhoneUi ui = new PhoneUi(a, PhoneColors.of(a));
-        assertTrue(shows(PhonePanels.help(ui, "", () -> { }, () -> { }), CopyShortcut.SH_HELP_TITLE));
+        assertTrue(shows(PhonePanels.help(ui, "", () -> { }, () -> { }, () -> { }), CopyShortcut.SH_HELP_TITLE));
         shadowOf(sm).setIsRequestPinShortcutSupported(true);
         CastShortcuts.sync(app);
-        assertFalse(shows(PhonePanels.help(ui, "", () -> { }, () -> { }), CopyShortcut.SH_HELP_TITLE));
+        assertFalse(shows(PhonePanels.help(ui, "", () -> { }, () -> { }, () -> { }), CopyShortcut.SH_HELP_TITLE));
     }
 
     /** 桌面收下请求却什么都不弹（没给「桌面快捷方式」权限）：过一会儿改教用户自己拖。 */
@@ -527,5 +552,154 @@ public class CastShortcutTest {
         clickable(s.pinRow, CopyShortcut.SH_PIN_ROW).performClick();
         ShadowLooper.idleMainLooper();
         assertTrue(shows(s.card, CopyShortcut.SH_DRAG_TITLE));
+    }
+
+    // ---------------- 和首页接起来：起的名字、第一次提醒、只摆一张卡 ----------------
+
+    @Test public void iconsUseTheGivenName() {
+        CastShortcuts.watch(app);
+        castedA();
+        castWorkedOnce();
+        TvNames.rename(app, Target.of("示例甲", "10.0.0.8", PORT), ID_A, "客厅");
+        CastShortcuts.sync(app);
+        assertEquals("投到 客厅", sm.getDynamicShortcuts().get(0).getShortLabel().toString());
+        assertTrue(shows(shortcut(openHome()).pinRow, "投到「客厅」"));
+    }
+
+    @Test public void addressOnlyTvIsNeverShownAsAnAddress() {
+        DeviceHistory.remember(app, null, "10.0.0.8", PORT, null);
+        CastShortcuts.sync(app);
+        assertEquals("投到 电视", sm.getDynamicShortcuts().get(0).getShortLabel().toString());
+        TvNames.rename(app, Target.of(null, "10.0.0.8", PORT), null, "客厅");
+        CastShortcuts.sync(app);
+        assertEquals("投到 客厅", sm.getDynamicShortcuts().get(0).getShortLabel().toString());
+    }
+
+    /** 在首页改名，菜单和桌面图标马上跟着改（起的名字不在历史里，历史的监听听不到）。 */
+    @Test public void renamingAtHomeUpdatesIcons() {
+        castedA();
+        MainActivity a = openHome();
+        assertEquals("投到 示例甲-7F3A", sm.getDynamicShortcuts().get(0).getShortLabel().toString());
+        ReflectionHelpers.callInstanceMethod(a, "showRename", ReflectionHelpers.ClassParameter.from(TvList.Item.class,
+                new TvList.Item(Target.of("示例甲", "10.0.0.8", PORT), ID_A, true, false)),
+                ReflectionHelpers.ClassParameter.from(String.class, null));
+        HomePanels.Rename r = ReflectionHelpers.getField(a, "rename");
+        r.field.setText("客厅");
+        r.field.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
+        assertEquals("投到 客厅", sm.getDynamicShortcuts().get(0).getShortLabel().toString());
+    }
+
+    /** 用产品里真正的提醒点图标，电视找得到。 */
+    private CastShortcutActivity tapWithReminder() {
+        CastShortcutActivity.beforeWholeScreen = REAL_REMINDER;
+        castedA();
+        FakeLan.get().answer(tv("示例甲", "10.0.0.8", ID_A));
+        return tap(ref(ID_A)).get();
+    }
+
+    private static View reminder() {
+        android.app.Dialog d = org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        return d == null || !d.isShowing() ? null : d.getWindow().getDecorView();
+    }
+
+    @Test public void firstTapRemindsBeforeThePromptOnlyOnce() {
+        CastShortcutActivity a = tapWithReminder();
+        assertTrue(shows(reminder(), CopyHome.HM_REMIND_TITLE));
+        assertNull("没点继续之前不问录屏", prompt(a));
+        clickable(reminder(), CopyHome.HM_REMIND_GO).performClick();
+        ShadowLooper.idleMainLooper();
+        assertNotNull(prompt(a));
+        assertFalse(a.isFinishing());
+        assertFalse(ScreenCastReminder.needed(app));
+
+        CastShortcutActivity second = tap(ref(ID_A)).get();
+        assertNull(reminder());
+        assertNotNull(prompt(second));
+    }
+
+    @Test public void closingTheReminderGoesBackToTheDesktop() {
+        CastShortcutActivity a = tapWithReminder();
+        org.robolectric.shadows.ShadowDialog.getLatestDialog().cancel();
+        ShadowLooper.idleMainLooper();
+        assertTrue(a.isFinishing());
+        assertNull(prompt(a));
+        assertNull("不打开首页", startedMain(a));
+        assertEquals(CopyShortcut.SH_NOT_STARTED, ShadowToast.getTextOfLatestToast());
+        assertTrue("不算提醒过", ScreenCastReminder.needed(app));
+    }
+
+    /** 提醒开着时页面被系统收走：对话框跟着关，不当成用户说不投。 */
+    @Test public void reminderIsClosedWithThePage() {
+        CastShortcutActivity.beforeWholeScreen = REAL_REMINDER;
+        castedA();
+        FakeLan.get().answer(tv("示例甲", "10.0.0.8", ID_A));
+        ActivityController<CastShortcutActivity> c = tap(ref(ID_A));
+        assertNotNull(reminder());
+        c.pause().stop().destroy();
+        ShadowLooper.idleMainLooper();
+        assertNull(reminder());
+        assertNull(ShadowToast.getTextOfLatestToast());
+    }
+
+    /** 「改用只投一个 App」：首页接着投图标指的那台，而不是首页本来选中的那台。 */
+    @Test public void reminderCanSwitchToSingleForTheSameTv() {
+        engine(false);
+        CastShortcutActivity a = tapWithReminder();
+        DeviceHistory.remember(app, "示例乙", "10.0.0.9", PORT, ID_B);
+        clickable(reminder(), CopyHome.HM_REMIND_APP).performClick();
+        assertOpenedMain(a);
+        MainActivity main = openHome();
+        TvList.Item chosen = ReflectionHelpers.getStaticField(MainActivity.class, "manualItem");
+        assertEquals(ID_A, chosen.tvId);
+        VdPages pages = ReflectionHelpers.getField(main, "vdPages");
+        assertTrue("还没设置过，先带去设置", pages.open());
+        Target next = ReflectionHelpers.getField(pages, "next");
+        assertEquals("设置完接着投这台", "10.0.0.8", next.host);
+        assertNull("只接一次", HomeShortcut.takeSingle());
+    }
+
+    @Test public void reminderWithoutWirelessDebuggingDoesNotOfferSingle() {
+        engine(true);
+        tapWithReminder();
+        assertNotNull(clickable(reminder(), CopyHome.HM_REMIND_GO));
+        assertNull(clickable(reminder(), CopyHome.HM_REMIND_APP));
+    }
+
+    @Test @Config(sdk = 29) public void reminderOnOldPhoneDoesNotOfferSingle() {
+        tapWithReminder();
+        assertNotNull(clickable(reminder(), CopyHome.HM_REMIND_GO));
+        assertNull(clickable(reminder(), CopyHome.HM_REMIND_APP));
+    }
+
+    /** 图标没投成之后又投过一次、有了结果卡：只留结果卡，关掉以后旧提示也不回来。 */
+    @Test public void resultCardReplacesTheShortcutCard() {
+        castedA();
+        tap(ref(ID_A));
+        MainActivity a = openHome();
+        HomeShortcut s = shortcut(a);
+        assertTrue(shows(s.card, "没找到"));
+        MirrorService.showStartResult(EndReason.Kind.AUTH_CANCELLED, Target.of("示例甲", "10.0.0.8", PORT));
+        a.refreshStatus();
+        assertTrue(shows(a.getWindow().getDecorView(), Copy.P_END_NONE_EB));
+        assertFalse(shows(s.card, "没找到"));
+        MirrorService.dismissLastEnd();
+        a.refreshStatus();
+        assertFalse(shows(s.card, "没找到"));
+    }
+
+    /** 结果卡还开着就点「放到桌面」：教怎么拖的卡要看得到，结果卡收掉。 */
+    @Test public void dragLessonReplacesTheResultCard() {
+        castedA();
+        castWorkedOnce();
+        MirrorService.showStartResult(EndReason.Kind.AUTH_CANCELLED, Target.of("示例甲", "10.0.0.8", PORT));
+        MainActivity a = openHome();
+        View page = a.getWindow().getDecorView();
+        assertTrue(shows(page, Copy.P_END_NONE_EB));
+        shadowOf(sm).setIsRequestPinShortcutSupported(false);
+        clickable(shortcut(a).pinRow, CopyShortcut.SH_PIN_ROW).performClick();
+        ShadowLooper.idleMainLooper();
+        assertTrue(shows(page, CopyShortcut.SH_DRAG_TITLE));
+        assertFalse(shows(page, Copy.P_END_NONE_EB));
     }
 }

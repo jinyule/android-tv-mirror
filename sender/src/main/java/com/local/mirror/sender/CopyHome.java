@@ -56,7 +56,7 @@ final class CopyHome {
     static final String HM_FIND_SCAN_B = "电视上打开「镜投接收端」，扫屏幕上的二维码，不用填地址。";
     static final String HM_FIND_SCAN_BTN = "扫电视上的码";
     static final String HM_FIND_NET_T = "扫不了，就对一下网络名字";
-    static final String HM_FIND_STEP1 = "电视上打开「镜投接收端」，二维码附近、IP 地址旁边写着电视连的网络";
+    static final String HM_FIND_STEP1 = "电视上打开「镜投接收端」，左下角、IP 地址旁边写着电视连的网络";
     static final String HM_FIND_STEP2 = "再看手机连的是哪个 Wi‑Fi";
     static final String HM_FIND_WIFI_BTN = "看手机的 Wi‑Fi";
     static final String HM_FIND_DIFF = "**名字不一样**：把手机换到和电视一样的 Wi‑Fi。";

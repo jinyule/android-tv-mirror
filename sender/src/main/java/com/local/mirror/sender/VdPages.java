@@ -951,6 +951,19 @@ final class VdPages {
     }
 
     /** 这台手机能不能只投一个 App（Android 10 及以下、没有无线调试的不能）。 */
+    /** 同 {@link #canSingle()}，给没有首页的入口（快捷图标）用。 */
+    static boolean canSingle(android.content.Context ctx) {
+        int sdk = Build.VERSION.SDK_INT;
+        if (!VdUi.supported(sdk)) return false;
+        VdBuiltinUi.State state = VdBuiltinUi.enabled() ? VdBuiltinUi.from(
+                com.local.mirror.sender.vd.builtin.VdBuiltin.get(ctx.getApplicationContext()).snapshot(), null) : LEGACY.state();
+        ShizukuClient client = ShizukuClient.get(ctx);
+        ShizukuClient.Snapshot s = client.snapshot(client.now());
+        // Wi‑Fi、开发者选项这些只决定要不要先设置，不影响能不能用
+        return !VdRoute.of(VdBuiltinUi.input(sdk, VdBuiltinUi.enabled(), state,
+                new VdBuiltinUi.Sys(true, true, VdRoute.Wd.ON), s.status, s.phase)).disabled();
+    }
+
     boolean canSingle() {
         return VdUi.supported(sdk()) && !route().disabled();
     }

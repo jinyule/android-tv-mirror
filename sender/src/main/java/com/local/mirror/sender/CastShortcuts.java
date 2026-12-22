@@ -29,7 +29,7 @@ import java.util.function.Consumer;
  * <ul>
  *   <li>菜单里只有一项：上次的电视（历史第一条）。桌面上的图标认的是放的那台电视，名字和投的永远是同一台。</li>
  *   <li>图标里只存「是哪台电视」（{@link Ref}），不存连接用的地址：点了以后回历史里查，查不到就不投。</li>
- *   <li>历史一变（改名、换了地址、投了别的电视）就把名字同步过去（{@link #watch}）。电视从历史里没了，图标不禁用：
+ *   <li>历史一变（换了地址、投了别的电视）就把名字同步过去（{@link #watch}）；起名存在别处，存完由首页调 {@link #sync}。电视从历史里没了，图标不禁用：
  *       禁用后的提示由各家桌面自己显示，而且同一个编号不能再放；照常打开入口，由镜投说清楚。</li>
  * </ul>
  * 系统接口可能要几秒，都放在后台线程（{@link #worker}）。
@@ -143,11 +143,13 @@ final class CastShortcuts {
     }
 
     /**
-     * 图标上写的电视名：起过名字用起的名字，没有就是「电视名-短号」。
-     * 合并 day4-home 时把这里换成它的公共取名方法（整个快捷入口只有这一处取名）。
+     * 图标上写的电视名，和首页显示的一样（{@link TvNames#show}：起过名用起的名字，没有就是「电视名-短号」）。
+     * 只有一处不同：只知道地址、又没起过名时写「电视」，桌面图标上不写地址。整个快捷入口只有这一处取名。
      */
     static String tvName(DeviceHistory.Entry e) {
-        return TvLabel.full(e.target().nameIsAddress() ? CopyShortcut.SH_TV : e.name, e.tvId);
+        Target t = e.target();
+        return t.nameIsAddress() && TvNames.given(t, e.tvId) == null ? TvLabel.full(CopyShortcut.SH_TV, e.tvId)
+                : TvNames.show(t, e.tvId);
     }
 
     /** 点图标要打开的入口。清掉入口自己的旧任务：上一次停在系统询问那一步时，再点从头来。 */

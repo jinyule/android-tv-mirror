@@ -17,7 +17,7 @@ final class CopyScan {
     // ---- 扫码页 ----
     static final String SC_TITLE = "扫码添加电视";
     static final String SC_HINT = "对准电视上的二维码";
-    static final String SC_HINT_SUB = "在电视上打开「镜投接收端」，二维码在等待页右侧，按键说明上方";
+    static final String SC_HINT_SUB = "在电视上打开「镜投接收端」，二维码就在屏幕正中间";
     static final String SC_CLOSE = "关闭";
     static final String SC_USE_SEARCH = "改用搜索";
     /** 离电视远、码太小时拉近（数码变焦）。 */

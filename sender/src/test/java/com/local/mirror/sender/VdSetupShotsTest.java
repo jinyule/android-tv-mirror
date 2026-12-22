@@ -186,7 +186,7 @@ public class VdSetupShotsTest {
     }
 
     /** 活动窗口 + 上面所有对话框窗口（按打开顺序叠，遮罩按各自的 dimAmount）；height > 0 时按这个高度重新排整页。 */
-    static Bitmap render(MainActivity a, int height) {
+    static Bitmap render(android.app.Activity a, int height) {
         View decor = a.getWindow().getDecorView();
         int w = decor.getWidth();
         int h = decor.getHeight();

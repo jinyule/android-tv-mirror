@@ -59,6 +59,8 @@ final class HomeShortcut {
     private static Notice notice;
     /** 提示刚放上、首页还没显示过。 */
     private static boolean fresh;
+    /** 从图标进来，在第一次提醒里选了「改用只投一个 App」的那台电视；首页回到前台就接着投。 */
+    private static TvList.Item single;
 
     final LinearLayout card;
     final LinearLayout pinRow;
@@ -93,6 +95,18 @@ final class HomeShortcut {
     static void clear() {
         notice = null;
         fresh = false;
+    }
+
+    /** 首页回到前台后，用只投一个 App 接着投这台电视。和提示一样只在进程里传，不经 Intent。 */
+    static void castSingle(TvList.Item tv) {
+        single = tv;
+    }
+
+    /** 取走 {@link #castSingle} 留下的电视，没有时 null。 */
+    static TvList.Item takeSingle() {
+        TvList.Item tv = single;
+        single = null;
+        return tv;
     }
 
     /**
@@ -135,15 +149,14 @@ final class HomeShortcut {
      * @param status      正在进行的投屏，没有时 null
      * @param selected    首页选中的电视，没有时 null
      * @param lastFoundMs 首页最近一次搜完的时刻（elapsedRealtime）
+     * @param ended       首页正显示上一次投屏的结果卡
      * @param fixture     debug 夹具：两处都不显示
      */
-    void bind(SessionStatus status, TvList.Item selected, long lastFoundMs, boolean fixture) {
-        if (status != null) {
-            // 开始投了，提示就过时了
-            clear();
-            if (status.phase == SessionStatus.Phase.CONNECTED && !castOnce()) {
-                prefs().edit().putBoolean(KEY_CAST_ONCE, true).apply();
-            }
+    void bind(SessionStatus status, TvList.Item selected, long lastFoundMs, boolean ended, boolean fixture) {
+        // 开始投了，提示就过时了。结果卡也是：放提示时已经收掉旧的，还在就说明后来又投过一次（首页一次只摆一张卡）
+        if (status != null || ended && !fixture) clear();
+        if (status != null && status.phase == SessionStatus.Phase.CONNECTED && !castOnce()) {
+            prefs().edit().putBoolean(KEY_CAST_ONCE, true).apply();
         }
         Notice n = notice;
         if (n != null && n.kind == Kind.NOT_FOUND && selected != null && selected.found && lastFoundMs > n.atMs
@@ -262,7 +275,8 @@ final class HomeShortcut {
     }
 
     private void teachDrag(CastShortcuts.Ref ref, DeviceHistory.Entry tv) {
-        notice = new Notice(Kind.DRAG, ref, CastShortcuts.tvName(tv), SystemClock.elapsedRealtime());
+        post(Kind.DRAG, ref, CastShortcuts.tvName(tv));
+        fresh = false; // 首页就在前台，马上画出来
         toTop();
         activity.refreshStatus();
     }

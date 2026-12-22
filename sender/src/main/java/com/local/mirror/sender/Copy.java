@@ -102,7 +102,7 @@ final class Copy {
     }
 
     // ---- 6.1 页面与顶栏 ----
-    // IMPL-SPEC §12.7：单独投一个 App。
+    // IMPL-SPEC §12.7：只投一个 App。
     static final String VD_SECTION = "投什么";
     static final String VD_ROW_APP_SUB = "手机照常用，锁屏也不停";
     static final String VD_ROW_APP_SUB_A12 = "手机照常用（这台手机锁屏可能会停）";

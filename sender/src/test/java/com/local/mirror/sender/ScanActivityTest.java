@@ -229,7 +229,7 @@ public class ScanActivityTest {
         ScanActivity a = Robolectric.buildActivity(ScanActivity.class).setup().get();
         assertEquals(ScanActivity.State.CAMERA, a.state());
         assertTrue(hasText(a.getWindow().getDecorView(), CopyScan.SC_HINT));
-        assertTrue(hasText(a.getWindow().getDecorView(), "在电视上打开「镜投接收端」，二维码在等待页右侧，按键说明上方"));
+        assertTrue(hasText(a.getWindow().getDecorView(), "在电视上打开「镜投接收端」，二维码就在屏幕正中间"));
     }
 
     static void grantCamera() {
