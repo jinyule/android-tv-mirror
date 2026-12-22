@@ -46,6 +46,10 @@
   ol, ul { margin: 0; padding-left: 1.3em; }
   li { margin: 4px 0; }
   .note { font-size: 15px; color: var(--sub); }
+  .pro { list-style: none; padding: 0; margin: 0 0 14px; font-size: 15px; color: var(--sub); }
+  .pro li { display: flex; align-items: flex-start; gap: 8px; }
+  .pro svg { flex: none; width: 18px; height: 18px; margin-top: 3px; color: var(--link); }
+  .pro b { color: var(--text); }
   /* 微信等 App 内浏览器拉不起镜投：页顶引导换到浏览器 */
   .inapp {
     background: var(--card); border: 2px solid var(--accent); border-radius: 16px;
@@ -118,6 +122,11 @@
 
   <div class="card">
     <h2>手机上还没有镜投？</h2>
+    <ul class="pro">
+      <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 L10 17.5 L19 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span><b>免费</b>　没有会员，也没有试用后自动扣钱</span></li>
+      <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 L10 17.5 L19 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span><b>无广告</b>　投之前、投的时候都没有</span></li>
+      <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 L10 17.5 L19 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span><b>不用注册</b>　不要手机号，打开就能用</span></li>
+    </ul>
     <ol class="note">
       <li>到 <a href="https://github.com/jinyule/android-tv-mirror/releases/latest" rel="noreferrer">镜投的下载页</a> 下载「镜投」手机端安装包（APK），装好。</li>
       <li>再扫一次电视上的二维码，或者打开镜投点「扫码」。</li>
