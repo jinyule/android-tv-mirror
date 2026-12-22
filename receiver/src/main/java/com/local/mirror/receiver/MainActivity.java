@@ -43,7 +43,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     private final DiscoveryQrRefresh qr = new DiscoveryQrRefresh(new SecureRandom(), new DiscoveryQrRefresh.Issued() {
         @Override
         public void onIssued(String token) {
-            DiscoveryScans.get().issued(token);
+            DiscoveryScans.get().issued(token, SystemClock.elapsedRealtime(), System.currentTimeMillis());
         }
     });
 
@@ -275,6 +275,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         PlayerKeys.Key k = PlayerKeys.classify(keyCode);
         boolean helpOpen = view.helpOpen();
+        if (helpOpen && view.forget.onKey(k, event.getRepeatCount(), qr)) return true;
         WaitingPage.Action a = WaitingPage.decide(k, helpOpen, listenFailed());
         if (a == WaitingPage.Action.PASS) return super.onKeyDown(keyCode, event);
         if (event.getRepeatCount() != 0) return true;
@@ -415,6 +416,6 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
 
     @Override
     public void onTakeoverPrompt(String name) {
-        // 提示由播放页显示
+        // 换手机的提示由播放页显示，第一次来访由服务拉起确认页
     }
 }

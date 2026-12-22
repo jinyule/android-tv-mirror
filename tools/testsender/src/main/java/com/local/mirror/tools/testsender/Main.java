@@ -2,12 +2,14 @@ package com.local.mirror.tools.testsender;
 
 import com.local.mirror.proto.ClockSync;
 import com.local.mirror.proto.Discovery;
+import com.local.mirror.proto.DiscoveryQr;
 import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Message;
 import com.local.mirror.proto.MessageReader;
 import com.local.mirror.proto.MessageWriter;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
+import com.local.mirror.proto.TrustProof;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -59,6 +61,12 @@ public final class Main {
     Boolean idealPtsOpt;
     /** HELLO 里的设备标识（--id）；不给时不带 id，电视按"不同设备"处理。 */
     String deviceId;
+    /** 扫码令牌（--qr-token）：模拟扫过电视上发现码的手机（第 51 节）。 */
+    String qrToken;
+    /** 信任密钥存在哪个文件（--trust-file）：给了就按新手机走（带 trustV、存密钥、带证明）；不给 = 老手机。 */
+    String trustFile;
+    /** 原样重放上一次的证明（--replay），不加计数：电视应当不认。 */
+    boolean replay;
     /** quality 模式用的码流（模拟手机端模式切换时按新模式的能力框重建编码器）。 */
     String qualityFile;
     /** 收到 CAPS 后改推的码流（模拟手机端退回 30fps 重建编码器）。 */
@@ -156,7 +164,10 @@ public final class Main {
                 "  --audio-after S       中途才发声音：先只推视频，连接后第 S 秒才发 AUDIO_FORMAT 和音频（验证 C14）",
                 "  --bye-reason R        结束时发的 BYE reason，默认 testsender_done；switched = 模拟手机改投到另一台电视",
                 "  --wait-budget S       等电视确认（need_confirm / busy）的预算，默认 120 秒；HELLO 的 waitLeftMs 按它算",
-                "  --no-wait-fields      HELLO 不带 waitMs / waitLeftMs（模拟老手机）"));
+                "  --no-wait-fields      HELLO 不带 waitMs / waitLeftMs（模拟老手机）",
+                "  --qr-token T          HELLO 带扫码令牌 T（电视码里 t= 后面那段）：扫过码的手机不用在电视上确认",
+                "  --trust-file F        按新手机走：电视发的密钥存进文件 F，以后带证明；和 --id 一起用。不给 = 老手机，电视只按 id 认",
+                "  --replay              配合 --trust-file：不加计数，重放上一次的证明（电视应当不认）"));
     }
 
     private boolean parse(String[] a) {
@@ -194,6 +205,9 @@ public final class Main {
                     case "--bye-reason": byeReason = a[++i]; break;
                     case "--wait-budget": waitBudget = Double.parseDouble(a[++i]); break;
                     case "--no-wait-fields": noWaitFields = true; break;
+                    case "--qr-token": qrToken = a[++i]; break;
+                    case "--trust-file": trustFile = a[++i]; break;
+                    case "--replay": replay = true; break;
                     case "-h":
                     case "--help": return false;
                     default:
@@ -301,6 +315,8 @@ public final class Main {
             long now = System.currentTimeMillis();
             ProtocolFields.putWait(hello, now - waitStartMs, Math.max(0, waitUntilMs - now));
         }
+        DiscoveryQr.putQrToken(hello, qrToken);
+        if (trustFile != null) signHello(hello);
         writer.write(Message.kv(Protocol.HELLO, hello));
         socket.setSoTimeout(5000);
         Message ack;
@@ -309,8 +325,30 @@ public final class Main {
             if (ack == null) throw new IOException("握手时对端断开");
         } while (ack.type != Protocol.HELLO_ACK);
         KeyValues ak = ack.kv();
-        log("HELLO_ACK " + ak);
+        log("HELLO_ACK " + TrustProof.redact(ak));
+        if (trustFile != null && TrustProof.key(ak) != null) {
+            saveTrust(ProtocolFields.tvId(ak), TrustProof.key(ak), 0);
+            log("电视发来了信任密钥，已存进 --trust-file");
+        }
         return ak;
+    }
+
+    // --trust-file 三行：tvId、密钥、用过的计数
+    private void signHello(KeyValues hello) throws IOException {
+        java.nio.file.Path p = Paths.get(trustFile);
+        if (!java.nio.file.Files.exists(p)) {
+            TrustProof.putProof(hello, null, null, null, 0);
+            return;
+        }
+        List<String> l = java.nio.file.Files.readAllLines(p);
+        long last = Long.parseLong(l.get(2));
+        long ctr = replay ? last : Math.max(last + 1, System.currentTimeMillis());
+        TrustProof.putProof(hello, l.get(1), l.get(0), deviceId, ctr);
+        saveTrust(l.get(0), l.get(1), ctr);
+    }
+
+    private void saveTrust(String tvId, String key, long ctr) throws IOException {
+        java.nio.file.Files.write(Paths.get(trustFile), java.util.Arrays.asList(tvId, key, Long.toString(ctr)));
     }
 
     private int run() throws Exception {
@@ -337,7 +375,8 @@ public final class Main {
             socket.close();
             boolean busy = Protocol.REASON_BUSY.equals(reason);
             if ((busy || Protocol.REASON_NEED_CONFIRM.equals(reason)) && System.currentTimeMillis() < waitUntilMs) {
-                log(busy ? "电视正在处理另一台手机的请求，请稍后；1 秒后重试"
+                log(TrustProof.isFirstVisit(ak) ? (busy ? "第一次来访，电视现在顾不上问；1 秒后重试" : "第一次来访，请在电视上按「确认」；1 秒后重试")
+                        : busy ? "电视正在处理另一台手机的请求，请稍后；1 秒后重试"
                         : "电视正在投另一台手机，请在电视上按确认键允许切换；1 秒后重试");
                 Thread.sleep(1000);
                 continue;

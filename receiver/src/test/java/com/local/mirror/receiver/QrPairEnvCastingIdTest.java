@@ -51,8 +51,20 @@ public class QrPairEnvCastingIdTest {
         QrPairHub.install(null);
     }
 
-    /** 手机连上发 HELLO（id 为 null 时不带 id），电视接受并开始投屏。 */
+    /** 手机连上发 HELLO（id 为 null 时不带 id），第一次来在电视上按了确认，电视接受并开始投屏。 */
     private Session cast(String id) throws IOException {
+        assertFalse("第一次来要先问", MirrorHub.admit(connect(id)).accepted());
+        assertTrue(MirrorHub.approveFirstVisit(MirrorHub.firstVisitPrompt().cycle));
+        Session s = connect(id);
+        TakeoverPolicy.Decision d = MirrorHub.admit(s);
+        assertTrue(d.accepted());
+        s.acceptHello(TV, 1000000);
+        MirrorHub.activate(s);
+        assertSame(s, MirrorHub.current());
+        return s;
+    }
+
+    private Session connect(String id) throws IOException {
         Socket c = new Socket("127.0.0.1", server.getLocalPort());
         clients.add(c);
         MessageWriter w = new MessageWriter(c.getOutputStream());
@@ -63,11 +75,6 @@ public class QrPairEnvCastingIdTest {
         Session s = new Session(server.accept());
         sessions.add(s);
         s.readHello();
-        TakeoverPolicy.Decision d = MirrorHub.admit(s);
-        assertTrue(d.accepted());
-        s.acceptHello(TV, 1000000);
-        MirrorHub.activate(s);
-        assertSame(s, MirrorHub.current());
         return s;
     }
 

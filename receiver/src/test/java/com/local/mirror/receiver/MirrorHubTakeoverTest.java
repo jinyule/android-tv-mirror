@@ -26,11 +26,14 @@ public class MirrorHubTakeoverTest {
     private ServerSocket server;
     private final List<Socket> clients = new ArrayList<Socket>();
     private final List<Session> sessions = new ArrayList<Session>();
+    /** 这个类测的是换手机：来的都是电视记住的手机（第 51 节；第一次来访在 {@link FirstVisitHubTest}）。 */
+    private final TrustStore remembered = new TrustStore(new TextStorage.Memory(), "tv-test-1");
 
     @Before
     public void setUp() throws IOException {
         server = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
         MirrorHub.resetTakeoverForTest();
+        MirrorHub.useTrustStore(remembered);
     }
 
     @After
@@ -48,6 +51,7 @@ public class MirrorHubTakeoverTest {
 
     /** extra：HELLO 里另带的字段（如 waitMs / waitLeftMs）。 */
     private MessageReader phone(String id, String name, KeyValues extra) throws IOException {
+        remembered.remember(id, name, "", 0);
         Socket c = new Socket("127.0.0.1", server.getLocalPort());
         clients.add(c);
         MessageWriter w = new MessageWriter(c.getOutputStream());

@@ -6,8 +6,10 @@ import android.util.Log;
 import android.view.Surface;
 
 import com.local.mirror.proto.Protocol;
+import com.local.mirror.proto.TrustProof;
 
 import java.io.IOException;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 
 /**
@@ -65,6 +67,12 @@ final class MirrorHub {
     private static String lastEndId;
     private static long lastEndUs;
     private static EndReason lastEnd;
+    private static String lastEndIp;
+    /** 记住的手机（第 51 节）。服务启动时换成存盘的。 */
+    private static volatile TrustStore trust = new TrustStore(new TextStorage.Memory(), "");
+    private static final SecureRandom random = new SecureRandom();
+    /** 播放页可见（onStart 到 onStop）：这时不弹第一次来访的确认页，免得把结束卡当成「离开播放页」。 */
+    static volatile boolean playerVisible;
     private static volatile java.io.File filesDir;
 
     private MirrorHub() {}
@@ -106,6 +114,10 @@ final class MirrorHub {
      */
     static TakeoverPolicy.Decision admit(Session s) throws IOException {
         TakeoverPolicy.Decision d;
+        TrustStore.Verdict v = trust.check(s.deviceId, s.trustProof, System.currentTimeMillis());
+        // 正在显示配对码时先不问，免得把别人的码挤掉。在锁外取：二维码那边持锁时会来拿 MirrorHub 的锁
+        QrPairHub pairing = QrPairHub.get();
+        boolean hold = pairing != null && pairing.showingCode();
         synchronized (MirrorHub.class) {
             long deadline = System.currentTimeMillis() + ADMIT_WAIT_MS;
             while (pending != null) {
@@ -120,8 +132,12 @@ final class MirrorHub {
             }
             Session cur = current;
             String curId = cur == null || cur.isClosed() ? null : cur.deviceId;
-            d = takeover.decide(s.takeoverRequest(), curId, Protocol.nowUs());
+            boolean known = v == TrustStore.Verdict.KNOWN || s.scannedCode || resumesWithoutId(s, Protocol.nowUs());
+            d = takeover.decide(s.takeoverRequest().trusted(known).disputed(v == TrustStore.Verdict.DISPUTED).hold(hold),
+                    curId, Protocol.nowUs());
             if (d.accepted()) {
+                s.admission = d;
+                prepareTrust(s, v);
                 s.replacing = cur;
                 pending = s;
             }
@@ -141,13 +157,75 @@ final class MirrorHub {
         return d;
     }
 
+    /** 不带 id 的设备（如 testsender）记不住：同一个 IP 断线 30 秒内接回来的不再问。 */
+    private static boolean resumesWithoutId(Session s, long nowUs) {
+        return !TrustStore.usableId(s.deviceId) && lastEndIp != null && s.deviceId.equals(lastEndId)
+                && lastEnd != null && lastEnd.isDisconnect() && nowUs - lastEndUs < EndReason.RECONNECT_WINDOW_US
+                && lastEndIp.equals(s.remoteIp());
+    }
+
+    /**
+     * 接受了：定好要不要记住它、发不发新密钥。这时还不写记录，等收到手机的下一条消息（{@link #onPhoneHeard}）——
+     * 手机没收到 HELLO_ACK 时手里没有密钥，先写了反而会把它当成冒名的。
+     */
+    private static void prepareTrust(Session s, TrustStore.Verdict v) {
+        if (!TrustStore.usableId(s.deviceId)) return;
+        s.trustNew = v != TrustStore.Verdict.KNOWN || trust.needsKey(s.deviceId, s.trustProof);
+        s.firstTrusted = v != TrustStore.Verdict.KNOWN;
+        s.trustKey = s.trustNew && s.trustProof.version >= 1 ? TrustProof.newKey(random) : null;
+    }
+
+    /** 收到手机握手之后的第一条消息（读线程）：它读到了 HELLO_ACK，把它记下来。 */
+    static void onPhoneHeard(Session s) {
+        if (s.admission == null) return;
+        long wall = System.currentTimeMillis();
+        if (s.trustNew) {
+            trust.remember(s.deviceId, s.senderName, s.trustKey == null ? "" : s.trustKey, wall);
+            Log.i(TAG, "#" + s.id + " 记住这台手机" + (s.trustKey == null ? "（老手机，只按 id 认）" : ""));
+        } else {
+            trust.touch(s.deviceId, s.senderName, wall);
+        }
+    }
+
+    static void useTrustStore(TrustStore store) {
+        trust = store;
+    }
+
+    /** 等待页面板用。 */
+    static final ForgetPhonesRow.Phones PHONES = new ForgetPhonesRow.Phones() {
+        @Override
+        public int count() {
+            return rememberedPhones();
+        }
+
+        @Override
+        public void forget() {
+            forgetPhones();
+        }
+    };
+
+    static int rememberedPhones() {
+        return trust.count(System.currentTimeMillis());
+    }
+
+    /** 等待页面板「忘掉记住的手机」：记录、以前显示过的码、没用上的批准、断线宽限一起清。 */
+    static void forgetPhones() {
+        Log.i(TAG, "忘掉记住的手机");
+        trust.clear();
+        DiscoveryScans.get().forgetTokens();
+        takeover.forgetApprovals();
+        synchronized (MirrorHub.class) {
+            lastEndIp = null;
+        }
+    }
+
     /**
      * P8「取消请求」：请求中的手机发来 BYE（新连接的第一条，或在等 HELLO_ACK 的同一条连接上）。
      * 是正在提示 / 在请求周期里的那台就立即收起提示、结束它的请求周期（不记拒绝），界面跟着刷新。
      */
     static void cancelRequest(Session s) {
         boolean changed = takeover.cancel(s.deviceId, s.remoteIp(), Protocol.nowUs());
-        Log.i(TAG, "#" + s.id + " 手机取消了换手机请求（id=" + s.deviceId + "）"
+        Log.i(TAG, "#" + s.id + " 手机取消了请求"
                 + (changed ? "：收起提示，结束它的请求周期" : "：不是请求中的手机，忽略"));
         if (!changed) return;
         main.post(new Runnable() {
@@ -175,7 +253,7 @@ final class MirrorHub {
             MirrorHub.class.notifyAll();
             oldEndedSilently = old != null && current == null;
         }
-        takeover.refund(s.deviceId, s.remoteIp(), Protocol.nowUs());
+        takeover.refund(s.admission.key, Protocol.nowUs());
         if (oldEndedSilently) {
             // 旧会话在这期间自己结束了，它的结束通知因为正在被接管而没发给界面，这里补上
             notifyEnded(old, old.endReason());
@@ -208,7 +286,7 @@ final class MirrorHub {
                     if (!started && current == s) current = null;
                 }
             }
-            if (started) takeover.settle(s.deviceId, s.remoteIp());
+            if (started) takeover.settle(s.admission.key);
         } finally {
             boolean oldEndedSilently;
             synchronized (MirrorHub.class) {
@@ -275,7 +353,7 @@ final class MirrorHub {
             p.close(Protocol.BYE_TV_EXIT, true);
             // m2：它已经过了握手、链路正常，BYE tv_exit 写出就会终止这一轮，不会再来取那一次 denied，标记按已送达清掉
             // （60 秒拒绝照留）
-            if (p.byeWritten()) takeover.onDenyDelivered(TakeoverPolicy.key(p.deviceId, p.remoteIp()));
+            if (p.byeWritten()) takeover.onDenyDelivered(p.admission.key);
         }
     }
 
@@ -296,22 +374,45 @@ final class MirrorHub {
         return takeover.hasExitDenied(id, remoteIp);
     }
 
-    /** 换手机提示的界面快照（A6 / A7）。 */
+    /** 换手机提示的界面快照（A6 / A7），播放页用。第一次来访的不在这里。 */
     static TakeoverPolicy.Prompt takeoverPrompt() {
-        return takeover.prompt(Protocol.nowUs());
+        TakeoverPolicy.Prompt p = takeover.prompt(Protocol.nowUs());
+        return p.firstVisit ? TakeoverPolicy.Prompt.NONE : p;
+    }
+
+    /** 第一次来访提示的快照，{@link FirstVisitActivity} 用。 */
+    static TakeoverPolicy.Prompt firstVisitPrompt() {
+        TakeoverPolicy.Prompt p = takeover.prompt(Protocol.nowUs());
+        return p.firstVisit ? p : TakeoverPolicy.Prompt.NONE;
+    }
+
+    /** 确认页上按确认：只批准画面上画着的第 cycle 个。 */
+    static boolean approveFirstVisit(int cycle) {
+        boolean ok = takeover.approve(cycle, Protocol.nowUs());
+        if (ok) Log.i(TAG, "电视上同意了第一次来访的手机");
+        return ok;
+    }
+
+    /** 确认页上按返回，或离开了确认页。 */
+    static boolean denyFirstVisit(int cycle) {
+        boolean ok = takeover.deny(cycle, Protocol.nowUs());
+        if (ok) Log.i(TAG, "电视上没有同意第一次来访的手机");
+        return ok;
     }
 
     /** 单元测试用：清掉换手机的提示/批准/拒绝/限频状态（测试都从 127.0.0.1 连，会互相触发同 IP 限频）。 */
     static void resetTakeoverForTest() {
         takeover.reset();
+        trust = new TrustStore(new TextStorage.Memory(), "tv-test-1");
         synchronized (MirrorHub.class) {
+            lastEndIp = null;
             lastEndId = null;
             lastEndUs = 0;
             lastEnd = null;
         }
     }
 
-    /** 换手机的确认提示是否在显示（二维码配对据此回 refused prompt，只读）。 */
+    /** 有没有确认提示在显示，换手机和第一次来访都算（二维码配对据此回 refused prompt，只读）。 */
     static boolean takeoverPromptVisible() {
         return takeover.promptVisible(Protocol.nowUs());
     }
@@ -322,23 +423,28 @@ final class MirrorHub {
 
     /** 确认键：批准提示里的手机 60 秒。没有提示时返回 false。 */
     static boolean approveTakeover() {
-        boolean ok = takeover.approve(Protocol.nowUs());
+        TakeoverPolicy.Prompt p = takeoverPrompt();
+        boolean ok = p.visible && takeover.approve(p.cycle, Protocol.nowUs());
         if (ok) Log.i(TAG, "电视上批准了换手机");
         return ok;
     }
 
     /** 返回键：拒绝提示里的手机 60 秒。没有提示时返回 false。 */
     static boolean denyTakeover() {
-        boolean ok = takeover.deny(Protocol.nowUs());
+        TakeoverPolicy.Prompt p = takeoverPrompt();
+        boolean ok = p.visible && takeover.deny(p.cycle, Protocol.nowUs());
         if (ok) Log.i(TAG, "电视上拒绝了换手机");
         return ok;
     }
 
     static void onSessionEnded(final Session s, final EndReason reason) {
+        // 一条手机消息都没等到就断了：多半没收到 HELLO_ACK，刚按过的确认还给它
+        if (!s.phoneHeard && reason != null && reason.isDisconnect()) takeover.restoreApproval(s.admission, Protocol.nowUs());
         synchronized (MirrorHub.class) {
             if (current != s) return; // 已被替换，不通知界面
             current = null;
             lastEndId = s.deviceId;
+            lastEndIp = s.remoteIp();
             lastEndUs = Protocol.nowUs();
             lastEnd = reason;
             // 正在被新连接接管：不通知界面（避免播放页闪回等待页再回来），由 activate/cancelAdmit 收尾

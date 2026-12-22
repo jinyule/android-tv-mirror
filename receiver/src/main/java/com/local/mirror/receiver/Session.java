@@ -11,6 +11,7 @@ import com.local.mirror.proto.MessageWriter;
 import com.local.mirror.proto.PairQr;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
+import com.local.mirror.proto.TrustProof;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -46,6 +47,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     final int id;
     private final Socket socket;
     private final String remote;
+    /** 一开始就记下：Android 上 socket 关掉以后 getInetAddress() 返回 null。 */
+    private final String remoteIp;
     private MessageReader reader;
     private DeadlineInputStream deadlineIn;
     private MessageWriter writer;
@@ -77,6 +80,19 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     /** A6 / P1：HELLO 里手机本轮已等 / 预算还剩的毫秒数（已钳范围）；没带为 {@link ProtocolFields#ABSENT}。 */
     volatile long waitMs = ProtocolFields.ABSENT;
     volatile long waitLeftMs = ProtocolFields.ABSENT;
+    /** 第 51 节：HELLO 里的信任证明、是不是带着有效的扫码令牌。 */
+    TrustProof.Proof trustProof = TrustProof.read(null);
+    boolean scannedCode;
+    /** 接受它的那次判定（{@link MirrorHub#admit}），没接受过时为 null。 */
+    volatile TakeoverPolicy.Decision admission;
+    /** 要记住这台手机（第一次，或老手机升级后补密钥）；false = 已经记着，只更新时间。 */
+    boolean trustNew;
+    /** 随 HELLO_ACK 发给手机的新密钥；null = 不发（老手机、已经有了）。 */
+    String trustKey;
+    /** 第一次被这台电视记住（播放页提示「已记住这台手机」）。 */
+    volatile boolean firstTrusted;
+    /** 收到过手机握手之后的消息：它一定读到了 HELLO_ACK。 */
+    volatile boolean phoneHeard;
     private volatile String mode = Protocol.MODE_LOW_LATENCY;
     volatile long connectedAtUs;
     private volatile long bytesRead;
@@ -128,7 +144,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
             id = nextId++;
         }
         this.socket = socket;
-        this.remote = socket.getInetAddress().getHostAddress() + ":" + socket.getPort();
+        this.remoteIp = socket.getInetAddress().getHostAddress();
+        this.remote = remoteIp + ":" + socket.getPort();
         try {
             String allow = VideoPipeline.sysProp("debug.mirror.av_ll_allow_ms").trim();
             if (!allow.isEmpty()) llAvAllowUs = Long.parseLong(allow) * 1000L;
@@ -198,7 +215,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     }
 
     String remoteIp() {
-        return socket.getInetAddress().getHostAddress();
+        return remoteIp;
     }
 
     String mode() {
@@ -280,7 +297,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
             KeyValues kv = hello.kv();
             deviceId = kv.get("id", "");
             cancelRequest = true;
-            Log.i(TAG, "#" + id + " 取消请求 BYE " + kv);
+            Log.i(TAG, "#" + id + " 取消请求 BYE " + TrustProof.redact(kv));
             return;
         }
         if (acceptPairQr && hello != null && hello.type == Protocol.PAIR_QR) {
@@ -294,7 +311,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
             throw new MessageReader.ProtocolException("第一条消息不是 HELLO: " + hello);
         }
         KeyValues kv = hello.kv();
-        Log.i(TAG, "#" + id + " HELLO " + kv);
+        // 令牌和信任证明不能进日志
+        Log.i(TAG, "#" + id + " HELLO " + TrustProof.redact(kv));
         deviceId = kv.get("id", "");
         senderName = kv.get("name", "");
         senderModel = kv.get("model", "");
@@ -304,9 +322,10 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         proto = kv.getInt("proto", -1);
         waitMs = ProtocolFields.waitMs(kv);
         waitLeftMs = ProtocolFields.waitLeftMs(kv);
-        // 扫码添加电视：可选的 qrToken 这一版不校验，只记日志、让等待页提示「扫码添加了这台电视」
-        DiscoveryScans.get().onHello(com.local.mirror.proto.DiscoveryQr.qrToken(kv), senderName,
-                android.os.SystemClock.elapsedRealtime());
+        trustProof = TrustProof.read(kv);
+        // 扫码添加电视：带着有效令牌的不用在电视上确认；等待页提示「扫码添加了这台电视」
+        scannedCode = DiscoveryScans.get().onHello(com.local.mirror.proto.DiscoveryQr.qrToken(kv), senderName,
+                android.os.SystemClock.elapsedRealtime(), System.currentTimeMillis());
     }
 
     /** 换手机判定用的请求（A6：带 HELLO 的 waitMs / waitLeftMs）。 */
@@ -333,7 +352,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     /** 回 HELLO_ACK accepted=1，进入会话（读超时改成会话的 10 秒）。 */
     void acceptHello(TvIdentity tv, long maxBitrate) throws IOException {
         this.maxBitrate = maxBitrate;
-        writer.write(Message.kv(Protocol.HELLO_ACK, ackFields(tv).put("accepted", 1)));
+        writer.write(Message.kv(Protocol.HELLO_ACK, TrustProof.putKey(ackFields(tv).put("accepted", 1), trustKey)));
         deadlineIn.disarm(READ_TIMEOUT_MS);
         connectedAtUs = Protocol.nowUs();
         lastRecvUs = connectedAtUs;
@@ -353,6 +372,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         this.maxBitrate = maxBitrate;
         KeyValues kv = ackFields(tv).put("accepted", 0).put("reason", d.reason);
         if (d.denied()) ProtocolFields.putDeny(kv, d.denyScope, d.retryAfterMs);
+        if (d.firstVisit) TrustProof.putFirstVisit(kv);
         writer.write(Message.kv(Protocol.HELLO_ACK, kv));
     }
 
@@ -566,6 +586,10 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                 bytesRead = reader.bytesRead();
                 if (m == null) break;
                 lastRecvUs = now;
+                if (!phoneHeard) {
+                    phoneHeard = true;
+                    MirrorHub.onPhoneHeard(this);
+                }
                 switch (m.type) {
                     case Protocol.VIDEO_FORMAT:
                         lastVideoFormat = m.kv();

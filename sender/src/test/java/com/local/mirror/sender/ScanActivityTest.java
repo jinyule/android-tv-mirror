@@ -92,6 +92,12 @@ public class ScanActivityTest {
                 ScanActivity.choose(new Size[] {new Size(1920, 1080), new Size(1280, 720)}, a));
     }
 
+    /** 连这台电视时 HELLO 里会带的令牌（归 {@link TvTrust}，存在手机上）。 */
+    private static String tokenFor(Target t) {
+        return DiscoveryQr.qrToken(TvTrust.sign(RuntimeEnvironment.getApplication(),
+                new com.local.mirror.proto.KeyValues().put("id", "phone"), t.host, t.port));
+    }
+
     @Test public void deepLinkAddsTvAndGoesHome() {
         String qr = DiscoveryQr.buildLegacy(Arrays.asList("10.0.0.96"), 27183, ID, "示例电视", "ABCD2345");
         assertTrue(qr, qr.startsWith("https://"));
@@ -107,7 +113,7 @@ public class ScanActivityTest {
         assertEquals(1, list.size());
         assertEquals("示例电视", list.get(0).target.name);
         assertEquals("10.0.0.96", list.get(0).target.host);
-        assertEquals("ABCD2345", ScanAdded.tokenFor(list.get(0).target, null, android.os.SystemClock.elapsedRealtime()));
+        assertEquals("ABCD2345", tokenFor(list.get(0).target));
     }
 
     /** 清单里的两个 VIEW intent-filter：电视上的 https 码、说明页拉起用的 jingtou:// 都落到扫码页；别的网址不抢。 */
@@ -168,8 +174,7 @@ public class ScanActivityTest {
             assertEquals("10.0.0.98", list.get(0).target.name);
             assertNull(list.get(0).tvId);
             assertNull("码里没名字时不拿地址当名字提示", ScanAdded.takeAddedName());
-            assertEquals("ABCD2345", ScanAdded.tokenFor(list.get(0).target, null,
-                    android.os.SystemClock.elapsedRealtime()));
+            assertEquals("ABCD2345", tokenFor(list.get(0).target));
         }
     }
 

@@ -929,7 +929,7 @@ public class MainActivity extends Activity {
             screen.bind(card);
             renderDock(SessionUi.sessionDock(status));
             resultSlot.bind(null, null, null);
-            processSlot.bind(SessionUi.explainCard(status, MirrorSessionAndroid.deviceName(this)), null, null);
+            processSlot.bind(SessionUi.explainCard(status, MirrorSessionAndroid.deviceName(this)), null, this::onCardAction);
             renderSwitch(SessionUi.switchCard(status, t -> quotedName(t, switchNamePaint, 110)));
         } else {
             expanded = false;
@@ -1221,6 +1221,7 @@ public class MainActivity extends Activity {
         if (TipsUi.onAction(action)) return;
         VdCaptureSources source = vdSource();
         switch (action) {
+            case SCAN: openScan(); return;
             case VD_SHOW_OPTIONS: showVdOptions(); return;
             case VD_REACTIVATE: vdPages.reactivate(); return;
             case VD_HELPER_PREPARE:

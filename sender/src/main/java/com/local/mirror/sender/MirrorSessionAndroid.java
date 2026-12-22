@@ -45,9 +45,13 @@ final class MirrorSessionAndroid implements MirrorSession.Env {
     public KeyValues helloBase() { return helloBase(context); }
 
     @Override
-    public String qrToken(Target t) {
-        return ScanAdded.tokenFor(t, null, android.os.SystemClock.elapsedRealtime());
-    }
+    public void signHello(KeyValues hello, Target t) { TvTrust.sign(context, hello, t.host, t.port); }
+
+    @Override
+    public void tvAccepted(String host, int port, KeyValues ack) { TvTrust.accepted(context, host, port, ack); }
+
+    @Override
+    public void tvRejected(Target t, Connection.RejectedException e) { TvTrust.rejected(context, t.host, t.port, e); }
 
     static KeyValues helloBase(Context context) {
         return new KeyValues().put("proto", Protocol.VERSION).put("name", deviceName(context)).put("model", Build.MODEL)

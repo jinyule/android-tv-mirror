@@ -540,6 +540,10 @@ final class Copy {
                 return P_HINT_NEED_CONFIRM;
             case BUSY:
                 return P_HINT_BUSY;
+            case FIRST_VISIT:
+                return CopyTrust.TR_HINT;
+            case FIRST_BUSY:
+                return CopyTrust.TR_HINT_BUSY;
             default:
                 return P_HINT_UNREACHABLE;
         }
@@ -555,6 +559,10 @@ final class Copy {
             case NEED_CONFIRM:
                 return P_SHORT_NEED_CONFIRM;
             case BUSY:
+                return P_SHORT_BUSY;
+            case FIRST_VISIT:
+                return CopyTrust.TR_SHORT;
+            case FIRST_BUSY:
                 return P_SHORT_BUSY;
             default:
                 return P_SHORT_UNREACHABLE;

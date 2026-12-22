@@ -141,6 +141,8 @@ final class PlayerModel {
         /** 换手机提示（A5 / A6 / A7）。 */
         boolean prompt;
         boolean promptCompact;
+        /** 要换过来的是没记住过的手机。 */
+        boolean promptNew;
         String promptName;
         /** 正在投的手机名（长条副文、已拒绝副文）。 */
         String currentName;
@@ -172,6 +174,8 @@ final class PlayerModel {
     /** A10：首帧后的按键提示条从过渡页淡出结束才开始算 5 秒（检视 m1）；A4 下键手动显示时就是按下那一刻。 */
     private long keyHintFrom;
     private boolean keyHintShown;
+    /** 第 51 节：这台手机是这一次才记住的，按键提示条下面多说一句。 */
+    private boolean firstTrusted;
     private boolean stalled;
     private int stallSecondsLeft;
     private long recoveredUntil;
@@ -272,6 +276,7 @@ final class PlayerModel {
     void onSessionStarted(String name, boolean reconnect, boolean firstFrameShown, long now) {
         boolean takeover = phase == Phase.BEFORE_FIRST_FRAME || phase == Phase.PLAYING;
         senderName = name == null ? "" : name;
+        firstTrusted = false;
         sessionStartMs = now;
         this.reconnect = reconnect;
         firstFrame = firstFrameShown;
@@ -299,6 +304,11 @@ final class PlayerModel {
             keyHintUntil = 0;
             phase = firstFrameShown ? Phase.PLAYING : Phase.BEFORE_FIRST_FRAME;
         }
+    }
+
+    /** 紧跟 {@link #onSessionStarted}：这台手机是不是这一次才记住的。 */
+    void setFirstTrusted(boolean v) {
+        firstTrusted = v;
     }
 
     /** 首帧已显示（A11）：过渡页淡出，新开始时显示按键提示条 5 秒（A10）。 */
@@ -706,6 +716,7 @@ final class PlayerModel {
         if (prompt != null && prompt.visible) {
             s.prompt = true;
             s.promptName = prompt.name;
+            s.promptNew = prompt.willRemember;
             long shownMs = Math.max(0, (nowUs - prompt.shownAtUs) / 1000L);
             s.promptCompact = !promptFull;
             s.promptElapsed = formatElapsed((nowUs - prompt.startUs) / 1000L);
@@ -725,7 +736,7 @@ final class PlayerModel {
                 if (now >= keyHintUntil || now < keyHintFrom) return null;
                 Named title = senderName.isEmpty() ? Named.of(TvText.TV_HINT_TITLE_NONAME)
                         : new Named(TvText.TV_HINT_TITLE, senderName);
-                Strip st = new Strip(k, Dot.AMBER, title, null);
+                Strip st = new Strip(k, Dot.AMBER, title, firstTrusted ? Named.of(TvText.TV_REMEMBERED) : null);
                 st.keys = true;
                 return st;
             }

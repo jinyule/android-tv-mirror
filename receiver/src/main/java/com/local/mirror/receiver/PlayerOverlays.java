@@ -1004,7 +1004,8 @@ final class PlayerOverlays {
             float titleMax = Space.PROMPT_W - 2 * Space.PROMPT_PAD_H - Space.PROMPT_ICON_BOX
                     - 2 * Space.PROMPT_GAP - keyColW;
             TvViews.setText(title, TvViews.fitName(title.getPaint(), TvText.TV_PROMPT_TITLE, v.promptName, titleMax, 0));
-            String subText = v.currentName == null || v.currentName.isEmpty()
+            String subText = v.promptNew ? TvText.format(TvText.TV_PROMPT_SUB_NEW, v.promptElapsed)
+                    : v.currentName == null || v.currentName.isEmpty()
                     ? TvText.format(TvText.TV_PROMPT_SUB_NONAME, v.promptElapsed)
                     : TvViews.fitName(sub.getPaint(), TvText.format(TvText.TV_PROMPT_SUB, "{phone}", v.promptElapsed),
                     v.currentName, titleMax, Space.NAME_MAX_PROMPT_SUB);

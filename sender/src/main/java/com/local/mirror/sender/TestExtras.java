@@ -224,6 +224,7 @@ final class TestExtras {
                 try {
                     long waited = android.os.SystemClock.elapsedRealtime() - start;
                     KeyValues hello = ProtocolFields.putWait(base, waited, 30_000 - waited);
+                    TvTrust.sign(context, hello, target.host, target.port);
                     Connection c = Connection.open(new Socket(), target.host, target.port, hello,
                             Protocol.MODE_QUALITY, 1080, false, link, link);
                     c.close(Protocol.BYE_VD_LOST, 800);

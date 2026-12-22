@@ -401,6 +401,11 @@ final class QrPairHub {
         }
     }
 
+    /** 有没有正在显示（或正要显示）的配对码。 */
+    synchronized boolean showingCode() {
+        return entry != null;
+    }
+
     /** 换手机提示出现（投屏中）：二维码页自己关掉，让用户能用遥控器处理请求（§4.2 T53，{@code hidden busy}）。 */
     void onTakeoverPrompt() {
         List<Runnable> out = new ArrayList<Runnable>();

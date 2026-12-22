@@ -26,7 +26,11 @@ enum ConnectFailure {
      * HELLO_ACK accepted=0 reason=busy：电视正在为另一台手机显示确认提示（DESIGN 第 4 节）。不是终止，
      * 和 need_confirm 一样约每 1 秒再试；那个提示结束后，本机的下一次请求会弹出自己的提示。
      */
-    BUSY("电视正在处理另一台手机的请求，请稍后");
+    BUSY("电视正在处理另一台手机的请求，请稍后"),
+    /** 第 51 节：need_confirm 而且是第一次来访，等用户在电视上按确认键。 */
+    FIRST_VISIT(CopyTrust.TR_HINT),
+    /** 第 51 节：第一次来访，电视现在顾不上问。 */
+    FIRST_BUSY(CopyTrust.TR_HINT_BUSY);
 
     private final String hint;
 
@@ -41,7 +45,17 @@ enum ConnectFailure {
 
     /** 电视端在线但暂时不接受（need_confirm、busy）：约每 1 秒再请求一次，而不是按普通失败的间隔。 */
     boolean retryEverySecond() {
-        return this == NEED_CONFIRM || this == BUSY;
+        return waitsForTv() || waitsForTurn();
+    }
+
+    /** 等人在电视上按确认（换手机、第一次来访）。 */
+    boolean waitsForTv() {
+        return this == NEED_CONFIRM || this == FIRST_VISIT;
+    }
+
+    /** 电视在忙别的请求，等它轮到自己。 */
+    boolean waitsForTurn() {
+        return this == BUSY || this == FIRST_BUSY;
     }
 
     /**
@@ -52,8 +66,9 @@ enum ConnectFailure {
     static ConnectFailure classify(Throwable e) {
         if (e instanceof Connection.RejectedException) {
             String reason = ((Connection.RejectedException) e).reason;
-            if (Protocol.REASON_NEED_CONFIRM.equals(reason)) return NEED_CONFIRM;
-            if (Protocol.REASON_BUSY.equals(reason)) return BUSY;
+            boolean first = ((Connection.RejectedException) e).firstVisit;
+            if (Protocol.REASON_NEED_CONFIRM.equals(reason)) return first ? FIRST_VISIT : NEED_CONFIRM;
+            if (Protocol.REASON_BUSY.equals(reason)) return first ? FIRST_BUSY : BUSY;
             return null;
         }
         if (e instanceof Connection.HandshakeException) return HANDSHAKE;

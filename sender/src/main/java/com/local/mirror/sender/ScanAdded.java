@@ -12,30 +12,26 @@ import java.util.List;
  *   <li>同 tvId 的历史条目地址跟着码走（{@link DeviceHistory#onDiscovered}，规则同搜索应答）。</li>
  *   <li>扫到后选中它（首页下次刷新时取走 {@link #takeSelection}），「开始投屏」可以直接点。</li>
  *   <li>它的地址加进下一次搜索的单播目标（跨网段时广播听不到，单播还能确认在场）。</li>
- *   <li>连上时 HELLO 带扫到的令牌（{@link #tokenFor}，{@link #TOKEN_KEEP_MS} 内有效），电视只记日志和提示。</li>
+ *   <li>码里的令牌归 {@link TvTrust} 管（第 51 节）。</li>
  * </ul>
- * 只在主线程用（{@link #tokenFor} 除外，它在会话线程读，所以整类同步）。
+ * 只在主线程用。
  */
 final class ScanAdded {
     private ScanAdded() {
     }
 
-    /** 扫码后多久之内连上，HELLO 里带令牌（电视按令牌提示「刚被某某手机扫码添加」）。 */
-    static final long TOKEN_KEEP_MS = 10 * 60_000L;
     /** 最多记几台（和历史上限同量级）。 */
     static final int MAX = 8;
 
     static final class Entry {
         final Target target;
         final String tvId;
-        final String token;
         /** 扫到时的单调时钟毫秒。 */
         final long atMs;
 
-        Entry(Target target, String tvId, String token, long atMs) {
+        Entry(Target target, String tvId, long atMs) {
             this.target = target;
             this.tvId = tvId;
-            this.token = token;
             this.atMs = atMs;
         }
     }
@@ -78,7 +74,7 @@ final class ScanAdded {
             Entry e = entries.get(i);
             if (info.tvId != null && info.tvId.equals(e.tvId) || e.target.sameAddress(t)) entries.remove(i);
         }
-        entries.add(0, new Entry(t, info.tvId, info.token, nowMs));
+        entries.add(0, new Entry(t, info.tvId, nowMs));
         while (entries.size() > MAX) entries.remove(entries.size() - 1);
         TvList.Item item = new TvList.Item(t, info.tvId, false, true);
         pendingSelection = item;
@@ -136,16 +132,6 @@ final class ScanAdded {
         List<String> out = new ArrayList<>();
         for (Entry e : entries) if (!out.contains(e.target.host)) out.add(e.target.host);
         return out;
-    }
-
-    /** 连这台电视时 HELLO 里带的令牌：同 tvId 或同地址、扫到不超过 {@link #TOKEN_KEEP_MS}；没有时 null。 */
-    static synchronized String tokenFor(Target t, String tvId, long nowMs) {
-        if (t == null) return null;
-        for (Entry e : entries) {
-            boolean same = tvId != null && tvId.equals(e.tvId) || e.target.sameAddress(t);
-            if (same) return e.token != null && nowMs - e.atMs <= TOKEN_KEEP_MS ? e.token : null;
-        }
-        return null;
     }
 
     /** 单测用。 */

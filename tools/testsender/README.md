@@ -91,6 +91,9 @@ $TS --host 192.168.1.11 --file build/teststreams/land_1920x864_30fps.h264 --audi
 | `--audio-after S` | 中途才发声音：先只推视频，连接后第 S 秒才发 `AUDIO_FORMAT` 和音频（音频 pts 从那一刻起算），验证电视中途接上音轨（BEHAVIOR-SPEC C14） |
 | `--bye-reason R` | 结束时发的 BYE reason，默认 `testsender_done`；`switched` 模拟手机改投到另一台电视 |
 | `--wait-budget S` | 等电视确认（`need_confirm` / `busy`）的预算，默认 120 秒；HELLO 的 `waitLeftMs` 按它算，调小可测电视「预算即将用完不弹提示」 |
+| `--qr-token T` | HELLO 带扫码令牌（电视码里 `t=` 后面那段）：模拟扫过码的手机，不用在电视上确认 |
+| `--trust-file F` | 按新手机走：带 `trustV`，电视发的密钥存进文件 F，下次带证明（要和 `--id` 一起用）。不给就是老手机，电视只按 id 认。文件里是真密钥，别提交 |
+| `--replay` | 配合 `--trust-file`：不加计数，重放上一次的证明，电视应当不认 |
 | `--no-wait-fields` | HELLO 不带 `waitMs` / `waitLeftMs`（模拟老手机） |
 
 电视能力按 DESIGN 的三级回退读取：`maxFps.<mode>` → `maxFps` → 30（`maxSize` 同理，默认 1920x1080）。

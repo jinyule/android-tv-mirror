@@ -426,6 +426,7 @@ public class ScanActivity extends Activity {
             Log.i(TAG, String.format(Locale.ROOT, "扫码结果=发现码（第 %d 帧，%dms，变焦 %.2f）",
                     frames, scanStartMs == 0 ? 0 : SystemClock.elapsedRealtime() - scanStartMs, zoom.zoom()));
             ScanAdded.add(info, host, SystemClock.elapsedRealtime());
+            TvTrust.scanned(this, info);
             // 同 tvId 的历史条目地址跟着码走（和搜索应答同一条规则）
             if (info.tvId != null) {
                 DeviceHistory.onDiscovered(getApplicationContext(), host, info.port, info.tvId, info.name);

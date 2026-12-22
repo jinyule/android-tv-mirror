@@ -361,4 +361,30 @@ final class TvText {
         if (Protocol.FIT_STRETCH.equals(fit)) return TV_FIT_STRETCH_DESC;
         return TV_FIT_CONTAIN_DESC;
     }
+
+    // ================= 第一次来访、记住的手机（BEHAVIOR-SPEC 第 51 节） =================
+
+    /** 确认页的问话分两行：名字单独一行，长名字也放得下。 */
+    static final String TV_FIRST_ASK1 = "让「{phone}」";
+    static final String TV_FIRST_ASK2 = "投到这台电视吗？";
+    static final String TV_FIRST_SUB = "它是第一次来。允许以后就记住，下次不再问";
+    static final String TV_FIRST_OK = K_OK + " 允许";
+    static final String TV_FIRST_BACK = K_BACK + " 不允许";
+    static final String TV_FIRST_LEFT = "还等 %1$s，没人按就算了";
+    static final String TV_FIRST_QR = "也可以用手机扫这个码";
+    static final String TV_FIRST_QR_SUB = "用镜投扫一下，不用按遥控器";
+    static final String TV_FIRST_ALLOWED = "已允许「{phone}」";
+    static final String TV_FIRST_ALLOWED_SUB = "正在等它连上来…";
+    /** 手机没报名字时叫什么。 */
+    static final String TV_FIRST_NONAME = "一台手机";
+    /** 换手机长条的副文：来的是没记住过的手机。 */
+    static final String TV_PROMPT_SUB_NEW = "它是第一次来，换过来就会记住 · 已请求 %1$s";
+    /** 第一次投上后，按键提示条下面多一行。 */
+    static final String TV_REMEMBERED = "已记住这台手机，下次不再问";
+    /** 说明面板底部：忘掉记住的手机。 */
+    static final String TV_FORGET = "按 " + K_DOWN + " 忘掉记住的手机（%1$d 台）";
+    static final String TV_FORGET_ASK = "忘掉记住的 %1$d 台手机？";
+    static final String TV_FORGET_ASK_SUB = "它们下次来投，要重新在电视上同意";
+    static final String TV_FORGET_KEYS = K_OK + " 忘掉　" + K_BACK + " 不忘";
+    static final String TV_FORGET_DONE = "已经忘掉了";
 }

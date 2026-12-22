@@ -8,6 +8,7 @@ import com.local.mirror.proto.MessageReader;
 import com.local.mirror.proto.MessageWriter;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
+import com.local.mirror.proto.TrustProof;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -41,6 +42,9 @@ final class Connection {
     private static final String TAG = "镜投.连接";
 
     interface Listener {
+        /** 电视接受了（HELLO_ACK 在 {@link #helloAck}），读写线程还没启动：电视发的密钥要在发出下一条消息之前存好。 */
+        default void onAccepted(Connection c) {}
+
         void onKeyFrameRequest(Connection c);
 
         void onModeRequest(Connection c, String mode);
@@ -63,16 +67,26 @@ final class Connection {
         final long retryAfterMs;
         /** A26 / P4：denied 时的 denyScope（busy / idle），没带时为 null。 */
         final String denyScope;
+        /** 第 51 节：电视说这台手机是第一次来（要在电视上按确认，不是换手机）。 */
+        final boolean firstVisit;
+        /** 回绝的是哪台电视，没带时为 null。 */
+        final String tvId;
 
         RejectedException(String reason) {
             this(reason, -1, null);
         }
 
         RejectedException(String reason, long retryAfterMs, String denyScope) {
+            this(reason, retryAfterMs, denyScope, false, null);
+        }
+
+        RejectedException(String reason, long retryAfterMs, String denyScope, boolean firstVisit, String tvId) {
             super(reason);
             this.reason = reason;
             this.retryAfterMs = retryAfterMs;
             this.denyScope = denyScope;
+            this.firstVisit = firstVisit;
+            this.tvId = tvId;
         }
 
         /**
@@ -81,11 +95,13 @@ final class Connection {
          */
         static RejectedException fromAck(KeyValues kv) {
             String reason = kv.get("reason", "对端拒绝");
+            boolean first = TrustProof.isFirstVisit(kv);
+            String tvId = ProtocolFields.tvId(kv);
             if (Protocol.REASON_DENIED.equals(reason)) {
                 ProtocolFields.Denial d = ProtocolFields.denial(kv);
-                return new RejectedException(reason, d.isIdle() ? 0 : d.retryAfterMs, d.scope);
+                return new RejectedException(reason, d.isIdle() ? 0 : d.retryAfterMs, d.scope, first, tvId);
             }
-            return new RejectedException(reason);
+            return new RejectedException(reason, -1, null, first, tvId);
         }
     }
 
@@ -244,6 +260,7 @@ final class Connection {
             CongestionController cc = new CongestionController(actions, mode, maxBitrate, bps[0], bps[1],
                     audioOn, w.bytesWritten(), Protocol.nowUs());
             Connection c = new Connection(host, port, s, r, w, kv, cc, listener);
+            listener.onAccepted(c);
             c.start();
             return c;
         } catch (RejectedException e) {

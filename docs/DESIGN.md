@@ -110,7 +110,8 @@ tools/testsender/       Mac 上的假手机：把 H.264 文件 + PCM 按协议�
 - 跨网段：手机端手动输入 IP（默认端口 27183），并保存最近使用的设备列表。
 - 电视端同一时刻只服务一个手机。**换手机要在电视上确认**（用户决定，2026-12-17）：
   - 手机首次启动时生成一个随机设备标识（UUID）并持久化，放在 `HELLO.id` 里。手机经路由器转发时电视看到的 IP 都一样，所以只能按 `id` 区分。
-  - 电视空闲（没有会话），或者新连接的 `id` 和当前会话相同（同一台手机断线重连）：直接接受；有旧连接就让旧连接发 `BYE`（reason=replaced）后关闭。
+  - 电视空闲（没有会话），或者新连接的 `id` 和当前会话相同（同一台手机断线重连）：**记住的手机**直接接受；有旧连接就让旧连接发 `BYE`（reason=replaced）后关闭。
+    没记住的先在电视上问一次，见下面「第一次来访」。
   - 电视正在投另一台手机（`id` 不同或缺失）：
     - 如果这个 `id` 在 60 秒内已被电视批准：接受并替换旧会话。
     - 否则回 `HELLO_ACK accepted=0 reason=need_confirm` 并关闭，同时在电视上提示"「<name>」请求投屏：按确认键切换，按返回键拒绝"。
@@ -127,6 +128,10 @@ tools/testsender/       Mac 上的假手机：把 H.264 文件 + PCM 按协议�
       ∈ [0, 60000]）和 `denyScope`：`busy` = 只在电视投别的手机时拒（按返回键拒绝后的 60 秒窗口）；
       `idle` = 电视空闲也拒（见下面「主页键离开」）。手机据此倒数（N = `retryAfterMs` / 1000 向上取整），被拒后再点一次看到的是剩余秒数，
       不会从 60 重新数；`idle` 不倒数。没带两个字段（老电视）按 `busy` + 60 秒，未知的 `denyScope` 取值按 `busy`。
+  - **第一次来访**（BEHAVIOR-SPEC §51）：HELLO 带着这台电视 25 小时内显示过的令牌（`qrToken`）时直接接受并记住；
+    否则电视空闲时回 `need_confirm` + `confirmFor=first`，弹确认页，批准、拒绝、排队、截止时刻都沿用换手机的规则。
+    换手机时按了确认也算同意，不问第二遍。第一次接受时发 `trustKey`，以后手机带 `trustCtr` + `trustMac` 证明自己；
+    `id` 有密钥而证明不对的，当成另一台陌生设备。
   - **主页键离开视为拒绝**（UI 重设计 A15）：电视因离开播放页结束投屏（`tv_exit`）时，把等待中的手机记为拒绝：
     此刻正显示提示的、最近 5 秒内收到 `busy` 的（排队中）、已批准但还没连上的（批准作废；正在接管中的会话当场按 `tv_exit` 关掉）。
     - 顺序：先记拒绝，再断开当前会话（否则电视一变空闲，对方约 1 秒后的重试就会被直接接受，播放页又盖回来）。
@@ -158,7 +163,7 @@ tools/testsender/       Mac 上的假手机：把 H.264 文件 + PCM 按协议�
     换手机提示正在显示时 `refused why=prompt`；限频：整台电视每分钟最多 5 次 `show`（多出的 `refused why=rate`），同时最多 2 条二维码连接（多出的直接关）。
     投屏中换手机提示出现时二维码页自己关掉（`hidden why=busy`）。
   - **安全**：`qr` 里是明文配对密码，电视不写日志（记 KV 时用 `PairQr.redact` 打码）、不放进 Intent、不进最近任务；撤码时清掉引用。
-    `id` 和名字都不是认证，威胁模型同上面的换手机确认（家庭局域网）。
+    `id` 和名字都不是认证，威胁模型是家庭局域网；扫过配对码不算「第一次来访」的同意。
   - 老电视收到首条 `PAIR_QR` 按「第一条不是 HELLO」当协议错误断开，不拉起播放页、不记负载（`Message.toString` 只有类型名和长度）；
     手机把这种情况当成「电视太老」，改用配对码。正在投的老电视不受影响（是另一条连接）。
 - **新老版本互通**（UI 重设计的协议改动，`proto` 仍为 1，不需要两端同时升级）：
@@ -168,8 +173,10 @@ tools/testsender/       Mac 上的假手机：把 H.264 文件 + PCM 按协议�
   | 老电视 + 新手机 | 老电视忽略 `waitMs` / `waitLeftMs`；`denied` 没带字段 → 按 `busy` + 60 秒倒数；没有 `pipeline` → 按 CAPS 里当前模式的 `maxFps` 降到 ≤30 推断退回兼容播放；没有 `tvId` → 按 host:port 识别；名字带「镜投-」前缀 → 手机去掉；`BYE switched` 被记成「对端结束：switched」正常结束 |
   | 新电视 + 老手机（二维码） | 老手机忽略 `pairQr`，不发 `PAIR_QR`，无影响 |
   | 老电视 + 新手机（二维码） | 发现应答 / HELLO_ACK 没有 `pairQr` → 手机直接用配对码；万一发了 `PAIR_QR`，老电视按协议错误断开，手机改用配对码 |
+  | 新电视 + 老手机（第一次来访） | 老手机忽略 `confirmFor` / `trustV` / `trustKey`，把 `need_confirm` 当换手机显示，按确认后照常投上；电视只按 `id` 记住它，升级后补发密钥 |
+  | 老电视 + 新手机（第一次来访） | 老电视忽略 `trustV` / `trustCtr` / `trustMac`，照旧直接接受 |
   | 新 + 新 / 老 + 老 | 按本文 / 现状 |
-  - `id` 只用来区分家里的几台手机，**不是认证**（明文传输，知道它的设备可以冒用）。威胁模型是家庭局域网；提示显示期间只认第一个请求者，设备名截到 30 字以内。
+  - `id` 只用来区分家里的几台手机，**不是认证**（明文传输，知道它的设备可以冒用）。有密钥的手机另靠 `trustMac` 证明；整条连接没有加密，防得住和防不住什么见 BEHAVIOR-SPEC §51。威胁模型是家庭局域网；提示显示期间只认第一个请求者，设备名截到 30 字以内。
 
 ## 5. 线路格式
 
@@ -193,8 +200,8 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 
 | type | 名称 | 方向 | flags | ptsUs | 负载 |
 |---|---|---|---|---|---|
-| 0x01 | HELLO | S→R | 0 | 0 | KV：`proto=1` `id`（手机的持久随机标识）`name` `model` `sdk` `mode` `fit` `waitMs` `waitLeftMs`。后两个是本轮等待已过去 / 预算还剩的毫秒数（相对时长，分别钳到 [0, 600000]、[0, 120000]，解析失败当没带；首次连接从会话开始算，切换电视从开始切换算），见第 4 节；老手机不带 |
-| 0x02 | HELLO_ACK | R→S | 0 | 0 | KV：`proto=1` `name` `screen=1920x1080` `decoders=avc,hevc` `maxBitrate`（bps，建议上限）`maxFps` `maxSize`（如 `1920x1080`）以及**分模式能力** `maxFps.low_latency` `maxSize.low_latency` `maxFps.quality` `maxSize.quality` `accepted=1\|0` `reason` `pipeline=vo\|codec`（当前播放管线：视频层 / MediaCodec 兼容播放）`tvId`（可选，同发现应答）；`reason=denied` 时还带 `retryAfterMs`（∈ [0, 60000]）和 `denyScope=busy\|idle`（见第 4 节）。老电视没有 `pipeline` / `tvId` / `retryAfterMs` / `denyScope`。S 必须按**当前模式**的 `maxFps.<mode>`/`maxSize.<mode>` 限制编码参数；没有分模式字段时用 `maxFps`/`maxSize`；都没有时按 30fps、1920×1080 处理。本机视频层管线：两种模式都是 60fps/1920x1080（实际分辨率由手机端用户选择，不超过此上限）；退回 MediaCodec 时两种模式都是 30fps/1920x1080 |
+| 0x01 | HELLO | S→R | 0 | 0 | KV：`proto=1` `id`（手机的持久随机标识）`name` `model` `sdk` `mode` `fit` `waitMs` `waitLeftMs`。后两个是本轮等待已过去 / 预算还剩的毫秒数（相对时长，分别钳到 [0, 600000]、[0, 120000]，解析失败当没带；首次连接从会话开始算，切换电视从开始切换算），见第 4 节；老手机不带。可选（第 4 节「第一次来访」）：`qrToken`（扫发现码得到的令牌，有密钥后不再带）`trustV=1` `trustCtr`（正整数，只增不减）`trustMac`（64 位小写十六进制）。日志里 `id` 和这几个值都打码 |
+| 0x02 | HELLO_ACK | R→S | 0 | 0 | KV：`proto=1` `name` `screen=1920x1080` `decoders=avc,hevc` `maxBitrate`（bps，建议上限）`maxFps` `maxSize`（如 `1920x1080`）以及**分模式能力** `maxFps.low_latency` `maxSize.low_latency` `maxFps.quality` `maxSize.quality` `accepted=1\|0` `reason` `pipeline=vo\|codec`（当前播放管线：视频层 / MediaCodec 兼容播放）`tvId`（可选，同发现应答）；`reason=denied` 时还带 `retryAfterMs`（∈ [0, 60000]）和 `denyScope=busy\|idle`（见第 4 节）。`accepted=1` 时带 `trustV=1`，第一次信任时另带 `trustKey`（32 位小写十六进制，只发一次，不进日志）；`accepted=0` 且是第一次来访时带 `confirmFor=first`。老电视没有这几个字段，也没有 `pipeline` / `tvId` / `retryAfterMs` / `denyScope`。S 必须按**当前模式**的 `maxFps.<mode>`/`maxSize.<mode>` 限制编码参数；没有分模式字段时用 `maxFps`/`maxSize`；都没有时按 30fps、1920×1080 处理。本机视频层管线：两种模式都是 60fps/1920x1080（实际分辨率由手机端用户选择，不超过此上限）；退回 MediaCodec 时两种模式都是 30fps/1920x1080 |
 | 0x03 | CAPS | R→S | 0 | 0 | KV：字段同 HELLO_ACK 中的能力字段（`maxFps*` `maxSize*` `maxBitrate`）和变化后的 `pipeline=vo\|codec`。S 判定「电视改用了兼容播放」：CAPS 带 `pipeline=codec` 且之前（HELLO_ACK 或上一条 CAPS）是 `vo`；CAPS 没有 `pipeline`（老电视）时按当前模式的 `maxFps` 比之前低且 ≤30 推断；HELLO_ACK 一开始就是 `codec` 不算「改用」。R 的播放管线变化（如视频层出错退回 MediaCodec）时发送，S 收到后按新能力重建编码器（发新的 VIDEO_FORMAT + CODEC_CONFIG + 关键帧）。语义是**整体替换**能力字段，只有没给 `maxBitrate` 时沿用旧值 |
 | 0x10 | VIDEO_FORMAT | S→R | 0 | 0 | KV：`codec=avc\|hevc` `width` `height` `fps` `bitrate` `rotation`。分辨率/编码器变化（如旋转）时必须先发它，再发新的 CODEC_CONFIG |
 | 0x11 | VIDEO_DATA | S→R | 0x01=KEY_FRAME，0x02=CODEC_CONFIG | 采集时间 | Annex-B 码流（MediaCodec 输出原样）。CODEC_CONFIG 帧携带 SPS/PPS（hevc 含 VPS） |

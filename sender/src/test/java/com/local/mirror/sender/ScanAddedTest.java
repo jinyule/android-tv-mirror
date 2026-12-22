@@ -99,19 +99,6 @@ public class ScanAddedTest {
         assertEquals(Arrays.asList("192.168.1.11"), ScanAdded.hosts());
     }
 
-    @Test public void tokenOnlyForThatTvAndOnlyForAWhile() {
-        ScanAdded.add(info("10.0.0.96", ID, "示例电视", "ABCD2345"), "10.0.0.96", 1_000);
-        Target t = Target.of(null, "10.0.0.96", 27183);
-        assertEquals("ABCD2345", ScanAdded.tokenFor(t, null, 2_000));
-        assertEquals("ABCD2345", ScanAdded.tokenFor(t, null, 1_000 + ScanAdded.TOKEN_KEEP_MS));
-        assertNull("过期不带", ScanAdded.tokenFor(t, null, 1_001 + ScanAdded.TOKEN_KEEP_MS));
-        assertNull("别的电视不带", ScanAdded.tokenFor(Target.of(null, "10.0.0.97", 27183), null, 2_000));
-        assertNull(ScanAdded.tokenFor(null, null, 2_000));
-        ScanAdded.clear();
-        ScanAdded.add(info("10.0.0.96", ID, "示例电视", null), "10.0.0.96", 1_000);
-        assertNull("码里没令牌", ScanAdded.tokenFor(t, null, 2_000));
-    }
-
     @Test public void keepsAtMostMax() {
         for (int i = 1; i <= ScanAdded.MAX + 3; i++) {
             ScanAdded.add(info("10.0.0." + i, null, null, null), "10.0.0." + i, i);

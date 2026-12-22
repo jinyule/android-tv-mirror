@@ -3,6 +3,7 @@ package com.local.mirror.receiver;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
 
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -12,7 +13,12 @@ import java.util.Set;
 /**
  * 换手机要在电视上确认（DESIGN 第 4 节，用户决定 2026-12-17；BEHAVIOR-SPEC A5 / A6 / A7 / A15 / A26）。
  * 纯逻辑，时间由调用方传入（微秒）。
- * - 电视空闲，或新连接的 id 和当前会话相同：直接接受（A15 的「空闲时也拒绝」标记例外，见下）；
+ * - 电视空闲且手机是认识的，或新连接的 id 和当前会话相同：直接接受（A15 的「空闲时也拒绝」标记例外，见下）；
+ * - 第一次来访（BEHAVIOR-SPEC 第 51 节）：电视空闲、手机不认识（{@link Request#trusted}）时也要在电视上同意，用同一套
+ *   提示 / 批准 / 拒绝 / 预算，{@link Prompt#firstVisit} 为 true，由 {@link FirstVisitActivity} 显示。和换手机不同的地方：
+ *   拒绝以后同一来源 IP 的其他陌生设备也等 60 秒；整台电视 {@link #FIRST_PROMPT_WINDOW_US} 内最多弹 {@link #FIRST_PROMPT_MAX} 次
+ *   没被同意的；一次最多显示 {@link #FIRST_PROMPT_MAX_SHOW_US}。认识的手机和扫过码的不受这些限制；
+ * - 抄了别人 id、证明对不上的（{@link Request#disputed}）当成没有 id 的另一台设备，按来源 IP 记；
  * - 电视正在投另一台手机（id 不同或缺失）：60 秒内被批准过的接受；60 秒内被拒绝过的回 denied；
  *   否则回 need_confirm，并在电视上提示（最后一次请求 5 秒后自动消失）；
  * - 缺 id 的设备（如 testsender）一律按"不同设备"处理；它的批准/拒绝按来源 IP 记。
@@ -27,7 +33,7 @@ import java.util.Set;
  *   送达不了时的上限为它最近一次的 waitLeftMs + 2 秒（老手机 120 秒）。
  * - A26：每一个 denied 都带 denyScope（idle / busy）和 retryAfterMs（本次拒绝所依据窗口的剩余，[0, 60000]）。
  *   用户在提示上按过确认或返回时清掉该来源 IP 的限频（§1.3：NAT 后面多台手机共用一个来源 IP，不能误伤）。
- * - id 不是认证（DESIGN 第 4 节）：明文传输，知道它的设备可以冒用。
+ * - id 不是认证（DESIGN 第 4 节）：明文传输。认不认识由 {@link TrustStore} 按密钥证明判定，老手机才只看 id。
  */
 final class TakeoverPolicy {
     static final long APPROVE_US = 60000000L;
@@ -52,13 +58,25 @@ final class TakeoverPolicy {
      */
     static final long EXIT_DENY_CURRENT_US = (30000L + 10000L + EXIT_DENY_EXTRA_MS) * 1000L;
 
-    /** 一次连接请求（HELLO 里和判定有关的字段）。waitMs / waitLeftMs 为 -1 表示没带。 */
+    /** 第一次来访：这段时间里最多弹几次没被同意的提示（防止不停换 id、换 IP 刷屏；扫码不受限）。 */
+    static final int FIRST_PROMPT_MAX = 6;
+    static final long FIRST_PROMPT_WINDOW_US = 30L * 60 * 1000000L;
+    /** 第一次来访的提示一次最多显示多久（手机的预算是 120 秒；一直自称还有时间的在这里截住）。 */
+    static final long FIRST_PROMPT_MAX_SHOW_US = 125000000L;
+
+    /** 一次连接请求（HELLO 里和判定有关的字段）。waitMs / waitLeftMs 为 -1 表示没带。默认是不认识的手机。 */
     static final class Request {
         final String id;
         final String name;
         final String remoteIp;
         final long waitMs;
         final long waitLeftMs;
+        /** 认识的手机：记住过、带着有效的扫码令牌，或刚断线重连。 */
+        private boolean trusted;
+        /** 用了某台记住的手机的 id，证明却对不上。 */
+        private boolean disputed;
+        /** 现在不方便问（正在显示配对码）：先排队。 */
+        private boolean hold;
 
         Request(String id, String name, String remoteIp, long waitMs, long waitLeftMs) {
             this.id = id == null ? "" : id;
@@ -66,6 +84,26 @@ final class TakeoverPolicy {
             this.remoteIp = remoteIp == null ? "" : remoteIp;
             this.waitMs = waitMs < 0 ? -1 : Math.min(waitMs, Protocol.MAX_WAIT_MS);
             this.waitLeftMs = waitLeftMs < 0 ? -1 : Math.min(waitLeftMs, Protocol.MAX_WAIT_LEFT_MS);
+        }
+
+        Request trusted(boolean v) {
+            trusted = v;
+            return this;
+        }
+
+        Request disputed(boolean v) {
+            disputed = v;
+            return this;
+        }
+
+        Request hold(boolean v) {
+            hold = v;
+            return this;
+        }
+
+        /** 冒用 id 的不能和真手机共用批准 / 拒绝。 */
+        String key() {
+            return TakeoverPolicy.key(disputed ? "" : id, remoteIp);
         }
     }
 
@@ -76,6 +114,10 @@ final class TakeoverPolicy {
         final String key;
         final String denyScope;
         final long retryAfterMs;
+        /** 没接受时：这台手机是第一次来访（不是要换掉正在投的手机）。 */
+        boolean firstVisit;
+        /** 接受时用掉的电视端批准的有效期；0 = 没用到批准。 */
+        long approvedUntilUs;
 
         private Decision(String reason, String key, String denyScope, long retryAfterMs) {
             this.reason = reason;
@@ -95,14 +137,14 @@ final class TakeoverPolicy {
         @Override
         public String toString() {
             if (reason == null) return "接受";
-            if (denyScope == null) return reason;
-            return reason + "（" + denyScope + "，" + retryAfterMs + "ms 后可再请求）";
+            if (denyScope == null) return reason + (firstVisit ? "（第一次来访）" : "");
+            return reason + "（" + (firstVisit ? "第一次来访，" : "") + denyScope + "，" + retryAfterMs + "ms 后可再请求）";
         }
     }
 
     /** 提示的界面快照（A6 / A7）。 */
     static final class Prompt {
-        static final Prompt NONE = new Prompt(false, "", 0, -1, 0, 0);
+        static final Prompt NONE = new Prompt(false, "", 0, -1, 0, 0, false);
         final boolean visible;
         final String name;
         /** 「已请求」的起点（本地单调时钟，微秒）。 */
@@ -113,14 +155,24 @@ final class TakeoverPolicy {
         final long shownAtUs;
         /** 第几个提示（每个新的请求周期加一，界面据此从居中重新开始）。 */
         final int cycle;
+        /** 第一次来访（{@link FirstVisitActivity} 显示）；false = 换手机（播放页显示）。 */
+        final boolean firstVisit;
+        /** 来的是没记住过的手机，同意以后会记住（换手机长条据此改副文）。 */
+        boolean willRemember;
 
+        /** 换手机的提示。 */
         Prompt(boolean visible, String name, long startUs, long deadlineUs, long shownAtUs, int cycle) {
+            this(visible, name, startUs, deadlineUs, shownAtUs, cycle, false);
+        }
+
+        Prompt(boolean visible, String name, long startUs, long deadlineUs, long shownAtUs, int cycle, boolean firstVisit) {
             this.visible = visible;
             this.name = name;
             this.startUs = startUs;
             this.deadlineUs = deadlineUs;
             this.shownAtUs = shownAtUs;
             this.cycle = cycle;
+            this.firstVisit = firstVisit;
         }
     }
 
@@ -163,7 +215,15 @@ final class TakeoverPolicy {
     /** 每个来源 IP 最近一次弹提示：设备 key 和时刻。 */
     private final Map<String, String> ipPromptKey = new HashMap<String, String>();
     private final Map<String, Long> ipPromptAt = new HashMap<String, Long>();
+    /** 第一次来访：被拒以后，这个来源 IP 的陌生设备到什么时候才能再弹。 */
+    private final Map<String, Long> firstIpHoldUntil = new HashMap<String, Long>();
+    /** 第一次来访：最近几次弹提示的时刻（同意一次就清空）。 */
+    private final ArrayDeque<Long> firstPrompts = new ArrayDeque<Long>();
     private String promptKey;
+    /** 提示所属设备自报的 id（冒名的 key 不是 id，撤回请求时靠它对上）。 */
+    private String promptId = "";
+    private boolean promptFirst;
+    private boolean promptNew;
     private String promptName = "";
     /** 提示所属设备的来源 IP（用户处理过提示时清掉它的限频，§1.3）。 */
     private String promptIp;
@@ -173,11 +233,6 @@ final class TakeoverPolicy {
     private long promptShownAtUs;
     private int promptCycle;
 
-    /** 兼容旧调用（不带 waitMs / waitLeftMs）：只返回 reason。 */
-    synchronized String decide(String id, String name, String remoteIp, String currentId, long nowUs) {
-        return decide(new Request(id, name, remoteIp, -1, -1), currentId, nowUs).reason;
-    }
-
     /**
      * 判定一个新连接。
      *
@@ -185,22 +240,32 @@ final class TakeoverPolicy {
      */
     synchronized Decision decide(Request r, String currentId, long nowUs) {
         expire(nowUs);
-        boolean hasId = !r.id.isEmpty();
-        String key = key(r.id, r.remoteIp);
-        boolean sameAsCurrent = hasId && r.id.equals(currentId);
+        String key = r.key();
+        boolean sameAsCurrent = !r.disputed && !r.id.isEmpty() && r.id.equals(currentId);
         // A15：主页键离开时记下的拒绝，电视空闲时也生效（判空闲之前先查）
         if (exitDenied.containsKey(key) && !sameAsCurrent) {
             if (currentId == null) return deny(key, Protocol.DENY_SCOPE_IDLE, 0);
             return deny(key, Protocol.DENY_SCOPE_BUSY, remainingMs(deniedUntil, key, nowUs));
         }
-        if (currentId == null || sameAsCurrent) {
+        if (sameAsCurrent || currentId == null && r.trusted) {
             // M1：直接接受的手机，它自己的请求周期到此结束——提示收起、busy 记录和没用上的批准都清掉，
             // 否则提示会盖在它自己的会话上劫持按键，主页键时它还会被当成「等待中的手机」记为拒绝
-            if (key.equals(promptKey)) endPrompt();
+            if (key.equals(promptKey)) {
+                // 等同意的时候去扫了码：这次不算没人理
+                if (promptFirst) firstPrompts.clear();
+                endPrompt();
+            }
             seen.remove(key);
             approvedUntil.remove(key);
             return accept(key);
         }
+        Decision d = ask(r, key, currentId == null, nowUs);
+        d.firstVisit = currentId == null && !d.accepted();
+        return d;
+    }
+
+    /** 要在电视上同意的两种情况：换手机（first=false）、第一次来访（first=true）。 */
+    private Decision ask(Request r, String key, boolean first, long nowUs) {
         Seen sn = touch(key, r.waitLeftMs, nowUs);
         if (deniedUntil.containsKey(key)) return deny(key, Protocol.DENY_SCOPE_BUSY, remainingMs(deniedUntil, key, nowUs));
         Long approved = approvedUntil.remove(key);
@@ -208,7 +273,9 @@ final class TakeoverPolicy {
             consumedUntil.put(key, approved);
             if (key.equals(promptKey)) endPrompt();
             seen.remove(key);
-            return accept(key);
+            Decision d = accept(key);
+            d.approvedUntilUs = approved;
+            return d;
         }
         boolean lastChance = ProtocolFields.isWaitAlmostOver(r.waitLeftMs);
         if (promptVisible(nowUs)) {
@@ -219,6 +286,18 @@ final class TakeoverPolicy {
                 endPrompt();
                 seen.remove(key);
                 return needConfirm(key);
+            }
+            if (first && promptFirst && nowUs - promptShownAtUs >= FIRST_PROMPT_MAX_SHOW_US) {
+                endPrompt();
+                seen.remove(key);
+                deniedUntil.put(key, nowUs + DENY_US);
+                return deny(key, Protocol.DENY_SCOPE_BUSY, DENY_US / 1000L);
+            }
+            if (first != promptFirst) {
+                // 问到一半电视空闲了（或有认识的手机开始投了）：换一种问法，算新的一轮，免得按键落到没画出来的提示上
+                promptFirst = first;
+                promptShownAtUs = nowUs;
+                promptCycle++;
             }
             promptLastRequestUs = nowUs;
             updatePromptTimes(r, sn, nowUs, false);
@@ -232,11 +311,20 @@ final class TakeoverPolicy {
             // 同一 IP 30 秒内换了设备来请求：不弹新提示，回 busy
             return busy(sn, key, nowUs);
         }
+        if (first) {
+            if (r.hold || firstIpHoldUntil.containsKey(r.remoteIp) || firstPrompts.size() >= FIRST_PROMPT_MAX) {
+                return busy(sn, key, nowUs);
+            }
+            firstPrompts.addLast(nowUs);
+        }
         if (!key.equals(lastKey)) {
             ipPromptKey.put(r.remoteIp, key);
             ipPromptAt.put(r.remoteIp, nowUs);
         }
         promptKey = key;
+        promptId = r.id;
+        promptNew = !r.trusted && TrustStore.usableId(r.id);
+        promptFirst = first;
         promptIp = r.remoteIp;
         promptName = sanitizeName(r.name);
         promptLastRequestUs = nowUs;
@@ -356,7 +444,9 @@ final class TakeoverPolicy {
     /** 界面快照（A6 已等时长、A7 缩到角落的计时）。 */
     synchronized Prompt prompt(long nowUs) {
         if (!promptVisible(nowUs)) return Prompt.NONE;
-        return new Prompt(true, promptName, promptStartUs, promptDeadlineUs, promptShownAtUs, promptCycle);
+        Prompt p = new Prompt(true, promptName, promptStartUs, promptDeadlineUs, promptShownAtUs, promptCycle, promptFirst);
+        p.willRemember = promptNew;
+        return p;
     }
 
     /** 确认键：批准提示里的设备 60 秒。没有提示时返回 false（按键不归提示处理）。 */
@@ -364,16 +454,28 @@ final class TakeoverPolicy {
         if (!promptVisible(nowUs)) return false;
         approvedUntil.put(promptKey, nowUs + APPROVE_US);
         seen.remove(promptKey);
+        firstPrompts.clear();
         clearIpLimit();
         endPrompt();
         return true;
     }
 
-    /** 返回键：拒绝提示里的设备 60 秒。没有提示时返回 false。 */
+    /** 同上，但只对第 cycle 个提示生效：画面上画的是哪一台，按键就只能批准哪一台。 */
+    synchronized boolean approve(int cycle, long nowUs) {
+        return cycle == promptCycle && approve(nowUs);
+    }
+
+    /** 同 {@link #deny(long)}，只对第 cycle 个提示生效。 */
+    synchronized boolean deny(int cycle, long nowUs) {
+        return cycle == promptCycle && deny(nowUs);
+    }
+
+    /** 返回键：拒绝提示里的设备 60 秒。没有提示时返回 false。第一次来访时同一来源 IP 的其他陌生设备也等 60 秒。 */
     synchronized boolean deny(long nowUs) {
         if (!promptVisible(nowUs)) return false;
         deniedUntil.put(promptKey, nowUs + DENY_US);
         seen.remove(promptKey);
+        if (promptFirst) firstIpHoldUntil.put(promptIp, nowUs + DENY_US);
         clearIpLimit();
         endPrompt();
         return true;
@@ -398,6 +500,10 @@ final class TakeoverPolicy {
     synchronized boolean cancel(String id, String remoteIp, long nowUs) {
         expire(nowUs);
         String key = key(id, remoteIp);
+        if (promptKey != null && !key.equals(promptKey) && promptId.equals(id) && remoteIp != null
+                && remoteIp.equals(promptIp)) {
+            key = promptKey; // 冒名的（或证明对不上的）手机按来源 IP 记，它自己的撤回也要能对上
+        }
         boolean changed = false;
         if (key.equals(promptKey)) {
             // 请求方自己撤了：这个来源 IP 的限频也一并清掉，同一 IP 后面的另一台手机可以立即弹自己的提示（同 §1.3）
@@ -467,9 +573,26 @@ final class TakeoverPolicy {
 
     /** 被接受后 HELLO_ACK 没发出去（会话没接管成）：把这次消费的批准退还（仍按原来的 60 秒有效期）。 */
     synchronized void refund(String id, String remoteIp, long nowUs) {
-        String key = key(id, remoteIp);
+        refund(key(id, remoteIp), nowUs);
+    }
+
+    synchronized void refund(String key, long nowUs) {
         Long until = consumedUntil.remove(key);
         if (until != null && until > nowUs) approvedUntil.put(key, until);
+    }
+
+    /**
+     * 会话建起来了，但手机一条消息都没来就断了（多半没收到 HELLO_ACK）：把这次用掉的批准还回去，仍按原来的有效期，
+     * 免得刚按过确认又问一遍。
+     */
+    synchronized void restoreApproval(Decision d, long nowUs) {
+        if (d != null && d.approvedUntilUs > nowUs) approvedUntil.put(d.key, d.approvedUntilUs);
+    }
+
+    /** 「忘掉记住的手机」：没用上的批准一起作废。 */
+    synchronized void forgetApprovals() {
+        approvedUntil.clear();
+        consumedUntil.clear();
     }
 
     /** 清空全部状态（单元测试用：MirrorHub 里的实例是进程级的）。 */
@@ -482,6 +605,8 @@ final class TakeoverPolicy {
         lastWaitLeftMs.clear();
         ipPromptKey.clear();
         ipPromptAt.clear();
+        firstIpHoldUntil.clear();
+        firstPrompts.clear();
         endPrompt();
         promptName = "";
         promptLastRequestUs = 0;
@@ -490,7 +615,11 @@ final class TakeoverPolicy {
 
     /** 会话已接管成功：消费的批准不再退还。 */
     synchronized void settle(String id, String remoteIp) {
-        consumedUntil.remove(key(id, remoteIp));
+        settle(key(id, remoteIp));
+    }
+
+    synchronized void settle(String key) {
+        consumedUntil.remove(key);
     }
 
     static String key(String id, String remoteIp) {
@@ -508,6 +637,8 @@ final class TakeoverPolicy {
         expire(deniedUntil, nowUs);
         expire(consumedUntil, nowUs);
         expire(exitDenied, nowUs);
+        expire(firstIpHoldUntil, nowUs);
+        while (!firstPrompts.isEmpty() && nowUs - firstPrompts.peekFirst() >= FIRST_PROMPT_WINDOW_US) firstPrompts.removeFirst();
         if (promptKey != null && !promptVisible(nowUs)) {
             seen.remove(promptKey);
             endPrompt();

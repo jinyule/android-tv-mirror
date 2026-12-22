@@ -398,6 +398,8 @@ final class SessionUi {
         SHORTCUT_RETRY,
         /** 图标指的电视不在列表里：扫码添加（day4-shortcut）。 */
         SHORTCUT_SCAN,
+        /** 第 51 节「去扫码」：打开扫码页。 */
+        SCAN,
     }
 
     static final class CardButton {
@@ -486,6 +488,10 @@ final class SessionUi {
                         Copy.P_END_TAKEN_OVER_T, Copy.P_END_TAKEN_OVER_B, null, null,
                         buttons(new CardButton(Copy.P_END_TAKEN_OVER_BTN, CardAction.START)), false);
             case DENIED:
+                if (EndReason.CODE_FIRST_VISIT.equals(r.code) && !EndReason.DENY_SCOPE_IDLE.equals(r.denyScope)) {
+                    return new Card(CopyTrust.TR_DENIED_EB, CardTone.END, CardKind.NEUTRAL, "x", CopyTrust.TR_DENIED_T,
+                            CopyTrust.TR_DENIED_B, denyCountdownLine(r, nowMs), null, scanButton(), false);
+                }
                 if (EndReason.DENY_SCOPE_IDLE.equals(r.denyScope)) {
                     return card(Copy.P_END_DENIED_IDLE_EB, CardTone.END, CardKind.NEUTRAL, "tv",
                             Copy.P_END_DENIED_IDLE_T, Copy.P_END_DENIED_IDLE_B);
@@ -513,6 +519,11 @@ final class SessionUi {
                     case BUSY:
                         title = Copy.P_END_TIMEOUT_BUSY_T;
                         break;
+                    case FIRST_VISIT:
+                    case FIRST_BUSY:
+                        return new Card(Copy.P_SCREEN_EB_FAIL, CardTone.FAIL, CardKind.WARN, "alert",
+                                k == ConnectFailure.FIRST_VISIT ? CopyTrust.TR_TIMEOUT_T : Copy.P_END_TIMEOUT_BUSY_T,
+                                Copy.hint(k), null, null, scanButton(), true);
                     case HANDSHAKE:
                         title = Copy.P_END_TIMEOUT_HANDSHAKE_T;
                         break;
@@ -594,7 +605,7 @@ final class SessionUi {
     static String denyCountdownLine(EndReason r, long nowMs) {
         long left = r == null ? 0 : r.denyLeftSec(nowMs);
         if (left <= 0) return null;
-        return Copy.f(Copy.P_END_DENIED_BUSY_LEFT, left);
+        return Copy.f(EndReason.CODE_FIRST_VISIT.equals(r.code) ? CopyTrust.TR_DENIED_LEFT : Copy.P_END_DENIED_BUSY_LEFT, left);
     }
 
     /** 过程提示卡（连接中 / 重连中，不可关，IMPL-SPEC §6.5）；没有时返回 null。 */
@@ -616,6 +627,13 @@ final class SessionUi {
                     return card(null, CardTone.NONE, CardKind.WARN, "remote", Copy.P_EXPLAIN_NEED_CONFIRM_T,
                             Copy.f(Copy.P_EXPLAIN_NEED_CONFIRM_B, phoneName == null || phoneName.isEmpty() ? ""
                                     : Copy.q(phoneName)));
+                case FIRST_VISIT:
+                    return new Card(null, CardTone.NONE, CardKind.WARN, "remote", CopyTrust.TR_WAIT_T,
+                            phoneName == null || phoneName.isEmpty() ? CopyTrust.TR_WAIT_B_NONAME
+                                    : Copy.f(CopyTrust.TR_WAIT_B, Copy.q(phoneName)), null, null, scanButton(), false);
+                case FIRST_BUSY:
+                    return new Card(null, CardTone.NONE, CardKind.NEUTRAL, "info", CopyTrust.TR_BUSY_T,
+                            CopyTrust.TR_BUSY_B, null, null, scanButton(), false);
                 default:
                     return card(null, CardTone.NONE, CardKind.NEUTRAL, "info", Copy.P_EXPLAIN_BUSY_T,
                             Copy.P_EXPLAIN_BUSY_B);
@@ -629,13 +647,17 @@ final class SessionUi {
         return card(null, CardTone.NONE, CardKind.WARN, "link", Copy.P_EXPLAIN_RECON_T, Copy.P_EXPLAIN_RECON_B);
     }
 
-    /** P35：没有通知权限时投屏页的提示卡。 */
+    private static List<CardButton> scanButton() {
+        return buttons(new CardButton(CopyTrust.TR_SCAN, CardAction.SCAN));
+    }
+
     /** 一屏只摆一张提示卡：按先后给出候选（没有的传 null），取第一张。 */
     static Card first(Card... candidates) {
         for (Card c : candidates) if (c != null) return c;
         return null;
     }
 
+    /** P35：没有通知权限时投屏页的提示卡。 */
     static Card notificationsOffCard() {
         return new Card(null, CardTone.NONE, CardKind.WARN, "bell", Copy.P_NOTIF_OFF_TITLE, Copy.P_NOTIF_OFF_BODY,
                 null, null, buttons(new CardButton(Copy.P_NOTIF_OFF_BTN, CardAction.NOTIF_SETTINGS)), false);

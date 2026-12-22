@@ -337,6 +337,9 @@ final class WaitingView {
         return cell;
     }
 
+    /** 说明面板底部的「忘掉记住的手机」。 */
+    ForgetPhonesRow forget;
+
     private LinearLayout helpPanel(Context c) {
         LinearLayout p = TvViews.column(c);
         p.setBackground(new LayerDrawable(new Drawable[] {panelBg()}));
@@ -363,7 +366,9 @@ final class WaitingView {
         }
         View spacer = new View(c);
         p.addView(spacer, new LinearLayout.LayoutParams(MATCH, 0, 1f));
-        p.addView(TvViews.keyLine(c, TvText.TV_MENU_CLOSE, Size.KEYS, Colors.TEXT2), TvViews.lpWrap());
+        // 「忘掉记住的手机」和「按 … 关闭」（第 51 节）
+        forget = new ForgetPhonesRow(c, MirrorHub.PHONES);
+        p.addView(forget.view, TvViews.lpWrap());
         p.setVisibility(View.GONE);
         return p;
     }

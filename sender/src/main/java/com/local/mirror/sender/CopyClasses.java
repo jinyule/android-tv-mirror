@@ -22,7 +22,9 @@ final class CopyClasses {
             // 首页两种投法、起名、找不到电视
             "CopyHome",
             // day4-shortcut：一点就投到上次的电视
-            "CopyShortcut"};
+            "CopyShortcut",
+            // 第 51 节：第一次投到一台电视
+            "CopyTrust"};
 
     /** 一条文案：所在的类、常量名、内容。 */
     static final class Entry {

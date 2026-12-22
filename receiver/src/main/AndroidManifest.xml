@@ -42,6 +42,18 @@
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout" />
 
         <!--
+            第一次来访确认页（BEHAVIOR-SPEC 第 51 节）：由服务拉起。自己一个任务栈（taskAffinity），处理完露出原来的画面，
+            不会把等待页带到前面；不进最近任务。电视本来就是横屏，不写 screenOrientation。
+        -->
+        <activity
+            android:name=".FirstVisitActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.local.mirror.receiver.firstvisit"
+            android:excludeFromRecents="true"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout" />
+
+        <!--
             二维码配对页（DESIGN-qr-pairing §4.1）：由服务拉起（NEW_TASK | SINGLE_TOP，默认 taskAffinity，叠在等待页或播放页上），
             半透明；不进最近任务；二维码不经 Intent 传。不写 screenOrientation：半透明页跟着下面的页面走
             （Android 8.0 上半透明页固定方向会直接崩），电视本来就是横屏。

@@ -139,7 +139,7 @@ public final class DiscoveryQr {
 
         @Override
         public String toString() {
-            return "DiscoveryQr.Info{" + hosts + ":" + port + ", id=" + tvId + ", name=" + name + ", t=" + token + "}";
+            return "DiscoveryQr.Info{" + hosts + ":" + port + ", id=" + tvId + ", name=" + name + ", t=" + (token == null ? "无" : "***") + "}";
         }
     }
 

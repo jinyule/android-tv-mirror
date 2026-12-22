@@ -71,7 +71,7 @@ public final class PairQr {
         /** 不含 qr。 */
         @Override
         public String toString() {
-            return "Show{sid=" + sid + ", id=" + id + ", name=" + name + ", qr=" + redactedQr(qr) + ", ttlMs=" + ttlMs + "}";
+            return "Show{sid=" + sid + ", id=***, name=" + name + ", qr=" + redactedQr(qr) + ", ttlMs=" + ttlMs + "}";
         }
     }
 
@@ -89,7 +89,7 @@ public final class PairQr {
 
         @Override
         public String toString() {
-            return "Hide{sid=" + sid + ", id=" + id + ", why=" + why + "}";
+            return "Hide{sid=" + sid + ", id=***, why=" + why + "}";
         }
     }
 
@@ -353,7 +353,7 @@ public final class PairQr {
     }
 
     /**
-     * 日志用：把 KV 打成文本，{@code qr} 换成「（已隐去，长度 N）」。null → "null"。
+     * 日志用：把 KV 打成文本，{@code qr} 换成「（已隐去，长度 N）」，手机 id 换成 ***。null → "null"。
      * 记 PAIR_QR 的 KV 只能用它（Session.readHello 对 BYE 的原样打印不能照抄）。
      */
     public static String redact(KeyValues kv) {
@@ -364,7 +364,7 @@ public final class PairQr {
             if (!first) sb.append(", ");
             first = false;
             sb.append(e.getKey()).append('=');
-            sb.append(KEY_QR.equals(e.getKey()) ? redactedQr(e.getValue()) : e.getValue());
+            sb.append(KEY_QR.equals(e.getKey()) ? redactedQr(e.getValue()) : KEY_ID.equals(e.getKey()) ? "***" : e.getValue());
         }
         return sb.append('}').toString();
     }

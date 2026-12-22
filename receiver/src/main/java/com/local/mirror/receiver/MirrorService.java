@@ -81,6 +81,8 @@ public class MirrorService extends Service implements MirrorHub.Listener {
         if (pairQr && QrPairHub.get() == null) QrPairHub.install(new QrPairHub(new QrPairEnv(this)));
         tv = new TvIdentity(DeviceInfo.deviceName(this), DeviceInfo.screen(this), DeviceInfo.decoders(),
                 DeviceInfo.tvId(this), pairQr);
+        MirrorHub.useTrustStore(new TrustStore(new TextStorage.Prefs(this, "trusted_phones"), tv.tvId));
+        DiscoveryScans.get().attach(new TextStorage.Prefs(this, "discovery_tokens"));
         Log.i(TAG, "服务启动 name=" + tv.name + " screen=" + tv.screen + " decoders=" + tv.decoders + " tvId=" + tv.tvId
                 + " pairQr=" + pairQr);
         startForeground(NOTIFICATION_ID, buildNotification());
@@ -248,7 +250,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
             }
             TakeoverPolicy.Decision d = MirrorHub.admit(session);
             if (!d.accepted()) {
-                Log.i(TAG, "#" + session.id + " " + session.senderName + "（id=" + session.deviceId + "）暂不接受：" + d);
+                Log.i(TAG, "#" + session.id + " " + session.senderName + " 暂不接受：" + d);
                 // A15：denied 写出没有异常即视为送达，清掉「空闲时也拒绝」标记（写出失败抛异常，标记保留）
                 MirrorHub.reject(session, tv, MAX_BITRATE, d);
                 // P8：手机在等 HELLO_ACK 时已经取消（同一连接上发来了 BYE）
@@ -389,6 +391,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
 
     @Override
     public void onTakeoverPrompt(String name) {
-        // 提示由播放页显示
+        // 换手机的提示由播放页显示；第一次来访时没有播放页，拉起确认页
+        FirstVisitActivity.showIfNeeded(this);
     }
 }

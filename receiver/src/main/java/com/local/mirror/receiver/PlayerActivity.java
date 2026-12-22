@@ -112,6 +112,7 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     protected void onStart() {
         super.onStart();
         started = true;
+        MirrorHub.playerVisible = true;
         handler.removeCallbacks(leaveWatcher);
         leaving = false;
         MirrorHub.addListener(this);
@@ -141,6 +142,7 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     protected void onStop() {
         super.onStop();
         started = false;
+        MirrorHub.playerVisible = false;
         MirrorHub.removeListener(this);
         handler.removeCallbacks(ticker);
         boolean hasSession = MirrorHub.current() != null;
@@ -401,6 +403,7 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         if (shown != null && shown != s) overlays.onSessionChanged();
         shown = s;
         model.onSessionStarted(displayName(s), s.reconnect, s.firstFrameShown(), nowMs());
+        model.setFirstTrusted(s.firstTrusted);
     }
 
     @Override

@@ -1,9 +1,9 @@
 package com.local.mirror.sender;
 
-import com.local.mirror.proto.DiscoveryQr;
 import com.local.mirror.proto.KeyValues;
 import com.local.mirror.proto.Protocol;
 import com.local.mirror.proto.ProtocolFields;
+import com.local.mirror.proto.TrustProof;
 import com.local.mirror.sender.vd.VdAppState.Location;
 import com.local.mirror.sender.vd.builtin.VdBuiltin;
 
@@ -98,8 +98,13 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         /** 镜投自己的界面在前台。 */
         default boolean appInFront() { return false; }
 
-        /** WP-SCAN：连这台电视时 HELLO 里带的扫码令牌（可选，老电视忽略）；没扫过码时 null。 */
-        default String qrToken(Target t) { return null; }
+        /** 第 51 节：往 HELLO 里加扫码令牌和信任证明（老电视忽略）。 */
+        default void signHello(KeyValues hello, Target t) {}
+
+        /** 第 51 节：电视接受了 / 回绝了，更新「哪些电视认得这台手机」。 */
+        default void tvAccepted(String host, int port, KeyValues ack) {}
+
+        default void tvRejected(Target t, Connection.RejectedException e) {}
     }
 
     /** 轻提示（A20 切换结果、A28 c 声音），seq 递增，界面看到新的 seq 才显示。 */
@@ -570,8 +575,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     }
 
     private static SessionStatus.Phase waitPhase(ConnectFailure f) {
-        if (f == ConnectFailure.NEED_CONFIRM) return SessionStatus.Phase.WAIT_CONFIRM;
-        if (f == ConnectFailure.BUSY) return SessionStatus.Phase.BUSY;
+        if (f != null && f.waitsForTv()) return SessionStatus.Phase.WAIT_CONFIRM;
+        if (f != null && f.waitsForTurn()) return SessionStatus.Phase.BUSY;
         return SessionStatus.Phase.CONNECTING;
     }
 
@@ -662,8 +667,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         long waited = rp.waitedMs(now);
         // 持久随机标识 id 在 helloBase 里：电视按它区分"同一台手机断线重连"和"换了一台手机"
         KeyValues kv = env.helloBase().put("mode", m).put("fit", f);
-        // WP-SCAN：扫码添加的电视带上扫到的令牌（电视只记日志和提示，不校验）
-        DiscoveryQr.putQrToken(kv, env.qrToken(to));
+        env.signHello(kv, to);
         // A6 / P1：本轮等待已过去多久、预算还剩多久（相对时长，电视换算成本地时钟；切换从开始切换算）
         return ProtocolFields.putWait(kv, waited, rp.budgetMs() - waited);
     }
@@ -703,6 +707,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
                     + rp.waitedMs(now) / 1000 + " 秒，第 " + (rp.attempts() + 1) + " 次）");
             c = Connection.open(sock, t.host, t.port, hello(hm, hf, rp, t), hm, resolution, audio.available(), acts, this);
         } catch (Connection.RejectedException e) {
+            env.tvRejected(t, e);
             if (Protocol.REASON_NEED_CONFIRM.equals(e.reason) && rp.sawConfirmationRequest()) {
                 sendConfirmationWithdrawal(t);
             }
@@ -775,7 +780,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     }
 
     private void onConnected(Connection c, String helloMode, String helloFit) {
-        Log.i(TAG, "已连接 " + target + "，HELLO_ACK " + c.helloAck);
+        Log.i(TAG, "已连接 " + target + "，HELLO_ACK " + TrustProof.redact(c.helloAck));
         current = c;
         retry.onConnected(env.nowMs());
         lastFailure = null;
@@ -943,6 +948,12 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         post(() -> {
             if (!stopped && tips.dismissBlack()) changed();
         });
+    }
+
+    /** 握手线程，读写线程启动之前。 */
+    @Override
+    public void onAccepted(Connection c) {
+        env.tvAccepted(c.host, c.port, c.helloAck);
     }
 
     static long keyFrameIntervalUs(String mode) {
@@ -1159,6 +1170,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             c = Connection.open(sock, s.to.host, s.to.port, hello(hm, hf, s.retry, s.to), hm, resolution, audio.available(),
                     acts, this);
         } catch (Connection.RejectedException e) {
+            env.tvRejected(s.to, e);
             if (Protocol.REASON_NEED_CONFIRM.equals(e.reason)
                     && s.retry.sawConfirmationRequest()) sendConfirmationWithdrawal(s.to);
             if (stopped || s.cancelled) return;
