@@ -1,16 +1,27 @@
 <!doctype html>
 <meta charset="utf-8">
-<!-- 扫码那张的取景画面：手机对着客厅里的电视，电视上是等待页。780×1789，二维码落在取景框正中。 -->
+<!-- 扫码那张的取景画面：坐在沙发上举着手机对着电视，电视上是等待页。780×1789，二维码落在取景框正中。 -->
 <style>
 *{margin:0;box-sizing:border-box}
-body{width:780px;height:1789px;overflow:hidden;position:relative;background:linear-gradient(#4a4038,#6a5a4a 38%,#594a3d 57%,#3b2e25 57.2%,#2a211b)}
-.glow{position:absolute;inset:0;background:radial-gradient(560px 460px at 88% 16%,#ffd08a55,transparent 70%),radial-gradient(700px 500px at 50% 40%,#ffffff10,transparent 70%)}
-.tv{position:absolute;left:50%;top:716px;width:1560px;height:878px;padding:12px 12px 20px;background:#0b0b0d;border-radius:10px;
-  transform:translate(-50%,-43.2%) perspective(2600px) rotateY(-5deg) rotateZ(.7deg);box-shadow:0 40px 70px #000a,0 0 0 2px #2b2a2f}
-.tv img{width:100%;height:100%;display:block;filter:brightness(1.12)}
-.shelf{position:absolute;left:-40px;right:-40px;top:1236px;height:150px;background:linear-gradient(#8a6547,#63462f);box-shadow:0 -3px 0 #a67d5a,0 40px 60px #0009}
-.shelf:after{content:"";position:absolute;left:48%;top:20px;width:4px;height:112px;background:#0004}
-body:after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 240px #000a}
-.cam{filter:blur(.6px)}
+body{width:780px;height:1789px;overflow:hidden;position:relative;background:#c9ab87}
+.wall{position:absolute;left:0;right:0;top:0;height:1130px;background:
+  radial-gradient(420px 420px at 92% 30%,#ffe9bfcc,transparent 72%),linear-gradient(#a98f74,#cdb393 45%,#bd9f7e)}
+.floor{position:absolute;left:0;right:0;top:1130px;bottom:0;background:linear-gradient(#7d5a40,#5b3f2d 40%,#3d2a1f)}
+.rug{position:absolute;left:-60px;right:-60px;top:1330px;height:420px;border-radius:50%;background:radial-gradient(#b9876a,#9a6a52 70%,#8a5c47)}
+.tv{position:absolute;left:33px;top:591px;width:714px;height:406px;padding:6px 6px 10px;background:#0b0b0d;border-radius:7px;
+  transform:perspective(2400px) rotateY(-4deg) rotateZ(.5deg);box-shadow:0 24px 44px #3a241480,0 0 0 1px #2b2a2f}
+.tv img{width:100%;height:100%;display:block;filter:brightness(1.15)}
+.desk{position:absolute;left:-20px;right:-20px;top:1040px;height:128px;background:linear-gradient(#f0ddc2 0 9%,#d9bd98 9%,#c4a27b);box-shadow:0 26px 40px #0006}
+.desk i{position:absolute;top:26px;width:2px;height:88px;background:#8a6a4a88}
+.foot{position:absolute;top:996px;width:90px;height:46px;background:#1a191c;clip-path:polygon(44% 0,56% 0,100% 100%,0 100%)}
+.lamp{position:absolute;left:688px;top:470px;width:150px;height:110px;background:linear-gradient(#fff3d6,#ffdc9a);clip-path:polygon(24% 0,76% 0,100% 100%,0 100%)}
+.pole{position:absolute;left:760px;top:580px;width:7px;height:560px;background:#5a4433}
+.cam{position:absolute;inset:0;filter:blur(.5px)}
+/* 取景页只压暗了中间一段，状态栏和手势条那两条也压成一样的深浅 */
+.edge{position:absolute;left:0;right:0;background:#0009}
 </style>
-<div class="cam"><div class="glow"></div><div class="shelf"></div><div class="tv"><img src="tv-wait.png"></div></div>
+<div class="cam"><div class="wall"></div><div class="floor"></div><div class="rug"></div><div class="pole"></div><div class="lamp"></div>
+<div class="desk"><i style="left:32%"></i><i style="left:66%"></i></div>
+<div class="foot" style="left:130px"></div><div class="foot" style="left:560px"></div>
+<div class="tv"><img src="tv-wait.png"></div></div>
+<div class="edge" style="top:0;height:64px"></div><div class="edge" style="bottom:0;height:34px"></div>
