@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- 扫码那张的取景画面：手机对着客厅里的电视，电视上是等待页。780×1789，二维码落在取景框正中。 -->
+<style>
+*{margin:0;box-sizing:border-box}
+body{width:780px;height:1789px;overflow:hidden;position:relative;background:linear-gradient(#4a4038,#6a5a4a 38%,#594a3d 57%,#3b2e25 57.2%,#2a211b)}
+.glow{position:absolute;inset:0;background:radial-gradient(560px 460px at 88% 16%,#ffd08a55,transparent 70%),radial-gradient(700px 500px at 50% 40%,#ffffff10,transparent 70%)}
+.tv{position:absolute;left:50%;top:716px;width:1560px;height:878px;padding:12px 12px 20px;background:#0b0b0d;border-radius:10px;
+  transform:translate(-50%,-43.2%) perspective(2600px) rotateY(-5deg) rotateZ(.7deg);box-shadow:0 40px 70px #000a,0 0 0 2px #2b2a2f}
+.tv img{width:100%;height:100%;display:block;filter:brightness(1.12)}
+.shelf{position:absolute;left:-40px;right:-40px;top:1236px;height:150px;background:linear-gradient(#8a6547,#63462f);box-shadow:0 -3px 0 #a67d5a,0 40px 60px #0009}
+.shelf:after{content:"";position:absolute;left:48%;top:20px;width:4px;height:112px;background:#0004}
+body:after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 240px #000a}
+.cam{filter:blur(.6px)}
+</style>
+<div class="cam"><div class="glow"></div><div class="shelf"></div><div class="tv"><img src="tv-wait.png"></div></div>
