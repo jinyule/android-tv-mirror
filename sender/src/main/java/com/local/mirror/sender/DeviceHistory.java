@@ -14,6 +14,8 @@ import java.util.UUID;
 final class DeviceHistory {
     static final String PREFS = "mirror";
     static final String KEY = "history";
+    private static final String KEY_MANUAL = "manualAddress";
+    private static final String KEY_DELETING = "deleting";
     private static final int MAX = 8;
 
     static final class Entry {
@@ -124,6 +126,36 @@ final class DeviceHistory {
             TvNames.learn(ctx, host, port, tvId);
             TvNames.learn(ctx, parse(next));
         }
+    }
+
+    /**
+     * 投屏会话在后台记的：连接开始以后（{@code since}，见 {@link TvDelete#seq}）用户把这台删了，就不写回来。
+     */
+    static void rememberUnlessDeleted(Context ctx, String name, String host, int port, String tvId, int since) {
+        synchronized (DeviceHistory.class) {
+            if (!TvDelete.deletedSince(since, host, port, tvId)) remember(ctx, name, host, port, tvId);
+        }
+    }
+
+    /**
+     * {@link TvDelete} 用：一次写好这几样，前两样 null = 不动。
+     *
+     * @param deleting 正在删哪几台（中途进程没了，下次启动接着删完）；null = 没有在删的
+     * @param now      写到存储上才返回
+     */
+    @android.annotation.SuppressLint("ApplySharedPref")
+    static void write(Context ctx, List<Entry> history, String manualAddress, List<Entry> deleting, boolean now) {
+        SharedPreferences.Editor e = prefs(ctx).edit();
+        if (history != null) e.putString(KEY, format(history));
+        if (manualAddress != null) e.putString(KEY_MANUAL, manualAddress);
+        if (deleting != null) e.putString(KEY_DELETING, format(deleting));
+        else e.remove(KEY_DELETING);
+        if (now) e.commit();
+        else e.apply();
+    }
+
+    static List<Entry> deleting(Context ctx) {
+        return parse(prefs(ctx).getString(KEY_DELETING, ""));
     }
 
     /** 用电视回的名字更新这一条的名字（不改顺序；A22 / D14 回填）。 */
@@ -307,11 +339,11 @@ final class DeviceHistory {
 
     /** A22：上次手填的地址（面板预填）。 */
     static String loadManualAddress(Context ctx) {
-        return prefs(ctx).getString("manualAddress", "");
+        return prefs(ctx).getString(KEY_MANUAL, "");
     }
 
     static void saveManualAddress(Context ctx, String text) {
-        prefs(ctx).edit().putString("manualAddress", text == null ? "" : text).apply();
+        prefs(ctx).edit().putString(KEY_MANUAL, text == null ? "" : text).apply();
     }
 
     /** A28 b：录音权限是否在 App 里申请过（区分「从没问过」和「已被永久拒绝」）。 */

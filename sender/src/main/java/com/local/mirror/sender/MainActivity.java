@@ -150,6 +150,10 @@ public class MainActivity extends Activity {
     private LinearLayout cards;
     /** day4-shortcut：快捷图标的提示卡和「放到桌面」那一行。 */
     private HomeShortcut shortcut;
+    /** §61：列表里删电视的界面。 */
+    private TvManage manage;
+    /** 现在的轻提示是撤销条。 */
+    private boolean undoShown;
     private CardSlot resultSlot;
     private CardSlot processSlot;
     private CardSlot tipSlot;
@@ -261,6 +265,9 @@ public class MainActivity extends Activity {
         switchNamePaint = ui.text("", PhoneType.SW_SUB, ui.c.text1).getPaint();
         vdPages = new VdPages(this, ui);
         vdHelper = new VdHelperPages(this, ui);
+        manage = new TvManage(this, ui);
+        if (savedInstanceState != null) manage.restore(savedInstanceState);
+        else showDeletedAgain(TvDelete.showAgain()); // 重新打开镜投：刚删掉的又可以搜到
         buildUi();
         Intent replay = pendingReplay;
         pendingReplay = null;
@@ -288,6 +295,8 @@ public class MainActivity extends Activity {
             }
             expanded = savedInstanceState.getBoolean("tvExpanded");
             detailsExpanded = savedInstanceState.getBoolean("detailsExpanded");
+            applyDock();
+            updateBack();
             refreshStatus();
             String panel = savedInstanceState.getString("panel", "");
             if (Panel.ADDRESS.name().equals(panel)) {
@@ -310,6 +319,7 @@ public class MainActivity extends Activity {
             } else if (vdTest == null && Panel.VD_OPTIONS.name().equals(panel)) {
                 showVdOptions();
             }
+            manage.restoreAsk(savedInstanceState);
             String host = savedInstanceState.getString("switchHost");
             if (host != null && isRunning()) {
                 confirmSwitch(Target.of(savedInstanceState.getString("switchName"), host, savedInstanceState.getInt("switchPort")));
@@ -333,6 +343,7 @@ public class MainActivity extends Activity {
         out.putInt(STATE_PENDING_PORT, pendingPort);
         out.putString(STATE_PENDING_NAME, pendingName);
         out.putBoolean("tvExpanded", expanded);
+        manage.save(out);
         if (vdPages != null) vdPages.save(out);
         if (vdHelper != null) vdHelper.save(out);
         if (vdTest != null) out.putString("vdFixture", vdTest.name());
@@ -412,6 +423,23 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        showDeletedAgain(TvDelete.returned(SystemClock.elapsedRealtime()));
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (!isChangingConfigurations()) TvDelete.left(SystemClock.elapsedRealtime());
+    }
+
+    /** 有刚删掉的电视又可以显示了：马上搜一轮，不等 10 秒节流。 */
+    private static void showDeletedAgain(boolean any) {
+        if (any) lastDiscoverStartMs = -AUTO_DISCOVER_THROTTLE_MS;
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         com.local.mirror.sender.a11y.A11yAssist.setAppVisible(true);
@@ -431,6 +459,7 @@ public class MainActivity extends Activity {
         // A28 c：从设置 / 权限对话框回来，已授权录音 → 本次中途接上声音（只试一次，由会话判定）
         maybeEnableAudio();
         renderedListKey = null;
+        if (!undoShown && TvDelete.undo(SystemClock.elapsedRealtime()) != null) showUndo();
         handler.post(refresher);
     }
 
@@ -439,6 +468,7 @@ public class MainActivity extends Activity {
         super.onPause();
         com.local.mirror.sender.a11y.A11yAssist.setAppVisible(false);
         handler.removeCallbacks(refresher);
+        if (manage != null) manage.closeOpen();
         if (vdPages != null) vdPages.pause();
         if (vdHelper != null) vdHelper.pause();
     }
@@ -483,6 +513,9 @@ public class MainActivity extends Activity {
         body.setClipChildren(false);
         scroll.addView(body);
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+            if (y != oy) manage.closeOpen();
+        });
 
         screen = new ScreenCardView(this, ui);
         body.addView(screen, ui.topMargin(PhoneUi.fillW(), 8));
@@ -539,6 +572,7 @@ public class MainActivity extends Activity {
         primary.setCompoundDrawablePadding(ui.dp(10));
         PhoneUi.pressScale(primary);
         dock.addView(primary, ui.topMargin(PhoneUi.fillW(), 8));
+        dock.addView(manage.button, ui.topMargin(PhoneUi.fillW(), 8));
         root.addView(dock, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         snackSlot = new FrameLayout(this);
         snackSlot.setClipChildren(false);
@@ -571,7 +605,8 @@ public class MainActivity extends Activity {
                 int space = measured + ui.dp(16);
                 if (scroll.getPaddingBottom() != space) scroll.setPadding(ui.dp(20), 0, ui.dp(20), space);
                 FrameLayout.LayoutParams bounds = (FrameLayout.LayoutParams) snackSlot.getLayoutParams();
-                int above = snackBottomMargin(dock.getPaddingBottom(), primary.getHeight(),
+                int above = snackBottomMargin(dock.getPaddingBottom(),
+                        (manage.on() ? manage.button : primary).getHeight(),
                         dockPre.getVisibility() == View.VISIBLE ? dockPre.getHeight() : -1,
                         ui.dp(8), ui.dp(4), ui.dp(30));
                 if (bounds.bottomMargin != above) {
@@ -669,7 +704,127 @@ public class MainActivity extends Activity {
         return tvId != null && tvId.equals(cur);
     }
 
+    /** 正在投、正在切换过去、点了开始还没投上的，不能删。 */
+    boolean tvBusy(TvList.Item it) {
+        SessionStatus st = runningStatus();
+        if (st != null && (isCurrentTv(it.target, it.tvId, st) || st.switching != null && isTv(it, st.switching.to))) {
+            return true;
+        }
+        return isTv(it, MirrorService.starting()) || isTv(it, vdPages.preparingTarget())
+                || pendingHost != null && isTv(it, Target.of(pendingName, pendingHost, pendingPort));
+    }
+
+    private static boolean isTv(TvList.Item it, Target t) {
+        return t != null && (it.target.sameAddress(t) || it.tvId != null && it.tvId.equals(TvNames.idAt(t.key())));
+    }
+
+    /** 能放进一句话里的电视名。 */
+    String shortName(TvList.Item it) {
+        return TvManage.clip(ui, TvNames.show(it), dialogNamePaint);
+    }
+
+    /** 删掉这几台的记录（正在投的跳过），出撤销条。当场生效，不等动画。 */
+    void deleteTvs(List<TvList.Item> want) {
+        List<TvList.Item> go = new ArrayList<>();
+        for (TvList.Item it : want) if (!tvBusy(it)) go.add(it);
+        if (go.isEmpty() || vdTest != null) return;
+        String one = shortName(go.get(0));
+        TvDelete.Undo u = TvDelete.delete(this, go);
+        if (u == null) return;
+        if (manualItem != null && TvDelete.anySame(u.tvs, manualItem)) {
+            u.picked = manualItem;
+            manualItem = null;
+        }
+        if (extraTarget != null && TvDelete.anySame(u.tvs, extraTarget, null)) {
+            u.extra = extraTarget;
+            extraTarget = null;
+        }
+        List<DeviceDiscovery.Found> left = TvDelete.visible(this, lastFound);
+        u.found = new ArrayList<>(lastFound);
+        u.found.removeAll(left);
+        lastFound = left;
+        // 说的是它的卡片也收掉，不然点「重新投屏」又回来了
+        HomeShortcut.forget(u.tvs);
+        EndReason end = MirrorService.lastEnd();
+        if (end != null && end.target != null && TvDelete.anySame(u.tvs, end.target, null)) MirrorService.dismissLastEnd();
+        u.text = u.tvs.size() == 1 ? Copy.f(CopyTvDelete.TD_DONE, one) : Copy.f(CopyTvDelete.TD_DONE_N, u.tvs.size());
+        int stay = getSystemService(android.view.accessibility.AccessibilityManager.class).getRecommendedTimeoutMillis(
+                TvDelete.UNDO_MS, android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT
+                        | android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS);
+        TvDelete.offerUndo(u, SystemClock.elapsedRealtime() + stay);
+        showUndo();
+        refreshStatus();
+    }
+
+    private void showUndo() {
+        long now = SystemClock.elapsedRealtime();
+        TvDelete.Undo u = TvDelete.undo(now);
+        if (u == null) return;
+        showSnack(u.text, "check", u.untilMs - now, CopyTvDelete.TD_UNDO, v -> undoDelete());
+        undoShown = true;
+    }
+
+    private void undoDelete() {
+        TvDelete.Undo u = TvDelete.undo(SystemClock.elapsedRealtime());
+        TvDelete.settle();
+        if (u == null) {
+            hideSnack();
+            return;
+        }
+        TvDelete.restore(this, u);
+        if (manualItem == null) manualItem = u.picked; // 这几秒里另选了一台的，照用户选的
+        if (extraTarget == null) extraTarget = u.extra;
+        List<DeviceDiscovery.Found> found = new ArrayList<>(lastFound);
+        for (DeviceDiscovery.Found f : u.found) {
+            if (found.stream().noneMatch(n -> f.tvId != null ? f.tvId.equals(n.tvId)
+                    : Target.key(f.host, f.port).equals(Target.key(n.host, n.port)))) found.add(f);
+        }
+        lastFound = found;
+        DeviceHistory.Entry first = u.tvs.get(0);
+        showSnack(u.tvs.size() == 1 ? Copy.f(CopyTvDelete.TD_RESTORED, TvManage.clip(ui,
+                TvNames.show(first.target(), first.tvId), dialogNamePaint))
+                : Copy.f(CopyTvDelete.TD_RESTORED_N, u.tvs.size()), "check", 3000);
+        redrawList();
+    }
+
+    void redrawList() {
+        renderedListKey = null;
+        refreshStatus();
+    }
+
+    /** 进出多选：列表、底部按钮和返回键跟着变。 */
+    void manageChanged() {
+        dockKey = null;
+        applyDock();
+        updateBack();
+        redrawList();
+    }
+
+    private void applyDock() {
+        boolean covered = vdOverlay != null || vdTop != null;
+        primary.setVisibility(manage.on() ? View.GONE : covered ? View.INVISIBLE : View.VISIBLE);
+        manage.button.setVisibility(manage.on() ? View.VISIBLE : View.GONE);
+        if (manage.on()) dockPre.setVisibility(View.GONE);
+    }
+
+    /** 批量删之前问一次。 */
+    void confirmDelete(String title, String body, Runnable onOk, Runnable onClosed) {
+        if (confirmation != null) confirmation.dismiss();
+        confirmation = Overlays.confirm(this, ui, title, body, CopyTvDelete.TD_DELETE, CopyTvDelete.TD_ASK_CANCEL, true, onOk);
+        confirmation.setOnDismissListener(d -> {
+            onClosed.run();
+            if (d == confirmation) confirmation = null;
+        });
+    }
+
+    /** 用户自己点的搜索：刚删掉、先没显示的也可以再出现。 */
+    private void searchAgain() {
+        TvDelete.showAgain();
+        discover();
+    }
+
     private void renderList(List<TvList.Item> list, TvList.Item selected, SessionStatus status) {
+        if (manage.busy()) return; // 手指正划着，或正在划走：等它停下来再画
         if (status != null) {
             boolean hasCurrent = list.stream().anyMatch(item -> isCurrentTv(item.target, item.tvId, status));
             if (!hasCurrent) list.add(0, new TvList.Item(status.target, null, false, false));
@@ -678,18 +833,20 @@ public class MainActivity extends Activity {
             }
         }
         List<Object> key = new ArrayList<>();
-        key.addAll(Arrays.asList(status != null, expanded, discovering, searchedOnce, noNetwork,
+        key.addAll(Arrays.asList(status != null, expanded, discovering, searchedOnce, noNetwork, manage.on(),
                 selected == null ? null : selected.key()));
         for (TvList.Item item : list) {
             key.addAll(Arrays.asList(item.key(), TvNames.show(item), item.target.name, item.found, item.inHistory,
-                    status == null ? null : rowRole(item, status)));
+                    tvBusy(item), status == null ? null : rowRole(item, status)));
         }
         if (status != null) key.add(SessionUi.currentTag(status));
         if (key.equals(renderedListKey)) return;
         renderedListKey = key;
+        manage.beginList();
         tvSection.setLayoutParams(ui.topMargin(PhoneUi.fillW(), 0));
         tvSection.removeAllViews();
         LinearLayout group = ui.group();
+        group.setForeground(ui.rect(0, 14, ui.c.line, 1)); // 划开的行盖住了底下的边线，上面再描一遍
         if (status != null) {
             // 检视 m9：收起态也保留「电视」区块标题（不带搜索）；计数不含正在投的那台（原型 others.length）
             int others = (int) list.stream().filter(item -> !isCurrentTv(item.target, item.tvId, status)).count();
@@ -707,8 +864,9 @@ public class MainActivity extends Activity {
             }
         }
         // WP-SCAN：「搜索 / 扫码」切换（代替原来的「重新搜索」链接）；搜不到时空态把扫码放在第一条并给按钮
-        View search = ScanToggle.header(ui, discovering, !noNetwork, v -> discover(), v -> openScan());
-        tvSection.addView(ui.sectionHeader(Copy.P_SECTION_TV, search));
+        View search = ScanToggle.header(ui, discovering, !noNetwork, v -> searchAgain(), v -> openScan());
+        tvSection.addView(manage.on() ? manage.pickHeader()
+                : manage.header(search, status == null && vdTest == null && TvManage.anyRecord(list)));
         // 第一次还没搜完只写「正在搜索」；上一轮就没搜到的，再搜时说明留着，只在上面加一行（不然每次搜都缩回去再弹出来）
         boolean none = list.isEmpty() && !noNetwork && (!discovering || searchedOnce);
         if (none) {
@@ -718,6 +876,11 @@ public class MainActivity extends Activity {
             tvSection.addView(ui.empty(noNetwork ? Copy.P_LIST_NONET : Copy.P_LIST_SEARCHING));
         }
         addTvRows(group, list, selected, status);
+        manage.endList();
+        if (manage.on()) {
+            tvSection.addView(group);
+            return;
+        }
         // 一台都没有时说明已经直接摆在上面了
         if (!none) {
             group.addView(ui.row(ui.iconBox("help", false, true), CopyHome.HM_FIND_ROW, CopyHome.HM_FIND_ROW_SUB,
@@ -737,10 +900,14 @@ public class MainActivity extends Activity {
 
     private void addTvRows(LinearLayout group, List<TvList.Item> list, TvList.Item selected, SessionStatus status) {
         for (TvList.Item item : list) {
-            boolean checked = selected != null && selected.key().equals(item.key());
+            boolean checked = !manage.on() && selected != null && selected.key().equals(item.key());
+            String blocked = manage.on() ? manage.blocked(item) : null;
             View right;
             View.OnClickListener onClick;
-            if (status == null) {
+            if (manage.on()) {
+                right = null;
+                onClick = blocked != null ? null : v -> manage.toggle(item);
+            } else if (status == null) {
                 right = ui.radio(checked);
                 onClick = v -> {
                     manualItem = item;
@@ -769,25 +936,32 @@ public class MainActivity extends Activity {
             boolean lost = status != null && rowRole(item, status) == SessionUi.RowRole.CURRENT_GONE;
             SessionUi.RowMeta meta = SessionUi.rowMeta(item, discovering, searchedOnce, lost);
             boolean tight = ui.tight();
-            String suffix = meta.text == null ? null : " · " + (tight ? String.join("\u2060", meta.text.split("")) : meta.text);
+            // 一行放不下时整个换到下一行，不拆开
+            String suffix = blocked != null ? "\n" + blocked
+                    : meta.text == null ? null : " · " + String.join("\u2060", meta.text.split(""));
             String shown = TvNames.show(item);
             // 起过名：小字先写电视原来的名字（带短号），好和电视上写的对照
             String was = TvNames.given(item.target, item.tvId) == null || item.target.nameIsAddress() ? null
                     : Copy.f(CopyHome.HM_NAME_WAS, TvNames.original(item.target, item.tvId)) + "\n";
             CharSequence sub = PhoneUi.numSpan(was, item.target.address(), suffix,
-                    meta.online ? ui.c.amberText : ui.c.text2, PhoneType.ROW_SUB, PhoneType.ROW_ADDR);
+                    blocked == null && meta.online ? ui.c.amberText : ui.c.text2, PhoneType.ROW_SUB, PhoneType.ROW_ADDR);
             // 窄屏：「正在投」这类标签放到文字下面，不和笔一起挤掉名字
-            boolean tagBelow = right instanceof TextView && ui.textWidthDp() < 340;
-            LinearLayout row = ui.row(ui.iconBox("tv", checked, false), Copy.verbatim(shown), sub, tagBelow ? null : right, false,
-                    was != null || tight, onClick);
+            boolean tagBelow = right instanceof TextView && ui.textWidthDp() < 400;
+            LinearLayout row = ui.row(manage.on() ? manage.box(item) : ui.iconBox("tv", checked, false),
+                    Copy.verbatim(shown), sub, tagBelow ? null : right, false, true, onClick);
             LinearLayout texts = (LinearLayout) row.getChildAt(1);
             TextView title = (TextView) texts.getChildAt(0);
             texts.removeViewAt(0);
             texts.addView(new PhoneUi.NameBox(title, shown, tight ? 2 : 1), 0, PhoneUi.fillW());
             // 读屏读完整的字：上面为了不断行插了看不见的字符，会被一个字一个字地读
             texts.getChildAt(1).setContentDescription((was == null ? "" : was) + item.target.address()
-                    + (meta.text == null ? "" : " · " + meta.text));
-            if (tight) { // 电视图标是装饰，让出来给名字
+                    + (blocked != null ? "\n" + blocked : meta.text == null ? "" : " · " + meta.text));
+            if (manage.on()) {
+                manage.pickable(row, item);
+                group.addView(row);
+                continue;
+            }
+            if (ui.textWidthDp() < 345) { // 电视图标是装饰，让出来给名字
                 row.getChildAt(0).setVisibility(View.GONE);
                 ((LinearLayout.LayoutParams) texts.getLayoutParams()).leftMargin = 0;
             }
@@ -798,7 +972,7 @@ public class MainActivity extends Activity {
             }
             row.addView(HomePanels.pen(ui, shown, v -> showRename(item, null)), 2);
             row.setSelected(checked);
-            group.addView(row);
+            group.addView(vdTest != null ? row : manage.deletable(row, item, shown, status != null));
         }
     }
 
@@ -870,6 +1044,8 @@ public class MainActivity extends Activity {
         }
         // WP-SCAN：扫码添加的电视也单播一次（跨网段时广播听不到）
         for (String h : ScanAdded.hosts()) if (!hosts.contains(h)) hosts.add(h);
+        // 删掉以后用户又自己搜的：原来的地址也问一声，跨网段的才找得回来
+        for (String h : TvDelete.hosts()) if (!hosts.contains(h)) hosts.add(h);
         final android.content.Context app = getApplicationContext();
         discoverer.discover(app, DISCOVER_WINDOW_MS, hosts, found -> {
             // A19 tvId 规则：带 tvId 的应答更新历史（换了 IP 的电视地址跟着走）
@@ -884,7 +1060,7 @@ public class MainActivity extends Activity {
     void finishDiscovery(List<DeviceDiscovery.Found> found) {
         discovering = false;
         searchedOnce = true;
-        lastFound = found;
+        lastFound = TvDelete.visible(this, found); // 刚删掉的多半还开着，先不显示
         lastFoundAtMs = SystemClock.elapsedRealtime();
         renderedListKey = null;
         if (!isFinishing() && !isDestroyed()) {
@@ -904,7 +1080,15 @@ public class MainActivity extends Activity {
         SessionStatus status = vdTest != null ? vdTest.status() : session == null ? null : session.status();
         if (status != null && !status.running()) status = null;
         boolean running = status != null;
+        if (undoShown && TvDelete.undo(SystemClock.elapsedRealtime()) == null) hideSnack();
         List<TvList.Item> list = items();
+        boolean picking = manage.on();
+        manage.sync(list, running);
+        if (picking && !manage.on()) {
+            dockKey = null;
+            applyDock();
+            updateBack();
+        }
         TvList.Item selected = running ? null : selected(list);
         int resolution = TipsUi.resolution(this, session);
         String fit = DeviceHistory.loadFit(this);
@@ -1030,6 +1214,7 @@ public class MainActivity extends Activity {
     }
 
     private void renderDock(SessionUi.Dock dock) {
+        if (manage.on()) return; // 多选时这里是「删除（N）」
         List<Object> key = Arrays.asList(dock.pre, dock.label, dock.name, dock.variant, primary.getWidth());
         if (key.equals(dockKey)) return;
         dockKey = key;
@@ -1185,6 +1370,11 @@ public class MainActivity extends Activity {
     }
 
     void showSnack(String text, String icon, long duration) {
+        showSnack(text, icon, duration, null, null);
+    }
+
+    private void showSnack(String text, String icon, long duration, String button, View.OnClickListener onButton) {
+        undoShown = false;
         handler.removeCallbacks(hideSnack);
         snackSlot.removeAllViews();
         LinearLayout snack = ui.hbox();
@@ -1197,6 +1387,15 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams label = PhoneUi.weight1();
         label.leftMargin = ui.dp(10);
         snack.addView(ui.text(text, PhoneType.SNACK, ui.c.snackText), label);
+        if (button != null) {
+            TextView b = ui.text(button, PhoneType.BTN, ui.c.snackIcon);
+            b.setGravity(Gravity.CENTER);
+            b.setMinHeight(ui.dp(48));
+            b.setMinWidth(ui.dp(64));
+            ui.clickable(b, ui.rect(0, 12), 12, onButton);
+            snack.setPadding(ui.dp(16), 0, ui.dp(4), 0);
+            snack.addView(b);
+        }
         snackSlot.addView(snack, new FrameLayout.LayoutParams(-1, -2));
         if (PhoneUi.animationsOn()) {
             snack.setAlpha(0);
@@ -1207,6 +1406,15 @@ public class MainActivity extends Activity {
     }
 
     private void hideSnack() {
+        if (!undoShown) {
+            // 撤销条被别的提示顶掉过，时间还没到：放回来
+            TvDelete.Undo u = TvDelete.undo(SystemClock.elapsedRealtime());
+            if (u != null && u.untilMs - SystemClock.elapsedRealtime() >= 1000 && snackSlot.getChildCount() > 0) {
+                showUndo();
+                return;
+            }
+        }
+        undoShown = false;
         View snack = snackSlot.getChildAt(0);
         if (snack == null) return;
         if (PhoneUi.animationsOn()) {
@@ -1288,6 +1496,7 @@ public class MainActivity extends Activity {
         if (confirmation != null) confirmation.dismiss();
         switchTarget = target;
         confirmation = Overlays.confirm(this, ui, ask.title, ask.body, ask.ok, () -> {
+            TvDelete.settle();
             MirrorService.switchTo(target);
             expanded = false;
             refreshStatus();
@@ -1507,6 +1716,7 @@ public class MainActivity extends Activity {
         String initial = value == null ? DeviceHistory.loadManualAddress(this) : value;
         address = new PhonePanels.Address(ui, initial, selectionStart, selectionEnd, error, parsed -> {
             DeviceHistory.saveManualAddress(this, parsed.normalized);
+            TvDelete.showAgain(Collections.singletonList(parsed.host), parsed.port, null);
             sheet.dismiss();
             Target target = Target.of(null, parsed.host, parsed.port);
             if (isRunning()) confirmSwitch(target);
@@ -1684,26 +1894,41 @@ public class MainActivity extends Activity {
     }
 
     private void vdLayersChanged() {
-        if (removeVdBack != null) {
-            removeVdBack.run();
-            removeVdBack = null;
-        }
         boolean covered = vdOverlay != null || vdTop != null;
         homePage.setVisibility(covered ? View.INVISIBLE : View.VISIBLE);
-        primary.setVisibility(covered ? View.INVISIBLE : View.VISIBLE);
+        applyDock();
         ((View) dockPre.getParent()).setVisibility(covered ? View.INVISIBLE : View.VISIBLE);
         // 上层开着时，读屏不进下面那一页
         if (vdOverlay != null) vdOverlay.setImportantForAccessibility(vdTop != null
                 ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
-        if (covered) {
-            applyVdInsets();
-            if (Build.VERSION.SDK_INT >= 33) {
-                android.window.OnBackInvokedCallback back = this::backFromVd;
-                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, back);
-                removeVdBack = () -> getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(back);
-            }
+        if (covered) applyVdInsets();
+        updateBack();
+    }
+
+    /** 开着上层页面或正在多选时，返回键归镜投自己处理。 */
+    private void updateBack() {
+        if (removeVdBack != null) {
+            removeVdBack.run();
+            removeVdBack = null;
         }
+        if (Build.VERSION.SDK_INT >= 33 && ownsBack()) {
+            android.window.OnBackInvokedCallback back = this::goBack;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, back);
+            removeVdBack = () -> getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(back);
+        }
+    }
+
+    private boolean ownsBack() {
+        return vdOverlay != null || vdTop != null || manage.on();
+    }
+
+    /** 上层页面先关；都没开着时退出多选。 */
+    private boolean goBack() {
+        if (vdOverlay != null || vdTop != null) return backFromVd();
+        if (!manage.on()) return false;
+        manage.exit();
+        return true;
     }
 
     private void applyVdInsets() {
@@ -1742,8 +1967,8 @@ public class MainActivity extends Activity {
      * 这里消费了按键，后两条路径就收不到。
      */
     @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
-        if (ui != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_BACK && (vdOverlay != null || vdTop != null)) {
-            if (event.getAction() == android.view.KeyEvent.ACTION_UP && !event.isCanceled()) backFromVd();
+        if (ui != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_BACK && ownsBack()) {
+            if (event.getAction() == android.view.KeyEvent.ACTION_UP && !event.isCanceled()) goBack();
             return true;
         }
         return super.dispatchKeyEvent(event);
@@ -1752,7 +1977,12 @@ public class MainActivity extends Activity {
     @android.annotation.SuppressLint("GestureBackNavigation") // API 33+ 由上面的 OnBackInvokedCallback 接管。
     @SuppressWarnings("deprecation")
     @Override public void onBackPressed() {
-        if (ui == null || !backFromVd()) super.onBackPressed();
+        if (ui == null || !goBack()) super.onBackPressed();
+    }
+
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        if (manage != null && event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) manage.touchedAt(event);
+        return super.dispatchTouchEvent(event);
     }
 
     private void applyVdFixture(TestExtras.VdCase sample, Intent intent) {
@@ -1890,6 +2120,7 @@ public class MainActivity extends Activity {
 
     /** 开始投了，之前在首页手动选的电视就不算了（A19）；快捷图标也从这里清。 */
     static void clearManualChoice() {
+        TvDelete.settle(); // 投过的要排到最前，再撤销次序就对不上了
         manualItem = null;
         extraTarget = null;
     }

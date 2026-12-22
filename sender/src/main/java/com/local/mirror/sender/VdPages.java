@@ -236,6 +236,7 @@ final class VdPages {
             done.accept(!qrTvs().isEmpty());
             return;
         }
+        TvDelete.showAgain(); // 用户自己点的「找电视」：刚删掉的也可以再出现
         activity.discoverNow(() -> done.accept(!qrTvs().isEmpty()));
     }
 

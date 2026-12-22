@@ -48,6 +48,7 @@ final class TvNames {
         for (Map.Entry<String, ?> e : prefs(ctx).getAll().entrySet()) {
             if (e.getValue() instanceof String) names.put(e.getKey(), (String) e.getValue());
         }
+        TvDelete.finishInterrupted(ctx);
         for (DeviceHistory.Entry e : DeviceHistory.load(ctx)) learn(ctx, e.host, e.port, e.tvId);
     }
 
@@ -88,6 +89,46 @@ final class TvNames {
             names.put(key, n);
             prefs(ctx).edit().putString(key, n).apply();
         }
+    }
+
+    /** 这个地址（{@link Target#key}）上是哪台电视，不知道为 null。 */
+    static synchronized String idAt(String address) {
+        return ids.get(address);
+    }
+
+    /**
+     * 删掉这几台时名字也删，返回删了的（撤销用）。
+     *
+     * @param keep 还留在历史里的：这个地址现在登记的是它们中的一台时，不动它的名字
+     */
+    static synchronized Map<String, String> remove(Context ctx, List<DeviceHistory.Entry> tvs,
+            List<DeviceHistory.Entry> keep) {
+        Map<String, String> removed = new HashMap<>();
+        SharedPreferences.Editor edit = prefs(ctx).edit();
+        for (DeviceHistory.Entry e : tvs) {
+            String address = Target.key(e.host, e.port);
+            String id = e.tvId != null ? e.tvId : ids.get(address);
+            for (DeviceHistory.Entry k : keep) if (e.tvId == null && id != null && id.equals(k.tvId)) id = null;
+            for (String key : new String[] {id, e.tvId == null ? BY_ADDRESS + address : null}) {
+                String name = key == null ? null : names.remove(key);
+                if (name == null) continue;
+                removed.put(key, name);
+                edit.remove(key);
+            }
+            String gone = id;
+            if (gone != null) ids.values().removeIf(gone::equals);
+        }
+        edit.apply();
+        return removed;
+    }
+
+    /** 撤销：写回 {@link #remove} 删掉的，这期间另起过名的以新的为准。 */
+    static synchronized void restore(Context ctx, Map<String, String> removed) {
+        SharedPreferences.Editor edit = prefs(ctx).edit();
+        for (Map.Entry<String, String> e : removed.entrySet()) {
+            if (names.putIfAbsent(e.getKey(), e.getValue()) == null) edit.putString(e.getKey(), e.getValue());
+        }
+        edit.apply();
     }
 
     /** 去掉首尾空白，中间的换行和连续空白（全角空格、看不见的零宽字符也算）并成一个空格，最多 {@link #MAX_CHARS} 个字。 */

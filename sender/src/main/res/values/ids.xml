@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 读屏的自定义动作：删除这一行的电视 -->
+    <item name="action_delete_tv" type="id" />
+</resources>

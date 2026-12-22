@@ -15,6 +15,8 @@ import com.local.mirror.proto.Protocol;
 final class MirrorSessionAndroid implements MirrorSession.Env {
     private final Context context;
     private final CaptureSources sources;
+    /** 地址 → 最近一次开始连它时的 {@link TvDelete#seq}。当前电视和切换的候选在两条线程上。 */
+    private final java.util.Map<String, Integer> startedAt = new java.util.concurrent.ConcurrentHashMap<>();
 
     private MirrorSessionAndroid(Context context, CaptureSources sources) {
         this.context = context.getApplicationContext();
@@ -45,13 +47,23 @@ final class MirrorSessionAndroid implements MirrorSession.Env {
     public KeyValues helloBase() { return helloBase(context); }
 
     @Override
-    public void signHello(KeyValues hello, Target t) { TvTrust.sign(context, hello, t.host, t.port); }
+    public void signHello(KeyValues hello, Target t) {
+        // 每次连接都从这里开始：之后用户把这台删了，这次连接的结果就不再写回来
+        startedAt.put(t.key(), TvDelete.seq());
+        TvTrust.sign(context, hello, t.host, t.port);
+    }
+
+    private int since(String host, int port) {
+        return startedAt.getOrDefault(Target.key(host, port), Integer.MAX_VALUE);
+    }
 
     @Override
-    public void tvAccepted(String host, int port, KeyValues ack) { TvTrust.accepted(context, host, port, ack); }
+    public void tvAccepted(String host, int port, KeyValues ack) { TvTrust.accepted(context, host, port, ack, since(host, port)); }
 
     @Override
-    public void tvRejected(Target t, Connection.RejectedException e) { TvTrust.rejected(context, t.host, t.port, e); }
+    public void tvRejected(Target t, Connection.RejectedException e) {
+        TvTrust.rejected(context, t.host, t.port, e, since(t.host, t.port));
+    }
 
     static KeyValues helloBase(Context context) {
         return new KeyValues().put("proto", Protocol.VERSION).put("name", deviceName(context)).put("model", Build.MODEL)
@@ -90,7 +102,8 @@ final class MirrorSessionAndroid implements MirrorSession.Env {
 
     @Override
     public void remember(Target t, String tvId) {
-        DeviceHistory.remember(context, t.nameIsAddress() ? null : t.name, t.host, t.port, tvId);
+        DeviceHistory.rememberUnlessDeleted(context, t.nameIsAddress() ? null : t.name, t.host, t.port, tvId,
+                since(t.host, t.port));
     }
 
     @Override

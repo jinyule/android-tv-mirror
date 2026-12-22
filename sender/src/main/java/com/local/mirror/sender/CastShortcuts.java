@@ -32,7 +32,7 @@ import java.util.function.Consumer;
  *       「投到 电视名」，桌面只放得下电视名（有的桌面在图标下面用长标签，「投到」占掉地方，看不出是哪台）。</li>
  *   <li>图标里只存「是哪台电视」（{@link Ref}），不存连接用的地址：点了以后回历史里查，查不到就不投。</li>
  *   <li>历史一变（换了地址、投了别的电视）就把名字同步过去（{@link #watch}）；起名存在别处，存完由首页调 {@link #sync}。电视从历史里没了，图标不禁用：
- *       禁用后的提示由各家桌面自己显示，而且同一个编号不能再放；照常打开入口，由镜投说清楚。</li>
+ *       禁用后的提示由各家桌面自己显示；只换成灰的、名字前面写「已失效」（{@link #offIcon}），照常打开入口，由镜投说清楚。加回来就变回原样。</li>
  * </ul>
  * 系统接口可能要几秒，都放在后台线程（{@link #worker}）。
  */
@@ -211,11 +211,23 @@ final class CastShortcuts {
         return build(ctx, id, e, label, label);
     }
 
+    /** 图标指的电视不在历史里了（用户删了，或太久没投被挤掉）：灰的，名字沿用图标上原来写的。 */
+    private static ShortcutInfo offIcon(Context ctx, ShortcutInfo old, Ref ref) {
+        String mark = Copy.f(CopyTvDelete.TD_ICON_OFF, "");
+        String name = text(old.getShortLabel());
+        String label = name != null && name.startsWith(mark) ? name : Copy.f(CopyTvDelete.TD_ICON_OFF, name == null ? "" : name);
+        return build(ctx, old.getId(), ref, label, label, R.drawable.ic_shortcut_cast_off);
+    }
+
     private static ShortcutInfo build(Context ctx, String id, DeviceHistory.Entry e, String shortLabel, String longLabel) {
+        return build(ctx, id, Ref.of(e), shortLabel, longLabel, R.drawable.ic_shortcut_cast);
+    }
+
+    private static ShortcutInfo build(Context ctx, String id, Ref ref, String shortLabel, String longLabel, int icon) {
         return new ShortcutInfo.Builder(ctx, id).setShortLabel(shortLabel).setLongLabel(longLabel)
-                .setIcon(Icon.createWithResource(ctx, R.drawable.ic_shortcut_cast))
+                .setIcon(Icon.createWithResource(ctx, icon))
                 .setActivity(new ComponentName(ctx, MainActivity.class))
-                .setIntent(intent(ctx, Ref.of(e))).build();
+                .setIntent(intent(ctx, ref)).build();
     }
 
     private static boolean same(ShortcutInfo a, ShortcutInfo b) {
@@ -242,7 +254,12 @@ final class CastShortcuts {
             for (ShortcutInfo p : sm.getPinnedShortcuts()) {
                 Ref ref = Ref.of(p.getIntent());
                 int i = ref == null ? -1 : ref.indexIn(history);
-                if (i < 0) continue;
+                if (ref == null) continue;
+                if (i < 0) {
+                    ShortcutInfo off = offIcon(ctx, p, ref);
+                    if (!same(p, off)) stale.add(off);
+                    continue;
+                }
                 onDesk.add(Ref.of(history.get(i)).id());
                 // 有的桌面能把菜单里那一项拖出来，它和菜单是同一个编号：还在菜单里就跟菜单写一样的
                 ShortcutInfo want = menuItem != null && p.getId().equals(menuItem.getId()) ? menuItem

@@ -28,7 +28,9 @@ final class CopyClasses {
             // 第 53 节：投屏中的两种提示；第 57 节：单独投的播放按钮
             "CopyTips", "CopyMediaKey",
             // 第 58 节：电视的播放功能卡住了
-            "CopyTvStuck"};
+            "CopyTvStuck",
+            // 第 61 节：删除用过的电视
+            "CopyTvDelete"};
 
     /** 一条文案：所在的类、常量名、内容。 */
     static final class Entry {

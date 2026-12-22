@@ -62,6 +62,12 @@ public class MirrorService extends Service implements MirrorSession.Callback {
     /** 结果卡已被用户关掉（或下一次开始了）。 */
     private static volatile boolean lastEndDismissed = true;
 
+    /** 已经叫服务开始投、会话还没建起来的那台，和叫的时刻（elapsedRealtime）。 */
+    private static volatile Target starting;
+    private static volatile long startingAtMs;
+    /** 系统没把服务拉起来时，不能一直算「正在开始」。 */
+    private static final long STARTING_MAX_MS = 10_000;
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean updatePosted;
     private Intent queuedStart;
@@ -87,6 +93,17 @@ public class MirrorService extends Service implements MirrorSession.Callback {
         return lastEnd;
     }
 
+    /** 正在开始投、{@link #session} 里还看不到的电视；没有为 null。 */
+    static Target starting() {
+        Target t = starting;
+        return t == null || SystemClock.elapsedRealtime() - startingAtMs > STARTING_MAX_MS ? null : t;
+    }
+
+    private static void starting(Target t) {
+        startingAtMs = SystemClock.elapsedRealtime();
+        starting = t;
+    }
+
     static boolean lastEndDismissed() {
         return lastEndDismissed;
     }
@@ -107,6 +124,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
                 .putExtra(EXTRA_HOST, target.host).putExtra(EXTRA_PORT, target.port)
                 .putExtra(EXTRA_NAME, target.nameIsAddress() ? null : target.name).putExtra(EXTRA_MODE, mode)
                 .putExtra(EXTRA_RESULT_CODE, resultCode).putExtra(EXTRA_RESULT_DATA, data);
+        starting(target);
         ctx.startForegroundService(i);
     }
 
@@ -119,6 +137,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
                 .putExtra(EXTRA_HOST, target.host).putExtra(EXTRA_PORT, target.port)
                 .putExtra(EXTRA_NAME, target.nameIsAddress() ? null : target.name).putExtra(EXTRA_MODE, mode)
                 .putExtra(EXTRA_APP, app.pkg).putExtra(EXTRA_APP_LABEL, app.label).putExtra(EXTRA_VD_AUDIO, audio);
+        starting(target);
         ctx.startForegroundService(i);
     }
 
@@ -264,6 +283,14 @@ public class MirrorService extends Service implements MirrorSession.Callback {
     }
 
     private int startSession(Intent intent) {
+        try {
+            return buildSession(intent);
+        } finally {
+            starting = null;
+        }
+    }
+
+    private int buildSession(Intent intent) {
         String host = intent.getStringExtra(EXTRA_HOST);
         int port = intent.getIntExtra(EXTRA_PORT, 27183);
         Target target = Target.of(intent.getStringExtra(EXTRA_NAME), host, port);

@@ -69,6 +69,7 @@ final class ScanAdded {
 
     /** 记住扫到的电视（同 tvId 或同地址的旧记录换掉）并排上选中；返回这台的列表项。 */
     static synchronized TvList.Item add(DiscoveryQr.Info info, String host, long nowMs) {
+        TvDelete.showAgain(info.hosts, info.port, info.tvId); // 刚删掉的，扫了它的码就再显示
         Target t = Target.of(info.name, host, info.port);
         for (int i = entries.size() - 1; i >= 0; i--) {
             Entry e = entries.get(i);
@@ -132,6 +133,23 @@ final class ScanAdded {
         List<String> out = new ArrayList<>();
         for (Entry e : entries) if (!out.contains(e.target.host)) out.add(e.target.host);
         return out;
+    }
+
+    /** 用户删了这几台：扫到时记的也去掉，返回去掉的（撤销用）。 */
+    static synchronized List<Entry> remove(List<DeviceHistory.Entry> gone) {
+        List<Entry> removed = new ArrayList<>();
+        for (Entry e : entries) if (TvDelete.anySame(gone, e.target, e.tvId)) removed.add(e);
+        entries.removeAll(removed);
+        if (pendingSelection != null && TvDelete.anySame(gone, pendingSelection)) pendingSelection = null;
+        return removed;
+    }
+
+    static synchronized void restore(List<Entry> removed) {
+        for (Entry e : removed) {
+            boolean again = false; // 这期间又扫了一次
+            for (Entry now : entries) again |= e.tvId != null && e.tvId.equals(now.tvId) || now.target.sameAddress(e.target);
+            if (!again && entries.size() < MAX) entries.add(e);
+        }
     }
 
     /** 单测用。 */

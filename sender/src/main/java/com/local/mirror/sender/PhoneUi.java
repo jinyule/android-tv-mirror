@@ -288,6 +288,7 @@ final class PhoneUi {
             case "scan": return R.drawable.ic_ui_scan;
             case "del": return R.drawable.ic_ui_del;
             case "pen": return R.drawable.ic_ui_pen;
+            case "trash": return R.drawable.ic_ui_trash;
             default: return R.drawable.ic_ui_info;
         }
     }

@@ -27,6 +27,8 @@ public class HermeticTestApp extends Application implements TestLifecycleApplica
         resetDiscoveryState();
         ScanAdded.clear();
         TvNames.clear();
+        TvDelete.clear();
+        ReflectionHelpers.setStaticField(MirrorService.class, "starting", null);
         // day4-shortcut：图标同步直接在主线程做完，时序确定；上一个测试留下的提示不带过来
         CastShortcuts.worker = Runnable::run;
         HomeShortcut.clear();

@@ -59,11 +59,11 @@ public class FirstVisitSessionTest {
         }
 
         @Override public void tvAccepted(String host, int port, KeyValues ack) {
-            TvTrust.accepted(RuntimeEnvironment.getApplication(), host, port, ack);
+            TvTrust.accepted(RuntimeEnvironment.getApplication(), host, port, ack, TvDelete.seq());
         }
 
         @Override public void tvRejected(Target t, Connection.RejectedException e) {
-            TvTrust.rejected(RuntimeEnvironment.getApplication(), t.host, t.port, e);
+            TvTrust.rejected(RuntimeEnvironment.getApplication(), t.host, t.port, e, TvDelete.seq());
         }
     }
 

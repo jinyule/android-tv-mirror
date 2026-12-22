@@ -1,0 +1,7 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <!-- 删除这台电视的记录，线宽和其他 ic_ui_* 一致 -->
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.75"
+        android:strokeLineJoin="round" android:strokeLineCap="round"
+        android:pathData="M4.5,6.5H19.5 M9.5,6.5V4.5H14.5V6.5 M6.5,6.5L7.5,19.5H16.5L17.5,6.5 M10.5,10.5V15.5 M13.5,10.5V15.5" />
+</vector>

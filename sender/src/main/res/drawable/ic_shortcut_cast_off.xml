@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 桌面图标指的电视已经不在列表里：和 ic_shortcut_cast 同一个图形，换成灰的 -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/shortcut_off_bg" />
+    <foreground android:drawable="@drawable/ic_shortcut_cast_off_fg" />
+</adaptive-icon>

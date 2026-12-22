@@ -119,6 +119,11 @@ final class HomeShortcut {
         fresh = false;
     }
 
+    /** 用户删了这几台电视：说的是它们的提示收掉。 */
+    static void forget(List<DeviceHistory.Entry> gone) {
+        if (notice != null && notice.ref != null && notice.ref.indexIn(gone) >= 0) clear();
+    }
+
     private static boolean blocked(Notice n) {
         return n != null && (n.kind == Kind.BLOCKED || n.kind == Kind.STILL_BLOCKED);
     }

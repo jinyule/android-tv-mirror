@@ -157,36 +157,89 @@ final class TvTrust {
         return host.toLowerCase(java.util.Locale.ROOT) + ":" + port;
     }
 
+    /** 删掉的一条和它原来排第几（撤销用）。 */
+    static final class Removed {
+        private final int at;
+        private final String line;
+
+        private Removed(int at, String line) {
+            this.at = at;
+            this.line = line;
+        }
+    }
+
+    /**
+     * 用户删了这几台：凭据也删。按 tvId 认；没有 tvId 的（老电视、只扫过码的）按地址认。
+     *
+     * @param keep 还留在历史里的电视，它们的凭据不动
+     */
+    List<Removed> forget(List<DeviceHistory.Entry> gone, List<DeviceHistory.Entry> keep) {
+        List<Removed> removed = new ArrayList<>();
+        List<Tv> left = new ArrayList<>();
+        for (int i = 0; i < tvs.size(); i++) {
+            Tv t = tvs.get(i);
+            boolean mine = false;
+            for (DeviceHistory.Entry e : gone) {
+                boolean byAddr = t.addrs.contains(addr(e.host, e.port));
+                mine |= e.tvId != null && !t.tvId.isEmpty() ? e.tvId.equals(t.tvId) : byAddr;
+            }
+            for (DeviceHistory.Entry k : keep) if (!t.tvId.isEmpty() && t.tvId.equals(k.tvId)) mine = false;
+            if (mine) removed.add(new Removed(i, line(t)));
+            else left.add(t);
+        }
+        tvs.clear();
+        tvs.addAll(left);
+        return removed;
+    }
+
+    /** 撤销：放回原来的位置。这期间又有了这台的凭据，以新的为准。 */
+    void restore(List<Removed> removed) {
+        for (Removed r : removed) {
+            Tv t = parseLine(r.line);
+            if (t == null || byId(t.tvId) != null) continue;
+            t.addrs.removeIf(a -> byAddr(a) != null);
+            if (t.addrs.isEmpty() && t.tvId.isEmpty()) continue;
+            tvs.add(Math.min(r.at, tvs.size()), t);
+        }
+        while (tvs.size() > MAX) tvs.remove(tvs.size() - 1);
+    }
+
     // 每行一台：tvId \t 地址,地址 \t 令牌 \t 扫到的时间 \t 还要不要带令牌 \t 密钥 \t 计数
     String save() {
         StringBuilder sb = new StringBuilder();
-        for (Tv t : tvs) {
-            sb.append(t.tvId).append('\t').append(String.join(",", t.addrs)).append('\t').append(t.token).append('\t')
-                    .append(t.tokenWallMs).append('\t').append(t.useToken ? 1 : 0).append('\t').append(t.key).append('\t')
-                    .append(t.ctr).append('\n');
-        }
+        for (Tv t : tvs) sb.append(line(t)).append('\n');
         return sb.toString();
+    }
+
+    private static String line(Tv t) {
+        return t.tvId + '\t' + String.join(",", t.addrs) + '\t' + t.token + '\t' + t.tokenWallMs + '\t'
+                + (t.useToken ? 1 : 0) + '\t' + t.key + '\t' + t.ctr;
     }
 
     private void parse(String text) {
         if (text == null) return;
         for (String line : text.split("\n")) {
-            String[] f = line.split("\t", -1);
-            if (f.length != 7 || tvs.size() >= MAX) continue;
-            Tv t = new Tv();
-            try {
-                t.tokenWallMs = Long.parseLong(f[3]);
-                t.ctr = Long.parseLong(f[6]);
-            } catch (NumberFormatException e) {
-                continue;
-            }
-            t.tvId = ProtocolFields.isValidTvId(f[0]) ? f[0] : "";
-            if (!f[1].isEmpty()) t.addrs.addAll(Arrays.asList(f[1].split(",")));
-            t.token = DiscoveryQr.isValidToken(f[2]) ? f[2] : "";
-            t.useToken = "1".equals(f[4]) && !t.token.isEmpty();
-            t.key = TrustProof.isValidKey(f[5]) ? f[5] : "";
-            tvs.add(t);
+            Tv t = tvs.size() >= MAX ? null : parseLine(line);
+            if (t != null) tvs.add(t);
         }
+    }
+
+    private static Tv parseLine(String line) {
+        String[] f = line.split("\t", -1);
+        if (f.length != 7) return null;
+        Tv t = new Tv();
+        try {
+            t.tokenWallMs = Long.parseLong(f[3]);
+            t.ctr = Long.parseLong(f[6]);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        t.tvId = ProtocolFields.isValidTvId(f[0]) ? f[0] : "";
+        if (!f[1].isEmpty()) t.addrs.addAll(Arrays.asList(f[1].split(",")));
+        t.token = DiscoveryQr.isValidToken(f[2]) ? f[2] : "";
+        t.useToken = "1".equals(f[4]) && !t.token.isEmpty();
+        t.key = TrustProof.isValidKey(f[5]) ? f[5] : "";
+        return t;
     }
 
     // ---------------- 存在手机上 ----------------
@@ -224,11 +277,27 @@ final class TvTrust {
         return hello;
     }
 
-    static void accepted(Context c, String host, int port, KeyValues ack) {
-        change(c, true, t -> t.accepted(host, port, ack));
+    /** @param since 这次连接开始时的 {@link TvDelete#seq}：之后用户删了这台，晚到的结果就不记 */
+    static void accepted(Context c, String host, int port, KeyValues ack, int since) {
+        change(c, true, t -> {
+            if (!TvDelete.deletedSince(since, host, port, ProtocolFields.tvId(ack))) t.accepted(host, port, ack);
+        });
     }
 
-    static void rejected(Context c, String host, int port, Connection.RejectedException e) {
-        change(c, false, t -> t.rejected(host, port, e.tvId, e.firstVisit));
+    /** @param since 同 {@link #accepted(Context, String, int, KeyValues, int)} */
+    static void rejected(Context c, String host, int port, Connection.RejectedException e, int since) {
+        change(c, false, t -> {
+            if (!TvDelete.deletedSince(since, host, port, e.tvId)) t.rejected(host, port, e.tvId, e.firstVisit);
+        });
+    }
+
+    static List<Removed> forget(Context c, List<DeviceHistory.Entry> gone, List<DeviceHistory.Entry> keep) {
+        List<Removed> removed = new ArrayList<>();
+        change(c, false, t -> removed.addAll(t.forget(gone, keep)));
+        return removed;
+    }
+
+    static void restore(Context c, List<Removed> removed) {
+        change(c, false, t -> t.restore(removed));
     }
 }

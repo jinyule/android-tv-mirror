@@ -84,6 +84,24 @@ final class TvList {
         return null;
     }
 
+    /**
+     * 搜到的里面去掉 {@code gone} 这几台（刚删掉的）。认法和 {@link #merge} 一样；历史里的先认，不会错拿走。
+     */
+    static List<DeviceDiscovery.Found> without(List<DeviceHistory.Entry> gone, List<DeviceHistory.Entry> history,
+            List<DeviceDiscovery.Found> found) {
+        List<DeviceHistory.Entry> all = new ArrayList<>(history);
+        all.addAll(gone);
+        List<DeviceDiscovery.Found> free = new ArrayList<>(found);
+        for (DeviceHistory.Entry e : history) free.remove(find(e, all, found, free));
+        List<DeviceDiscovery.Found> out = new ArrayList<>(found);
+        for (DeviceHistory.Entry e : gone) {
+            DeviceDiscovery.Found f = find(e, all, found, free);
+            free.remove(f);
+            out.remove(f);
+        }
+        return out;
+    }
+
     private static boolean ownedByHistory(List<DeviceHistory.Entry> history, String tvId) {
         for (DeviceHistory.Entry e : history) if (tvId.equals(e.tvId)) return true;
         return false;
