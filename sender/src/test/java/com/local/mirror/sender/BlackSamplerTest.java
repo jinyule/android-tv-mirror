@@ -18,7 +18,7 @@ public class BlackSamplerTest {
         BlackSampler s = new BlackSampler();
         int reads = 0;
         for (long t = 0; t < 10_000; t += 16) {
-            s.onNewFrame();
+            s.onNewFrame(t * MS);
             if (s.due(t * MS)) {
                 reads++;
                 s.onSample(true, t * MS);
@@ -39,15 +39,15 @@ public class BlackSamplerTest {
     @Test
     public void piggybacksOnCropAndReadsLastFrameOnce() {
         BlackSampler s = new BlackSampler();
-        s.onNewFrame();
+        s.onNewFrame(0);
         s.onSample(false, 0);
         for (long t = 16; t < 5_000; t += 16) {
-            s.onNewFrame();
+            s.onNewFrame(t * MS);
             assertFalse(s.due(t * MS));
             if (t % 400 == 0) s.onSample(false, t * MS);
         }
         // 最后来了一张黑的，没赶上顺带那次，然后画面停住
-        s.onNewFrame();
+        s.onNewFrame(4_999 * MS);
         int reads = 0;
         for (long t = 5_000; t < 15_000; t += 16) {
             if (s.due(t * MS)) {
@@ -70,6 +70,21 @@ public class BlackSamplerTest {
         assertEquals(0, s.blackForMs(6000 * MS));
         s.onSample(true, 7000 * MS);
         assertEquals(1000, s.blackForMs(8000 * MS));
+    }
+
+    /** 编码器重建卡住：来了新画面却一直没取样，2 秒后不再说黑着；取到了从那时重新数。 */
+    @Test
+    public void doesNotTrustAnOldAnswerWhenNewFramesGoUnread() {
+        BlackSampler s = new BlackSampler();
+        s.onNewFrame(0);
+        s.onSample(true, 0);
+        assertEquals(10_000, s.blackForMs(10_000 * MS));
+        s.onNewFrame(10_000 * MS);
+        s.onNewFrame(11_500 * MS);
+        assertEquals("正常等取样的时候不变", 12_000, s.blackForMs(12_000 * MS));
+        assertEquals("从最早没看过的那张算", 0, s.blackForMs(12_001 * MS));
+        s.onSample(true, 13_000 * MS);
+        assertEquals(1_000, s.blackForMs(14_000 * MS));
     }
 
     private static int[] line(int n, int v) {

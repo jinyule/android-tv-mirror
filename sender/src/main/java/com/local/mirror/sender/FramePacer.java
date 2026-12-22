@@ -366,7 +366,7 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
         else arrivalHead = (arrivalHead + 1) % arrivals.length;
         newFrame = true;
         haveFrame = true;
-        blackSampler.onNewFrame();
+        blackSampler.onNewFrame(arrivedNs);
         cropReadNext = autoCrop && blackSampleListener == null && window != EGL14.EGL_NO_SURFACE
                 && arrivedNs - lastDetectNs >= DETECT_INTERVAL_NS;
         tick();

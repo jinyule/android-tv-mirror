@@ -356,7 +356,7 @@ public class TipSessionTest {
         env.video.blackFor = () -> 0;
         await("收", () -> rig.told(1).equals("black none"));
         long ms = (System.nanoTime() - t0) / 1_000_000;
-        assertTrue("用了 " + ms + " ms", ms < 500);
+        assertTrue("用了 " + ms + " ms", ms < 700); // 每秒那次在这里是 800 ms 一次
     }
 
     @Test

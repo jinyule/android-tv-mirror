@@ -367,13 +367,19 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
 
     // ---------------- 状态 → 界面 ----------------
 
+    /** 第 60 节：手机说没说电视上是黑的。先读最近一次、再读起点（会话里反着写），读到一半变了也只会当成收起。 */
+    static void feedBlackTip(PlayerModel model, Session s, long now) {
+        long saidUs = s == null || s.isClosed() ? 0 : s.blackTipUs();
+        if (saidUs == 0) model.blackTip(-1, -1, now);
+        else model.blackTip(s.blackTipSinceUs() / 1000L, saidUs / 1000L, now);
+    }
+
     private void tick() {
         long nowUs = Protocol.nowUs();
         long now = nowUs / 1000L;
         Session s = MirrorHub.current();
         long since = s == null || s.isClosed() ? -1 : (nowUs - s.lastRecvUs()) / 1000L;
-        long blackUs = s == null || s != shown || s.isClosed() ? 0 : s.blackTipUs();
-        model.blackTip(blackUs == 0 ? -1 : blackUs / 1000L, now);
+        feedBlackTip(model, s == shown ? s : null, now);
         boolean gaveUpBefore = model.gaveUpFirstFrame();
         if (model.tick(now, since, MirrorHub.takeoverPrompt(), nowUs)) {
             goWaiting();

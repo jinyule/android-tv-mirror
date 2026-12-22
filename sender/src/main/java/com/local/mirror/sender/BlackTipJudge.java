@@ -5,6 +5,9 @@ package com.local.mirror.sender;
  *
  * <p>没有新权限就拿不到前台是哪个 App，所以按「一段黑」算一次：黑过以后，要在镜投以外的画面上连续亮
  * {@link #NEW_SEGMENT_MS} 才算这一段结束。看视频时点一下屏幕出控制条、几秒后又黑，仍是同一段，不重复说。
+ *
+ * <p>电视上的字（第 60 节）另外判断，见 {@link #onTv}：看电视的人没有别的地方可看，不怕重复，
+ * 所以不受「一段只说一次」和「最多几次」限制，只要这一次黑得够久、有声音就写。
  */
 final class BlackTipJudge {
     /** 连续黑这么久才说：片头、转场的黑场一般更短。 */
@@ -21,8 +24,8 @@ final class BlackTipJudge {
     static final int MAX_PER_SESSION = 3;
 
     /**
-     * 说出去以后还要再连续黑这么久，才让电视也写上（第 60 节）。弹横幅的手机上，横幅会先被投出去；
-     * 不等的话电视上的字会先出来、被横幅顶掉、再出来。
+     * 手机刚弹了通知、电视上还没写时，再等这么久才写（第 60 节）。弹横幅的手机上，横幅会先被投出去；
+     * 不等的话电视上的字会先出来、被横幅顶掉、再出来。不弹通知的那些次不用等。
      */
     static final long TV_DELAY_MS = 2_000;
 
@@ -34,10 +37,17 @@ final class BlackTipJudge {
     private int soundTicks;
     private long clearSinceMs = -1;
     private long graceUntilMs;
-    private long saidAtMs;
     private boolean spoken;
     private boolean on;
     private int count;
+    /** 最近一次 {@link #tick} 时电视上该写着。 */
+    private boolean tvDue;
+    /** 再前一次。 */
+    private boolean tvWasDue;
+    private long tvNotBeforeMs = Long.MIN_VALUE / 2;
+    /** 用户点了叉，电视上先不写了；亮满 {@link #CLEAR_MS} 才放开。 */
+    private boolean tvClosed;
+    private long tvClearSinceMs = -1;
 
     /**
      * @param counting  现在能不能算：正常投着、没在切换、屏幕亮着而且没锁屏
@@ -47,6 +57,19 @@ final class BlackTipJudge {
      * @return 该说了
      */
     boolean tick(long nowMs, boolean counting, long blackForMs, boolean sound, boolean selfFront) {
+        boolean due = judge(nowMs, counting, blackForMs, sound, selfFront);
+        if (!counting || blackForMs > 0 || selfFront) {
+            tvClearSinceMs = -1;
+        } else {
+            if (tvClearSinceMs < 0) tvClearSinceMs = nowMs;
+            if (nowMs - tvClearSinceMs >= CLEAR_MS) tvClosed = false;
+        }
+        tvWasDue = tvDue;
+        tvDue = onTv(nowMs);
+        return due;
+    }
+
+    private boolean judge(long nowMs, boolean counting, long blackForMs, boolean sound, boolean selfFront) {
         if (!counting) {
             floorMs = nowMs;
             startMs = -1;
@@ -73,7 +96,12 @@ final class BlackTipJudge {
             soundTicks = 0;
         }
         if (sound) soundTicks++;
-        return !spoken && count < MAX_PER_SESSION && nowMs - startMs >= BLACK_MS && soundTicks >= SOUND_TICKS;
+        return !spoken && count < MAX_PER_SESSION && blackWithSound(nowMs);
+    }
+
+    /** 这一次连续黑得够久，而且其中听得到声音。 */
+    private boolean blackWithSound(long nowMs) {
+        return startMs >= 0 && nowMs - startMs >= BLACK_MS && soundTicks >= SOUND_TICKS;
     }
 
     /** 真的说出去了。 */
@@ -81,13 +109,15 @@ final class BlackTipJudge {
         spoken = true;
         on = true;
         count++;
-        saidAtMs = nowMs;
+        // 电视上已经写着的不收（手机的通知被别的通知推迟了几秒才弹）
+        if (!tvWasDue) tvNotBeforeMs = nowMs + TV_DELAY_MS;
         graceUntilMs = nowMs + POPUP_GRACE_MS;
     }
 
     /** 用户关掉了卡片。 */
     void dismiss() {
         on = false;
+        tvClosed = true;
     }
 
     /** 说过了、画面还没恢复。 */
@@ -100,8 +130,11 @@ final class BlackTipJudge {
         return startMs >= 0;
     }
 
-    /** 电视上此刻该写着（第 60 节）：手机上还说着，而且画面正黑着；一亮就不写，不等手机上的提示撤掉。 */
+    /**
+     * 电视上此刻该写着（第 60 节）：只看这一次是不是连续黑满 {@link #BLACK_MS}、其中有声音，不管手机上说没说过。
+     * 一亮就不写。用户点过叉的，亮满 {@link #CLEAR_MS} 以后再黑才写。
+     */
     boolean onTv(long nowMs) {
-        return on && startMs >= 0 && nowMs - Math.max(startMs, saidAtMs) >= TV_DELAY_MS;
+        return !tvClosed && nowMs >= tvNotBeforeMs && blackWithSound(nowMs);
     }
 }

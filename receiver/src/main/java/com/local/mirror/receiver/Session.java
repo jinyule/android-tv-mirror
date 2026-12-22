@@ -117,6 +117,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private volatile long lastRecvUs;
     /** 第 60 节：手机最近一次说「电视上是黑的」的时刻（Protocol.nowUs），0 = 没说或已经收起。播放页按节拍来看，不逐条通知。 */
     private volatile long blackTipUs;
+    /** 第 60 节：从哪一刻起一直说黑着（中间没说过收起），算「最多写多久」用。先于 {@link #blackTipUs} 写，后于它读。 */
+    private volatile long blackTipSinceUs;
     /** 电视发的 BYE 已经写出（没有异常）。 */
     private volatile boolean byeWritten;
     /** 首帧已显示（A11），每个会话只通知一次。 */
@@ -210,6 +212,11 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     /** 第 60 节：见 {@link #blackTipUs}。 */
     long blackTipUs() {
         return blackTipUs;
+    }
+
+    /** 第 60 节：见 {@link #blackTipSinceUs}。 */
+    long blackTipSinceUs() {
+        return blackTipSinceUs;
     }
 
     boolean firstFrameShown() {
@@ -680,7 +687,9 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
                         break;
                     }
                     case Protocol.TV_TIP:
-                        blackTipUs = TvTip.code(m) == TvTip.BLACK ? now : 0;
+                        boolean black = TvTip.code(m) == TvTip.BLACK;
+                        if (black && blackTipUs == 0) blackTipSinceUs = now;
+                        blackTipUs = black ? now : 0;
                         break;
                     case Protocol.STATS:
                         stats.senderStats = m.kv();

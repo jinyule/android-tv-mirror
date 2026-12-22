@@ -58,7 +58,7 @@ final class PlayerModel {
      * {@link Dot#AUDIO} = 「已接上手机的声音」加大版（喇叭图标 + 大标题 + 琥珀描边，T38）。 */
     enum Dot { AMBER, HOLLOW, RED, MUTE, INFO, AUDIO }
 
-    /** 第 60 节：黑屏说明一次最多写这么久；手机一直说黑着也收起，不永远挂在画面上。 */
+    /** 第 60 节：手机连着说黑着，最多写到第一次说之后这么久，不永远挂在画面上。 */
     static final long BLACK_TIP_MAX_MS = 120_000;
     /** 第 60 节：收起后至少隔这么久才再写，乱发时不闪。 */
     static final long BLACK_TIP_GAP_MS = 1000;
@@ -235,8 +235,8 @@ final class PlayerModel {
     private long noteSeq;
     private long fitConfirmSeq;
 
-    /** 第 60 节：这一次从什么时候开始写的，-1 = 没在写。 */
-    private long blackTipSince = -1;
+    /** 第 60 节：手机要写着，而且没过期、没到上限。 */
+    private boolean blackTipWanted;
     /** 第 60 节：最早什么时候可以再写。 */
     private long blackTipNotBefore = Long.MIN_VALUE;
 
@@ -424,7 +424,7 @@ final class PlayerModel {
     }
 
     private void clearBlackTip() {
-        blackTipSince = -1;
+        blackTipWanted = false;
         blackTipNotBefore = Long.MIN_VALUE;
     }
 
@@ -432,14 +432,15 @@ final class PlayerModel {
      * 第 60 节：手机说投出来的画面是黑的。每个节拍喂一次；手机每 2 秒重说一遍，太久没再说就当成收起
      * （手机没来得及说「收起」时的兜底）。
      *
+     * @param sinceMs  手机从什么时候起一直说黑着（中间没说过收起），由会话记着：手机安静一阵、播放页重建都不重新算上限
      * @param saidAtMs 手机最近一次说的时刻，-1 = 没说或已经收起
      */
-    void blackTip(long saidAtMs, long now) {
-        if (saidAtMs < 0 || now - saidAtMs >= TvTip.EXPIRE_MS) {
-            if (blackTipSince >= 0) blackTipNotBefore = now + BLACK_TIP_GAP_MS;
-            blackTipSince = -1;
-        } else if (blackTipSince < 0 && now >= blackTipNotBefore) {
-            blackTipSince = now;
+    void blackTip(long sinceMs, long saidAtMs, long now) {
+        if (saidAtMs < 0 || now - saidAtMs >= TvTip.EXPIRE_MS || now - sinceMs >= BLACK_TIP_MAX_MS) {
+            if (blackTipWanted) blackTipNotBefore = now + BLACK_TIP_GAP_MS;
+            blackTipWanted = false;
+        } else if (now >= blackTipNotBefore) {
+            blackTipWanted = true;
         }
     }
 
@@ -447,9 +448,9 @@ final class PlayerModel {
      * 第 60 节：黑屏说明让着别的提示。断流时画面停住了，手机的话也可能过时，只留断流提示；
      * 换手机长条在等人按键，先让它；断线重连后还没画面的，写的是「正在恢复画面…」。
      */
-    private boolean blackTipOn(long now, boolean promptFull) {
+    private boolean blackTipOn(boolean promptFull) {
         return phase == Phase.PLAYING && (firstFrame || gaveUpFirstFrame) && !stalled && !promptFull
-                && blackTipSince >= 0 && now - blackTipSince < BLACK_TIP_MAX_MS;
+                && blackTipWanted;
     }
 
     /** 播放页离开（结束卡期间 onStop 等）：结束卡作废。 */
@@ -732,7 +733,7 @@ final class PlayerModel {
         }
         boolean promptFull = promptFull(prompt, nowUs);
         s.stalled = stalled;
-        s.blackTip = blackTipOn(now, promptFull);
+        s.blackTip = blackTipOn(promptFull);
         s.strip = stalled ? strip(StripKind.STALL, now)
                 : stripSlot == null ? null : strip(stripSlot, now);
         // 检视 TV-m1：换手机长条出现时立即收起按键提示条（填充面板见下），避免底部浮层叠得太高。

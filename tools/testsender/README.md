@@ -94,7 +94,7 @@ $TS --host 192.168.1.11 --file build/teststreams/land_1920x864_30fps.h264 --audi
 | `--qr-token T` | HELLO 带扫码令牌（电视码里 `t=` 后面那段）：模拟扫过码的手机，不用在电视上确认 |
 | `--trust-file F` | 按新手机走：带 `trustV`，电视发的密钥存进文件 F，下次带证明（要和 `--id` 一起用）。不给就是老手机，电视只按 id 认。文件里是真密钥，别提交 |
 | `--replay` | 配合 `--trust-file`：不加计数，重放上一次的证明，电视应当不认 |
-| `--tv-tip A,B[,HOW]` | 第 A 秒让电视写「电视上是黑的」的说明，第 B 秒收起（BEHAVIOR-SPEC §60）。`HOW`：`ok`（默认，每 2 秒重说一遍）、`drop`（到 B 不再重说、也不说收起，试电视自己收）、`bad`（A 到 B 一直发认不得的、超长的内容）、`flood`（A 到 B 每 5 毫秒来回写 / 收） |
+| `--tv-tip A,B[,HOW]` | 第 A 秒让电视写「电视上是黑的」的说明，第 B 秒收起（BEHAVIOR-SPEC §60）。`HOW`：`ok`（默认，每 2 秒重说一遍）、`drop`（到 B 不再重说、也不说收起，试电视自己收）、`pause`（每分钟停 8 秒不说，试「最多写 2 分钟」不会重新算）、`bad`（A 到 B 一直发认不得的、超长的内容）、`flood`（A 到 B 每 5 毫秒来回写 / 收） |
 | `--tv-tip-force` | 电视没说认得也照发，试老电视会不会断 |
 | `--no-wait-fields` | HELLO 不带 `waitMs` / `waitLeftMs`（模拟老手机） |
 

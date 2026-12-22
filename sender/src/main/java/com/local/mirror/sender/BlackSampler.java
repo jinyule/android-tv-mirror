@@ -10,16 +10,26 @@ package com.local.mirror.sender;
 final class BlackSampler {
     static final long INTERVAL_MS = 1000;
     private static final long INTERVAL_NS = INTERVAL_MS * 1_000_000L;
+    /** 有新画面、却这么久都没取到样（编码器重建卡住了）：上次的结论不能再信。正常最多等 {@link #INTERVAL_MS}。 */
+    static final long STALE_MS = 2000;
 
     /** 有新画面到了、还没有取过样。 */
-    private boolean unseen;
+    private volatile boolean unseen;
+    /** 最早那张还没看过的画面是什么时候到的，{@link #unseen} 时才有意义。 */
+    private volatile long unseenSinceNs;
     private boolean sampled;
     private long lastNs;
     private volatile boolean black;
     private volatile long blackSinceNs;
 
-    void onNewFrame() {
+    void onNewFrame(long nowNs) {
+        if (unseen) return;
+        unseenSinceNs = nowNs;
         unseen = true;
+    }
+
+    private boolean stale(long nowNs) {
+        return unseen && nowNs - unseenSinceNs > STALE_MS * 1_000_000L;
     }
 
     /** 现在要不要专门读一次。 */
@@ -34,16 +44,16 @@ final class BlackSampler {
      */
     boolean onSample(boolean isBlack, long nowNs) {
         boolean first = !sampled;
+        if (isBlack && (!black || stale(nowNs))) blackSinceNs = nowNs;
         unseen = false;
         sampled = true;
         lastNs = nowNs;
-        if (isBlack && !black) blackSinceNs = nowNs;
         black = isBlack;
         return first;
     }
 
-    /** 到此刻连续黑了多久；最近一次取样不黑、或还没取过样时为 0。 */
+    /** 到此刻连续黑了多久；最近一次取样不黑、还没取过样、或新画面太久没取到样时为 0。 */
     long blackForMs(long nowNs) {
-        return black ? Math.max(1, (nowNs - blackSinceNs) / 1_000_000L) : 0;
+        return black && !stale(nowNs) ? Math.max(1, (nowNs - blackSinceNs) / 1_000_000L) : 0;
     }
 }

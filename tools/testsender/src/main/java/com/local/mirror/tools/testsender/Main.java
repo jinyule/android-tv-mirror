@@ -175,7 +175,7 @@ public final class Main {
                 "  --qr-token T          HELLO 带扫码令牌 T（电视码里 t= 后面那段）：扫过码的手机不用在电视上确认",
                 "  --trust-file F        按新手机走：电视发的密钥存进文件 F，以后带证明；和 --id 一起用。不给 = 老手机，电视只按 id 认",
                 "  --tv-tip A,B[,HOW]    第 A 秒让电视写「电视上是黑的」的说明，第 B 秒收起；HOW：ok（默认，每 2 秒重说一遍）、",
-                "                        drop（到 B 不再重说、也不说收起）、bad（一直发认不得的内容）、flood（每 5 毫秒来回写 / 收）",
+                "                        drop（到 B 不再重说、也不说收起）、pause（每分钟停 8 秒不说）、bad（一直发认不得的内容）、flood（每 5 毫秒来回写 / 收）",
                 "  --tv-tip-force        电视没说认得也照发（试老电视会不会断）",
                 "  --replay              配合 --trust-file：不加计数，重放上一次的证明（电视应当不认）"));
     }
@@ -249,8 +249,8 @@ public final class Main {
             System.err.println("--audio-after 和 --no-audio 不能同时用");
             return false;
         }
-        if (!java.util.Arrays.asList("ok", "drop", "bad", "flood").contains(tvTipHow)) {
-            System.err.println("--tv-tip 的 HOW 只能是 ok、drop、bad、flood");
+        if (!java.util.Arrays.asList("ok", "drop", "pause", "bad", "flood").contains(tvTipHow)) {
+            System.err.println("--tv-tip 的 HOW 只能是 ok、drop、pause、bad、flood");
             return false;
         }
         if (byeReason.isEmpty()) {
@@ -492,6 +492,7 @@ public final class Main {
         long sent = 0;
         try {
             for (long t = from; t < to && running.get(); t += step) {
+                if (tvTipHow.equals("pause") && (t - from) % 60_000_000L > 52_000_000L) continue;
                 sleepUntil(t);
                 Message m = tvTipHow.equals("bad") ? bad[(int) (sent % bad.length)]
                         : TvTip.message(tvTipHow.equals("flood") && sent % 2 == 1 ? TvTip.NONE : TvTip.BLACK);

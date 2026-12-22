@@ -397,6 +397,9 @@ final class PlayerOverlays {
         private final int[] stackH = new int[6];
         private final boolean[] stackCenter = new boolean[6];
         private final int[] stackPos = new int[12];
+        /** 黑屏说明要避开的浮层上下边（最多 9 个，预分配）。 */
+        private final int[] avoidTop = new int[9];
+        private final int[] avoidBottom = new int[9];
 
         OverlayLayer(Context c) {
             super(c);
@@ -503,23 +506,34 @@ final class PlayerOverlays {
             int tw = blackTip.getMeasuredWidth();
             int th = blackTip.getMeasuredHeight();
             int x = (w - tw) / 2;
-            int top = 0;
-            int bottom = h;
+            int n = 0;
             for (int i = 0; i < getChildCount(); i++) {
                 View v = getChildAt(i);
                 if (v == blackTip || v.getVisibility() == GONE || v.getRight() <= x || v.getLeft() >= x + tw) continue;
-                if (v.getTop() + v.getBottom() < h) top = Math.max(top, v.getBottom() + Space.OVERLAY_GAP);
-                else bottom = Math.min(bottom, v.getTop() - Space.OVERLAY_GAP);
+                avoidTop[n] = v.getTop() - Space.OVERLAY_GAP;
+                avoidBottom[n++] = v.getBottom() + Space.OVERLAY_GAP;
             }
-            int y = centerBetween(h, th, top, bottom);
+            int y = nearestCenter(h, th, avoidTop, avoidBottom, n);
             if (y < 0) blackTip.layout(0, 0, 0, 0);
             else blackTip.layout(x, y, x + tw, y + th);
         }
 
-        /** 高 height 的一块尽量放在正中，但要整个在 [top, bottom] 里；放不下返回 -1。 */
-        static int centerBetween(int stageH, int height, int top, int bottom) {
-            if (bottom - top < height) return -1;
-            return Math.max(top, Math.min((stageH - height) / 2, bottom - height));
+        /**
+         * 高 height 的一块放在离正中最近、不碰前 n 段 [top, bottom] 也不出安全区的地方；没有这样的地方返回 -1。
+         * 最近的地方只会是正中，或紧挨着某一段的上面、下面。
+         */
+        static int nearestCenter(int stageH, int height, int[] top, int[] bottom, int n) {
+            int mid = (stageH - height) / 2;
+            int best = -1;
+            for (int i = -1; i < 2 * n; i++) {
+                int y = i < 0 ? mid : i % 2 == 0 ? top[i / 2] - height : bottom[i / 2];
+                if (y < Space.SAFE_Y || y + height > stageH - Space.SAFE_Y) continue;
+                if (best >= 0 && Math.abs(y - mid) >= Math.abs(best - mid)) continue;
+                boolean free = true;
+                for (int k = 0; k < n && free; k++) free = y >= bottom[k] || y + height <= top[k];
+                if (free) best = y;
+            }
+            return best;
         }
 
         /**

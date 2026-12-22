@@ -17,6 +17,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.util.ReflectionHelpers;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -43,6 +44,8 @@ public class BlackTipTest {
     private long now = T0;
     /** 手机最近一次说「黑着」的时刻，-1 = 没说。 */
     private long said = -1;
+    /** 从哪一刻起一直说黑着（会话里也是这么记的），-1 = 没说。 */
+    private long since = -1;
     private long sinceMsg;
     private TakeoverPolicy.Prompt prompt = TakeoverPolicy.Prompt.NONE;
 
@@ -57,7 +60,8 @@ public class BlackTipTest {
         for (long end = now + ms; now < end; ) {
             now += 250;
             if (repeat && (said < 0 || now - said >= TvTip.REPEAT_MS)) said = now;
-            m.blackTip(said, now);
+            since = said < 0 ? -1 : since < 0 ? said : since;
+            m.blackTip(since, said, now);
             m.tick(now, sinceMsg, prompt, now * 1000L);
         }
     }
@@ -107,6 +111,29 @@ public class BlackTipTest {
         run(PlayerModel.BLACK_TIP_GAP_MS, false);
         run(500, true);
         assertTrue(shown());
+    }
+
+    /** 到了 2 分钟以后，手机安静一阵再接着说、播放页重建接上同一个会话，都不重新算。 */
+    @Test
+    public void capIsNotRestarted() {
+        playing();
+        run(60_000, true);
+        assertTrue(shown());
+        run(8_000, false);
+        assertFalse("太久没说", shown());
+        said = now;
+        run(PlayerModel.BLACK_TIP_MAX_MS - 68_000 - 250, true);
+        assertTrue("没到 2 分钟，接着写", shown());
+        run(500, true);
+        assertFalse("从第一次说算起", shown());
+        run(8_000, false);
+        said = now;
+        run(10_000, true);
+        assertFalse("安静过也不重新算", shown());
+
+        m.onSessionStarted("手机A", false, true, now); // 播放页重建：新的模型，同一个会话
+        run(10_000, true);
+        assertFalse(shown());
     }
 
     /** 来回说「写 / 收」：收起后 1 秒内不再写，不会一直闪。 */
@@ -219,8 +246,17 @@ public class BlackTipTest {
             try {
                 w.write(TvTip.message(TvTip.BLACK));
                 await("写", () -> s.blackTipUs() > 0);
+                long first = s.blackTipUs();
+                assertEquals(first, s.blackTipSinceUs());
+                w.write(TvTip.message(TvTip.BLACK));
+                await("重说", () -> s.blackTipUs() > first);
+                assertEquals("重说不改起点", first, s.blackTipSinceUs());
+                assertCapCountsFrom(s, first / 1000L);
                 w.write(TvTip.message("任意文字"));
                 await("不认识的代号 = 收起", () -> s.blackTipUs() == 0);
+                w.write(TvTip.message(TvTip.BLACK));
+                await("说过收起再写", () -> s.blackTipUs() > 0);
+                assertTrue("重新算", s.blackTipSinceUs() > first);
                 char[] big = new char[60_000];
                 java.util.Arrays.fill(big, 'x');
                 w.write(Message.kv(Protocol.TV_TIP, new KeyValues().put(TvTip.KEY, TvTip.BLACK).put("p", new String(big))));
@@ -237,6 +273,24 @@ public class BlackTipTest {
                 s.awaitStopped(3000);
             }
         }
+    }
+
+    /** 播放页从会话取数：2 分钟从会话记的起点算，不从最近一次说算。 */
+    private void assertCapCountsFrom(Session s, long first) {
+        long real = s.blackTipUs();
+        PlayerModel p = new PlayerModel();
+        p.onSessionStarted("手机A", false, true, first);
+        long t = first + PlayerModel.BLACK_TIP_MAX_MS - 250;
+        ReflectionHelpers.setField(s, "blackTipUs", t * 1000L);
+        PlayerActivity.feedBlackTip(p, s, t);
+        assertTrue(p.snapshot(t, prompt, t * 1000L).blackTip);
+        PlayerActivity.feedBlackTip(p, null, t);
+        assertFalse("不是这一页的会话", p.snapshot(t, prompt, t * 1000L).blackTip);
+        t += 2_000;
+        ReflectionHelpers.setField(s, "blackTipUs", t * 1000L);
+        PlayerActivity.feedBlackTip(p, s, t);
+        assertFalse("到 2 分钟了", p.snapshot(t, prompt, t * 1000L).blackTip);
+        ReflectionHelpers.setField(s, "blackTipUs", real);
     }
 
     // ---------------- 画面 ----------------
@@ -318,6 +372,23 @@ public class BlackTipTest {
         assertEquals(View.GONE, tipBlock().getVisibility());
     }
 
+    /** 投屏结束、换了会话：界面上立刻没，不在结束卡或新画面上淡出。 */
+    @Test
+    public void goneFromTheScreenAtOnce() throws Exception {
+        playing();
+        run(1_000, true);
+        draw(snap(), "black-tip-before-end");
+        assertEquals(View.VISIBLE, tipBlock().getVisibility());
+        o.onSessionChanged();
+        assertEquals("换会话", View.GONE, tipBlock().getVisibility());
+
+        draw(snap(), "black-tip-before-end");
+        assertEquals(View.VISIBLE, tipBlock().getVisibility());
+        assertTrue(m.onSessionEnded(EndReason.peerBye(Protocol.BYE_USER), "手机A", now));
+        o.bind(snap(), null, now, 1920, 864);
+        assertEquals("结束卡", View.GONE, tipBlock().getVisibility());
+    }
+
     @Test
     public void renderWithOthers() throws Exception {
         playing();
@@ -352,13 +423,29 @@ public class BlackTipTest {
         assertTrue("往上让", tipBlock().getTop() < 480);
     }
 
-    /** 挪开的算法：平常居中；上面或下面被占了就让；放不下就不画。 */
+    /** 挪开的算法：平常居中；碰上了放到离正中最近的空处；放不下就不画。 */
     @Test
-    public void centerBetween() {
-        assertEquals(480, PlayerOverlays.OverlayLayer.centerBetween(1080, 120, 0, 1080));
-        assertEquals("上面的压下来", 520, PlayerOverlays.OverlayLayer.centerBetween(1080, 120, 520, 1080));
-        assertEquals("下面的顶上来", 380, PlayerOverlays.OverlayLayer.centerBetween(1080, 120, 0, 500));
-        assertEquals(400, PlayerOverlays.OverlayLayer.centerBetween(1080, 120, 400, 520));
-        assertEquals("放不下", -1, PlayerOverlays.OverlayLayer.centerBetween(1080, 120, 401, 520));
+    public void nearestCenter() {
+        assertEquals(480, near());
+        assertEquals("不挨着的不管", 480, near(54, 400, 700, 900));
+        assertEquals("上面的压下来", 520, near(54, 520));
+        assertEquals("下面的顶上来", 380, near(500, 1026));
+        assertEquals("刚好夹得下", 400, near(54, 400, 520, 1026));
+        assertEquals("放不下", -1, near(54, 401, 520, 1026));
+        assertEquals("详细档下面挂着角卡：放到角卡下面", 745, near(30, 568, 544, 745));
+        assertEquals("角卡下面也占了", -1, near(30, 568, 544, 745, 860, 1026));
+        assertEquals("不出安全区", -1, near(150, 910));
+    }
+
+    /** 中间高 120 的一块；后面是要避开的各段上下边。 */
+    private static int near(int... edges) {
+        int n = edges.length / 2;
+        int[] top = new int[n];
+        int[] bottom = new int[n];
+        for (int i = 0; i < n; i++) {
+            top[i] = edges[2 * i];
+            bottom[i] = edges[2 * i + 1];
+        }
+        return PlayerOverlays.OverlayLayer.nearestCenter(1080, 120, top, bottom, n);
     }
 }
