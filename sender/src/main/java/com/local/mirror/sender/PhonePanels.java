@@ -298,6 +298,7 @@ final class PhonePanels {
         helpItem(ui, items, "tv", Copy.P_HELP_BOOT, Copy.P_HELP_BOOT_SUB);
         View find = helpItem(ui, items, "wifi", Copy.P_HELP_SEARCH, Copy.P_HELP_SEARCH_SUB);
         ui.clickable(find, ui.rect(0, 12), 12, v -> openFind.run());
+        if (!CastShortcuts.pinSupported()) helpItem(ui, items, "cast", CopyShortcut.SH_HELP_TITLE, CopyShortcut.SH_HELP_BODY);
         items.addView(ui.btn2(Copy.P_HELP_OK, false, v -> done.run()));
         return items;
     }

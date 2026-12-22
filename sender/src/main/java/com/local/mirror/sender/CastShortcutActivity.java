@@ -1,0 +1,245 @@
+package com.local.mirror.sender;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.media.projection.MediaProjectionConfig;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import com.local.mirror.proto.Protocol;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+
+/**
+ * 点了「投到 电视名」（长按图标的菜单或桌面图标）以后的入口（day4-shortcut，BEHAVIOR-SPEC §54）。自己没有页面：
+ * 先找到那台电视 → 弹系统的录屏询问（整个屏幕）→ 开始投，打开投屏页。一共点两下。
+ * <ul>
+ *   <li>先找电视再问录屏：电视没开时不让用户白点一次。找的时候按 tvId 认，换了地址也找得到，同一个地址换成了
+ *       别的电视也不会投错。</li>
+ *   <li>已经在投（包括连接中）：直接打开投屏页，不投第二遍。</li>
+ *   <li>投不了：打开首页，原因和「再试一次」由 {@link HomeShortcut} 显示。</li>
+ * </ul>
+ *
+ * <p>安全：清单里不导出，只有镜投自己和系统替桌面打开快捷方式时进得来。Intent 里只有「是哪台电视」，不收地址去连：
+ * 一律回历史里查（{@link CastShortcuts.Ref}）。真正开始投屏还要用户在系统的录屏询问里点同意。
+ */
+public final class CastShortcutActivity extends Activity {
+    private static final String TAG = "镜投.快捷入口";
+    private static final int REQ_CAPTURE = 1;
+    private static final int REQ_PERMISSIONS = 2;
+    /** 找电视最多等多久：听到要找的那台就提前结束，只有真的不在才等满。 */
+    static final int FIND_WINDOW_MS = 2500;
+    /** 多数时候一眨眼就找到，过了这么久才写「正在找」。 */
+    static final long FINDING_SHOW_MS = 400;
+    /** 等投屏服务把会话建起来再打开投屏页，不先闪一下首页。 */
+    private static final long SESSION_WAIT_MS = 2000;
+
+    /** 找电视：在后台找，听到 {@code enough} 的那台就提前结束，结果（任意线程）交给 {@code done}。单测换成假的。 */
+    interface Finder {
+        void find(Context app, int timeoutMs, List<String> unicastHosts, Predicate<DeviceDiscovery.Found> enough,
+                  Consumer<List<DeviceDiscovery.Found>> done);
+    }
+
+    static Finder finder = (app, timeoutMs, hosts, enough, done) -> new Thread(
+            () -> done.accept(DeviceDiscovery.discover(app, timeoutMs, hosts, enough)), "镜投-图标找电视").start();
+
+    /**
+     * 第一次投整个屏幕前的提醒。三个回调调且只调一个：{@code go} 继续投；{@code toHome} 改用只投一个 App，去首页；
+     * {@code quit} 关掉提醒、不投了。
+     */
+    interface BeforeWholeScreen {
+        void run(Activity activity, Runnable go, Runnable toHome, Runnable quit);
+    }
+
+    /** 调用点：提醒由 day4-home 提供，合并时把这一行换成它的公共方法。现在直接继续。 */
+    static BeforeWholeScreen beforeWholeScreen = (activity, go, toHome, quit) -> go.run();
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private Target target;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        FileLog.init(this);
+        CastShortcuts.watch(this);
+        if (state != null && state.getString("host") != null) {
+            // 系统询问开着的时候被回收重建：结果随后送到 onActivityResult / onRequestPermissionsResult
+            target = Target.of(state.getString("name"), state.getString("host"), state.getInt("port"));
+            return;
+        }
+        find();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        if (target == null) return;
+        out.putString("host", target.host);
+        out.putInt("port", target.port);
+        out.putString("name", target.nameIsAddress() ? null : target.name);
+    }
+
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
+    private static boolean casting() {
+        MirrorSession s = MirrorService.session();
+        return s != null && s.status().running();
+    }
+
+    private void find() {
+        if (casting()) {
+            openMain();
+            return;
+        }
+        List<DeviceHistory.Entry> history = DeviceHistory.load(this);
+        CastShortcuts.Ref asked = CastShortcuts.Ref.of(getIntent());
+        int index = asked != null ? asked.indexIn(history) : history.isEmpty() ? -1 : 0;
+        if (index < 0) {
+            fail(asked == null ? HomeShortcut.Kind.NO_TV : HomeShortcut.Kind.REMOVED, null, null);
+            return;
+        }
+        DeviceHistory.Entry tv = history.get(index);
+        CastShortcuts.Ref ref = CastShortcuts.Ref.of(tv);
+        String name = CastShortcuts.tvName(tv);
+        CastShortcuts.reportUsed(this, ref);
+        if (!DeviceDiscovery.hasNetwork(this)) {
+            fail(HomeShortcut.Kind.NO_NETWORK, ref, name);
+            return;
+        }
+        handler.postDelayed(() -> showFinding(name), FINDING_SHOW_MS);
+        List<String> hosts = new ArrayList<>();
+        // 要找的那台排最前；别的也问一声，和首页一样顺便更新它们的地址
+        hosts.add(tv.host);
+        for (DeviceHistory.Entry e : history) if (!hosts.contains(e.host)) hosts.add(e.host);
+        String pinnedKey = DeviceHistory.manualKey(this);
+        Context app = getApplicationContext();
+        finder.find(app, FIND_WINDOW_MS, hosts,
+                f -> match(history, index, java.util.Collections.singletonList(f), pinnedKey) != null, found -> {
+                    Target t = match(history, index, found, pinnedKey);
+                    for (DeviceDiscovery.Found f : found) {
+                        if (f.tvId != null) DeviceHistory.onDiscovered(app, f.host, f.port, f.tvId, f.name);
+                    }
+                    handler.post(() -> found(t, ref, name));
+                });
+    }
+
+    /** 应答里有没有历史第 {@code index} 台；有就返回现在的地址。认法和首页列表一样（{@link TvList#merge}）。 */
+    static Target match(List<DeviceHistory.Entry> history, int index, List<DeviceDiscovery.Found> found,
+            String pinnedKey) {
+        TvList.Item it = TvList.merge(history, found, pinnedKey).get(index);
+        return it.found ? it.target : null;
+    }
+
+    private void found(Target t, CastShortcuts.Ref ref, String name) {
+        if (isFinishing() || isDestroyed()) return;
+        handler.removeCallbacksAndMessages(null);
+        setContentView(new View(this));
+        if (t == null) {
+            fail(HomeShortcut.Kind.NOT_FOUND, ref, name);
+            return;
+        }
+        beforeWholeScreen.run(this, () -> {
+            target = t;
+            askPermissions();
+        }, this::openMain, this::finish);
+    }
+
+    /** 声音和通知权限只在从没问过时问一次：平时点图标不多出步骤，没声音时投屏页上有「去开启」。 */
+    private void askPermissions() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                || DeviceHistory.audioPermissionAsked(this)) {
+            askCapture();
+            return;
+        }
+        DeviceHistory.setAudioPermissionAsked(this);
+        List<String> want = new ArrayList<>();
+        want.add(Manifest.permission.RECORD_AUDIO);
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            want.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        requestPermissions(want.toArray(new String[0]), REQ_PERMISSIONS);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_PERMISSIONS) askCapture();
+    }
+
+    private void askCapture() {
+        MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
+        startActivityForResult(Build.VERSION.SDK_INT >= 34
+                ? mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                : mpm.createScreenCaptureIntent(), REQ_CAPTURE);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_CAPTURE) return;
+        if (resultCode != RESULT_OK || data == null || target == null) {
+            // 从桌面来的，回桌面去；不打开首页
+            Toast.makeText(this, CopyShortcut.SH_NOT_STARTED, Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
+        if (casting()) {
+            // 询问开着的时候别处已经投上了
+            openMain();
+            return;
+        }
+        DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port);
+        MirrorService.start(this, target, DeviceHistory.loadMode(this, Protocol.MODE_LOW_LATENCY), resultCode, data);
+        openMainWhenStarted(SystemClock.elapsedRealtime() + SESSION_WAIT_MS);
+    }
+
+    private void openMainWhenStarted(long until) {
+        // 没建起来（系统没给录屏）时 lastEnd 会留下结果卡，首页照常显示
+        if (casting() || SystemClock.elapsedRealtime() >= until) openMain();
+        else handler.postDelayed(() -> openMainWhenStarted(until), 50);
+    }
+
+    private void fail(HomeShortcut.Kind kind, CastShortcuts.Ref ref, String name) {
+        Log.i(TAG, "点图标没投成: " + kind);
+        HomeShortcut.post(kind, ref, name);
+        openMain();
+    }
+
+    private void openMain() {
+        startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        finish();
+    }
+
+    private void showFinding(String name) {
+        PhoneUi ui = new PhoneUi(this, PhoneColors.of(this));
+        TextView t = ui.text(Copy.f(CopyShortcut.SH_FINDING, name), PhoneType.SNACK, ui.c.snackText);
+        t.setBackground(ui.rect(ui.c.snackBg, 12));
+        t.setPadding(ui.dp(20), ui.dp(14), ui.dp(20), ui.dp(14));
+        t.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        FrameLayout root = new FrameLayout(this);
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
+        p.setMargins(ui.dp(24), 0, ui.dp(24), 0);
+        root.addView(t, p);
+        setContentView(root);
+    }
+}

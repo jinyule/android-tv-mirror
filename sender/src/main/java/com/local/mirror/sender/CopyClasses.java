@@ -20,7 +20,9 @@ final class CopyClasses {
             // DAY-a11y-pairing：让镜投帮你点
             "CopyA11y",
             // 首页两种投法、起名、找不到电视
-            "CopyHome"};
+            "CopyHome",
+            // day4-shortcut：一点就投到上次的电视
+            "CopyShortcut"};
 
     /** 一条文案：所在的类、常量名、内容。 */
     static final class Entry {

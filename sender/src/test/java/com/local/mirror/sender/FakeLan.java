@@ -27,6 +27,7 @@ final class FakeLan implements MainActivity.Discoverer {
         FakeLan f = new FakeLan();
         current = f;
         MainActivity.discoverer = f;
+        CastShortcutActivity.finder = (app, timeoutMs, hosts, enough, done) -> f.discover(app, timeoutMs, hosts, done);
         return f;
     }
 

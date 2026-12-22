@@ -89,6 +89,17 @@
         </activity>
         <!-- WP-SCAN 段落结束 -->
 
+        <!-- day4-shortcut：长按图标 / 桌面图标「投到 电视名」的入口。不对外开放：桌面是经系统以镜投自己的身份打开它的
+             （快捷方式可以指向不导出的页面），别的 App 直接打不开，也就不能借它发起投屏或指定电视。
+             透明、单独的任务、不进最近任务：不经过首页，直接到系统的录屏询问 -->
+        <activity
+            android:name=".CastShortcutActivity"
+            android:exported="false"
+            android:taskAffinity="${applicationId}.shortcut"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density|uiMode|fontScale" />
+
         <service
             android:name=".MirrorService"
             android:exported="false"

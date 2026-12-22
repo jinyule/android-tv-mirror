@@ -78,6 +78,16 @@ public class DeviceDiscoveryTest {
         }
     }
 
+    /** day4-shortcut：听到要找的那台就结束，不等收包窗口走完。 */
+    @Test public void stopsAsSoonAsTheWantedTvAnswers() throws Exception {
+        try (RecordingSocket socket = new RecordingSocket()) {
+            long start = System.nanoTime();
+            assertDiscovered(DeviceDiscovery.discover(context, 20_000, List.of(TV_HOST), socket, (network, ds) -> { },
+                    f -> f.host.equals(TV_HOST)));
+            assertTrue((System.nanoTime() - start) / 1_000_000 < 10_000);
+        }
+    }
+
     @Test public void sendsWithoutBindingWhenOnlyVpnIsAvailable() throws Exception {
         try (RecordingSocket socket = new RecordingSocket()) {
             assertDiscovered(DeviceDiscovery.discover(context, 650, List.of(TV_HOST), socket,

@@ -148,6 +148,8 @@ public class MainActivity extends Activity {
     private LinearLayout body;
     private ScreenCardView screen;
     private LinearLayout cards;
+    /** day4-shortcut：快捷图标的提示卡和「放到桌面」那一行。 */
+    private HomeShortcut shortcut;
     private CardSlot resultSlot;
     private CardSlot processSlot;
     private CardSlot tipSlot;
@@ -419,6 +421,7 @@ public class MainActivity extends Activity {
             deferredResults.clear();
             for (java.util.function.Consumer<MainActivity> r : results) r.accept(this);
         }
+        if (vdTest == null) manualItem = shortcut.resume(manualItem);
         // A21：距离上一次开始搜索超过 10 秒就自动搜一次（授权 / 权限对话框、通知栏回来都会触发 onResume）
         if (vdTest == null && SystemClock.elapsedRealtime() - lastDiscoverStartMs > AUTO_DISCOVER_THROTTLE_MS) discover();
         if (vdTest == null) takeScanned();
@@ -493,6 +496,7 @@ public class MainActivity extends Activity {
         switchSlot = ui.vbox();
         infoSlot = ui.vbox();
         notificationSlot = new CardSlot();
+        cards.addView((shortcut = new HomeShortcut(this, ui)).card);
         cards.addView(resultSlot.view);
         cards.addView(processSlot.view);
         cards.addView(tipSlot.view);
@@ -513,6 +517,7 @@ public class MainActivity extends Activity {
         body.addView(modes, ui.topMargin(PhoneUi.fillW(), 14));
         settingsSlot = ui.group();
         body.addView(settingsSlot, ui.topMargin(PhoneUi.fillW(), 12));
+        body.addView(shortcut.pinRow, ui.topMargin(PhoneUi.fillW(), 12));
 
         detailsSlot = ui.group();
         body.addView(detailsSlot, ui.topMargin(PhoneUi.fillW(), 12));
@@ -988,6 +993,7 @@ public class MainActivity extends Activity {
         renderDetails(casting && session != null ? session.stats() : null, casting && status.compatPlayback, resolution);
         if (casting) renderCastTip(vdCasting ? vdLive : null);
         refreshVdOptions();
+        shortcut.bind(status, selected, lastFoundAtMs, vdTest != null);
         if (picture != null) picture.bind(running, resolution, fit, crop);
         if (vdTest == null) showNotices(session);
     }

@@ -27,6 +27,11 @@ public class HermeticTestApp extends Application implements TestLifecycleApplica
         resetDiscoveryState();
         ScanAdded.clear();
         TvNames.clear();
+        // day4-shortcut：图标同步直接在主线程做完，时序确定；上一个测试留下的提示不带过来
+        CastShortcuts.worker = Runnable::run;
+        HomeShortcut.clear();
+        // 图标入口的提醒恢复成「直接继续」
+        CastShortcutActivity.beforeWholeScreen = (activity, go, toHome, quit) -> go.run();
     }
 
     @Override

@@ -394,6 +394,10 @@ final class SessionUi {
         /** 第 53 节「网络有点慢」：改用 720p / 不用。 */
         TIP_USE_720,
         TIP_NO_720,
+        /** 从桌面图标进来没找到电视：再走一遍同一个图标（day4-shortcut，由 {@link HomeShortcut} 处理）。 */
+        SHORTCUT_RETRY,
+        /** 图标指的电视不在列表里：扫码添加（day4-shortcut）。 */
+        SHORTCUT_SCAN,
     }
 
     static final class CardButton {

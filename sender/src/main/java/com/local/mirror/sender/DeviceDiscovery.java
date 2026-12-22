@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.Predicate;
 
 /**
  * UDP 发现（A21）：广播（255.255.255.255 + 子网广播）+ 向历史里每台电视单播一次（跨网段时广播收不到，A19），
@@ -77,8 +78,13 @@ final class DeviceDiscovery {
      *                     不能拖住广播和收包窗口），窗口内解析出来就补发，应答按「解析结果 → 原主机名」记回历史里的 host
      */
     static List<Found> discover(Context ctx, int timeoutMs, List<String> unicastHosts) {
+        return discover(ctx, timeoutMs, unicastHosts, f -> false);
+    }
+
+    /** @param enough 听到这一台就够了，不等收包窗口走完（桌面图标只找一台，day4-shortcut） */
+    static List<Found> discover(Context ctx, int timeoutMs, List<String> unicastHosts, Predicate<Found> enough) {
         try (DatagramSocket socket = new DatagramSocket()) {
-            return discover(ctx, timeoutMs, unicastHosts, socket, Network::bindSocket);
+            return discover(ctx, timeoutMs, unicastHosts, socket, Network::bindSocket, enough);
         } catch (SocketException | RuntimeException e) {
             Log.w(TAG, "发现失败", e);
             return new ArrayList<>();
@@ -87,6 +93,11 @@ final class DeviceDiscovery {
 
     static List<Found> discover(Context ctx, int timeoutMs, List<String> unicastHosts,
                                 DatagramSocket ds, SocketBinder binder) {
+        return discover(ctx, timeoutMs, unicastHosts, ds, binder, f -> false);
+    }
+
+    static List<Found> discover(Context ctx, int timeoutMs, List<String> unicastHosts,
+                                DatagramSocket ds, SocketBinder binder, Predicate<Found> enough) {
         Map<String, Found> result = new LinkedHashMap<>();
         long start = System.currentTimeMillis();
         long deadline = start + timeoutMs;
@@ -178,7 +189,9 @@ final class DeviceDiscovery {
                 int port = kv.getInt("port", Protocol.DEFAULT_PORT);
                 String tvId = ProtocolFields.tvId(kv);
                 String key = tvId == null ? Target.key(host, port) : tvId;
-                result.putIfAbsent(key, new Found(kv.get("name", null), host, port, tvId, ProtocolFields.pairQrVersion(kv)));
+                Found f = new Found(kv.get("name", null), host, port, tvId, ProtocolFields.pairQrVersion(kv));
+                result.putIfAbsent(key, f);
+                if (enough.test(f)) break;
             }
         } catch (Exception e) {
             Log.w(TAG, "发现失败", e);

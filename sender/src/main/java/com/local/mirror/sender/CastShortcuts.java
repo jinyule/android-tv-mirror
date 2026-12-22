@@ -1,0 +1,234 @@
+package com.local.mirror.sender;
+
+import android.app.Activity;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.graphics.drawable.Icon;
+import android.os.Handler;
+import android.os.Looper;
+
+import com.local.mirror.proto.ProtocolFields;
+import com.local.mirror.proto.TvLabel;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+
+/**
+ * 长按「镜投」图标的「投到 电视名」和单独放到桌面的图标（day4-shortcut，BEHAVIOR-SPEC §54）。
+ * <ul>
+ *   <li>菜单里只有一项：上次的电视（历史第一条）。桌面上的图标认的是放的那台电视，名字和投的永远是同一台。</li>
+ *   <li>图标里只存「是哪台电视」（{@link Ref}），不存连接用的地址：点了以后回历史里查，查不到就不投。</li>
+ *   <li>历史一变（改名、换了地址、投了别的电视）就把名字同步过去（{@link #watch}）。电视从历史里没了，图标不禁用：
+ *       禁用后的提示由各家桌面自己显示，而且同一个编号不能再放；照常打开入口，由镜投说清楚。</li>
+ * </ul>
+ * 系统接口可能要几秒，都放在后台线程（{@link #worker}）。
+ */
+final class CastShortcuts {
+    private static final String TAG = "镜投.快捷方式";
+    static final String ACTION_CAST = "com.local.mirror.sender.CAST_SHORTCUT";
+    static final String EXTRA_TV_ID = "tvId";
+    static final String EXTRA_ADDRESS = "address";
+
+    private CastShortcuts() {
+    }
+
+    /** 图标指的是哪台电视：有 tvId 只认 tvId；没有（老电视）才认历史里的地址。 */
+    static final class Ref {
+        final String tvId;
+        /** {@link Target#key}，只用来和历史比对。 */
+        final String address;
+
+        private Ref(String tvId, String address) {
+            this.tvId = tvId;
+            this.address = tvId == null ? address : null;
+        }
+
+        static Ref of(DeviceHistory.Entry e) {
+            return new Ref(e.tvId, Target.key(e.host, e.port));
+        }
+
+        static Ref of(TvList.Item it) {
+            return new Ref(it.tvId, it.key());
+        }
+
+        /** 没带（或带坏了）时返回 null，按「上次的电视」处理。 */
+        static Ref of(Intent i) {
+            if (i == null) return null;
+            String tvId = i.getStringExtra(EXTRA_TV_ID);
+            String address = i.getStringExtra(EXTRA_ADDRESS);
+            if (!ProtocolFields.isValidTvId(tvId)) tvId = null;
+            return tvId == null && address == null ? null : new Ref(tvId, address);
+        }
+
+        /** 在历史里的位置，没有时 -1。 */
+        int indexIn(List<DeviceHistory.Entry> history) {
+            for (int i = 0; i < history.size(); i++) {
+                DeviceHistory.Entry e = history.get(i);
+                if (tvId != null ? tvId.equals(e.tvId) : address.equals(Target.key(e.host, e.port))) return i;
+            }
+            return -1;
+        }
+
+        String id() {
+            return tvId != null ? "tv-" + tvId : "at-" + address;
+        }
+
+        Intent putInto(Intent i) {
+            return tvId != null ? i.putExtra(EXTRA_TV_ID, tvId) : i.putExtra(EXTRA_ADDRESS, address);
+        }
+    }
+
+    /** 单测换成直接执行。 */
+    static Executor worker = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "镜投-快捷方式");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /** 已经放到桌面的电视（{@link Ref#id}）和桌面支不支持由 App 来放；每次 {@link #sync} 从系统重新读。 */
+    private static volatile Set<String> pinned = Collections.emptySet();
+    private static volatile boolean pinSupported;
+
+    private static SharedPreferences watching;
+    /** 系统只弱引用监听器，要自己留着。 */
+    private static SharedPreferences.OnSharedPreferenceChangeListener listener;
+
+    /** 开始跟着历史同步图标，并马上同步一次。可以重复调。 */
+    static synchronized void watch(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        SharedPreferences history = app.getSharedPreferences(DeviceHistory.PREFS, Context.MODE_PRIVATE);
+        if (watching != history) {
+            watching = history;
+            listener = (prefs, key) -> sync(app);
+            history.registerOnSharedPreferenceChangeListener(listener);
+        }
+        sync(app);
+    }
+
+    static void sync(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        worker.execute(() -> syncNow(app));
+    }
+
+    /** 告诉系统这个图标被用了一次：有的桌面按使用情况决定怎么排、推荐哪些。 */
+    static void reportUsed(Context ctx, Ref ref) {
+        Context app = ctx.getApplicationContext();
+        worker.execute(() -> {
+            try {
+                ShortcutManager sm = app.getSystemService(ShortcutManager.class);
+                if (sm != null) sm.reportShortcutUsed(ref.id());
+            } catch (IllegalStateException e) {
+                Log.w(TAG, "上报图标使用失败", e);
+            }
+        });
+    }
+
+    static boolean isPinned(Ref ref) {
+        return pinned.contains(ref.id());
+    }
+
+    static boolean pinSupported() {
+        return pinSupported;
+    }
+
+    /**
+     * 图标上写的电视名：起过名字用起的名字，没有就是「电视名-短号」。
+     * 合并 day4-home 时把这里换成它的公共取名方法（整个快捷入口只有这一处取名）。
+     */
+    static String tvName(DeviceHistory.Entry e) {
+        return TvLabel.full(e.target().nameIsAddress() ? CopyShortcut.SH_TV : e.name, e.tvId);
+    }
+
+    /** 点图标要打开的入口。清掉入口自己的旧任务：上一次停在系统询问那一步时，再点从头来。 */
+    static Intent intent(Context ctx, Ref ref) {
+        Intent i = new Intent(ACTION_CAST).setClass(ctx, CastShortcutActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        return ref == null ? i : ref.putInto(i);
+    }
+
+    private static ShortcutInfo build(Context ctx, String id, DeviceHistory.Entry e) {
+        String label = Copy.f(CopyShortcut.SH_LABEL, tvName(e));
+        return new ShortcutInfo.Builder(ctx, id).setShortLabel(label).setLongLabel(label)
+                .setIcon(Icon.createWithResource(ctx, R.drawable.ic_shortcut_cast))
+                .setActivity(new ComponentName(ctx, MainActivity.class))
+                .setIntent(intent(ctx, Ref.of(e))).build();
+    }
+
+    private static boolean same(ShortcutInfo a, ShortcutInfo b) {
+        Ref ra = Ref.of(a.getIntent());
+        Ref rb = Ref.of(b.getIntent());
+        return a.getId().equals(b.getId()) && Objects.equals(text(a.getShortLabel()), text(b.getShortLabel()))
+                && ra != null && rb != null && ra.id().equals(rb.id());
+    }
+
+    private static String text(CharSequence s) {
+        return s == null ? null : s.toString();
+    }
+
+    private static synchronized void syncNow(Context ctx) {
+        ShortcutManager sm = ctx.getSystemService(ShortcutManager.class);
+        if (sm == null) return;
+        try {
+            List<DeviceHistory.Entry> history = DeviceHistory.load(ctx);
+            // 先更新桌面上的：扫码以前放的图标只记了地址，历史学到 tvId 后补上，以后电视换了地址也认得出
+            List<ShortcutInfo> stale = new ArrayList<>();
+            Set<String> onDesk = new HashSet<>();
+            for (ShortcutInfo p : sm.getPinnedShortcuts()) {
+                Ref ref = Ref.of(p.getIntent());
+                int i = ref == null ? -1 : ref.indexIn(history);
+                if (i < 0) continue;
+                onDesk.add(Ref.of(history.get(i)).id());
+                ShortcutInfo want = build(ctx, p.getId(), history.get(i));
+                if (!same(p, want)) stale.add(want);
+            }
+            pinned = onDesk;
+            pinSupported = sm.isRequestPinShortcutSupported();
+            if (!stale.isEmpty() && !sm.updateShortcuts(stale)) Log.w(TAG, "系统暂时不让更新桌面图标，下次再同步");
+            List<ShortcutInfo> menu = sm.getDynamicShortcuts();
+            if (history.isEmpty()) {
+                if (!menu.isEmpty()) sm.removeAllDynamicShortcuts();
+                return;
+            }
+            DeviceHistory.Entry last = history.get(0);
+            ShortcutInfo want = build(ctx, Ref.of(last).id(), last);
+            if ((menu.size() != 1 || !same(menu.get(0), want))
+                    && !sm.setDynamicShortcuts(Collections.singletonList(want))) {
+                Log.w(TAG, "系统暂时不让更新图标菜单，下次再同步");
+            }
+        } catch (IllegalStateException | IllegalArgumentException e) {
+            // 用户还没解锁、或者图标被系统标成不能改：不影响投屏，下次再同步
+            Log.w(TAG, "同步图标失败", e);
+        }
+    }
+
+    /**
+     * 请系统把这台电视的图标放到桌面（桌面会再问用户一次）。{@code asked} 在主线程回调：true 只表示桌面收下了请求，
+     * 用户同不同意、有没有真放上去，要看之后的 {@link #isPinned}。
+     */
+    static void requestPin(Activity a, DeviceHistory.Entry e, Consumer<Boolean> asked) {
+        Context app = a.getApplicationContext();
+        worker.execute(() -> {
+            boolean ok = false;
+            try {
+                ShortcutManager sm = app.getSystemService(ShortcutManager.class);
+                ok = sm != null && sm.isRequestPinShortcutSupported()
+                        && sm.requestPinShortcut(build(app, Ref.of(e).id(), e), null);
+            } catch (IllegalStateException | IllegalArgumentException ex) {
+                Log.w(TAG, "放到桌面失败", ex);
+            }
+            boolean result = ok;
+            new Handler(Looper.getMainLooper()).post(() -> asked.accept(result));
+        });
+    }
+}
