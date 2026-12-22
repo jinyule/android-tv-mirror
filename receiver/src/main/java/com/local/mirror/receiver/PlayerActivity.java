@@ -49,6 +49,11 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     private final Runnable leaveWatcher = new Runnable() {
         @Override
         public void run() {
+            // 盯着的这段时间里开了新的播放页：投屏在它上面放着，由它管
+            if (!started && MirrorHub.playerVisible()) {
+                closeReplaced();
+                return;
+            }
             String saver = ScreenSaverCheck.foregroundScreenSaver(PlayerActivity.this);
             LeavePolicy.Action a = LeavePolicy.onWatchTick(started, MirrorHub.current() != null, saver);
             if (a == LeavePolicy.Action.WATCH) {
@@ -137,6 +142,7 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
      * 按返回键的方式断开（BYE reason=tv_exit）。Activity 重建、自己回等待页时不断开；
      * 酷开屏保盖上来时先不断开，每 5 秒检查一次，屏保退出而播放页没回来再断开（{@link LeavePolicy}）。
      * 结束卡显示期间离开（复检 n5）：取消结束卡，直接 finish()，不拉起等待页。
+     * 这时还有别的播放页可见，说明这一页是被换下来的，不是用户离开（{@link #closeReplaced}）。
      */
     @Override
     protected void onStop() {
@@ -145,6 +151,10 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         MirrorHub.onPlayerStopped();
         MirrorHub.removeListener(this);
         handler.removeCallbacks(ticker);
+        if (MirrorHub.playerVisible() && !isChangingConfigurations()) {
+            closeReplaced();
+            return;
+        }
         boolean hasSession = MirrorHub.current() != null;
         boolean endCard = model.endCard();
         String saver = leaving || !hasSession || endCard ? null : ScreenSaverCheck.foregroundScreenSaver(this);
@@ -167,6 +177,19 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
             Log.i(TAG, "离开播放页：结束投屏");
             exitPlayer();
         }
+    }
+
+    /**
+     * 这一页已经被新的播放页换下来了：只收自己的定时任务和结束卡、关掉自己，不断投屏，也不把等着的手机记成拒绝。
+     * 投屏中又打开一次镜投时，等待页（singleTask）清掉旧播放页、马上开了新的，旧页的 onStop 在真机上晚 2 秒多才到，
+     * 以前被当成用户离开，把新页正在放的投屏断了（第 49 轮）。
+     */
+    private void closeReplaced() {
+        Log.i(TAG, "已经有新的播放页：只关掉旧的，投屏继续");
+        handler.removeCallbacksAndMessages(null);
+        model.cancelEndCard();
+        leaving = true;
+        finish();
     }
 
     /**
