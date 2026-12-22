@@ -11,7 +11,8 @@ import android.view.KeyEvent;
  *   <li>最后一次按键 / 手机连接之后闲置 {@link #DIM_AFTER_MS}（10 分钟）变暗；网络变化、监听状态变化也重新计时，但不会把已经变暗的页面叫醒；</li>
  *   <li>变暗后每 {@link TvTokens.Dim#DRIFT_MS} 换一个位置（{@link #driftStep}），由界面按 {@link #driftOffset} 平移；</li>
  *   <li>遥控器任意键或有手机连上来立刻恢复；按键唤醒时这次按键（按下、长按重复、抬起）整个吞掉，不再触发别的操作；
- *       主页、信源、设置这几个「离开当前页」的键（{@link PlayerKeys#leavesPage}）例外，叫醒的同时照常交给系统（第 37 轮）。</li>
+ *       主页、信源、设置这几个「离开当前页」的键（{@link PlayerKeys#leavesPage}）例外，照常交给系统（第 37 轮）：信源、设置同时叫醒；
+ *       主页先不叫醒（免得回桌面前闪一下等待页），过 {@link #HOME_WAKE_MS} 页面还在前台才叫醒（第 39 轮）。</li>
  * </ul>
  * 闲置满 {@link #HOLD_MS}（2 小时）放手：清掉常亮标志，让电视按自己的设置进屏保、待机（用户 12-19 拍板）；
  * 之后任意键或手机连上来照样叫醒，并重新常亮。
@@ -25,6 +26,9 @@ final class WaitingAwake {
     static final long DIM_AFTER_MS = TvTokens.Dim.DIM_AFTER_MS;
     /** 闲置多久放手（清掉常亮）：2 小时。debug 包可以用 {@code setprop debug.mirror.hold_s 90} 临时缩短。 */
     static final long HOLD_MS = TvTokens.Dim.HOLD_MS;
+
+    /** 变暗时按了主页键，过多久页面还在前台就当系统没接走、把页面叫醒（第 39 轮）。 */
+    static final long HOME_WAKE_MS = 1000;
 
     private long dimAfterMs = DIM_AFTER_MS;
     private long holdMs = HOLD_MS;
@@ -120,10 +124,15 @@ final class WaitingAwake {
         /** 这次按键把变暗的页面叫醒了：吞掉，调用方恢复正常等待页并换新码。 */
         WOKE,
         /**
-         * 第 37 轮：主页、信源、设置把变暗的页面叫醒了：调用方同样恢复正常等待页、换新码，但这次按键**不吞**，照常交给系统
-         * （酷开 / 创维先把主页键交给应用，吞掉的话变暗时要按两次主页键才回桌面）。抬起也不吞。
+         * 第 37 轮：信源、设置把变暗的页面叫醒了：调用方同样恢复正常等待页、换新码，但这次按键**不吞**，照常交给系统。抬起也不吞。
+         * 这两个键在创维 4.4 / 5.0 上不离开等待页（信源只盖一层系统浮层，设置没反应），所以立刻叫醒，不跟主页键一样延后。
          */
         WOKE_PASS,
+        /**
+         * 变暗时按了主页键：**不吞也不叫醒**，照常交给系统（酷开 / 创维先把主页键交给应用，吞掉的话要按两次才回桌面，
+         * 第 37 轮；先叫醒的话回桌面前会闪一下等待页，第 39 轮）。调用方过 {@link #HOME_WAKE_MS} 调 {@link #onHomeIgnored}。
+         */
+        HOME_PASS,
         /** 叫醒那次按键的后续（长按重复、抬起）：吞掉。 */
         SWALLOW
     }
@@ -131,7 +140,8 @@ final class WaitingAwake {
     /**
      * 遥控器按键（在 dispatchKeyEvent 里调，先于页面自己的按键处理）。
      * 变暗时任意键按下 → {@link KeyResult#WOKE}；同一个键的重复和抬起都 {@link KeyResult#SWALLOW}，直到抬起为止。
-     * 主页、信源、设置（{@link PlayerKeys#leavesPage}）按下 → {@link KeyResult#WOKE_PASS}，重复和抬起都照常 PASS（第 37 轮）。
+     * 信源、设置按下 → {@link KeyResult#WOKE_PASS}，重复和抬起都照常 PASS（第 37 轮）；
+     * 主页按下和重复 → {@link KeyResult#HOME_PASS}，保持变暗，抬起 PASS（第 39 轮）。
      * 没变暗时的按下重新计时、照常处理。
      */
     KeyResult onKey(int action, int keyCode, long now) {
@@ -143,6 +153,7 @@ final class WaitingAwake {
         }
         if (action != KeyEvent.ACTION_DOWN) return KeyResult.PASS;
         if (dimmed(now)) {
+            if (keyCode == KeyEvent.KEYCODE_HOME) return KeyResult.HOME_PASS;
             dimmed = false;
             idleSince = now;
             if (PlayerKeys.leavesPage(keyCode)) return KeyResult.WOKE_PASS;
@@ -152,6 +163,18 @@ final class WaitingAwake {
         // 叫醒后又按了别的键：别的键照常处理，原来那个键的抬起仍然吞掉
         idleSince = now;
         return KeyResult.PASS;
+    }
+
+    /**
+     * {@link KeyResult#HOME_PASS} 之后过了 {@link #HOME_WAKE_MS}：等待页还在前台、还暗着，说明系统没接走这个键 → 叫醒，重新计时。
+     *
+     * @return 这次是不是把变暗的页面叫醒了（调用方恢复正常等待页、换新码）
+     */
+    boolean onHomeIgnored(long now) {
+        if (!visible || !dimmed(now)) return false;
+        dimmed = false;
+        idleSince = now;
+        return true;
     }
 
     /**

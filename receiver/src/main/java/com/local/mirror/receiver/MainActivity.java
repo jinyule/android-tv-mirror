@@ -61,6 +61,16 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         }
     };
 
+    /** 变暗时按了主页键，过 1 秒页面还在前台：系统没接走，把页面叫醒（第 39 轮）。 */
+    private boolean homePending;
+    private final Runnable homeCheck = new Runnable() {
+        @Override
+        public void run() {
+            homePending = false;
+            if (resumed && awake.onHomeIgnored(SystemClock.elapsedRealtime())) showAwake();
+        }
+    };
+
     private final Runnable refresher = new Runnable() {
         @Override
         public void run() {
@@ -126,7 +136,9 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         qr.stop();
         awake.onHidden();
         handler.removeCallbacks(dimCheck);
-        view.showDim(false, false);
+        handler.removeCallbacks(homeCheck);
+        homePending = false;
+        // 暗场不在这里撤：桌面还没画出来，撤了会闪一下等待页（第 39 轮）。回到等待页时 onResume 会撤
         applyAwake();
     }
 
@@ -217,13 +229,21 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     private void qrPageChanged(boolean up) {
         long now = SystemClock.elapsedRealtime();
         if (up) {
-            if (awake.onQrShown(now) && resumed) {
-                view.showDim(false, true);
-                qr.resume();
-            }
+            boolean woke = awake.onQrShown(now);
+            // 等待页可能已经 onPause、暗场还留着（第 39 轮），也要撤
+            view.showDim(false, resumed);
+            if (woke && resumed) qr.resume();
         } else {
             awake.onQrHidden(now);
         }
+        applyAwake();
+    }
+
+    /** 暗场被叫醒：恢复正常等待页、马上换新码。 */
+    private void showAwake() {
+        view.showDim(false, true);
+        qr.resume();
+        refresh();
         applyAwake();
     }
 
@@ -232,13 +252,17 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         if (resumed) {
             WaitingAwake.KeyResult r = awake.onKey(event.getAction(), event.getKeyCode(), SystemClock.elapsedRealtime());
             if (r == WaitingAwake.KeyResult.WOKE || r == WaitingAwake.KeyResult.WOKE_PASS) {
-                // 恢复正常等待页、马上换新码。一般的键只用来叫醒、不再交给页面处理；
-                // 主页 / 信源 / 设置（WOKE_PASS，第 37 轮）叫醒的同时照常交给系统，一次就回主页
-                view.showDim(false, true);
-                qr.resume();
-                refresh();
-                applyAwake();
+                // 一般的键只用来叫醒、不再交给页面处理；信源 / 设置（WOKE_PASS，第 37 轮）叫醒的同时照常交给系统
+                showAwake();
                 if (r == WaitingAwake.KeyResult.WOKE) return true;
+                return super.dispatchKeyEvent(event);
+            }
+            if (r == WaitingAwake.KeyResult.HOME_PASS) {
+                // 主页键：交给系统，页面先不亮（否则回桌面前闪一下等待页）；从第一次按下算 1 秒还在前台才叫醒
+                if (!homePending) {
+                    homePending = true;
+                    handler.postDelayed(homeCheck, WaitingAwake.HOME_WAKE_MS);
+                }
                 return super.dispatchKeyEvent(event);
             }
             if (r == WaitingAwake.KeyResult.SWALLOW) return true;

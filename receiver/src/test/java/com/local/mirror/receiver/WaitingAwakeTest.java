@@ -100,10 +100,10 @@ public class WaitingAwakeTest {
         assertEquals("返回键只叫醒，不离开等待页", WaitingAwake.KeyResult.SWALLOW, a.onKey(UP, BACK, D + 10));
     }
 
-    /** 第 37 轮：主页、信源、设置叫醒的同时不吞，按下、重复、抬起都照常交给系统；叫醒后重新计时。 */
+    /** 第 37 轮：信源、设置叫醒的同时不吞，按下、重复、抬起都照常交给系统；叫醒后重新计时。 */
     @Test
     public void leaveKeysWakeWithoutSwallowing() {
-        for (int code : new int[] {KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_TV_INPUT, KeyEvent.KEYCODE_SETTINGS}) {
+        for (int code : new int[] {KeyEvent.KEYCODE_TV_INPUT, KeyEvent.KEYCODE_SETTINGS}) {
             String what = KeyEvent.keyCodeToString(code);
             WaitingAwake a = new WaitingAwake();
             a.onVisible(0);
@@ -116,6 +116,34 @@ public class WaitingAwakeTest {
             assertFalse(a.dimmed(D + 50 + D - 1));
             assertTrue(a.dimmed(D + 50 + D));
         }
+    }
+
+    /** 第 39 轮：主页键不叫醒也不吞，按下、重复、抬起都交给系统；调用方过 1 秒发现页面还在才叫醒，从那时重新计时。 */
+    @Test
+    public void homePassesWithoutWaking() {
+        WaitingAwake a = new WaitingAwake();
+        a.onVisible(0);
+        assertTrue(a.dimmed(D));
+        assertEquals(WaitingAwake.KeyResult.HOME_PASS, a.onKey(DOWN, KeyEvent.KEYCODE_HOME, D));
+        assertTrue("没叫醒", a.dimmed(D));
+        assertEquals(WaitingAwake.KeyResult.HOME_PASS, a.onKey(DOWN, KeyEvent.KEYCODE_HOME, D + 50));
+        assertEquals("抬起不吞", WaitingAwake.KeyResult.PASS, a.onKey(UP, KeyEvent.KEYCODE_HOME, D + 80));
+        assertTrue("抬起也没叫醒", a.dimmed(D + 80));
+        assertTrue("还在前台，叫醒", a.onHomeIgnored(D + 1000));
+        assertFalse(a.onHomeIgnored(D + 1001));
+        assertFalse(a.dimmed(D + 1000 + D - 1));
+        assertTrue(a.dimmed(D + 1000 + D));
+    }
+
+    /** 离开了前台就不再叫醒。 */
+    @Test
+    public void homeIgnoredDoesNothingWhenHidden() {
+        WaitingAwake a = new WaitingAwake();
+        a.onVisible(0);
+        assertEquals(WaitingAwake.KeyResult.HOME_PASS, a.onKey(DOWN, KeyEvent.KEYCODE_HOME, D));
+        a.onHidden();
+        assertFalse(a.onHomeIgnored(D + 1000));
+        assertFalse(a.keepOn(D + 1000));
     }
 
     /** 第 37 轮：别的键叫醒时照旧整个吞掉（确认、方向、菜单、返回、数字、频道、音量）。 */
