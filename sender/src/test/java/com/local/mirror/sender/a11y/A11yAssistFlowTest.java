@@ -231,8 +231,7 @@ public class A11yAssistFlowTest {
         run(115_000);
         assertEquals(Phase.USER_SWITCH, assist.phase());
         wirelessOn(true);
-        page("无线调试");
-        // 看得到页面、没有配对入口时会判失败，这里只看时限：用系统的框占住前台
+        // 这里只看时限：用系统的框占住前台
         systemWindow();
         run(15_000);
         assertTrue("顺延后还在进行", assist.active());
@@ -328,6 +327,25 @@ public class A11yAssistFlowTest {
             systemWindow();
             run(500);
         }
+    }
+
+    /** 别的 App 闪到前台一下（还不到算用户离开）：也重新数。 */
+    @Test
+    public void briefOtherAppRestartsTheWait() {
+        askUser(Goal.PAIR);
+        wirelessOn(true);
+        hidden("无线调试", true);
+        run(1_000);
+        AccessibilityNodeInfo other = node("别的 App", false);
+        other.setPackageName("com.example.other");
+        windows(window(AccessibilityWindowInfo.TYPE_APPLICATION, "别的 App", true, other));
+        run(500);
+        hidden("无线调试", true);
+        run(1_000);
+        assertTrue(assist.active());
+        assertNull(opened());
+        run(1_500);
+        assertNotNull(opened());
     }
 
     /** 在允许框里点了取消，或点开又关掉：整页看不到、无线调试是关的，接着请用户打开。 */
