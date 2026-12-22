@@ -164,6 +164,14 @@
   .way .screen { max-width: 460px; margin: 12px 0; }
   .way .screen img { background: none; }
   .way figcaption { margin-top: 6px; }
+  .brands dl { margin-top: 8px; border-top: 3px solid var(--amber); }
+  .brands dl > div { padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .brands dt { font-weight: 700; }
+  .brands dd .small { display: block; }
+  .brands { margin-bottom: 14px; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .tags i { font-style: normal; font-size: 15px; line-height: 1.5; padding: 1px 9px; border: 1px solid var(--line); border-radius: 6px; color: var(--text2); background: var(--s2); }
+  .tell { margin-top: 10px; }
   .tip { margin-top: 12px; font-size: 17px; color: var(--text2); }
   .tip b { color: var(--text); }
 
@@ -240,6 +248,7 @@
     .steps li { grid-template-columns: 128px 1fr; gap: 22px; }
     .pic { width: 128px; height: 96px; }
     .setup { grid-template-columns: 220px 1fr; gap: 40px; align-items: center; max-width: 860px; }
+    .brands dl > div { display: grid; grid-template-columns: 8em 1fr; gap: 16px; }
     .tested { grid-template-columns: 1fr 1fr; gap: 40px; }
     .cmp tbody th { width: 9em; }
     .cmp thead td { width: 9em; border-bottom: 3px solid var(--amber); }
@@ -335,6 +344,7 @@
       </div>
       <p class="after">两个都要装，电视上那个叫「镜投接收端」。现在是 0.1.7 版，<a class="nw" href="https://github.com/jinyule/android-tv-mirror/releases/latest">全部版本</a></p>
       <!-- ↑↑↑ 发新版只改这一块 ↑↑↑ -->
+      <p class="after"><a href="#brands">先看你的电视能不能装</a></p>
       <p class="after wx">在微信、QQ 里点下载没反应？点右上角 <span class="menu">…</span>，选「在浏览器打开」。</p>
       <div class="qr">
         <svg viewBox="0 0 41 41" role="img" aria-label="这一页网址的二维码" shape-rendering="crispEdges"><path fill="#fff" d="M0 0h41v41H0z"/><path fill="#000" d="M4 4h7v1h-7zM13 4h1v1h-1zM15 4h4v1h-4zM20 4h5v1h-5zM27 4h1v1h-1zM30 4h7v1h-7zM4 5h1v1h-1zM10 5h1v1h-1zM13 5h1v1h-1zM15 5h5v1h-5zM21 5h1v1h-1zM24 5h1v1h-1zM26 5h1v1h-1zM30 5h1v1h-1zM36 5h1v1h-1zM4 6h1v1h-1zM6 6h3v1h-3zM10 6h1v1h-1zM12 6h1v1h-1zM16 6h2v1h-2zM19 6h4v1h-4zM24 6h1v1h-1zM30 6h1v1h-1zM32 6h3v1h-3zM36 6h1v1h-1zM4 7h1v1h-1zM6 7h3v1h-3zM10 7h1v1h-1zM12 7h2v1h-2zM15 7h2v1h-2zM18 7h3v1h-3zM24 7h3v1h-3zM28 7h1v1h-1zM30 7h1v1h-1zM32 7h3v1h-3zM36 7h1v1h-1zM4 8h1v1h-1zM6 8h3v1h-3zM10 8h1v1h-1zM12 8h1v1h-1zM14 8h3v1h-3zM19 8h1v1h-1zM22 8h1v1h-1zM28 8h1v1h-1zM30 8h1v1h-1zM32 8h3v1h-3zM36 8h1v1h-1zM4 9h1v1h-1zM10 9h1v1h-1zM12 9h4v1h-4zM17 9h1v1h-1zM19 9h4v1h-4zM24 9h3v1h-3zM30 9h1v1h-1zM36 9h1v1h-1zM4 10h7v1h-7zM12 10h1v1h-1zM14 10h1v1h-1zM16 10h1v1h-1zM18 10h1v1h-1zM20 10h1v1h-1zM22 10h1v1h-1zM24 10h1v1h-1zM26 10h1v1h-1zM28 10h1v1h-1zM30 10h7v1h-7zM12 11h1v1h-1zM19 11h1v1h-1zM22 11h1v1h-1zM25 11h1v1h-1zM27 11h1v1h-1zM4 12h1v1h-1zM6 12h5v1h-5zM13 12h1v1h-1zM17 12h3v1h-3zM21 12h2v1h-2zM24 12h1v1h-1zM26 12h2v1h-2zM30 12h5v1h-5zM4 13h1v1h-1zM6 13h1v1h-1zM8 13h1v1h-1zM11 13h1v1h-1zM15 13h2v1h-2zM20 13h1v1h-1zM22 13h4v1h-4zM27 13h1v1h-1zM30 13h2v1h-2zM33 13h2v1h-2zM36 13h1v1h-1zM4 14h1v1h-1zM6 14h5v1h-5zM14 14h2v1h-2zM19 14h1v1h-1zM22 14h1v1h-1zM25 14h1v1h-1zM30 14h1v1h-1zM32 14h1v1h-1zM34 14h1v1h-1zM4 15h2v1h-2zM7 15h1v1h-1zM9 15h1v1h-1zM11 15h1v1h-1zM13 15h1v1h-1zM15 15h2v1h-2zM18 15h1v1h-1zM20 15h1v1h-1zM25 15h2v1h-2zM28 15h2v1h-2zM32 15h3v1h-3zM5 16h1v1h-1zM8 16h1v1h-1zM10 16h2v1h-2zM13 16h2v1h-2zM22 16h2v1h-2zM25 16h1v1h-1zM27 16h3v1h-3zM31 16h3v1h-3zM35 16h1v1h-1zM6 17h1v1h-1zM11 17h1v1h-1zM13 17h1v1h-1zM15 17h2v1h-2zM18 17h4v1h-4zM24 17h7v1h-7zM33 17h1v1h-1zM35 17h2v1h-2zM5 18h1v1h-1zM7 18h5v1h-5zM13 18h1v1h-1zM15 18h1v1h-1zM17 18h2v1h-2zM21 18h1v1h-1zM23 18h1v1h-1zM25 18h2v1h-2zM28 18h3v1h-3zM33 18h3v1h-3zM4 19h1v1h-1zM12 19h3v1h-3zM20 19h1v1h-1zM22 19h9v1h-9zM32 19h3v1h-3zM4 20h2v1h-2zM10 20h2v1h-2zM13 20h2v1h-2zM17 20h1v1h-1zM21 20h1v1h-1zM23 20h1v1h-1zM29 20h1v1h-1zM31 20h3v1h-3zM36 20h1v1h-1zM4 21h2v1h-2zM9 21h1v1h-1zM11 21h3v1h-3zM16 21h3v1h-3zM20 21h5v1h-5zM27 21h1v1h-1zM30 21h2v1h-2zM33 21h2v1h-2zM36 21h1v1h-1zM6 22h1v1h-1zM10 22h1v1h-1zM12 22h1v1h-1zM14 22h8v1h-8zM26 22h1v1h-1zM28 22h1v1h-1zM31 22h2v1h-2zM34 22h2v1h-2zM4 23h1v1h-1zM6 23h2v1h-2zM11 23h4v1h-4zM16 23h1v1h-1zM18 23h2v1h-2zM21 23h2v1h-2zM24 23h1v1h-1zM27 23h1v1h-1zM30 23h6v1h-6zM4 24h3v1h-3zM10 24h1v1h-1zM13 24h1v1h-1zM15 24h1v1h-1zM19 24h2v1h-2zM24 24h4v1h-4zM29 24h1v1h-1zM31 24h3v1h-3zM36 24h1v1h-1zM4 25h3v1h-3zM11 25h1v1h-1zM17 25h1v1h-1zM19 25h1v1h-1zM21 25h2v1h-2zM27 25h1v1h-1zM29 25h2v1h-2zM33 25h2v1h-2zM36 25h1v1h-1zM4 26h1v1h-1zM6 26h2v1h-2zM10 26h2v1h-2zM14 26h2v1h-2zM18 26h3v1h-3zM22 26h1v1h-1zM24 26h1v1h-1zM26 26h1v1h-1zM30 26h1v1h-1zM34 26h2v1h-2zM4 27h1v1h-1zM6 27h1v1h-1zM9 27h1v1h-1zM11 27h2v1h-2zM17 27h1v1h-1zM19 27h1v1h-1zM25 27h1v1h-1zM27 27h1v1h-1zM30 27h1v1h-1zM32 27h3v1h-3zM4 28h1v1h-1zM6 28h2v1h-2zM9 28h5v1h-5zM15 28h5v1h-5zM21 28h1v1h-1zM24 28h1v1h-1zM26 28h8v1h-8zM35 28h2v1h-2zM12 29h1v1h-1zM20 29h1v1h-1zM22 29h4v1h-4zM28 29h1v1h-1zM32 29h1v1h-1zM34 29h1v1h-1zM36 29h1v1h-1zM4 30h7v1h-7zM15 30h6v1h-6zM22 30h1v1h-1zM24 30h2v1h-2zM27 30h2v1h-2zM30 30h1v1h-1zM32 30h1v1h-1zM34 30h2v1h-2zM4 31h1v1h-1zM10 31h1v1h-1zM12 31h2v1h-2zM15 31h1v1h-1zM20 31h1v1h-1zM25 31h4v1h-4zM32 31h5v1h-5zM4 32h1v1h-1zM6 32h3v1h-3zM10 32h1v1h-1zM12 32h5v1h-5zM18 32h1v1h-1zM22 32h2v1h-2zM25 32h1v1h-1zM28 32h6v1h-6zM35 32h2v1h-2zM4 33h1v1h-1zM6 33h3v1h-3zM10 33h1v1h-1zM12 33h1v1h-1zM14 33h2v1h-2zM18 33h4v1h-4zM24 33h6v1h-6zM32 33h3v1h-3zM36 33h1v1h-1zM4 34h1v1h-1zM6 34h3v1h-3zM10 34h1v1h-1zM12 34h3v1h-3zM16 34h2v1h-2zM21 34h1v1h-1zM23 34h1v1h-1zM26 34h1v1h-1zM30 34h2v1h-2zM4 35h1v1h-1zM10 35h1v1h-1zM13 35h1v1h-1zM15 35h4v1h-4zM20 35h1v1h-1zM23 35h4v1h-4zM32 35h1v1h-1zM34 35h1v1h-1zM4 36h7v1h-7zM12 36h4v1h-4zM17 36h1v1h-1zM21 36h3v1h-3zM26 36h3v1h-3zM30 36h2v1h-2zM35 36h1v1h-1z"/></svg>
@@ -382,53 +392,70 @@
     <div class="wrap cols">
       <div>
         <h2>怎么装到电视上</h2>
-        <p class="intro">电视上也要装一个「镜投接收端」，装一次就行。</p>
-        <p class="warn"><b>有些电视不让装商店以外的软件。</b>先花一分钟看看下面的<a href="#blocked">「电视提示不让装」</a>，再去找 U 盘。</p>
+        <p class="warn"><b>有些电视不让装应用商店以外的软件。</b>先对一下自己的电视，再去找 U 盘。</p>
+        <p class="tip">电视上要装的叫「镜投接收端」，只装这一次。</p>
         <p class="tip"><b>电视版别在手机上装。</b>下载完手机会问要不要安装，点取消，它是要送到电视上去的。</p>
       </div>
       <div class="ways">
+        <div class="brands" id="brands">
+          <h3>先看你的电视能不能装</h3>
+          <dl>
+            <div><dt>华为智慧屏</dt><dd>插 U 盘，在「媒体中心」里打开安装包。<span class="tags"><i>官方说明</i><i>没试过</i></span></dd></div>
+            <div><dt>小米、红米</dt><dd>设置 →「账号与安全」→ 允许「未知来源」，再用「高清播放器」打开 U 盘。<span class="small">说明比较旧，有人说更新后装不了。</span><span class="tags"><i>官方说明</i><i>没试过</i></span></dd></div>
+            <div><dt>索尼</dt><dd>设置 →「安全和限制」→ 允许「未知来源」，再用「应用助手」打开 U 盘。<span class="small">讲的主要是较早的系统。</span><span class="tags"><i>官方说明</i><i>没试过</i></span></dd></div>
+            <div><dt>TCL、雷鸟</dt><dd>我的应用 →「电视卫士」→ 应用管理 →「极速安装」。<span class="tags"><i>网友教程</i><i>没试过</i></span></dd></div>
+            <div><dt>海信</dt><dd>设置 → 通用 → 打开「商场模式」，再用「媒体中心」打开 U 盘，装完关掉。<span class="small">较新的系统可能不行。</span><span class="tags"><i>网友教程</i><i>没试过</i></span></dd></div>
+            <div><dt>创维、酷开</dt><dd>先在「客服」里打开「U 盘安装应用」，再到 我的应用 → 管理 →「U 盘安装」。<span class="small">我们试的那台老创维没有这个入口，用遥控器装不了。</span><span class="tags"><i>网友教程</i><i>试过一台，装不了</i></span></dd></div>
+            <div><dt>其他牌子</dt><dd>照下面「我有 U 盘」的步骤试，被拦就看「电视提示不让装」。<span class="tags"><i>没查到说明</i><i>没试过</i></span></dd></div>
+          </dl>
+        </div>
+
         <details class="way" open>
-          <summary>我有 U 盘<small>大多数电视走这条</small></summary>
+          <summary>我有 U 盘<small>能装的电视，多半走这条</small></summary>
           <div class="body" id="usb">
             <p class="need">要准备：一个 U 盘，和一个能把它插到手机上的转接头。安卓手机多数是扁圆的 Type-C 口。两头都能插的「手机 U 盘」最省事，不用转接头。</p>
             <ol class="steps">
-              <li><svg class="pic" aria-hidden="true"><use href="#p-get"/></svg><div>用手机浏览器点上面的「下载电视版」。<span class="small">下完手机问要不要安装，点取消。</span></div></li>
-              <li><svg class="pic" aria-hidden="true"><use href="#p-plug"/></svg><div>把 U 盘插到手机上。</div></li>
-              <li><svg class="pic" aria-hidden="true"><use href="#p-copy"/></svg><div>打开手机自带的「文件管理」，在「下载」里找到安装包，复制到 U 盘。<span class="small">名字开头是 jingtou-receiver。放在 U 盘最外面一层，不要放进文件夹。</span></div></li>
-              <li><svg class="pic" aria-hidden="true"><use href="#p-name"/></svg><div>看一眼文件名，最后必须是 .apk。<span class="small">变成了 .apk.1 或别的，就改回 .apk。</span></div></li>
-              <li><svg class="pic" aria-hidden="true"><use href="#p-tvusb"/></svg><div>在文件管理里点「弹出 U 盘」，拔下来插到电视上。</div></li>
-              <li><svg class="pic" aria-hidden="true"><use href="#p-list"/></svg><div>电视跳出 U 盘提示，就点进去。<span class="small">没有提示，就在「我的应用」里找「媒体中心」「文件管理」或「U 盘安装」。</span></div></li>
-              <li><svg class="pic" aria-hidden="true"><use href="#p-ok"/></svg><div>选中「镜投接收端」，按「确认」，再选「安装」。<span class="small">电视不让装，看下面「电视提示不让装」。</span></div></li>
+              <li><svg class="pic" aria-hidden="true"><use href="#p-get"/></svg><div>用手机浏览器点上面的「下载电视版」。<span class="small">在微信里要先换到浏览器。下完手机问要不要安装，点取消。</span></div></li>
+              <li><svg class="pic" aria-hidden="true"><use href="#p-plug"/></svg><div>把 U 盘插到手机上。<span class="small">没反应，就到手机设置里搜「OTG」，把它打开。</span></div></li>
+              <li><svg class="pic" aria-hidden="true"><use href="#p-warn"/></svg><div>手机问要不要「格式化」，点取消。<span class="small">点了格式化，U 盘里的东西会全没。手机认不出这个 U 盘，就换一个试试。</span></div></li>
+              <li><svg class="pic" aria-hidden="true"><use href="#p-copy"/></svg><div>打开手机的「文件管理」，在「下载」里找到安装包，复制到 U 盘。<span class="small">名字里带 receiver 的那个，带 sender 的是手机用的。别放进文件夹。</span></div></li>
+              <li><svg class="pic" aria-hidden="true"><use href="#p-name"/></svg><div>看一眼文件名，最后要是 .apk。<span class="small">后面多了 .1，就把它删掉。</span></div></li>
+              <li><svg class="pic" aria-hidden="true"><use href="#p-tvusb"/></svg><div>在手机上点「弹出 U 盘」，拔下来插到电视上。</div></li>
+              <li><svg class="pic" aria-hidden="true"><use href="#p-list"/></svg><div>照上面那张单子里的办法，在电视上找到安装包。</div></li>
+              <li><svg class="pic" aria-hidden="true"><use href="#p-ok"/></svg><div>选中它，按「确认」，再选「安装」。<span class="small">电视不让装，看下面「电视提示不让装」。</span></div></li>
               <li><svg class="pic" aria-hidden="true"><use href="#p-code"/></svg><div>打开「镜投接收端」，看到二维码就装好了。<span class="small">接着用手机扫它，就能投屏。</span></div></li>
             </ol>
-            <p class="tip">各家电视的菜单名字不一样，找意思差不多的就行。这几步是查了各家的说明写的，我们还没用真的 U 盘从头走过一遍。</p>
+            <p class="tip">这几步是查了各家的说明和教程写的，我们还没用真的 U 盘从头走过一遍。</p>
           </div>
         </details>
 
         <details class="way">
-          <summary>我没有 U 盘<small>华为智慧屏有别的办法，其他电视借一个最稳</small></summary>
+          <summary>我没有 U 盘<small>华为智慧屏有别的办法，其他电视借一个</small></summary>
           <div class="body" id="no-usb">
-            <p><b>借一个 U 盘最稳。</b>只用这一次，装好就能还。电视自带的浏览器靠不住：多数电视没有，有的下载了也打不开安装包。</p>
-            <p><b>华为智慧屏</b>可以不用 U 盘：用手机上的「智慧生活」把安装包发到电视上。这是华为自己给的办法，我们没试过；手机是鸿蒙 5 或更新的不行。</p>
+            <p><b>华为智慧屏</b>：可以不用 U 盘：手机装「智慧生活」，连上电视，在里面选电视 →「应用」→ 选安装包 →「安装至智慧屏」。这是华为官方的办法，我们没试过。鸿蒙 5 或更新的手机不能这么装。</p>
+            <p><b>其他电视</b>：借一个 U 盘最省事，只用这一次，装好就能还。</p>
           </div>
         </details>
 
         <details class="way">
           <summary>电视提示不让装<small>有的能打开开关，有的是厂家不放行</small></summary>
           <div class="body" id="blocked">
-            <h4>说「禁止安装未知来源」</h4>
+            <h4>说「禁止安装」或「未知来源」</h4>
             <div class="one"><svg class="pic" aria-hidden="true"><use href="#p-set"/></svg><p>到电视的「设置」里找「未知来源」，改成允许，再装一次。装完可以改回去。</p></div>
             <h4>只有一个「知道了」，叫你去官方商店装</h4>
-            <figure class="screen"><img src="img/tv-blocked.webp" width="1100" height="520" loading="lazy" decoding="async" alt="电视上的提示：为保障电视安全，请前往官方渠道「应用圈」安装此应用，下面只有「知道了」一个按钮"><figcaption class="small">创维电视上真的会出来的提示</figcaption></figure>
-            <p>创维、酷开的电视上常见。这是电视厂家不放行，不是你按错了，商店里现在也没有镜投。先在电视的「客服」或「帮助」里找找有没有「开启 U 盘安装应用」，没有就装不了。</p>
+            <figure class="screen"><img src="img/tv-blocked.webp" width="1060" height="490" loading="lazy" decoding="async" alt="电视上的提示：为保障电视安全，请前往官方渠道「应用圈」安装此应用，下面只有一个「知道了」按钮"><figcaption class="small">一台创维电视上的真实提示</figcaption></figure>
+            <p>创维、酷开会这样。这是电视厂家不放行，不是你按错了，商店里现在也没有镜投。到电视的「客服」或「帮助与客服」里，找常见问题「如何使用 U 盘安装应用」，打开后再试。没有这一条，这台电视就装不了。</p>
+            <figure class="screen"><img src="img/tv-manage.webp" width="1100" height="516" loading="lazy" decoding="async" alt="创维电视「我的应用」的「管理」页：有应用更新、应用卸载、电视管家、下载管理等，没有「U 盘安装」"><figcaption class="small">我们试的那台创维，「我的应用 → 管理」里没有「U 盘安装」</figcaption></figure>
             <h4>说「解析包错误」</h4>
-            <p>多半是没下载完，在手机上重新下一次，再复制到 U 盘。</p>
-            <h4>电视上找不到安装包</h4>
-            <p>看看文件名最后是不是 .apk。是的话，就是这个入口不显示安装包，换「媒体中心」「文件管理」「U 盘安装」里的另一个试试。</p>
+            <p>多半是没下载完，重新下一次。也看看是不是拿成了手机用的那个。</p>
+            <h4>U 盘里看不到安装包</h4>
+            <p>先看文件名最后是不是 .apk，再看是不是放进了文件夹。都没问题，就是这台电视不认安装包。</p>
             <h4>都不行</h4>
-            <p>这台电视就装不了镜投。别去刷机，容易把电视弄坏。可以给电视接一个能装软件的电视盒子，把镜投装在盒子上；盒子我们还没试过。</p>
+            <p>这台电视就装不了镜投。不要为了它去刷机。家里有能装软件的电视盒子，可以把「镜投接收端」装在盒子上；盒子我们还没试过。</p>
           </div>
         </details>
+
+        <p class="tell">装上了，或者没装上，都欢迎到<a href="https://github.com/jinyule/android-tv-mirror/issues">反馈页</a>说一下电视型号，好帮后面的人。</p>
       </div>
     </div>
   </section>
@@ -603,6 +630,7 @@
         </ul>
       </div>
     </div>
+    <p class="tip">这几台电视上的镜投，是我们用电脑装上去的，不是用 U 盘。</p>
     <p class="tip">手机要安卓 10 或更新，电视要安卓 4.4 或更新。用过别的型号，好不好用都欢迎<a href="https://github.com/jinyule/android-tv-mirror/issues">告诉我们</a>。</p>
   </section>
 </main>

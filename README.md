@@ -40,14 +40,14 @@
 
 ## 装到电视上
 
-**有些电视不让装商店以外的软件**，先看一眼[电视提示不让装怎么办](https://jinyule.github.io/android-tv-mirror/#blocked)，再去找 U 盘。
+**有些电视不让装应用商店以外的软件。** 先[看你的电视能不能装](https://jinyule.github.io/android-tv-mirror/#brands)，再去找 U 盘。
 
 1. 用手机下载「电视版」，手机问要不要安装，点取消。
-2. 把 U 盘插到手机上（多数要一个转接头），在「文件管理」里把安装包复制到 U 盘最外面一层。文件名最后必须是 .apk。
-3. U 盘插到电视上，点进去。没有提示，就在「我的应用」里找「媒体中心」「文件管理」或「U 盘安装」。
-4. 选中「镜投接收端」，选「安装」，装好打开，看到二维码就行了。
+2. 把 U 盘插到手机上（多数要一个转接头），在「文件管理」的「下载」里找到名字带 receiver 的安装包，复制到 U 盘，别放进文件夹。手机要是问「格式化」，点取消。
+3. 看一眼文件名，最后要是 .apk。
+4. U 盘插到电视上，照自己电视的办法找到安装包，选「安装」。装好打开「镜投接收端」，看到二维码就行了。
 
-没有 U 盘，借一个最稳。
+没有 U 盘，借一个最省事。电视不让装，看[提示不让装怎么办](https://jinyule.github.io/android-tv-mirror/#blocked)。
 
 每一步都有图，看这里：**[怎么装到电视上](https://jinyule.github.io/android-tv-mirror/#tv-install)**。手机怎么装，看[怎么装到手机上](https://jinyule.github.io/android-tv-mirror/#phone-install)。
 
