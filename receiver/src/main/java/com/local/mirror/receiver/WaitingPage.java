@@ -71,7 +71,8 @@ final class WaitingPage {
 
     /**
      * 「记住的手机」里上次投屏的时间（第 59 节）：都带几点几分，同名的两台好分。
-     * 今天 21:30 / 昨天 21:30 / 12 月 16 日 21:30；不是今年的，或现在的系统时间不可信（nowWallMs 传 0）时带上年份。没记下时间返回 null。
+     * 今天 21:30 / 昨天 21:30 / 12 月 16 日 21:30；不是今年的、比现在还晚的（电视时间往回跳过），
+     * 或现在的系统时间不可信（nowWallMs 传 0）时带上年份写全。没记下时间返回 null。
      */
     static String phoneWhen(long lastWallMs, long nowWallMs, TimeZone tz) {
         if (lastWallMs < MIN_TRUSTED_WALL_MS) return null;
@@ -82,12 +83,13 @@ final class WaitingPage {
         Calendar yesterday = (Calendar) now.clone();
         yesterday.add(Calendar.DAY_OF_MONTH, -1);
         String day;
-        if (sameDay(last, now)) {
+        boolean later = lastWallMs > nowWallMs + 60000L;
+        if (!later && sameDay(last, now)) {
             day = "今天";
         } else if (sameDay(last, yesterday)) {
             day = "昨天";
         } else {
-            day = (last.get(Calendar.YEAR) == now.get(Calendar.YEAR) ? "" : last.get(Calendar.YEAR) + " 年 ")
+            day = (!later && last.get(Calendar.YEAR) == now.get(Calendar.YEAR) ? "" : last.get(Calendar.YEAR) + " 年 ")
                     + (last.get(Calendar.MONTH) + 1) + " 月 " + last.get(Calendar.DAY_OF_MONTH) + " 日";
         }
         return String.format(Locale.US, "%s %02d:%02d", day, last.get(Calendar.HOUR_OF_DAY), last.get(Calendar.MINUTE));

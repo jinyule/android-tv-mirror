@@ -266,8 +266,8 @@ final class PhonesPage {
 
     private void move(PlayerKeys.Key k, int repeat, long at) {
         boolean down = k == PlayerKeys.Key.DOWN;
-        // 按住时最多挪到最后一台手机，「全部忘掉」要另按一下才选得到
-        int last = items.size() - (repeat == 0 ? 0 : 1);
+        // 按住时、刚忘完还没选时，最多挪到最后一台手机，「全部忘掉」要另按一下才选得到
+        int last = items.size() - (repeat == 0 && selected != NONE ? 0 : 1);
         if (items.isEmpty()) return;
         if (repeat == 0) {
             held = k;
@@ -381,7 +381,10 @@ final class PhonesPage {
             String key = keys.get(i);
             int nth = Collections.frequency(keys.subList(0, i + 1), key);
             boolean twin = Collections.frequency(keys, key) > 1;
-            out.add(twin ? TvText.format(TvText.TV_PHONES_TWIN, plain.get(i), nth) : plain.get(i));
+            String s = plain.get(i);
+            // 带年份的那种很长，「同名第几台」会被截掉：省掉前面的「上次投屏：」
+            if (twin && s.contains(" 年 ")) s = WaitingPage.phoneWhen(l.get(i).lastWallMs, nowWallMs, tz);
+            out.add(twin ? TvText.format(TvText.TV_PHONES_TWIN, s, nth) : s);
         }
         return out;
     }

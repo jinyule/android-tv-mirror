@@ -725,4 +725,46 @@ public class FirstVisitHubTest {
             if (p.tv != null) hangUp(p);
         }
     }
+
+    /** 正投着被忘掉，重新扫了电视上现在的码再接回来：算同意过，照常记住。 */
+    @Test(timeout = 20000)
+    public void rescanAfterForgettingIsRememberedAgain() throws Exception {
+        String key = firstTime();
+        Phone p = connect(ID, proof(key, 100));
+        heard(p);
+        MirrorHub.forgetPhone(ID);
+        Phone again = connect(ID, fresh().put(DiscoveryQr.KEY_QR_TOKEN, issue(80)));
+        assertNotNull(again.tv);
+        heard(again);
+        assertEquals(1, MirrorHub.rememberedPhones());
+    }
+
+    /** 正投着的那台被忘掉，另一台经电视同意换上来：另一台照常记住。 */
+    @Test(timeout = 20000)
+    public void phoneTakingOverFromForgottenOneIsRemembered() throws Exception {
+        String key = firstTime();
+        Phone p = connect(ID, proof(key, 100));
+        heard(p);
+        MirrorHub.forgetPhones();
+        assertNull(connect(OTHER, fresh()).tv);
+        assertTrue(MirrorHub.approveTakeover());
+        Phone o = connect(OTHER, fresh());
+        assertNotNull(o.tv);
+        heard(o);
+        long end = System.currentTimeMillis() + 2000;
+        while (MirrorHub.rememberedPhones() == 0 && System.currentTimeMillis() < end) Thread.sleep(5);
+        assertEquals(1, MirrorHub.rememberedPhones());
+    }
+
+    /** 用掉了确认、还没连成就被忘掉：握手失败退回来的那次确认也不算了。 */
+    @Test(timeout = 20000)
+    public void forgettingOneDropsTheApprovalBeingUsed() throws Exception {
+        assertNull(connect(ID, fresh()).tv);
+        approve();
+        Phone p = hello(ID, fresh());
+        assertTrue(MirrorHub.admit(p.session).accepted());
+        MirrorHub.forgetPhone(ID);
+        MirrorHub.cancelAdmit(p.session);
+        assertNull(connect(ID, fresh()).tv);
+    }
 }

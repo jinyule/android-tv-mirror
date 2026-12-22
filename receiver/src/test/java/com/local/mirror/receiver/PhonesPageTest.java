@@ -34,6 +34,7 @@ public class PhonesPageTest {
     private static final int BACK = KeyEvent.KEYCODE_BACK;
 
     private ActivityController<MainActivity> page;
+    private TrustStore store;
 
     @Before
     public void setUp() {
@@ -43,15 +44,21 @@ public class PhonesPageTest {
     @After
     public void tearDown() {
         page.pause().stop().destroy();
+        FixedNics.restore();
         MirrorHub.resetTakeoverForTest();
     }
 
     /** 打开说明面板；名字按「最近用过的在前」给，id 是 phone-0、phone-1… */
     private void open(String... names) {
-        TrustStore t = new TrustStore(new TextStorage.Memory(), "tv-test-1");
-        for (int i = names.length - 1; i >= 0; i--) t.remember("phone-" + i, names[i], "", 0);
+        openAt(0, names);
+    }
+
+    /** 同上，上次投屏都记成 wall。 */
+    private void openAt(long wall, String... names) {
+        store = new TrustStore(new TextStorage.Memory(), "tv-test-1");
+        for (int i = names.length - 1; i >= 0; i--) store.remember("phone-" + i, names[i], "", wall);
         page = Robolectric.buildActivity(MainActivity.class).setup();
-        MirrorHub.useTrustStore(t);
+        MirrorHub.useTrustStore(store);
         press(OK);
         assertTrue(helpShown());
     }
@@ -177,6 +184,50 @@ public class PhonesPageTest {
         pressArmed();
         press(UP);
         assertEquals("甲", selected());
+    }
+
+    /** 忘掉最后一台手机以后，按一下「下」先落到新的最后一台，「全部忘掉」要再按一下：照「下、确认、确认」往下忘的人不会一下问到全部。 */
+    @Test
+    public void downAfterForgettingTheLastPhoneStopsAtAPhone() {
+        open("甲", "乙", "丙");
+        press(DOWN);
+        press(DOWN);
+        press(DOWN);
+        assertEquals("丙", selected());
+        press(OK);
+        pressArmed();
+        press(DOWN);
+        assertEquals("乙", selected());
+        press(DOWN);
+        assertEquals("全部忘掉（2 台）", selected());
+    }
+
+    /** 名单开着、正问着的时候，名单在后台变了（别的手机投了一次排到最前、又多记了一台）：忘掉的仍是画面上那台。 */
+    @Test
+    public void listChangingMeanwhileForgetsThePhoneOnScreen() {
+        open("甲", "乙", "丙");
+        press(DOWN);
+        press(DOWN);
+        assertEquals("乙", selected());
+        store.touch("phone-2", "丙", 0);
+        store.remember("phone-9", "新来的", "", 0);
+        press(OK);
+        assertTrue(shows("乙"));
+        store.touch("phone-0", "甲", 0);
+        pressArmed();
+        assertEquals(3, left().size());
+        assertFalse(left().contains("phone-1"));
+    }
+
+    /** 等待页要把电视现在的时间交给名单，不然永远写不出「今天」。 */
+    @Test
+    public void pageTellsTheListWhatDayItIs() {
+        long now = 1797940800000L;
+        SystemClock.setCurrentTimeMillis(now);
+        FixedNics.wifi();
+        openAt(now, "甲");
+        press(DOWN);
+        assertTrue(shows("上次投屏：今天 "));
     }
 
     /** 还剩一台同名的：说清只忘了一台，免得以为没忘掉。 */
@@ -436,5 +487,11 @@ public class PhonesPageTest {
                 PhonesPage.whens(Arrays.asList(item("甲", 0), item("乙", 0), item("甲", 0)), now, tz));
         assertEquals("现在的时间不可信：写全日期", Arrays.asList("上次投屏：2026 年 12 月 22 日 19:00"),
                 PhonesPage.whens(Arrays.asList(item("甲", now - h)), 0, tz));
+        assertEquals("带年份的同名：省掉前面几个字才放得下", Arrays.asList("2026 年 12 月 22 日 19:00 · 同名第 1 台",
+                "2026 年 12 月 22 日 19:00 · 同名第 2 台"),
+                PhonesPage.whens(Arrays.asList(item("甲", now - h), item("甲", now - h)), 0, tz));
+        assertEquals("比现在还晚（电视时间往回跳过）：写全日期，不当成今天",
+                Arrays.asList("上次投屏：2026 年 12 月 22 日 22:00", "上次投屏：今天 20:01"),
+                PhonesPage.whens(Arrays.asList(item("甲", now + 2 * h), item("乙", now + 60000)), now, tz));
     }
 }

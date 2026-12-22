@@ -46,6 +46,11 @@ public class PhonesRenderTest {
     private void open(String... names) {
         TrustStore t = new TrustStore(new TextStorage.Memory(), "tv-test-1");
         for (int i = names.length - 1; i >= 0; i--) t.remember("phone-" + i, names[i], "", NOW - i * i * 5 * HOUR);
+        open(t, NOW);
+    }
+
+    /** nowWall = 0：电视现在的时间不可信。 */
+    private void open(TrustStore t, long nowWall) {
         MirrorHub.useTrustStore(t);
         Context c = RuntimeEnvironment.getApplication();
         w = new WaitingView(c);
@@ -57,7 +62,7 @@ public class PhonesRenderTest {
         st.page = WaitingView.Page.WAITING;
         st.tvName = "客厅电视";
         st.ips = Collections.singletonList("10.0.0.98");
-        st.wallMs = NOW;
+        st.wallMs = nowWall;
         w.bind(st);
         w.showHelp(true);
     }
@@ -154,6 +159,34 @@ public class PhonesRenderTest {
         save("phones-0");
         press(PlayerKeys.Key.BACK);
         save("phones-0-help");
+    }
+
+    /** 同名、同一分钟、带年份（电视时间不可信时都这样写）：「同名第几台」不能被截掉，十几台也一样。 */
+    @Test
+    public void twinsWithYear() throws Exception {
+        TrustStore t = new TrustStore(new TextStorage.Memory(), "tv-test-1");
+        for (int i = 0; i < 12; i++) t.remember("phone-" + i, "小明的手机", "", 1797940800000L);
+        open(t, 0);
+        press(PlayerKeys.Key.DOWN);
+        save("phones-twins-year");
+        press(PlayerKeys.Key.UP, PlayerKeys.Key.CONFIRM);
+        save("phones-twins-year-ask");
+        press(PlayerKeys.Key.BACK);
+        for (int i = 0; i < 11; i++) press(PlayerKeys.Key.DOWN);
+        save("phones-twins-year-12");
+        for (TextView v : whenRows()) {
+            String s = v.getText().toString();
+            assertTrue(s, s.contains("同名第 "));
+            assertTrue(s + " 被截断", v.getPaint().measureText(s) <= v.getWidth() + 1);
+        }
+    }
+
+    /** 名单里每台的第二行字。 */
+    private java.util.List<TextView> whenRows() {
+        java.util.List<TextView> out = new java.util.ArrayList<TextView>();
+        ViewGroup rows = org.robolectric.util.ReflectionHelpers.getField(w.phones, "rows");
+        for (int i = 0; i < rows.getChildCount() - 1; i++) out.add((TextView) ((ViewGroup) rows.getChildAt(i)).getChildAt(1));
+        return out;
     }
 
     @Test
