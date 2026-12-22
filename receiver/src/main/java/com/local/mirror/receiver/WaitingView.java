@@ -62,6 +62,8 @@ final class WaitingView {
         /** 时钟 / 日期（时间不可信时为 null，两样都不显示）。 */
         String clock;
         String date;
+        /** 现在的系统时间；0 = 不可信（「记住的手机」里写今天 / 昨天用）。 */
+        long wallMs;
         boolean retrying;
         String tech;
         /** 发现二维码的内容（扫码添加电视）；null = 不显示（只在 WAITING 页显示）。 */
@@ -101,7 +103,7 @@ final class WaitingView {
     private final TextView ip;
     private final LinearLayout keysHead;
     private boolean helpOn;
-    private final LinearLayout help;
+    private final FrameLayout help;
     /** 正中的二维码和下面两行里，这一刻该显示的那几块；说明面板开着时先藏起来（{@link #applyCenter}）。 */
     private final java.util.Set<View> centerOn = new java.util.HashSet<View>();
     private Drawable retryFocus;
@@ -339,12 +341,13 @@ final class WaitingView {
         return cell;
     }
 
-    /** 说明面板底部的「忘掉记住的手机」。 */
-    ForgetPhonesRow forget;
+    /** 「记住的手机」：按 [下] 后代替面板里的说明（第 59 节）。面板开着时按键先给它。 */
+    PhonesPage phones;
 
-    private LinearLayout helpPanel(Context c) {
+    private FrameLayout helpPanel(Context c) {
+        FrameLayout panel = new FrameLayout(c);
+        panel.setBackground(new LayerDrawable(new Drawable[] {panelBg()}));
         LinearLayout p = TvViews.column(c);
-        p.setBackground(new LayerDrawable(new Drawable[] {panelBg()}));
         p.setPadding(Space.MENU_PAD_LEFT, Space.MENU_PAD_TOP, Space.MENU_PAD_RIGHT, Space.MENU_PAD_BOTTOM);
         TextView t = TvViews.text(c, Size.MENU_TITLE, Fonts.BOLD, Colors.TEXT1, Spacing.MENU_TITLE);
         t.setText(TvText.TV_MENU_TITLE);
@@ -368,11 +371,13 @@ final class WaitingView {
         }
         View spacer = new View(c);
         p.addView(spacer, new LinearLayout.LayoutParams(MATCH, 0, 1f));
-        // 「忘掉记住的手机」和「按 … 关闭」（第 51 节）
-        forget = new ForgetPhonesRow(c, MirrorHub.PHONES);
-        p.addView(forget.view, TvViews.lpWrap());
-        p.setVisibility(View.GONE);
-        return p;
+        // 「看记住的手机」和「按 … 关闭」
+        phones = new PhonesPage(c, MirrorHub.PHONES, p);
+        p.addView(phones.entry, TvViews.lpWrap());
+        panel.addView(p, new FrameLayout.LayoutParams(MATCH, MATCH));
+        panel.addView(phones.view, new FrameLayout.LayoutParams(MATCH, MATCH));
+        panel.setVisibility(View.GONE);
+        return panel;
     }
 
     /** 面板底：不透明 PANEL_BG，左边 1 px OVERLAY_RING。 */
@@ -402,12 +407,7 @@ final class WaitingView {
         dimLayer.animate().cancel();
         dimBox.animate().cancel();
         if (on) {
-            if (helpOn) {
-                helpOn = false;
-                help.animate().cancel();
-                help.setVisibility(View.GONE);
-                applyCenter();
-            }
+            closeHelpNow();
             dimStep = -1;
             setDrift(0, false);
             dimLayer.setVisibility(View.VISIBLE);
@@ -459,6 +459,16 @@ final class WaitingView {
         return helpOn;
     }
 
+    /** 变暗、切走：面板直接收起，下次从头开始。 */
+    void closeHelpNow() {
+        if (!helpOn) return;
+        helpOn = false;
+        help.animate().cancel();
+        help.setVisibility(View.GONE);
+        phones.reset();
+        applyCenter();
+    }
+
     /** A16：面板从右 40 px 平移 + 淡入 200 ms；关闭直接收起（150 ms 淡出）。淡出中又打开：从当前样子接着进场。 */
     void showHelp(boolean on) {
         if (on == helpOn) return;
@@ -466,6 +476,7 @@ final class WaitingView {
         applyCenter();
         help.animate().cancel();
         if (on) {
+            phones.reset();
             boolean fading = help.getVisibility() == View.VISIBLE;
             help.setVisibility(View.VISIBLE);
             if (!fading) {
@@ -502,6 +513,7 @@ final class WaitingView {
      */
     void bind(State st) {
         if (dimOn) return;
+        phones.setNow(st.wallMs);
         boolean failed = st.page == Page.LISTEN_FAILED;
         boolean noNet = st.page == Page.NO_NETWORK;
         boolean waiting = st.page == Page.WAITING;

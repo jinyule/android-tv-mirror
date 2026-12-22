@@ -119,39 +119,6 @@ public class FirstVisitRenderTest {
         show(v.content, "first-allowed");
     }
 
-    private static View help(boolean ask, String name) throws Exception {
-        TrustStore t = new TrustStore(new TextStorage.Memory(), "tv-test-1");
-        for (int i = 0; i < 12; i++) t.remember("phone-" + i, "手机", "", 0);
-        MirrorHub.useTrustStore(t);
-        WaitingView w = new WaitingView(ctx());
-        WaitingView.State st = new WaitingView.State();
-        st.page = WaitingView.Page.WAITING;
-        st.tvName = "客厅电视";
-        st.ips = Collections.singletonList("10.0.0.98");
-        w.bind(st);
-        w.forget.opened();
-        w.showHelp(true);
-        // 先挂到窗口上再按键：挂上去会触发「面板打开、从头来」，反过来就画不到二次确认
-        attach(w.content);
-        if (ask) w.forget.onKey(PlayerKeys.Key.DOWN, 0, null);
-        assertEquals(ask, w.forget.asking());
-        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS);
-        save(w.content, name);
-        return w.forget.view;
-    }
-
-    @Test
-    public void helpPanelFits() throws Exception {
-        for (boolean ask : new boolean[] {false, true}) {
-            View row = help(ask, ask ? "help-forget-ask" : "help-forget");
-            ViewGroup panel = (ViewGroup) row.getParent();
-            assertTrue("底行 " + row.getBottom() + " 超出面板 " + panel.getHeight(),
-                    row.getBottom() <= panel.getHeight() - panel.getPaddingBottom());
-            View before = panel.getChildAt(panel.indexOfChild(row) - 1);
-            assertTrue("至少留点空", before.getHeight() >= 16);
-        }
-    }
-
     @Test
     public void playerStripAndPrompt() throws Exception {
         PlayerModel m = new PlayerModel();

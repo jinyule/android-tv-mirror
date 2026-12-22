@@ -386,10 +386,36 @@ final class TvText {
     static final String TV_PROMPT_SUB_NEW = "它是第一次来，换过来就会记住 · 已请求 %1$s";
     /** 第一次投上后，按键提示条下面多一行。 */
     static final String TV_REMEMBERED = "已记住这台手机，下次不再问";
-    /** 说明面板底部：忘掉记住的手机。 */
-    static final String TV_FORGET = "按 " + K_DOWN + " 忘掉记住的手机（%1$d 台）";
-    static final String TV_FORGET_ASK = "忘掉记住的 %1$d 台手机？";
-    static final String TV_FORGET_ASK_SUB = "它们下次来投，要重新在电视上同意";
-    static final String TV_FORGET_KEYS = K_OK + " 忘掉　" + K_BACK + " 不忘";
-    static final String TV_FORGET_DONE = "已经忘掉了";
+
+    // ================= 记住的手机：一台一台忘（BEHAVIOR-SPEC 第 59 节） =================
+
+    /** 说明面板底部那一行。 */
+    static final String TV_PHONES_OPEN = "按 " + K_DOWN + " 看记住的手机（%1$d 台）";
+    static final String TV_PHONES_TITLE = "记住的手机";
+    static final String TV_PHONES_SUB = "忘掉的手机，下次来投要在电视上同意";
+    static final String TV_PHONES_NONAME = "没有名字的手机";
+    static final String TV_PHONES_LAST = "上次投屏：%1$s";
+    static final String TV_PHONES_LAST_UNKNOWN = "上次投屏：不知道时间";
+    /** 名字和时间都一样的几台，靠先后分：1 是最近用过的。 */
+    static final String TV_PHONES_TWIN = "%1$s · 同名第 %2$d 台";
+    static final String TV_PHONES_ALL = "全部忘掉（%1$d 台）";
+    static final String TV_PHONES_ABOVE = "上面还有 %1$d 台";
+    static final String TV_PHONES_BELOW = "下面还有 %1$d 台";
+    static final String TV_PHONES_BELOW_ALL = "下面还有「全部忘掉」";
+    static final String TV_PHONES_KEYS = K_UP + " " + K_DOWN + " 选　" + K_OK + " 忘掉　" + K_BACK + " 回去";
+    /** 刚忘完一台，还没重新选。 */
+    static final String TV_PHONES_KEYS_PICK = "按 " + K_UP + " " + K_DOWN + " 再选一台　" + K_BACK + " 回去";
+    static final String TV_PHONES_KEYS_EMPTY = K_BACK + " 回去";
+    static final String TV_PHONES_ASK_ONE = "忘掉这台手机？";
+    static final String TV_PHONES_ASK_ONE_SUB = "它下次来投，要重新在电视上同意";
+    static final String TV_PHONES_ASK_ALL = "忘掉全部 %1$d 台手机？";
+    static final String TV_PHONES_ASK_ALL_SUB = "它们下次来投，都要重新在电视上同意";
+    static final String TV_PHONES_ASK_OK = K_OK + " 忘掉";
+    static final String TV_PHONES_ASK_BACK = K_BACK + " 不忘";
+    static final String TV_PHONES_DONE_ONE = "已忘掉「{phone}」";
+    /** 名单里还有同名的：说清只忘了一台。 */
+    static final String TV_PHONES_DONE_TWIN = "已忘掉一台「{phone}」";
+    static final String TV_PHONES_DONE_ALL = "已全部忘掉";
+    static final String TV_PHONES_EMPTY = "现在没有记住的手机";
+    static final String TV_PHONES_EMPTY_SUB = "有新手机来投，电视会先问你";
 }

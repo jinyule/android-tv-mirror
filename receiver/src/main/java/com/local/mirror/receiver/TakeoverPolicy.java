@@ -630,6 +630,18 @@ final class TakeoverPolicy {
         consumed.clear();
     }
 
+    /** 只忘掉一台：它没用上的批准作废（按来源 IP 记的也看里面的 id），别的手机的不动。 */
+    synchronized void forgetApprovals(String id) {
+        dropApprovals(approved, id);
+        dropApprovals(consumed, id);
+    }
+
+    private static void dropApprovals(Map<String, Approval> m, String id) {
+        for (Iterator<Approval> it = m.values().iterator(); it.hasNext(); ) {
+            if (it.next().id.equals(id)) it.remove();
+        }
+    }
+
     /** 清空全部状态（单元测试用：MirrorHub 里的实例是进程级的）。 */
     synchronized void reset() {
         approved.clear();

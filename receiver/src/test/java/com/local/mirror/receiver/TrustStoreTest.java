@@ -196,4 +196,29 @@ public class TrustStoreTest {
         assertEquals(TrustStore.Verdict.KNOWN, store.check("GOOD", OLD, NOW));
         assertEquals("密钥坏了不能退回只认 id", TrustStore.Verdict.UNKNOWN, store.check("BAD", OLD, NOW));
     }
+
+    /** 忘掉一台：别的记录（密钥、计数、先后）原样，存盘的也是。 */
+    @Test
+    public void forgetsOnePhone() {
+        TextStorage.Memory disk = new TextStorage.Memory();
+        TrustStore t = new TrustStore(disk, "tv-test-1");
+        long wall = WaitingPage.MIN_TRUSTED_WALL_MS + 1000;
+        t.remember("a", "同名", "", wall);
+        t.remember("b", "同名", "", wall + 1);
+        t.remember("c", "丙", "", 0);
+        t.touch("a", "同名", wall + 2);
+        String before = disk.load();
+        t.forget("没有这台");
+        assertEquals(before, disk.load());
+        t.forget("b");
+        for (TrustStore s : new TrustStore[] {t, new TrustStore(disk, "tv-test-1")}) {
+            assertFalse(s.has("b"));
+            assertEquals(2, s.list().size());
+            assertEquals("最近用过的在前", "a", s.list().get(0).id);
+            assertEquals(wall + 2, s.list().get(0).lastWallMs);
+            assertEquals("同名", s.list().get(0).name);
+            assertEquals("c", s.list().get(1).id);
+            assertEquals(0, s.list().get(1).lastWallMs);
+        }
+    }
 }

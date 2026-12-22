@@ -123,6 +123,9 @@ final class TvTokens {
         static final int MENU_TITLE = 44;
         static final int MENU_ROW = 30;
         static final int MENU_SUB = 28;
+        /** 「记住的手机」每行的手机名（第 54 轮），选中的那行 4 米外要看得清。 */
+        static final int PHONE_NAME = 34;
+        static final int PHONE_KEYS = 32;
         static final int BUTTON = 32;
         static final int TECH = 24;
         // 二维码配对（DESIGN-qr-pairing §4.2）。设计稿的 tv_qr_note 24、卡片副文 / 键帽 26 按 §2.3.2「用户要读的 ≥ 28」提到 28
@@ -285,6 +288,16 @@ final class TvTokens {
         static final int MENU_KEY_COL = 200;
         static final int MENU_ROW_GAP = 26;
         static final int MENU_COL_GAP = 24;
+        // 「记住的手机」（第 54 轮，和说明面板同一块板）：行比说明的字往两边宽一点，行里的字左边和标题对齐
+        static final int PHONES_PAD_LEFT = 40;
+        static final int PHONES_PAD_RIGHT = 72;
+        static final int PHONE_PAD_H = 24;
+        static final int PHONE_ROW_H = 104;
+        static final int PHONE_ROW_STEP = 112;
+        static final int PHONE_ROW_RADIUS = 14;
+        /** 一屏放几行，多的上下滚。 */
+        static final int PHONE_ROWS = 6;
+        static final int PHONE_MORE_H = 40;
         // 等待页
         static final int BRAND_TOP = 54;
         static final int BRAND_MARK = 48;

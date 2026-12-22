@@ -86,7 +86,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private String scannedToken;
     /** 接受它的那次判定（{@link MirrorHub#admit}），没接受过时为 null。 */
     volatile TakeoverPolicy.Decision admission;
-    /** 接受它时电视按过几次「忘掉记住的手机」（{@link MirrorHub#forgetPhones}）；之后又按了，这次就什么都不记。 */
+    /** 接受它时电视上忘过几次手机（{@link MirrorHub#forgetPhone}、{@link MirrorHub#forgetPhones}）；之后又把它忘了，这次就什么都不记。 */
     int forgetGen;
     /** 要记住这台手机（第一次，或老手机升级后补密钥）；false = 已经记着，只更新时间。 */
     boolean trustNew;

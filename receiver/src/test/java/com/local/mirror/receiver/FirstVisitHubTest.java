@@ -605,4 +605,124 @@ public class FirstVisitHubTest {
         Phone hurried = connect("33333333-2222-3333-4444-555555555555", fresh().put("waitLeftMs", 20000));
         assertTrue("同一 IP 还要等 60 秒，它只剩 20 秒", TrustProof.isScanOnly(hurried.ack));
     }
+
+    private static final String OTHER = "22222222-2222-3333-4444-555555555555";
+
+    /** 手机说了第一句话，电视该记的都记完了（之后才回 PONG）。 */
+    private static void heard(Phone p) throws Exception {
+        ping(p);
+        Message m;
+        do m = p.r.read(); while (m != null && m.type != Protocol.PONG);
+        assertNotNull("投屏照常", m);
+    }
+
+    /** 忘掉一台：它要重新问，带着以前的旧码也一样；别的手机照样直接投。 */
+    @Test(timeout = 20000)
+    public void forgettingOneAsksItAgainAndKeepsOthers() throws Exception {
+        String key = firstTime();
+        String token = issue(50);
+        Phone o = connect(OTHER, fresh().put(DiscoveryQr.KEY_QR_TOKEN, token));
+        String otherKey = o.ack.get(TrustProof.KEY_KEY, "");
+        heard(o);
+        hangUp(o);
+        assertEquals(2, MirrorHub.rememberedPhones());
+        MirrorHub.forgetPhone(ID);
+        assertEquals(1, MirrorHub.rememberedPhones());
+        assertNull("旧密钥不认了", connect(ID, proof(key, 100)).tv);
+        assertNull("以前拍下的码也不行", connect(ID, fresh().put(DiscoveryQr.KEY_QR_TOKEN, token)).tv);
+        Phone again = connect(OTHER, TrustProof.putProof(new KeyValues(), otherKey, TV_ID, OTHER, 100));
+        assertNotNull("别的手机不用问", again.tv);
+        hangUp(again);
+        MirrorHub.useTrustStore(new TrustStore(disk, TV_ID));
+        assertEquals("重启后也一样", 1, MirrorHub.rememberedPhones());
+    }
+
+    /** 按过确认还没连上来：忘掉的那台作废，别的手机的留着。 */
+    @Test(timeout = 20000)
+    public void forgettingOneDropsOnlyItsApproval() throws Exception {
+        for (String gone : new String[] {ID, OTHER}) {
+            MirrorHub.resetTakeoverForTest();
+            assertNull(connect(ID, fresh()).tv);
+            approve();
+            MirrorHub.forgetPhone(gone);
+            assertEquals(gone, gone.equals(OTHER), connect(ID, fresh()).tv != null);
+        }
+    }
+
+    /** 接受以后、手机说第一句话以前忘掉它：这次照投，不记，断了要重新问。忘的是别的手机时照常记住。 */
+    @Test(timeout = 20000)
+    public void forgettingOneBeforeFirstWord() throws Exception {
+        for (String gone : new String[] {ID, OTHER}) {
+            MirrorHub.resetTakeoverForTest();
+            MirrorHub.useTrustStore(new TrustStore(disk, TV_ID));
+            Phone p = connect(ID, fresh().put(DiscoveryQr.KEY_QR_TOKEN, issue(60)));
+            assertNotNull(p.tv);
+            MirrorHub.forgetPhone(gone);
+            heard(p);
+            boolean kept = gone.equals(OTHER);
+            assertEquals(gone, kept ? 1 : 0, MirrorHub.rememberedPhones());
+            assertEquals(gone, kept, p.tv.firstTrusted);
+            hangUp(p);
+            if (!kept) assertNull("下次重新问", connect(ID, fresh()).tv);
+        }
+    }
+
+    /** 判定那一刻以前忘掉的：旧记录、旧码都不算。 */
+    @Test(timeout = 20000)
+    public void forgettingOneBetweenHelloAndDecision() throws Exception {
+        String key = firstTime();
+        Phone p = hello(ID, proof(key, 100).put(DiscoveryQr.KEY_QR_TOKEN, issue(70)));
+        MirrorHub.forgetPhone(ID);
+        answer(p);
+        assertNull(p.tv);
+    }
+
+    /** 正投着的那台被忘掉，断线马上接回来：照样投，但不会又被记回去。 */
+    @Test(timeout = 20000)
+    public void reconnectDoesNotBringForgottenPhoneBack() throws Exception {
+        for (boolean all : new boolean[] {false, true}) {
+            MirrorHub.resetTakeoverForTest();
+            MirrorHub.useTrustStore(new TrustStore(disk, TV_ID));
+            String key = firstTime();
+            Phone p = connect(ID, proof(key, 100));
+            heard(p);
+            if (all) MirrorHub.forgetPhones();
+            else MirrorHub.forgetPhone(ID);
+            Phone again = connect(ID, proof(key, 200));
+            assertNotNull("同一台接着投", again.tv);
+            heard(again);
+            assertEquals(0, MirrorHub.rememberedPhones());
+            hangUp(again);
+            assertNull(connect(ID, proof(key, 300)).tv);
+        }
+    }
+
+    /** 一边忘一边连，来回撞：不崩、不死锁；忘掉以后没再同意过，名单里就没有它。 */
+    @Test(timeout = 60000)
+    public void forgettingOneRacesWithHandshake() throws Exception {
+        for (int i = 0; i < 40; i++) {
+            MirrorHub.resetTakeoverForTest();
+            MirrorHub.useTrustStore(new TrustStore(disk, TV_ID));
+            Phone p = hello(ID, fresh().put(DiscoveryQr.KEY_QR_TOKEN, issue(100 + i)));
+            final int wait = i % 8;
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Thread.sleep(wait);
+                    } catch (InterruptedException ignored) {
+                        return;
+                    }
+                    MirrorHub.forgetPhone(ID);
+                }
+            });
+            t.start();
+            answer(p);
+            if (p.tv != null) heard(p);
+            t.join(5000);
+            assertFalse(t.isAlive());
+            assertEquals("第 " + i + " 次", 0, MirrorHub.rememberedPhones());
+            if (p.tv != null) hangUp(p);
+        }
+    }
 }

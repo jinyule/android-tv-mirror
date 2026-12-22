@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 
 /**
  * 进程内的共享状态：当前连接、播放页的 Surface、界面监听者。
@@ -69,8 +70,12 @@ final class MirrorHub {
     private static long lastEndUs;
     private static EndReason lastEnd;
     private static String lastEndIp;
-    /** 按过几次「忘掉记住的手机」。在 MirrorHub 锁内读写。 */
+    /** 忘过几次手机（一台一台忘的、全部忘掉的都算）。这三个都在 MirrorHub 锁内读写。 */
     private static int forgetGen;
+    /** 最近一次「全部忘掉」是第几次。 */
+    private static int forgetAllGen;
+    /** 单独忘掉的手机 id → 最近一次忘它是第几次。 */
+    private static final HashMap<String, Integer> forgotAt = new HashMap<String, Integer>();
     /** 记住的手机（第 51 节）。服务启动时换成存盘的。 */
     private static volatile TrustStore trust = new TrustStore(new TextStorage.Memory(), "");
     private static final SecureRandom random = new SecureRandom();
@@ -172,7 +177,9 @@ final class MirrorHub {
                     curId, Protocol.nowUs());
             if (d.accepted()) {
                 s.admission = d;
-                s.forgetGen = forgetGen;
+                // 正投着的那台刚被忘掉、又断线接回来：照样投，但不能借这次又记回去（重新扫过码的算同意过）
+                boolean stillForgotten = !known && cur != null && s.deviceId.equals(curId) && forgotten(cur);
+                s.forgetGen = stillForgotten ? cur.forgetGen : forgetGen;
                 prepareTrust(s, v);
                 s.replacing = cur;
                 pending = s;
@@ -219,9 +226,9 @@ final class MirrorHub {
         if (s.admission == null) return;
         long wall = System.currentTimeMillis();
         synchronized (MirrorHub.class) {
-            if (s.forgetGen != forgetGen) {
+            if (forgotten(s)) {
                 s.firstTrusted = false;
-                Log.i(TAG, "#" + s.id + " 接受以后按了「忘掉」，这次不记");
+                Log.i(TAG, "#" + s.id + " 接受以后被忘掉了，这次不记");
             } else if (s.trustNew) {
                 trust.remember(s.deviceId, s.senderName, s.trustKey == null ? "" : s.trustKey, wall);
                 Log.i(TAG, "#" + s.id + " 记住这台手机" + (s.trustKey == null ? "（老手机，只按 id 认）" : ""));
@@ -236,14 +243,19 @@ final class MirrorHub {
     }
 
     /** 等待页面板用。 */
-    static final ForgetPhonesRow.Phones PHONES = new ForgetPhonesRow.Phones() {
+    static final PhonesPage.Phones PHONES = new PhonesPage.Phones() {
         @Override
-        public int count() {
-            return rememberedPhones();
+        public List<TrustStore.Item> list() {
+            return trust.list();
         }
 
         @Override
-        public void forget() {
+        public void forget(String id) {
+            forgetPhone(id);
+        }
+
+        @Override
+        public void forgetAll() {
             forgetPhones();
         }
     };
@@ -252,11 +264,33 @@ final class MirrorHub {
         return trust.count();
     }
 
-    /** 等待页面板「忘掉记住的手机」：记录、以前显示过的码、没用上的批准、断线宽限一起清，已经接受还没记的也不再记。 */
-    static void forgetPhones() {
-        Log.i(TAG, "忘掉记住的手机");
+    /** 接受这个会话以后，它那台手机被忘掉了（单独忘的，或全部忘掉）。在 MirrorHub 锁内调用。 */
+    private static boolean forgotten(Session s) {
+        if (s.forgetGen < forgetAllGen) return true;
+        Integer at = forgotAt.get(s.deviceId);
+        return at != null && s.forgetGen < at;
+    }
+
+    /**
+     * 等待页「记住的手机」里忘掉一台：它的记录、没用上的批准作废，已经接受还没记的也不再记。以前显示过的码也全部作废
+     * （不知道它拍过哪一张，留着它就能不问直接投）；别的记住的手机凭密钥认，不受影响。调用方随后要换新码。
+     */
+    static void forgetPhone(String id) {
+        Log.i(TAG, "忘掉一台记住的手机");
         synchronized (MirrorHub.class) {
-            forgetGen++;
+            forgotAt.put(id, ++forgetGen);
+            trust.forget(id);
+            DiscoveryScans.get().forgetTokens();
+            takeover.forgetApprovals(id);
+        }
+    }
+
+    /** 「全部忘掉」：记录、以前显示过的码、没用上的批准、断线宽限一起清，已经接受还没记的也不再记。 */
+    static void forgetPhones() {
+        Log.i(TAG, "忘掉全部记住的手机");
+        synchronized (MirrorHub.class) {
+            forgetAllGen = ++forgetGen;
+            forgotAt.clear();
             trust.clear();
             DiscoveryScans.get().forgetTokens();
             takeover.forgetApprovals();
@@ -486,7 +520,7 @@ final class MirrorHub {
 
     static void onSessionEnded(final Session s, final EndReason reason) {
         synchronized (MirrorHub.class) {
-            boolean forgotten = s.forgetGen != forgetGen;
+            boolean forgotten = forgotten(s);
             // 一条手机消息都没等到就断了：多半没收到 HELLO_ACK，刚按过的确认还给它
             if (!forgotten && !s.phoneHeard && reason != null && reason.isDisconnect()) {
                 takeover.restoreApproval(s.admission, Protocol.nowUs());

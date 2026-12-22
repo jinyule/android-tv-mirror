@@ -206,7 +206,7 @@ public class FirstVisitActivity extends Activity implements MirrorHub.Listener {
     }
 
     /** 这一下是什么时候按的。有的电视给的时间不能用（0、晚于现在、早得离谱），改用收到的时刻，不然永远按不成。 */
-    private static long pressedAt(KeyEvent event) {
+    static long pressedAt(KeyEvent event) {
         long now = SystemClock.uptimeMillis();
         long t = event.getEventTime();
         return t <= 0 || t > now || now - t >= KEY_TIME_MAX_AGE_MS ? now : t;

@@ -134,7 +134,7 @@ final class DiscoveryScans {
         return t != null && t.valid(nowMs, wallMs);
     }
 
-    /** 「忘掉记住的手机」：以前显示过的码全部作废。调用方随后要换新码。 */
+    /** 忘掉手机（一台或全部）：以前显示过的码全部作废，不知道忘掉的那台拍过哪一张。调用方随后要换新码。 */
     synchronized void forgetTokens() {
         tokens.clear();
         save();

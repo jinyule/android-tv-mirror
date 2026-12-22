@@ -69,6 +69,30 @@ final class WaitingPage {
         return String.format(Locale.US, "%d 月 %d 日", end.get(Calendar.MONTH) + 1, end.get(Calendar.DAY_OF_MONTH));
     }
 
+    /**
+     * 「记住的手机」里上次投屏的时间（第 59 节）：都带几点几分，同名的两台好分。
+     * 今天 21:30 / 昨天 21:30 / 12 月 16 日 21:30；不是今年的，或现在的系统时间不可信（nowWallMs 传 0）时带上年份。没记下时间返回 null。
+     */
+    static String phoneWhen(long lastWallMs, long nowWallMs, TimeZone tz) {
+        if (lastWallMs < MIN_TRUSTED_WALL_MS) return null;
+        Calendar last = Calendar.getInstance(tz, Locale.US);
+        last.setTimeInMillis(lastWallMs);
+        Calendar now = Calendar.getInstance(tz, Locale.US);
+        now.setTimeInMillis(nowWallMs);
+        Calendar yesterday = (Calendar) now.clone();
+        yesterday.add(Calendar.DAY_OF_MONTH, -1);
+        String day;
+        if (sameDay(last, now)) {
+            day = "今天";
+        } else if (sameDay(last, yesterday)) {
+            day = "昨天";
+        } else {
+            day = (last.get(Calendar.YEAR) == now.get(Calendar.YEAR) ? "" : last.get(Calendar.YEAR) + " 年 ")
+                    + (last.get(Calendar.MONTH) + 1) + " 月 " + last.get(Calendar.DAY_OF_MONTH) + " 日";
+        }
+        return String.format(Locale.US, "%s %02d:%02d", day, last.get(Calendar.HOUR_OF_DAY), last.get(Calendar.MINUTE));
+    }
+
     private static boolean sameDay(Calendar a, Calendar b) {
         return a.get(Calendar.YEAR) == b.get(Calendar.YEAR) && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR);
     }

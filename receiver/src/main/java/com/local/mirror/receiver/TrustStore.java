@@ -113,6 +113,36 @@ final class TrustStore {
         save();
     }
 
+    /** 名单上的一台（{@link #list}）。不写 toString：id 不能进日志。 */
+    static final class Item {
+        final String id;
+        /** 可能是空串（手机没报名字）。 */
+        final String name;
+        /** 上次投屏的系统时间；0 = 当时系统时间不可信。 */
+        final long lastWallMs;
+
+        Item(String id, String name, long lastWallMs) {
+            this.id = id;
+            this.name = name;
+            this.lastWallMs = lastWallMs;
+        }
+    }
+
+    /** 现在记着的手机，最近用过的在前；和 {@link #count} 一样，过期还没删的也在里面。 */
+    synchronized List<Item> list() {
+        List<Item> l = new ArrayList<Item>();
+        for (Phone p : phones) l.add(new Item(p.id, p.name, p.lastWallMs));
+        return l;
+    }
+
+    /** 只忘掉这一台，别的记录不动。 */
+    synchronized void forget(String id) {
+        Phone p = find(id);
+        if (p == null) return;
+        phones.remove(p);
+        save();
+    }
+
     /** 记着几台；过期还没删的也算，免得有记录却没法清。 */
     synchronized int count() {
         return phones.size();

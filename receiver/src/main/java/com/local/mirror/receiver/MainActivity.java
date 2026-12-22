@@ -133,6 +133,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         resumed = false;
         MirrorHub.removeListener(this);
         handler.removeCallbacks(refresher);
+        view.closeHelpNow();
         qr.stop();
         awake.onHidden();
         handler.removeCallbacks(dimCheck);
@@ -140,6 +141,22 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         // 暗场不在这里撤：桌面还没画出来，撤了会闪一下等待页（第 39 轮）。回到等待页时 onResume 会撤
         applyAwake();
     }
+
+    /** 被系统浮层（信源、弹窗）盖住也算切走：说明面板收起来，回来从头开始，免得接着按到问了一半的「忘掉」。 */
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus) view.closeHelpNow();
+    }
+
+    /** 忘掉了手机：显示过的码都作废了，屏幕上这个也马上换新的。 */
+    private final Runnable phoneForgotten = new Runnable() {
+        @Override
+        public void run() {
+            qr.start();
+            refresh();
+        }
+    };
 
     /**
      * debug 包的时长开关（秒）：{@code adb shell setprop debug.mirror.dim_s 30} 后重新打开等待页，30 秒就变暗；
@@ -283,7 +300,9 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         PlayerKeys.Key k = PlayerKeys.classify(keyCode);
         boolean helpOpen = view.helpOpen();
-        if (helpOpen && view.forget.onKey(k, event.getRepeatCount(), qr)) return true;
+        if (helpOpen && view.phones.onKey(k, event.getRepeatCount(), FirstVisitActivity.pressedAt(event), phoneForgotten)) {
+            return true;
+        }
         WaitingPage.Action a = WaitingPage.decide(k, helpOpen, listenFailed());
         if (a == WaitingPage.Action.PASS) return super.onKeyDown(keyCode, event);
         if (event.getRepeatCount() != 0) return true;
@@ -327,6 +346,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         // 检视 TV-m12：时间可信 = 联网，且不早于系统编译时间（也不早于 2025 年）
         boolean timeTrusted = WaitingPage.timeTrusted(hasNet, wall, Build.TIME);
         if (timeTrusted) {
+            st.wallMs = wall;
             Calendar cal = Calendar.getInstance();
             cal.setTimeInMillis(wall);
             st.clock = String.format(Locale.US, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
