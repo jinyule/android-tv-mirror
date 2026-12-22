@@ -24,6 +24,9 @@ import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.io.IOException;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -47,6 +50,18 @@ public class PlayerStaleStopTest {
     private final List<ActivityController<PlayerActivity>> pages = new ArrayList<ActivityController<PlayerActivity>>();
     private ServerSocket server;
     private Session casting;
+    /** 投屏结束的通知已经送到界面了。 */
+    private boolean endTold;
+    private final MirrorHub.Listener endWatcher = (MirrorHub.Listener) Proxy.newProxyInstance(
+            MirrorHub.Listener.class.getClassLoader(), new Class<?>[] {MirrorHub.Listener.class}, new InvocationHandler() {
+                @Override
+                public Object invoke(Object proxy, Method m, Object[] args) {
+                    if (m.getName().equals("equals")) return proxy == args[0];
+                    if (m.getName().equals("hashCode")) return System.identityHashCode(proxy);
+                    if (m.getName().equals("onSessionEnded") && args[0] == casting) endTold = true;
+                    return null;
+                }
+            });
 
     @Before
     public void setUp() throws IOException {
@@ -56,16 +71,19 @@ public class PlayerStaleStopTest {
         casting = request("A", "手机甲");
         assertNotNull(casting);
         assertSame(casting, MirrorHub.current());
+        MirrorHub.addListener(endWatcher);
         // 另一台手机在等电视上按确认：旧页要是走了离开那条路，它会被记成拒绝
         assertNull(request("B", "手机乙"));
         assertTrue(MirrorHub.takeoverPromptVisible());
     }
 
     @After
-    public void tearDown() throws IOException {
+    public void tearDown() throws Exception {
         for (Session s : sessions) s.close("测试结束", false);
         for (Session s : sessions) s.awaitStopped(3000);
-        idle(0);
+        // 也等到通知，免得晚到的那次落进下一条测试
+        if (casting != null) awaitEndTold();
+        MirrorHub.removeListener(endWatcher);
         for (ActivityController<PlayerActivity> p : pages) {
             MirrorHub.removeListener(p.get());
             if (!p.get().isDestroyed()) p.destroy();
@@ -104,6 +122,21 @@ public class PlayerStaleStopTest {
 
     private static void idle(long ms) {
         ShadowLooper.idleMainLooper(ms, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * 投屏断开以后，等界面收到结束的通知。不能只等 {@link Session#awaitStopped}：那是管线停完了，通知在那之后才从后台线程发出来，
+     * 赶在中间断言会偶发失败，「没有拉起等待页」这类还会白白通过。
+     */
+    private void awaitEndTold() throws InterruptedException {
+        assertTrue(casting.isClosed());
+        long end = System.currentTimeMillis() + 5000;
+        idle(0);
+        while (!endTold && System.currentTimeMillis() < end) {
+            Thread.sleep(5);
+            idle(0);
+        }
+        assertTrue("界面收到投屏结束的通知", endTold);
     }
 
     private static void screenSaver(boolean on) {
@@ -225,7 +258,7 @@ public class PlayerStaleStopTest {
         assertTrue("当场断开", casting.isClosed());
         assertFalse("等着的手机当场记成拒绝", MirrorHub.takeoverPromptVisible());
         assertTrue(now.get().isFinishing());
-        casting.awaitStopped(3000);
+        awaitEndTold();
         pastEndCard();
         assertNoWaitingPage(old);
         assertNoWaitingPage(now);
@@ -264,7 +297,7 @@ public class PlayerStaleStopTest {
         ActivityController<PlayerActivity> now = open();
         MirrorHub.denyTakeover();
         casting.close(Protocol.BYE_USER, false);
-        casting.awaitStopped(3000);
+        awaitEndTold();
         pastEndCard();
         assertTrue(old.get().isFinishing());
         assertTrue(now.get().isFinishing());
@@ -289,8 +322,7 @@ public class PlayerStaleStopTest {
         assertNotSame("回来以后照样换画面控件", v, videoView(p));
         MirrorHub.denyTakeover();
         casting.close(Protocol.BYE_USER, false);
-        casting.awaitStopped(3000);
-        idle(0);
+        awaitEndTold();
         PlayerModel model = ReflectionHelpers.getField(p.get(), "model");
         assertTrue("回来以后照样出结束卡", model.endCard());
         pastEndCard();
