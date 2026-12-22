@@ -278,6 +278,8 @@ public class FirstVisitPolicyTest {
         assertFalse("它放弃之前能问到", scanOnly(stranger("Y", "1.1.1.9"), back - 100 * S));
         assertTrue("老手机按 2 分钟算",
                 scanOnly(new TakeoverPolicy.Request("Z", "手机", "1.1.1.8", -1, -1), back - 120 * S));
+        assertFalse("老手机也等得到",
+                scanOnly(new TakeoverPolicy.Request("Z", "手机", "1.1.1.8", -1, -1), back - 119 * S));
     }
 
     /** 同一 IP 刚被拒：1 分钟内能轮到的算排队，等不到的说只能扫码。 */
@@ -287,6 +289,15 @@ public class FirstVisitPolicyTest {
         p.deny(p.prompt(0).cycle, 0);
         assertFalse(scanOnly(stranger("B2", "1.1.1.2"), S));
         assertTrue(scanOnly(new TakeoverPolicy.Request("B3", "手机", "1.1.1.2", 90000, 30000), S));
+    }
+
+    /** 同一 IP 30 秒内只给一台弹：前一台没人理，后一台等不到 30 秒的说只能扫码。 */
+    @Test
+    public void ipIntervalIsQueueOnlyWhenPhoneCanWaitItOut() {
+        idle(stranger("B", "1.1.1.2"), 0);
+        assertFalse(p.promptVisible(10 * S));
+        assertTrue(scanOnly(new TakeoverPolicy.Request("B2", "手机", "1.1.1.2", 105000, 15000), 10 * S));
+        assertFalse(scanOnly(new TakeoverPolicy.Request("B3", "手机", "1.1.1.2", 95000, 25000), 10 * S));
     }
 
     @Test

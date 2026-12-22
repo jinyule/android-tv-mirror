@@ -34,6 +34,8 @@ public class FirstVisitActivity extends Activity implements MirrorHub.Listener {
     private static final long TICK_MS = 250;
     /** 手正在按遥控器时弹出来（或盖着屏保、按确认唤醒），那几下不能当成同意。 */
     static final long ARM_MS = 1500;
+    /** 按键的时间比现在早这么多就不信它：真的晚到不会这么久（早该报无响应了）。 */
+    static final long KEY_TIME_MAX_AGE_MS = 10000;
     /** 提示没了以后再留一会儿：多半是扫了码、播放页正要出来，免得露一下下面的页面。 */
     static final long GONE_GRACE_MS = 700;
     /** 同意以后最多等手机多久连上来（老手机每秒请求一次）。 */
@@ -82,6 +84,7 @@ public class FirstVisitActivity extends Activity implements MirrorHub.Listener {
         public void run() {
             armedAt = SystemClock.uptimeMillis();
             view.setArmed(true);
+            view.setEarly(false);
         }
     };
 
@@ -163,7 +166,15 @@ public class FirstVisitActivity extends Activity implements MirrorHub.Listener {
         armedAt = -1;
         handler.removeCallbacks(armer);
         view.setArmed(false);
+        view.setEarly(false);
         if (resumed && focused && drawnCycle >= 0) handler.postDelayed(armer, ARM_MS);
+    }
+
+    /** 这一下是什么时候按的。有的电视给的时间不能用（0、晚于现在、早得离谱），改用收到的时刻，不然永远按不成。 */
+    private static long pressedAt(KeyEvent event) {
+        long now = SystemClock.uptimeMillis();
+        long t = event.getEventTime();
+        return t <= 0 || t > now || now - t >= KEY_TIME_MAX_AGE_MS ? now : t;
     }
 
     @Override
@@ -235,9 +246,10 @@ public class FirstVisitActivity extends Activity implements MirrorHub.Listener {
         }
         if (k == PlayerKeys.Key.CONFIRM) {
             // 按下的时刻也要在到点之后：主线程卡住时，之前按的那几下会晚到
-            if (armedAt < 0 || event.getEventTime() < armedAt || event.getRepeatCount() != 0) {
+            if (armedAt < 0 || pressedAt(event) < armedAt || event.getRepeatCount() != 0) {
                 if (event.getRepeatCount() == 0) Log.i(TAG, "还没到能按确认的时候，这一下不算，重新计时");
                 rearm();
+                view.setEarly(true);
                 return true;
             }
             TakeoverPolicy.Prompt p = MirrorHub.firstVisitPrompt();

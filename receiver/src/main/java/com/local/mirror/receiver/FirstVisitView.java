@@ -37,6 +37,7 @@ final class FirstVisitView {
     static final float UNARMED_ALPHA = 0.3f;
     private final LinearLayout keys;
     private final View ok;
+    private final TextView early;
     private final TextView left;
     private final LinearLayout qrBox;
     private final DiscoveryQrView qrView;
@@ -69,9 +70,14 @@ final class FirstVisitView {
         setArmed(false);
         keys.addView(TvViews.keyLine(c, TvText.TV_FIRST_BACK, KEYS, Colors.TEXT1), TvViews.margins(72, 0, 0, 0));
         col.addView(keys, TvViews.margins(0, 56, 0, 0));
+        // 一直占着位置，出来和收起时别的字不跳
+        early = TvViews.text(c, Size.LEAD, Fonts.REGULAR, Colors.AMBER);
+        early.setText(TvText.TV_FIRST_EARLY);
+        early.setVisibility(View.INVISIBLE);
+        col.addView(early, TvViews.margins(0, 20, 0, 0));
         left = TvViews.text(c, Size.LEAD, Fonts.REGULAR, Colors.TEXT2);
         TvViews.tabular(left);
-        col.addView(left, TvViews.margins(0, 40, 0, 0));
+        col.addView(left, TvViews.margins(0, 20, 0, 0));
         content.addView(col, TvViews.at(WRAP, WRAP, Gravity.CENTER_VERTICAL | Gravity.START, Space.SAFE_X, 0, 0, 0));
 
         qrBox = TvViews.column(c);
@@ -104,6 +110,11 @@ final class FirstVisitView {
         ok.setAlpha(armed ? 1f : UNARMED_ALPHA);
     }
 
+    /** 没到时间就按了「确认」：按键行下面说一句。 */
+    void setEarly(boolean shown) {
+        early.setVisibility(shown ? View.VISIBLE : View.INVISIBLE);
+    }
+
     boolean armedShown() {
         return ok.getAlpha() == 1f;
     }
@@ -115,6 +126,7 @@ final class FirstVisitView {
         ask.setVisibility(View.GONE);
         TvViews.setText(sub, TvText.TV_FIRST_ALLOWED_SUB);
         keys.setVisibility(View.INVISIBLE);
+        setEarly(false);
         left.setVisibility(View.INVISIBLE);
         qrBox.setVisibility(View.INVISIBLE);
     }

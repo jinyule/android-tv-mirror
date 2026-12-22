@@ -371,6 +371,8 @@ final class TvText {
     static final String TV_FIRST_SUB = "它是第一次来。允许以后就记住，下次不再问";
     static final String TV_FIRST_OK = K_OK + " 允许";
     static final String TV_FIRST_BACK = K_BACK + " 不允许";
+    /** 「确认」还没亮就按了：说一句为什么没反应。 */
+    static final String TV_FIRST_EARLY = "稍等，等「确认」亮了再按";
     static final String TV_FIRST_LEFT = "还等 %1$s，没人按就算了";
     static final String TV_FIRST_QR = "也可以用手机扫这个码";
     static final String TV_FIRST_QR_SUB = "用镜投扫一下，不用按遥控器";

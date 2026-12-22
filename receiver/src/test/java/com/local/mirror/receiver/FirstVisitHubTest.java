@@ -485,6 +485,83 @@ public class FirstVisitHubTest {
         assertEquals(0, MirrorHub.rememberedPhones());
     }
 
+    /** 接受以后、手机说第一句话以前按了「忘掉」：这次照投，但不记，下次重新问。扫码的、按过确认的、老手机补密钥的都一样。 */
+    @Test(timeout = 30000)
+    public void forgettingBeforeFirstWordIsNotUndone() throws Exception {
+        for (int i = 0; i < 3; i++) {
+            MirrorHub.resetTakeoverForTest();
+            MirrorHub.useTrustStore(new TrustStore(disk, TV_ID));
+            Phone p;
+            if (i == 0) {
+                p = connect(ID, fresh().put(DiscoveryQr.KEY_QR_TOKEN, issue(40)));
+            } else {
+                assertNull(connect(ID, new KeyValues()).tv);
+                approve();
+                p = connect(ID, i == 1 ? fresh() : new KeyValues());
+                if (i == 2) {
+                    speak(p);
+                    hangUp(p);
+                    assertEquals(1, MirrorHub.rememberedPhones());
+                    p = connect(ID, fresh());
+                }
+            }
+            assertNotNull("第 " + i + " 种", p.tv);
+            MirrorHub.forgetPhones();
+            ping(p);
+            // 电视在读到第一句话、该记的都记完以后才回 PONG
+            Message m;
+            do m = p.r.read(); while (m != null && m.type != Protocol.PONG);
+            assertNotNull(m);
+            assertEquals("第 " + i + " 种", 0, MirrorHub.rememberedPhones());
+            assertFalse("投屏照常", p.tv.isClosed());
+            assertFalse("没记住就别说「已记住」", p.tv.firstTrusted);
+            hangUp(p);
+            assertNull("第 " + i + " 种：下次重新问", connect(ID, fresh()).tv);
+        }
+    }
+
+    /** 忘掉以后重新同意的，照常记住。 */
+    @Test(timeout = 20000)
+    public void approvingAfterForgettingIsRemembered() throws Exception {
+        firstTime();
+        MirrorHub.forgetPhones();
+        firstTime();
+        assertEquals(1, MirrorHub.rememberedPhones());
+    }
+
+    /** 接受以后忘掉，手机一句话没说就断了：那次确认不还，没有 id 的也没有 30 秒宽限。 */
+    @Test(timeout = 20000)
+    public void forgettingBeforeFirstWordDropsApprovalAndGrace() throws Exception {
+        for (String id : new String[] {ID, null}) {
+            MirrorHub.resetTakeoverForTest();
+            assertNull(connect(id, fresh()).tv);
+            approve();
+            Phone p = connect(id, fresh());
+            assertNotNull(p.tv);
+            MirrorHub.forgetPhones();
+            hangUp(p);
+            assertNull("id " + id, connect(id, fresh()).tv);
+        }
+    }
+
+    /** 不合规的 id 请求时当成没有 id，撤回时也一样：提示要收起来。 */
+    @Test(timeout = 20000)
+    public void weirdIdCanCancelItsRequest() throws Exception {
+        assertNull(connect("my phone", fresh()).tv);
+        assertTrue(MirrorHub.firstVisitPrompt().visible);
+        Socket c = new Socket("127.0.0.1", server.getLocalPort());
+        clients.add(c);
+        MessageWriter w = new MessageWriter(c.getOutputStream());
+        w.writePreamble();
+        w.write(Message.kv(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_USER).put("id", "my phone")));
+        Session s = new Session(server.accept());
+        sessions.add(s);
+        s.readHello();
+        assertTrue(s.isCancelRequest());
+        MirrorHub.cancelRequest(s);
+        assertFalse(MirrorHub.firstVisitPrompt().visible);
+    }
+
     /** 判定时在等别的连接接管完，这几秒里按了「忘掉」：带旧码的、以前记住的都要重新问。 */
     @Test(timeout = 20000)
     public void forgettingWhileWaitingForSlotVoidsTokenAndRecord() throws Exception {

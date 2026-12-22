@@ -68,6 +68,8 @@ final class MirrorHub {
     private static long lastEndUs;
     private static EndReason lastEnd;
     private static String lastEndIp;
+    /** 按过几次「忘掉记住的手机」。在 MirrorHub 锁内读写。 */
+    private static int forgetGen;
     /** 记住的手机（第 51 节）。服务启动时换成存盘的。 */
     private static volatile TrustStore trust = new TrustStore(new TextStorage.Memory(), "");
     private static final SecureRandom random = new SecureRandom();
@@ -158,6 +160,7 @@ final class MirrorHub {
                     curId, Protocol.nowUs());
             if (d.accepted()) {
                 s.admission = d;
+                s.forgetGen = forgetGen;
                 prepareTrust(s, v);
                 s.replacing = cur;
                 pending = s;
@@ -196,15 +199,23 @@ final class MirrorHub {
         s.trustKey = s.trustNew && s.trustProof.version >= 1 ? TrustProof.newKey(random) : null;
     }
 
-    /** 收到手机握手之后的第一条消息（读线程）：它读到了 HELLO_ACK，把它记下来。 */
+    /**
+     * 收到手机握手之后的第一条消息（读线程）：它读到了 HELLO_ACK，把它记下来。接受以后电视上又按了「忘掉」的不记；
+     * 判断和写记录在同一把锁里，不会忘完又写回去。
+     */
     static void onPhoneHeard(Session s) {
         if (s.admission == null) return;
         long wall = System.currentTimeMillis();
-        if (s.trustNew) {
-            trust.remember(s.deviceId, s.senderName, s.trustKey == null ? "" : s.trustKey, wall);
-            Log.i(TAG, "#" + s.id + " 记住这台手机" + (s.trustKey == null ? "（老手机，只按 id 认）" : ""));
-        } else {
-            trust.touch(s.deviceId, s.senderName, wall);
+        synchronized (MirrorHub.class) {
+            if (s.forgetGen != forgetGen) {
+                s.firstTrusted = false;
+                Log.i(TAG, "#" + s.id + " 接受以后按了「忘掉」，这次不记");
+            } else if (s.trustNew) {
+                trust.remember(s.deviceId, s.senderName, s.trustKey == null ? "" : s.trustKey, wall);
+                Log.i(TAG, "#" + s.id + " 记住这台手机" + (s.trustKey == null ? "（老手机，只按 id 认）" : ""));
+            } else {
+                trust.touch(s.deviceId, s.senderName, wall);
+            }
         }
     }
 
@@ -229,13 +240,14 @@ final class MirrorHub {
         return trust.count();
     }
 
-    /** 等待页面板「忘掉记住的手机」：记录、以前显示过的码、没用上的批准、断线宽限一起清。 */
+    /** 等待页面板「忘掉记住的手机」：记录、以前显示过的码、没用上的批准、断线宽限一起清，已经接受还没记的也不再记。 */
     static void forgetPhones() {
         Log.i(TAG, "忘掉记住的手机");
-        trust.clear();
-        DiscoveryScans.get().forgetTokens();
-        takeover.forgetApprovals();
         synchronized (MirrorHub.class) {
+            forgetGen++;
+            trust.clear();
+            DiscoveryScans.get().forgetTokens();
+            takeover.forgetApprovals();
             lastEndIp = null;
         }
     }
@@ -461,13 +473,16 @@ final class MirrorHub {
     }
 
     static void onSessionEnded(final Session s, final EndReason reason) {
-        // 一条手机消息都没等到就断了：多半没收到 HELLO_ACK，刚按过的确认还给它
-        if (!s.phoneHeard && reason != null && reason.isDisconnect()) takeover.restoreApproval(s.admission, Protocol.nowUs());
         synchronized (MirrorHub.class) {
+            boolean forgotten = s.forgetGen != forgetGen;
+            // 一条手机消息都没等到就断了：多半没收到 HELLO_ACK，刚按过的确认还给它
+            if (!forgotten && !s.phoneHeard && reason != null && reason.isDisconnect()) {
+                takeover.restoreApproval(s.admission, Protocol.nowUs());
+            }
             if (current != s) return; // 已被替换，不通知界面
             current = null;
             lastEndId = s.deviceId;
-            lastEndIp = s.remoteIp();
+            lastEndIp = forgotten ? null : s.remoteIp();
             lastEndUs = Protocol.nowUs();
             lastEnd = reason;
             // 正在被新连接接管：不通知界面（避免播放页闪回等待页再回来），由 activate/cancelAdmit 收尾

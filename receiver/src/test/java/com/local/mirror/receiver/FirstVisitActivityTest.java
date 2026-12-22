@@ -233,6 +233,106 @@ public class FirstVisitActivityTest {
         assertStillAsking("按得早、到得晚");
     }
 
+    private void down(long eventTime) {
+        page.get().dispatchKeyEvent(new KeyEvent(eventTime, eventTime, KeyEvent.ACTION_DOWN, OK, 0));
+    }
+
+    /** 有的电视给的按键时间不能用（0、晚于现在、早得离谱）：按收到的时刻算，不然永远按不成。 */
+    @Test
+    public void unusableKeyTimeFallsBackToArrival() throws IOException {
+        assertAcceptedWithKeyTime("0", 0);
+        assertAcceptedWithKeyTime("晚于现在", SystemClock.uptimeMillis() + 60_000);
+        idle(20_000);
+        // 亮起来才 50 毫秒，10 秒前是还没亮的时候
+        assertAcceptedWithKeyTime("早 10 秒", SystemClock.uptimeMillis() + FirstVisitActivity.ARM_MS + 50 - 10_000);
+        assertAcceptedWithKeyTime("开机头一下", 1);
+    }
+
+    private void assertAcceptedWithKeyTime(String why, long eventTime) throws IOException {
+        MirrorHub.resetTakeoverForTest();
+        request(ID);
+        open();
+        idle(FirstVisitActivity.ARM_MS + 50);
+        assertTrue(okLit());
+        down(eventTime);
+        assertTrue(why, request(ID).accepted());
+        page.pause().stop().destroy();
+    }
+
+    /** 时间不能用的按键同样要等到点，没到时间照样不算、重新计时。 */
+    @Test
+    public void unusableKeyTimeStillWaitsForArming() throws IOException {
+        request(ID);
+        open();
+        for (long t : new long[] {0, SystemClock.uptimeMillis() + 60_000}) {
+            idle(FirstVisitActivity.ARM_MS - 1);
+            down(t);
+            assertStillAsking("时间 " + t);
+            assertFalse(okLit());
+        }
+        idle(FirstVisitActivity.ARM_MS - 1);
+        assertFalse(okLit());
+    }
+
+    /** 早了不到 10 秒的是正常的按键晚到，仍按按下的时刻算。 */
+    @Test
+    public void keyLateByLessThanTenSecondsKeepsItsOwnTime() throws IOException {
+        request(ID);
+        open();
+        long early = SystemClock.uptimeMillis() + 500;
+        idle(500 + 9_999);
+        assertTrue(okLit());
+        down(early);
+        assertStillAsking("9.999 秒前按的");
+    }
+
+    private static android.view.View find(android.view.View v, String text) {
+        if (v instanceof android.widget.TextView && text.contentEquals(((android.widget.TextView) v).getText())) return v;
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                android.view.View f = find(g.getChildAt(i), text);
+                if (f != null) return f;
+            }
+        }
+        return null;
+    }
+
+    private boolean earlyHint() {
+        android.view.View v = find(page.get().getWindow().getDecorView(), "稍等，等「确认」亮了再按");
+        return v != null && v.isShown();
+    }
+
+    /** 没到时间就按「确认」：说一句为什么没反应；亮了、换了手机、被盖住再回来就收起。 */
+    @Test
+    public void pressingTooEarlySaysWhy() throws IOException {
+        request(ID);
+        open();
+        assertFalse("没按就不说", earlyHint());
+        press(OK);
+        assertTrue(earlyHint());
+        idle(FirstVisitActivity.ARM_MS - 100);
+        press(OK);
+        idle(200);
+        assertTrue("接着按就一直在", earlyHint());
+        idle(FirstVisitActivity.ARM_MS);
+        assertTrue(okLit());
+        assertFalse("亮了就收起", earlyHint());
+
+        page.windowFocusChanged(false);
+        page.windowFocusChanged(true);
+        assertFalse(earlyHint());
+        press(OK);
+        assertTrue(earlyHint());
+        MirrorHub.cancelRequest(last);
+        request("22222222-2222-3333-4444-555555555555");
+        idle(300);
+        assertFalse("换了一台手机", earlyHint());
+        idle(FirstVisitActivity.ARM_MS);
+        press(OK);
+        assertFalse("同意了", earlyHint());
+    }
+
     /** 按住不放（长按重复）不算。 */
     @Test
     public void heldKeyDoesNotCount() throws IOException {

@@ -84,6 +84,10 @@ public class FirstVisitRenderTest {
         v.setArmed(true);
         show(v.content, "first-ask");
         noOverlap(v);
+        FirstVisitView early = page("小明的手机");
+        early.setEarly(true);
+        show(early.content, "first-ask-early");
+        noOverlap(early);
     }
 
     /** Robolectric 的 TextUtils.ellipsize 按「一个字 1 像素」算，图里名字由控件自己省略、没有右引号；真机按宽度截，引号在。 */

@@ -85,6 +85,9 @@ public class FirstVisitUiTest {
         assertFalse(all, all.contains("处理") || all.contains("轮到") || all.contains("另一台") || all.contains("很忙"));
         assertEquals("现在只能扫码投屏", SessionUi.explainCard(s, "").title);
         assertTrue(ConnectFailure.FIRST_SCAN.retryEverySecond());
+        assertTrue("看不到码怎么办", SessionUi.explainCard(s, "").body.endsWith("电视上没看到码，就在电视上打开镜投。"));
+        assertTrue(SessionUi.resultCard(EndReason.timeout(true, X, ConnectFailure.FIRST_SCAN, 0), 1080, 0, 36).body
+                .contains("电视上没看到码，就在电视上打开镜投。"));
     }
 
     @Test public void deniedCountsDownThenStops() {
