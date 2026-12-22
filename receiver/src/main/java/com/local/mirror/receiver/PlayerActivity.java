@@ -40,6 +40,8 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     private boolean leaving;
     /** onStart 之后、onStop 之前（播放页可见）。 */
     private boolean started;
+    /** 这一页是第几个出来的（{@link MirrorHub#onPlayerStarted}），两页并存时分得清谁新谁旧。 */
+    private long order;
     /** 模型当前展示的会话（播放页重建、换手机接管时据此判断是不是新会话）。 */
     private Session shown;
     /** 最近一次画出来的换手机提示轮次（-1 = 没画）：按键只对画出来的那一轮生效（检视 M2）。 */
@@ -50,7 +52,7 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         @Override
         public void run() {
             // 盯着的这段时间里开了新的播放页：投屏在它上面放着，由它管
-            if (!started && MirrorHub.playerVisible()) {
+            if (!started && MirrorHub.newerPlayerVisible(order)) {
                 closeReplaced();
                 return;
             }
@@ -117,7 +119,7 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     protected void onStart() {
         super.onStart();
         started = true;
-        MirrorHub.onPlayerStarted(this);
+        order = MirrorHub.onPlayerStarted(this);
         handler.removeCallbacks(leaveWatcher);
         leaving = false;
         MirrorHub.addListener(this);
@@ -142,7 +144,8 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
      * 按返回键的方式断开（BYE reason=tv_exit）。Activity 重建、自己回等待页时不断开；
      * 酷开屏保盖上来时先不断开，每 5 秒检查一次，屏保退出而播放页没回来再断开（{@link LeavePolicy}）。
      * 结束卡显示期间离开（复检 n5）：取消结束卡，直接 finish()，不拉起等待页。
-     * 这时还有别的播放页可见，说明这一页是被换下来的，不是用户离开（{@link #closeReplaced}）。
+     * 这时有比它晚出来的播放页可见，说明这一页是被换下来的，不是用户离开（{@link #closeReplaced}）。
+     * 只剩更早的旧页可见不算：旧页的 onStop 晚到 2 秒多，这期间按主页键，停下的是正在放的新页，要当场断开。
      */
     @Override
     protected void onStop() {
@@ -151,7 +154,7 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         MirrorHub.onPlayerStopped(this);
         MirrorHub.removeListener(this);
         handler.removeCallbacks(ticker);
-        if (MirrorHub.playerVisible() && !isChangingConfigurations()) {
+        if (MirrorHub.newerPlayerVisible(order) && !isChangingConfigurations()) {
             closeReplaced();
             return;
         }
@@ -180,12 +183,13 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     }
 
     /**
-     * 这一页已经被新的播放页换下来了：只收自己的定时任务和结束卡、关掉自己，不断投屏，也不把等着的手机记成拒绝。
+     * 这一页已经被新的播放页换下来了（停下时、屏保检查时、投屏结束时发现）：只收自己的定时任务和结束卡、
+     * 关掉自己，不断投屏，也不把等着的手机记成拒绝。
      * 投屏中又打开一次镜投时，等待页（singleTask）清掉旧播放页、马上开了新的，旧页的 onStop 在真机上晚 2 秒多才到，
      * 以前被当成用户离开，把新页正在放的投屏断了（第 49 轮）。
      */
     private void closeReplaced() {
-        Log.i(TAG, "已经有新的播放页：只关掉旧的，投屏继续");
+        Log.i(TAG, "已经有新的播放页：只关掉旧的这一页");
         handler.removeCallbacksAndMessages(null);
         model.cancelEndCard();
         leaving = true;
@@ -440,6 +444,11 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     @Override
     public void onSessionEnded(Session s, EndReason reason) {
         if (leaving) return;
+        if (!MirrorHub.lastPlayer(order)) {
+            // 旧页还没来得及停下：结束卡和回等待页归新页管。用户刚离开新页时，旧页再去开等待页会盖住桌面
+            closeReplaced();
+            return;
+        }
         Log.i(TAG, "连接结束：" + reason);
         if (model.onSessionEnded(reason, displayName(s), nowMs())) {
             render();
@@ -470,11 +479,11 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
 
     /**
      * 视频管线换了（视频层退回 MediaCodec）：换一个新的 SurfaceView，不复用可能还被 MediaPlayer 占着的旧 Surface。
-     * 待办只能取一次：两页并存时留给最后打开的那一页，旧页不取。
+     * 待办只能取一次：两页并存时留给最后出来的那一页，旧页不取。
      */
     @Override
     public void onRecreateSurface() {
-        if (MirrorHub.newestPlayer(this) && MirrorHub.takeRecreatePending()) recreateSurfaceView();
+        if (MirrorHub.lastPlayer(order) && MirrorHub.takeRecreatePending()) recreateSurfaceView();
     }
 
     private void recreateSurfaceView() {

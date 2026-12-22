@@ -201,6 +201,102 @@ public class PlayerStaleStopTest {
         assertLeavingStillEnds(now);
     }
 
+    // ---------------- 新页先停、旧页的 onStop 还没到（最后一轮窄复检 minor 1） ----------------
+
+    /** 结束卡按真实时钟算 2 秒，拨主线程的时间没用。 */
+    private static void pastEndCard() throws InterruptedException {
+        idle(0);
+        Thread.sleep(PlayerModel.END_CARD_MS + 100);
+        idle(500);
+    }
+
+    private static void assertNoWaitingPage(ActivityController<PlayerActivity> p) {
+        assertNull("没有拉起等待页", Shadows.shadowOf(p.get()).getNextStartedActivity());
+    }
+
+    /** 再打开镜投后两三秒里就按了主页键：当场断开，不等旧页停下；旧页也不能过一会儿把等待页拉到桌面上来。 */
+    @Test(timeout = 60000)
+    public void leavingBeforeOldPageStopsEndsAtOnce() throws Exception {
+        ActivityController<PlayerActivity> old = open();
+        old.pause();
+        ActivityController<PlayerActivity> now = open();
+        idle(800);
+        now.pause().stop();
+        assertTrue("当场断开", casting.isClosed());
+        assertFalse("等着的手机当场记成拒绝", MirrorHub.takeoverPromptVisible());
+        assertTrue(now.get().isFinishing());
+        casting.awaitStopped(3000);
+        pastEndCard();
+        assertNoWaitingPage(old);
+        assertNoWaitingPage(now);
+        assertTrue("旧页自己关掉", old.get().isFinishing());
+        old.stop();
+        idle(5000);
+        assertNoWaitingPage(old);
+        assertFalse(MirrorHub.playerVisible());
+    }
+
+    /** 同上，但盖上来的是屏保：由新页定时检查，屏保走了没回来就断开，不因为旧页还没停下就当成被换下来的。 */
+    @Test(timeout = 60000)
+    public void saverBeforeOldPageStopsIsWatchedByTheNewPage() {
+        ActivityController<PlayerActivity> old = open();
+        old.pause();
+        ActivityController<PlayerActivity> now = open();
+        screenSaver(true);
+        now.pause().stop();
+        assertFalse("屏保盖着不断开", casting.isClosed());
+        assertFalse("新页留着", now.get().isFinishing());
+        idle(LeavePolicy.WATCH_INTERVAL_MS + 100);
+        assertFalse(casting.isClosed());
+        assertFalse("定时检查也不把旧页当成新的", now.get().isFinishing());
+        assertTrue(MirrorHub.takeoverPromptVisible());
+        screenSaver(false);
+        idle(LeavePolicy.WATCH_INTERVAL_MS);
+        assertTrue("屏保走了、播放页没回来：断开", casting.isClosed());
+        assertFalse(MirrorHub.takeoverPromptVisible());
+    }
+
+    /** 两页并存时手机停止投屏：结束卡和回等待页只归新页，旧页只关自己。 */
+    @Test(timeout = 60000)
+    public void onlyNewestPageGoesBackToWaiting() throws Exception {
+        ActivityController<PlayerActivity> old = open();
+        old.pause();
+        ActivityController<PlayerActivity> now = open();
+        MirrorHub.denyTakeover();
+        casting.close(Protocol.BYE_USER, false);
+        casting.awaitStopped(3000);
+        pastEndCard();
+        assertTrue(old.get().isFinishing());
+        assertTrue(now.get().isFinishing());
+        // 单测里两页的启动记在同一个队列里：一共只拉起一次
+        assertEquals(MainActivity.class.getName(),
+                Shadows.shadowOf(now.get()).getNextStartedActivity().getComponent().getClassName());
+        assertNoWaitingPage(now);
+    }
+
+    /** 连开三页：换画面控件的只有最新页，两张旧页先后停下都不断开。 */
+    @Test(timeout = 60000)
+    public void threePagesOnlyTheNewestCounts() {
+        ActivityController<PlayerActivity> p1 = open();
+        p1.pause();
+        ActivityController<PlayerActivity> p2 = open();
+        p2.pause();
+        ActivityController<PlayerActivity> p3 = open();
+        Object v1 = videoView(p1);
+        Object v2 = videoView(p2);
+        Object v3 = videoView(p3);
+        MirrorHub.recreateSurface(casting);
+        idle(0);
+        assertSame(v1, videoView(p1));
+        assertSame(v2, videoView(p2));
+        assertNotSame(v3, videoView(p3));
+        p2.stop();
+        assertOnlyOldPageGone(p2, p3);
+        p1.stop();
+        assertOnlyOldPageGone(p1, p3);
+        assertLeavingStillEnds(p3);
+    }
+
     private static Object videoView(ActivityController<PlayerActivity> p) {
         return ReflectionHelpers.getField(p.get(), "surfaceView");
     }

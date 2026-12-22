@@ -11,6 +11,7 @@ import com.local.mirror.proto.TrustProof;
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.HashMap;
 
 /**
  * 进程内的共享状态：当前连接、播放页的 Surface、界面监听者。
@@ -73,24 +74,35 @@ final class MirrorHub {
     /** 记住的手机（第 51 节）。服务启动时换成存盘的。 */
     private static volatile TrustStore trust = new TrustStore(new TextStorage.Memory(), "");
     private static final SecureRandom random = new SecureRandom();
-    /** 可见的播放页（onStart 到 onStop，主线程），最后打开的排最后。背靠背的两个会话会有新旧两个，旧页的 onStop 可能晚到。 */
-    private static final ArrayList<Object> visiblePlayers = new ArrayList<Object>();
+    /** 可见的播放页（onStart 到 onStop，主线程）→ 第几个出来的。背靠背的两个会话会有新旧两个，两页的 onStop 谁先到不一定。 */
+    private static final HashMap<Object, Long> visiblePlayers = new HashMap<Object, Long>();
+    /** 最后出来的那个播放页是第几个（主线程）。 */
+    private static long lastPlayer;
     private static volatile java.io.File filesDir;
 
     private MirrorHub() {}
 
-    static void onPlayerStarted(Object page) {
-        visiblePlayers.remove(page);
-        visiblePlayers.add(page);
+    /** 播放页可见了，返回它是第几个出来的（每次 onStart 都往后排）。 */
+    static long onPlayerStarted(Object page) {
+        visiblePlayers.put(page, ++lastPlayer);
+        return lastPlayer;
     }
 
     static void onPlayerStopped(Object page) {
         visiblePlayers.remove(page);
     }
 
-    /** 是不是最后打开的那个播放页：两页并存时，画面在它上面。 */
-    static boolean newestPlayer(Object page) {
-        return !visiblePlayers.isEmpty() && visiblePlayers.get(visiblePlayers.size() - 1) == page;
+    /** 有没有比第 order 个更晚出来、现在可见的播放页：有就说明第 order 个是被换下来的。更早的不算，它可能只是还没来得及停下。 */
+    static boolean newerPlayerVisible(long order) {
+        for (Long o : visiblePlayers.values()) {
+            if (o > order) return true;
+        }
+        return false;
+    }
+
+    /** 是不是最后出来的那个播放页（它停下了也算）：画面在它上面，投屏结束以后回不回等待页也由它管。 */
+    static boolean lastPlayer(long order) {
+        return order == lastPlayer;
     }
 
     /** 播放页可见：这时不弹第一次来访的确认页，免得把结束卡当成「离开播放页」。 */
