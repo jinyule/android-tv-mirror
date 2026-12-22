@@ -321,6 +321,68 @@ public class CastShortcutTest {
         assertLabels(sm.getDynamicShortcuts().get(0), "示例乙-B21C", "投到 示例乙-B21C");
     }
 
+    /** 照真系统来：固定过的那一项菜单里也还在，同一个编号两边一起改；记下写了几次。 */
+    @org.robolectric.annotation.Implements(ShortcutManager.class)
+    public static class RealLikeShortcuts extends org.robolectric.shadows.ShadowShortcutManager {
+        static final List<ShortcutInfo> menu = new ArrayList<>();
+        static final List<ShortcutInfo> desk = new ArrayList<>();
+        static int writes;
+
+        private static boolean replace(List<ShortcutInfo> in, List<ShortcutInfo> by) {
+            in.replaceAll(o -> by.stream().filter(n -> n.getId().equals(o.getId())).findFirst().orElse(o));
+            return true;
+        }
+
+        @org.robolectric.annotation.Implementation
+        @Override protected List<ShortcutInfo> getDynamicShortcuts() {
+            return new ArrayList<>(menu);
+        }
+
+        @org.robolectric.annotation.Implementation
+        @Override protected List<ShortcutInfo> getPinnedShortcuts() {
+            return new ArrayList<>(desk);
+        }
+
+        @org.robolectric.annotation.Implementation
+        @Override protected boolean setDynamicShortcuts(List<ShortcutInfo> l) {
+            writes++;
+            menu.clear();
+            menu.addAll(l);
+            return replace(desk, l);
+        }
+
+        @org.robolectric.annotation.Implementation
+        @Override protected boolean updateShortcuts(List<ShortcutInfo> l) {
+            writes++;
+            return replace(menu, l) && replace(desk, l);
+        }
+    }
+
+    /** 从菜单拖出来的那一项和菜单同一个编号：桌面和菜单要的写法不一样的话，每次同步都会来回改（系统限制后台写的次数）。 */
+    @Test @Config(shadows = RealLikeShortcuts.class) public void draggedMenuItemIsNotRewrittenOnEverySync() {
+        RealLikeShortcuts.menu.clear();
+        RealLikeShortcuts.desk.clear();
+        castedA();
+        CastShortcuts.sync(app);
+        RealLikeShortcuts.desk.addAll(sm.getDynamicShortcuts());
+        assertEquals(1, RealLikeShortcuts.desk.size());
+        RealLikeShortcuts.writes = 0;
+        CastShortcuts.sync(app);
+        CastShortcuts.sync(app);
+        assertEquals("没有变化就不往系统写", 0, RealLikeShortcuts.writes);
+        assertTrue(CastShortcuts.isPinned(ref(ID_A)));
+        assertLabels(sm.getDynamicShortcuts().get(0), "示例甲-7F3A", "投到 示例甲-7F3A");
+    }
+
+    /** 点了图标分不出是菜单还是桌面上的：两个编号都告诉系统。 */
+    @Test public void tapReportsBothTheMenuItemAndTheDeskIcon() {
+        castedA();
+        CastShortcuts.Ref a = ref(ID_A);
+        tap(a);
+        List<String> used = shadowOf(sm).getReportedShortcutsUsed();
+        assertEquals(java.util.Arrays.asList("menu-tv-" + ID_A, "tv-" + ID_A), used);
+    }
+
     /** 放图标时电视还没报过 tvId：学到以后补进图标，再换地址也认得出。 */
     @Test public void iconPinnedByAddressLearnsTheId() {
         DeviceHistory.remember(app, "示例甲", "10.0.0.8", PORT, null);
