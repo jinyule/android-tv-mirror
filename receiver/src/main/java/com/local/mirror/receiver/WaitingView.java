@@ -57,7 +57,7 @@ final class WaitingView {
         String lastTemplate;
         String lastName;
         List<String> ips;
-        /** 电视连的是哪个网络；null 当作没连。名字只用来显示，不进日志。 */
+        /** 电视连的是哪个网络；null = 还不知道（左下角先不写）。名字只用来显示，不进日志。 */
         TvNetwork net;
         /** 时钟 / 日期（时间不可信时为 null，两样都不显示）。 */
         String clock;
@@ -93,15 +93,17 @@ final class WaitingView {
     private final TextView retry;
     private final LinearLayout retryHint;
     private final TextView tech;
-    // 底行
+    // 左下角两行：连的网络、手动输入用的地址
+    private final LinearLayout netRow;
     private final TextView netLabel;
     private final TextView netName;
-    private final View netSep;
-    private final TextView ipLabel;
+    private final LinearLayout ipRow;
     private final TextView ip;
     private final LinearLayout keysHead;
     private boolean helpOn;
     private final LinearLayout help;
+    /** 正中的二维码和下面两行里，这一刻该显示的那几块；说明面板开着时先藏起来（{@link #applyCenter}）。 */
+    private final java.util.Set<View> centerOn = new java.util.HashSet<View>();
     private Drawable retryFocus;
     private Drawable retryBusy;
     private android.content.res.ColorStateList retryText;
@@ -227,25 +229,23 @@ final class WaitingView {
         msgBox.addView(tech, TvViews.margins(0, 24, 0, 0));
         content.addView(msgBox, center(Space.WAIT_MSG_W, Space.QR_TILE_MAX, Space.WAIT_QR_TOP));
 
-        // ---- 底行左：电视连的网络、手动输入用的 IP（扫不了时才用，不抢眼）----
-        LinearLayout net = TvViews.row(c);
+        // ---- 左下角：电视连的网络；下面一行是手动输入用的 IP（扫不了时才用，不抢眼）----
+        LinearLayout foot = TvViews.column(c);
+        netRow = TvViews.row(c);
         netLabel = TvViews.text(c, Size.LABEL, Fonts.REGULAR, Colors.TEXT2);
-        net.addView(netLabel, TvViews.lpWrap());
+        netRow.addView(netLabel, TvViews.lpWrap());
         netName = TvViews.text(c, Size.LABEL, Fonts.REGULAR, Colors.BODY);
-        net.addView(netName, TvViews.margins(Space.WAIT_FOOT_GAP, 0, 0, 0));
-        netSep = new View(c);
-        netSep.setBackgroundColor(Colors.SEG_LINE);
-        LinearLayout.LayoutParams sp = TvViews.lp(1, Space.WAIT_FOOT_SEP_H);
-        sp.leftMargin = Space.WAIT_FOOT_SEP_GAP;
-        sp.rightMargin = Space.WAIT_FOOT_SEP_GAP;
-        net.addView(netSep, sp);
-        ipLabel = TvViews.text(c, Size.LABEL, Fonts.REGULAR, Colors.TEXT2);
+        netRow.addView(netName, TvViews.margins(Space.WAIT_FOOT_GAP, 0, 0, 0));
+        foot.addView(netRow, new LinearLayout.LayoutParams(WRAP, Space.WAIT_FOOT_H));
+        ipRow = TvViews.row(c);
+        TextView ipLabel = TvViews.text(c, Size.LABEL, Fonts.REGULAR, Colors.TEXT2);
         ipLabel.setText(TvText.TV_IP_LABEL);
-        net.addView(ipLabel, TvViews.lpWrap());
+        ipRow.addView(ipLabel, TvViews.lpWrap());
         ip = TvViews.text(c, Size.LABEL, Fonts.REGULAR, Colors.BODY);
         TvViews.tabular(ip);
-        net.addView(ip, TvViews.margins(Space.WAIT_FOOT_GAP, 0, 0, 0));
-        content.addView(net, TvViews.at(WRAP, Space.WAIT_FOOT_H, Gravity.BOTTOM | Gravity.START,
+        ipRow.addView(ip, TvViews.lpWrap());
+        foot.addView(ipRow, new LinearLayout.LayoutParams(WRAP, Space.WAIT_FOOT_H));
+        content.addView(foot, TvViews.at(WRAP, WRAP, Gravity.BOTTOM | Gravity.START,
                 Space.SAFE_X, 0, 0, Space.WAIT_FOOT_BOTTOM));
 
         // ---- 底行右：遥控器说明只留一句，全部说明在面板里 ----
@@ -267,12 +267,14 @@ final class WaitingView {
         TvViews.lineHeight(dimClock, TvTokens.LineHeight.CLOCK);
         TvViews.tabular(dimClock);
         dimBox.addView(dimClock, TvViews.lpWrap());
-        dimName = TvViews.text(c, Size.TV_NAME, Fonts.BOLD, dimText, Spacing.TV_NAME);
+        dimName = TvViews.text(c, Size.DIM_NAME, Fonts.BOLD, dimText, Spacing.DIM_NAME);
         dimName.setMaxWidth(TvTokens.Dim.NAME_MAX_W);
         dimBox.addView(dimName, TvViews.margins(0, TvTokens.Dim.NAME_GAP, 0, 0));
         dimLayer.addView(dimBox, new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER));
         dimLayer.setVisibility(View.GONE);
         content.addView(dimLayer, new FrameLayout.LayoutParams(MATCH, MATCH));
+        // 还没绑定数据时也是一张完整的页（「正在准备…」）：从桌面点开、马上又跳到播放页时，可能先画出一帧
+        bind(new State());
     }
 
     /** 暗场文字色：同样的颜色，不透明度乘 {@link TvTokens.Dim#TEXT_ALPHA}（黑底上约等于 30% 亮度）。 */
@@ -404,6 +406,7 @@ final class WaitingView {
                 helpOn = false;
                 help.animate().cancel();
                 help.setVisibility(View.GONE);
+                applyCenter();
             }
             dimStep = -1;
             setDrift(0, false);
@@ -460,6 +463,7 @@ final class WaitingView {
     void showHelp(boolean on) {
         if (on == helpOn) return;
         helpOn = on;
+        applyCenter();
         help.animate().cancel();
         if (on) {
             boolean fading = help.getVisibility() == View.VISIBLE;
@@ -480,7 +484,24 @@ final class WaitingView {
         }
     }
 
+    /** 说明面板会盖住右边一截，露出来的半个二维码扫不了、三步也断成几截：面板开着时正中的码和下面两行都不显示。 */
+    private void applyCenter() {
+        for (View v : new View[] {qrBox, lead, steps, qrNotice, last, screensaver}) {
+            v.setVisibility(centerOn.contains(v) && !helpOn ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void center(View v, boolean on) {
+        if (on) centerOn.add(v);
+        else centerOn.remove(v);
+    }
+
+    /**
+     * 按 st 画整页。暗场开着时整页不动：变暗时停了换码、没有新码，跟着刷新的话，淡入那 1 秒里二维码会先变成
+     * 「二维码马上就好」。叫醒的地方都会马上再刷新一次。
+     */
     void bind(State st) {
+        if (dimOn) return;
         boolean failed = st.page == Page.LISTEN_FAILED;
         boolean noNet = st.page == Page.NO_NETWORK;
         boolean waiting = st.page == Page.WAITING;
@@ -495,34 +516,35 @@ final class WaitingView {
         // 正中：二维码，或同一位置的说明框
         boolean showQr = waiting && st.qr != null;
         qrView.setContent(showQr ? st.qr : null);
-        qrBox.setVisibility(showQr ? View.VISIBLE : View.GONE);
+        center(qrBox, showQr);
         msgBox.setVisibility(showQr ? View.GONE : View.VISIBLE);
         if (!showQr) bindMessage(st);
 
         // 二维码下面两行
         boolean notice = showQr && st.qrScannedBy != null;
         boolean first = waiting && st.firstTime;
-        lead.setVisibility(showQr && !notice && !first ? View.VISIBLE : View.GONE);
-        steps.setVisibility(showQr && !notice && first ? View.VISIBLE : View.GONE);
-        qrNotice.setVisibility(notice ? View.VISIBLE : View.GONE);
+        center(lead, showQr && !notice && !first);
+        center(steps, showQr && !notice && first);
+        center(qrNotice, notice);
         if (notice) {
             TvViews.setText(qrNoticeText, st.qrScannedBy.isEmpty() ? TvText.TV_QR_SCANNED_NONAME
                     : TvViews.fitName(qrNoticeText.getPaint(), TvText.TV_QR_SCANNED, st.qrScannedBy, 0,
                             Space.NAME_MAX_SCANNED));
         }
-        screensaver.setVisibility(first ? View.VISIBLE : View.GONE);
+        center(screensaver, first);
         // A18 / 检视 m4：没网时也保留「上次」（时间已按不可信省掉）
         boolean showLast = (waiting || noNet) && !st.firstTime && st.lastTemplate != null;
-        last.setVisibility(showLast ? View.VISIBLE : View.GONE);
+        center(last, showLast);
         if (showLast) {
             TvViews.setText(lastText, TvViews.fitName(lastText.getPaint(), st.lastTemplate, st.lastName, 0,
                     Space.NAME_MAX_LAST));
         }
+        applyCenter();
         // 没显示重试按钮时不留焦点
         if (failed) bindRetry(st.retrying);
         else if (retry.isFocused()) retry.clearFocus();
 
-        bindFoot(st);
+        bindFoot(st, showQr);
         // 检视 TV-M4：监听失败时确认 = 重试，改说「按 菜单」
         TvViews.setKeyLine(keysHead, failed ? TvText.TV_KEYS_HEAD_MENU : TvText.TV_KEYS_HEAD, Size.KEYS, Colors.TEXT2);
     }
@@ -530,7 +552,7 @@ final class WaitingView {
     /** 没有二维码时说明框里写什么。 */
     private void bindMessage(State st) {
         boolean failed = st.page == Page.LISTEN_FAILED;
-        boolean noIp = st.page == Page.NO_NETWORK && st.net != null && st.net.connected;
+        boolean noIp = st.page == Page.NO_NETWORK && st.net != null && st.net.obtaining;
         int color = Colors.RED;
         String title;
         String text;
@@ -568,22 +590,26 @@ final class WaitingView {
         if (showTech) TvViews.setText(tech, TvText.format(TvText.TV_TECH, st.tech));
     }
 
-    /** 底行左边：连的是哪个网络、扫不了时手动输入的地址。 */
-    private void bindFoot(State st) {
-        String ips = WaitingPage.ipsText(st.ips);
-        String net = st.net == null ? null : st.net.template();
-        TvViews.setText(netLabel, net == null && ips == null ? TvText.TV_NET_NONE : TvText.TV_NET_LABEL);
-        // 有地址却问不到连的是什么（理论上不会）：只写地址
-        netLabel.setVisibility(net == null && ips != null ? View.GONE : View.VISIBLE);
-        netName.setVisibility(net == null ? View.GONE : View.VISIBLE);
-        if (net != null) {
-            int max = st.ips != null && st.ips.size() > 1 ? Space.NET_MAX_W_TWO_IPS : Space.NET_MAX_W;
-            TvViews.setText(netName, TvViews.fitName(netName.getPaint(), net, st.net.ssid, max, 0));
+    /** 左下角：连的是哪个网络；有二维码时下面再写扫不了时手动输入的地址（没有二维码时输入了也连不上，不写）。 */
+    private void bindFoot(State st, boolean showQr) {
+        String ips = showQr ? WaitingPage.ipsText(st.ips) : null;
+        netRow.setVisibility(st.net == null ? View.GONE : View.VISIBLE);
+        if (st.net != null) {
+            String net = st.net.template();
+            TvViews.setText(netLabel, net == null ? TvText.TV_NET_NONE : TvText.TV_NET_LABEL);
+            netName.setVisibility(net == null ? View.GONE : View.VISIBLE);
+            if (net != null) {
+                TvViews.setText(netName, TvViews.fitName(netName.getPaint(), net, st.net.ssid, Space.NET_MAX_W, 0));
+            }
         }
-        netSep.setVisibility(net != null && ips != null ? View.VISIBLE : View.GONE);
-        ipLabel.setVisibility(ips == null ? View.GONE : View.VISIBLE);
-        ip.setVisibility(ips == null ? View.GONE : View.VISIBLE);
+        ipRow.setVisibility(ips == null ? View.GONE : View.VISIBLE);
         if (ips != null) TvViews.setText(ip, ips);
+        // 只有一行时和右边的遥控器说明对齐
+        int h = ips == null ? Space.WAIT_FOOT_H : Space.WAIT_FOOT_NET_H;
+        if (netRow.getLayoutParams().height != h) {
+            netRow.getLayoutParams().height = h;
+            netRow.requestLayout();
+        }
     }
 
     /** 电视名（带短号）：先 72 px，放不下降到 48 px，还放不下只截电视名、短号一直在。短号用琥珀色。 */

@@ -15,6 +15,7 @@ import com.google.zxing.RGBLuminanceSource;
 import com.google.zxing.common.HybridBinarizer;
 import com.google.zxing.qrcode.QRCodeReader;
 import com.local.mirror.proto.DiscoveryQr;
+import com.local.mirror.proto.TvLabel;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -206,6 +207,7 @@ public class DiscoveryQrWaitingTest {
                     assertEquals(what + " 左右正中", 1920, qr.left + qr.right);
                     assertEquals(what, TvTokens.Space.WAIT_QR_TOP, qr.top);
                     assertLayout(what, w.content);
+                    assertFootLeftOfPanel(what, w.content);
                     int gap = abs(findText(w.content, "星期")).left - abs(findText(w.content, "-7F3A")).right;
                     assertTrue(what + " 名字不挤时钟、日期：只隔 " + gap, gap >= 40);
                 }
@@ -238,7 +240,7 @@ public class DiscoveryQrWaitingTest {
                 case "noip":
                     st.page = WaitingView.Page.NO_NETWORK;
                     st.ips = new ArrayList<String>();
-                    st.net = new TvNetwork(true, false, true, "示例路由器");
+                    st.net = TvNetwork.obtaining(false, true, "示例路由器");
                     st.clock = null;
                     st.date = null;
                     want.addAll(Arrays.asList(TvText.TV_NOIP_EB, TvText.TV_NOIP_LEAD, TvText.TV_NOIP_SUB, "Wi‑Fi「示例路由器」"));
@@ -262,8 +264,16 @@ public class DiscoveryQrWaitingTest {
             for (String t : want) assertTrue(page + " 要有「" + t + "」：" + texts, texts.indexOf(t) >= 0);
             if (page.equals("nonet") || page.equals("noip")) {
                 assertTrue(page + " 时间不可信，时间和日期都不显示", texts.indexOf("星期") < 0 && texts.indexOf("18:42") < 0);
-                assertTrue(page + " 没有地址就不写手动输入", texts.indexOf(TvText.TV_IP_LABEL) < 0);
             }
+            // 没有码的页面，输入地址也连不上：不写那一段，地址也不露
+            assertTrue(page + " 不写手动输入：" + texts, texts.indexOf(TvText.TV_IP_LABEL) < 0 && texts.indexOf("10.0.0.98") < 0);
+            // 监听失败时确认 = 重试，遥控器说明要按菜单键（检视 TV-M4）；键帽拆开画，按显示出来的字比
+            boolean failed = st.page == WaitingView.Page.LISTEN_FAILED;
+            android.view.ViewGroup keys = (android.view.ViewGroup) findText(w.content, "看遥控器怎么用").getParent();
+            StringBuilder head = new StringBuilder();
+            collectVisibleText(keys, head);
+            assertEquals(page + "：" + head, failed, head.indexOf("菜单") >= 0);
+            assertEquals(page + "：" + head, !failed, head.indexOf("确认") >= 0);
         }
     }
 
@@ -279,6 +289,12 @@ public class DiscoveryQrWaitingTest {
             w.bindDim("18:42", st.tvName, st.tvCode);
             w.showDim(false, false);
             render(w.content);
+            // 暗场那一个单独看：同样带短号，长名字只截前面，不缩字号
+            android.widget.TextView dim = ReflectionHelpers.getField(w, "dimName");
+            assertTrue(dim.getText().toString(), dim.getText().toString().endsWith("7F3A"));
+            if (c[1] != null) assertEquals(c[1], dim.getText().toString());
+            assertEquals(TvTokens.Size.DIM_NAME, (int) dim.getTextSize());
+            assertTrue(dim.getPaint().measureText(dim.getText().toString()) <= TvTokens.Dim.NAME_MAX_W);
             android.widget.TextView t = findText(w.content, "7F3A");
             assertTrue(t.getText().toString(), t.getText().toString().endsWith("7F3A"));
             if (c[1] != null) assertEquals(c[1], t.getText().toString());
@@ -287,6 +303,117 @@ public class DiscoveryQrWaitingTest {
             assertEquals(c[0].isEmpty() || c[1] != null ? TvTokens.Size.TV_NAME : TvTokens.Size.TV_NAME_SMALL,
                     (int) t.getTextSize());
         }
+    }
+
+    /** 名字放得下时，电视上写的和两端公用的 {@link TvLabel#full} 一字不差（手机上就是用它写的）。 */
+    @Test
+    public void nameMatchesSharedLabel() {
+        WaitingView w = new WaitingView(ctx());
+        WaitingView.State st = state(false, CONTENT);
+        st.tvName = "示例电视";
+        st.tvCode = TvLabel.code(ID);
+        w.bind(st);
+        w.bindDim("18:42", st.tvName, st.tvCode);
+        for (String f : new String[] {"tvName", "dimName"}) {
+            android.widget.TextView t = ReflectionHelpers.getField(w, f);
+            assertEquals(f, TvLabel.full("示例电视", ID), t.getText().toString());
+        }
+    }
+
+    /** 左下角两行的各种组合（读不到 Wi‑Fi 名、最长的名字、一到三个最长的地址）都不相压，也伸不到说明面板下面。 */
+    @Test
+    public void footCombinations() throws Exception {
+        TvNetwork[] nets = {new TvNetwork(true, false, true, ""), new TvNetwork(true, true, true, ""),
+                new TvNetwork(true, false, true, LONG_SSID), new TvNetwork(true, true, true, LONG_SSID),
+                new TvNetwork(true, true, false, ""), new TvNetwork(true, false, false, "")};
+        List<String> ips = Arrays.asList("192.168.100.200", "192.168.101.201", "192.168.102.202");
+        for (TvNetwork net : nets) {
+            for (int n = 1; n <= 3; n++) {
+                for (WaitingView.Page page : new WaitingView.Page[] {WaitingView.Page.WAITING, WaitingView.Page.LISTEN_FAILED}) {
+                    for (boolean first : new boolean[] {true, false}) {
+                        String what = net + " " + n + " 个地址 " + page + " 第一次=" + first;
+                        WaitingView w = new WaitingView(ctx());
+                        WaitingView.State st = state(first, CONTENT);
+                        st.page = page;
+                        st.net = net;
+                        st.ips = ips.subList(0, n);
+                        w.bind(st);
+                        measure(w.content);
+                        assertLayout(what, w.content);
+                        assertFootLeftOfPanel(what, w.content);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void assertFootLeftOfPanel(String what, android.view.ViewGroup page) {
+        View foot = (View) findText(page, TvText.TV_NET_LABEL).getParent().getParent();
+        int right = abs(foot).right;
+        assertTrue(what + "：左下角伸到 " + right, right <= 1920 - TvTokens.Space.MENU_W);
+    }
+
+    /** 说明面板开着时，被它切掉一截的二维码和下面两行都不显示，关了原样回来；左下角的字留着。 */
+    @Test
+    public void helpHidesCenter() throws Exception {
+        for (boolean first : new boolean[] {true, false}) {
+            for (String scanned : new String[] {null, "iQOO 12"}) {
+                WaitingView w = new WaitingView(ctx());
+                WaitingView.State st = state(first, CONTENT);
+                st.qrScannedBy = scanned;
+                w.bind(st);
+                Bitmap before = render(w.content);
+                w.showHelp(true);
+                // 面板开着时 2 秒一次的刷新不能把它们放出来
+                w.bind(st);
+                View panel = ReflectionHelpers.getField(w, "help");
+                panel.animate().cancel();
+                panel.setAlpha(1f);
+                panel.setTranslationX(0f);
+                save(render(w.content), "waiting-help-" + (first ? "first" : "daily"));
+                for (String f : new String[] {"qrBox", "lead", "steps", "qrNotice", "last", "screensaver"}) {
+                    View v = ReflectionHelpers.getField(w, f);
+                    assertEquals(f, View.GONE, v.getVisibility());
+                }
+                assertEquals(View.VISIBLE, findText(w.content, TvText.TV_IP_LABEL).getVisibility());
+                w.showHelp(false);
+                panel.animate().cancel();
+                panel.setVisibility(View.GONE);
+                assertTrue("关了原样回来", render(w.content).sameAs(before));
+                // 面板开着时变暗：面板收起，叫醒后二维码在
+                w.showHelp(true);
+                w.showDim(true, false);
+                w.showDim(false, false);
+                assertTrue("变暗收起面板后也原样回来", render(w.content).sameAs(before));
+            }
+        }
+        // 没能启动：「重试」照旧在，也不丢焦点
+        WaitingView w = new WaitingView(ctx());
+        WaitingView.State st = state(false, null);
+        st.page = WaitingView.Page.LISTEN_FAILED;
+        w.bind(st);
+        w.showHelp(true);
+        View retry = ReflectionHelpers.getField(w, "retry");
+        assertEquals(View.VISIBLE, retry.getVisibility());
+        assertEquals(View.VISIBLE, ((View) retry.getParent()).getVisibility());
+    }
+
+    /** 还没绑定过数据就画（投屏中从桌面再点开，马上跳到播放页）：是「正在准备…」那一页，不叠字、没有空按钮、没有乱说没联网。 */
+    @Test
+    public void unboundPageIsBooting() throws Exception {
+        WaitingView w = new WaitingView(ctx());
+        save(render(w.content), "waiting-unbound");
+        assertLayout("没绑定", w.content);
+        StringBuilder texts = new StringBuilder();
+        collectVisibleText(w.content, texts);
+        assertTrue(texts.toString(), texts.indexOf(TvText.TV_BOOTING_EB) >= 0);
+        for (String t : new String[] {TvText.TV_NOIP_SUB, TvText.TV_NET_NONE, TvText.TV_WAIT_LEAD, TvText.TV_WAIT_STEP1,
+                "出现屏保", "立即重试"}) {
+            assertTrue(t + "：" + texts, texts.indexOf(t) < 0);
+        }
+        View retry = ReflectionHelpers.getField(w, "retry");
+        assertEquals(View.GONE, retry.getVisibility());
+        assertFalse("没有东西能拿焦点", w.content.requestFocus());
     }
 
     /** 整页可见的字和码：都在安全区里，两两不相交，每段字都不被 TextView 再省略（长技术信息除外）。 */
@@ -485,10 +612,14 @@ public class DiscoveryQrWaitingTest {
         }
     }
 
-    private static Bitmap render(View v) {
+    private static void measure(View v) {
         v.measure(View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY));
         v.layout(0, 0, 1920, 1080);
+    }
+
+    private static Bitmap render(View v) {
+        measure(v);
         preDraw(v);
         Bitmap bmp = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888);
         v.draw(new Canvas(bmp));

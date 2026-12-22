@@ -31,12 +31,14 @@ public class WaitingDimKeysTest {
     public void setUp() {
         old = QrPairHub.get();
         QrPairHub.install(new QrPairHub(new QrPairHubTest.FakeEnv()));
+        FixedNics.wifi();
         ctl = Robolectric.buildActivity(MainActivity.class).setup();
     }
 
     @After
     public void tearDown() {
         ctl.pause().stop().destroy();
+        FixedNics.restore();
         QrPairHub.install(old);
     }
 

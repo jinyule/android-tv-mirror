@@ -5,7 +5,7 @@ import com.local.mirror.proto.Protocol;
 import java.util.Locale;
 
 /**
- * 电视端全部文案（IMPL-SPEC §6.10–§6.12）。常量名 = 规格里的 key 转大写（{@code tv_wait_eb} → {@link #TV_WAIT_EB}）。
+ * 电视端全部文案（IMPL-SPEC §6.10–§6.12）。常量名 = 规格里的 key 转大写（{@code tv_wait_lead} → {@link #TV_WAIT_LEAD}）。
  * <ul>
  *   <li>占位符：{@code {phone}} 名字（手机名、Wi‑Fi 名字；用 {@link #fill}）；{@code %1$s} / {@code %1$d} 按
  *       {@link String#format} 写。名字外面的「」是文案的一部分。</li>
@@ -37,7 +37,7 @@ final class TvText {
     static final String TV_WAIT_LEAD = "用手机相机或镜投扫一扫，就能添加这台电视";
     /** 第一次：二维码下面一行三步，代替 {@link #TV_WAIT_LEAD}（第 43 轮，原来是三栏带副文）。 */
     static final String TV_WAIT_STEP1 = "手机和电视连同一个网络";
-    static final String TV_WAIT_STEP2 = "扫这个二维码";
+    static final String TV_WAIT_STEP2 = "用手机相机扫这个二维码";
     static final String TV_WAIT_STEP3 = "在手机上点「开始投屏」";
     /**
      * 酷开屏保会吞掉确认键，只认返回键（dev-verify-5-user C10 第 3 步）；原「按遥控器没反应时，先按一下 [返回] 关掉屏保」
@@ -54,9 +54,10 @@ final class TvText {
     static final String TV_BOOTING_EB = "正在准备…";
     static final String TV_BOOTING_LEAD = "接收端正在启动，几秒后就可以投屏";
     static final String TV_LISTENFAIL_EB = "接收端没能启动";
-    static final String TV_LISTENFAIL_LEAD = "端口 27183 可能被别的应用占用了；每 2 秒会自动再试一次";
+    /** 文案里不写端口（小白看不懂），端口号只在日志里。 */
+    static final String TV_LISTENFAIL_LEAD = "可能被电视上别的应用占着，重启电视再试";
     /** EXTRA（检视 m3，A17「仍失败时显示新的原因」）：按失败原因分开写。 */
-    static final String TV_LISTENFAIL_LEAD_PERM = "没有权限打开端口 27183；每 2 秒会自动再试一次";
+    static final String TV_LISTENFAIL_LEAD_PERM = "电视没让镜投等手机连接，重启电视再试";
     static final String TV_LISTENFAIL_LEAD_OTHER = "没法开始等待手机连接；每 2 秒会自动再试一次";
     static final String TV_RETRY = "重试";
     static final String TV_RETRYING = "正在重试…";
@@ -64,13 +65,13 @@ final class TvText {
     static final String TV_TECH = "技术信息：%1$s";
     static final String TV_NONET_EB = "没有连接网络";
     static final String TV_NONET_LEAD = "请检查网线或 Wi‑Fi。连上以后，二维码会自动出现";
-    /** 连上了网络但没有 IPv4 地址：没法生成二维码（第 43 轮）。 */
+    /** 系统说正在向路由器要地址（{@link TvNetwork#obtaining}）：没法生成二维码（第 43 轮）。 */
     static final String TV_NOIP_EB = "还没拿到网络地址";
-    static final String TV_NOIP_LEAD = "电视连上了网络，但路由器没有分配地址，暂时没有二维码";
+    static final String TV_NOIP_LEAD = "电视正在等路由器分配地址，拿到以后二维码会自动出现";
     static final String TV_NOIP_SUB = "等一会儿还这样，就重启一下路由器";
     /** 有网、在等手机，但码还没出来（叫醒、刚回到这一页的一瞬间）。 */
     static final String TV_QR_SOON = "二维码马上就好";
-    // 左下角：电视连的网络 + 手动输入用的 IP（第 43 轮）。{phone} = Wi‑Fi 名字，太长时只截它
+    // 左下角两行：电视连的网络；手动输入用的 IP（第 43 轮，只在有二维码时写）。{phone} = Wi‑Fi 名字，太长时只截它
     static final String TV_NET_LABEL = "电视连的网络";
     static final String TV_NET_WIRED = "网线";
     static final String TV_NET_WIFI_NAMED = "Wi‑Fi「{phone}」";
@@ -80,7 +81,7 @@ final class TvText {
     static final String TV_NET_WIRED_WIFI_NAMED = "网线、Wi‑Fi「{phone}」";
     static final String TV_NET_OTHER = "其他网络";
     static final String TV_NET_NONE = "电视没有连接网络";
-    static final String TV_IP_LABEL = "扫不了就输入";
+    static final String TV_IP_LABEL = "扫不了，就在手机上输入电视地址：";
     /** 发现二维码（扫码添加电视）：手机扫码连上后约 5 秒，代替二维码下面那句话。名字为空时用 _NONAME。 */
     static final String TV_QR_SCANNED = "「{phone}」扫码添加了这台电视";
     static final String TV_QR_SCANNED_NONAME = "有手机扫码添加了这台电视";

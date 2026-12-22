@@ -602,6 +602,7 @@ final class VdSetupFlow {
             case REPAIR: return CopyVdSetup.VD_HR_DOCK_REPAIR;
             case NEED_DEV: return CopyVdSetup.VD_HR_DOCK_DEV;
             case LAUNCH_FAILED: return CopyVdSetup.VD_HR_DOCK_FAILED;
+            case NO_WIRELESS: return CopyVdSetup.VD_HR_DOCK_NOWD;
             default: return VdUi.lockMayStop(sdk) ? Copy.VD_DOCK_PRE_A12 : Copy.VD_DOCK_PRE;
         }
     }

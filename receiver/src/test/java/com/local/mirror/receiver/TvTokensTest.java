@@ -59,6 +59,8 @@ public class TvTokensTest {
         assertEquals("时间下面的日期", 28, TvTokens.Size.DATE);
         assertEquals(72, TvTokens.Size.TV_NAME);
         assertEquals(48, TvTokens.Size.TV_NAME_SMALL);
+        assertEquals("暗场的电视名和第 43 轮以前一样", 72, TvTokens.Size.DIM_NAME);
+        assertEquals(0.03f, TvTokens.Spacing.DIM_NAME, 0f);
         assertEquals("IP 退到底行，不抢眼", 28, TvTokens.Size.LABEL);
         assertEquals(32, TvTokens.Size.STRIP_TITLE);
         assertEquals(38, TvTokens.Size.PROMPT_TITLE);
@@ -101,7 +103,8 @@ public class TvTokensTest {
         assertTrue(TvTokens.Space.WAIT_QR_TOP + TvTokens.Space.QR_TILE_MAX <= TvTokens.Space.WAIT_SAY_TOP);
         assertTrue(TvTokens.Space.WAIT_SAY_TOP + TvTokens.Size.LEAD * TvViews.LINE_HEIGHT <= TvTokens.Space.WAIT_LAST_TOP);
         assertTrue(TvTokens.Space.WAIT_LAST_TOP + TvTokens.Space.KEYCAP_H
-                <= TvTokens.STAGE_H - TvTokens.Space.WAIT_FOOT_BOTTOM - TvTokens.Space.WAIT_FOOT_H);
+                <= TvTokens.STAGE_H - TvTokens.Space.WAIT_FOOT_BOTTOM - TvTokens.Space.WAIT_FOOT_H
+                        - TvTokens.Space.WAIT_FOOT_NET_H);
         assertTrue(TvTokens.Space.WAIT_FOOT_BOTTOM >= TvTokens.Space.SAFE_Y);
         assertTrue("远处扫码：模块不比第 43 轮以前（12，4 米实测可扫）小", TvTokens.Space.QR_MODULE_PX >= 12);
         assertEquals("检视 TV-m4：详细档三列等宽", (1728 - 72 - 2 * TvTokens.Space.STATS_COL_GAP) / 3,

@@ -18,6 +18,7 @@ import java.net.NetworkInterface;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.List;
 import java.util.UUID;
 
 /** 本机信息：设备名、IP、屏幕、可用硬件解码器。 */
@@ -62,22 +63,41 @@ final class DeviceInfo {
         return ipv4Addresses(null);
     }
 
-    /** 同上；nics 不为 null 时把这些地址所在的网卡名（wlan0 / eth0 …）加进去，和取地址用同一次枚举。 */
-    static ArrayList<String> ipv4Addresses(Collection<String> nics) {
-        ArrayList<String> preferred = new ArrayList<String>();
-        ArrayList<String> others = new ArrayList<String>();
-        try {
+    /** 本机的 IPv4 地址从哪里来：每项 {网卡名, 地址}。正式代码只用 {@link #SYSTEM_NICS}，单测换成固定的列表。 */
+    interface NicSource {
+        void list(List<String[]> out) throws Exception;
+    }
+
+    /** 问系统：开着的、不是回环的网卡上的 IPv4 地址。 */
+    static final NicSource SYSTEM_NICS = new NicSource() {
+        @Override
+        public void list(List<String[]> out) throws Exception {
             for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
                 if (!ni.isUp() || ni.isLoopback()) continue;
                 for (InetAddress a : Collections.list(ni.getInetAddresses())) {
                     if (!(a instanceof Inet4Address) || a.isLoopbackAddress()) continue;
-                    String name = ni.getName();
-                    if (nics != null) nics.add(name);
-                    if (name.startsWith("wlan") || name.startsWith("eth")) preferred.add(a.getHostAddress());
-                    else others.add(a.getHostAddress());
+                    out.add(new String[] {ni.getName(), a.getHostAddress()});
                 }
             }
+        }
+    };
+
+    static volatile NicSource nicSource = SYSTEM_NICS;
+
+    /** 同上；nics 不为 null 时把这些地址所在的网卡名（wlan0 / eth0 …）加进去，和取地址用同一次枚举。 */
+    static ArrayList<String> ipv4Addresses(Collection<String> nics) {
+        ArrayList<String[]> found = new ArrayList<String[]>();
+        try {
+            nicSource.list(found);
         } catch (Exception ignored) {
+            // 中途出错：已经问到的照用
+        }
+        ArrayList<String> preferred = new ArrayList<String>();
+        ArrayList<String> others = new ArrayList<String>();
+        for (String[] f : found) {
+            if (nics != null) nics.add(f[0]);
+            if (f[0].startsWith("wlan") || f[0].startsWith("eth")) preferred.add(f[1]);
+            else others.add(f[1]);
         }
         preferred.addAll(others);
         return preferred;

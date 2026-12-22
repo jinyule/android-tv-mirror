@@ -266,6 +266,7 @@ public class VdSetupFlowTest {
         assertEquals(CopyVdSetup.VD_HR_DOCK_DEV, VdSetupFlow.dock(Route.NEED_DEV, 34, false));
         assertEquals(CopyVdSetup.VD_HR_STATE_FAILED, VdSetupFlow.optionState(Route.LAUNCH_FAILED, null, false));
         assertEquals(CopyVdSetup.VD_HR_STATE_NOWD, VdSetupFlow.optionState(Route.NO_WIRELESS, null, false));
+        assertEquals(CopyVdSetup.VD_HR_DOCK_NOWD, VdSetupFlow.dock(Route.NO_WIRELESS, 34, false));
         assertEquals(CopyVdSetup.VD_DOCK_PRE_SETUP_IN, VdSetupFlow.dock(Route.SETUP, 34, false));
         for (Route r : new Route[] {Route.SETUP, Route.NEED_WIRELESS, Route.NEED_WIFI, Route.REPAIR, Route.NEED_DEV,
                 Route.LAUNCH_FAILED}) {

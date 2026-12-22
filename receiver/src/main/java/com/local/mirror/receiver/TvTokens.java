@@ -87,9 +87,11 @@ final class TvTokens {
         static final int CLOCK_WAIT = 80;
         static final int DATE = 28;
         static final int EYEBROW = 30;
-        /** 等待页、暗场的电视名（第 43 轮 96 → 72：和小时钟、品牌位排在同一行，二维码才是主角）。 */
+        /** 等待页的电视名（第 43 轮 96 → 72：和小时钟、品牌位排在同一行，二维码才是主角）。 */
         static final int TV_NAME = 72;
         static final int TV_NAME_SMALL = 48;
+        /** 闲置变暗的暗场上的电视名：和第 43 轮以前一样大，不跟着等待页改。 */
+        static final int DIM_NAME = 72;
         static final int LEAD = 34;
         /** 没有二维码时，中间说明框的标题和正文。 */
         static final int MSG_TITLE = 52;
@@ -159,6 +161,7 @@ final class TvTokens {
         static final float EYEBROW = 0.16f;
         static final float DATE = 0.06f;
         static final float TV_NAME = 0.02f;
+        static final float DIM_NAME = 0.03f;
         static final float LEAD = 0.02f;
         static final float STRIP_TITLE = 0.04f;
         static final float SEG = 0.06f;
@@ -289,28 +292,26 @@ final class TvTokens {
         static final int CLOCK_TOP = 54;
         static final int DATE_GAP = 4;
         // 第 43 轮：二维码居中。从上到下：电视名、二维码（没有码时是说明框）、一句话、「上次」/ 屏保提示、底行
-        static final int WAIT_NAME_TOP = 56;
+        static final int WAIT_NAME_TOP = 54;
         static final int WAIT_NAME_H = 88;
         /** 电视名最大宽：两边不碰品牌位和时钟、日期（日期最长约 270，左边到约 1555；名字右边最多到 1500）。 */
         static final int TV_NAME_MAX_W = 1080;
-        static final int WAIT_QR_TOP = 166;
-        static final int WAIT_SAY_TOP = 844;
-        static final int WAIT_LAST_TOP = 904;
+        static final int WAIT_QR_TOP = 156;
+        static final int WAIT_SAY_TOP = 824;
+        static final int WAIT_LAST_TOP = 878;
         static final int WAIT_STEP_GAP = 44;
         static final int WAIT_STEP_NUM_GAP = 14;
         /** 没有二维码时的说明框：和二维码同一位置、同高。 */
         static final int WAIT_MSG_W = 1080;
         static final int WAIT_MSG_PAD = 50;
         static final int WAIT_MSG_RADIUS = 12;
-        /** 底行（左：连的网络和 IP；右：遥控器说明）。 */
+        /** 底行（左：手动输入用的 IP；右：遥控器说明）；连的网络在 IP 上面一行，没有 IP 那一行时它就在底行。 */
         static final int WAIT_FOOT_H = 52;
+        static final int WAIT_FOOT_NET_H = 44;
         static final int WAIT_FOOT_BOTTOM = 54;
         static final int WAIT_FOOT_GAP = 14;
-        static final int WAIT_FOOT_SEP_GAP = 24;
-        static final int WAIT_FOOT_SEP_H = 26;
-        /** 「电视连的网络」后面整段的最大宽，太长只截 Wi‑Fi 名字；有两个地址时让出位置。 */
-        static final int NET_MAX_W = 460;
-        static final int NET_MAX_W_TWO_IPS = 380;
+        /** 「电视连的网络」后面整段的最大宽，太长只截 Wi‑Fi 名字；左下角两行都到不了说明面板（左边 1160）。 */
+        static final int NET_MAX_W = 760;
         // 发现二维码（扫码添加电视）
         /**
          * 每个模块的目标像素。65 寸 1080p 一像素约 0.75 mm，16 像素 ≈ 12 mm（第 43 轮 12 → 16，居中后放得下）。

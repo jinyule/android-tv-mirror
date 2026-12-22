@@ -15,15 +15,22 @@ import java.util.Collection;
  * <p><b>网络名不进日志、不进异常文字</b>：这个类不打日志，{@link #toString} 只写种类。
  */
 final class TvNetwork {
-    /** 电视有没有连上网络（不管拿没拿到 IPv4 地址）。 */
+    /** 电视有没有连上网络：拿到了 IPv4 地址才算（没有地址就没法扫码，也没法投）。 */
     final boolean connected;
+    /** 还没有地址，但系统明确说正在向路由器要地址（{@link NetworkInfo.DetailedState#OBTAINING_IPADDR}）。 */
+    final boolean obtaining;
     final boolean wired;
     final boolean wifi;
     /** Wi‑Fi 名字；没连 Wi‑Fi 或读不到时为空串。 */
     final String ssid;
 
     TvNetwork(boolean connected, boolean wired, boolean wifi, String ssid) {
+        this(connected, false, wired, wifi, ssid);
+    }
+
+    private TvNetwork(boolean connected, boolean obtaining, boolean wired, boolean wifi, String ssid) {
         this.connected = connected;
+        this.obtaining = obtaining;
         this.wired = wired;
         this.wifi = wifi;
         this.ssid = wifi && ssid != null ? ssid : "";
@@ -31,9 +38,15 @@ final class TvNetwork {
 
     static final TvNetwork NONE = new TvNetwork(false, false, false, "");
 
+    /** 正在拿地址：在哪种网络上拿。 */
+    static TvNetwork obtaining(boolean wired, boolean wifi, String ssid) {
+        return new TvNetwork(false, true, wired, wifi, ssid);
+    }
+
     /**
-     * 现在连的网络。有地址时以地址所在的网卡为准（和页面上写的 IP 对得上：网线、Wi‑Fi 同时连着就都算）；
-     * 没有地址、或网卡名认不出时看系统说的当前网络。
+     * 现在连的网络。有地址时以地址所在的网卡为准（和页面上写的 IP 对得上：网线、Wi‑Fi 同时连着就都算），
+     * 网卡名认不出时看系统说的当前网络；wlan 网卡还要系统也说 Wi‑Fi 连着才算 Wi‑Fi（电视自己开着热点时也有这种网卡）。
+     * 没有地址时，只有系统明确说正在拿地址才算 {@link #obtaining}，其余都当没连。
      *
      * @param nics 有 IPv4 地址的网卡名（{@link DeviceInfo#ipv4Addresses(Collection)}）
      */
@@ -44,19 +57,29 @@ final class TvNetwork {
         } catch (RuntimeException ignored) {
             // 取不到就只按网卡名判断
         }
+        NetworkInfo active = active(cm);
+        NetworkInfo wifiInfo = info(cm, active, ConnectivityManager.TYPE_WIFI);
+        if (nics.isEmpty()) {
+            boolean wifi = obtainingIp(wifiInfo);
+            boolean wired = obtainingIp(info(cm, active, ConnectivityManager.TYPE_ETHERNET));
+            return wifi || wired ? obtaining(wired, wifi, wifi ? cleanSsid(wifiInfo.getExtraInfo()) : "") : NONE;
+        }
+        boolean wifiUp = wifiInfo != null && wifiInfo.isConnected();
         boolean wired = false;
         boolean wifi = false;
         for (String nic : nics) {
             wired |= nic.startsWith("eth");
-            wifi |= nic.startsWith("wlan");
+            wifi |= nic.startsWith("wlan") && wifiUp;
         }
-        NetworkInfo active = active(cm);
-        boolean connected = (active != null && active.isConnected()) || !nics.isEmpty();
         if (!wired && !wifi && active != null && active.isConnected()) {
             wired = active.getType() == ConnectivityManager.TYPE_ETHERNET;
             wifi = active.getType() == ConnectivityManager.TYPE_WIFI;
         }
-        return new TvNetwork(connected, wired, wifi, wifi ? cleanSsid(wifiExtra(cm, active)) : "");
+        return new TvNetwork(true, wired, wifi, wifi ? cleanSsid(wifiInfo.getExtraInfo()) : "");
+    }
+
+    private static boolean obtainingIp(NetworkInfo n) {
+        return n != null && n.getDetailedState() == NetworkInfo.DetailedState.OBTAINING_IPADDR;
     }
 
     /**
@@ -80,7 +103,7 @@ final class TvNetwork {
 
     /** 显示用的模板，Wi‑Fi 名字是 {@code {phone}}（只截名字，{@link TvViews#fitName}）；没连网络时返回 null。 */
     String template() {
-        if (!connected) return null;
+        if (!connected && !obtaining) return null;
         if (wired && wifi) return ssid.isEmpty() ? TvText.TV_NET_WIRED_WIFI : TvText.TV_NET_WIRED_WIFI_NAMED;
         if (wired) return TvText.TV_NET_WIRED;
         if (wifi) return ssid.isEmpty() ? TvText.TV_NET_WIFI_UNKNOWN : TvText.TV_NET_WIFI_NAMED;
@@ -89,7 +112,7 @@ final class TvNetwork {
 
     @Override
     public String toString() {
-        return "TvNetwork(connected=" + connected + ", wired=" + wired + ", wifi=" + wifi + ")";
+        return "TvNetwork(connected=" + connected + ", obtaining=" + obtaining + ", wired=" + wired + ", wifi=" + wifi + ")";
     }
 
     private static NetworkInfo active(ConnectivityManager cm) {
@@ -100,13 +123,12 @@ final class TvNetwork {
         }
     }
 
-    /** 网线和 Wi‑Fi 同时连着时，系统的当前网络是网线，Wi‑Fi 名字要单独问。 */
+    /** 某一种网络的状态。网线和 Wi‑Fi 同时连着时，系统的当前网络是网线，Wi‑Fi 要单独问；正在拿地址的还不是当前网络，也要单独问。 */
     @SuppressWarnings("deprecation")
-    private static String wifiExtra(ConnectivityManager cm, NetworkInfo active) {
-        if (active != null && active.getType() == ConnectivityManager.TYPE_WIFI) return active.getExtraInfo();
+    private static NetworkInfo info(ConnectivityManager cm, NetworkInfo active, int type) {
+        if (active != null && active.getType() == type) return active;
         try {
-            NetworkInfo w = cm == null ? null : cm.getNetworkInfo(ConnectivityManager.TYPE_WIFI);
-            return w == null || !w.isConnected() ? null : w.getExtraInfo();
+            return cm == null ? null : cm.getNetworkInfo(type);
         } catch (RuntimeException e) {
             return null;
         }

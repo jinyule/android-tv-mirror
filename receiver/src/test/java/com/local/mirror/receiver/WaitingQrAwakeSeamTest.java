@@ -39,12 +39,14 @@ public class WaitingQrAwakeSeamTest {
         env = new QrPairHubTest.FakeEnv();
         hub = new QrPairHub(env);
         QrPairHub.install(hub);
+        FixedNics.wifi();
         ctl = Robolectric.buildActivity(MainActivity.class).setup();
     }
 
     @After
     public void tearDown() {
         ctl.pause().stop().destroy();
+        FixedNics.restore();
         QrPairHub.install(old);
         QrPairHub.setPageWatcher(null);
     }

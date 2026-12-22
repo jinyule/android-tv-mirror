@@ -79,8 +79,9 @@ public class WaitingPageTest {
 
     @Test
     public void listenErrorText() {
-        assertTrue(WaitingPage.listenErrorText("监听失败：bind failed: EADDRINUSE (Address already in use)").contains("占用"));
-        assertTrue(WaitingPage.listenErrorText("监听失败：Permission denied").contains("权限"));
+        assertEquals(TvText.TV_LISTENFAIL_LEAD,
+                WaitingPage.listenErrorText("监听失败：bind failed: EADDRINUSE (Address already in use)"));
+        assertEquals(TvText.TV_LISTENFAIL_LEAD_PERM, WaitingPage.listenErrorText("监听失败：Permission denied"));
         assertEquals(TvText.TV_LISTENFAIL_LEAD_OTHER, WaitingPage.listenErrorText(null));
     }
 

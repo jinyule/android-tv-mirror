@@ -86,7 +86,7 @@ final class WaitingPage {
         return hasNetwork && wallMs >= Math.max(MIN_TRUSTED_WALL_MS, buildTimeMs);
     }
 
-    /** 左下角「扫不了就输入」后面的地址（第 43 轮）：一个就写一个；两个写「甲 或 乙」；更多时加「等」。没有时返回 null。 */
+    /** 左下角「…输入电视地址：」后面的地址（第 43 轮）：一个就写一个；两个写「甲 或 乙」；更多时加「等」。没有时返回 null。 */
     static String ipsText(List<String> ips) {
         if (ips == null || ips.isEmpty()) return null;
         if (ips.size() == 1) return ips.get(0);

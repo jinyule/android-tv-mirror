@@ -277,6 +277,8 @@ public class HomePageTest {
         chooseApp();
         FakeLan.get().answer(TV);
         MainActivity a = launch(36, new VdBuiltinUi.Builder().noWd(true).build(), new Intent(), null);
+        assertTrue("主按钮上面那行也照实说", shows(home(a), CopyVdSetup.VD_HR_DOCK_NOWD));
+        assertFalse(shows(home(a), Copy.VD_DOCK_PRE));
         start(a);
         assertFalse(starting(a));
         assertTrue(texts(home(a)), shows(home(a), CopyHome.HM_APP_CANT));

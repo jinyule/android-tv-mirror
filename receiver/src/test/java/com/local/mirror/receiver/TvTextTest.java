@@ -96,6 +96,9 @@ public class TvTextTest {
         assertEquals("按 [确认] 立即重试", get("tv_retry_hint"));
         assertEquals("在手机上点「开始投屏」", get("tv_wait_step3"));
         assertFalse("只投一个 App 不需要允许录屏", get("tv_wait_step3").contains("录屏"));
+        assertEquals("用手机相机扫这个二维码", get("tv_wait_step2"));
+        assertEquals("说清在哪里输入，和手机上「输入电视地址」对得上", "扫不了，就在手机上输入电视地址：", get("tv_ip_label"));
+        assertEquals("可能被电视上别的应用占着，重启电视再试", get("tv_listenfail_lead"));
         assertEquals("电视连的网络", get("tv_net_label"));
         assertEquals("读不到名字不乱猜，告诉去哪里看", "Wi‑Fi（名字在电视的网络设置里看）", get("tv_net_wifi_unknown"));
         assertEquals("按 [确认] 看遥控器怎么用", get("tv_keys_head"));
@@ -165,6 +168,7 @@ public class TvTextTest {
             if (!Modifier.isStatic(f.getModifiers()) || f.getType() != String.class) continue;
             String v = (String) f.get(null);
             assertFalse(f.getName(), v.contains("信息键"));
+            for (String bad : new String[] {"端口", "27183"}) assertFalse(f.getName() + " 含「" + bad + "」", v.contains(bad));
             Matcher m = cap.matcher(v);
             while (m.find()) assertTrue(f.getName() + " 键帽：" + m.group(1), keys.contains(m.group(1)));
             m = brace.matcher(v);

@@ -198,6 +198,8 @@ final class CopyVdSetup {
     static final String VD_HR_DOCK_DEV = "点开始后重新打开开发者选项，约 1 分钟";
     static final String VD_HR_ROW_FAILED = "镜投助手没准备好，点开始再试";
     static final String VD_HR_DOCK_FAILED = "点开始后再试一次";
+    /** 选着只投一个 App，可是这台手机没有无线调试：不能再说「不需要允许录屏」。 */
+    static final String VD_HR_DOCK_NOWD = "这台手机不能只投一个 App";
     static final String VD_HR_STATE_PREPARING = VD_HR_ROW_PREPARING;
     static final String VD_HR_STATE_IDLE = VD_HR_ROW_IDLE;
     static final String VD_HR_STATE_WIRELESS = VD_HR_ROW_WIRELESS;

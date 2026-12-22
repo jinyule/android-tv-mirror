@@ -647,10 +647,10 @@ final class Copy {
 
     // ---- 6.8 面板 ----
     static final String P_MANUAL_TITLE = "输入电视地址";
-    static final String P_MANUAL_DESC = "在电视上打开「镜投接收端」，等待页底部有 IP 地址。";
+    static final String P_MANUAL_DESC = "在电视上打开「镜投接收端」，左下角「在手机上输入电视地址」后面写的就是。";
     static final String P_MANUAL_DESC_LIVE = "正在投屏时，连接前会先问你要不要切换。";
     static final String P_MANUAL_HINT = "例如 192.168.1.11";
-    static final String P_MANUAL_HELP = "端口默认 27183，一般不用填；需要时写成 192.168.1.11:27183。";
+    static final String P_MANUAL_HELP = "数字和点照着电视上写的填。";
     static final String P_MANUAL_GO = "连接";
     static final String P_MANUAL_CANCEL = "取消";
     static final String P_ADDR_ERR_EMPTY = "请输入电视的地址";

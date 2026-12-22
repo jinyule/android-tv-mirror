@@ -132,7 +132,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 ? Api26.builderWithChannel(this) : new Notification.Builder(this);
         return b.setSmallIcon(R.drawable.ic_notify)
                 .setContentTitle("镜投接收端")
-                .setContentText("正在等待手机投屏，端口 " + Protocol.DEFAULT_PORT)
+                .setContentText("正在等待手机投屏")
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .build();
@@ -192,7 +192,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 if (!running) break;
                 listenError = "监听失败：" + e.getMessage();
                 listenFailures++;
-                Log.e(TAG, "TCP 监听出错，2 秒后重试", e);
+                Log.e(TAG, "TCP 监听 " + Protocol.DEFAULT_PORT + " 出错，2 秒后重试", e);
                 MirrorHub.notifyChanged();
                 // 关本次新建的 ss（bind 失败时它还没赋给 serverSocket，以前会泄漏）
                 closeQuietly(ss);

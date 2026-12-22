@@ -220,6 +220,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         if (awake.onPhone(SystemClock.elapsedRealtime())) {
             view.showDim(false, true);
             qr.resume();
+            refresh();
         }
         applyAwake();
     }
@@ -231,7 +232,10 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
             boolean woke = awake.onQrShown(now);
             // 等待页可能已经 onPause、暗场还留着（第 39 轮），也要撤
             view.showDim(false, resumed);
-            if (woke && resumed) qr.resume();
+            if (woke && resumed) {
+                qr.resume();
+                refresh();
+            }
         } else {
             awake.onQrHidden(now);
         }
@@ -345,7 +349,11 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         }
         // 闲置变暗：暗场上只留时钟和电视名；二维码不更新（3 分钟换码暂停，叫醒时立刻换新码）
         boolean dimmed = awake.dimmed(SystemClock.elapsedRealtime());
-        if (dimmed) qr.pause();
+        if (dimmed) {
+            // 刷新和变暗赶在同一刻、刷新先到：先进暗场再画，不然码先没了
+            if (resumed && !view.dimShown()) applyDim();
+            qr.pause();
+        }
         view.bindDim(st.clock, st.tvName, st.tvCode);
         // 发现二维码：只在等待手机连接（WAITING）时显示；没网、监听失败、启动中不显示
         if (st.page == WaitingView.Page.WAITING) {

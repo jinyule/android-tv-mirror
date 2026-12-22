@@ -38,8 +38,68 @@ public class TvNetworkTest {
         Shadows.shadowOf(cm).setActiveNetworkInfo(n);
     }
 
+    private static ConnectivityManager cm() {
+        return (ConnectivityManager) ctx().getSystemService(Context.CONNECTIVITY_SERVICE);
+    }
+
+    /** 有地址，网卡名认不出：只能看系统说的当前网络。 */
     private static TvNetwork now() {
+        return TvNetwork.current(ctx(), Collections.singletonList("net0"));
+    }
+
+    private static TvNetwork noAddress() {
         return TvNetwork.current(ctx(), Collections.<String>emptyList());
+    }
+
+    private static NetworkInfo state(NetworkInfo.DetailedState d, int type) {
+        NetworkInfo n = ShadowNetworkInfo.newInstance(d, type, 0, true, d == NetworkInfo.DetailedState.CONNECTED
+                ? NetworkInfo.State.CONNECTED : NetworkInfo.State.CONNECTING);
+        Shadows.shadowOf(n).setExtraInfo("\"" + NAME + "\"");
+        return n;
+    }
+
+    /** 只有系统明确说「正在拿地址」才算；Wi‑Fi、网线都问，不管它是不是系统的当前网络。 */
+    @Test
+    public void obtainingAddress() {
+        active(null);
+        for (int type : new int[] {ConnectivityManager.TYPE_WIFI, ConnectivityManager.TYPE_ETHERNET}) {
+            boolean wifi = type == ConnectivityManager.TYPE_WIFI;
+            Shadows.shadowOf(cm()).setNetworkInfo(type, state(NetworkInfo.DetailedState.OBTAINING_IPADDR, type));
+            TvNetwork n = noAddress();
+            assertTrue(n.obtaining);
+            assertFalse(n.connected);
+            assertEquals(wifi ? TvText.TV_NET_WIFI_NAMED : TvText.TV_NET_WIRED, n.template());
+            assertEquals(wifi ? NAME : "", n.ssid);
+            for (NetworkInfo.DetailedState d : new NetworkInfo.DetailedState[] {NetworkInfo.DetailedState.CONNECTING,
+                    NetworkInfo.DetailedState.AUTHENTICATING, NetworkInfo.DetailedState.SCANNING,
+                    NetworkInfo.DetailedState.DISCONNECTED, NetworkInfo.DetailedState.CONNECTED}) {
+                Shadows.shadowOf(cm()).setNetworkInfo(type, state(d, type));
+                n = noAddress();
+                assertFalse(type + " " + d, n.obtaining || n.connected);
+                assertNull(n.template());
+            }
+            Shadows.shadowOf(cm()).setNetworkInfo(type, null);
+        }
+        // 系统的当前网络就是正在拿地址的那个
+        active(state(NetworkInfo.DetailedState.OBTAINING_IPADDR, ConnectivityManager.TYPE_WIFI));
+        assertTrue(noAddress().obtaining);
+        // 当前网络说连上了却没有 IPv4 地址（只有 IPv6 等）：照旧当没连
+        active(state(NetworkInfo.DetailedState.CONNECTED, ConnectivityManager.TYPE_WIFI));
+        assertFalse(noAddress().obtaining || noAddress().connected);
+    }
+
+    /** 电视自己开着热点：有 wlan 网卡和地址，系统却说 Wi‑Fi 没连，不能写成连着 Wi‑Fi。 */
+    @Test
+    public void hotspotIsNotWifi() {
+        active(null);
+        Shadows.shadowOf(cm()).setNetworkInfo(ConnectivityManager.TYPE_WIFI,
+                info(ConnectivityManager.TYPE_WIFI, false, null));
+        assertEquals(TvText.TV_NET_OTHER, TvNetwork.current(ctx(), Collections.singletonList("wlan0")).template());
+        active(info(ConnectivityManager.TYPE_ETHERNET, true, null));
+        assertEquals(TvText.TV_NET_WIRED, TvNetwork.current(ctx(), java.util.Arrays.asList("eth0", "wlan0")).template());
+        // 系统也说连着：两个都写
+        Shadows.shadowOf(cm()).setNetworkInfo(ConnectivityManager.TYPE_WIFI, info(ConnectivityManager.TYPE_WIFI, true, null));
+        assertEquals(TvText.TV_NET_WIRED_WIFI, TvNetwork.current(ctx(), java.util.Arrays.asList("eth0", "wlan0")).template());
     }
 
     @Test
@@ -69,11 +129,11 @@ public class TvNetworkTest {
         assertEquals(TvText.TV_NET_WIFI_UNKNOWN, now().template());
         // 断开
         active(info(ConnectivityManager.TYPE_WIFI, false, null));
-        n = now();
+        n = noAddress();
         assertFalse(n.connected);
         assertNull(n.template());
         active(null);
-        assertNull(now().template());
+        assertNull(noAddress().template());
     }
 
     /** 网线和 Wi‑Fi 都有地址：系统的当前网络是网线，两个都写，Wi‑Fi 名字单独问。 */
