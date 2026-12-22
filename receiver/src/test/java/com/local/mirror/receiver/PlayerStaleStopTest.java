@@ -274,6 +274,53 @@ public class PlayerStaleStopTest {
         assertNoWaitingPage(now);
     }
 
+    /** 同一页被屏保盖上又回来（再排一次号）以后，照样换画面控件、照样出结束卡并回等待页。 */
+    @Test(timeout = 60000)
+    public void samePageComingBackIsStillTheLastOne() throws Exception {
+        ActivityController<PlayerActivity> p = open();
+        screenSaver(true);
+        p.pause().stop();
+        assertFalse(casting.isClosed());
+        screenSaver(false);
+        p.start().resume();
+        Object v = videoView(p);
+        MirrorHub.recreateSurface(casting);
+        idle(0);
+        assertNotSame("回来以后照样换画面控件", v, videoView(p));
+        MirrorHub.denyTakeover();
+        casting.close(Protocol.BYE_USER, false);
+        casting.awaitStopped(3000);
+        idle(0);
+        PlayerModel model = ReflectionHelpers.getField(p.get(), "model");
+        assertTrue("回来以后照样出结束卡", model.endCard());
+        pastEndCard();
+        assertTrue(p.get().isFinishing());
+        assertEquals(MainActivity.class.getName(),
+                Shadows.shadowOf(p.get()).getNextStartedActivity().getComponent().getClassName());
+    }
+
+    /** 新页先被屏保盖住，旧页的 onStop 才到（屏保还在）：都不断；屏保走了新页回来，投屏继续，旧页关掉。 */
+    @Test(timeout = 60000)
+    public void oldPageStoppingUnderTheSaverDoesNotEnd() {
+        ActivityController<PlayerActivity> old = open();
+        old.pause();
+        ActivityController<PlayerActivity> now = open();
+        screenSaver(true);
+        now.pause().stop();
+        old.stop();
+        assertFalse("旧页晚到的 onStop 不断开", casting.isClosed());
+        idle(LeavePolicy.WATCH_INTERVAL_MS + 100);
+        assertFalse(casting.isClosed());
+        screenSaver(false);
+        now.start().resume();
+        idle(LeavePolicy.WATCH_INTERVAL_MS * 2);
+        assertFalse("新页回来了，旧页的定时检查不能断开", casting.isClosed());
+        assertFalse(now.get().isFinishing());
+        assertTrue("旧页关掉", old.get().isFinishing());
+        assertTrue(MirrorHub.takeoverPromptVisible());
+        assertLeavingStillEnds(now);
+    }
+
     /** 连开三页：换画面控件的只有最新页，两张旧页先后停下都不断开。 */
     @Test(timeout = 60000)
     public void threePagesOnlyTheNewestCounts() {

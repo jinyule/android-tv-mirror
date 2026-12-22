@@ -180,6 +180,6 @@ public class TvNamesTest {
         assertTrue(cut, cut.endsWith("…-3F2A"));
         assertTrue(cut, paint.measureText(cut) <= paint.measureText(full) * .6f);
         assertEquals("放得下就不动", full, PhoneUi.ellipsizeName(full, paint, 10_000).toString());
-        assertFalse("自己起的名字末尾是英文词不当短号", TvNames.endsWithCode("Living-room"));
+        assertFalse("自己起的名字末尾是英文词不当短号", TvNames.endsWithCode("Sample-word"));
     }
 }
