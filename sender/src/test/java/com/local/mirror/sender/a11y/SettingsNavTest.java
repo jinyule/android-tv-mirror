@@ -200,4 +200,85 @@ public class SettingsNavTest {
                 .add(text(title))
                 .add(UiNode.node().id(S + ":id/switch_btn").cls("android.view.View").bounds(600, 10, 680, 40));
     }
+
+    // ---- 荣耀 MagicOS 8（Android 14）：按真机节点树造，设备名、地址已去掉 ----
+
+    /** 一行：可点的 LinearLayout › RelativeLayout › title_frame › 标题，右边箭头。带开关的行系统不给看，样本里就没有。 */
+    private static UiNode.Builder magicRow(String title) {
+        return UiNode.node().clickable(true).cls("android.widget.LinearLayout")
+                .add(UiNode.node().cls("android.widget.RelativeLayout")
+                        .add(UiNode.node().cls("android.widget.RelativeLayout").id(S + ":id/title_frame")
+                                .add(text(title).id("android:id/title"))))
+                .add(UiNode.node().cls("android.widget.LinearLayout").id("android:id/widget_frame")
+                        .add(UiNode.node().cls("android.widget.ImageView").id(S + ":id/arrow")));
+    }
+
+    /** 无线调试页的配对入口：可点的 RelativeLayout 包一个自己不可点的 Button。 */
+    private static UiNode.Builder magicPairRow(String title) {
+        return UiNode.node().clickable(true).cls("android.widget.RelativeLayout")
+                .add(UiNode.node().text(title).cls("android.widget.Button"));
+    }
+
+    /** 整页：列表 + 顶栏（顶栏外层可点，标题在第 6 层里）。 */
+    private static Page magicPage(String title, boolean scrollable, UiNode.Builder... rows) {
+        UiNode.Builder list = UiNode.node().cls("androidx.recyclerview.widget.RecyclerView").id(S + ":id/list")
+                .scrollable(scrollable);
+        for (UiNode.Builder r : rows) list.add(r);
+        UiNode.Builder bar = UiNode.node().clickable(true).cls("android.widget.FrameLayout")
+                .id(S + ":id/content_header_container")
+                .add(UiNode.node().cls("android.widget.RelativeLayout").id(S + ":id/toolbar_container")
+                        .add(UiNode.node().cls("android.view.ViewGroup").id(S + ":id/hwtoolbar")
+                                .add(UiNode.node().clickable(true).desc("向上导航").cls("android.widget.ImageButton"))
+                                .add(UiNode.node().cls("android.widget.LinearLayout")
+                                        .add(UiNode.node().cls("android.widget.LinearLayout")
+                                                .id("androidhnext:id/titleContainer")
+                                                .add(text(title).id("android:id/action_bar_title"))))));
+        UiNode.Builder root = UiNode.node().pkg(S).cls("android.widget.FrameLayout").add(list).add(bar);
+        return new Page(title, root.build(), S);
+    }
+
+    @Test
+    public void magicOsDeveloperOptionsScrollsThenOpensWireless() {
+        SettingsNav n = nav(Goal.PAIR);
+        assertEquals(Kind.SCROLL, n.next(magicPage("开发人员选项", true, magicRow("内存"), magicRow("桌面备份密码")),
+                true, false).kind);
+        Action a = n.next(magicPage("开发人员选项", true, magicRow("撤消 USB 调试授权"), magicRow("无线调试")), true, false);
+        assertEquals(Kind.CLICK, a.kind);
+        assertTrue(a.node.breadthFirst(20).stream().anyMatch(x -> "无线调试".equals(x.text)));
+    }
+
+    /** 开关行看不到：请用户自己打开，一直等（不判失败）；打开后接着点配对码。 */
+    @Test
+    public void magicOsHiddenSwitchAsksUserThenGoesOn() {
+        SettingsNav n = nav(Goal.PAIR);
+        Page off = magicPage("无线调试", false);
+        for (int i = 1; i < SettingsNav.NO_SWITCH_LOOKS; i++) assertEquals(Kind.WAIT, n.next(off, true, false).kind);
+        for (int i = 0; i < 50; i++) assertEquals(Kind.USER_SWITCH, n.next(off, true, false).kind);
+        assertFalse(n.switchTapped());
+        Page on = magicPage("无线调试", false, magicRow("设备名称"), magicRow("IP 地址和端口"),
+                magicPairRow("使用二维码配对设备"), magicPairRow("使用配对码配对设备"));
+        assertEquals(Kind.WAIT, n.next(on, true, true).kind);
+        Action a = n.next(on, true, true);
+        assertEquals(Kind.CLICK, a.kind);
+        assertEquals("使用配对码配对设备", a.node.children.get(0).text);
+    }
+
+    @Test
+    public void magicOsWirelessGoalDoneOnceUserTurnedItOn() {
+        SettingsNav n = nav(Goal.WD);
+        Page off = magicPage("无线调试", false);
+        for (int i = 0; i < SettingsNav.NO_SWITCH_LOOKS; i++) n.next(off, true, false);
+        assertEquals(Kind.DONE, n.next(off, true, true).kind);
+    }
+
+    /** 看得到开关但认不准（两个都没标题）：和原来一样交回手动，不去请用户。 */
+    @Test
+    public void ambiguousVisibleSwitchesStillFail() {
+        SettingsNav n = nav(Goal.WD);
+        Page two = page("无线调试", UiNode.node().cls("android.widget.Switch").checkable(true),
+                UiNode.node().cls("android.widget.Switch").checkable(true));
+        Action a = null;
+        for (int i = 0; i < SettingsNav.MAX_IDLE; i++) a = n.next(two, true, false);
+        assertEquals(Kind.FAIL, a.kind);
+    }
 }

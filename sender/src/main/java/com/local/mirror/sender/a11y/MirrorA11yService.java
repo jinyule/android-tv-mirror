@@ -36,10 +36,17 @@ public final class MirrorA11yService extends AccessibilityService {
     static final class Front {
         final FrontKind kind;
         final SettingsNav.Page page;
+        /** 前台 App 窗口在、内容系统不给看（{@link FrontKind#UNKNOWN}）时的窗口标题；别的时候 null。 */
+        final String hiddenTitle;
 
         Front(FrontKind kind, SettingsNav.Page page) {
+            this(kind, page, null);
+        }
+
+        Front(FrontKind kind, SettingsNav.Page page, String hiddenTitle) {
             this.kind = kind;
             this.page = page;
+            this.hiddenTitle = hiddenTitle;
         }
     }
 
@@ -144,7 +151,10 @@ public final class MirrorA11yService extends AccessibilityService {
         if (top == null) return new Front(FrontKind.UNKNOWN, null);
         if (top.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) return new Front(FrontKind.SYSTEM, null);
         AccessibilityNodeInfo root = top.getRoot();
-        if (root == null || root.getPackageName() == null) return new Front(FrontKind.UNKNOWN, null);
+        if (root == null || root.getPackageName() == null) {
+            CharSequence t = top.getTitle();
+            return new Front(FrontKind.UNKNOWN, null, t == null ? null : t.toString());
+        }
         String rootPkg = root.getPackageName().toString();
         if (pkg.equals(rootPkg)) {
             CharSequence title = top.getTitle();

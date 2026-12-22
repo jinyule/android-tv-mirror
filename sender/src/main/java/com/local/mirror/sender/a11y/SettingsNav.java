@@ -59,6 +59,11 @@ public final class SettingsNav {
         WAIT,
         /** 页面上有弹框 / 密码框：等用户自己点。 */
         CONFIRM,
+        /**
+         * 无线调试页上一个开关都看不到，请用户自己打开，打开后接着点。Android 14 起系统会对普通无障碍服务藏起敏感的控件，
+         * 荣耀 MagicOS 8 的设置里带开关的行都是这样；这是系统的保护，不绕过。
+         */
+        USER_SWITCH,
         /** 开发者选项已开，但不在要去的页面：服务去打开开发者选项里的无线调试。 */
         OPEN_WIRELESS,
         /** 点开了配对码弹框：服务接着读码。 */
@@ -90,6 +95,8 @@ public final class SettingsNav {
     static final int MAX_SCROLLS = 10;
     static final int MAX_IDLE = 5;
     static final int MAX_OPEN_WIRELESS = 2;
+    /** 连续这么多轮在无线调试页上一个开关都看不到，才请用户自己打开（页面刚出来时可能还没画完）。 */
+    static final int NO_SWITCH_LOOKS = 3;
     static final int MAX_NODES = 400;
     static final int ROW_NODES = 24;
 
@@ -177,6 +184,12 @@ public final class SettingsNav {
             return false;
         }
 
+        /** 页面上有没有看得到的开关。 */
+        boolean hasSwitch() {
+            for (UiNode n : nodes) if (isSwitch(n)) return true;
+            return false;
+        }
+
         /** 有弹框控件、密码框、PIN 框、图案锁。 */
         public boolean modal() {
             for (UiNode n : nodes) if (n.password || MODAL_IDS.contains(n.shortId())) return true;
@@ -193,7 +206,7 @@ public final class SettingsNav {
 
     private final Goal goal;
     private final Labels labels;
-    private int versionTaps, intermediateClicks, wirelessClicks, pairClicks, scrolls, idle, wirelessOpens;
+    private int versionTaps, intermediateClicks, wirelessClicks, pairClicks, scrolls, idle, wirelessOpens, noSwitchLooks;
     private boolean switchSettled, switchTapped, pairRowSeen;
 
     public SettingsNav(Goal goal, Labels labels) {
@@ -288,6 +301,12 @@ public final class SettingsNav {
                 UiNode touch = touchTarget(sw);
                 return new Action(touch != null ? Kind.TAP : Kind.CLICK, touch != null ? touch : sw, "拨开无线调试开关");
             }
+            if (Boolean.FALSE.equals(wdOn) && !switchTapped && !page.hasSwitch()) {
+                if (++noSwitchLooks < NO_SWITCH_LOOKS) return wait("还没看到无线调试开关");
+                idle = 0;
+                return new Action(Kind.USER_SWITCH, null, "看不到无线调试开关，请用户自己打开");
+            }
+            noSwitchLooks = 0;
             if (Boolean.FALSE.equals(wdOn)) {
                 return switchTapped ? wait("等系统打开无线调试") : idle("找不到无线调试开关", false);
             }

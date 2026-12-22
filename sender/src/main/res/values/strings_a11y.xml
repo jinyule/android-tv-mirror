@@ -5,4 +5,6 @@
     <string name="a11y_service_description">镜投只在你点了「帮我点」之后，用它在系统「设置」里替你打开开发者选项和「无线调试」、点开配对窗口、读出配对码。不看别的 App，不保存读到的内容；配好后镜投会替你关掉它。系统问你的框，镜投不会替你点。</string>
     <!-- 开始帮你点时的轻提示（用户这时在系统设置里，看不到镜投的卡） -->
     <string name="a11y_toast_running">镜投正在帮你点，请稍等，别锁屏</string>
+    <!-- 无线调试开关系统不让别的 App 点（荣耀 MagicOS 8）：用户在无线调试页上时的轻提示 -->
+    <string name="a11y_toast_user_switch">请打开最上面的「无线调试」开关，镜投会接着点</string>
 </resources>

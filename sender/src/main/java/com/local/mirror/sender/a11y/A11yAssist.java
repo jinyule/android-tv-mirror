@@ -46,6 +46,8 @@ public final class A11yAssist {
         RUNNING,
         /** 系统弹框、密码框在等用户。 */
         CONFIRM,
+        /** 无线调试开关系统不给看、点不了，在等用户自己打开（荣耀 MagicOS 8）。 */
+        USER_SWITCH,
         /** 配对码弹框开着，在读码。 */
         READING,
         /** 读到码，正在配对。 */
@@ -57,7 +59,8 @@ public final class A11yAssist {
         STOPPED;
 
         public boolean active() {
-            return this == ENABLING || this == RUNNING || this == CONFIRM || this == READING || this == PAIRING;
+            return this == ENABLING || this == RUNNING || this == CONFIRM || this == USER_SWITCH || this == READING
+                    || this == PAIRING;
         }
     }
 
@@ -93,6 +96,11 @@ public final class A11yAssist {
      * 前台连续这么多次没有系统框、详情页上镜投的开关也已打开才开始，免得盖掉用户要自己点的框（vivo 的确认框对服务不可见）。
      */
     static final int ARM_QUIET_TICKS = 6;
+    /** 详情页内容系统不给看、只能凭窗口标题认时，多看几次再开始。 */
+    static final int ARM_HIDDEN_TICKS = 10;
+    /** 等用户自己打开开关时，隔多久再提示一次、最多几次（用户这时在系统设置里，看不到镜投的卡）。 */
+    static final long USER_SWITCH_TOAST_MS = 10_000;
+    static final int USER_SWITCH_TOASTS = 3;
     /** 连续这么多次看到前台不是设置才算用户离开（切页面的瞬间可能短暂看错）。 */
     static final int OTHER_TICKS = 3;
     /** 回镜投：startActivity 后多久看一眼回没回来。 */
@@ -147,6 +155,7 @@ public final class A11yAssist {
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> new Thread(r, "镜投-帮你点"));
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
     private final Runnable tick = this::tick;
+    private final LookTimer look = new LookTimer();
 
     /** 弱引用：单例不留住服务（lint StaticFieldLeak）。 */
     private java.lang.ref.WeakReference<MirrorA11yService> serviceRef = new java.lang.ref.WeakReference<>(null);
@@ -165,6 +174,8 @@ public final class A11yAssist {
     /** arm 前系统列表是否已经有镜投，避免把用户原本手动开的服务认成镜投打开。 */
     private boolean armWasListed;
     private String lastWhy;
+    private int switchToasts;
+    private long switchToastAt;
     private int otherTicks;
     private int armQuiet;
     private final Runnable armWait = this::armWait;
@@ -174,7 +185,8 @@ public final class A11yAssist {
     private int backs;
     private int returnChecks;
 
-    private A11yAssist(Context app) {
+    /** 单测直接造；App 里用 {@link #get}。 */
+    A11yAssist(Context app) {
         this.app = app;
         migrateLegacyOpen();
         recoverPendingCleanup();
@@ -322,7 +334,7 @@ public final class A11yAssist {
     void onEvent() {
         if (!phase.active() || phase == Phase.ENABLING) return;
         main.removeCallbacks(tick);
-        main.postDelayed(tick, 150);
+        main.postDelayed(tick, look.onEvent(SystemClock.elapsedRealtime()));
     }
 
     // ---- 过程 ----
@@ -340,18 +352,28 @@ public final class A11yAssist {
         }
         String pkg = s.settingsPackage();
         MirrorA11yService.Front f = pkg == null ? null : s.front(pkg);
-        boolean quiet = f != null && (f.kind == MirrorA11yService.FrontKind.OTHER
-                || (f.kind == MirrorA11yService.FrontKind.SETTINGS && !f.page.modal()
-                        && !f.page.labelledSwitchOff(app.getString(R.string.a11y_service_label))));
-        String seen = f == null ? "null" : f.kind + (f.page == null ? "" : "/" + f.page.title + "/modal=" + f.page.modal()
+        String label = app.getString(R.string.a11y_service_label);
+        boolean hidden = hiddenOwnPage(f, label);
+        boolean quiet = f != null && (hidden || f.kind == MirrorA11yService.FrontKind.OTHER
+                || (f.kind == MirrorA11yService.FrontKind.SETTINGS && !f.page.modal() && !f.page.labelledSwitchOff(label)));
+        String seen = f == null ? "null" : f.kind + (hidden ? "/镜投的详情页（内容不给看）" : "") + (f.page == null ? "" : "/" + f.page.title + "/modal=" + f.page.modal()
                 + "/n=" + f.page.size());
         if (!seen.equals(lastWhy)) {
             AdbLog.i(TAG, "等系统框：" + seen);
             lastWhy = seen;
         }
         armQuiet = quiet ? armQuiet + 1 : 0;
-        if (armQuiet >= ARM_QUIET_TICKS) start(g);
+        if (armQuiet >= (hidden ? ARM_HIDDEN_TICKS : ARM_QUIET_TICKS)) start(g);
         else main.postDelayed(armWait, TICK_MS);
+    }
+
+    /**
+     * 前台是镜投自己的无障碍详情页、但内容系统不给看：荣耀 MagicOS 8（Android 14）上用户刚点「确定」打开开关，整页都被
+     * 标成敏感，服务拿不到根节点，窗口标题还在。确认框的标题不是这个（「使用镜投帮你点」），不会认错。
+     */
+    static boolean hiddenOwnPage(MirrorA11yService.Front f, String label) {
+        return f != null && f.kind == MirrorA11yService.FrontKind.UNKNOWN && f.hiddenTitle != null
+                && f.hiddenTitle.trim().equals(label);
     }
 
     private void begin() {
@@ -367,13 +389,11 @@ public final class A11yAssist {
         long now = SystemClock.elapsedRealtime();
         navDeadline = now + NAV_MS;
         readDeadline = 0;
+        switchToasts = 0;
+        switchToastAt = 0;
         set(Phase.RUNNING);
         AdbLog.i(TAG, "开始帮你点（" + goal + "）");
-        try {
-            android.widget.Toast.makeText(app, R.string.a11y_toast_running, android.widget.Toast.LENGTH_LONG).show();
-        } catch (RuntimeException ignored) {
-            // 轻提示出不来不影响
-        }
+        toast(R.string.a11y_toast_running);
         // 记下这次配对会话是帮你点开的：中途镜投被杀，下次起来时结束它、撤掉常驻的填码通知（DAY2 新问题 B）
         if (goal == SettingsNav.Goal.PAIR) AdbPairingCoordinator.get(app).beginForAssist();
         boolean dev = devOn();
@@ -413,6 +433,9 @@ public final class A11yAssist {
         }
         MirrorA11yService.Front front = s.front(settingsPkg);
         if (front.kind == MirrorA11yService.FrontKind.UNKNOWN) {
+            String why = front.hiddenTitle != null ? "前台窗口的内容系统不给看" : "拿不到前台窗口";
+            if (!why.equals(lastWhy)) AdbLog.i(TAG, why);
+            lastWhy = why;
             schedule(TICK_MS);
             return;
         }
@@ -446,6 +469,15 @@ public final class A11yAssist {
         switch (a.kind) {
             case CONFIRM:
                 set(Phase.CONFIRM);
+                break;
+            case USER_SWITCH:
+                if (switchToasts == 0) navDeadline = Math.max(navDeadline, now + NAV_MS); // 从现在起等用户
+                set(Phase.USER_SWITCH);
+                if (switchToasts < USER_SWITCH_TOASTS && now >= switchToastAt) {
+                    switchToasts++;
+                    switchToastAt = now + USER_SWITCH_TOAST_MS;
+                    toast(R.string.a11y_toast_user_switch);
+                }
                 break;
             case CLICK:
                 set(Phase.RUNNING);
@@ -662,7 +694,15 @@ public final class A11yAssist {
 
     private void schedule(long ms) {
         main.removeCallbacks(tick);
-        main.postDelayed(tick, ms);
+        main.postDelayed(tick, look.schedule(SystemClock.elapsedRealtime(), ms));
+    }
+
+    private void toast(int res) {
+        try {
+            android.widget.Toast.makeText(app, res, android.widget.Toast.LENGTH_LONG).show();
+        } catch (RuntimeException ignored) {
+            // 轻提示出不来不影响
+        }
     }
 
     private void set(Phase p) {

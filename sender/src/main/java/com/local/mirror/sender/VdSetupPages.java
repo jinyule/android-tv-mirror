@@ -286,6 +286,7 @@ final class VdSetupPages {
         A11yAssist.Phase p = a.phase();
         if (p.active()) {
             String body = p == A11yAssist.Phase.CONFIRM ? CopyA11y.A11Y_CONFIRM
+                    : p == A11yAssist.Phase.USER_SWITCH ? CopyA11y.A11Y_USER_SWITCH
                     : p == A11yAssist.Phase.READING || p == A11yAssist.Phase.PAIRING ? CopyA11y.A11Y_READING
                     : CopyA11y.A11Y_RUNNING;
             words.addView(assistText(body), ui.topMargin(PhoneUi.fillW(), 4));
@@ -402,18 +403,19 @@ final class VdSetupPages {
             title = VdSetupFlow.pairTitle(v);
             if (time != null) time = VdSetupFlow.pairTime(v);
         }
+        if (st == Step.DEV) title = host.names().text(title);
         words.addView(titleLine(title, time, active), PhoneUi.fillW());
         if (active && st == Step.PAIR && variant(m, s).qr()) {
             qrBody(words, c, m);
         } else if (active && st == Step.PAIR) {
             pairBody(words, c, m);
         } else {
-            String body = VdSetupFlow.stepBody(flow, st);
+            String body = host.names().text(VdSetupFlow.stepBody(flow, st));
             if (active && body != null) words.addView(stepBody(body), ui.topMargin(PhoneUi.fillW(), 3));
             String path = path(st);
             if (path != null) words.addView(host.breadcrumb(path), ui.topMargin(PhoneUi.fillW(), 6));
             if (active) {
-                if (st == Step.DEV) words.addView(ui.text(Copy.VD_STEP2_NOTE, PhoneType.VD_STEP_NOTE, ui.c.text3),
+                if (st == Step.DEV && host.buildNote() != null) words.addView(ui.text(host.buildNote(), PhoneType.VD_STEP_NOTE, ui.c.text3),
                         ui.topMargin(PhoneUi.fillW(), 2));
                 View status = statusRow(st, c);
                 if (status != null) words.addView(status, ui.topMargin(PhoneUi.fillW(), 10));
@@ -494,10 +496,10 @@ final class VdSetupPages {
         });
     }
 
-    private static String path(Step st) {
+    private String path(Step st) {
         switch (st) {
-            case DEV: return Copy.VD_STEP2_PATH;
-            case WD: return Copy.VD_REACT1_PATH;
+            case DEV: return host.names().buildPath();
+            case WD: return host.names().wirelessPath();
             default: return null;
         }
     }

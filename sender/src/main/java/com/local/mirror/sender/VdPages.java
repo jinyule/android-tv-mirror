@@ -137,6 +137,15 @@ final class VdPages {
 
     boolean testing() { return test != null; }
 
+    private SettingsNames names;
+
+    /** 这台手机系统设置里的叫法（debug 夹具固定用默认的，截图才稳定）。 */
+    SettingsNames names() {
+        if (testing()) return SettingsNames.DEFAULT;
+        if (names == null) names = SettingsNames.read(activity);
+        return names;
+    }
+
     /** 单测用：换成假引擎、固定系统开关（不走 debug 夹具，按正式流程跑）。 */
     void useEngine(VdBuiltinUi.Engine e, VdBuiltinUi.Sys sys) {
         real = e;
@@ -1234,10 +1243,10 @@ final class VdPages {
             content.addView(lead(Copy.VD_REACT_LEAD), PhoneUi.fillW());
             LinearLayout steps = steps();
             int at = developer ? 0 : 1;
-            if (!developer) steps.addView(step(1, current, false, Copy.VD_STEP2_TITLE, Copy.VD_STEP2_BODY,
-                    Copy.VD_STEP2_PATH, Copy.VD_STEP2_NOTE, Copy.VD_STEP2_BTN,
+            if (!developer) steps.addView(step(1, current, false, names().text(Copy.VD_STEP2_TITLE), names().text(Copy.VD_STEP2_BODY),
+                    names().buildPath(), buildNote(), Copy.VD_STEP2_BTN,
                     () -> settings(new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))));
-            steps.addView(step(1 + at, current, false, Copy.VD_REACT1_TITLE, Copy.VD_REACT1_BODY, Copy.VD_REACT1_PATH,
+            steps.addView(step(1 + at, current, false, Copy.VD_REACT1_TITLE, Copy.VD_REACT1_BODY, names().wirelessPath(),
                     null, Copy.VD_REACT1_BTN, this::wirelessDebugging));
             steps.addView(startStep(2 + at, current, phase, Copy.VD_REACT2_TITLE));
             if (current == 3 + at) steps.addView(grantStep(3 + at, current, denied));
@@ -1259,8 +1268,8 @@ final class VdPages {
         LinearLayout steps = steps();
         steps.addView(step(1, current, false, Copy.VD_STEP1_TITLE, Copy.VD_STEP1_BODY,
                 null, null, Copy.VD_STEP1_BTN, this::download));
-        steps.addView(step(2, current, false, Copy.VD_STEP2_TITLE, Copy.VD_STEP2_BODY, Copy.VD_STEP2_PATH,
-                Copy.VD_STEP2_NOTE, Copy.VD_STEP2_BTN, () -> settings(new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))));
+        steps.addView(step(2, current, false, names().text(Copy.VD_STEP2_TITLE), names().text(Copy.VD_STEP2_BODY), names().buildPath(),
+                buildNote(), Copy.VD_STEP2_BTN, () -> settings(new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))));
         // B7：配对改成单独一页（按真机机制写的 5 步 + 通知示意图），第 3 步只负责把人带过去
         steps.addView(step(3, current, false, Copy.VD_STEP3_TITLE, Copy.VD_STEP3_BODY,
                 null, null, Copy.VD_STEP3_BTN, this::openPair));
@@ -1484,7 +1493,7 @@ final class VdPages {
         LinearLayout content = page(pairParent == Page.REACTIVATE ? Copy.VD_PAIR_TITLE_AGAIN : Copy.VD_PAIR_TITLE);
         content.addView(lead(Copy.VD_PAIR_LEAD), PhoneUi.fillW());
         LinearLayout steps = steps();
-        steps.addView(guide(1, Copy.VD_PAIR1_TITLE, Copy.VD_PAIR1_BODY, Copy.VD_PAIR1_PATH, Copy.VD_PAIR1_NOTE,
+        steps.addView(guide(1, Copy.VD_PAIR1_TITLE, Copy.VD_PAIR1_BODY, names().wirelessPath(), names().text(Copy.VD_PAIR1_NOTE),
                 Copy.VD_PAIR1_BTN, this::wirelessDebugging, null));
         steps.addView(guide(2, Copy.VD_PAIR2_TITLE, Copy.VD_PAIR2_BODY, null, null, Copy.VD_PAIR2_BTN,
                 this::openShizukuForPairing, null));
@@ -1634,6 +1643,11 @@ final class VdPages {
         p.leftMargin = ui.dp(6);
         p.gravity = Gravity.CENTER_VERTICAL;
         return p;
+    }
+
+    /** 「其他品牌多叫…」只在不知道这台手机怎么叫时写。 */
+    String buildNote() {
+        return names().known() ? null : Copy.VD_STEP2_NOTE;
     }
 
     /**
