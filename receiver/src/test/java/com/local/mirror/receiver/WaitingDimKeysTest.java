@@ -18,7 +18,7 @@ import org.robolectric.util.ReflectionHelpers;
 /**
  * 第 37 轮：等待页变暗时按主页键，酷开 / 创维 Android 5.0 先把主页键交给应用，原来叫醒的那次按键整个吞掉，
  * 要按两次主页键才回桌面；改成主页、信源、设置不消费、交给系统。第 39 轮：主页键也不先叫醒——否则回桌面前会闪一下等待页；
- * 过 {@link WaitingAwake#HOME_WAKE_MS} 页面还在前台（系统没接走）才叫醒；信源、设置照旧立刻叫醒。确认、方向等别的键照旧只叫醒、吞掉。
+ * 松手后过 {@link WaitingAwake#HOME_WAKE_MS} 页面还在前台（系统没接走）才叫醒；信源、设置照旧立刻叫醒。确认、方向等别的键照旧只叫醒、吞掉。
  * 真的 MainActivity，4.4 / 5.0 各一遍。
  */
 @RunWith(RobolectricTestRunner.class)
@@ -89,25 +89,78 @@ public class WaitingDimKeysTest {
         }
     }
 
-    /** 系统没接走主页键：按下、长按重复、抬起都不消费，暗场留着；从第一次按下算满 1 秒才叫醒、恢复换码。 */
+    private boolean homeRepeat(int n) {
+        return ctl.get().dispatchKeyEvent(new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_HOME, n));
+    }
+
+    /** 系统没接走主页键：按下、抬起都不消费，暗场留着；从抬起算满 1 秒才叫醒、恢复换码。 */
     @Test
     public void homePassesWithoutWakingThenWakesIfStillHere() {
-        int code = KeyEvent.KEYCODE_HOME;
         dim();
         String before = qr().token();
-        assertFalse("按下不消费", key(KeyEvent.ACTION_DOWN, code));
+        assertFalse("按下不消费", key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_HOME));
         idle(0);
         assertTrue("按下不叫醒", dimShown());
         assertTrue("发现二维码还停着", qr().paused());
-        idle(WaitingAwake.HOME_WAKE_MS / 2);
-        assertFalse("长按重复不消费", ctl.get().dispatchKeyEvent(new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, code, 1)));
-        assertFalse("抬起不消费", key(KeyEvent.ACTION_UP, code));
-        idle(WaitingAwake.HOME_WAKE_MS / 2 - 1);
-        assertTrue("不到 1 秒不叫醒", dimShown());
+        idle(300);
+        assertFalse("抬起不消费", key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_HOME));
+        idle(WaitingAwake.HOME_WAKE_MS - 1);
+        assertTrue("抬起后不到 1 秒不叫醒", dimShown());
         idle(1);
-        assertFalse("满 1 秒还在前台，叫醒", dimShown());
+        assertFalse("抬起满 1 秒还在前台，叫醒", dimShown());
         assertQrResumed("主页", before);
         assertFalse("等待页没关", ctl.get().isFinishing());
+    }
+
+    /** 按住主页键不放（DAY3-review1 m1）：多久都不叫醒，长按重复也不消费；松手后才开始算 1 秒。 */
+    @Test
+    public void holdingHomeNeverWakesUntilReleased() {
+        dim();
+        key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_HOME);
+        for (int n = 1; n <= 20; n++) {
+            idle(WaitingAwake.HOME_HELD_WAKE_MS / 5);
+            assertFalse("长按重复不消费", homeRepeat(n));
+            assertTrue("按住 " + n + " 秒不叫醒", dimShown());
+        }
+        idle(400);
+        assertFalse("抬起不消费", key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_HOME));
+        idle(WaitingAwake.HOME_WAKE_MS - 1);
+        assertTrue(dimShown());
+        idle(1);
+        assertFalse("松手满 1 秒还在前台，叫醒", dimShown());
+    }
+
+    /** 抬起一直没来（被系统拿走）：从最后一次按下算 5 秒兜底叫醒，不会一直黑着。 */
+    @Test
+    public void homeWithoutUpStillWakes() {
+        dim();
+        String before = qr().token();
+        key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_HOME);
+        idle(500);
+        homeRepeat(1);
+        idle(WaitingAwake.HOME_HELD_WAKE_MS - 1);
+        assertTrue(dimShown());
+        idle(1);
+        assertFalse("没收到抬起也叫醒", dimShown());
+        assertQrResumed("主页", before);
+    }
+
+    /** 系统接走过一次、回来又变暗（DAY3-review1 m3）：上一次按键的等待不留下来，第二次系统没接走照样 1 秒后叫醒。 */
+    @Test
+    public void homeFallbackWorksAgainAfterLeavingAndReturning() {
+        dim();
+        key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_HOME);
+        ctl.pause().stop();
+        idle(WaitingAwake.HOME_HELD_WAKE_MS * 2);
+        ctl.restart().start().resume();
+        assertFalse(dimShown());
+        dim();
+        key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_HOME);
+        key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_HOME);
+        idle(WaitingAwake.HOME_WAKE_MS - 1);
+        assertTrue(dimShown());
+        idle(1);
+        assertFalse("第二次照样叫醒", dimShown());
     }
 
     /** 系统接走了主页键：onPause 到 onStop 之间（桌面还没画出来）暗场也不撤，之后不再叫醒；回到等待页时是亮的。 */

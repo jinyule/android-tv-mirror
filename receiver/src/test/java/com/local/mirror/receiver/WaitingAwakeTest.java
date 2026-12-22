@@ -127,10 +127,11 @@ public class WaitingAwakeTest {
         assertEquals(WaitingAwake.KeyResult.HOME_PASS, a.onKey(DOWN, KeyEvent.KEYCODE_HOME, D));
         assertTrue("没叫醒", a.dimmed(D));
         assertEquals(WaitingAwake.KeyResult.HOME_PASS, a.onKey(DOWN, KeyEvent.KEYCODE_HOME, D + 50));
-        assertEquals("抬起不吞", WaitingAwake.KeyResult.PASS, a.onKey(UP, KeyEvent.KEYCODE_HOME, D + 80));
+        assertEquals("抬起不吞", WaitingAwake.KeyResult.HOME_PASS, a.onKey(UP, KeyEvent.KEYCODE_HOME, D + 80));
         assertTrue("抬起也没叫醒", a.dimmed(D + 80));
         assertTrue("还在前台，叫醒", a.onHomeIgnored(D + 1000));
         assertFalse(a.onHomeIgnored(D + 1001));
+        assertEquals("叫醒后照常", WaitingAwake.KeyResult.PASS, a.onKey(UP, KeyEvent.KEYCODE_HOME, D + 1002));
         assertFalse(a.dimmed(D + 1000 + D - 1));
         assertTrue(a.dimmed(D + 1000 + D));
     }

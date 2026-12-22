@@ -61,12 +61,10 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         }
     };
 
-    /** 变暗时按了主页键，过 1 秒页面还在前台：系统没接走，把页面叫醒（第 39 轮）。 */
-    private boolean homePending;
+    /** 变暗时按了主页键，松手后过 1 秒页面还在前台：系统没接走，把页面叫醒（第 39 轮）。 */
     private final Runnable homeCheck = new Runnable() {
         @Override
         public void run() {
-            homePending = false;
             if (resumed && awake.onHomeIgnored(SystemClock.elapsedRealtime())) showAwake();
         }
     };
@@ -137,7 +135,6 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         awake.onHidden();
         handler.removeCallbacks(dimCheck);
         handler.removeCallbacks(homeCheck);
-        homePending = false;
         // 暗场不在这里撤：桌面还没画出来，撤了会闪一下等待页（第 39 轮）。回到等待页时 onResume 会撤
         applyAwake();
     }
@@ -258,11 +255,11 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
                 return super.dispatchKeyEvent(event);
             }
             if (r == WaitingAwake.KeyResult.HOME_PASS) {
-                // 主页键：交给系统，页面先不亮（否则回桌面前闪一下等待页）；从第一次按下算 1 秒还在前台才叫醒
-                if (!homePending) {
-                    homePending = true;
-                    handler.postDelayed(homeCheck, WaitingAwake.HOME_WAKE_MS);
-                }
+                // 主页键：交给系统，页面先不亮（否则回桌面前闪一下等待页）；松手后过 1 秒还在前台才叫醒。
+                // 按住时每次长按重复都往后推，不会亮；抬起一直没来（被系统拿走）也有兜底
+                handler.removeCallbacks(homeCheck);
+                handler.postDelayed(homeCheck, event.getAction() == KeyEvent.ACTION_UP
+                        ? WaitingAwake.HOME_WAKE_MS : WaitingAwake.HOME_HELD_WAKE_MS);
                 return super.dispatchKeyEvent(event);
             }
             if (r == WaitingAwake.KeyResult.SWALLOW) return true;
