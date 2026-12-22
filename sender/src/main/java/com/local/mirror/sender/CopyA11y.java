@@ -9,12 +9,12 @@ final class CopyA11y {
 
     static final String A11Y_TITLE = "让镜投帮你点";
     /** 服务能用（已连上，或镜投能临时打开它）。 */
-    static final String A11Y_BODY_ON = "镜投会替你在设置里打开开关、点开配对窗口、读出配对码配好，再回到这里。系统问你的框还是你自己点；有的手机不让别的 App 点「无线调试」开关，到那一页请你自己打开。";
+    static final String A11Y_BODY_ON = "镜投会替你在设置里打开开关、点开配对窗口、读出配对码配好，再回到这里。系统问你的框还是你自己点；有的手机不让别的 App 点「无线调试」开关，镜投提示你时再自己打开。";
     /** 首次设置：要先在系统里打开镜投的无障碍。警告框前先说清楚只做什么。 */
     static final String A11Y_BODY_NEED = "要先在系统里打开镜投的「无障碍」。镜投**只在配对时**用它点设置里的开关，**不看别的 App**，配好后会替你关掉。";
     static final String A11Y_BTN_GO = "帮我点";
     static final String A11Y_BTN_ENABLE = "去打开无障碍";
-    static final String A11Y_ENABLE_HINT = "下一页找到「镜投帮你点」并打开（若是一张列表，往下翻，一般在最后几项），系统提醒时点「允许」或「确定」。打开后镜投会自己接着点，不用回来。";
+    static final String A11Y_ENABLE_HINT = "下一页找到「镜投帮你点」并打开（若是一张列表，往下翻，一般在最后几项），系统提醒时点「允许」或「确定」。打开后镜投会自己接着点，不用回来；有的手机到「无线调试」那一页，要你自己打开最上面的开关，镜投会提示你。";
     static final String A11Y_RESTRICTED = "打不开、提示「受限制的设置」？先在应用信息里点右上角「⋮」→「允许受限制的设置」，再回来点一次。";
     static final String A11Y_RESTRICTED_BTN = "打开应用信息";
     static final String A11Y_RUNNING = "镜投正在帮你点，请稍等，**别锁屏**。";

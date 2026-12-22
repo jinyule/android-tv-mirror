@@ -20,7 +20,8 @@ public class LookTimerTest {
     public void endlessEventsStillLookInTime() {
         LookTimer t = new LookTimer();
         long due = t.schedule(0, 800);
-        for (long now = 100; now < due; now += 100) due = now + t.onEvent(now);
+        // 只试 5 秒：退回「每次都推后」的写法时这里要能结束、报失败，不能一直转
+        for (long now = 100; now < due && now <= 5_000; now += 100) due = now + t.onEvent(now);
         assertTrue("看的时间 " + due, due <= 800 + LookTimer.MAX_DEFER_MS);
         assertEquals(0, t.onEvent(5_000));
     }

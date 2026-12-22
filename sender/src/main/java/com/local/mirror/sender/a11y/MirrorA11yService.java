@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.accessibilityservice.GestureDescription;
 import android.annotation.SuppressLint;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
@@ -22,7 +23,8 @@ import java.util.List;
 /**
  * 镜投的无障碍服务：只替 {@link A11yAssist} 做「看一眼系统设置窗口」和「点、翻」这几件事。
  * 不在帮用户点的时候，收到的事件直接丢掉（{@link A11yAssist#active}）；只把系统设置的窗口抄成 {@link UiNode}，
- * 别的窗口只看属于哪个包、是不是系统弹框；不截屏、不记屏幕上的文字。关心的包在连上时缩到系统设置、系统界面
+ * 别的窗口只看属于哪个包、是不是系统弹框；拿不到内容的窗口读一下标题，只用来比对是不是「无线调试」页或镜投自己的详情页；
+ * 不截屏、不记屏幕上的文字。关心的包在连上时缩到系统设置、系统界面
  * 和 android（系统确认框所在）。
  */
 public final class MirrorA11yService extends AccessibilityService {
@@ -38,15 +40,18 @@ public final class MirrorA11yService extends AccessibilityService {
         final SettingsNav.Page page;
         /** 前台 App 窗口在、内容系统不给看（{@link FrontKind#UNKNOWN}）时的窗口标题；别的时候 null。 */
         final String hiddenTitle;
+        /** 有 {@link #hiddenTitle} 时：这个窗口有没有输入焦点。没有就是上面还有别的窗口（可能是服务看不到的系统框）。 */
+        final boolean focused;
 
         Front(FrontKind kind, SettingsNav.Page page) {
-            this(kind, page, null);
+            this(kind, page, null, false);
         }
 
-        Front(FrontKind kind, SettingsNav.Page page, String hiddenTitle) {
+        Front(FrontKind kind, SettingsNav.Page page, String hiddenTitle, boolean focused) {
             this.kind = kind;
             this.page = page;
             this.hiddenTitle = hiddenTitle;
+            this.focused = focused;
         }
     }
 
@@ -54,7 +59,7 @@ public final class MirrorA11yService extends AccessibilityService {
 
     @Override
     protected void onServiceConnected() {
-        settings = resolveSettings();
+        settings = resolveSettings(this);
         try {
             AccessibilityServiceInfo info = getServiceInfo();
             if (info != null && settings != null) {
@@ -91,13 +96,14 @@ public final class MirrorA11yService extends AccessibilityService {
     }
 
     String settingsPackage() {
-        if (settings == null) settings = resolveSettings();
+        if (settings == null) settings = resolveSettings(this);
         return settings;
     }
 
-    private String resolveSettings() {
+    /** 这台手机的系统设置是哪个包；找不到为 null。手动步骤的叫法（SettingsNames）也用它，两处认的是同一个包。 */
+    public static String resolveSettings(Context c) {
         try {
-            ResolveInfo r = getPackageManager().resolveActivity(new Intent(Settings.ACTION_SETTINGS),
+            ResolveInfo r = c.getPackageManager().resolveActivity(new Intent(Settings.ACTION_SETTINGS),
                     PackageManager.MATCH_SYSTEM_ONLY | PackageManager.MATCH_DEFAULT_ONLY);
             return r == null || r.activityInfo == null ? null : r.activityInfo.packageName;
         } catch (RuntimeException e) {
@@ -153,7 +159,7 @@ public final class MirrorA11yService extends AccessibilityService {
         AccessibilityNodeInfo root = top.getRoot();
         if (root == null || root.getPackageName() == null) {
             CharSequence t = top.getTitle();
-            return new Front(FrontKind.UNKNOWN, null, t == null ? null : t.toString());
+            return new Front(FrontKind.UNKNOWN, null, t == null ? null : t.toString(), top.isFocused());
         }
         String rootPkg = root.getPackageName().toString();
         if (pkg.equals(rootPkg)) {

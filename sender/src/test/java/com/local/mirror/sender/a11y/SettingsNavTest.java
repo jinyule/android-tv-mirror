@@ -34,8 +34,11 @@ public class SettingsNavTest {
         return new Page(title, root.build(), S);
     }
 
-    private static SettingsNav nav(Goal g) {
-        return new SettingsNav(g, SettingsNav.Labels.defaults());
+    /** 假时钟：连续多久看到同一个样子由用例自己拨。 */
+    private long now = 1_000;
+
+    private SettingsNav nav(Goal g) {
+        return new SettingsNav(g, SettingsNav.Labels.defaults(), () -> now);
     }
 
     /** OriginOS 的无线调试开关行：可勾选、可点的容器，里面文字 + switch_btn。 */
@@ -247,13 +250,21 @@ public class SettingsNavTest {
         assertTrue(a.node.breadthFirst(20).stream().anyMatch(x -> "无线调试".equals(x.text)));
     }
 
+    private static final Page OFF = magicPage("无线调试", false);
+
+    /** 无线调试页一个开关都看不到、连续满 {@link SettingsNav#STEADY_MS}：到了请用户自己打开。 */
+    private void askUser(SettingsNav n) {
+        assertEquals(Kind.WAIT, n.next(OFF, true, false).kind);
+        now += SettingsNav.STEADY_MS;
+        assertEquals(Kind.USER_SWITCH, n.next(OFF, true, false).kind);
+    }
+
     /** 开关行看不到：请用户自己打开，一直等（不判失败）；打开后接着点配对码。 */
     @Test
     public void magicOsHiddenSwitchAsksUserThenGoesOn() {
         SettingsNav n = nav(Goal.PAIR);
-        Page off = magicPage("无线调试", false);
-        for (int i = 1; i < SettingsNav.NO_SWITCH_LOOKS; i++) assertEquals(Kind.WAIT, n.next(off, true, false).kind);
-        for (int i = 0; i < 50; i++) assertEquals(Kind.USER_SWITCH, n.next(off, true, false).kind);
+        askUser(n);
+        for (int i = 0; i < 50; i++) assertEquals(Kind.USER_SWITCH, n.next(OFF, true, false).kind);
         assertFalse(n.switchTapped());
         Page on = magicPage("无线调试", false, magicRow("设备名称"), magicRow("IP 地址和端口"),
                 magicPairRow("使用二维码配对设备"), magicPairRow("使用配对码配对设备"));
@@ -263,12 +274,58 @@ public class SettingsNavTest {
         assertEquals("使用配对码配对设备", a.node.children.get(0).text);
     }
 
+    /** 看得再勤也要等满时间：页面有事件时一轮只有 150 ms，按次数算会太早。 */
+    @Test
+    public void slowPageDoesNotAskUserBeforeSwitchIsDrawn() {
+        SettingsNav n = nav(Goal.WD);
+        for (int i = 0; i < 9; i++, now += 150) assertEquals(Kind.WAIT, n.next(OFF, true, false).kind);
+        // 开关画出来了：照常自己拨
+        Page drawn = page("无线调试", originSwitch(false));
+        assertEquals(Kind.WAIT, n.next(drawn, true, false).kind);
+        assertEquals(Kind.TAP, n.next(drawn, true, false).kind);
+    }
+
+    /** 中间隔着别的页面、系统的框：重新数。 */
+    @Test
+    public void askingUserRestartsAfterInterruption() {
+        SettingsNav n = nav(Goal.PAIR);
+        Page dialog = page("无线调试", UiNode.node().id("android:id/button1").text("允许"));
+        Runnable[] breaks = {n::interrupted, () -> n.next(dialog, true, false), () -> n.next(null, true, false),
+                () -> n.hidden("应用信息", true, false), () -> n.hidden("无线调试", false, false)};
+        for (Runnable b : breaks) {
+            assertEquals(Kind.WAIT, n.next(OFF, true, false).kind);
+            now += SettingsNav.STEADY_MS - 1;
+            b.run();
+            now += 1;
+            assertEquals(Kind.WAIT, n.next(OFF, true, false).kind);
+            n.interrupted();
+        }
+        askUser(n);
+    }
+
     @Test
     public void magicOsWirelessGoalDoneOnceUserTurnedItOn() {
         SettingsNav n = nav(Goal.WD);
-        Page off = magicPage("无线调试", false);
-        for (int i = 0; i < SettingsNav.NO_SWITCH_LOOKS; i++) n.next(off, true, false);
-        assertEquals(Kind.DONE, n.next(off, true, true).kind);
+        askUser(n);
+        assertEquals(Kind.DONE, n.next(OFF, true, true).kind);
+    }
+
+    /** 开关值读不到、页面上也没有开关：不能当成已经打开。看得到开着的开关才算。 */
+    @Test
+    public void unreadableValueWithoutSwitchIsNotDone() {
+        SettingsNav n = nav(Goal.WD);
+        Action a = null;
+        for (int i = 0; i < SettingsNav.MAX_IDLE; i++) {
+            a = n.next(OFF, true, null);
+            assertTrue(a.toString(), a.kind != Kind.DONE);
+        }
+        assertEquals(Kind.FAIL, a.kind);
+        assertEquals(Kind.DONE, nav(Goal.WD).next(page("无线调试", originSwitch(true)), true, null).kind);
+        // 要配对时，看得到配对入口就说明已经打开，照常点
+        SettingsNav pair = nav(Goal.PAIR);
+        Page on = magicPage("无线调试", false, magicPairRow("使用配对码配对设备"));
+        assertEquals(Kind.WAIT, pair.next(on, true, null).kind);
+        assertEquals(Kind.CLICK, pair.next(on, true, null).kind);
     }
 
     /** 看得到开关但认不准（两个都没标题）：和原来一样交回手动，不去请用户。 */
@@ -282,33 +339,55 @@ public class SettingsNavTest {
         assertEquals(Kind.FAIL, a.kind);
     }
 
+    /** 整页看不到、无线调试已开，连续满 {@link SettingsNav#STEADY_MS} 后的动作。 */
+    private Action hiddenOn(SettingsNav n) {
+        assertEquals(Kind.WAIT, n.hidden("无线调试", true, true).kind);
+        now += SettingsNav.STEADY_MS;
+        return n.hidden("无线调试", true, true);
+    }
+
     /** 用户亲手点了开关后，整页内容系统不给看（真机 41/41 个节点）：无线调试开了就重新打开设置页接着点。 */
     @Test
     public void magicOsPageHiddenAfterUserTapReopensAndPairs() {
         SettingsNav n = nav(Goal.PAIR);
-        Page off = magicPage("无线调试", false);
-        for (int i = 0; i < SettingsNav.NO_SWITCH_LOOKS; i++) n.next(off, true, false);
-        // 还没打开（比如用户在「允许此网络」里点了取消）、别的窗口：只等
-        for (int i = 0; i < 20; i++) assertEquals(Kind.WAIT, n.hidden("无线调试", false).kind);
-        for (int i = 0; i < 20; i++) assertEquals(Kind.WAIT, n.hidden("应用信息", true).kind);
-        for (int i = 1; i < SettingsNav.HIDDEN_LOOKS; i++) assertEquals(Kind.WAIT, n.hidden("无线调试", true).kind);
-        assertEquals(Kind.OPEN_WIRELESS, n.hidden("无线调试", true).kind);
+        askUser(n);
+        // 别的窗口、读不到开关值：只等，等多久都一样
+        for (int i = 0; i < 20; i++, now += 400) assertEquals(Kind.WAIT, n.hidden("应用信息", true, true).kind);
+        for (int i = 0; i < 20; i++, now += 400) assertEquals(Kind.WAIT, n.hidden("无线调试", true, null).kind);
+        assertEquals(Kind.OPEN_WIRELESS, hiddenOn(n).kind);
         assertEquals(Kind.CLICK, n.next(magicPage("开发人员选项", true, magicRow("无线调试")), true, true).kind);
         Page on = magicPage("无线调试", false, magicPairRow("使用二维码配对设备"), magicPairRow("使用配对码配对设备"));
         assertEquals(Kind.WAIT, n.next(on, true, true).kind);
         assertEquals(Kind.CLICK, n.next(on, true, true).kind);
     }
 
+    /** 设置窗口没有输入焦点：上面有别的窗口（可能是看不到的「允许在此网络」框），等多久都不重开、不催用户。 */
+    @Test
+    public void hiddenPageWithoutFocusOnlyWaits() {
+        SettingsNav n = nav(Goal.PAIR);
+        for (int i = 0; i < 200; i++, now += 400) {
+            assertEquals(Kind.WAIT, n.hidden("无线调试", false, i % 2 == 0).kind);
+        }
+        assertEquals(Kind.OPEN_WIRELESS, hiddenOn(n).kind);
+    }
+
+    /** 没打开（点了取消、点开又关）：满时间后接着请用户打开；从看得到的页面直接变成看不到的，不用重新等。 */
+    @Test
+    public void hiddenPageStillOffKeepsAskingUser() {
+        SettingsNav n = nav(Goal.PAIR);
+        askUser(n);
+        assertEquals(Kind.USER_SWITCH, n.hidden("无线调试", true, false).kind);
+        assertEquals(Kind.WAIT, n.hidden("无线调试", true, true).kind);
+        assertEquals(Kind.WAIT, n.hidden("无线调试", true, false).kind);
+        now += SettingsNav.STEADY_MS;
+        for (int i = 0; i < 50; i++) assertEquals(Kind.USER_SWITCH, n.hidden("无线调试", true, false).kind);
+    }
+
     @Test
     public void hiddenWirelessPageStopsReopeningOrFinishesForWirelessGoal() {
-        SettingsNav wd = nav(Goal.WD);
-        for (int i = 1; i < SettingsNav.HIDDEN_LOOKS; i++) wd.hidden("无线调试", true);
-        assertEquals(Kind.DONE, wd.hidden("无线调试", true).kind);
+        assertEquals(Kind.DONE, hiddenOn(nav(Goal.WD)).kind);
         SettingsNav pair = nav(Goal.PAIR);
-        Kind last = null;
-        for (int i = 0; i < SettingsNav.HIDDEN_LOOKS * (SettingsNav.MAX_OPEN_WIRELESS + 1); i++) {
-            last = pair.hidden("无线调试", true).kind;
-        }
-        assertEquals(Kind.FAIL, last);
+        for (int i = 0; i < SettingsNav.MAX_OPEN_WIRELESS; i++) assertEquals(Kind.OPEN_WIRELESS, hiddenOn(pair).kind);
+        assertEquals(Kind.FAIL, hiddenOn(pair).kind);
     }
 }

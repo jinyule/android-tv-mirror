@@ -57,11 +57,11 @@ public class A11yAssistEventFloodTest {
     @Test
     public void hiddenDetailPageIsRecognizedByWindowTitleOnly() {
         String label = "镜投帮你点";
-        assertTrue(A11yAssist.hiddenOwnPage(new Front(FrontKind.UNKNOWN, null, label), label));
+        assertTrue(A11yAssist.hiddenOwnPage(new Front(FrontKind.UNKNOWN, null, label, true), label));
         // 确认框、别的藏起来的窗口、普通的「拿不到窗口」都不算
-        assertFalse(A11yAssist.hiddenOwnPage(new Front(FrontKind.UNKNOWN, null, "使用镜投帮你点"), label));
+        assertFalse(A11yAssist.hiddenOwnPage(new Front(FrontKind.UNKNOWN, null, "使用镜投帮你点", true), label));
         assertFalse(A11yAssist.hiddenOwnPage(new Front(FrontKind.UNKNOWN, null), label));
-        assertFalse(A11yAssist.hiddenOwnPage(new Front(FrontKind.SYSTEM, null, label), label));
+        assertFalse(A11yAssist.hiddenOwnPage(new Front(FrontKind.SYSTEM, null, label, true), label));
         assertFalse(A11yAssist.hiddenOwnPage(null, label));
     }
 }

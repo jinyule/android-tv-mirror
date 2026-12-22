@@ -137,13 +137,32 @@ final class VdPages {
 
     boolean testing() { return test != null; }
 
-    private SettingsNames names;
+    private static final java.util.concurrent.ExecutorService NAMES_LOADER = loader("镜投-设置叫法");
+    private SettingsNames names = SettingsNames.DEFAULT;
+    private boolean namesAsked;
 
-    /** 这台手机系统设置里的叫法（debug 夹具固定用默认的，截图才稳定）。 */
+    /**
+     * 这台手机系统设置里的叫法（debug 夹具固定用默认的，截图才稳定）。要加载系统设置的资源表，第一次用到时在后台线程读，
+     * 读到之前用默认的；读到了、和默认不一样就重画当前页。
+     */
     SettingsNames names() {
         if (testing()) return SettingsNames.DEFAULT;
-        if (names == null) names = SettingsNames.read(activity);
+        if (!namesAsked) {
+            namesAsked = true;
+            android.content.Context app = activity.getApplicationContext();
+            NAMES_LOADER.execute(() -> {
+                SettingsNames read = SettingsNames.read(app);
+                if (read.known()) main.post(() -> namesRead(read));
+            });
+        }
         return names;
+    }
+
+    private void namesRead(SettingsNames read) {
+        if (activity.isDestroyed()) return;
+        names = read;
+        if (page == Page.PAIR) renderPair();
+        else statusChanged();
     }
 
     /** 单测用：换成假引擎、固定系统开关（不走 debug 夹具，按正式流程跑）。 */
@@ -1222,7 +1241,7 @@ final class VdPages {
         if (test != null) current = test.setupStep();
         else if (react) current = VdUi.reactDisplay(VdUi.reactStep(status, developer, wireless, phase), developer);
         else current = VdUi.setupStep(status, developer, paired, phase);
-        Object state = java.util.Arrays.asList(page, current, denied, status, phase, developer, s.tries);
+        Object state = java.util.Arrays.asList(page, current, denied, status, phase, developer, s.tries, names);
         if (Objects.equals(state, drawnState)) return;
         drawnState = state;
 

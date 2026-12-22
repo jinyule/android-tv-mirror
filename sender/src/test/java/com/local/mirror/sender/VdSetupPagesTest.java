@@ -365,6 +365,43 @@ public class VdSetupPagesTest {
         assertEquals(VdSetupFlow.Flow.REPAIR, pages(a).builtin.flow);
     }
 
+    /** 叫法在后台线程读：先用默认的画，读到后重画成这台手机的（m8）。 */
+    @Test public void settingsNamesLoadInBackgroundThenRedraw() throws Exception {
+        FakeSettings settings = FakeSettings.install("com.android.settings");
+        MainActivity a = real(new VdBuiltinUi.Builder().build(), new VdBuiltinUi.Sys(true, false, Wd.OFF), true);
+        pages(a).start(TV);
+        for (int i = 0; i < 500 && !texts(a).contains("设置，关于手机，版本号"); i++) {
+            Thread.sleep(10);
+            ShadowLooper.idleMainLooper();
+        }
+        assertTrue(texts(a), texts(a).contains("设置，关于手机，版本号"));
+        assertTrue(texts(a).contains("打开「开发人员选项」"));
+        synchronized (settings.readers) {
+            assertFalse(settings.readers.isEmpty());
+            assertFalse("不在主线程读", settings.readers.contains(Thread.currentThread()));
+        }
+    }
+
+    /** 首次设置的「帮你点」卡上先说好：有的手机要自己打开那个开关（M2）。 */
+    @Test public void firstSetupCardSaysTheSwitchMayNeedTheUser() {
+        MainActivity a = real(new VdBuiltinUi.Builder().build(), new VdBuiltinUi.Sys(true, false, Wd.OFF), true);
+        pages(a).start(TV);
+        ShadowLooper.idleMainLooper();
+        assertTrue(texts(a).contains(CopyA11y.A11Y_BTN_ENABLE));
+        assertTrue(texts(a), texts(a).contains("要你自己打开最上面的开关"));
+    }
+
+    /** 能直接帮点的卡：镜投提示了才自己打开，不和镜投抢着拨（m2）。 */
+    @Test public void readyCardAsksUserOnlyWhenPrompted() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.WRITE_SECURE_SETTINGS);
+        MainActivity a = real(new VdBuiltinUi.Builder().build(), new VdBuiltinUi.Sys(true, false, Wd.OFF), true);
+        pages(a).start(TV);
+        ShadowLooper.idleMainLooper();
+        assertTrue(texts(a).contains(CopyA11y.A11Y_BTN_GO));
+        assertTrue(texts(a), texts(a).contains("镜投提示你时再自己打开"));
+        assertFalse(texts(a).contains("到那一页请你自己打开"));
+    }
+
     @Test public void setupStopsOnDonePageThenContinues() {
         VdBuiltinUi.Sys devOff = new VdBuiltinUi.Sys(true, false, Wd.OFF);
         MainActivity a = real(new VdBuiltinUi.Builder().build(), devOff, true);

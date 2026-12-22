@@ -28,6 +28,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.LongSupplier;
 
 /**
  * 「让镜投帮你点」在系统设置里的每一步怎么点（纯函数 + 本次的计数，JVM 单测见 SettingsNavTest）。
@@ -95,10 +96,12 @@ public final class SettingsNav {
     static final int MAX_SCROLLS = 10;
     static final int MAX_IDLE = 5;
     static final int MAX_OPEN_WIRELESS = 2;
-    /** 连续这么多轮在无线调试页上一个开关都看不到，才请用户自己打开（页面刚出来时可能还没画完）。 */
-    static final int NO_SWITCH_LOOKS = 3;
-    /** 看不到内容、但无线调试已经开着，连续这么多轮才重新打开设置页（系统可能正要问「允许此网络」）。 */
-    static final int HIDDEN_LOOKS = 3;
+    /**
+     * 要连续满这么久才动手的两件事：无线调试页上一个开关都看不到，才请用户自己打开（页面可能还没画完）；整页看不到、无线调试
+     * 已经开着，才重新打开设置页（系统可能正要问「允许此网络」）。按时间不按次数：页面有事件时一轮最快 150 ms、最慢 1 秒，
+     * 数次数时长短不定。1.5 秒 = 拨开关后等系统处理的 1.2 秒再留一点余量；平时一轮 0.4 秒，约看 4 次。中间看到别的就重新数。
+     */
+    static final long STEADY_MS = 1_500;
     static final int MAX_NODES = 400;
     static final int ROW_NODES = 24;
 
@@ -208,13 +211,23 @@ public final class SettingsNav {
 
     private final Goal goal;
     private final Labels labels;
-    private int versionTaps, intermediateClicks, wirelessClicks, pairClicks, scrolls, idle, wirelessOpens, noSwitchLooks;
-    private int hiddenLooks, hiddenOpens;
+    private final LongSupplier clock;
+    private int versionTaps, intermediateClicks, wirelessClicks, pairClicks, scrolls, idle, wirelessOpens, hiddenOpens;
     private boolean switchSettled, switchTapped, pairRowSeen;
 
-    public SettingsNav(Goal goal, Labels labels) {
+    /** 要连续看到一阵子才动手的两种样子。 */
+    private enum Steady { SWITCH_OFF_UNSEEN, ON_BUT_HIDDEN }
+
+    /** 正在数的是哪一种、从什么时候开始；这一轮还是不是它。 */
+    private Steady steady;
+    private long steadySince;
+    private boolean steadyThisLook;
+
+    /** @param clock 毫秒时钟（只增不减），App 里是 {@code SystemClock.elapsedRealtime()} */
+    public SettingsNav(Goal goal, Labels labels, LongSupplier clock) {
         this.goal = goal;
         this.labels = labels;
+        this.clock = clock;
     }
 
     public Goal goal() { return goal; }
@@ -230,8 +243,14 @@ public final class SettingsNav {
      * @param wdOn 无线调试开着；读不到为 null
      */
     public Action next(Page page, boolean devOn, Boolean wdOn) {
+        steadyThisLook = false;
+        Action a = look(page, devOn, wdOn);
+        if (!steadyThisLook) interrupted();
+        return a;
+    }
+
+    private Action look(Page page, boolean devOn, Boolean wdOn) {
         if (page == null || page.empty()) return wait("没有设置窗口");
-        hiddenLooks = 0;
         if (page.modal()) return new Action(Kind.CONFIRM, null, "页面上有弹框或密码框");
         if (!devOn) return developer(page);
         if (goal == Goal.DEV) return done("开发者选项已开");
@@ -247,21 +266,48 @@ public final class SettingsNav {
 
     /**
      * 前台窗口在、内容系统不给看。荣耀 MagicOS 8 上用户亲手点过无线调试开关后，整页都变成这样，之后就看不到配对入口了；
-     * 重新打开的设置页是看得到的。所以无线调试已经打开时：只要到这一步的就算做到了，还要配对的重新打开设置页接着点。
-     * 只认标题是「无线调试」的窗口，别的一律等。
+     * 重新打开的设置页是看得到的。所以无线调试已经打开时：只要到这一步的就算做到了，还要配对的重新打开设置页接着点；
+     * 还关着（点开又关掉、在「允许此网络」框里点了取消）就接着请用户打开。只认标题是「无线调试」的窗口，别的一律等。
+     *
+     * @param focused 这个窗口有没有输入焦点。没有 = 上面还有别的窗口，可能是服务看不到的「允许此网络」框：这时重新打开设置页
+     *     会把框盖住，用户就点不到「允许」了，所以只等
      */
-    public Action hidden(String title, Boolean wdOn) {
-        if (title == null || !contains(labels.wireless, title.trim()) || !Boolean.TRUE.equals(wdOn)) {
-            hiddenLooks = 0;
-            return wait("前台窗口的内容系统不给看");
+    public Action hidden(String title, boolean focused, Boolean wdOn) {
+        steadyThisLook = false;
+        Action a = lookHidden(title, focused, wdOn);
+        if (!steadyThisLook) interrupted();
+        return a;
+    }
+
+    private Action lookHidden(String title, boolean focused, Boolean wdOn) {
+        if (title == null || !contains(labels.wireless, title.trim())) return wait("前台窗口的内容系统不给看");
+        if (!focused) return wait("无线调试页上面还有别的窗口，等用户处理");
+        if (wdOn == null) return wait("页面内容系统不给看，也读不到无线调试开没开");
+        if (!wdOn) {
+            return steadyFor(Steady.SWITCH_OFF_UNSEEN) ? userSwitch("无线调试还关着，请用户自己打开")
+                    : wait("无线调试还关着，等页面稳定");
         }
-        if (++hiddenLooks < HIDDEN_LOOKS) return wait("无线调试已开，等页面稳定");
-        hiddenLooks = 0;
+        if (!steadyFor(Steady.ON_BUT_HIDDEN)) return wait("无线调试已开，等页面稳定");
+        interrupted();
         if (goal != Goal.PAIR) return done("无线调试已开");
         if (++hiddenOpens > MAX_OPEN_WIRELESS) return fail("重新打开无线调试页后还是看不到内容");
         resetPageCounters();
         wirelessClicks = 0;
         return new Action(Kind.OPEN_WIRELESS, null, "无线调试已开，重新打开设置页接着点");
+    }
+
+    /** 前台成了别的窗口（系统的框、别的 App、拿不到窗口）：正在数的时间作废，回来重新数。 */
+    public void interrupted() { steady = null; }
+
+    /** 这一轮看到的是 {@code s}；连续满 {@link #STEADY_MS} 才返回 true。 */
+    private boolean steadyFor(Steady s) {
+        steadyThisLook = true;
+        long now = clock.getAsLong();
+        if (steady != s) {
+            steady = s;
+            steadySince = now;
+        }
+        return now - steadySince >= STEADY_MS;
     }
 
     // ---- 开发者选项（关于手机里连点版本号） ----
@@ -325,15 +371,14 @@ public final class SettingsNav {
                 return new Action(touch != null ? Kind.TAP : Kind.CLICK, touch != null ? touch : sw, "拨开无线调试开关");
             }
             if (Boolean.FALSE.equals(wdOn) && !switchTapped && !page.hasSwitch()) {
-                if (++noSwitchLooks < NO_SWITCH_LOOKS) return wait("还没看到无线调试开关");
-                idle = 0;
-                return new Action(Kind.USER_SWITCH, null, "看不到无线调试开关，请用户自己打开");
+                if (!steadyFor(Steady.SWITCH_OFF_UNSEEN)) return wait("还没看到无线调试开关");
+                return userSwitch("看不到无线调试开关，请用户自己打开");
             }
-            noSwitchLooks = 0;
             if (Boolean.FALSE.equals(wdOn)) {
                 return switchTapped ? wait("等系统打开无线调试") : idle("找不到无线调试开关", false);
             }
-            // 读不到开关值、页面上也没有关着的开关：按已开往下走
+            // 读不到开关值：看得到开关、又没有关着的，按已开往下走；开关也看不到，就不能算已经打开（要配对的看有没有配对入口）
+            if (goal != Goal.PAIR && !page.hasSwitch()) return idle("读不到无线调试开没开，也看不到开关", false);
         }
         if (goal != Goal.PAIR) return done("无线调试已开");
         UiNode pair = findRow(page, labels.pair, "adb_pair_method_code_pref");
@@ -380,6 +425,11 @@ public final class SettingsNav {
         if (patient) return wait(why);
         if (++idle >= MAX_IDLE) return fail(why);
         return wait(why);
+    }
+
+    private Action userSwitch(String why) {
+        idle = 0;
+        return new Action(Kind.USER_SWITCH, null, why);
     }
 
     private static Action wait(String why) { return new Action(Kind.WAIT, null, why); }

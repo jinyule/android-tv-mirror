@@ -220,7 +220,7 @@ final class VdSetupPages {
         Object state = Arrays.asList(flow, current, c.s, c.sys, wdAck, helpChoice, expireOn, host.hasNext(),
                 m.shizukuWasReady, m.shizukuInstalled, host.selected() == null, m.qrTvs, m.phone, codeChosen,
                 qrPickKey, qrFinding, assistGoal, assist == null ? null : assist.phase(),
-                assist == null ? null : assist.mode());
+                assist == null ? null : assist.mode(), host.names());
         if (state.equals(drawn)) return;
         drawn = state;
         if (current >= steps.size() && flow.endsWithDone()) {

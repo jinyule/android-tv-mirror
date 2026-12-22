@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.widget.Toast;
 
 import com.local.mirror.sender.R;
 import com.local.mirror.sender.adb.AdbLog;
@@ -98,9 +99,10 @@ public final class A11yAssist {
     static final int ARM_QUIET_TICKS = 6;
     /** 详情页内容系统不给看、只能凭窗口标题认时，多看几次再开始。 */
     static final int ARM_HIDDEN_TICKS = 10;
-    /** 等用户自己打开开关时，隔多久再提示一次、最多几次（用户这时在系统设置里，看不到镜投的卡）。 */
+    /** 等用户自己打开开关时，隔多久再提示一次（用户这时在系统设置里，看不到镜投的卡，所以等多久就提示多久）。 */
     static final long USER_SWITCH_TOAST_MS = 10_000;
-    static final int USER_SWITCH_TOASTS = 3;
+    /** 等的时候读到无线调试打开了：时限顺延这么久，够重开设置页、点到配对入口（真机约 5 秒）。一次帮你点只顺延一次。 */
+    static final long WD_ON_EXTRA_MS = 30_000;
     /** 连续这么多次看到前台不是设置才算用户离开（切页面的瞬间可能短暂看错）。 */
     static final int OTHER_TICKS = 3;
     /** 回镜投：startActivity 后多久看一眼回没回来。 */
@@ -174,8 +176,11 @@ public final class A11yAssist {
     /** arm 前系统列表是否已经有镜投，避免把用户原本手动开的服务认成镜投打开。 */
     private boolean armWasListed;
     private String lastWhy;
-    private int switchToasts;
+    private boolean userAsked;
     private long switchToastAt;
+    /** 「请打开开关」的轻提示：一离开那个状态就撤掉，免得盖在别的页面上让人点错开关。 */
+    private Toast switchToast;
+    private boolean wdSeenOff, wdExtended;
     private int otherTicks;
     private int armQuiet;
     private final Runnable armWait = this::armWait;
@@ -385,12 +390,14 @@ public final class A11yAssist {
             return;
         }
         labels = s.labels(settingsPkg);
-        nav = new SettingsNav(goal, labels);
+        nav = new SettingsNav(goal, labels, SystemClock::elapsedRealtime);
         long now = SystemClock.elapsedRealtime();
         navDeadline = now + NAV_MS;
         readDeadline = 0;
-        switchToasts = 0;
+        userAsked = false;
         switchToastAt = 0;
+        wdSeenOff = false;
+        wdExtended = false;
         set(Phase.RUNNING);
         AdbLog.i(TAG, "开始帮你点（" + goal + "）");
         toast(R.string.a11y_toast_running);
@@ -427,6 +434,8 @@ public final class A11yAssist {
             return;
         }
         boolean reading = phase == Phase.READING;
+        Boolean wd = WirelessDebugSwitch.read(app);
+        extendOnceTurnedOn(wd);
         if (reading ? now > readDeadline : now > navDeadline) {
             finish(Phase.FAILED, reading ? "读码超时" : "点的阶段超时");
             return;
@@ -434,13 +443,12 @@ public final class A11yAssist {
         MirrorA11yService.Front front = s.front(settingsPkg);
         if (front.kind == MirrorA11yService.FrontKind.UNKNOWN) {
             if (front.hiddenTitle != null && !reading) {
-                SettingsNav.Action h = nav.hidden(front.hiddenTitle, WirelessDebugSwitch.read(app));
+                SettingsNav.Action h = nav.hidden(front.hiddenTitle, front.focused, wd);
                 note(h.why, h.toString());
-                // 等的时候不改状态：卡上还是「请你打开开关」
-                if (h.kind == SettingsNav.Kind.WAIT) schedule(TICK_MS);
-                else perform(s, h, now);
+                perform(s, h, now);
                 return;
             }
+            nav.interrupted();
             note("拿不到前台窗口", "拿不到前台窗口");
             schedule(TICK_MS);
             return;
@@ -449,10 +457,12 @@ public final class A11yAssist {
         if (front.kind == MirrorA11yService.FrontKind.SETTINGS) {
             settingsSeen = true;
         } else if (front.kind == MirrorA11yService.FrontKind.SYSTEM) {
+            nav.interrupted();
             if (!reading) set(Phase.CONFIRM);
             schedule(TICK_MS);
             return;
         } else {
+            nav.interrupted();
             if (settingsSeen && ++otherTicks >= OTHER_TICKS) {
                 finish(Phase.STOPPED, "离开了设置");
                 return;
@@ -466,9 +476,17 @@ public final class A11yAssist {
             schedule(TICK_MS);
             return;
         }
-        SettingsNav.Action a = nav.next(front.page, devOn(), WirelessDebugSwitch.read(app));
+        SettingsNav.Action a = nav.next(front.page, devOn(), wd);
         note(a.why, a.toString());
         perform(s, a, now);
+    }
+
+    /** 用户可能快到时限才打开开关：看到无线调试由关变开，把点的时限顺延一次，不在半路判超时。 */
+    private void extendOnceTurnedOn(Boolean wd) {
+        if (Boolean.FALSE.equals(wd)) wdSeenOff = true;
+        if (wdExtended || !wdSeenOff || !Boolean.TRUE.equals(wd)) return;
+        wdExtended = true;
+        navDeadline += WD_ON_EXTRA_MS;
     }
 
     /** 和上一句不同才写日志。 */
@@ -485,12 +503,13 @@ public final class A11yAssist {
                 set(Phase.CONFIRM);
                 break;
             case USER_SWITCH:
-                if (switchToasts == 0) navDeadline = Math.max(navDeadline, now + NAV_MS); // 从现在起等用户
+                if (!userAsked) navDeadline = Math.max(navDeadline, now + NAV_MS); // 从现在起等用户
+                userAsked = true;
+                if (phase != Phase.USER_SWITCH) switchToastAt = now; // 刚到这一步、或离开过又回来：马上提示
                 set(Phase.USER_SWITCH);
-                if (switchToasts < USER_SWITCH_TOASTS && now >= switchToastAt) {
-                    switchToasts++;
+                if (now >= switchToastAt) {
                     switchToastAt = now + USER_SWITCH_TOAST_MS;
-                    toast(R.string.a11y_toast_user_switch);
+                    switchToast = toast(R.string.a11y_toast_user_switch);
                 }
                 break;
             case CLICK:
@@ -711,17 +730,24 @@ public final class A11yAssist {
         main.postDelayed(tick, look.schedule(SystemClock.elapsedRealtime(), ms));
     }
 
-    private void toast(int res) {
+    private Toast toast(int res) {
         try {
-            android.widget.Toast.makeText(app, res, android.widget.Toast.LENGTH_LONG).show();
+            Toast t = Toast.makeText(app, res, Toast.LENGTH_LONG);
+            t.show();
+            return t;
         } catch (RuntimeException ignored) {
-            // 轻提示出不来不影响
+            return null; // 轻提示出不来不影响
         }
     }
 
     private void set(Phase p) {
         if (phase == p) return;
         phase = p;
+        // 离开「请用户打开」的路都经过这里：重开设置页、系统的框、结束、交回手动、服务断开
+        if (p != Phase.USER_SWITCH && switchToast != null) {
+            switchToast.cancel();
+            switchToast = null;
+        }
         notifyListeners();
     }
 
