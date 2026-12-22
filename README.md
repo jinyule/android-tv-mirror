@@ -18,9 +18,9 @@
 | 手机 | [**下载手机版**](https://github.com/jinyule/android-tv-mirror/releases/download/v0.1.7/jingtou-sender-0.1.7.apk) | 镜投 | 安卓 10 或更新 |
 | 电视 | [**下载电视版**](https://github.com/jinyule/android-tv-mirror/releases/download/v0.1.7/jingtou-receiver-0.1.7.apk) | 镜投接收端 | 安卓 4.4 或更新 |
 
-现在是 0.1.7 版，[全部版本](https://github.com/jinyule/android-tv-mirror/releases/latest)。苹果手机不能用，也没有电脑版。
+现在是 0.1.7 版，[全部版本](https://github.com/jinyule/android-tv-mirror/releases)。苹果手机不能用，也没有电脑版。
 
-在微信、QQ 里点下载没反应，点右上角「…」，选「在浏览器打开」。
+在微信、QQ 里点下载没反应，点右上角「…」，选「在浏览器打开」。安装包放在 GitHub 上，有的网络打开慢或者下不动，换个网络再试。
 
 ## 三步投上去
 

@@ -40,30 +40,30 @@ TS=tools/testsender/build/install/testsender/bin/testsender
 
 # UDP 发现（同网段）
 $TS --discover                      # 广播 255.255.255.255:27183
-$TS --discover --host 192.168.1.11  # 单播给电视
+$TS --discover --host 10.0.0.11  # 单播给电视
 
 # 低延迟模式推 60 秒
-$TS --host 192.168.1.11 --file build/teststreams/land_1920x864_60fps.h264 --duration 60
+$TS --host 10.0.0.11 --file build/teststreams/land_1920x864_60fps.h264 --duration 60
 
 # 高画质模式推 60 秒
-$TS --host 192.168.1.11 --file build/teststreams/land_1920x864_30fps.h264 --mode quality --duration 60
+$TS --host 10.0.0.11 --file build/teststreams/land_1920x864_30fps.h264 --mode quality --duration 60
 
 # 每 10 秒在横屏/竖屏之间切换（验证 VIDEO_FORMAT 变化后重建解码器）
-$TS --host 192.168.1.11 --file build/teststreams/land_1920x864_30fps.h264 \
+$TS --host 10.0.0.11 --file build/teststreams/land_1920x864_30fps.h264 \
     --file2 build/teststreams/port_486x1080_30fps.h264 --switch-after 10 --duration 40
 
 # 低帧率输入（手机画面静止时的情况）：恒定 10fps，或运动 4 秒 / 静止 6 秒交替
-$TS --host 192.168.1.11 --file build/teststreams/port_486x1080_30fps.h264 --fps 10 --duration 30
+$TS --host 10.0.0.11 --file build/teststreams/port_486x1080_30fps.h264 --fps 10 --duration 30
 # 切模式时换分辨率（low_latency 720p60 ↔ quality 1080p）
-$TS --host 192.168.1.11 --file build/teststreams/probe_1280x720_60fps.h264 \
+$TS --host 10.0.0.11 --file build/teststreams/probe_1280x720_60fps.h264 \
     --quality-file build/teststreams/t_1920x1080.h264 --mode-toggle-after 10 --duration 50
 # 视频层退回 MediaCodec 后按 CAPS 改推 30fps
-$TS --host 192.168.1.11 --file build/teststreams/t_1920x1080.h264 --fps 60 \
+$TS --host 10.0.0.11 --file build/teststreams/t_1920x1080.h264 --fps 60 \
     --caps-file build/teststreams/land_1920x864_30fps.h264 --duration 40
-$TS --host 192.168.1.11 --file build/teststreams/port_486x1080_30fps.h264 --idle-cycle 4,6 --duration 30
+$TS --host 10.0.0.11 --file build/teststreams/port_486x1080_30fps.h264 --idle-cycle 4,6 --duration 30
 
 # 先只推视频，第 10 秒才接上声音（C14）；结束时发 BYE switched
-$TS --host 192.168.1.11 --file build/teststreams/land_1920x864_30fps.h264 --audio-after 10 --duration 30 --bye-reason switched
+$TS --host 10.0.0.11 --file build/teststreams/land_1920x864_30fps.h264 --audio-after 10 --duration 30 --bye-reason switched
 
 # 新连接替换旧连接：开两个终端先后运行（--name 区分），先连的会收到 BYE reason=replaced
 ```
@@ -122,9 +122,9 @@ $TS --host 192.168.1.11 --file build/teststreams/land_1920x864_30fps.h264 --audi
 里给运行 testsender 的终端/IDE 打开权限；临时可用 `nc-relay.sh` 中转：
 
 ```sh
-tools/testsender/nc-relay.sh 27190 192.168.1.11 &     # 127.0.0.1:27190 → 电视:27183，连接结束自动重听
+tools/testsender/nc-relay.sh 27190 10.0.0.11 &     # 127.0.0.1:27190 → 电视:27183，连接结束自动重听
 $TS --host 127.0.0.1 --port 27190 --file ...
-printf 'MIRROR_DISCOVER\nproto=1\n' | nc -u -w 2 192.168.1.11 27183   # 用 nc 做单播发现
+printf 'MIRROR_DISCOVER\nproto=1\n' | nc -u -w 2 10.0.0.11 27183   # 用 nc 做单播发现
 ```
 
 中转经过真实 Wi‑Fi 链路，但电视看到的来源地址是 Mac；nc 没开 TCP_NODELAY，小包可能多几毫秒。
