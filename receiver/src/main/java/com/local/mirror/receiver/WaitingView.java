@@ -43,7 +43,7 @@ final class WaitingView {
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
 
     /** 页面的几种样子。 */
-    enum Page { WAITING, BOOTING, LISTEN_FAILED, NO_NETWORK }
+    enum Page { WAITING, BOOTING, LISTEN_FAILED, NO_NETWORK, MEDIA_STUCK }
 
     /** 一次刷新要画的全部内容。 */
     static final class State {
@@ -199,7 +199,7 @@ final class WaitingView {
                 TvViews.margins(14, 0, 0, 0));
         content.addView(screensaver, center(WRAP, WRAP, Space.WAIT_LAST_TOP));
 
-        // ---- 没有二维码时：同一位置的说明框（启动中 / 没网 / 没地址 / 监听失败）----
+        // ---- 没有二维码时：同一位置的说明框（启动中 / 没网 / 没地址 / 监听失败 / 播放功能卡住）----
         msgBox = TvViews.column(c);
         msgBox.setGravity(Gravity.CENTER);
         msgBox.setPadding(Space.WAIT_MSG_PAD, 0, Space.WAIT_MSG_PAD, 0);
@@ -209,7 +209,6 @@ final class WaitingView {
         msgLead = TvViews.text(c, Size.MSG_LEAD, Fonts.REGULAR, Colors.BODY);
         msgBox.addView(msgLead, TvViews.margins(0, 20, 0, 0));
         msgSub = TvViews.text(c, Size.MSG_LEAD, Fonts.REGULAR, Colors.BODY);
-        msgSub.setText(TvText.TV_NOIP_SUB);
         msgBox.addView(msgSub, TvViews.margins(0, 6, 0, 0));
         // 监听失败：「重试」（唯一可聚焦控件，A17）；按钮外有 8 px 焦点环，算在 View 尺寸里
         retry = TvViews.text(c, Size.BUTTON, Fonts.BOLD, Colors.INK, Spacing.BUTTON);
@@ -568,6 +567,7 @@ final class WaitingView {
         int color = Colors.RED;
         String title;
         String text;
+        String sub = noIp ? TvText.TV_NOIP_SUB : null;
         switch (st.page) {
             case BOOTING:
                 color = Colors.TEXT1;
@@ -583,6 +583,11 @@ final class WaitingView {
                 title = noIp ? TvText.TV_NOIP_EB : TvText.TV_NONET_EB;
                 text = noIp ? TvText.TV_NOIP_LEAD : TvText.TV_NONET_LEAD;
                 break;
+            case MEDIA_STUCK:
+                title = TvText.TV_MEDIA_STUCK_EB;
+                text = TvText.TV_MEDIA_STUCK_LEAD;
+                sub = TvText.TV_MEDIA_STUCK_SUB;
+                break;
             default:
                 // 有网、在等手机，只是这一刻还没有码（刚叫醒、刚回到这一页）
                 color = Colors.TEXT1;
@@ -594,7 +599,8 @@ final class WaitingView {
         TvViews.setText(msgTitle, title);
         TvViews.setText(msgLead, text);
         msgLead.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
-        msgSub.setVisibility(noIp ? View.VISIBLE : View.GONE);
+        msgSub.setVisibility(sub == null ? View.GONE : View.VISIBLE);
+        if (sub != null) TvViews.setText(msgSub, sub);
         retry.setVisibility(failed ? View.VISIBLE : View.GONE);
         retryHint.setVisibility(failed ? View.VISIBLE : View.GONE);
         boolean showTech = failed && st.tech != null && !st.tech.isEmpty();

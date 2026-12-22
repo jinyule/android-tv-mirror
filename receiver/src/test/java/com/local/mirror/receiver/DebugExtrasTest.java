@@ -45,4 +45,15 @@ public class DebugExtrasTest {
         };
         assertFalse(DebugExtras.forceFirstGuide(0, spy));
     }
+
+    /** 假装读不到解码器清单：只在 debug 包里算数。 */
+    @Test
+    public void mediaDelayOnlyInDebugBuilds() {
+        int debug = ApplicationInfo.FLAG_DEBUGGABLE;
+        assertEquals(-1, DebugExtras.mediaDelayMs(debug, " stuck\n"));
+        assertEquals(12_000, DebugExtras.mediaDelayMs(debug, "12"));
+        for (String p : new String[] {null, "", "0", "-5", "abc"}) assertEquals(0, DebugExtras.mediaDelayMs(debug, p));
+        assertEquals(0, DebugExtras.mediaDelayMs(0, "stuck"));
+        assertEquals(0, DebugExtras.mediaDelayMs(ApplicationInfo.FLAG_SYSTEM, "12"));
+    }
 }

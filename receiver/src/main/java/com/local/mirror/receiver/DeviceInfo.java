@@ -113,7 +113,13 @@ final class DeviceInfo {
         return w + "x" + h;
     }
 
-    /** 返回 "avc,hevc" 这样的硬件解码器列表（排除 OMX.google 软件解码器）。 */
+    /** 一个硬件解码器都没认出来时报的。 */
+    static final String DEFAULT_DECODERS = "avc";
+
+    /**
+     * 返回 "avc,hevc" 这样的硬件解码器列表（排除 OMX.google 软件解码器）。
+     * 系统媒体服务死锁时一直不返回，只能由 {@link MediaCheck} 在它自己的线程上调。
+     */
     static String decoders() {
         boolean avc = false;
         boolean hevc = false;
@@ -131,7 +137,7 @@ final class DeviceInfo {
             }
         } catch (Exception ignored) {
         }
-        if (!avc && !hevc) return "avc";
+        if (!avc && !hevc) return DEFAULT_DECODERS;
         if (avc && hevc) return "avc,hevc";
         return avc ? "avc" : "hevc";
     }

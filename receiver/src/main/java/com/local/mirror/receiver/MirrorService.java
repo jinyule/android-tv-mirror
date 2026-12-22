@@ -32,6 +32,8 @@ public class MirrorService extends Service implements MirrorHub.Listener {
     static final long MAX_BITRATE = 24000000L;
 
     private static volatile boolean listening;
+    /** 服务起来了，还没到开始监听那一步（在等解码器清单）。等待页这时照常出二维码。 */
+    private static volatile boolean starting;
     private static volatile String listenError = "";
     /** 每次监听失败加一（A17：界面据此知道「重试之后仍失败」）。 */
     private static volatile int listenFailures;
@@ -50,6 +52,10 @@ public class MirrorService extends Service implements MirrorHub.Listener {
 
     static boolean isListening() {
         return listening;
+    }
+
+    static boolean isStarting() {
+        return starting;
     }
 
     static String listenError() {
@@ -79,11 +85,13 @@ public class MirrorService extends Service implements MirrorHub.Listener {
         // 二维码配对（DESIGN-qr-pairing §7）：二维码页在清单里注册了才宣称 pairQr=1、接受 PAIR_QR
         boolean pairQr = QrPairEnv.uiAvailable(this);
         if (pairQr && QrPairHub.get() == null) QrPairHub.install(new QrPairHub(new QrPairEnv(this)));
-        tv = new TvIdentity(DeviceInfo.deviceName(this), DeviceInfo.screen(this), DeviceInfo.decoders(),
-                DeviceInfo.tvId(this), pairQr);
+        // 解码器清单另外读：系统媒体服务死锁时读不回来，不能占主线程（第 58 节）
+        starting = true;
+        startMediaCheck();
+        tv = new TvIdentity(DeviceInfo.deviceName(this), DeviceInfo.screen(this), "", DeviceInfo.tvId(this), pairQr);
         MirrorHub.useTrustStore(new TrustStore(new TextStorage.Prefs(this, "trusted_phones"), tv.tvId));
         DiscoveryScans.get().attach(new TextStorage.Prefs(this, "discovery_tokens"));
-        Log.i(TAG, "服务启动 name=" + tv.name + " screen=" + tv.screen + " decoders=" + tv.decoders + " tvId=" + tv.tvId
+        Log.i(TAG, "服务启动 name=" + tv.name + " screen=" + tv.screen + " tvId=" + tv.tvId
                 + " pairQr=" + pairQr);
         startForeground(NOTIFICATION_ID, buildNotification());
         MirrorHub.addListener(this);
@@ -100,6 +108,29 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 udpLoop();
             }
         }, "镜投-UDP发现").start();
+        MirrorHub.notifyChanged();
+    }
+
+    private void startMediaCheck() {
+        final int flags = getApplicationInfo().flags;
+        MediaCheck.get().start(new MediaCheck.Source() {
+            @Override
+            public String read() throws Exception {
+                long delay = DebugExtras.mediaDelayMs(flags, VideoPipeline.sysProp(DebugExtras.PROP_MEDIA));
+                if (delay != 0) Log.w(TAG, "调试：假装读不到解码器清单 " + (delay < 0 ? "（一直）" : delay + "ms"));
+                if (delay > 0) Thread.sleep(delay);
+                while (delay < 0) {
+                    Thread.sleep(500);
+                    delay = DebugExtras.mediaDelayMs(flags, VideoPipeline.sysProp(DebugExtras.PROP_MEDIA));
+                }
+                return DeviceInfo.decoders();
+            }
+        }, new Runnable() {
+            @Override
+            public void run() {
+                MirrorHub.notifyChanged();
+            }
+        });
     }
 
     @Override
@@ -111,6 +142,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
     public void onDestroy() {
         Log.i(TAG, "服务停止");
         running = false;
+        starting = false;
         MirrorHub.removeListener(this);
         closeQuietly(serverSocket);
         if (udpSocket != null) udpSocket.close();
@@ -157,6 +189,12 @@ public class MirrorService extends Service implements MirrorHub.Listener {
     private final Semaphore handshakeSlots = new Semaphore(MAX_HANDSHAKES);
 
     private void tcpLoop() {
+        // 没读完解码器清单不接手机：这时来投，卡住的电视会黑着。手机这边看到的是「接收端还没启动」，会自己再试
+        try {
+            MediaCheck.get().awaitSettled();
+        } catch (InterruptedException e) {
+            return;
+        }
         while (running) {
             ServerSocket ss = null;
             try {
@@ -166,6 +204,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 ss.bind(new InetSocketAddress(Protocol.DEFAULT_PORT));
                 serverSocket = ss;
                 listening = true;
+                starting = false;
                 listenError = "";
                 synchronized (retryLock) {
                     retryNow = false;
@@ -190,6 +229,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
             } catch (IOException e) {
                 listening = false;
                 if (!running) break;
+                starting = false;
                 listenError = "监听失败：" + e.getMessage();
                 listenFailures++;
                 Log.e(TAG, "TCP 监听 " + Protocol.DEFAULT_PORT + " 出错，2 秒后重试", e);
@@ -247,6 +287,14 @@ public class MirrorService extends Service implements MirrorHub.Listener {
             if (session.proto() != Protocol.VERSION) {
                 session.rejectHello(tv, MAX_BITRATE, "协议版本不支持: " + session.proto());
                 throw new MessageReader.ProtocolException("协议版本不符 " + session.proto());
+            }
+            MediaCheck media = MediaCheck.get();
+            TvIdentity tv = this.tv.withDecoders(media.decoders());
+            if (media.state() != MediaCheck.State.READY) {
+                Log.w(TAG, "#" + session.id + " " + session.senderName + " 不接：电视的播放功能卡住了");
+                session.rejectMediaStuck(tv, MAX_BITRATE);
+                closeQuietly(s);
+                return;
             }
             TakeoverPolicy.Decision d = MirrorHub.admit(session);
             if (!d.accepted()) {

@@ -12,6 +12,11 @@ final class TvIdentity {
     /** 这台电视能显示配对二维码：发现应答和 HELLO_ACK 带 pairQr=1，握手时接受首条 PAIR_QR。 */
     final boolean pairQr;
 
+    /** 换上读到的解码器清单（{@link MediaCheck}）。 */
+    TvIdentity withDecoders(String decoders) {
+        return new TvIdentity(name, screen, decoders, tvId, pairQr);
+    }
+
     TvIdentity(String name, String screen, String decoders, String tvId) {
         this(name, screen, decoders, tvId, false);
     }

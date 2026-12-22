@@ -353,7 +353,12 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
             st.date = TvText.date(cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH),
                     cal.get(Calendar.DAY_OF_WEEK));
         }
-        if (MirrorService.isListening()) {
+        if (MediaCheck.get().state() == MediaCheck.State.STUCK && !listenFailed()) {
+            // 没连网时也先说这个：重启电视才有用
+            retrying = false;
+            st.page = WaitingView.Page.MEDIA_STUCK;
+        } else if (MirrorService.isListening() || MirrorService.isStarting()) {
+            // 正在开始（还在读解码器清单）时没接手机，但二维码照常出：扫了会自己重试到能连
             retrying = false;
             st.page = hasNet ? WaitingView.Page.WAITING : WaitingView.Page.NO_NETWORK;
         } else if (retrying && MirrorService.listenFailures() == failuresAtRetry) {

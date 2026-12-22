@@ -187,4 +187,16 @@ public final class ProtocolFields {
     public static void putPairQr(KeyValues kv) {
         kv.put(Protocol.KEY_PAIR_QR, Protocol.PAIR_QR_VERSION);
     }
+
+    // ---------------- P12：HELLO_ACK 的 rejectCode（R→S） ----------------
+
+    /** 电视的播放功能卡住了，不接。text 是给人看的一整句话，老手机原样显示。 */
+    public static KeyValues putMediaStuck(KeyValues ack, String text) {
+        return ack.put("accepted", 0).put("reason", text).put(Protocol.KEY_REJECT_CODE, Protocol.REJECT_MEDIA_STUCK);
+    }
+
+    /** 电视不接是因为它的播放功能卡住了。没带（老电视）、未知取值都是 false。 */
+    public static boolean isMediaStuck(KeyValues ack) {
+        return ack != null && Protocol.REJECT_MEDIA_STUCK.equals(ack.get(Protocol.KEY_REJECT_CODE, "").trim());
+    }
 }

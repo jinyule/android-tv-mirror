@@ -383,6 +383,13 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         writer.write(Message.kv(Protocol.HELLO_ACK, ackFields(tv).put("accepted", 0).put("reason", reason)));
     }
 
+    /** 电视的播放功能卡住了，不接（第 58 节）。老手机原样显示那句话，新手机认 rejectCode。 */
+    void rejectMediaStuck(TvIdentity tv, long maxBitrate) throws IOException {
+        this.maxBitrate = maxBitrate;
+        writer.write(Message.kv(Protocol.HELLO_ACK,
+                ProtocolFields.putMediaStuck(ackFields(tv), TvText.TV_MEDIA_STUCK_REASON)));
+    }
+
     /**
      * 按换手机判定结果回 HELLO_ACK accepted=0（调用方随后关 socket）。A26 / P4：每一个 denied 都带
      * denyScope + retryAfterMs。写出没有异常即视为送达（A15 据此清「空闲时也拒绝」标记）。

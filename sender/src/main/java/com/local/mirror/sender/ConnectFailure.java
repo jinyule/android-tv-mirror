@@ -112,7 +112,8 @@ enum ConnectFailure {
         }
         if (r.kind == EndReason.Kind.REJECTED) {
             return Copy.f(Copy.P_SNACK_SW_TIMEOUT, Copy.q(to), Copy.q(current),
-                    SessionUi.isVersionReject(r.code) ? Copy.P_SHORT_VERSION : r.code);
+                    SessionUi.isVersionReject(r.code) ? Copy.P_SHORT_VERSION
+                            : EndReason.CODE_MEDIA_STUCK.equals(r.code) ? CopyTvStuck.TS_SHORT : r.code);
         }
         return Copy.f(Copy.P_SNACK_SW_DENIED, Copy.q(to), Copy.q(current));
     }

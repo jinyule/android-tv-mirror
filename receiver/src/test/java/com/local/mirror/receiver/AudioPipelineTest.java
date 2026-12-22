@@ -281,4 +281,41 @@ public class AudioPipelineTest {
         Thread.sleep(500);
         assertEquals("格式不支持：不算接上声音", 0, calls.get());
     }
+
+    /** 系统媒体服务卡死时 pause 不返回：收尾照样要结束，不然播放页回不去。 */
+    @Test(timeout = 20000)
+    public void stopReturnsEvenIfPauseHangs() throws Exception {
+        final java.util.concurrent.CountDownLatch hang = new java.util.concurrent.CountDownLatch(1);
+        final List<Thread> paused = new ArrayList<Thread>();
+        AudioPipeline p = new AudioPipeline(HOST, new Stats(), syncedClock(), null, new AudioSink.Factory() {
+            @Override
+            public AudioSink create(int rate, int channels) {
+                return new FakeSink() {
+                    @Override
+                    public void pause() {
+                        synchronized (paused) {
+                            paused.add(Thread.currentThread());
+                        }
+                        try {
+                            hang.await();
+                        } catch (InterruptedException ignored) {
+                        }
+                    }
+                };
+            }
+        });
+        p.start();
+        for (int i = 0; i < 40; i++) {
+            p.enqueue(chunk(Protocol.nowUs()));
+            Thread.sleep(10);
+        }
+        long t0 = System.currentTimeMillis();
+        p.stop();
+        long ms = System.currentTimeMillis() - t0;
+        synchronized (paused) {
+            assertFalse("没走到 pause，白测", paused.isEmpty());
+        }
+        hang.countDown();
+        assertTrue("用了 " + ms + "ms", ms < 5000);
+    }
 }

@@ -141,6 +141,9 @@ final class EndReason {
     /** DENIED 的 code：第一次来访，电视上没有同意（第 51 节）。 */
     static final String CODE_FIRST_VISIT = "first_visit";
 
+    /** REJECTED 的 code：电视自带的播放功能卡住了（第 58 节）。 */
+    static final String CODE_MEDIA_STUCK = Protocol.REJECT_MEDIA_STUCK;
+
     /** 终止性拒绝：denied → DENIED（字段缺省按 busy + 60 秒，未知 scope 按 busy），其他 → REJECTED。 */
     static EndReason rejected(Connection.RejectedException e, Target target, long atMs) {
         if (Protocol.REASON_DENIED.equals(e.reason)) {
@@ -150,7 +153,8 @@ final class EndReason {
             return new EndReason(Kind.DENIED, target, null, e.firstVisit ? CODE_FIRST_VISIT : e.reason, null, after, scope,
                     atMs, null);
         }
-        return new EndReason(Kind.REJECTED, target, null, e.reason, null, 0, null, atMs, null);
+        return new EndReason(Kind.REJECTED, target, null, e.mediaStuck ? CODE_MEDIA_STUCK : e.reason, null, 0, null, atMs,
+                null);
     }
 
     static EndReason switchFailedOldLost(Target oldTv, Target newTv, ConnectFailure last, long atMs) {

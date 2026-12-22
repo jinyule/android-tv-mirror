@@ -194,6 +194,15 @@ public final class Protocol {
     /** hidden / refused：页面拉不起来等。 */
     public static final String PAIR_QR_WHY_ERROR = "error";
 
+    // ---- 电视播放功能卡住（BEHAVIOR-SPEC §5 P12、第 58 节；proto 仍为 1）----
+    /**
+     * HELLO_ACK accepted=0（R→S，可选）：为什么不接，给新手机认。{@code reason} 仍是一整句给人看的话：
+     * 老手机不认识这个字段，会把那句话原样写在「电视拒绝了这次连接（…）」里。未知取值当没带。
+     */
+    public static final String KEY_REJECT_CODE = "rejectCode";
+    /** 电视系统的播放功能卡住了，要关机、拔电源再开。S 结束，不重试。 */
+    public static final String REJECT_MEDIA_STUCK = "media_stuck";
+
     // 编码
     public static final String CODEC_AVC = "avc";
     public static final String CODEC_HEVC = "hevc";

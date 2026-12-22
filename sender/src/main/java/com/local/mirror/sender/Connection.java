@@ -74,6 +74,8 @@ final class Connection {
         final String tvId;
         /** 第 51 节：busy 时电视说等下去也不会问，只能扫码。老电视不带，当作在排队。 */
         boolean scanOnly;
+        /** 第 58 节：电视自带的播放功能卡住了，要重启电视。老电视不带。 */
+        boolean mediaStuck;
 
         RejectedException(String reason) {
             this(reason, -1, null);
@@ -106,6 +108,7 @@ final class Connection {
             }
             RejectedException e = new RejectedException(reason, -1, null, first, tvId);
             e.scanOnly = TrustProof.isScanOnly(kv);
+            e.mediaStuck = ProtocolFields.isMediaStuck(kv);
             return e;
         }
     }

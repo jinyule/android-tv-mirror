@@ -213,11 +213,23 @@ final class AudioPipeline {
     void stop() {
         running = false;
         queue.wakeAll();
-        AudioSink t = track;
+        final AudioSink t = track;
         if (t != null) {
+            // 系统媒体服务卡死时 pause 不返回：另起线程，最多等 1 秒，不然收不了尾、播放页回不去（第 58 节）
+            Thread p = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        t.pause();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }, "镜投-停声音");
+            p.start();
             try {
-                t.pause();
-            } catch (Exception ignored) {
+                p.join(1000);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
             }
         }
         if (thread != null) {

@@ -15,7 +15,26 @@ final class DebugExtras {
      */
     static final String EXTRA_FIRST_GUIDE = "debug_first_guide";
 
+    /**
+     * 假装读不到解码器清单（{@link MediaCheck}，第 58 节）：{@code adb shell setprop debug.mirror.media stuck} 后重新打开镜投，
+     * 就一直读不到，改成 0 后马上读到；写数字 N 则晚 N 秒读到。测完设回 0。
+     */
+    static final String PROP_MEDIA = "debug.mirror.media";
+    static final String MEDIA_STUCK = "stuck";
+
     private DebugExtras() {}
+
+    /** 读清单前先等多少毫秒：0 = 不等，-1 = 一直等。release 构建恒为 0。 */
+    static long mediaDelayMs(int appInfoFlags, String prop) {
+        if ((appInfoFlags & ApplicationInfo.FLAG_DEBUGGABLE) == 0 || prop == null) return 0;
+        String p = prop.trim();
+        if (MEDIA_STUCK.equals(p)) return -1;
+        try {
+            return p.isEmpty() ? 0 : Math.max(0, Long.parseLong(p)) * 1000L;
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
 
     /** @param appInfoFlags {@code getApplicationInfo().flags} */
     static boolean forceFirstGuide(int appInfoFlags, Intent intent) {

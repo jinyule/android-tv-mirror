@@ -509,4 +509,17 @@ public class ProtocolTest {
         assertEquals(Protocol.MAX_CONTROL_PAYLOAD, Protocol.maxPayload(Protocol.PAIR_QR));
         assertEquals(1, Protocol.VERSION);
     }
+
+    @Test
+    public void mediaStuckSurvivesWireAndOldPhonesSeeTheSentence() throws Exception {
+        KeyValues ack = ProtocolFields.putMediaStuck(new KeyValues().put("proto", 1), "电视的播放功能卡住了，要重新开机");
+        KeyValues back = wire(Protocol.HELLO_ACK, ack);
+        assertTrue(ProtocolFields.isMediaStuck(back));
+        // 老手机只看这两个：不接，原因是一整句话，不是代号
+        assertEquals(0, back.getInt("accepted", 1));
+        assertEquals("电视的播放功能卡住了，要重新开机", back.get("reason", ""));
+        assertFalse(ProtocolFields.isMediaStuck(null));
+        assertFalse(ProtocolFields.isMediaStuck(kv("reason=x\n")));
+        assertFalse(ProtocolFields.isMediaStuck(kv("rejectCode=later\n")));
+    }
 }

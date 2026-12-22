@@ -506,6 +506,9 @@ final class SessionUi {
                         Copy.P_END_DENIED_BUSY_T, Copy.P_END_DENIED_BUSY_B, denyCountdownLine(r, nowMs), null,
                         new ArrayList<>(), false);
             case REJECTED:
+                if (EndReason.CODE_MEDIA_STUCK.equals(r.code)) {
+                    return card(CopyTvStuck.TS_EB, CardTone.FAIL, CardKind.ERR, "tv", CopyTvStuck.TS_T, CopyTvStuck.TS_B);
+                }
                 if (isVersionReject(r.code)) {
                     return card(Copy.P_END_VERSION_EB, CardTone.FAIL, CardKind.ERR, "alert", Copy.P_END_VERSION_T,
                             Copy.f(Copy.P_END_VERSION_B, versionOf(r.code)));

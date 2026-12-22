@@ -424,4 +424,12 @@ final class TvText {
     /** 说「手机上的」：光说「这个 App」，看电视的人会以为是电视上的镜投。 */
     static final String TV_BLACK_TITLE = "手机上的这个 App 可能不让投屏，所以电视上是黑的";
     static final String TV_BLACK_SUB = "不是电视坏了，也不是镜投坏了。声音可能还在，换个 App 试试";
+
+    // ================= 电视的播放功能卡住了（BEHAVIOR-SPEC 第 58 节） =================
+
+    static final String TV_MEDIA_STUCK_EB = "电视自带的播放功能卡住了，现在投不了";
+    static final String TV_MEDIA_STUCK_LEAD = "把电视关机，拔掉电源等 10 秒，再开机就好";
+    static final String TV_MEDIA_STUCK_SUB = "和手机、网络没关系，手机上不用改什么";
+    /** 发给手机的原因。0.1.5 及更早的手机显示成「电视拒绝了这次连接（……）。」，所以末尾不带句号。 */
+    static final String TV_MEDIA_STUCK_REASON = "电视自带的播放功能卡住了，把电视关机，拔掉电源等 10 秒，再开机就好";
 }
