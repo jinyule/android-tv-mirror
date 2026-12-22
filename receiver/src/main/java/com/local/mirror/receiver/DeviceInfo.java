@@ -16,6 +16,7 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.UUID;
 
@@ -58,6 +59,11 @@ final class DeviceInfo {
 
     /** 本机 IPv4 地址（优先 wlan/eth），可能有多个；没有时返回空列表。 */
     static ArrayList<String> ipv4Addresses() {
+        return ipv4Addresses(null);
+    }
+
+    /** 同上；nics 不为 null 时把这些地址所在的网卡名（wlan0 / eth0 …）加进去，和取地址用同一次枚举。 */
+    static ArrayList<String> ipv4Addresses(Collection<String> nics) {
         ArrayList<String> preferred = new ArrayList<String>();
         ArrayList<String> others = new ArrayList<String>();
         try {
@@ -66,6 +72,7 @@ final class DeviceInfo {
                 for (InetAddress a : Collections.list(ni.getInetAddresses())) {
                     if (!(a instanceof Inet4Address) || a.isLoopbackAddress()) continue;
                     String name = ni.getName();
+                    if (nics != null) nics.add(name);
                     if (name.startsWith("wlan") || name.startsWith("eth")) preferred.add(a.getHostAddress());
                     else others.add(a.getHostAddress());
                 }

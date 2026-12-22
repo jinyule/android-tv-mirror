@@ -18,12 +18,13 @@ public class TvTextTest {
     /** 规格 §6.10–§6.12 的全部 key（「_sub」等缩写已展开；tv_stats_k_* 按 BO-m1 逐个列出）。 */
     private static final List<String> SPEC_KEYS = Arrays.asList(
             // §6.10
-            "tv_brand", "tv_brand_sub", "tv_date", "tv_wait_eb", "tv_wait_lead",
-            "tv_wait_step1", "tv_wait_step1_sub", "tv_wait_step2", "tv_wait_step2_sub", "tv_wait_step3",
-            "tv_wait_step3_sub", "tv_wait_first_screensaver", "tv_wait_last", "tv_booting_eb", "tv_booting_lead",
+            "tv_brand", "tv_brand_sub", "tv_date", "tv_wait_lead",
+            "tv_wait_step1", "tv_wait_step2", "tv_wait_step3", "tv_wait_first_screensaver", "tv_wait_last", "tv_booting_eb", "tv_booting_lead",
             "tv_listenfail_eb", "tv_listenfail_lead", "tv_retry", "tv_retrying", "tv_retry_hint", "tv_tech",
-            "tv_nonet_eb", "tv_nonet_lead", "tv_ip_label", "tv_ip_label_nonet", "tv_ip_none", "tv_ip_none_sub",
-            "tv_port", "tv_ip_more", "tv_ip_more_etc", "tv_keys_head", "tv_keys_ok", "tv_keys_lr", "tv_keys_up", "tv_keys_back", "tv_menu_title",
+            "tv_nonet_eb", "tv_nonet_lead", "tv_noip_eb", "tv_noip_lead", "tv_noip_sub", "tv_qr_soon",
+            "tv_net_label", "tv_net_wired", "tv_net_wifi_named", "tv_net_wifi_unknown", "tv_net_wired_wifi",
+            "tv_net_wired_wifi_named", "tv_net_other", "tv_net_none", "tv_ip_label", "tv_ip_two", "tv_ip_two_etc",
+            "tv_qr_scanned", "tv_qr_scanned_noname", "tv_keys_head", "tv_menu_title",
             "tv_menu_mode", "tv_menu_mode_sub", "tv_menu_fill", "tv_menu_fill_sub", "tv_menu_stats",
             "tv_menu_stats_sub", "tv_menu_hint", "tv_menu_back", "tv_menu_back_sub", "tv_menu_home",
             "tv_menu_home_sub", "tv_menu_close",
@@ -88,18 +89,17 @@ public class TvTextTest {
     /** 逐条核对规格原文（抽查易错的几条）。 */
     @Test
     public void specWording() throws Exception {
-        assertEquals("在手机「镜投」里选择这台电视，就能开始投屏", get("tv_wait_lead"));
+        assertEquals("用手机相机或镜投扫一扫，就能添加这台电视", get("tv_wait_lead"));
         assertEquals("dev-verify-5-user C10：说清是屏保吞了确认键；第 16 轮：关掉屏保后可能不在等待页",
                 "出现屏保时先按 [返回] 关掉（确认键没反应）；没回到这一页就重新打开镜投",
                 get("tv_wait_first_screensaver"));
-        assertEquals("按 [确认] 立即重试 · 按 [菜单] 看按键说明", get("tv_retry_hint"));
-        assertEquals("端口 27183（默认值，一般不用填）", get("tv_port"));
-        assertEquals("dev-verify-5-user T01：和投屏方式无关", "按手机上的提示确认", get("tv_wait_step3_sub"));
-        assertFalse("单独投一个 App 不需要允许录屏", get("tv_wait_step3_sub").contains("录屏"));
-        assertEquals("其他地址：%1$s", get("tv_ip_more"));
-        assertEquals("其他地址：%1$s 等", get("tv_ip_more_etc"));
-        assertEquals("投屏时的遥控器 · 在这一页按 [确认] 看全部", get("tv_keys_head"));
-        assertEquals("投屏时的遥控器 · 在这一页按 [菜单] 看全部", get("tv_keys_head_menu"));
+        assertEquals("按 [确认] 立即重试", get("tv_retry_hint"));
+        assertEquals("在手机上点「开始投屏」", get("tv_wait_step3"));
+        assertFalse("单独投一个 App 不需要允许录屏", get("tv_wait_step3").contains("录屏"));
+        assertEquals("电视连的网络", get("tv_net_label"));
+        assertEquals("读不到名字不乱猜，告诉去哪里看", "Wi‑Fi（名字在电视的网络设置里看）", get("tv_net_wifi_unknown"));
+        assertEquals("按 [确认] 看遥控器怎么用", get("tv_keys_head"));
+        assertEquals("按 [菜单] 看遥控器怎么用", get("tv_keys_head_menu"));
         assertEquals("按 [返回]、[确认] 或 [菜单] 关闭", get("tv_menu_close"));
         assertEquals("正在接收「{phone}」的画面…", get("tv_recv_title"));
         assertEquals("「{phone}」想投屏到这台电视", get("tv_prompt_title"));
@@ -155,7 +155,7 @@ public class TvTextTest {
         assertEquals(TvText.TV_LISTENFAIL_LEAD_OTHER, TvText.listenFailLead(null));
     }
 
-    /** 约定：键帽标记只用遥控器上有的键（C6：没有信息键）；不出现「信息键」；占位符只有 {phone} / {tv} / %n$s / %n$d。 */
+    /** 约定：键帽标记只用遥控器上有的键（C6：没有信息键）；不出现「信息键」；占位符只有 {phone} / %n$s / %n$d。 */
     @Test
     public void conventions() throws Exception {
         Set<String> keys = new HashSet<String>(Arrays.asList("确认", "返回", "菜单", "左右", "上", "下", "主页", "齿轮"));
@@ -169,7 +169,7 @@ public class TvTextTest {
             while (m.find()) assertTrue(f.getName() + " 键帽：" + m.group(1), keys.contains(m.group(1)));
             m = brace.matcher(v);
             while (m.find()) {
-                assertTrue(f.getName() + " 占位符：" + m.group(1), m.group(1).equals("phone") || m.group(1).equals("tv"));
+                assertTrue(f.getName() + " 占位符：" + m.group(1), m.group(1).equals("phone"));
             }
         }
     }
@@ -194,7 +194,6 @@ public class TvTextTest {
         assertEquals("铺满，但画面变形", TvText.fitSub(Protocol.FIT_STRETCH));
         assertEquals("完整显示", TvText.fitName("unknown"));
         assertEquals("「小王」想投屏到这台电视", TvText.fill(TvText.TV_PROMPT_TITLE, "小王"));
-        assertEquals("选择「示例电视」", TvText.fillTv(TvText.TV_WAIT_STEP2, "示例电视"));
     }
 
     /** A14 原因表全部走文案表。 */

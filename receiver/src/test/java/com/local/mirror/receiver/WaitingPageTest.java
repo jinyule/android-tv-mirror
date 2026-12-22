@@ -103,20 +103,15 @@ public class WaitingPageTest {
         assertEquals(6, TvText.TV_MENU_ROWS.length);
     }
 
-    /**
-     * dev-verify-5-user C11b：有线 + Wi-Fi 同时在线时，「其他地址」接在端口那一行右边，
-     * 不再另起一行（另起一行会被 224 高的底栏裁掉）。只列第二个地址，三个及以上加「等」。
-     */
+    /** 网线 + Wi‑Fi 同时在线时底行写「甲 或 乙」；三个及以上只列前两个，后面加「等」（dev-verify-5-user C11b）。 */
     @Test
-    public void moreIpsOnPortLine() {
-        assertNull("没有地址", WaitingPage.moreIpsText(null));
-        assertNull("没有地址", WaitingPage.moreIpsText(Collections.<String>emptyList()));
-        assertNull("单个地址不显示", WaitingPage.moreIpsText(Collections.singletonList("10.0.0.96")));
-        assertEquals("双地址", "其他地址：192.168.1.11",
-                WaitingPage.moreIpsText(Arrays.asList("10.0.0.96", "192.168.1.11")));
-        assertEquals("三个地址只列第二个，加「等」", "其他地址：192.168.1.11 等",
-                WaitingPage.moreIpsText(Arrays.asList("10.0.0.96", "192.168.1.11", "192.168.49.1")));
-        assertEquals("最长的 IPv4 也只占一个地址的位置", "其他地址：255.255.255.255 等",
-                WaitingPage.moreIpsText(Arrays.asList("10.0.0.2", "255.255.255.255", "1.1.1.1", "2.2.2.2")));
+    public void ipsOnFootLine() {
+        assertNull("没有地址", WaitingPage.ipsText(null));
+        assertNull("没有地址", WaitingPage.ipsText(Collections.<String>emptyList()));
+        assertEquals("单个地址", "10.0.0.96", WaitingPage.ipsText(Collections.singletonList("10.0.0.96")));
+        assertEquals("双地址", "10.0.0.96 或 10.0.1.11",
+                WaitingPage.ipsText(Arrays.asList("10.0.0.96", "10.0.1.11")));
+        assertEquals("三个地址只列前两个，加「等」", "10.0.0.96 或 10.0.1.11 等",
+                WaitingPage.ipsText(Arrays.asList("10.0.0.96", "10.0.1.11", "10.0.2.1")));
     }
 }

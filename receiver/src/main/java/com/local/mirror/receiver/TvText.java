@@ -7,7 +7,7 @@ import java.util.Locale;
 /**
  * 电视端全部文案（IMPL-SPEC §6.10–§6.12）。常量名 = 规格里的 key 转大写（{@code tv_wait_eb} → {@link #TV_WAIT_EB}）。
  * <ul>
- *   <li>占位符：{@code {phone}} 手机名、{@code {tv}} 电视名（用 {@link #fill}）；{@code %1$s} / {@code %1$d} 按
+ *   <li>占位符：{@code {phone}} 名字（手机名、Wi‑Fi 名字；用 {@link #fill}）；{@code %1$s} / {@code %1$d} 按
  *       {@link String#format} 写。名字外面的「」是文案的一部分。</li>
  *   <li>{@code [确认]} {@code [返回]} {@code [菜单]} {@code [左右]} {@code [上]} {@code [下]} {@code [主页]}
  *       表示这里放一个键帽（§3.2.1），由 {@link TvViews#keyLine} 拆开画，不是文字。</li>
@@ -33,27 +33,20 @@ final class TvText {
     static final String TV_BRAND_SUB = "接收端";
     /** 检视 TV-m12：数字和单位之间留空格，和「上次」的日期写法一致。 */
     static final String TV_DATE = "%1$d 月 %2$d 日 星期%3$s";
-    static final String TV_WAIT_EB = "等待投屏";
-    static final String TV_WAIT_LEAD = "在手机「镜投」里选择这台电视，就能开始投屏";
-    static final String TV_WAIT_STEP1 = "在手机上打开「镜投」";
-    static final String TV_WAIT_STEP1_SUB = "和电视连同一个网络";
-    static final String TV_WAIT_STEP2 = "选择「{tv}」";
-    static final String TV_WAIT_STEP2_SUB = "搜不到就输入下面的 IP";
-    static final String TV_WAIT_STEP3 = "点「开始投屏」";
-    /** 和投屏方式无关：整屏会弹录屏授权，单独投一个 App 不弹（dev-verify-5-user T01）。 */
-    static final String TV_WAIT_STEP3_SUB = "按手机上的提示确认";
+    /** 第 43 轮：二维码下面的一句话（等待页只为了一件事：扫码添加这台电视）。 */
+    static final String TV_WAIT_LEAD = "用手机相机或镜投扫一扫，就能添加这台电视";
+    /** 第一次：二维码下面一行三步，代替 {@link #TV_WAIT_LEAD}（第 43 轮，原来是三栏带副文）。 */
+    static final String TV_WAIT_STEP1 = "手机和电视连同一个网络";
+    static final String TV_WAIT_STEP2 = "扫这个二维码";
+    static final String TV_WAIT_STEP3 = "在手机上点「开始投屏」";
     /**
      * 酷开屏保会吞掉确认键，只认返回键（dev-verify-5-user C10 第 3 步）；原「按遥控器没反应时，先按一下 [返回] 关掉屏保」
      * 没说清是屏保、是确认键，改直白（第 9 轮）。
      * 第 16 轮加后半句：有的电视屏保一出现，系统自带的清理程序就会把镜投关掉，按返回回到的是主页、不是这一页（DAY2-tv98-saver）。
-     * 等待页上在「；」处断成两行显示（{@link #screensaverLines}），「；」本身不显示。
+     * 第 43 轮起二维码居中，下面放得下，排成一行（原来在「；」处断成两行）。
      */
     static final String TV_WAIT_FIRST_SCREENSAVER = "出现屏保时先按 [返回] 关掉（确认键没反应）；没回到这一页就重新打开镜投";
 
-    /** {@link #TV_WAIT_FIRST_SCREENSAVER} 在「；」处断成的两行（没有「；」时就是一行）。 */
-    static String[] screensaverLines() {
-        return TV_WAIT_FIRST_SCREENSAVER.split("；", 2);
-    }
     /** %1$s = {@code tv_reason_*}；%2$s = 今天 21:30 / 昨天 / 12 月 16 日。名字为空、时间不可信时由 {@link #waitLast} 省掉对应段。 */
     static final String TV_WAIT_LAST = "上次：{phone} · %1$s · %2$s";
     /** 检视 TV-M2：手机名为空时。 */
@@ -67,31 +60,33 @@ final class TvText {
     static final String TV_LISTENFAIL_LEAD_OTHER = "没法开始等待手机连接；每 2 秒会自动再试一次";
     static final String TV_RETRY = "重试";
     static final String TV_RETRYING = "正在重试…";
-    static final String TV_RETRY_HINT = "按 [确认] 立即重试 · 按 [菜单] 看按键说明";
+    static final String TV_RETRY_HINT = "按 [确认] 立即重试";
     static final String TV_TECH = "技术信息：%1$s";
     static final String TV_NONET_EB = "没有连接网络";
-    static final String TV_NONET_LEAD = "请检查网线或 Wi‑Fi。连上网络后，这里会自动显示 IP 地址";
-    static final String TV_IP_LABEL = "IP 地址 · 手机搜不到电视时手动输入";
-    static final String TV_IP_LABEL_NONET = "IP 地址";
-    static final String TV_IP_NONE = "未连接网络";
-    static final String TV_IP_NONE_SUB = "连上网络后自动显示";
-    static final String TV_PORT = "端口 27183（默认值，一般不用填）";
-    /**
-     * 发现二维码（扫码添加电视）：等待页右侧二维码左边的两行说明。码是 https 网址，手机系统相机、
-     * 微信扫一扫和镜投自己的扫码页都能扫；扫到就记住这台电视，不用输入 IP（IP 仍在左下角作为后备）。
-     */
-    static final String TV_QR_HINT = "用手机相机或「镜投」扫这个码";
-    static final String TV_QR_HINT_SUB = "就能找到这台电视，不用输入 IP";
-    /** 有手机用这个码找到电视并连上来后约 5 秒，替换上面两行（{phone} 是手机名）。 */
+    static final String TV_NONET_LEAD = "请检查网线或 Wi‑Fi。连上以后，二维码会自动出现";
+    /** 连上了网络但没有 IPv4 地址：没法生成二维码（第 43 轮）。 */
+    static final String TV_NOIP_EB = "还没拿到网络地址";
+    static final String TV_NOIP_LEAD = "电视连上了网络，但路由器没有分配地址，暂时没有二维码";
+    static final String TV_NOIP_SUB = "等一会儿还这样，就重启一下路由器";
+    /** 有网、在等手机，但码还没出来（叫醒、刚回到这一页的一瞬间）。 */
+    static final String TV_QR_SOON = "二维码马上就好";
+    // 左下角：电视连的网络 + 手动输入用的 IP（第 43 轮）。{phone} = Wi‑Fi 名字，太长时只截它
+    static final String TV_NET_LABEL = "电视连的网络";
+    static final String TV_NET_WIRED = "网线";
+    static final String TV_NET_WIFI_NAMED = "Wi‑Fi「{phone}」";
+    /** 系统不给名字：不猜，也不申请定位权限。 */
+    static final String TV_NET_WIFI_UNKNOWN = "Wi‑Fi（名字在电视的网络设置里看）";
+    static final String TV_NET_WIRED_WIFI = "网线、Wi‑Fi";
+    static final String TV_NET_WIRED_WIFI_NAMED = "网线、Wi‑Fi「{phone}」";
+    static final String TV_NET_OTHER = "其他网络";
+    static final String TV_NET_NONE = "电视没有连接网络";
+    static final String TV_IP_LABEL = "扫不了就输入";
+    /** 发现二维码（扫码添加电视）：手机扫码连上后约 5 秒，代替二维码下面那句话。名字为空时用 _NONAME。 */
     static final String TV_QR_SCANNED = "「{phone}」扫码添加了这台电视";
     static final String TV_QR_SCANNED_NONAME = "有手机扫码添加了这台电视";
-    static final String TV_KEYS_HEAD = "投屏时的遥控器 · 在这一页按 [确认] 看全部";
-    /** 检视 TV-M4：监听失败时确认 = 重试，底栏改说菜单键。 */
-    static final String TV_KEYS_HEAD_MENU = "投屏时的遥控器 · 在这一页按 [菜单] 看全部";
-    static final String TV_KEYS_OK = "切换 跟手 / 观影";
-    static final String TV_KEYS_LR = "画面填充方式";
-    static final String TV_KEYS_UP = "播放详情";
-    static final String TV_KEYS_BACK = "结束投屏";
+    static final String TV_KEYS_HEAD = "按 [确认] 看遥控器怎么用";
+    /** 监听失败时确认 = 重试，改说菜单键（检视 TV-M4）。 */
+    static final String TV_KEYS_HEAD_MENU = "按 [菜单] 看遥控器怎么用";
     static final String TV_MENU_TITLE = "遥控器怎么用";
     static final String TV_MENU_MODE = "切换模式";
     static final String TV_MENU_MODE_SUB = "跟手 ⇄ 观影";
@@ -113,12 +108,9 @@ final class TvText {
             {K_DOWN, TV_MENU_HINT, null},
             {K_BACK, TV_MENU_BACK, TV_MENU_BACK_SUB},
             {K_HOME, TV_MENU_HOME, TV_MENU_HOME_SUB}};
-    /**
-     * 电视有不止一个 IPv4 地址时，写在端口那一行的右边（IMPL-SPEC §4.2；dev-verify-5-user C11b：
-     * 另起一行会被 224 高的底栏裁掉）。只列第二个地址，三个及以上用 {@link #TV_IP_MORE_ETC}。
-     */
-    static final String TV_IP_MORE = "其他地址：%1$s";
-    static final String TV_IP_MORE_ETC = "其他地址：%1$s 等";
+    /** 有多个地址（网线 + Wi‑Fi 等）：%1$s = 第一个，%2$s = 第二个；三个及以上加「等」。 */
+    static final String TV_IP_TWO = "%1$s 或 %2$s";
+    static final String TV_IP_TWO_ETC = "%1$s 或 %2$s 等";
 
     // ---------------- §6.11 播放页 ----------------
     static final String TV_RECV_EB = "正在接收画面";
@@ -311,13 +303,9 @@ final class TvText {
         return TV_LISTENFAIL_LEAD_OTHER;
     }
 
-    /** 把 {@code {phone}} 换成手机名（{@code {tv}} 换成电视名）。名字里的字照原样放，不做转义。 */
+    /** 把 {@code {phone}} 换成手机名。名字里的字照原样放，不做转义。 */
     static String fill(String template, String phone) {
         return template.replace("{phone}", phone == null ? "" : phone);
-    }
-
-    static String fillTv(String template, String tv) {
-        return template.replace("{tv}", tv == null ? "" : tv);
     }
 
     static String format(String template, Object... args) {

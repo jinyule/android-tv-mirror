@@ -12,14 +12,16 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 
 import com.local.mirror.proto.Protocol;
+import com.local.mirror.proto.TvLabel;
 
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Locale;
 import java.util.TimeZone;
 
 /**
- * 等待页：电视名、本机 IP、端口和状态（方案 2 影院暗场，IMPL-SPEC §4.2，界面在 {@link WaitingView}）。有连接时跳到播放页。
+ * 等待页：扫码添加这台电视（电视名、二维码、连的网络和 IP；方案 2 影院暗场，IMPL-SPEC §4.2，界面在 {@link WaitingView}）。有连接时跳到播放页。
  * BEHAVIOR-SPEC A16（确认 / 菜单打开按键说明；限时保持亮屏，见 {@link WaitingAwake}）、A17（监听失败按确认立即重试）、
  * A18（第一次 / 日常两种）。
  */
@@ -302,7 +304,12 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     private void refresh() {
         WaitingView.State st = new WaitingView.State();
         st.tvName = DeviceInfo.deviceName(this);
-        st.ips = DeviceInfo.ipv4Addresses();
+        // 电视上和手机上都显示「电视名-短号」，短号从同一个 tvId 算（第 43 轮）
+        st.tvCode = TvLabel.code(DeviceInfo.tvId(this));
+        ArrayList<String> nics = new ArrayList<String>();
+        st.ips = DeviceInfo.ipv4Addresses(nics);
+        // 每次刷新（2 秒）都重新读：换 Wi‑Fi、插拔网线后跟着变。名字只交给界面，不打日志
+        st.net = TvNetwork.current(this, nics);
         String ips = st.ips.toString();
         if (lastIps != null && !lastIps.equals(ips)) wake();
         lastIps = ips;
@@ -338,7 +345,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         // 闲置变暗：暗场上只留时钟和电视名；二维码不更新（3 分钟换码暂停，叫醒时立刻换新码）
         boolean dimmed = awake.dimmed(SystemClock.elapsedRealtime());
         if (dimmed) qr.pause();
-        view.bindDim(st.clock, st.tvName);
+        view.bindDim(st.clock, st.tvName, st.tvCode);
         // 发现二维码：只在等待手机连接（WAITING）时显示；没网、监听失败、启动中不显示
         if (st.page == WaitingView.Page.WAITING) {
             long now = SystemClock.elapsedRealtime();

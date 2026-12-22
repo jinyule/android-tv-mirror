@@ -93,8 +93,9 @@ public class QrPairOverWaitingRenderTest {
         QrPairView qv = new QrPairView(ctx());
         stack.addView(qv.content, match());
         Bitmap waitingOnly = render(stack);
-        assertTrue("等待页的电视名一带是亮的（对照有意义）", maxLuma(waitingOnly, 96, 520, 1100, 640) > 120);
-        assertTrue("等待页右侧有亮的二维码", maxLuma(waitingOnly, 1500, 450, 1820, 780) > 200);
+        assertTrue("等待页的电视名一带是亮的（对照有意义）", maxLuma(waitingOnly, 700, 60, 1220, 140) > 120);
+        assertTrue("等待页正中有亮的二维码", maxLuma(waitingOnly, 640, 170, 1280, 820) > 200);
+        assertTrue("二维码下面有「上次」", maxLuma(waitingOnly, 500, 905, 1420, 945) > 80);
 
         // 对照：同一个二维码页叠在空白页底上
         FrameLayout ref = new FrameLayout(ctx());

@@ -54,10 +54,12 @@ public class TvTokensTest {
     @Test
     public void sizes() {
         assertEquals(32, TvTokens.Size.BRAND);
-        assertEquals(128, TvTokens.Size.CLOCK);
-        assertEquals(96, TvTokens.Size.TV_NAME);
-        assertEquals(72, TvTokens.Size.TV_NAME_SMALL);
-        assertEquals(104, TvTokens.Size.IP);
+        assertEquals("暗场大时钟", 128, TvTokens.Size.CLOCK);
+        assertEquals("等待页右上的时间", 80, TvTokens.Size.CLOCK_WAIT);
+        assertEquals("时间下面的日期", 28, TvTokens.Size.DATE);
+        assertEquals(72, TvTokens.Size.TV_NAME);
+        assertEquals(48, TvTokens.Size.TV_NAME_SMALL);
+        assertEquals("IP 退到底行，不抢眼", 28, TvTokens.Size.LABEL);
         assertEquals(32, TvTokens.Size.STRIP_TITLE);
         assertEquals(38, TvTokens.Size.PROMPT_TITLE);
         assertEquals(64, TvTokens.Size.CENTER_BIG);
@@ -93,14 +95,15 @@ public class TvTokensTest {
         assertEquals(52, TvTokens.Space.KEYCAP_H);
         assertEquals(72, TvTokens.Space.BUTTON_H);
         assertEquals(760, TvTokens.Space.MENU_W);
-        assertEquals(332, TvTokens.Space.TITLE_BOTTOM);
-        assertEquals(224, TvTokens.Space.FOOT_H);
-        // C11b：「其他地址」接在端口右边。端口文字实测 430 px、按键图例实测 650 px（酷开 1920 × 1080 截图），
-        // 「其他地址：255.255.255.255 等」约 380 px；最大宽放满时离按键图例仍有 ≥ 100 px
-        assertTrue("其他地址不挤到按键图例", TvTokens.Space.SAFE_X + 430 + TvTokens.Space.IP_MORE_GAP
-                + TvTokens.Space.IP_MORE_MAX_W <= TvTokens.STAGE_W - TvTokens.Space.SAFE_X - 650 - 100);
-        assertTrue("最长一条放得下", TvTokens.Space.IP_MORE_MAX_W >= 400);
-        assertEquals("安全区内", TvTokens.STAGE_W - 2 * TvTokens.Space.SAFE_X, TvTokens.Space.TV_NAME_MAX_W);
+        // 第 43 轮：等待页从上到下不相压，都在上下 54 的安全区里
+        assertTrue(TvTokens.Space.WAIT_NAME_TOP >= TvTokens.Space.SAFE_Y);
+        assertTrue(TvTokens.Space.WAIT_NAME_TOP + TvTokens.Space.WAIT_NAME_H <= TvTokens.Space.WAIT_QR_TOP);
+        assertTrue(TvTokens.Space.WAIT_QR_TOP + TvTokens.Space.QR_TILE_MAX <= TvTokens.Space.WAIT_SAY_TOP);
+        assertTrue(TvTokens.Space.WAIT_SAY_TOP + TvTokens.Size.LEAD * TvViews.LINE_HEIGHT <= TvTokens.Space.WAIT_LAST_TOP);
+        assertTrue(TvTokens.Space.WAIT_LAST_TOP + TvTokens.Space.KEYCAP_H
+                <= TvTokens.STAGE_H - TvTokens.Space.WAIT_FOOT_BOTTOM - TvTokens.Space.WAIT_FOOT_H);
+        assertTrue(TvTokens.Space.WAIT_FOOT_BOTTOM >= TvTokens.Space.SAFE_Y);
+        assertTrue("远处扫码：模块不比第 43 轮以前（12，4 米实测可扫）小", TvTokens.Space.QR_MODULE_PX >= 12);
         assertEquals("检视 TV-m4：详细档三列等宽", (1728 - 72 - 2 * TvTokens.Space.STATS_COL_GAP) / 3,
                 TvTokens.Space.STATS_DEV_LABEL_W + TvTokens.Space.STATS_LABEL_GAP + TvTokens.Space.STATS_DEV_VALUE_W);
     }

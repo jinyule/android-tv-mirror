@@ -86,12 +86,10 @@ final class WaitingPage {
         return hasNetwork && wallMs >= Math.max(MIN_TRUSTED_WALL_MS, buildTimeMs);
     }
 
-    /**
-     * 底栏端口那一行右边的「其他地址」（IMPL-SPEC §4.2，dev-verify-5-user C11b）：第一个地址已经大字显示，
-     * 这里只列第二个；三个及以上在后面加「等」，宽度固定不会挤到按键图例。少于两个地址时返回 null（不显示）。
-     */
-    static String moreIpsText(List<String> ips) {
-        if (ips == null || ips.size() < 2) return null;
-        return TvText.format(ips.size() > 2 ? TvText.TV_IP_MORE_ETC : TvText.TV_IP_MORE, ips.get(1));
+    /** 左下角「扫不了就输入」后面的地址（第 43 轮）：一个就写一个；两个写「甲 或 乙」；更多时加「等」。没有时返回 null。 */
+    static String ipsText(List<String> ips) {
+        if (ips == null || ips.isEmpty()) return null;
+        if (ips.size() == 1) return ips.get(0);
+        return TvText.format(ips.size() > 2 ? TvText.TV_IP_TWO_ETC : TvText.TV_IP_TWO, ips.get(0), ips.get(1));
     }
 }

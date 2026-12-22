@@ -49,6 +49,8 @@ final class TvTokens {
         static final int PROMPT_RING = 0x59F3B54A;
         static final int KEYCAP_LINE = 0x8CEFEAE2;
         static final int DIVIDER = 0x24EFEAE2;
+        /** 等待页没有二维码时说明框的底（描边用 {@link #DIVIDER}）。 */
+        static final int WAIT_MSG_BG = 0x08EFEAE2;
         static final int SEG_LINE = 0x38EFEAE2;
         static final int BTN_LINE = 0x59EFEAE2;
         static final int BTN_BUSY_BG = 0x1AEFEAE2;
@@ -79,19 +81,23 @@ final class TvTokens {
 
         static final int BRAND = 32;
         static final int BRAND_SUB = 28;
+        /** 只用在闲置变暗的暗场上（第 43 轮起正常等待页用 {@link #CLOCK_WAIT}）。 */
         static final int CLOCK = 128;
-        static final int DATE = 30;
+        /** 等待页右上角的时间和日期：比原来（128 / 30）小一档，让位给二维码，沙发上仍看得清（用户 12-22 定）。 */
+        static final int CLOCK_WAIT = 80;
+        static final int DATE = 28;
         static final int EYEBROW = 30;
-        static final int TV_NAME = 96;
-        static final int TV_NAME_SMALL = 72;
+        /** 等待页、暗场的电视名（第 43 轮 96 → 72：和小时钟、品牌位排在同一行，二维码才是主角）。 */
+        static final int TV_NAME = 72;
+        static final int TV_NAME_SMALL = 48;
         static final int LEAD = 34;
+        /** 没有二维码时，中间说明框的标题和正文。 */
+        static final int MSG_TITLE = 52;
+        static final int MSG_LEAD = 32;
         static final int LAST = 28;
-        static final int STEP_NUM = 56;
-        static final int STEP = 30;
-        static final int STEP_SUB = 28;
-        static final int IP = 104;
+        static final int STEP_NUM = 44;
+        static final int STEP = 34;
         static final int LABEL = 28;
-        static final int NO_IP = 44;
         static final int KEYS = 28;
         static final int KEYCAP = 28;
         static final int STRIP_TITLE = 32;
@@ -139,11 +145,8 @@ final class TvTokens {
     static final class LineHeight {
         private LineHeight() {}
 
-        static final float TV_NAME = 1.15f;
-        static final float STEP = 1.45f;
         static final float STATS_DEV = 1.4f;
         static final float CLOCK = 1.0f;
-        static final float IP = 1.05f;
     }
 
     /** §2.3.2 字距（em）。 */
@@ -153,12 +156,10 @@ final class TvTokens {
         static final float BRAND = 0.32f;
         static final float BRAND_SUB = 0.10f;
         static final float CLOCK = 0.02f;
-        static final float DATE = 0.06f;
         static final float EYEBROW = 0.16f;
-        static final float TV_NAME = 0.03f;
+        static final float DATE = 0.06f;
+        static final float TV_NAME = 0.02f;
         static final float LEAD = 0.02f;
-        static final float IP = 0.03f;
-        static final float LABEL = 0.08f;
         static final float STRIP_TITLE = 0.04f;
         static final float SEG = 0.06f;
         static final float PANEL_HEAD = 0.08f;
@@ -282,45 +283,52 @@ final class TvTokens {
         static final int MENU_ROW_GAP = 26;
         static final int MENU_COL_GAP = 24;
         // 等待页
-        static final int BRAND_TOP = 64;
+        static final int BRAND_TOP = 54;
         static final int BRAND_MARK = 48;
         static final int BRAND_GAP = 18;
-        static final int CLOCK_TOP = 66;
-        static final int TITLE_BOTTOM = 332;
-        static final int TV_NAME_MAX_W = STAGE_W - 2 * SAFE_X;
-        static final int FOOT_H = 224;
-        static final int FOOT_BOTTOM = 54;
-        /** 端口那一行右边「其他地址」：和端口文字的间距、最大宽（C11b；右边离按键图例至少 100）。 */
-        static final int IP_MORE_GAP = 40;
-        static final int IP_MORE_MAX_W = 480;
-        // 发现二维码（扫码添加电视）：在右侧、按键图例上方，底边离分隔线 16；左边是两行说明（右对齐）
+        static final int CLOCK_TOP = 54;
+        static final int DATE_GAP = 4;
+        // 第 43 轮：二维码居中。从上到下：电视名、二维码（没有码时是说明框）、一句话、「上次」/ 屏保提示、底行
+        static final int WAIT_NAME_TOP = 56;
+        static final int WAIT_NAME_H = 88;
+        /** 电视名最大宽：两边不碰品牌位和时钟、日期（日期最长约 270，左边到约 1555；名字右边最多到 1500）。 */
+        static final int TV_NAME_MAX_W = 1080;
+        static final int WAIT_QR_TOP = 166;
+        static final int WAIT_SAY_TOP = 844;
+        static final int WAIT_LAST_TOP = 904;
+        static final int WAIT_STEP_GAP = 44;
+        static final int WAIT_STEP_NUM_GAP = 14;
+        /** 没有二维码时的说明框：和二维码同一位置、同高。 */
+        static final int WAIT_MSG_W = 1080;
+        static final int WAIT_MSG_PAD = 50;
+        static final int WAIT_MSG_RADIUS = 12;
+        /** 底行（左：连的网络和 IP；右：遥控器说明）。 */
+        static final int WAIT_FOOT_H = 52;
+        static final int WAIT_FOOT_BOTTOM = 54;
+        static final int WAIT_FOOT_GAP = 14;
+        static final int WAIT_FOOT_SEP_GAP = 24;
+        static final int WAIT_FOOT_SEP_H = 26;
+        /** 「电视连的网络」后面整段的最大宽，太长只截 Wi‑Fi 名字；有两个地址时让出位置。 */
+        static final int NET_MAX_W = 460;
+        static final int NET_MAX_W_TWO_IPS = 380;
+        // 发现二维码（扫码添加电视）
         /**
-         * 每个模块的目标像素（12-20 远距离扫码）：65 寸 1080p 一像素约 0.75 mm，12 像素 ≈ 9 mm。
-         * 3 米外手机 1x 镜头（水平视角约 70°，3 米处画面宽约 4.2 米）：1920 宽的分析画面（镜投扫码页）里每格约 4.2 像素，
-         * 1280 宽（不少扫码 App）约 2.8 像素；解码器要 ≥ 3 像素 / 格才稳。之前 7 像素（5 mm）只有约 2.4 / 1.6 像素。
-         * 再大放不下（见 {@link #QR_TILE_MAX}）。
+         * 每个模块的目标像素。65 寸 1080p 一像素约 0.75 mm，16 像素 ≈ 12 mm（第 43 轮 12 → 16，居中后放得下）。
+         * 原来的 12 像素在 4 米外实测能扫；3 米外手机 1x 镜头、1920 宽的分析画面里每格约 4.2 像素，16 像素约 5.6，
+         * 1280 宽（不少扫码 App）约 3.7；解码器要 ≥ 3 像素 / 格才稳。
          */
-        static final int QR_MODULE_PX = 12;
+        static final int QR_MODULE_PX = 16;
         /**
-         * 整块（码 + 四周空白边）最大边长：底边在分隔线上方 16，顶边要在日期下面留出空隙。
-         * 紧凑码是版本 4（33 模块 + 8 空白 = 41），41 × 12 = 492 正好；码更大时（多个地址、版本 5+）按这个上限缩模块。
+         * 整块（码 + 四周空白边）最大边长。紧凑码是版本 4（33 模块 + 8 空白 = 41），41 × 16 = 656 正好；
+         * 码更大时（版本 5+）按这个上限缩模块，版本 7 仍有 12。
          */
-        static final int QR_TILE_MAX = 496;
+        static final int QR_TILE_MAX = 656;
         /** 模块最小像素（12-19 实测 3 米勉强能扫的旧值），再大的码也不缩到这以下。 */
         static final int QR_MIN_MODULE_PX = 7;
         /** 四周空白边按模块数算（QR 标准是 4 个）。 */
         static final int QR_QUIET_MODULES = 4;
         static final int QR_RADIUS = 12;
-        static final int QR_BOTTOM = FOOT_BOTTOM + FOOT_H + 16;
-        static final int QR_CAPTION_GAP = 32;
-        static final int QR_CAPTION_MAX_W = 520;
-        /** 显示二维码时，电视名最多到码左边这么远（长名字照原规则先缩字号再省略）。 */
-        static final int QR_NAME_GAP = 48;
-        static final int STEP_GAP = 64;
-        static final int STEP_MAX_W = 470;
         static final int INFO_ICON = 28;
-        /** 首次引导屏保提示第二行和第一行的间距（两行同字号 LAST）。 */
-        static final int SAVER_LINE_GAP = 10;
         // 等待页背景（检视 TV-m7，原型取值）：四周压暗椭圆、左下琥珀地光椭圆
         static final int VIGNETTE_CX = 960;
         static final int VIGNETTE_CY = 486;
@@ -345,10 +353,10 @@ final class TvTokens {
         static final int NAME_MAX_CHIP_OK = 300;
         static final int NAME_MAX_END_SUB = 600;
         static final int NAME_MAX_LAST = 420;
+        /** 「谁扫码添加了这台电视」里的手机名。 */
+        static final int NAME_MAX_SCANNED = 700;
         static final int NAME_MAX_TRANSITION = 900;
         static final int NAME_MAX_PROMPT_SUB = 360;
-        /** 第一次引导第 2 步「选择「电视名」」里的电视名（原型 w300）。 */
-        static final int NAME_MAX_STEP_TV = 300;
         // 二维码配对（DESIGN-qr-pairing §4.2，1920 × 1080 px）
         /** T52 左栏眉题的顶。 */
         static final int QR_TOP = 300;

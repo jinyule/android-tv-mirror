@@ -44,6 +44,7 @@ public class WaitingDimRenderTest {
         WaitingView.State st = new WaitingView.State();
         st.page = WaitingView.Page.WAITING;
         st.tvName = "Example TV Model";
+        st.tvCode = "7F3A";
         st.ips = Arrays.asList("10.0.0.98");
         st.clock = "23:42";
         st.date = "12 月 19 日 星期六";
@@ -74,7 +75,7 @@ public class WaitingDimRenderTest {
         WaitingView w = new WaitingView(ctx());
         WaitingView.State st = state();
         w.bind(st);
-        w.bindDim(st.clock, st.tvName);
+        w.bindDim(st.clock, st.tvName, st.tvCode);
         Bitmap normal = render(w.content);
 
         w.showDim(true, false);
@@ -87,12 +88,16 @@ public class WaitingDimRenderTest {
         int max = maxLuma(dim0);
         int text1 = luma(TvTokens.Colors.TEXT1);
         assertTrue("最亮 " + max + " / TEXT1 " + text1, max <= Math.round(text1 * 0.33f) && max >= Math.round(text1 * 0.2f));
-        // 内容在屏幕中间一块（时钟 + 名字），二维码（右侧）和按键说明、IP（底栏）都盖住了
+        // 内容在屏幕中间一块（时钟 + 名字）。第 43 轮二维码也在正中：码露在这一块上下的部分都要是黑的，
+        // 码的白底是近 100% 亮度，只要透出来一点，上面「最亮不超过 30%」就会失败
         assertTrue(box0[0] > 300 && box0[2] < 1620);
         assertTrue(box0[1] > 250 && box0[3] < 830);
-        assertTrue("正常页面右侧有亮的二维码", maxLuma(normal, 1500, 450, 1820, 780) > 200);
-        assertTrue("暗场里二维码位置是黑的", maxLuma(dim0, 1500, 450, 1820, 780) < 10);
-        assertTrue("暗场里底栏是黑的", maxLuma(dim0, 96, 830, 1824, 1030) < 10);
+        assertTrue("正常页面正中有亮的二维码", maxLuma(normal, 632, 166, 1288, 250) > 200
+                && maxLuma(normal, 632, 700, 1288, 822) > 200);
+        assertTrue("暗场里二维码上半是黑的", maxLuma(dim0, 632, 166, 1288, 250) < 10);
+        assertTrue("暗场里二维码下半是黑的", maxLuma(dim0, 632, 700, 1288, 822) < 10);
+        assertTrue("正常页面底行有字", maxLuma(normal, 96, 974, 1824, 1026) > 100);
+        assertTrue("暗场里二维码下面的字和底行都是黑的", maxLuma(dim0, 96, 830, 1824, 1030) < 10);
 
         // 一分钟后平移到第 1 个位置
         w.setDrift(1, false);
@@ -128,7 +133,7 @@ public class WaitingDimRenderTest {
     public void dimWithoutTrustedClockShowsNameOnly() throws Exception {
         WaitingView w = new WaitingView(ctx());
         w.bind(state());
-        w.bindDim(null, "Example TV Model");
+        w.bindDim(null, "Example TV Model", "7F3A");
         w.showDim(true, false);
         int[] box = brightBox(render(w.content), 8);
         assertNotNull(box);

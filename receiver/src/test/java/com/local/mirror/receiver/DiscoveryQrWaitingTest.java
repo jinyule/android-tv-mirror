@@ -28,8 +28,10 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -55,7 +57,9 @@ public class DiscoveryQrWaitingTest {
         WaitingView.State st = new WaitingView.State();
         st.page = WaitingView.Page.WAITING;
         st.tvName = "Example TV Model";
+        st.tvCode = "7F3A";
         st.ips = Arrays.asList("10.0.0.98", "192.168.1.12");
+        st.net = new TvNetwork(true, true, true, "示例路由器");
         st.clock = "18:42";
         st.date = "12 月 19 日 星期六";
         st.firstTime = first;
@@ -101,13 +105,14 @@ public class DiscoveryQrWaitingTest {
 
     @Test
     public void moduleSizeByVersion() {
-        assertEquals(12, DiscoveryQrView.moduleSize(29));   // 版本 3
-        assertEquals(12, DiscoveryQrView.moduleSize(33));   // 版本 4：紧凑码，整块 41 × 12 = 492
-        assertEquals(11, DiscoveryQrView.moduleSize(37));   // 版本 5：两个长地址 + 非默认端口
-        assertEquals(10, DiscoveryQrView.moduleSize(41));
-        assertEquals(9, DiscoveryQrView.moduleSize(45));    // 版本 7：旧格式的码要这么大
-        assertEquals(7, DiscoveryQrView.moduleSize(57));    // 版本 10：不再缩到 7 以下
-        assertEquals(7, DiscoveryQrView.moduleSize(77));
+        assertEquals(16, DiscoveryQrView.moduleSize(29));   // 版本 3
+        assertEquals(16, DiscoveryQrView.moduleSize(33));   // 版本 4：紧凑码，整块 41 × 16 = 656
+        assertEquals(14, DiscoveryQrView.moduleSize(37));   // 版本 5：两个长地址 + 非默认端口
+        assertEquals(13, DiscoveryQrView.moduleSize(41));
+        assertEquals(12, DiscoveryQrView.moduleSize(45));   // 版本 7：旧格式的码，也不比第 43 轮以前的紧凑码小
+        assertEquals(10, DiscoveryQrView.moduleSize(57));   // 版本 10
+        assertEquals(7, DiscoveryQrView.moduleSize(85));    // 版本 17：放得下的最大整数
+        assertEquals(7, DiscoveryQrView.moduleSize(97));    // 再大也不缩到 7 以下
         for (int n = 21; n <= 57; n += 4) {
             assertTrue(n + " 模块整块 " + DiscoveryQrView.tileSize(n),
                     DiscoveryQrView.tileSize(n) <= TvTokens.Space.QR_TILE_MAX);
@@ -131,12 +136,12 @@ public class DiscoveryQrWaitingTest {
         // 最长的单地址 + 非默认端口也还是版本 4
         String c = DiscoveryQr.build(Arrays.asList("192.168.100.123"), 65535, "ABCD2345");
         assertEquals(c, 33, DiscoveryQrView.matrix(c).length);
-        // 两个最长的地址 + 非默认端口：版本 5，模块 11，整块仍在上限内
+        // 两个最长的地址 + 非默认端口：版本 5，模块 14，整块仍在上限内
         String big = DiscoveryQr.build(Arrays.asList("192.168.100.200", "192.168.101.201"), 65535, "ABCD2345");
         int n = DiscoveryQrView.matrix(big).length;
         assertEquals(big, 37, n);
         assertEquals(big, decodeMatrix(DiscoveryQrView.matrix(big)));
-        assertEquals(11, DiscoveryQrView.moduleSize(n));
+        assertEquals(14, DiscoveryQrView.moduleSize(n));
         // 对照：旧格式（12-20 之前）同一台电视的码是版本 7
         String legacy = DiscoveryQr.buildLegacy(Arrays.asList("10.0.0.98"), 27183, ID, "Example TV Model",
                 "ABCD2345");
@@ -145,61 +150,185 @@ public class DiscoveryQrWaitingTest {
         assertEquals(legacy, decodeMatrix(DiscoveryQrView.matrix(legacy)));
     }
 
+    private static final String LONG_NAME = "示例电视 Example TV Pro Max 名字特别长的大屏幕智能电视 65 寸";
+    /** 32 字节的 Wi‑Fi 名字（最长）。 */
+    private static final String LONG_SSID = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW";
+
+    /** 码在正中、够大；每种内容（长名字、长 Wi‑Fi 名、两个长地址、第一次 / 日常 / 刚扫码）都不互相压、都在安全区里。 */
     @Test
-    public void sizeAndPlacement() {
-        for (boolean first : new boolean[] {true, false}) {
-            WaitingView w = new WaitingView(ctx());
-            WaitingView.State st = state(first, CONTENT);
-            // 长电视名：显示码时名字不能伸到码底下
-            st.tvName = "示例电视 Example TV Pro Max";
-            w.bind(st);
-            render(w.content);
-            DiscoveryQrView qv = find(w.content, DiscoveryQrView.class);
-            int n = qv.modulesPerSide();
-            int m = DiscoveryQrView.moduleSize(n);
-            // 紧凑码：版本 4、每格 12 像素（3 米外 65 寸能扫），码本身 396 像素
-            assertTrue(qv.content(), qv.content().startsWith("https://jinyule.github.io/android-tv-mirror/tv/#2:H"));
-            assertEquals(33, n);
-            assertEquals(TvTokens.Space.QR_MODULE_PX, m);
-            assertEquals(396, n * m);
-            assertTrue("空白边 ≥ 4 个模块", qv.getWidth() >= (n + 8) * m);
-            Rect qr = abs(qv);
-            assertEquals(1920 - TvTokens.Space.SAFE_X, qr.right);
-            // 在分隔线（底栏顶）之上，不压按键图例
-            assertTrue(qr.bottom <= 1080 - TvTokens.Space.FOOT_BOTTOM - TvTokens.Space.FOOT_H);
-            // 在日期之下
-            View date = w.content.getChildAt(1);
-            assertTrue(qr + " / 日期 " + abs(date), qr.top >= abs(date).bottom + 16);
-            // 和标题块（电视名、步骤、上次）都不相交
-            View title = w.content.getChildAt(2);
-            assertNoOverlap(title, qr);
-            // 说明文字也不压标题块
-            View cap = ((android.view.ViewGroup) qv.getParent()).getChildAt(0);
-            assertNoOverlap(title, abs(cap));
+    public void sizeAndPlacement() throws Exception {
+        assertSizeAndPlacement("21");
+    }
+
+    @Test
+    public void sizeAndPlacement19Path() throws Exception {
+        render(new WaitingView(ctx()).content);
+        int old = Build.VERSION.SDK_INT;
+        ReflectionHelpers.setStaticField(Build.VERSION.class, "SDK_INT", 19);
+        try {
+            assertSizeAndPlacement("19");
+        } finally {
+            ReflectionHelpers.setStaticField(Build.VERSION.class, "SDK_INT", old);
         }
     }
 
-    /** 标题块里每个可见的叶子 View 都不和 r 相交（标题块本身是整行宽的，只能逐个比）。 */
-    private static void assertNoOverlap(View v, Rect r) {
-        if (v.getVisibility() != View.VISIBLE) return;
+    private void assertSizeAndPlacement(String sdk) throws Exception {
+        for (boolean first : new boolean[] {true, false}) {
+            for (boolean longText : new boolean[] {false, true}) {
+                for (String scanned : new String[] {null, LONG_NAME}) {
+                    String what = sdk + " 第一次=" + first + " 长=" + longText + " 扫码=" + (scanned != null);
+                    WaitingView w = new WaitingView(ctx());
+                    WaitingView.State st = state(first, CONTENT);
+                    st.qrScannedBy = scanned;
+                    if (longText) {
+                        st.tvName = LONG_NAME;
+                        st.date = "12 月 30 日 星期三";
+                        st.ips = Arrays.asList("192.168.100.200", "192.168.101.201", "10.0.0.1");
+                        st.net = new TvNetwork(true, true, true, LONG_SSID);
+                        if (!first) {
+                            st.lastName = LONG_NAME;
+                            st.lastTemplate = TvText.waitLast("{phone}", TvText.TV_REASON_SWITCH_FAILED, "2025 年 12 月 16 日");
+                        }
+                    }
+                    w.bind(st);
+                    Bitmap bmp = render(w.content);
+                    if (longText && scanned == null) save(bmp, "waiting-long-" + (first ? "first-" : "daily-") + sdk);
+                    DiscoveryQrView qv = find(w.content, DiscoveryQrView.class);
+                    int n = qv.modulesPerSide();
+                    int m = DiscoveryQrView.moduleSize(n);
+                    // 紧凑码：版本 4、每格 16 像素（原来 12，4 米实测可扫），码本身 528 像素
+                    assertTrue(qv.content(), qv.content().startsWith("https://jinyule.github.io/android-tv-mirror/tv/#2:H"));
+                    assertEquals(33, n);
+                    assertEquals(TvTokens.Space.QR_MODULE_PX, m);
+                    assertEquals(528, n * m);
+                    assertTrue("空白边 ≥ 4 个模块", qv.getWidth() >= (n + 8) * m);
+                    Rect qr = abs(qv);
+                    assertEquals(what + " 左右正中", 1920, qr.left + qr.right);
+                    assertEquals(what, TvTokens.Space.WAIT_QR_TOP, qr.top);
+                    assertLayout(what, w.content);
+                    int gap = abs(findText(w.content, "星期")).left - abs(findText(w.content, "-7F3A")).right;
+                    assertTrue(what + " 名字不挤时钟、日期：只隔 " + gap, gap >= 40);
+                }
+            }
+        }
+    }
+
+    /** 没有二维码的几种样子：说明框里的字、底行都不出安全区、不互相压、不省略（长技术信息除外）。 */
+    @Test
+    public void messagesFit() throws Exception {
+        for (String page : new String[] {"booting", "nonet", "noip", "fail", "retrying", "soon"}) {
+            WaitingView w = new WaitingView(ctx());
+            WaitingView.State st = state(false, null);
+            st.tvName = LONG_NAME;
+            List<String> want = new ArrayList<String>();
+            want.add("-7F3A");
+            switch (page) {
+                case "booting":
+                    st.page = WaitingView.Page.BOOTING;
+                    want.add(TvText.TV_BOOTING_EB);
+                    break;
+                case "nonet":
+                    st.page = WaitingView.Page.NO_NETWORK;
+                    st.ips = new ArrayList<String>();
+                    st.net = TvNetwork.NONE;
+                    st.clock = null;
+                    st.date = null;
+                    want.addAll(Arrays.asList(TvText.TV_NONET_EB, TvText.TV_NONET_LEAD, TvText.TV_NET_NONE, "上次："));
+                    break;
+                case "noip":
+                    st.page = WaitingView.Page.NO_NETWORK;
+                    st.ips = new ArrayList<String>();
+                    st.net = new TvNetwork(true, false, true, "示例路由器");
+                    st.clock = null;
+                    st.date = null;
+                    want.addAll(Arrays.asList(TvText.TV_NOIP_EB, TvText.TV_NOIP_LEAD, TvText.TV_NOIP_SUB, "Wi‑Fi「示例路由器」"));
+                    break;
+                case "soon":
+                    want.add(TvText.TV_QR_SOON);
+                    break;
+                default:
+                    st.page = WaitingView.Page.LISTEN_FAILED;
+                    st.retrying = page.equals("retrying");
+                    st.tech = "监听失败：bind failed: EADDRINUSE (Address already in use)";
+                    want.addAll(Arrays.asList(TvText.TV_LISTENFAIL_EB, TvText.TV_LISTENFAIL_LEAD, "EADDRINUSE",
+                            st.retrying ? TvText.TV_RETRYING : TvText.TV_RETRY));
+                    break;
+            }
+            w.bind(st);
+            save(render(w.content), "waiting-msg-" + page);
+            assertLayout(page, w.content);
+            StringBuilder texts = new StringBuilder();
+            collectVisibleText(w.content, texts);
+            for (String t : want) assertTrue(page + " 要有「" + t + "」：" + texts, texts.indexOf(t) >= 0);
+            if (page.equals("nonet") || page.equals("noip")) {
+                assertTrue(page + " 时间不可信，时间和日期都不显示", texts.indexOf("星期") < 0 && texts.indexOf("18:42") < 0);
+                assertTrue(page + " 没有地址就不写手动输入", texts.indexOf(TvText.TV_IP_LABEL) < 0);
+            }
+        }
+    }
+
+    /** 名字太长时只截电视名，短号一直在（用来和手机上对照）。 */
+    @Test
+    public void longNameKeepsCode() throws Exception {
+        String[][] cases = {{"示例电视", "示例电视-7F3A"}, {"", "7F3A"}, {LONG_NAME, null}};
+        for (String[] c : cases) {
+            WaitingView w = new WaitingView(ctx());
+            WaitingView.State st = state(false, CONTENT);
+            st.tvName = c[0];
+            w.bind(st);
+            w.bindDim("18:42", st.tvName, st.tvCode);
+            w.showDim(false, false);
+            render(w.content);
+            android.widget.TextView t = findText(w.content, "7F3A");
+            assertTrue(t.getText().toString(), t.getText().toString().endsWith("7F3A"));
+            if (c[1] != null) assertEquals(c[1], t.getText().toString());
+            else assertTrue(t.getText().toString(), t.getText().toString().endsWith("…-7F3A"));
+            assertEquals(0, t.getLayout().getEllipsisCount(0));
+            assertEquals(c[0].isEmpty() || c[1] != null ? TvTokens.Size.TV_NAME : TvTokens.Size.TV_NAME_SMALL,
+                    (int) t.getTextSize());
+        }
+    }
+
+    /** 整页可见的字和码：都在安全区里，两两不相交，每段字都不被 TextView 再省略（长技术信息除外）。 */
+    private static void assertLayout(String what, android.view.ViewGroup page) {
+        List<View> leaves = new ArrayList<View>();
+        for (int i = 0; i < page.getChildCount(); i++) collectLeaves(page.getChildAt(i), leaves);
+        List<Rect> rects = new ArrayList<Rect>();
+        for (View v : leaves) {
+            Rect r = abs(v);
+            assertTrue(what + "：" + v + " " + r + " 出安全区", r.left >= TvTokens.Space.SAFE_X
+                    && r.right <= 1920 - TvTokens.Space.SAFE_X && r.top >= TvTokens.Space.SAFE_Y
+                    && r.bottom <= 1080 - TvTokens.Space.SAFE_Y);
+            if (v instanceof android.widget.TextView) {
+                android.widget.TextView t = (android.widget.TextView) v;
+                if (t.getLayout() != null && t.getTextSize() != TvTokens.Size.TECH) {
+                    assertEquals(what + "：「" + t.getText() + "」不省略", 0, t.getLayout().getEllipsisCount(0));
+                    float need = t.getLayout().getLineWidth(0) + t.getCompoundPaddingLeft() + t.getCompoundPaddingRight();
+                    assertTrue(what + "：「" + t.getText() + "」要 " + need + "，只给了 " + t.getWidth(),
+                            need <= t.getWidth() + 0.5f);
+                }
+            }
+            for (int i = 0; i < rects.size(); i++) {
+                assertFalse(what + "：" + v + " " + r + " 压到 " + leaves.get(i) + " " + rects.get(i),
+                        Rect.intersects(r, rects.get(i)));
+            }
+            rects.add(r);
+        }
+    }
+
+    private static void collectLeaves(View v, List<View> out) {
+        if (v.getVisibility() != View.VISIBLE || v.getWidth() == 0 || v.getHeight() == 0) return;
         if (v instanceof android.view.ViewGroup) {
             android.view.ViewGroup g = (android.view.ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) assertNoOverlap(g.getChildAt(i), r);
-            return;
+            for (int i = 0; i < g.getChildCount(); i++) collectLeaves(g.getChildAt(i), out);
+        } else {
+            out.add(v);
         }
-        Rect a = abs(v);
-        if (v instanceof android.widget.TextView) {
-            android.widget.TextView t = (android.widget.TextView) v;
-            // TextView 的宽可能比字宽；按实际画出的字宽算
-            float textW = t.getLayout() == null ? a.width() : t.getLayout().getLineWidth(0);
-            a.right = Math.min(a.right, a.left + t.getPaddingLeft() + (int) Math.ceil(textW) + t.getPaddingRight());
-        }
-        assertFalse(v + " " + a + " 压到 " + r, Rect.intersects(a, r));
     }
 
     /**
-     * 首次引导的屏保提示（第 16 轮加长，在「；」处断成两行）：4.4 和 5.0 两种排版都排得下——每段字都不被挤、不省略，
-     * 两行都不碰到发现二维码和它左边的说明（有码时可用宽度最窄），第二行和第一行的字左对齐。
+     * 首次引导的屏保提示（第 43 轮起排成一行，在码下面第二行）：4.4 和 5.0 两种排版都排得下——每段字都不被挤、不省略，
+     * 不碰到二维码、上面的三步和底行。
      */
     @Test
     public void screensaverLineFits21() throws Exception {
@@ -219,49 +348,29 @@ public class DiscoveryQrWaitingTest {
     }
 
     private void assertScreensaverLineFits(String sdk) throws Exception {
-        String[] lines = TvText.screensaverLines();
-        assertEquals(2, lines.length);
         for (String qr : new String[] {CONTENT, null}) {
             WaitingView w = new WaitingView(ctx());
             WaitingView.State st = state(true, qr);
-            st.tvName = "示例电视 Example TV Pro Max";
+            st.tvName = LONG_NAME;
             w.bind(st);
             Bitmap bmp = render(w.content);
             save(bmp, "waiting-first-screensaver-" + (qr == null ? "noqr-" : "qr-") + sdk);
-            int limit = 1920 - TvTokens.Space.SAFE_X;
-            if (qr != null) {
-                DiscoveryQrView qv = find(w.content, DiscoveryQrView.class);
-                View cap = ((android.view.ViewGroup) qv.getParent()).getChildAt(0);
-                limit = Math.min(abs(qv).left, abs(cap).left) - 16;
+            assertLayout(sdk, w.content);
+            android.widget.TextView head = findText(w.content, "出现屏保时先按");
+            assertTrue(head.isShown() || head.getVisibility() == View.VISIBLE);
+            android.view.ViewGroup line = (android.view.ViewGroup) head.getParent();
+            StringBuilder all = new StringBuilder();
+            for (int i = 0; i < line.getChildCount(); i++) {
+                android.widget.TextView t = (android.widget.TextView) line.getChildAt(i);
+                all.append(t.getText());
+                assertNotNull(t.getLayout());
+                assertEquals(sdk + " " + t.getText() + " 不省略", 0, t.getLayout().getEllipsisCount(0));
             }
-            int[] lefts = new int[2];
-            int[] tops = new int[2];
-            for (int n = 0; n < 2; n++) {
-                String head = lines[n].substring(0, 4);
-                android.widget.TextView first = findText(w.content, head);
-                assertNotNull(head, first);
-                android.view.ViewGroup line = (android.view.ViewGroup) first.getParent();
-                lefts[n] = abs(first).left;
-                tops[n] = abs(first).top;
-                StringBuilder all = new StringBuilder();
-                int right = 0;
-                for (int i = 0; i < line.getChildCount(); i++) {
-                    android.widget.TextView t = (android.widget.TextView) line.getChildAt(i);
-                    all.append(t.getText());
-                    if (t.getLayout() == null) continue;
-                    assertEquals(sdk + " " + t.getText() + " 不省略", 0, t.getLayout().getEllipsisCount(0));
-                    float need = t.getLayout().getLineWidth(0) + t.getPaddingLeft() + t.getPaddingRight();
-                    assertTrue(sdk + " 「" + t.getText() + "」要 " + need + "，只给了 " + t.getWidth(),
-                            need <= t.getWidth() + 0.5f);
-                    right = Math.max(right, abs(t).left + t.getPaddingLeft() + (int) Math.ceil(need));
-                }
-                // 键帽在 Robolectric 里不出字（图标），按去掉方括号里内容比
-                assertEquals(lines[n].replaceAll("\\[[^\\]]*\\]", "").replace(" ", ""),
-                        all.toString().replace("返回", "").replace(" ", ""));
-                assertTrue(sdk + " 第 " + (n + 1) + " 行右边 " + right + " 超过 " + limit, right <= limit);
-            }
-            assertEquals(sdk + " 第二行和第一行的字左对齐", lefts[0], lefts[1]);
-            assertTrue(sdk + " 第二行在第一行下面", tops[1] > tops[0]);
+            assertEquals(TvText.TV_WAIT_FIRST_SCREENSAVER.replace("[", "").replace("]", "").replace(" ", ""),
+                    all.toString().replace(" ", ""));
+            Rect r = abs(line);
+            assertTrue(sdk + " 在三步下面", r.top >= TvTokens.Space.WAIT_LAST_TOP);
+            assertTrue(sdk + " 不压底行", r.bottom <= 1080 - TvTokens.Space.WAIT_FOOT_BOTTOM - TvTokens.Space.WAIT_FOOT_H);
         }
     }
 
@@ -296,7 +405,7 @@ public class DiscoveryQrWaitingTest {
         collectVisibleText(w.content, texts);
         assertTrue(texts.toString(), texts.indexOf("「iQOO 12」扫码添加了这台电视") >= 0);
         assertEquals(0, findText(w.content, "扫码添加了这台电视").getLayout().getEllipsisCount(0));
-        assertTrue(texts.indexOf(TvText.TV_QR_HINT) < 0);
+        assertTrue(texts.indexOf(TvText.TV_WAIT_LEAD) < 0);
         // 很长的手机名只截名字（TvViews.fitName，和「上次」一行同一套）；Robolectric 的 TextUtils.ellipsize 不截，这里没法验
         st.qrScannedBy = "";
         w.bind(st);
@@ -307,8 +416,15 @@ public class DiscoveryQrWaitingTest {
         w.bind(st);
         texts.setLength(0);
         collectVisibleText(w.content, texts);
-        assertTrue(texts.indexOf(TvText.TV_QR_HINT) >= 0);
-        assertTrue(texts.indexOf(TvText.TV_QR_HINT_SUB) >= 0);
+        assertTrue(texts.indexOf(TvText.TV_WAIT_LEAD) >= 0);
+        // 第一次：三步代替那句话，刚扫码的提示同样代替三步
+        w.bind(state(true, CONTENT));
+        texts.setLength(0);
+        collectVisibleText(w.content, texts);
+        assertTrue(texts.indexOf(TvText.TV_WAIT_LEAD) < 0);
+        for (String step : new String[] {TvText.TV_WAIT_STEP1, TvText.TV_WAIT_STEP2, TvText.TV_WAIT_STEP3}) {
+            assertTrue(step, texts.indexOf(step) >= 0);
+        }
     }
 
     // ---------------- 工具 ----------------
@@ -360,10 +476,20 @@ public class DiscoveryQrWaitingTest {
         return new Rect(x, y, x + v.getWidth(), y + v.getHeight());
     }
 
+    /** 没挂到窗口上的居中单行文字（键帽、「重试」）要走一次 onPreDraw 才滚到位，不然画出来是空的。 */
+    private static void preDraw(View v) {
+        if (v instanceof android.widget.TextView) ((android.widget.TextView) v).onPreDraw();
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) preDraw(g.getChildAt(i));
+        }
+    }
+
     private static Bitmap render(View v) {
         v.measure(View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY));
         v.layout(0, 0, 1920, 1080);
+        preDraw(v);
         Bitmap bmp = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888);
         v.draw(new Canvas(bmp));
         return bmp;
