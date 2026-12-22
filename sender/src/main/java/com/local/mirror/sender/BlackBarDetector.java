@@ -138,6 +138,24 @@ final class BlackBarDetector {
                 (float) x[0] / w, (float) y[0] / h, (float) (w - x[1]) / w, (float) (h - y[1]) / h};
     }
 
+    /** 判「整块纯黑」的亮度上限：系统不让录的画面投出来是 0；暗场电影总有比这亮的点。 */
+    static final int PURE_BLACK_MAX = 4;
+    /** 判整块纯黑时每边不看的比例：手机的状态栏、导航条照常投出来，不能因为它们就说不黑。 */
+    static final double PURE_BLACK_SKIP = 0.07;
+
+    /** 去掉四边（状态栏、导航条）以后，中间是不是整块纯黑（BEHAVIOR-SPEC 第 53 节）。 */
+    static boolean pureBlack(int[] colMax, int w, int[] rowMax, int h) {
+        return pureBlack(colMax, w) && pureBlack(rowMax, h);
+    }
+
+    private static boolean pureBlack(int[] max, int n) {
+        int skip = (int) Math.ceil(n * PURE_BLACK_SKIP);
+        for (int i = skip; i < n - skip; i++) {
+            if (max[i] > PURE_BLACK_MAX) return false;
+        }
+        return n > 0;
+    }
+
     static boolean isBlack(int max, int min) {
         return max <= BLACK_MAX && max - min <= BLACK_SPREAD;
     }

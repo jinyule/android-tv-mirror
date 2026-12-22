@@ -289,6 +289,12 @@ final class VideoPipeline implements Runnable, VideoSource {
         return encWidth + "x" + encHeight + (BlackBarDetector.isFull(activeCrop) ? "" : Copy.P_SIZE_CROPPED);
     }
 
+    @Override
+    public long blackForMs() {
+        FramePacer p = pacerRef;
+        return p == null ? 0 : p.blackForMs();
+    }
+
     // ---------------- 尺寸 ----------------
 
     /**
@@ -388,6 +394,7 @@ final class VideoPipeline implements Runnable, VideoSource {
                     }
                     p.setAutoCrop(autoCrop);
                     if (source.fixedSurfaceSize()) p.setBlackSampleListener(source::onBlackSample);
+                    else p.setWatchBlack(true);
                     p.setOutputErrorListener(() -> reconfigure = true);
                     p.setCropListener(() -> {
                         if (BlackBarDetector.close(activeCrop, source.constrainCrop(p.desiredCrop()))) return;

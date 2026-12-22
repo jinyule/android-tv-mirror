@@ -25,4 +25,7 @@ interface VideoSource {
     float fps();
 
     String sizeText();
+
+    /** 整屏投：画面连续纯黑了多久（毫秒），0 = 不黑或不检测（BEHAVIOR-SPEC 第 53 节）。 */
+    default long blackForMs() { return 0; }
 }

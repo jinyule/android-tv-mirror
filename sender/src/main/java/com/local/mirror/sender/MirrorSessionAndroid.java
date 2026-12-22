@@ -99,6 +99,25 @@ final class MirrorSessionAndroid implements MirrorSession.Env {
         if (!t.nameIsAddress()) DeviceHistory.rename(context, t.host, t.port, t.name);
     }
 
+    /** 屏幕亮着而且没锁屏（锁屏、息屏时画面黑不是 App 不让录）。 */
+    @Override
+    public boolean screenUsable() {
+        android.app.KeyguardManager km = context.getSystemService(android.app.KeyguardManager.class);
+        android.os.PowerManager pm = context.getSystemService(android.os.PowerManager.class);
+        return (km == null || !km.isKeyguardLocked()) && (pm == null || pm.isInteractive());
+    }
+
+    @Override
+    public boolean mediaPlaying() {
+        android.media.AudioManager am = context.getSystemService(android.media.AudioManager.class);
+        return am != null && am.isMusicActive();
+    }
+
+    @Override
+    public boolean appInFront() {
+        return com.local.mirror.sender.a11y.A11yAssist.appVisible();
+    }
+
     @Override
     public MirrorSession.VdSource vd() {
         return sources instanceof VdCaptureSources ? (VdCaptureSources) sources : null;

@@ -156,6 +156,20 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
     void setBlackSampleListener(BlackSampleListener listener) {
         blackSampleListener = listener;
     }
+    /** 整屏投判黑（BEHAVIOR-SPEC 第 53 节）。只读亮度剖面，不影响节拍和裁剪。 */
+    private final BlackSampler blackSampler = new BlackSampler();
+    private volatile boolean watchBlack;
+
+    /** 整屏投时打开；单独投 App 走 {@link #setBlackSampleListener}。 */
+    void setWatchBlack(boolean on) {
+        watchBlack = on;
+    }
+
+    /** 画面到此刻连续黑了多久，0 = 不黑。任意线程。 */
+    long blackForMs() {
+        return watchBlack ? blackSampler.blackForMs(System.nanoTime()) : 0;
+    }
+
     private volatile float[] desiredCrop = BlackBarDetector.FULL;
     private volatile Runnable cropListener;
     private volatile Runnable outputErrorListener;
@@ -350,12 +364,13 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
         else arrivalHead = (arrivalHead + 1) % arrivals.length;
         newFrame = true;
         haveFrame = true;
+        blackSampler.onNewFrame();
         tick();
         if (autoCrop && blackSampleListener == null && window != EGL14.EGL_NO_SURFACE
                 && arrivedNs - lastDetectNs >= DETECT_INTERVAL_NS) {
             lastDetectNs = arrivedNs;
             try {
-                detectBlackBars(arrivedNs);
+                detectBlackBars(arrivedNs, true);
             } catch (RuntimeException e) {
                 Log.w(TAG, "黑边检测失败: " + e);
             }
@@ -366,7 +381,7 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
      * 把完整画面画成两条亮度剖面（列、行）读回，交给 {@link BlackBarDetector}。
      * 每次只画 W+H 个像素（每像素 128 次采样），读回几 KB，60fps 下每 400ms 一次，开销可以忽略。
      */
-    private void detectBlackBars(long now) {
+    private void detectBlackBars(long now, boolean cropToo) {
         if (srcWidth <= 0 || srcHeight <= 0) return;
         int w = Math.min(srcWidth, PROFILE_MAX_LEN);
         int h = Math.min(srcHeight, PROFILE_MAX_LEN);
@@ -407,7 +422,8 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
             for (int v : rowMax) allBlack &= v <= 12;
             black.sample(allBlack, now);
         }
-        if (!autoCrop) return;
+        if (watchBlack) blackSampler.onSample(BlackBarDetector.pureBlack(colMax, w, rowMax, h), now);
+        if (!autoCrop || !cropToo) return;
         float[] detected = BlackBarDetector.analyze(colMax, colMin, w, rowMax, rowMin, h);
         if (detector.update(detected, now)) setDesiredCrop(detector.current(), "黑边变化");
     }
@@ -445,9 +461,18 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
         if (blackSampleListener != null && now - lastDetectNs >= DETECT_INTERVAL_NS) {
             lastDetectNs = now;
             try {
-                detectBlackBars(now);
+                detectBlackBars(now, true);
             } catch (RuntimeException e) {
                 Log.w(TAG, "虚拟屏黑画面检测失败", e);
+            }
+        }
+        // 自动裁黑边每 400ms 顺带取样，走到这里的只有：它关着，或画面停住、最后一张还没看过
+        if (watchBlack && blackSampler.due(now)) {
+            try {
+                detectBlackBars(now, false);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "整屏黑画面检测失败，这次投屏不再检测", e);
+                watchBlack = false;
             }
         }
         refill(now);

@@ -350,6 +350,14 @@ public class SwitchLoopbackTest {
             if (log != null) log.add("video.stop");
         }
 
+        /** 画面连续黑了多久（第 53 节，TipSessionTest 用）。 */
+        volatile java.util.function.LongSupplier blackFor = () -> 0;
+
+        @Override
+        public long blackForMs() {
+            return blackFor.getAsLong();
+        }
+
         /** 检视 M5：和 FakeVd、FakeCapture 共用的调用顺序记录（null = 不记）。 */
         volatile List<String> order;
 
@@ -447,7 +455,7 @@ public class SwitchLoopbackTest {
         }
     }
 
-    static final class FakeEnv implements MirrorSession.Env {
+    static class FakeEnv implements MirrorSession.Env {
         final FakeVideo video = new FakeVideo();
         final long t0 = System.nanoTime();
         volatile boolean audioPermission;

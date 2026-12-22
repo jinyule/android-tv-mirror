@@ -481,4 +481,13 @@ public class SessionUiTest {
         TvList.Item manual = new TvList.Item(Target.of(null, "192.168.1.20", 5555), null, true, true);
         assertEquals(Copy.P_DEV_MANUAL, SessionUi.rowMeta(manual, false, true, true).text);
     }
+
+    /** 第 53 节：提醒「网络有点慢」的时候，连接详情不能还写「网络良好」。 */
+    @Test
+    public void detailsSaySlowWhenTheTipDoes() {
+        MirrorSession.Stats fine = new MirrorSession.Stats("1920x1080", 60, 18_000_000, 18e6, 5, 5, false, 0, false);
+        MirrorSession.Stats slow = new MirrorSession.Stats("1920x1080", 60, 4_000_000, 4e6, 5, 5, false, 0, true);
+        assertTrue(SessionUi.detailsSummary(fine, 1080).contains(Copy.P_NET_GOOD));
+        assertTrue(SessionUi.detailsSummary(slow, 1080).contains(Copy.P_NET_POOR));
+    }
 }

@@ -27,7 +27,7 @@ import com.local.mirror.proto.Protocol;
 public class MirrorService extends Service implements MirrorSession.Callback {
     private static final String TAG = "镜投.服务";
     /** IMPL-SPEC §3.3：通知强调色（日间 amber），不 setColorized。 */
-    private static final int NOTIFY_COLOR = 0xFFE9A93A;
+    static final int NOTIFY_COLOR = 0xFFE9A93A;
     static final String ACTION_START = "com.local.mirror.sender.START";
     static final String ACTION_STOP = "com.local.mirror.sender.STOP";
     static final String ACTION_VD_MEDIA = "com.local.mirror.sender.VD_MEDIA";
@@ -40,6 +40,9 @@ public class MirrorService extends Service implements MirrorSession.Callback {
     static final String ACTION_CANCEL_SWITCH = "com.local.mirror.sender.CANCEL_SWITCH";
     /** 电视在这部手机上改了名，通知重画一次。 */
     static final String ACTION_NAME_CHANGED = "com.local.mirror.sender.NAME_CHANGED";
+    /** 第 53 节「网络有点慢」通知的两个按钮。 */
+    static final String ACTION_TIP_USE_720 = "com.local.mirror.sender.TIP_USE_720";
+    static final String ACTION_TIP_NO_720 = "com.local.mirror.sender.TIP_NO_720";
     static final String EXTRA_HOST = "host";
     static final String EXTRA_PORT = "port";
     static final String EXTRA_NAME = "name";
@@ -62,6 +65,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean updatePosted;
     private Intent queuedStart;
+    private final TipNotifier tips = new TipNotifier(this);
     private long lastUpdateMs;
     private SessionStatus.Phase lastPhase;
     private boolean lastSwitching;
@@ -226,6 +230,20 @@ public class MirrorService extends Service implements MirrorSession.Callback {
             if (session == null) stopSelf();
             return START_NOT_STICKY;
         }
+        if (ACTION_TIP_USE_720.equals(action) || ACTION_TIP_NO_720.equals(action)) {
+            MirrorSession s = session;
+            boolean use = ACTION_TIP_USE_720.equals(action);
+            if (s == null) {
+                tips.clear();
+                stopSelf();
+            } else {
+                boolean waiting = s.tip().kind == CastTips.Kind.SLOW;
+                s.answerSlowTip(use);
+                if (use && waiting) tips.done();
+                else tips.clear();
+            }
+            return START_NOT_STICKY;
+        }
         if (!ACTION_START.equals(action)) {
             if (session == null) stopSelf();
             return START_NOT_STICKY;
@@ -253,6 +271,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
 
         // 下一次开始投屏时撤掉上次的结果通知和结果卡（A31、A25）
         getSystemService(NotificationManager.class).cancel(RESULT_NOTIFICATION_ID);
+        tips.clear();
         lastEndDismissed = true;
         lastPhase = null;
 
@@ -312,6 +331,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
     public void onStateChanged(MirrorSession s) {
         main.post(() -> {
             if (session != s) return;
+            tips.sync(s.tip());
             updateNotification(true);
         });
     }
@@ -321,6 +341,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
         main.post(() -> {
             if (session != s) return;
             session = null;
+            tips.clear();
             Intent next = queuedStart;
             queuedStart = null;
             if (next != null) {
@@ -339,6 +360,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
     @Override
     public void onDestroy() {
         main.removeCallbacks(ticker);
+        tips.clear();
         MirrorSession s = session;
         if (s != null) {
             s.stop(EndReason.of(EndReason.Kind.SERVICE_DESTROYED, s.target(), SystemClock.elapsedRealtime()), Protocol.BYE_USER);

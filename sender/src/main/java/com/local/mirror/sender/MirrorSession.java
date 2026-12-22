@@ -89,6 +89,15 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
 
         default VdSource vd() { return null; }
 
+        /** 屏幕亮着而且没锁屏（第 53 节判黑用）。 */
+        default boolean screenUsable() { return true; }
+
+        /** 系统里有媒体在出声（App 不让录音、或没有录音权限时也看得出来）。 */
+        default boolean mediaPlaying() { return false; }
+
+        /** 镜投自己的界面在前台。 */
+        default boolean appInFront() { return false; }
+
         /** WP-SCAN：连这台电视时 HELLO 里带的扫码令牌（可选，老电视忽略）；没扫过码时 null。 */
         default String qrToken(Target t) { return null; }
     }
@@ -235,6 +244,14 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     /** 最近几条轻提示（检视 m6：两次轮询之间产生多条时不漏）。 */
     private final java.util.ArrayDeque<Notice> recentNotices = new java.util.ArrayDeque<>();
     private boolean projectionReleased;
+    /** 投屏中的两种提示（第 53 节），每秒看一次。 */
+    private final CastTips tips = new CastTips();
+    static final long TIP_TICK_MS = 1000;
+    /** 实际隔多久看一次；只有测试会改（测试的会话时钟走得更快）。 */
+    long tipTickMs = TIP_TICK_MS;
+    private ScheduledFuture<?> tipFuture;
+    /** 画面黑着的时候最近一次采到声音的时刻（Env.nowMs）。 */
+    private volatile long heardAtMs = Long.MIN_VALUE / 2;
 
     /** 单测钩子：候选握手成功、post 提交之前在「镜投-切换」线程上调用。 */
     volatile Consumer<Connection> testBeforeCandidateAccepted;
@@ -759,6 +776,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         } else if (targetTvId != null) {
             env.learnTvId(target, targetTvId);
         }
+        tips.netChanged(env.nowMs());
         c.setStatsSource(this::fillStats);
         final Connection conn = c;
         VideoPipeline.Sink sink = new VideoPipeline.Sink() {
@@ -777,7 +795,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         c.cc.setAudioOn(audio.available());
         if (audio.available()) {
             c.sendAudioFormat(AudioPipeline.format());
-            if (!audio.attach(c::sendAudio)) {
+            if (!audio.attach(audioSink(c))) {
                 Log.w(TAG, "启动声音采集失败，只投画面（已释放 AudioRecord）", audio.startError());
                 c.cc.setAudioOn(false);
                 if (audioJoinedMidSession) {
@@ -825,6 +843,89 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             Log.i(TAG, "首次连上之前虚拟屏已关，按关屏处理");
             applyVdDisplayPower(true);
         }
+        startTips();
+    }
+
+    // ---------------- 投屏中的提示（第 53 节） ----------------
+
+    private void startTips() {
+        if (tipFuture != null) return;
+        try {
+            tipFuture = ctl.scheduleWithFixedDelay(guard(this::tipTick), tipTickMs, tipTickMs, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ignored) {
+        }
+    }
+
+    /** 控制线程，每秒一次：只读现有数据。 */
+    private void tipTick() {
+        if (stopped) return;
+        Connection c = current;
+        VideoSource v = video;
+        long now = env.nowMs();
+        CastTips.In in = new CastTips.In();
+        in.steady = c != null && v != null && sw == null && !vdDisplayOff;
+        in.wholeScreen = env.vd() == null;
+        in.above720 = Caps.forMode(caps, mode, resolution).boxShort > 720;
+        in.selfFront = env.appInFront();
+        if (in.steady) {
+            if (in.wholeScreen) in.blackForMs = v.blackForMs();
+            if (in.blackForMs > 0) {
+                // 只在黑着的时候才问系统
+                in.screenUsable = env.screenUsable();
+                in.sound = now - heardAtMs <= 2 * TIP_TICK_MS || env.mediaPlaying();
+            }
+            CongestionController.Snapshot s = c.cc.snapshot();
+            in.net = new SlowNetJudge.Sample(s.mode, s.bitrate, c.cc.modeMaxBps(), c.sendBps(), c.cc.audioOn(),
+                    s.netDelayMs, s.rttMs, s.congested, s.congestionEvents);
+        }
+        if (tips.tick(now, in)) {
+            Log.i(TAG, "投屏提示：" + tips.show().kind + (tips.show().popup ? "（弹通知）" : ""));
+            changed();
+        }
+    }
+
+    /** 声音照常发给电视；画面黑着时顺便看一眼有没有声音。 */
+    private AudioPipeline.Sink audioSink(Connection c) {
+        return (pcm, ptsUs) -> {
+            VideoSource v = video;
+            if (v != null && v.blackForMs() > 0 && audible(pcm)) heardAtMs = env.nowMs();
+            c.sendAudio(pcm, ptsUs);
+        };
+    }
+
+    /** s16le 里有没有超过约 -54dBFS 的采样（听得到就提前返回）。 */
+    static boolean audible(byte[] pcm) {
+        for (int i = 0; i + 1 < pcm.length; i += 2) {
+            int s = (short) ((pcm[i] & 0xff) | (pcm[i + 1] << 8));
+            if (s > 64 || s < -64) return true;
+        }
+        return false;
+    }
+
+    /** 此刻要显示的提示。任意线程。 */
+    CastTips.Show tip() {
+        return tips.show();
+    }
+
+    /**
+     * 用户答了「网络有点慢」（卡片或通知按钮，任意线程）。改用 720p 只管这次投屏，不写进保存的画面设置。
+     */
+    void answerSlowTip(boolean use720) {
+        post(() -> {
+            if (stopped || !tips.answerSlow()) return;
+            if (use720) {
+                applyResolution(720);
+                notice(CopyTips.SNACK_DONE);
+            } else {
+                notice(CopyTips.SNACK_NO);
+            }
+        });
+    }
+
+    void dismissBlackTip() {
+        post(() -> {
+            if (!stopped && tips.dismissBlack()) changed();
+        });
     }
 
     static long keyFrameIntervalUs(String mode) {
@@ -854,6 +955,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         if (c != null) {
             // 码率换算到新模式的能力（编码器重建时用这个码率）
             c.cc.setMode(newMode, Protocol.nowUs());
+            tips.netChanged(env.nowMs());
             // 本端是模式的权威：无论谁发起，都回发 MODE 作为确认/通知；必须在重建编码器之前，
             // 电视端先按新模式准备好，再收到新的 VIDEO_FORMAT + CODEC_CONFIG + 关键帧
             c.sendMode(newMode);
@@ -887,6 +989,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         Caps before = Caps.forMode(caps, mode, resolution);
         resolution = res;
         Caps after = Caps.forMode(caps, mode, res);
+        tips.netChanged(env.nowMs());
         Log.i(TAG, "清晰度改为 " + res + "p：" + before + " → " + after);
         Connection c = current;
         if (c != null) {
@@ -913,6 +1016,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         caps = next;
         Caps after = Caps.forMode(caps, mode, resolution);
         Log.i(TAG, "电视端能力变化 " + kv + "，当前模式 " + before + " → " + after);
+        tips.netChanged(env.nowMs());
         int[] bps = Caps.defaultBitrates(caps, resolution);
         c.cc.setCaps(caps.getLong("maxBitrate", 0), bps[0], bps[1], Protocol.nowUs());
         VideoSource v = video;
@@ -936,7 +1040,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             // 给音频预留码率 → AUDIO_FORMAT → 接上采集（电视在第一块音频到达时才建 AudioTrack）
             c.cc.setAudioOn(true);
             c.sendAudioFormat(AudioPipeline.format());
-            if (!audio.attach(c::sendAudio)) {
+            if (!audio.attach(audioSink(c))) {
                 Log.w(TAG, "中途启动声音采集失败", audio.startError());
                 c.cc.setAudioOn(false);
                 // 检视 M1：先记失败再发提示，status() 才会给 JOIN_FAILED 常驻行而不是 UNAVAILABLE
@@ -1220,6 +1324,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         Switch s = sw;
         if (s != null) abandon(s);
         if (connectFuture != null) connectFuture.cancel(false);
+        if (tipFuture != null) tipFuture.cancel(false);
         Connection c = current;
         if (c != null) {
             detach(c);
@@ -1362,7 +1467,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         if (c == null || v == null) return null;
         CongestionController.Snapshot s = c.cc.snapshot();
         return new Stats(v.sizeText(), Math.round(v.fps()), s.bitrate, c.sendBps(), c.bestRttMs(), s.netDelayMs,
-                s.congested, s.droppedVideo);
+                s.congested, s.droppedVideo, tips.netSlow());
     }
 
     /** 连接详情快照（不可变）。 */
@@ -1375,9 +1480,16 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         final long queueMs;
         final boolean congested;
         final long dropped;
+        /** 网络慢（第 53 节的判断）：网络评价直接写「网络较差」，不和提示卡打架。 */
+        final boolean slow;
 
         Stats(String size, int fps, long targetBps, double sendBps, long rttMs, long queueMs, boolean congested,
               long dropped) {
+            this(size, fps, targetBps, sendBps, rttMs, queueMs, congested, dropped, false);
+        }
+
+        Stats(String size, int fps, long targetBps, double sendBps, long rttMs, long queueMs, boolean congested,
+              long dropped, boolean slow) {
             this.size = size;
             this.fps = fps;
             this.targetBps = targetBps;
@@ -1386,6 +1498,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             this.queueMs = queueMs;
             this.congested = congested;
             this.dropped = dropped;
+            this.slow = slow;
         }
     }
 

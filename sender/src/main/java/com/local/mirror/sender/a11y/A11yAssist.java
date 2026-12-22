@@ -119,6 +119,11 @@ public final class A11yAssist {
         appVisible = v;
     }
 
+    /** 镜投界面在不在前台。 */
+    public static boolean appVisible() {
+        return appVisible;
+    }
+
     /** 回镜投的一步怎么走。 */
     enum BackStep { DONE, BACK, WAIT, GIVE_UP }
 

@@ -150,6 +150,7 @@ public class MainActivity extends Activity {
     private LinearLayout cards;
     private CardSlot resultSlot;
     private CardSlot processSlot;
+    private CardSlot tipSlot;
     private CardSlot notificationSlot;
     private LinearLayout switchSlot;
     private final TextView[] switchMeta = new TextView[1];
@@ -487,12 +488,14 @@ public class MainActivity extends Activity {
         body.addView(cards);
         resultSlot = new CardSlot();
         processSlot = new CardSlot();
+        tipSlot = new CardSlot();
         vdCard = new CardSlot();
         switchSlot = ui.vbox();
         infoSlot = ui.vbox();
         notificationSlot = new CardSlot();
         cards.addView(resultSlot.view);
         cards.addView(processSlot.view);
+        cards.addView(tipSlot.view);
         cards.addView(vdCard.view);
         cards.addView(switchSlot);
         cards.addView(infoSlot);
@@ -894,7 +897,7 @@ public class MainActivity extends Activity {
         boolean running = status != null;
         List<TvList.Item> list = items();
         TvList.Item selected = running ? null : selected(list);
-        int resolution = DeviceHistory.loadResolution(this);
+        int resolution = TipsUi.resolution(this, session);
         String fit = DeviceHistory.loadFit(this);
         boolean crop = DeviceHistory.loadAutoCrop(this);
         String mode = status == null ? vdTest == null ? selectedMode() : Protocol.MODE_QUALITY : status.mode;
@@ -967,6 +970,7 @@ public class MainActivity extends Activity {
                 if (notice.kind == MirrorSession.Notice.Kind.AUDIO_JOINED) audioJoinedRecently = true;
             }
         }
+        tipSlot.bind(casting ? TipsUi.card(session) : null, TipsUi.onClose(session), this::onCardAction);
         vdCard.bind(vdCasting ? SessionUi.vdAppCard(vdLive) : null, null, this::onCardAction);
         if ((cards.indexOfChild(infoSlot) < cards.indexOfChild(switchSlot)) != vdCasting) {
             cards.removeView(infoSlot);
@@ -1198,6 +1202,7 @@ public class MainActivity extends Activity {
     }
 
     private void onCardAction(SessionUi.CardAction action) {
+        if (TipsUi.onAction(action)) return;
         VdCaptureSources source = vdSource();
         switch (action) {
             case VD_SHOW_OPTIONS: showVdOptions(); return;

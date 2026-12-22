@@ -391,6 +391,9 @@ final class SessionUi {
         VD_MOVE_BACK,
         /** V59「重新准备」：按选路准备镜投助手（WP-P1-UI-B；IMPL-SPEC §12.10.7）。 */
         VD_HELPER_PREPARE,
+        /** 第 53 节「网络有点慢」：改用 720p / 不用。 */
+        TIP_USE_720,
+        TIP_NO_720,
     }
 
     static final class CardButton {
@@ -918,7 +921,8 @@ final class SessionUi {
 
     static String detailsSummary(MirrorSession.Stats s, int resolution) {
         if (s == null) return "";
-        return Copy.f(Copy.P_DETAILS_SUM, resolution, s.fps, s.rttMs, netRating(s.rttMs));
+        return Copy.f(Copy.P_DETAILS_SUM, resolution, s.fps, s.rttMs,
+                s.slow ? Copy.P_NET_POOR : netRating(s.rttMs));
     }
 
     /** 连接详情的键值（顺序同 IMPL-SPEC §6.7 p_kv_*）。 */
