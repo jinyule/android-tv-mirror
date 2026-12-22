@@ -66,6 +66,8 @@ public class TipSessionTest {
         volatile boolean stuck;
         /** 电视说自己认得黑屏说明（第 60 节）；false = 老电视。 */
         volatile boolean knowsTvTip = true;
+        /** 握手里报的播放方式（vo / codec）；null = 老电视，不报。 */
+        volatile String pipeline;
         /** 电视收到的黑屏说明，按「第几次连接:代号」记，重说的也记。 */
         final java.util.List<String> tvTips = new java.util.concurrent.CopyOnWriteArrayList<>();
 
@@ -127,6 +129,7 @@ public class TipSessionTest {
                 KeyValues ack = new KeyValues().put("proto", Protocol.VERSION).put("accepted", 1)
                         .put("name", "X").put("maxFps", 60).put("maxSize", "1920x1080").put("maxBitrate", 20_000_000);
                 if (knowsTvTip) TvTip.putSupport(ack);
+                if (pipeline != null) ack.put(Protocol.KEY_PIPELINE, pipeline);
                 w.write(Message.kv(Protocol.HELLO_ACK, ack));
                 out.flush();
                 int n = accepted.incrementAndGet();
@@ -434,5 +437,35 @@ public class TipSessionTest {
         }
         await("真的换完", () -> session.resolution() == 1080);
         assertEquals(1080, session.shownResolution());
+    }
+
+    /** 电视一开始就是兼容播放：连接详情照实写，但不提示「改用了」（BEHAVIOR-SPEC A13）。 */
+    @Test
+    public void tvThatStartsWithCodecIsShownInDetailsOnly() throws Exception {
+        rig.pipeline = Protocol.PIPELINE_CODEC;
+        rig.start();
+        assertTrue(session.tvPlaysCompat());
+        assertFalse(session.status().compatPlayback);
+        assertEquals(Copy.P_KV_TV_COMPAT, tvRow());
+    }
+
+    @Test
+    public void tvWithVideoLayerOrOldTvIsNotCompat() throws Exception {
+        rig.pipeline = Protocol.PIPELINE_VO;
+        rig.start();
+        assertFalse(session.tvPlaysCompat());
+        assertEquals(Copy.P_KV_TV_VO, tvRow());
+        rig.pipeline = null;
+        rig.drop();
+        await("重连", () -> rig.accepted.get() == 2 && session.phase() == SessionStatus.Phase.CONNECTED);
+        assertFalse(session.tvPlaysCompat());
+    }
+
+    private String tvRow() {
+        MirrorSession.Stats s = new MirrorSession.Stats("1920x1080", 30, 8_000_000, 8e6, 5, 5, false, 0);
+        for (String[] row : SessionUi.detailsRows(s, session.tvPlaysCompat())) {
+            if (Copy.P_KV_TV.equals(row[0])) return row[1];
+        }
+        return null;
     }
 }

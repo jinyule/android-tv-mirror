@@ -207,8 +207,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     private volatile VideoSource video;
     /** 当前连接的电视端能力（HELLO_ACK，收到 CAPS 后替换），只在控制线程访问。 */
     private KeyValues caps = new KeyValues();
-    /** A13：当前连接的电视管线（HELLO_ACK / CAPS 的 pipeline，老电视为 null）。只在控制线程访问。 */
-    private String pipeline;
+    /** A13：当前连接的电视管线（HELLO_ACK / CAPS 的 pipeline，老电视为 null）。控制线程写，界面读。 */
+    private volatile String pipeline;
     /** A13：电视在这条连接中途改用了兼容播放（新连接清除）。 */
     private volatile boolean compatPlayback;
     private boolean vdDisplayOff;
@@ -1518,6 +1518,14 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         } catch (RuntimeException e) {
             return 0;
         }
+    }
+
+    /**
+     * 电视现在是不是兼容播放：中途改用的，和一开始就是的（没有海思视频层的电视）都算。
+     * 只给「连接详情」用；提示和通知仍只说「中途改用」（{@link #compatPlayback}，BEHAVIOR-SPEC A13）。
+     */
+    boolean tvPlaysCompat() {
+        return compatPlayback || Protocol.PIPELINE_CODEC.equals(pipeline);
     }
 
     /** 连接详情（IMPL-SPEC §6.7 p_kv_*）的一次快照；没有连接时返回 null。 */

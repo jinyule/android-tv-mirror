@@ -1185,7 +1185,8 @@ public class MainActivity extends Activity {
         renderLayout(running, casting, mode);
         renderList(list, selected, status);
         renderSettings(resolution, fit, crop);
-        renderDetails(casting && session != null ? session.stats() : null, casting && status.compatPlayback, resolution);
+        renderDetails(casting && session != null ? session.stats() : null,
+                casting && session != null && session.tvPlaysCompat(), resolution);
         if (casting) renderCastTip(vdCasting ? vdLive : null);
         refreshVdOptions();
         shortcut.bind(status, selected, lastFoundAtMs, result != null, vdTest != null);
