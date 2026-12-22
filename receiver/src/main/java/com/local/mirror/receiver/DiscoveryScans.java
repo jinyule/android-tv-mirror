@@ -128,6 +128,12 @@ final class DiscoveryScans {
         return known;
     }
 
+    /** 令牌这一刻还算不算（不登记提示）。 */
+    synchronized boolean valid(String token, long nowMs, long wallMs) {
+        Token t = token == null ? null : find(token);
+        return t != null && t.valid(nowMs, wallMs);
+    }
+
     /** 「忘掉记住的手机」：以前显示过的码全部作废。调用方随后要换新码。 */
     synchronized void forgetTokens() {
         tokens.clear();

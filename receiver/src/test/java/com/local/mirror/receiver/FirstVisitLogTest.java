@@ -80,6 +80,9 @@ public class FirstVisitLogTest {
         Session ok = connect(Message.kv(Protocol.HELLO, DiscoveryQr.putQrToken(hello, token)));
         assertNotNull(ok.trustKey);
         MirrorHub.forgetPhones();
+        // 离开播放页时记拒绝：正等着的那台
+        connect(Message.kv(Protocol.HELLO, new KeyValues().put("proto", Protocol.VERSION).put("name", "小明的手机").put("id", ID)));
+        MirrorHub.onTvExit();
 
         StringBuilder all = new StringBuilder();
         for (ShadowLog.LogItem i : ShadowLog.getLogs()) {
@@ -87,7 +90,7 @@ public class FirstVisitLogTest {
             if (i.throwable != null) all.append(i.throwable).append('\n');
         }
         String s = all.toString();
-        assertTrue(s, s.contains("HELLO") && s.contains("记住这台手机") && s.contains("取消请求"));
+        assertTrue(s, s.contains("HELLO") && s.contains("记住这台手机") && s.contains("取消请求") && s.contains("记为拒绝"));
         for (String secret : new String[] {ID, token, ok.trustKey, hello.get(TrustProof.KEY_MAC, "")}) {
             assertFalse(secret, s.contains(secret));
         }

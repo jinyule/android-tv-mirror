@@ -42,6 +42,7 @@ public class FirstVisitHubTest {
         MessageWriter w;
         MessageReader r;
         Socket socket;
+        Session session;
         KeyValues ack;
         /** 电视接受了的会话；没接受为 null。 */
         Session tv;
@@ -77,6 +78,7 @@ public class FirstVisitHubTest {
 
     @After
     public void tearDown() throws IOException {
+        for (Session s : sessions) MirrorHub.cancelAdmit(s);
         for (Session s : sessions) s.close("测试结束", false);
         for (Session s : sessions) s.awaitStopped(3000);
         for (Socket c : clients) c.close();
@@ -87,6 +89,13 @@ public class FirstVisitHubTest {
     }
 
     private Phone connect(String id, KeyValues extra) throws IOException {
+        Phone p = hello(id, extra);
+        answer(p);
+        return p;
+    }
+
+    /** 连上来发 HELLO，电视读完了、还没判定。 */
+    private Phone hello(String id, KeyValues extra) throws IOException {
         Phone p = new Phone();
         p.socket = new Socket("127.0.0.1", server.getLocalPort());
         clients.add(p.socket);
@@ -96,9 +105,15 @@ public class FirstVisitHubTest {
         if (id != null) kv.put("id", id);
         for (java.util.Map.Entry<String, String> e : extra.asMap().entrySet()) kv.put(e.getKey(), e.getValue());
         p.w.write(Message.kv(Protocol.HELLO, kv));
-        Session s = new Session(server.accept());
-        sessions.add(s);
-        s.readHello();
+        p.session = new Session(server.accept());
+        sessions.add(p.session);
+        p.session.readHello();
+        return p;
+    }
+
+    /** 判定、回 HELLO_ACK。 */
+    private static void answer(Phone p) throws IOException {
+        Session s = p.session;
         TakeoverPolicy.Decision d = MirrorHub.admit(s);
         if (d.accepted()) {
             s.acceptHello(TV, 1000000);
@@ -110,7 +125,6 @@ public class FirstVisitHubTest {
         p.r = new MessageReader(p.socket.getInputStream());
         p.r.readPreamble();
         p.ack = p.r.read().kv();
-        return p;
     }
 
     private static KeyValues fresh() {
@@ -125,6 +139,20 @@ public class FirstVisitHubTest {
         TakeoverPolicy.Prompt p = MirrorHub.firstVisitPrompt();
         assertTrue("应该正在问", p.visible);
         assertTrue(MirrorHub.approveFirstVisit(p.cycle));
+    }
+
+    /** 说第一句话，等电视听到（不等它记）。 */
+    private static void ping(Phone p) throws Exception {
+        p.w.write(Message.kv(Protocol.PING, new KeyValues().put("t", 1)));
+        long end = System.currentTimeMillis() + 3000;
+        while (!p.tv.phoneHeard && System.currentTimeMillis() < end) Thread.sleep(5);
+        assertTrue(p.tv.phoneHeard);
+    }
+
+    private static String issue(int seed) {
+        String token = DiscoveryQr.newToken(new Random(seed));
+        DiscoveryScans.get().issued(token, android.os.SystemClock.elapsedRealtime(), System.currentTimeMillis());
+        return token;
     }
 
     /** 手机读到 ACK 以后说第一句话，电视这时才记住它。 */
@@ -360,5 +388,144 @@ public class FirstVisitHubTest {
         assertTrue(TrustProof.isFirstVisit(p.ack));
         assertTrue(ProtocolFields.denial(p.ack).retryAfterMs > 50000);
         assertFalse(MirrorHub.firstVisitPrompt().visible);
+    }
+
+    /** 按了确认、手机还没连上来，这时忘掉手机：那次同意也作废。 */
+    @Test(timeout = 20000)
+    public void forgettingDropsUnusedApproval() throws Exception {
+        assertNull(connect(ID, fresh()).tv);
+        approve();
+        MirrorHub.forgetPhones();
+        assertNull(connect(ID, fresh()).tv);
+    }
+
+    /** 忘掉手机以后，断线 30 秒的宽限也没有了。 */
+    @Test(timeout = 20000)
+    public void forgettingEndsReconnectGrace() throws Exception {
+        assertNull(connect(null, new KeyValues()).tv);
+        approve();
+        Phone p = connect(null, new KeyValues());
+        ping(p);
+        hangUp(p);
+        MirrorHub.forgetPhones();
+        assertNull(connect(null, new KeyValues()).tv);
+    }
+
+    /** 手机说过话就是收到 HELLO_ACK 了，那次同意已经用掉：断线后不能再拿它投一次。 */
+    @Test(timeout = 20000)
+    public void approvalIsSpentOncePhoneHasSpoken() throws Exception {
+        assertNull(connect(ID, fresh()).tv);
+        approve();
+        Phone p = connect(ID, fresh());
+        speak(p);
+        hangUp(p);
+        // 只留下那次同意：记录换成空的
+        MirrorHub.useTrustStore(new TrustStore(new TextStorage.Memory(), TV_ID));
+        assertNull(connect(ID, fresh()).tv);
+    }
+
+    /** 正在显示配对码时不弹确认页；码收起来再问。 */
+    @Test(timeout = 20000)
+    public void notAskedWhilePairingCodeIsShown() throws Exception {
+        QrPairHubTest.FakeEnv env = new QrPairHubTest.FakeEnv();
+        QrPairHub hub = new QrPairHub(env);
+        QrPairHub.install(hub);
+        try {
+            hub.onShow(new QrPairHubTest.FakePeer(), new com.local.mirror.proto.PairQr.Show("sid0000a", "phone-a", "手机",
+                    QrPairHubTest.QR, Protocol.PAIR_QR_TTL_MS), QrMatrix.encode(QrPairHubTest.QR, 10));
+            assertTrue(hub.showingCode());
+            Phone p = connect(ID, fresh());
+            assertNull(p.tv);
+            assertEquals(Protocol.REASON_BUSY, p.ack.get("reason", ""));
+            assertFalse(MirrorHub.takeoverPromptVisible());
+            assertTrue("码没被挤掉", hub.showingCode());
+        } finally {
+            QrPairHub.install(null);
+        }
+        assertEquals(Protocol.REASON_NEED_CONFIRM, connect(ID, fresh()).ack.get("reason", ""));
+    }
+
+    /** 不合规（带空格、太长）的 id 当成没有 id：不能靠它顶掉正在投的那台，也不记。 */
+    @Test(timeout = 20000)
+    public void weirdIdCountsAsNoId() throws Exception {
+        for (String bad : new String[] {"my phone", new String(new char[65]).replace('\0', 'x')}) {
+            MirrorHub.resetTakeoverForTest();
+            assertNull(connect(bad, fresh()).tv);
+            approve();
+            Phone p = connect(bad, fresh());
+            assertNotNull(p.tv);
+            assertEquals("", p.tv.deviceId);
+            ping(p);
+            Phone same = connect(bad, fresh());
+            assertNull("同样的 id 再来一条，不能直接顶掉", same.tv);
+            assertSame(p.tv, MirrorHub.current());
+            assertEquals(0, MirrorHub.rememberedPhones());
+            hangUp(p);
+        }
+    }
+
+    /** 同意的是一台没有 id 的设备，同一个 IP 上抄了别人 id 的不能拿去用。 */
+    @Test(timeout = 20000)
+    public void approvalIsNotUsedByImpostorOnSameIp() throws Exception {
+        String key = firstTime();
+        assertNull(connect(null, new KeyValues()).tv);
+        approve();
+        assertNull(connect(ID, fresh()).tv);
+        assertNotNull("被同意的那台还能用", connect(null, new KeyValues()).tv);
+        assertNotNull(key);
+    }
+
+    /** 读完 HELLO 到判定之间按了「忘掉」：旧码不算了。 */
+    @Test(timeout = 20000)
+    public void forgettingBetweenHelloAndDecisionVoidsToken() throws Exception {
+        Phone p = hello(ID, fresh().put(DiscoveryQr.KEY_QR_TOKEN, issue(11)));
+        MirrorHub.forgetPhones();
+        answer(p);
+        assertNull(p.tv);
+        assertEquals(0, MirrorHub.rememberedPhones());
+    }
+
+    /** 判定时在等别的连接接管完，这几秒里按了「忘掉」：带旧码的、以前记住的都要重新问。 */
+    @Test(timeout = 20000)
+    public void forgettingWhileWaitingForSlotVoidsTokenAndRecord() throws Exception {
+        String key = firstTime();
+        for (int i = 0; i < 2; i++) {
+            Phone first = hello("22222222-2222-3333-4444-555555555555", fresh().put(DiscoveryQr.KEY_QR_TOKEN, issue(20 + i)));
+            assertTrue(MirrorHub.admit(first.session).accepted());
+            final Phone second = i == 0 ? hello(ID, proof(key, 100))
+                    : hello("33333333-2222-3333-4444-555555555555", fresh().put(DiscoveryQr.KEY_QR_TOKEN, issue(30)));
+            final TakeoverPolicy.Decision[] d = new TakeoverPolicy.Decision[1];
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        d[0] = MirrorHub.admit(second.session);
+                    } catch (IOException e) {
+                        throw new RuntimeException(e);
+                    }
+                }
+            });
+            t.start();
+            long end = System.currentTimeMillis() + 2000;
+            while (t.getState() != Thread.State.TIMED_WAITING && System.currentTimeMillis() < end) Thread.sleep(2);
+            MirrorHub.forgetPhones();
+            MirrorHub.cancelAdmit(first.session);
+            t.join(5000);
+            assertNotNull(d[0]);
+            assertFalse("第 " + i + " 种", d[0].accepted());
+            MirrorHub.resetTakeoverForTest();
+        }
+    }
+
+    /** 排队的、限频用完的，HELLO_ACK 里说清楚。 */
+    @Test(timeout = 20000)
+    public void ackSaysQueueOrScanOnly() throws Exception {
+        Phone asked = connect(ID, fresh());
+        assertNull("正在问的不带", asked.ack.get(TrustProof.KEY_FIRST_WAIT, null));
+        Phone queued = connect("22222222-2222-3333-4444-555555555555", fresh());
+        assertEquals(TrustProof.WAIT_QUEUE, queued.ack.get(TrustProof.KEY_FIRST_WAIT, ""));
+        assertTrue(MirrorHub.denyFirstVisit(MirrorHub.firstVisitPrompt().cycle));
+        Phone hurried = connect("33333333-2222-3333-4444-555555555555", fresh().put("waitLeftMs", 20000));
+        assertTrue("同一 IP 还要等 60 秒，它只剩 20 秒", TrustProof.isScanOnly(hurried.ack));
     }
 }

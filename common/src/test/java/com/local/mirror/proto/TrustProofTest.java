@@ -96,6 +96,20 @@ public class TrustProofTest {
         assertFalse("未知取值按老说法", TrustProof.isFirstVisit(new KeyValues().put(TrustProof.KEY_CONFIRM_FOR, "xyz")));
     }
 
+    /** 排队还是只能扫码：没带、不认识的都按排队。 */
+    @Test
+    public void scanOnlyFlag() {
+        assertTrue(TrustProof.isScanOnly(TrustProof.putFirstVisit(new KeyValues(), true, true)));
+        KeyValues queue = TrustProof.putFirstVisit(new KeyValues(), true, false);
+        assertTrue(TrustProof.isFirstVisit(queue));
+        assertEquals("queue", queue.get("firstWait", ""));
+        assertFalse(TrustProof.isScanOnly(queue));
+        assertNull("不是排队就不带", TrustProof.putFirstVisit(new KeyValues(), false, false).get("firstWait", null));
+        assertFalse(TrustProof.isScanOnly(TrustProof.putFirstVisit(new KeyValues())));
+        assertFalse(TrustProof.isScanOnly(TrustProof.putFirstVisit(new KeyValues()).put("firstWait", "xyz")));
+        assertFalse("不是第一次来访", TrustProof.isScanOnly(new KeyValues().put("firstWait", "scan")));
+    }
+
     @Test
     public void logsNeverCarrySecrets() {
         KeyValues kv = TrustProof.putProof(new KeyValues().put("id", "phone-1").put("name", "手机"), KEY, "tv-1", "phone-1", 42);

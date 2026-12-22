@@ -33,7 +33,10 @@ final class FirstVisitView {
     private final TextView name;
     private final TextView ask;
     private final TextView sub;
+    /** 「确认 允许」还不能按时的不透明度。 */
+    static final float UNARMED_ALPHA = 0.3f;
     private final LinearLayout keys;
+    private final View ok;
     private final TextView left;
     private final LinearLayout qrBox;
     private final DiscoveryQrView qrView;
@@ -61,7 +64,9 @@ final class FirstVisitView {
         col.addView(sub, TvViews.margins(0, 28, 0, 0));
 
         keys = TvViews.row(c);
-        keys.addView(TvViews.keyLine(c, TvText.TV_FIRST_OK, KEYS, Colors.TEXT1), TvViews.lpWrap());
+        ok = TvViews.keyLine(c, TvText.TV_FIRST_OK, KEYS, Colors.TEXT1);
+        keys.addView(ok, TvViews.lpWrap());
+        setArmed(false);
         keys.addView(TvViews.keyLine(c, TvText.TV_FIRST_BACK, KEYS, Colors.TEXT1), TvViews.margins(72, 0, 0, 0));
         col.addView(keys, TvViews.margins(0, 56, 0, 0));
         left = TvViews.text(c, Size.LEAD, Fonts.REGULAR, Colors.TEXT2);
@@ -92,6 +97,15 @@ final class FirstVisitView {
         keys.setVisibility(View.VISIBLE);
         left.setVisibility(View.VISIBLE);
         TvViews.setText(left, TvText.format(TvText.TV_FIRST_LEFT, TvText.qrRemaining(leftMs)));
+    }
+
+    /** 「确认」现在算不算：不算时置灰。 */
+    void setArmed(boolean armed) {
+        ok.setAlpha(armed ? 1f : UNARMED_ALPHA);
+    }
+
+    boolean armedShown() {
+        return ok.getAlpha() == 1f;
     }
 
     /** 按了确认，等它连上来。 */

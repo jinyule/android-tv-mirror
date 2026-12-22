@@ -236,4 +236,64 @@ public class FirstVisitPolicyTest {
         p.forgetApprovals();
         assertEquals(Protocol.REASON_NEED_CONFIRM, idle(stranger("B", "1.1.1.2"), 2 * S));
     }
+
+    /** 按来源 IP 记的同意，只给当时那个 id 用。 */
+    @Test
+    public void approvalByIpIsTiedToTheAskedId() {
+        idle(stranger("", "1.1.1.9"), 0);
+        p.approve(p.prompt(0).cycle, S);
+        TakeoverPolicy.Request fake = stranger("A", "1.1.1.9").disputed(true);
+        assertNotNull(idle(fake, 2 * S));
+        TakeoverPolicy.Decision d = p.decide(stranger("", "1.1.1.9"), null, 3 * S);
+        assertTrue(d.accepted());
+        p.refund(d.key, 4 * S);
+        assertNotNull("退还以后也一样", idle(fake, 5 * S));
+        assertNull(idle(stranger("", "1.1.1.9"), 6 * S));
+    }
+
+    /** 提示是给没有 id 的那台弹的：同一 IP 上抄 id 的来请求，只能排队，不能替它续着。 */
+    @Test
+    public void impostorOnSameIpDoesNotShareThePrompt() {
+        idle(stranger("", "1.1.1.9"), 0);
+        assertEquals(Protocol.REASON_BUSY, idle(stranger("A", "1.1.1.9").disputed(true), S));
+        assertFalse(p.promptVisible(6 * S));
+    }
+
+    private boolean scanOnly(TakeoverPolicy.Request r, long t) {
+        TakeoverPolicy.Decision d = p.decide(r, null, t);
+        assertEquals(Protocol.REASON_BUSY, d.reason);
+        return d.scanOnly;
+    }
+
+    /** 限频用完：等到手机放弃也不会问，要说「只能扫码」。快恢复时又变回排队。 */
+    @Test
+    public void floodLimitTellsPhoneToScan() {
+        for (int i = 0; i < TakeoverPolicy.FIRST_PROMPT_MAX; i++) {
+            assertEquals(Protocol.REASON_NEED_CONFIRM, idle(stranger("X" + i, "1.1.2." + i), i * 10L * S));
+        }
+        assertFalse("还有提示亮着，同意了就能问到", scanOnly(stranger("Y", "1.1.1.9"), 51 * S));
+        assertTrue(scanOnly(stranger("Y", "1.1.1.9"), 60 * S));
+        long back = TakeoverPolicy.FIRST_PROMPT_WINDOW_US;
+        assertTrue(scanOnly(stranger("Y", "1.1.1.9"), back - 121 * S));
+        assertFalse("它放弃之前能问到", scanOnly(stranger("Y", "1.1.1.9"), back - 100 * S));
+        assertTrue("老手机按 2 分钟算",
+                scanOnly(new TakeoverPolicy.Request("Z", "手机", "1.1.1.8", -1, -1), back - 120 * S));
+    }
+
+    /** 同一 IP 刚被拒：1 分钟内能轮到的算排队，等不到的说只能扫码。 */
+    @Test
+    public void ipHoldIsQueueWhenPhoneCanWaitItOut() {
+        idle(stranger("B", "1.1.1.2"), 0);
+        p.deny(p.prompt(0).cycle, 0);
+        assertFalse(scanOnly(stranger("B2", "1.1.1.2"), S));
+        assertTrue(scanOnly(new TakeoverPolicy.Request("B3", "手机", "1.1.1.2", 90000, 30000), S));
+    }
+
+    @Test
+    public void pairingCodeAndTakeoverAreNeverScanOnly() {
+        assertFalse(scanOnly(stranger("B", "1.1.1.2").hold(true), 0));
+        p.decide(stranger("B", "1.1.1.2"), "A", S);
+        assertFalse(p.decide(stranger("C", "1.1.1.3"), "A", S).scanOnly);
+        assertFalse(p.decide(stranger("B", "1.1.1.2"), null, 2 * S).scanOnly);
+    }
 }

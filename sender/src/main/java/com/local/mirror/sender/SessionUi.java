@@ -272,6 +272,10 @@ final class SessionUi {
                 s.eyebrow = busy ? Copy.P_SCREEN_BUSY_EB : Copy.P_SCREEN_CONFIRM_EB;
                 s.meta = Copy.f(Copy.P_SCREEN_WAITED_FULL, mmss(st.waitedMs));
                 s.title = busy ? Copy.P_SCREEN_BUSY_TITLE : Copy.P_SCREEN_CONFIRM_TITLE;
+                if (k == ConnectFailure.FIRST_SCAN) {
+                    s.eyebrow = CopyTrust.TR_SCANONLY_EB;
+                    s.title = CopyTrust.TR_SCANONLY_TITLE;
+                }
                 s.titleIsName = false;
                 s.remote = busy ? Remote.BUSY : Remote.CONFIRM;
                 s.steps = new Step[] {Step.DONE, Step.DONE, Step.DOING};
@@ -521,8 +525,10 @@ final class SessionUi {
                         break;
                     case FIRST_VISIT:
                     case FIRST_BUSY:
+                    case FIRST_SCAN:
                         return new Card(Copy.P_SCREEN_EB_FAIL, CardTone.FAIL, CardKind.WARN, "alert",
-                                k == ConnectFailure.FIRST_VISIT ? CopyTrust.TR_TIMEOUT_T : Copy.P_END_TIMEOUT_BUSY_T,
+                                k == ConnectFailure.FIRST_VISIT ? CopyTrust.TR_TIMEOUT_T
+                                        : k == ConnectFailure.FIRST_SCAN ? CopyTrust.TR_SCANONLY_T : Copy.P_END_TIMEOUT_BUSY_T,
                                 Copy.hint(k), null, null, scanButton(), true);
                     case HANDSHAKE:
                         title = Copy.P_END_TIMEOUT_HANDSHAKE_T;
@@ -634,6 +640,9 @@ final class SessionUi {
                 case FIRST_BUSY:
                     return new Card(null, CardTone.NONE, CardKind.NEUTRAL, "info", CopyTrust.TR_BUSY_T,
                             CopyTrust.TR_BUSY_B, null, null, scanButton(), false);
+                case FIRST_SCAN:
+                    return new Card(null, CardTone.NONE, CardKind.WARN, "scan", CopyTrust.TR_SCANONLY_T,
+                            CopyTrust.TR_SCANONLY_B, null, null, scanButton(), false);
                 default:
                     return card(null, CardTone.NONE, CardKind.NEUTRAL, "info", Copy.P_EXPLAIN_BUSY_T,
                             Copy.P_EXPLAIN_BUSY_B);
@@ -746,7 +755,7 @@ final class SessionUi {
         if (sw.phase == SessionStatus.Phase.WAIT_CONFIRM) {
             title = Copy.f(Copy.P_SW_TITLE_CONFIRM, y);
         } else if (sw.phase == SessionStatus.Phase.BUSY) {
-            title = Copy.f(Copy.P_SW_TITLE_BUSY, y);
+            title = Copy.f(sw.failure == ConnectFailure.FIRST_SCAN ? CopyTrust.TR_SCANONLY_SW : Copy.P_SW_TITLE_BUSY, y);
         } else if (sw.failure == ConnectFailure.UNREACHABLE && sw.waitedMs >= WAITED_SHOW_MS) {
             title = Copy.f(Copy.P_SW_TITLE_UNREACHABLE, y);
         } else if (st.reconnectingGoneOld()) {
@@ -820,6 +829,7 @@ final class SessionUi {
     static Dock sessionDock(SessionStatus st) {
         if (st.firstConnection()) {
             String pre = st.phase == SessionStatus.Phase.WAIT_CONFIRM ? Copy.P_DOCK_CONFIRM
+                    : st.failure == ConnectFailure.FIRST_SCAN ? CopyTrust.TR_SCANONLY_DOCK
                     : st.phase == SessionStatus.Phase.BUSY ? Copy.P_DOCK_BUSY : Copy.P_DOCK_WAIT;
             return new Dock(pre, Copy.P_CTA_CANCEL, null, DockVariant.GHOST, DockAction.CANCEL);
         }
@@ -1082,7 +1092,8 @@ final class SessionUi {
             case WAIT_CONFIRM:
             case BUSY: {
                 acts.add(NotifAction.CANCEL);
-                String body = st.phase == SessionStatus.Phase.BUSY ? Copy.N_CONFIRM_BODY_BUSY : Copy.N_CONFIRM_BODY;
+                String body = st.failure == ConnectFailure.FIRST_SCAN ? CopyTrust.TR_SCANONLY_N
+                        : st.phase == SessionStatus.Phase.BUSY ? Copy.N_CONFIRM_BODY_BUSY : Copy.N_CONFIRM_BODY;
                 return new Notif(Copy.f(Copy.N_CONFIRM_TITLE, x), Copy.f(body, mmss(st.waitedMs)),
                         0, acts, null, true);
             }

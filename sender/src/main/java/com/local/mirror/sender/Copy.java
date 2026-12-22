@@ -544,6 +544,8 @@ final class Copy {
                 return CopyTrust.TR_HINT;
             case FIRST_BUSY:
                 return CopyTrust.TR_HINT_BUSY;
+            case FIRST_SCAN:
+                return CopyTrust.TR_HINT_SCAN;
             default:
                 return P_HINT_UNREACHABLE;
         }
@@ -564,6 +566,8 @@ final class Copy {
                 return CopyTrust.TR_SHORT;
             case FIRST_BUSY:
                 return P_SHORT_BUSY;
+            case FIRST_SCAN:
+                return CopyTrust.TR_SHORT_SCAN;
             default:
                 return P_SHORT_UNREACHABLE;
         }

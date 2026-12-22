@@ -83,6 +83,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     /** 第 51 节：HELLO 里的信任证明、是不是带着有效的扫码令牌。 */
     TrustProof.Proof trustProof = TrustProof.read(null);
     boolean scannedCode;
+    private String scannedToken;
     /** 接受它的那次判定（{@link MirrorHub#admit}），没接受过时为 null。 */
     volatile TakeoverPolicy.Decision admission;
     /** 要记住这台手机（第一次，或老手机升级后补密钥）；false = 已经记着，只更新时间。 */
@@ -295,7 +296,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         if (hello != null && hello.type == Protocol.BYE) {
             // P8「取消请求」：手机取消 / 停止换手机请求时新开一条连接，第一条就是 BYE（带和 HELLO 相同的 id）
             KeyValues kv = hello.kv();
-            deviceId = kv.get("id", "");
+            deviceId = TrustStore.idOrNone(kv.get("id", ""));
             cancelRequest = true;
             Log.i(TAG, "#" + id + " 取消请求 BYE " + TrustProof.redact(kv));
             return;
@@ -313,7 +314,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         KeyValues kv = hello.kv();
         // 令牌和信任证明不能进日志
         Log.i(TAG, "#" + id + " HELLO " + TrustProof.redact(kv));
-        deviceId = kv.get("id", "");
+        deviceId = TrustStore.idOrNone(kv.get("id", ""));
         senderName = kv.get("name", "");
         senderModel = kv.get("model", "");
         String m = kv.get("mode", Protocol.MODE_LOW_LATENCY);
@@ -324,11 +325,18 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         waitLeftMs = ProtocolFields.waitLeftMs(kv);
         trustProof = TrustProof.read(kv);
         // 扫码添加电视：带着有效令牌的不用在电视上确认；等待页提示「扫码添加了这台电视」
-        scannedCode = DiscoveryScans.get().onHello(com.local.mirror.proto.DiscoveryQr.qrToken(kv), senderName,
+        scannedToken = com.local.mirror.proto.DiscoveryQr.qrToken(kv);
+        scannedCode = DiscoveryScans.get().onHello(scannedToken, senderName,
                 android.os.SystemClock.elapsedRealtime(), System.currentTimeMillis());
     }
 
     /** 换手机判定用的请求（A6：带 HELLO 的 waitMs / waitLeftMs）。 */
+    /** 扫过这台电视的码，而且这一刻还算数（读完 HELLO 以后电视上可能按了「忘掉」）。 */
+    boolean scannedCodeStillValid() {
+        return scannedCode && DiscoveryScans.get().valid(scannedToken, android.os.SystemClock.elapsedRealtime(),
+                System.currentTimeMillis());
+    }
+
     TakeoverPolicy.Request takeoverRequest() {
         return new TakeoverPolicy.Request(deviceId, senderName, remoteIp(), waitMs, waitLeftMs);
     }
@@ -372,7 +380,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         this.maxBitrate = maxBitrate;
         KeyValues kv = ackFields(tv).put("accepted", 0).put("reason", d.reason);
         if (d.denied()) ProtocolFields.putDeny(kv, d.denyScope, d.retryAfterMs);
-        if (d.firstVisit) TrustProof.putFirstVisit(kv);
+        if (d.firstVisit) TrustProof.putFirstVisit(kv, Protocol.REASON_BUSY.equals(d.reason), d.scanOnly);
         writer.write(Message.kv(Protocol.HELLO_ACK, kv));
     }
 

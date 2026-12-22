@@ -17,6 +17,16 @@ final class CopyTrust {
     static final String TR_BUSY_T = "稍等片刻";
     static final String TR_BUSY_B = "电视正在处理别的请求，处理完就会问到你，不用重新点。\n不想等？扫一下电视上的码，能直接投。";
     static final String TR_SCAN = "去扫码";
+    // 电视说等下去也不会问了（问过好几次没人同意，或刚被拒）
+    static final String TR_SCANONLY_EB = "现在只能扫码";
+    static final String TR_SCANONLY_TITLE = "请扫一下\n电视上的码";
+    static final String TR_SCANONLY_T = "现在只能扫码投屏";
+    static final String TR_SCANONLY_B = "刚才没人在电视上同意，电视暂时不再弹出来问。扫一下电视上的码，就能直接投。";
+    static final String TR_SCANONLY_DOCK = "扫一下电视上的码就能投";
+    /** %1$s 是电视名。 */
+    static final String TR_SCANONLY_SW = "现在只能扫码：%1$s";
+    /** %1$s 是已等时长。 */
+    static final String TR_SCANONLY_N = "请扫一下电视上的码 · 已等 %1$s";
 
     // ---- 没投成 ----
     static final String TR_DENIED_EB = "电视上没有同意";
@@ -27,5 +37,7 @@ final class CopyTrust {
     static final String TR_TIMEOUT_T = "等了 2 分钟，电视上没人按「确认」";
     static final String TR_HINT = "第一次投到这台电视，要在电视上按「确认」。也可以扫一下电视上的码，直接投。";
     static final String TR_HINT_BUSY = "电视一直在处理别的请求，没有问到你。扫一下电视上的码，能直接投。";
+    static final String TR_HINT_SCAN = "电视暂时不再弹出来问。扫一下电视上的码，能直接投。";
+    static final String TR_SHORT_SCAN = "现在只能扫码";
     static final String TR_SHORT = "没人按确认";
 }

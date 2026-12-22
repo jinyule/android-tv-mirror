@@ -375,7 +375,8 @@ public final class Main {
             socket.close();
             boolean busy = Protocol.REASON_BUSY.equals(reason);
             if ((busy || Protocol.REASON_NEED_CONFIRM.equals(reason)) && System.currentTimeMillis() < waitUntilMs) {
-                log(TrustProof.isFirstVisit(ak) ? (busy ? "第一次来访，电视现在顾不上问；1 秒后重试" : "第一次来访，请在电视上按「确认」；1 秒后重试")
+                log(TrustProof.isFirstVisit(ak) ? (busy ? (TrustProof.isScanOnly(ak) ? "第一次来访，电视说现在只能扫码；1 秒后重试"
+                                : "第一次来访，电视现在顾不上问；1 秒后重试") : "第一次来访，请在电视上按「确认」；1 秒后重试")
                         : busy ? "电视正在处理另一台手机的请求，请稍后；1 秒后重试"
                         : "电视正在投另一台手机，请在电视上按确认键允许切换；1 秒后重试");
                 Thread.sleep(1000);

@@ -71,6 +71,8 @@ final class Connection {
         final boolean firstVisit;
         /** 回绝的是哪台电视，没带时为 null。 */
         final String tvId;
+        /** 第 51 节：busy 时电视说等下去也不会问，只能扫码。老电视不带，当作在排队。 */
+        boolean scanOnly;
 
         RejectedException(String reason) {
             this(reason, -1, null);
@@ -101,7 +103,9 @@ final class Connection {
                 ProtocolFields.Denial d = ProtocolFields.denial(kv);
                 return new RejectedException(reason, d.isIdle() ? 0 : d.retryAfterMs, d.scope, first, tvId);
             }
-            return new RejectedException(reason, -1, null, first, tvId);
+            RejectedException e = new RejectedException(reason, -1, null, first, tvId);
+            e.scanOnly = TrustProof.isScanOnly(kv);
+            return e;
         }
     }
 

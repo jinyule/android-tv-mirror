@@ -44,7 +44,6 @@ public class FirstVisitActivityTest {
     public void setUp() throws IOException {
         server = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
         MirrorHub.resetTakeoverForTest();
-        MirrorHub.playerVisible = false;
         // 上一个用例留下的
         while (Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedActivity() != null) { }
     }
@@ -53,7 +52,6 @@ public class FirstVisitActivityTest {
     public void tearDown() throws IOException {
         if (page != null && !page.get().isDestroyed()) page.pause().stop().destroy();
         server.close();
-        MirrorHub.playerVisible = false;
     }
 
     /** 手机请求一次；返回电视的判定。 */
@@ -76,6 +74,7 @@ public class FirstVisitActivityTest {
 
     private void open() {
         page = Robolectric.buildActivity(FirstVisitActivity.class).setup();
+        page.windowFocusChanged(true);
         idle(0);
     }
 
@@ -84,8 +83,9 @@ public class FirstVisitActivityTest {
     }
 
     private void press(int key) {
-        page.get().dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key));
-        page.get().dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
+        long t = SystemClock.uptimeMillis();
+        page.get().dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, key, 0));
+        page.get().dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, key, 0));
     }
 
     private Intent launched() {
@@ -112,18 +112,125 @@ public class FirstVisitActivityTest {
         assertTrue(request(ID).denied());
     }
 
-    /** 弹出来的一瞬间手正好在按遥控器。 */
+    private static final int OK = KeyEvent.KEYCODE_DPAD_CENTER;
+
+    private boolean okLit() {
+        return page.get().okLitForTest();
+    }
+
+    /** 还在问：没同意，也没记成拒绝。 */
+    private void assertStillAsking(String why) throws IOException {
+        TakeoverPolicy.Decision d = request(ID);
+        assertFalse(why, d.accepted());
+        assertFalse(why, d.denied());
+        assertFalse(why, page.get().isFinishing());
+    }
+
+    /** 弹出来的一瞬间手正好在按遥控器：「确认」不算、置灰；「返回」随时算。 */
     @Test
-    public void keyRightAfterPageAppearsDoesNotCount() throws IOException {
+    public void confirmRightAfterPageAppearsDoesNotCount() throws IOException {
         request(ID);
         open();
-        press(KeyEvent.KEYCODE_DPAD_CENTER);
-        TakeoverPolicy.Decision d = request(ID);
-        assertFalse(d.accepted());
-        assertFalse(d.denied());
+        assertFalse(okLit());
+        idle(FirstVisitActivity.ARM_MS - 1);
+        assertFalse(okLit());
+        press(OK);
+        assertStillAsking("差一点到时间");
         press(KeyEvent.KEYCODE_BACK);
-        assertFalse(page.get().isFinishing());
-        assertFalse(request(ID).denied());
+        assertTrue(page.get().isFinishing());
+        assertTrue(request(ID).denied());
+    }
+
+    /** 连按 10 下都不算，停手 1.5 秒以后的那一下才算。 */
+    @Test
+    public void pressingRepeatedlyNeverCounts() throws IOException {
+        request(ID);
+        open();
+        for (int i = 0; i < 10; i++) {
+            idle(1000);
+            press(OK);
+            assertStillAsking("第 " + (i + 1) + " 下");
+            assertFalse(okLit());
+        }
+        idle(FirstVisitActivity.ARM_MS);
+        assertTrue("停手 1.5 秒后亮起来", okLit());
+        press(OK);
+        assertTrue(request(ID).accepted());
+    }
+
+    /** 屏保盖着（没有焦点）时时间不走；屏保退了从头算。 */
+    @Test
+    public void timeStandsStillUnderScreensaver() throws IOException {
+        request(ID);
+        page = Robolectric.buildActivity(FirstVisitActivity.class).setup();
+        page.windowFocusChanged(false);
+        idle(20_000);
+        request(ID);
+        idle(FirstVisitActivity.ARM_MS * 2);
+        assertFalse(okLit());
+        press(OK);
+        assertStillAsking("没有焦点");
+        page.windowFocusChanged(true);
+        press(OK);
+        assertStillAsking("唤醒后紧接着的第二下");
+        idle(FirstVisitActivity.ARM_MS);
+        press(OK);
+        assertTrue(request(ID).accepted());
+    }
+
+    /** 已经能按了，又被盖住、或离开前台再回来：重新计时。 */
+    @Test
+    public void comingBackStartsOver() throws IOException {
+        request(ID);
+        open();
+        idle(FirstVisitActivity.ARM_MS);
+        assertTrue(okLit());
+        page.windowFocusChanged(false);
+        assertFalse(okLit());
+        page.windowFocusChanged(true);
+        press(OK);
+        assertStillAsking("焦点刚回来");
+        idle(FirstVisitActivity.ARM_MS);
+        assertTrue(okLit());
+        page.pause();
+        page.resume();
+        press(OK);
+        assertStillAsking("刚回到前台");
+        page.pause();
+        page.resume();
+        idle(FirstVisitActivity.ARM_MS);
+        assertTrue("回来以后不用先按一下，到时间自己亮", okLit());
+        press(OK);
+        assertTrue(request(ID).accepted());
+    }
+
+    /** 画面换成另一台手机：重新计时，正要按的那一下不能落到它头上。 */
+    @Test
+    public void anotherPhoneStartsOver() throws IOException {
+        request(ID);
+        open();
+        idle(FirstVisitActivity.ARM_MS);
+        MirrorHub.cancelRequest(last);
+        request("22222222-2222-3333-4444-555555555555");
+        idle(300);
+        assertFalse(okLit());
+        press(OK);
+        assertFalse(request("22222222-2222-3333-4444-555555555555").accepted());
+        idle(FirstVisitActivity.ARM_MS);
+        press(OK);
+        assertTrue(request("22222222-2222-3333-4444-555555555555").accepted());
+    }
+
+    /** 主线程卡住时，到点之前按的那一下晚到：按它按下的时刻算，不算数。 */
+    @Test
+    public void keyPressedBeforeButDeliveredLateDoesNotCount() throws IOException {
+        request(ID);
+        open();
+        long early = SystemClock.uptimeMillis() + 500;
+        idle(FirstVisitActivity.ARM_MS + 50);
+        assertTrue(okLit());
+        page.get().dispatchKeyEvent(new KeyEvent(early, early, KeyEvent.ACTION_DOWN, OK, 0));
+        assertStillAsking("按得早、到得晚");
     }
 
     /** 按住不放（长按重复）不算。 */
@@ -134,7 +241,8 @@ public class FirstVisitActivityTest {
         idle(FirstVisitActivity.ARM_MS + 50);
         long t = SystemClock.uptimeMillis();
         page.get().dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, 3));
-        assertFalse(request(ID).accepted());
+        assertStillAsking("一直按着");
+        assertFalse(okLit());
     }
 
     /** 主页键：离开确认页当作不允许。 */
@@ -185,10 +293,12 @@ public class FirstVisitActivityTest {
         FirstVisitActivity.showIfNeeded(RuntimeEnvironment.getApplication());
         assertNull("没人来", launched());
         request(ID);
-        MirrorHub.playerVisible = true;
+        MirrorHub.onPlayerStarted();
+        MirrorHub.onPlayerStarted();
+        MirrorHub.onPlayerStopped(); // 背靠背两个会话：旧页的 onStop 晚到，新页还在
         FirstVisitActivity.showIfNeeded(RuntimeEnvironment.getApplication());
         assertNull("播放页（结束卡）还在，等它走完", launched());
-        MirrorHub.playerVisible = false;
+        MirrorHub.onPlayerStopped();
         FirstVisitActivity.showIfNeeded(RuntimeEnvironment.getApplication());
         Intent i = launched();
         assertNotNull(i);

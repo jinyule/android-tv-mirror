@@ -30,7 +30,9 @@ enum ConnectFailure {
     /** 第 51 节：need_confirm 而且是第一次来访，等用户在电视上按确认键。 */
     FIRST_VISIT(CopyTrust.TR_HINT),
     /** 第 51 节：第一次来访，电视现在顾不上问。 */
-    FIRST_BUSY(CopyTrust.TR_HINT_BUSY);
+    FIRST_BUSY(CopyTrust.TR_HINT_BUSY),
+    /** 第 51 节：第一次来访，等到放弃电视也不会来问，只能扫码。照样每秒再试：扫了码下一次就带着令牌。 */
+    FIRST_SCAN(CopyTrust.TR_HINT_SCAN);
 
     private final String hint;
 
@@ -55,7 +57,7 @@ enum ConnectFailure {
 
     /** 电视在忙别的请求，等它轮到自己。 */
     boolean waitsForTurn() {
-        return this == BUSY || this == FIRST_BUSY;
+        return this == BUSY || this == FIRST_BUSY || this == FIRST_SCAN;
     }
 
     /**
@@ -68,7 +70,9 @@ enum ConnectFailure {
             String reason = ((Connection.RejectedException) e).reason;
             boolean first = ((Connection.RejectedException) e).firstVisit;
             if (Protocol.REASON_NEED_CONFIRM.equals(reason)) return first ? FIRST_VISIT : NEED_CONFIRM;
-            if (Protocol.REASON_BUSY.equals(reason)) return first ? FIRST_BUSY : BUSY;
+            if (Protocol.REASON_BUSY.equals(reason)) {
+                return ((Connection.RejectedException) e).scanOnly ? FIRST_SCAN : first ? FIRST_BUSY : BUSY;
+            }
             return null;
         }
         if (e instanceof Connection.HandshakeException) return HANDSHAKE;

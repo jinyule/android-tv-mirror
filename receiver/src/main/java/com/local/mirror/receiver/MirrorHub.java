@@ -71,11 +71,24 @@ final class MirrorHub {
     /** 记住的手机（第 51 节）。服务启动时换成存盘的。 */
     private static volatile TrustStore trust = new TrustStore(new TextStorage.Memory(), "");
     private static final SecureRandom random = new SecureRandom();
-    /** 播放页可见（onStart 到 onStop）：这时不弹第一次来访的确认页，免得把结束卡当成「离开播放页」。 */
-    static volatile boolean playerVisible;
+    /** 可见的播放页有几个（onStart 到 onStop，主线程）。背靠背的两个会话会有新旧两个，旧页的 onStop 可能晚到，所以要数。 */
+    private static int visiblePlayers;
     private static volatile java.io.File filesDir;
 
     private MirrorHub() {}
+
+    static void onPlayerStarted() {
+        visiblePlayers++;
+    }
+
+    static void onPlayerStopped() {
+        if (visiblePlayers > 0) visiblePlayers--;
+    }
+
+    /** 播放页可见：这时不弹第一次来访的确认页，免得把结束卡当成「离开播放页」。 */
+    static boolean playerVisible() {
+        return visiblePlayers > 0;
+    }
 
     static synchronized Session current() {
         return current;
@@ -132,7 +145,9 @@ final class MirrorHub {
             }
             Session cur = current;
             String curId = cur == null || cur.isClosed() ? null : cur.deviceId;
-            boolean known = v == TrustStore.Verdict.KNOWN || s.scannedCode || resumesWithoutId(s, Protocol.nowUs());
+            // 读完 HELLO、等槽位的这段时间里电视上可能按了「忘掉记住的手机」：在锁里再看一眼
+            if (v == TrustStore.Verdict.KNOWN && !trust.has(s.deviceId)) v = TrustStore.Verdict.UNKNOWN;
+            boolean known = v == TrustStore.Verdict.KNOWN || s.scannedCodeStillValid() || resumesWithoutId(s, Protocol.nowUs());
             d = takeover.decide(s.takeoverRequest().trusted(known).disputed(v == TrustStore.Verdict.DISPUTED).hold(hold),
                     curId, Protocol.nowUs());
             if (d.accepted()) {
@@ -205,7 +220,7 @@ final class MirrorHub {
     };
 
     static int rememberedPhones() {
-        return trust.count(System.currentTimeMillis());
+        return trust.count();
     }
 
     /** 等待页面板「忘掉记住的手机」：记录、以前显示过的码、没用上的批准、断线宽限一起清。 */
@@ -347,7 +362,8 @@ final class MirrorHub {
             c = new TakeoverPolicy.Current(TakeoverPolicy.key(cur.deviceId, cur.remoteIp()), cur.hasWaitFields(), stalled);
         }
         java.util.Set<String> keys = takeover.onTvExit(now, c);
-        if (!keys.isEmpty()) Log.i(TAG, "离开播放页：记为拒绝 " + keys);
+        // keys 里是手机 id，不进日志
+        if (!keys.isEmpty()) Log.i(TAG, "离开播放页：记为拒绝 " + keys.size() + " 台");
         if (p != null) {
             Log.i(TAG, "离开播放页：关掉正在接管的连接 #" + p.id);
             p.close(Protocol.BYE_TV_EXIT, true);
@@ -404,6 +420,7 @@ final class MirrorHub {
     static void resetTakeoverForTest() {
         takeover.reset();
         trust = new TrustStore(new TextStorage.Memory(), "tv-test-1");
+        visiblePlayers = 0;
         synchronized (MirrorHub.class) {
             lastEndIp = null;
             lastEndId = null;

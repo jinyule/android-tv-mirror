@@ -85,6 +85,9 @@ public class FirstVisitSessionTest {
         return RuntimeEnvironment.getApplication().getSharedPreferences("tv_trust", 0).getString("tvs", "");
     }
 
+    /** busy 时电视说的：null = 没带这个字段（老电视）。 */
+    private volatile Boolean scanOnly;
+
     private void tv() {
         while (true) {
             try {
@@ -104,7 +107,8 @@ public class FirstVisitSessionTest {
                     refuse--;
                     ack.put("accepted", 0).put("reason", refuseReason);
                     if (Protocol.REASON_DENIED.equals(refuseReason)) ProtocolFields.putDeny(ack, Protocol.DENY_SCOPE_BUSY, 40_000);
-                    w.write(Message.kv(Protocol.HELLO_ACK, TrustProof.putFirstVisit(ack)));
+                    w.write(Message.kv(Protocol.HELLO_ACK,
+                            TrustProof.putFirstVisit(ack, scanOnly != null, Boolean.TRUE.equals(scanOnly))));
                     s.close();
                     continue;
                 }
@@ -195,6 +199,15 @@ public class FirstVisitSessionTest {
         assertEquals(EndReason.Kind.DENIED, cb.ended.kind);
         assertEquals(EndReason.CODE_FIRST_VISIT, cb.ended.code);
         assertEquals(CopyTrust.TR_DENIED_T, SessionUi.resultCard(cb.ended, 1080, cb.ended.atMs, 36).title);
+    }
+
+    @Test public void tvMaySayScanOnly() throws Exception {
+        scanOnly = true;
+        refuse = 1;
+        refuseReason = Protocol.REASON_BUSY;
+        start();
+        await("只能扫码", () -> session.status().failure == ConnectFailure.FIRST_SCAN);
+        await("扫了码（或电视又肯问了）照样接上", () -> session.status().phase == SessionStatus.Phase.CONNECTED);
     }
 
     @Test public void busyForFirstVisitWaitsItsTurn() throws Exception {

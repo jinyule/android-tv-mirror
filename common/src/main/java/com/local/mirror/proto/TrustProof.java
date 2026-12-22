@@ -33,6 +33,13 @@ public final class TrustProof {
     /** HELLO_ACK accepted=0：在等什么确认。{@link #CONFIRM_FIRST} = 第一次来访；没带 = 换手机（老说法）。 */
     public static final String KEY_CONFIRM_FOR = "confirmFor";
     public static final String CONFIRM_FIRST = "first";
+    /**
+     * HELLO_ACK accepted=0 reason=busy、第一次来访：{@link #WAIT_QUEUE} = 在排队，等一会儿就会问到；
+     * {@link #WAIT_SCAN} = 等到手机放弃也不会问，只能扫码。没带（老电视）、不认识的都按排队。
+     */
+    public static final String KEY_FIRST_WAIT = "firstWait";
+    public static final String WAIT_QUEUE = "queue";
+    public static final String WAIT_SCAN = "scan";
     /** HELLO / BYE 里的手机 id：老手机只靠它认，不能进日志。 */
     private static final String KEY_ID = "id";
 
@@ -132,6 +139,17 @@ public final class TrustProof {
     /** 电视写 HELLO_ACK accepted=0：这台手机是第一次来访。 */
     public static KeyValues putFirstVisit(KeyValues ack) {
         return ack.put(KEY_CONFIRM_FOR, CONFIRM_FIRST);
+    }
+
+    /** 同上；busy 时另说清是在排队还是只能扫码。 */
+    public static KeyValues putFirstVisit(KeyValues ack, boolean busy, boolean scanOnly) {
+        putFirstVisit(ack);
+        return busy ? ack.put(KEY_FIRST_WAIT, scanOnly ? WAIT_SCAN : WAIT_QUEUE) : ack;
+    }
+
+    /** 手机：电视说现在只能扫码。 */
+    public static boolean isScanOnly(KeyValues ack) {
+        return isFirstVisit(ack) && WAIT_SCAN.equals(ack.get(KEY_FIRST_WAIT, "").trim());
     }
 
     public static boolean isFirstVisit(KeyValues ack) {

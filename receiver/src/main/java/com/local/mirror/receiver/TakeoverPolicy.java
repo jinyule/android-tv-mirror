@@ -116,8 +116,10 @@ final class TakeoverPolicy {
         final long retryAfterMs;
         /** 没接受时：这台手机是第一次来访（不是要换掉正在投的手机）。 */
         boolean firstVisit;
-        /** 接受时用掉的电视端批准的有效期；0 = 没用到批准。 */
-        long approvedUntilUs;
+        /** 没接受时：手机等到放弃也轮不到电视来问，只能扫码（第一次来访才有）。 */
+        boolean scanOnly;
+        /** 接受时用掉的电视端批准；null = 没用到。 */
+        Approval approval;
 
         private Decision(String reason, String key, String denyScope, long retryAfterMs) {
             this.reason = reason;
@@ -195,6 +197,17 @@ final class TakeoverPolicy {
         }
     }
 
+    /** 电视上的一次同意。按来源 IP 记的（没有 id 的、冒名的）还要对上当时的 id，同一 IP 上别的设备不能拿去用。 */
+    static final class Approval {
+        final String id;
+        final long untilUs;
+
+        Approval(String id, long untilUs) {
+            this.id = id;
+            this.untilUs = untilUs;
+        }
+    }
+
     /** 一台手机在当前请求周期里的请求记录（A6 本地计时、A15 busy 对象）。 */
     private static final class Seen {
         long firstUs;
@@ -203,10 +216,10 @@ final class TakeoverPolicy {
         long waitLeftMs = -1;
     }
 
-    private final Map<String, Long> approvedUntil = new HashMap<String, Long>();
+    private final Map<String, Approval> approved = new HashMap<String, Approval>();
     private final Map<String, Long> deniedUntil = new HashMap<String, Long>();
     /** 已被 decide 消费、但会话还没真正接管的批准（HELLO_ACK 没发出去时 {@link #refund} 退还）。 */
-    private final Map<String, Long> consumedUntil = new HashMap<String, Long>();
+    private final Map<String, Approval> consumed = new HashMap<String, Approval>();
     /** A15：「空闲时也拒绝」标记及其上限。 */
     private final Map<String, Long> exitDenied = new HashMap<String, Long>();
     private final Map<String, Seen> seen = new HashMap<String, Seen>();
@@ -256,31 +269,53 @@ final class TakeoverPolicy {
                 endPrompt();
             }
             seen.remove(key);
-            approvedUntil.remove(key);
+            approved.remove(key);
             return accept(key);
         }
         Decision d = ask(r, key, currentId == null, nowUs);
         d.firstVisit = currentId == null && !d.accepted();
+        d.scanOnly = d.firstVisit && Protocol.REASON_BUSY.equals(d.reason) && scanOnly(r, key, nowUs);
         return d;
+    }
+
+    /**
+     * 排队的手机等到它放弃时，电视也不会来问它：没人在问、而限频到那时还没过去。还有别的提示亮着的说不准（同意一次就不限了），
+     * 算排队；老手机没报还等多久，按 2 分钟算。
+     */
+    private boolean scanOnly(Request r, String key, long nowUs) {
+        if (promptVisible(nowUs)) return false;
+        long askableAt = nowUs;
+        Long hold = firstIpHoldUntil.get(r.remoteIp);
+        if (hold != null) askableAt = Math.max(askableAt, hold);
+        if (firstPrompts.size() >= FIRST_PROMPT_MAX) {
+            askableAt = Math.max(askableAt, firstPrompts.peekFirst() + FIRST_PROMPT_WINDOW_US);
+        }
+        Long ipAt = ipPromptAt.get(r.remoteIp);
+        if (ipAt != null && !key.equals(ipPromptKey.get(r.remoteIp))) {
+            askableAt = Math.max(askableAt, ipAt + IP_PROMPT_INTERVAL_US);
+        }
+        long waitMs = r.waitLeftMs >= 0 ? r.waitLeftMs : Protocol.MAX_WAIT_LEFT_MS;
+        return askableAt > nowUs && askableAt - nowUs >= waitMs * 1000L;
     }
 
     /** 要在电视上同意的两种情况：换手机（first=false）、第一次来访（first=true）。 */
     private Decision ask(Request r, String key, boolean first, long nowUs) {
         Seen sn = touch(key, r.waitLeftMs, nowUs);
         if (deniedUntil.containsKey(key)) return deny(key, Protocol.DENY_SCOPE_BUSY, remainingMs(deniedUntil, key, nowUs));
-        Long approved = approvedUntil.remove(key);
-        if (approved != null) {
-            consumedUntil.put(key, approved);
+        Approval ok = approved.get(key);
+        if (ok != null && ok.id.equals(r.id)) {
+            approved.remove(key);
+            consumed.put(key, ok);
             if (key.equals(promptKey)) endPrompt();
             seen.remove(key);
             Decision d = accept(key);
-            d.approvedUntilUs = approved;
+            d.approval = ok;
             return d;
         }
         boolean lastChance = ProtocolFields.isWaitAlmostOver(r.waitLeftMs);
         if (promptVisible(nowUs)) {
             // 提示显示期间只认第一个请求者：它的重试刷新时间；别的设备不换提示，回 busy
-            if (!key.equals(promptKey)) return busy(sn, key, nowUs);
+            if (!key.equals(promptKey) || !r.id.equals(promptId)) return busy(sn, key, nowUs);
             if (lastChance) {
                 // 手机预算将尽：立即收起，结束这个请求周期（否则排队的手机在随后 5 秒内仍会收到 busy）
                 endPrompt();
@@ -452,7 +487,7 @@ final class TakeoverPolicy {
     /** 确认键：批准提示里的设备 60 秒。没有提示时返回 false（按键不归提示处理）。 */
     synchronized boolean approve(long nowUs) {
         if (!promptVisible(nowUs)) return false;
-        approvedUntil.put(promptKey, nowUs + APPROVE_US);
+        approved.put(promptKey, new Approval(promptId, nowUs + APPROVE_US));
         seen.remove(promptKey);
         firstPrompts.clear();
         clearIpLimit();
@@ -512,7 +547,7 @@ final class TakeoverPolicy {
             changed = true;
         }
         changed |= seen.remove(key) != null;
-        changed |= approvedUntil.remove(key) != null;
+        changed |= approved.remove(key) != null;
         lastWaitLeftMs.remove(key);
         return changed;
     }
@@ -540,13 +575,13 @@ final class TakeoverPolicy {
             Seen sn = e.getValue();
             if (sn.lastBusyUs >= 0 && nowUs - sn.lastBusyUs <= PROMPT_HIDE_US) keys.add(e.getKey());
         }
-        keys.addAll(approvedUntil.keySet());
-        keys.addAll(consumedUntil.keySet());
+        keys.addAll(approved.keySet());
+        keys.addAll(consumed.keySet());
         if (curKey != null) keys.remove(curKey);
         for (String k : keys) {
             deniedUntil.put(k, nowUs + DENY_US);
-            approvedUntil.remove(k);
-            consumedUntil.remove(k);
+            approved.remove(k);
+            consumed.remove(k);
             // m2：批准 / 消费时 seen 已删，上限用单独记下的最近一次 waitLeftMs
             Long left = lastWaitLeftMs.get(k);
             long capUs = left != null ? (left + EXIT_DENY_EXTRA_MS) * 1000L : EXIT_DENY_OLD_PHONE_US;
@@ -577,8 +612,8 @@ final class TakeoverPolicy {
     }
 
     synchronized void refund(String key, long nowUs) {
-        Long until = consumedUntil.remove(key);
-        if (until != null && until > nowUs) approvedUntil.put(key, until);
+        Approval a = consumed.remove(key);
+        if (a != null && a.untilUs > nowUs) approved.put(key, a);
     }
 
     /**
@@ -586,20 +621,20 @@ final class TakeoverPolicy {
      * 免得刚按过确认又问一遍。
      */
     synchronized void restoreApproval(Decision d, long nowUs) {
-        if (d != null && d.approvedUntilUs > nowUs) approvedUntil.put(d.key, d.approvedUntilUs);
+        if (d != null && d.approval != null && d.approval.untilUs > nowUs) approved.put(d.key, d.approval);
     }
 
     /** 「忘掉记住的手机」：没用上的批准一起作废。 */
     synchronized void forgetApprovals() {
-        approvedUntil.clear();
-        consumedUntil.clear();
+        approved.clear();
+        consumed.clear();
     }
 
     /** 清空全部状态（单元测试用：MirrorHub 里的实例是进程级的）。 */
     synchronized void reset() {
-        approvedUntil.clear();
+        approved.clear();
         deniedUntil.clear();
-        consumedUntil.clear();
+        consumed.clear();
         exitDenied.clear();
         seen.clear();
         lastWaitLeftMs.clear();
@@ -619,7 +654,7 @@ final class TakeoverPolicy {
     }
 
     synchronized void settle(String key) {
-        consumedUntil.remove(key);
+        consumed.remove(key);
     }
 
     static String key(String id, String remoteIp) {
@@ -633,9 +668,9 @@ final class TakeoverPolicy {
     }
 
     private void expire(long nowUs) {
-        expire(approvedUntil, nowUs);
+        expireApprovals(approved, nowUs);
         expire(deniedUntil, nowUs);
-        expire(consumedUntil, nowUs);
+        expireApprovals(consumed, nowUs);
         expire(exitDenied, nowUs);
         expire(firstIpHoldUntil, nowUs);
         while (!firstPrompts.isEmpty() && nowUs - firstPrompts.peekFirst() >= FIRST_PROMPT_WINDOW_US) firstPrompts.removeFirst();
@@ -649,7 +684,7 @@ final class TakeoverPolicy {
         // 只留还可能用得上的（正在请求、已批准、正在接管）
         for (Iterator<String> it = lastWaitLeftMs.keySet().iterator(); it.hasNext(); ) {
             String k = it.next();
-            if (!seen.containsKey(k) && !approvedUntil.containsKey(k) && !consumedUntil.containsKey(k)) it.remove();
+            if (!seen.containsKey(k) && !approved.containsKey(k) && !consumed.containsKey(k)) it.remove();
         }
         for (Iterator<Map.Entry<String, Long>> it = ipPromptAt.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<String, Long> e = it.next();
@@ -657,6 +692,12 @@ final class TakeoverPolicy {
                 ipPromptKey.remove(e.getKey());
                 it.remove();
             }
+        }
+    }
+
+    private static void expireApprovals(Map<String, Approval> m, long nowUs) {
+        for (Iterator<Approval> it = m.values().iterator(); it.hasNext(); ) {
+            if (it.next().untilUs <= nowUs) it.remove();
         }
     }
 

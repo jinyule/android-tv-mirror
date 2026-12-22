@@ -10,6 +10,9 @@ interface TextStorage {
 
     void save(String text);
 
+    /** 同上，写进闪存才返回；会等磁盘，不能在主线程调。 */
+    void saveNow(String text);
+
     /** 存在应用私有的 SharedPreferences 里（清单关了备份）。 */
     final class Prefs implements TextStorage {
         private static final String KEY = "text";
@@ -28,6 +31,12 @@ interface TextStorage {
         public void save(String text) {
             sp.edit().putString(KEY, text).apply();
         }
+
+        @android.annotation.SuppressLint("ApplySharedPref")
+        @Override
+        public void saveNow(String text) {
+            if (!sp.edit().putString(KEY, text).commit()) android.util.Log.w("TextStorage", "没存进去");
+        }
     }
 
     /** 不存盘。 */
@@ -41,6 +50,11 @@ interface TextStorage {
 
         @Override
         public void save(String t) {
+            text = t;
+        }
+
+        @Override
+        public void saveNow(String t) {
             text = t;
         }
     }

@@ -79,7 +79,9 @@ public class FirstVisitRenderTest {
 
     @Test
     public void ask() throws Exception {
+        show(page("小明的手机").content, "first-ask-unarmed");
         FirstVisitView v = page("小明的手机");
+        v.setArmed(true);
         show(v.content, "first-ask");
         noOverlap(v);
     }

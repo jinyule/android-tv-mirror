@@ -47,9 +47,11 @@ public class FirstVisitUiTest {
         List<SessionUi.Card> l = new ArrayList<>();
         l.add(SessionUi.explainCard(st(ConnectFailure.FIRST_VISIT), "小明的手机"));
         l.add(SessionUi.explainCard(st(ConnectFailure.FIRST_BUSY), "小明的手机"));
+        l.add(SessionUi.explainCard(st(ConnectFailure.FIRST_SCAN), "小明的手机"));
         l.add(SessionUi.resultCard(denied(1000), 1080, 3000, 36));
         l.add(SessionUi.resultCard(EndReason.timeout(true, X, ConnectFailure.FIRST_VISIT, 0), 1080, 0, 36));
         l.add(SessionUi.resultCard(EndReason.timeout(true, X, ConnectFailure.FIRST_BUSY, 0), 1080, 0, 36));
+        l.add(SessionUi.resultCard(EndReason.timeout(true, X, ConnectFailure.FIRST_SCAN, 0), 1080, 0, 36));
         return l;
     }
 
@@ -70,6 +72,19 @@ public class FirstVisitUiTest {
             assertEquals(SessionUi.CardAction.SCAN, c.buttons.get(0).action);
             assertEquals("去扫码", c.buttons.get(0).label);
         }
+    }
+
+    /** 限频用完：处处都说扫码，不能说「处理完就会问到你」。 */
+    @Test public void scanOnlyNeverPromisesToAsk() {
+        SessionStatus s = st(ConnectFailure.FIRST_SCAN);
+        assertEquals(SessionStatus.Phase.BUSY, s.phase);
+        SessionUi.Screen scr = SessionUi.sessionScreen(s, 0);
+        String all = scr.eyebrow + scr.title + SessionUi.explainCard(s, "").title + SessionUi.explainCard(s, "").body
+                + SessionUi.sessionDock(s).pre + SessionUi.notification(s).text
+                + SessionUi.resultCard(EndReason.timeout(true, X, ConnectFailure.FIRST_SCAN, 0), 1080, 0, 36).body;
+        assertFalse(all, all.contains("处理") || all.contains("轮到") || all.contains("另一台") || all.contains("很忙"));
+        assertEquals("现在只能扫码投屏", SessionUi.explainCard(s, "").title);
+        assertTrue(ConnectFailure.FIRST_SCAN.retryEverySecond());
     }
 
     @Test public void deniedCountsDownThenStops() {
