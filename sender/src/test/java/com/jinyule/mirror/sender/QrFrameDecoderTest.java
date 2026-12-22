@@ -1,0 +1,104 @@
+package com.jinyule.mirror.sender;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+import java.util.Random;
+
+/**
+ * DAY-scan-range：远处扫码的解码（纯 Java）。用 {@link ScanRangeSim} 把电视上的发现码按距离缩小、模糊、加噪声、
+ * 轻微转动和透视，比改前（只 Hybrid、不 TRY_HARDER、不拉近）和改后各解出多少。完整对比表跑 ScanRangeSim.main。
+ */
+public class QrFrameDecoderTest {
+    private static ScanRangeSim.Setup fast() {
+        ScanRangeSim.Setup s = new ScanRangeSim.Setup();
+        s.ss = 2;
+        s.frames = 6;
+        s.frameMs = 100;
+        return s;
+    }
+
+    /** 55 寸、4 米（每格约 2.4 分析像素）：改前多数扫不到，改后（不拉近）全扫到。 */
+    @Test public void fourMetersOldMostlyFailsNewDecodes() {
+        ScanRangeSim sim = new ScanRangeSim();
+        ScanRangeSim.Setup s = fast();
+        ScanRangeSim.Stat old = sim.run(s, 4, ScanRangeSim.Mode.OLD, 6);
+        ScanRangeSim.Stat now = sim.run(s, 4, ScanRangeSim.Mode.DECODE, 6);
+        assertTrue("改前 " + old, old.hits <= 3);
+        assertEquals("改后 " + now, 6, now.hits);
+    }
+
+    /** 55 寸、5 米（每格约 1.9）：改前扫不到；改后加自动拉近基本都扫到。 */
+    @Test public void fiveMetersNeedsCenterUpscaleAndZoom() {
+        ScanRangeSim sim = new ScanRangeSim();
+        ScanRangeSim.Setup s = fast();
+        ScanRangeSim.Stat old = sim.run(s, 5, ScanRangeSim.Mode.OLD, 6);
+        // 拉近要连续看到码 0.5 秒还解不出才动：给 1.5 秒；这条用 3×3 超采样（和完整对比表一样）
+        s.frames = 15;
+        s.ss = 3;
+        ScanRangeSim.Stat now = sim.run(s, 5, ScanRangeSim.Mode.ZOOM, 6);
+        assertEquals("改前 " + old, 0, old.hits);
+        assertTrue("改后 " + now, now.hits >= 5);
+
+    }
+
+    /**
+     * 3 米（每格约 3.2）不能比改前差（12-20 第一版实测的用户反馈：3 米变差）：改后第一帧就解出，且不触发自动拉近。
+     */
+    @Test public void threeMetersFirstFrameNoZoom() {
+        ScanRangeSim sim = new ScanRangeSim();
+        ScanRangeSim.Setup s = fast();
+        ScanRangeSim.Stat now = sim.run(s, 3, ScanRangeSim.Mode.ZOOM, 6);
+        assertEquals("改后 " + now, 6, now.hits);
+        assertEquals("改后 " + now, 6, now.frameSum);
+        assertEquals("改后 " + now, 0, now.zoomed);
+    }
+
+    /** 解不出时也报告码在哪、每格几像素（自动拉近靠它）：6 米这种只能看到定位点的情况。 */
+    @Test public void reportsFinderPositionAndModuleSize() {
+        ScanRangeSim sim = new ScanRangeSim();
+        ScanRangeSim.Setup s = fast();
+        Random r = new Random(3);
+        ScanRangeSim.Hold h = ScanRangeSim.Hold.random(r);
+        h.rot = 0;
+        h.keyX = h.keyY = 0;
+        h.gain = 1;
+        double ppt = ScanRangeSim.pxPerTv(s, 6);
+        byte[] y = sim.frame(s, h, ppt, 1, 0, 0, r);
+        QrFrameDecoder d = new QrFrameDecoder();
+        QrFrameDecoder.Outcome a = d.decode(y, ScanRangeSim.W, ScanRangeSim.W, ScanRangeSim.H);
+        QrFrameDecoder.Outcome b = d.decode(y, ScanRangeSim.W, ScanRangeSim.W, ScanRangeSim.H);
+        QrFrameDecoder.Outcome o = b.found() ? b : a;
+        assertTrue(a + " / " + b, o.found());
+        double want = ppt * ScanRangeSim.MOD;
+        assertTrue(o + " 应约 " + want, Math.abs(o.modulePx - want) / want < 0.2);
+        // 码中心在帧中心；只看到两个定位点时中心偏向那两个，放宽到 12 格
+        assertTrue(o.toString(), Math.abs(o.cx - ScanRangeSim.W / 2.0) < 12 * want);
+        assertTrue(o.toString(), Math.abs(o.cy - ScanRangeSim.H / 2.0) < 12 * want);
+    }
+
+    @Test public void blankFrameFindsNothing() {
+        byte[] y = new byte[640 * 480];
+        QrFrameDecoder d = new QrFrameDecoder();
+        for (int i = 0; i < 2; i++) {
+            QrFrameDecoder.Outcome o = d.decode(y, 640, 640, 480);
+            assertNull(o.text);
+            assertTrue(!o.found());
+        }
+    }
+
+    @Test public void upscale2Bilinear() {
+        // 4×2 里取右边 2×2：[10 20; 30 40]
+        byte[] src = {0, 0, 10, 20, 0, 0, 30, 40};
+        byte[] up = QrFrameDecoder.upscale2(src, 4, 2, 0, 2, 2);
+        assertEquals(16, up.length);
+        assertEquals(10, up[0]);
+        assertEquals(40, up[15]);
+        // 中间是插值：第 2 行第 2 列 = (10,20,30,40) 按 0.25/0.75 混合
+        int mid = up[1 * 4 + 1] & 0xFF;
+        assertTrue("" + mid, mid > 10 && mid < 40);
+    }
+}

@@ -12,7 +12,7 @@
 > **第 13 轮修改**（2026-12-19）：§3A 并入**二维码配对**（第 3 步默认扫电视上的二维码，配对码是后备；新 §3A.3.1），§5 新增 P10（`pairQr` 能力字段）、P11（`PAIR_QR` / `PAIR_QR_STATE`，单独连接）；按产品决定写入 4 条（配好自动回镜投、显示 5 分钟、任何手机都能发码、找不到电视时显示配对码版）；同时同步 P1 集成检视修复后的选路顺序（「没有无线调试」排到 Shizuku 之后）。电视端第一次因内置配对而改动。逐条记录见 §22。
 > 本文只定**行为**，不定视觉和具体措辞（措辞随方案 2 影院暗场）。给后续 sender / receiver 实现 worker 直接照做。
 > 记号：S = 手机（sender），R = 电视（receiver）；「人日」含单测，不含视觉换肤；Android API 事实都在 §9 列出处，查不到的写「未核实」。
-> 代码路径简写：`S/` = `sender/src/main/java/com/local/mirror/sender/`，`R/` = `receiver/src/main/java/com/local/mirror/receiver/`。
+> 代码路径简写：`S/` = `sender/src/main/java/com/jinyule/mirror/sender/`，`R/` = `receiver/src/main/java/com/jinyule/mirror/receiver/`。
 
 ---
 

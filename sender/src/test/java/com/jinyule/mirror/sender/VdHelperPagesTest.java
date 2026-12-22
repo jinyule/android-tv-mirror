@@ -1,0 +1,600 @@
+package com.jinyule.mirror.sender;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import android.app.Dialog;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
+
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.After;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowDialog;
+import org.robolectric.shadows.ShadowLooper;
+
+/**
+ * 镜投助手设置页、同意面板、隐私说明、V59 结果卡的界面级测试（Robolectric，真 MainActivity + debug 夹具 + 假引擎；
+ * IMPL-SPEC §12.10.8–§12.10.11；WP-P1-UI-B）。
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 36)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+public class VdHelperPagesTest {
+    private ActivityController<MainActivity> controller;
+
+    @After public void tearDown() {
+        if (controller != null) {
+            controller.get().finish();
+            controller.pause().stop().destroy();
+        }
+    }
+
+    private MainActivity launch(String state, String reason) {
+        Intent intent = new Intent();
+        if (state != null) intent.putExtra("vd_state", state);
+        if (reason != null) intent.putExtra("vd_reason", reason);
+        controller = Robolectric.buildActivity(MainActivity.class, intent);
+        controller.get().getApplicationInfo().flags |= ApplicationInfo.FLAG_DEBUGGABLE;
+        controller.setup();
+        ShadowLooper.idleMainLooper();
+        return controller.get();
+    }
+
+    private VdHelperPages helper() {
+        return controller.get().vdHelper();
+    }
+
+    private void idle(long ms) {
+        ShadowLooper.idleMainLooper(ms, TimeUnit.MILLISECONDS);
+    }
+
+    private View activityRoot() {
+        return controller.get().getWindow().getDecorView();
+    }
+
+    private static TextView find(View v, String text) {
+        return find(v, text, false);
+    }
+
+    /** @param exact 整段文字相等（按钮、标题），否则包含即可 */
+    private static TextView find(View v, String text, boolean exact) {
+        if (v.getVisibility() != View.VISIBLE) return null;
+        if (v instanceof TextView) {
+            String t = ((TextView) v).getText().toString();
+            if (exact ? t.equals(text) : t.contains(text)) return (TextView) v;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                TextView t = find(g.getChildAt(i), text, exact);
+                if (t != null) return t;
+            }
+        }
+        return null;
+    }
+
+    private boolean shows(String text) {
+        return find(activityRoot(), text) != null;
+    }
+
+    private static List<Dialog> dialogs() {
+        List<Dialog> out = new ArrayList<>();
+        for (Dialog d : ShadowDialog.getShownDialogs()) if (d.isShowing()) out.add(d);
+        return out;
+    }
+
+    private static Dialog dialogWith(String text) {
+        for (Dialog d : dialogs()) if (find(d.getWindow().getDecorView(), text) != null) return d;
+        return null;
+    }
+
+    /** 点文字所在的可点区域（向上找第一个可点的祖先）。 */
+    private static void click(View root, String text) {
+        View v = find(root, text, true);
+        if (v == null) v = find(root, text);
+        assertNotNull("找不到：" + text, v);
+        while (v != null && !v.isClickable()) v = v.getParent() instanceof View ? (View) v.getParent() : null;
+        assertNotNull("不可点：" + text, v);
+        v.performClick();
+        ShadowLooper.idleMainLooper();
+    }
+
+    /** 按钮文字所在的那一层（按钮本身是 TextView 或包着它的 LinearLayout）。 */
+    private static View button(View root, String text) {
+        TextView t = find(root, text, true);
+        assertNotNull("找不到：" + text, t);
+        return t.isClickable() ? t : (View) t.getParent();
+    }
+
+    private static VdPages pages(MainActivity a) {
+        try {
+            java.lang.reflect.Field f = MainActivity.class.getDeclaredField("vdPages");
+            f.setAccessible(true);
+            return (VdPages) f.get(a);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private VdBuiltinSnapshot snapshot() {
+        return helper().actions().snapshot();
+    }
+
+    // ---------------- V55 ----------------
+
+    @Test public void manageRunningShowsAllRows() {
+        launch("V55", null);
+        assertTrue(helper().open());
+        assertTrue(shows(CopyVdHelper.VD_HM_TITLE));
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_RUNNING));
+        assertTrue(shows(CopyVdHelper.VD_HM_AUTO_TITLE));
+        assertTrue(shows(CopyVdHelper.VD_HM_EXPIRE_SUB_OFF));
+        assertTrue(shows(CopyVdHelper.VD_HM_STOP));
+        assertTrue(shows(CopyVdHelper.VD_HM_SHIZUKU));
+        assertTrue(shows(CopyVdHelper.VD_HX_LINK));
+        assertTrue(shows(CopyVdHelper.VD_HM_UNPAIR_SUB));
+    }
+
+    @Test public void manageUnpairedHidesStopUnpairAndExpiry() {
+        launch("V55", "unpaired");
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_UNPAIRED));
+        assertTrue(shows(CopyVdHelper.VD_HM_SETUP_BTN));
+        assertFalse(shows(CopyVdHelper.VD_HM_STOP_SUB));
+        assertFalse(shows(CopyVdHelper.VD_HM_UNPAIR_SUB));
+        assertFalse(shows(CopyVdHelper.VD_HM_EXPIRE_TITLE));
+        // 「已经在用 Shizuku」没装也显示
+        assertTrue(shows(CopyVdHelper.VD_HM_SHIZUKU));
+    }
+
+    @Test public void refusedAutoIsLockedWithHint() {
+        launch("V55", "refused");
+        assertTrue(shows(CopyVdHelper.VD_HM_AUTO_REFUSED));
+        assertTrue(shows(CopyVdHelper.VD_HM_AUTO_HINT_XIAOMI));
+        View row = (View) find(activityRoot(), CopyVdHelper.VD_HM_AUTO_REFUSED).getParent().getParent();
+        assertFalse("不可拨", row.isClickable());
+    }
+
+    @Test public void stoppedPrepareNow() {
+        launch("V55", "stopped");
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOPPED));
+        click(activityRoot(), CopyVdHelper.VD_HM_START);
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_PREPARING));
+        idle(2000);
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_RUNNING));
+    }
+
+    /** 检视 m5：这一轮没准备好时状态卡说原因（无线调试关着 → 沿用首页的说法），按钮仍是「现在准备」。 */
+    @Test public void failedCardSaysWhy() {
+        launch("V55", "failed");
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_FAILED));
+        assertTrue(shows(CopyVdSetup.VD_HR_ROW_WIRELESS));
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOPPED_SUB));
+        click(activityRoot(), CopyVdHelper.VD_HM_START);
+        idle(2000);
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_RUNNING));
+    }
+
+    /** 检视 m4：拨关时助手没准备好、权限还在 → 开关仍显示开，副文说还没关掉；再拨一次，收回了才显示关。 */
+    @Test public void autoShowsActualGrant() {
+        launch("V55", "revoke-pending");
+        assertTrue(shows(CopyVdHelper.VD_HM_AUTO_PENDING_OFF));
+        View toggleRow = (View) find(activityRoot(), CopyVdHelper.VD_HM_AUTO_PENDING_OFF).getParent().getParent();
+        assertTrue("按实际授权显示为开", toggleRow.isClickable());
+        assertTrue(VdHelperUi.auto(snapshot(), VdHelperUi.Brand.OTHER).on);
+        click(activityRoot(), CopyVdHelper.VD_HM_AUTO_TITLE);
+        idle(500);
+        assertFalse(snapshot().autoPrepare);
+        assertEquals(VdBuiltinSnapshot.Grant.NOT_GRANTED, snapshot().secureSettings);
+        assertFalse(VdHelperUi.auto(snapshot(), VdHelperUi.Brand.OTHER).on);
+        assertTrue(shows(CopyVdHelper.VD_HM_AUTO_SUB));
+        assertFalse(shows(CopyVdHelper.VD_HC_FAIL));
+    }
+
+    /** 检视 m4：想开但助手准备不成 → 开关开着、副文「还没生效」，不报「没改成」。 */
+    @Test public void autoOnPendingWhenHelperCannotStart() {
+        launch("V55", "unpaired");
+        click(activityRoot(), CopyVdHelper.VD_HM_AUTO_TITLE);
+        idle(500);
+        assertFalse(snapshot().autoPrepare);
+        assertFalse("没授权时拨关：显示的已经是关，不报失败", shows(CopyVdHelper.VD_HC_FAIL));
+        click(activityRoot(), CopyVdHelper.VD_HM_AUTO_TITLE);
+        idle(500);
+        assertTrue(snapshot().autoPrepare);
+        assertTrue(shows(CopyVdHelper.VD_HM_AUTO_SUB) || shows(CopyVdHelper.VD_HM_AUTO_PENDING_ON));
+        assertFalse(shows(CopyVdHelper.VD_HC_FAIL));
+    }
+
+    /** 走查 A9（第 25 轮）：拨关后结果回来前（要先启动镜投助手），副文说正在关，不说「再点一次试试」。 */
+    @Test public void autoBusySaysWorkingNotTryAgain() {
+        launch("V55", null);
+        click(activityRoot(), CopyVdHelper.VD_HM_AUTO_TITLE);
+        // 假引擎同正式引擎：先记下「关」，权限 300ms 后才收回——这段里权限还在
+        assertFalse(snapshot().autoPrepare);
+        assertEquals(VdBuiltinSnapshot.Grant.GRANTED, snapshot().secureSettings);
+        assertFalse(shows(CopyVdHelper.VD_HM_AUTO_PENDING_OFF));
+        assertTrue(shows(CopyVdHelper.VD_HM_AUTO_WORKING_OFF));
+        idle(500);
+        assertTrue(shows(CopyVdHelper.VD_HM_AUTO_SUB));
+        assertFalse(shows(CopyVdHelper.VD_HM_AUTO_WORKING_OFF));
+    }
+
+    @Test public void autoToggleOffAndOn() {
+        launch("V55", null);
+        assertTrue(snapshot().autoPrepare);
+        click(activityRoot(), CopyVdHelper.VD_HM_AUTO_TITLE);
+        idle(500);
+        assertFalse("拨关不需要确认", snapshot().autoPrepare);
+        assertTrue(dialogs().isEmpty());
+        click(activityRoot(), CopyVdHelper.VD_HM_AUTO_TITLE);
+        idle(500);
+        assertTrue(snapshot().autoPrepare);
+    }
+
+    // ---------------- V54 ----------------
+
+    @Test public void consentNeedsCheckThenTurnsOn() {
+        launch("V55", null);
+        click(activityRoot(), CopyVdHelper.VD_HM_EXPIRE_TITLE);
+        Dialog d = dialogWith(CopyVdHelper.VD_HC_CHECK);
+        assertNotNull("拨开 = 打开面板", d);
+        assertEquals("面板里确认才算数", VdBuiltinSnapshot.NoExpiry.OFF, snapshot().noExpiry);
+        View root = d.getWindow().getDecorView();
+        View ok = button(root, CopyVdHelper.VD_HC_OK);
+        assertFalse("没勾时不可点", ok.isEnabled());
+        assertEquals(.4f, ok.getAlpha(), .01f);
+        click(root, CopyVdHelper.VD_HC_CHECK);
+        ok = button(root, CopyVdHelper.VD_HC_OK);
+        assertTrue(ok.isEnabled());
+        ok.performClick();
+        ShadowLooper.idleMainLooper();
+        assertNotNull("转圈", find(root, CopyVdHelper.VD_HC_WORKING));
+        idle(600);
+        assertEquals(VdBuiltinSnapshot.NoExpiry.ON_BY_MIRROR, snapshot().noExpiry);
+        assertTrue("同意后才改", ((VdHelperFake) helper().actions()).log.contains("expiry0"));
+        assertTrue(shows(CopyVdHelper.VD_HC_SNACK_ON));
+        idle(500);
+        assertNull(dialogWith(CopyVdHelper.VD_HC_CHECK));
+        assertTrue(shows(CopyVdHelper.VD_HM_EXPIRE_SUB_ON));
+    }
+
+    @Test public void consentCancelChangesNothing() {
+        launch("V55", null);
+        click(activityRoot(), CopyVdHelper.VD_HM_EXPIRE_TITLE);
+        Dialog d = dialogWith(CopyVdHelper.VD_HC_CHECK);
+        click(d.getWindow().getDecorView(), CopyVdHelper.VD_HC_CHECK);
+        click(d.getWindow().getDecorView(), CopyVdHelper.VD_HC_CANCEL);
+        idle(500);
+        assertNull(dialogWith(CopyVdHelper.VD_HC_CHECK));
+        assertEquals(VdBuiltinSnapshot.NoExpiry.OFF, snapshot().noExpiry);
+        assertFalse("V61：没同意就不改授权超时", ((VdHelperFake) helper().actions()).log.contains("expiry0"));
+        assertTrue(shows(CopyVdHelper.VD_HM_EXPIRE_SUB_OFF));
+    }
+
+    /** 检视 m2：V10 用的结果回调——等「打开」有了结果才回调，面板被提前关掉也一样。 */
+    @Test public void consentResultWaitsForEngine() {
+        launch("V55", null);
+        helper().closeAll();
+        List<Boolean> got = new ArrayList<>();
+        helper().openConsent((Boolean ok) -> got.add(ok));
+        idle(400); // 面板入场动画走完
+        Dialog d = dialogWith(CopyVdHelper.VD_HC_CHECK);
+        click(d.getWindow().getDecorView(), CopyVdHelper.VD_HC_CHECK);
+        button(d.getWindow().getDecorView(), CopyVdHelper.VD_HC_OK).performClick();
+        ShadowLooper.idleMainLooper();
+        // 引擎还没回结果时用户按返回关掉面板
+        d.dismiss();
+        idle(100);
+        assertTrue("结果没到不回调", got.isEmpty());
+        idle(600);
+        assertEquals(List.of(true), got);
+        assertEquals(VdBuiltinSnapshot.NoExpiry.ON_BY_MIRROR, snapshot().noExpiry);
+    }
+
+    @Test public void consentResultFalseOnCancel() {
+        launch("V55", null);
+        helper().closeAll();
+        List<Boolean> got = new ArrayList<>();
+        helper().openConsent((Boolean ok) -> got.add(ok));
+        idle(400); // 面板入场动画走完
+        click(dialogWith(CopyVdHelper.VD_HC_CHECK).getWindow().getDecorView(), CopyVdHelper.VD_HC_CANCEL);
+        idle(500);
+        assertEquals(List.of(false), got);
+    }
+
+    @Test public void expiryOffNeedsNoConfirm() {
+        launch("V55", "on");
+        assertTrue(shows(CopyVdHelper.VD_HM_EXPIRE_SUB_ON));
+        click(activityRoot(), CopyVdHelper.VD_HM_EXPIRE_TITLE);
+        assertNull(dialogWith(CopyVdHelper.VD_HC_CHECK));
+        idle(600);
+        assertEquals(VdBuiltinSnapshot.NoExpiry.OFF, snapshot().noExpiry);
+        assertTrue(shows(CopyVdHelper.VD_HC_SNACK_OFF));
+    }
+
+    @Test public void consentFixtureVariants() {
+        launch("V54", null);
+        Dialog d = dialogWith(CopyVdHelper.VD_HC_CHECK);
+        assertNotNull(d);
+        assertFalse(button(d.getWindow().getDecorView(), CopyVdHelper.VD_HC_OK).isEnabled());
+        controller.get().onNewIntent(new Intent().putExtra("vd_state", "V54").putExtra("vd_reason", "system"));
+        ShadowLooper.idleMainLooper();
+        d = dialogWith(CopyVdHelper.VD_HC_SYSTEM);
+        assertNotNull("POC 修订 2：系统里已设置", d);
+        assertNull(find(d.getWindow().getDecorView(), CopyVdHelper.VD_HC_CHECK));
+    }
+
+    // ---------------- V56 / V57 ----------------
+
+    @Test public void stopWithoutCastingIsImmediate() {
+        launch("V55", null);
+        click(activityRoot(), CopyVdHelper.VD_HM_STOP);
+        assertTrue(dialogs().isEmpty());
+        assertEquals(VdBuiltinSnapshot.Helper.IDLE, snapshot().helper);
+        assertTrue(shows(CopyVdHelper.VD_HM_SNACK_STOPPED));
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOPPED));
+    }
+
+    @Test public void stopWhileCastingAsks() {
+        launch("V56", null);
+        Dialog d = dialogWith(CopyVdHelper.VD_HM_STOP_ASK_TITLE);
+        assertNotNull(d);
+        assertNotNull(find(d.getWindow().getDecorView(), "正在单独投「哔哩哔哩」"));
+        click(d.getWindow().getDecorView(), CopyVdHelper.VD_HM_STOP_ASK_OK);
+        assertEquals(VdBuiltinSnapshot.Helper.IDLE, snapshot().helper);
+    }
+
+    @Test public void unpairAsksThenForgets() {
+        launch("V55", "on");
+        click(activityRoot(), CopyVdHelper.VD_HM_UNPAIR_SUB);
+        Dialog d = dialogWith(CopyVdHelper.VD_HM_UNPAIR_TITLE);
+        assertNotNull(d);
+        assertNotNull(find(d.getWindow().getDecorView(), "jingtou"));
+        click(d.getWindow().getDecorView(), CopyVdHelper.VD_HM_UNPAIR_OK);
+        idle(600);
+        assertEquals(VdBuiltinSnapshot.Pairing.UNPAIRED, snapshot().pairing);
+        assertTrue(shows(CopyVdHelper.VD_HM_UNPAIR_SNACK));
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_UNPAIRED));
+        assertFalse(shows(CopyVdHelper.VD_HM_UNPAIR_SUB));
+    }
+
+    @Test public void unpairPartialSaysWhatIsLeft() {
+        launch("V55", "repair");
+        click(activityRoot(), CopyVdHelper.VD_HM_UNPAIR_SUB);
+        click(dialogWith(CopyVdHelper.VD_HM_UNPAIR_TITLE).getWindow().getDecorView(), CopyVdHelper.VD_HM_UNPAIR_OK);
+        idle(600);
+        assertEquals(VdBuiltinSnapshot.Pairing.UNPAIRED, snapshot().pairing);
+        assertTrue(shows(CopyVdHelper.VD_HM_UNPAIR_PARTIAL));
+    }
+
+    // ---------------- V58 / V61 / V60 / V59 ----------------
+
+    @Test public void shizukuPageFromManageAndBack() {
+        launch("V55", null);
+        click(activityRoot(), CopyVdHelper.VD_HM_SHIZUKU_SUB);
+        assertTrue(shows(CopyVdHelper.VD_HZ_LEAD));
+        assertTrue(helper().back());
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_RUNNING));
+        assertTrue(helper().back());
+        assertFalse(helper().open());
+    }
+
+    @Test public void shizukuFixtures() {
+        launch("V58", "none");
+        assertTrue(shows(CopyVdHelper.VD_HZ_NONE));
+        assertTrue(shows(CopyVdHelper.VD_HZ_BACK));
+        controller.get().onNewIntent(new Intent().putExtra("vd_state", "V58"));
+        ShadowLooper.idleMainLooper();
+        assertTrue(shows(CopyVdHelper.VD_HZ1_BODY));
+        assertTrue(shows(Copy.VD_REACT2_BTN));
+        controller.get().onNewIntent(new Intent().putExtra("vd_state", "V58").putExtra("vd_reason", "confirm"));
+        ShadowLooper.idleMainLooper();
+        assertTrue(shows(Copy.VD_START_CONFIRMING));
+        assertFalse("确认中不给按钮", shows(Copy.VD_REACT2_BTN));
+        controller.get().onNewIntent(new Intent().putExtra("vd_state", "V58").putExtra("vd_reason", "grant"));
+        ShadowLooper.idleMainLooper();
+        assertTrue(shows(Copy.VD_STEP5_BODY));
+    }
+
+    @Test public void privacySheetFromManage() {
+        launch("V55", null);
+        click(activityRoot(), CopyVdHelper.VD_HX_LINK);
+        Dialog d = dialogWith(CopyVdHelper.VD_HX_SAFE_TITLE);
+        assertNotNull("V61 是面板", d);
+        assertNotNull(find(d.getWindow().getDecorView(), CopyVdHelper.VD_HX_TITLE));
+        assertNotNull(find(d.getWindow().getDecorView(), CopyVdHelper.VD_HX_DOES_TITLE));
+        assertNotNull(find(d.getWindow().getDecorView(), CopyVdHelper.VD_HX_OFF_TITLE));
+        click(d.getWindow().getDecorView(), CopyVdHelper.VD_HX_CLOSE);
+        idle(500);
+        assertNull(dialogWith(CopyVdHelper.VD_HX_SAFE_TITLE));
+        assertTrue(helper().open());
+    }
+
+    @Test public void notificationSketchDefaultsToQuiet() {
+        launch("V60", null);
+        assertTrue(shows(VdHelperFixture.NOTIF_PAGE_TITLE));
+        assertTrue(shows(VdHelperFixture.Notif.QUIET.text));
+        controller.get().onNewIntent(new Intent().putExtra("vd_state", "V60").putExtra("vd_reason", "done"));
+        ShadowLooper.idleMainLooper();
+        assertTrue(shows(VdHelperFixture.Notif.DONE.title));
+        assertFalse(shows(VdHelperFixture.NOTIF_CANCEL));
+    }
+
+    /** 二维码 N11 带「改用配对码」「不配了」、没有输入框；N12 没有按钮（DESIGN-qr-pairing §3.5）。 */
+    @Test public void notificationSketchQrVariants() {
+        launch("V60", "qr");
+        assertTrue(shows(CopyPairNotif.N_PAIR_QR_TITLE));
+        assertTrue(shows(CopyPairNotif.N_PAIR_QR_TEXT));
+        assertTrue(shows(VdHelperFixture.NOTIF_QR_TOCODE));
+        assertTrue(shows(VdHelperFixture.NOTIF_CANCEL));
+        assertFalse(shows(VdHelperFixture.NOTIF_ACTION));
+        assertFalse(shows(VdHelperFixture.NOTIF_INPUT));
+        String[][] text = {
+                {"qr_retry", CopyPairNotif.N_PAIR_QR_TITLE, CopyPairNotif.N_PAIR_QR_RETRY},
+                {"qr_locked", CopyPairNotif.N_PAIR_QR_TITLE, CopyPairNotif.N_PAIR_QR_LOCKED},
+                {"qr_failed", CopyPairNotif.N_PAIR_QR_FAILED_TITLE, CopyPairNotif.N_PAIR_QR_FAILED_TEXT},
+                {"qr_hijack", CopyPairNotif.N_PAIR_QR_HIJACK_TITLE, CopyPairNotif.N_PAIR_QR_HIJACK_TEXT},
+        };
+        for (String[] t : text) {
+            controller.get().onNewIntent(new Intent().putExtra("vd_state", "V60").putExtra("vd_reason", t[0]));
+            ShadowLooper.idleMainLooper();
+            assertTrue(t[0], shows(t[1]));
+            assertTrue(t[0], shows(t[2]));
+            boolean n11 = !t[0].startsWith("qr_failed") && !t[0].startsWith("qr_hijack");
+            assertEquals(t[0], n11, shows(VdHelperFixture.NOTIF_QR_TOCODE));
+            assertEquals(t[0], n11, shows(VdHelperFixture.NOTIF_CANCEL));
+            assertFalse(t[0], shows(VdHelperFixture.NOTIF_INPUT));
+        }
+    }
+
+    @Test public void helperLostResultCard() {
+        launch("V59", null);
+        assertFalse(helper().open());
+        assertTrue(shows(Copy.VD_END_LOST_EB));
+        assertTrue(shows(CopyVdHelper.VD_HR_END_TITLE));
+        assertTrue(shows(CopyVdHelper.VD_HR_END_ACT));
+        click(activityRoot(), CopyVdHelper.VD_HR_END_ACT);
+        assertFalse("收起结果卡", shows(CopyVdHelper.VD_HR_END_TITLE));
+    }
+
+    // ---------------- 入口和返回 ----------------
+
+    @Test public void entryInOptionsPanelAndBackReopensIt() {
+        launch("V01", null);
+        Dialog panel = dialogWith(Copy.VD_OPT_APP);
+        assertNotNull(panel);
+        click(panel.getWindow().getDecorView(), CopyVdHelper.VD_HM_ENTRY);
+        idle(500);
+        assertTrue(helper().open());
+        assertTrue(shows(CopyVdHelper.VD_HM_TITLE));
+        assertNull(dialogWith(Copy.VD_OPT_APP));
+        assertTrue(helper().back());
+        ShadowLooper.idleMainLooper();
+        assertFalse(helper().open());
+        assertNotNull("返回 = 回进来的那一页（面板）", dialogWith(Copy.VD_OPT_APP));
+    }
+
+    @Test public void noEntryBelowAndroid12() {
+        launch("V02", null);
+        Dialog panel = dialogWith(Copy.VD_OPT_APP);
+        assertNotNull(panel);
+        assertNull(find(panel.getWindow().getDecorView(), CopyVdHelper.VD_HM_ENTRY));
+    }
+
+    @Test public void publicEntriesWork() {
+        launch(null, null);
+        helper().openManage();
+        assertTrue(shows(CopyVdHelper.VD_HM_TITLE));
+        helper().openShizuku();
+        assertTrue(shows(CopyVdHelper.VD_HZ_LEAD));
+        helper().closeAll();
+        assertFalse(helper().open());
+        helper().openPrivacy();
+        assertNotNull(dialogWith(CopyVdHelper.VD_HX_SAFE_TITLE));
+        boolean[] closed = {false};
+        helper().openConsent(() -> closed[0] = true);
+        Dialog d = dialogWith(CopyVdHelper.VD_HC_CHECK);
+        assertNotNull(d);
+        d.cancel();
+        idle(500);
+        assertTrue(closed[0]);
+    }
+
+    @Test public void backKeyClosesHelperPageFirst() {
+        launch("V55", null);
+        controller.get().dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN,
+                android.view.KeyEvent.KEYCODE_BACK));
+        controller.get().dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP,
+                android.view.KeyEvent.KEYCODE_BACK));
+        ShadowLooper.idleMainLooper();
+        assertFalse(helper().open());
+        assertFalse(controller.get().isFinishing());
+    }
+
+    @Test public void pageSurvivesRecreate() {
+        launch(null, null);
+        helper().openManage();
+        helper().openShizuku();
+        controller.recreate();
+        ShadowLooper.idleMainLooper();
+        assertTrue(helper().open());
+        assertTrue(shows(CopyVdHelper.VD_HZ_LEAD));
+        assertTrue(helper().back());
+        assertTrue(shows(CopyVdHelper.VD_HM_TITLE));
+    }
+
+    /** 检视 m8：从首次设置页进 V58，授权 Shizuku 成功后首次设置页也收掉。 */
+    @Test public void shizukuReadyClosesSetupBelow() {
+        MainActivity a = launch("V40", null);
+        assertTrue("首次设置页开着", pages(a).builtinOpen());
+        helper().openShizuku();
+        assertTrue(helper().open());
+        helper().shizukuBecameReady();
+        idle(500);
+        assertFalse(helper().open());
+        assertFalse("下面的首次设置页也收掉", pages(a).builtinOpen());
+        assertTrue(shows(CopyVdHelper.VD_HZ_SNACK_OK));
+    }
+
+    /** 没有首次设置页时只关 V58 自己。 */
+    @Test public void shizukuReadyFromManageOnlyClosesItself() {
+        MainActivity a = launch("V55", null);
+        helper().openShizuku();
+        helper().shizukuBecameReady();
+        idle(500);
+        assertFalse(pages(a).builtinOpen());
+        assertTrue("回到设置页", helper().open());
+    }
+
+    /** 每个夹具和变体都能画出来（不崩、页面或面板在）。 */
+    @Test public void everyFixtureRenders() {
+        String[][] cases = {
+                {"V54", null}, {"V54", "checked"}, {"V54", "working"}, {"V54", "system"},
+                {"V55", null}, {"V55", "stopped"}, {"V55", "unpaired"}, {"V55", "repair"}, {"V55", "shizuku"},
+                {"V55", "preparing"}, {"V55", "refused"}, {"V55", "on"}, {"V55", "system"}, {"V55", "failed"},
+                {"V55", "revoke-pending"}, {"V55", "grant-pending"},
+                {"V56", null}, {"V57", null}, {"V58", null}, {"V58", "none"}, {"V58", "grant"}, {"V58", "denied"},
+                {"V58", "wait"}, {"V58", "confirm"}, {"V59", null},
+                {"V60", "quiet"}, {"V60", "found"}, {"V60", "code"}, {"V60", "window"}, {"V60", "working"},
+                {"V60", "done"}, {"V60", "problem"}, {"V60", "qr"}, {"V60", "qr_retry"}, {"V60", "qr_locked"},
+                {"V60", "qr_failed"}, {"V60", "qr_hijack"}, {"V61", null},
+        };
+        launch(null, null);
+        for (String[] c : cases) {
+            Intent i = new Intent().putExtra("vd_state", c[0]);
+            if (c[1] != null) i.putExtra("vd_reason", c[1]);
+            controller.get().onNewIntent(i);
+            ShadowLooper.idleMainLooper();
+            String name = c[0] + (c[1] == null ? "" : ":" + c[1]);
+            if (c[0].equals("V59")) assertTrue(name, shows(CopyVdHelper.VD_HR_END_TITLE));
+            else assertTrue(name, helper().open());
+            if (c[0].equals("V54") || c[0].equals("V56") || c[0].equals("V57") || c[0].equals("V61")) {
+                assertFalse(name + " 有面板 / 确认框", dialogs().isEmpty());
+            }
+        }
+        // 换回普通夹具：设置页和对话框都收掉
+        controller.get().onNewIntent(new Intent().putExtra("vd_state", "V03"));
+        ShadowLooper.idleMainLooper();
+        assertFalse(helper().open());
+        assertTrue(dialogs().isEmpty());
+        assertTrue(helper().actions() instanceof VdBuiltinActions);
+    }
+}

@@ -4,7 +4,7 @@
   src/main/aidl/moe/shizuku/server/IShizukuServiceConnection.aidl
   src/main/aidl/moe/shizuku/server/IRemoteProcess.aidl
   src/main/java/moe/shizuku/api/BinderContainer.java（去掉了 androidx 注解）
-另外 com.local.mirror.sender.vd 里的最小客户端参照了 rikka.shizuku.Shizuku / ShizukuProvider 的协议实现（重新编写，未照搬代码）。
+另外 com.jinyule.mirror.sender.vd 里的最小客户端参照了 rikka.shizuku.Shizuku / ShizukuProvider 的协议实现（重新编写，未照搬代码）。
 
 ----------------------------------------------------------------
 MIT License

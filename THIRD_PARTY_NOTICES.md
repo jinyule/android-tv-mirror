@@ -8,11 +8,11 @@
 
 | # | 名称 | 许可证 | 在本仓库中的位置 | 是否打进 APK | 方式 |
 |---|---|---|---|---|---|
-| 1 | scrcpy | Apache-2.0 | `sender/src/main/java/com/local/mirror/sender/vd/` 下 7 个文件 | 是（手机端） | 参照写法重新编写，有修改 |
+| 1 | scrcpy | Apache-2.0 | `sender/src/main/java/com/jinyule/mirror/sender/vd/` 下 7 个文件 | 是（手机端） | 参照写法重新编写，有修改 |
 | 2 | Shizuku-API | MIT | `sender/src/main/aidl/moe/shizuku/server/`、`sender/src/main/java/moe/shizuku/api/`、`vd/` 下 2 个文件 | 是（手机端） | 照搬 4 个 AIDL 和 1 个类，另有 2 个文件按协议重新编写 |
 | 3 | Noto Sans CJK SC | SIL OFL 1.1 | `receiver/src/main/res/drawable-*/banner.png` | 是（电视端，只有栅格图，没有字体文件） | 字形轮廓转成图形后栅格化 |
 | 4 | Gradle Wrapper | Apache-2.0 | `gradlew`、`gradlew.bat`、`gradle/wrapper/gradle-wrapper.jar` | 否（只用于构建） | 原样 |
-| 5 | Mika | Apache-2.0 | `sender/src/main/java/com/local/mirror/sender/adb/` 下除 `AdbLog.java` 外的 25 个文件、`vd/` 下 6 个 `VdHelper*` 文件、`sender/src/test/java/com/local/mirror/sender/adb/` 下 4 个测试和 `sender/src/test/resources/adb/spake2-vectors.txt` | 是（手机端；测试文件不打进 APK） | Kotlin 改写成 Java，有修改 |
+| 5 | Mika | Apache-2.0 | `sender/src/main/java/com/jinyule/mirror/sender/adb/` 下除 `AdbLog.java` 外的 25 个文件、`vd/` 下 6 个 `VdHelper*` 文件、`sender/src/test/java/com/jinyule/mirror/sender/adb/` 下 4 个测试和 `sender/src/test/resources/adb/spake2-vectors.txt` | 是（手机端；测试文件不打进 APK） | Kotlin 改写成 Java，有修改 |
 | 6 | QR Code generator（Nayuki） | MIT | `receiver/src/main/java/io/nayuki/qrcodegen/` 下 4 个文件 | 是（电视端） | 原样照搬，没有修改 |
 | 7 | ZXing core | Apache-2.0 | Maven 依赖 `com.google.zxing:core:3.5.4`（`sender/build.gradle` 的运行时依赖、`receiver/build.gradle` 的测试依赖） | 是（手机端）；电视端只在单测类路径 | 原样使用的库，未修改 |
 
@@ -36,7 +36,7 @@
 - 许可证：Apache License 2.0，全文见 [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt)。scrcpy 仓库没有 `NOTICE` 文件，所以没有需要转载的 NOTICE 内容。
 - 方式：没有整段复制源文件。下面这些文件参照了 scrcpy 服务端在 shell 身份下调用系统服务的写法，用 Java 按镜投的需要重新编写，**有修改**。修改包括：改成在 Shizuku UserService 进程里运行、按 UID 而不是按 usage 匹配音频、只作用于虚拟屏所在的电源组、加上降级处理和中文日志。每个文件开头都注明了参照的上游文件。为稳妥起见，这些文件里参照 scrcpy 的部分按 Apache-2.0 对待。
 
-| 本仓库文件（`sender/src/main/java/com/local/mirror/sender/vd/`） | 参照的 scrcpy 文件（`server/src/main/java/com/genymobile/scrcpy/`） | 参照的内容 |
+| 本仓库文件（`sender/src/main/java/com/jinyule/mirror/sender/vd/`） | 参照的 scrcpy 文件（`server/src/main/java/com/genymobile/scrcpy/`） | 参照的内容 |
 |---|---|---|
 | `ShellEnv.java` | `FakeContext.java`、`Workarounds.java` | 包名为 `com.android.shell` 的 Context、AttributionSource，以及替换 ActivityThread 的当前应用 |
 | `ShellDisplay.java` | `video/NewDisplayCapture.java`、`wrappers/DisplayManager.java` | 用 shell 身份的 Context 创建虚拟屏 |
@@ -60,8 +60,8 @@
 | `sender/src/main/aidl/moe/shizuku/server/IShizukuServiceConnection.aidl` | `aidl/src/main/aidl/moe/shizuku/server/IShizukuServiceConnection.aidl` | 照搬，文件头加了出处注释 |
 | `sender/src/main/aidl/moe/shizuku/server/IRemoteProcess.aidl` | `aidl/src/main/aidl/moe/shizuku/server/IRemoteProcess.aidl` | 照搬，文件头加了出处注释 |
 | `sender/src/main/java/moe/shizuku/api/BinderContainer.java` | `provider/src/main/java/moe/shizuku/api/BinderContainer.java` | 照搬，**有修改**：去掉了 androidx 注解 |
-| `sender/src/main/java/com/local/mirror/sender/vd/ShizukuClient.java` | `api/src/main/java/rikka/shizuku/Shizuku.java` | 按协议重新编写，没有照搬代码 |
-| `sender/src/main/java/com/local/mirror/sender/vd/ShizukuBinderProvider.java` | `provider/src/main/java/rikka/shizuku/ShizukuProvider.java` | 按协议重新编写，没有照搬代码 |
+| `sender/src/main/java/com/jinyule/mirror/sender/vd/ShizukuClient.java` | `api/src/main/java/rikka/shizuku/Shizuku.java` | 按协议重新编写，没有照搬代码 |
+| `sender/src/main/java/com/jinyule/mirror/sender/vd/ShizukuBinderProvider.java` | `provider/src/main/java/rikka/shizuku/ShizukuProvider.java` | 按协议重新编写，没有照搬代码 |
 
 ## 3. Noto Sans CJK SC（电视横幅字标）
 
@@ -117,7 +117,7 @@
 | 测试 `adb/TestTls.java`、`AdbCryptoTest.java`、`AdbPairingProtocolTest.java`、`AdbConnectionTest.java` | `core/src/test/kotlin/com/wangzan101/mika/core/device/adb/` 下的 `TestTls.kt`、`CryptoTest.kt`、`AdbPairingTest.kt`、`AdbConnectionTest.kt`、`AdbConnectPortTest.kt`、`AdbHostsTest.kt` |
 | `sender/src/test/resources/adb/spake2-vectors.txt` | `core/src/test/resources/adb/spake2-vectors.txt`（原样） |
 
-表里 `adb/`、`vd/` 指 `sender/src/main/java/com/local/mirror/sender/` 下的目录（测试在 `sender/src/test/java/...`）。另外：不使用「Mika」作为镜投的产品名或功能名（Apache-2.0 §6）。
+表里 `adb/`、`vd/` 指 `sender/src/main/java/com/jinyule/mirror/sender/` 下的目录（测试在 `sender/src/test/java/...`）。另外：不使用「Mika」作为镜投的产品名或功能名（Apache-2.0 §6）。
 
 ## 6. QR Code generator（Nayuki）
 

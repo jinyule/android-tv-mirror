@@ -633,7 +633,7 @@ public final class Fonts {
   - 地光：椭圆中心 (576, 1166)，半轴 1152 × 367；中心 `VIGNETTE_GLOW`，70% 处全透明。
   - 椭圆用 `RadialGradient` + `setLocalMatrix` 缩放 y 轴（API 21 可用）；`GradientDrawable` 的径向渐变只能画正圆。暗色大面积渐变在电视面板上可能出色带（未真机验证），出现时换成带噪点的预渲染 PNG。
 - **保持亮屏、闲置变暗**（BEHAVIOR-SPEC A16 屏保，dev-verify-5-user C10；用户 12-19 拍板，取代原来「最后一次事件之后 10 分钟放开」）：等待页（含首次引导）可见时加 `FLAG_KEEP_SCREEN_ON`（4.4 和 5.0 上都是 SCREEN_BRIGHT 唤醒锁，系统屏保不会出现）。最后一次按键 / 手机连接之后闲置 10 分钟页面自己变暗（每分钟平移防烧屏），任意键或手机连上立刻恢复、叫醒的那次按键吞掉（主页、信源、设置除外，照常交给系统，一次就回主页 / 出信源列表，`PlayerKeys.leavesPage`，第 37 轮。信源、设置同时叫醒；**主页键先不叫醒**，`onPause` 也不撤暗场，免得桌面画出来之前闪一下等待页；松手后过 1 秒（`WaitingAwake.HOME_WAKE_MS`）页面还在前台，说明系统没接走，才叫醒；按住不放期间不叫醒，一直没收到抬起时从最后一次按下（含长按重复）算 5 秒兜底叫醒（`HOME_HELD_WAKE_MS`），第 39 轮）；闲置满 **2 小时**清掉标志，让电视按自己的设置进屏保、待机（之后会被电视管家关掉，见 §11.3，用户已接受）。网络、监听状态变化只在没变暗时重新计时。`onPause` 立即清掉。播放页、二维码配对页一直保持亮屏。实现：纯逻辑 `WaitingAwake` + `Handler.postDelayed`。
-- **首次引导的屏保提示**：第 43 轮起排成一行（原来为了让开右侧的二维码，在「；」处断成两行）。要看首次引导版不用清数据：debug 构建 `am start -n com.local.mirror.receiver/.MainActivity --ez debug_first_guide true`（再发一次不带它的启动就恢复按记录显示；release 构建不读这个 extra，`DebugExtrasTest`）。
+- **首次引导的屏保提示**：第 43 轮起排成一行（原来为了让开右侧的二维码，在「；」处断成两行）。要看首次引导版不用清数据：debug 构建 `am start -n com.jinyule.mirror.receiver/.MainActivity --ez debug_first_guide true`（再发一次不带它的启动就恢复按记录显示；release 构建不读这个 extra，`DebugExtrasTest`）。
 - 没联网：时钟和日期不显示（时间可能不准），说明框标题红色「没有连接网络」，底行写「电视没有连接网络」。没有 IPv4 地址，并且系统明确报 Wi‑Fi 或有线「正在获取地址」（`NetworkInfo.DetailedState.OBTAINING_IPADDR`）：标题红色「还没拿到网络地址」，底行照写连的网络；其余没有地址的情况都当没有连接网络。**时间不可信**的判据：没有网络，或 `System.currentTimeMillis() < Build.TIME`（检视 TV-m12）；不可信时时钟、日期和「上次」里的时间都不写。
 - 监听失败：说明框标题红色「接收端没能启动」；说明下面依次是「重试」按钮（默认焦点，§3.2.7）、「按 确认 立即重试」、技术信息 24 px。**底行右边改用 `tv_keys_head_menu`**「按 [菜单] 看遥控器怎么用」（这时确认 = 重试；检视 TV-M4）。监听失败且面板开着时，确认 = 关面板（面板优先），不触发重试；「重试」按钮外观不变。
 - **变暗期间等待页不重画**：变暗时换码停了，跟着刷新的话，淡入那 1 秒里二维码会先变成「二维码马上就好」。叫醒（按键、手机连上、配对二维码页出来）时马上换新码、刷新一次。
@@ -1793,7 +1793,7 @@ public final class Fonts {
 
 截图：手机夜间 `phone-<编号>-<名>.png`、日间 `phone-day-<编号>-<名>.png`；电视 `tv-<编号>-<名>.png`。另有并排图 `both-vd-casting-*.png`（V17 夜间）、`both-vd-portrait-*.png`（V19 日间）。原型条件：没写的默认 Android 14、Shizuku 就绪、选的是「哔哩哔哩」、投到「客厅电视」。
 
-**原型只到 V31。** V32–V36（第 10 轮 / B7）原型里没有，在 debug 包上用 `vd_state` 看：`adb shell am start -n com.local.mirror.sender/.MainActivity --es vd_state V34`（`--es theme night` 看夜间）；截图在 `reports/img/wp-s-ui-5-V3x-{day,night}.png`。夹具之间切换会关掉整个覆盖层再进新状态（检视 WP-S-5 m5），用户按返回仍只退一层（V34 返回 → V11 父页）。
+**原型只到 V31。** V32–V36（第 10 轮 / B7）原型里没有，在 debug 包上用 `vd_state` 看：`adb shell am start -n com.jinyule.mirror.sender/.MainActivity --es vd_state V34`（`--es theme night` 看夜间）；截图在 `reports/img/wp-s-ui-5-V3x-{day,night}.png`。夹具之间切换会关掉整个覆盖层再进新状态（检视 WP-S-5 m5），用户按返回仍只退一层（V34 返回 → V11 父页）。
 
 | 编号 | 状态 | 页面 | 内容要点 | 截图名 |
 |---|---|---|---|---|
@@ -3045,7 +3045,7 @@ Q2 合并前代码里还没有这些常量（`CopyPairNotif`）。频道名和�
 | 32 | **`PAIR_QR` / `PAIR_QR_STATE` 协议**（BEHAVIOR-SPEC §5 P10、P11）：common `Protocol` 常量、`PairQr` 拼 / 解析 / 校验 / `redact`、`ProtocolFields.pairQrVersion`、`Discovery.buildResponse(…, pairQr)`；`PAIR_QR_TTL_MS = 300_000L`，`PAIR_QR_TTL_MAX_MS ≥ 300_000L` | 两端 | 新增（Q1 第一个提交） |
 | 33 | **画中画**：`QrPairPipActivity`（2 : 1，进入失败走第 ② 层，配好后拉起 `MainActivity`，展开即关）；`VdBuiltinActions.setQrPip` | V67 | 新增（Q3） |
 | 34 | **电视二维码页**：`QrPairActivity`（半透明 Holo、API 19 / 21 同一个 APK）、`QrPairHub` / `QrPairChannel` / `QrPairPolicy`（先到先得、同 `id` 替换、限频、钳 ttl、到点撤）、`QrMatrixView`、Nayuki v1.8.0 编码器 4 个文件原样照搬；`tools/testsender pairqr show` / `hide` | T52–T55 | 新增（Q1） |
-| 35 | **助手日志文件**（DAY2-logcat，只在 debug 构建）：助手进程（shell 身份，写不进镜投的 `files/logs`）把 `镜投.*` 日志另写一份。每个助手进程写自己的 `/data/local/tmp/<包名>.vdhelper.<启动时刻 yyyyMMdd-HHmmss>-<pid>.log`（约 1 MB，滚动时自己留一个 `.1`；第 26 轮，检视 M4：原来几代助手共用一个文件、各自按自己的计数滚动，交接时新旧两个进程同时写会往已改名 / 删掉的文件里写、丢行）；开写时和每次滚动后清理别的进程留下的旧文件（含原来共用的那个），按修改时间留最近 8 个、总共不超过 6 MB（先给自己留出 2 MB），自己正在写的不删。文件建好就 chmod 0600（助手和 adb shell 都是 shell 身份，照样能读）；包名先按 application id 校验（字母开头、点分至少两段、只有字母数字下划线），不合法就不建文件。每行线程名前带 pid；参数解析后先排队、拿到镜投包信息确认是 debug 构建（`ApplicationInfo.FLAG_DEBUGGABLE`）才写盘，release 构建丢掉队列、不建文件；`System.exit` 时写完队列。原因：OriginOS 的 logcat 对 adb 读者是过滤过的（系统进程只放出少数几个 tag），真机偶尔整个助手进程在 logcat 里一行都看不到。读取：`adb shell 'cat /data/local/tmp/com.local.mirror.sender.vdhelper.*'`（文件名按启动时刻排） | 真机排查 | 新增（`vd.Log`、`vd.HelperLogFile`，复用 `LogFile`） |
+| 35 | **助手日志文件**（DAY2-logcat，只在 debug 构建）：助手进程（shell 身份，写不进镜投的 `files/logs`）把 `镜投.*` 日志另写一份。每个助手进程写自己的 `/data/local/tmp/<包名>.vdhelper.<启动时刻 yyyyMMdd-HHmmss>-<pid>.log`（约 1 MB，滚动时自己留一个 `.1`；第 26 轮，检视 M4：原来几代助手共用一个文件、各自按自己的计数滚动，交接时新旧两个进程同时写会往已改名 / 删掉的文件里写、丢行）；开写时和每次滚动后清理别的进程留下的旧文件（含原来共用的那个），按修改时间留最近 8 个、总共不超过 6 MB（先给自己留出 2 MB），自己正在写的不删。文件建好就 chmod 0600（助手和 adb shell 都是 shell 身份，照样能读）；包名先按 application id 校验（字母开头、点分至少两段、只有字母数字下划线），不合法就不建文件。每行线程名前带 pid；参数解析后先排队、拿到镜投包信息确认是 debug 构建（`ApplicationInfo.FLAG_DEBUGGABLE`）才写盘，release 构建丢掉队列、不建文件；`System.exit` 时写完队列。原因：OriginOS 的 logcat 对 adb 读者是过滤过的（系统进程只放出少数几个 tag），真机偶尔整个助手进程在 logcat 里一行都看不到。读取：`adb shell 'cat /data/local/tmp/com.jinyule.mirror.sender.vdhelper.*'`（文件名按启动时刻排） | 真机排查 | 新增（`vd.Log`、`vd.HelperLogFile`，复用 `LogFile`） |
 
 #### 12.10.14 依赖 POC 的点（现状 2026-12-21）
 

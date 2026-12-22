@@ -49,7 +49,7 @@
             android:name=".FirstVisitActivity"
             android:exported="false"
             android:launchMode="singleTask"
-            android:taskAffinity="com.local.mirror.receiver.firstvisit"
+            android:taskAffinity="com.jinyule.mirror.receiver.firstvisit"
             android:excludeFromRecents="true"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout" />
 

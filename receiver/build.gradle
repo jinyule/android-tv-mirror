@@ -26,11 +26,11 @@ android {
     // 纯 Java 模块：关掉 AGP 9 内置 Kotlin，否则会自动把 kotlin-stdlib 和 org.jetbrains:annotations 打进 APK
     enableKotlin = false
 
-    namespace = 'com.local.mirror.receiver'
+    namespace = 'com.jinyule.mirror.receiver'
     compileSdk = 36
 
     defaultConfig {
-        applicationId = 'com.local.mirror.receiver'
+        applicationId = 'com.jinyule.mirror.receiver'
         minSdk = 19
         targetSdk = 36
         versionCode = 7

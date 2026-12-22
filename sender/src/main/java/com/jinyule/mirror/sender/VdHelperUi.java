@@ -1,0 +1,236 @@
+package com.jinyule.mirror.sender;
+
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.Grant;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.Helper;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.NoExpiry;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.Pairing;
+
+import java.util.Locale;
+
+/**
+ * 镜投助手设置页「状态 → 显示什么」的纯函数（WP-P1-UI-B；IMPL-SPEC §12.10.8、§12.10.9）。JVM 单测逐条覆盖。
+ */
+final class VdHelperUi {
+    private VdHelperUi() {
+    }
+
+    /** P14 的品牌提示（照 Mika ShellGrantHints 的结论：小米「USB 调试（安全设置）」、OPPO 系「禁止权限监控」）。 */
+    enum Brand { OTHER, XIAOMI, OPPO }
+
+    /** 按 {@code Build.MANUFACTURER} 认品牌。 */
+    static Brand brand(String manufacturer) {
+        String m = manufacturer == null ? "" : manufacturer.trim().toLowerCase(Locale.ROOT);
+        if (m.equals("xiaomi") || m.equals("redmi") || m.equals("poco")) return Brand.XIAOMI;
+        if (m.equals("oppo") || m.equals("oneplus") || m.equals("realme")) return Brand.OPPO;
+        return Brand.OTHER;
+    }
+
+    /** 内置助手从 Android 12 起可用（§12.10.1）。 */
+    static final int MIN_SDK = 31;
+
+    /** 「镜投助手设置」入口（「投什么」面板、V10、V49、V52）只在 Android 12+、并且不是 romBlocked 的手机上出现。 */
+    static boolean entryVisible(int sdk, boolean romBlocked) {
+        return sdk >= MIN_SDK && !romBlocked;
+    }
+
+    /** 状态卡左侧圆的样子（§12.10.3「状态卡」）。 */
+    enum Badge {
+        /** 运行中：amber 实心 + ink 对勾。 */
+        OK,
+        /** 没运行：surface2 + power。 */
+        IDLE,
+        /** 要处理：amberSoft + info。 */
+        ATTENTION,
+        /** 正在准备：surface2 + 转圈。 */
+        BUSY,
+    }
+
+    /** 状态卡卡内按钮做什么。 */
+    enum CardAction { NONE, PREPARE, REPAIR, SETUP }
+
+    /** 状态卡（§12.10.9 第 1 项的六行）。 */
+    enum StateCard {
+        RUNNING(CopyVdHelper.VD_HM_STATE_RUNNING, CopyVdHelper.VD_HM_STATE_RUNNING_SUB, null, CardAction.NONE, Badge.OK),
+        PREPARING(CopyVdHelper.VD_HM_STATE_PREPARING, null, null, CardAction.NONE, Badge.BUSY),
+        STOPPED(CopyVdHelper.VD_HM_STATE_STOPPED, CopyVdHelper.VD_HM_STATE_STOPPED_SUB, CopyVdHelper.VD_HM_START,
+                CardAction.PREPARE, Badge.IDLE),
+        /** 这一轮没准备好（检视 m5）：副文按失败原因换，见 {@link #cardSub}。 */
+        FAILED(CopyVdHelper.VD_HM_STATE_FAILED, null, CopyVdHelper.VD_HM_START, CardAction.PREPARE, Badge.ATTENTION),
+        REPAIR(CopyVdHelper.VD_HM_STATE_REPAIR, CopyVdHelper.VD_HM_STATE_REPAIR_SUB, CopyVdHelper.VD_HM_REPAIR_BTN,
+                CardAction.REPAIR, Badge.ATTENTION),
+        UNPAIRED(CopyVdHelper.VD_HM_STATE_UNPAIRED, CopyVdHelper.VD_HM_STATE_UNPAIRED_SUB, CopyVdHelper.VD_HM_SETUP_BTN,
+                CardAction.SETUP, Badge.ATTENTION),
+        SHIZUKU(CopyVdHelper.VD_HM_STATE_SHIZUKU, CopyVdHelper.VD_HM_STATE_SHIZUKU_SUB, null, CardAction.NONE, Badge.OK);
+
+        final String title;
+        final String sub;
+        final String button;
+        final CardAction action;
+        final Badge badge;
+
+        StateCard(String title, String sub, String button, CardAction action, Badge badge) {
+            this.title = title;
+            this.sub = sub;
+            this.button = button;
+            this.action = action;
+            this.badge = badge;
+        }
+    }
+
+    /**
+     * 按选路的优先级（§12.10.2：助手就绪 → Shizuku 就绪 → 没配对 → 配对失效 → 准备中 → 其余）挑状态卡。
+     * 正在准备时先说「正在准备」（只有已配对才会进准备）。
+     */
+    static StateCard stateCard(VdBuiltinSnapshot s, boolean shizukuReady) {
+        if (s.helper == Helper.READY) return StateCard.RUNNING;
+        if (shizukuReady) return StateCard.SHIZUKU;
+        if (s.pairing == Pairing.UNPAIRED) return StateCard.UNPAIRED;
+        if (s.pairing == Pairing.REVOKED || s.pairing == Pairing.KEY_BAD) return StateCard.REPAIR;
+        if (s.helper == Helper.PREPARING) return StateCard.PREPARING;
+        // 这一轮失败：说原因（检视 m5）；按钮同样是「现在准备」（USER_RETRY 会清掉失败记录再试一轮）
+        if (s.helper == Helper.FAILED) return StateCard.FAILED;
+        return StateCard.STOPPED;
+    }
+
+    /** 状态卡副文：FAILED 按失败原因（不在 Wi‑Fi、无线调试关着沿用首页 vd_hr_row_* 的说法），其余用卡自带的。 */
+    static String cardSub(StateCard card, VdBuiltinSnapshot s) {
+        if (card != StateCard.FAILED) return card.sub;
+        switch (s.failCause) {
+            case NO_WIFI: return CopyVdSetup.VD_HR_ROW_WIFI;
+            case WIRELESS_OFF: return CopyVdSetup.VD_HR_ROW_WIRELESS;
+            case CONNECT_FAILED: return CopyVdHelper.VD_HM_FAIL_CONNECT;
+            case STOPPED_AGAIN: return CopyVdHelper.VD_HM_FAIL_STOPPED;
+            default: return CopyVdHelper.VD_HM_FAIL_OTHER;
+        }
+    }
+
+    /** 开关卡的显示。 */
+    static final class Toggle {
+        final boolean on;
+        final boolean enabled;
+        final String sub;
+        /** 副文下面的第二行（P14 品牌提示），没有为 null。 */
+        final String hint;
+
+        Toggle(boolean on, boolean enabled, String sub, String hint) {
+            this.on = on;
+            this.enabled = enabled;
+            this.sub = sub;
+            this.hint = hint;
+        }
+    }
+
+    /** 「重启后自动准备」（§12.10.9 第 2 项；P14 时不可拨，副文换成拒绝说明 + 品牌提示）。 */
+    static Toggle auto(VdBuiltinSnapshot s, Brand brand) {
+        if (s.secureSettings == Grant.REFUSED) {
+            String hint = brand == Brand.XIAOMI ? CopyVdHelper.VD_HM_AUTO_HINT_XIAOMI
+                    : brand == Brand.OPPO ? CopyVdHelper.VD_HM_AUTO_HINT_OPPO : null;
+            return new Toggle(false, false, CopyVdHelper.VD_HM_AUTO_REFUSED, hint);
+        }
+        // 检视 m4：按实际授权显示。拨关没做成（助手没准备好）、权限还在 → 仍显示开，副文说还没关掉；
+        // 想开但还没给上（没配对、助手还没准备好）→ 显示开，副文说还没生效（引擎在助手就绪后补上）
+        boolean granted = s.secureSettings == Grant.GRANTED;
+        if (!s.autoPrepare && granted) return new Toggle(true, true, CopyVdHelper.VD_HM_AUTO_PENDING_OFF, null);
+        if (s.autoPrepare && s.secureSettings == Grant.NOT_GRANTED) {
+            return new Toggle(true, true, CopyVdHelper.VD_HM_AUTO_PENDING_ON, null);
+        }
+        return new Toggle(s.autoPrepare, true, CopyVdHelper.VD_HM_AUTO_SUB, null);
+    }
+
+    /**
+     * 拨动「重启后自动准备」后、结果回来前（要先启动镜投助手，约几秒）：开关位置照实际授权，副文说正在处理，
+     * 不显示「再点一次试试」（走查 A9，第 25 轮；那句只在这次处理完还没关掉时才对）。
+     *
+     * @param busyTarget 正在拨向的值；没在处理为 null
+     */
+    static Toggle auto(VdBuiltinSnapshot s, Brand brand, Boolean busyTarget) {
+        Toggle t = auto(s, brand);
+        if (busyTarget == null || s.secureSettings == Grant.REFUSED) return t;
+        return new Toggle(t.on, t.enabled, busyTarget ? CopyVdHelper.VD_HM_AUTO_WORKING_ON : CopyVdHelper.VD_HM_AUTO_WORKING_OFF,
+                null);
+    }
+
+    /**
+     * 「不让配对过期」（§12.10.8 表：实际值 0 → 开；是镜投改的说「这是整台手机的设置」，不是的说「系统里已设置」
+     * ——POC 修订 2；没读到过按关着显示）。
+     */
+    static Toggle expire(VdBuiltinSnapshot s) {
+        if (s.noExpiry == NoExpiry.ON_BY_MIRROR) return new Toggle(true, true, CopyVdHelper.VD_HM_EXPIRE_SUB_ON, null);
+        if (s.noExpiry == NoExpiry.ON_BY_SYSTEM) {
+            return new Toggle(true, true, CopyVdHelper.VD_HM_EXPIRE_SUB_SYSTEM, null);
+        }
+        return new Toggle(false, true, CopyVdHelper.VD_HM_EXPIRE_SUB_OFF, null);
+    }
+
+    /**
+     * 「不让配对过期」卡显不显示：没配对时没有助手可用，拨了也一定失败，所以只在已配对、或系统里已经是不过期时显示
+     * （设计没写，按小白原则不放点了必失败的开关；报告里列出）。
+     */
+    static boolean expireVisible(VdBuiltinSnapshot s) {
+        return s.paired() || s.noExpiryOn();
+    }
+
+    /** 「停止镜投助手」只在运行中显示。 */
+    static boolean stopVisible(VdBuiltinSnapshot s) {
+        return s.ready();
+    }
+
+    /** 「解除配对」只在已配对（含配对失效、钥匙读不出）时显示。 */
+    static boolean unpairVisible(VdBuiltinSnapshot s) {
+        return s.paired();
+    }
+
+    /** 停止镜投助手前要不要确认（V56）：正在单独投时要。 */
+    static boolean stopNeedsConfirm(String castingApp) {
+        return castingApp != null;
+    }
+
+    /** V56 正文。 */
+    static String stopAskBody(String castingApp) {
+        return Copy.f(CopyVdHelper.VD_HM_STOP_ASK_BODY, castingApp);
+    }
+
+    /** 解除配对后的轻提示：钥匙一定删了；有没收回的（PARTIAL / 其他失败）照实说哪几项要自己关。 */
+    static String unpairSnack(VdBuiltinActions.Result r) {
+        return r == VdBuiltinActions.Result.OK ? CopyVdHelper.VD_HM_UNPAIR_SNACK : CopyVdHelper.VD_HM_UNPAIR_PARTIAL;
+    }
+
+    /** 两个开关、同意面板的结果轻提示：做成了说哪句，没做成一律 {@code vd_hc_fail}（REFUSED 的说明在开关副文里）。 */
+    static String expirySnack(boolean on, VdBuiltinActions.Result r) {
+        if (r == VdBuiltinActions.Result.OK) return on ? CopyVdHelper.VD_HC_SNACK_ON : CopyVdHelper.VD_HC_SNACK_OFF;
+        return CopyVdHelper.VD_HC_FAIL;
+    }
+
+    /** 「重启后自动准备」拨动后的轻提示：成功不提示（开关自己变）；系统拒绝不提示（副文换成拒绝说明）；其余没做成。 */
+    static String autoSnack(VdBuiltinActions.Result r) {
+        return r == VdBuiltinActions.Result.OK || r == VdBuiltinActions.Result.REFUSED ? null : CopyVdHelper.VD_HC_FAIL;
+    }
+
+    /**
+     * 拨完以后的轻提示（检视 m4）：开关按实际授权显示，拨完后显示的已经是想要的（例如没配对时拨开、拨关时本来就没授权），
+     * 就不报「没改成」。
+     */
+    static String autoSnack(VdBuiltinActions.Result r, boolean wanted, Toggle now) {
+        if (now.enabled && now.on == wanted) return null;
+        return autoSnack(r);
+    }
+
+    /**
+     * V54 面板：系统里已经是不过期时（POC 修订 2：有的手机出厂就是 0）不让用户再确认一遍，换成「系统里已设置」。
+     */
+    static boolean consentAlreadySet(VdBuiltinSnapshot s) {
+        return s.noExpiryOn();
+    }
+
+    /** V54 确认后要先准备助手（主按钮转圈「正在设置…」）。 */
+    static boolean consentNeedsPrepare(VdBuiltinSnapshot s) {
+        return !s.ready();
+    }
+
+    /** V54 主按钮可不可点：勾上了，并且没在设置中。 */
+    static boolean consentOkEnabled(boolean checked, boolean working) {
+        return checked && !working;
+    }
+}

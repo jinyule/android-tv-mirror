@@ -67,8 +67,8 @@ Release 签名是可选的。构建时如果能读到 `~/.jingtou-release/signin
 
 ```
 common/                 纯 Java 协议库（--release 8）
-sender/                 手机端 App「镜投」（com.local.mirror.sender）
-receiver/               电视端 App「镜投接收端」（com.local.mirror.receiver）
+sender/                 手机端 App「镜投」（com.jinyule.mirror.sender）
+receiver/               电视端 App「镜投接收端」（com.jinyule.mirror.receiver）
 tools/testsender/       电脑上的测试发送端
 tools/testreceiver/     电脑上的测试接收端
 docs/DESIGN.md          设计文档

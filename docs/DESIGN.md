@@ -58,8 +58,8 @@ Mac 侧测试工具需要经 nc 中转（见 `tools/testsender/nc-relay.sh`）�
 
 ```
 common/                 纯 Java 库（--release 8）：协议常量、消息读写、KV 编码、时钟同步、发现报文
-sender/                 手机 App，包名 com.local.mirror.sender，minSdk 29，Java
-receiver/               电视 App，包名 com.local.mirror.receiver，minSdk 19（Android 4.4），Java
+sender/                 手机 App，包名 com.jinyule.mirror.sender，minSdk 29，Java
+receiver/               电视 App，包名 com.jinyule.mirror.receiver，minSdk 19（Android 4.4），Java
 tools/testreceiver/     Mac 上的假电视：接收手机推流，落盘 H.264/PCM，打印统计（手机端 worker 用来自测）
 tools/testsender/       Mac 上的假手机：把 H.264 文件 + PCM 按协议推给电视（电视端 worker 用来自测）
 ```

@@ -9,7 +9,7 @@
             android:exported="true"
             android:label="镜投·虚拟屏调试"
             android:launchMode="singleTask"
-            android:taskAffinity="com.local.mirror.sender.vddebug"
+            android:taskAffinity="com.jinyule.mirror.sender.vddebug"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -23,7 +23,7 @@
             android:exported="true"
             android:label="镜投·内置配对调试"
             android:launchMode="singleTask"
-            android:taskAffinity="com.local.mirror.sender.adbdebug"
+            android:taskAffinity="com.jinyule.mirror.sender.adbdebug"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

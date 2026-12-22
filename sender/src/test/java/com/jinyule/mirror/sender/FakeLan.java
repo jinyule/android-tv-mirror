@@ -1,0 +1,97 @@
+package com.jinyule.mirror.sender;
+
+import android.content.Context;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.function.Consumer;
+
+/**
+ * 单测里的假发现源（test-hermetic）：不碰真网络，默认谁都搜不到。
+ * {@link HermeticTestApp} 在每个测试开始前装一个新的；测试用 {@link #answer} 设定这次能搜到哪些电视。
+ * <p>
+ * 调用时立刻把结果交回（还在主线程上），MainActivity 照常 post 回主线程，下一次 idle 时生效——时序确定，不和后台线程赛跑。
+ * {@link #hold} 时先压着，{@link #release} 才交回（测「正在找」）。
+ */
+final class FakeLan implements MainActivity.Discoverer {
+    private static volatile FakeLan current = new FakeLan();
+
+    private final List<DeviceDiscovery.Found> answers = new ArrayList<>();
+    private final List<List<String>> asked = new ArrayList<>();
+    private final List<Consumer<List<DeviceDiscovery.Found>>> pending = new ArrayList<>();
+    private boolean hold;
+
+    /** 换一个新的假发现源装进 MainActivity（每个测试开始前）。 */
+    static FakeLan install() {
+        FakeLan f = new FakeLan();
+        current = f;
+        MainActivity.discoverer = f;
+        // 和真的一样：应答一个一个来，听到要找的那台就停，后面的不要了
+        CastShortcutActivity.finder = (app, timeoutMs, hosts, enough, done) -> f.discover(app, timeoutMs, hosts, all -> {
+            List<DeviceDiscovery.Found> heard = new ArrayList<>();
+            for (DeviceDiscovery.Found one : all) {
+                heard.add(one);
+                if (enough.test(one)) break;
+            }
+            done.accept(heard);
+        });
+        return f;
+    }
+
+    /** 这个测试用的那个。 */
+    static FakeLan get() {
+        return current;
+    }
+
+    /** 设定之后每次搜索的应答（替换掉原来的）。 */
+    synchronized FakeLan answer(DeviceDiscovery.Found... found) {
+        answers.clear();
+        answers.addAll(Arrays.asList(found));
+        return this;
+    }
+
+    /** 之后的搜索先压着不交回。 */
+    synchronized FakeLan hold() {
+        hold = true;
+        return this;
+    }
+
+    /** 把压着的搜索按当前的应答交回，之后的搜索立刻交回。 */
+    void release() {
+        List<Consumer<List<DeviceDiscovery.Found>>> out;
+        List<DeviceDiscovery.Found> result;
+        synchronized (this) {
+            hold = false;
+            out = new ArrayList<>(pending);
+            pending.clear();
+            result = new ArrayList<>(answers);
+        }
+        for (Consumer<List<DeviceDiscovery.Found>> d : out) d.accept(result);
+    }
+
+    /** 搜过几轮。 */
+    synchronized int searches() {
+        return asked.size();
+    }
+
+    /** 每一轮的单播目标。 */
+    synchronized List<List<String>> asked() {
+        return new ArrayList<>(asked);
+    }
+
+    @Override
+    public void discover(Context app, int timeoutMs, List<String> unicastHosts,
+                         Consumer<List<DeviceDiscovery.Found>> done) {
+        List<DeviceDiscovery.Found> result;
+        synchronized (this) {
+            asked.add(new ArrayList<>(unicastHosts));
+            if (hold) {
+                pending.add(done);
+                return;
+            }
+            result = new ArrayList<>(answers);
+        }
+        done.accept(result);
+    }
+}

@@ -9,7 +9,7 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 application {
-    mainClass = 'com.local.mirror.tools.testsender.Main'
+    mainClass = 'com.jinyule.mirror.tools.testsender.Main'
 }
 
 dependencies {
