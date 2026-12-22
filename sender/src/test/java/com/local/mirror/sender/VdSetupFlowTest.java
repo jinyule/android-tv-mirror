@@ -47,13 +47,9 @@ public class VdSetupFlowTest {
         assertEquals(2, VdSetupFlow.current(Flow.SETUP, ctx(unpaired(), sys(true, true, Wd.UNKNOWN), true)));
         // 3 配对
         assertEquals(2, VdSetupFlow.current(Flow.SETUP, ctx(unpaired(), sys(true, true, Wd.ON), false)));
-        // 会话开始后无线调试读数抖动也不退回第 2 步
-        assertEquals(2, VdSetupFlow.current(Flow.SETUP, ctx(unpaired().pair(Pair.WAITING), sys(true, true, Wd.OFF), false)));
         // 已经结束的旧结果（等太久、断了 Wi‑Fi）不让第 2 步自动打勾（检视 m1）
         assertEquals(1, VdSetupFlow.current(Flow.SETUP, ctx(unpaired().pair(Pair.ERR_TIMEOUT), sys(true, true, Wd.OFF), false)));
         assertEquals(1, VdSetupFlow.current(Flow.SETUP, ctx(unpaired().pair(Pair.ERR_NOWIFI), sys(true, true, Wd.OFF), false)));
-        // 会话还开着的出错（码错、没找到弹框、锁屏）照旧不退回
-        assertEquals(2, VdSetupFlow.current(Flow.SETUP, ctx(unpaired().pair(Pair.ERR_LOCKED), sys(true, true, Wd.OFF), false)));
         // 4 准备
         assertEquals(3, VdSetupFlow.current(Flow.SETUP, ctx(paired().helper(Helper.PREPARING), sys(true, true, Wd.ON), false)));
         // 配对好了以后开发者选项被关：不倒回第 1 步，由第 4 步报错
@@ -63,6 +59,38 @@ public class VdSetupFlowTest {
         assertTrue(Flow.SETUP.endsWithDone());
         assertTrue(Flow.REPAIR.endsWithDone());
         assertFalse(Flow.WIRELESS.endsWithDone());
+    }
+
+    /**
+     * 配对会话开着、无线调试其实关着（帮你点等用户打开开关、等到超时回来；会话中途系统把它关了）：停在「打开无线调试」，
+     * 不能打勾。开着或读不到时照旧往下走。
+     */
+    @Test public void liveSessionDoesNotTickWirelessWhenItIsOff() {
+        for (Pair p : Pair.values()) {
+            if (!p.live()) continue;
+            VdBuiltinUi.Builder b = unpaired().pair(p);
+            assertEquals(p.name(), 1, VdSetupFlow.current(Flow.SETUP, ctx(b, sys(true, true, Wd.OFF), false)));
+            assertEquals(p.name(), 2, VdSetupFlow.current(Flow.SETUP, ctx(b, sys(true, true, Wd.ON), false)));
+            assertEquals(p.name(), 2, VdSetupFlow.current(Flow.SETUP, ctx(b, sys(true, true, Wd.UNKNOWN), false)));
+            // 重新配对页：第 1 步是打开无线调试
+            VdBuiltinUi.Builder again = paired().revoked(true).pair(p);
+            assertEquals(p.name(), 0, VdSetupFlow.current(Flow.REPAIR, ctx(again, sys(true, true, Wd.OFF), false)));
+            assertEquals(p.name(), 1, VdSetupFlow.current(Flow.REPAIR, ctx(again, sys(true, true, Wd.ON), false)));
+        }
+        // 「让镜投帮你点」卡照样在，还是一路帮到配好
+        assertEquals(com.local.mirror.sender.a11y.SettingsNav.Goal.PAIR, VdSetupFlow.assistGoal(Flow.SETUP, Step.WD,
+                ctx(unpaired().pair(Pair.WAITING), sys(true, true, Wd.OFF), false)));
+    }
+
+    /** 已经配好的，换到另一台路由器后系统自动关掉无线调试：助手还在跑就算全做完，正在准备就停在准备，都不退回。 */
+    @Test public void wirelessTurnedOffAfterPairingDoesNotGoBack() {
+        VdBuiltinUi.Sys off = sys(true, true, Wd.OFF);
+        for (Flow f : new Flow[] {Flow.SETUP, Flow.REPAIR, Flow.WIRELESS, Flow.DEV}) {
+            assertEquals(f.name(), VdSetupFlow.steps(f, true).size(),
+                    VdSetupFlow.current(f, ctx(paired().helper(Helper.READY), off, false)));
+        }
+        assertEquals(3, VdSetupFlow.current(Flow.SETUP, ctx(paired().helper(Helper.PREPARING), off, false)));
+        assertEquals(2, VdSetupFlow.current(Flow.REPAIR, ctx(paired().helper(Helper.PREPARING), off, false)));
     }
 
     @Test public void recoveryPages() {

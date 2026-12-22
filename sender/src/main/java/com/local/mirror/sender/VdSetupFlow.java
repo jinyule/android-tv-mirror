@@ -82,10 +82,10 @@ final class VdSetupFlow {
     static boolean done(Step step, Ctx c) {
         switch (step) {
             case DEV: return c.sys.dev;
-            case WD: return c.sys.dev && (c.sys.wd == Wd.ON || c.sys.wd == Wd.UNKNOWN && c.wdAck
-                    // 配对会话开着时不再退回第 2 步（用户正在设置里，OriginOS 读数可能抖动）；
-                    // 已经结束的旧结果不算（检视 m1：否则旧错误让第 2 步自动打勾，用户看不到「勾上始终允许」）
-                    || c.s.pair.live());
+            // 读得到就只看现在开没开：配对会话开着不等于无线调试开着（帮你点等用户打开开关时会话已经开了）。
+            // 读不到时，用户说已经打开、或配对会话开着才算；已经结束的旧结果不算（检视 m1）
+            case WD: return c.sys.dev && (c.sys.wd == Wd.ON
+                    || c.sys.wd == Wd.UNKNOWN && (c.wdAck || c.s.pair.live()));
             case WIFI: return c.sys.wifi;
             case PAIR: return c.s.pairOk();
             case PREPARE: return c.s.helper == Helper.READY;

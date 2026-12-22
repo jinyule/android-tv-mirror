@@ -621,6 +621,22 @@ public class VdSetupPagesTest {
         assertTrue(texts(a).contains(CopyVdSetup.VD_HP_WAITING));
     }
 
+    /** 帮你点等不到用户打开开关、超时回来：配对会话还开着，无线调试关着，页面停在「打开无线调试」；打开后接着配对。 */
+    @Test public void liveSessionWithWirelessOffShowsWirelessStep() {
+        VdBuiltinUi.State waiting = new VdBuiltinUi.Builder().pair(Pair.WAITING).build();
+        MainActivity a = real(waiting, new VdBuiltinUi.Sys(true, true, Wd.OFF), true);
+        openFromNotif(a);
+        assertEquals(VdSetupFlow.Flow.SETUP, pages(a).builtin.flow);
+        assertTrue(texts(a).contains(plain(CopyVdSetup.VD_HS2_BODY)));
+        assertTrue(texts(a).contains(Copy.VD_REACT1_BTN));
+        assertFalse(texts(a).contains(CopyVdSetup.VD_HP_WAITING));
+        pages(a).useEngine(engine, GOOD);
+        pages(a).refreshBuiltin();
+        ShadowLooper.idleMainLooper();
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HP_WAITING));
+        assertFalse(texts(a).contains(plain(CopyVdSetup.VD_HS2_BODY)));
+    }
+
     private void openFromNotif(MainActivity a) {
         controller.newIntent(new Intent(a, MainActivity.class)
                 .putExtra(com.local.mirror.sender.adb.AdbPairingNotifier.EXTRA_OPEN_PAIRING, true));

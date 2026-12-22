@@ -2100,7 +2100,7 @@ else                                 → LAUNCH           // 启动镜投助手 
 | # | 标题 / 耗时 | 正文 | 路径小标签 | 按钮 | 自动打勾 |
 |---|---|---|---|---|---|
 | 1 | `vd_hs1_title`「打开「开发者选项」」/ `vd_hs1_time`「约 1 分钟」 | `vd_hs1_body` + 补充 `vd_step2_note` | `vd_step2_path`（按品牌换，§12.9） | `vd_step2_btn`「打开设置」→ `ACTION_DEVICE_INFO_SETTINGS`，失败退 `ACTION_SETTINGS` | `dev == 1` |
-| 2 | `vd_hs2_title`「打开「无线调试」」/ `vd_hs2_time`「约 30 秒」 | `vd_hs2_body`（**勾上「始终允许使用此网络」**是这一步的重点） | `vd_react1_path` | `vd_react1_btn`「打开无线调试」（§12.3 回退链） | `wd == ON`；读不到时显示文字链接 `vd_hs2_next`「已经打开了，下一步」 |
+| 2 | `vd_hs2_title`「打开「无线调试」」/ `vd_hs2_time`「约 30 秒」 | `vd_hs2_body`（**勾上「始终允许使用此网络」**是这一步的重点） | `vd_react1_path` | `vd_react1_btn`「打开无线调试」（§12.3 回退链） | `wd == ON`，配对会话开着也不例外；读不到时显示文字链接 `vd_hs2_next`「已经打开了，下一步」，点过或配对会话开着就算完成 |
 | 3（配对码版，V41–V47） | `vd_hs3_title`「用配对码配对」/ `vd_hs3_time`「约 1 分钟」 | 三行 `vd_hs3_a` / `_b` / `_c` + 下面一行 `vd_hs3_nolock` + 镜投通知示意图 | — | `vd_hs3_btn`「开始配对」 | 配对成功（引擎报 `Paired`） |
 | 3（二维码版，V62–V66；第 13 轮） | `vd_hq3_title`「扫电视上的二维码」/ `vd_hq3_time`「约 30 秒」 | 三行 `vd_hq3_a` / `_b` / `_c` + 下面一行 `vd_hq3_nolock` + 电视示意图 + 目标行 | — | `vd_hq_btn`「在电视上显示二维码」+ 文字链接 `vd_hq_tocode` | 同上 |
 | 4 | `vd_hs4_title`「准备镜投助手」/ `vd_hs4_time`「几秒」 | `vd_hs4_body` | — | 无（自动）；失败时 `vd_hs4_retry` | 助手就绪（存活确认通过，§12.10.1） |
