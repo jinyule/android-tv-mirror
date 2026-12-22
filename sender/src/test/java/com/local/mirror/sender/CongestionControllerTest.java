@@ -311,4 +311,70 @@ public class CongestionControllerTest {
         assertEquals("关掉声音不主动上调", 10_000_000 - CongestionController.AUDIO_BPS, cc.bitrate());
         assertEquals(10_000_000, cc.modeMaxBps());
     }
+
+    // ---------------- 换清晰度（第 53 节「改用 720p」、画面设置） ----------------
+
+    private static final int LL_720 = CongestionController.defaultVideoBps(true, 30, 1280, 720);
+    private static final int Q_720 = CongestionController.defaultVideoBps(false, 30, 1280, 720);
+
+    /** 网络真慢、已经稳定下来（没在拥塞、积压不大）时换 720p：码率不往上跳，也不因此卡一下。 */
+    @Test
+    public void switchingTo720OnASlowLinkDoesNotRaiseBitrate() {
+        for (double capacity : new double[] {2_000_000, 3_500_000, 5_000_000}) {
+            Sim s = new Sim(Protocol.MODE_QUALITY, 40_000_000);
+            s.run(10_000);
+            s.capacityBps = capacity;
+            s.run(20_000);
+            int before = s.cc.bitrate();
+            assertFalse(s.cc.isCongested());
+            assertTrue("前提：码率早就低于 720p 的上限 " + before, before < Q_720);
+            s.cc.setCaps(20_000_000, LL_720, Q_720, s.nowUs);
+            assertEquals(before, s.cc.bitrate());
+            s.maxDelayMsSeen = 0;
+            s.droppedFrames = 0;
+            s.run(8_000);
+            assertEquals(0, s.droppedFrames);
+            assertTrue("链路 " + capacity + " 最大积压 " + s.maxDelayMsSeen, s.maxDelayMsSeen < 400);
+        }
+    }
+
+    /** 好网络上从 1080p 顶格换 720p：直接到 720p 的上限。 */
+    @Test
+    public void switchingTo720OnAGoodLinkGoesStraightToItsMax() {
+        for (String mode : new String[] {Protocol.MODE_QUALITY, Protocol.MODE_LOW_LATENCY}) {
+            Sim s = new Sim(mode, 40_000_000);
+            s.run(5_000);
+            s.cc.setCaps(20_000_000, LL_720, Q_720, s.nowUs);
+            assertEquals(Protocol.MODE_QUALITY.equals(mode) ? Q_720 : LL_720, s.cc.bitrate());
+        }
+    }
+
+    /** 720p 换回 1080p：和原来一样，不拥塞就直接到 1080p 的上限。 */
+    @Test
+    public void switchingBackTo1080StillJumpsToTheMax() {
+        Sim s = new Sim(Protocol.MODE_QUALITY, 40_000_000);
+        s.run(5_000);
+        s.cc.setCaps(20_000_000, LL_720, Q_720, s.nowUs);
+        s.run(5_000);
+        s.cc.setCaps(20_000_000, CongestionController.LOW_LATENCY_DEFAULT_BPS, CongestionController.QUALITY_DEFAULT_BPS,
+                s.nowUs);
+        assertEquals(CongestionController.QUALITY_DEFAULT_BPS, s.cc.bitrate());
+    }
+
+    /** 网络慢过一阵、刚好了就换 720p：照样按快速回升走，不因为换了清晰度变成慢慢试探。 */
+    @Test
+    public void fastRecoverySurvivesSwitchingTo720() {
+        Sim kept = new Sim(Protocol.MODE_QUALITY, 40_000_000);
+        kept.run(10_000);
+        kept.capacityBps = 5_000_000;
+        kept.run(4_000);
+        kept.capacityBps = 40_000_000;
+        kept.run(1_000);
+        int low = kept.cc.bitrate();
+        assertTrue("前提：压下来了 " + low, low < Q_720);
+        kept.cc.setCaps(20_000_000, LL_720, Q_720, kept.nowUs);
+        assertEquals(low, kept.cc.bitrate());
+        kept.run(20_000);
+        assertEquals("20 秒内回到 720p 的上限 " + kept.rec.history, Q_720, kept.cc.bitrate());
+    }
 }

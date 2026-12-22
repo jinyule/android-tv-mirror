@@ -208,6 +208,8 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
     /** 上一个真实（非重复）帧画出的时间。 */
     private long lastRealDrawNs;
     private boolean checkPosted;
+    /** 这一帧画完马上要为裁黑边读一次，判黑就用那次的结果，不另外读。 */
+    private boolean cropReadNext;
     private long framesDrawn;
     private long framesRepeated;
 
@@ -365,9 +367,11 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
         newFrame = true;
         haveFrame = true;
         blackSampler.onNewFrame();
+        cropReadNext = autoCrop && blackSampleListener == null && window != EGL14.EGL_NO_SURFACE
+                && arrivedNs - lastDetectNs >= DETECT_INTERVAL_NS;
         tick();
-        if (autoCrop && blackSampleListener == null && window != EGL14.EGL_NO_SURFACE
-                && arrivedNs - lastDetectNs >= DETECT_INTERVAL_NS) {
+        if (cropReadNext) {
+            cropReadNext = false;
             lastDetectNs = arrivedNs;
             try {
                 detectBlackBars(arrivedNs, true);
@@ -422,7 +426,10 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
             for (int v : rowMax) allBlack &= v <= 12;
             black.sample(allBlack, now);
         }
-        if (watchBlack) blackSampler.onSample(BlackBarDetector.pureBlack(colMax, w, rowMax, h), now);
+        if (watchBlack && blackSampler.onSample(BlackBarDetector.pureBlack(colMax, w, rowMax, h), now)) {
+            // 这条线路要真的 GL，单测够不着：真机上看这一行确认接通了
+            Log.i(TAG, "整屏判黑：读到第一次");
+        }
         if (!autoCrop || !cropToo) return;
         float[] detected = BlackBarDetector.analyze(colMax, colMin, w, rowMax, rowMin, h);
         if (detector.update(detected, now)) setDesiredCrop(detector.current(), "黑边变化");
@@ -466,15 +473,6 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
                 Log.w(TAG, "虚拟屏黑画面检测失败", e);
             }
         }
-        // 自动裁黑边每 400ms 顺带取样，走到这里的只有：它关着，或画面停住、最后一张还没看过
-        if (watchBlack && blackSampler.due(now)) {
-            try {
-                detectBlackBars(now, false);
-            } catch (RuntimeException e) {
-                Log.w(TAG, "整屏黑画面检测失败，这次投屏不再检测", e);
-                watchBlack = false;
-            }
-        }
         refill(now);
         if (now >= lastDrawNs + intervalNs - toleranceNs) {
             if (newFrame ? (creditNs >= intervalNs || !sourceTooFast(now))
@@ -483,6 +481,15 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
             }
         }
         schedule();
+        // 放在画完之后，不让这一帧等它。自动裁黑边每 400ms 顺带取样，走到这里的只有：它关着，或画面停住、最后一张还没看过
+        if (watchBlack && !cropReadNext && blackSampler.due(now)) {
+            try {
+                detectBlackBars(now, false);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "整屏黑画面检测失败，这次投屏不再检测", e);
+                watchBlack = false;
+            }
+        }
     }
 
     private void refill(long now) {

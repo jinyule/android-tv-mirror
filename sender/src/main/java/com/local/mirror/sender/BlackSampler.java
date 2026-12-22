@@ -27,13 +27,19 @@ final class BlackSampler {
         return unseen && (!sampled || nowNs - lastNs >= INTERVAL_NS);
     }
 
-    /** 读到一次结果（不管是专门读的还是裁黑边顺带的）。 */
-    void onSample(boolean isBlack, long nowNs) {
+    /**
+     * 读到一次结果（不管是专门读的还是裁黑边顺带的）。
+     *
+     * @return 这次投屏第一次读到
+     */
+    boolean onSample(boolean isBlack, long nowNs) {
+        boolean first = !sampled;
         unseen = false;
         sampled = true;
         lastNs = nowNs;
         if (isBlack && !black) blackSinceNs = nowNs;
         black = isBlack;
+        return first;
     }
 
     /** 到此刻连续黑了多久；最近一次取样不黑、或还没取过样时为 0。 */

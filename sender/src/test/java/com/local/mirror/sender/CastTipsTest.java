@@ -202,8 +202,45 @@ public class CastTipsTest {
         assertEquals(2, popups);
         picture(30);
         showing(CastTips.Kind.SLOW);
-        assertFalse("回来的只有卡片，不再弹通知", tips.show().popup);
+        assertEquals("还没回答、网络还慢：补一次通知", 3, popups);
+        picture(40);
+        black(20);
+        showing(CastTips.Kind.BLACK);
+        assertEquals(4, popups);
+        picture(40);
+        showing(CastTips.Kind.SLOW);
+        assertEquals("整次投屏最多补一次，之后只有卡片", 4, popups);
+    }
+
+    /** 黑屏提示撤掉时网络已经好了、或者用户答过了：不补。 */
+    @Test
+    public void slowIsNotRepeatedWhenRecoveredOrAnswered() {
+        slowNet = true;
+        run(12);
+        black(20);
         assertEquals(2, popups);
+        slowNet = false;
+        run(30);
+        picture(30);
+        showing(CastTips.Kind.SLOW);
+        assertEquals("网络好了", 2, popups);
+        assertTrue(tips.answerSlow());
+        slowNet = true;
+        run(60);
+        assertEquals("答过了", 2, popups);
+    }
+
+    /** 关掉黑屏卡片、画面还黑着：等不黑了再补。 */
+    @Test
+    public void repeatWaitsUntilThePictureIsBack() {
+        slowNet = true;
+        run(12);
+        black(20);
+        assertTrue(tips.dismissBlack());
+        run(30);
+        assertEquals(2, popups);
+        picture(2);
+        assertEquals(3, popups);
     }
 
     @Test

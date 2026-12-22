@@ -48,6 +48,6 @@ final class TipsUi {
     /** 画面设置里显示的清晰度：投屏中是这一次实际用的（「改用 720p」只管这一次），没投屏时是保存的。 */
     static int resolution(Context context, MirrorSession session) {
         return session != null && session.phase() != SessionStatus.Phase.STOPPED
-                ? session.resolution() : DeviceHistory.loadResolution(context);
+                ? session.shownResolution() : DeviceHistory.loadResolution(context);
     }
 }

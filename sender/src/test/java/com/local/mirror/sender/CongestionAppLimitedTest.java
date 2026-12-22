@@ -205,4 +205,24 @@ public class CongestionAppLimitedTest {
         l.run(10_000);
         assertTrue("天花板到期后应回升: " + l.rec.history, l.cc.bitrate() > cut);
     }
+
+    /** 静止画面时码率只是临时压低（链路没问题）：这时换 720p 按压低之前的码率比，直接到 720p 的上限。 */
+    @Test
+    public void switchingTo720IgnoresAProvisionalCut() {
+        int ll720 = CongestionController.defaultVideoBps(true, 60, 1280, 720);
+        int q720 = CongestionController.defaultVideoBps(false, 60, 1280, 720);
+        Link l = new Link(Protocol.MODE_QUALITY);
+        l.run(10_000);
+        l.runIntermittent(1_500, 0, 3_000_000);
+        l.readBps = 44_000_000;
+        l.run(500);
+        // 真机上连着几次短暂停顿会压得更低，这里直接再来一轮
+        l.runIntermittent(2_000, 0, 3_000_000);
+        l.readBps = 44_000_000;
+        l.run(500);
+        int cut = l.cc.bitrate();
+        assertTrue("前提：临时压到了 720p 上限以下 " + l.rec.history, cut < q720);
+        l.cc.setCaps(20_000_000 + CongestionController.AUDIO_BPS, ll720, q720, l.t);
+        assertEquals(l.rec.history.toString(), q720, l.cc.bitrate());
+    }
 }

@@ -193,6 +193,9 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     private volatile String mode;
     private volatile String fit;
     private volatile int resolution;
+    /** 用户最后选的清晰度；{@link #choosing} 是选了、控制线程还没换完的次数。 */
+    private volatile int chosenResolution;
+    private final java.util.concurrent.atomic.AtomicInteger choosing = new java.util.concurrent.atomic.AtomicInteger();
     private volatile boolean autoCrop;
     private volatile Connection current;
     private volatile VideoSource video;
@@ -431,7 +434,16 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     }
 
     void setResolution(int res) {
-        post(() -> applyResolution(res == 720 ? 720 : 1080));
+        int r = res == 720 ? 720 : 1080;
+        chosenResolution = r;
+        choosing.incrementAndGet();
+        post(() -> {
+            try {
+                applyResolution(r);
+            } finally {
+                choosing.decrementAndGet();
+            }
+        });
     }
 
     void setAutoCrop(boolean on) {
@@ -450,6 +462,11 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
 
     int resolution() {
         return resolution;
+    }
+
+    /** 画面设置里显示的清晰度：用户一选就变，不等控制线程真的换完。 */
+    int shownResolution() {
+        return choosing.get() > 0 ? chosenResolution : resolution;
     }
 
     Target target() {

@@ -7,7 +7,7 @@ package com.local.mirror.sender;
 final class CastTips {
     enum Kind { NONE, BLACK, SLOW }
 
-    /** 此刻要显示的（不可变）。{@link #popup} 为 true 的才弹通知，被另一条挡过、断线后回来的只有卡片。 */
+    /** 此刻要显示的（不可变）。{@link #popup} 为 true 的才弹通知，断线后回来的只有卡片。 */
     static final class Show {
         final Kind kind;
         final boolean popup;
@@ -41,6 +41,9 @@ final class CastTips {
     private final SlowNetJudge net = new SlowNetJudge();
     private boolean slowUsed;
     private boolean slowOn;
+    /** 「网络有点慢」还没回答就被「电视上是黑的？」顶掉了，还欠一次通知。整次投屏最多补一次。 */
+    private boolean slowOwed;
+    private boolean slowRepeated;
     private long lastPopupMs = Long.MIN_VALUE / 2;
     private volatile Show show = NOTHING;
     private volatile boolean netSlow;
@@ -58,7 +61,11 @@ final class CastTips {
         if (blackDue && gap) {
             black.said(now);
             popped = Kind.BLACK;
-        } else if (in.steady && gap && !slowUsed && in.above720 && netSlow && !black.on() && !black.black()) {
+            slowOwed = slowOn && !slowRepeated;
+        } else if (in.steady && gap && in.above720 && netSlow && !black.on() && !black.black()
+                && (!slowUsed || slowOn && slowOwed)) {
+            slowRepeated = slowUsed;
+            slowOwed = false;
             slowUsed = true;
             slowOn = true;
             popped = Kind.SLOW;

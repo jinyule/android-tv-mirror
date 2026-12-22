@@ -117,6 +117,22 @@ public class TipUiTest {
         assertNull("只要卡片的时候不发通知", posted());
     }
 
+    /** 会话说变了，服务就要把通知发出去、撤掉：用户看不看得到通知全靠这一步。 */
+    @Test
+    public void serviceFollowsTheSession() throws Exception {
+        waitForSlow();
+        MirrorService service = Robolectric.buildService(MirrorService.class).create().get();
+        assertNull(posted());
+        service.onStateChanged(rig.session);
+        ShadowLooper.idleMainLooper();
+        assertEquals(CopyTips.SLOW_TITLE, title(posted()));
+        rig.session.answerSlowTip(false);
+        TipSessionTest.await("撤掉", () -> rig.session.tip().kind == CastTips.Kind.NONE);
+        service.onStateChanged(rig.session);
+        ShadowLooper.idleMainLooper();
+        assertNull(posted());
+    }
+
     // ---------------- 通知按钮 ----------------
 
     private void waitForSlow() throws Exception {

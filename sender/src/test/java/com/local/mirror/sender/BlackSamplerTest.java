@@ -27,6 +27,14 @@ public class BlackSamplerTest {
         assertTrue("10 秒读了 " + reads + " 次", reads >= 9 && reads <= 10);
     }
 
+    /** 真机日志靠它确认取样接通了：只有第一次是 true。 */
+    @Test
+    public void onlyTheFirstReadIsReported() {
+        BlackSampler s = new BlackSampler();
+        assertTrue(s.onSample(false, 0));
+        assertFalse(s.onSample(true, 400 * MS));
+    }
+
     /** 裁黑边每 400ms 顺带取样：一次都不用另外读；停住后只补读最后一张。 */
     @Test
     public void piggybacksOnCropAndReadsLastFrameOnce() {

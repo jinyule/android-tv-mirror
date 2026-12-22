@@ -218,16 +218,35 @@ final class CongestionController {
     }
 
     /**
-     * 电视端能力变化（CAPS）：更新总码率上限和两种模式的默认码率，当前码率改为新的模式上限
-     * （拥塞中或积压未消退时不往上调）。
+     * 电视端能力变化（CAPS）、用户换清晰度：更新总码率上限和两种模式的默认码率。
+     * <ul>
+     *   <li>上限变低（1080p 换成 720p）：只降不升，取新上限和当前码率里小的，之后按正常回升走。网络慢时码率早就在新上限
+     *       以下，跳上去只会马上又堵住，而用户换 720p 正是为了不卡。应用受限时临时压下来的（见
+     *       {@link #provisionalRestoreBps}）不算网络慢，按压之前的码率比；回升要用的记录都留着，好网络上不会变慢。</li>
+     *   <li>上限不变或变高：当前码率改为新的模式上限（拥塞中或积压未消退时不往上调）。</li>
+     * </ul>
      */
     synchronized void setCaps(long maxBitrate, int lowLatencyDefaultBps, int qualityDefaultBps, long nowUs) {
+        int oldMax = modeMaxBps();
         this.maxBitrate = maxBitrate;
         this.capBps = videoCap(maxBitrate, audioOn);
         this.lowLatencyDefaultBps = lowLatencyDefaultBps;
         this.qualityDefaultBps = qualityDefaultBps;
         int target = modeMaxBps();
-        if (congested || netDelayUs / 1000 > recoverMs()) target = Math.min(target, bitrate);
+        boolean backlog = congested || netDelayUs / 1000 > recoverMs();
+        if (target < oldMax) {
+            long now = bitrate;
+            if (!backlog && nowUs < provisionalUntilUs && provisionalRestoreBps > now) {
+                long restore = nowUs < ceilingUntilUs ? Math.min(provisionalRestoreBps, ceilingBps) : provisionalRestoreBps;
+                now = Math.max(now, restore);
+                provisionalRestoreBps = 0;
+            }
+            setBitrate((int) Math.min(target, now));
+            calmSinceUs = -1;
+            lastIncreaseUs = nowUs;
+            return;
+        }
+        if (backlog) target = Math.min(target, bitrate);
         setBitrate(target);
         calmSinceUs = -1;
         lastIncreaseUs = nowUs;

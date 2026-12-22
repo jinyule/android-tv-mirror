@@ -1591,6 +1591,8 @@ public class SwitchLoopbackTest {
         assertEquals(1, vd.count("vd.release(false)"));
         assertEquals(EndReason.CODE_VD_STOPPED, cb.ended.code);
         assertEquals("已停止投屏，「哔哩哔哩」已退到手机后台", SessionUi.localStopSnack(cb.ended));
+        // 假电视在自己的线程上读，会话结束时它可能还没读到
+        await("电视收到 BYE", 3_000, () -> x.accepted().byeReason() != null);
         assertEquals(Protocol.BYE_USER, x.accepted().byeReason());
         session = null;
     }
