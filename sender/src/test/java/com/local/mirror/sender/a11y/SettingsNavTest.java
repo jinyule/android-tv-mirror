@@ -274,6 +274,21 @@ public class SettingsNavTest {
         assertEquals("使用配对码配对设备", a.node.children.get(0).text);
     }
 
+    /** 开关看得到的手机：镜投自己拨过以后页面刷新、开关一时没画出来，继续等系统打开，不请用户去点（免得又关掉）。 */
+    @Test
+    public void doesNotAskUserAfterTappingTheSwitchItself() {
+        SettingsNav n = nav(Goal.PAIR);
+        Page off = page("无线调试", originSwitch(false));
+        assertEquals(Kind.WAIT, n.next(off, true, false).kind);
+        assertEquals(Kind.TAP, n.next(off, true, false).kind);
+        assertTrue(n.switchTapped());
+        Page redrawing = page("无线调试", row("设备名称", null));
+        for (int i = 0; i < 10; i++) {
+            now += SettingsNav.STEADY_MS;
+            assertEquals("第 " + i + " 次", Kind.WAIT, n.next(redrawing, true, false).kind);
+        }
+    }
+
     /** 看得再勤也要等满时间：页面有事件时一轮只有 150 ms，按次数算会太早。 */
     @Test
     public void slowPageDoesNotAskUserBeforeSwitchIsDrawn() {

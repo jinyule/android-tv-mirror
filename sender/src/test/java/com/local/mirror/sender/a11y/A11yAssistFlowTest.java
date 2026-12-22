@@ -361,6 +361,37 @@ public class A11yAssistFlowTest {
         assertEquals("只顺延一次", Phase.FAILED, assist.phase());
     }
 
+    /** 开始时就开着的，不是「等用户打开」：时限不顺延。 */
+    @Test
+    public void alreadyOnDoesNotExtendTheDeadline() {
+        wirelessOn(true);
+        assist.start(Goal.PAIR);
+        systemWindow();
+        run(A11yAssist.NAV_MS - 5_000);
+        assertTrue(assist.active());
+        run(10_000);
+        assertEquals(Phase.FAILED, assist.phase());
+    }
+
+    /** 浮层有一次加不上：离开再回来时重新试，加上了就不再弹轻提示。 */
+    @Test
+    public void overlayIsTriedAgainAfterLeavingAndComingBack() {
+        overlayRefused = true;
+        askUser(Goal.PAIR);
+        assertTrue(overlays().isEmpty());
+        assertTrue(toasting());
+        overlayRefused = false;
+        systemWindow();
+        run(1_000);
+        assertFalse(prompting());
+        int toasts = ShadowToast.shownToastCount();
+        page("无线调试");
+        run(3_000);
+        assertEquals(Phase.USER_SWITCH, assist.phase());
+        assertEquals(1, overlays().size());
+        assertEquals(toasts, ShadowToast.shownToastCount());
+    }
+
     @Test
     public void overlayGoesAwayWheneverWaitingEnds() {
         promptGoesAwayWheneverWaitingEnds();
