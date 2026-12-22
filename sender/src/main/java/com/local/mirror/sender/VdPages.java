@@ -987,7 +987,12 @@ final class VdPages {
      * 做完接着投；中途退出来的，投法还是原来的整个屏幕（和首页点「只投一个 App」一样，做完才记下）。
      */
     void startSingle(Target target) {
-        if (!canSingle()) return;
+        if (!canSingle()) {
+            // 刚冷启动时提醒里读到的还是没拼好的状态，这时才知道做不到：说一声，也不算提醒过，下次投整个屏幕照样提醒
+            ScreenCastReminder.forget(activity);
+            activity.showSnack(CopyHome.HM_APP_CANT, "info", 4000);
+            return;
+        }
         Route r = route();
         if (r != Route.SHIZUKU_LEGACY) {
             VdSetupFlow.Flow flow = r == Route.LAUNCH_FAILED ? null : VdSetupFlow.flowFor(r);

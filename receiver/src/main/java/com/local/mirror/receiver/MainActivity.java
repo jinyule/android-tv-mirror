@@ -231,9 +231,13 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
         if (up) {
             boolean woke = awake.onQrShown(now);
             // 等待页可能已经 onPause、暗场还留着（第 39 轮），也要撤
+            boolean dim = view.dimShown();
             view.showDim(false, resumed);
             if (woke && resumed) {
                 qr.resume();
+                refresh();
+            } else if (dim) {
+                // 不在前台时换码已经停了：重画一次，底下不留变暗前那张扫不了的旧码
                 refresh();
             }
         } else {

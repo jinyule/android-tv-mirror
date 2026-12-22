@@ -120,13 +120,14 @@ public class AdbPairingProtocolTest {
 
     @Test
     public void connectFailureIsReported() throws Exception {
-        int port;
-        try (ServerSocket s = new ServerSocket(0)) {
-            port = s.getLocalPort();
+        // 端口一直占着但不监听：先放掉再连的话，空档里可能被电脑上别的程序拿去，变成连得上、TLS 失败
+        try (Socket held = new Socket()) {
+            held.bind(new InetSocketAddress(TestTls.loopback(), 0));
+            int p = held.getLocalPort();
+            AdbPairingException e = assertThrows(AdbPairingException.class,
+                    () -> new AdbPairing(client).pair("127.0.0.1", p, "1", 2000));
+            assertEquals(AdbPairingException.Reason.CONNECT_FAILED, e.reason);
         }
-        int p = port;
-        AdbPairingException e = assertThrows(AdbPairingException.class, () -> new AdbPairing(client).pair("127.0.0.1", p, "1", 2000));
-        assertEquals(AdbPairingException.Reason.CONNECT_FAILED, e.reason);
     }
 
     /** 两端导出一致，且空 context 与不带 context 相同（Android 端传空数组）。 */

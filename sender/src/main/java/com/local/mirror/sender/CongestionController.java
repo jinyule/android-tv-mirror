@@ -223,7 +223,8 @@ final class CongestionController {
      *   <li>上限变低（1080p 换成 720p）：只降不升，取新上限和当前码率里小的，之后按正常回升走。网络慢时码率早就在新上限
      *       以下，跳上去只会马上又堵住，而用户换 720p 正是为了不卡。应用受限时临时压下来的（见
      *       {@link #provisionalRestoreBps}）不算网络慢，按压之前的码率比；回升要用的记录都留着，好网络上不会变慢。</li>
-     *   <li>上限不变或变高：当前码率改为新的模式上限（拥塞中或积压未消退时不往上调）。</li>
+     *   <li>上限不变或变高（换回 1080p）：当前码率顶着旧上限的直接到新上限，临时压低的同样按压之前的码率算；低于旧上限的是
+     *       被网络压下来的，码率不动，按正常回升走，否则慢网上会先堵一两秒。拥塞中或积压未消退时都不往上调。</li>
      * </ul>
      */
     synchronized void setCaps(long maxBitrate, int lowLatencyDefaultBps, int qualityDefaultBps, long nowUs) {
@@ -234,24 +235,21 @@ final class CongestionController {
         this.qualityDefaultBps = qualityDefaultBps;
         int target = modeMaxBps();
         boolean backlog = congested || netDelayUs / 1000 > recoverMs();
-        if (target < oldMax) {
-            long now = bitrate;
-            if (!backlog && nowUs < provisionalUntilUs && provisionalRestoreBps > now) {
-                long restore = nowUs < ceilingUntilUs ? Math.min(provisionalRestoreBps, ceilingBps) : provisionalRestoreBps;
-                now = Math.max(now, restore);
-                provisionalRestoreBps = 0;
-            }
-            setBitrate((int) Math.min(target, now));
-            calmSinceUs = -1;
-            lastIncreaseUs = nowUs;
-            return;
+        long now = bitrate;
+        if (!backlog && nowUs < provisionalUntilUs && provisionalRestoreBps > now) {
+            long restore = nowUs < ceilingUntilUs ? Math.min(provisionalRestoreBps, ceilingBps) : provisionalRestoreBps;
+            now = Math.max(now, restore);
         }
-        if (backlog) target = Math.min(target, bitrate);
-        setBitrate(target);
+        if (target < oldMax) {
+            if (now > bitrate) provisionalRestoreBps = 0;
+            setBitrate((int) Math.min(target, now));
+        } else if (!backlog && now >= oldMax) {
+            setBitrate(target);
+            provisionalRestoreBps = 0;
+            fastRecoverBps = 0;
+        }
         calmSinceUs = -1;
         lastIncreaseUs = nowUs;
-        provisionalRestoreBps = 0;
-        fastRecoverBps = 0;
     }
 
     /**

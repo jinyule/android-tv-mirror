@@ -225,4 +225,46 @@ public class CongestionAppLimitedTest {
         l.cc.setCaps(20_000_000 + CongestionController.AUDIO_BPS, ll720, q720, l.t);
         assertEquals(l.rec.history.toString(), q720, l.cc.bitrate());
     }
+
+    private static final long CAP = 20_000_000 + CongestionController.AUDIO_BPS;
+    private static final int LL_720 = CongestionController.defaultVideoBps(true, 60, 1280, 720);
+    private static final int Q_720 = CongestionController.defaultVideoBps(false, 60, 1280, 720);
+
+    /** 720p 时画面静止、码率只是临时压低：换回 1080p 照旧直接到 1080p 的上限。 */
+    @Test
+    public void switchingBackTo1080IgnoresAProvisionalCut() {
+        Link l = new Link(Protocol.MODE_QUALITY);
+        l.cc.setCaps(CAP, LL_720, Q_720, l.t);
+        l.run(10_000);
+        l.runIntermittent(1_500, 0, 3_000_000);
+        l.readBps = 44_000_000;
+        l.run(500);
+        assertTrue("前提：临时压低了 " + l.rec.history, l.cc.bitrate() < Q_720);
+        l.cc.setCaps(CAP, LL_DEFAULT, Q_DEFAULT, l.t);
+        assertEquals(l.rec.history.toString(), Q_DEFAULT, l.cc.bitrate());
+    }
+
+    /** 临时压低、积压还没退的那一刻换清晰度（往低、往高都算）：先不往上抬，平稳以后再恢复。 */
+    @Test
+    public void provisionalCutIsNotUndoneWhileBacklogged() {
+        for (boolean up : new boolean[] {false, true}) {
+            Link l = new Link(Protocol.MODE_QUALITY);
+            if (up) l.cc.setCaps(CAP, LL_720, Q_720, l.t);
+            l.run(10_000);
+            l.runIntermittent(1_500, 0, 3_000_000);
+            l.readBps = 44_000_000;
+            l.run(500);
+            l.runIntermittent(2_000, 0, 3_000_000);
+            int cut = l.cc.bitrate();
+            assertTrue("前提：压到了 720p 上限以下 " + l.rec.history, cut < Q_720);
+            assertTrue("前提：积压没退 " + l.cc.netDelayMs(), l.cc.netDelayMs() > 200);
+            if (up) l.cc.setCaps(CAP, LL_DEFAULT, Q_DEFAULT, l.t);
+            else l.cc.setCaps(CAP, LL_720, Q_720, l.t);
+            assertEquals("换的那一刻 " + up, cut, l.cc.bitrate());
+            l.readBps = 44_000_000;
+            l.run(8_000);
+            // 往高换时也先回到压低之前的码率，之后有流量了再往上试
+            assertEquals("平稳以后 " + up + l.rec.history, Q_720, l.cc.bitrate());
+        }
+    }
 }

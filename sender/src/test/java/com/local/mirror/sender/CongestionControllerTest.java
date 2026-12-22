@@ -361,6 +361,88 @@ public class CongestionControllerTest {
         assertEquals(CongestionController.QUALITY_DEFAULT_BPS, s.cc.bitrate());
     }
 
+    private static void to720(Sim s) {
+        s.cc.setCaps(20_000_000, LL_720, Q_720, s.nowUs);
+    }
+
+    private static void to1080(Sim s) {
+        s.cc.setCaps(20_000_000, CongestionController.LOW_LATENCY_DEFAULT_BPS, CongestionController.QUALITY_DEFAULT_BPS,
+                s.nowUs);
+    }
+
+    /** 网络慢、码率被压到旧上限以下：换回 1080p、上限没变又设一次、0.3 秒后又换 720p，码率都不往上跳，也不卡。 */
+    @Test
+    public void raisingOrRepeatingTheCapOnASlowLinkDoesNotRaiseBitrate() {
+        for (String mode : new String[] {Protocol.MODE_QUALITY, Protocol.MODE_LOW_LATENCY}) {
+            for (double capacity : new double[] {2_000_000, 3_500_000, 5_000_000}) {
+                String at = mode + " 链路 " + capacity;
+                Sim s = new Sim(mode, 40_000_000);
+                s.run(10_000);
+                s.capacityBps = capacity;
+                s.run(20_000);
+                to720(s);
+                s.run(3_000);
+                int before = s.cc.bitrate();
+                assertFalse(at, s.cc.isCongested());
+                assertTrue(at + "，前提：低于 720p 的上限 " + before,
+                        before < (Protocol.MODE_QUALITY.equals(mode) ? Q_720 : LL_720));
+                s.maxDelayMsSeen = 0;
+                s.droppedFrames = 0;
+                to720(s);
+                assertEquals(at + "，上限没变", before, s.cc.bitrate());
+                to1080(s);
+                assertEquals(at + "，换回 1080p", before, s.cc.bitrate());
+                s.run(300);
+                to720(s);
+                assertEquals(at + "，又换 720p", before, s.cc.bitrate());
+                to1080(s);
+                s.run(3_000);
+                assertEquals(at, 0, s.droppedFrames);
+                assertTrue(at + " 最大积压 " + s.maxDelayMsSeen, s.maxDelayMsSeen < 400);
+            }
+        }
+    }
+
+    /** 好网络上来回换：每次都直接到那个清晰度的上限，不积压、不丢帧。 */
+    @Test
+    public void togglingOnAGoodLinkAlwaysGoesStraightToTheMax() {
+        for (String mode : new String[] {Protocol.MODE_QUALITY, Protocol.MODE_LOW_LATENCY}) {
+            boolean q = Protocol.MODE_QUALITY.equals(mode);
+            Sim s = new Sim(mode, 40_000_000);
+            s.run(5_000);
+            s.maxDelayMsSeen = 0;
+            for (int i = 0; i < 3; i++) {
+                to720(s);
+                assertEquals(q ? Q_720 : LL_720, s.cc.bitrate());
+                s.run(i * 1_000);
+                to1080(s);
+                assertEquals(q ? CongestionController.QUALITY_DEFAULT_BPS : CongestionController.LOW_LATENCY_DEFAULT_BPS,
+                        s.cc.bitrate());
+                s.run(i * 1_000);
+            }
+            assertEquals(0, s.droppedFrames);
+            assertTrue(mode + " 最大积压 " + s.maxDelayMsSeen, s.maxDelayMsSeen < 60);
+        }
+    }
+
+    /** 网络慢过一阵、刚好了就换回 1080p：码率当时不动，之后照样快速回升，不变成慢慢试探。 */
+    @Test
+    public void fastRecoverySurvivesSwitchingBackTo1080() {
+        Sim s = new Sim(Protocol.MODE_QUALITY, 40_000_000);
+        to720(s);
+        s.run(10_000);
+        s.capacityBps = 3_000_000;
+        s.run(4_000);
+        s.capacityBps = 40_000_000;
+        s.run(1_000);
+        int low = s.cc.bitrate();
+        assertTrue("前提：压下来了 " + low, low < Q_720 / 2);
+        to1080(s);
+        assertEquals(low, s.cc.bitrate());
+        s.run(15_000);
+        assertTrue("15 秒内回到压低之前的八成 " + s.rec.history, s.cc.bitrate() >= Q_720 * 0.8);
+    }
+
     /** 网络慢过一阵、刚好了就换 720p：照样按快速回升走，不因为换了清晰度变成慢慢试探。 */
     @Test
     public void fastRecoverySurvivesSwitchingTo720() {

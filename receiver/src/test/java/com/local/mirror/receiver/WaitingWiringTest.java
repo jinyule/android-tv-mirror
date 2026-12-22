@@ -185,4 +185,37 @@ public class WaitingWiringTest {
         DiscoveryQrView shown = ReflectionHelpers.getField(view(), "qrView");
         assertTrue(shown.content(), shown.content().contains(qr.token()));
     }
+
+    /** 暗着时回了桌面，这时手机发起扫码配对：暗场撤掉后画面上不留变暗前那张扫不了的旧码。 */
+    @Test
+    public void pairingWhilePausedInDimLeavesNoStaleCode() {
+        idle(WaitingAwake.DIM_AFTER_MS + 30 * 60_000);
+        assertTrue(view().dimShown());
+        ctl.pause();
+        assertTrue("回桌面那一下暗场不撤", view().dimShown());
+        QrPairHub.get().onShow(new QrPairHubTest.FakePeer(), QrPairHubTest.show("sid0000a", "A", "示例手机"),
+                QrPairHubTest.matrix());
+        idle(0);
+        assertFalse(view().dimShown());
+        assertFalse("旧码不露出来", qrShown());
+        assertTrue(texts(), texts().contains(TvText.TV_QR_SOON));
+        ctl.resume();
+        idle(0);
+        assertTrue("回到前台就有新码", qrShown());
+    }
+
+    /** 配对二维码页盖上来时等待页还在前台、正暗着：叫醒的同时换成新码。 */
+    @Test
+    public void pairingWhileDimShowsAFreshCode() {
+        idle(WaitingAwake.DIM_AFTER_MS + 30 * 60_000);
+        DiscoveryQrRefresh qr = ReflectionHelpers.getField(ctl.get(), "qr");
+        String before = qr.token();
+        QrPairHub.get().onShow(new QrPairHubTest.FakePeer(), QrPairHubTest.show("sid0000a", "A", "示例手机"),
+                QrPairHubTest.matrix());
+        assertFalse(view().dimShown());
+        assertTrue(qrShown());
+        assertNotEquals(before, qr.token());
+        DiscoveryQrView shown = ReflectionHelpers.getField(view(), "qrView");
+        assertTrue(shown.content(), shown.content().contains(qr.token()));
+    }
 }

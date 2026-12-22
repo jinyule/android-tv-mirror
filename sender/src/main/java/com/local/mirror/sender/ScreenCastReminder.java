@@ -31,6 +31,11 @@ final class ScreenCastReminder {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(SEEN, true).apply();
     }
 
+    /** 选了「改用只投一个 App」，结果这台手机做不到：不算提醒过。 */
+    static void forget(Context ctx) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(SEEN).apply();
+    }
+
     /**
      * 弹出提醒面板。没点按钮就关掉（返回、点面板外面）时两个动作都不做；调用方要知道就给返回的 Dialog 设关闭监听，
      * 关闭时 {@link #needed} 还是 true 就是没点按钮。

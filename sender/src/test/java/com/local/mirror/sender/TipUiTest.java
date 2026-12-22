@@ -256,6 +256,37 @@ public class TipUiTest {
         c.pause().stop().destroy();
     }
 
+    /** 只投一个 App 时 App 退出了，网络又正慢：只摆退出那张；App 回来以后轮到网络那张。 */
+    @Test
+    public void singleAppErrorHidesTheSlowCard() throws Exception {
+        turnOffNotifications();
+        waitForSlow();
+        com.local.mirror.sender.vd.VirtualDisplaySource none = (com.local.mirror.sender.vd.VirtualDisplaySource)
+                java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+                        new Class<?>[] {com.local.mirror.sender.vd.VirtualDisplaySource.class}, (p, m, a) -> {
+                            Class<?> r = m.getReturnType();
+                            return r == boolean.class ? (Object) false : r == int.class ? (Object) 0 : null;
+                        });
+        VdCaptureSources vd = new VdCaptureSources(context, "com.example.app", "示例", false, h -> none);
+        org.robolectric.util.ReflectionHelpers.setField(vd, "location",
+                com.local.mirror.sender.vd.VdAppState.Location.EXITED);
+        rig.env.vdSource = vd;
+        String exited = Copy.f(Copy.VD_EXITED_TITLE, "示例");
+        ActivityController<MainActivity> c = open();
+        View root = c.get().getWindow().getDecorView();
+        assertEquals("前提：网络那条还没回答", CastTips.Kind.SLOW, rig.session.tip().kind);
+        assertNotNull(find(root, exited));
+        assertNull("一屏只有一张", find(root, CopyTips.SLOW_TITLE));
+        assertNull(find(root, Copy.P_NOTIF_OFF_TITLE));
+        org.robolectric.util.ReflectionHelpers.setField(vd, "location",
+                com.local.mirror.sender.vd.VdAppState.Location.DISPLAY);
+        ShadowLooper.idleMainLooper(1200, TimeUnit.MILLISECONDS);
+        assertNull(find(root, exited));
+        assertNotNull("轮到网络那张", find(root, CopyTips.SLOW_TITLE));
+        assertNull(find(root, Copy.P_NOTIF_OFF_TITLE));
+        c.pause().stop().destroy();
+    }
+
     @Test
     public void firstCardWinsInOrder() {
         SessionUi.Card error = SessionUi.vdAppCard(new VdUi.Live(new VdUi.App("com.example.app", "示例"), null,

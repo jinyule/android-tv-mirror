@@ -30,6 +30,13 @@ public class TipSessionTest {
     static final class Env extends SwitchLoopbackTest.FakeEnv {
         volatile boolean playing;
         volatile boolean usable = true;
+        /** 只投一个 App 时的来源；投整个屏幕为 null。 */
+        volatile MirrorSession.VdSource vdSource;
+
+        @Override
+        public MirrorSession.VdSource vd() {
+            return vdSource;
+        }
 
         @Override
         public long nowMs() {

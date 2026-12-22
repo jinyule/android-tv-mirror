@@ -62,7 +62,7 @@ public class CastShortcutTest {
 
     /** 只投一个 App 的引擎换成固定状态（真的在后台读系统设置，进程里只有一份，测试之间会串）。 */
     private void engine(boolean noWirelessDebugging) {
-        realEngine = ReflectionHelpers.getStaticField(VdBuiltin.class, "instance");
+        if (!engineSwapped) realEngine = ReflectionHelpers.getStaticField(VdBuiltin.class, "instance");
         engineSwapped = true;
         VdBuiltinSnapshot snap = new VdBuiltinSnapshot.Builder().noWd(noWirelessDebugging).build();
         ReflectionHelpers.setStaticField(VdBuiltin.class, "instance", java.lang.reflect.Proxy.newProxyInstance(
@@ -657,6 +657,52 @@ public class CastShortcutTest {
         Target next = ReflectionHelpers.getField(pages, "next");
         assertEquals("设置完接着投这台", "10.0.0.8", next.host);
         assertNull("只接一次", HomeShortcut.takeSingle());
+    }
+
+    /**
+     * 刚冷启动、手机状态还没读完时，提醒里会先给出「改用只投一个 App」；到了首页才知道做不到：要说一声，也不算提醒过，
+     * 不然下次点图标不提醒就直接投整个屏幕。
+     */
+    @Test public void homeSaysWhenSingleTurnsOutImpossible() {
+        engine(false);
+        CastShortcutActivity a = tapWithReminder();
+        clickable(reminder(), CopyHome.HM_REMIND_APP).performClick();
+        assertOpenedMain(a);
+        engine(true);
+        MainActivity main = openHome();
+        assertTrue(shows(main.getWindow().getDecorView(), CopyHome.HM_APP_CANT));
+        VdPages pages = ReflectionHelpers.getField(main, "vdPages");
+        assertFalse(pages.open());
+        assertTrue("不算提醒过", ScreenCastReminder.needed(app));
+        home.pause();
+        CastShortcutActivity again = tap(ref(ID_A)).get();
+        assertNotNull("再点图标还会提醒", clickable(reminder(), CopyHome.HM_REMIND_GO));
+        assertNull("这次不再给做不到的选择", clickable(reminder(), CopyHome.HM_REMIND_APP));
+        assertNull(prompt(again));
+    }
+
+    /** 回到首页时已经在投、或正在问录屏：不接着投、不换选中的电视，留下的这台也作废。 */
+    @Test public void switchToSingleIsDroppedWhileCastingOrAsking() {
+        engine(false);
+        TvList.Item a = new TvList.Item(Target.of("示例甲", "10.0.0.8", PORT), ID_A, true, true);
+        runningSession();
+        HomeShortcut.castSingle(a);
+        MainActivity main = openHome();
+        VdPages pages = ReflectionHelpers.getField(main, "vdPages");
+        assertFalse("正在投", pages.open());
+        assertNull(ReflectionHelpers.getStaticField(MainActivity.class, "manualItem"));
+        assertNull(HomeShortcut.takeSingle());
+
+        ReflectionHelpers.setStaticField(MirrorService.class, "session", null);
+        home.pause();
+        ReflectionHelpers.setField(main, "pendingHost", "10.0.0.9");
+        HomeShortcut.castSingle(a);
+        home.resume();
+        ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
+        assertFalse("正在问录屏", pages.open());
+        assertNull(ReflectionHelpers.getStaticField(MainActivity.class, "manualItem"));
+        assertNull(HomeShortcut.takeSingle());
+        ReflectionHelpers.setField(main, "pendingHost", null);
     }
 
     @Test public void reminderWithoutWirelessDebuggingDoesNotOfferSingle() {
