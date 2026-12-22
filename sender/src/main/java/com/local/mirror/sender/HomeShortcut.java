@@ -56,6 +56,9 @@ final class HomeShortcut {
     private static final long PIN_WATCH_MS = 60_000;
     private static final long PIN_POLL_MS = 2000;
 
+    /** 提示放了这么久，回到首页时就不再说了。 */
+    static final long NOTICE_MAX_AGE_MS = 5 * 60_000;
+
     private static Notice notice;
     /** 提示刚放上、首页还没显示过。 */
     private static boolean fresh;
@@ -117,6 +120,7 @@ final class HomeShortcut {
      */
     TvList.Item resume(TvList.Item chosen) {
         CastShortcuts.sync(activity);
+        if (notice != null && SystemClock.elapsedRealtime() - notice.atMs > NOTICE_MAX_AGE_MS) clear();
         Notice n = notice;
         if (!fresh || n == null) return chosen;
         fresh = false;
@@ -165,6 +169,11 @@ final class HomeShortcut {
             clear();
             n = null;
         }
+        if (n != null && n.kind == Kind.NO_NETWORK && !fresh && DeviceDiscovery.hasNetwork(activity)) {
+            // 网络回来了。还没让首页看过的先留着：选中图标指的那台要靠它（resume）
+            clear();
+            n = null;
+        }
         if (fixture) n = null;
         if (n != drawnNotice) {
             drawnNotice = n;
@@ -182,8 +191,8 @@ final class HomeShortcut {
     private void onButton(SessionUi.CardAction action) {
         Notice n = notice;
         clear();
-        activity.startActivity(action == SessionUi.CardAction.SHORTCUT_SCAN ? new Intent(activity, ScanActivity.class)
-                : CastShortcuts.intent(activity, n == null ? null : n.ref));
+        if (action == SessionUi.CardAction.SHORTCUT_SCAN) activity.openScan();
+        else activity.startActivity(CastShortcuts.intent(activity, n == null ? null : n.ref));
         activity.refreshStatus();
     }
 

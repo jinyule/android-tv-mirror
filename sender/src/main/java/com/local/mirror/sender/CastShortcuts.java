@@ -39,6 +39,8 @@ final class CastShortcuts {
     static final String ACTION_CAST = "com.local.mirror.sender.CAST_SHORTCUT";
     static final String EXTRA_TV_ID = "tvId";
     static final String EXTRA_ADDRESS = "address";
+    /** 官方建议短标签不超过 10 个字。 */
+    static final int SHORT_LABEL_CHARS = 10;
 
     private CastShortcuts() {
     }
@@ -100,18 +102,25 @@ final class CastShortcuts {
     private static volatile Set<String> pinned = Collections.emptySet();
     private static volatile boolean pinSupported;
 
+    /** 只管下面两个字段。不和 {@link #syncNow} 共用一把锁：它在后台可能卡在系统接口里，而 {@link #watch} 在主线程调。 */
+    private static final Object WATCH_LOCK = new Object();
     private static SharedPreferences watching;
     /** 系统只弱引用监听器，要自己留着。 */
     private static SharedPreferences.OnSharedPreferenceChangeListener listener;
 
     /** 开始跟着历史同步图标，并马上同步一次。可以重复调。 */
-    static synchronized void watch(Context ctx) {
+    static void watch(Context ctx) {
         Context app = ctx.getApplicationContext();
         SharedPreferences history = app.getSharedPreferences(DeviceHistory.PREFS, Context.MODE_PRIVATE);
-        if (watching != history) {
-            watching = history;
-            listener = (prefs, key) -> sync(app);
-            history.registerOnSharedPreferenceChangeListener(listener);
+        synchronized (WATCH_LOCK) {
+            if (watching != history) {
+                watching = history;
+                // 同一个文件里还存着模式、清晰度等，和图标无关；key 为 null 是整个清空
+                listener = (prefs, key) -> {
+                    if (key == null || DeviceHistory.KEY.equals(key)) sync(app);
+                };
+                history.registerOnSharedPreferenceChangeListener(listener);
+            }
         }
         sync(app);
     }
@@ -159,9 +168,22 @@ final class CastShortcuts {
         return ref == null ? i : ref.putInto(i);
     }
 
+    /**
+     * 桌面图标下面的字：只写电视名，不写「投到」，桌面通常只放得下几个字。超过官方建议的长度时截短号前面的部分，
+     * 短号留住，两台同名电视才分得出。
+     */
+    static String shortLabel(String name) {
+        int over = name.codePointCount(0, name.length()) - SHORT_LABEL_CHARS;
+        int code = name.length() - TvLabel.CODE_CHARS - 1;
+        if (over <= 0 || !TvNames.endsWithCode(name)) return name;
+        int keep = name.codePointCount(0, code) - over - 1;
+        return name.substring(0, name.offsetByCodePoints(0, keep)).trim() + "…" + name.substring(code);
+    }
+
     private static ShortcutInfo build(Context ctx, String id, DeviceHistory.Entry e) {
-        String label = Copy.f(CopyShortcut.SH_LABEL, tvName(e));
-        return new ShortcutInfo.Builder(ctx, id).setShortLabel(label).setLongLabel(label)
+        String name = tvName(e);
+        return new ShortcutInfo.Builder(ctx, id).setShortLabel(shortLabel(name))
+                .setLongLabel(Copy.f(CopyShortcut.SH_LABEL, name))
                 .setIcon(Icon.createWithResource(ctx, R.drawable.ic_shortcut_cast))
                 .setActivity(new ComponentName(ctx, MainActivity.class))
                 .setIntent(intent(ctx, Ref.of(e))).build();
@@ -171,6 +193,7 @@ final class CastShortcuts {
         Ref ra = Ref.of(a.getIntent());
         Ref rb = Ref.of(b.getIntent());
         return a.getId().equals(b.getId()) && Objects.equals(text(a.getShortLabel()), text(b.getShortLabel()))
+                && Objects.equals(text(a.getLongLabel()), text(b.getLongLabel()))
                 && ra != null && rb != null && ra.id().equals(rb.id());
     }
 

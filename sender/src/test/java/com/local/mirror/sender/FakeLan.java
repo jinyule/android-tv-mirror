@@ -27,7 +27,15 @@ final class FakeLan implements MainActivity.Discoverer {
         FakeLan f = new FakeLan();
         current = f;
         MainActivity.discoverer = f;
-        CastShortcutActivity.finder = (app, timeoutMs, hosts, enough, done) -> f.discover(app, timeoutMs, hosts, done);
+        // 和真的一样：应答一个一个来，听到要找的那台就停，后面的不要了
+        CastShortcutActivity.finder = (app, timeoutMs, hosts, enough, done) -> f.discover(app, timeoutMs, hosts, all -> {
+            List<DeviceDiscovery.Found> heard = new ArrayList<>();
+            for (DeviceDiscovery.Found one : all) {
+                heard.add(one);
+                if (enough.test(one)) break;
+            }
+            done.accept(heard);
+        });
         return f;
     }
 

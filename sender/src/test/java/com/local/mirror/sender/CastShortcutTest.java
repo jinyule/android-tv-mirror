@@ -202,12 +202,12 @@ public class CastShortcutTest {
         ShadowLooper.idleMainLooper();
         List<ShortcutInfo> menu = sm.getDynamicShortcuts();
         assertEquals(1, menu.size());
-        assertEquals("投到 示例甲-7F3A", menu.get(0).getShortLabel().toString());
+        assertEquals("投到 示例甲-7F3A", menu.get(0).getLongLabel().toString());
 
         DeviceHistory.remember(app, "示例乙", "10.0.0.9", PORT, ID_B);
         ShadowLooper.idleMainLooper();
         assertEquals("只有一项，换成上次的那台", 1, sm.getDynamicShortcuts().size());
-        assertEquals("投到 示例乙-B21C", sm.getDynamicShortcuts().get(0).getShortLabel().toString());
+        assertEquals("投到 示例乙-B21C", sm.getDynamicShortcuts().get(0).getLongLabel().toString());
     }
 
     @Test public void iconCarriesNoAddressWhenTvHasAnId() {
@@ -221,7 +221,7 @@ public class CastShortcutTest {
     @Test public void addressIsNeverUsedAsTheName() {
         DeviceHistory.remember(app, null, "10.0.0.8", PORT, null);
         CastShortcuts.watch(app);
-        assertEquals("投到 电视", sm.getDynamicShortcuts().get(0).getShortLabel().toString());
+        assertEquals("投到 电视", sm.getDynamicShortcuts().get(0).getLongLabel().toString());
     }
 
     @Test public void pinnedIconKeepsItsOwnTvAndFollowsRename() {
@@ -238,7 +238,7 @@ public class CastShortcutTest {
 
         assertEquals(1, sm.getPinnedShortcuts().size());
         ShortcutInfo p = sm.getPinnedShortcuts().get(0);
-        assertEquals("投到 示例丙-7F3A", p.getShortLabel().toString());
+        assertEquals("投到 示例丙-7F3A", p.getLongLabel().toString());
         assertEquals(ID_A, p.getIntent().getStringExtra(CastShortcuts.EXTRA_TV_ID));
         assertTrue(CastShortcuts.isPinned(ref(ID_A)));
         assertFalse(CastShortcuts.isPinned(ref(ID_B)));
@@ -562,24 +562,24 @@ public class CastShortcutTest {
         castWorkedOnce();
         TvNames.rename(app, Target.of("示例甲", "10.0.0.8", PORT), ID_A, "客厅");
         CastShortcuts.sync(app);
-        assertEquals("投到 客厅", sm.getDynamicShortcuts().get(0).getShortLabel().toString());
+        assertEquals("投到 客厅", sm.getDynamicShortcuts().get(0).getLongLabel().toString());
         assertTrue(shows(shortcut(openHome()).pinRow, "投到「客厅」"));
     }
 
     @Test public void addressOnlyTvIsNeverShownAsAnAddress() {
         DeviceHistory.remember(app, null, "10.0.0.8", PORT, null);
         CastShortcuts.sync(app);
-        assertEquals("投到 电视", sm.getDynamicShortcuts().get(0).getShortLabel().toString());
+        assertEquals("投到 电视", sm.getDynamicShortcuts().get(0).getLongLabel().toString());
         TvNames.rename(app, Target.of(null, "10.0.0.8", PORT), null, "客厅");
         CastShortcuts.sync(app);
-        assertEquals("投到 客厅", sm.getDynamicShortcuts().get(0).getShortLabel().toString());
+        assertEquals("投到 客厅", sm.getDynamicShortcuts().get(0).getLongLabel().toString());
     }
 
     /** 在首页改名，菜单和桌面图标马上跟着改（起的名字不在历史里，历史的监听听不到）。 */
     @Test public void renamingAtHomeUpdatesIcons() {
         castedA();
         MainActivity a = openHome();
-        assertEquals("投到 示例甲-7F3A", sm.getDynamicShortcuts().get(0).getShortLabel().toString());
+        assertEquals("投到 示例甲-7F3A", sm.getDynamicShortcuts().get(0).getLongLabel().toString());
         ReflectionHelpers.callInstanceMethod(a, "showRename", ReflectionHelpers.ClassParameter.from(TvList.Item.class,
                 new TvList.Item(Target.of("示例甲", "10.0.0.8", PORT), ID_A, true, false)),
                 ReflectionHelpers.ClassParameter.from(String.class, null));
@@ -587,7 +587,7 @@ public class CastShortcutTest {
         r.field.setText("客厅");
         r.field.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
-        assertEquals("投到 客厅", sm.getDynamicShortcuts().get(0).getShortLabel().toString());
+        assertEquals("投到 客厅", sm.getDynamicShortcuts().get(0).getLongLabel().toString());
     }
 
     /** 用产品里真正的提醒点图标，电视找得到。 */
@@ -701,5 +701,229 @@ public class CastShortcutTest {
         ShadowLooper.idleMainLooper();
         assertTrue(shows(page, CopyShortcut.SH_DRAG_TITLE));
         assertFalse(shows(page, Copy.P_END_NONE_EB));
+    }
+
+    // ---------------- DAY4-review-shortcut 检视 ----------------
+
+    /** 别的电视先应答：接着听，等到要找的那台。 */
+    @Test public void anotherTvAnsweringFirstDoesNotEndTheSearch() {
+        castedA();
+        FakeLan.get().answer(tv("示例乙", "10.0.0.9", ID_B), tv("示例甲", "10.0.0.8", ID_A));
+        CastShortcutActivity a = tap(ref(ID_A)).get();
+        assertNotNull(prompt(a));
+        assertNull(HomeShortcut.notice());
+    }
+
+    /** 系统询问里只有「整个屏幕」，没有「单个应用」。 */
+    @Test public void promptOnlyOffersTheWholeScreen() {
+        castedA();
+        FakeLan.get().answer(tv("示例甲", "10.0.0.8", ID_A));
+        Intent asked = prompt(tap(ref(ID_A)).get()).intent;
+        android.media.projection.MediaProjectionManager m =
+                app.getSystemService(android.media.projection.MediaProjectionManager.class);
+        Intent want = m.createScreenCaptureIntent(
+                android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay());
+        assertEquals(want.getComponent(), asked.getComponent());
+        assertNotNull("要带着限制", asked.getExtras());
+        assertEquals(want.getExtras().keySet(), asked.getExtras().keySet());
+        for (String k : want.getExtras().keySet()) assertEquals(want.getExtras().get(k), asked.getExtras().get(k));
+    }
+
+    /** 上次停在系统询问那一步时再点图标：从头来。 */
+    @Test public void tappingAgainStartsOver() {
+        assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK,
+                CastShortcuts.intent(app, ref(ID_A)).getFlags());
+    }
+
+    @Test public void startingACastClearsTheNotice() {
+        castedA();
+        tap(ref(ID_A));
+        MainActivity a = openHome();
+        assertTrue(shows(shortcut(a).card, "没找到"));
+        runningSession();
+        a.refreshStatus();
+        assertNull(HomeShortcut.notice());
+        ReflectionHelpers.setStaticField(MirrorService.class, "session", null);
+        a.refreshStatus();
+        assertFalse("投完也不回来", shows(shortcut(a).card, "没找到"));
+    }
+
+    /** 首页选中了另一台、搜到的也是另一台：「没找到甲」还成立。 */
+    @Test public void findingAnotherTvKeepsTheNotice() {
+        castedA();
+        DeviceHistory.remember(app, "示例乙", "10.0.0.9", PORT, ID_B);
+        tap(ref(ID_A));
+        FakeLan.get().answer(tv("示例乙", "10.0.0.9", ID_B));
+        MainActivity a = openHome();
+        ReflectionHelpers.setStaticField(MainActivity.class, "manualItem",
+                new TvList.Item(Target.of("示例乙", "10.0.0.9", PORT), ID_B, true, true));
+        a.refreshStatus();
+        assertTrue(shows(shortcut(a).card, "没找到「示例甲-7F3A」"));
+    }
+
+    /** 图标认的电视有 tvId，原来的地址上换成了不报 tvId 的电视：不当成同一台。 */
+    @Test public void tvWithoutIdOnTheOldAddressIsNotTheSameTv() {
+        castedA();
+        FakeLan.get().answer(tv("示例丁", "10.0.0.8", null));
+        CastShortcutActivity a = tap(ref(ID_A)).get();
+        assertNull(prompt(a));
+        assertEquals(HomeShortcut.Kind.NOT_FOUND, HomeShortcut.notice().kind);
+        assertEquals("示例甲", DeviceHistory.load(app).get(0).name);
+    }
+
+    /** 历史里也没有 tvId 的老电视照旧按地址认。 */
+    @Test public void tvWithoutIdInHistoryIsStillFoundByAddress() {
+        DeviceHistory.remember(app, "示例丁", "10.0.0.7", PORT, null);
+        FakeLan.get().answer(tv("示例丁", "10.0.0.7", null));
+        assertNotNull(prompt(tap(null).get()));
+    }
+
+    /** 后台同步卡在系统接口里时，不许它回来之前 watch() 也能走完。 */
+    @org.robolectric.annotation.Implements(ShortcutManager.class)
+    public static class StuckShortcuts extends org.robolectric.shadows.ShadowShortcutManager {
+        static volatile java.util.concurrent.CountDownLatch entered;
+        static volatile java.util.concurrent.CountDownLatch release;
+
+        @org.robolectric.annotation.Implementation
+        @Override protected List<ShortcutInfo> getPinnedShortcuts() {
+            entered.countDown();
+            try {
+                release.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return super.getPinnedShortcuts();
+        }
+    }
+
+    @Test @Config(shadows = StuckShortcuts.class) public void watchDoesNotWaitForARunningSync() throws Exception {
+        StuckShortcuts.entered = new java.util.concurrent.CountDownLatch(1);
+        StuckShortcuts.release = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.ExecutorService back = java.util.concurrent.Executors.newSingleThreadExecutor();
+        java.util.concurrent.ExecutorService caller = java.util.concurrent.Executors.newSingleThreadExecutor();
+        CastShortcuts.worker = back;
+        try {
+            CastShortcuts.sync(app);
+            assertTrue(StuckShortcuts.entered.await(5, TimeUnit.SECONDS));
+            caller.submit(() -> CastShortcuts.watch(app)).get(5, TimeUnit.SECONDS);
+            assertEquals("同步还卡着", 1, StuckShortcuts.release.getCount());
+        } finally {
+            StuckShortcuts.release.countDown();
+            caller.shutdown();
+            back.shutdown();
+            assertTrue(back.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test public void onlyHistoryChangesSyncIcons() {
+        castedA();
+        CastShortcuts.watch(app);
+        int[] syncs = new int[1];
+        CastShortcuts.worker = r -> syncs[0]++;
+        DeviceHistory.saveMode(app, Protocol.MODE_QUALITY);
+        ShadowLooper.idleMainLooper();
+        assertEquals("模式和图标无关", 0, syncs[0]);
+        DeviceHistory.remember(app, "示例乙", "10.0.0.9", PORT, ID_B);
+        ShadowLooper.idleMainLooper();
+        assertTrue(syncs[0] > 0);
+    }
+
+    @Test public void noNetworkCardGoesAwayWhenTheNetworkIsBack() {
+        castedA();
+        DeviceHistory.remember(app, "示例乙", "10.0.0.9", PORT, ID_B);
+        ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
+        android.net.NetworkInfo before = cm.getActiveNetworkInfo();
+        shadowOf(cm).setActiveNetworkInfo(null);
+        tap(ref(ID_A));
+        MainActivity a = openHome();
+        assertTrue(shows(shortcut(a).card, CopyShortcut.SH_NO_NET_TITLE));
+        shadowOf(cm).setActiveNetworkInfo(before);
+        a.refreshStatus();
+        assertFalse(shows(shortcut(a).card, CopyShortcut.SH_NO_NET_TITLE));
+        assertEquals("还选着图标指的那台", ID_A,
+                ReflectionHelpers.<TvList.Item>getStaticField(MainActivity.class, "manualItem").tvId);
+    }
+
+    @Test public void oldNoticeIsDroppedWhenHomeComesBack() {
+        castedA();
+        tap(ref(ID_A));
+        MainActivity a = openHome();
+        home.pause().stop();
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMinutes(4));
+        home.restart().start().resume();
+        ShadowLooper.idleMainLooper();
+        assertTrue("4 分钟还在", shows(shortcut(a).card, "没找到"));
+        home.pause().stop();
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMinutes(2));
+        home.restart().start().resume();
+        ShadowLooper.idleMainLooper();
+        assertFalse("超过 5 分钟就不说了", shows(shortcut(a).card, "没找到"));
+    }
+
+    /** 找的时候按了主页键：找到、没找到都不再冒出来。 */
+    @Test public void leavingWhileSearchingEndsQuietly() {
+        castedA();
+        for (boolean answers : new boolean[] {true, false}) {
+            FakeLan.get().answer().hold();
+            ActivityController<CastShortcutActivity> c = tap(ref(ID_A));
+            c.pause().stop();
+            if (answers) FakeLan.get().answer(tv("示例甲", "10.0.0.8", ID_A));
+            FakeLan.get().release();
+            ShadowLooper.idleMainLooper();
+            assertTrue(c.get().isFinishing());
+            assertNull(prompt(c.get()));
+            assertNull(startedMain(c.get()));
+            assertNull(HomeShortcut.notice());
+        }
+    }
+
+    /** 系统询问盖上来（入口变成 paused）不算走开：同意了照样投。 */
+    @Test public void thePromptItselfDoesNotCountAsLeaving() {
+        castedA();
+        FakeLan.get().answer(tv("示例甲", "10.0.0.8", ID_A));
+        ActivityController<CastShortcutActivity> c = tap(ref(ID_A));
+        ShadowActivity.IntentForResult ask = prompt(c.get());
+        c.pause().stop();
+        ShadowLooper.idleMainLooper(5, TimeUnit.SECONDS);
+        assertFalse(c.get().isFinishing());
+        shadowOf(c.get()).receiveResult(ask.intent, Activity.RESULT_OK, new Intent("grant"));
+        assertEquals("10.0.0.8", shadowOf(app).getNextStartedService().getStringExtra(MirrorService.EXTRA_HOST));
+    }
+
+    @Test public void castingFromAnIconClearsTheManualChoice() {
+        castedA();
+        ReflectionHelpers.setStaticField(MainActivity.class, "manualItem",
+                new TvList.Item(Target.of("示例乙", "10.0.0.9", PORT), ID_B, true, false));
+        FakeLan.get().answer(tv("示例甲", "10.0.0.8", ID_A));
+        CastShortcutActivity a = tap(ref(ID_A)).get();
+        shadowOf(a).receiveResult(prompt(a).intent, Activity.RESULT_OK, new Intent("grant"));
+        assertNull(ReflectionHelpers.getStaticField(MainActivity.class, "manualItem"));
+    }
+
+    @Test public void shortLabelIsTheNameOnlyAndKeepsTheCode() {
+        castedA();
+        CastShortcuts.watch(app);
+        ShortcutInfo s = sm.getDynamicShortcuts().get(0);
+        assertEquals("示例甲-7F3A", s.getShortLabel().toString());
+        assertEquals("投到 示例甲-7F3A", s.getLongLabel().toString());
+        assertEquals("客厅", CastShortcuts.shortLabel("客厅"));
+        assertEquals("示例电视机-7F3A", CastShortcuts.shortLabel("示例电视机-7F3A"));
+        assertEquals("名字很长…-7F3A", CastShortcuts.shortLabel("名字很长的示例电视-7F3A"));
+        assertEquals("自己起的名字不截", "奶奶家里最大的那台电视", CastShortcuts.shortLabel("奶奶家里最大的那台电视"));
+    }
+
+    /** 同意以后、会话还没建起来时页面被重建：没有结果可等了，重新走一遍，不留一个看不见的空页面。 */
+    @Test public void recreatedAfterTheGrantDoesNotWaitForever() {
+        castedA();
+        FakeLan.get().answer(tv("示例甲", "10.0.0.8", ID_A));
+        ActivityController<CastShortcutActivity> c = tap(ref(ID_A));
+        shadowOf(c.get()).receiveResult(prompt(c.get()).intent, Activity.RESULT_OK, new Intent("grant"));
+        Bundle state = new Bundle();
+        c.saveInstanceState(state).pause().stop().destroy();
+        runningSession();
+        CastShortcutActivity again = Robolectric.buildActivity(CastShortcutActivity.class,
+                CastShortcuts.intent(app, ref(ID_A))).setup(state).get();
+        ShadowLooper.idleMainLooper();
+        assertOpenedMain(again);
     }
 }

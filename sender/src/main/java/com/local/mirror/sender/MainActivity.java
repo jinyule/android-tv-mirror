@@ -823,7 +823,7 @@ public class MainActivity extends Activity {
     }
 
     /** WP-SCAN：打开扫码页。 */
-    private void openScan() {
+    void openScan() {
         try {
             startActivity(new Intent(this, ScanActivity.class));
         } catch (ActivityNotFoundException e) {
@@ -1884,6 +1884,12 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 开始投了，之前在首页手动选的电视就不算了（A19）；快捷图标也从这里清。 */
+    static void clearManualChoice() {
+        manualItem = null;
+        extraTarget = null;
+    }
+
     private void requestStart(Target t) {
         if (pendingHost == null && vdTest == null) vdPages.start(t);
     }
@@ -1963,8 +1969,7 @@ public class MainActivity extends Activity {
         pendingPort = 0;
         if (target != null) {
             DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port);
-            manualItem = null;
-            extraTarget = null;
+            clearManualChoice();
             renderedListKey = null;
             MirrorService.startVd(this, target, selectedMode(), app);
         }
@@ -2022,8 +2027,7 @@ public class MainActivity extends Activity {
         } else {
             // A19/A22：授权通过才写历史，下一次开始后清掉手动选择。
             DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port);
-            manualItem = null;
-            extraTarget = null;
+            clearManualChoice();
             renderedListKey = null;
             MirrorService.start(this, target, selectedMode(), resultCode, data);
         }

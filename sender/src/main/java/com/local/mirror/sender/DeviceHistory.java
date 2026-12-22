@@ -13,7 +13,7 @@ import java.util.UUID;
 /** 最近使用的设备（最多 8 个，最近的在前），存在 SharedPreferences 里。 */
 final class DeviceHistory {
     static final String PREFS = "mirror";
-    private static final String KEY = "history";
+    static final String KEY = "history";
     private static final int MAX = 8;
 
     static final class Entry {

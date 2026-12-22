@@ -20,7 +20,7 @@ final class CopyShortcut {
 
     // ---- 投不了时，首页最上面的提示卡 ----
     static final String SH_NOT_FOUND_TITLE = "没找到「%s」";
-    static final String SH_NOT_FOUND_BODY = "看看电视开着没有，和手机是不是连在同一个网络。电视刚开机的话，等首页出来再试。";
+    static final String SH_NOT_FOUND_BODY = "看看电视开着没有，和手机是不是连在同一个网络。刚开机的话，等电视开好了再试。";
     static final String SH_NO_NET_TITLE = "手机没有连接网络";
     static final String SH_NO_NET_BODY = "连上家里的 Wi‑Fi，再点「再试一次」。";
     static final String SH_REMOVED_TITLE = "这个图标的电视不在列表里了";
@@ -36,9 +36,9 @@ final class CopyShortcut {
     static final String SH_PINNED = "已经放到桌面，点一下就投";
     /** 点了「放到桌面」，手机没有反应（桌面没弹询问）时。 */
     static final String SH_DRAG_TITLE = "图标没放上去？可以自己拖";
-    static final String SH_DRAG_BODY = "长按桌面上的「镜投」图标，菜单里有「投到 %s」，按住它，拖到桌面空的地方。"
+    static final String SH_DRAG_BODY = "长按桌面上的「镜投」图标，菜单里有写着「%s」的一项，按住它，拖到桌面空的地方。"
             + "有的手机要先在系统设置里允许镜投添加桌面图标。";
     /** 使用提示里的一条（桌面不支持由 App 来放图标时）。 */
     static final String SH_HELP_TITLE = "一点就投到上次的电视";
-    static final String SH_HELP_BODY = "长按桌面上的「镜投」图标，点「投到…」就能直接投。有的手机还能按住它，拖到桌面上。";
+    static final String SH_HELP_BODY = "长按桌面上的「镜投」图标，点写着电视名的那一项，就能直接投。有的手机还能按住它，拖到桌面上。";
 }

@@ -73,15 +73,21 @@ public final class CastShortcutActivity extends Activity {
 
     private Dialog reminder;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    /** 要投的电视；只在 {@link #waiting} 时有用。 */
     private Target target;
+    /** 正在等系统的询问（权限、录屏）回结果。 */
+    private boolean waiting;
+    private boolean resumed;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         FileLog.init(this);
         CastShortcuts.watch(this);
-        if (state != null && state.getString("host") != null) {
-            // 系统询问开着的时候被回收重建：结果随后送到 onActivityResult / onRequestPermissionsResult
+        if (state != null && state.getBoolean("waiting")) {
+            // 系统询问开着的时候被回收重建：结果随后送到 onActivityResult / onRequestPermissionsResult。
+            // 别的时候重建没有结果可等，重新找（已经投上的会直接打开投屏页）
+            waiting = true;
             target = Target.of(state.getString("name"), state.getString("host"), state.getInt("port"));
             return;
         }
@@ -91,10 +97,23 @@ public final class CastShortcutActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        if (target == null) return;
+        if (!waiting) return;
+        out.putBoolean("waiting", true);
         out.putString("host", target.host);
         out.putInt("port", target.port);
         out.putString("name", target.nameIsAddress() ? null : target.name);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        super.onPause();
     }
 
     @Override
@@ -165,16 +184,35 @@ public final class CastShortcutActivity extends Activity {
                 });
     }
 
-    /** 应答里有没有历史第 {@code index} 台；有就返回现在的地址。认法和首页列表一样（{@link TvList#merge}）。 */
+    /**
+     * 应答里有没有历史第 {@code index} 台；有就返回现在的地址。认法和首页列表一样（{@link TvList#merge}），只有一处更严：
+     * 历史里有 tvId 的，应答也要报同一个 tvId。首页列表会把同一个地址上不报 tvId 的电视当成同一台，用户还能看一眼名字；
+     * 从图标投没有这一眼，宁可说没找到。
+     */
     static Target match(List<DeviceHistory.Entry> history, int index, List<DeviceDiscovery.Found> found,
             String pinnedKey) {
-        TvList.Item it = TvList.merge(history, found, pinnedKey).get(index);
+        String tvId = history.get(index).tvId;
+        List<DeviceDiscovery.Found> same = found;
+        if (tvId != null) {
+            same = new ArrayList<>(found);
+            same.removeIf(f -> !tvId.equals(f.tvId));
+        }
+        TvList.Item it = TvList.merge(history, same, pinnedKey).get(index);
         return it.found ? it.target : null;
     }
 
     private void found(Target t, CastShortcuts.Ref ref, String name) {
         if (isFinishing() || isDestroyed()) return;
         handler.removeCallbacksAndMessages(null);
+        if (!resumed) {
+            // 找的时候用户走开了（主页键、切到别的 App）：不再弹出来，也不留提示。这时询问和提醒都还没弹，不会是它们盖住的
+            finish();
+            return;
+        }
+        if (casting()) {
+            openMain();
+            return;
+        }
         setContentView(new View(this));
         if (t == null) {
             fail(HomeShortcut.Kind.NOT_FOUND, ref, name);
@@ -182,6 +220,7 @@ public final class CastShortcutActivity extends Activity {
         }
         beforeWholeScreen.run(this, () -> {
             target = t;
+            waiting = true;
             askPermissions();
         }, () -> {
             HomeShortcut.castSingle(new TvList.Item(t, ref.tvId, true, true));
@@ -223,6 +262,7 @@ public final class CastShortcutActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != REQ_CAPTURE) return;
+        waiting = false;
         if (resultCode != RESULT_OK || data == null || target == null) {
             notStarted();
             return;
@@ -233,6 +273,7 @@ public final class CastShortcutActivity extends Activity {
             return;
         }
         DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port);
+        MainActivity.clearManualChoice();
         MirrorService.start(this, target, DeviceHistory.loadMode(this, Protocol.MODE_LOW_LATENCY), resultCode, data);
         openMainWhenStarted(SystemClock.elapsedRealtime() + SESSION_WAIT_MS);
     }
