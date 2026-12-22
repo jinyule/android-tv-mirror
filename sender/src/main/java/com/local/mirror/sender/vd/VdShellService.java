@@ -422,7 +422,7 @@ public final class VdShellService extends IVdService.Stub {
         } catch (ReflectiveOperationException | RuntimeException e) {
             if (!sessionErrorLogged) {
                 sessionErrorLogged = true;
-                Log.w(TAG, "读媒体会话失败，播放状态显示为未知、播放键改为按屏注入", e);
+                Log.w(TAG, "读媒体会话失败，播放状态显示为未知、播放键不发", e);
             }
             return null;
         }
@@ -430,13 +430,18 @@ public final class VdShellService extends IVdService.Stub {
 
     private boolean dispatchKey(KeyEvent event, int id) throws VdError.VdException {
         int key = event.getKeyCode();
-        if (key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || key == KeyEvent.KEYCODE_MEDIA_PAUSE
-                || key == KeyEvent.KEYCODE_MEDIA_PLAY) {
+        if (MediaKeyRoute.isMediaKey(key)) {
             try {
                 MediaController target = controller(activePackage);
                 if (target != null && target.dispatchMediaButtonEvent(event)) return true;
             } catch (RuntimeException ignored) {
-                // OEM 或 App 不提供可用的 MediaSession，沿用按 displayId 注入。
+                // OEM 或 App 不提供可用的 MediaSession，暂停键沿用按 displayId 注入。
+            }
+            if (!MediaKeyRoute.mayInject(key)) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    Log.i(TAG, activePackage + " 没有可用的媒体会话，不发播放键（可能叫起别的 App）");
+                }
+                return false;
             }
         }
         return input().injectKey(event, id);

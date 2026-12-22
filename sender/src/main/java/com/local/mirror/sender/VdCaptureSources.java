@@ -377,8 +377,11 @@ final class VdCaptureSources implements CaptureSources, MirrorSession.VdSource, 
         if (closed || recovering || location == Location.EXITED || location == Location.PHONE) return;
         handler.post(() -> {
             long now = android.os.SystemClock.uptimeMillis();
-            source.injectKey(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, key, 0));
+            boolean sent = source.injectKey(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, key, 0));
             source.injectKey(new KeyEvent(now, now, KeyEvent.ACTION_UP, key, 0));
+            if (!sent && key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                session.captureNotice(CopyMediaKey.VD_NO_SESSION, true);
+            }
         });
     }
 

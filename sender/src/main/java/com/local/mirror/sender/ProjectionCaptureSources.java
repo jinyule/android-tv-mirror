@@ -13,6 +13,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 
+import java.util.Set;
+
 /**
  * {@link CaptureSources} 的默认实现：一个 MediaProjection 同时提供整屏镜像（{@link ProjectionFrameSource}）和
  * 系统声音（{@link PlaybackCapturePcmSource}）。建好就注册 MediaProjection.Callback（Android 14+ 要求
@@ -119,13 +121,21 @@ final class ProjectionCaptureSources implements CaptureSources {
     }
 
     /**
-     * 持续静音诊断（DAY-audio-silent）：普通 App 拿不到别的播放器的播放状态（getPlayerState 是系统接口），
-     * 用「媒体音频流正在出声」判断；App 自己静音的预览也算在播。
+     * 持续静音诊断（DAY-audio-silent）：媒体音频流正在出声，而且列表里数得到在播的播放器。只有前一个成立时，
+     * 是 App 自己把声音调成了 0（见 {@link PlayingTracker}），不是没采到，不算。
      */
     private boolean mediaPlaying() {
         AudioManager am = context.getSystemService(AudioManager.class);
-        return am != null && am.isMusicActive();
+        if (am == null || !am.isMusicActive()) return false;
+        if (!PlayingTracker.active(am).isEmpty()) return true;
+        if (!selfMutedLogged) {
+            selfMutedLogged = true;
+            Log.i("镜投.音频", "媒体音频流在出声，但数不到在播的播放器：当作 App 自己静音，不自动暂停 / 播放");
+        }
+        return false;
     }
+
+    private volatile boolean selfMutedLogged;
 
     private final AudioPipeline.SilenceGuard silenceGuard = new AudioPipeline.SilenceGuard() {
         @Override
@@ -141,28 +151,30 @@ final class ProjectionCaptureSources implements CaptureSources {
 
     /**
      * A34 自动暂停 / 播放：一个会话一个（整屏投开始和 A28 c 中途接上声音都走 {@link #createAudio}，共用次数上限）。
-     * 用单独的 Handler：{@link #release} 清 {@code main} 的消息时不会把进行到一半的「暂停 → 播放」截断。
+     * 用单独的 Handler：{@link #release} 清 {@code main} 的消息时，叫错 App 后的「再暂停」不能被截断。
      */
     private final Handler nudgeHandler = new Handler(Looper.getMainLooper());
+    private volatile boolean released;
     private MediaNudge nudge;
-    private PlayingTracker playing;
 
     private void nudge() {
         AudioManager am = context.getSystemService(AudioManager.class);
         if (am == null) return;
         if (nudge == null) {
-            playing = new PlayingTracker(am, nudgeHandler);
             nudge = new MediaNudge(new MediaNudge.Env() {
                 @Override
-                public int playingCount() {
-                    // Android 16 实测：普通 App 拿到的播放回调 / 列表里数不到别的 App 的播放器（DAY-audio-silent §A34），
-                    // 数到了就用个数，数不到就用「媒体音频流有没有在出声」当 0 / 1
-                    int n = playing.count();
-                    int music = am.isMusicActive() ? 1 : 0;
-                    if (TestExtras.enabled(context.getApplicationInfo().flags)) {
-                        Log.i("镜投.音频", "在播个数：回调 / 列表 " + n + "，媒体流 " + music);
-                    }
-                    return Math.max(n, music);
+                public long nowMs() {
+                    return android.os.SystemClock.uptimeMillis();
+                }
+
+                @Override
+                public Set<Object> playing() {
+                    return PlayingTracker.active(am);
+                }
+
+                @Override
+                public boolean casting() {
+                    return !released;
                 }
 
                 @Override
@@ -199,6 +211,7 @@ final class ProjectionCaptureSources implements CaptureSources {
 
     @Override
     public void release() {
+        released = true;
         main.post(() -> {
             // 会话已经结束：不再报停止，收掉还在等的锁屏复查
             stopReported = true;
@@ -210,10 +223,6 @@ final class ProjectionCaptureSources implements CaptureSources {
                 }
                 screenOffReceiver = null;
             }
-        });
-        nudgeHandler.post(() -> {
-            // 播放器个数的监听只在「暂停 → 播放」走完后才撤（最多约 2 秒），避免截断
-            if (playing != null) nudgeHandler.postDelayed(playing::close, MediaNudge.MAX_DURATION_MS + 500);
         });
         try {
             projection.unregisterCallback(callback);

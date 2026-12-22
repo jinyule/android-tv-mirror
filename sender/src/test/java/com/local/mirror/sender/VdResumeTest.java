@@ -107,6 +107,29 @@ public class VdResumeTest {
         surface.release();
     }
 
+    /** 第 57 节：App 没有媒体会话时播放键没发出去，要告诉用户改在画面上点；发出去了不提示。 */
+    @Test
+    public void playPauseNotDeliveredTellsUser() throws Exception {
+        FakeSource fake = new FakeSource();
+        VdCaptureSources vd = new VdCaptureSources(RuntimeEnvironment.getApplication(), YT, "YouTube", false,
+                h -> fake);
+        MirrorSession session = new MirrorSession(stubEnv(), null, Protocol.MODE_QUALITY, Protocol.FIT_CONTAIN, 1080,
+                true, new MirrorSession.Callback() {
+                    @Override public void onStateChanged(MirrorSession s) {}
+                    @Override public void onSessionEnded(MirrorSession s, EndReason reason) {}
+                });
+        vd.start(session);
+        assertTrue(fake.started.await(3, TimeUnit.SECONDS));
+        vd.key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+        Thread.sleep(200);
+        assertEquals(null, session.notice());
+        fake.keysAccepted = false;
+        vd.key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+        for (int i = 0; i < 200 && session.notice() == null; i++) Thread.sleep(10);
+        assertEquals(CopyMediaKey.VD_NO_SESSION, session.notice().text);
+        vd.release(false);
+    }
+
     private static boolean waitEnded(List<EndReason> ended) throws InterruptedException {
         for (int i = 0; i < 200 && ended.isEmpty(); i++) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
@@ -159,7 +182,8 @@ public class VdResumeTest {
         @Override public void startAudio(String packageName, PcmSink sink) {}
         @Override public void stopAudio() {}
         @Override public boolean injectTouch(MotionEvent surfaceEvent) { return true; }
-        @Override public boolean injectKey(KeyEvent event) { return true; }
+        volatile boolean keysAccepted = true;
+        @Override public boolean injectKey(KeyEvent event) { return keysAccepted; }
         @Override public TouchMapper touchMapper() { return null; }
         @Override public void stop(boolean moveToPhone) { ends.add("stop(" + moveToPhone + ")"); }
         @Override public void close() { ends.add("close"); }
