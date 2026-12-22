@@ -141,21 +141,104 @@ public class FirstVisitActivityTest {
         assertTrue(request(ID).denied());
     }
 
-    /** 连按 10 下都不算，停手 1.5 秒以后的那一下才算。 */
+    /** 每 0.3 秒按一下，按多久都不算；停手 0.6 秒才亮，亮了那一下才算。 */
     @Test
     public void pressingRepeatedlyNeverCounts() throws IOException {
         request(ID);
         open();
-        for (int i = 0; i < 10; i++) {
-            idle(1000);
+        for (int i = 0; i < 40; i++) {
+            idle(300);
             press(OK);
             assertStillAsking("第 " + (i + 1) + " 下");
             assertFalse(okLit());
         }
-        idle(FirstVisitActivity.ARM_MS);
-        assertTrue("停手 1.5 秒后亮起来", okLit());
+        idle(FirstVisitActivity.EARLY_GAP_MS - 1);
+        assertFalse(okLit());
+        idle(1);
+        assertTrue("停手 0.6 秒后亮起来", okLit());
         press(OK);
         assertTrue(request(ID).accepted());
+    }
+
+    /** 真机上量到的那串：启动后 1.67 秒按早一下，2.92 秒那下就该算（以前要到 5.60 秒）。拿到焦点约在启动后 0.5 秒。 */
+    @Test
+    public void oneEarlyPressDoesNotCostTheNextOne() throws IOException {
+        request(ID);
+        open();
+        idle(1670 - 500);
+        press(OK);
+        assertStillAsking("1.67 秒：早了");
+        idle(FirstVisitActivity.EARLY_GAP_MS - 1);
+        assertFalse(okLit());
+        idle(1);
+        assertTrue("离按早那一下 0.6 秒就亮", okLit());
+        idle(2920 - 1670 - FirstVisitActivity.EARLY_GAP_MS);
+        press(OK);
+        assertTrue("2.92 秒：算", request(ID).accepted());
+        idle(3730 - 2920);
+        press(OK);
+        assertFalse("3.73 秒：已经同意了，多按没有影响", page.get().isFinishing());
+    }
+
+    /** 没看提示、也不等，看到页面就每隔 0.9 秒按一下的人：启动后 1.0、1.9 秒早了，2.8 秒那下（原定亮起后的第一下）就算。 */
+    @Test
+    public void ignoringTheHintStillWorksSoon() throws IOException {
+        request(ID);
+        open();
+        idle(1000 - 500);
+        press(OK);
+        assertStillAsking("1.0 秒");
+        idle(900);
+        press(OK);
+        assertStillAsking("1.9 秒");
+        idle(900);
+        press(OK);
+        assertTrue("2.8 秒", request(ID).accepted());
+    }
+
+    /** 早早按过一下：原定的 1.5 秒不提前也不推后。 */
+    @Test
+    public void earlyPressKeepsTheOriginalTime() throws IOException {
+        request(ID);
+        open();
+        idle(200);
+        press(OK);
+        idle(FirstVisitActivity.ARM_MS - 200 - 1);
+        assertFalse("不能提前", okLit());
+        idle(1);
+        assertTrue("不推后", okLit());
+    }
+
+    /** 间隔 0.6～1.5 秒一直按：原定亮起时刻以后的第一下就算；那之前提示行至少已经亮了 0.6 秒，而且「确认」已经亮起。 */
+    @Test
+    public void slowMashingIsAlwaysWarnedFirst() throws IOException {
+        for (int gap = 600; gap <= 1500; gap += 150) {
+            for (int first = 50; first < gap; first += 250) {
+                String why = "间隔 " + gap + "，第一下 " + first;
+                MirrorHub.resetTakeoverForTest();
+                request(ID);
+                open();
+                int warned = 0;
+                for (int t = 10, next = first; t < 4000; t += 10) {
+                    idle(10);
+                    if (earlyHint()) warned += 10;
+                    if (t < next) continue;
+                    next += gap;
+                    boolean lit = okLit();
+                    press(OK);
+                    assertEquals(why + "，第 " + t + " 毫秒那下", t >= FirstVisitActivity.ARM_MS, lit);
+                    if (!lit) {
+                        assertStillAsking(why);
+                        assertTrue(why, earlyHint());
+                    } else {
+                        assertTrue(why + "，提示只出了 " + warned, warned >= FirstVisitActivity.EARLY_GAP_MS - 10);
+                        assertTrue(why, request(ID).accepted());
+                        break;
+                    }
+                }
+                page.pause().stop().destroy();
+            }
+        }
     }
 
     /** 屏保盖着（没有焦点）时时间不走；屏保退了从头算。 */
@@ -259,19 +342,18 @@ public class FirstVisitActivityTest {
         page.pause().stop().destroy();
     }
 
-    /** 时间不能用的按键同样要等到点，没到时间照样不算、重新计时。 */
+    /** 时间不能用的按键同样要等到点，没到时间照样不算、照样往后推。 */
     @Test
     public void unusableKeyTimeStillWaitsForArming() throws IOException {
         request(ID);
         open();
+        idle(FirstVisitActivity.ARM_MS - 1);
         for (long t : new long[] {0, SystemClock.uptimeMillis() + 60_000}) {
-            idle(FirstVisitActivity.ARM_MS - 1);
             down(t);
             assertStillAsking("时间 " + t);
+            idle(FirstVisitActivity.EARLY_GAP_MS - 1);
             assertFalse(okLit());
         }
-        idle(FirstVisitActivity.ARM_MS - 1);
-        assertFalse(okLit());
     }
 
     /** 早了不到 10 秒的是正常的按键晚到，仍按按下的时刻算。 */
@@ -343,6 +425,128 @@ public class FirstVisitActivityTest {
         page.get().dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, 3));
         assertStillAsking("一直按着");
         assertFalse(okLit());
+    }
+
+    /** 弹页前就按住不放：系统 500 ms 后开始重复，之后每 50 ms 一下。整个过程都不亮、不算；松手 0.6 秒才亮。 */
+    @Test
+    public void holdingFromBeforeNeverLights() throws IOException {
+        request(ID);
+        open();
+        idle(1200);
+        long down = SystemClock.uptimeMillis();
+        page.get().dispatchKeyEvent(new KeyEvent(down, down, KeyEvent.ACTION_DOWN, OK, 0));
+        idle(500);
+        for (int i = 1; i <= 60; i++) {
+            assertFalse("第 " + i + " 下重复", okLit());
+            page.get().dispatchKeyEvent(new KeyEvent(down, SystemClock.uptimeMillis(), KeyEvent.ACTION_DOWN, OK, i));
+            idle(50);
+        }
+        assertStillAsking("按住");
+        idle(FirstVisitActivity.EARLY_GAP_MS - 51);
+        assertFalse(okLit());
+        idle(1);
+        assertTrue(okLit());
+        assertEquals("按住不放只记一行", 1, keyLogs().size());
+    }
+
+    /** 没有焦点时按早了，不能因此开始走时间；拿到焦点后照样从头等 1.5 秒。 */
+    @Test
+    public void earlyPressWithoutFocusDoesNotStartTheClock() throws IOException {
+        request(ID);
+        open();
+        page.windowFocusChanged(false);
+        press(OK);
+        idle(5000);
+        assertFalse(okLit());
+        page.windowFocusChanged(true);
+        press(OK);
+        idle(FirstVisitActivity.ARM_MS - 1);
+        assertFalse(okLit());
+        idle(1);
+        assertTrue(okLit());
+    }
+
+    private boolean wrongKeyHint() {
+        android.view.View v = find(page.get().getWindow().getDecorView(), "这里只能按「确认」或「返回」");
+        return v != null && v.isShown();
+    }
+
+    /** 方向键、菜单键：说清该按哪个键，不影响计时。 */
+    @Test
+    public void uselessKeySaysWhichKeysWork() throws IOException {
+        for (int key : new int[] {KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO}) {
+            MirrorHub.resetTakeoverForTest();
+            request(ID);
+            open();
+            idle(FirstVisitActivity.ARM_MS - 100);
+            assertFalse(wrongKeyHint());
+            press(key);
+            assertTrue(wrongKeyHint());
+            idle(100);
+            assertTrue("不推迟", okLit());
+            assertTrue("亮了也还留着", wrongKeyHint());
+            press(key);
+            assertTrue(okLit());
+            assertStillAsking("按键 " + key);
+            page.windowFocusChanged(false);
+            assertFalse(wrongKeyHint());
+            page.windowFocusChanged(true);
+            press(OK);
+            press(key);
+            assertTrue("按早了的那句先留着", earlyHint());
+            assertFalse(wrongKeyHint());
+            idle(FirstVisitActivity.ARM_MS);
+            press(key);
+            press(OK);
+            assertFalse("同意了", wrongKeyHint());
+            assertTrue(request(ID).accepted());
+            page.pause().stop().destroy();
+        }
+    }
+
+    private static java.util.List<String> logs(String start) {
+        java.util.List<String> l = new java.util.ArrayList<>();
+        for (org.robolectric.shadows.ShadowLog.LogItem i : org.robolectric.shadows.ShadowLog.getLogsForTag("FirstVisit")) {
+            // 测试的时钟偶尔自己多走 1 毫秒
+            if (i.msg.startsWith(start)) l.add(i.msg.replaceAll("65\\d ms", "650 ms"));
+        }
+        return l;
+    }
+
+    private static java.util.List<String> keyLogs() {
+        return logs("按键 ");
+    }
+
+    /** 下次再有人说「按了没反应」，日志里要查得到按了什么、算不算、差多少。 */
+    @Test
+    public void logsLightingAndEveryKey() throws IOException {
+        request(ID);
+        open();
+        idle(1170);
+        press(OK);
+        press(KeyEvent.KEYCODE_DPAD_UP);
+        press(KeyEvent.KEYCODE_VOLUME_UP);
+        idle(1250);
+        press(OK);
+        press(OK);
+        press(KeyEvent.KEYCODE_BACK);
+        assertEquals(java.util.Collections.singletonList("「确认」亮起，计时开始后 1770 ms"), logs("「确认」亮起"));
+        assertEquals(java.util.Arrays.asList(
+                "按键 " + KeyEvent.keyCodeToString(KeyEvent.KEYCODE_DPAD_CENTER) + "：不算（按早了），离亮起 -330 ms",
+                "按键 " + KeyEvent.keyCodeToString(KeyEvent.KEYCODE_DPAD_UP) + "：不算（这一页用不到），离亮起 -600 ms",
+                "按键 " + KeyEvent.keyCodeToString(KeyEvent.KEYCODE_VOLUME_UP) + "：交给系统，离亮起 -600 ms",
+                "按键 " + KeyEvent.keyCodeToString(KeyEvent.KEYCODE_DPAD_CENTER) + "：算，同意了，离亮起 650 ms",
+                "按键 " + KeyEvent.keyCodeToString(KeyEvent.KEYCODE_DPAD_CENTER) + "：不算（已经同意了），离亮起 650 ms",
+                "按键 " + KeyEvent.keyCodeToString(KeyEvent.KEYCODE_BACK) + "：关掉页面，离亮起 650 ms"), keyLogs());
+        MirrorHub.resetTakeoverForTest();
+        request(ID);
+        open();
+        press(KeyEvent.KEYCODE_BACK);
+        assertEquals("按键 " + KeyEvent.keyCodeToString(KeyEvent.KEYCODE_BACK) + "：算，不允许，离亮起 -1500 ms", keyLogs().get(6));
+        for (org.robolectric.shadows.ShadowLog.LogItem i : org.robolectric.shadows.ShadowLog.getLogsForTag("FirstVisit")) {
+            assertFalse(i.msg, i.msg.contains("小明") || i.msg.contains(ID));
+        }
     }
 
     /** 主页键：离开确认页当作不允许。 */

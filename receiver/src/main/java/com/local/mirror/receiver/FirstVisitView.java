@@ -37,7 +37,9 @@ final class FirstVisitView {
     static final float UNARMED_ALPHA = 0.3f;
     private final LinearLayout keys;
     private final View ok;
-    private final TextView early;
+    /** 按键行下面的一行提示：按早了，或按了这一页用不到的键。 */
+    private final TextView hint;
+    private boolean earlyShown;
     private final TextView left;
     private final LinearLayout qrBox;
     private final DiscoveryQrView qrView;
@@ -71,10 +73,10 @@ final class FirstVisitView {
         keys.addView(TvViews.keyLine(c, TvText.TV_FIRST_BACK, KEYS, Colors.TEXT1), TvViews.margins(72, 0, 0, 0));
         col.addView(keys, TvViews.margins(0, 56, 0, 0));
         // 一直占着位置，出来和收起时别的字不跳
-        early = TvViews.text(c, Size.LEAD, Fonts.REGULAR, Colors.AMBER);
-        early.setText(TvText.TV_FIRST_EARLY);
-        early.setVisibility(View.INVISIBLE);
-        col.addView(early, TvViews.margins(0, 20, 0, 0));
+        hint = TvViews.text(c, KEYS, Fonts.BOLD, Colors.AMBER);
+        hint.setText(TvText.TV_FIRST_EARLY);
+        hint.setVisibility(View.INVISIBLE);
+        col.addView(hint, TvViews.margins(0, 20, 0, 0));
         left = TvViews.text(c, Size.LEAD, Fonts.REGULAR, Colors.TEXT2);
         TvViews.tabular(left);
         col.addView(left, TvViews.margins(0, 20, 0, 0));
@@ -84,9 +86,9 @@ final class FirstVisitView {
         qrBox.setGravity(Gravity.CENTER_HORIZONTAL);
         qrView = new DiscoveryQrView(c);
         qrBox.addView(qrView, TvViews.lpWrap());
-        TextView hint = TvViews.text(c, Size.LEAD, Fonts.REGULAR, Colors.TEXT1);
-        hint.setText(TvText.TV_FIRST_QR);
-        qrBox.addView(hint, TvViews.margins(0, 28, 0, 0));
+        TextView qrHint = TvViews.text(c, Size.LEAD, Fonts.REGULAR, Colors.TEXT1);
+        qrHint.setText(TvText.TV_FIRST_QR);
+        qrBox.addView(qrHint, TvViews.margins(0, 28, 0, 0));
         TextView hintSub = TvViews.text(c, Size.LABEL, Fonts.REGULAR, Colors.TEXT2);
         hintSub.setText(TvText.TV_FIRST_QR_SUB);
         qrBox.addView(hintSub, TvViews.margins(0, 8, 0, 0));
@@ -112,7 +114,24 @@ final class FirstVisitView {
 
     /** 没到时间就按了「确认」：按键行下面说一句。 */
     void setEarly(boolean shown) {
-        early.setVisibility(shown ? View.VISIBLE : View.INVISIBLE);
+        if (shown) showHint(TvText.TV_FIRST_EARLY);
+        else if (earlyShown) clearHint();
+        earlyShown = shown;
+    }
+
+    /** 按了方向、菜单这类用不到的键：说清该按哪个。按早了的那句还在时不换掉它。 */
+    void setWrongKey() {
+        if (!earlyShown) showHint(TvText.TV_FIRST_KEYS);
+    }
+
+    void clearHint() {
+        earlyShown = false;
+        hint.setVisibility(View.INVISIBLE);
+    }
+
+    private void showHint(String text) {
+        TvViews.setText(hint, text);
+        hint.setVisibility(View.VISIBLE);
     }
 
     boolean armedShown() {
@@ -126,7 +145,7 @@ final class FirstVisitView {
         ask.setVisibility(View.GONE);
         TvViews.setText(sub, TvText.TV_FIRST_ALLOWED_SUB);
         keys.setVisibility(View.INVISIBLE);
-        setEarly(false);
+        clearHint();
         left.setVisibility(View.INVISIBLE);
         qrBox.setVisibility(View.INVISIBLE);
     }
