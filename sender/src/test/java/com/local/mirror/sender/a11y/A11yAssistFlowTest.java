@@ -29,6 +29,7 @@ import android.widget.Toast;
 import com.local.mirror.sender.R;
 import com.local.mirror.sender.a11y.A11yAssist.Phase;
 import com.local.mirror.sender.a11y.SettingsNav.Goal;
+import com.local.mirror.sender.adb.AdbSeamAccess;
 import com.local.mirror.sender.adb.WirelessDebugSwitch;
 
 import org.junit.After;
@@ -94,6 +95,9 @@ public class A11yAssistFlowTest {
     @After
     public void tearDown() {
         assist.stop();
+        // 帮你点会建出进程级的配对协调者（绑着这个测试的 Application）：别留给后面的测试
+        AdbSeamAccess.idleAll();
+        AdbSeamAccess.dropCoordinator();
         ShadowToast.reset();
     }
 

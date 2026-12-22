@@ -19,6 +19,8 @@ import com.local.mirror.sender.CopyPairNotif;
 import com.local.mirror.sender.vd.builtin.VdBuiltin;
 import com.local.mirror.sender.vd.builtin.VdBuiltinSnapshot;
 
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -39,11 +41,26 @@ import java.util.concurrent.TimeUnit;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 36)
 public class AdbPairingCoordinatorAndroidTest {
+    /**
+     * 协调者每个进程只有一份，同一个 JVM 里前面的测试可能留下一份（比如帮你点的测试）。它存盘、发通知都用那个测试的 Application，
+     * 这里读当前的就什么都没有。所以先丢掉旧的，用完也收拾掉自己的。
+     */
+    @Before public void setUp() {
+        AdbSeamAccess.dropCoordinator();
+    }
+
+    @After public void tearDown() {
+        AdbPairingCoordinator.get(RuntimeEnvironment.getApplication()).end();
+        idleAll();
+        AdbSeamAccess.dropCoordinator();
+    }
+
     @Test public void singleInstanceWiredIntoEngineAndBadFormatFlow() throws Exception {
         Context ctx = RuntimeEnvironment.getApplication();
-        // 引擎入口第一次起来时反射调 install；之后 get 拿到的是同一份
+        // 引擎入口第一次起来时调 install（同一个 JVM 里引擎早就起来过时，由下面的 get 新建）；之后 get 拿到的是同一份
         VdBuiltin.get(ctx);
         AdbPairingCoordinator c = AdbPairingCoordinator.get(ctx);
+        assertSame("协调者属于这个测试的 Application", ctx, c.appContext());
         assertSame(c, AdbPairingCoordinator.install(ctx));
         assertSame(c, AdbPairingCoordinator.get(ctx));
 
@@ -168,16 +185,7 @@ public class AdbPairingCoordinatorAndroidTest {
         }
     }
 
-    /**
-     * 推进各个 looper，并等协调者把手上这次改状态做完：它先发布会话，再在同一把锁里存盘、换通知，只看到新阶段就去读存盘，
-     * 电脑忙时会读到空的（和 AdbQrCoordinatorAndroidTest.settled 一样）。
-     */
     private static void idleAll() {
-        for (Looper l : ShadowLooper.getAllLoopers()) org.robolectric.Shadows.shadowOf(l).idle();
-        AdbPairingCoordinator c = AdbPairingCoordinator.get(RuntimeEnvironment.getApplication());
-        synchronized (c) {
-            c.session(); // 只为等锁放开
-        }
         for (Looper l : ShadowLooper.getAllLoopers()) org.robolectric.Shadows.shadowOf(l).idle();
     }
 

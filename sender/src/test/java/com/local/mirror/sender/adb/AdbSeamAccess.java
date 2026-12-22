@@ -6,6 +6,7 @@ import android.os.SystemClock;
 
 import org.robolectric.Shadows;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
@@ -55,12 +56,35 @@ public final class AdbSeamAccess {
 
     /** 按这个用例的 Application 新建协调者并接进引擎；用例结束再调一次 {@link #dropCoordinator}。 */
     public static AdbPairingCoordinator freshCoordinator(Context ctx) {
-        AdbPairingCoordinator.resetForTest();
+        dropCoordinator();
         return AdbPairingCoordinator.install(ctx);
     }
 
+    /** 丢掉进程级的协调者（它绑着建它的那个用例的 Application），并让引擎快照能接着更新。 */
     public static void dropCoordinator() {
         AdbPairingCoordinator.resetForTest();
+        unstickEngineSnapshots();
+    }
+
+    /**
+     * 引擎也是每个进程一份，跨用例共用。Robolectric 在用例之间清空各线程的队列：上个用例结束时如果正好排着一次拼快照，那次就丢了，
+     * 「已排着」的标志却一直留着，后面的用例再怎么回报快照都不更新。真机上队列不会被清，没有这回事。引擎还没起来时什么都不做。
+     */
+    private static void unstickEngineSnapshots() {
+        Object engine;
+        try {
+            engine = ReflectionHelpers.getStaticField(
+                    Class.forName("com.local.mirror.sender.vd.builtin.VdBuiltinEngine"), "instance");
+        } catch (ClassNotFoundException e) {
+            throw new AssertionError(e);
+        }
+        if (engine == null) return;
+        Object publisher = ReflectionHelpers.getField(engine, "publisher");
+        synchronized (publisher) {
+            // 万一真的还排着一次，多拼一遍也无妨
+            ReflectionHelpers.setField(publisher, "buildQueued", false);
+            ReflectionHelpers.setField(publisher, "deliverQueued", false);
+        }
     }
 
     public static Context appOf(AdbPairingCoordinator c) {

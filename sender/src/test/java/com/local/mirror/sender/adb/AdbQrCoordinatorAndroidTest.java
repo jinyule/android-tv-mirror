@@ -262,7 +262,7 @@ public class AdbQrCoordinatorAndroidTest {
         idle();
         assertEquals(until, c.session().until);
         // 引擎快照带上了二维码字段
-        VdBuiltinSnapshot snap = VdBuiltin.get(ctx).snapshot();
+        VdBuiltinSnapshot snap = engineSnapshot();
         assertEquals(VdBuiltinSnapshot.PairMode.QR, snap.pairMode);
         assertEquals(VdBuiltinSnapshot.PairSession.WAITING, snap.pairSession);
         assertEquals("示例电视", snap.qrTvName);
@@ -379,7 +379,7 @@ public class AdbQrCoordinatorAndroidTest {
         assertEquals(Collections.singletonList(Protocol.PAIR_QR_WHY_TIMEOUT), tv.hides);
         assertNull("超时只撤 N11，不发新通知", notification());
         assertFalse(c.qrPasswordHeld());
-        assertEquals(VdBuiltinSnapshot.PairError.TIMEOUT, VdBuiltin.get(ctx).snapshot().pairError);
+        assertEquals(VdBuiltinSnapshot.PairError.TIMEOUT, engineSnapshot().pairError);
     }
 
     @Test public void userCancelHidesAndCancelsN11() {
@@ -391,7 +391,7 @@ public class AdbQrCoordinatorAndroidTest {
         assertEquals(Collections.singletonList(Protocol.PAIR_QR_WHY_CANCEL), tv.hides);
         assertNull(notification());
         assertFalse(c.qrPasswordHeld());
-        VdBuiltinSnapshot snap = VdBuiltin.get(ctx).snapshot();
+        VdBuiltinSnapshot snap = engineSnapshot();
         assertEquals(VdBuiltinSnapshot.PairSession.NONE, snap.pairSession);
         assertEquals(VdBuiltinSnapshot.PairMode.QR, snap.pairMode);
     }
@@ -406,7 +406,7 @@ public class AdbQrCoordinatorAndroidTest {
         assertTrue(tv.closed);
         assertNull(notification());
         assertFalse(c.qrPasswordHeld());
-        assertEquals(VdBuiltinSnapshot.PairError.QR_TV_CLOSED, VdBuiltin.get(ctx).snapshot().pairError);
+        assertEquals(VdBuiltinSnapshot.PairError.QR_TV_CLOSED, engineSnapshot().pairError);
     }
 
     /** 第 29 轮 N1：连接断了（OriginOS 冻结时被重置）先用同一个 sid 重连电视接着管，不结束会话。 */
@@ -466,7 +466,7 @@ public class AdbQrCoordinatorAndroidTest {
         assertEquals("只重连一次", 2, tvs.opened.size());
         assertEquals(AdbPairingSession.Phase.FAILED, c.session().phase);
         assertEquals("不冤枉用户按了返回", AdbPairingFailure.QR_TV_LOST, c.session().failure);
-        assertEquals(VdBuiltinSnapshot.PairError.QR_TV_LOST, VdBuiltin.get(ctx).snapshot().pairError);
+        assertEquals(VdBuiltinSnapshot.PairError.QR_TV_LOST, engineSnapshot().pairError);
         assertNull("撤 N11", notification());
         assertFalse(c.qrPasswordHeld());
     }
@@ -638,7 +638,7 @@ public class AdbQrCoordinatorAndroidTest {
         assertEquals(AdbPairingSession.Phase.WAITING, c.session().phase);
         assertEquals(CopyPairNotif.N_PAIR_QR_LOCKED,
                 notification().extras.getCharSequence(Notification.EXTRA_TEXT).toString());
-        VdBuiltinSnapshot snap = VdBuiltin.get(ctx).snapshot();
+        VdBuiltinSnapshot snap = engineSnapshot();
         assertTrue(snap.qrForeign);
         assertTrue(snap.qrLocked);
     }
@@ -710,6 +710,15 @@ public class AdbQrCoordinatorAndroidTest {
         idle();
         assertEquals(opened, tvs.opened.size());
         assertFalse(c.session().isQr());
+    }
+
+    /**
+     * 读引擎快照：协调者改完状态才回报，引擎再到自己的线程上拼。一轮 {@link #idle} 里各个 looper 谁先谁后不定，引擎那个可能先跑完、
+     * 后面才收到回报；所以先等状态改完，再推进一轮，让已经回报的都拼进去。
+     */
+    private VdBuiltinSnapshot engineSnapshot() {
+        settled();
+        return VdBuiltin.get(ctx).snapshot();
     }
 
     /** 引擎快照在自己的线程上拼（集成检视 A7）：等到会话是 want 或 2 秒。 */
@@ -794,7 +803,7 @@ public class AdbQrCoordinatorAndroidTest {
         assertEquals(AdbPairingFailure.QR_HIJACK, c.session().failure);
         assertEquals(CopyPairNotif.N_PAIR_QR_HIJACK_TITLE, String.valueOf(currentTitle()));
         assertEquals(Collections.singletonList(Protocol.PAIR_QR_WHY_FAILED), tv.hides);
-        assertEquals(VdBuiltinSnapshot.PairError.QR_HIJACK, VdBuiltin.get(ctx).snapshot().pairError);
+        assertEquals(VdBuiltinSnapshot.PairError.QR_HIJACK, engineSnapshot().pairError);
     }
 
     /** M6：TCP 接受后立即关（TLS 之前）→ 可能被抢先。 */
