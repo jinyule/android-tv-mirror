@@ -8,7 +8,7 @@ final class CopyShortcut {
     private CopyShortcut() {
     }
 
-    /** 图标的名字；%s 是电视名。 */
+    /** 长按菜单里那一项的名字；%s 是电视名。放到桌面的图标只写电视名。 */
     static final String SH_LABEL = "投到 %s";
     /** 电视只有地址、没有名字时用它代替（图标上不写地址）。 */
     static final String SH_TV = "电视";
@@ -34,12 +34,13 @@ final class CopyShortcut {
     static final String SH_PIN_ROW = "放到桌面";
     static final String SH_PIN_ROW_SUB = "以后点一下图标，就投到「%s」";
     static final String SH_PINNED = "已经放到桌面，点一下就投";
-    /** 点了「放到桌面」，桌面没弹询问、图标也没放上去。这一项 OPPO、华为、荣耀叫「创建桌面快捷方式」，照样认得出。 */
+    /** 点了「放到桌面」，桌面没弹询问、图标也没放上去。这一项 OPPO、华为、荣耀叫「创建桌面快捷方式」，照样认得出。
+     * 写「选允许」不写「打开」：iQOO 12 上它默认是「每次使用时询问」，看着像开了，其实不问、也放不上。 */
     static final String SH_BLOCKED_TITLE = "手机没让镜投往桌面放图标";
-    static final String SH_BLOCKED_BODY = "点「去打开」，在那一页找到「桌面快捷方式」，打开它，再回来点一次「放到桌面」。"
-            + "没看到的话，点「权限」进去找。";
+    static final String SH_BLOCKED_BODY = "点「去打开」，找到「桌面快捷方式」，选「允许」，再回来点一次「放到桌面」。"
+            + "没看到的话，点「权限」或「查看所有权限」，往下翻。";
     /** 去过设置、回来再点还是没反应：有的手机打开了也放不上，不能让人一直试。 */
-    static final String SH_STILL_BLOCKED_BODY = "先看看「桌面快捷方式」打开了没有。打开了还是这样，就不用再试了："
+    static final String SH_STILL_BLOCKED_BODY = "先看看「桌面快捷方式」选的是不是「允许」，选了询问也可能放不上。已经是「允许」还是这样，就不用再试了："
             + "长按桌面上的「镜投」图标，点写着电视名的那一项，也能直接投。";
     static final String SH_ALLOW = "去打开";
     /** 使用提示里的一条（桌面不支持由 App 来放图标时）。 */

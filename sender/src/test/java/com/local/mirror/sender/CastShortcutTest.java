@@ -241,10 +241,84 @@ public class CastShortcutTest {
 
         assertEquals(1, sm.getPinnedShortcuts().size());
         ShortcutInfo p = sm.getPinnedShortcuts().get(0);
-        assertEquals("投到 示例丙-7F3A", p.getLongLabel().toString());
+        assertLabels(p, "示例丙-7F3A", "示例丙-7F3A");
         assertEquals(ID_A, p.getIntent().getStringExtra(CastShortcuts.EXTRA_TV_ID));
         assertTrue(CastShortcuts.isPinned(ref(ID_A)));
         assertFalse(CastShortcuts.isPinned(ref(ID_B)));
+    }
+
+    private static void assertLabels(ShortcutInfo s, String shortLabel, String longLabel) {
+        assertEquals(shortLabel, s.getShortLabel().toString());
+        assertEquals(longLabel, s.getLongLabel().toString());
+    }
+
+    private void pinA() {
+        Activity a = Robolectric.buildActivity(Activity.class).get();
+        CastShortcuts.requestPin(a, DeviceHistory.load(app).get(0), ok -> assertTrue(ok));
+        ShadowLooper.idleMainLooper();
+    }
+
+    /** 有的桌面在图标下面显示长标签：桌面图标的长短标签都只写电视名，菜单照旧写「投到」。同一台电视也互不影响。 */
+    @Test public void deskIconShowsOnlyTheNameWhileTheMenuSaysCastTo() {
+        castedA();
+        CastShortcuts.watch(app);
+        pinA();
+        CastShortcuts.sync(app);
+        assertLabels(sm.getPinnedShortcuts().get(0), "示例甲-7F3A", "示例甲-7F3A");
+        assertEquals(1, sm.getDynamicShortcuts().size());
+        assertLabels(sm.getDynamicShortcuts().get(0), "示例甲-7F3A", "投到 示例甲-7F3A");
+
+        TvNames.rename(app, Target.of("示例甲", "10.0.0.8", PORT), ID_A, "客厅");
+        CastShortcuts.sync(app);
+        assertLabels(sm.getPinnedShortcuts().get(0), "客厅", "客厅");
+        assertLabels(sm.getDynamicShortcuts().get(0), "客厅", "投到 客厅");
+    }
+
+    @Test public void longNameOnTheDeskKeepsTheCodeInBothLabels() {
+        DeviceHistory.remember(app, "名字很长的示例电视", "10.0.0.8", PORT, ID_A);
+        CastShortcuts.watch(app);
+        pinA();
+        assertLabels(sm.getPinnedShortcuts().get(0), "名字很长…-7F3A", "名字很长…-7F3A");
+        assertLabels(sm.getDynamicShortcuts().get(0), "名字很长…-7F3A", "投到 名字很长的示例电视-7F3A");
+    }
+
+    /** 旧版放上去的图标（和菜单同一个编号，长标签带「投到」）：升级后原地改名，不用重新放，也不多出一个。 */
+    @Test public void iconPinnedByTheOldVersionIsUpdatedInPlace() {
+        castedA();
+        String id = ref(ID_A).id();
+        assertEquals("旧图标靠这个编号更新，不能改", "tv-" + ID_A, id);
+        ShortcutInfo old = new ShortcutInfo.Builder(app, id).setShortLabel("示例甲-7F3A").setLongLabel("投到 示例甲-7F3A")
+                .setIntent(CastShortcuts.intent(app, ref(ID_A))).build();
+        sm.setDynamicShortcuts(Collections.singletonList(old));
+        sm.requestPinShortcut(old, null);
+
+        CastShortcuts.watch(app);
+        assertEquals(1, sm.getPinnedShortcuts().size());
+        ShortcutInfo p = sm.getPinnedShortcuts().get(0);
+        assertEquals(id, p.getId());
+        assertLabels(p, "示例甲-7F3A", "示例甲-7F3A");
+        assertEquals(1, sm.getDynamicShortcuts().size());
+        assertLabels(sm.getDynamicShortcuts().get(0), "示例甲-7F3A", "投到 示例甲-7F3A");
+        assertTrue(CastShortcuts.isPinned(ref(ID_A)));
+    }
+
+    /** 用户自己从菜单拖到桌面的图标：在菜单里时跟菜单写一样，换了上次的电视以后只写电视名，指的还是原来那台。 */
+    @Test public void menuItemDraggedToTheDeskKeepsItsTv() {
+        castedA();
+        CastShortcuts.watch(app);
+        sm.requestPinShortcut(sm.getDynamicShortcuts().get(0), null);
+        CastShortcuts.sync(app);
+        assertTrue("算已经放上，首页不再问", CastShortcuts.isPinned(ref(ID_A)));
+        // 单测里的系统把固定过的那一项从菜单里拿掉了（真系统里两边都在），所以只看桌面那一份
+        assertLabels(sm.getPinnedShortcuts().get(0), "示例甲-7F3A", "投到 示例甲-7F3A");
+
+        DeviceHistory.remember(app, "示例乙", "10.0.0.9", PORT, ID_B);
+        ShadowLooper.idleMainLooper();
+        CastShortcuts.sync(app);
+        ShortcutInfo p = sm.getPinnedShortcuts().get(0);
+        assertEquals(ID_A, p.getIntent().getStringExtra(CastShortcuts.EXTRA_TV_ID));
+        assertLabels(p, "示例甲-7F3A", "示例甲-7F3A");
+        assertLabels(sm.getDynamicShortcuts().get(0), "示例乙-B21C", "投到 示例乙-B21C");
     }
 
     /** 放图标时电视还没报过 tvId：学到以后补进图标，再换地址也认得出。 */
@@ -737,6 +811,7 @@ public class CastShortcutTest {
         castedA();
         MainActivity a = openHome();
         assertEquals("投到 示例甲-7F3A", sm.getDynamicShortcuts().get(0).getLongLabel().toString());
+        CastShortcuts.requestPin(a, DeviceHistory.load(app).get(0), ok -> { });
         ReflectionHelpers.callInstanceMethod(a, "showRename", ReflectionHelpers.ClassParameter.from(TvList.Item.class,
                 new TvList.Item(Target.of("示例甲", "10.0.0.8", PORT), ID_A, true, false)),
                 ReflectionHelpers.ClassParameter.from(String.class, null));
@@ -745,6 +820,7 @@ public class CastShortcutTest {
         r.field.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
         assertEquals("投到 客厅", sm.getDynamicShortcuts().get(0).getLongLabel().toString());
+        assertLabels(sm.getPinnedShortcuts().get(0), "客厅", "客厅");
     }
 
     /** 用产品里真正的提醒点图标，电视找得到。 */
