@@ -151,6 +151,23 @@ public class PhonesPageTest {
         assertFalse(page.get().isFinishing());
     }
 
+    /** 旧码作废了，屏幕上的码当场换新的；只是看看、取消，不换。 */
+    @Test
+    public void forgettingChangesTheCodeAtOnce() {
+        open("甲", "乙");
+        DiscoveryQrRefresh qr = org.robolectric.util.ReflectionHelpers.getField(page.get(), "qr");
+        java.util.List<String> ip = java.util.Collections.singletonList("10.0.0.98");
+        String before = qr.update(SystemClock.elapsedRealtime(), ip, 27183);
+        assertNotNull(before);
+        press(DOWN);
+        press(OK);
+        press(BACK);
+        assertEquals(before, qr.update(SystemClock.elapsedRealtime(), ip, 27183));
+        press(OK);
+        pressArmed();
+        assertNotEquals(before, qr.update(SystemClock.elapsedRealtime(), ip, 27183));
+    }
+
     @Test
     public void upAfterForgettingPicksThePhoneAbove() {
         open("甲", "乙", "丙");
@@ -255,6 +272,18 @@ public class PhonesPageTest {
         assertFalse(shows("稍等"));
         press(OK);
         assertEquals(2, left().size());
+    }
+
+    /** 「确认」亮了以后才到的重复键（按住时第一下重复来得晚）也不算，还要重新等。 */
+    @Test
+    public void repeatAfterArmingDoesNotCount() {
+        openMany(2);
+        press(DOWN);
+        key(KeyEvent.ACTION_DOWN, OK, 0);
+        idle(PhonesPage.ARM_MS + 100);
+        key(KeyEvent.ACTION_DOWN, OK, 1);
+        assertEquals(2, left().size());
+        assertTrue(shows("稍等"));
     }
 
     /** 连按「确认」：间隔再怎么变，也最多忘掉选中的那一台。 */
