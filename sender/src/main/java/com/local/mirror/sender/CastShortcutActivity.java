@@ -75,6 +75,7 @@ public final class CastShortcutActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     /** 要投的电视；只在 {@link #waiting} 时有用。 */
     private Target target;
+    private CastShortcuts.Ref targetRef;
     /** 正在等系统的询问（权限、录屏）回结果。 */
     private boolean waiting;
     private boolean resumed;
@@ -83,12 +84,14 @@ public final class CastShortcutActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         FileLog.init(this);
+        TvNames.load(this); // 要在同步图标之前：图标上写的是起的名字；上次没删完的也在这里删完
         CastShortcuts.watch(this);
         if (state != null && state.getBoolean("waiting")) {
             // 系统询问开着的时候被回收重建：结果随后送到 onActivityResult / onRequestPermissionsResult。
             // 别的时候重建没有结果可等，重新找（已经投上的会直接打开投屏页）
             waiting = true;
             target = Target.of(state.getString("name"), state.getString("host"), state.getInt("port"));
+            targetRef = CastShortcuts.Ref.of(new Intent().putExtras(state));
             return;
         }
         find();
@@ -102,6 +105,7 @@ public final class CastShortcutActivity extends Activity {
         out.putString("host", target.host);
         out.putInt("port", target.port);
         out.putString("name", target.nameIsAddress() ? null : target.name);
+        if (targetRef != null) out.putAll(targetRef.putInto(new Intent()).getExtras());
     }
 
     @Override
@@ -218,6 +222,7 @@ public final class CastShortcutActivity extends Activity {
         }
         beforeWholeScreen.run(this, () -> {
             target = t;
+            targetRef = ref;
             waiting = true;
             askPermissions();
         }, () -> {
@@ -268,6 +273,13 @@ public final class CastShortcutActivity extends Activity {
         if (casting()) {
             // 询问开着的时候别处已经投上了
             openMain();
+            return;
+        }
+        List<DeviceHistory.Entry> history = DeviceHistory.load(this);
+        // 地址也看一眼：只记着地址的，刚才搜的时候可能已经换成新端口
+        if (targetRef != null && targetRef.indexIn(history) < 0 && !TvDelete.anySame(history, target, targetRef.tvId)) {
+            // 询问开着的时候，用户回首页把这台删了
+            fail(HomeShortcut.Kind.REMOVED, null, null);
             return;
         }
         DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port);

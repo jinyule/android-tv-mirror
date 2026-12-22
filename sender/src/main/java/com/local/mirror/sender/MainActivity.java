@@ -728,7 +728,8 @@ public class MainActivity extends Activity {
         List<TvList.Item> go = new ArrayList<>();
         for (TvList.Item it : want) if (!tvBusy(it)) go.add(it);
         if (go.isEmpty() || vdTest != null) return;
-        String one = shortName(go.get(0));
+        List<String> names = new ArrayList<>(); // 删了就查不到起的名字了
+        for (TvList.Item it : go) names.add(shortName(it));
         TvDelete.Undo u = TvDelete.delete(this, go);
         if (u == null) return;
         if (manualItem != null && TvDelete.anySame(u.tvs, manualItem)) {
@@ -747,6 +748,8 @@ public class MainActivity extends Activity {
         HomeShortcut.forget(u.tvs);
         EndReason end = MirrorService.lastEnd();
         if (end != null && end.target != null && TvDelete.anySame(u.tvs, end.target, null)) MirrorService.dismissLastEnd();
+        String one = null;
+        for (int i = 0; i < go.size(); i++) if (one == null && TvDelete.anySame(u.tvs, go.get(i))) one = names.get(i);
         u.text = u.tvs.size() == 1 ? Copy.f(CopyTvDelete.TD_DONE, one) : Copy.f(CopyTvDelete.TD_DONE_N, u.tvs.size());
         int stay = getSystemService(android.view.accessibility.AccessibilityManager.class).getRecommendedTimeoutMillis(
                 TvDelete.UNDO_MS, android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT
@@ -765,13 +768,11 @@ public class MainActivity extends Activity {
     }
 
     private void undoDelete() {
-        TvDelete.Undo u = TvDelete.undo(SystemClock.elapsedRealtime());
-        TvDelete.settle();
+        TvDelete.Undo u = TvDelete.undoNow(this, SystemClock.elapsedRealtime());
         if (u == null) {
             hideSnack();
             return;
         }
-        TvDelete.restore(this, u);
         if (manualItem == null) manualItem = u.picked; // 这几秒里另选了一台的，照用户选的
         if (extraTarget == null) extraTarget = u.extra;
         List<DeviceDiscovery.Found> found = new ArrayList<>(lastFound);

@@ -1267,4 +1267,58 @@ public class CastShortcutTest {
         ShadowLooper.idleMainLooper();
         assertOpenedMain(again);
     }
+
+    // ---------------- 起过的名字、询问开着时删了 ----------------
+
+    /** 进程刚启动就从图标进来：图标上起过的名字不能被改回电视原名。 */
+    @Test public void coldStartFromTheIconKeepsTheGivenName() {
+        castedA();
+        TvNames.rename(app, Target.of("示例甲", "10.0.0.8", PORT), ID_A, "客厅");
+        CastShortcuts.watch(app);
+        pinA();
+        assertEquals("客厅", sm.getPinnedShortcuts().get(0).getShortLabel().toString());
+        TvNames.clear(); // 新进程：名字还没读
+        tap(ref(ID_A));
+        assertEquals("客厅", sm.getPinnedShortcuts().get(0).getShortLabel().toString());
+        assertEquals("投到 客厅", sm.getDynamicShortcuts().get(0).getLongLabel().toString());
+    }
+
+    private static void deleteFirst(Application app) {
+        DeviceHistory.Entry e = DeviceHistory.load(app).get(0);
+        assertNotNull(TvDelete.delete(app, Collections.singletonList(new TvList.Item(e.target(), e.tvId, true, true))));
+    }
+
+    /** 系统询问开着时回首页把这台删了，再同意：不投，也不记回历史。中间被回收重建过也一样。 */
+    @Test public void tvDeletedWhileAskingIsNotCastNorRememberedAgain() {
+        for (boolean recreated : new boolean[] {false, true}) {
+            castedA();
+            TvDelete.clear();
+            HomeShortcut.clear();
+            FakeLan.get().answer(tv("示例甲", "10.0.0.8", ID_A));
+            ActivityController<CastShortcutActivity> c = tap(ref(ID_A));
+            CastShortcutActivity a = c.get();
+            if (recreated) {
+                Bundle state = new Bundle();
+                c.saveInstanceState(state);
+                a = Robolectric.buildActivity(CastShortcutActivity.class, CastShortcuts.intent(app, ref(ID_A))).create(state).get();
+            }
+            deleteFirst(app);
+            a.onActivityResult(1, Activity.RESULT_OK, new Intent("grant"));
+            ShadowLooper.idleMainLooper();
+            assertTrue(DeviceHistory.load(app).isEmpty());
+            assertNull(shadowOf(app).getNextStartedService());
+            assertEquals(HomeShortcut.Kind.REMOVED, HomeShortcut.notice().kind);
+            assertTrue(a.isFinishing());
+        }
+    }
+
+    /** 只记着地址的老电视，刚才搜的时候换了端口、报了编号：不是删了，照常投。 */
+    @Test public void oldTvWithNewPortIsStillCast() {
+        DeviceHistory.remember(app, "示例甲", "10.0.0.8", PORT);
+        FakeLan.get().answer(new DeviceDiscovery.Found("示例甲", "10.0.0.8", 27190, ID_A));
+        CastShortcutActivity a = tap(CastShortcuts.Ref.of(DeviceHistory.load(app).get(0))).get();
+        assertEquals("历史已经是新端口", 27190, DeviceHistory.load(app).get(0).port);
+        a.onActivityResult(1, Activity.RESULT_OK, new Intent("grant"));
+        assertEquals("10.0.0.8", shadowOf(app).getNextStartedService().getStringExtra(MirrorService.EXTRA_HOST));
+    }
 }

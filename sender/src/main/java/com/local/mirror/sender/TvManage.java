@@ -230,6 +230,11 @@ final class TvManage implements SwipeRow.Owner {
         openId = row.id; // 别的行在手指按下时已经收回（touchedAt）
     }
 
+    /** 忘掉划开的是它：不然列表一重画，它又自己划开。 */
+    @Override public void onSwipeClosed(SwipeRow row) {
+        if (row.id.equals(openId)) openId = null;
+    }
+
     @Override public void onSwipeDelete(SwipeRow row) {
         TvList.Item it = rowItems.get(row.id);
         if (it == null) return;

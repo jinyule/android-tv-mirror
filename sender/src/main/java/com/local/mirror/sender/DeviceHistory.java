@@ -133,7 +133,11 @@ final class DeviceHistory {
      */
     static void rememberUnlessDeleted(Context ctx, String name, String host, int port, String tvId, int since) {
         synchronized (DeviceHistory.class) {
-            if (!TvDelete.deletedSince(since, host, port, tvId)) remember(ctx, name, host, port, tvId);
+            if (TvDelete.deletedSince(since, host, port, tvId)) return;
+            List<Entry> before = load(ctx);
+            remember(ctx, name, host, port, tvId);
+            // 另一台排到了最前：刚才删的再插回原位，次序就错了，不能再撤销（开始连在前、删在中间、连上在后）
+            if (before.isEmpty() || !TvDelete.same(before.get(0), host, port, tvId)) TvDelete.settle();
         }
     }
 

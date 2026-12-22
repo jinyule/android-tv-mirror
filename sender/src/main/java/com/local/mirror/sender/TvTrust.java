@@ -169,21 +169,18 @@ final class TvTrust {
     }
 
     /**
-     * 用户删了这几台：凭据也删。按 tvId 认；没有 tvId 的（老电视、只扫过码的）按地址认。
-     *
-     * @param keep 还留在历史里的电视，它们的凭据不动
+     * 用户删了这几台：凭据也删。凭据上有 tvId 的只按 tvId 认：同一个地址上先后有过两台时，宁可少删，也不删到别的电视的。
+     * 没有 tvId 的（只扫过码、还没连上的）按地址认。
      */
-    List<Removed> forget(List<DeviceHistory.Entry> gone, List<DeviceHistory.Entry> keep) {
+    List<Removed> forget(List<DeviceHistory.Entry> gone) {
         List<Removed> removed = new ArrayList<>();
         List<Tv> left = new ArrayList<>();
         for (int i = 0; i < tvs.size(); i++) {
             Tv t = tvs.get(i);
             boolean mine = false;
             for (DeviceHistory.Entry e : gone) {
-                boolean byAddr = t.addrs.contains(addr(e.host, e.port));
-                mine |= e.tvId != null && !t.tvId.isEmpty() ? e.tvId.equals(t.tvId) : byAddr;
+                mine |= t.tvId.isEmpty() ? t.addrs.contains(addr(e.host, e.port)) : t.tvId.equals(e.tvId);
             }
-            for (DeviceHistory.Entry k : keep) if (!t.tvId.isEmpty() && t.tvId.equals(k.tvId)) mine = false;
             if (mine) removed.add(new Removed(i, line(t)));
             else left.add(t);
         }
@@ -192,11 +189,19 @@ final class TvTrust {
         return removed;
     }
 
-    /** 撤销：放回原来的位置。这期间又有了这台的凭据，以新的为准。 */
+    /** 撤销：放回原来的位置。这期间又有了这台的凭据，以新的为准；新的只有扫来的令牌时，把密钥补回去（电视只发一次）。 */
     void restore(List<Removed> removed) {
         for (Removed r : removed) {
             Tv t = parseLine(r.line);
-            if (t == null || byId(t.tvId) != null) continue;
+            if (t == null) continue;
+            Tv now = byId(t.tvId);
+            if (now != null) {
+                if (now.key.isEmpty()) {
+                    now.key = t.key;
+                    now.ctr = t.ctr;
+                }
+                continue;
+            }
             t.addrs.removeIf(a -> byAddr(a) != null);
             if (t.addrs.isEmpty() && t.tvId.isEmpty()) continue;
             tvs.add(Math.min(r.at, tvs.size()), t);
@@ -291,9 +296,9 @@ final class TvTrust {
         });
     }
 
-    static List<Removed> forget(Context c, List<DeviceHistory.Entry> gone, List<DeviceHistory.Entry> keep) {
+    static List<Removed> forget(Context c, List<DeviceHistory.Entry> gone) {
         List<Removed> removed = new ArrayList<>();
-        change(c, false, t -> removed.addAll(t.forget(gone, keep)));
+        change(c, false, t -> removed.addAll(t.forget(gone)));
         return removed;
     }
 

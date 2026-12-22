@@ -43,6 +43,8 @@ final class TvDelete {
         /** 删掉的几条，按原来的次序；{@link #at} 是各自原来排第几。 */
         final List<DeviceHistory.Entry> tvs = new ArrayList<>();
         final List<Integer> at = new ArrayList<>();
+        /** 同 {@link #tvs}，带上删的时候已经知道的 tvId。 */
+        List<DeviceHistory.Entry> known = Collections.emptyList();
         int seq;
         Map<String, String> names = Collections.emptyMap();
         List<TvTrust.Removed> trust = Collections.emptyList();
@@ -106,6 +108,7 @@ final class TvDelete {
                 known.add(e.tvId != null ? e : new DeviceHistory.Entry(e.name, e.host, e.port, match.tvId));
             }
             if (known.isEmpty()) return null;
+            u.known = known;
             // 先记下「删过」再删：别的线程上晚到的写回要么在这之前写完、一起删掉，要么看得到这一笔
             synchronized (TvDelete.class) {
                 u.seq = ++seq;
@@ -121,7 +124,7 @@ final class TvDelete {
             }
             DeviceHistory.write(ctx, keep, u.manualAddress == null ? null : "", known, true);
             u.names = TvNames.remove(ctx, known, keep);
-            u.trust = TvTrust.forget(ctx, known, keep);
+            u.trust = TvTrust.forget(ctx, known);
             DeviceHistory.write(ctx, null, null, null, false);
             u.scanned = ScanAdded.remove(known);
         }
@@ -133,9 +136,20 @@ final class TvDelete {
         List<DeviceHistory.Entry> tvs = DeviceHistory.deleting(ctx);
         if (tvs.isEmpty()) return;
         List<DeviceHistory.Entry> keep = DeviceHistory.load(ctx);
+        tvs.removeIf(e -> anySame(keep, e.target(), e.tvId)); // 又加回来了的不动
         TvNames.remove(ctx, tvs, keep);
-        TvTrust.forget(ctx, tvs, keep);
+        TvTrust.forget(ctx, tvs);
         DeviceHistory.write(ctx, null, null, null, false);
+    }
+
+    /** 撤销还没过时间、没定下来的那一次；不能撤销了为 null。和会话线程上记历史用同一把锁，次序不会在中间变。 */
+    static Undo undoNow(Context ctx, long nowMs) {
+        synchronized (DeviceHistory.class) {
+            Undo u = undo(nowMs);
+            settle();
+            if (u != null) restore(ctx, u);
+            return u;
+        }
     }
 
     /** 写回去。这几秒里又加回来的（扫码后投了）以新的为准。 */
@@ -147,7 +161,7 @@ final class TvDelete {
                 DeviceHistory.Entry e = u.tvs.get(i);
                 if (!anySame(now, e.target(), e.tvId)) back.add(Math.min(u.at.get(i), back.size()), e);
             }
-            DeviceHistory.write(ctx, null, null, u.tvs, true);
+            DeviceHistory.write(ctx, null, null, u.known, true);
             TvNames.restore(ctx, u.names);
             TvTrust.restore(ctx, u.trust);
             boolean typedNew = !DeviceHistory.loadManualAddress(ctx).isEmpty();

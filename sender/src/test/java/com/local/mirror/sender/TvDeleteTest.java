@@ -287,4 +287,139 @@ public class TvDeleteTest {
         TvDelete.left(1000);
         assertTrue(TvDelete.returned(1000 + TvDelete.REOPEN_MS));
     }
+
+    // ---------------- 撤销之前又有了变化 ----------------
+
+    private String trustStored() {
+        return String.valueOf(stored().get("tv_trust/tvs"));
+    }
+
+    private TvDelete.Undo offered(Integer... rows) {
+        TvDelete.Undo u = delete(rows);
+        TvDelete.offerUndo(u, 10_000);
+        return u;
+    }
+
+    /** 撤销之前扫过它的码：新扫的令牌留着，电视只发一次的密钥也要回来，不然过一天又要在电视上确认。 */
+    @Test public void undoAfterScanningKeepsBothTokenAndKey() {
+        offered(0);
+        TvTrust.scanned(app, DiscoveryQr.parse(DiscoveryQr.buildLegacy(Collections.singletonList("10.0.0.11"), PORT, ID_A, "示例甲", "ABCD2345")));
+        assertFalse(trustStored(), line(ID_A).contains(KEY));
+        assertNotNull(TvDelete.undoNow(app, 1));
+        assertTrue(line(ID_A), line(ID_A).contains(KEY));
+        assertTrue(line(ID_A), line(ID_A).contains("ABCD2345"));
+        assertEquals("不出两条", trustStored().indexOf(ID_A), trustStored().lastIndexOf(ID_A));
+    }
+
+    /** 撤销之前重新连上、电视发了新密钥：用新的。 */
+    @Test public void undoDoesNotReplaceNewerKey() {
+        String newer = TrustProof.newKey(new java.util.Random(2));
+        TvDelete.Undo u = delete(0);
+        KeyValues kv = new KeyValues().put("tvId", ID_A);
+        TrustProof.putKey(kv, newer);
+        TvTrust.accepted(app, "10.0.0.11", PORT, kv, TvDelete.seq());
+        TvDelete.restore(app, u);
+        assertTrue(line(ID_A), line(ID_A).contains(newer));
+        assertEquals("不出两条", trustStored().indexOf(ID_A), trustStored().lastIndexOf(ID_A));
+    }
+
+    private String line(String tvId) {
+        for (String l : trustStored().split("\n")) if (l.startsWith(tvId)) return l;
+        return "";
+    }
+
+    /** 删甲的时候丙正在连，连上以后排到最前：不能再撤销，不然甲又插回它前面。 */
+    @Test public void anotherTvConnectingAfterwardsSettlesTheDelete() {
+        MirrorSession.Env env = env();
+        Target c = Target.of("示例丙", "10.0.0.13", PORT);
+        env.signHello(new KeyValues(), c);
+        offered(0);
+        env.remember(c, ID_C);
+        assertNull(TvDelete.undoNow(app, 1));
+        assertEquals("名字3 名字1 名字2", names());
+    }
+
+    /** 正投着的那台本来就排最前，断线重连又记了一次：次序没变，照样能撤销。 */
+    @Test public void reconnectingTheFirstTvKeepsTheUndo() {
+        MirrorSession.Env env = env();
+        Target first = Target.of("示例甲", "10.0.0.11", PORT);
+        env.signHello(new KeyValues(), first);
+        offered(1);
+        env.remember(first, ID_A);
+        assertNotNull(TvDelete.undoNow(app, 1));
+        assertEquals("名字0 名字1 名字2 名字3", names());
+        assertNull("只能撤销一次", TvDelete.undoNow(app, 1));
+    }
+
+    /** 撤销以后就和没删过一样：删之前开始的连接，结果照常记；也不再藏着。 */
+    @Test public void afterUndoResultsAreRecordedAgain() {
+        int before = TvDelete.seq();
+        TvDelete.Undo u = delete(0);
+        assertTrue(TvDelete.deletedSince(before, "10.0.0.11", PORT, ID_A));
+        TvDelete.restore(app, u);
+        assertFalse(TvDelete.deletedSince(before, "10.0.0.11", PORT, ID_A));
+        assertEquals(1, TvDelete.visible(app, Collections.singletonList(found("10.0.0.11", PORT, ID_A))).size());
+    }
+
+    // ---------------- 不能牵连别的电视 ----------------
+
+    /** 老电视没有编号，它的地址以前是另一台的：那台的凭据不删（哪怕那台已经不在历史里）。 */
+    @Test public void deletingByAddressSparesCredentialsOfAnotherTv() {
+        String other = "d9e30000-0000-4000-8000-000000000004";
+        trust("10.0.0.20", other);
+        TvNames.load(app);
+        TvDelete.delete(app, Collections.singletonList(new TvList.Item(Target.of("老电视", "10.0.0.20", PORT), null, true, false)));
+        assertEquals("名字0 名字1 名字3", names());
+        assertTrue(trustStored(), trustStored().contains(other));
+    }
+
+    /** 只扫过码、还不知道是哪台的凭据：按地址跟着删。 */
+    @Test public void deletingByAddressRemovesScannedTokenWithoutId() {
+        TvTrust.scanned(app, DiscoveryQr.parse(DiscoveryQr.buildLegacy(Collections.singletonList("10.0.0.20"), PORT, null, "老电视", "ABCD2345")));
+        assertTrue(trustStored().contains("10.0.0.20"));
+        delete(2);
+        assertFalse(trustStored(), trustStored().contains("10.0.0.20"));
+    }
+
+    /** 同一个地址上换了一台电视（编号不同）：不是删掉的那台，照常显示、照常记。 */
+    @Test public void anotherTvAtTheSameAddressIsNotTheDeletedOne() {
+        delete(0);
+        String other = "d9e30000-0000-4000-8000-000000000004";
+        assertEquals(1, TvDelete.visible(app, Collections.singletonList(found("10.0.0.11", PORT, other))).size());
+        assertFalse(TvDelete.deletedSince(0, "10.0.0.11", PORT, other));
+    }
+
+    /** 老电视的地址登记成了乙：删老电视，乙起的名字不丢。 */
+    @Test public void deletingByAddressSparesNameOfAnotherTv() {
+        TvNames.learn(app, "10.0.0.20", PORT, ID_B);
+        delete(2);
+        assertEquals("名字0 名字1 名字3", names());
+        restart();
+        assertEquals("名字0 名字1 名字3", names());
+    }
+
+    /** 接着删的时候，已经又加回来的那台不动。 */
+    @Test public void finishingLaterSparesTvsThatAreBack() {
+        DeviceHistory.write(app, null, null, DeviceHistory.load(app).subList(0, 1), true);
+        restart();
+        assertEquals("名字0 名字1 名字2 名字3", names());
+        assertTrue(trustStored().contains(ID_A));
+        assertTrue(DeviceHistory.deleting(app).isEmpty());
+    }
+
+    /** 撤销写到一半没了：历史里没有编号的老条目，删的时候知道的编号也要记着，不然按编号存的名字留在那里。 */
+    @Test public void undoWritesDownTheKnownIds() {
+        TvDelete.Undo u = TvDelete.delete(app, Collections.singletonList(
+                new TvList.Item(Target.of("老电视", "10.0.0.20", PORT), "d9e30000-0000-4000-8000-000000000004", true, true)));
+        List<String> seen = new ArrayList<>();
+        android.content.SharedPreferences prefs = app.getSharedPreferences("mirror", 0);
+        android.content.SharedPreferences.OnSharedPreferenceChangeListener l = (p, key) -> {
+            if ("deleting".equals(key) && p.contains(key)) seen.add(p.getString(key, ""));
+        };
+        prefs.registerOnSharedPreferenceChangeListener(l);
+        TvDelete.restore(app, u);
+        prefs.unregisterOnSharedPreferenceChangeListener(l);
+        assertEquals(1, seen.size());
+        assertTrue(seen.get(0), seen.get(0).contains("d9e30000"));
+    }
 }

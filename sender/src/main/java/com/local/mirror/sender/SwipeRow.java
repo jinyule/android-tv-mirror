@@ -31,6 +31,9 @@ final class SwipeRow extends FrameLayout {
         /** 开始划这一行：别的行收回去。 */
         void onSwipeStart(SwipeRow row);
 
+        /** 这一行收回去了（弹回、点前面、划回来、系统接走手势）。 */
+        void onSwipeClosed(SwipeRow row);
+
         /** 点了红色的「删除」，或划到底松手。 */
         void onSwipeDelete(SwipeRow row);
     }
@@ -117,6 +120,7 @@ final class SwipeRow extends FrameLayout {
         View h = holder();
         h.animate().cancel();
         open = to < 0;
+        if (!open) owner.onSwipeClosed(this);
         if (!PhoneUi.animationsOn() || !isAttachedToWindow()) {
             setOffset(to);
             return;

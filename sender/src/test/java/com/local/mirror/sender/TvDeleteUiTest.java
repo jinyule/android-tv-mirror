@@ -813,6 +813,8 @@ public class TvDeleteUiTest {
         assertEquals("投到 " + SHOWN_B, sm.getDynamicShortcuts().get(0).getLongLabel().toString());
         ShortcutInfo off = sm.getPinnedShortcuts().get(0);
         assertEquals("已失效 " + SHOWN_A, off.getShortLabel().toString());
+        assertEquals("灰的", R.drawable.ic_shortcut_cast_off, icon(off));
+        assertEquals("菜单里的还是彩色", R.drawable.ic_shortcut_cast, icon(sm.getDynamicShortcuts().get(0)));
         assertTrue(off.isEnabled());
         CastShortcuts.sync(ctx());
         assertEquals("不会一直往前加", "已失效 " + SHOWN_A, sm.getPinnedShortcuts().get(0).getShortLabel().toString());
@@ -820,6 +822,150 @@ public class TvDeleteUiTest {
 
         click(snack(), CopyTvDelete.TD_UNDO);
         assertEquals(label, sm.getPinnedShortcuts().get(0).getShortLabel().toString());
+        assertEquals("撤销后又是彩色", R.drawable.ic_shortcut_cast, icon(sm.getPinnedShortcuts().get(0)));
         assertEquals("投到 " + SHOWN_A, sm.getDynamicShortcuts().get(0).getLongLabel().toString());
+    }
+
+    private static int icon(ShortcutInfo s) {
+        android.graphics.drawable.Icon i = ReflectionHelpers.callInstanceMethod(s, "getIcon");
+        return i.getResId();
+    }
+
+    // ---------------- 收回以后 ----------------
+
+    /** 划开的那行收回去了：之后列表重画（搜索刷新、点选中）都不能自己又划开。 */
+    private void staysClosed(String how) {
+        idle(600);
+        assertFalse(how, row(ID_B).isOpen());
+        for (int i = 0; i < 2; i++) {
+            SwipeRow before = row(ID_B);
+            a.finishDiscovery(i == 0 ? Collections.singletonList(A) : java.util.Arrays.asList(A, B, NEW));
+            idle(600);
+            assertFalse(how + "：真的重画了", before == row(ID_B));
+            assertFalse(how + "：重画后又划开了", row(ID_B).isOpen());
+            assertEquals(how, 0, row(ID_B).offset(), 0);
+        }
+        SwipeRow r = row(ID_B);
+        new Finger(r, dp(60), r.getHeight() / 2f).fling();
+        assertEquals(how + "：点一下就是选中", ID_B, selected().tvId);
+        assertFalse(how + "：选中后又划开了", row(ID_B).isOpen());
+        assertEquals(how, 0, row(ID_B).offset(), 0);
+        r = row(ID_A);
+        new Finger(r, dp(60), r.getHeight() / 2f).fling();
+        assertEquals(ID_A, selected().tvId);
+    }
+
+    @Test public void closedRowStaysClosedAfterRedraw() {
+        launch(null);
+        press(ID_B).move(-dp(30), 0).up();
+        staysClosed("划一点松手弹回");
+
+        press(ID_B).move(-dp(90), 0).up();
+        assertTrue(row(ID_B).isOpen());
+        SwipeRow r = row(ID_B);
+        new Finger(r, dp(60), r.getHeight() / 2f).fling();
+        staysClosed("点前面收回");
+
+        press(ID_B).move(-dp(90), 0).up();
+        assertTrue(row(ID_B).isOpen());
+        r = row(ID_B);
+        new Finger(r, dp(60), r.getHeight() / 2f).move(dp(90), 0).up();
+        staysClosed("往右划回");
+
+        press(ID_B).move(-dp(60), 0).cancel();
+        staysClosed("系统接走手势");
+    }
+
+    /** 收回的是别的行，正划开着的那行不受影响。 */
+    @Test public void closingAnotherRowDoesNotForgetTheOpenOne() {
+        launch(null);
+        press(ID_A).move(-dp(90), 0).up();
+        manage().onSwipeClosed(row(ID_B));
+        a.finishDiscovery(Collections.singletonList(B));
+        idle(600);
+        assertTrue(row(ID_A).isOpen());
+    }
+
+    // ---------------- 正在用的不能删、撤销什么时候作废 ----------------
+
+    private static TvList.Item item(DeviceDiscovery.Found f) {
+        return new TvList.Item(Target.of(f.name, f.host, f.port), f.tvId, true, true);
+    }
+
+    /** 正在从甲切换到乙：两台都不能删。 */
+    @Test public void tvBeingSwitchedToCannotBeDeleted() {
+        casting();
+        MirrorSession s = MirrorService.session();
+        // 假会话没有控制线程，切换这一步直接放进去
+        Class<?> sw = ReflectionHelpers.loadClass(getClass().getClassLoader(), MirrorSession.class.getName() + "$Switch");
+        ReflectionHelpers.setField(s, "sw", ReflectionHelpers.callConstructor(sw,
+                ReflectionHelpers.ClassParameter.from(int.class, 1),
+                ReflectionHelpers.ClassParameter.from(Target.class, Target.of(B.name, B.host, B.port)),
+                ReflectionHelpers.ClassParameter.from(RetryPolicy.class, new RetryPolicy(0))));
+        assertNotNull("真的在切换", s.status().switching);
+        launch(null);
+        assertTrue(a.tvBusy(item(B)));
+        a.deleteTvs(java.util.Arrays.asList(item(A), item(B)));
+        assertEquals(2, records());
+    }
+
+    /** 只投一个 App 还在准备的那台也不能删。 */
+    @Test public void tvBeingPreparedForSingleAppCannotBeDeleted() {
+        launch(null);
+        VdPages pages = ReflectionHelpers.getField(a, "vdPages");
+        ReflectionHelpers.setField(pages, "prepTarget", Target.of(B.name, B.host, B.port));
+        a.deleteTvs(Collections.singletonList(item(B)));
+        assertEquals(2, records());
+        ReflectionHelpers.setField(pages, "prepTarget", null);
+        a.deleteTvs(Collections.singletonList(item(B)));
+        assertEquals(1, records());
+    }
+
+    /** 删了乙，再切换到另一台：次序要变，不能再撤销。 */
+    @Test public void switchingTvSettlesTheDelete() {
+        casting();
+        launch(null);
+        a.deleteTvs(Collections.singletonList(item(B)));
+        assertNotNull(TvDelete.undo(SystemClock.elapsedRealtime()));
+        ReflectionHelpers.callInstanceMethod(a, "confirmSwitch",
+                ReflectionHelpers.ClassParameter.from(Target.class, Target.of(NEW.name, NEW.host, NEW.port)));
+        idle(300);
+        assertNotNull("只是问，还能撤销", TvDelete.undo(SystemClock.elapsedRealtime()));
+        click(dialog(), SessionUi.ask(MirrorService.session().status(), Target.of(NEW.name, NEW.host, NEW.port), t -> "").ok);
+        assertNull(TvDelete.undo(SystemClock.elapsedRealtime()));
+    }
+
+    /** 手动输入刚删的那台的地址：又可以显示。 */
+    @Test public void typingItsAddressShowsItAgain() {
+        launch(null);
+        trash(SHOWN_A);
+        List<DeviceDiscovery.Found> found = Collections.singletonList(A);
+        assertTrue(TvDelete.visible(ctx(), found).isEmpty());
+        ReflectionHelpers.callInstanceMethod(a, "showAddressPanel",
+                ReflectionHelpers.ClassParameter.from(String.class, A.host), ReflectionHelpers.ClassParameter.from(int.class, -1),
+                ReflectionHelpers.ClassParameter.from(int.class, -1), ReflectionHelpers.ClassParameter.from(boolean.class, false));
+        idle(300);
+        PhonePanels.Address panel = ReflectionHelpers.getField(a, "address");
+        panel.field.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        idle(300);
+        assertEquals(found, TvDelete.visible(ctx(), found));
+    }
+
+    /** 从图标进来留下的「没找到」说的就是删掉的那台：一起收掉；说别的电视的留着。 */
+    @Test public void notFoundCardOfDeletedTvGoesAway() {
+        launch(null);
+        HomeShortcut.post(HomeShortcut.Kind.NOT_FOUND, CastShortcuts.Ref.of(DeviceHistory.load(ctx()).get(0)), SHOWN_A);
+        a.deleteTvs(Collections.singletonList(item(B)));
+        assertNotNull(HomeShortcut.notice());
+        a.deleteTvs(Collections.singletonList(item(A)));
+        assertNull(HomeShortcut.notice());
+    }
+
+    /** 确认的时候第一台已经不在了、只删掉第二台：提示写真删掉的那台。 */
+    @Test public void messageNamesTheTvReallyDeleted() {
+        launch(null);
+        a.deleteTvs(java.util.Arrays.asList(item(NEW), item(B)));
+        idle(300);
+        assertTrue(texts(snack()), texts(snack()).contains(Copy.f(CopyTvDelete.TD_DONE, SHOWN_B)));
     }
 }
