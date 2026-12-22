@@ -1,8 +1,7 @@
 package com.jinyule.mirror.receiver;
 
-import static org.junit.Assert.assertEquals;
-
-import android.os.Build;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -12,13 +11,13 @@ import org.robolectric.annotation.Config;
 import java.net.InetAddress;
 import java.net.Socket;
 
-/** 真正建会话时按系统版本选管线：sdk 19 走 MediaCodec，sdk 21 走视频层（没有 setprop 时）。 */
+/** 真正建会话时：没有海思视频层的机器（跑测试的电脑就是），不管系统新旧，从一开始就走 MediaCodec。 */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {19, 21})
 public class VideoLayerDefaultSdkTest {
 
     @Test
-    public void sessionPicksPipelineBySdk() {
+    public void sessionWithoutVideoLayerStartsWithMediaCodec() {
         Session s = new Session(new Socket() {
             @Override
             public InetAddress getInetAddress() {
@@ -30,8 +29,8 @@ public class VideoLayerDefaultSdkTest {
                 return 5555;
             }
         });
-        boolean lollipop = Build.VERSION.SDK_INT >= 21;
-        assertEquals("sdk " + Build.VERSION.SDK_INT, lollipop, s.hiVo != null);
-        assertEquals("sdk " + Build.VERSION.SDK_INT, lollipop, s.video instanceof HiVoVideoPipeline);
+        assertFalse(HiVoVideoPipeline.availableOnThisDevice());
+        assertNull(s.hiVo);
+        assertFalse(s.video instanceof HiVoVideoPipeline);
     }
 }

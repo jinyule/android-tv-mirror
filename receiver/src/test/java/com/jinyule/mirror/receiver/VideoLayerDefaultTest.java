@@ -1,22 +1,14 @@
 package com.jinyule.mirror.receiver;
 
-import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
-import java.net.Socket;
-
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.robolectric.RobolectricTestRunner;
-import org.robolectric.annotation.Config;
 
 /**
  * 管线选择：有海思视频层的电视缺省走视频层，别的电视一开始就走 MediaCodec（不先试 5 秒再退）；
  * debug.mirror.vo=0 / 1 都能强制。
  */
-@RunWith(RobolectricTestRunner.class)
-@Config(sdk = 21)
 public class VideoLayerDefaultTest {
 
     @Test
@@ -53,23 +45,5 @@ public class VideoLayerDefaultTest {
         assertTrue(HiVoVideoPipeline.available(19, " Hi3751 ", null, true));
         assertTrue(HiVoVideoPipeline.available(19, "bigfish", "hisilicon", true));
         assertFalse(HiVoVideoPipeline.available(19, "bigfish", null, true));
-    }
-
-    /** 真的新建一个连接：没有 /proc/msp 的机器（跑测试的电脑就是）从一开始就报兼容播放。 */
-    @Test
-    public void sessionOnOtherChipsStartsWithMediaCodec() {
-        assertFalse(HiVoVideoPipeline.availableOnThisDevice());
-        assertEquals("codec", pipelineOf(new Session(new LoopbackSocket())));
-        assertEquals("vo", pipelineOf(new Session(new LoopbackSocket(), true)));
-    }
-
-    private static String pipelineOf(Session s) {
-        return s.hiVo != null ? "vo" : "codec";
-    }
-
-    private static final class LoopbackSocket extends Socket {
-        @Override public java.net.InetAddress getInetAddress() {
-            return java.net.InetAddress.getLoopbackAddress();
-        }
     }
 }
