@@ -506,6 +506,19 @@ public class A11yAssistFlowTest {
         assertNull(opened());
     }
 
+    /** 用轻提示时也一样：点了取消回来，马上再提示，不等上一条的 10 秒。 */
+    @Test
+    public void toastComesBackRightAfterCancel() {
+        overlayRefused = true;
+        askUser(Goal.PAIR);
+        systemWindow();
+        run(1_000);
+        assertFalse(prompting());
+        hidden("无线调试", true);
+        run(SettingsNav.STEADY_MS + 900);
+        assertTrue(prompting());
+    }
+
     /** 点了「允许」、系统还没来得及把开关写成开的那一下，不催用户。 */
     @Test
     public void doesNotAskRightAfterTheSystemDialog() {
