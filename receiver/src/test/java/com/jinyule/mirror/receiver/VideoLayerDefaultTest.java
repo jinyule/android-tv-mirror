@@ -1,62 +1,75 @@
 package com.jinyule.mirror.receiver;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import java.net.Socket;
+
 import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
 
 /**
- * 管线选择：4.4（API 19/20）检测到海思视频层能力时缺省走视频层，否则走 MediaCodec；
- * 5.0+ 缺省走视频层；
- * debug.mirror.vo=0 / 1 在任何版本上都能强制。
+ * 管线选择：有海思视频层的电视缺省走视频层，别的电视一开始就走 MediaCodec（不先试 5 秒再退）；
+ * debug.mirror.vo=0 / 1 都能强制。
  */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 21)
 public class VideoLayerDefaultTest {
 
     @Test
-    public void kitkatDefaultsToMediaCodec() {
-        assertFalse(Session.useVideoLayer(19, ""));
-        assertFalse(Session.useVideoLayer(20, ""));
-        assertFalse(Session.useVideoLayer(19, null));
-        assertFalse(Session.useVideoLayer(19, "  "));
+    public void followsWhatTheTvHas() {
+        for (String prop : new String[] {null, "", "  ", "yes"}) {
+            assertTrue(Session.useVideoLayer(prop, true));
+            assertFalse(Session.useVideoLayer(prop, false));
+        }
     }
 
     @Test
-    public void kitkatUsesVideoLayerWhenHiSiliconIsAvailable() {
-        assertTrue(Session.useVideoLayer(19, "", true));
-        assertTrue(Session.useVideoLayer(20, "  ", true));
+    public void propForcesEitherWay() {
+        assertFalse(Session.useVideoLayer("0", true));
+        assertFalse(Session.useVideoLayer(" 0\n", true));
+        assertTrue(Session.useVideoLayer("1", false));
+        assertTrue(Session.useVideoLayer(" 1 ", false));
     }
 
     @Test
-    public void kitkatStaysMediaCodecWhenVideoLayerIsUnavailable() {
-        assertFalse(Session.useVideoLayer(19, "", false));
-        assertFalse(Session.useVideoLayer(20, null, false));
+    public void otherChipsNeverHaveTheVideoLayer() {
+        for (int sdk : new int[] {19, 21, 28, 34}) {
+            assertFalse(HiVoVideoPipeline.available(sdk, "amlogic", "t962", false));
+            assertFalse(HiVoVideoPipeline.available(sdk, "mt5596", "mt5596", false));
+            // 海思手机芯片：名字像，但没有 /proc/msp
+            assertFalse(HiVoVideoPipeline.available(sdk, "hi3660", "hi3660", false));
+        }
     }
 
     @Test
-    public void lollipopAndUpDefaultToVideoLayer() {
-        assertTrue(Session.useVideoLayer(21, ""));
-        assertTrue(Session.useVideoLayer(22, null));
-        assertTrue(Session.useVideoLayer(28, " "));
+    public void hiSiliconTvsHaveTheVideoLayer() {
+        assertTrue(HiVoVideoPipeline.available(21, "hi3751", "bigfish", true));
+        // 5.0+ 有 /proc/msp 就够，属性写成别的也行
+        assertTrue(HiVoVideoPipeline.available(28, "bigfish", "", true));
+        assertTrue(HiVoVideoPipeline.available(19, " Hi3751 ", null, true));
+        assertTrue(HiVoVideoPipeline.available(19, "bigfish", "hisilicon", true));
+        assertFalse(HiVoVideoPipeline.available(19, "bigfish", null, true));
     }
 
+    /** 真的新建一个连接：没有 /proc/msp 的机器（跑测试的电脑就是）从一开始就报兼容播放。 */
     @Test
-    public void propZeroForcesMediaCodecEverywhere() {
-        assertFalse(Session.useVideoLayer(19, "0"));
-        assertFalse(Session.useVideoLayer(21, "0"));
-        assertFalse(Session.useVideoLayer(21, " 0\n"));
+    public void sessionOnOtherChipsStartsWithMediaCodec() {
+        assertFalse(HiVoVideoPipeline.availableOnThisDevice());
+        assertEquals("codec", pipelineOf(new Session(new LoopbackSocket())));
+        assertEquals("vo", pipelineOf(new Session(new LoopbackSocket(), true)));
     }
 
-    @Test
-    public void propOneForcesVideoLayerEverywhere() {
-        assertTrue(Session.useVideoLayer(19, "1"));
-        assertTrue(Session.useVideoLayer(20, " 1 "));
-        assertTrue(Session.useVideoLayer(21, "1"));
+    private static String pipelineOf(Session s) {
+        return s.hiVo != null ? "vo" : "codec";
     }
 
-    @Test
-    public void otherValuesFollowSdkDefault() {
-        // 以前「不是 0 就走视频层」：4.4 上 setprop 成别的值不再强制视频层，只有 1 才强制
-        assertFalse(Session.useVideoLayer(19, "yes"));
-        assertTrue(Session.useVideoLayer(21, "yes"));
+    private static final class LoopbackSocket extends Socket {
+        @Override public java.net.InetAddress getInetAddress() {
+            return java.net.InetAddress.getLoopbackAddress();
+        }
     }
 }

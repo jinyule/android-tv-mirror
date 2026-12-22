@@ -153,16 +153,22 @@ final class HiVoVideoPipeline implements VideoSink {
     /** 读线程写、监控线程读：最近一次断流恢复的时刻（0 = 没有）。 */
     private volatile long stallRecoveredAtUs;
 
-    /**
-     * API 19 没有统一的海思播放器能力声明。V500 设备同时暴露海思硬件属性和
-     * /proc/msp，非海思盒子即使是 4.4 也不应缺省创建视频层管线。
-     */
+    /** 这台电视有没有海思视频层。管线靠 /proc/msp 看显示进度，没有它（别的芯片的电视）就不能用。 */
     static boolean availableOnThisDevice() {
-        String hardware = VideoPipeline.sysProp("ro.hardware").trim().toLowerCase(Locale.US);
-        String board = VideoPipeline.sysProp("ro.board.platform").trim().toLowerCase(Locale.US);
-        boolean hisilicon = hardware.startsWith("hi") || hardware.contains("hisilicon")
-                || board.startsWith("hi") || board.contains("hisilicon");
-        return hisilicon && new File("/proc/msp").isDirectory();
+        return available(android.os.Build.VERSION.SDK_INT, VideoPipeline.sysProp("ro.hardware"),
+                VideoPipeline.sysProp("ro.board.platform"), new File("/proc/msp").isDirectory());
+    }
+
+    /** API 21+ 只看 /proc/msp（海思媒体处理平台独有）；API 19/20 另外要求硬件属性也写着海思。 */
+    static boolean available(int sdk, String hardware, String board, boolean msp) {
+        if (!msp) return false;
+        if (sdk >= 21) return true;
+        return hisilicon(hardware) || hisilicon(board);
+    }
+
+    private static boolean hisilicon(String prop) {
+        String p = prop == null ? "" : prop.trim().toLowerCase(Locale.US);
+        return p.startsWith("hi") || p.contains("hisilicon");
     }
 
     private static final class Client {
