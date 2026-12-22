@@ -304,6 +304,23 @@ public class FirstVisitActivityTest {
         assertTrue(request("22222222-2222-3333-4444-555555555555").accepted());
     }
 
+    /** 换成另一台手机以后要等满 1.5 秒，不是按早了的 0.6 秒：正要给上一台按的那一下，隔 0.6 秒也不能落到新来的头上。 */
+    @Test
+    public void anotherPhoneWaitsTheFullTime() throws IOException {
+        request(ID);
+        open();
+        idle(FirstVisitActivity.ARM_MS + 50);
+        assertTrue(okLit());
+        MirrorHub.cancelRequest(last);
+        request("22222222-2222-3333-4444-555555555555");
+        idle(0);
+        assertFalse(okLit());
+        idle(FirstVisitActivity.ARM_MS - 1);
+        assertFalse("还差一点", okLit());
+        idle(1);
+        assertTrue("满 1.5 秒才亮", okLit());
+    }
+
     /** 主线程卡住时，到点之前按的那一下晚到：按它按下的时刻算，不算数。 */
     @Test
     public void keyPressedBeforeButDeliveredLateDoesNotCount() throws IOException {
