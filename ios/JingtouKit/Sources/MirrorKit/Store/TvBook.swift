@@ -54,7 +54,6 @@ struct TvBook: Codable, Equatable {
     var trust: [Trust] = []
     /// 上次手填的地址键：搜索结果不改写它。
     var pinned: String?
-    var selected: String?
     var settings: CastSettings?
     var gone: [Gone] = []
     var seq = 0
@@ -71,7 +70,6 @@ struct TvBook: Codable, Equatable {
         names = read(.names, [:])
         trust = read(.trust, [])
         pinned = read(.pinned, nil)
-        selected = read(.selected, nil)
         settings = read(.settings, nil)
         gone = read(.gone, [])
         seq = read(.seq, 0)
@@ -129,6 +127,7 @@ struct TvBook: Codable, Equatable {
         var keepName = Self.displayName(name)
         var keepTv = tv
         var keepId: String?
+        var keepUsed = at
         for i in history.indices.reversed() {
             let e = history[i]
             let sameAddr = Self.sameHost(e.host, host) && e.port == port
@@ -137,18 +136,13 @@ struct TvBook: Codable, Equatable {
             if keepName == nil && e.name != e.host { keepName = e.name }
             if keepTv == nil && sameAddr { keepTv = e.tvId }
             if keepId == nil || sameTv { keepId = e.id }
+            keepUsed = keepUsed ?? e.lastUsed
             history.remove(at: i)
         }
         let newId = keepId ?? freeId(id ?? Self.recordId(tvId: keepTv, host: host, port: port))
-        history.insert(Entry(id: newId, name: keepName ?? host, host: host, port: port, tvId: keepTv, lastUsed: at), at: 0)
+        history.insert(Entry(id: newId, name: keepName ?? host, host: host, port: port, tvId: keepTv, lastUsed: keepUsed), at: 0)
         if history.count > Self.maxHistory { history.removeLast(history.count - Self.maxHistory) }
         learnNames()
-    }
-
-    /// 用电视回的名字更新这一条，不改顺序。
-    mutating func renameFromTv(host: String, port: Int, name: String?) {
-        guard let n = Self.displayName(name) else { return }
-        for i in history.indices where Self.sameHost(history[i].host, host) && history[i].port == port { history[i].name = n }
     }
 
     /// 搜到或连上一台带 tvId 的电视：地址、端口跟随电视自报的；手填的地址不改写，只补 tvId 和名字。

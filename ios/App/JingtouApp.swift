@@ -2,17 +2,21 @@ import SwiftUI
 
 @main
 struct JingtouApp: App {
+    @UIApplicationDelegateAdaptor(JingtouAppDelegate.self) private var delegate
+    @StateObject private var cast = CastController()
+
     var body: some Scene {
         WindowGroup {
-            PlaceholderView()
+            #if DEBUG
+            // 演示画面：启动参数 -demo <场景名>，只在调试版里有
+            if let scene = DemoRoot.requested {
+                DemoRoot(name: scene)
+            } else {
+                RootView(cast: cast, startMethod: cast.way.startMethod)
+            }
+            #else
+            RootView(cast: cast, startMethod: cast.way.startMethod)
+            #endif
         }
-    }
-}
-
-/// 界面合进来之前的占位，只用来确认工程能启动。
-private struct PlaceholderView: View {
-    var body: some View {
-        Text("镜投")
-            .font(.largeTitle)
     }
 }

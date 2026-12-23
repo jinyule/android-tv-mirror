@@ -5,6 +5,7 @@ import Network
 /// 「本地网络」权限没有直接查询的接口：试着连一下自己网段里的地址，系统会说是不是被用户拒绝了。
 @MainActor
 final class LocalNetworkPermission: ObservableObject {
+    /// 用户明确不允许。还没问、或者看不出来时都是 false，不拦用户。
     @Published private(set) var denied = false
     private var probe: NWConnection?
     private var timeout: Task<Void, Never>?

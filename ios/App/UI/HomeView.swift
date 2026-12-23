@@ -28,6 +28,7 @@ struct HomeView: View {
                             if model.busy {
                                 modeSection
                                 pictureSection
+                                volumeSection
                                 switchSection(alwaysOpen: true)
                                 detailsSection
                             } else {
@@ -45,6 +46,7 @@ struct HomeView: View {
                         if model.busy {
                             modeSection
                             pictureSection
+                            volumeSection
                             switchSection(alwaysOpen: false)
                             detailsSection
                         } else {
@@ -321,7 +323,24 @@ struct HomeView: View {
         }
     }
 
-    // MARK: 投屏中：换电视、详情
+    // MARK: 投屏中：音量、换电视、详情
+
+    /// 苹果不让 App 替用户改音量，只能把系统的音量条摆在这里。
+    @ViewBuilder private var volumeSection: some View {
+        if model.snap.phase == .streaming, model.snap.settings.sendAudio {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Image(systemName: "speaker.wave.2").jt(16, limit: 1.5).foregroundColor(Palette.text2).accessibilityHidden(true)
+                        Text(t("手机自己也在响？在这里把它的音量调小")).jt(14).foregroundColor(Palette.text1)
+                    }
+                    VolumeBar().frame(height: 34).accessibilityLabel(t("手机音量"))
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14).padding(.vertical, 12).cardRow()
+            }
+        }
+    }
 
     private func switchSection(alwaysOpen: Bool) -> some View {
         let open = alwaysOpen || showSwitch
@@ -428,6 +447,10 @@ struct HomeView: View {
             }
             return Alert(title: Text(title), message: Text(body), primaryButton: .default(Text(go)) { model.confirmSwitch(tv) },
                          secondaryButton: .cancel(Text("取消")))
+        case .localNetwork:
+            return Alert(title: Text("先允许镜投找家里的电视"),
+                         message: Text("没有「本地网络」这一项，镜投连不上电视。点「去打开」，把「本地网络」打开，再回来点开始。"),
+                         primaryButton: .default(Text("去打开")) { SystemSettings.open() }, secondaryButton: .cancel(Text("先不投")))
         case .delete(let ids):
             let gone = model.tvs.filter { ids.contains($0.id) }
             let title: String
@@ -656,11 +679,15 @@ private struct EndingCard: View {
 /// 任何一个「开始」按钮：第一次先看说明；之后 iOS 27 起弹系统选择器，之前直接点到系统的直播按钮。
 struct StartButton<Label: View>: View {
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var permission: LocalNetworkPermission
     var before: () -> Void = {}
     @ViewBuilder var label: Label
 
     var body: some View {
-        if model.needsStartGuide {
+        if permission.denied {
+            // 直播扩展里问不了这个权限，不先开好，点了系统的框也只会白等
+            Button { model.ask = .localNetwork } label: { label }.buttonStyle(PressScale())
+        } else if model.needsStartGuide {
             Button { before(); model.sheet = .startGuide } label: { label }.buttonStyle(PressScale())
         } else if model.startMethod == .broadcastButton {
             BroadcastButton(accessibilityLabel: "开始投屏" + (model.selected.map { "到\($0.showName)" } ?? ""),

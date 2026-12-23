@@ -39,11 +39,14 @@ struct Snack: Equatable, Identifiable {
 enum Ask: Identifiable, Equatable {
     case switchTv(to: TvRecord)
     case delete(Set<String>)
+    /// 没允许「本地网络」就点了开始。
+    case localNetwork
 
     var id: String {
         switch self {
         case .switchTv(let tv): return "switch-" + tv.id
         case .delete: return "delete"
+        case .localNetwork: return "localNetwork"
         }
     }
 }

@@ -112,10 +112,6 @@ extension AppModel {
 
     /// 只有一种投法时，说清楚为什么。
     var singleWindowWhyNot: String {
-        if !Device.isPad { return "iPhone 只能投整个屏幕，苹果没有开放「只投一个 App」。" }
-        if startMethod == .broadcastButton {
-            return "「只投一个 App」要 iPadOS 27 或更新的系统。这台 iPad 现在只能投整个屏幕。"
-        }
-        return "这台 iPad 现在不能只投一个 App，可以投整个屏幕。"
+        Device.isPad ? "iPad 上现在只能投整个屏幕，还不能只投一个 App。" : "iPhone 只能投整个屏幕，苹果没有开放「只投一个 App」。"
     }
 }

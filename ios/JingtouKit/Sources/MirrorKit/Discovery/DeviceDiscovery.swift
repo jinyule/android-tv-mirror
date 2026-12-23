@@ -73,7 +73,7 @@ struct LanInterface: Equatable {
 }
 
 /// 找电视。iOS 上发 UDP 广播要苹果特批的权限，所以向本网段每个地址单播一遍（电视认单播），再加历史地址。
-enum DeviceDiscovery {
+public enum DeviceDiscovery {
     /// 一个网段最多问这么多个地址；更大的网段只问离自己近的。
     static let maxHosts = 1024
     /// 发送节奏：每批几个、隔多久。一口气全发会挤掉地址解析的队列。
@@ -148,6 +148,11 @@ enum DeviceDiscovery {
             }
             return n > 0 ? (Data(buf[0..<n]), UInt32(bigEndian: a.sin_addr.s_addr)) : nil
         }
+    }
+
+    /// 把本网段搜一遍，阻塞到结束。命令行工具用；界面用 `TvDirectory`。
+    public static func scan(timeoutMs: Int64 = 2_500) -> [FoundTv] {
+        search(known: [], interfaces: LanInterface.current(), sweep: true, timeoutMs: timeoutMs).found
     }
 
     /// 往网段里发两个搜索包，看系统放不放行。
