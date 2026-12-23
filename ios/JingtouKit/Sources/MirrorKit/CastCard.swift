@@ -73,7 +73,7 @@ public protocol CastCardBoard: AnyObject {
 /// 会话每报一次快照就叫一次，卡片该开、该换内容、该收由它判断。
 @MainActor
 public final class CastCardKeeper {
-    /// 进程被系统杀掉时来不及收卡片：过了这个时间没人续，卡片自己改口说「中断了」。和排好的那条通知同时。
+    /// 进程被系统杀掉时来不及收卡片：过了这个时间没人续，卡片自己改口说「中断了」。这时没有另发通知。
     static let staleAfter: TimeInterval = 60
     static let renewEvery: TimeInterval = 20
 
@@ -84,6 +84,7 @@ public final class CastCardKeeper {
     private var opened = false
     /// 用户划掉了，这次投屏不再开。
     private var dismissed = false
+    /// 卡片上现在的内容；没开成时是上次拿去试的。
     private var shown: CastCardState?
     private var touched = Date.distantPast
 
@@ -108,6 +109,7 @@ public final class CastCardKeeper {
             active = true
             dismissed = false
             touched = .distantPast
+            shown = nil
         }
         let t = now()
         if opened, !board.isShowing {
@@ -118,8 +120,8 @@ public final class CastCardKeeper {
         let due = abs(t.timeIntervalSince(touched)) >= Self.renewEvery
         let staleAt = t.addingTimeInterval(Self.staleAfter)
         if !opened {
-            // 开不成多半是镜投已经不在前台了，隔一阵再试
-            guard due else { return false }
+            // 开不成多半是镜投不在前台：状态变了就试，不然隔一阵再试
+            guard due || state != shown else { return false }
             touched = t
             opened = board.open(state, staleAt: staleAt)
             shown = state
@@ -129,5 +131,35 @@ public final class CastCardKeeper {
             board.update(state, staleAt: staleAt)
         }
         return opened
+    }
+
+    /// 镜投回到前台了，还没开成的下次 `update` 就试，不用等。
+    func retrySoon() {
+        if !opened { touched = .distantPast }
+    }
+}
+
+/// 投着时放在外面给用户看的：有卡片用卡片，没有就用通知。
+@MainActor
+public final class CastSigns {
+    private let card: CastCardKeeper
+    private let notes: CastNotifier
+    private var last: SessionSnapshot?
+
+    public init(card: CastCardKeeper, notes: CastNotifier) {
+        self.card = card
+        self.notes = notes
+    }
+
+    public func update(_ snapshot: SessionSnapshot) {
+        last = snapshot
+        notes.update(snapshot, onCard: card.update(snapshot))
+    }
+
+    /// 镜投回到前台：系统只让前台的 App 开卡片，刚才没开成的现在补上。
+    public func cameToFront() {
+        guard let last, last.phase.isActive else { return }
+        card.retrySoon()
+        update(last)
     }
 }

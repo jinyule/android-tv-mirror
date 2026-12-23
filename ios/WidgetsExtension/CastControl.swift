@@ -24,15 +24,12 @@ struct CastControl: ControlWidget {
             .tint(Tint.amber)
         }
         .displayName("镜投")
-        .description("按一下打开镜投，投到上次的电视；投着的时候按一下就停。")
+        .description("按一下打开镜投，投到选好的电视；投着的时候按一下就停。")
     }
 
     struct Provider: ControlValueProvider {
         var previewValue: CastControlFace { .idle }
 
-        func currentValue() async throws -> CastControlFace {
-            let group = Bundle.main.object(forInfoDictionaryKey: "JingtouAppGroup") as? String ?? ""
-            return CastControlFace(CastLink(group: group)?.current())
-        }
+        func currentValue() async throws -> CastControlFace { CastControlFace(CastLink.casting) }
     }
 }

@@ -76,9 +76,10 @@ final class CastController: ObservableObject, CastControlling {
         watching.append(NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.willQuit() }
         })
-        // 在后台时叫按钮改口多半被系统挡掉，回到前台补一次
-        watching.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+        // 在后台时叫按钮改口、开卡片，多半被系统挡掉，回到前台补一次
+        watching.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             CastControlRefresher.reloadControl()
+            MainActor.assumeIsolated { self?.cameToFront() }
         })
         remote.resume()
         control.update(snapshot)
@@ -90,10 +91,30 @@ final class CastController: ObservableObject, CastControlling {
 
     #if DEBUG
     /// 模拟器没有 App 内采集，看实时卡片和通知时用启动参数 `-cardOnBroadcast YES`，让它们跟着直播扩展那一路。
+    /// 有 App 内采集时不认：那边自己管着卡片，两边会互相收。
+    private var testing: Bool { inApp == nil && UserDefaults.standard.bool(forKey: "cardOnBroadcast") }
     @available(iOS 17, *)
-    private static let testCard = CastCardKeeper(board: CastCardPresenter())
-    private static let testNotes = CastNotifier()
+    private static let testSigns = CastSigns(card: CastCardKeeper(board: CastCardPresenter()), notes: CastNotifier())
+    private var testAwake = UIBackgroundTaskIdentifier.invalid
+
+    /// 真在 App 里投时，镜投到了后台也醒着；这里借后台任务顶半分钟。
+    private func stayAwake() {
+        let done = { @MainActor [weak self] in
+            guard let self, self.testAwake != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(self.testAwake)
+            self.testAwake = .invalid
+        }
+        done()
+        testAwake = UIApplication.shared.beginBackgroundTask { MainActor.assumeIsolated { done() } }
+    }
     #endif
+
+    private func cameToFront() {
+        inApp?.cameToFront()
+        #if DEBUG
+        if #available(iOS 17, *), testing { Self.testSigns.cameToFront() }
+        #endif
+    }
 
     private func show(_ s: SessionSnapshot, from lane: CastLanes.Lane) {
         guard lanes.report(s, from: lane) else { return }
@@ -104,10 +125,9 @@ final class CastController: ObservableObject, CastControlling {
         control.update(s)
         if !active { chaseControl() }
         #if DEBUG
-        if #available(iOS 17, *), UserDefaults.standard.bool(forKey: "cardOnBroadcast") {
-            Self.testNotes.update(s, onCard: Self.testCard.update(s))
-            // 真在 App 里投时，镜投到了后台也醒着；这里借后台任务顶半分钟
-            if s.phase == .connecting { UIApplication.shared.beginBackgroundTask(expirationHandler: nil) }
+        if #available(iOS 17, *), testing {
+            Self.testSigns.update(s)
+            if s.phase == .connecting { stayAwake() }
             Task { _ = await CastNotifier.requestPermission() }
         }
         #endif
@@ -243,8 +263,11 @@ protocol CastRunner: AnyObject {
     func answerSlow(_ tip: SlowTip, accept: Bool)
     /// 另一路已经投上了：还没真正开始的就算了。
     func giveUp()
+    /// 镜投回到前台了。
+    func cameToFront()
 }
 
 extension CastRunner {
     func giveUp() {}
+    func cameToFront() {}
 }

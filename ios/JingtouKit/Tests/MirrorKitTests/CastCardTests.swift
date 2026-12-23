@@ -8,10 +8,11 @@ final class CastCardTests: XCTestCase {
         var card: CastCardState?
         var staleAt: Date?
         var canOpen = true
-        var opens = 0, updates = 0, closes = 0
+        var tries = 0, opens = 0, updates = 0, closes = 0
         var isShowing: Bool { card != nil }
 
         func open(_ s: CastCardState, staleAt: Date) -> Bool {
+            tries += 1
             guard canOpen else { return false }
             opens += 1
             (card, self.staleAt) = (s, staleAt)
@@ -27,14 +28,42 @@ final class CastCardTests: XCTestCase {
         }
     }
 
+    /// 通知中心里有哪些、排着哪些、各发过几次。
+    private final class FakePoster: NotePoster {
+        struct Box { var shown: [CastNote.Id: CastNote] = [:]; var pending: [CastNote.Id: CastNote] = [:]; var posts: [CastNote.Id: Int] = [:] }
+        private let s = Locked(Box())
+        var shown: [CastNote.Id: CastNote] { s.with { $0.shown } }
+        var pending: [CastNote.Id: CastNote] { s.with { $0.pending } }
+        var posts: [CastNote.Id: Int] { s.with { $0.posts } }
+
+        func post(_ n: CastNote, _ id: CastNote.Id, after: TimeInterval?, ifMissing: Bool, done: @escaping @Sendable (Bool) -> Void) {
+            s.with {
+                if ifMissing, $0.shown[id] != nil { return }
+                $0.posts[id, default: 0] += 1
+                $0.pending[id] = after == nil ? nil : n
+                if after == nil { $0.shown[id] = n }
+            }
+            done(true)
+        }
+        func remove(_ ids: [CastNote.Id], done: @escaping @Sendable () -> Void) {
+            s.with { b in ids.forEach { b.shown[$0] = nil; b.pending[$0] = nil } }
+            done()
+        }
+    }
+
     private let board = FakeBoard()
-    private var time = Date(timeIntervalSince1970: 1_000_000)
+    private let poster = FakePoster()
+    private let clock = Locked(Date(timeIntervalSince1970: 1_000_000))
+    private var time: Date { get { clock.with { $0 } } set { clock.with { $0 = newValue } } }
     private var on = true
     private let tv = TvRecord(id: "a", name: "电视", customName: "客厅", host: "tv.local", port: 1)
 
     private func keeper() -> CastCardKeeper { CastCardKeeper(board: board, enabled: { self.on }, now: { self.time }) }
-    private func snap(_ phase: SessionPhase, mode: CastMode = .lowLatency, fps: Int? = nil) -> SessionSnapshot {
-        SessionSnapshot(phase: phase, tv: tv, settings: CastSettings(mode: mode), fps: fps)
+    private func signs() -> CastSigns {
+        CastSigns(card: keeper(), notes: CastNotifier(poster: poster, enabled: { true }, now: { [clock] in Int64(clock.with { $0 }.timeIntervalSince1970 * 1000) }))
+    }
+    private func snap(_ phase: SessionPhase, mode: CastMode = .lowLatency, fps: Int? = nil, code: String? = nil) -> SessionSnapshot {
+        SessionSnapshot(phase: phase, tv: tv, endCode: code, settings: CastSettings(mode: mode), fps: fps)
     }
 
     func testLeftoverIsClosedAtLaunch() {
@@ -95,16 +124,94 @@ final class CastCardTests: XCTestCase {
         XCTAssertTrue(k.update(snap(.streaming)))
     }
 
-    /// 镜投已经不在前台时开不成，隔一阵再试，不是每秒都去要。
+    /// 镜投不在前台时开不成：状态变了就再试，没变就隔一阵，不是每秒都去要。
     func testRetriesOpening() {
         let k = keeper()
         board.canOpen = false
         XCTAssertFalse(k.update(snap(.connecting)))
-        board.canOpen = true
+        XCTAssertEqual(board.tries, 1)
         time += 5
+        XCTAssertFalse(k.update(snap(.connecting)))
+        XCTAssertEqual(board.tries, 1, "没变化，不到时候")
         XCTAssertFalse(k.update(snap(.streaming)))
-        time += 20
+        XCTAssertEqual(board.tries, 2, "刚出画面，马上再试")
+        board.canOpen = true
+        time += 19
+        XCTAssertFalse(k.update(snap(.streaming, fps: 30)))
+        time += 1
         XCTAssertTrue(k.update(snap(.streaming)))
+    }
+
+    /// 回到前台马上补开，那条通知跟着收掉；划掉的不再开，没在投的不开。
+    func testOpensWhenBackInFront() {
+        let s = signs()
+        s.cameToFront()
+        XCTAssertEqual(board.tries, 0)
+        board.canOpen = false
+        s.update(snap(.streaming))
+        XCTAssertNotNil(poster.shown[.casting])
+        XCTAssertNotNil(poster.pending[.ended])
+        board.canOpen = true
+        time += 1
+        s.update(snap(.streaming))
+        XCTAssertNil(board.card)
+        s.cameToFront()
+        XCTAssertNotNil(board.card)
+        XCTAssertNil(poster.shown[.casting])
+        XCTAssertNil(poster.pending[.ended])
+        board.card = nil
+        s.cameToFront()
+        XCTAssertNil(board.card, "用户划掉的")
+        XCTAssertNotNil(poster.shown[.casting])
+        s.update(snap(.ended))
+        s.cameToFront()
+        XCTAssertNil(board.card)
+    }
+
+    // MARK: 卡片和通知一起用
+
+    /// 重连时划掉卡片：马上补一条通知，不然没有不回镜投就能停的地方。
+    func testSwipedWhileReconnecting() {
+        let s = signs()
+        s.update(snap(.connecting))
+        s.update(snap(.streaming))
+        s.update(snap(.reconnecting))
+        XCTAssertTrue(poster.shown.isEmpty)
+        board.card = nil
+        time += 1
+        s.update(snap(.reconnecting))
+        XCTAssertEqual(poster.shown[.casting], CastNote(title: "连接断了，正在重连", body: "跟手模式", switchTo: .quality))
+        XCTAssertNotNil(poster.pending[.ended])
+        for _ in 0..<60 {
+            time += 1
+            s.update(snap(.reconnecting))
+        }
+        XCTAssertEqual(poster.posts[.casting], 1, "补一次就够，不反复弹")
+        s.update(snap(.streaming))
+        XCTAssertEqual(poster.shown[.casting]?.title, "正在投到「客厅」")
+        s.update(snap(.reconnecting))
+        XCTAssertEqual(poster.shown[.casting]?.title, "正在投到「客厅」", "已经有一条的，重连不打扰")
+    }
+
+    /// 镜投被系统杀掉只说一遍：卡片在就等它过期改口，没有卡片才靠排好的通知。
+    func testKilledSaysItOnce() {
+        let s = signs()
+        for _ in 0..<90 {
+            time += 1
+            s.update(snap(.streaming))
+            XCTAssertNil(poster.pending[.ended])
+        }
+        XCTAssertGreaterThan(board.staleAt!, time)
+        board.card = nil
+        time += 1
+        s.update(snap(.streaming))
+        XCTAssertNotNil(poster.pending[.ended], "划掉以后由通知说")
+
+        s.update(snap(.ended, code: "stopped"))
+        XCTAssertNil(poster.pending[.ended])
+        board.canOpen = false
+        s.update(snap(.connecting))
+        XCTAssertNotNil(poster.pending[.ended], "卡片没开成")
     }
 
     /// 设置里的「投屏通知」也管卡片。

@@ -64,7 +64,7 @@ public final class CastNotifier: Sendable {
     /// 任意线程，不阻塞。
     public func update(_ snapshot: SessionSnapshot) { update(snapshot, onCard: false) }
 
-    /// - Parameter onCard: 实时卡片已经在说「正在投到」了，这边就不再放一条；断了、被杀还是由通知说。
+    /// - Parameter onCard: 实时卡片在，「正在投到」和「投屏中断了」都由它说，这边不再各放一条；异常结束的原因还是由通知说。
     public func update(_ snapshot: SessionSnapshot, onCard: Bool) {
         guard enabled() else { return turnedOff() }
         switch snapshot.phase {
@@ -78,17 +78,18 @@ public final class CastNotifier: Sendable {
 
     private func running(_ snap: SessionSnapshot, _ onCard: Bool) {
         let t = now()
-        let (first, covered, show, again, arm, late): (Bool, Bool, CastNote?, CastNote?, Bool, Bool) = s.with {
+        let (first, covered, disarm, show, again, arm, late): (Bool, Bool, Bool, CastNote?, CastNote?, Bool, Bool) = s.with {
             let first = !$0.active
             if first { $0 = State(active: true, lastEnd: $0.lastEnd) }
             // 先发了通知，卡片后来才开成
             let covered = onCard && $0.shown != nil
             if covered { $0.shown = nil }
+            let disarm = onCard && $0.armedMs != nil
             // 卡片被划掉以后马上轮到通知，不用等
-            if onCard { $0.triedMs = nil }
+            if onCard { ($0.triedMs, $0.armedMs) = (nil, nil) }
             var show: CastNote?
-            // 断线重连时留着原来那条，不打扰
-            if snap.phase == .streaming, !onCard {
+            // 断线重连时留着原来那条，不打扰；一条都没有（卡片这时被划掉）才补
+            if !onCard, snap.phase == .streaming || (snap.phase == .reconnecting && $0.shown == nil) {
                 let note = CastNote.casting(snap)
                 // 内容变了马上换；没发出去的隔一阵再试
                 if note != $0.shown, $0.shown != nil || t - ($0.triedMs ?? .min / 2) >= Self.renewMs {
@@ -98,14 +99,14 @@ public final class CastNotifier: Sendable {
                 }
             }
             let sinceArm = t - ($0.armedMs ?? t)
-            let arm = $0.armedMs == nil || sinceArm >= Self.renewMs
+            let arm = !onCard && ($0.armedMs == nil || sinceArm >= Self.renewMs)
             if arm { $0.armedMs = t }
-            return (first, covered, show, arm && show == nil ? $0.shown : nil, arm, sinceArm >= Self.deadAfterMs)
+            return (first, covered, disarm, show, arm && show == nil ? $0.shown : nil, arm, sinceArm >= Self.deadAfterMs)
         }
         // 上一次的结果；上次的进程要是被杀了，「正在投到」也还挂着
         if first { remove(CastNote.Id.allCases) } else if covered { remove([.casting]) }
-        // 被挂起太久，「中断了」已经弹出来了，可现在又接着投
-        if late { remove([.ended]) }
+        // 卡片后来才开成；或者被挂起太久，「中断了」已经弹出来了，可现在又接着投
+        if late || disarm { remove([.ended]) }
         if let show = show {
             post(show, .casting) { [s] ok in
                 if !ok { s.with { if $0.shown == show { $0.shown = nil } } }
@@ -217,7 +218,8 @@ struct CastNote: Equatable, Sendable {
 
     static func casting(_ s: SessionSnapshot) -> CastNote {
         let low = s.settings.mode == .lowLatency
-        return CastNote(title: "正在投到\(s.tv == nil ? "电视" : quoted(s.tv))", body: low ? "跟手模式" : "观影模式", switchTo: low ? .quality : .lowLatency)
+        let title = s.phase == .reconnecting ? "连接断了，正在重连" : "正在投到\(s.tv == nil ? "电视" : quoted(s.tv))"
+        return CastNote(title: title, body: low ? "跟手模式" : "观影模式", switchTo: low ? .quality : .lowLatency)
     }
 
     static func slow(_ t: SlowTip) -> CastNote { CastNote(title: SlowTip.title, body: t.body, tip: t) }
