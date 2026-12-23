@@ -15,6 +15,7 @@ final class InAppRunner: CastRunner {
 
     var onSnapshot: ((SessionSnapshot) -> Void)?
     private let store: TvStore
+    private let notifier = CastNotifier(.app)
     private var plan: Plan?
     private var source: ScreenCaptureSource?
     private var pipeline: CapturePipeline?
@@ -67,15 +68,20 @@ final class InAppRunner: CastRunner {
     private func changed(_ snap: SessionSnapshot, run id: Int) {
         guard id == run else { return }
         if snap.phase == .ended || snap.phase == .denied { cleanUp() }
-        onSnapshot?(snap)
+        report(snap)
     }
 
     /// 还没连电视就结束了。
     private func finishEarly(_ code: String) {
         let p = plan
         cleanUp()
-        onSnapshot?(SessionSnapshot(phase: .ended, tv: p?.tv, scope: p?.scope ?? .wholeScreen, endCode: code,
-                                    settings: p?.settings ?? CastSettings()))
+        report(SessionSnapshot(phase: .ended, tv: p?.tv, scope: p?.scope ?? .wholeScreen, endCode: code,
+                               settings: p?.settings ?? CastSettings()))
+    }
+
+    private func report(_ snap: SessionSnapshot) {
+        notifier.update(snap)
+        onSnapshot?(snap)
     }
 
     private func cleanUp() {

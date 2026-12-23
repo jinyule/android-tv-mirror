@@ -73,7 +73,13 @@ final class H264Encoder {
         try MediaError.check(VTCompressionSessionPrepareToEncodeFrames(s), "编码器准备失败")
     }
 
-    deinit { VTCompressionSessionInvalidate(session) }
+    /// 收尾单独做：App 退到后台时系统会收走编码器，这时收尾的调用可能永远不返回，不能让画面队列陪着等。
+    deinit {
+        let old = Closing(session: session)
+        DispatchQueue(label: "镜投.编码器收尾", qos: .utility).async { VTCompressionSessionInvalidate(old.session) }
+    }
+
+    private struct Closing: @unchecked Sendable { let session: VTCompressionSession }
 
     @discardableResult
     private func set(_ key: CFString, _ value: Any) -> OSStatus {
@@ -106,9 +112,6 @@ final class H264Encoder {
         }
         try MediaError.check(status, "送编码失败")
     }
-
-    /// 等手上的帧都出完。
-    func finish() { VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid) }
 }
 
 /// AVCC（长度前缀）转 Annex-B（起始码）。

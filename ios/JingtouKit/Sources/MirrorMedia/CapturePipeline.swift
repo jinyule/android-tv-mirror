@@ -39,6 +39,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
     private static let maxInFlight = 3
     private static let detectIntervalNs: Int64 = 400_000_000
     private static let keyGapNs: Int64 = 250_000_000
+    private static let stuckNs: Int64 = 700_000_000
     private static let log = Logger(subsystem: "com.jinyule.mirror.ios", category: "media")
 
     private let q = DispatchQueue(label: "镜投.画面", qos: .userInteractive)
@@ -65,6 +66,8 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
     private var encoder: H264Encoder?
     private var generation = 0
     private var inFlight = 0
+    private var lastEncodeNs: Int64 = 0
+    private var lastOutputNs: Int64 = 0
     /// 每帧送进编码器的时刻，按时间戳记。
     private var sentAt: [Int64: Int64] = [:]
     private var blockedByEncoder = false
@@ -323,6 +326,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
         keyWanted = true
         clock.configure(fps: limits.fps, nowNs: now)
         governor.rebuilt(now)
+        lastOutputNs = now
         gate.begin(.init(width: next.width, height: next.height, fps: limits.fps, bitrate: bitrate))
         Self.log.info("编码器启动 \(next.width)x\(next.height)@\(limits.fps) 码率 \(self.bitrate / 1000)k 源 \(sw)x\(sh) 转 \(src.turn.rawValue) 低延迟码控 \(self.encoder?.lowLatencyControl == true)")
         return true
@@ -330,7 +334,6 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
 
     private func dropEncoder() {
         generation += 1 // 旧编码器晚到的输出不再要
-        encoder?.finish()
         encoder = nil
         shaped = nil
         inFlight = 0
@@ -369,6 +372,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
             let ptsUs = clock.drawn(now, sourcePtsNs: src.ptsNs) / 1000
             sentAt[ptsUs] = now
             inFlight += 1
+            lastEncodeNs = now
             do { try enc.encode(shaped!, ptsUs: ptsUs, forceKey: keyWanted) } catch { inFlight -= 1; throw error }
             if keyWanted { keyWanted = false; keySoon = false; lastKeyNs = now }
             if isRepeat { count.repeated += 1 }
@@ -388,6 +392,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
         q.async { [self] in
             guard gen == generation else { return }
             inFlight -= 1
+            lastOutputNs = at
             switch out {
             case let .frame(data, sets, key, ptsUs):
                 failures = 0
@@ -460,6 +465,10 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
         let span = Double(max(1, now - lastSecondNs)) / 1e9
         lastSecondNs = now
         reportBlack(now)
+        // 退到后台时系统可能悄悄收走编码器：不报错，也不再出帧
+        if inFlight > 0, now - lastOutputNs > Self.stuckNs, now - lastEncodeNs > Self.stuckNs || inFlight >= Self.maxInFlight {
+            fail(MediaError(what: "编码器不出帧了", status: 0), now)
+        }
         var s = count
         let made = max(1, s.encoded - s.repeated)
         s.width = layout?.width ?? 0
@@ -483,7 +492,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
         }
         s.step = governor.step.rawValue
         statsLock.withLock { published = s }
-        Self.log.debug("一秒 来 \(s.arrived) 编 \(s.encoded) 重复 \(s.repeated) 跳 \(s.skipped) 丢 \(s.dropped) 缩放 \(s.shapeMs)ms 编码 \(s.encodeMs)ms 最慢 \(s.encodeMaxMs)ms \(s.kbps)kbps 内存 \(s.footprintMB)MB")
+        Self.log.info("一秒 来 \(s.arrived) 编 \(s.encoded) 重复 \(s.repeated) 跳 \(s.skipped) 丢 \(s.dropped) 缩放 \(s.shapeMs)ms 编码 \(s.encodeMs)ms 最慢 \(s.encodeMaxMs)ms \(s.kbps)kbps 内存 \(s.footprintMB)MB")
         count = Stats()
         shapeNs = 0
         encodeNs = 0

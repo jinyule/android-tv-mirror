@@ -27,6 +27,8 @@ enum CaptureWay: String {
 /// 界面背后真正干活的：电视名单 + 一次投屏。
 @MainActor
 final class CastController: ObservableObject, CastControlling {
+    static let shared = CastController()
+
     @Published private(set) var snapshot = SessionSnapshot()
     let way: CaptureWay
     /// 真机证实能选到别的 App 之前一律不开。
@@ -58,11 +60,14 @@ final class CastController: ObservableObject, CastControlling {
         prepare()
     }
 
+    /// 真机自测用：启动参数 `-keepAwake YES`，不管有没有在投都不自动锁屏。
+    static let keepAwake = UserDefaults.standard.bool(forKey: "keepAwake")
+
     private func show(_ s: SessionSnapshot) {
         guard s != snapshot else { return }
         snapshot = s
         // 镜投开在前台时别自动锁屏，一锁屏系统就停掉投屏
-        UIApplication.shared.isIdleTimerDisabled = active
+        UIApplication.shared.isIdleTimerDisabled = active || Self.keepAwake
         prepare()
     }
 
@@ -91,6 +96,7 @@ final class CastController: ObservableObject, CastControlling {
     }
 
     func search() { directory.search() }
+    func search(auto: Bool) { directory.search(auto: auto) }
     func add(scanned: String) throws -> TvRecord { try directory.add(scanned: scanned) }
     func add(host: String, port: Int) async throws -> TvRecord { try await directory.add(host: host, port: port) }
     func rename(_ id: String, to name: String?) { directory.rename(id, to: name) }
@@ -114,6 +120,24 @@ final class CastController: ObservableObject, CastControlling {
     }
 
     func stop() { runner.stop() }
+
+    /// 通知上的动作。会话在 App 里就直接做；不在就交给直播扩展，扩展也没在投时什么都不会发生。
+    func perform(_ action: CastNotificationAction) {
+        guard way == .inApp, active else {
+            CastLink(group: AppGroup.identifier)?.perform(action, store: store)
+            return
+        }
+        switch action {
+        case .stop: stop()
+        case .setMode(let mode):
+            objectWillChange.send()
+            store.settings.mode = mode
+            // 以正在用的为底，别把「只管这次」的 720p 存下来
+            var using = snapshot.settings
+            using.mode = mode
+            runner.update(settings: using)
+        }
+    }
 
     func switchTv(to id: String) {
         guard active else { return }

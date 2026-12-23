@@ -29,6 +29,7 @@ struct WelcomeView: View {
                 if page > 0 { Color.clear.frame(width: 48, height: 48) }
             }
             .frame(height: 48).padding(.horizontal, 8).padding(.top, 6)
+            .clearOfWindowControls()
             GeometryReader { g in
                 ScrollView {
                     Group {
@@ -75,9 +76,10 @@ struct WelcomeView: View {
 
     private var permission: some View {
         VStack(alignment: .leading, spacing: 20) {
-            title("接下来，系统会问你两件事")
+            title("接下来，系统会问你三件事")
             permit("wifi", "查找本地网络上的设备", "点「允许」。不允许，镜投就找不到电视。")
             permit("camera", "使用相机", "扫电视上的码时才问，点「允许」。镜投不拍照，也不保存画面。")
+            permit("bell", "发送通知", "投屏断了会告诉你，还能从通知里停止投屏。不允许也照样能投。")
             Text("点错了也没关系，之后在系统的「设置」里找到「镜投」就能改。").jt(14).foregroundColor(Palette.text3).lineSpacing(3)
         }
     }

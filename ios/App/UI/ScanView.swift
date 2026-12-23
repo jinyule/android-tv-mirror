@@ -43,7 +43,9 @@ struct ScanView: View {
             VStack { header; Spacer() }
         }
         .environment(\.colorScheme, .dark)
-        .preferredColorScheme(.dark)
+        // 不用 preferredColorScheme：它会连后面打开的面板一起变黑，旧系统上还退不回来。
+        // 状态栏的字在日间是黑的，压在黑底上看不见，和系统相机一样收起来
+        .statusBarHidden()
         .onAppear {
             camera.onCode = { found($0) }
             camera.start()
@@ -62,6 +64,7 @@ struct ScanView: View {
             Spacer()
         }
         .padding(.horizontal, 8)
+        .clearOfWindowControls()
     }
 
     private var viewfinder: some View {
@@ -162,6 +165,12 @@ enum SystemSettings {
     /// 直接到「设置」里镜投自己那一页：本地网络、相机都在那里。
     @MainActor static func open() {
         if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+    }
+
+    /// 直接到镜投的通知那一页；旧系统没有这个入口，到镜投自己那一页。
+    @MainActor static func openNotices() {
+        guard #available(iOS 16, *), let url = URL(string: UIApplication.openNotificationSettingsURLString) else { return open() }
+        UIApplication.shared.open(url)
     }
 }
 

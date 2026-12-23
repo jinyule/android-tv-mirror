@@ -28,7 +28,8 @@ struct CtaLabel: View {
             } else if let icon {
                 Image(systemName: icon).jt(kind == .stop ? 13 : 15, .semibold, limit: 1.3)
             }
-            Text(title).jt(17, .semibold, limit: 1.45).lineLimit(1).layoutPriority(1)
+            // 后面没有电视名时，字特别大就折成两行，不截断
+            Text(title).jt(17, .semibold, limit: 1.45).lineLimit(name == nil ? 2 : 1).multilineTextAlignment(.center).layoutPriority(1)
             if let name {
                 Text("·").jt(17, .semibold, limit: 1.45).opacity(0.55)
                 Text(name).jt(17, .semibold, limit: 1.45).lineLimit(1).truncationMode(.middle)
@@ -40,6 +41,9 @@ struct CtaLabel: View {
         .background(Capsule().fill(kind == .primary ? Palette.amber : Palette.surface2))
         .overlay(Capsule().strokeBorder(kind == .stop ? Palette.redSoft : .clear, lineWidth: 1))
         .contentShape(Capsule())
+        // 旁白一口气读完，不拆成三段
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name.map { "\(title)到\($0)" } ?? title)
     }
 
     private var foreground: Color {
