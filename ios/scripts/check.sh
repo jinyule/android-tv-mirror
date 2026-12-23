@@ -9,9 +9,9 @@ mkdir -p "$out"
 run() { # 名字 命令...
     local name=$1; shift
     if "$@" >"$out/$name.log" 2>&1; then
-        echo "通过  $name"
+        echo "通过  ${name}"
     else
-        echo "失败  $name（日志 ios/$out/$name.log）"
+        echo "失败  ${name}（日志 ios/$out/$name.log）"
         grep -E 'error:|failed' "$out/$name.log" | sort -u | head -20
         return 1
     fi
