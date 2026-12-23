@@ -137,7 +137,8 @@ public final class CastLink: @unchecked Sendable {
         var snap = s.snapshot
         switch snap.phase {
         case .connecting, .waitingConfirm, .streaming, .reconnecting:
-            if now.timeIntervalSince(s.writtenAt) > Self.staleAfter {
+            // 系统时间可能往回调过，所以看相差多少，不看先后
+            if abs(now.timeIntervalSince(s.writtenAt)) > Self.staleAfter {
                 snap.phase = .ended
                 snap.endCode = "projection_stopped"
                 snap.phaseSince = s.writtenAt
