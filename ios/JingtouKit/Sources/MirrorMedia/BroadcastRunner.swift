@@ -13,6 +13,15 @@ public protocol BroadcastSession: AnyObject, Sendable {
 
 extension SessionEngine: BroadcastSession {}
 
+/// 扩展发通知用到的操作，和 CastNotifier 同名，也是为了测试时能换。
+public protocol BroadcastNotifier: Sendable {
+    func update(_ snapshot: SessionSnapshot)
+    /// 等发出去的都交到系统手里。
+    func flush(timeout: TimeInterval)
+}
+
+extension CastNotifier: BroadcastNotifier {}
+
 /// 直播扩展的流程：读 App 写好的目标，开会话，把快照写回去（会话至少每秒报一次），收 App 的指令，结束时给出系统弹窗要说的话。
 /// 和 ReplayKit 无关，能在 Mac 上测。
 public final class BroadcastRunner: @unchecked Sendable {
@@ -22,6 +31,7 @@ public final class BroadcastRunner: @unchecked Sendable {
     public let pipeline = CapturePipeline()
     private let link: CastLink
     private let settings: @Sendable () -> CastSettings
+    private let notifier: BroadcastNotifier
     private let makeSession: MakeSession
     private let finish: @Sendable (String?) -> Void
     private let q = DispatchQueue(label: "镜投.直播扩展")
@@ -32,9 +42,11 @@ public final class BroadcastRunner: @unchecked Sendable {
     /// - Parameters:
     ///   - settings: 现在存着的设置。用户可以不经 App、直接从控制中心开始，那时 App 写的目标里还是上一次的设置。
     ///   - finish: 会话自己结束时叫一次；参数是系统弹窗里的话，nil 表示悄悄结束。
-    public init(link: CastLink, settings: @escaping @Sendable () -> CastSettings, makeSession: @escaping MakeSession, finish: @escaping @Sendable (String?) -> Void) {
+    public init(link: CastLink, settings: @escaping @Sendable () -> CastSettings, notifier: BroadcastNotifier,
+                makeSession: @escaping MakeSession, finish: @escaping @Sendable (String?) -> Void) {
         self.link = link
         self.settings = settings
+        self.notifier = notifier
         self.makeSession = makeSession
         self.finish = finish
     }
@@ -70,11 +82,13 @@ public final class BroadcastRunner: @unchecked Sendable {
     private func write(_ snap: SessionSnapshot) {
         guard !over else { return }
         try? link.writeSnapshot(snap)
+        notifier.update(snap)
         switch snap.phase {
         case .ended, .denied:
             close()
             // 一收尾系统就会收走进程，先等「再见」发出去
             _ = session?.waitUntilEnded(timeout: 1)
+            notifier.flush(timeout: 0.5)
             finish(BroadcastEndMessage.text(snap.endCode))
         case .idle, .connecting, .waitingConfirm, .streaming, .reconnecting: break
         }
@@ -102,6 +116,8 @@ public final class BroadcastRunner: @unchecked Sendable {
             }
             close()
             try? link.writeSnapshot(snap)
+            notifier.update(snap)
+            notifier.flush(timeout: 0.3)
         }
     }
 }

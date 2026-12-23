@@ -15,7 +15,8 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
             return finish("镜投的安装不完整，请重新安装镜投。")
         }
         let store = TvStore(appGroup: group)
-        let r = BroadcastRunner(link: link, settings: { store.settings }, makeSession: { request, pipeline, changed in
+        let r = BroadcastRunner(link: link, settings: { store.settings }, notifier: CastNotifier(.broadcastExtension),
+                                makeSession: { request, pipeline, changed in
             SessionEngine(media: pipeline, store: store, tv: request.tv, settings: request.settings,
                           lowMemory: true, onChange: changed)
         }, finish: { [weak self] text in
