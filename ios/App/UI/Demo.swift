@@ -29,7 +29,8 @@ final class DemoCast: CastControlling {
         guard !frozen, !searching else { return }
         searching = true
         Task {
-            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            // `-demoSearch 秒数`：搜得久一点，好看清搜索时的样子
+            try? await Task.sleep(nanoseconds: UInt64(max(1.6, UserDefaults.standard.double(forKey: "demoSearch")) * 1_000_000_000))
             if tvs.isEmpty { tvs = [Self.found] }
             searching = false
         }
@@ -129,7 +130,7 @@ enum DemoScene: String, CaseIterable, Identifiable {
     case welcome1, welcome2, welcome3
     case homeFirstSearching, homeNone, homeTwoFound, home, homeMissing, homeNoNetwork, homeSingleWindow, homeLocalNetworkDenied
     case homeManaging, homeUndo, homeAwaiting, homeLaunchNotFound
-    case guideBroadcast, guidePicker, guidePickerWindow, picture, manual, rename, findTv, help, settings, settingsNoticesOff, about
+    case guideBroadcast, guidePicker, guidePickerWindow, picture, manual, rename, findTv, help, settings, settingsNoticesOff, about, tvInfo
     case scan, scanAsk, scanDenied, scanShared
     case connecting, connectingOffline, connectingStarting, confirmFirst, confirmTakeover, tvBusy, scanOnly
     case casting, castingDetails, castingSilent, castingCompat, castingBlack, castingSlow, castingSwitchList, castingSwitching, castingWindow
@@ -164,7 +165,8 @@ enum DemoScene: String, CaseIterable, Identifiable {
         let defaults = UserDefaults(suiteName: "demo-\(rawValue)")!
         defaults.set(true, forKey: "ui.welcomed")
         defaults.set(true, forKey: "ui.startGuided")
-        var method = StartMethod.broadcastButton
+        // iPad 图按 iOS 27 起的做法出，和真机一致
+        var method: StartMethod = Device.isPad && self != .guideBroadcast ? .contentPicker : .broadcastButton
         if [.homeSingleWindow, .homeAwaiting, .guidePicker, .guidePickerWindow, .castingWindow].contains(self) {
             method = .contentPicker
             c.canSingleWindow = true
@@ -242,6 +244,7 @@ enum DemoScene: String, CaseIterable, Identifiable {
         case .manual: later { m.sheet = .manual }
         case .rename: later { m.sheet = .rename(a.id) }
         case .findTv: later { m.sheet = .findTv }
+        case .tvInfo: later { m.sheet = .tvInfo(a.id) }
         case .help: later { m.sheet = .help }
         case .settings, .settingsNoticesOff: later { m.sheet = .settings }
         case .about: later { m.sheet = .about }
@@ -279,7 +282,7 @@ private struct DemoHolder: View {
     let scene: DemoScene
     @State private var built: AnyView?
     var body: some View {
-        ZStack { if let built { built } else { Palette.bg } }.onAppear { if built == nil { built = AnyView(scene.view) } }
+        ZStack { if let built { built } else { Color(.systemGroupedBackground) } }.onAppear { if built == nil { built = AnyView(scene.view.tint(Brand.accent)) } }
     }
 }
 

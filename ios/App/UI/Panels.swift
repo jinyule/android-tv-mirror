@@ -1,170 +1,119 @@
 import MirrorKit
 import SwiftUI
 
-/// 底部面板的骨架：标题、可滚动的内容、底部按钮。
-struct Panel<Content: View, Footer: View>: View {
-    var title: String
-    var lead: String?
-    /// 内容不多的面板只占下面这么高；nil 是整页。
-    var height: CGFloat?
-    @ViewBuilder var content: Content
-    @ViewBuilder var footer: Footer
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .top) {
-                Text(t(title)).jt(20, .semibold, limit: 1.7).foregroundColor(Palette.text1)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 8)
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundColor(Palette.text2)
-                        .frame(width: 30, height: 30).background(Circle().fill(Palette.surface2))
-                        .frame(width: Metrics.touch, height: Metrics.touch)
-                }
-                .padding(.vertical, -8).padding(.trailing, -8)
-                .accessibilityLabel("关闭")
-            }
-            .padding(.top, 24).padding(.bottom, 10)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let lead { Text(t(lead)).jt(14).foregroundColor(Palette.text2).lineSpacing(3) }
-                    content
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, 20)
-            }
-            VStack(spacing: 10) { footer }.padding(.bottom, 14)
-        }
-        .padding(.horizontal, 20)
-        .background(Palette.bg.ignoresSafeArea())
-        .modifier(Detents(height: height))
-    }
-}
-
-private struct Detents: ViewModifier {
-    var height: CGFloat?
-    @Environment(\.sizeCategory) private var category
-
-    func body(content: Content) -> some View {
-        if #available(iOS 16, *) {
-            // 字放大以后矮面板装不下，直接给整页
-            content.presentationDetents(height.map { category > .extraExtraLarge ? [.large] : [.height($0), .large] } ?? [.large])
-                .presentationDragIndicator(.visible)
-        } else {
-            content
-        }
-    }
-}
-
 // MARK: 开始投屏前：系统的框里点哪个
 
 struct StartGuidePanel: View {
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var notices: NoticePermission
+    @Environment(\.dismiss) private var dismiss
 
     private var broadcast: Bool { model.startMethod == .broadcastButton }
     private var single: Bool { !broadcast && model.scope == .singleWindow }
 
     var body: some View {
-        Panel(title: broadcast ? "接下来，点「开始直播」" : "接下来，系统会问你投什么",
-              lead: broadcast ? "苹果把投屏叫「直播」。放心，画面只送到你家的电视，不会发到网上。"
-                              : "这个框是系统弹的，要你同意，镜投才能拿到画面。画面只送到你家的电视，不会发到网上。") {
-            SystemBoxArt(broadcast: broadcast, single: single, choosable: model.cast.canSingleWindow)
-            VStack(alignment: .leading, spacing: 12) {
-                ForEach(Array(steps.enumerated()), id: \.offset) { i, s in
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text("\(i + 1)").jt(14, .bold, digits: true, limit: 1.6).foregroundColor(Palette.ink)
-                            .frame(minWidth: 24, minHeight: 24).background(Circle().fill(Palette.amber))
-                        Text(t(s)).jt(16).foregroundColor(Palette.text1).lineSpacing(3)
+        NavContainer {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(broadcast ? "接下来，点「\(Device.broadcastBox.go)」" : single ? "接下来，系统会问你投什么" : "接下来，点「共享整个屏幕」").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                        Text(broadcast ? (Device.broadcastBox.go == "开始直播" ? "苹果把投屏叫「直播」。" : "") + "放心，画面只送到你家的电视，不会发到网上。"
+                                       : "这个框是系统弹的，要你同意，镜投才能拿到画面。画面只送到你家的电视，不会发到网上。")
+                            .font(.subheadline).foregroundColor(.secondary)
                     }
-                    .accessibilityElement(children: .combine)
+                    .fixedSize(horizontal: false, vertical: true)
+                    SystemBoxArt(broadcast: broadcast, single: single)
+                    ForEach(Array(steps.enumerated()), id: \.offset) { i, s in
+                        Label { Text(t(s)).fixedSize(horizontal: false, vertical: true) } icon: {
+                            Image(systemName: "\(i + 1).circle.fill").foregroundColor(Brand.accent)
+                        }
+                    }
+                    if !single {
+                        Label {
+                            Text(t("投整个屏幕时，手机上弹出的消息，电视上也看得到，包括微信和短信。怕别人看到，先在控制中心点「专注模式」，打开「勿扰模式」。"))
+                                .fixedSize(horizontal: false, vertical: true)
+                        } icon: { Image(systemName: "bell") }
+                            .font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+                .frame(maxWidth: 520, alignment: .leading).frame(maxWidth: .infinity)
+                .padding(.horizontal, 20).padding(.vertical, 12)
+            }
+            .bottomBar {
+                Dock.Bar {
+                    if let tv = model.selected, !model.busy {
+                        let label = BigLabel(title: "开始投屏", name: tv.showName, icon: "play.fill")
+                        if broadcast {
+                            BroadcastButton(accessibilityLabel: "开始投屏到\(tv.showName)", identifier: ID.guideStart, willStart: { model.start() }) {
+                                Button {} label: { label }.prominentButton()
+                            }
+                        } else {
+                            Button {
+                                model.sheet = nil
+                                model.start()
+                            } label: { label }
+                                .prominentButton().accessibilityIdentifier(ID.guideStart)
+                        }
+                    }
                 }
             }
-            if !single {
-                NoticeCard(icon: "bell", title: "弹出的消息，电视上也看得到",
-                           message: "投整个屏幕时，手机上看到的都会出现在电视上，包括微信、短信弹出的提醒。怕别人看到，先在控制中心点「专注模式」，打开「勿扰模式」。")
-            }
-        } footer: {
-            if let tv = model.selected {
-                if broadcast {
-                    BroadcastButton(accessibilityLabel: "开始投屏到\(tv.showName)", willStart: { model.start() }) {
-                        CtaLabel(title: "知道了，开始", icon: "play.fill")
-                    }
-                    .frame(height: Metrics.ctaHeight)
-                } else {
-                    Button {
-                        model.sheet = nil
-                        model.start()
-                    } label: { CtaLabel(title: "知道了，开始", icon: "play.fill") }
-                        .buttonStyle(PressScale())
-                }
-            } else {
-                WideButton(title: "知道了") { model.sheet = nil }
-            }
+            .navigationTitle("开始投屏").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
         }
+        // 从使用提示进来的也在这里补问；问过的不会再弹
+        .task { await notices.askOnce() }
     }
 
     private var steps: [String] {
         if broadcast {
-            return ["屏幕上会弹出一个框，里面选着「镜投」，不用改。", "点「开始直播」。",
+            return ["屏幕上会弹出一个框，里面选着「镜投」，不用改。", "点「\(Device.broadcastBox.go)」。",
                     "倒数 3 秒后，点一下框外面的空白处把它收起来，电视上就有画面了。"]
         }
         if single {
             return ["屏幕上会弹出一个框，让你挑一个 App 的窗口。", "点你想投的那个，再点同意开始。", "电视上就只有它，别的看不到。"]
         }
-        return ["屏幕上会弹出一个框，问你要共享什么。", "选整个屏幕，再点同意开始。", "等一会儿，电视上就有画面了。"]
+        return ["屏幕上会弹出「屏幕共享」的框。打着勾的「镜投」那一行不用点。", "点「共享整个屏幕」，点一下就开始。",
+                "再点一下框外面的空白处，把它收起来，电视上就有画面了。"]
     }
 }
 
-/// 系统框的示意图：画得像，但只画要点的那几样。
+/// 系统框的示意图：只画要点的那几样。
 private struct SystemBoxArt: View {
     var broadcast: Bool
     var single: Bool
-    /// 能不能只投一个 App；不能就不画那一项。
-    var choosable: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            if broadcast {
-                Text("屏幕直播").font(.system(size: 14, weight: .semibold)).foregroundColor(Palette.text1).padding(.vertical, 12)
-                rule
+            if broadcast || !single {
+                Text(broadcast ? Device.broadcastBox.title : "屏幕共享").font(.system(size: 14, weight: .semibold)).padding(.vertical, 12)
+                Divider()
                 HStack(spacing: 10) {
                     BrandMark(size: 18).frame(width: 28, height: 28)
-                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.surface2))
-                    Text("镜投").font(.system(size: 14)).foregroundColor(Palette.text1)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color(.tertiarySystemFill)))
+                    Text("镜投").font(.system(size: 14))
                     Spacer()
-                    Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold)).foregroundColor(Palette.text2)
+                    Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold)).foregroundColor(.secondary)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 9)
-                rule
-                target("开始直播")
+                Divider()
+                Text(broadcast ? Device.broadcastBox.go : "共享整个屏幕").font(.system(size: 15, weight: .semibold)).foregroundColor(Brand.accent)
+                    .padding(.horizontal, 22).padding(.vertical, 8)
+                    .overlay(Capsule().strokeBorder(Brand.amber, lineWidth: 2.5))
+                    .overlay(alignment: .bottomTrailing) { finger.offset(x: 16, y: 18) }
+                    .padding(.vertical, 12)
             } else {
                 HStack(spacing: 14) {
-                    option(icon: Device.isPad ? "ipad" : "iphone", text: "整个屏幕", on: !single)
-                    if choosable { option(icon: "macwindow", text: "一个 App", on: single) }
+                    option(icon: Device.icon, text: "整个屏幕", on: false)
+                    option(icon: "macwindow", text: "一个 App", on: true)
                 }
                 .padding(16)
             }
         }
         .frame(maxWidth: 270)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Palette.surface1))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.line2, lineWidth: 1))
-        .padding(.vertical, 18)
-        .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: Metrics.card, style: .continuous).fill(Palette.surface2.opacity(0.7)))
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(.systemBackground)))
+        .padding(.vertical, 18).frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(.tertiarySystemFill)))
         .accessibilityHidden(true)
-    }
-
-    private var rule: some View { Palette.line2.frame(height: 1) }
-
-    private func target(_ text: String) -> some View {
-        Text(text).font(.system(size: 15, weight: .semibold)).foregroundColor(Palette.amberText)
-            .padding(.horizontal, 22).padding(.vertical, 8)
-            .overlay(Capsule().strokeBorder(Palette.amber, lineWidth: 2.5))
-            .overlay(alignment: .bottomTrailing) { finger.offset(x: 16, y: 18) }
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity)
     }
 
     private func option(icon: String, text: String, on: Bool) -> some View {
@@ -172,139 +121,113 @@ private struct SystemBoxArt: View {
             Image(systemName: icon).font(.system(size: 30, weight: .light))
             Text(text).font(.system(size: 13, weight: on ? .semibold : .regular))
         }
-        .foregroundColor(on ? Palette.amberText : Palette.text3)
+        .foregroundColor(on ? Brand.accent : .secondary)
         .frame(maxWidth: .infinity).frame(height: 92)
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(on ? Palette.amber : Palette.line2, lineWidth: on ? 2.5 : 1))
+            .strokeBorder(on ? Brand.amber : Color(.separator), lineWidth: on ? 2.5 : 1))
         .overlay(alignment: .bottomTrailing) { if on { finger.offset(x: 6, y: 12) } }
     }
 
-    private var finger: some View {
-        Image(systemName: "hand.point.up.left.fill").font(.system(size: 24)).foregroundColor(Palette.text1)
-    }
+    private var finger: some View { Image(systemName: "hand.point.up.left.fill").font(.system(size: 24)) }
 }
 
 // MARK: 画面设置
 
-struct PicturePanel: View {
+struct PictureForm: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        Panel(title: "画面设置", lead: model.busy ? "改动立即生效。" : "下次投屏时使用；投屏中改也立即生效。") {
-            group("清晰度") {
-                choice("1080p", "更清楚", on: model.settings.maxHeight > 720) { model.setting { $0.maxHeight = 1080 } }
-                choice("720p", t("更省电，手机不容易发热"), on: model.settings.maxHeight <= 720) { model.setting { $0.maxHeight = 720 } }
-            }
-            group("画面填充") {
+        Form {
+            Section {
+                CheckRow(title: "1080p", note: "更清楚", on: model.settings.maxHeight > 720) { model.setting { $0.maxHeight = 1080 } }
+                CheckRow(title: "720p", note: t("更省电，手机不容易发热"), on: model.settings.maxHeight <= 720) { model.setting { $0.maxHeight = 720 } }
+            } header: { Text("清晰度") } footer: { Text(model.busy ? "改动立即生效。" : "下次投屏时使用；投屏中改也立即生效。") }
+            Section {
                 ForEach(FitMode.allCases, id: \.self) { f in
-                    choice(f.title, f.note, on: model.settings.fit == f) { model.setting { $0.fit = f } }
+                    CheckRow(title: f.title, note: f.note, on: model.settings.fit == f) { model.setting { $0.fit = f } }
                 }
+            } header: { Text("画面填充") } footer: {
+                Text("只对横着的、又不是 16:9 的画面有用，比如很宽的电影；竖着的画面始终完整显示。电视遥控器的左右键也能切换。")
             }
-            Text("只对横着的、又不是 16:9 的画面有用，比如很宽的电影；竖着的画面始终完整显示。电视遥控器的左右键也能切换。")
-                .jt(13).foregroundColor(Palette.text3).lineSpacing(3)
-            toggle("自动裁黑边", "只对横着的画面有用：去掉片子自带的上下黑边", \.cropBlackBars)
-            toggle("把声音也送到电视", "关掉以后，电视上只有画面", \.sendAudio)
-        } footer: {
-            WideButton(title: "完成") { model.sheet = nil }
+            Section { toggle("自动裁黑边", \.cropBlackBars) } footer: { Text("只对横着的画面有用：去掉片子自带的上下黑边。") }
+            Section { toggle("把声音也送到电视", \.sendAudio) } footer: { Text("关掉以后，电视上只有画面。") }
         }
     }
 
-    private func group<C: View>(_ title: String, @ViewBuilder _ rows: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).jt(14, .semibold).foregroundColor(Palette.text2).accessibilityAddTraits(.isHeader)
-            VStack(spacing: 8) { rows() }
-        }
+    private func toggle(_ title: String, _ key: WritableKeyPath<CastSettings, Bool>) -> some View {
+        Toggle(title, isOn: Binding(get: { model.settings[keyPath: key] }, set: { v in model.setting { $0[keyPath: key] = v } })).tint(Brand.amber)
     }
+}
 
-    private func choice(_ title: String, _ note: String, on: Bool, _ tap: @escaping () -> Void) -> some View {
-        Button(action: tap) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).jt(16, .semibold).foregroundColor(Palette.text1)
-                    Text(note).jt(13).foregroundColor(Palette.text2)
-                }
-                Spacer()
-                CheckDot(on: on)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .card(on ? Palette.amberSoft : Palette.surface1, line: on ? Palette.amberLine : Palette.line)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressScale())
-        .accessibilityAddTraits(on ? .isSelected : [])
-    }
+struct PicturePanel: View {
+    var body: some View { SheetScreen(title: "画面设置") { PictureForm() } }
+}
 
-    private func toggle(_ title: String, _ note: String, _ key: WritableKeyPath<CastSettings, Bool>) -> some View {
-        Toggle(isOn: Binding(get: { model.settings[keyPath: key] }, set: { v in model.setting { $0[keyPath: key] = v } })) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).jt(16, .semibold).foregroundColor(Palette.text1)
-                Text(note).jt(13).foregroundColor(Palette.text2)
-            }
-        }
-        .tint(Palette.amber)
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .card()
-    }
+/// 弹窗里说一句错在哪。
+struct Problem: Identifiable {
+    let id = UUID()
+    var title: String
+    var message: String
+
+    var alert: Alert { Alert(title: Text(title), message: Text(message), dismissButton: .default(Text("好"))) }
 }
 
 // MARK: 输入电视地址
 
 struct ManualPanel: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
     @AppStorage("ui.lastAddress") private var last = ""
     @State private var text = ""
-    @State private var error: String?
+    @State private var problem: Problem?
     @State private var working = false
     @FocusState private var focused: Bool
 
     var body: some View {
-        ScrollViewReader { scroll in
-        Panel(title: "输入电视地址",
-              lead: "在电视上打开「镜投接收端」，左下角「在手机上输入电视地址」后面写的就是。" + (model.busy ? "正在投屏时，会先问你要不要切换。" : ""),
-              height: 360) {
-            TextField("例如 10.0.0.11", text: $text)
-                .jt(21, digits: true, limit: 1.6)
-                // iPad 没有数字小键盘，给它会变成全字母键盘
-                .keyboardType(Device.isPad ? .numbersAndPunctuation : .decimalPad)
-                .autocorrectionDisabled().textInputAutocapitalization(.never)
-                .focused($focused)
-                .submitLabel(.go).onSubmit(go)
-                .foregroundColor(Palette.text1).tint(Palette.amberText)
-                .padding(.horizontal, 16).frame(minHeight: 56)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.surface1))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(error != nil ? Palette.red : focused ? Palette.amberLine : Palette.text3, lineWidth: 1.5))
-                .accessibilityLabel("电视地址")
-            Text(error ?? "数字和点照着电视上写的填。").jt(13.5).foregroundColor(error == nil ? Palette.text3 : Palette.red)
-                .id("note")
-        } footer: {
-            Button(action: go) { CtaLabel(title: working ? "正在找这台电视…" : "添加这台电视", kind: working ? .waiting : .primary) }
-                .buttonStyle(PressScale()).disabled(working)
+        NavContainer {
+            Form {
+                Section {
+                    TextField("例如 10.0.0.11", text: $text)
+                        .font(.title3.monospacedDigit())
+                        // iPad 没有数字小键盘，给它会变成全字母键盘
+                        .keyboardType(Device.isPad ? .numbersAndPunctuation : .decimalPad)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        .focused($focused).submitLabel(.go).onSubmit(go)
+                        .accessibilityLabel("电视地址").accessibilityIdentifier(ID.address)
+                } footer: {
+                    Text(t("在电视上打开「镜投接收端」，左下角「在手机上输入电视地址」后面写的就是。数字和点照着填。"
+                        + (model.busy ? "正在投屏时，会先问你要不要切换。" : "")))
+                }
+            }
+            .navigationTitle("输入电视地址").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if working { ProgressView().accessibilityLabel("正在找这台电视") } else {
+                        Button("添加", action: go).disabled(text.isEmpty).accessibilityIdentifier(ID.add)
+                    }
+                }
+            }
+            .alert(item: $problem) { $0.alert }
         }
+        .halfSheet()
         .onAppear {
             if text.isEmpty { text = last }
             focused = true
         }
-        .onChange(of: text) { _ in error = nil }
-        // 字特别大时，说明会落到按钮后面，滚上来给用户看到
-        .onChange(of: error) { _ in withAnimation { scroll.scrollTo("note", anchor: .bottom) } }
-        .task(id: focused) {
-            try? await Task.sleep(nanoseconds: 700_000_000)
-            if !Task.isCancelled { withAnimation { scroll.scrollTo("note", anchor: .bottom) } }
-        }
         .task {
             // 旧系统上面板还在升起时要不到键盘，升完再要一次
             try? await Task.sleep(nanoseconds: 600_000_000)
-            if !Task.isCancelled, text.isEmpty { focused = true }
-        }
+            if !Task.isCancelled, problem == nil { focused = true }
         }
     }
 
     private func go() {
+        guard !working, !text.isEmpty else { return }
         // 数字键盘在有的地区只有逗号
         let typed = text.replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: "，", with: ".")
         switch AddressParser.parse(typed) {
-        case .bad(let why): fail(why)
+        case .bad(let why): fail("地址不对", why)
         case .ok(let host, let port):
             working = true
             Task {
@@ -314,68 +237,89 @@ struct ManualPanel: View {
                     last = port == AddressParser.defaultPort ? host : "\(host):\(port)"
                     model.sheet = nil
                     if model.busy {
-                        model.askSwitch(to: tv, after: 0.7)
+                        model.askSwitch(to: tv)
                     } else {
                         model.cast.selectedTvId = tv.id
                         model.showAdded(tv)
                     }
                 } catch {
-                    fail("这个地址上没找到电视。看看有没有填错，电视上的「镜投接收端」开着没有。")
+                    fail("没找到这台电视", "看看地址有没有填错，电视上的「镜投接收端」开着没有。")
                 }
             }
         }
     }
 
-    private func fail(_ why: String) {
-        error = why
+    private func fail(_ title: String, _ why: String) {
+        problem = Problem(title: title, message: why)
         Haptic.warning()
-        UIAccessibility.post(notification: .announcement, argument: why)
     }
 }
 
-// MARK: 给电视起名
+// MARK: 一台电视
+
+struct TvInfoPanel: View {
+    @EnvironmentObject private var model: AppModel
+    var tv: TvRecord
+
+    var body: some View {
+        SheetScreen(title: tv.showName) {
+            Form {
+                Section {
+                    Button { model.sheet = .rename(tv.id) } label: { ValueRow(title: "名称", value: tv.showName) }
+                    if tv.renamed { ValueRow(title: "电视原来的名字", value: tv.originalName) }
+                    ValueRow(title: "地址", value: tv.host)
+                    if let s = model.state(of: tv)?.0 { ValueRow(title: "状态", value: s) }
+                    if let d = tv.lastUsed {
+                        ValueRow(title: "上次投屏", value: d.formatted(.dateTime.month().day().hour().minute().locale(Locale(identifier: "zh_CN"))))
+                    }
+                } footer: { Text(t("点「名称」可以改，只有这部手机看得到。")) }
+                if tv.recorded, !model.inUse(tv) {
+                    Section {
+                        Button("删除这台电视", role: .destructive) {
+                            model.sheet = nil
+                            model.remove([tv.id])
+                        }
+                    }
+                }
+            }
+        }
+        .halfSheet()
+    }
+}
 
 struct RenamePanel: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
     var tv: TvRecord
     @State private var name = ""
-    @State private var error: String?
+    @State private var problem: Problem?
 
     var body: some View {
-        Panel(title: "给这台电视起名字", lead: "只有这部手机看得到，电视上还是原来的名字。\n原名 \(tv.originalName)", height: tv.renamed ? 600 : 540) {
-            Text("点一个就行").jt(14, .semibold).foregroundColor(Palette.text2)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 8)], spacing: 8) {
-                ForEach(TvNaming.presets, id: \.self) { p in
-                    Button { save(p) } label: {
-                        Text(p).jt(15, .medium).lineLimit(1).minimumScaleFactor(0.7)
-                            .foregroundColor(tv.customName == p ? Palette.amberText : Palette.text1)
-                            .frame(maxWidth: .infinity, minHeight: 46)
-                            .card(tv.customName == p ? Palette.amberSoft : Palette.surface1, line: tv.customName == p ? Palette.amberLine : Palette.line)
+        NavContainer {
+            Form {
+                Section {
+                    TextField("最多 12 个字", text: $name)
+                        .submitLabel(.done).onSubmit { save(name) }
+                        .onChange(of: name) { if $0.count > TvNaming.limit + 6 { name = String($0.prefix(TvNaming.limit + 6)) } }
+                } footer: { Text(t("只有这部手机看得到，电视上还是原来的名字「\(tv.originalName)」。")) }
+                Section {
+                    ForEach(TvNaming.presets, id: \.self) { p in CheckRow(title: p, on: tv.customName == p) { save(p) } }
+                } header: { Text("常用名字") }
+                if tv.renamed {
+                    Section {
+                        Button("恢复原名") {
+                            model.sheet = nil
+                            model.rename(tv, to: nil)
+                        }
                     }
-                    .buttonStyle(PressScale())
                 }
             }
-            Text("自己写").jt(14, .semibold).foregroundColor(Palette.text2)
-            TextField("最多 12 个字", text: $name)
-                .jt(17).foregroundColor(Palette.text1).tint(Palette.amberText)
-                .submitLabel(.done).onSubmit { save(name) }
-                .padding(.horizontal, 16).frame(minHeight: 52)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.surface1))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(error == nil ? Palette.line2 : Palette.red, lineWidth: 1.5))
-                .onChange(of: name) { v in
-                    error = nil
-                    if v.count > TvNaming.limit + 6 { name = String(v.prefix(TvNaming.limit + 6)) }
-                }
-            if let error { Text(error).jt(13.5).foregroundColor(Palette.red) }
-        } footer: {
-            WideButton(title: "好了") { save(name) }
-            if tv.renamed {
-                WideButton(title: "恢复原名", primary: false) {
-                    model.sheet = nil
-                    model.rename(tv, to: nil)
-                }
+            .navigationTitle("改名").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { save(name) } }
             }
+            .alert(item: $problem) { $0.alert }
         }
         .onAppear { name = tv.customName ?? "" }
     }
@@ -383,9 +327,9 @@ struct RenamePanel: View {
     private func save(_ raw: String) {
         let clean = TvNaming.clean(raw)
         if clean.isEmpty {
-            error = "先写个名字，或者点上面的常用名字"
+            problem = Problem(title: "还没写名字", message: "先写个名字，或者点下面的常用名字。")
         } else if model.tvs.contains(where: { $0.id != tv.id && $0.showName == clean }) {
-            error = "另一台电视已经叫这个名字了，换一个好分清"
+            problem = Problem(title: "名字重复了", message: "另一台电视已经叫这个名字了，换一个好分清。")
         } else {
             model.sheet = nil
             model.rename(tv, to: clean)
@@ -395,82 +339,72 @@ struct RenamePanel: View {
 
 // MARK: 找不到电视
 
-struct FindTvSteps: View {
+struct FindTvPanel: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("最快：扫电视上的码").jt(16, .semibold).foregroundColor(Palette.text1)
-                Text("电视上打开「镜投接收端」，扫屏幕上的二维码，不用填地址。").jt(14).foregroundColor(Palette.text2).lineSpacing(3)
-                PillButton(title: "扫电视上的码", primary: true, icon: "qrcode.viewfinder") { model.sheet = .scan }.padding(.top, 4)
-            }
-            Palette.line.frame(height: 1)
-            VStack(alignment: .leading, spacing: 8) {
-                Text("扫不了，就对一下网络名字").jt(16, .semibold).foregroundColor(Palette.text1)
-                step(1, "电视上打开「镜投接收端」，看左下角「电视连的网络」后面写的是什么")
-                step(2, "再看手机连的是哪个 Wi‑Fi：打开「设置」，点「无线局域网」")
-                bullet("**名字不一样**：把手机换到和电视一样的 Wi‑Fi。")
-                bullet("**电视写着「网线」**：手机连同一个路由器的 Wi‑Fi。还搜不到，就让电视也连这个 Wi‑Fi。")
-                bullet("**名字里有「访客」**：换成家里平时用的那个。")
-                bullet("**电视上没写名字**：在电视的网络设置里看它连的是哪个。")
-            }
-            Palette.line.frame(height: 1)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("网络是对的，还是搜不到").jt(16, .semibold).foregroundColor(Palette.text1)
-                Text(t("可能是手机没让镜投找家里的设备。点「去打开」，把「本地网络」那一项打开。")).jt(14).foregroundColor(Palette.text2).lineSpacing(3)
-                PillButton(title: "去打开", icon: "gearshape") { SystemSettings.open() }.padding(.top, 4)
+        SheetScreen(title: "找不到电视？") {
+            Form {
+                Section {
+                    Button { model.sheet = .scan } label: { RowLabel(icon: "qrcode.viewfinder", title: "扫电视上的码") }
+                } header: { Text("最快的办法") } footer: { Text("电视上打开「镜投接收端」，扫屏幕上的二维码，不用填地址。") }
+                Section {
+                    step(1, "电视上打开「镜投接收端」，看左下角「电视连的网络」后面写的是什么。")
+                    step(2, "再看手机连的是哪个 Wi‑Fi：打开「设置」，点「无线局域网」。")
+                } header: { Text("扫不了，就对一下网络名字") }
+                Section {
+                    tip("名字不一样", "把手机换到和电视一样的 Wi‑Fi。")
+                    tip("电视写着「网线」", "手机连同一个路由器的 Wi‑Fi。还搜不到，就让电视也连这个 Wi‑Fi。")
+                    tip("名字里有「访客」", "换成家里平时用的那个。")
+                    tip("电视上没写名字", "在电视的网络设置里看它连的是哪个。")
+                }
+                Section {
+                    Button { SystemSettings.open() } label: { RowLabel(icon: "gearshape", title: "去打开「本地网络」") }
+                } header: { Text("网络是对的，还是搜不到") } footer: { Text(t("可能是手机没让镜投找家里的设备。点上面，把「本地网络」那一项打开。")) }
+                Section {
+                    Button { model.sheet = .manual } label: { RowLabel(icon: "keyboard", title: "输入电视地址") }
+                }
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func step(_ n: Int, _ s: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("\(n)").jt(13, .bold, limit: 1.6).foregroundColor(Palette.amberText)
-            Text(t(s)).jt(14).foregroundColor(Palette.text1).lineSpacing(3)
+        Label { Text(t(s)) } icon: { Image(systemName: "\(n).circle.fill").foregroundColor(Brand.accent) }
+    }
+
+    private func tip(_ a: String, _ b: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(a)
+            Text(t(b)).font(.footnote).foregroundColor(.secondary)
         }
         .accessibilityElement(children: .combine)
-    }
-
-    private func bullet(_ md: String) -> some View {
-        Text((try? AttributedString(markdown: t(md))) ?? AttributedString(md))
-            .jt(14).foregroundColor(Palette.text2).lineSpacing(3).padding(.leading, 16)
-    }
-}
-
-struct FindTvPanel: View {
-    @EnvironmentObject private var model: AppModel
-    var body: some View {
-        Panel(title: "找不到电视？") {
-            FindTvSteps()
-        } footer: {
-            WideButton(title: "输入电视地址", primary: false) { model.sheet = .manual }
-        }
     }
 }
 
 // MARK: 使用提示
 
-struct HelpPanel: View {
+struct HelpList: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        Panel(title: "使用提示") {
-            VStack(spacing: 10) {
-                link("play.rectangle", "怎么开始投屏", "点开始以后，系统会弹出一个框，看看该点哪个") { model.sheet = .startGuide }
+        List {
+            Section {
+                Button { model.sheet = .startGuide } label: { OpenRow(icon: "play.rectangle", title: "怎么开始投屏", note: "系统会弹出一个框，看看该点哪个") }
+                Button { model.sheet = .findTv } label: { OpenRow(icon: "magnifyingglass", title: "搜不到电视？", note: "先扫电视上的码；扫不了，看怎么对两边的网络") }
+            }
+            Section {
                 tip("lock", "看的时候别锁屏", "手机一锁屏，电视上就没有画面了\(model.survivesSwitching ? "；切到别的 App 不会断" : "")。")
                 tip("bell", "手机上的通知也会出现在电视上", "投整个屏幕时才会这样；不想被看到的内容，投屏前先关掉，或者打开「勿扰模式」。")
                 tip("eye.slash", "有的视频投出去是黑的", "部分视频 App 不让录屏，投出去是黑屏或没有声音，不是镜投坏了。")
                 tip("clock", "电视刚开机要等约 1 分钟", "电视主页出现后接收端才会启动；这期间点开始，手机会自动等它。")
-                tip("hand.tap", "长按图标，投到上次的电视", "长按主屏幕上的「镜投」图标，点写着电视名的那一项，再照着点开始。")
-                tip("record.circle", "从控制中心直接开始", "打开控制中心，长按录屏按钮（圆圈里一个圆点），选「镜投」，点「开始直播」，就投到上次的电视。\(addRecordButton)")
-                tip("bell.badge", "不回镜投也能停", "投屏的时候打开通知，长按镜投那一条，能停止投屏，也能换模式。要先允许镜投发通知，在「设置」里能打开。")
-                link("magnifyingglass", "搜不到电视？", "先扫电视上的码；扫不了，点这里看怎么对两边的网络") { model.sheet = .findTv }
             }
-        } footer: {
-            WideButton(title: "知道了") { model.sheet = nil }
+            Section {
+                tip("hand.tap", "长按图标，投到上次的电视", "长按主屏幕上的「镜投」图标，点写着电视名的那一项，再照着点开始。")
+                tip("record.circle", "从控制中心直接开始", "打开控制中心，长按录屏按钮（圆圈里一个圆点），选「镜投」，点「\(Device.broadcastBox.go)」，就投到上次的电视。\(addRecordButton)")
+                tip("bell.badge", "不回镜投也能停", "投屏的时候打开通知，长按镜投那一条，能停止投屏，也能换模式。要先允许镜投发通知，在「设置」里能打开。")
+            }
         }
+        .listStyle(.insetGrouped)
     }
 
     /// iOS 18 起在控制中心里直接加按钮，之前要到「设置」里加。
@@ -480,14 +414,12 @@ struct HelpPanel: View {
     }
 
     private func tip(_ icon: String, _ title: String, _ body: String) -> some View {
-        RowBody(icon: icon, title: t(title), subtitle: Text(t(body)), titleLines: 4) { EmptyView() }
-            .card().accessibilityElement(children: .combine)
+        RowLabel(icon: icon, title: t(title), note: t(body)).accessibilityElement(children: .combine)
     }
+}
 
-    private func link(_ icon: String, _ title: String, _ body: String, _ go: @escaping () -> Void) -> some View {
-        Button(action: go) { RowBody(icon: icon, title: t(title), subtitle: Text(t(body)), titleLines: 4) { Chevron() }.card() }
-            .buttonStyle(PressScale())
-    }
+struct HelpPanel: View {
+    var body: some View { SheetScreen(title: "使用提示") { HelpList() } }
 }
 
 // MARK: 设置、关于
@@ -496,24 +428,31 @@ struct SettingsPanel: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        Panel(title: "设置") {
-            VStack(spacing: 10) {
-                row("slider.horizontal.3", "画面设置", "清晰度、画面填充、裁黑边、声音") { model.sheet = .picture }
-                row("questionmark.circle", "使用提示", "锁屏、通知、黑屏这些要知道的事") { model.sheet = .help }
-                NoticeRow()
-                row("hand.raised", "权限", "本地网络用来找电视，相机用来扫码。点这里到系统设置里开关") { SystemSettings.open() }
-                row("sparkles", "再看一遍第一次使用的介绍", nil) {
-                    model.sheet = nil
-                    model.showWelcome = true
+        SheetScreen(title: "设置") {
+            Form {
+                Section {
+                    NavigationLink { PictureForm().navigationTitle("画面设置").navigationBarTitleDisplayMode(.inline) } label: {
+                        RowLabel(icon: "slider.horizontal.3", title: "画面设置")
+                    }
+                } footer: { Text("清晰度、画面填充、裁黑边、声音。") }
+                NoticeSection()
+                Section {
+                    Button { SystemSettings.open() } label: { RowLabel(icon: "hand.raised", title: "本地网络和相机权限") }
+                } footer: { Text("本地网络用来找电视，相机用来扫码。点这里到系统设置里开关。") }
+                Section {
+                    NavigationLink { HelpList().navigationTitle("使用提示").navigationBarTitleDisplayMode(.inline) } label: {
+                        RowLabel(icon: "questionmark.circle", title: "使用提示")
+                    }
+                    Button {
+                        model.sheet = nil
+                        model.showWelcome = true
+                    } label: { RowLabel(icon: "sparkles", title: "再看一遍介绍") }
+                    NavigationLink { AboutList().navigationTitle("关于镜投").navigationBarTitleDisplayMode(.inline) } label: {
+                        RowLabel(icon: "info.circle", title: "关于镜投")
+                    }
                 }
-                row("info.circle", "关于镜投", "版本 \(AppInfo.version)") { model.sheet = .about }
             }
-        } footer: { EmptyView() }
-    }
-
-    private func row(_ icon: String, _ title: String, _ sub: String?, _ go: @escaping () -> Void) -> some View {
-        Button(action: go) { RowBody(icon: icon, title: title, subtitle: sub.map { Text($0) }) { Chevron() }.card() }
-            .buttonStyle(PressScale())
+        }
     }
 }
 
@@ -524,50 +463,34 @@ enum AppInfo {
     static let source = URL(string: "https://github.com/jinyule/android-tv-mirror")!
 }
 
-struct AboutPanel: View {
-    @Environment(\.openURL) private var openURL
-
+struct AboutList: View {
     var body: some View {
-        Panel(title: "关于镜投") {
-            HStack(spacing: 14) {
-                BrandMark(size: 36).frame(width: 60, height: 60)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.surface2))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("镜投").jt(20, .semibold).foregroundColor(Palette.text1)
-                    Text("版本 \(AppInfo.version)").jt(14, digits: true).foregroundColor(Palette.text2)
+        List {
+            Section {
+                VStack(spacing: 6) {
+                    BrandMark(size: 64)
+                    Text("镜投").font(.title2.bold())
+                    Text("版本 \(AppInfo.version)").font(.subheadline).foregroundColor(.secondary)
+                    Text(t("把手机上的画面和声音，投到家里的电视上。")).font(.subheadline).foregroundColor(.secondary).multilineTextAlignment(.center)
                 }
+                .frame(maxWidth: .infinity).accessibilityElement(children: .combine)
+                .listRowBackground(Color.clear)
             }
-            .accessibilityElement(children: .combine)
-            Text(t("把手机上的画面和声音，投到家里的电视上。")).jt(15).foregroundColor(Palette.text1)
-            Promises()
-            VStack(spacing: 10) {
-                row("tv", "电视上怎么装", "电视要装「镜投接收端」，每一步都有图") { openURL(AppInfo.tvInstall) }
-                row("safari", "镜投的网页", "图文说明、常见问题") { openURL(AppInfo.site) }
-                row("chevron.left.forwardslash.chevron.right", "源代码", "全部公开，谁都可以看") { openURL(AppInfo.source) }
+            Section {
+                RowLabel(icon: "gift", title: "免费", note: "没有会员，也没有试用后自动扣钱")
+                RowLabel(icon: "megaphone", title: "无广告", note: "投之前、投的时候都没有")
+                RowLabel(icon: "person.crop.circle", title: "不用注册", note: "不要手机号，打开就能用")
             }
-        } footer: { EmptyView() }
-    }
-
-    private func row(_ icon: String, _ title: String, _ sub: String, _ go: @escaping () -> Void) -> some View {
-        Button(action: go) { RowBody(icon: icon, title: title, subtitle: Text(sub)) { Chevron() }.card() }.buttonStyle(PressScale())
+            Section {
+                Link(destination: AppInfo.tvInstall) { RowLabel(icon: "tv", title: "电视上怎么装", note: "电视要装「镜投接收端」，每一步都有图") }
+                Link(destination: AppInfo.site) { RowLabel(icon: "safari", title: "镜投的网页", note: "图文说明、常见问题") }
+                Link(destination: AppInfo.source) { RowLabel(icon: "chevron.left.forwardslash.chevron.right", title: "源代码", note: "全部公开，谁都可以看") }
+            }
+        }
+        .listStyle(.insetGrouped)
     }
 }
 
-struct Promises: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            line("免费", "没有会员，也没有试用后自动扣钱")
-            line("无广告", "投之前、投的时候都没有")
-            line("不用注册", "不要手机号，打开就能用")
-        }
-    }
-
-    private func line(_ a: String, _ b: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "checkmark").jt(13, .bold).foregroundColor(Palette.amberText).accessibilityHidden(true)
-            (Text(a).fontWeight(.semibold).foregroundColor(Palette.text1) + Text("　" + b).foregroundColor(Palette.text2)).jt(15)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .combine)
-    }
+struct AboutPanel: View {
+    var body: some View { SheetScreen(title: "关于镜投") { AboutList() } }
 }

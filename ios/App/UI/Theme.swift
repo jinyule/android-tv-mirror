@@ -1,33 +1,13 @@
 import SwiftUI
 import UIKit
 
-/// 颜色和安卓手机端同一套（docs/spec/IMPL-SPEC.md 第 2.1.1 节），跟随系统的浅色 / 深色。
-enum Palette {
-    static let bg = dynamic(day: 0xFFF4F0E9, night: 0xFF0B0B0D)
-    static let surface1 = dynamic(day: 0xFFFFFDF9, night: 0xFF151517)
-    static let surface2 = dynamic(day: 0xFFEAE5DC, night: 0xFF1E1D21)
-    static let surface3 = dynamic(day: 0xFFE0DAD0, night: 0xFF26252A)
-    static let line = dynamic(day: 0x171B1915, night: 0x14EFEAE2)
-    static let line2 = dynamic(day: 0x2E1B1915, night: 0x29EFEAE2)
-    static let text1 = dynamic(day: 0xFF1B1915, night: 0xFFEFEAE2)
-    static let text2 = dynamic(day: 0xFF5F584F, night: 0xFFA8A29A)
-    static let text3 = dynamic(day: 0xFF6B645B, night: 0xFF8C877E)
+/// 颜色全用系统语义色，只有这一个琥珀色是镜投自己的。
+enum Brand {
+    /// 大面积的底：主按钮、开关、进度。上面的字用 `ink`，不用白字，白字看不清。
     static let amber = dynamic(day: 0xFFE9A93A, night: 0xFFF3B54A)
-    static let amberText = dynamic(day: 0xFF8A5A00, night: 0xFFF3B54A)
-    static let amberSoft = dynamic(day: 0x29E9A93A, night: 0x1FF3B54A)
-    static let amberLine = dynamic(day: 0x8CB07414, night: 0x73F3B54A)
+    /// 文字、图标用的深一档，日间在白底和灰底上对比度都够。和资源里的 AccentColor 是同一个色。
+    static let accent = dynamic(day: 0xFF8A5A00, night: 0xFFF3B54A)
     static let ink = Color(argb: 0xFF1A1408)
-    static let red = dynamic(day: 0xFFA33A2A, night: 0xFFF06A55)
-    static let redSoft = dynamic(day: 0x17A33A2A, night: 0x1FF06A55)
-    static let screenBg = dynamic(day: 0xFFFFFDF9, night: 0xFF0E0E10)
-    static let screenBorder = dynamic(day: 0x1A1B1915, night: 0x1AEFEAE2)
-    static let screenChip = dynamic(day: 0xFF3D3830, night: 0xFFD9D3CA)
-    static let screenLine = dynamic(day: 0x291B1915, night: 0x29EFEAE2)
-    static let progTrack = dynamic(day: 0x141B1915, night: 0x0FEFEAE2)
-    static let glow = dynamic(day: 0xFFE9A93A, night: 0xFFF3B54A)
-    static let snackBg = dynamic(day: 0xFF1B1915, night: 0xFF2B2A2F)
-    static let snackText = dynamic(day: 0xFFF4F0E9, night: 0xFFEFEAE2)
-    static let snackIcon = dynamic(day: 0xFFE9A93A, night: 0xFFF3B54A)
 
     private static func dynamic(day: UInt32, night: UInt32) -> Color {
         Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(argb: night) : UIColor(argb: day) })
@@ -45,61 +25,33 @@ extension Color {
     init(argb: UInt32) { self.init(UIColor(argb: argb)) }
 }
 
-enum Metrics {
-    /// iOS 26 起系统列表的圆角变大，自绘的卡片跟着走，放在一起才像一套。
-    static var card: CGFloat {
-        if #available(iOS 26, *) { return 26 }
-        return 10
-    }
-    static let ctaHeight: CGFloat = 56
-    static let touch: CGFloat = 44
-    /// 单栏时内容最宽多少（iPad 竖屏、分屏）。
-    static let columnMax: CGFloat = 620
-}
-
-/// 跟随系统「文字大小」的字号。
-private struct ScaledFont: ViewModifier {
-    @Environment(\.sizeCategory) private var category
-    let size: CGFloat
-    let weight: Font.Weight
-    let digits: Bool
-    /// 固定版位里的字（主按钮、标签）放大有上限，再大就把版面撑坏了。
-    let limit: CGFloat
-
-    func body(content: Content) -> some View {
-        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(category))
-        let scaled = min(UIFontMetrics.default.scaledValue(for: size, compatibleWith: traits), size * limit)
-        let font = Font.system(size: scaled, weight: weight)
-        return content.font(digits ? font.monospacedDigit() : font)
-    }
-}
-
-extension View {
-    func jt(_ size: CGFloat, _ weight: Font.Weight = .regular, digits: Bool = false, limit: CGFloat = 2.4) -> some View {
-        modifier(ScaledFont(size: size, weight: weight, digits: digits, limit: limit))
-    }
-
-    /// iPad 上窗口没占满屏幕时，系统在左上角放关闭、缩小、放大三个钮；顶栏左边让开它们。
-    @ViewBuilder func clearOfWindowControls() -> some View {
-        if #available(iOS 26, *) { containerCornerOffset(.leading, sizeToFit: true) } else { self }
-    }
-
-    /// 卡片底：底色、圆角、一像素描边。
-    func card(_ fill: Color = Palette.surface1, line: Color = Palette.line) -> some View {
-        background(RoundedRectangle(cornerRadius: Metrics.card, style: .continuous).fill(fill))
-            .overlay(RoundedRectangle(cornerRadius: Metrics.card, style: .continuous).strokeBorder(line, lineWidth: 1))
-    }
-}
-
 enum Device {
     static var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     static var systemName: String { isPad ? "iPadOS" : "iOS" }
+    /// 系统直播那个框的标题和按钮，iOS 27 起改了叫法（iPadOS 27 真机上看到的）。
+    static var broadcastBox: (title: String, go: String) {
+        if #available(iOS 27, *) { return ("屏幕共享", "开始共享") }
+        return ("屏幕直播", "开始直播")
+    }
+    static var icon: String { isPad ? "ipad" : "iphone" }
 }
 
-/// 文案里都写「手机」，在 iPad 上换成「iPad」，和汉字挨着时补上空格。
-func t(_ text: String) -> String { Device.isPad ? padWording(text) : text }
+/// 给自动点按用的固定标识，界面改字、改样子都不变。
+enum ID {
+    static let start = "cast.start", stop = "cast.stop", cancel = "cast.cancel", guideStart = "guide.start"
+    static let settings = "nav.settings", help = "nav.help"
+    static let search = "tv.search", edit = "tv.edit", scan = "tv.scan", manual = "tv.manual", find = "tv.find", delete = "tv.delete"
+    static let mode = "cast.mode", picture = "cast.picture", switchTv = "cast.switch", details = "cast.details"
+    static let address = "manual.address", add = "manual.add", notices = "settings.notices", undo = "snack.undo", next = "welcome.next"
+    /// 列表里第几台，从 0 数起。
+    static func tv(_ i: Int) -> String { "tv.row.\(i)" }
+    static func info(_ i: Int) -> String { "tv.info.\(i)" }
+}
 
-func padWording(_ text: String) -> String {
+/// 文案里都写「手机」，按设备换成「iPhone」或「iPad」，和汉字挨着时补上空格。
+func t(_ text: String) -> String { deviceWording(text, Device.isPad ? "iPad" : "iPhone") }
+
+func deviceWording(_ text: String, _ device: String) -> String {
     var out = ""
     // 引用电视屏幕上的原话，电视上写的就是「手机」，不能换
     let quoted = "「在手机上输入电视地址」", mark = "\u{E000}"
@@ -111,7 +63,7 @@ func padWording(_ text: String) -> String {
     while let r = rest.range(of: "手机") {
         out += rest[..<r.lowerBound]
         if isHan(out.last) { out += " " }
-        out += "iPad"
+        out += device
         rest = rest[r.upperBound...]
         if isHan(rest.first) { out += " " }
     }

@@ -20,10 +20,15 @@ enum StartMethod {
 enum Sheet: Identifiable, Equatable {
     case startGuide, picture, manual, findTv, help, settings, about, scan
     case rename(String)
+    /// 一台电视的详情：原名、地址、改名、删除。
+    case tvInfo(String)
 
     var id: String {
-        if case .rename(let tv) = self { return "rename-" + tv }
-        return String(describing: self)
+        switch self {
+        case .rename(let tv): return "rename-" + tv
+        case .tvInfo(let tv): return "tvInfo-" + tv
+        default: return String(describing: self)
+        }
     }
 }
 
@@ -61,6 +66,8 @@ enum LaunchNotice: Equatable {
 final class AppModel: ObservableObject {
     let cast: any CastControlling
     let startMethod: StartMethod
+    /// 开始投屏前要先办的事：没问过能不能发通知的，问一次。由 RootView 接上。
+    var beforeStart: () async -> Void = {}
 
     @Published var sheet: Sheet?
     @Published var snack: Snack?
@@ -264,21 +271,18 @@ final class AppModel: ObservableObject {
         if managing { return togglePick(tv) }
         if busy {
             guard tv.id != snap.tv?.id, tv.id != snap.switchingTo?.id else { return }
-            askSwitch(to: tv, after: ask == nil ? 0 : 0.1)
+            askSwitch(to: tv)
         } else {
+            if cast.selectedTvId != tv.id { Haptic.pick() }
             cast.selectedTvId = tv.id
             if case .notFound = launchNotice { launchNotice = nil }
         }
     }
 
-    /// 问要不要换到这台。面板、扫码页还在收起时弹不出对话框，而且系统会一直当它弹着，以后再点也不出来，所以等收完再问。
-    func askSwitch(to tv: TvRecord, after delay: TimeInterval) {
-        ask = nil
-        let show = { [weak self] in
-            guard let self, self.busy, tv.id != self.snap.tv?.id else { return }
-            self.ask = .switchTv(to: tv)
-        }
-        if delay == 0 { show() } else { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { show() } }
+    /// 问要不要换到这台。面板、扫码页还没收完也可以直接调：`SheetHost` 会等收完再弹。
+    func askSwitch(to tv: TvRecord) {
+        guard busy, tv.id != snap.tv?.id else { return }
+        ask = .switchTv(to: tv)
     }
 
     /// 真正开始。系统直播按钮那条路由按钮自己弹框，这里只是先把投到哪台、投什么交代好。
@@ -344,7 +348,7 @@ final class AppModel: ObservableObject {
     func add(scanned text: String) -> Bool {
         guard let tv = try? cast.add(scanned: text) else { return false }
         if busy {
-            askSwitch(to: tv, after: 0.7)
+            askSwitch(to: tv)
         } else {
             cast.selectedTvId = tv.id
             launchNotice = nil
@@ -433,7 +437,11 @@ final class AppModel: ObservableObject {
 
     /// 不是从主按钮来的开始：能直接弹系统框就弹，不能就摆出带按钮的说明。
     func beginStart() {
-        if startMethod == .contentPicker, !needsStartGuide { start() } else { sheet = .startGuide }
+        Task {
+            await beforeStart()
+            guard !busy else { return }
+            if startMethod == .contentPicker, !needsStartGuide { start() } else { sheet = .startGuide }
+        }
     }
 }
 
@@ -444,6 +452,7 @@ extension AppModel {
 #endif
 
 enum Haptic {
+    @MainActor static func pick() { UISelectionFeedbackGenerator().selectionChanged() }
     @MainActor static func success() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
     @MainActor static func warning() { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
 }
