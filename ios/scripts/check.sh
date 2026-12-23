@@ -28,7 +28,7 @@ bundles() {
     local app=build/dd-device-unsigned/Build/Products/Debug-iphoneos/Jingtou.app bad=0 path want got
     while read -r path want; do
         got=$(plutil -extract MinimumOSVersion raw "$app/$path" 2>&1)
-        [ "$got" = "$want" ] || { echo "error: $path 最低系统应是 $want，现在是 $got"; bad=1; }
+        [ "$got" = "$want" ] || { echo "error: $path 最低系统应是 ${want}，现在是 $got"; bad=1; }
     done <<'L'
 Info.plist 15.0
 PlugIns/JingtouBroadcast.appex/Info.plist 15.0
