@@ -137,11 +137,15 @@ final class FakeMedia: MediaPipeline, @unchecked Sendable {
         wantKey = true
     }
 
+    /// 系统一块声音都不给。
+    var noSound: Bool { get { quiet.with { $0 } } set { quiet.with { $0 = newValue } } }
+    private let quiet = Locked(false)
+
     private func frame() {
         guard running, !paused else { return }
         sink?.videoFrame(Data([0, 0, 0, 1, wantKey ? 0x65 : 0x41]) + Data(count: 2000), key: wantKey, ptsUs: Proto.nowUs())
         wantKey = false
-        sink?.audio(Data(repeating: 0x20, count: 1920), ptsUs: Proto.nowUs())
+        if !noSound { sink?.audio(Data(repeating: 0x20, count: 1920), ptsUs: Proto.nowUs()) }
     }
 
     func update(caps: TvCaps, settings: CastSettings) { q.async { [self] in updates += 1; begin(caps, settings) } }

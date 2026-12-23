@@ -258,6 +258,20 @@ final class SessionEngineTests: XCTestCase {
         XCTAssertEqual(media.now { $0.settings?.maxHeight }, 1080)
     }
 
+    /// 系统给不给声音样本，变了才写一行日志。
+    func testLogsWhenSoundStopsComing() {
+        let lines = Locked<[String]>([])
+        Log.tap = { l in if l.contains("声音样本") { lines.with { $0.append(l) } } }
+        defer { Log.tap = nil }
+        let t = tv()
+        cast(t)
+        streaming(t)
+        wait("有声音") { lines.with { $0 } == ["系统在给声音样本"] }
+        media.noSound = true
+        wait("没声音") { lines.with { $0 }.count == 2 }
+        XCTAssertEqual(lines.with { $0 }.last, "系统没有给声音样本")
+    }
+
     func testSwitchKeepsOldUntilNewIsReady() {
         let a = tv { _, _ in ["tvId": "tv-a", "name": "A"] }
         let b = tv { _, n in n < 1 ? ["accepted": "0", "reason": "need_confirm"] : ["tvId": "tv-b", "name": "B"] }

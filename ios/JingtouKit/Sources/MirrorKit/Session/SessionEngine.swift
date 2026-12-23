@@ -66,6 +66,8 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         /// 当前连接上已经发过格式；之前的画面、声音都是旧编码器剩下的，不发。
         var videoReady = false
         var audioReady = false
+        /// 上一块声音什么时候来的。
+        var audioAtMs = Int64.min / 2
         var failure: ConnectFailure?
         /// 当前电视正在握手的 socket。
         var pending: TcpSocket?
@@ -130,6 +132,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     private var ticker: DispatchSourceTimer?
     private var tips = CastTips()
     private var tvTip = TvTipSender()
+    private var audioComing: Bool?
     private var lastTickMs = Proto.nowMs()
     // 只在通知队列用
     private var heartbeat: DispatchSourceTimer?
@@ -572,10 +575,19 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
             i.net = .init(mode: q.mode, bitrate: q.bitrate, maxBitrate: c.cc.modeMaxBps, sendBps: c.sendBps, audio: c.cc.audioOn,
                           delayMs: q.netDelayMs, rttMs: q.rttMs, congested: q.congested, congestionEvents: q.congestionEvents, stalls: stallsSeen(c))
         }
+        logAudio(now)
         let turned = tips.tick(tipClock(), i)
         showTips()
         if turned { changed() }
         syncTvTip()
+    }
+
+    /// 系统给不给声音样本，变了才记一行：没在放东西时也可能一块都不给。
+    private func logAudio(_ now: Int64) {
+        let coming = now - s.audioAtMs <= 2_000
+        guard applied.sendAudio, coming != audioComing else { return }
+        audioComing = coming
+        Log.numbers(coming ? "系统在给声音样本" : "系统没有给声音样本")
     }
 
     private func above720(_ s: CastSettings) -> Bool { Caps(caps, mode: s.mode, res: s.maxHeight).boxShort > 720 }
@@ -881,7 +893,11 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
 
     public func audio(_ pcmS16LE: Data, ptsUs: Int64) {
         if s.blackSinceMs != nil && Self.audible(pcmS16LE) { s.heardMs = Proto.nowMs() }
-        s.with { $0.audioReady ? $0.current : nil }?.sendAudio(pcmS16LE, ptsUs: ptsUs)
+        let c: Connection? = s.with {
+            $0.audioAtMs = Proto.nowMs()
+            return $0.audioReady ? $0.current : nil
+        }
+        c?.sendAudio(pcmS16LE, ptsUs: ptsUs)
     }
 
     public func blackScreenChanged(_ black: Bool) {
