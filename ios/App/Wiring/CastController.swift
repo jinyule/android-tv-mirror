@@ -91,6 +91,7 @@ final class CastController: ObservableObject, CastControlling {
     }
 
     func search() { directory.search() }
+    func search(auto: Bool) { directory.search(auto: auto) }
     func add(scanned: String) throws -> TvRecord { try directory.add(scanned: scanned) }
     func add(host: String, port: Int) async throws -> TvRecord { try await directory.add(host: host, port: port) }
     func rename(_ id: String, to name: String?) { directory.rename(id, to: name) }
