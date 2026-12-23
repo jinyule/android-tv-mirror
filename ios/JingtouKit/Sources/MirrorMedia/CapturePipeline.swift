@@ -477,7 +477,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
         if let l = layout { s.crop = String(format: "%.3f,%.3f-%.3f,%.3f", l.crop.x0, l.crop.y0, l.crop.x1, l.crop.y1); s.source = "\(l.srcWidth)x\(l.srcHeight)" }
         let hot = ProcessInfo.processInfo.thermalState == .critical
         if governor.tick(nowNs: now, encoded: s.encoded, skipped: s.skipped, busy: s.shapeMs * 1e6 / Double(clock.intervalNs), freeMemory: free, hot: hot) {
-            Self.log.notice("自动降到第 \(self.governor.step.rawValue) 档：编 \(s.encoded) 跳 \(s.skipped) 剩余内存 \(s.freeMB ?? -1)MB 过热 \(hot)")
+            Self.log.notice("自动降到第 \(self.governor.step.rawValue) 档：来 \(s.arrived) 编 \(s.encoded) 跳 \(s.skipped) 缩放 \(s.shapeMs)ms 编码 \(s.encodeMs)ms 最慢 \(s.encodeMaxMs)ms 剩余内存 \(s.freeMB ?? -1)MB 过热 \(hot)")
             clock.drawSoon()
             tick()
         }
