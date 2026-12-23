@@ -135,7 +135,7 @@ enum DemoScene: String, CaseIterable, Identifiable {
     case connecting, connectingOffline, connectingStarting, confirmFirst, confirmTakeover, tvBusy, scanOnly
     case casting, castingDetails, castingSilent, castingCompat, castingBlack, castingSlow, castingSwitchList, castingSwitching, castingWindow
     case askSwitch, askDelete, reconnecting
-    case endedByTv, takenOver, denied, deniedFirst, timeout, reconnectFailed, lockStopped, shareStopped, encoderError, tvStuck, versionMismatch
+    case endedByTv, takenOver, denied, deniedFirst, timeout, reconnectFailed, lockStopped, shareStopped, systemStopped, encoderError, tvStuck, versionMismatch
     case stoppedSnack
 
     var id: String { rawValue }
@@ -219,6 +219,7 @@ enum DemoScene: String, CaseIterable, Identifiable {
         case .reconnectFailed: c.go(.ended, tv: a, end: "reconnect_failed")
         case .lockStopped: c.go(.ended, tv: a, end: "screen_off")
         case .shareStopped: c.go(.ended, tv: a, end: "projection_stopped")
+        case .systemStopped: c.go(.ended, tv: a, end: "system_stopped")
         case .encoderError: c.go(.ended, tv: a, end: "encoder_error")
         case .tvStuck: c.go(.ended, tv: a, end: "media_stuck")
         case .versionMismatch: c.go(.ended, tv: a, end: "version")
