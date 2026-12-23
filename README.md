@@ -22,7 +22,9 @@
 
 人在国内点「国内下载」。下不动就换另一个，两个是同一个文件。
 
-现在是 0.1.7 版。苹果手机不能用，也没有电脑版。
+现在是 0.1.7 版。手机版只能装在安卓手机上，没有电脑版。
+
+**苹果手机、iPad**：iPad 能用了，iPhone 版还没在真的 iPhone 上试过。都不能直接下载，要有一台 Mac 自己装，先看下面的[「苹果手机、iPad 能用吗」](#常见问题)。
 
 每一版改了什么：[国内](https://gitee.com/gkimfdqqqq/android-tv-mirror/releases) ｜ [国外](https://github.com/jinyule/android-tv-mirror/releases)。那里只用来看，安装包从上面的表里下。国内那页附件里的，有的手机下来装不了。
 
@@ -159,15 +161,23 @@
 
 **以前装过旧版（0.1.6 或更早）怎么办。** 新版盖不掉旧版，系统会当成另外一个 App。手机和电视都先装新的，再把旧的卸掉，然后打开新的。电视上新旧两个都留着会抢，可能投不上。设置和记住的手机、电视要重来一次。
 
+**苹果手机、iPad 能用吗。** iPad 能用了，系统要 iPadOS 27，我们拿一台真的 iPad 投过真的电视。iPhone 版写好了，但还没在真的 iPhone 上试过，不敢说能用。
+
+- 没有上架，也没有能直接下载的安装包。要有一台 Mac，照说明自己装：[国内](https://gitee.com/gkimfdqqqq/android-tv-mirror/blob/main/ios/README.md) ｜ [国外](https://github.com/jinyule/android-tv-mirror/blob/main/ios/README.md)。
+- 用免费的苹果账号装，7 天后就打不开了，要用 Mac 重装一次。
+- 不能只投一个 App，只能投整个屏幕，弹出的消息电视上也看得到。
+- 一锁屏，投屏就停。
+
 **会不会收集我的信息。** 不会。用过的电视、给电视起的名字，只记在你自己的手机和电视里。画面在家里的网络里传时没有加密，所以别在酒店、公司这类和陌生人共用的网络里投。
 
 <details>
 <summary><b>试过的设备</b>（点开）</summary>
 
 - 手机：iQOO 12（安卓 16，两种投法都用过）；荣耀 70（安卓 14，只试过「只投一个 App」的第一次设置）。
+- 平板：iPad（iPadOS 27，投整个屏幕）。
 - 电视：酷开、创维 E6200（安卓 5.0）；创维的一台老电视（安卓 4.4）。这几台上的镜投，是我们用电脑装上去的，不是用 U 盘。
 
-没列出来的不是不能用，是还没试过。安卓 11、12、13 的手机，还有小米、海信、TCL 这些牌子的电视，都还没有真机试过。
+没列出来的不是不能用，是还没试过。安卓 11、12、13 的手机，还有 iPhone，和小米、海信、TCL 这些牌子的电视，都还没有真机试过。
 
 </details>
 
@@ -211,6 +221,8 @@ Release 签名是可选的。构建时如果能读到 `~/.jingtou-release/signin
 
 打 APK 用 JDK 17 及以上即可；跑单测要 JDK 21 或更新（手机端单测按 Android 16 跑，Robolectric 要 Java 21+；电视端单测为了覆盖 Android 4.4 固定在 Robolectric 4.12.2，靠换新版 ASM 支持新 JDK）。原因、提交前的门禁命令和 lint 基线口径见 [docs/DESIGN.md](docs/DESIGN.md) §3。
 
+苹果版（iPhone、iPad）的编译和装机见 [ios/README.md](ios/README.md)。
+
 ### 设计和协议
 
 完整的设计、协议和实现说明见 [docs/DESIGN.md](docs/DESIGN.md) 与 [docs/spec/](docs/spec/)。扫码不可用时，手机端可以用「搜索」发现电视，也可以手动填写电视 IP 地址；系统相机扫发现码会打开 [docs/tv/](docs/tv/index.html) 那一页，再由它拉起镜投。
@@ -225,6 +237,7 @@ Release 签名是可选的。构建时如果能读到 `~/.jingtou-release/signin
 common/                 纯 Java 协议库（--release 8）
 sender/                 手机端 App「镜投」（com.jinyule.mirror.sender）
 receiver/               电视端 App「镜投接收端」（com.jinyule.mirror.receiver）
+ios/                    苹果版「镜投」（iPhone、iPad）
 tools/testsender/       电脑上的测试发送端
 tools/testreceiver/     电脑上的测试接收端
 docs/index.html         宣传页（GitHub Pages 首页），图在 docs/img/

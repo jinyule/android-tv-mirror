@@ -379,6 +379,7 @@
       <p class="after">手机版和电视版都要装，电视上那个叫「镜投接收端」。现在是 0.1.7 版。</p>
       <!-- ↑↑↑ 发新版只改这一块 ↑↑↑ -->
       <!-- 国内发行版页里的附件，手机会存成 .apk.zip，装不了，所以这里只让人去看改了什么，不让去那儿下。 -->
+      <p class="after">手机版只能装在安卓手机上。<a href="#apple">苹果手机、iPad 看这里</a></p>
       <p class="after">每一版改了什么：<span class="two"><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror/releases" aria-label="每一版改了什么，国内">国内</a><a href="https://github.com/jinyule/android-tv-mirror/releases" aria-label="每一版改了什么，国外">国外</a></span><br>那里只用来看，安装包点上面的按钮下。国内那页附件里的，有的手机下来装不了。</p>
       <p class="after"><a href="#brands">先看你的电视能不能装</a></p>
       <p class="after wx">在微信、QQ 里点下载没反应？<span class="nw">点右上角 <span class="menu">…</span>，</span>选「在浏览器打开」。</p>
@@ -622,8 +623,18 @@
           </div>
         </details>
         <details>
-          <summary>苹果手机能用吗</summary>
-          <div class="a"><p>不能，镜投只有安卓版。</p></div>
+          <summary>苹果手机、iPad 能用吗</summary>
+          <div class="a" id="apple">
+            <p><b>iPad 能用了</b>，系统要 iPadOS 27。我们拿一台真的 iPad 投过真的电视。</p>
+            <p><b>iPhone 版写好了，但还没在真的 iPhone 上试过</b>，不敢说能用。</p>
+            <p>苹果版没有上架，也没有能直接下载的安装包，上面的「手机版」苹果设备装不了。现在要有一台 Mac，照说明自己装：<span class="two"><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror/blob/main/ios/README.md" aria-label="苹果版怎么装，国内">国内</a><a href="https://github.com/jinyule/android-tv-mirror/blob/main/ios/README.md" aria-label="苹果版怎么装，国外">国外</a></span></p>
+            <p>用免费的苹果账号装，7 天后就打不开了，要用 Mac 重装一次。</p>
+            <p>还有两件事做不到：</p>
+            <ul>
+              <li>不能只投一个 App，只能投整个屏幕，弹出的消息电视上也看得到。</li>
+              <li>一锁屏，投屏就停。</li>
+            </ul>
+          </div>
         </details>
         <details>
           <summary>能把电脑投到电视上吗</summary>
@@ -650,13 +661,14 @@
 
   <section class="part wrap" id="tested">
     <h2>试过的设备</h2>
-    <p class="intro">下面这些是真的拿来试过的。没列出来的不是不能用，是还没试过。安卓 11、12、13 的手机，还有小米、海信、TCL 这些牌子的电视，都还没有真机试过。</p>
+    <p class="intro">下面这些是真的拿来试过的。没列出来的不是不能用，是还没试过。安卓 11、12、13 的手机，还有 iPhone，和小米、海信、TCL 这些牌子的电视，都还没有真机试过。</p>
     <div class="tested">
       <div>
-        <h3>手机</h3>
+        <h3>手机和平板</h3>
         <ul>
           <li>iQOO 12<span>安卓 16，两种投法都用过</span></li>
           <li>荣耀 70<span>安卓 14，只试过「只投一个 App」的第一次设置</span></li>
+          <li>iPad<span>iPadOS 27，投整个屏幕</span></li>
         </ul>
       </div>
       <div>
@@ -668,7 +680,7 @@
       </div>
     </div>
     <p class="tip">这几台电视上的镜投，是我们用电脑装上去的，不是用 U 盘。</p>
-    <p class="tip">手机要安卓 10 或更新，电视要安卓 4.4 或更新。用过别的型号，好不好用都欢迎告诉我们：<span class="two"><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror/issues" aria-label="告诉我们，国内">国内</a><a href="https://github.com/jinyule/android-tv-mirror/issues" aria-label="告诉我们，国外">国外</a></span></p>
+    <p class="tip">安卓手机要安卓 10 或更新，电视要安卓 4.4 或更新。用过别的型号，好不好用都欢迎告诉我们：<span class="two"><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror/issues" aria-label="告诉我们，国内">国内</a><a href="https://github.com/jinyule/android-tv-mirror/issues" aria-label="告诉我们，国外">国外</a></span></p>
   </section>
 </main>
 
