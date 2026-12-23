@@ -6,14 +6,17 @@ package com.jinyule.mirror.receiver;
  * <p>平时（{@link #STEADY}）只有一条慢规则：20 秒里为维持目标净删 / 净插超过 25ms，加 20ms，最多 100ms；
  * 连着三个窗口都平稳，退 10ms。
  *
- * <p>low_latency 下声音 25 秒内晚到两次以上（{@link #late}），一次把存货加到盖得住这段时间最晚的那一次，总目标不超过
+ * <p>声音 25 秒内晚到两次以上（{@link #late}），一次把存货加到盖得住这段时间最晚的那一次，总目标不超过
  * {@link #capUs}，进入 {@link #HOLDING}。这期间慢规则停用；多出来的延迟不切，不够的用变慢 2% 补，不插静音。
  * 连着 {@link #HOLD_US} 没有晚到才开始收（{@link #RELEASING}）：静音块跳过、有声音最多快 2%；收到一半又晚到就停在当时的深度。
  *
  * <p>收到哪里为止：不低于加深之前慢规则已经加到的量，也不低于这台手机平时就要的量（{@link #needAtLeast}）——真手机的声音平时就可能
  * 比采集晚八九十毫秒，硬收到基准会一直欠载。收着收着延迟不再往下走（{@link #STUCK_US}），说明已经到底了：停在当时的深度，
  * 回到平时，多出来的交给慢规则。
- * quality 下不进这个状态，那边有自己的追回期（{@link AudioPipeline}）。
+ *
+ * <p>两种模式一套规则，只有基准和上限不同：low_latency 上限 {@link #CAP_US}，画面不等声音；quality 上限
+ * {@link #QUALITY_CAP_US}，就是画面最多能跟着延后到的地方。quality 只晚到一次时不加深，由 {@link AudioPipeline} 的追回期处理；
+ * 一加深追回期就结束，不会一边加深一边往回追。
  *
  * <p>除 {@link #extraUs()}、{@link #deepened()} 外只在播放线程调用。
  */
@@ -23,10 +26,14 @@ final class AudioCushion {
     static final int RELEASING = 2;
 
     static final long CAP_US = 500000L;
+    /** quality 的上限：平常 220ms，加上画面最多跟着多延后的 400ms（{@link AvFollowCap#MAX_US}）。 */
+    static final long QUALITY_CAP_US = 620000L;
     /** 两次晚到相隔不超过这么久才加深；和 {@link #HOLD_US} 一样长：隔得更久的，加深了也会在下一次之前收掉。 */
     static final long TRIGGER_WINDOW_US = 25000000L;
     /** 连着的一串迟到算一次：离上一块迟到的不到这么久就并进去，免得一次停顿凑够两次。 */
     static final long SAME_STALL_US = 1000000L;
+    /** 一串迟到拖得比这还久，就不是停了一下，是一直跟不上：后面的另算一次。 */
+    static final long LONG_STALL_US = 3000000L;
     static final long HOLD_US = 25000000L;
     static final long MARGIN_US = 20000L;
 
@@ -43,7 +50,7 @@ final class AudioCushion {
     /** 差这么点以内算没差。 */
     private static final double NEAR_US = 10000;
 
-    private final long capUs;
+    private long capUs;
     private volatile long extraUs;
     private volatile int phase = STEADY;
 
@@ -54,6 +61,8 @@ final class AudioCushion {
     private long prevLateUs;
     private long lastLateUs;
     private long releaseFromUs;
+    /** 加深时要盖住的最晚那次。 */
+    private long worstUs;
     /** 从这时起连着没有晚到。 */
     private long holdFromUs;
     /** 加深之前慢规则加到了多少。 */
@@ -96,7 +105,7 @@ final class AudioCushion {
     }
 
     /**
-     * low_latency 下晚到一次。
+     * 晚到一次。
      *
      * @param lateUs     这一块比采集晚了多少才到
      * @param outUs      电视输出端最少要提前多久拿到声音
@@ -105,7 +114,7 @@ final class AudioCushion {
      * @return 加深了就返回要记的日志，否则 null
      */
     String late(long nowUs, long lateUs, long outUs, long baseUs, long measuredUs) {
-        boolean same = stallAtUs != 0 && nowUs - lastLateUs < SAME_STALL_US;
+        boolean same = stallAtUs != 0 && nowUs - lastLateUs < SAME_STALL_US && nowUs - stallAtUs < LONG_STALL_US;
         lastLateUs = nowUs;
         holdFromUs = nowUs;
         if (same) {
@@ -122,6 +131,7 @@ final class AudioCushion {
         long want = Math.min(capUs, worst + outUs + MARGIN_US) - baseUs;
         boolean stopped = phase == RELEASING;
         if (stopped) want = Math.max(want, Math.min(capUs, measuredUs) - baseUs);
+        worstUs = Math.max(phase == HOLDING ? worstUs : 0, worst);
         if (phase == HOLDING && want <= extraUs) return null;
         if (phase == STEADY) slowUs = extraUs;
         phase = HOLDING;
@@ -131,7 +141,24 @@ final class AudioCushion {
     }
 
     /**
-     * low_latency 下声音断过、刚接上时：直接接着放的话延迟是 resumeUs。返回开头要跳过多少，让延迟不超过此刻允许的深度。
+     * 换模式：基准从 oldBaseUs 变成 newBaseUs，上限变成 newCapUs。加深着的存货总量不变，只有超过新上限才降下来；
+     * 新上限更高、原来被上限压着没盖住的，补到盖得住。平时（{@link #STEADY}）和收回时只换基准。
+     *
+     * @param outUs 电视输出端最少要提前多久拿到声音
+     * @return 总目标降低了多少（负数 = 升高），调用方按它换算手里的误差；平时返回 0，误差照原来的做法自己慢慢跟
+     */
+    long switchMode(long oldBaseUs, long newBaseUs, long newCapUs, long outUs) {
+        capUs = newCapUs;
+        if (phase == STEADY) return 0;
+        if (phase == RELEASING) return oldBaseUs - newBaseUs;
+        long total = oldBaseUs + extraUs;
+        long want = Math.min(capUs, Math.max(total, worstUs + outUs + MARGIN_US));
+        extraUs = Math.max(0, want - newBaseUs);
+        return total - (newBaseUs + extraUs);
+    }
+
+    /**
+     * 声音断过、刚接上时：直接接着放的话延迟是 resumeUs。返回开头要跳过多少，让延迟不超过此刻允许的深度。
      * 本来就断着，在这里跳过不多出一处接缝。
      */
     long skipOnResume(long resumeUs, long targetUs) {
@@ -229,7 +256,7 @@ final class AudioCushion {
         return null;
     }
 
-    /** 真断流、换格式、切到 quality：晚到的记录和加深全部作废，回到加深之前（慢规则加的留着）。返回之前是不是加深着。 */
+    /** 换格式：晚到的记录和加深全部作废，回到加深之前（慢规则加的留着）。返回之前是不是加深着。 */
     boolean reset() {
         boolean was = deepened();
         // 先改量再改状态：控制线程随时会读，不能让它读到「没加深、却还多着几百毫秒」
@@ -237,6 +264,7 @@ final class AudioCushion {
         phase = STEADY;
         stallAtUs = 0;
         prevAtUs = 0;
+        worstUs = 0;
         windowStartUs = 0;
         windowNetUs = 0;
         quietWindows = 0;

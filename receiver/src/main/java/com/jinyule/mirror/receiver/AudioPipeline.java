@@ -35,8 +35,10 @@ import java.io.IOException;
  * 晚到超过 {@link #RESYNC_GAP_US} 也照旧重建输出，但开头只跳过超出 {@link #CATCHUP_MAX_US} 的部分。
  * 采集时刻也断开的（助手被杀那种真断流）照旧当新起点。
  *
- * low_latency 延迟优先、视频不等音频：偶尔晚到一次，断过之后在刚接上的地方一次跳过多出来的部分，回到 L*。25 秒内晚到两次以上
- * 就把声音存货加深（{@link AudioCushion}），之后同样的停顿不再断；视频照样不等，这一阵声音比画面晚。
+ * low_latency 延迟优先、视频不等音频：偶尔晚到一次，断过之后在刚接上的地方一次跳过多出来的部分，回到 L*。
+ *
+ * 两种模式下 25 秒内晚到两次以上，都把声音存货加深（{@link AudioCushion}），之后同样的停顿不再断。加深以后到收完之前，追回期
+ * 不再进、已经在追的也停。low_latency 的视频照样不等，这一阵声音比画面晚；quality 的视频跟着一起延后。
  *
  * L 用 AudioTimestamp 估计（拿不到时用播放头位置 + 输出延迟），本机 HAL 一次取 4096 帧（约 85ms），
  * 估计值有锯齿，所以用 0.5 秒左右的指数平滑后再控制。
@@ -66,6 +68,8 @@ final class AudioPipeline {
     private static final long CUT_WAIT_US = 3000000L;
     /** low_latency 一次要切这么多以上时整块跳过。 */
     private static final long SKIP_CUT_US = 100000L;
+    /** 判晚到时，实际延迟比目标深的最多认这么多。 */
+    private static final long DEEPER_OK_US = 30000L;
     /** 存货加深后，在断口上最多多等这么久补足；再多就靠变慢补。 */
     private static final long RESUME_PAD_MAX_US = 120000L;
     /** low_latency 声音断过再接上：{@link #RESYNC_SETTLE_US} 之后先取这么多块的平均，再决定怎么纠偏（只看一两块会切过头又补）。 */
@@ -159,6 +163,8 @@ final class AudioPipeline {
     private Thread thread;
     /** 比基准目标多留多少（播放线程改，控制线程经 targetUs() 读）。 */
     private final AudioCushion cushion;
+    private final long lowLatencyCapUs;
+    private final long qualityCapUs;
 
     // 只在播放线程访问
     private Format format;
@@ -177,6 +183,8 @@ final class AudioPipeline {
     private Late lateChunk;
     private boolean lastQuality;
     private long startedAtUs;
+    /** 这场投屏第一次有声音的时刻（重建输出不重新算）。 */
+    private long firstStartedAtUs;
     /** 上一块的最后一帧，交叉淡化/插值衔接用。 */
     private short[] lastFrame = new short[2];
     private short[] work = new short[4096];
@@ -231,8 +239,8 @@ final class AudioPipeline {
     /** 这台手机的声音平时晚多少到（播放线程读）；负数 = 还没量够。 */
     private volatile long usualLateUs = -1;
     /**
-     * 声音最多晚到这么久还赶得上播放：量到的实际延迟减去这台电视输出端的延迟。播放线程算、读线程用；刚起播、刚重建输出、
-     * 断过刚接上还没量准的时候不判断。
+     * 声音最多晚到这么久还赶得上播放：目标延迟（实际更浅就按实际，更深最多多认 {@link #DEEPER_OK_US}）减去这台电视输出端的延迟。播放线程算、读线程用；这场刚开始放的
+     * 3 秒里不判断。
      */
     private volatile long reachUs = Long.MAX_VALUE;
     /** 最近一块晚到「切回基准目标就会断」的时刻（读线程写）。 */
@@ -261,8 +269,12 @@ final class AudioPipeline {
         this.dumpDir = dumpDir;
         this.sinkFactory = sinkFactory;
         long cap = parseLong(VideoPipeline.sysProp("debug.mirror.audio_cap_ms"), 0) * 1000L;
-        this.cushion = cap > 0 ? new AudioCushion(cap) : new AudioCushion();
-        this.avCap = new AvFollowCap(stats, "视频跟音频主时钟延后");
+        this.lowLatencyCapUs = cap > 0 ? cap : AudioCushion.CAP_US;
+        cap = parseLong(VideoPipeline.sysProp("debug.mirror.audio_cap_q_ms"), 0) * 1000L;
+        this.qualityCapUs = cap > 0 ? cap : AudioCushion.QUALITY_CAP_US;
+        this.cushion = new AudioCushion(lowLatencyCapUs);
+        this.avCap = new AvFollowCap(stats, "视频跟音频主时钟延后",
+                Math.max(AvFollowCap.MAX_US, qualityCapUs - QUALITY_TARGET_US));
     }
 
     /** 已经回调过 {@link Host#onAudioPlaying}（只在播放线程里读写）。 */
@@ -365,6 +377,7 @@ final class AudioPipeline {
         } else if (lastArrivalUs != 0 && (isMissed(late, reachUs, ptsGap) && now - lastMissedUs > MISSED_EVERY_US
                 || isMissed(late, missedWorstUs + MISSED_WORSE_US, ptsGap)
                 && now - lastMissedUs < AudioCushion.SAME_STALL_US)) {
+
             missed(now, late);
             offer(new Late(late, false, silent));
         }
@@ -496,11 +509,12 @@ final class AudioPipeline {
         if (q == lastQuality) return;
         lastQuality = q;
         lateChunk = null;
-        long before = cushion.extraUs();
-        if (!q || !cushion.reset()) return;
-        retarget(before - cushion.extraUs() + LOW_LATENCY_TARGET_US - QUALITY_TARGET_US);
-        catchUpUntilUs = Protocol.nowUs() + CATCHUP_WINDOW_US;
-        Log.i(TAG, "切到 quality：加深的存货不切，慢慢追回");
+        if (targetOverrideUs > 0) return;
+        long oldBase = q ? LOW_LATENCY_TARGET_US : QUALITY_TARGET_US;
+        retarget(cushion.switchMode(oldBase, baseTargetUs(), q ? qualityCapUs : lowLatencyCapUs, outUs()));
+        if (cushion.deepened()) {
+            Log.i(TAG, "换模式：加深的存货留着，不切不断，目标音频延迟 " + targetUs() / 1000 + "ms");
+        }
     }
 
     /** 目标低了 lowerUs：手里的误差换算到新目标上。 */
@@ -509,16 +523,41 @@ final class AudioPipeline {
     }
 
     private void onLate(Late l) {
-        if (host.isQualityMode() || legacy || targetOverrideUs > 0) return;
-        if (lateChunk == null || l.burst) lateChunk = l;
+        if (legacy || targetOverrideUs > 0) return;
         long before = cushion.extraUs();
         long measured = targetUs() + (Double.isNaN(smoothErrUs) ? 0 : (long) smoothErrUs);
-        // 输出端每个周期整块取走，周期约是缓冲的一半：最坏要提前一个周期加 HAL 延迟拿到声音
-        long outUs = halLatencyUs + periodUs();
-        String log = l.silent ? null : cushion.late(Protocol.nowUs(), l.lateUs, outUs, baseTargetUs(), measured);
+        String log = l.silent ? null : cushion.late(Protocol.nowUs(), l.lateUs, outUs(), baseTargetUs(), measured);
+        if (host.isQualityMode() && !cushion.deepened()) {
+            // 只晚到一次：不切，慢慢追回
+            if (track != null && started) startCatchUp(l.lateUs);
+            return;
+        }
+        // 存货加深了就不往回追，只听 AudioCushion 的
+        catchUpUntilUs = 0;
+        catchingUp = false;
+        if (lateChunk == null || l.burst) lateChunk = l;
         if (log == null) return;
         retarget(before - cushion.extraUs());
         Log.i(TAG, log);
+    }
+
+    /** quality 下只晚到一次：多出来的延迟不切，慢慢追回。 */
+    private void startCatchUp(long lateUs) {
+        if (catchUpUntilUs == 0) {
+            Log.i(TAG, "声音晚到 " + lateUs / 1000 + "ms（采集时刻连续）：多出来的延迟不切，慢慢追回（最多留 "
+                    + CATCHUP_MAX_US / 1000 + "ms）");
+        }
+        catchUpUntilUs = Protocol.nowUs() + CATCHUP_WINDOW_US;
+    }
+
+    /** 输出端每个周期整块取走，周期约是缓冲的一半：最坏要提前一个周期加 HAL 延迟拿到声音。 */
+    private long outUs() {
+        return halLatencyUs + periodUs();
+    }
+
+    /** 断过以后按 {@link AudioCushion} 的办法接：low_latency 一直是，quality 只在存货加深着时是（平时走追回期）。 */
+    private boolean cushionRules() {
+        return !host.isQualityMode() || cushion.deepened();
     }
 
     private long periodUs() {
@@ -526,7 +565,7 @@ final class AudioPipeline {
     }
 
     /**
-     * low_latency 下晚到的声音接上来：存货没盖住就已经断过了，在这里一次跳过多出来的部分（本来就断着，不多一处接缝），
+     * 晚到的声音接上来（quality 只在存货加深着时走这里）：存货没盖住就已经断过了，在这里一次跳过多出来的部分（本来就断着，不多一处接缝），
      * 之后等测量稳了再纠偏。不等的话，断的时候误差是按旧时间戳算的，会切过头又补，一次停顿听到好几下。
      */
     private void resumeAfterLate(Message m) {
@@ -616,24 +655,22 @@ final class AudioPipeline {
         long ptsGap = m.ptsUs - lastPtsEndUs;
         boolean gap = lastChunkAtUs != 0 && (arrivalGap > RESYNC_GAP_US || Math.abs(ptsGap) > RESYNC_GAP_US);
         boolean late = lastChunkAtUs != 0 && arrivalGap > LATE_GAP_US && Math.abs(ptsGap) <= LATE_PTS_TOLERANCE_US
-                && host.isQualityMode() && !legacy;
+                && host.isQualityMode() && !legacy && !cushion.deepened();
         lastChunkAtUs = now;
         lastPtsEndUs = m.ptsUs + durUs;
-        if (late && track != null && started) {
-            if (catchUpUntilUs == 0) {
-                Log.i(TAG, "声音晚到 " + arrivalGap / 1000 + "ms（采集时刻连续）：多出来的延迟不切，慢慢追回（最多留 "
-                        + CATCHUP_MAX_US / 1000 + "ms）");
-            }
-            catchUpUntilUs = now + CATCHUP_WINDOW_US;
-        }
+        if (late && track != null && started) startCatchUp(arrivalGap);
+        // 存货加深着：大半停顿盖住了，输出没断多久，时间戳还能用，不重建（重建一定断一下）
+        if (gap && lateChunk != null && cushion.deepened() && Math.abs(ptsGap) <= LATE_PTS_TOLERANCE_US
+                && arrivalGap - cushion.extraUs() <= RESYNC_GAP_US) gap = false;
+        if (!gap) keepDepthOverHole(ptsGap);
         if (!gap || legacy || track == null || !started) return;
         resyncKeep = late;
         catchingUp = false;
         // 晚到：追回期上面已经进了（或续上了），新起点不清它；真断流不是晚到，退出追回期
         if (!late) catchUpUntilUs = 0;
-        // low_latency 下加深着又晚到：不垫多余的静音，只跳过超出存货的部分
+        // 加深着又晚到：不垫多余的静音，只跳过超出存货的部分
         if (lateChunk != null && cushion.deepened()) resyncKeep = true;
-        else if (Math.abs(ptsGap) > LATE_PTS_TOLERANCE_US) cushion.reset(); // 真断流
+        // 真断流也不清存货：网络堵得手机自己丢掉一段时也是这样。真停了一阵再来的，过了 25 秒没有晚到自己会收
         Log.i(TAG, "声音中断 " + arrivalGap / 1000 + "ms（采集时刻差 " + ptsGap / 1000
                 + "ms），这一块当新起点：重建输出，直接垫到目标延迟" + (late ? "（晚到：开头只跳过超出 "
                 + CATCHUP_MAX_US / 1000 + "ms 的部分）" : ""));
@@ -647,6 +684,18 @@ final class AudioPipeline {
         resampler.reset();
         resyncPad = true;
         stats.audioResyncs.incrementAndGet();
+    }
+
+    /**
+     * 网太堵时手机会自己丢掉一小段声音（采集时刻跳一截，不到重建输出的程度）：直接接着放的话，丢多少存货就少多少，后面又盖不住。
+     * 存货加深着就在这个缺口里等够，这里本来就缺一段，不多一处断口。
+     */
+    private void keepDepthOverHole(long holeUs) {
+        if (holeUs <= LATE_PTS_TOLERANCE_US || holeUs > RESYNC_GAP_US || cushion.phase() != AudioCushion.HOLDING
+                || legacy || track == null || !started || Double.isNaN(smoothErrUs)) return;
+        long padUs = (long) Math.max(0, Math.min(holeUs, holeUs - smoothErrUs));
+        pendingInsertFrames += padUs * format.rate / 1000000L;
+        smoothErrUs -= holeUs - padUs;
     }
 
     private void releaseTrackQuietly() {
@@ -747,7 +796,7 @@ final class AudioPipeline {
         extendSettle(now, captureLocal);
         long keepUs = catchUpUntilUs != 0 || cushion.deepened() ? CATCHUP_MAX_US : 0;
         if (haveClock && rawL > target + keepUs + BACKLOG_DROP_US && timestampOk
-                && (host.isQualityMode() || !waitForOneCut(now))) {
+                && (!cushionRules() || !waitForOneCut(now))) {
             int n = 1;
             while (queue.size() > 0 && rawL - n * 10000L > target + keepUs + 50000L) {
                 try {
@@ -763,7 +812,7 @@ final class AudioPipeline {
                         continue;
                     }
                     // 自己丢的，不是手机那边断流：不然下一块又当新起点重建输出，多一处接缝
-                    if (o instanceof Message && !host.isQualityMode()) {
+                    if (o instanceof Message && cushionRules()) {
                         Message d = (Message) o;
                         lastPtsEndUs = d.ptsUs + d.length / bytesPerFrame * 1000000L / format.rate;
                     }
@@ -848,7 +897,7 @@ final class AudioPipeline {
                 Log.i(TAG, String.format(java.util.Locale.US, "音频延迟偏差 %.0fms（目标 %dms），%s %dms（交叉淡化）",
                         e / 1000, target / 1000, e > 0 ? "切掉" : "补上", jumpFrames * 1000 / format.rate));
                 smoothErrUs = Double.NaN;
-                if (!host.isQualityMode() && now - startedAtUs > 3000000L) {
+                if (cushionRules() && now - startedAtUs > 3000000L) {
                     resumeAvg = 0;
                     if (e > SKIP_CUT_US) {
                         // 一块块地切要切很久，听着像快放：整块跳过，只有一处接缝
@@ -868,7 +917,11 @@ final class AudioPipeline {
         }
         boolean measured = now - startedAtUs >= 3000000L && now >= settleUntilUs && resumeAvg >= RESUME_AVG_CHUNKS
                 && !Double.isNaN(smoothErrUs);
-        reachUs = measured ? target + (long) smoothErrUs - halLatencyUs : Long.MAX_VALUE;
+        if (firstStartedAtUs == 0) firstStartedAtUs = now;
+        // 还没量准就按目标算。比目标深的最多认 DEEPER_OK_US：刚断过的时候深好几百毫秒，那会儿盖得住，追回去还是要断；
+        // 声音平时就晚的手机实际比目标深几十毫秒，偶尔再晚一点其实没断，不能算
+        reachUs = now - firstStartedAtUs < 3000000L ? Long.MAX_VALUE
+                : target + (measured ? (long) Math.min(DEEPER_OK_US, smoothErrUs) : 0) - halLatencyUs;
         long before = stats.audioFramesDropped.get() - stats.audioFramesInserted.get();
         if (dropQuiet) {
             outFrames = 0;
@@ -896,7 +949,7 @@ final class AudioPipeline {
             boolean deep = cushion.deepened();
             long extra = cushion.extraUs();
             long usual = usualLateUs;
-            cushion.needAtLeast(usual < 0 ? 0 : usual + halLatencyUs + periodUs() - baseTargetUs());
+            cushion.needAtLeast(usual < 0 ? 0 : usual + outUs() - baseTargetUs());
             String log = cushion.tick(now, smoothErrUs, net * 1000000L / format.rate);
             if (deep) retarget(extra - cushion.extraUs());
             if (log != null) Log.i(TAG, log);
@@ -947,7 +1000,7 @@ final class AudioPipeline {
         // AudioFlinger 要写进去的帧数 ≥ 缓冲帧数才放（按毫秒取整少 1 帧都不行），写进去的是垫的 P 加上队列里没被跳过的部分。
         // 原来晚到时把队列里的声音全算进填缓冲，而它们正是开头要跳过的那段：真机 s3 只垫 140ms，新 track 要等跳过之后的声音
         // 来了才凑满，晚开始放约 110ms，按旧门槛整段丢了两次（DAY2-review2 M2）。
-        long keepUs = keep && host.isQualityMode() ? CATCHUP_MAX_US - RESYNC_KEEP_MARGIN_US : 0;
+        long keepUs = keep && !cushionRules() ? CATCHUP_MAX_US - RESYNC_KEEP_MARGIN_US : 0;
         long d = (target + keepUs - rawL) * format.rate / 1000000L; // P - S（帧）
         long maxPad = MAX_PAD_US * format.rate / 1000000L;
         long pad;
@@ -1040,7 +1093,8 @@ final class AudioPipeline {
 
     /** 在本块前补 pendingInsertFrames 帧（从上一块末样本淡出到 0，再淡入本块）。 */
     private int insert(int frames, int ch) {
-        int add = (int) Math.min(pendingInsertFrames, 4800); // 一次最多补 100ms
+        // 要补的一次补完：分几块补的话，中间夹着一小截一小截的声音，听着是碎的
+        int add = (int) Math.min(pendingInsertFrames, MAX_PAD_US * format.rate / 1000000L);
         pendingInsertFrames -= add;
         stats.audioFramesInserted.addAndGet(add);
         int total = add + frames;

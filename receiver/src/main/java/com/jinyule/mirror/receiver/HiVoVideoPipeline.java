@@ -46,6 +46,8 @@ final class HiVoVideoPipeline implements VideoSink {
     private static final int QUEUE_CAPACITY = 240;
     /** 队列积压超过这个跨度就跳到最新关键帧（播放器不读数据时才会积压）。 */
     private static final long MAX_BACKLOG_US = 300000L;
+    /** 按延后量算出来要等这么久以上，多半是时钟不对，不等。要比 {@link AvFollowCap#VO_MAX_US} 大。 */
+    private static final long MAX_PACE_WAIT_US = 700000L;
     /** HiMediaPlayer 私有 invoke：set low delay（libhiplayer_adapter.so doInvoke 反汇编得到）。 */
     private static final int INVOKE_SET_LOW_DELAY = 0x14d4;
     private static final long MONITOR_INTERVAL_MS = 250;
@@ -472,7 +474,7 @@ final class HiVoVideoPipeline implements VideoSink {
             needKey = false;
             if (paceUs > 0 && clock.hasOffset()) {
                 long wait = clock.senderToLocal(m.ptsUs) + paceUs - Protocol.nowUs();
-                if (wait > 1000L && wait < 500000L) {
+                if (wait > 1000L && wait < MAX_PACE_WAIT_US) {
                     try {
                         Thread.sleep(wait / 1000L, (int) (wait % 1000L) * 1000);
                     } catch (InterruptedException e) {

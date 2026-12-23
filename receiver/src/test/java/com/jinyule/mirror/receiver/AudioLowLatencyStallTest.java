@@ -18,7 +18,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
 /**
- * low_latency 下网络一停一停（每 3 秒一次）：用接近真实 AudioTrack 的假输出（{@link AudioRealClockTest.HalSink}，
+ * 网络一停一停（每 3 秒一次），主要是 low_latency，quality 也走一遍：用接近真实 AudioTrack 的假输出（{@link AudioRealClockTest.HalSink}，
  * 每 85ms 整块取走 4096 帧）按实时跑整条声音管线，数欠载几次、切补几次。
  */
 @RunWith(RobolectricTestRunner.class)
@@ -140,7 +140,7 @@ public class AudioLowLatencyStallTest {
         start();
         feed(2000, 0, 0);
         assertEquals(0, breaks());
-        assertEquals(200, stats.audioTargetMs);
+        assertEquals(quality ? 220 : 200, stats.audioTargetMs);
         long jumps = stats.audioJumps.get();
         int[] out = new int[4];
         int before = 0;
@@ -156,7 +156,7 @@ public class AudioLowLatencyStallTest {
         assertEquals("断过以后不再切、不再补", jumps, stats.audioJumps.get());
         assertEquals("不整段丢", 0, stats.audioBacklogDrops.get());
         assertTrue("加深了", stats.audioDeepMs > 0);
-        assertTrue("目标封顶 500，实际 " + stats.audioTargetMs, stats.audioTargetMs <= 500);
+        assertTrue("封顶，实际 " + stats.audioTargetMs, stats.audioTargetMs <= (quality ? 620 : 500));
         return out;
     }
 
@@ -250,7 +250,7 @@ public class AudioLowLatencyStallTest {
         assertTrue("最多是平时那条慢规则加的 20：" + stats.audioTargetMs, stats.audioTargetMs <= 220);
     }
 
-    /** 加深着切到 quality：不切、不断，慢慢追回那边的目标。 */
+    /** 跟手加深着切到观影：不断、不切、不补、不重建，存货一毫秒不少；之后同样的停顿也不断。 */
     @Test
     public void switchToQualityWhileDeepIsSmooth() throws Exception {
         start();
@@ -258,28 +258,149 @@ public class AudioLowLatencyStallTest {
         assertTrue(stats.audioDeepMs > 0);
         int breaks = breaks();
         long jumps = stats.audioJumps.get();
-        int from = stats.audioLatencyMs;
+        int from = stats.audioTargetMs;
         quality = true;
-        feed(12600, 0, 0);
+        feed(12600, 2000, 300);
         assertEquals("不断", breaks, breaks());
         assertEquals("不切不补", jumps, stats.audioJumps.get());
-        assertEquals(0, stats.audioDeepMs);
-        assertEquals(220, stats.audioTargetMs);
-        assertTrue("4 秒最多追回 80ms：" + from + " → " + stats.audioLatencyMs, from - stats.audioLatencyMs < 110);
-        assertTrue("在追：" + from + " → " + stats.audioLatencyMs, from - stats.audioLatencyMs > 30);
+        assertEquals("不重建", 1, sinks.size());
+        assertTrue("存货没少：" + from + " → " + stats.audioTargetMs, stats.audioTargetMs >= from);
+        assertTrue(stats.audioDeepMs > 0);
     }
 
-    /** 加深着手机那边真断了（采集时刻也断开）：清干净，回到平常的目标。 */
+    /** 观影加深着切回跟手：不断、不切、不补、不重建；超过跟手上限的慢慢收到 500，画面马上不等声音。 */
     @Test
-    public void realGapForgetsTheDepth() throws Exception {
+    public void switchToLowLatencyWhileDeepIsSmooth() throws Exception {
+        quality = true;
+        start();
+        feed(8600, 2000, 400);
+        assertTrue("观影比跟手存得深：" + stats.audioTargetMs, stats.audioTargetMs > 550);
+        int breaks = breaks();
+        long jumps = stats.audioJumps.get();
+        quality = false;
+        feed(10900, 0, 0);
+        assertEquals("画面按平常的目标算", 200_000L, pipeline.latencyForVideoUs(20_000));
+        feed(16000, 0, 0);
+        assertEquals("不断", breaks, breaks());
+        assertEquals("不切不补", jumps, stats.audioJumps.get());
+        assertEquals("不重建", 1, sinks.size());
+        assertEquals(500, stats.audioTargetMs);
+        assertTrue("慢慢收到上限：" + stats.audioLatencyMs, Math.abs(stats.audioLatencyMs - 500) <= 40);
+    }
+
+    /** 观影：只断头两次，画面跟着声音一起延后。 */
+    @Test
+    public void quality200() throws Exception {
+        int[] n = qualityStalls(200);
+        assertEquals("加深以后不再断：" + Arrays.toString(n), 0, n[2] + n[3]);
+    }
+
+    @Test
+    public void quality350() throws Exception {
+        int[] n = qualityStalls(350);
+        assertEquals("加深以后不再断：" + Arrays.toString(n), 0, n[2] + n[3]);
+    }
+
+    /** 停 500：5.0 电视最坏要 690，封顶 620 差一点；断也只断一个周期里的几十毫秒，不重建。 */
+    @Test
+    public void quality500BreaksShort() throws Exception {
+        int[] n = qualityStalls(500);
+        assertTrue("后两次断的时长：" + Arrays.toString(missing), missing[2] <= 85 && missing[3] <= 85);
+    }
+
+    /** 限速加抖动时录到的：没有停顿，但十几秒里每块都晚 300ms 左右。几秒内加深，之后不断、不来回切。 */
+    @Test
+    public void alwaysLateDeepens() throws Exception {
+        alwaysLate();
+    }
+
+    @Test
+    public void qualityAlwaysLateDeepens() throws Exception {
+        quality = true;
+        alwaysLate();
+    }
+
+    private void alwaysLate() throws Exception {
+        start();
+        feed(3500, 0, 0);
+        long jumps = stats.audioJumps.get();
+        for (; next * 10L < 8500; next++) send(next * 10L, Math.min(280, (next * 10L - 3500) / 3) + next % 7 * 3);
+        int breaks = breaks();
+        assertTrue("加深了", stats.audioDeepMs > 0);
+        long cuts = stats.audioJumps.get() - jumps;
+        assertTrue("加深之前最多切一次：" + cuts, cuts <= 1);
+        for (; next * 10L < 13500; next++) send(next * 10L, 280 + next % 7 * 3);
+        assertEquals("之后不断", breaks, breaks());
+        assertEquals("之后不切", cuts, stats.audioJumps.get() - jumps);
+    }
+
+    /** 堵得手机自己丢了一段声音：晚到的记录还在，后面再晚就加深。 */
+    @Test
+    public void phoneDroppingWhileLateIsNotARealGap() throws Exception {
+        quality = true;
+        start();
+        feed(3500, 0, 0);
+        for (; next * 10L < 4500; next++) send(next * 10L, (next * 10L - 3500) * 9 / 10);
+        next += 200;
+        long from = next * 10L;
+        for (; next * 10L < from + 5000; next++) send(next * 10L, Math.min(280, (next * 10L - from) / 3));
+        assertTrue("加深了", stats.audioDeepMs > 0);
+    }
+
+    private int[] qualityStalls(long ms) throws Exception {
+        quality = true;
+        int[] n = stalls(ms);
+        for (int x : n) assertTrue("一次停顿最多一处接缝：" + Arrays.toString(n), x <= 1);
+        long audio = stats.audioTargetMs + stats.audioErrMs;
+        assertEquals("画面按声音的实际延迟跟", audio * 1000, pipeline.latencyForVideoUs(stats.audioErrMs * 1000L), 1000);
+        return n;
+    }
+
+    /** 观影一加深，追回期就停：不会一边加深一边往回追。 */
+    @Test
+    public void qualityDoesNotChaseWhileDeep() throws Exception {
+        quality = true;
+        start();
+        feed(8600, 2000, 300);
+        assertTrue(stats.audioDeepMs > 0);
+        long dropped = stats.audioFramesDropped.get();
+        feed(13000, 0, 0);
+        assertTrue("没往回追：" + (stats.audioFramesDropped.get() - dropped), stats.audioFramesDropped.get() - dropped < 480);
+        assertTrue(Math.abs(stats.audioErrMs) <= 10);
+    }
+
+    /** 加深着手机那边丢了一段（采集时刻也断开，网络堵的时候手机会这样）：重建输出，存货还在，后面照样盖得住。 */
+    @Test
+    public void realGapKeepsTheDepth() throws Exception {
         start();
         feed(8600, 2000, 250);
+        feed(10500, 0, 0);
+        int target = stats.audioTargetMs;
         assertTrue(stats.audioDeepMs > 0);
         next += 200; // 2 秒没有采声音
-        feed(12600, 0, 0);
-        assertEquals(0, stats.audioDeepMs);
-        assertEquals(200, stats.audioTargetMs);
-        assertTrue("延迟回到 200 上下，实际 " + stats.audioLatencyMs, Math.abs(stats.audioLatencyMs - 200) <= 40);
+        feed(14900, 0, 0);
+        assertEquals("重建了一次", 2, sinks.size());
+        assertEquals(target, stats.audioTargetMs);
+        assertTrue("延迟回到目标上下，实际 " + stats.audioLatencyMs, Math.abs(stats.audioLatencyMs - target) <= 40);
+        int breaks = breaks();
+        feed(18600, 2000, 250);
+        assertEquals("同样的停顿不断", breaks, breaks());
+    }
+
+    /** 加深着手机丢了一小段（不到重建输出的程度）：在缺口里等够，存货不少，不重建。 */
+    @Test
+    public void smallHoleKeepsTheDepth() throws Exception {
+        start();
+        feed(8600, 2000, 300);
+        feed(9500, 0, 0);
+        int late = stats.audioLatencyMs;
+        long jumps = stats.audioJumps.get();
+        next += 30;
+        feed(11500, 0, 0);
+        assertEquals("不重建", 1, sinks.size());
+        assertEquals("不切不补", jumps, stats.audioJumps.get());
+        assertTrue("存货没少：" + late + " → " + stats.audioLatencyMs, stats.audioLatencyMs >= late - 30);
+        assertTrue("也没多：" + stats.audioLatencyMs, stats.audioLatencyMs <= stats.audioTargetMs + 30);
     }
 
     /** 苹果端没声音可送时自己补静音，补的静音晚一两百毫秒才到：不是网络晚到，不加深；声音回来也不断。 */

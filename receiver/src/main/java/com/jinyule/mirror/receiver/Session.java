@@ -70,7 +70,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     /** quality 下视频延后多少写给视频层（对齐音频），控制线程每秒调整。 */
     private long avPaceUs;
     /** 视频层管线的延后上限和进出统计（DAY2-review2 m2；MediaCodec 管线的在 AudioPipeline 里）。 */
-    private final AvFollowCap hiVoCap = new AvFollowCap(stats, "视频层延后");
+    private final AvFollowCap hiVoCap = new AvFollowCap(stats, "视频层延后", AvFollowCap.VO_MAX_US);
     private long llAvAllowUs = LL_AV_ALLOW_US;
 
     /** HELLO 里手机的持久随机标识（缺失时为空串，按"不同设备"处理）。 */

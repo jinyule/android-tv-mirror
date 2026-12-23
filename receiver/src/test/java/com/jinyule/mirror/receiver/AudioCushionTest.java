@@ -70,7 +70,7 @@ public class AudioCushionTest {
         assertNull(late(10 * S + 300 * MS, 350));
         assertNull(late(10 * S + 1200 * MS, 300));
         assertNull("连着 3 秒一直迟到也是一次", late(10 * S + 2100 * MS, 300));
-        assertNull(late(10 * S + 3000 * MS, 300));
+        assertNull(late(10 * S + 2900 * MS, 300));
         assertFalse(c.deepened());
         assertNotNull(late(15 * S, 200));
         assertEquals("按那次最晚的 400 算，封顶", 300 * MS, c.extraUs());
@@ -199,6 +199,38 @@ public class AudioCushionTest {
         run(39 * S, 65 * S, 0);
         assertEquals(AudioCushion.STEADY, c.phase());
         assertEquals(0, c.extraUs());
+    }
+
+    /** 一直晚着：开头三秒算一次，还没好就算第二次。 */
+    @Test
+    public void lateForeverCountsAgain() {
+        AudioCushion c = new AudioCushion();
+        long s = 1_000_000L;
+        for (long t = s; t < 4 * s; t += s / 5) assertEquals(null, c.late(t, 250_000L, 170_000L, 200_000L, 200_000L));
+        assertTrue(c.late(4 * s, 250_000L, 170_000L, 200_000L, 200_000L) != null);
+        assertEquals(240_000L, c.extraUs());
+    }
+
+    /** 换模式：存货总量不变；去跟手只降到上限，去观影把原来被上限压住的补上。 */
+    @Test
+    public void switchModeKeepsTheDepth() {
+        AudioCushion c = new AudioCushion();
+        long s = 1_000_000L, out = 170_000L;
+        c.late(s, 500_000L, out, 200_000L, 200_000L);
+        c.late(4 * s, 500_000L, out, 200_000L, 200_000L);
+        assertEquals(300_000L, c.extraUs());
+        assertEquals("去观影：500 → 620", -120_000L, c.switchMode(200_000L, 220_000L, AudioCushion.QUALITY_CAP_US, out));
+        assertEquals(400_000L, c.extraUs());
+        assertEquals(AudioCushion.HOLDING, c.phase());
+        assertEquals("回跟手：620 → 500", 120_000L, c.switchMode(220_000L, 200_000L, AudioCushion.CAP_US, out));
+        assertEquals(300_000L, c.extraUs());
+
+        c = new AudioCushion();
+        c.late(s, 200_000L, out, 200_000L, 200_000L);
+        c.late(4 * s, 210_000L, out, 200_000L, 200_000L);
+        assertEquals(200_000L, c.extraUs());
+        assertEquals("盖得住就一毫秒不动", 0, c.switchMode(200_000L, 220_000L, AudioCushion.QUALITY_CAP_US, out));
+        assertEquals(180_000L, c.extraUs());
     }
 
     /** 平时的慢规则照旧：20 秒净删超过 25ms 加 20ms，最多 100ms；三个平稳窗口退 10ms。 */

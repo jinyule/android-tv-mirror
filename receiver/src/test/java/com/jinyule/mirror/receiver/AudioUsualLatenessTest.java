@@ -149,6 +149,7 @@ public class AudioUsualLatenessTest {
         List<Scene> all = new ArrayList<>();
         for (int late : new int[] {15, 60, 85, 110}) {
             all.add(new Scene("停两次", late, false, 60, 5, 5, 8));
+            all.add(new Scene("停两次", late, true, 60, 5, 5, 8));
         }
         runAll(all);
         for (Scene s : all) Assume.assumeTrue("机器太忙：" + s, s.overslept <= 25);
