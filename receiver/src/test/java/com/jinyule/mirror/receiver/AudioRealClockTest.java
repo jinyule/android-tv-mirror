@@ -42,6 +42,26 @@ public class AudioRealClockTest {
         private long tsFrame = -1;
         private long tsNs;
         volatile boolean released;
+        /** 欠载了几次（连着的几个周期算一次）。 */
+        private int underruns;
+        private boolean starving;
+        private long missingFrames;
+        /**
+         * 断声时 HAL 里放空，接上来先多取一个周期把它填满，所以接上来的声音少等一个 HAL 延迟。5.0 真电视实测是这样
+         * （按没放空估，接上以后实际延迟每次都浅约 85ms）；老测试照旧按没放空算。
+         */
+        boolean drains;
+
+        synchronized int underruns() {
+            advance();
+            return underruns;
+        }
+
+        /** 欠载一共少了多少毫秒的声音。 */
+        synchronized long missingMs() {
+            advance();
+            return missingFrames * 1000 / RATE;
+        }
 
         private synchronized void advance() {
             if (!playing) return;
@@ -55,8 +75,13 @@ public class AudioRealClockTest {
             long periodNs = PERIOD * 1_000_000_000L / RATE;
             while (activeNs + periods * periodNs <= now) {
                 long at = activeNs + periods * periodNs;
+                if (drains && starving && written - consumed >= BUFFER) consumed += PERIOD;
                 tsFrame = consumed;
                 tsNs = at + HAL_US * 1000L;
+                boolean short0 = written - consumed < PERIOD;
+                if (short0 && !starving) underruns++;
+                starving = short0;
+                missingFrames += Math.max(0, PERIOD - (written - consumed));
                 consumed += Math.min(PERIOD, written - consumed);
                 periods++;
             }

@@ -75,7 +75,7 @@ final class StatsText {
         String latency = number(st.audioLatencyMs, "%d ms");
         String target = number(st.audioTargetMs, "%d");
         rows.set(TvText.TV_STATS_KD_AUDIO, DASH.equals(latency) && DASH.equals(target)
-                ? DASH : latency + "（目标 " + target + "）");
+                ? DASH : latency + "（目标 " + target + (st.audioDeepMs > 0 ? "，加深 " + st.audioDeepMs : "") + "）");
         long chunks = st.audioChunks.get();
         String adjustments = chunks > 0 ? "微调 " + number(st.audioFramesDropped.get(), "删%d")
                 + "/" + number(st.audioFramesInserted.get(), "插%d") : DASH;
