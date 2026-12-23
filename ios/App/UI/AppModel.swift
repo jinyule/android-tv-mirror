@@ -1,0 +1,427 @@
+import Combine
+import MirrorKit
+import Network
+import SwiftUI
+import UIKit
+
+/// 点「开始投屏」以后，系统的选择框怎么出来。
+enum StartMethod {
+    /// iOS 27 起：由控制器弹系统的内容选择器。
+    case contentPicker
+    /// iOS 27 之前：系统直播按钮，要用户的手指真的点到它（见 BroadcastButton）。
+    case broadcastButton
+
+    static var system: StartMethod {
+        if #available(iOS 27, *) { return .contentPicker }
+        return .broadcastButton
+    }
+}
+
+enum Sheet: Identifiable, Equatable {
+    case startGuide, picture, manual, findTv, help, settings, about, scan
+    case rename(String)
+
+    var id: String {
+        if case .rename(let tv) = self { return "rename-" + tv }
+        return String(describing: self)
+    }
+}
+
+struct Snack: Equatable, Identifiable {
+    let id = UUID()
+    var text: String
+    var icon = "checkmark.circle"
+    var undo = false
+    var seconds: Double = 3
+}
+
+/// 要用户再确认一次的事。
+enum Ask: Identifiable, Equatable {
+    case switchTv(to: TvRecord)
+    case delete(Set<String>)
+
+    var id: String {
+        switch self {
+        case .switchTv(let tv): return "switch-" + tv.id
+        case .delete: return "delete"
+        }
+    }
+}
+
+/// 从图标、快捷指令进来没投成，首页最上面说明原因。
+enum LaunchNotice: Equatable {
+    case notFound(TvRecord), removed, noTv
+}
+
+/// 界面自己的状态；投屏的事全部交给 CastControlling。
+@MainActor
+final class AppModel: ObservableObject {
+    let cast: any CastControlling
+    let startMethod: StartMethod
+
+    @Published var sheet: Sheet?
+    @Published var snack: Snack?
+    @Published var ask: Ask?
+    @Published var scope: CaptureScope = .wholeScreen
+    @Published var managing = false
+    @Published var picked: Set<String> = []
+    @Published var showWelcome = false
+    @Published var launchNotice: LaunchNotice?
+    @Published private(set) var networkUp = true
+    /// 点了开始，正在等用户在系统的框里点。
+    @Published private(set) var awaitingSystem = false
+    @Published private(set) var dismissedEnd: Date?
+    @Published private var blackHidden = false
+    @Published private var slowHidden = false
+
+    private var watch: AnyCancellable?
+    private let monitor = NWPathMonitor()
+    private var lastPhase: SessionPhase
+    private var lastSwitching: TvRecord?
+    private var awaitingTimeout: Task<Void, Never>?
+    private var launchTask: Task<Void, Never>?
+    private var stoppedByUser = false
+    private let defaults: UserDefaults
+
+    init<C: CastControlling>(_ cast: C, startMethod: StartMethod = .system, defaults: UserDefaults = .standard,
+                             watchNetwork: Bool = true) {
+        self.cast = cast
+        self.startMethod = startMethod
+        self.defaults = defaults
+        lastPhase = cast.snapshot.phase
+        lastSwitching = cast.snapshot.switchingTo
+        showWelcome = !defaults.bool(forKey: Keys.welcomed)
+        if cast.canSingleWindow, defaults.string(forKey: Keys.scope) == CaptureScope.singleWindow.rawValue {
+            scope = .singleWindow
+        }
+        // objectWillChange 在改之前发，放到下一轮主循环再读新值
+        watch = cast.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.castChanged() }
+        }
+        if watchNetwork {
+            monitor.pathUpdateHandler = { [weak self] path in
+                let up = path.status == .satisfied
+                    && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) || path.usesInterfaceType(.other))
+                Task { @MainActor in self?.network(up: up) }
+            }
+            monitor.start(queue: DispatchQueue(label: "jingtou.ui.network"))
+        }
+    }
+
+    deinit { monitor.cancel() }
+
+    private enum Keys {
+        static let welcomed = "ui.welcomed"
+        static let guided = "ui.startGuided"
+        static let scope = "ui.scope"
+    }
+
+    // MARK: 读
+
+    var snap: SessionSnapshot { cast.snapshot }
+    var tvs: [TvRecord] { cast.tvs }
+    var selected: TvRecord? { tvs.first { $0.id == cast.selectedTvId } }
+
+    /// 正在连、正在投、正在重连。
+    var busy: Bool {
+        switch snap.phase {
+        case .connecting, .waitingConfirm, .streaming, .reconnecting: return true
+        case .idle, .denied, .ended: return false
+        }
+    }
+
+    var hasRecords: Bool { tvs.contains { $0.recorded } }
+
+    /// 上次为什么结束；用户收掉了、或者是自己点的停止，就没有。
+    var ending: Ending? {
+        guard !awaitingSystem, snap.phase == .ended || snap.phase == .denied, dismissedEnd != snap.phaseSince else { return nil }
+        return Ending.of(snap)
+    }
+
+    enum Tip { case black, slow }
+
+    /// 投屏中最多一张提示，黑屏的在前。
+    var tip: Tip? {
+        guard snap.phase == .streaming, snap.switchingTo == nil else { return nil }
+        if snap.blackScreen, !blackHidden { return .black }
+        if snap.networkSlow, !slowHidden, snap.settings.maxHeight > 720 { return .slow }
+        return nil
+    }
+
+    var settings: CastSettings { busy ? snap.settings : cast.settings }
+
+    func setting(_ change: (inout CastSettings) -> Void) {
+        var s = cast.settings
+        // 投屏中以正在用的为底，免得把「只管这次」的 720p 冲掉
+        if busy { s = snap.settings }
+        change(&s)
+        cast.settings = s
+    }
+
+    /// 首次开始前要不要先看一眼「系统的框里点哪个」。
+    var needsStartGuide: Bool { !defaults.bool(forKey: Keys.guided) }
+
+    // MARK: 状态变化
+
+    private func castChanged() {
+        objectWillChange.send()
+        let s = cast.snapshot
+        if s.phase != lastPhase {
+            let old = lastPhase
+            lastPhase = s.phase
+            phaseChanged(from: old, to: s)
+        }
+        if s.switchingTo != lastSwitching {
+            let target = lastSwitching
+            lastSwitching = s.switchingTo
+            if s.switchingTo == nil, let target { switchFinished(target, s) }
+        }
+        if !s.blackScreen { blackHidden = false }
+        if !cast.searching { autoSelect() }
+    }
+
+    private func phaseChanged(from old: SessionPhase, to s: SessionSnapshot) {
+        if s.phase != .idle { endAwaiting() }
+        switch s.phase {
+        case .connecting, .waitingConfirm, .streaming:
+            if old == .idle || old == .ended || old == .denied {
+                stoppedByUser = false
+                blackHidden = false
+                slowHidden = false
+                managing = false
+                launchNotice = nil
+                if sheet == .startGuide { sheet = nil }
+            }
+            if s.phase == .streaming { Haptic.success() }
+        case .idle, .ended:
+            if stoppedByUser || s.endCode == "stopped" {
+                show(Snack(text: old == .streaming || old == .reconnecting ? "已停止投屏" : "已取消投屏"))
+                dismissedEnd = s.phaseSince
+            } else if s.endCode != nil { Haptic.warning() }
+            stoppedByUser = false
+        case .denied:
+            Haptic.warning()
+        case .reconnecting:
+            break
+        }
+    }
+
+    private func switchFinished(_ target: TvRecord, _ s: SessionSnapshot) {
+        guard s.phase == .streaming || s.phase == .reconnecting, let now = s.tv else { return }
+        if now.id == target.id {
+            show(Snack(text: "已切换到\(q(target))"))
+            return
+        }
+        let still = "，仍在投\(q(now))"
+        switch s.endCode {
+        case "switch_cancelled": show(Snack(text: "已取消切换" + still))
+        case "switch_denied": show(Snack(text: "\(q(target))没有同意" + still, icon: "exclamationmark.circle", seconds: 4))
+        case "switch_unreachable": show(Snack(text: "连不上\(q(target))" + still, icon: "exclamationmark.circle", seconds: 4))
+        case "switch_timeout": show(Snack(text: "等了 2 分钟，\(q(target))没接上" + still, icon: "exclamationmark.circle", seconds: 4))
+        default: show(Snack(text: "没能换到\(q(target))" + still, icon: "exclamationmark.circle", seconds: 4))
+        }
+    }
+
+    private func network(up: Bool) {
+        guard up != networkUp else { return }
+        networkUp = up
+        if up, !busy { cast.search() }
+    }
+
+    /// 上次投过的默认选中；没投过、又只搜到一台，也替用户选上。
+    private func autoSelect() {
+        guard !busy, selected == nil else { return }
+        let last = tvs.filter { $0.lastUsed != nil }.max { $0.lastUsed! < $1.lastUsed! }
+        if let id = last?.id ?? (tvs.count == 1 ? tvs[0].id : nil), cast.selectedTvId != id { cast.selectedTvId = id }
+    }
+
+    // MARK: 动作
+
+    func appeared() {
+        autoSelect()
+        if !busy, !showWelcome { cast.search() }
+    }
+
+    func finishWelcome() {
+        defaults.set(true, forKey: Keys.welcomed)
+        showWelcome = false
+        if !busy { cast.search() }
+    }
+
+    func choose(scope: CaptureScope) {
+        self.scope = scope
+        defaults.set(scope.rawValue, forKey: Keys.scope)
+    }
+
+    func tapTv(_ tv: TvRecord) {
+        if managing { return togglePick(tv) }
+        if busy {
+            guard tv.id != snap.tv?.id, tv.id != snap.switchingTo?.id else { return }
+            ask = .switchTv(to: tv)
+        } else {
+            cast.selectedTvId = tv.id
+            if case .notFound = launchNotice { launchNotice = nil }
+        }
+    }
+
+    /// 真正开始。系统直播按钮那条路由按钮自己弹框，这里只是先把投到哪台、投什么交代好。
+    func start() {
+        guard selected != nil, !busy else { return }
+        defaults.set(true, forKey: Keys.guided)
+        dismissedEnd = snap.phaseSince
+        launchNotice = nil
+        awaitingSystem = true
+        cast.start(scope: startMethod == .broadcastButton ? .wholeScreen : scope)
+        awaitingTimeout?.cancel()
+        // 用户在系统的框外面点一下就算取消，系统不会告诉我们，所以等一会儿自己恢复
+        awaitingTimeout = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 25_000_000_000)
+            if !Task.isCancelled { self?.awaitingSystem = false }
+        }
+    }
+
+    func endAwaiting() {
+        awaitingTimeout?.cancel()
+        awaitingTimeout = nil
+        if awaitingSystem { awaitingSystem = false }
+    }
+
+    func stop() {
+        stoppedByUser = true
+        endAwaiting()
+        cast.stop()
+    }
+
+    func confirmSwitch(_ tv: TvRecord) { cast.switchTv(to: tv.id) }
+
+    func cancelSwitch() {
+        if let now = snap.tv { cast.switchTv(to: now.id) }
+    }
+
+    func dismissEnding() { dismissedEnd = snap.phaseSince }
+
+    func hideTip(_ tip: Tip) {
+        switch tip {
+        case .black: blackHidden = true
+        case .slow:
+            slowHidden = true
+            show(Snack(text: "这次投屏不再提醒"))
+        }
+    }
+
+    func use720() {
+        slowHidden = true
+        setting { $0.maxHeight = 720 }
+        show(Snack(text: "已改用 720p，可以在「画面设置」里换回来", seconds: 4))
+    }
+
+    func show(_ s: Snack) {
+        snack = s
+        UIAccessibility.post(notification: .announcement, argument: s.text)
+    }
+
+    // MARK: 找电视
+
+    /// 扫到的码、从系统相机打开的网址都走这里。
+    @discardableResult
+    func add(scanned text: String) -> Bool {
+        guard let tv = try? cast.add(scanned: text) else { return false }
+        if busy {
+            if tv.id != snap.tv?.id { ask = .switchTv(to: tv) }
+        } else {
+            cast.selectedTvId = tv.id
+            launchNotice = nil
+            show(Snack(text: "已添加\(q(tv))，可以开始投屏了"))
+        }
+        return true
+    }
+
+    func open(url: URL) {
+        if showWelcome { finishWelcome() }
+        sheet = nil
+        if !add(scanned: url.absoluteString) {
+            show(Snack(text: "这个码认不出来，扫一下电视上的二维码试试", icon: "exclamationmark.circle", seconds: 4))
+        }
+    }
+
+    // MARK: 起名、删除
+
+    func rename(_ tv: TvRecord, to name: String?) {
+        cast.rename(tv.id, to: name)
+        show(Snack(text: name.map { "改好了，叫「\($0)」" } ?? "已恢复原名「\(tv.originalName)」"))
+    }
+
+    /// 正在用的那几台不能删。
+    func inUse(_ tv: TvRecord) -> Bool {
+        busy && (tv.id == snap.tv?.id || tv.id == snap.switchingTo?.id) || awaitingSystem && tv.id == cast.selectedTvId
+    }
+
+    func remove(_ ids: Set<String>) {
+        let gone = tvs.filter { ids.contains($0.id) && $0.recorded && !inUse($0) }
+        guard !gone.isEmpty else { return }
+        cast.remove(Set(gone.map(\.id)))
+        if gone.contains(where: { $0.id == snap.tv?.id }), !busy { dismissedEnd = snap.phaseSince }
+        picked = []
+        managing = false
+        show(Snack(text: gone.count == 1 ? "已删除\(q(gone[0]))" : "已删除 \(gone.count) 台电视", icon: "trash", undo: true, seconds: 6))
+    }
+
+    func undoRemove() {
+        cast.undoRemove()
+        show(Snack(text: "已经恢复了"))
+    }
+
+    func manage(starting tv: TvRecord? = nil) {
+        guard !busy else { return }
+        picked = tv.map { $0.recorded ? [$0.id] : [] } ?? []
+        managing = true
+    }
+
+    func togglePick(_ tv: TvRecord) {
+        guard tv.recorded, !inUse(tv) else { return }
+        if picked.contains(tv.id) { picked.remove(tv.id) } else { picked.insert(tv.id) }
+    }
+
+    // MARK: 从图标、快捷指令进来
+
+    /// 长按图标的「投到 某某」、快捷指令：先找到那台电视，再请用户点系统的框。
+    func launch(tvId: String?) {
+        if showWelcome { finishWelcome() }
+        sheet = nil
+        guard !busy else { return }
+        let history = tvs.filter { $0.lastUsed != nil }.sorted { $0.lastUsed! > $1.lastUsed! }
+        guard let tv = tvId.map({ id in tvs.first { $0.id == id } }) ?? history.first else {
+            launchNotice = tvId == nil ? .noTv : .removed
+            return
+        }
+        cast.selectedTvId = tv.id
+        cast.search()
+        launchNotice = nil
+        launchTask?.cancel()
+        launchTask = Task { [weak self] in
+            // 和安卓一样最多找 2.5 秒，听到它就不再等
+            for _ in 0..<25 {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                guard let self, !Task.isCancelled, !self.busy else { return }
+                if self.tvs.first(where: { $0.id == tv.id })?.online == true { return self.beginStart() }
+            }
+            self?.launchNotice = .notFound(tv)
+        }
+    }
+
+    /// 不是从主按钮来的开始：能直接弹系统框就弹，不能就摆出带按钮的说明。
+    func beginStart() {
+        if startMethod == .contentPicker, !needsStartGuide { start() } else { sheet = .startGuide }
+    }
+}
+
+#if DEBUG
+extension AppModel {
+    func pretendOffline() { networkUp = false }
+}
+#endif
+
+enum Haptic {
+    @MainActor static func success() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+    @MainActor static func warning() { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
+}
