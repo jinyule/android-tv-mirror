@@ -17,6 +17,7 @@ public class CastTipsTest {
     private boolean usable = true;
     private boolean selfFront;
     private boolean above720 = true;
+    private boolean lowLatency;
     private boolean slowNet;
     private int popups;
 
@@ -31,6 +32,7 @@ public class CastTipsTest {
             in.sound = sound;
             in.selfFront = selfFront;
             in.above720 = above720;
+            in.lowLatency = lowLatency;
             in.net = slowNet ? SlowNetJudgeTest.BAD : SlowNetJudgeTest.GOOD;
             if (tips.tick(now, in) && tips.show().popup) popups++;
         }
@@ -44,6 +46,16 @@ public class CastTipsTest {
     private void picture(int seconds) {
         blackSince = -1;
         run(seconds);
+    }
+
+    private boolean no() {
+        return tips.answerSlow(CastTips.Kind.SLOW_720, false);
+    }
+
+    /** 换成观影（谁换的都一样）：会话每次换模式都会让网络重新算。 */
+    private void toQuality() {
+        lowLatency = false;
+        tips.netChanged(now, SlowNetJudge.MODE_WARMUP_MS);
     }
 
     private void showing(CastTips.Kind k) {
@@ -185,7 +197,7 @@ public class CastTipsTest {
     public void latePopupDoesNotTakeTvBack() {
         slowNet = true;
         while (popups == 0) run(1);
-        showing(CastTips.Kind.SLOW);
+        showing(CastTips.Kind.SLOW_720);
         assertEquals(5, blackUntilOnTv(20));
         assertEquals(1, popups);
         while (popups == 1) {
@@ -203,7 +215,7 @@ public class CastTipsTest {
     public void tvIsNotToldAboutSlowNetwork() {
         slowNet = true;
         run(60);
-        showing(CastTips.Kind.SLOW);
+        showing(CastTips.Kind.SLOW_720);
         assertFalse(onTv());
     }
 
@@ -306,11 +318,11 @@ public class CastTipsTest {
     public void slowIsSaidOncePerSession() {
         slowNet = true;
         run(12);
-        showing(CastTips.Kind.SLOW);
+        showing(CastTips.Kind.SLOW_720);
         assertTrue(tips.show().popup);
-        assertTrue(tips.answerSlow());
+        assertTrue(no());
         showing(CastTips.Kind.NONE);
-        assertFalse("通知按钮点晚了", tips.answerSlow());
+        assertFalse("通知按钮点晚了", no());
         run(300);
         assertEquals(1, popups);
         assertTrue("网络评价照样跟着实际走", tips.netSlow());
@@ -331,17 +343,260 @@ public class CastTipsTest {
         above720 = false;
         run(1);
         showing(CastTips.Kind.NONE);
-        assertFalse(tips.answerSlow());
+        assertFalse(no());
     }
 
     @Test
     public void warmupAfterNewConnection() {
         slowNet = true;
-        tips.netChanged(now);
-        run(20);
+        tips.netChanged(now, SlowNetJudge.WARMUP_MS);
+        run(12);
         assertEquals(0, popups);
-        run(10);
+        run(1);
+        assertEquals("8 秒不算，再数 6 秒", 1, popups);
+    }
+
+    /** 跟手：不管清晰度多少都先劝观影。 */
+    @Test
+    public void lowLatencyIsAskedToUseQuality() {
+        for (boolean above : new boolean[] {true, false}) {
+            CastTipsTest t = new CastTipsTest();
+            t.above720 = above;
+            t.lowLatency = true;
+            t.slowNet = true;
+            t.run(12);
+            t.showing(CastTips.Kind.SLOW_QUALITY);
+            assertEquals(1, t.popups);
+        }
+    }
+
+    /** 换成观影还是慢，才劝 720p；再换就没有可劝的。每条最多一次。 */
+    @Test
+    public void then720IfStillSlowInQuality() {
+        lowLatency = true;
+        slowNet = true;
+        run(12);
+        assertFalse("答的不是这一条", tips.answerSlow(CastTips.Kind.SLOW_720, true));
+        assertTrue(tips.answerSlow(CastTips.Kind.SLOW_QUALITY, true));
+        toQuality();
+        run(19);
+        showing(CastTips.Kind.NONE);
+        assertEquals("换模式后 15 秒不算", 1, popups);
+        run(1);
+        showing(CastTips.Kind.SLOW_720);
+        assertEquals(2, popups);
+        assertFalse(tips.answerSlow(CastTips.Kind.SLOW_QUALITY, true));
+        assertTrue(tips.answerSlow(CastTips.Kind.SLOW_720, true));
+        above720 = false;
+        run(100);
+        // 用户自己又换回来：都问过了
+        lowLatency = true;
+        run(100);
+        lowLatency = false;
+        above720 = true;
+        run(100);
+        showing(CastTips.Kind.NONE);
+        assertEquals(2, popups);
+    }
+
+    /** 换成观影就好了：不再说。 */
+    @Test
+    public void nothingMoreWhenQualityHelps() {
+        lowLatency = true;
+        slowNet = true;
+        run(12);
+        assertTrue(tips.answerSlow(CastTips.Kind.SLOW_QUALITY, true));
+        toQuality();
+        slowNet = false;
+        run(300);
         assertEquals(1, popups);
+    }
+
+    /** 点了「不用」：两条都不再问，自己换成观影以后也不问。 */
+    @Test
+    public void noMeansNeitherIsAskedAgain() {
+        lowLatency = true;
+        slowNet = true;
+        run(12);
+        assertTrue(tips.answerSlow(CastTips.Kind.SLOW_QUALITY, false));
+        run(100);
+        toQuality();
+        run(100);
+        showing(CastTips.Kind.NONE);
+        assertEquals(1, popups);
+        assertTrue(tips.netSlow());
+    }
+
+    /** 卡片还在，用户或遥控器自己换成了观影：那张收起；还是慢再劝 720p。已经是 720p 就不再说。 */
+    @Test
+    public void cardFollowsWhenModeIsChangedElsewhere() {
+        for (boolean above : new boolean[] {true, false}) {
+            CastTipsTest t = new CastTipsTest();
+            t.above720 = above;
+            t.lowLatency = true;
+            t.slowNet = true;
+            t.run(12);
+            t.toQuality();
+            t.run(1);
+            t.showing(CastTips.Kind.NONE);
+            assertFalse("通知按钮点晚了", t.tips.answerSlow(CastTips.Kind.SLOW_QUALITY, true));
+            t.run(40);
+            t.showing(above ? CastTips.Kind.SLOW_720 : CastTips.Kind.NONE);
+            assertEquals(above ? 2 : 1, t.popups);
+        }
+    }
+
+    /** 劝 720p 的卡片还在，换回了跟手：那张收起，改劝观影。 */
+    @Test
+    public void cardChangesWhenSwitchedBackToLowLatency() {
+        slowNet = true;
+        run(12);
+        showing(CastTips.Kind.SLOW_720);
+        lowLatency = true;
+        tips.netChanged(now, SlowNetJudge.MODE_WARMUP_MS);
+        run(1);
+        showing(CastTips.Kind.NONE);
+        run(30);
+        showing(CastTips.Kind.SLOW_QUALITY);
+        assertEquals(2, popups);
+    }
+
+    /** 劝观影的那条被黑屏提示顶掉过，用户又自己换成了观影：欠的那次通知作废，不拿去补 720p 的第二次。 */
+    @Test
+    public void owedPopupIsNotGivenToTheOtherTip() {
+        lowLatency = true;
+        slowNet = true;
+        run(12);
+        black(20);
+        showing(CastTips.Kind.BLACK);
+        toQuality();
+        picture(60);
+        showing(CastTips.Kind.SLOW_720);
+        assertEquals(3, popups);
+        run(300);
+        assertEquals("720p 只弹这一次", 3, popups);
+    }
+
+    // ---------------- 没人答，网络好了自己收起 ----------------
+
+    /** 慢到弹出提示，再好起来直到收起；返回好了几秒收起的。 */
+    private int slowThenFine() {
+        slowNet = true;
+        int before = popups;
+        while (popups == before) run(1);
+        slowNet = false;
+        for (int i = 1; i <= 100; i++) {
+            run(1);
+            if (tips.show().kind == CastTips.Kind.NONE) return i;
+        }
+        return -1;
+    }
+
+    @Test
+    public void unansweredTipGoesAwayWhenTheNetworkIsFineAgain() {
+        int s = slowThenFine();
+        assertTrue("好了 " + s + " 秒收起", s >= 30 && s <= 30 + SlowNetJudge.WINDOW);
+        assertFalse("收起以后点旧通知没有反应", tips.answerSlow(CastTips.Kind.SLOW_720, true));
+        assertEquals(1, popups);
+    }
+
+    /** 收起算问过一次：离收起满 60 秒才再问，再收起就不问了。 */
+    @Test
+    public void askedAtMostOnceMoreAfterGoingAway() {
+        slowThenFine();
+        slowNet = true;
+        run(59);
+        showing(CastTips.Kind.NONE);
+        run(1);
+        showing(CastTips.Kind.SLOW_720);
+        assertEquals(2, popups);
+        slowNet = false;
+        run(60);
+        showing(CastTips.Kind.NONE);
+        slowNet = true;
+        run(300);
+        showing(CastTips.Kind.NONE);
+        assertEquals(2, popups);
+    }
+
+    /** 再问的那次点了「不用」，或者问过一次被点了「改用」：都不再问。 */
+    @Test
+    public void answeredTipsDoNotComeBack() {
+        slowThenFine();
+        slowNet = true;
+        run(70);
+        assertTrue(no());
+        lowLatency = true;
+        run(200);
+        assertEquals(2, popups);
+    }
+
+    /** 自己收起不等于「不用」：换成观影以后还是慢，720p 照样劝。 */
+    @Test
+    public void goingAwayIsNotDeclining() {
+        lowLatency = true;
+        slowThenFine();
+        toQuality();
+        slowNet = true;
+        run(30);
+        showing(CastTips.Kind.SLOW_720);
+        assertEquals(2, popups);
+    }
+
+    /** 时好时坏，没有连着好 30 秒：一直留着。重连后头 8 秒没在看，不能当成「不慢」。 */
+    @Test
+    public void staysWhileTheNetworkKeepsGettingSlow() {
+        slowNet = true;
+        run(12);
+        for (int i = 0; i < 10; i++) {
+            slowNet = false;
+            run(25);
+            slowNet = true;
+            run(12);
+            showing(CastTips.Kind.SLOW_720);
+        }
+        slowNet = false;
+        run(20);
+        steady = false;
+        run(5);
+        steady = true;
+        run(37);
+        showing(CastTips.Kind.SLOW_720);
+        run(2);
+        showing(CastTips.Kind.NONE);
+    }
+
+    /** 被黑屏提示盖着时网络好了：黑屏那条撤掉以后不再放回来。 */
+    @Test
+    public void goesAwayWhileHiddenByBlack() {
+        slowNet = true;
+        run(12);
+        black(20);
+        showing(CastTips.Kind.BLACK);
+        slowNet = false;
+        run(45);
+        showing(CastTips.Kind.BLACK);
+        picture(30);
+        showing(CastTips.Kind.NONE);
+        assertEquals(2, popups);
+    }
+
+    /** 换电视时没在看，攒下的停顿不算；取消以后重新等 8 秒。 */
+    @Test
+    public void stallsWhileSwitchingAreNotCounted() {
+        long[] late = {0};
+        CastTips t = new CastTips();
+        for (int i = 0; i < 90; i++) {
+            CastTips.In in = new CastTips.In();
+            in.steady = i < 20 || i >= 60;
+            in.above720 = true;
+            if (i >= 20 && i < 60 && i % 5 == 0) late[0]++;
+            if (in.steady) {
+                in.net = new SlowNetJudge.Sample("quality", 18_000_000, 18_000_000, 19_000_000, true, 5, 5, false, 0, late[0]);
+            }
+            t.tick(1000L * i, in);
+            assertFalse("第 " + i + " 秒", t.netSlow());
+        }
     }
 
     // ---------------- 一起来、状态不对 ----------------
@@ -350,22 +605,22 @@ public class CastTipsTest {
     public void neverBothAtOnce() {
         slowNet = true;
         run(12);
-        showing(CastTips.Kind.SLOW);
+        showing(CastTips.Kind.SLOW_720);
         black(8);
-        showing(CastTips.Kind.SLOW);
+        showing(CastTips.Kind.SLOW_720);
         assertEquals("刚弹过一条，隔 15 秒", 1, popups);
         run(12);
         showing(CastTips.Kind.BLACK);
         assertEquals(2, popups);
         picture(30);
-        showing(CastTips.Kind.SLOW);
+        showing(CastTips.Kind.SLOW_720);
         assertEquals("还没回答、网络还慢：补一次通知", 3, popups);
         picture(40);
         black(20);
         showing(CastTips.Kind.BLACK);
         assertEquals(4, popups);
         picture(40);
-        showing(CastTips.Kind.SLOW);
+        showing(CastTips.Kind.SLOW_720);
         assertEquals("整次投屏最多补一次，之后只有卡片", 4, popups);
     }
 
@@ -377,11 +632,11 @@ public class CastTipsTest {
         black(20);
         assertEquals(2, popups);
         slowNet = false;
-        run(30);
-        picture(30);
-        showing(CastTips.Kind.SLOW);
+        run(5);
+        picture(20);
+        showing(CastTips.Kind.SLOW_720);
         assertEquals("网络好了", 2, popups);
-        assertTrue(tips.answerSlow());
+        assertTrue(no());
         slowNet = true;
         run(60);
         assertEquals("答过了", 2, popups);
@@ -408,7 +663,7 @@ public class CastTipsTest {
         showing(CastTips.Kind.BLACK);
         assertEquals(1, popups);
         picture(20);
-        showing(CastTips.Kind.SLOW);
+        showing(CastTips.Kind.SLOW_720);
         assertEquals(2, popups);
     }
 

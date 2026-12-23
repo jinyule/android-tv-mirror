@@ -22,14 +22,22 @@ final class TipsUi {
             case BLACK:
                 return new SessionUi.Card(null, SessionUi.CardTone.NONE, SessionUi.CardKind.WARN, "alert",
                         CopyTips.BLACK_TITLE, CopyTips.BLACK_BODY, null, null, buttons, false);
-            case SLOW:
-                buttons.add(new SessionUi.CardButton(CopyTips.SLOW_USE, SessionUi.CardAction.TIP_USE_720));
+            case SLOW_QUALITY:
+                buttons.add(new SessionUi.CardButton(CopyTips.SLOW_QUALITY_USE, SessionUi.CardAction.TIP_USE_QUALITY));
+                buttons.add(new SessionUi.CardButton(CopyTips.SLOW_NO, SessionUi.CardAction.TIP_NO_QUALITY));
+                return slow(CopyTips.SLOW_QUALITY_BODY, buttons);
+            case SLOW_720:
+                buttons.add(new SessionUi.CardButton(CopyTips.SLOW_720_USE, SessionUi.CardAction.TIP_USE_720));
                 buttons.add(new SessionUi.CardButton(CopyTips.SLOW_NO, SessionUi.CardAction.TIP_NO_720));
-                return new SessionUi.Card(null, SessionUi.CardTone.NONE, SessionUi.CardKind.WARN, "wifi",
-                        CopyTips.SLOW_TITLE, CopyTips.SLOW_BODY, null, null, buttons, false);
+                return slow(CopyTips.SLOW_720_BODY, buttons);
             default:
                 return null;
         }
+    }
+
+    private static SessionUi.Card slow(String body, List<SessionUi.CardButton> buttons) {
+        return new SessionUi.Card(null, SessionUi.CardTone.NONE, SessionUi.CardKind.WARN, "wifi",
+                CopyTips.SLOW_TITLE, body, null, null, buttons, false);
     }
 
     /** 右上角的叉：「电视上是黑的？」可以关；「网络有点慢」用「不用」。 */
@@ -39,9 +47,13 @@ final class TipsUi {
 
     /** 点了卡片上的按钮；不是这里的按钮返回 false。 */
     static boolean onAction(SessionUi.CardAction action) {
-        if (action != SessionUi.CardAction.TIP_USE_720 && action != SessionUi.CardAction.TIP_NO_720) return false;
+        boolean quality = action == SessionUi.CardAction.TIP_USE_QUALITY || action == SessionUi.CardAction.TIP_NO_QUALITY;
+        boolean use = action == SessionUi.CardAction.TIP_USE_QUALITY || action == SessionUi.CardAction.TIP_USE_720;
+        if (!quality && !use && action != SessionUi.CardAction.TIP_NO_720) return false;
         MirrorSession session = MirrorService.session();
-        if (session != null) session.answerSlowTip(action == SessionUi.CardAction.TIP_USE_720);
+        if (session != null) {
+            session.answerSlowTip(quality ? CastTips.Kind.SLOW_QUALITY : CastTips.Kind.SLOW_720, use);
+        }
         return true;
     }
 

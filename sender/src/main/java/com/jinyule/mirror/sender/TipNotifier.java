@@ -39,10 +39,12 @@ final class TipNotifier {
         }
     }
 
-    /** 从通知里点了「改用 720p」：原地换成一条说明，几秒后自己消失。 */
-    void done() {
+    /** 从通知里点了「改用……」：原地换成一条说明，几秒后自己消失。 */
+    void done(CastTips.Kind kind) {
         posted = false;
-        post(base(CopyTips.DONE_TITLE, CopyTips.DONE_BODY).setOnlyAlertOnce(true).setTimeoutAfter(DONE_MS).build());
+        boolean q = kind == CastTips.Kind.SLOW_QUALITY;
+        post(base(q ? CopyTips.DONE_QUALITY_TITLE : CopyTips.DONE_720_TITLE,
+                q ? CopyTips.DONE_QUALITY_BODY : CopyTips.DONE_720_BODY).setOnlyAlertOnce(true).setTimeoutAfter(DONE_MS).build());
     }
 
     void clear() {
@@ -60,11 +62,12 @@ final class TipNotifier {
 
     private Notification build(CastTips.Kind kind) {
         if (kind == CastTips.Kind.BLACK) return base(CopyTips.BLACK_TITLE, CopyTips.BLACK_BODY).build();
-        return base(CopyTips.SLOW_TITLE, CopyTips.SLOW_BODY)
-                .addAction(new Notification.Action.Builder(null, CopyTips.SLOW_USE,
-                        action(7, MirrorService.ACTION_TIP_USE_720)).build())
+        boolean q = kind == CastTips.Kind.SLOW_QUALITY;
+        return base(CopyTips.SLOW_TITLE, q ? CopyTips.SLOW_QUALITY_BODY : CopyTips.SLOW_720_BODY)
+                .addAction(new Notification.Action.Builder(null, q ? CopyTips.SLOW_QUALITY_USE : CopyTips.SLOW_720_USE,
+                        action(q ? 7 : 9, MirrorService.ACTION_TIP_USE, kind)).build())
                 .addAction(new Notification.Action.Builder(null, CopyTips.SLOW_NO,
-                        action(8, MirrorService.ACTION_TIP_NO_720)).build())
+                        action(q ? 8 : 10, MirrorService.ACTION_TIP_NO, kind)).build())
                 .build();
     }
 
@@ -92,8 +95,9 @@ final class TipNotifier {
                         PendingIntent.FLAG_IMMUTABLE));
     }
 
-    private PendingIntent action(int requestCode, String action) {
-        return PendingIntent.getService(context, requestCode, new Intent(context, MirrorService.class).setAction(action),
+    private PendingIntent action(int requestCode, String action, CastTips.Kind kind) {
+        return PendingIntent.getService(context, requestCode, new Intent(context, MirrorService.class).setAction(action)
+                        .putExtra(MirrorService.EXTRA_TIP, kind.name()),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
