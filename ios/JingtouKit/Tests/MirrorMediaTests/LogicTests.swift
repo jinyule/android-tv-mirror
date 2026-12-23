@@ -1,3 +1,6 @@
+#if canImport(ScreenCaptureKit)
+import ScreenCaptureKit
+#endif
 import XCTest
 @testable import MirrorMedia
 
@@ -263,4 +266,20 @@ final class BroadcastEndMessageTests: XCTestCase {
         XCTAssertEqual(odd?.hasPrefix("投屏已结束。"), true)
         XCTAssertFalse(odd!.contains("some_new_code"))
     }
+}
+
+final class CaptureStopTests: XCTestCase {
+    func testLockScreenIsToldApartFromUserStop() {
+        XCTAssertEqual(CaptureStop.reason(code: -3821, locked: false), "screen_off") // 锁屏通知还没来，系统已经停了
+        XCTAssertEqual(CaptureStop.reason(code: -3817, locked: false), "projection_stopped")
+        XCTAssertEqual(CaptureStop.reason(code: -3817, locked: true), "screen_off")
+        XCTAssertEqual(CaptureStop.reason(code: -3811, locked: false), "projection_stopped")
+    }
+
+    #if canImport(ScreenCaptureKit)
+    func testCodesMatchSystemHeader() {
+        XCTAssertEqual(CaptureStop.userStopped, SCStreamError.Code.userStopped.rawValue)
+        if #available(macOS 15.0, iOS 27.0, *) { XCTAssertEqual(CaptureStop.systemStopped, SCStreamError.Code.systemStoppedStream.rawValue) }
+    }
+    #endif
 }
