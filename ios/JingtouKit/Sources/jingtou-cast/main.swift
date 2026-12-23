@@ -2,6 +2,7 @@
 //
 //   swift run jingtou-cast 127.0.0.1:27183 [--seconds N] [--mode quality] [--720] [--no-audio] [--black] [--store 目录]
 //   swift run jingtou-cast --search
+//   swift run jingtou-cast --scan 二维码内容 --store 目录      只记下电视和令牌，正在等确认的另一个进程会用上
 //
 // 运行中在标准输入键入：m 切模式、f 换填充、r 换清晰度、a 开关声音、b 黑屏 / 亮屏、s 地址 换电视、s 取消换电视、q 停止
 
@@ -133,6 +134,13 @@ if search {
     say("本地网络：\(LocalNetworkAccess.check())")
     for tv in DeviceDiscovery.scan() { print("\(tv.host):\(tv.port)  \(tv.name ?? "（没有名字）")  \(tv.tvId ?? "")") }
     exit(0)
+}
+if let text = option("--scan") {
+    do {
+        let tv = try MainActor.assumeIsolated { try TvDirectory(store: store).add(scanned: text) }
+        say("记下了 \(tv.host):\(tv.port)")
+        exit(0)
+    } catch { fail("扫码不成：\(error)") }
 }
 guard let address = args.first else { fail("用法：jingtou-cast 地址[:端口] [选项]，或 --search") }
 
