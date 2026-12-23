@@ -46,8 +46,6 @@ final class HiVoVideoPipeline implements VideoSink {
     private static final int QUEUE_CAPACITY = 240;
     /** 队列积压超过这个跨度就跳到最新关键帧（播放器不读数据时才会积压）。 */
     private static final long MAX_BACKLOG_US = 300000L;
-    /** 按延后量算出来要等这么久以上，多半是时钟不对，不等。要比 {@link AvFollowCap#VO_MAX_US} 大。 */
-    private static final long MAX_PACE_WAIT_US = 700000L;
     /** HiMediaPlayer 私有 invoke：set low delay（libhiplayer_adapter.so doInvoke 反汇编得到）。 */
     private static final int INVOKE_SET_LOW_DELAY = 0x14d4;
     private static final long MONITOR_INTERVAL_MS = 250;
@@ -73,7 +71,7 @@ final class HiVoVideoPipeline implements VideoSink {
      * 均匀送帧（验证用，debug.mirror.vo_pace_ms，0 = 关）：按"发送端 pts 换算到本机 + 固定延迟"的时刻写给播放器，
      * 抹平网络到达抖动。low delay 下视频层帧到即显，到达不均匀会直接变成重复帧/丢帧。
      */
-    private volatile long paceUs;
+    private final AvFollow follow;
     /** 调试：debug.mirror.vo_fail=proc（假装读不到 /proc/msp）/ error（让播放器请求错误的 URL）。 */
     private final String debugFail;
     private volatile boolean failed;
@@ -205,7 +203,7 @@ final class HiVoVideoPipeline implements VideoSink {
         }
     }
 
-    HiVoVideoPipeline(VideoPipeline.Host host, Stats stats, PlayoutClock clock, boolean lowDelay) {
+    HiVoVideoPipeline(VideoPipeline.Host host, Stats stats, PlayoutClock clock, boolean lowDelay, long llAvAllowUs) {
         this.host = host;
         this.stats = stats;
         this.clock = clock;
@@ -214,7 +212,8 @@ final class HiVoVideoPipeline implements VideoSink {
         long v = parseLong(VideoPipeline.sysProp("debug.mirror.vo_maxlat"), def);
         this.maxPipeUs = v * 1000L;
         this.targetPipeUs = lowDelay ? 90000L : 150000L;
-        this.paceUs = parseLong(VideoPipeline.sysProp("debug.mirror.vo_pace_ms"), 0) * 1000L;
+        this.follow = new AvFollow(clock, new AvFollowCap(stats, "视频层延后", AvFollowCap.VO_MAX_US),
+                parseLong(VideoPipeline.sysProp("debug.mirror.vo_pace_ms"), 0) * 1000L, llAvAllowUs);
         this.debugFail = VideoPipeline.sysProp("debug.mirror.vo_fail").trim();
         if (!debugFail.isEmpty()) Log.w(TAG, "调试：模拟视频层失败 " + debugFail);
         byte[] rnd = new byte[8];
@@ -228,13 +227,9 @@ final class HiVoVideoPipeline implements VideoSink {
         return lowDelay;
     }
 
-    /** 视频延后多少写给播放器（音画对齐用，Session 每秒调整）。 */
-    void setPaceUs(long us) {
-        paceUs = us;
-    }
-
-    long paceUs() {
-        return paceUs;
+    /** 每一帧延后多少写给播放器（音画对齐用，Session 每秒调一次 {@link AvFollow#adapt}）。 */
+    AvFollow follow() {
+        return follow;
     }
 
     /** 报告视频层失败，由 Session 退回 MediaCodec。只报一次。 */
@@ -257,7 +252,7 @@ final class HiVoVideoPipeline implements VideoSink {
             Log.e(TAG, "本地 HTTP 服务启动失败", e);
         }
         Log.i(TAG, "视频层管线启动：本地 HTTP 127.0.0.1:" + port + " low delay=" + (lowDelay ? "开" : "关")
-                + " 追帧阈值=" + maxPipeUs / 1000 + "ms 均匀送帧=" + paceUs / 1000 + "ms");
+                + " 追帧阈值=" + maxPipeUs / 1000 + "ms 均匀送帧=" + follow.paceUs() / 1000 + "ms");
         playerThread = new HandlerThread("镜投-播放器", Process.THREAD_PRIORITY_DISPLAY);
         playerThread.start();
         player = new Handler(playerThread.getLooper());
@@ -371,7 +366,7 @@ final class HiVoVideoPipeline implements VideoSink {
             stallRecoveredAtUs = arrival;
         }
         lastArrivalUs = arrival;
-        if (!m.hasFlag(Protocol.FLAG_CODEC_CONFIG) && queue.videoSpanUs() > MAX_BACKLOG_US + paceUs) {
+        if (!m.hasFlag(Protocol.FLAG_CODEC_CONFIG) && queue.videoSpanUs() > MAX_BACKLOG_US + follow.paceUs()) {
             int n = m.hasFlag(Protocol.FLAG_KEY_FRAME) ? queue.dropAllFrames() : queue.dropBeforeLastKeyFrame();
             if (n > 0) {
                 stats.dropped.addAndGet(n);
@@ -472,16 +467,7 @@ final class HiVoVideoPipeline implements VideoSink {
                 continue;
             }
             needKey = false;
-            if (paceUs > 0 && clock.hasOffset()) {
-                long wait = clock.senderToLocal(m.ptsUs) + paceUs - Protocol.nowUs();
-                if (wait > 1000L && wait < MAX_PACE_WAIT_US) {
-                    try {
-                        Thread.sleep(wait / 1000L, (int) (wait % 1000L) * 1000);
-                    } catch (InterruptedException e) {
-                        break;
-                    }
-                }
-            }
+            if (!waitForSound(m.ptsUs)) break;
             if (baseUs == Long.MIN_VALUE) baseUs = m.ptsUs;
             long pts90k = (m.ptsUs - baseUs) * 9 / 100;
             muxer.muxFrame(m.payload, m.offset, m.length, pts90k, key, csd);
@@ -501,6 +487,22 @@ final class HiVoVideoPipeline implements VideoSink {
                 writeBeganUs = 0;
             }
         }
+    }
+
+    /** 等到该写这一帧的时候（{@link AvFollow}）。返回 false = 线程要退出。 */
+    private boolean waitForSound(long ptsUs) {
+        long since = Protocol.nowUs();
+        long now = since;
+        long wait;
+        while (running && (wait = follow.waitUs(ptsUs, now, since, host.isQualityMode())) > 0) {
+            try {
+                Thread.sleep(wait / 1000L, (int) (wait % 1000L) * 1000);
+            } catch (InterruptedException e) {
+                return false;
+            }
+            now = Protocol.nowUs();
+        }
+        return true;
     }
 
     private boolean mpMissing() {
@@ -840,6 +842,7 @@ final class HiVoVideoPipeline implements VideoSink {
             stats.lastRenderedPts = dispSenderPts;
             if (clock.hasOffset()) {
                 stats.onLatencySample(now - clock.senderToLocal(dispSenderPts));
+                follow.shown(dispSenderPts, now);
             }
             // 追帧：管线延迟持续超阈值，或在送数据但画面停住 → 重建播放器
             if (gapUntilUs != 0) lastActionUs = now; // 冷却期从停送结束算起
@@ -911,7 +914,7 @@ final class HiVoVideoPipeline implements VideoSink {
     String describe() {
         return String.format(Locale.US, "视频层 %s low delay %s 管线延迟 %dms 重复 %.1f/s 起播 %dms 追帧 %d 重建 %d 延后 %dms 无效PTS %d 画面 %s",
                 winName.isEmpty() ? "(无)" : winName, lowDelay ? "开" : "关", pipeLatencyMs, repeatFps,
-                prepareMs, catchups, playerRebuilds, paceUs / 1000, invalidPtsSamples, videoRect);
+                prepareMs, catchups, playerRebuilds, follow.paceUs() / 1000, invalidPtsSamples, videoRect);
     }
 
     // ---------------- 工具 ----------------
