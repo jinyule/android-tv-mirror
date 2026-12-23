@@ -7,7 +7,10 @@ import UIKit
 /// iOS 27 之前，投整个屏幕只能由用户的手指点系统自己的 RPSystemBroadcastPickerView 来开始，App 不能替用户点。
 /// 所以把它透明地盖在画好的按钮上：看到的是我们的样子，点到的是系统的按钮，弹出来直接就是镜投的直播扩展。
 struct BroadcastButton<Label: View>: View {
-    static var extensionId: String { "com.jinyule.mirror.ios.broadcast" }
+    /// 换团队签名时包名会变，所以从 Info.plist 读。
+    static var extensionId: String {
+        Bundle.main.object(forInfoDictionaryKey: "JingtouBroadcastBundleId") as? String ?? (Bundle.main.bundleIdentifier ?? "") + ".broadcast"
+    }
 
     var accessibilityLabel: String
     /// 手指点下去、系统框弹出来之前：把投到哪台电视先存好。

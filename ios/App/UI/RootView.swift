@@ -2,15 +2,16 @@ import MirrorKit
 import SwiftUI
 
 /// 界面的入口：`RootView(cast: 真的控制器)`。
-public struct RootView: View {
+/// iPad 也要走直播扩展时传 `startMethod: .broadcastButton`。
+struct RootView: View {
     @StateObject private var model: AppModel
     @StateObject private var permission: LocalNetworkPermission
     @ObservedObject private var inbox = LaunchInbox.shared
     @Environment(\.scenePhase) private var scenePhase
 
     @MainActor
-    public init<C: CastControlling>(cast: C) {
-        _model = StateObject(wrappedValue: AppModel(cast))
+    init<C: CastControlling>(cast: C, startMethod: StartMethod = .system) {
+        _model = StateObject(wrappedValue: AppModel(cast, startMethod: startMethod))
         _permission = StateObject(wrappedValue: LocalNetworkPermission())
     }
 
@@ -20,7 +21,7 @@ public struct RootView: View {
         _permission = StateObject(wrappedValue: permission)
     }
 
-    public var body: some View {
+    var body: some View {
         ZStack {
             if model.showWelcome {
                 WelcomeView().transition(.opacity)
