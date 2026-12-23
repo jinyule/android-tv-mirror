@@ -92,7 +92,7 @@ final class InAppRunner: CastRunner {
 
     func update(settings: CastSettings) {
         plan?.settings = settings
-        engine?.update(settings)
+        engine?.update(settings: settings)
     }
 
     func switchTv(to tv: TvRecord) { engine?.switchTv(to: tv) }

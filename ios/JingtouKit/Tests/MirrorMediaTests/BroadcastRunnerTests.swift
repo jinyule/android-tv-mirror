@@ -11,12 +11,12 @@ final class BroadcastRunnerTests: XCTestCase {
         var onChange: (SessionSnapshot) -> Void = { _ in }
         var snapshot: SessionSnapshot { lock.withLock { snap } }
         func start() { lock.withLock { log.append("start"); snap.phase = .streaming }; onChange(snapshot) }
-        func stop(reason: String) {
+        func stop(_ reason: String) {
             lock.withLock { log.append("stop " + reason) }
             if let s = stopsAfter { DispatchQueue.global().asyncAfter(deadline: .now() + s) { self.end(reason) } }
         }
         func end(_ code: String) { lock.withLock { snap.phase = .ended; snap.endCode = code }; onChange(snapshot) }
-        func update(_ s: CastSettings) { lock.withLock { log.append("fit " + s.fit.rawValue); snap.settings = s }; onChange(snapshot) }
+        func update(settings s: CastSettings) { lock.withLock { log.append("fit " + s.fit.rawValue); snap.settings = s }; onChange(snapshot) }
         func waitUntilEnded(timeout: TimeInterval) -> Bool {
             let end = Date().addingTimeInterval(timeout)
             while snapshot.phase != .ended, Date() < end { usleep(5000) }

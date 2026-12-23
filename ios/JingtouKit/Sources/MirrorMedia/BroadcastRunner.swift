@@ -4,8 +4,8 @@ import Foundation
 public protocol BroadcastSession: AnyObject, Sendable {
     var snapshot: SessionSnapshot { get }
     func start()
-    func stop(reason code: String)
-    func update(_ settings: CastSettings)
+    func stop(_ code: String)
+    func update(settings: CastSettings)
     func switchTv(to record: TvRecord)
     /// 等「再见」发给电视、收完尾。
     func waitUntilEnded(timeout: TimeInterval) -> Bool
@@ -53,8 +53,8 @@ public final class BroadcastRunner: @unchecked Sendable {
         guard !over, let s = session else { return }
         for c in link.takeCommands() {
             switch c {
-            case .stop: s.stop(reason: "stopped")
-            case let .settings(v): s.update(v)
+            case .stop: s.stop("stopped")
+            case let .settings(v): s.update(settings: v)
             case let .switchTv(tv): s.switchTv(to: tv)
             }
         }
@@ -83,7 +83,7 @@ public final class BroadcastRunner: @unchecked Sendable {
     public func systemFinished(maxWait: TimeInterval = 1) {
         let s: BroadcastSession? = q.sync { over ? nil : session }
         guard let s else { return }
-        s.stop(reason: "projection_stopped")
+        s.stop("projection_stopped")
         _ = s.waitUntilEnded(timeout: maxWait)
         q.sync {
             guard !over else { return }
