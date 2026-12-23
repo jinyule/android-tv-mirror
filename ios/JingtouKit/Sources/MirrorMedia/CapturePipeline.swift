@@ -75,7 +75,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
     private let shaper = PictureShaper()
     private var detector = BlackBarDetector()
     private var sampler = BlackSampler()
-    private var judge = BlackScreenJudge()
+    private var blackReported = false
     private var governor = LoadGovernor()
     private var lastDetectNs: Int64 = 0
     private var timer: DispatchSourceTimer?
@@ -97,8 +97,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
     private var fillTimer: DispatchSourceTimer?
     private var audioErrorLogged = false
     // audioQ 写、q 读
-    private let heardLock = NSLock()
-    private var heardAtNs: Int64 = 0
+    private let countLock = NSLock()
     private var audioBlocks = 0
     private var silentBlocks = 0
 
@@ -164,7 +163,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
             clock = FrameClock()
             detector.reset()
             sampler = BlackSampler()
-            judge = BlackScreenJudge()
+            blackReported = false
         }
         inbox.withLock { pending = nil; pendingArrivals = [] }
         audioQ.sync { [self] in audioOn = false; fillTimer?.cancel(); fillTimer = nil; blocker.reset() }
@@ -428,9 +427,18 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
     private func look(_ now: Int64) {
         guard let src = source, let p = try? shaper.profile(src.buffer, area: src.area, turn: src.turn) else { return }
         sampler.onSample(black: BlackBarDetector.pureBlack(p), nowNs: now)
+        reportBlack(now)
         guard settings.cropBlackBars, detector.update(BlackBarDetector.analyze(p), nowNs: now) else { return }
         clock.drawSoon()
         tick()
+    }
+
+    /// 只报「此刻画面是不是整块纯黑」；黑多久、有没有声音、要不要说（BEHAVIOR-SPEC 第 53、60 节）由会话判断。
+    private func reportBlack(_ now: Int64) {
+        let black = sampler.isBlack(now)
+        guard black != blackReported else { return }
+        blackReported = black
+        gate.forward { $0.blackScreenChanged(black) }
     }
 
     private func second() {
@@ -438,11 +446,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
         let now = HostClock.nowNs()
         let span = Double(max(1, now - lastSecondNs)) / 1e9
         lastSecondNs = now
-        let heard: Bool = heardLock.withLock { heardAtNs > 0 && now - heardAtNs <= 2_000_000_000 }
-        if judge.tick(nowMs: now / 1_000_000, counting: !paused, blackForMs: sampler.blackForMs(now), sound: heard) {
-            let on = judge.on
-            gate.forward { $0.blackScreenChanged(on) }
-        }
+        reportBlack(now)
         var s = count
         let made = max(1, s.encoded - s.repeated)
         s.width = layout?.width ?? 0
@@ -455,7 +459,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
         let free = ProcessLoad.freeMemory()
         s.footprintMB = Double(ProcessLoad.footprint()) / 1_048_576
         s.freeMB = free.map { Double($0) / 1_048_576 }
-        (s.audioBlocks, s.silentBlocks) = heardLock.withLock { (audioBlocks, silentBlocks) }
+        (s.audioBlocks, s.silentBlocks) = countLock.withLock { (audioBlocks, silentBlocks) }
         if let l = layout { s.crop = String(format: "%.3f,%.3f-%.3f,%.3f", l.crop.x0, l.crop.y0, l.crop.x1, l.crop.y1); s.source = "\(l.srcWidth)x\(l.srcHeight)" }
         let hot = ProcessInfo.processInfo.thermalState == .critical
         if governor.tick(nowNs: now, encoded: s.encoded, skipped: s.skipped, busy: s.shapeMs * 1e6 / Double(clock.intervalNs), freeMemory: free, hot: hot) {
@@ -495,11 +499,9 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
     private func emit(_ blocks: [AudioBlocker.Block], silent: Bool) {
         guard !blocks.isEmpty else { return }
         for b in blocks { gate.forward { $0.audio(b.pcm, ptsUs: b.ptsUs) } }
-        let heard = !silent && blocks.contains { AudioBlocker.audible($0.pcm) }
-        heardLock.withLock {
+        countLock.withLock {
             audioBlocks += blocks.count
             if silent { silentBlocks += blocks.count }
-            if heard { heardAtNs = HostClock.nowNs() }
         }
     }
 }

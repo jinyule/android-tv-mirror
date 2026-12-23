@@ -81,9 +81,4 @@ struct AudioBlocker {
         if off > 0 { rest = Data(rest.dropFirst(off)) }
         return out
     }
-
-    /// 听得到（约 −54 dBFS 以上）。
-    static func audible(_ pcm: Data) -> Bool {
-        pcm.withUnsafeBytes { $0.bindMemory(to: Int16.self).contains { $0 > 64 || $0 < -64 } }
-    }
 }

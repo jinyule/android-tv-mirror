@@ -114,24 +114,16 @@ final class BlackTests: XCTestCase {
         XCTAssertFalse(BlackBarDetector.pureBlack(p))
     }
 
-    func testBlackScreenNeedsSoundAndFiveSeconds() {
-        var sampler = BlackSampler()
-        sampler.onNewFrame(0)
-        XCTAssertTrue(sampler.due(0))
-        sampler.onSample(black: true, nowNs: 0)
-        XCTAssertFalse(sampler.due(10 * s)) // 画面停住不再读
-        var quiet = BlackScreenJudge(), loud = BlackScreenJudge()
-        var flips: [Int64] = []
-        for t in Int64(1)...8 {
-            let b = sampler.blackForMs(t * s)
-            XCTAssertFalse(quiet.tick(nowMs: t * 1000, counting: true, blackForMs: b, sound: false))
-            if loud.tick(nowMs: t * 1000, counting: true, blackForMs: b, sound: true) { flips.append(t) }
-        }
-        XCTAssertEqual(flips, [5])
-        XCTAssertTrue(loud.tick(nowMs: 9000, counting: true, blackForMs: 0, sound: true))
-        XCTAssertFalse(loud.on)
-        sampler.onNewFrame(9 * s)
-        XCTAssertEqual(sampler.blackForMs(12 * s), 0) // 新画面两秒没读到，说不准
+    func testSamplerRhythm() {
+        var b = BlackSampler()
+        b.onNewFrame(0)
+        XCTAssertTrue(b.due(0))
+        b.onSample(black: true, nowNs: 0)
+        XCTAssertFalse(b.due(10 * s)) // 画面停住不再读，结论一直有效
+        XCTAssertTrue(b.isBlack(10 * s))
+        b.onNewFrame(10 * s)
+        XCTAssertTrue(b.due(10 * s))
+        XCTAssertFalse(b.isBlack(13 * s)) // 新画面两秒没读到，说不准
     }
 }
 
@@ -216,10 +208,5 @@ final class AudioBlockerTests: XCTestCase {
         XCTAssertEqual(out.last!.ptsUs, 1_290_000)
         assertSteady(out)
         XCTAssertEqual(b.feed(pcm(480), ptsUs: 5_000_000).first?.ptsUs, 5_000_000) // 断太久就接着新的走
-    }
-
-    func testAudible() {
-        XCTAssertFalse(AudioBlocker.audible(Data(count: 1920)))
-        XCTAssertTrue(AudioBlocker.audible(pcm(480, 9)))
     }
 }

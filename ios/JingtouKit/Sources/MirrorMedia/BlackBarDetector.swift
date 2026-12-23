@@ -111,7 +111,7 @@ struct BlackSampler {
     private static let staleNs: Int64 = 2_000_000_000
     private var unseenSinceNs: Int64?
     private var lastNs: Int64?
-    private var blackSinceNs: Int64?
+    private var black = false
 
     mutating func onNewFrame(_ nowNs: Int64) { if unseenSinceNs == nil { unseenSinceNs = nowNs } }
 
@@ -122,42 +122,11 @@ struct BlackSampler {
     }
 
     mutating func onSample(black: Bool, nowNs: Int64) {
-        if !black { blackSinceNs = nil } else if blackSinceNs == nil || stale(nowNs) { blackSinceNs = nowNs }
+        self.black = black
         unseenSinceNs = nil
         lastNs = nowNs
     }
 
-    /// 到此刻连续黑了多久，0 = 不黑或说不准。
-    func blackForMs(_ nowNs: Int64) -> Int64 {
-        guard let s = blackSinceNs, !stale(nowNs) else { return 0 }
-        return max(1, (nowNs - s) / 1_000_000)
-    }
-}
-
-/// 「电视上此刻该写着黑屏说明」（BEHAVIOR-SPEC 第 53、60 节）：连续黑满 5 秒，其中至少 3 秒听得到声音；一亮就撤。
-/// 手机上的卡片说几次、亮多久才收，由会话和界面按同一节的规则处理。
-struct BlackScreenJudge {
-    static let blackMs: Int64 = 5_000
-    static let soundTicks = 3
-    private(set) var on = false
-    private var sounds = 0
-    private var startMs: Int64?
-    private var floorMs = Int64.min / 2
-
-    /// 每秒喂一次；返回状态变没变。
-    mutating func tick(nowMs: Int64, counting: Bool, blackForMs: Int64, sound: Bool) -> Bool {
-        let before = on
-        if !counting { floorMs = nowMs }
-        if !counting || blackForMs <= 0 {
-            startMs = nil
-            sounds = 0
-            on = false
-            return before
-        }
-        let start = max(nowMs - blackForMs, floorMs)
-        if startMs.map({ start > $0 + 300 }) ?? true { startMs = start; sounds = 0 }
-        if sound { sounds += 1 }
-        on = nowMs - (startMs ?? nowMs) >= Self.blackMs && sounds >= Self.soundTicks
-        return on != before
-    }
+    /// 此刻是不是整块纯黑；新画面太久没读到时说不准，当不黑。
+    func isBlack(_ nowNs: Int64) -> Bool { black && !stale(nowNs) }
 }

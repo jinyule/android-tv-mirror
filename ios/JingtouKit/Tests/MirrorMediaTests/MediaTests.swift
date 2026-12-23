@@ -256,6 +256,22 @@ final class PipelineTests: XCTestCase {
         p.stop()
     }
 
+    /// 状态栏还在、中间全黑也算黑；亮了马上报。
+    func testReportsBlack() throws {
+        for crop in [true, false] {
+            let p = CapturePipeline(), a = RecordingSink()
+            p.attach(a)
+            p.start(caps: caps, settings: CastSettings(cropBlackBars: crop, sendAudio: false))
+            feed(p, [Pic.make(888, 1920) { _, y in y < 80 ? 200 : 0 }], seconds: 0.1)
+            usleep(1_300_000)
+            XCTAssertEqual(a.lock.withLock { a.black }, [true])
+            feed(p, [Pic.make(888, 1920) { x, _ in UInt8(x % 200) }], seconds: 0.1)
+            usleep(1_300_000)
+            XCTAssertEqual(a.lock.withLock { a.black }, [true, false])
+            p.stop()
+        }
+    }
+
     func testAudioFormats() throws {
         // ReplayKit 给 44.1k 大端交织，ScreenCaptureKit 给 48k 浮点分声道；都要变成 48k s16le、10 ms 一块
         let be = AudioStreamBasicDescription(mSampleRate: 44100, mFormatID: kAudioFormatLinearPCM,
