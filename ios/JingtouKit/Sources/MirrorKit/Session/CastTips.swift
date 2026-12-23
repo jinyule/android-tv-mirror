@@ -1,11 +1,17 @@
 import Foundation
 
-/// 网络慢不慢（BEHAVIOR-SPEC 第 53 节）：最近 20 秒里有 12 秒以上「吃力」就算慢。每秒喂一次，只读、不影响拥塞控制。
+/// 网络慢不慢（BEHAVIOR-SPEC 第 53 节）。两种都算慢：一直吃力，或者一停一停。每秒喂一次，只读、不影响拥塞控制。
 struct SlowNetJudge {
+    /// 最近这么多秒里，有 `badSeconds` 秒以上吃力。
     static let window = 20
     static let badSeconds = 12
-    /// 刚连上、刚换模式 / 清晰度 / 能力之后，这么久不算。
-    static let warmupMs: Int64 = 15_000
+    /// 最近这么多秒里，停了 `stallsNeeded` 次以上。
+    static let stallWindow = 15
+    static let stallsNeeded: Int64 = 3
+    /// 刚连上、换电视、换清晰度、电视能力变了以后，这么久不算。
+    static let warmupMs: Int64 = 8_000
+    /// 换模式以后这么久不算。
+    static let modeWarmupMs: Int64 = 15_000
     static let rateFraction = 0.5
 
     struct Sample {
@@ -19,27 +25,33 @@ struct SlowNetJudge {
         var rttMs: Int64
         var congested: Bool
         var congestionEvents: Int64
+        /// 这条连接上一共停过几次，见 `StallCounter`。
+        var stalls: Int64 = 0
     }
 
-    private var ring = [Bool](repeating: false, count: window)
-    private var next = 0
+    private var bad = [Bool](repeating: false, count: window)
+    private var stalled = [Int64](repeating: 0, count: stallWindow)
+    private var ticks = 0
     private var quietUntilMs: Int64 = 0
     private var lastEvents: Int64 = -1
+    private var lastStalls: Int64 = -1
 
-    var slow: Bool { ring.filter { $0 }.count >= Self.badSeconds }
+    var slow: Bool { bad.filter { $0 }.count >= Self.badSeconds || stalled.reduce(0, +) >= Self.stallsNeeded }
 
-    mutating func reset(_ nowMs: Int64) {
-        ring = [Bool](repeating: false, count: Self.window)
-        lastEvents = -1
-        quietUntilMs = nowMs + Self.warmupMs
+    mutating func reset(_ nowMs: Int64, quietMs: Int64 = warmupMs) {
+        self = SlowNetJudge()
+        quietUntilMs = nowMs + quietMs
     }
 
     mutating func tick(_ nowMs: Int64, _ s: Sample) {
         let newEvent = lastEvents >= 0 && s.congestionEvents > lastEvents
+        let newStalls = lastStalls >= 0 ? max(0, s.stalls - lastStalls) : 0
         lastEvents = s.congestionEvents
+        lastStalls = s.stalls
         if nowMs < quietUntilMs { return }
-        ring[next] = newEvent || Self.struggling(s)
-        next = (next + 1) % Self.window
+        bad[ticks % Self.window] = newEvent || Self.struggling(s)
+        stalled[ticks % Self.stallWindow] = newStalls
+        ticks += 1
     }
 
     static func struggling(_ s: Sample) -> Bool {
@@ -149,7 +161,7 @@ struct BlackTipJudge {
 
 /// 投屏中的两种提示：「电视上是黑的？」和「网络有点慢」。决定此刻该显示哪一条，不同时出现。
 struct CastTips {
-    enum Kind { case none, black, slow }
+    enum Kind: Equatable { case none, black, slow(SlowTip) }
     /// 两次提示至少隔这么久。
     static let popupGapMs: Int64 = 15_000
 
@@ -161,19 +173,29 @@ struct CastTips {
         var blackForMs: Int64 = 0
         var sound = false
         var selfFront = false
+        var lowLatency = true
         /// 现在编码用的框比 720p 大。
         var above720 = false
         var net: SlowNetJudge.Sample?
+
+        /// 网络慢时该建议什么；nil 是没什么可换的了。
+        var advice: SlowTip? { lowLatency ? .quality : above720 ? .res720 : nil }
     }
 
     private var black = BlackTipJudge()
     private var net = SlowNetJudge()
-    private var slowUsed = false
-    private var slowOn = false
-    private var slowOwed = false
-    private var slowRepeated = false
+    /// 这次投屏问过的，每条只问一次。
+    private var asked: Set<SlowTip> = []
+    /// 答过「不用」，这次投屏都不再问。
+    private var declined = false
+    /// 在等回答的那条。
+    private var waiting: SlowTip?
+    private var owed = false
+    private var repeated = false
     private var lastPopupMs = Int64.min / 2
     private(set) var show = Kind.none
+    /// 「网络有点慢」该弹过几次通知。
+    private(set) var slowPopups = 0
     /// 此刻网络慢（连接详情用，不管提醒过没有）。
     private(set) var netSlow = false
 
@@ -184,50 +206,54 @@ struct CastTips {
                                   sound: i.sound, selfFront: i.selfFront)
         if i.steady, let s = i.net { net.tick(now, s) }
         netSlow = net.slow
-        if !i.above720 { slowOn = false }
+        let advice = i.advice
+        // 用户或电视遥控器自己换了，这条建议就没用了
+        if waiting != advice { waiting = nil }
         let gap = now - lastPopupMs >= Self.popupGapMs
-        var popped = Kind.none
+        var popped = false
         if blackDue && gap {
             black.said(now)
-            popped = .black
-            slowOwed = slowOn && !slowRepeated
-        } else if i.steady && gap && i.above720 && netSlow && !black.on && !black.black
-                    && (!slowUsed || slowOn && slowOwed) {
-            slowRepeated = slowUsed
-            slowOwed = false
-            slowUsed = true
-            slowOn = true
-            popped = .slow
+            popped = true
+            owed = waiting != nil && !repeated
+        } else if let advice, i.steady, gap, netSlow, !black.on, !black.black, !declined,
+                  !asked.contains(advice) || waiting != nil && owed {
+            if asked.contains(advice) { repeated = true }
+            owed = false
+            asked.insert(advice)
+            waiting = advice
+            slowPopups += 1
+            popped = true
         }
-        if popped != .none { lastPopupMs = now }
+        if popped { lastPopupMs = now }
         return update(i.steady, popped)
     }
 
-    private mutating func update(_ steady: Bool, _ popped: Kind) -> Bool {
-        let k: Kind = !steady ? .none : black.on ? .black : slowOn ? .slow : .none
-        if popped == .none && k == show { return false }
+    private mutating func update(_ steady: Bool, _ popped: Bool = false) -> Bool {
+        let k: Kind = !steady ? .none : black.on ? .black : waiting.map { .slow($0) } ?? .none
+        if !popped && k == show { return false }
         show = k
         return true
     }
 
     /// 新连接、换了模式 / 清晰度 / 电视能力：网络重新算。
-    mutating func netChanged(_ now: Int64) {
-        net.reset(now)
+    mutating func netChanged(_ now: Int64, mode: Bool = false) {
+        net.reset(now, quietMs: mode ? SlowNetJudge.modeWarmupMs : SlowNetJudge.warmupMs)
         netSlow = false
     }
 
-    /// 用户答了「网络有点慢」。返回真有这条在等回答。
-    mutating func answerSlow() -> Bool {
-        if !slowOn { return false }
-        slowOn = false
-        _ = update(show != .none, .none)
+    /// 用户答了「网络有点慢」。返回真有这条在等回答：通知上的按钮可能点晚了。
+    mutating func answerSlow(_ tip: SlowTip, accept: Bool) -> Bool {
+        if waiting != tip { return false }
+        waiting = nil
+        if !accept { declined = true }
+        _ = update(show != .none)
         return true
     }
 
     mutating func dismissBlack() -> Bool {
         if !black.on { return false }
         black.dismiss()
-        _ = update(show != .none, .none)
+        _ = update(show != .none)
         return true
     }
 

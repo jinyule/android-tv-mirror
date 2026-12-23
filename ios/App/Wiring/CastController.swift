@@ -89,9 +89,10 @@ final class CastController: ObservableObject, CastControlling {
     static let keepAwake = UserDefaults.standard.bool(forKey: "keepAwake")
 
     #if DEBUG
-    /// 模拟器没有 App 内采集，看实时卡片时用启动参数 `-cardOnBroadcast YES`，让它跟着直播扩展那一路。
+    /// 模拟器没有 App 内采集，看实时卡片和通知时用启动参数 `-cardOnBroadcast YES`，让它们跟着直播扩展那一路。
     @available(iOS 17, *)
     private static let testCard = CastCardKeeper(board: CastCardPresenter())
+    private static let testNotes = CastNotifier()
     #endif
 
     private func show(_ s: SessionSnapshot, from lane: CastLanes.Lane) {
@@ -104,9 +105,10 @@ final class CastController: ObservableObject, CastControlling {
         if !active { chaseControl() }
         #if DEBUG
         if #available(iOS 17, *), UserDefaults.standard.bool(forKey: "cardOnBroadcast") {
-            Self.testCard.update(s)
+            Self.testNotes.update(s, onCard: Self.testCard.update(s))
             // 真在 App 里投时，镜投到了后台也醒着；这里借后台任务顶半分钟
             if s.phase == .connecting { UIApplication.shared.beginBackgroundTask(expirationHandler: nil) }
+            Task { _ = await CastNotifier.requestPermission() }
         }
         #endif
         // 镜投开在前台时别自动锁屏，一锁屏系统就停掉投屏
@@ -176,7 +178,8 @@ final class CastController: ObservableObject, CastControlling {
         get { store.settings }
         set {
             objectWillChange.send()
-            store.settings = newValue
+            // 正在用的里面可能有「只管这次」的，只存这回改的
+            store.settings = active ? store.settings.taking(changesFrom: snapshot.settings, to: newValue) : newValue
             if active { running.update(settings: newValue) }
             prepare()
         }
@@ -200,11 +203,16 @@ final class CastController: ObservableObject, CastControlling {
         case .setMode(let mode):
             objectWillChange.send()
             store.settings.mode = mode
-            // 以正在用的为底，别把「只管这次」的 720p 存下来
+            // 以正在用的为底，别把「只管这次」的存下来
             var using = snapshot.settings
             using.mode = mode
             running.update(settings: using)
+        case let .answerSlow(tip, accept): answerSlow(tip, accept: accept)
         }
+    }
+
+    func answerSlow(_ tip: SlowTip, accept: Bool) {
+        if active { running.answerSlow(tip, accept: accept) }
     }
 
     /// 镜投里选中的那台；名单里已经没有它就当没选。
@@ -232,6 +240,7 @@ protocol CastRunner: AnyObject {
     func stop()
     func update(settings: CastSettings)
     func switchTv(to tv: TvRecord)
+    func answerSlow(_ tip: SlowTip, accept: Bool)
     /// 另一路已经投上了：还没真正开始的就算了。
     func giveUp()
 }

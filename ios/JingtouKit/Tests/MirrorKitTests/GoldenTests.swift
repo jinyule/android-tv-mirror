@@ -151,23 +151,36 @@ final class GoldenTests: XCTestCase {
         for f in try lines("session", ["tips0", "tips"]) {
             if f[0] == "tips0" { c = CastTips(); tv = TvTipSender(); links = [:]; continue }
             let now = Int64(f[1])!, n = { (i: Int) in Int64(f[i])! }, b = { (i: Int) in f[i] == "true" }
-            switch f[15] {
+            let act = f[16]
+            switch act {
             case "-": break
-            case "net": c.netChanged(now)
-            case "slowtrue", "slowfalse": XCTAssertEqual("slow\(c.answerSlow())", f[15])
-            default: XCTAssertEqual("black\(c.dismissBlack())", f[15])
+            case "net8": c.netChanged(now)
+            case "net15": c.netChanged(now, mode: true)
+            case _ where act.hasPrefix("black"): XCTAssertEqual("black\(c.dismissBlack())", act)
+            default:
+                // yesQ、yes720、noQ、no720 后面接返回值
+                let yes = act.hasPrefix("yes"), rest = act.dropFirst(yes ? 3 : 2)
+                let tip = rest.hasPrefix("Q") ? SlowTip.quality : .res720
+                XCTAssertEqual("\(c.answerSlow(tip, accept: yes))", String(rest.dropFirst(tip == .quality ? 1 : 3)), "\(f)")
             }
             var i = CastTips.Input()
-            i.steady = b(2); i.sound = b(3); i.selfFront = b(4); i.above720 = b(5); i.blackForMs = n(6)
+            i.steady = b(2); i.sound = b(3); i.selfFront = b(4); i.above720 = b(5); i.blackForMs = n(6); i.lowLatency = !b(7)
             if i.steady {
                 i.net = .init(mode: b(7) ? .quality : .lowLatency, bitrate: Int(n(8)), maxBitrate: 8_000_000, sendBps: n(9), audio: true,
-                              delayMs: n(10), rttMs: n(11), congested: b(12), congestionEvents: n(13))
+                              delayMs: n(10), rttMs: n(11), congested: b(12), congestionEvents: n(13), stalls: n(14))
             }
             let changed = c.tick(now, i), onTv = c.blackOnTv(now)
-            let link = links[f[14]] ?? Link()
-            links[f[14]] = link
-            let code = tv.next(now, link: link, supported: n(14) % 3 != 2, want: i.blackForMs > 0 && onTv)
-            XCTAssertEqual([String(changed), "\(c.show)".uppercased(), String(c.netSlow), String(onTv), code ?? "null"], Array(f[16...]), "\(f)")
+            let link = links[f[15]] ?? Link()
+            links[f[15]] = link
+            let code = tv.next(now, link: link, supported: n(15) % 3 != 2, want: i.blackForMs > 0 && onTv)
+            let kind: String
+            switch c.show {
+            case .none: kind = "NONE"
+            case .black: kind = "BLACK"
+            case .slow(.quality): kind = "SLOW_QUALITY"
+            case .slow(.res720): kind = "SLOW_720"
+            }
+            XCTAssertEqual([String(changed), kind, String(c.netSlow), String(onTv), code ?? "null"], Array(f[17...]), "\(f)")
         }
     }
 

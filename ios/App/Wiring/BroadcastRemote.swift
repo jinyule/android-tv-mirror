@@ -71,4 +71,5 @@ final class BroadcastRemote: CastRunner {
     func stop() { try? link?.send(.stop) }
     func update(settings: CastSettings) { try? link?.send(.settings(settings)) }
     func switchTv(to tv: TvRecord) { try? link?.send(.switchTv(tv)) }
+    func answerSlow(_ tip: SlowTip, accept: Bool) { try? link?.send(.answerSlow(tip, accept: accept)) }
 }

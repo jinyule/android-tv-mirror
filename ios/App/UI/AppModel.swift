@@ -82,7 +82,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var awaitingSystem = false
     @Published private(set) var dismissedEnd: Date?
     @Published private var blackHidden = false
-    @Published private var slowHidden = false
+    /// 刚答过的那条：会话还没收起它之前先不显示。
+    @Published private var slowAnswered: SlowTip?
 
     private var watch: AnyCancellable?
     private let monitor = NWPathMonitor()
@@ -150,13 +151,13 @@ final class AppModel: ObservableObject {
         return Ending.of(snap)
     }
 
-    enum Tip { case black, slow }
+    enum Tip: Equatable { case black, slow(SlowTip) }
 
     /// 投屏中最多一张提示，黑屏的在前。
     var tip: Tip? {
         guard snap.phase == .streaming, snap.switchingTo == nil else { return nil }
         if snap.blackScreen, !blackHidden { return .black }
-        if snap.networkSlow, !slowHidden, snap.settings.maxHeight > 720 { return .slow }
+        if let t = snap.slowAdvice?.tip, t != slowAnswered { return .slow(t) }
         return nil
     }
 
@@ -164,7 +165,7 @@ final class AppModel: ObservableObject {
 
     func setting(_ change: (inout CastSettings) -> Void) {
         var s = cast.settings
-        // 投屏中以正在用的为底，免得把「只管这次」的 720p 冲掉
+        // 投屏中以正在用的为底，免得把「只管这次」的冲掉
         if busy { s = snap.settings }
         change(&s)
         cast.settings = s
@@ -199,6 +200,7 @@ final class AppModel: ObservableObject {
             if s.switchingTo == nil, let target { switchFinished(target, s) }
         }
         if !s.blackScreen { blackHidden = false }
+        if s.slowAdvice?.tip != slowAnswered { slowAnswered = nil }
         if !cast.searching { autoSelect() }
     }
 
@@ -211,7 +213,7 @@ final class AppModel: ObservableObject {
             if old == .idle || old == .ended || old == .denied {
                 stoppedByUser = false
                 blackHidden = false
-                slowHidden = false
+                slowAnswered = nil
                 managing = false
                 launchNotice = nil
                 if sheet == .startGuide { sheet = nil }
@@ -337,19 +339,12 @@ final class AppModel: ObservableObject {
 
     func dismissEnding() { dismissedEnd = snap.phaseSince }
 
-    func hideTip(_ tip: Tip) {
-        switch tip {
-        case .black: blackHidden = true
-        case .slow:
-            slowHidden = true
-            show(Snack(text: "这次投屏不再提醒"))
-        }
-    }
+    func hideBlackTip() { blackHidden = true }
 
-    func use720() {
-        slowHidden = true
-        setting { $0.maxHeight = 720 }
-        show(Snack(text: "已改用 720p，可以在「画面设置」里换回来", seconds: 4))
+    func answerSlow(_ tip: SlowTip, accept: Bool) {
+        slowAnswered = tip
+        cast.answerSlow(tip, accept: accept)
+        show(accept ? Snack(text: tip.accepted, seconds: 4) : Snack(text: SlowTip.refused))
     }
 
     func show(_ s: Snack) {

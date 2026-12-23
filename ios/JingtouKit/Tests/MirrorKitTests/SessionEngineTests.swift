@@ -208,6 +208,36 @@ final class SessionEngineTests: XCTestCase {
         wait("关键帧") { media.now { $0.keys } == keys + 1 }
     }
 
+    /// 网络慢：跟手 → 改用观影 → 还慢 → 改用 720p。不断开，走换模式、换清晰度的同一条路，而且都不存。
+    func testSlowAdviceIsOnlyForThisCast() {
+        let t = tv()
+        engine = SessionEngine(media: media, store: store, tv: t.record(), settings: CastSettings()) { [shots] x in shots.with { $0.append(x) } }
+        // 钟每看一次走 10 秒，每次都多停一下
+        let clock = Locked<Int64>(1_000_000), stalls = Locked<Int64>(0)
+        engine.tipClock = { clock.with { $0 += 10_000; return $0 } }
+        engine.stallsSeen = { _ in stalls.with { $0 += 3; return $0 } }
+        engine.start()
+        streaming(t)
+        wait("问要不要改用观影", 15) { engine.snapshot.slowAdvice?.tip == .quality }
+        engine.answerSlow(.res720, accept: true)
+        engine.answerSlow(.quality, accept: true)
+        wait("换成观影") { engine.snapshot.settings.mode == .quality && t.links[0].last(MsgType.mode)?.get("mode") == "quality" }
+        XCTAssertEqual(engine.snapshot.settings.maxHeight, 1080, "点的不是当时那条，不算数")
+        XCTAssertNil(engine.snapshot.slowAdvice)
+        wait("还慢，问要不要 720p", 15) { engine.snapshot.slowAdvice?.tip == .res720 }
+        XCTAssertEqual(engine.snapshot.slowAdvice?.popup, 2)
+        engine.answerSlow(.res720, accept: true)
+        wait("换成 720p") { media.now { $0.settings?.maxHeight } == 720 }
+        XCTAssertEqual(store.settings, CastSettings(), "只管这次，不存")
+        // 用户自己改的照旧存，但不能把上面两样也带进去
+        var s = engine.snapshot.settings
+        s.fit = .cover
+        engine.update(settings: s)
+        wait("存下填充") { store.settings.fit == .cover }
+        XCTAssertEqual(store.settings, CastSettings(fit: .cover))
+        XCTAssertEqual(t.links.count, 1, "没有断开过")
+    }
+
     func testSwitchKeepsOldUntilNewIsReady() {
         let a = tv { _, _ in ["tvId": "tv-a", "name": "A"] }
         let b = tv { _, n in n < 1 ? ["accepted": "0", "reason": "need_confirm"] : ["tvId": "tv-b", "name": "B"] }

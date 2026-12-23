@@ -52,6 +52,20 @@ struct AudioWait {
     }
 }
 
+/// 网络一停一停的次数：一条媒体排队加写出（或等到被丢掉）超过 150ms 算停了一次，和上一次隔不到 1 秒的并成一次。
+struct StallCounter {
+    static let stallUs = AudioWait.logUs
+    static let mergeUs: Int64 = 1_000_000
+    private(set) var count: Int64 = 0
+    private var lastUs = Int64.min / 2
+
+    mutating func add(spentUs: Int64, nowUs: Int64) {
+        if spentUs <= Self.stallUs { return }
+        if nowUs - lastUs >= Self.mergeUs { count += 1 }
+        lastUs = nowUs
+    }
+}
+
 /// 连接失败的分类。rawValue 就是界面用的 hint 代号。
 enum ConnectFailure: String {
     /// 连接被拒：电视开着，接收端还没起来。

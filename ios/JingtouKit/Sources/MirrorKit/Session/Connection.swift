@@ -80,12 +80,14 @@ final class Connection: @unchecked Sendable {
     /// 上次把电视的回报写进日志的时刻，只在读线程用。
     private var reportLoggedUs: Int64 = 0
     private var sendRate: Int64 = 0
+    private var stallCount: Int64 = 0
     private var stats: (() -> [(String, String)])?
 
     // 只在写线程用
     private var sendBuffer = 0
     private var sendBufferActual = -1
     private var audioWait = AudioWait()
+    private var stall = StallCounter()
 
     private init(host: String, port: Int, socket: TcpSocket, reader: MessageReader, helloAck: KeyValues,
                  cc: CongestionController, listener: Listener, qLimit: Int) {
@@ -175,6 +177,8 @@ final class Connection: @unchecked Sendable {
     /// 最近一次收到的 CAPS：候选连接提交前收到的也不会丢。
     var lastCaps: KeyValues? { cond.withLock { capsSeen } }
     var sendBps: Int64 { cond.withLock { sendRate } }
+    /// 一共停过几次，见 `StallCounter`。
+    var stalls: Int64 { cond.withLock { stallCount } }
     var localAddress: String? { socket.localAddress }
     /// 电视报的采集→显示延迟。
     var tvLatencyMs: Int? { cond.withLock { tvLatency } }
@@ -270,6 +274,14 @@ final class Connection: @unchecked Sendable {
         return .media(item)
     }
 
+    /// 有声音时只看声音，没开声音时看画面；必须发的（格式这类）不算。
+    private func countStall(_ item: MediaItem, _ nowUs: Int64) {
+        guard !item.mustSend, !item.video || !cc.audioOn else { return }
+        let old = stall.count
+        stall.add(spentUs: nowUs - item.enqueueUs, nowUs: nowUs)
+        if stall.count != old { cond.withLock { stallCount = stall.count } }
+    }
+
     private func writeLoop() {
         defer {
             cond.withLock {
@@ -286,8 +298,7 @@ final class Connection: @unchecked Sendable {
             loop: while true {
                 let stop: Bool = try autoreleasepool {
                     var out: Message?
-                    var enqueueUs: Int64?
-                    var audio = false
+                    var media: MediaItem?
                     var bye = false
                     let n = next(wakeAtUs: min(nextPingUs, nextStatsUs))
                     let now = Proto.nowUs()
@@ -299,20 +310,24 @@ final class Connection: @unchecked Sendable {
                         out = build()
                         bye = out?.type == MsgType.bye
                     case .media(let item):
-                        enqueueUs = item.enqueueUs
-                        audio = !item.video
+                        media = item
                         let send = item.mustSend || (item.video
                             ? cc.shouldSendVideo(key: item.msg.hasFlag(Proto.flagKeyFrame), config: false, enqueueUs: item.enqueueUs, nowUs: now)
                             : cc.shouldSendAudio(enqueueUs: item.enqueueUs, nowUs: now))
-                        if send { out = item.msg }
+                        // 等太久被丢掉的也是停了一下
+                        if send { out = item.msg } else { countStall(item, now) }
                     }
                     if let m = out {
                         let t = Proto.nowUs()
                         try socket.write(m)
                         // 媒体从入队算起：排队的时间也是积压
-                        cc.onSent(m.wireSize, startUs: min(t, enqueueUs ?? t))
+                        cc.onSent(m.wireSize, startUs: min(t, media?.enqueueUs ?? t))
                         windowBytes += Int64(m.wireSize)
-                        if audio, let e = enqueueUs { audioWait.add(waitUs: t - e, writeUs: Proto.nowUs() - t) }
+                        if let i = media {
+                            let done = Proto.nowUs()
+                            if !i.video { audioWait.add(waitUs: t - i.enqueueUs, writeUs: done - t) }
+                            countStall(i, done)
+                        }
                     }
                     return bye
                 }

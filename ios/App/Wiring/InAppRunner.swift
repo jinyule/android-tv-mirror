@@ -109,5 +109,6 @@ final class InAppRunner: CastRunner {
     }
 
     func switchTv(to tv: TvRecord) { engine?.switchTv(to: tv) }
+    func answerSlow(_ tip: SlowTip, accept: Bool) { engine?.answerSlow(tip, accept: accept) }
 }
 #endif

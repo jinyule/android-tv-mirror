@@ -112,6 +112,23 @@ final class DemoCast: CastControlling {
         }
     }
 
+    func slow(_ tip: SlowTip) {
+        snapshot.networkSlow = true
+        snapshot.slowAdvice = SlowAdvice(tip: tip, popup: tip == .quality ? 1 : 2)
+    }
+
+    /// 答应了以后还是慢，过两秒接着问下一条。
+    func answerSlow(_ tip: SlowTip, accept: Bool) {
+        snapshot.slowAdvice = nil
+        guard accept else { return }
+        if tip == .res720 { return settings.maxHeight = 720 }
+        settings.mode = .quality
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if live, settings.maxHeight > 720 { slow(.res720) }
+        }
+    }
+
     func go(_ phase: SessionPhase, tv: TvRecord?, scope: CaptureScope = .wholeScreen, hint: String? = nil, end: String? = nil, ago: Double = 0) {
         var s = SessionSnapshot()
         s.phase = phase
@@ -140,7 +157,7 @@ enum DemoScene: String, CaseIterable, Identifiable {
     case guideBroadcast, guidePicker, guidePickerWindow, picture, manual, rename, findTv, help, settings, settingsNoticesOff, about, tvInfo
     case scan, scanAsk, scanDenied, scanShared
     case connecting, connectingOffline, connectingStarting, confirmFirst, confirmTakeover, tvBusy, scanOnly
-    case casting, castingDetails, castingSilent, castingCompat, castingBlack, castingSlow, castingSwitchList, castingSwitching, castingWindow
+    case casting, castingDetails, castingSilent, castingCompat, castingBlack, castingSlow, castingSlow720, castingSwitchList, castingSwitching, castingWindow
     case askSwitch, askDelete, reconnecting
     case endedByTv, takenOver, denied, deniedFirst, timeout, reconnectFailed, lockStopped, shareStopped, systemStopped, encoderError, tvStuck, versionMismatch
     case stoppedSnack
@@ -211,7 +228,11 @@ enum DemoScene: String, CaseIterable, Identifiable {
             c.snapshot.blackScreen = true
         case .castingSlow:
             c.go(.streaming, tv: a, ago: 63)
-            c.snapshot.networkSlow = true
+            c.slow(.quality)
+        case .castingSlow720:
+            c.settings.mode = .quality
+            c.go(.streaming, tv: a, ago: 63)
+            c.slow(.res720)
         case .castingSwitching:
             c.go(.streaming, tv: a, hint: "need_confirm", ago: 63)
             c.snapshot.switchingTo = b

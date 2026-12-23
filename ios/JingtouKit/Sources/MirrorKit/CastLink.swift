@@ -23,6 +23,8 @@ public enum CastCommand: Codable, Equatable, Sendable {
     case settings(CastSettings)
     /// 传当前这台表示取消正在进行的换电视。
     case switchTv(TvRecord)
+    /// 答「网络有点慢」。
+    case answerSlow(SlowTip, accept: Bool)
 }
 
 public final class CastLink: @unchecked Sendable {

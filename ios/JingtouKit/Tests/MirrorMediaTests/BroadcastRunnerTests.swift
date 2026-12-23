@@ -24,6 +24,7 @@ final class BroadcastRunnerTests: XCTestCase {
             return snapshot.phase == .ended
         }
         func switchTv(to tv: TvRecord) { lock.withLock { log.append("tv " + tv.name) } }
+        func answerSlow(_ t: SlowTip, accept: Bool) { lock.withLock { log.append("slow \(t.rawValue) \(accept)") } }
     }
 
     private final class FakeNotes: BroadcastNotifier, @unchecked Sendable {

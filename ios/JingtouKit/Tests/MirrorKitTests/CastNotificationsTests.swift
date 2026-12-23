@@ -57,6 +57,34 @@ final class CastNotificationsTests: XCTestCase {
         XCTAssertNotNil(shown[.ended])
     }
 
+    /// 「网络有点慢」：该弹才弹，每次投屏每条一回；答了、换了模式、停了都撤掉。
+    func testSlowNote() {
+        let n = notifier()
+        func at(_ phase: SessionPhase, _ a: SlowAdvice?) {
+            var x = snap(phase)
+            x.slowAdvice = a
+            n.update(x, onCard: true)
+        }
+        at(.streaming, nil)
+        XCTAssertNil(shown[.tip])
+        at(.streaming, SlowAdvice(tip: .quality, popup: 1))
+        XCTAssertEqual(shown[.tip], .slow(.quality))
+        let before = count
+        at(.streaming, SlowAdvice(tip: .quality, popup: 1))
+        XCTAssertEqual(count, before, "同一回不重发")
+        at(.reconnecting, nil)
+        XCTAssertNil(shown[.tip])
+        at(.streaming, SlowAdvice(tip: .quality, popup: 1))
+        XCTAssertNil(shown[.tip], "断线回来只有卡片")
+        at(.streaming, SlowAdvice(tip: .res720, popup: 2))
+        XCTAssertEqual(shown[.tip], .slow(.res720))
+        at(.ended, nil)
+        XCTAssertNil(shown[.tip])
+        // 下一次投屏从头数
+        at(.streaming, SlowAdvice(tip: .quality, popup: 1))
+        XCTAssertEqual(shown[.tip], .slow(.quality))
+    }
+
     func testCastingNote() {
         let n = notifier()
         n.update(snap(.connecting))
@@ -165,6 +193,9 @@ final class CastNotificationsTests: XCTestCase {
         // 正在用 720p（只管这次），存着的是 1080p：切模式不能把两边混了
         let using = CastSettings(maxHeight: 720)
         try link.writeSnapshot(SessionSnapshot(phase: .streaming, tv: tv, settings: using))
+        link.perform(.setMode(.quality), store: store)
+        link.perform(.answerSlow(.quality, accept: true), store: store)
+        XCTAssertEqual(link.takeCommands().last, .answerSlow(.quality, accept: true))
         link.perform(.setMode(.quality), store: store)
         link.perform(.stop, store: store)
         XCTAssertEqual(link.takeCommands(), [.settings(CastSettings(mode: .quality, maxHeight: 720)), .stop])

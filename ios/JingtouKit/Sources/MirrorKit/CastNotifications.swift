@@ -18,6 +18,8 @@ public enum CastNotificationPermission: Sendable {
 
 public enum CastNotificationAction: Equatable, Sendable {
     case stop, setMode(CastMode)
+    /// 答「网络有点慢」。
+    case answerSlow(SlowTip, accept: Bool)
 }
 
 /// 会话每报一次快照就 `update` 一次，要不要发、要不要清由它判断。没授权时系统不收，不影响投屏。
@@ -33,6 +35,9 @@ public final class CastNotifier: Sendable {
         var triedMs: Int64?
         var armedMs: Int64?
         var lastEnd: Date?
+        /// 「网络有点慢」弹到第几次了，现在挂着哪条。
+        var tipPopup = 0
+        var tipOn: SlowTip?
     }
 
     private let poster: NotePoster
@@ -109,6 +114,25 @@ public final class CastNotifier: Sendable {
         // 被用户划掉、或通知权限关过又打开：补回来，还在就不动它
         if let again = again { post(again, .casting, ifMissing: true) }
         if arm { post(.interrupted, .ended, after: Double(Self.deadAfterMs) / 1000) }
+        tip(snap.slowAdvice)
+    }
+
+    /// 「网络有点慢」：每次投屏只在该弹的时候弹；答了、换了模式、停了就撤。
+    private func tip(_ advice: SlowAdvice?) {
+        let (post, gone): (SlowTip?, Bool) = s.with {
+            guard let a = advice else {
+                defer { $0.tipOn = nil }
+                return (nil, $0.tipOn != nil)
+            }
+            if a.popup > $0.tipPopup {
+                $0.tipPopup = a.popup
+                $0.tipOn = a.tip
+                return (a.tip, false)
+            }
+            return (nil, false)
+        }
+        if gone { remove([.tip]) }
+        if let post { self.post(.slow(post), .tip) }
     }
 
     private func over(_ snap: SessionSnapshot) {
@@ -118,7 +142,7 @@ public final class CastNotifier: Sendable {
             return same
         }
         if repeated || otherCasting() { return }
-        remove([.casting])
+        remove([.casting, .tip])
         // 同一个编号，直接顶掉排着的「中断了」
         if let note = CastNote.ended(snap) { post(note, .ended) } else { remove([.ended]) }
     }
@@ -180,12 +204,14 @@ public final class CastNotifier: Sendable {
 
 /// 一条通知的内容。
 struct CastNote: Equatable, Sendable {
-    enum Id: String, CaseIterable { case casting = "cast.casting", ended = "cast.ended" }
+    enum Id: String, CaseIterable { case casting = "cast.casting", ended = "cast.ended", tip = "cast.tip" }
 
     var title: String
     var body: String
     /// 长按出哪组动作：切到另一个模式 + 停止。
     var switchTo: CastMode?
+    /// 长按出「改用……」和「不用」。
+    var tip: SlowTip?
 
     static let interrupted = CastNote(title: "投屏已结束", body: "投屏中断了，可能是系统把镜投停掉了")
 
@@ -193,6 +219,8 @@ struct CastNote: Equatable, Sendable {
         let low = s.settings.mode == .lowLatency
         return CastNote(title: "正在投到\(s.tv == nil ? "电视" : quoted(s.tv))", body: low ? "跟手模式" : "观影模式", switchTo: low ? .quality : .lowLatency)
     }
+
+    static func slow(_ t: SlowTip) -> CastNote { CastNote(title: SlowTip.title, body: t.body, tip: t) }
 
     /// nil = 用户自己停的，不发。说法在 CastEndText。
     static func ended(_ s: SessionSnapshot) -> CastNote? {
@@ -259,6 +287,7 @@ private struct SystemNotePoster: NotePoster {
         // 都不出声；投屏中那条只进通知中心，不亮屏
         c.interruptionLevel = id == .casting ? .passive : .active
         if let m = note.switchTo { c.categoryIdentifier = CastNotificationCenter.category(m) }
+        if let t = note.tip { c.categoryIdentifier = CastNotificationCenter.category(t) }
         let trigger = after.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
         return UNNotificationRequest(identifier: id.rawValue, content: c, trigger: trigger)
     }
@@ -304,6 +333,11 @@ public final class CastNotificationCenter: NSObject, UNUserNotificationCenterDel
                 UNNotificationAction(identifier: Self.actionId(.setMode(m)), title: m == .quality ? "切到观影" : "切到跟手"),
                 UNNotificationAction(identifier: Self.actionId(.stop), title: "停止投屏", options: .destructive),
             ], intentIdentifiers: [])
+        } + [SlowTip.quality, .res720].map { t in
+            UNNotificationCategory(identifier: Self.category(t), actions: [
+                UNNotificationAction(identifier: Self.actionId(.answerSlow(t, accept: true)), title: t.accept),
+                UNNotificationAction(identifier: Self.actionId(.answerSlow(t, accept: false)), title: SlowTip.refuse),
+            ], intentIdentifiers: [])
         }))
         #if canImport(UIKit)
         NotificationCenter.default.addObserver(self, selector: #selector(opened), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -340,7 +374,7 @@ public final class CastNotificationCenter: NSObject, UNUserNotificationCenterDel
         center.removeDeliveredNotifications(withIdentifiers: [CastNote.Id.ended.rawValue])
         center.getPendingNotificationRequests { all in
             guard !all.contains(where: { $0.identifier == CastNote.Id.ended.rawValue }) else { return }
-            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [CastNote.Id.casting.rawValue])
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [CastNote.Id.casting, .tip].map(\.rawValue))
         }
     }
 
@@ -348,23 +382,28 @@ public final class CastNotificationCenter: NSObject, UNUserNotificationCenterDel
 
     nonisolated static func category(_ switchTo: CastMode) -> String { "cast.to." + switchTo.rawValue }
 
+    nonisolated static func category(_ t: SlowTip) -> String { "cast.slow." + t.rawValue }
+
     nonisolated static func actionId(_ a: CastNotificationAction) -> String {
         switch a {
         case .stop: return "cast.stop"
         case .setMode(let m): return "cast.mode." + m.rawValue
+        case let .answerSlow(t, accept): return "cast.slow.\(t.rawValue).\(accept ? "yes" : "no")"
         }
     }
 
     nonisolated static func action(_ id: String) -> CastNotificationAction? {
-        [.stop, .setMode(.lowLatency), .setMode(.quality)].first { actionId($0) == id }
+        ([.stop, .setMode(.lowLatency), .setMode(.quality)]
+            + [SlowTip.quality, .res720].flatMap { [.answerSlow($0, accept: true), .answerSlow($0, accept: false)] })
+            .first { actionId($0) == id }
     }
 
     // MARK: 系统回调
 
     nonisolated public func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent n: UNNotification,
                                                    withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
-        // App 在前台：结束的原因首页上就有；投屏中那条静静放进通知中心，切出去以后能用
-        done(n.request.identifier == CastNote.Id.casting.rawValue ? .list : [])
+        // App 在前台：结束的原因、网络慢的提醒页面上就有；投屏中能用到的静静放进通知中心，切出去以后能用
+        done(n.request.identifier == CastNote.Id.ended.rawValue ? [] : .list)
     }
 
     nonisolated public func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
@@ -394,6 +433,7 @@ extension CastLink {
                 var using = snap.settings
                 using.mode = m
                 try send(.settings(using))
+            case let .answerSlow(t, accept): try send(.answerSlow(t, accept: accept))
             }
         } catch { Log.warn("通知上的动作没发给直播扩展：\(error)") }
     }
