@@ -13,7 +13,7 @@ public struct CastEndText: Equatable, Sendable {
     public static func of(_ code: String, tv: String = "") -> CastEndText? {
         func t(_ note: String, _ alert: String?) -> CastEndText { CastEndText(note: note, alert: alert) }
         switch code {
-        // 直播扩展里，这是用户在系统的录屏标志上点了停止，不弹窗
+        // 直播扩展里，这是用户在系统的录屏标志上点了停止，或者锁了屏，不弹窗
         case "projection_stopped": return t("屏幕共享被停止了", nil)
         case "no_target": return t("还没选电视", "还没选电视。先打开「镜投」选好电视，再点「开始投屏」。")
         case "in_app": return t("「镜投」已经在投屏了", "「镜投」已经在投屏了，不用再开一次。想停止或换电视，打开「镜投」操作。")

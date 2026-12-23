@@ -191,7 +191,7 @@ struct CastNote: Equatable, Sendable {
         guard s.phase != .idle else { return nil }
         let code = s.endCode ?? "", body: String
         switch code {
-        // 最后一个是用户在系统的录屏标志上点了停止，两种方式都一样；锁屏、系统停、出错都有自己的原因
+        // 最后一个是用户在系统的录屏标志上点了停止，或者锁了屏，系统给的码一样，分不开；系统停、出错都有自己的原因
         case "stopped", "cancelled", "projection_stopped": return nil
         default:
             body = CastEndText.of(code, tv: quoted(s.tv))?.note ?? (s.phase == .denied ? "电视拒绝了连接" : CastEndText.unknown.note)

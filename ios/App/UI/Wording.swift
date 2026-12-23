@@ -154,7 +154,7 @@ struct Ending: Equatable {
         case "reconnect_failed": return failed("断线后 30 秒没能重连", s.stuck ?? .unreachable)
         case "projection_stopped":
             return Ending(eyebrow: "屏幕共享被停止了", title: "屏幕共享被停止了",
-                          body: "在屏幕顶上的录屏标志里点了停止，或者系统把它停了。" + again)
+                          body: "点了屏幕顶上录屏标志里的停止，或者锁了屏。" + again)
         case "system_stopped":
             return Ending(eyebrow: "屏幕共享停止了", title: "系统停止了屏幕共享", body: "可能是来电、别的录屏，或者锁屏。",
                           action: ("重新投屏", .again))
