@@ -60,11 +60,14 @@ final class CastController: ObservableObject, CastControlling {
         prepare()
     }
 
+    /// 真机自测用：启动参数 `-keepAwake YES`，不管有没有在投都不自动锁屏。
+    static let keepAwake = UserDefaults.standard.bool(forKey: "keepAwake")
+
     private func show(_ s: SessionSnapshot) {
         guard s != snapshot else { return }
         snapshot = s
         // 镜投开在前台时别自动锁屏，一锁屏系统就停掉投屏
-        UIApplication.shared.isIdleTimerDisabled = active
+        UIApplication.shared.isIdleTimerDisabled = active || Self.keepAwake
         prepare()
     }
 

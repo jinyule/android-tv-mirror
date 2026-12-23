@@ -18,11 +18,16 @@ struct JingtouApp: App {
             if let scene = DemoRoot.requested {
                 DemoRoot(name: scene)
             } else {
-                RootView(cast: cast, startMethod: cast.way.startMethod)
+                root
             }
             #else
-            RootView(cast: cast, startMethod: cast.way.startMethod)
+            root
             #endif
         }
+    }
+
+    private var root: some View {
+        RootView(cast: cast, startMethod: cast.way.startMethod)
+            .onAppear { if CastController.keepAwake { UIApplication.shared.isIdleTimerDisabled = true } }
     }
 }
