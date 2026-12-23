@@ -1,5 +1,6 @@
 import CoreMedia
 import CoreVideo
+import ScreenCaptureKit
 import VideoToolbox
 import XCTest
 @testable import MirrorMedia
@@ -332,6 +333,27 @@ final class PipelineTests: XCTestCase {
             return
         }
         throw XCTSkip("系统编码器太忙（最慢一帧 \(Int(slowest)) ms），关键帧间隔没法判断")
+    }
+
+    /// 屏幕共享（方式 A）的方向挂在整个采样上：横过来要跟着重建成横的。
+    func testReadsOrientationFromSample() throws {
+        guard #available(macOS 27.0, *) else { throw XCTSkip("系统低于 macOS 27") }
+        let p = CapturePipeline(), a = RecordingSink()
+        defer { p.stop() }
+        p.attach(a)
+        p.start(caps: caps, settings: CastSettings(sendAudio: false))
+        let pic = pictures(888, 1920)[0]
+        for o in [1, 6, 8] {
+            for _ in 0..<12 {
+                let s = Pic.sample(pic, HostClock.nowNs())
+                CMSetAttachment(s, key: SCStreamFrameInfo.videoOrientation.rawValue as CFString, value: NSNumber(value: o), attachmentMode: kCMAttachmentMode_ShouldNotPropagate)
+                p.video(s, orientation: nil)
+                usleep(16_000)
+            }
+            usleep(150_000)
+        }
+        // 6 和 8 一样大，不用重建
+        a.lock.withLock { XCTAssertEqual(a.formats.map { Array($0.prefix(2)) }, [[496, 1072], [1920, 880]]) }
     }
 
     /// 转回来以后，旋转用的中间缓冲不留着。
