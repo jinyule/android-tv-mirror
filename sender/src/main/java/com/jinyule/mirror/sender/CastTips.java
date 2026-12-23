@@ -31,6 +31,10 @@ final class CastTips {
     static final Show NOTHING = new Show(Kind.NONE, false);
     /** 两次弹通知至少隔这么久。 */
     static final long POPUP_GAP_MS = 15_000;
+    /** 「网络有点慢」没人答，网络连着这么久不慢，就自己收起。 */
+    static final long FADE_MS = 30_000;
+    /** 自己收起以后又慢了：离收起至少这么久才再问，同一条只再问一次。 */
+    static final long ASK_AGAIN_MS = 60_000;
 
     /** 一秒的输入。 */
     static final class In {
@@ -49,10 +53,35 @@ final class CastTips {
         SlowNetJudge.Sample net;
     }
 
+    /** 一条建议问过几次。 */
+    private static final class Asked {
+        private int times;
+        /** 上一次是没人答、自己收起的；其余情况不再问。 */
+        private boolean faded;
+        private long fadedMs;
+
+        boolean mayAsk(long now) {
+            return times == 0 || times == 1 && faded && now - fadedMs >= ASK_AGAIN_MS;
+        }
+
+        void ask() {
+            times++;
+            faded = false;
+        }
+
+        void fade(long now) {
+            faded = true;
+            fadedMs = now;
+        }
+    }
+
     private final BlackTipJudge black = new BlackTipJudge();
     private final SlowNetJudge net = new SlowNetJudge();
-    private boolean askedQuality;
-    private boolean asked720;
+    private final Asked quality = new Asked();
+    private final Asked p720 = new Asked();
+    private boolean wasSteady = true;
+    /** 网络从什么时候起一直不慢；正慢着、还没开始算、没在看都是 -1。 */
+    private long fineSinceMs = -1;
     /** 点过「不用」，这次投屏两条都不再问。 */
     private boolean declined;
     /** 还没回答的是哪条。 */
@@ -68,13 +97,22 @@ final class CastTips {
     boolean tick(long now, In in) {
         boolean blackDue = black.tick(now, in.steady && in.wholeScreen && in.screenUsable, in.blackForMs, in.sound,
                 in.selfFront);
+        // 重连、取消换电视以后重新算：没看的那段时间里攒下的停顿不能一次算进来
+        if (in.steady && !wasSteady) netChanged(now, SlowNetJudge.WARMUP_MS);
+        wasSteady = in.steady;
         if (in.steady && in.net != null) net.tick(now, in.net);
         netSlow = net.slow();
-        // 跟手先劝观影（清晰度多少都一样），观影再劝 720p，都换过了就没有可劝的
-        Kind want = in.lowLatency ? Kind.SLOW_QUALITY : in.above720 ? Kind.SLOW_720 : Kind.NONE;
+        Kind want = advice(in.lowLatency, in.above720);
         // 用户或遥控器自己换了模式、清晰度（或电视改成只要 720p）：那条建议没用了
         if (slowOn != want) slowOn = Kind.NONE;
-        boolean asked = want == Kind.SLOW_QUALITY ? askedQuality : asked720;
+        Asked asked = want == Kind.SLOW_QUALITY ? quality : p720;
+        if (!in.steady || netSlow || !net.judging(now)) fineSinceMs = -1;
+        else if (fineSinceMs < 0) fineSinceMs = now;
+        if (slowOn != Kind.NONE && fineSinceMs >= 0 && now - fineSinceMs >= FADE_MS) {
+            slowOn = Kind.NONE;
+            slowOwed = false;
+            asked.fade(now);
+        }
         boolean gap = now - lastPopupMs >= POPUP_GAP_MS;
         Kind popped = Kind.NONE;
         if (blackDue && gap) {
@@ -82,16 +120,20 @@ final class CastTips {
             popped = Kind.BLACK;
             slowOwed = slowOn != Kind.NONE && !slowRepeated;
         } else if (in.steady && gap && want != Kind.NONE && netSlow && !declined && !black.on() && !black.black()
-                && (!asked || slowOn == want && slowOwed)) {
-            if (asked) slowRepeated = true;
+                && (slowOn == want ? slowOwed : asked.mayAsk(now))) {
+            if (slowOn == want) slowRepeated = true;
+            else asked.ask();
             slowOwed = false;
-            if (want == Kind.SLOW_QUALITY) askedQuality = true;
-            else asked720 = true;
             slowOn = want;
             popped = want;
         }
         if (popped != Kind.NONE) lastPopupMs = now;
         return update(in.steady, popped);
+    }
+
+    /** 网络慢时现在该劝什么：跟手先劝观影（清晰度多少都一样），观影再劝 720p，都换过了就没有可劝的。 */
+    static Kind advice(boolean lowLatency, boolean above720) {
+        return lowLatency ? Kind.SLOW_QUALITY : above720 ? Kind.SLOW_720 : Kind.NONE;
     }
 
     private boolean update(boolean steady, Kind popped) {
@@ -106,6 +148,7 @@ final class CastTips {
     void netChanged(long now, long warmupMs) {
         net.reset(now, warmupMs);
         netSlow = false;
+        fineSinceMs = -1;
     }
 
     /**

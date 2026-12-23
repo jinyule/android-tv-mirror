@@ -264,9 +264,9 @@ public class MirrorService extends Service implements MirrorSession.Callback {
                 tips.clear();
                 stopSelf();
             } else {
-                boolean waiting = s.tip().kind == kind;
+                boolean fits = s.slowTipFits(kind);
                 s.answerSlowTip(kind, use);
-                if (use && waiting) tips.done(kind);
+                if (use && fits) tips.done(kind);
                 else tips.clear();
             }
             return START_NOT_STICKY;

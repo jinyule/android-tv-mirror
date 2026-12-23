@@ -6,16 +6,19 @@ import com.jinyule.mirror.proto.Protocol;
  * 网络慢不慢（BEHAVIOR-SPEC 第 53 节），纯 Java，每秒喂一次拥塞控制的现有数据，只读、不影响它。满足一条就算慢：
  * <ol>
  *   <li>持续吃力：最近 {@link #WINDOW} 秒里有 {@link #BAD} 秒吃力，或最近 {@link #HEAVY_WINDOW} 秒里有 {@link #HEAVY_BAD}
- *       秒吃力得厉害。真慢时码率会掉到四分之一以下，普通抖动不会，所以厉害的可以早说。</li>
+ *       秒吃力得厉害。</li>
  *   <li>一停一停：最近 {@link #LATE_WINDOW} 秒里声音晚发（{@link LateSends}）{@link #LATE_TIMES} 次。观影下网络短停不降码率，
  *       只有这条看得出来。</li>
  * </ol>
  * 一秒吃力 = 下面任意一条：
  * <ul>
  *   <li>正在拥塞、这一秒里拥塞过，或积压超过拥塞控制自己的下调门槛（观影 250ms、跟手 150ms，加往返）；</li>
- *   <li>目标码率被压到这个模式上限的一半以下（厉害 = 四分之一以下），而且链路真的用满了。画面不动时发得少，码率低也不卡，不算。</li>
+ *   <li>目标码率被压到这个模式上限的一半以下，而且链路真的用满了。画面不动时发得少，码率低也不卡，不算。</li>
  * </ul>
- * 一半的来历：720p 的默认码率约是 1080p 的六成，连一半都给不了，1080p 一定吃不消。门槛用真机日志回放定的（SlowNetReplayTest）。
+ * 吃力得厉害 = 第一条照旧（拥塞、积压超门槛都算，不看码率），第二条的一半换成四分之一。真慢时码率会掉到四分之一以下，
+ * 普通抖动不会，所以可以早说。
+ *
+ * <p>一半的来历：720p 的默认码率约是 1080p 的六成，连一半都给不了，1080p 一定吃不消。门槛用真机日志回放定的（SlowNetReplayTest）。
  * 不看往返时延：真慢的时候它也只有 5ms 左右（取的是窗口最小值，排队的样本被滤掉了），而且它高的时候降清晰度也没用。
  */
 final class SlowNetJudge {
@@ -110,6 +113,11 @@ final class SlowNetJudge {
         bad.add(newEvent || struggling(s, RATE_FRACTION) ? 1 : 0);
         heavy.add(newEvent || struggling(s, HEAVY_FRACTION) ? 1 : 0);
         late.add(newLate);
+    }
+
+    /** 刚连上、刚换过那几秒已经过了，正在看。 */
+    boolean judging(long nowMs) {
+        return nowMs >= quietUntilMs;
     }
 
     static boolean struggling(Sample s, double rateFraction) {

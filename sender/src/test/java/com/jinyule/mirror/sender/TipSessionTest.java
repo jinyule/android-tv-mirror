@@ -313,6 +313,35 @@ public class TipSessionTest {
         assertEquals(CastTips.Kind.NONE, session.tip().kind);
     }
 
+    /** 刚换成跟手，提示还没跟上就点了「改用 720p」：不换，也不说「已改用」，只收起。 */
+    @Test
+    public void staleAdviceIsNotFollowed() throws Exception {
+        rig.start();
+        rig.stuck = true;
+        await("劝 720p", () -> session.tip().kind == CastTips.Kind.SLOW_720);
+        assertTrue(session.slowTipFits(CastTips.Kind.SLOW_720));
+        session.setMode(Protocol.MODE_LOW_LATENCY);
+        session.answerSlowTip(CastTips.Kind.SLOW_720, true);
+        await("换成跟手", () -> Protocol.MODE_LOW_LATENCY.equals(session.mode()));
+        assertFalse(session.slowTipFits(CastTips.Kind.SLOW_720));
+        await("收起", () -> session.tip().kind == CastTips.Kind.NONE);
+        Thread.sleep(200);
+        assertEquals(1080, session.resolution());
+        assertNull(session.notice());
+    }
+
+    /** 没人答，网络好了：卡片自己收起，通知跟着撤（见 TipUiTest）。 */
+    @Test
+    public void unansweredTipGoesAway() throws Exception {
+        rig.start();
+        rig.stuck = true;
+        await("劝 720p", () -> session.tip().kind == CastTips.Kind.SLOW_720);
+        rig.stuck = false;
+        await("自己收起", () -> session.tip().kind == CastTips.Kind.NONE);
+        assertNull(session.notice());
+        assertEquals(1080, session.resolution());
+    }
+
     /** 遥控器先换成了观影：卡片收起；这时再点通知上的「改用观影」没有反应。 */
     @Test
     public void remoteSwitchedFirst() throws Exception {

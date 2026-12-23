@@ -206,7 +206,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     private volatile Connection current;
     private volatile VideoSource video;
     /** 当前连接的电视端能力（HELLO_ACK，收到 CAPS 后替换），只在控制线程访问。 */
-    private KeyValues caps = new KeyValues();
+    private volatile KeyValues caps = new KeyValues();
     /** A13：当前连接的电视管线（HELLO_ACK / CAPS 的 pipeline，老电视为 null）。控制线程写，界面读。 */
     private volatile String pipeline;
     /** A13：电视在这条连接中途改用了兼容播放（新连接清除）。 */
@@ -891,7 +891,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         CastTips.In in = new CastTips.In();
         in.steady = c != null && v != null && sw == null && !vdDisplayOff;
         in.wholeScreen = env.vd() == null;
-        in.above720 = Caps.forMode(caps, mode, resolution).boxShort > 720;
+        in.above720 = above720();
         in.lowLatency = !Protocol.MODE_QUALITY.equals(mode);
         in.selfFront = env.appInFront();
         if (in.steady) {
@@ -961,17 +961,31 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         return tips.show();
     }
 
+    private boolean above720() {
+        return Caps.forMode(caps, mode, resolution).boxShort > 720;
+    }
+
+    /**
+     * 正在问的就是这一条，而且现在的设置还用得上它。提示每秒才跟一次，这一秒里用户或遥控器可能刚自己换过。任意线程。
+     */
+    boolean slowTipFits(CastTips.Kind kind) {
+        return tips.show().kind == kind && kind == CastTips.advice(!Protocol.MODE_QUALITY.equals(mode), above720());
+    }
+
     /**
      * 用户答了「网络有点慢」（卡片或通知按钮，任意线程）。改用观影、改用 720p 都只管这次投屏，不写进保存的设置。
      */
     void answerSlowTip(CastTips.Kind kind, boolean use) {
         post(() -> {
-            if (stopped || !tips.answerSlow(kind, use)) return;
+            if (stopped) return;
+            boolean fits = slowTipFits(kind);
+            if (!tips.answerSlow(kind, use)) return;
             if (!use) {
                 notice(CopyTips.SNACK_NO);
+            } else if (!fits) {
+                changed(); // 只把卡片收起
             } else if (kind == CastTips.Kind.SLOW_QUALITY) {
-                // 提示每秒才跟一次，这一秒里用户或遥控器可能刚自己换过
-                if (!Protocol.MODE_QUALITY.equals(mode)) applyMode(Protocol.MODE_QUALITY, true, false);
+                applyMode(Protocol.MODE_QUALITY, true, false);
                 notice(CopyTips.SNACK_DONE_QUALITY);
             } else {
                 applyResolution(720);

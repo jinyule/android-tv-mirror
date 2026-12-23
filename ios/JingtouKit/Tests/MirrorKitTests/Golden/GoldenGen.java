@@ -166,30 +166,32 @@ public class GoldenGen {
             TvTipSender tv = new TvTipSender();
             long now = 5000, blackSince = -1, events = 0, stalls = 0;
             boolean poor = false, sound = false, big = true, steady = true, front = false, q = r.nextBoolean();
+            // 一半的场次没人答，才走得到「网络好了自己收起」和「再问一次」
+            boolean ignored = t % 2 == 0;
             Object link = new Object();
             int linkNo = 0;
             line("tips0");
-            for (int k = 0; k < 240; k++) {
+            for (int k = 0; k < (ignored ? 720 : 240); k++) {
                 now += 950 + r.nextInt(100);
                 if (r.nextInt(25) == 0) blackSince = blackSince < 0 ? now : -1;
-                if (r.nextInt(40) == 0) poor = !poor;
+                if (r.nextInt(poor ? 25 : 50) == 0) poor = !poor;
                 if (r.nextInt(12) == 0) sound = !sound;
                 if (r.nextInt(80) == 0) big = !big;
-                if (steady ? r.nextInt(70) == 0 : r.nextInt(4) == 0) steady = !steady;
+                if (steady ? r.nextInt(ignored ? 200 : 70) == 0 : r.nextInt(4) == 0) steady = !steady;
                 if (r.nextInt(50) == 0) front = !front;
                 if (r.nextInt(90) == 0) { link = new Object(); linkNo++; }
                 String act = "-";
                 int x = r.nextInt(70);
-                if (x == 0 || c.show().kind.slow() && r.nextInt(12) == 0) {
+                if (ignored ? x == 0 && r.nextInt(20) == 0 : x == 0 || c.show().kind.slow() && r.nextInt(12) == 0) {
                     boolean use = r.nextInt(4) != 0, quality = c.show().kind.slow() && r.nextInt(5) != 0
                             ? c.show().kind == CastTips.Kind.SLOW_QUALITY : r.nextBoolean();
                     act = (use ? "yes" : "no") + (quality ? "Q" : "720")
                             + c.answerSlow(quality ? CastTips.Kind.SLOW_QUALITY : CastTips.Kind.SLOW_720, use);
                 }
                 else if (x == 1) act = "black" + c.dismissBlack();
-                else if (x == 2) { c.netChanged(now, 8000); act = "net8"; }
-                else if (x == 3) { c.netChanged(now, 15000); act = "net15"; }
-                if (r.nextInt(60) == 0) { q = !q; c.netChanged(now, 15000); }
+                else if (x == 2 && !ignored) { c.netChanged(now, 8000); act = "net8"; }
+                else if (x == 3 && !ignored) { c.netChanged(now, 15000); act = "net15"; }
+                if (r.nextInt(ignored ? 200 : 60) == 0) { q = !q; c.netChanged(now, 15000); }
                 CastTips.In in = new CastTips.In();
                 in.steady = steady; in.wholeScreen = true; in.sound = sound; in.selfFront = front; in.above720 = big;
                 in.blackForMs = blackSince < 0 ? 0 : now - blackSince + 1;
