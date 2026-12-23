@@ -32,6 +32,20 @@ public class AudioCushionTest {
         return log;
     }
 
+    /** 收不动停下来的时候，总目标也不超过上限：上限管的是总目标，不是多留的量。 */
+    @Test
+    public void stuckReleaseStaysUnderTheCap() {
+        late(10 * S, 400);
+        late(13 * S, 400);
+        assertEquals(300 * MS, c.extraUs());
+        run(13 * S, 38 * S + 10 * MS, 0);
+        assertEquals(AudioCushion.RELEASING, c.phase());
+        String log = null;
+        for (long t = 38 * S + 10 * MS; t < 43 * S && log == null; t += 10 * MS) log = c.tick(t, 450 * MS, 200);
+        assertTrue("收不动 " + log, log != null && log.contains("收不下去"));
+        assertEquals(AudioCushion.CAP_US, BASE + c.extraUs());
+    }
+
     @Test
     public void onceIsNotEnough() {
         assertNull(late(10 * S, 220));

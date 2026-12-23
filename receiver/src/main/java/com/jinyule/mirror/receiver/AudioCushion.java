@@ -51,6 +51,8 @@ final class AudioCushion {
     private static final double NEAR_US = 10000;
 
     private long capUs;
+    /** 现在的基准目标延迟。 */
+    private long baseUs;
     private volatile long extraUs;
     private volatile int phase = STEADY;
 
@@ -114,6 +116,7 @@ final class AudioCushion {
      * @return 加深了就返回要记的日志，否则 null
      */
     String late(long nowUs, long lateUs, long outUs, long baseUs, long measuredUs) {
+        this.baseUs = baseUs;
         boolean same = stallAtUs != 0 && nowUs - lastLateUs < SAME_STALL_US && nowUs - stallAtUs < LONG_STALL_US;
         lastLateUs = nowUs;
         holdFromUs = nowUs;
@@ -149,6 +152,7 @@ final class AudioCushion {
      */
     long switchMode(long oldBaseUs, long newBaseUs, long newCapUs, long outUs) {
         capUs = newCapUs;
+        baseUs = newBaseUs;
         if (phase == STEADY) return 0;
         if (phase == RELEASING) return oldBaseUs - newBaseUs;
         long total = oldBaseUs + extraUs;
@@ -227,7 +231,7 @@ final class AudioCushion {
             holdFromUs = nowUs;
             return "存货收到 " + extraUs / 1000 + "ms，声音一直就这么晚，先不再收，用了 " + ms + "ms";
         }
-        if (!done) extraUs = Math.min(extraUs + (long) errUs + MARGIN_US, Math.max(extraUs, capUs));
+        if (!done) extraUs = Math.min(extraUs + (long) errUs + MARGIN_US, Math.max(extraUs, capUs - baseUs));
         slowUs = extraUs;
         reset();
         return done ? "声音连着 " + HOLD_US / 1000000L + " 秒没有晚到，存货已收回，还多留 " + extraUs / 1000 + "ms，用了 " + ms + "ms"
