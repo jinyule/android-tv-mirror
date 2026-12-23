@@ -222,19 +222,22 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
 
     /// ScreenCaptureKit 在采样上附带的信息；直播扩展给的没有这些。画面没更新的采样返回 nil。
     private static func frameInfo(_ s: CMSampleBuffer, _ b: CVPixelBuffer) -> (orientation: UInt32?, area: UnitRect)? {
+        var turn: UInt32?
         #if canImport(ScreenCaptureKit)
+        // 方向挂在整个采样上，不在下面逐帧的那份附加信息里；App 在后台、前台是别的 App 时也跟着转屏变
+        if #available(iOS 27.0, macOS 27.0, *) {
+            turn = (CMGetAttachment(s, key: SCStreamFrameInfo.videoOrientation.rawValue as CFString, attachmentModeOut: nil) as? NSNumber)?.uint32Value
+        }
         if #available(iOS 27.0, macOS 13.0, *),
            let list = CMSampleBufferGetSampleAttachmentsArray(s, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
            let info = list.first, let raw = info[.status] as? Int {
             guard let status = SCFrameStatus(rawValue: raw), status == .complete || status == .started else { return nil }
-            var turn: UInt32?
-            if #available(macOS 27.0, *) { turn = (info[.videoOrientation] as? NSNumber)?.uint32Value }
             guard let dict = info[.contentRect], let r = CGRect(dictionaryRepresentation: dict as! CFDictionary) else { return (turn, .full) }
             let k = (info[.scaleFactor] as? NSNumber)?.doubleValue ?? 1
             return (turn, contentArea(r, scale: k, width: CVPixelBufferGetWidth(b), height: CVPixelBufferGetHeight(b)))
         }
         #endif
-        return (nil, .full)
+        return (turn, .full)
     }
 
     /// 内容在缓冲里占哪一块；算出来不合理、或者差不到 2 个像素时按整块。

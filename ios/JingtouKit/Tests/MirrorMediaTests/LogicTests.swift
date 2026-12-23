@@ -52,6 +52,11 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(rate(.quality, 1080, small), 10_000_000 - 1_548_800)
     }
 
+    /// 以真机抓到的画面为准：6 的上边在右侧，8 的上边在左侧。
+    func testTurnFromSystemOrientation() {
+        XCTAssertEqual([nil, 1, 3, 6, 8].map { Turn(orientation: $0) }, [.none, .none, .half, .cw270, .cw90])
+    }
+
     func testTurnMapsBack() {
         let r = UnitRect(x0: 0.1, y0: 0.2, x1: 0.5, y1: 0.9)
         XCTAssertTrue(r.beforeTurn(.half).close(to: UnitRect(x0: 0.5, y0: 0.1, x1: 0.9, y1: 0.8)))
