@@ -27,6 +27,8 @@ public struct CastEndText: Equatable, Sendable {
             return t("电视自带的播放功能卡住了，现在投不了", "电视自带的播放功能卡住了，现在投不了。把电视关机，拔掉电源等 10 秒，再开机就好。")
         case "version": return t("电视上的镜投和这边对不上", "电视上的镜投和这边对不上。请把两边的镜投都更新到最新。")
         case "reconnect_failed": return t("断线后 30 秒没能重连", "断线后 30 秒没能重连。确认电视已开机，并且和这边连在同一个网络。")
+        case "system_stopped":
+            return t("系统停止了屏幕共享", "系统停止了屏幕共享，可能是来电、别的录屏，或者锁屏。" + again)
         case "screen_off": return t("锁屏后，系统停止了投屏", "锁屏后，系统停止了投屏。解锁后再点一次「开始投屏」就行。")
         case "encoder_error":
             return t("画面处理出错，投屏已停止", "画面处理出错，投屏已停止。可以在「镜投」的画面设置里把清晰度换成 720p，再试一次。")

@@ -76,7 +76,7 @@ final class H264Encoder {
     /// 收尾单独做：App 退到后台时系统会收走编码器，这时收尾的调用可能永远不返回，不能让画面队列陪着等。
     deinit {
         let old = Closing(session: session)
-        DispatchQueue(label: "镜投.编码器收尾", qos: .utility).async { VTCompressionSessionInvalidate(old.session) }
+        DispatchQueue(label: "镜投.编码器收尾", qos: .userInitiated).async { VTCompressionSessionInvalidate(old.session) }
     }
 
     private struct Closing: @unchecked Sendable { let session: VTCompressionSession }

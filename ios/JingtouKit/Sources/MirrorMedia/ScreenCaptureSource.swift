@@ -41,7 +41,7 @@ public final class ScreenCaptureSource: NSObject {
         self.onEvent = onEvent
         super.init()
         let c = NotificationCenter.default
-        // 分辨是不是锁屏停的，主要看错误码（见 CaptureStop），这个通知只当补充
+        // 是不是锁屏停的，靠这个通知佐证（见 CaptureStop）
         observers.append(c.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.locked = true }
         })
@@ -126,8 +126,9 @@ public final class ScreenCaptureSource: NSObject {
         output = nil
         keeper.stop()
         let e = error as NSError
-        let reason = CaptureStop.reason(code: e.code, locked: locked)
-        Self.log.notice("采集停了：\(e.domain, privacy: .public) \(e.code) \(e.localizedDescription, privacy: .public)，已锁屏 \(self.locked)，算作 \(reason, privacy: .public)")
+        let reason = CaptureStop.reason(code: e.code, locked: locked || !UIApplication.shared.isProtectedDataAvailable)
+        Self.log.notice("采集停了：\(e.domain, privacy: .public) \(e.code) \(e.localizedDescription, privacy: .public)，算作 \(reason, privacy: .public)；\(StopWitness.scene(), privacy: .public) 收过锁屏通知 \(self.locked)")
+        if e.code != CaptureStop.userStopped { StopWitness.watch() }
         onEvent(.stopped(reason: reason))
     }
 
@@ -179,6 +180,62 @@ extension ScreenCaptureSource: SCContentSharingPickerObserver {
             endPicking()
             onEvent(.failed(String(describing: error)))
         }
+    }
+}
+
+/// 采集被系统停掉以后再看一会儿，把之后才出现的锁屏佐证也记进日志。只记日志，不改已经给出的说法。
+@MainActor
+private enum StopWitness {
+    private static let log = Logger(subsystem: "com.jinyule.mirror.ios", category: "capture")
+    private static var observers: [NSObjectProtocol] = []
+    private static var task = UIBackgroundTaskIdentifier.invalid
+
+    static func scene() -> String {
+        let app = UIApplication.shared
+        let scenes = app.connectedScenes.map { "\($0.activationState.rawValue)" }.joined(separator: ",")
+        return "受保护数据可用 \(app.isProtectedDataAvailable) App 状态 \(app.applicationState.rawValue) 场景 [\(scenes)] 亮度 \(UIScreen.main.brightness)"
+    }
+
+    static func watch() {
+        end()
+        let from = Date()
+        func note(_ what: String) {
+            log.notice("采集停后 \(String(format: "%.1f", Date().timeIntervalSince(from)), privacy: .public) 秒 \(what, privacy: .public)：\(scene(), privacy: .public)")
+        }
+        // 锁屏通知要晚好几秒才来，不申请这段时间，App 早就被挂起了
+        task = UIApplication.shared.beginBackgroundTask(withName: "看是不是锁屏") { MainActor.assumeIsolated { endTask() } }
+        let id = task
+        Task {
+            for _ in 0..<4 {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard task == id, id != .invalid else { return }
+                note("再看一次")
+            }
+            endTask()
+        }
+        for (name, what) in [(UIApplication.protectedDataWillBecomeUnavailableNotification, "收到锁屏通知"),
+                             (UIApplication.protectedDataDidBecomeAvailableNotification, "收到解锁通知"),
+                             (UIApplication.didEnterBackgroundNotification, "进后台"),
+                             (UIApplication.didBecomeActiveNotification, "回到前台")] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    note(what)
+                    if name == UIApplication.didBecomeActiveNotification { end() }
+                }
+            })
+        }
+    }
+
+    private static func endTask() {
+        guard task != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(task)
+        task = .invalid
+    }
+
+    private static func end() {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        endTask()
     }
 }
 

@@ -236,6 +236,56 @@ final class ClockTests: XCTestCase {
     }
 }
 
+/// 降档对照表：每种「每秒的情况」喂 120 秒，看第几秒降。重建后静默 5 秒，所以一直跟不上时第 12 秒降。
+final class GovernorTableTests: XCTestCase {
+    private typealias Second = (encoded: Int, skipped: Int, short: Int, busy: Double, hot: Bool)
+
+    private func check(_ name: String, _ expected: [Int64], line: UInt = #line, _ feed: (Int64) -> Second) {
+        var g = LoadGovernor()
+        g.rebuilt(0)
+        let at = (Int64(1)...120).filter { t in
+            let f = feed(t)
+            return g.tick(nowNs: t * 1_000_000_000, encoded: f.encoded, skipped: f.skipped, short: f.short, busy: f.busy, freeMemory: nil, hot: f.hot)
+        }
+        XCTAssertEqual(at, expected, name, line: line)
+    }
+
+    func testAlwaysBehind() {
+        check("编码器慢，出 30 跳 30", [12, 20]) { _ in (30, 30, 0, 0.4, false) }
+        check("编码器慢，出 39 跳 21", [12, 20]) { _ in (39, 21, 0, 0.4, false) }
+        check("缩放慢，来 60 出 30", [12, 20]) { _ in (30, 0, 30, 1.2, false) }
+        check("编码器几乎不出", [12, 20]) { _ in (2, 50, 0, 0.4, false) }
+        check("过热但帧数正常", [12, 20]) { _ in (60, 0, 0, 0.3, true) }
+    }
+
+    func testBehindInBursts() {
+        check("一秒坏一秒好", [34, 64]) { t in t % 2 == 0 ? (20, 40, 0, 0.4, false) : (60, 0, 0, 0.4, false) }
+        check("坏 7 秒好 1 秒", [14, 25]) { t in t % 8 != 0 ? (12, 30, 0, 0.4, false) : (58, 0, 0, 0.4, false) }
+    }
+
+    func testStaysFull() {
+        check("画面不动，单帧慢", []) { _ in (30, 0, 0, 2.0, false) }
+        check("还有 41 帧", []) { _ in (41, 19, 0, 0.4, false) }
+        check("还有 45 帧", []) { _ in (45, 15, 0, 0.4, false) }
+        check("缩放慢但还有 45 帧", []) { _ in (45, 0, 15, 0.95, false) }
+        check("来得少，看不出跟不上", []) { _ in (6, 3, 0, 0.4, false) }
+        check("片源给得不匀，处理不慢", []) { _ in (30, 0, 30, 0.85, false) }
+        check("每 10 秒乱 3 秒", []) { t in t % 10 < 3 ? (20, 40, 0, 0.4, false) : (60, 0, 0, 0.4, false) }
+    }
+}
+
+final class StuckTests: XCTestCase {
+    func testNewEncoderGetsMoreTime() {
+        let ms: Int64 = 1_000_000
+        XCTAssertFalse(CapturePipeline.stuck(inFlight: 3, sinceOutput: 900 * ms, sinceEncode: 5 * ms, fresh: true))
+        XCTAssertTrue(CapturePipeline.stuck(inFlight: 3, sinceOutput: 1600 * ms, sinceEncode: 5 * ms, fresh: true))
+        XCTAssertTrue(CapturePipeline.stuck(inFlight: 3, sinceOutput: 900 * ms, sinceEncode: 5 * ms, fresh: false))
+        XCTAssertTrue(CapturePipeline.stuck(inFlight: 1, sinceOutput: 900 * ms, sinceEncode: 900 * ms, fresh: false))
+        XCTAssertFalse(CapturePipeline.stuck(inFlight: 1, sinceOutput: 900 * ms, sinceEncode: 5 * ms, fresh: false)) // 刚送进去，还没到该出的时候
+        XCTAssertFalse(CapturePipeline.stuck(inFlight: 0, sinceOutput: 9000 * ms, sinceEncode: 9000 * ms, fresh: false))
+    }
+}
+
 final class AudioBlockerTests: XCTestCase {
     private func pcm(_ frames: Int, _ v: UInt8 = 1) -> Data { Data(repeating: v, count: frames * 4) }
 
@@ -276,7 +326,7 @@ final class BroadcastEndMessageTests: XCTestCase {
 
     func testEveryCodeHasPlainChinese() {
         let codes = ["no_target", "user", "tv_exit", "replaced", "denied_busy", "denied_idle", "first_visit", "version", "media_stuck",
-                     "reconnect_failed", "screen_off", "encoder_error"]
+                     "reconnect_failed", "screen_off", "system_stopped", "encoder_error"]
             + ["unreachable", "refused", "handshake", "need_confirm", "busy", "first_visit", "first_busy", "first_scan"].map { "timeout_" + $0 }
         for c in codes {
             let t = BroadcastEndMessage.text(c)
@@ -292,7 +342,8 @@ final class BroadcastEndMessageTests: XCTestCase {
 
 final class CaptureStopTests: XCTestCase {
     func testLockScreenIsToldApartFromUserStop() {
-        XCTAssertEqual(CaptureStop.reason(code: -3821, locked: false), "screen_off") // 锁屏通知还没来，系统已经停了
+        XCTAssertEqual(CaptureStop.reason(code: -3821, locked: false), "system_stopped") // 没有佐证就不说是锁屏
+        XCTAssertEqual(CaptureStop.reason(code: -3821, locked: true), "screen_off")
         XCTAssertEqual(CaptureStop.reason(code: -3817, locked: false), "projection_stopped")
         XCTAssertEqual(CaptureStop.reason(code: -3817, locked: true), "screen_off")
         XCTAssertEqual(CaptureStop.reason(code: -3811, locked: false), "projection_stopped")

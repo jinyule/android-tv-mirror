@@ -155,6 +155,9 @@ struct Ending: Equatable {
         case "projection_stopped":
             return Ending(eyebrow: "屏幕共享被停止了", title: "屏幕共享被停止了",
                           body: "在屏幕顶上的录屏标志里点了停止，或者系统把它停了。" + again)
+        case "system_stopped":
+            return Ending(eyebrow: "屏幕共享停止了", title: "系统停止了屏幕共享", body: "可能是来电、别的录屏，或者锁屏。",
+                          action: ("重新投屏", .again))
         case "screen_off":
             return Ending(eyebrow: "锁屏后停止了", icon: "lock", title: "锁屏后，系统停止了投屏",
                           body: "这部手机一锁屏，系统就会停止屏幕共享。解锁后再点一次「开始投屏」就行。")
