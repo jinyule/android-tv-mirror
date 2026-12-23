@@ -128,11 +128,11 @@
       <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 L10 17.5 L19 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span><b>不用注册</b>　不要手机号，打开就能用</span></li>
     </ul>
     <ol class="note">
-      <li>到 <a href="https://gitee.com/gkimfdqqqq/android-tv-mirror/releases/latest" rel="noreferrer">镜投的下载页</a> 下载「镜投」手机端安装包（APK），装好。打不开就换<a href="https://github.com/jinyule/android-tv-mirror/releases/latest" rel="noreferrer">备用的下载页</a>。</li>
+      <li>到<a href="https://jinyule.github.io/android-tv-mirror/#download">镜投的下载页</a>下载「手机版」，装好。</li>
       <li>再扫一次电视上的二维码，或者打开镜投点「扫码」。</li>
     </ol>
-    <p class="note" id="inapp-dl" style="margin:10px 0 0" hidden>在<span id="inapp-app3">微信</span>里点下载可能没反应：点右上角 …，选「<span id="inapp-verb2">在浏览器打开</span>」再下载。</p>
-    <p class="note" style="margin:10px 0 0">手机要求安卓 10 或更新的版本。电视端（镜投接收端）也在同一个下载页。</p>
+    <p class="note" id="inapp-dl" style="margin:10px 0 0" hidden>在<span id="inapp-app3">微信</span>里下载可能没反应：先点右上角 …，选「<span id="inapp-verb2">在浏览器打开</span>」，再去下载页。</p>
+    <p class="note" style="margin:10px 0 0">手机要求安卓 10 或更新的版本。电视上要装的「电视版」也在同一个下载页。</p>
   </div>
 
   <p class="note" style="text-align:center"><a href="../">镜投是什么、怎么装到电视上</a></p>
@@ -143,7 +143,8 @@
 (function () {
   'use strict';
   var PKG = 'com.jinyule.mirror.sender';
-  var DOWNLOAD = 'https://gitee.com/gkimfdqqqq/android-tv-mirror/releases/latest';
+  // 宣传页的下载区（上面「镜投的下载页」也是它）。发新版只改宣传页，这里不用动。
+  var DOWNLOAD = 'https://jinyule.github.io/android-tv-mirror/#download';
 
   function show(id) { document.getElementById(id).hidden = false; }
   function setText(id, t) { document.getElementById(id).textContent = t; }

@@ -71,9 +71,9 @@
   .show { margin: 16px -20px 0; }
   .show img { width: 100%; -webkit-mask: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); mask: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); }
 
-  /* 两个下载按钮做成手机和电视的样子，免得装反 */
+  /* 国内下载做成手机和电视的样子，免得装反；国外下载是下面一样宽的描边按钮 */
   .dl { margin-top: 24px; max-width: 460px; }
-  .dl-row { display: grid; grid-template-columns: 5fr 8fr; gap: 14px; align-items: end; }
+  .dl-row { display: grid; grid-template-columns: 6fr 8fr; gap: 14px; align-items: end; }
   .dl a.dev {
     display: flex; flex-direction: column; justify-content: flex-end; text-decoration: none;
     background: #f3b54a; color: #1a1408; line-height: 1.35;
@@ -85,11 +85,19 @@
   .dl .tv { border-radius: 12px; min-height: 138px; padding: 12px 16px 14px; }
   .dl .stand { display: block; height: 16px; margin-top: 8px; }
   .dl .stand::before { content: ""; display: block; width: 46%; height: 6px; margin: 0 auto; border-radius: 3px; background: #7a5820; }
-  .dl .dev .get { display: flex; align-items: center; gap: 8px; margin-bottom: auto; font-size: 17px; font-weight: 600; }
-  .dl .arrow { width: 26px; height: 26px; }
+  .dl .dev .get { display: flex; align-items: center; gap: 6px; margin-bottom: auto; font-size: 18px; font-weight: 700; white-space: nowrap; }
+  .dl .arrow { flex: none; width: 22px; height: 22px; }
   .dl .ph .get { margin-top: 18px; }
   .dl strong { font-size: 24px; font-weight: 800; }
   .dl .dev span { font-size: 15px; }
+  .dl a.abroad {
+    display: flex; align-items: center; justify-content: center; min-height: 52px; margin-top: 12px; border-radius: 12px;
+    border: 2px solid #f3b54a; color: var(--text); text-decoration: none; font-size: 18px; font-weight: 600; white-space: nowrap;
+  }
+  .dl .stand + a.abroad { margin-top: 0; }
+  .dl a.abroad:hover { background: #2a2110; }
+  .dl a.abroad:active { background: #3d2f14; }
+  .dl .which { margin-top: 14px; font-size: 17px; }
   .dl .after { margin-top: 12px; font-size: 16px; color: var(--text2); }
   .dl .after + .after { margin-top: 6px; }
   .menu { display: inline-block; padding: 0 7px; border: 2px solid currentColor; border-radius: 7px; line-height: 1.1; font-weight: 700; }
@@ -99,6 +107,8 @@
     position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px;
     background: #f3b54a; color: #1a1408; padding: 10px 12px 10px 20px; font-size: 17px; font-weight: 600; line-height: 1.4;
   }
+  .inapp:not([hidden]) ~ * [id] { scroll-margin-top: 90px; }
+  .inapp:not([hidden]) ~ * .way .body { scroll-margin-top: 180px; }
   .inapp svg { flex: none; width: 40px; height: 36px; margin-left: auto; }
 
   .qr { display: none; }
@@ -113,6 +123,9 @@
   h3 { font-size: 21px; line-height: 1.4; font-weight: 700; }
   p, dd { text-wrap: pretty; }
   .intro { margin-top: 10px; color: var(--text2); max-width: 38em; }
+
+  /* 图片没加载出来时，别让它的原始宽度把页面撑宽 */
+  .why > *, .three > *, .three li > * { min-width: 0; }
 
   /* 为什么用它 */
   .why { display: grid; gap: 34px; margin-top: 26px; }
@@ -221,7 +234,9 @@
     .show { margin-left: -16px; margin-right: -16px; }
     .steps li { grid-template-columns: 84px 1fr; }
     .pic { width: 84px; height: 63px; }
-    .dl .tv { padding-left: 12px; padding-right: 10px; }
+    .dl .ph, .dl .tv { padding-left: 12px; padding-right: 10px; }
+    .dl .dev .get, .dl a.abroad { font-size: 16px; }
+    .dl .arrow { width: 18px; height: 18px; }
     .keys > div { grid-template-columns: 112px 1fr; }
   }
   @media (max-width: 639px) {
@@ -328,22 +343,29 @@
     <figure class="show"><img src="img/hero.webp" width="1600" height="900" fetchpriority="high" alt="电视上放着一片风景，前面一部手机上是同样的画面"></figure>
 
     <div class="dl" id="download">
-      <!-- ↓↓↓ 发新版只改这一块：把 0.1.7 全部换成新版本号（四个下载地址各两处，下面文字一处）。大按钮指向 Gitee，备用指向 GitHub，两边的安装包要是同一个文件 ↓↓↓ -->
+      <!-- ↓↓↓ 发新版只改这一块（README.md 的「下载」表也要改）：把 0.1.7 全部换成新版本号。
+           国内两个地址各一处，国外两个地址各两处（v0.1.7 和文件名），下面文字一处。
+           国内的安装包要先放进 Gitee 仓库的 download 分支，不要用 Gitee 发行版的附件：手机会存成 .apk.zip，装不了。
+           国外的是 GitHub 发行版的附件。两边要是同一个文件。 ↓↓↓ -->
       <div class="dl-row">
-        <a class="dev ph" href="https://gitee.com/gkimfdqqqq/android-tv-mirror/releases/download/v0.1.7/jingtou-sender-0.1.7.apk">
-          <span class="get"><svg class="arrow" viewBox="0 0 28 28" aria-hidden="true"><path d="M14 4v14M7 12l7 7 7-7M5 24h18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>下载</span>
-          <strong>手机版</strong><span>装在手机上<br>安卓 10 起</span>
-        </a>
         <div>
-          <a class="dev tv" href="https://gitee.com/gkimfdqqqq/android-tv-mirror/releases/download/v0.1.7/jingtou-receiver-0.1.7.apk">
-            <span class="get"><svg class="arrow" viewBox="0 0 28 28" aria-hidden="true"><path d="M14 4v14M7 12l7 7 7-7M5 24h18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>下载</span>
+          <a class="dev ph" href="https://gitee.com/gkimfdqqqq/android-tv-mirror/raw/download/jingtou-sender-0.1.7.apk">
+            <span class="get"><svg class="arrow" viewBox="0 0 28 28" aria-hidden="true"><path d="M14 4v14M7 12l7 7 7-7M5 24h18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>国内下载</span>
+            <strong>手机版</strong><span>装在手机上<br>安卓 10 起</span>
+          </a>
+          <a class="abroad" href="https://github.com/jinyule/android-tv-mirror/releases/download/v0.1.7/jingtou-sender-0.1.7.apk" aria-label="手机版，国外下载">国外下载</a>
+        </div>
+        <div>
+          <a class="dev tv" href="https://gitee.com/gkimfdqqqq/android-tv-mirror/raw/download/jingtou-receiver-0.1.7.apk">
+            <span class="get"><svg class="arrow" viewBox="0 0 28 28" aria-hidden="true"><path d="M14 4v14M7 12l7 7 7-7M5 24h18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>国内下载</span>
             <strong>电视版</strong><span>要送到电视上去装<br>安卓 4.4 起</span>
           </a>
           <span class="stand" aria-hidden="true"></span>
+          <a class="abroad" href="https://github.com/jinyule/android-tv-mirror/releases/download/v0.1.7/jingtou-receiver-0.1.7.apk" aria-label="电视版，国外下载">国外下载</a>
         </div>
       </div>
-      <p class="after">两个都要装，电视上那个叫「镜投接收端」。现在是 0.1.7 版，<a class="nw" href="https://github.com/jinyule/android-tv-mirror/releases">全部版本</a></p>
-      <p class="after">下不动？换这里下：<a class="nw" href="https://github.com/jinyule/android-tv-mirror/releases/download/v0.1.7/jingtou-sender-0.1.7.apk">手机版</a>、<a class="nw" href="https://github.com/jinyule/android-tv-mirror/releases/download/v0.1.7/jingtou-receiver-0.1.7.apk">电视版</a>。文件一样，放在 GitHub 上，有的网络会慢。</p>
+      <p class="which">人在国内点「国内下载」。下不动就换另一个，两个是同一个文件。</p>
+      <p class="after">手机版和电视版都要装，电视上那个叫「镜投接收端」。现在是 0.1.7 版，<a class="nw" href="https://github.com/jinyule/android-tv-mirror/releases">全部版本</a></p>
       <!-- ↑↑↑ 发新版只改这一块 ↑↑↑ -->
       <p class="after"><a href="#brands">先看你的电视能不能装</a></p>
       <p class="after wx">在微信、QQ 里点下载没反应？<span class="nw">点右上角 <span class="menu">…</span>，</span>选「在浏览器打开」。</p>
@@ -416,7 +438,7 @@
           <div class="body" id="usb">
             <p class="need">要准备：一个 U 盘，和一个能把它插到手机上的转接头。安卓手机多数是扁圆的 Type-C 口。两头都能插的「手机 U 盘」最省事，不用转接头。</p>
             <ol class="steps">
-              <li><svg class="pic" aria-hidden="true"><use href="#p-get"/></svg><div>用手机浏览器点上面的「下载电视版」。<span class="small">在微信里要先换到浏览器。下完手机问要不要安装，点取消。</span></div></li>
+              <li><svg class="pic" aria-hidden="true"><use href="#p-get"/></svg><div>用手机浏览器点上面电视版的「国内下载」。<span class="small">在微信里要先换到浏览器。下完手机问要不要安装，点取消。</span></div></li>
               <li><svg class="pic" aria-hidden="true"><use href="#p-plug"/></svg><div>把 U 盘插到手机上。<span class="small">没反应，就到手机设置里搜「OTG」，把它打开。</span></div></li>
               <li><svg class="pic" aria-hidden="true"><use href="#p-warn"/></svg><div>手机问要不要「格式化」，点取消。<span class="small">点了格式化，U 盘里的东西会全没。手机认不出这个 U 盘，就换一个试试。</span></div></li>
               <li><svg class="pic" aria-hidden="true"><use href="#p-copy"/></svg><div>打开手机的「文件管理」，在「下载」里找到安装包，复制到 U 盘。<span class="small">名字里带 receiver 的那个，带 sender 的是手机用的。别放进文件夹。</span></div></li>
@@ -465,7 +487,7 @@
     <h2>怎么装到手机上</h2>
     <p class="intro">镜投不在手机自带的应用商店里，所以手机会多问几句。各家手机的说法不一样，意思差不多，我们没有逐个试过。</p>
     <ol class="steps">
-      <li><svg class="pic" aria-hidden="true"><use href="#p-get"/></svg><div>点上面的「下载手机版」。<span class="small">在微信、QQ 里要先换到浏览器。</span></div></li>
+      <li><svg class="pic" aria-hidden="true"><use href="#p-get"/></svg><div>点上面手机版的「国内下载」。<span class="small">在微信、QQ 里要先换到浏览器。</span></div></li>
       <li><svg class="pic" aria-hidden="true"><use href="#p-warn"/></svg><div>浏览器说「可能有风险」，点「继续下载」或「保留」。<span class="small">不是从应用商店来的安装包，一般都会这么提醒。</span></div></li>
       <li><svg class="pic" aria-hidden="true"><use href="#p-allow"/></svg><div>下完点「打开」。手机问能不能安装未知应用，把开关打开，再按返回。<span class="small">这是允许浏览器装 App，装完可以再关掉。</span></div></li>
       <li><svg class="pic" aria-hidden="true"><use href="#p-put"/></svg><div>点「安装」或「继续安装」。<span class="small">iQOO 上会先出一页「外部来源应用」，点「继续安装」。</span></div></li>
