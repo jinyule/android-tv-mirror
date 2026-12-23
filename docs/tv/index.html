@@ -96,7 +96,7 @@
     <p class="note" style="margin:0">也可以直接打开镜投，点「扫码」扫电视上的码。</p>
   </section>
 
-  <div class="brand">镜投 · 安卓手机投屏到电视</div>
+  <div class="brand">镜投 · <span id="brand-what">安卓手机投屏到电视</span></div>
 
   <!-- 扫电视上的码进来（网址 # 后面带着电视的信息） -->
   <section id="found" hidden>
@@ -105,6 +105,7 @@
       <p class="tv">在手机「镜投」里添加</p>
       <p class="tv-name" id="tv-name">这台电视</p>
       <a class="btn" id="open" href="#">用镜投打开</a>
+      <p class="alt" id="apple-open" hidden>Safari 会问要不要在「镜投」中打开，点「打开」。提示网址无效，就是还没装镜投。</p>
       <p class="alt" id="alt-line">没反应？<a id="open-alt" href="#">点这里再试一次</a></p>
       <p class="alt" id="inapp-hint" hidden>在<span id="inapp-app2">微信</span>里点这个没反应，先按上面两步换到浏览器。</p>
     </div>
@@ -130,12 +131,16 @@
       <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 L10 17.5 L19 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span><b>无广告</b>　投之前、投的时候都没有</span></li>
       <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 L10 17.5 L19 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span><b>不用注册</b>　不要手机号，打开就能用</span></li>
     </ul>
-    <ol class="note">
+    <div id="get-apple" hidden>
+      <p class="note" style="margin:0 0 10px">苹果版还没有上架，不能在这里直接下载。会用 Mac 的，可以照说明自己装：<span class="two"><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror/blob/main/ios/README.md" aria-label="苹果版怎么装，国内">国内</a><a href="https://github.com/jinyule/android-tv-mirror/blob/main/ios/README.md" aria-label="苹果版怎么装，国外">国外</a></span></p>
+      <p class="note" style="margin:0">iPad 要 iPadOS 27。iPhone 版还没在真的 iPhone 上试过。装好以后，再扫一次电视上的二维码。</p>
+    </div>
+    <ol class="note" id="get-android">
       <li>到镜投的下载页下载「手机版」，装好：<span class="two"><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror#%E4%B8%8B%E8%BD%BD" aria-label="镜投的下载页，国内">国内</a><a href="https://jinyule.github.io/android-tv-mirror/#download" aria-label="镜投的下载页，国外">国外</a></span><br>国内那页往下翻一点，就是「下载」。</li>
       <li>再扫一次电视上的二维码，或者打开镜投点「扫码」。</li>
     </ol>
     <p class="note" id="inapp-dl" style="margin:10px 0 0" hidden>在<span id="inapp-app3">微信</span>里下载可能没反应：先点右上角 …，选「<span id="inapp-verb2">在浏览器打开</span>」，再去下载页。</p>
-    <p class="note" style="margin:10px 0 0">手机要求安卓 10 或更新的版本。电视上要装的「电视版」也在同一个下载页。</p>
+    <p class="note" id="need-android" style="margin:10px 0 0">手机要求安卓 10 或更新的版本。电视上要装的「电视版」也在同一个下载页。</p>
   </div>
 
   <p class="note" style="text-align:center">镜投是什么、怎么装到电视上：<span class="two"><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror" aria-label="镜投是什么、怎么装到电视上，国内">国内</a><a href="../" aria-label="镜投是什么、怎么装到电视上，国外">国外</a></span></p>
@@ -169,6 +174,8 @@
   var VERB = '在浏览器中打开';
 
   var ua = navigator.userAgent || '';
+  // iPad 的浏览器默认自称 Mac，靠触屏认出来。
+  var isApple = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
   var inApp = null;
   for (var a = 0; a < IN_APP.length; a++) {
     if (IN_APP[a].re.test(ua)) { inApp = IN_APP[a]; break; }
@@ -178,7 +185,16 @@
     inApp.label = (/^[A-Za-z]/.test(inApp.name) ? ' ' : '') + inApp.name + (/[A-Za-z]$/.test(inApp.name) ? ' ' : '');
     setText('inapp-app3', inApp.label);
     setText('inapp-verb2', inApp.verb || VERB);
-    show('inapp-dl');
+    if (!isApple) show('inapp-dl');
+  }
+  if (isApple) {
+    // 苹果版没有安装包可下：下载步骤和安卓的要求都收起来，换成自己装的说明
+    setText('brand-what', '手机投屏到电视');
+    document.getElementById('get-android').hidden = true;
+    document.getElementById('need-android').hidden = true;
+    show('get-apple');
+    if (!inApp) show('apple-open');
+    if (inApp) inApp.verb = '在浏览器打开」或「用 Safari 打开';   // 苹果版里的叫法没核实，两种都写
   }
 
   // 参数：# 后面，只允许网址安全的字符（和电视生成的一样），不认识的一律当作不完整。两种格式：
