@@ -40,10 +40,10 @@ final class CastLanesTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let link = try CastLink(container: dir, group: "test"), t = Date()
         XCTAssertFalse(link.isInAppCasting())
-        link.markInApp(true, now: t)
+        link.writeInApp(SessionSnapshot(phase: .streaming), now: t)
         XCTAssertTrue(link.isInAppCasting(now: t.addingTimeInterval(2)))
         XCTAssertFalse(link.isInAppCasting(now: t.addingTimeInterval(CastLink.staleAfter + 1)))
-        link.markInApp(false)
+        link.writeInApp(nil)
         XCTAssertFalse(link.isInAppCasting(now: t))
     }
 }

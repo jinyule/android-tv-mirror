@@ -23,6 +23,21 @@ xcode() { # 目标平台 产物目录
         -derivedDataPath "build/$2" CODE_SIGNING_ALLOWED="$3" build
 }
 
+# App 要能装在 iOS 15 上，两个扩展都得在包里；小组件扩展要的系统更新，旧系统会略过它
+bundles() {
+    local app=build/dd-device-unsigned/Build/Products/Debug-iphoneos/Jingtou.app bad=0 path want got
+    while read -r path want; do
+        got=$(plutil -extract MinimumOSVersion raw "$app/$path" 2>&1)
+        [ "$got" = "$want" ] || { echo "error: $path 最低系统应是 $want，现在是 $got"; bad=1; }
+    done <<'L'
+Info.plist 15.0
+PlugIns/JingtouBroadcast.appex/Info.plist 15.0
+PlugIns/JingtouWidgets.appex/Info.plist 26.0
+L
+    [ "$(plutil -extract NSSupportsLiveActivities raw "$app/Info.plist" 2>&1)" = true ] || { echo "error: 没有打开实时卡片"; bad=1; }
+    return $bad
+}
+
 realtime='PipelineTests|EndToEndTests'
 pkg() { swift test --package-path JingtouKit --scratch-path build/spm "$@"; }
 
@@ -32,6 +47,7 @@ run 真机编译 xcode 'generic/platform=iOS' dd-device-unsigned NO & c=$!
 
 bad=0
 for p in $a $b $c; do wait "$p" || bad=1; done
+run 扩展齐全 bundles || bad=1
 run 实时测试 pkg --filter "$realtime" || bad=1
 [ $bad = 0 ] && echo "全部通过"
 exit $bad

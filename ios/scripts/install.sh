@@ -1,5 +1,5 @@
 #!/bin/bash
-# 编译签名版，装到插着线的苹果设备上。
+# 编译签名版，装到插着线的苹果设备上。两个扩展（系统直播、控制中心按钮和实时卡片）包在 App 里，一起装。
 # 用法：ios/scripts/install.sh [all|ipad|iphone] [--no-build]
 #   iOS 17 及以上走 devicectl；iOS 15、16 的 devicectl 不支持，走 legacy_device.c。
 # 不打印设备名和序列号，只写机型。
@@ -58,6 +58,9 @@ if [ $build = 1 ]; then
         echo "编译失败（日志 ios/build/install.log）"
         if grep -q 'Developer Mode disabled' build/install.log; then
             echo "设备的开发者模式没开：设置 → 隐私与安全性 → 开发者模式，打开后会重启一次。"
+        fi
+        if grep -qi 'maximum App ID limit' build/install.log; then
+            echo "免费账号每 7 天最多登记 10 个 App ID，已经用完了，等几天再来。镜投要三个：App 和两个扩展。"
         fi
         grep 'error:' build/install.log | grep -v 'platform:' | sort -u \
             | sed -E 's/\b[A-Z0-9]{10}\b/<团队号>/g; s/[^ ]+@[^ ]+/<账号>/g; s/[0-9A-F]{8}-[0-9A-F-]{16,}/<设备>/g' | head -20

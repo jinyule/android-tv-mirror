@@ -16,6 +16,7 @@ final class InAppRunner: CastRunner {
     var onSnapshot: ((SessionSnapshot) -> Void)?
     private let store: TvStore
     private let notifier: CastNotifier
+    private let card = CastCardKeeper(board: CastCardPresenter())
     private var plan: Plan?
     private var source: ScreenCaptureSource?
     private var pipeline: CapturePipeline?
@@ -80,7 +81,7 @@ final class InAppRunner: CastRunner {
     }
 
     private func report(_ snap: SessionSnapshot) {
-        notifier.update(snap)
+        notifier.update(snap, onCard: card.update(snap))
         onSnapshot?(snap)
     }
 

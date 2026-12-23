@@ -3,5 +3,7 @@
 DEVELOPMENT_TEAM = 填你的团队号
 
 // 用自己的团队签名时，下面两个名字必须换成你自己的（App ID 全球唯一）。
+// 会登记三个 App ID：下面这个，加上它后面接 .broadcast（系统直播）和 .widgets（控制中心按钮、实时卡片）。
+// 免费的个人团队每 7 天最多登记 10 个。
 // JINGTOU_BUNDLE_ID = com.example.mirror.ios
 // JINGTOU_APP_GROUP = group.com.example.mirror

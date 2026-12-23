@@ -100,15 +100,26 @@ public final class CastLink: @unchecked Sendable {
         }
     }
 
-    /// 会话跑在 App 里时每秒报一次，停了报 false：直播扩展看到就不再投第二路。
-    public func markInApp(_ casting: Bool, now: Date = Date()) {
-        if casting { try? write(now, to: "inapp.json") } else { try? FileManager.default.removeItem(at: dir.appendingPathComponent("inapp.json")) }
+    /// 会话跑在 App 里时每报一次快照就写一次，停了就删：直播扩展看到就不再投第二路，控制中心按钮也看它。
+    public func writeInApp(_ snapshot: SessionSnapshot?, now: Date = Date()) {
+        if let snapshot, snapshot.phase.isActive {
+            try? write(Stamped(snapshot: snapshot, writtenAt: now), to: "inapp.json")
+        } else {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("inapp.json"))
+        }
     }
 
-    /// App 里是不是正在投。App 被杀时来不及清，太久没报就当没有。
-    public func isInAppCasting(now: Date = Date()) -> Bool {
-        guard let at: Date = read("inapp.json") else { return false }
-        return abs(now.timeIntervalSince(at)) <= Self.staleAfter
+    /// App 里正在投的那次。App 被杀时来不及清，太久没报就当没有。
+    private func readInApp(now: Date) -> SessionSnapshot? {
+        guard let s: Stamped = read("inapp.json"), abs(now.timeIntervalSince(s.writtenAt)) <= Self.staleAfter else { return nil }
+        return s.snapshot
+    }
+
+    public func isInAppCasting(now: Date = Date()) -> Bool { readInApp(now: now) != nil }
+
+    /// 不管会话跑在哪个进程，正在进行的那次投屏；没有就是 nil。
+    public func current(now: Date = Date()) -> SessionSnapshot? {
+        readInApp(now: now) ?? readSnapshot(now: now).flatMap { $0.phase.isActive ? $0 : nil }
     }
 
     // MARK: 扩展写、App 读

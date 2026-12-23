@@ -57,10 +57,13 @@ public final class CastNotifier: Sendable {
     }
 
     /// 任意线程，不阻塞。
-    public func update(_ snapshot: SessionSnapshot) {
+    public func update(_ snapshot: SessionSnapshot) { update(snapshot, onCard: false) }
+
+    /// - Parameter onCard: 实时卡片已经在说「正在投到」了，这边就不再放一条；断了、被杀还是由通知说。
+    public func update(_ snapshot: SessionSnapshot, onCard: Bool) {
         guard enabled() else { return turnedOff() }
         switch snapshot.phase {
-        case .connecting, .waitingConfirm, .streaming, .reconnecting: running(snapshot)
+        case .connecting, .waitingConfirm, .streaming, .reconnecting: running(snapshot, onCard)
         case .idle, .denied, .ended: over(snapshot)
         }
     }
@@ -68,14 +71,19 @@ public final class CastNotifier: Sendable {
     /// 扩展进程要退出前叫一次，等发的、撤的都在系统那边办完。
     public func flush(timeout: TimeInterval = 0.5) { _ = sending.wait(timeout: .now() + timeout) }
 
-    private func running(_ snap: SessionSnapshot) {
+    private func running(_ snap: SessionSnapshot, _ onCard: Bool) {
         let t = now()
-        let (first, show, again, arm, late): (Bool, CastNote?, CastNote?, Bool, Bool) = s.with {
+        let (first, covered, show, again, arm, late): (Bool, Bool, CastNote?, CastNote?, Bool, Bool) = s.with {
             let first = !$0.active
             if first { $0 = State(active: true, lastEnd: $0.lastEnd) }
+            // 先发了通知，卡片后来才开成
+            let covered = onCard && $0.shown != nil
+            if covered { $0.shown = nil }
+            // 卡片被划掉以后马上轮到通知，不用等
+            if onCard { $0.triedMs = nil }
             var show: CastNote?
             // 断线重连时留着原来那条，不打扰
-            if snap.phase == .streaming {
+            if snap.phase == .streaming, !onCard {
                 let note = CastNote.casting(snap)
                 // 内容变了马上换；没发出去的隔一阵再试
                 if note != $0.shown, $0.shown != nil || t - ($0.triedMs ?? .min / 2) >= Self.renewMs {
@@ -87,10 +95,10 @@ public final class CastNotifier: Sendable {
             let sinceArm = t - ($0.armedMs ?? t)
             let arm = $0.armedMs == nil || sinceArm >= Self.renewMs
             if arm { $0.armedMs = t }
-            return (first, show, arm && show == nil ? $0.shown : nil, arm, sinceArm >= Self.deadAfterMs)
+            return (first, covered, show, arm && show == nil ? $0.shown : nil, arm, sinceArm >= Self.deadAfterMs)
         }
         // 上一次的结果；上次的进程要是被杀了，「正在投到」也还挂着
-        if first { remove(CastNote.Id.allCases) }
+        if first { remove(CastNote.Id.allCases) } else if covered { remove([.casting]) }
         // 被挂起太久，「中断了」已经弹出来了，可现在又接着投
         if late { remove([.ended]) }
         if let show = show {

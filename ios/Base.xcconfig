@@ -1,4 +1,4 @@
-// 两个目标共用的设置。签名信息由 Local.xcconfig 提供（没有这个文件也能编模拟器版）。
+// 几个目标共用的设置。签名信息由 Local.xcconfig 提供（没有这个文件也能编模拟器版）。
 JINGTOU_BUNDLE_ID = com.jinyule.mirror.ios
 JINGTOU_APP_GROUP = group.com.jinyule.mirror
 

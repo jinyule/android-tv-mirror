@@ -176,6 +176,9 @@ final class AppModel: ObservableObject {
     /// 切到别的 App 会不会断：系统直播那条路不会；App 自己采集那条还没在真机上证实，先不说。
     var survivesSwitching: Bool { startMethod == .broadcastButton }
 
+    /// 投着时有没有实时卡片：只有会话跑在 App 里那条路有，系统直播那条路是普通通知。
+    var castsWithCard: Bool { startMethod == .contentPicker }
+
     // MARK: 状态变化
 
     private func castChanged() {

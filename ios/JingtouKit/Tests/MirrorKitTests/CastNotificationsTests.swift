@@ -39,6 +39,24 @@ final class CastNotificationsTests: XCTestCase {
     private var count: Int { poster.s.with { $0.posts.count } }
     private func pass(_ ms: Int64) { clock.with { $0 += ms } }
 
+    /// 实时卡片在的时候不放「正在投到」，两份一样的内容只留一份；卡片没了马上由通知接着说。
+    func testCardReplacesCastingNote() {
+        let n = notifier()
+        n.update(snap(.connecting), onCard: true)
+        n.update(snap(.streaming), onCard: true)
+        XCTAssertNil(shown[.casting])
+        XCTAssertNotNil(pending[.ended], "被系统杀掉还是由通知说")
+        pass(1000)
+        n.update(snap(.streaming), onCard: false)
+        XCTAssertNotNil(shown[.casting])
+        pass(1000)
+        n.update(snap(.streaming), onCard: true)
+        XCTAssertNil(shown[.casting], "先有通知、后来才开成卡片的，收掉通知")
+        XCTAssertNotNil(pending[.ended])
+        n.update(snap(.ended, "tv_exit"), onCard: false)
+        XCTAssertNotNil(shown[.ended])
+    }
+
     func testCastingNote() {
         let n = notifier()
         n.update(snap(.connecting))

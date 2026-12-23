@@ -42,6 +42,10 @@ final class CastController: ObservableObject, CastControlling {
     /// App 里那一路；nil 是现在不用这种方式。
     private let inApp: CastRunner?
     private var lanes = CastLanes()
+    /// 控制中心的按钮。直播扩展那一路它自己也会叫；它被杀掉时只有这边知道。
+    private let control = CastControlRefresher()
+    private var watching: [NSObjectProtocol] = []
+    private var chasing: Task<Void, Never>?
 
     /// 点「开始投屏」用哪一路。
     private var starter: CastRunner { inApp ?? remote }
@@ -62,18 +66,33 @@ final class CastController: ObservableObject, CastControlling {
             self?.objectWillChange.send()
             self?.prepare()
         }
-        link?.markInApp(false) // 上次在 App 里投着时被杀掉，来不及清
+        link?.writeInApp(nil) // 上次在 App 里投着时被杀掉，来不及清
         inApp?.onSnapshot = { [weak self] in
-            self?.link?.markInApp($0.phase.isActive)
+            self?.link?.writeInApp($0)
             self?.show($0, from: .inApp)
         }
         remote.onSnapshot = { [weak self] in self?.show($0, from: .broadcast) }
+        // 投着时从后台划掉镜投，系统会先说一声；被系统直接杀掉时没有，那靠卡片过期
+        watching.append(NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.willQuit() }
+        })
+        // 在后台时叫按钮改口多半被系统挡掉，回到前台补一次
+        watching.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            CastControlRefresher.reloadControl()
+        })
         remote.resume()
+        control.update(snapshot)
         prepare()
     }
 
     /// 真机自测用：启动参数 `-keepAwake YES`，不管有没有在投都不自动锁屏。
     static let keepAwake = UserDefaults.standard.bool(forKey: "keepAwake")
+
+    #if DEBUG
+    /// 模拟器没有 App 内采集，看实时卡片时用启动参数 `-cardOnBroadcast YES`，让它跟着直播扩展那一路。
+    @available(iOS 17, *)
+    private static let testCard = CastCardKeeper(board: CastCardPresenter())
+    #endif
 
     private func show(_ s: SessionSnapshot, from lane: CastLanes.Lane) {
         guard lanes.report(s, from: lane) else { return }
@@ -81,9 +100,47 @@ final class CastController: ObservableObject, CastControlling {
         if lanes.owner == .broadcast { inApp?.giveUp() }
         guard s != snapshot else { return }
         snapshot = s
+        control.update(s)
+        if !active { chaseControl() }
+        #if DEBUG
+        if #available(iOS 17, *), UserDefaults.standard.bool(forKey: "cardOnBroadcast") {
+            Self.testCard.update(s)
+            // 真在 App 里投时，镜投到了后台也醒着；这里借后台任务顶半分钟
+            if s.phase == .connecting { UIApplication.shared.beginBackgroundTask(expirationHandler: nil) }
+        }
+        #endif
         // 镜投开在前台时别自动锁屏，一锁屏系统就停掉投屏
         UIApplication.shared.isIdleTimerDisabled = active || Self.keepAwake
         prepare()
+    }
+
+    /// 镜投不在前台、按钮又没露出来时，系统不让改按钮上的字（iPadOS 26.5 上试过），也不会等露出来了再补。
+    /// 在后台停了投屏就再醒半分钟，隔一会儿叫一次：这期间拉下控制中心，看到的就是对的。
+    private func chaseControl() {
+        chasing?.cancel()
+        guard UIApplication.shared.applicationState != .active else { return }
+        chasing = Task { [weak self] in
+            var bg = UIBackgroundTaskIdentifier.invalid
+            let done = { @MainActor in
+                if bg != .invalid { UIApplication.shared.endBackgroundTask(bg) }
+                bg = .invalid
+            }
+            bg = UIApplication.shared.beginBackgroundTask { MainActor.assumeIsolated { done() } }
+            for _ in 0..<12 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled, let self, !self.active, UIApplication.shared.applicationState != .active else { break }
+                CastControlRefresher.reloadControl()
+            }
+            done()
+        }
+    }
+
+    /// 会话跑在 App 里的，跟着就没了：先收掉卡片和按钮上的「正在投」。直播扩展那一路不受影响。
+    private func willQuit() {
+        guard lanes.owner == .inApp else { return }
+        link?.writeInApp(nil)
+        control.update(nil)
+        if #available(iOS 17, *) { CastCardPresenter.closeNow() }
     }
 
     /// 把选中的电视和设置随时交代给直播扩展：用户可能不点 App 里的按钮，直接从控制中心开始。扩展正在投时不用。
@@ -148,6 +205,15 @@ final class CastController: ObservableObject, CastControlling {
             using.mode = mode
             running.update(settings: using)
         }
+    }
+
+    /// 镜投里选中的那台；名单里已经没有它就当没选。
+    var chosenTvId: String? { selected?.id }
+
+    /// 控制中心、实时卡片上按了停。等停好了才返回，系统接着就来问按钮的状态；会话要先跟电视说再见，所以给几秒。
+    func stopAndWait() async {
+        perform(.stop)
+        for _ in 0..<30 where link?.current() != nil { try? await Task.sleep(nanoseconds: 100_000_000) }
     }
 
     func switchTv(to id: String) {

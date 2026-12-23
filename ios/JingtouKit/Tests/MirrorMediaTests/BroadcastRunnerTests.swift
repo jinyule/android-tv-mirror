@@ -125,7 +125,7 @@ final class BroadcastRunnerTests: XCTestCase {
     /// App 里正在投时又从控制中心开直播：说明白再退出，不投第二路，也不动 App 那一路的快照和通知。
     func testRefusedWhileCastingInApp() throws {
         try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
-        app.markInApp(true)
+        app.writeInApp(SessionSnapshot(phase: .streaming))
         runner.start(inAppGrace: 0.3)
         wait("要说已经在投") { messages.first??.contains("已经在投屏了") == true }
         runner.systemFinished()
@@ -139,11 +139,11 @@ final class BroadcastRunnerTests: XCTestCase {
     /// 系统开直播时把 App 的采集停了：App 一让出来就接着投。
     func testTakesOverWhenInAppStops() throws {
         try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
-        app.markInApp(true)
+        app.writeInApp(SessionSnapshot(phase: .streaming))
         runner.start(inAppGrace: 2)
         usleep(300_000)
         XCTAssertEqual(session.log, [])
-        app.markInApp(false)
+        app.writeInApp(nil)
         wait("接着投") { app.readSnapshot()?.phase == .streaming }
         XCTAssertEqual(messages.count, 0)
     }
@@ -151,11 +151,11 @@ final class BroadcastRunnerTests: XCTestCase {
     /// 还在等的时候用户停了直播，之后不能又自己开起来。
     func testStoppedWhileWaitingForInApp() throws {
         try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
-        app.markInApp(true)
+        app.writeInApp(SessionSnapshot(phase: .streaming))
         runner.start(inAppGrace: 2)
         usleep(150_000)
         runner.systemFinished()
-        app.markInApp(false)
+        app.writeInApp(nil)
         usleep(400_000)
         XCTAssertEqual(session.log, [])
         XCTAssertEqual(messages.count, 0)
