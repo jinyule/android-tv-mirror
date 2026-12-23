@@ -512,7 +512,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
         }
         s.step = governor.step.rawValue
         statsLock.withLock { published = s }
-        Self.log.info("一秒 来 \(s.arrived) 编 \(s.encoded) 重复 \(s.repeated) 跳 \(s.skipped) 丢 \(s.dropped) 缩放 \(s.shapeMs)ms 送编码 \(s.submitMs)ms 编码 \(s.encodeMs)ms 最慢 \(s.encodeMaxMs)ms \(s.kbps)kbps 内存 \(s.footprintMB)MB")
+        Self.log.info("一秒 来 \(s.arrived) 编 \(s.encoded) 重复 \(s.repeated) 跳 \(s.skipped) 丢 \(s.dropped) 缩放 \(s.shapeMs)ms 送编码 \(s.submitMs)ms 编码 \(s.encodeMs)ms 最慢 \(s.encodeMaxMs)ms \(s.kbps)kbps 内存 \(s.footprintMB)MB 发热 \(ProcessInfo.processInfo.thermalState.rawValue)")
         count = Stats()
         shapeNs = 0
         submitNs = 0
