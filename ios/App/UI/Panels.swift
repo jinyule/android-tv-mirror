@@ -314,7 +314,7 @@ struct ManualPanel: View {
                     last = port == AddressParser.defaultPort ? host : "\(host):\(port)"
                     model.sheet = nil
                     if model.busy {
-                        if tv.id != model.snap.tv?.id { model.ask = .switchTv(to: tv) }
+                        model.askSwitch(to: tv, after: 0.7)
                     } else {
                         model.cast.selectedTvId = tv.id
                         model.showAdded(tv)
