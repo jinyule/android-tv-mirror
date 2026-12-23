@@ -57,22 +57,25 @@ struct RootView: View {
     }
 }
 
-/// 面板统一从这里出，一个面板里点到另一个时直接换内容。
+/// 面板和扫码页统一从这里出。系统同一时间只肯出一层，手快连着点时后一层会丢，
+/// 所以等上一层确实收起来了，再出下一层。
 struct SheetHost: ViewModifier {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var permission: LocalNetworkPermission
+    @State private var sheetUp = false
+    @State private var scanUp = false
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: Binding(get: { model.sheet == .scan ? nil : model.sheet }, set: { new in
-                // 换成扫码页时系统会回写一次 nil，别把扫码页也关了
-                if new == nil, model.sheet == .scan { return }
-                model.sheet = new
-            })) { sheet in
-                panel(sheet).environmentObject(model).environmentObject(permission)
+            .sheet(item: Binding(get: { model.sheet == .scan || scanUp ? nil : model.sheet },
+                                 set: { if $0 == nil, model.sheet != .scan, !scanUp { model.sheet = nil } }),
+                   onDismiss: { sheetUp = false }) { sheet in
+                panel(sheet).environmentObject(model).environmentObject(permission).onAppear { sheetUp = true }
             }
-            .fullScreenCover(isPresented: Binding(get: { model.sheet == .scan }, set: { if !$0, model.sheet == .scan { model.sheet = nil } })) {
-                ScanView().environmentObject(model)
+            .fullScreenCover(isPresented: Binding(get: { model.sheet == .scan && !sheetUp },
+                                                  set: { if !$0, model.sheet == .scan { model.sheet = nil } }),
+                             onDismiss: { scanUp = false }) {
+                ScanView().environmentObject(model).onAppear { scanUp = true }
             }
     }
 
