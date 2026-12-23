@@ -1,0 +1,225 @@
+import XCTest
+@testable import MirrorMedia
+
+final class LayoutTests: XCTestCase {
+    private func size(_ w: Int, _ h: Int, _ fit: FitMode = .contain, crop: UnitRect = .full, box: (Int, Int) = (1920, 1080)) -> [Int] {
+        let l = EncodeLayout.make(srcWidth: w, srcHeight: h, barCrop: crop, fit: fit, boxLong: box.0, boxShort: box.1)
+        return [l.width, l.height]
+    }
+
+    func testFit() {
+        XCTAssertEqual(size(2800, 1260), [1920, 864])
+        XCTAssertEqual(size(1260, 2800), [480, 1072])
+        XCTAssertEqual(size(1260, 2800, box: (1280, 720)), [320, 720])
+        XCTAssertEqual(size(2800, 1260, .cover), [1920, 1080])
+        XCTAssertEqual(size(2800, 1260, .stretch), [1920, 1080])
+        XCTAssertEqual(size(2160, 1620, .cover), [1920, 1080]) // iPad 4:3
+        XCTAssertEqual(size(2160, 1620), [1440, 1072])
+        XCTAssertEqual(size(1920, 1080, box: (1280, 720)), [1280, 720])
+    }
+
+    func testPortraitAlwaysWhole() {
+        for f in FitMode.allCases {
+            let l = EncodeLayout.make(srcWidth: 1620, srcHeight: 2160, barCrop: .full, fit: f, boxLong: 1920, boxShort: 1080)
+            XCTAssertEqual([l.width, l.height], [800, 1072])
+            XCTAssertEqual(l.crop, .full)
+        }
+    }
+
+    func testCoverCrop() {
+        let l = EncodeLayout.make(srcWidth: 2160, srcHeight: 1620, barCrop: .full, fit: .cover, boxLong: 1920, boxShort: 1080)
+        XCTAssertEqual(l.crop.y0, 0.125, accuracy: 1e-6)
+        XCTAssertEqual(l.crop.y1, 0.875, accuracy: 1e-6)
+        XCTAssertEqual(l.crop.width, 1, accuracy: 1e-6)
+    }
+
+    func testBarCropTo169() {
+        XCTAssertEqual(size(2800, 1260, crop: UnitRect(x0: 0.1, y0: 0, x1: 0.9, y1: 1)), [1920, 1080])
+    }
+
+    func testLimitsAndBitrate() {
+        let caps = TvCaps(maxBitrate: 20_000_000, maxFps: 60, maxWidth: 1920, maxHeight: 1080)
+        func rate(_ m: CastMode, _ h: Int, _ c: TvCaps) -> Int {
+            let s = CastSettings(mode: m, maxHeight: h)
+            return EncodeLimits.defaultBitrate(mode: m, limits: .make(caps: c, settings: s), tvMaxBitrate: c.maxBitrate, audio: true)
+        }
+        XCTAssertEqual(rate(.lowLatency, 1080, caps), 12_000_000)
+        XCTAssertEqual(rate(.quality, 1080, caps), 18_000_000)
+        XCTAssertEqual(rate(.lowLatency, 720, caps), 7_500_000)
+        XCTAssertEqual(rate(.quality, 720, caps), 11_000_000)
+        var small = caps
+        small.maxBitrate = 10_000_000
+        XCTAssertEqual(rate(.quality, 1080, small), 10_000_000 - 1_548_800)
+    }
+
+    func testTurnMapsBack() {
+        let r = UnitRect(x0: 0.1, y0: 0.2, x1: 0.5, y1: 0.9)
+        XCTAssertTrue(r.beforeTurn(.half).close(to: UnitRect(x0: 0.5, y0: 0.1, x1: 0.9, y1: 0.8)))
+        XCTAssertTrue(r.beforeTurn(.cw90).close(to: UnitRect(x0: 0.2, y0: 0.5, x1: 0.9, y1: 0.9)))
+        XCTAssertTrue(r.beforeTurn(.cw270).close(to: UnitRect(x0: 0.1, y0: 0.1, x1: 0.8, y1: 0.5)))
+    }
+
+    func testContentArea() {
+        XCTAssertEqual(CapturePipeline.contentArea(CGRect(x: 0, y: 0, width: 500, height: 400), scale: 2, width: 1000, height: 800), .full)
+        XCTAssertEqual(CapturePipeline.contentArea(CGRect(x: 0, y: 0, width: 250, height: 400), scale: 2, width: 1000, height: 800),
+                       UnitRect(x0: 0, y0: 0, x1: 0.5, y1: 1))
+        XCTAssertEqual(CapturePipeline.contentArea(CGRect(x: 0, y: 0, width: 5000, height: 400), scale: 2, width: 1000, height: 800), .full)
+        XCTAssertEqual(CapturePipeline.within(UnitRect(x0: 0, y0: 0, x1: 0.5, y1: 1), .full), UnitRect(x0: 0, y0: 0, x1: 0.5, y1: 1))
+    }
+}
+
+final class BlackTests: XCTestCase {
+    private let s: Int64 = 1_000_000_000
+
+    /// 四边黑、中间亮的剖面。
+    private func profile(_ l: Int, _ t: Int, _ r: Int, _ b: Int, bright: Int = 200, w: Int = 1000, h: Int = 500) -> LumaProfile {
+        var p = LumaProfile(colMax: .init(repeating: 0, count: w), colMin: .init(repeating: 0, count: w),
+                            rowMax: .init(repeating: 0, count: h), rowMin: .init(repeating: 0, count: h))
+        for x in l..<(w - r) { p.colMax[x] = bright }
+        for y in t..<(h - b) { p.rowMax[y] = bright }
+        return p
+    }
+
+    func testAnalyze() {
+        XCTAssertEqual(BlackBarDetector.analyze(profile(100, 0, 100, 0)), UnitRect(x0: 0.1, y0: 0, x1: 0.9, y1: 1))
+        XCTAssertEqual(BlackBarDetector.analyze(profile(20, 0, 20, 0)), .full) // 不到 3%
+        XCTAssertEqual(BlackBarDetector.analyze(profile(80, 0, 0, 0)), .full) // 单侧不到 10%
+        XCTAssertNil(BlackBarDetector.analyze(profile(0, 0, 0, 0, bright: 0)))
+        XCTAssertNil(BlackBarDetector.analyze(profile(100, 0, 100, 0, bright: 40)))
+        var withStrip = profile(150, 0, 150, 0)
+        for x in 0..<30 { withStrip.colMax[x] = 255 } // 贴边的状态栏
+        XCTAssertEqual(BlackBarDetector.analyze(withStrip)?.x0, 0.15)
+    }
+
+    func testHysteresis() {
+        var d = BlackBarDetector()
+        let bars = UnitRect(x0: 0.1, y0: 0, x1: 0.9, y1: 1)
+        XCTAssertFalse(d.update(bars, nowNs: 0))
+        XCTAssertFalse(d.update(bars, nowNs: s / 2))
+        XCTAssertTrue(d.update(bars, nowNs: s))
+        XCTAssertTrue(d.update(.full, nowNs: 2 * s)) // 放大立即
+        XCTAssertEqual(d.current, .full)
+        XCTAssertFalse(d.update(bars, nowNs: 3 * s))
+        XCTAssertFalse(d.update(bars, nowNs: 7 * s)) // 冷却已经加倍到 6 秒
+        XCTAssertTrue(d.update(bars, nowNs: 9 * s))
+        XCTAssertFalse(d.update(nil, nowNs: 10 * s))
+        XCTAssertEqual(d.current, bars)
+    }
+
+    func testPureBlack() {
+        var p = profile(0, 0, 0, 0, bright: 0)
+        for x in 0..<50 { p.colMax[x] = 255 } // 状态栏在四边 7% 以内
+        XCTAssertTrue(BlackBarDetector.pureBlack(p))
+        p.colMax[500] = 5
+        XCTAssertFalse(BlackBarDetector.pureBlack(p))
+    }
+
+    func testBlackScreenNeedsSoundAndFiveSeconds() {
+        var sampler = BlackSampler()
+        sampler.onNewFrame(0)
+        XCTAssertTrue(sampler.due(0))
+        sampler.onSample(black: true, nowNs: 0)
+        XCTAssertFalse(sampler.due(10 * s)) // 画面停住不再读
+        var quiet = BlackScreenJudge(), loud = BlackScreenJudge()
+        var flips: [Int64] = []
+        for t in Int64(1)...8 {
+            let b = sampler.blackForMs(t * s)
+            XCTAssertFalse(quiet.tick(nowMs: t * 1000, counting: true, blackForMs: b, sound: false))
+            if loud.tick(nowMs: t * 1000, counting: true, blackForMs: b, sound: true) { flips.append(t) }
+        }
+        XCTAssertEqual(flips, [5])
+        XCTAssertTrue(loud.tick(nowMs: 9000, counting: true, blackForMs: 0, sound: true))
+        XCTAssertFalse(loud.on)
+        sampler.onNewFrame(9 * s)
+        XCTAssertEqual(sampler.blackForMs(12 * s), 0) // 新画面两秒没读到，说不准
+    }
+}
+
+final class ClockTests: XCTestCase {
+    private let ms: Int64 = 1_000_000
+
+    /// 每毫秒看一次，返回出帧时刻（毫秒）和时间戳（毫秒）。
+    private func run(_ fps: Int, to end: Int64, frames: [Int64]) -> (at: [Int64], pts: [Int64]) {
+        var c = FrameClock()
+        c.configure(fps: fps, nowNs: 0)
+        var at: [Int64] = [], pts: [Int64] = [], last: Int64 = 0
+        let due = Set(frames)
+        for t in 0...end {
+            if due.contains(t) { c.arrived(t * ms); last = t * ms }
+            if c.shouldDraw(t * ms) { at.append(t); pts.append(c.drawn(t * ms, sourcePtsNs: last) / ms) }
+        }
+        return (at, pts)
+    }
+
+    func testFollowsSource() {
+        let src = (0..<30).map { Int64($0) * 33 }
+        XCTAssertEqual(run(60, to: 1000, frames: src).at.filter { $0 < 990 }, src)
+    }
+
+    func testStaticScreenKeepsFlowing() {
+        let r = run(60, to: 1000, frames: [0])
+        XCTAssertEqual(r.at[1], 66, accuracy: 2)
+        XCTAssertEqual(Double(r.at.count), 57, accuracy: 3)
+        XCTAssertEqual(r.pts, r.pts.sorted())
+    }
+
+    func testLimitsFastSource() {
+        let src = (0..<240).map { Int64($0) * 50 / 3 }
+        let n = run(30, to: 4000, frames: src).at.filter { $0 >= 1000 && $0 < 4000 }.count
+        XCTAssertEqual(Double(n), 90, accuracy: 3)
+    }
+
+    func testGovernor() {
+        var g = LoadGovernor()
+        let s: Int64 = 1_000_000_000
+        g.rebuilt(0)
+        XCTAssertFalse(g.tick(nowNs: s, encoded: 30, skipped: 30, busy: 1, freeMemory: nil, hot: false))
+        var steps: [Int64] = []
+        for t in Int64(4)...12 where g.tick(nowNs: t * s, encoded: 40, skipped: 20, busy: 0.5, freeMemory: nil, hot: false) { steps.append(t) }
+        XCTAssertEqual(steps, [6, 9])
+        XCTAssertEqual(g.apply(EncodeLimits(boxLong: 1920, boxShort: 1080, fps: 60)), EncodeLimits(boxLong: 1280, boxShort: 720, fps: 30))
+        var m = LoadGovernor()
+        XCTAssertTrue(m.tick(nowNs: 0, encoded: 60, skipped: 0, busy: 0.1, freeMemory: 3 << 20, hot: false))
+        XCTAssertEqual(m.step, .small)
+        var idle = LoadGovernor()
+        for t in Int64(0)...10 { XCTAssertFalse(idle.tick(nowNs: t * s, encoded: 60, skipped: 1, busy: 0.3, freeMemory: 30 << 20, hot: false)) }
+    }
+}
+
+final class AudioBlockerTests: XCTestCase {
+    private func pcm(_ frames: Int, _ v: UInt8 = 1) -> Data { Data(repeating: v, count: frames * 4) }
+
+    private func assertSteady(_ b: [AudioBlocker.Block], file: StaticString = #filePath, line: UInt = #line) {
+        for (x, y) in zip(b, b.dropFirst()) { XCTAssertEqual(Double(y.ptsUs - x.ptsUs), 10_000, accuracy: 600, file: file, line: line) }
+        XCTAssertTrue(b.allSatisfy { $0.pcm.count == 1920 }, file: file, line: line)
+    }
+
+    func testCutsTenMs() {
+        var b = AudioBlocker()
+        var out: [AudioBlocker.Block] = []
+        for i in 0..<47 { out += b.feed(pcm(1024), ptsUs: 1_000_000 + Int64(i) * 21_333 + (i % 2 == 0 ? 0 : 3000)) }
+        XCTAssertEqual(out.count, 47 * 1024 / 480)
+        XCTAssertEqual(out[0].ptsUs, 1_000_000)
+        assertSteady(out)
+    }
+
+    func testFillsGapThenTrimsLate() {
+        var b = AudioBlocker()
+        var out = b.feed(pcm(4800), ptsUs: 0)
+        XCTAssertTrue(b.fill(nowUs: 350_000).isEmpty)
+        for t in stride(from: Int64(450_000), through: 1_000_000, by: 50_000) { out += b.fill(nowUs: t) }
+        XCTAssertEqual(out.last!.ptsUs, 840_000)
+        out += b.feed(pcm(9600, 2), ptsUs: 800_000) // 晚到、和补的静音重叠 50 ms
+        XCTAssertEqual(out.last!.ptsUs, 990_000)
+        assertSteady(out)
+        out += b.feed(pcm(4800), ptsUs: 1_200_000) // 缺 200 ms
+        XCTAssertEqual(out.last!.ptsUs, 1_290_000)
+        assertSteady(out)
+        XCTAssertEqual(b.feed(pcm(480), ptsUs: 5_000_000).first?.ptsUs, 5_000_000) // 断太久就接着新的走
+    }
+
+    func testAudible() {
+        XCTAssertFalse(AudioBlocker.audible(Data(count: 1920)))
+        XCTAssertTrue(AudioBlocker.audible(pcm(480, 9)))
+    }
+}
