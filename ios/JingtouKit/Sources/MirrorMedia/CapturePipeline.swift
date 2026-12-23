@@ -70,7 +70,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
     private var blockedByEncoder = false
     private var keyWanted = false
     private var lastKeyNs: Int64 = 0
-    /// 刚出过关键帧又有人要：不当场再出，但下一个不晚于 1 秒。
+    /// 刚出过关键帧又有人要：不当场再出，隔满 keyGapNs 就补。
     private var keySoon = false
     private var failures = 0
     private var retryAtNs: Int64 = 0
@@ -342,7 +342,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
         let now = HostClock.nowNs()
         guard !paused, clock.haveFrame, prepare(now) else { return schedule(now) }
         let every = EncodeLimits.keyFrameIntervalNs(settings.mode)
-        if now - lastKeyNs >= (keySoon ? min(every, 1_000_000_000) : every) { keyWanted = true }
+        if now - lastKeyNs >= (keySoon ? Self.keyGapNs : every) { keyWanted = true }
         if clock.shouldDraw(now) {
             if inFlight >= Self.maxInFlight {
                 blockedByEncoder = true // 有一帧出来就会再叫 tick
