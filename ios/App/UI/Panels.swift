@@ -393,7 +393,7 @@ struct HelpList: View {
                 Button { model.sheet = .findTv } label: { OpenRow(icon: "magnifyingglass", title: "搜不到电视？", note: "先扫电视上的码；扫不了，看怎么对两边的网络") }
             }
             Section {
-                tip("lock", "看的时候别锁屏", "手机一锁屏，电视上就没有画面了\(model.survivesSwitching ? "；切到别的 App 不会断" : "")。")
+                tip("lock", "看的时候别锁屏", "手机一锁屏，电视上就没有画面了\(model.survivesSwitching ? "；切到别的 App 不会断" : "")。看视频时一般不会自动锁屏；放照片、看文档，久了不碰就会锁，可以打开「设置」，点「显示与亮度」，把「自动锁定」调长一些。")
                 tip("bell", "手机上的通知也会出现在电视上", "投整个屏幕时才会这样；不想被看到的内容，投屏前先关掉，或者打开「勿扰模式」。")
                 tip("eye.slash", "有的视频投出去是黑的", "部分视频 App 不让录屏，投出去是黑屏或没有声音，不是镜投坏了。")
                 tip("clock", "电视刚开机要等约 1 分钟", "电视主页出现后接收端才会启动；这期间点开始，手机会自动等它。")
