@@ -21,6 +21,7 @@ public final class BroadcastRunner: @unchecked Sendable {
 
     public let pipeline = CapturePipeline()
     private let link: CastLink
+    private let settings: @Sendable () -> CastSettings
     private let makeSession: MakeSession
     private let finish: @Sendable (String?) -> Void
     private let q = DispatchQueue(label: "镜投.直播扩展")
@@ -28,19 +29,25 @@ public final class BroadcastRunner: @unchecked Sendable {
     private var observation: CastLink.Observation?
     private var over = false
 
-    /// - Parameter finish: 会话自己结束时叫一次；参数是系统弹窗里的话，nil 表示悄悄结束。
-    public init(link: CastLink, makeSession: @escaping MakeSession, finish: @escaping @Sendable (String?) -> Void) {
+    /// - Parameters:
+    ///   - settings: 现在存着的设置。用户可以不经 App、直接从控制中心开始，那时 App 写的目标里还是上一次的设置。
+    ///   - finish: 会话自己结束时叫一次；参数是系统弹窗里的话，nil 表示悄悄结束。
+    public init(link: CastLink, settings: @escaping @Sendable () -> CastSettings, makeSession: @escaping MakeSession, finish: @escaping @Sendable (String?) -> Void) {
         self.link = link
+        self.settings = settings
         self.makeSession = makeSession
         self.finish = finish
     }
 
     public func start() {
         q.async { [self] in
-            guard let request = link.readRequest() else {
+            // 上一次投屏没来得及取走的指令不能算到这一次头上，不然一开始就被旧的「停止」停掉
+            _ = link.takeCommands()
+            guard var request = link.readRequest() else {
                 over = true
                 return finish(BroadcastEndMessage.text("no_target"))
             }
+            request.settings = settings()
             let s = makeSession(request, pipeline) { [weak self] snap in self?.q.async { self?.write(snap) } }
             session = s
             observation = link.observe(.command, queue: q) { [weak self] in self?.takeCommands() }

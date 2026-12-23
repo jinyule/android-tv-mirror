@@ -38,6 +38,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
     /// 编码器里最多同时放几帧。
     private static let maxInFlight = 3
     private static let detectIntervalNs: Int64 = 400_000_000
+    private static let keyGapNs: Int64 = 250_000_000
     private static let log = Logger(subsystem: "com.jinyule.mirror.ios", category: "media")
 
     private let q = DispatchQueue(label: "镜投.画面", qos: .userInteractive)
@@ -69,6 +70,8 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
     private var blockedByEncoder = false
     private var keyWanted = false
     private var lastKeyNs: Int64 = 0
+    /// 刚出过关键帧又有人要：不当场再出，但下一个不晚于 1 秒。
+    private var keySoon = false
     private var failures = 0
     private var retryAtNs: Int64 = 0
     private var clock = FrameClock()
@@ -150,7 +153,15 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
         }
     }
 
-    public func requestKeyFrame() { q.async { [self] in keyWanted = true; clock.drawSoon(); tick() } }
+    /// 刚接上电视时编码器开头已经给了一个，会话往往紧跟着又要一次；两个挨着发，网络不好时一开头就堵。
+    public func requestKeyFrame() {
+        q.async { [self] in
+            if HostClock.nowNs() - lastKeyNs < Self.keyGapNs { keySoon = true; return }
+            keyWanted = true
+            clock.drawSoon()
+            tick()
+        }
+    }
 
     public func stop() {
         q.sync { [self] in
@@ -330,7 +341,8 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
         guard running else { return }
         let now = HostClock.nowNs()
         guard !paused, clock.haveFrame, prepare(now) else { return schedule(now) }
-        if now - lastKeyNs >= EncodeLimits.keyFrameIntervalNs(settings.mode) { keyWanted = true }
+        let every = EncodeLimits.keyFrameIntervalNs(settings.mode)
+        if now - lastKeyNs >= (keySoon ? min(every, 1_000_000_000) : every) { keyWanted = true }
         if clock.shouldDraw(now) {
             if inFlight >= Self.maxInFlight {
                 blockedByEncoder = true // 有一帧出来就会再叫 tick
@@ -358,7 +370,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
             sentAt[ptsUs] = now
             inFlight += 1
             do { try enc.encode(shaped!, ptsUs: ptsUs, forceKey: keyWanted) } catch { inFlight -= 1; throw error }
-            if keyWanted { keyWanted = false; lastKeyNs = now }
+            if keyWanted { keyWanted = false; keySoon = false; lastKeyNs = now }
             if isRepeat { count.repeated += 1 }
         } catch {
             fail(error, now)
