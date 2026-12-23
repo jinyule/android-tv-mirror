@@ -147,7 +147,7 @@ struct HomeView: View {
 
     @ViewBuilder private var restingNotice: some View {
         if permission.denied {
-            NoticeCard(tone: .error, icon: "network.slash", title: "镜投还不能找家里的电视",
+            NoticeCard(tone: .error, icon: "wifi.slash", title: "镜投还不能找家里的电视",
                        message: "手机没让镜投用「本地网络」。点「去打开」，把「本地网络」那一项打开，再回来。", extra: nil, onClose: nil) {
                 PillButton(title: "去打开", primary: true, icon: "gearshape") { SystemSettings.open() }
             }
@@ -207,7 +207,8 @@ struct HomeView: View {
                 TvRow(tv: tv).cardRow()
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                         if !model.managing, tv.recorded, !model.inUse(tv) {
-                            Button { model.remove([tv.id]) } label: { Label("删除", systemImage: "trash") }.tint(Palette.red)
+                            // 只写字：带图标时新系统把字放到图标下面，灰得看不清
+                            Button("删除") { model.remove([tv.id]) }.tint(Palette.red)
                         }
                     }
             }
@@ -779,6 +780,11 @@ struct RowPress: ButtonStyle {
 }
 
 private struct ClearList: ViewModifier {
+    init() {
+        // iOS 15 的列表底色只能这样去掉，而且要赶在列表建出来之前
+        if #available(iOS 16, *) {} else { UITableView.appearance().backgroundColor = .clear }
+    }
+
     func body(content: Content) -> some View {
         if #available(iOS 17, *) {
             content.scrollContentBackground(.hidden).listSectionSpacing(14).contentMargins(.top, 6, for: .scrollContent)
@@ -786,7 +792,7 @@ private struct ClearList: ViewModifier {
             // 旧系统的列表顶上自带一大块空白，又没有接口能调，往顶栏底下收一截
             content.scrollContentBackground(.hidden).padding(.top, -12)
         } else {
-            content.onAppear { UITableView.appearance().backgroundColor = .clear }
+            content
         }
     }
 }

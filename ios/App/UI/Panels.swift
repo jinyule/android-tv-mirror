@@ -292,6 +292,11 @@ struct ManualPanel: View {
             try? await Task.sleep(nanoseconds: 700_000_000)
             if !Task.isCancelled { withAnimation { scroll.scrollTo("note", anchor: .bottom) } }
         }
+        .task {
+            // 旧系统上面板还在升起时要不到键盘，升完再要一次
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            if !Task.isCancelled, text.isEmpty { focused = true }
+        }
         }
     }
 
@@ -459,13 +464,22 @@ struct HelpPanel: View {
                 tip("eye.slash", "有的视频投出去是黑的", "部分视频 App 不让录屏，投出去是黑屏或没有声音，不是镜投坏了。")
                 tip("clock", "电视刚开机要等约 1 分钟", "电视主页出现后接收端才会启动；这期间点开始，手机会自动等它。")
                 tip("hand.tap", "长按图标，投到上次的电视", "长按主屏幕上的「镜投」图标，点写着电视名的那一项，再照着点开始。")
-                tip("record.circle", "从控制中心直接开始", "打开控制中心，长按录屏按钮（圆圈里一个圆点），选「镜投」，点「开始直播」，就投到上次的电视。没有这个按钮，先在控制中心里添加「屏幕录制」。")
+                // 只有走系统直播时，App 才会提前把选中的电视交代给直播扩展
+                if model.startMethod == .broadcastButton {
+                    tip("record.circle", "从控制中心直接开始", "打开控制中心，长按录屏按钮（圆圈里一个圆点），选「镜投」，点「开始直播」，就投到上次的电视。\(addRecordButton)")
+                }
                 tip("bell.badge", "不回镜投也能停", "投屏的时候打开通知，长按镜投那一条，能停止投屏，也能换模式。要先允许镜投发通知，在「设置」里能打开。")
                 link("magnifyingglass", "搜不到电视？", "先扫电视上的码；扫不了，点这里看怎么对两边的网络") { model.sheet = .findTv }
             }
         } footer: {
             WideButton(title: "知道了") { model.sheet = nil }
         }
+    }
+
+    /// iOS 18 起在控制中心里直接加按钮，之前要到「设置」里加。
+    private var addRecordButton: String {
+        if #available(iOS 18, *) { return "没有这个按钮，先在控制中心里添加「屏幕录制」。" }
+        return "没有这个按钮，先打开「设置」，点「控制中心」，添加「屏幕录制」。"
     }
 
     private func tip(_ icon: String, _ title: String, _ body: String) -> some View {

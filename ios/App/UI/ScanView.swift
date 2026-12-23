@@ -10,7 +10,6 @@ struct ScanView: View {
     @StateObject private var camera: ScanCamera
     @State private var wrong: String?
     @State private var wrongTask: Task<Void, Never>?
-    @State private var leaving = false
 
     init(state: ScanCamera.State? = nil) { _camera = StateObject(wrappedValue: ScanCamera(fixed: state)) }
 
@@ -44,14 +43,14 @@ struct ScanView: View {
             VStack { header; Spacer() }
         }
         .environment(\.colorScheme, .dark)
-        // 去别的面板时先放开深色，不然日间打开的面板也是黑的
-        .preferredColorScheme(leaving ? nil : .dark)
+        // 不用 preferredColorScheme：它会连后面打开的面板一起变黑，旧系统上还退不回来。
+        // 状态栏的字在日间是黑的，压在黑底上看不见，和系统相机一样收起来
+        .statusBarHidden()
         .onAppear {
             camera.onCode = { found($0) }
             camera.start()
         }
         .onDisappear { camera.stop() }
-        .onChange(of: model.sheet) { if $0 != .scan { leaving = true } }
         .onChange(of: scenePhase) { if $0 == .active { camera.start() } }
     }
 
