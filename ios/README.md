@@ -20,7 +20,7 @@
 ios/scripts/check.sh
 ```
 
-它同时跑包测试、模拟器编译、真机编译（不签名）。只测协议逻辑可以更快：
+它同时跑逻辑测试、模拟器编译、真机编译（不签名），最后单独跑实时测试。只测协议逻辑可以更快：
 
 ```sh
 swift test --package-path ios/JingtouKit
