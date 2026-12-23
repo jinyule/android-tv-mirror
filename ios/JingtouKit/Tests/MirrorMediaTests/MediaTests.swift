@@ -195,6 +195,21 @@ final class PipelineTests: XCTestCase {
         throw XCTSkip("系统编码器太忙（最慢一帧 \(Int(slowest)) ms），帧数没法判断")
     }
 
+    /// 做 body 的这段时间里，编码器里待得最久的一帧用了多少毫秒。
+    private func slowestFrame(_ p: CapturePipeline, _ body: () -> Void) -> Double {
+        let done = DispatchSemaphore(value: 0), watched = DispatchSemaphore(value: 0)
+        var slow = 0.0
+        DispatchQueue.global(qos: .userInteractive).async {
+            while done.wait(timeout: .now() + 0.2) == .timedOut { slow = max(slow, p.stats.encodeMaxMs) } // 统计每秒换一次
+            watched.signal()
+        }
+        body()
+        usleep(1_100_000) // 等最后那一秒的统计出来
+        done.signal()
+        watched.wait()
+        return slow
+    }
+
     private struct Round { var moving = 0, still = 0, lastAgeUs: Int64 = 0, keyGaps: [Double] = [], encoderMaxMs = 0.0 }
 
     private func streamOnce(_ mode: CastMode) throws -> Round {
@@ -206,25 +221,16 @@ final class PipelineTests: XCTestCase {
         let pics = pictures(1920, 1080)
         feed(p, pics, seconds: 1.2) // 头一次建编码器要零点几秒，第一秒的统计不算
         let warm = a.lock.withLock { a.frames.count }
-        // 统计每秒换一次，隔一会儿看一眼，取最慢的
-        let done = DispatchSemaphore(value: 0), watched = DispatchSemaphore(value: 0)
-        var slow = 0.0
-        DispatchQueue.global(qos: .userInteractive).async {
-            while done.wait(timeout: .now() + 0.2) == .timedOut { slow = max(slow, p.stats.encodeMaxMs) }
-            watched.signal()
+        r.encoderMaxMs = slowestFrame(p) {
+            feed(p, pics, seconds: 1.5)
+            let moving = a.lock.withLock { a.frames.count }
+            usleep(1_200_000) // 画面不动，要继续有帧
+            a.lock.withLock {
+                r.moving = moving - warm
+                r.still = a.frames.count - moving
+                r.lastAgeUs = abs(a.frames.last!.pts - HostClock.nowUs())
+            }
         }
-        feed(p, pics, seconds: 1.5)
-        let moving = a.lock.withLock { a.frames.count }
-        usleep(1_200_000) // 画面不动，要继续有帧
-        a.lock.withLock {
-            r.moving = moving - warm
-            r.still = a.frames.count - moving
-            r.lastAgeUs = abs(a.frames.last!.pts - HostClock.nowUs())
-        }
-        usleep(800_000) // 等最后那一秒的统计出来
-        done.signal()
-        watched.wait()
-        r.encoderMaxMs = slow
         a.lock.withLock {
             XCTAssertEqual(Array(a.events.prefix(3)), ["format", "config", "key"])
             XCTAssertEqual(Array(a.formats[0].prefix(3)), [1920, 1080, 60])
@@ -289,6 +295,52 @@ final class PipelineTests: XCTestCase {
         let last = a.lock.withLock { a.formats.last! }
         XCTAssertEqual(Double(last[0]) / Double(last[1]), 16.0 / 9, accuracy: 0.03)
         p.stop()
+    }
+
+    /// 刚出过关键帧又来要：不挨着再出一个，但 1 秒内一定有；隔久了再要就马上给。编码器自己卡住时重测，同上。
+    func testKeyFrameRequestsDoNotPileUp() throws {
+        let p = CapturePipeline(), a = RecordingSink(), settings = CastSettings(mode: .quality, sendAudio: false)
+        defer { p.stop() }
+        p.attach(a)
+        p.start(caps: caps, settings: settings)
+        feed(p, [pictures(1920, 1080)[0]], seconds: 0.02)
+        usleep(1_300_000) // 建编码器的那一秒不算
+        func keys(since n: Int) -> [Int64] { a.lock.withLock { a.frames.dropFirst(n).filter(\.key).map(\.pts) } }
+        var slowest = 0.0
+        for _ in 0..<3 {
+            var early: [Int64] = [], late: [Int64] = [], asked: Int64 = 0
+            let slow = slowestFrame(p) {
+                let n = a.lock.withLock { a.frames.count }
+                p.start(caps: caps, settings: settings) // 和重连一样，先来一个关键帧
+                usleep(100_000)
+                p.requestKeyFrame()
+                usleep(1_400_000)
+                early = keys(since: n)
+                let m = a.lock.withLock { a.frames.count }
+                asked = HostClock.nowUs()
+                p.requestKeyFrame()
+                usleep(300_000)
+                late = keys(since: m)
+            }
+            print("要关键帧：先 \(early.map { $0 - early[0] }) 再 \(late.map { $0 - asked }) 编码最慢 \(slow) ms")
+            slowest = max(slowest, slow)
+            if slow > 50 { continue }
+            XCTAssertEqual(early.count, 2)
+            if early.count == 2 { XCTAssertEqual(Double(early[1] - early[0]), 1e6, accuracy: 120_000) }
+            XCTAssertEqual(late.count, 1)
+            XCTAssertLessThan(abs((late.first ?? 0) - asked), 100_000)
+            return
+        }
+        throw XCTSkip("系统编码器太忙（最慢一帧 \(Int(slowest)) ms），关键帧间隔没法判断")
+    }
+
+    /// 转回来以后，旋转用的中间缓冲不留着。
+    func testMiddleBufferReleased() throws {
+        let s = PictureShaper(), src = pictures(888, 1920)[0]
+        try s.shape(src, crop: .full, turn: .cw90, into: Pic.make(1920, 880) { _, _ in 0 })
+        XCTAssertNotNil(s.middlePool)
+        try s.shape(src, crop: .full, turn: .none, into: Pic.make(496, 1072) { _, _ in 0 })
+        XCTAssertNil(s.middlePool)
     }
 
     /// 整条管线也一样：先收到画面、过一阵才开始投；停一阵再恢复。

@@ -6,6 +6,7 @@ final class BroadcastRunnerTests: XCTestCase {
         let lock = NSLock()
         var snap = SessionSnapshot()
         var log: [String] = []
+        var startedWith: CastRequest?
         /// 收到停止以后多快真的结束；nil = 一直不结束。
         var stopsAfter: Double? = 0
         var onChange: (SessionSnapshot) -> Void = { _ in }
@@ -29,6 +30,8 @@ final class BroadcastRunnerTests: XCTestCase {
     private var app: CastLink!
     private var runner: BroadcastRunner!
     private let session = FakeSession()
+    private final class Stored: @unchecked Sendable { var value = CastSettings() }
+    private let stored = Stored()
     private let lock = NSLock()
     private var finished: [String?] = []
     private let tv = TvRecord(id: "a", name: "客厅", host: "tv.local", port: 1)
@@ -37,7 +40,12 @@ final class BroadcastRunnerTests: XCTestCase {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("runner-\(UUID().uuidString)")
         let group = "test.\(UUID().uuidString)"
         app = try CastLink(container: dir, group: group)
-        runner = BroadcastRunner(link: try CastLink(container: dir, group: group), makeSession: { [session] _, _, changed in session.onChange = changed; return session },
+        runner = BroadcastRunner(link: try CastLink(container: dir, group: group), settings: { [stored] in stored.value },
+                                 makeSession: { [session] r, _, changed in
+                                     session.lock.withLock { session.startedWith = r }
+                                     session.onChange = changed
+                                     return session
+                                 },
                                  finish: { [weak self] t in self?.lock.withLock { self?.finished.append(t) } })
     }
 
@@ -72,6 +80,22 @@ final class BroadcastRunnerTests: XCTestCase {
         XCTAssertEqual(messages.count, 1)
     }
 
+    /// 不经 App、直接从控制中心开始：上次剩下的指令不执行，设置用现在存着的。
+    func testStartFromControlCenter() throws {
+        try app.writeRequest(CastRequest(tv: tv, settings: CastSettings(fit: .cover)))
+        try app.send(.stop)
+        try app.send(.settings(CastSettings(fit: .cover)))
+        stored.value = CastSettings(fit: .stretch, maxHeight: 720)
+        runner.start()
+        wait("开始") { app.readSnapshot()?.phase == .streaming }
+        usleep(200_000)
+        XCTAssertEqual(session.lock.withLock { session.log }, ["start"])
+        XCTAssertEqual(session.startedWith?.settings, stored.value)
+        XCTAssertEqual(session.startedWith?.tv.id, tv.id)
+        try app.send(.stop) // 开始以后发的照样管用
+        wait("停了") { messages.count == 1 }
+    }
+
     func testTvEndsWithReason() throws {
         try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
         runner.start()
@@ -85,7 +109,7 @@ final class BroadcastRunnerTests: XCTestCase {
             session.stopsAfter = after
             session.lock.withLock { session.snap = SessionSnapshot() }
             try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
-            let r = BroadcastRunner(link: try CastLink(container: dir, group: "x.\(UUID().uuidString)"), makeSession: { [session] _, _, changed in session.onChange = changed; return session }, finish: { _ in })
+            let r = BroadcastRunner(link: try CastLink(container: dir, group: "x.\(UUID().uuidString)"), settings: { CastSettings() }, makeSession: { [session] _, _, changed in session.onChange = changed; return session }, finish: { _ in })
             r.start()
             wait("开始") { app.readSnapshot()?.phase == .streaming }
             let t = Date()

@@ -10,11 +10,11 @@ final class PictureShaper {
     static let outputFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
 
     private var system: AnyObject?
-    private var middlePool: Pool?
+    private(set) var middlePool: Pool?
     private var probePool: Pool?
 
     /// 固定尺寸的缓冲池。
-    private final class Pool {
+    final class Pool {
         let width: Int, height: Int
         private var pool: CVPixelBufferPool?
         init(_ w: Int, _ h: Int) {
@@ -41,7 +41,10 @@ final class PictureShaper {
 
     /// crop 是没转之前的画面里的一块。output 的宽高是转正以后的。
     func shape(_ source: CVPixelBuffer, crop: UnitRect, turn: Turn, into output: CVPixelBuffer) throws {
-        if turn == .none { return try scale(source, crop: crop, into: output) }
+        if turn == .none {
+            middlePool = nil // 转回来以后用不着了，1080p 一张 3 MB，直播扩展里舍不得留
+            return try scale(source, crop: crop, into: output)
+        }
         let w = CVPixelBufferGetWidth(output), h = CVPixelBufferGetHeight(output)
         let mw = turn.swapsSides ? h : w, mh = turn.swapsSides ? w : h
         if middlePool?.width != mw || middlePool?.height != mh { middlePool = Pool(mw, mh) }
