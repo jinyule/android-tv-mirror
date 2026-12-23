@@ -175,7 +175,7 @@ Thread {
         case "q": engine.stop()
         default: break
         }
-        if s != engine.snapshot.settings { engine.update(s) }
+        if s != engine.snapshot.settings { engine.update(settings: s) }
     }
 }.start()
 if let n = seconds { DispatchQueue.global().asyncAfter(deadline: .now() + n) { engine.stop() } }
