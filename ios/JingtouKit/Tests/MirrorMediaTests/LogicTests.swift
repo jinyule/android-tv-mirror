@@ -192,25 +192,47 @@ final class ClockTests: XCTestCase {
         var g = LoadGovernor()
         let s: Int64 = 1_000_000_000
         g.rebuilt(0)
-        XCTAssertFalse(g.tick(nowNs: s, encoded: 30, skipped: 30, busy: 1, freeMemory: nil, hot: false))
+        XCTAssertFalse(g.tick(nowNs: s, encoded: 30, skipped: 30, short: 0, busy: 1, freeMemory: nil, hot: false))
         var steps: [Int64] = []
-        for t in Int64(4)...24 where g.tick(nowNs: t * s, encoded: 35, skipped: 25, busy: 0.5, freeMemory: nil, hot: false) { steps.append(t) }
+        for t in Int64(4)...24 where g.tick(nowNs: t * s, encoded: 35, skipped: 25, short: 0, busy: 0.5, freeMemory: nil, hot: false) { steps.append(t) }
         XCTAssertEqual(steps, [12, 20])
         XCTAssertEqual(g.apply(EncodeLimits(boxLong: 1920, boxShort: 1080, fps: 60)), EncodeLimits(boxLong: 1280, boxShort: 720, fps: 30))
         var m = LoadGovernor()
-        XCTAssertTrue(m.tick(nowNs: 0, encoded: 60, skipped: 0, busy: 0.1, freeMemory: 3 << 20, hot: false))
+        XCTAssertTrue(m.tick(nowNs: 0, encoded: 60, skipped: 0, short: 0, busy: 0.1, freeMemory: 3 << 20, hot: false))
         XCTAssertEqual(m.step, .small)
         // 还能跑 40 多帧就不减到 30；切 App 时乱几秒、过后恢复的也不减
         var fine = LoadGovernor()
-        for t in Int64(0)...30 { XCTAssertFalse(fine.tick(nowNs: t * s, encoded: 45, skipped: 16, busy: 0.3, freeMemory: nil, hot: false)) }
+        for t in Int64(0)...30 { XCTAssertFalse(fine.tick(nowNs: t * s, encoded: 45, skipped: 16, short: 0, busy: 0.3, freeMemory: nil, hot: false)) }
         var blip = LoadGovernor()
         blip.rebuilt(0)
         for t in Int64(1)...30 {
             let bad = t < 12
-            XCTAssertFalse(blip.tick(nowNs: t * s, encoded: bad ? 12 : 58, skipped: bad ? 30 : 0, busy: 0.3, freeMemory: nil, hot: false))
+            XCTAssertFalse(blip.tick(nowNs: t * s, encoded: bad ? 12 : 58, skipped: bad ? 30 : 0, short: 0, busy: 0.3, freeMemory: nil, hot: false))
         }
         var idle = LoadGovernor()
-        for t in Int64(0)...10 { XCTAssertFalse(idle.tick(nowNs: t * s, encoded: 60, skipped: 1, busy: 0.3, freeMemory: 30 << 20, hot: false)) }
+        for t in Int64(0)...10 { XCTAssertFalse(idle.tick(nowNs: t * s, encoded: 60, skipped: 1, short: 0, busy: 0.3, freeMemory: 30 << 20, hot: false)) }
+    }
+
+    /// 画面基本不动、芯片降频：单帧处理慢，但来几张就出了几张，不降。
+    func testSlowButNothingLostStaysFull() {
+        var g = LoadGovernor()
+        for t in Int64(0)...60 {
+            XCTAssertFalse(g.tick(nowNs: t * 1_000_000_000, encoded: 48, skipped: 0, short: 0, busy: 1.0, freeMemory: nil, hot: false))
+        }
+        XCTAssertEqual(g.step, .full)
+    }
+
+    /// 处理太慢，画面还没取走就被盖掉：编码器没跳帧，但确实少出了，照样要降。
+    func testSlowShapingThatLosesPicturesStepsDown() {
+        var g = LoadGovernor()
+        let steps = (Int64(0)...10).filter { g.tick(nowNs: $0 * 1_000_000_000, encoded: 35, skipped: 0, short: 25, busy: 1.5, freeMemory: nil, hot: false) }
+        XCTAssertEqual(steps, [7])
+        XCTAssertEqual(g.step, .half)
+        // 少出了，但单帧不慢：是片源自己给得不匀，不怪处理
+        var uneven = LoadGovernor()
+        for t in Int64(0)...30 {
+            XCTAssertFalse(uneven.tick(nowNs: t * 1_000_000_000, encoded: 35, skipped: 0, short: 25, busy: 0.3, freeMemory: nil, hot: false))
+        }
     }
 }
 
