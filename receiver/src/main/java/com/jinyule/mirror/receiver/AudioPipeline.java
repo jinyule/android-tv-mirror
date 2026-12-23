@@ -79,8 +79,11 @@ final class AudioPipeline {
     private static final long MISSED_EVERY_US = 200000L;
     /** 同一次迟到里，比已经报过的又晚了这么多就再报。 */
     private static final long MISSED_WORSE_US = 10000L;
-    /** 存货加深着，比总上限还多出这么多才切一次，不到就慢慢收。 */
-    private static final long OVER_CAP_CUT_US = 100000L;
+    /**
+     * 存货加深着，比总上限还多出这么多才切一次，不到就慢慢收。断得短时 HAL 没放空，接上来会比估的深一个 HAL 延迟再加
+     * 半个周期（约 130ms），这种不能切，不然一次停顿两处接缝。
+     */
+    private static final long OVER_CAP_CUT_US = 200000L;
     /** 晚到后慢慢追回：多出来的延迟最多留这么多（Session 的视频延后上限也是 400ms，再多音画就对不齐了）。 */
     static final long CATCHUP_MAX_US = 400000L;
     /** 慢慢追回时每块最多删的采样数（480 个里的 10 个 ≈ 2% 变速）。 */
