@@ -16,8 +16,8 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
         public var encoded = 0, repeated = 0, skipped = 0, arrived = 0
         /// 编码器的码控自己丢掉的帧。
         public var dropped = 0
-        /// 每帧裁剪缩放平均用时、送进编码器到出来平均用时。
-        public var shapeMs = 0.0, encodeMs = 0.0
+        /// 每帧裁剪缩放平均用时、送进编码器到出来平均用时、其中最慢的一帧。
+        public var shapeMs = 0.0, encodeMs = 0.0, encodeMaxMs = 0.0
         public var kbps = 0
         /// 自动降档：0 没降，1 减到 30 帧，2 再降到 720p。
         public var step = 0
@@ -83,6 +83,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
     private var count = Stats()
     private var shapeNs: Int64 = 0
     private var encodeNs: Int64 = 0
+    private var encodeMaxNs: Int64 = 0
     private var bytes = 0
     private var lastSecondNs: Int64 = 0
 
@@ -380,7 +381,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
                 failures = 0
                 count.encoded += 1
                 bytes += data.count
-                if let t = sentAt.removeValue(forKey: ptsUs) { encodeNs += at - t }
+                if let t = sentAt.removeValue(forKey: ptsUs) { encodeNs += at - t; encodeMaxNs = max(encodeMaxNs, at - t) }
                 gate.frame(data, parameterSets: sets, key: key, ptsUs: ptsUs)
             case let .dropped(key):
                 count.dropped += 1
@@ -455,6 +456,7 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
         s.bitrate = bitrate
         s.shapeMs = Double(shapeNs) / 1e6 / Double(made)
         s.encodeMs = Double(encodeNs) / 1e6 / Double(max(1, s.encoded))
+        s.encodeMaxMs = Double(encodeMaxNs) / 1e6
         s.kbps = Int(Double(bytes) * 8 / 1000 / span)
         let free = ProcessLoad.freeMemory()
         s.footprintMB = Double(ProcessLoad.footprint()) / 1_048_576
@@ -469,10 +471,11 @@ public final class CapturePipeline: MediaPipeline, SampleIngest, @unchecked Send
         }
         s.step = governor.step.rawValue
         statsLock.withLock { published = s }
-        Self.log.debug("一秒 来 \(s.arrived) 编 \(s.encoded) 重复 \(s.repeated) 跳 \(s.skipped) 丢 \(s.dropped) 缩放 \(s.shapeMs)ms 编码 \(s.encodeMs)ms \(s.kbps)kbps 内存 \(s.footprintMB)MB")
+        Self.log.debug("一秒 来 \(s.arrived) 编 \(s.encoded) 重复 \(s.repeated) 跳 \(s.skipped) 丢 \(s.dropped) 缩放 \(s.shapeMs)ms 编码 \(s.encodeMs)ms 最慢 \(s.encodeMaxMs)ms \(s.kbps)kbps 内存 \(s.footprintMB)MB")
         count = Stats()
         shapeNs = 0
         encodeNs = 0
+        encodeMaxNs = 0
         bytes = 0
     }
 
