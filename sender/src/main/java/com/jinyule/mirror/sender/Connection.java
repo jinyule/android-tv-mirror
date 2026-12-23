@@ -207,7 +207,9 @@ final class Connection {
     /** 音频在手机上等了多久（写线程维护），每秒超过 {@link #AUDIO_WAIT_LOG_US} 时记一行，便于看拥塞时声音卡在哪。 */
     private long audioWaitMaxUs;
     private long audioWriteMaxUs;
-    private static final long AUDIO_WAIT_LOG_US = 150_000;
+    private static final long AUDIO_WAIT_LOG_US = LateSends.LATE_US;
+    /** 声音晚发了几次，判断「网络有点慢」用（BEHAVIOR-SPEC 第 53 节）。 */
+    private final LateSends lateSends = new LateSends();
 
     // 统计（写线程维护）
     private volatile long sendBps;
@@ -308,6 +310,10 @@ final class Connection {
 
     void setStatsSource(StatsSource s) {
         statsSource = s;
+    }
+
+    long lateSends() {
+        return lateSends.count();
     }
 
     long sendBps() {
@@ -475,6 +481,10 @@ final class Connection {
                         audioWaitMaxUs = Math.max(audioWaitMaxUs, t - item.enqueueUs);
                         audioWriteMaxUs = Math.max(audioWriteMaxUs, Protocol.nowUs() - t);
                     }
+                }
+                // 丢掉的也算：都等到要丢了，电视那边一样是断的。没开声音时看画面
+                if (item != null && !item.mustSend && item.video != cc.audioOn()) {
+                    lateSends.sent(item.enqueueUs, Protocol.nowUs());
                 }
                 if (byeSent) break;
                 if (firstRttPending) {

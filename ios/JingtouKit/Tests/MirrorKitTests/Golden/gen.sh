@@ -14,5 +14,5 @@ echo 'package com.jinyule.mirror.sender; class Target { } class TvNames { static
 javac -encoding UTF-8 -nowarn -d "$classes" "$here/GoldenGen.java" "$classes/ConnectFailure.java" "$classes/VideoPipeline.java" "$classes/Target.java" \
   "$root"/common/src/main/java/com/jinyule/mirror/proto/*.java \
   "$s"/CongestionController.java "$s"/RetryPolicy.java "$s"/MediaScheduler.java "$s"/CastTips.java "$s"/BlackTipJudge.java \
-  "$s"/SlowNetJudge.java "$s"/TvTipSender.java "$s"/AddressParser.java "$s"/Caps.java "$s"/Copy.java "$s"/CopyTrust.java
+  "$s"/SlowNetJudge.java "$s"/LateSends.java "$s"/TvTipSender.java "$s"/AddressParser.java "$s"/Caps.java "$s"/Copy.java "$s"/CopyTrust.java
 java -cp "$classes" com.jinyule.mirror.sender.GoldenGen "$out" "$scale" "$seed"

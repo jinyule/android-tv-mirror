@@ -802,7 +802,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         } else if (targetTvId != null) {
             env.learnTvId(target, targetTvId);
         }
-        tips.netChanged(env.nowMs());
+        tips.netChanged(env.nowMs(), SlowNetJudge.WARMUP_MS);
         c.setStatsSource(this::fillStats);
         final Connection conn = c;
         VideoPipeline.Sink sink = new VideoPipeline.Sink() {
@@ -892,6 +892,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         in.steady = c != null && v != null && sw == null && !vdDisplayOff;
         in.wholeScreen = env.vd() == null;
         in.above720 = Caps.forMode(caps, mode, resolution).boxShort > 720;
+        in.lowLatency = !Protocol.MODE_QUALITY.equals(mode);
         in.selfFront = env.appInFront();
         if (in.steady) {
             if (in.wholeScreen) in.blackForMs = v.blackForMs();
@@ -902,7 +903,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             }
             CongestionController.Snapshot s = c.cc.snapshot();
             in.net = new SlowNetJudge.Sample(s.mode, s.bitrate, c.cc.modeMaxBps(), c.sendBps(), c.cc.audioOn(),
-                    s.netDelayMs, s.rttMs, s.congested, s.congestionEvents);
+                    s.netDelayMs, s.rttMs, s.congested, s.congestionEvents, c.lateSends());
         }
         if (tips.tick(now, in)) {
             Log.i(TAG, "投屏提示：" + tips.show().kind + (tips.show().popup ? "（弹通知）" : ""));
@@ -961,16 +962,20 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     }
 
     /**
-     * 用户答了「网络有点慢」（卡片或通知按钮，任意线程）。改用 720p 只管这次投屏，不写进保存的画面设置。
+     * 用户答了「网络有点慢」（卡片或通知按钮，任意线程）。改用观影、改用 720p 都只管这次投屏，不写进保存的设置。
      */
-    void answerSlowTip(boolean use720) {
+    void answerSlowTip(CastTips.Kind kind, boolean use) {
         post(() -> {
-            if (stopped || !tips.answerSlow()) return;
-            if (use720) {
-                applyResolution(720);
-                notice(CopyTips.SNACK_DONE);
-            } else {
+            if (stopped || !tips.answerSlow(kind, use)) return;
+            if (!use) {
                 notice(CopyTips.SNACK_NO);
+            } else if (kind == CastTips.Kind.SLOW_QUALITY) {
+                // 提示每秒才跟一次，这一秒里用户或遥控器可能刚自己换过
+                if (!Protocol.MODE_QUALITY.equals(mode)) applyMode(Protocol.MODE_QUALITY, true, false);
+                notice(CopyTips.SNACK_DONE_QUALITY);
+            } else {
+                applyResolution(720);
+                notice(CopyTips.SNACK_DONE_720);
             }
         });
     }
@@ -1000,6 +1005,11 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     }
 
     private void applyMode(String newMode, boolean local) {
+        applyMode(newMode, local, true);
+    }
+
+    /** @param save 记成以后的默认；从「网络有点慢」里换的只管这一次 */
+    private void applyMode(String newMode, boolean local, boolean save) {
         if (!Protocol.MODE_LOW_LATENCY.equals(newMode) && !Protocol.MODE_QUALITY.equals(newMode)) {
             Log.w(TAG, "忽略未知模式: " + newMode);
             return;
@@ -1007,14 +1017,14 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         Log.i(TAG, (local ? "本端" : "电视端请求") + "切换模式: " + mode + " → " + newMode);
         Caps before = Caps.forMode(caps, mode, resolution);
         mode = newMode;
-        env.saveMode(newMode);
+        if (save) env.saveMode(newMode);
         VideoSource v = video;
         if (v != null) v.setKeyFrameInterval(keyFrameIntervalUs(newMode));
         Connection c = current;
         if (c != null) {
             // 码率换算到新模式的能力（编码器重建时用这个码率）
             c.cc.setMode(newMode, Protocol.nowUs());
-            tips.netChanged(env.nowMs());
+            tips.netChanged(env.nowMs(), SlowNetJudge.MODE_WARMUP_MS);
             // 本端是模式的权威：无论谁发起，都回发 MODE 作为确认/通知；必须在重建编码器之前，
             // 电视端先按新模式准备好，再收到新的 VIDEO_FORMAT + CODEC_CONFIG + 关键帧
             c.sendMode(newMode);
@@ -1048,7 +1058,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         Caps before = Caps.forMode(caps, mode, resolution);
         resolution = res;
         Caps after = Caps.forMode(caps, mode, res);
-        tips.netChanged(env.nowMs());
+        tips.netChanged(env.nowMs(), SlowNetJudge.WARMUP_MS);
         Log.i(TAG, "清晰度改为 " + res + "p：" + before + " → " + after);
         Connection c = current;
         if (c != null) {
@@ -1075,7 +1085,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         caps = next;
         Caps after = Caps.forMode(caps, mode, resolution);
         Log.i(TAG, "电视端能力变化 " + kv + "，当前模式 " + before + " → " + after);
-        tips.netChanged(env.nowMs());
+        tips.netChanged(env.nowMs(), SlowNetJudge.WARMUP_MS);
         int[] bps = Caps.defaultBitrates(caps, resolution);
         c.cc.setCaps(caps.getLong("maxBitrate", 0), bps[0], bps[1], Protocol.nowUs());
         VideoSource v = video;

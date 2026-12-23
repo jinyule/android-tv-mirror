@@ -89,7 +89,7 @@ public class TipUiTest {
     @Test
     public void slowNotificationHasTwoButtonsAndShowsOnLockScreen() {
         TipNotifier t = new TipNotifier(context);
-        t.sync(show(CastTips.Kind.SLOW, true));
+        t.sync(show(CastTips.Kind.SLOW_720, true));
         Notification n = posted();
         assertEquals(CopyTips.SLOW_TITLE, title(n));
         assertEquals(2, n.actions.length);
@@ -98,8 +98,8 @@ public class TipUiTest {
         Intent use = Shadows.shadowOf(n.actions[0].actionIntent).getSavedIntent();
         Intent no = Shadows.shadowOf(n.actions[1].actionIntent).getSavedIntent();
         assertTrue("按钮直接交给服务，不用先打开 App", Shadows.shadowOf(n.actions[0].actionIntent).isServiceIntent());
-        assertEquals(MirrorService.ACTION_TIP_USE_720, use.getAction());
-        assertEquals(MirrorService.ACTION_TIP_NO_720, no.getAction());
+        assertEquals(MirrorService.ACTION_TIP_USE, use.getAction());
+        assertEquals(MirrorService.ACTION_TIP_NO, no.getAction());
         assertEquals(Notification.VISIBILITY_PUBLIC, n.visibility);
         assertEquals(NotificationManager.IMPORTANCE_HIGH, nm.getNotificationChannel(TipNotifier.CHANNEL_ID).getImportance());
         assertNull("不响", nm.getNotificationChannel(TipNotifier.CHANNEL_ID).getSound());
@@ -113,7 +113,7 @@ public class TipUiTest {
         assertNull(posted().actions);
         t.sync(CastTips.NOTHING);
         assertNull("画面恢复了就撤", posted());
-        t.sync(show(CastTips.Kind.SLOW, false));
+        t.sync(show(CastTips.Kind.SLOW_720, false));
         assertNull("只要卡片的时候不发通知", posted());
     }
 
@@ -126,7 +126,7 @@ public class TipUiTest {
         service.onStateChanged(rig.session);
         ShadowLooper.idleMainLooper();
         assertEquals(CopyTips.SLOW_TITLE, title(posted()));
-        rig.session.answerSlowTip(false);
+        rig.session.answerSlowTip(CastTips.Kind.SLOW_720, false);
         TipSessionTest.await("撤掉", () -> rig.session.tip().kind == CastTips.Kind.NONE);
         service.onStateChanged(rig.session);
         ShadowLooper.idleMainLooper();
@@ -138,11 +138,12 @@ public class TipUiTest {
     private void waitForSlow() throws Exception {
         rig.start();
         rig.stuck = true;
-        TipSessionTest.await("网络慢", () -> rig.session.tip().kind == CastTips.Kind.SLOW);
+        TipSessionTest.await("网络慢", () -> rig.session.tip().kind == CastTips.Kind.SLOW_720);
     }
 
-    private ServiceController<MirrorService> press(String action) {
-        return Robolectric.buildService(MirrorService.class, new Intent(context, MirrorService.class).setAction(action))
+    private ServiceController<MirrorService> press(String action, CastTips.Kind kind) {
+        return Robolectric.buildService(MirrorService.class, new Intent(context, MirrorService.class).setAction(action)
+                .putExtra(MirrorService.EXTRA_TIP, kind.name()))
                 .create().startCommand(0, 1);
     }
 
@@ -150,8 +151,8 @@ public class TipUiTest {
     @Test
     public void notificationButtonSwitchesTo720WithoutTheApp() throws Exception {
         waitForSlow();
-        press(MirrorService.ACTION_TIP_USE_720);
-        assertEquals(CopyTips.DONE_TITLE, title(posted()));
+        press(MirrorService.ACTION_TIP_USE, CastTips.Kind.SLOW_720);
+        assertEquals(CopyTips.DONE_720_TITLE, title(posted()));
         assertTrue("几秒后自己消失", posted().getTimeoutAfter() > 0);
         TipSessionTest.await("换成 720p", () -> rig.session.resolution() == 720);
         assertEquals("没有断开重连", 1, rig.accepted.get());
@@ -163,7 +164,7 @@ public class TipUiTest {
     @Test
     public void notificationButtonNo() throws Exception {
         waitForSlow();
-        press(MirrorService.ACTION_TIP_NO_720);
+        press(MirrorService.ACTION_TIP_NO, CastTips.Kind.SLOW_720);
         assertNull(posted());
         TipSessionTest.await("撤掉", () -> rig.session.tip().kind == CastTips.Kind.NONE);
         assertEquals(1080, rig.session.resolution());
@@ -173,7 +174,7 @@ public class TipUiTest {
     @Test
     public void lateButtonAfterCastingEnded() throws Exception {
         setSession(null);
-        ServiceController<MirrorService> c = press(MirrorService.ACTION_TIP_USE_720);
+        ServiceController<MirrorService> c = press(MirrorService.ACTION_TIP_USE, CastTips.Kind.SLOW_720);
         assertNull(posted());
         assertTrue(Shadows.shadowOf(c.get()).isStoppedBySelf());
     }
@@ -211,11 +212,11 @@ public class TipUiTest {
         View root = c.get().getWindow().getDecorView();
         assertNotNull(find(root, CopyTips.SLOW_TITLE));
         assertNull(find(root, CopyTips.BLACK_TITLE));
-        clickable(find(root, CopyTips.SLOW_USE)).performClick();
+        clickable(find(root, CopyTips.SLOW_720_USE)).performClick();
         TipSessionTest.await("换成 720p", () -> rig.session.resolution() == 720);
         ShadowLooper.idleMainLooper(1200, TimeUnit.MILLISECONDS);
         assertNull(find(root, CopyTips.SLOW_TITLE));
-        assertNotNull("说一句可以换回来", find(root, CopyTips.SNACK_DONE));
+        assertNotNull("说一句可以换回来", find(root, CopyTips.SNACK_DONE_720));
         assertEquals(1, rig.accepted.get());
         c.pause().stop().destroy();
     }
@@ -274,7 +275,7 @@ public class TipUiTest {
         String exited = Copy.f(Copy.VD_EXITED_TITLE, "示例");
         ActivityController<MainActivity> c = open();
         View root = c.get().getWindow().getDecorView();
-        assertEquals("前提：网络那条还没回答", CastTips.Kind.SLOW, rig.session.tip().kind);
+        assertEquals("前提：网络那条还没回答", CastTips.Kind.SLOW_720, rig.session.tip().kind);
         assertNotNull(find(root, exited));
         assertNull("一屏只有一张", find(root, CopyTips.SLOW_TITLE));
         assertNull(find(root, Copy.P_NOTIF_OFF_TITLE));
@@ -310,7 +311,7 @@ public class TipUiTest {
         if (!out.isDirectory() && !out.mkdirs()) throw new IOException("建不了目录 " + out);
         waitForSlow();
         shootAll(out, "slow");
-        rig.session.answerSlowTip(true);
+        rig.session.answerSlowTip(CastTips.Kind.SLOW_720, true);
         TipSessionTest.await("轻提示", () -> rig.session.notice() != null && rig.session.resolution() == 720);
         shoot(new File(out, "after-720-day.png"));
         rig.stuck = false;

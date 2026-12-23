@@ -41,8 +41,10 @@ public class MirrorService extends Service implements MirrorSession.Callback {
     /** 电视在这部手机上改了名，通知重画一次。 */
     static final String ACTION_NAME_CHANGED = "com.jinyule.mirror.sender.NAME_CHANGED";
     /** 第 53 节「网络有点慢」通知的两个按钮。 */
-    static final String ACTION_TIP_USE_720 = "com.jinyule.mirror.sender.TIP_USE_720";
-    static final String ACTION_TIP_NO_720 = "com.jinyule.mirror.sender.TIP_NO_720";
+    static final String ACTION_TIP_USE = "com.jinyule.mirror.sender.TIP_USE";
+    static final String ACTION_TIP_NO = "com.jinyule.mirror.sender.TIP_NO";
+    /** 答的是哪条「网络有点慢」（{@link CastTips.Kind} 的名字）。 */
+    static final String EXTRA_TIP = "tip";
     static final String EXTRA_HOST = "host";
     static final String EXTRA_PORT = "port";
     static final String EXTRA_NAME = "name";
@@ -253,16 +255,18 @@ public class MirrorService extends Service implements MirrorSession.Callback {
             if (session == null) stopSelf();
             return START_NOT_STICKY;
         }
-        if (ACTION_TIP_USE_720.equals(action) || ACTION_TIP_NO_720.equals(action)) {
+        if (ACTION_TIP_USE.equals(action) || ACTION_TIP_NO.equals(action)) {
             MirrorSession s = session;
-            boolean use = ACTION_TIP_USE_720.equals(action);
+            boolean use = ACTION_TIP_USE.equals(action);
+            CastTips.Kind kind = CastTips.Kind.SLOW_QUALITY.name().equals(intent.getStringExtra(EXTRA_TIP))
+                    ? CastTips.Kind.SLOW_QUALITY : CastTips.Kind.SLOW_720;
             if (s == null) {
                 tips.clear();
                 stopSelf();
             } else {
-                boolean waiting = s.tip().kind == CastTips.Kind.SLOW;
-                s.answerSlowTip(use);
-                if (use && waiting) tips.done();
+                boolean waiting = s.tip().kind == kind;
+                s.answerSlowTip(kind, use);
+                if (use && waiting) tips.done(kind);
                 else tips.clear();
             }
             return START_NOT_STICKY;

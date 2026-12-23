@@ -395,7 +395,9 @@ final class SessionUi {
         VD_MOVE_BACK,
         /** V59「重新准备」：按选路准备镜投助手（WP-P1-UI-B；IMPL-SPEC §12.10.7）。 */
         VD_HELPER_PREPARE,
-        /** 第 53 节「网络有点慢」：改用 720p / 不用。 */
+        /** 第 53 节「网络有点慢」：改用观影 / 改用 720p，各配一个不用。 */
+        TIP_USE_QUALITY,
+        TIP_NO_QUALITY,
         TIP_USE_720,
         TIP_NO_720,
         /** 从桌面图标进来没找到电视：再走一遍同一个图标（day4-shortcut，由 {@link HomeShortcut} 处理）。 */

@@ -221,19 +221,19 @@ public class TipSessionTest {
         rig.start();
         assertFalse(session.stats().slow);
         rig.stuck = true;
-        await("提示", () -> session.tip().kind == CastTips.Kind.SLOW);
+        await("提示", () -> session.tip().kind == CastTips.Kind.SLOW_720);
         assertTrue(session.tip().popup);
         assertTrue(session.stats().slow);
-        session.answerSlowTip(true);
+        session.answerSlowTip(CastTips.Kind.SLOW_720, true);
         await("换成 720p", () -> session.resolution() == 720);
         await("撤掉", () -> session.tip().kind == CastTips.Kind.NONE);
-        await("轻提示", () -> session.notice() != null && CopyTips.SNACK_DONE.equals(session.notice().text));
+        await("轻提示", () -> session.notice() != null && CopyTips.SNACK_DONE_720.equals(session.notice().text));
         assertEquals("没有断开重连", 1, rig.accepted.get());
         assertEquals(SessionStatus.Phase.CONNECTED, session.phase());
         // 再点一次（通知还在、点晚了）没有反应
         session.setResolution(1080);
         await("用户换回来", () -> session.resolution() == 1080);
-        session.answerSlowTip(true);
+        session.answerSlowTip(CastTips.Kind.SLOW_720, true);
         Thread.sleep(300);
         assertEquals(1080, session.resolution());
     }
@@ -312,7 +312,7 @@ public class TipSessionTest {
         assertEquals(CastTips.Kind.NONE, rig.session.tip().kind);
     }
 
-    /** 断线重连以后重新等 15 秒，断线前攒下的不算。 */
+    /** 断线重连以后重新等 8 秒，断线前攒下的不算。 */
     @Test
     public void warmupStartsOverAfterReconnect() throws Exception {
         rig.stuck = true;
@@ -323,7 +323,7 @@ public class TipSessionTest {
         rig.drop();
         await("重连上", () -> rig.accepted.get() == 2 && session.phase() == SessionStatus.Phase.CONNECTED);
         long again = env.nowMs();
-        await("后来还是慢", () -> session.tip().kind == CastTips.Kind.SLOW);
+        await("后来还是慢", () -> session.tip().kind == CastTips.Kind.SLOW_720);
         long waited = env.nowMs() - again;
         assertTrue("重连后 " + waited + " ms 就说了", waited >= SlowNetJudge.WARMUP_MS);
     }
