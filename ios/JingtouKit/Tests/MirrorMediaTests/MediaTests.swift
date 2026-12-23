@@ -316,8 +316,8 @@ final class PipelineTests: XCTestCase {
 
 /// 造一段声音：左声道 1 kHz，右声道 500 Hz。
 enum Tone {
-    static func sample(_ d: AudioStreamBasicDescription, first: Int, frames: Int, ns: Int64) -> CMSampleBuffer {
-        func v(_ i: Int, _ ch: Int) -> Double { sin(Double(first + i) / d.mSampleRate * 2 * .pi * (ch == 0 ? 1000 : 500)) * 0.5 }
+    static func sample(_ d: AudioStreamBasicDescription, first: Int, frames: Int, ns: Int64, level: Double = 0.5) -> CMSampleBuffer {
+        func v(_ i: Int, _ ch: Int) -> Double { sin(Double(first + i) / d.mSampleRate * 2 * .pi * (ch == 0 ? 1000 : 500)) * level }
         var data = Data()
         let ch = Int(d.mChannelsPerFrame)
         if d.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0 {

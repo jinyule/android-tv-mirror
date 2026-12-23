@@ -4,6 +4,7 @@ import XCTest
 
 /// 管线接真的会话引擎，投到电脑上的假电视。默认跳过；先开 tools/testreceiver，再带上
 /// JINGTOU_RECEIVER_PORT=27183 跑 `swift test --filter EndToEnd`。
+/// 经中转投到真电视时再带 JINGTOU_REAL_TV=1：声音只发静音，先等电视上按同意，画面换成能看出方向和流畅度的。
 final class EndToEndTests: XCTestCase {
     func testCastToFakeTv() throws {
         guard let port = ProcessInfo.processInfo.environment["JINGTOU_RECEIVER_PORT"].flatMap(Int.init) else {
@@ -17,10 +18,19 @@ final class EndToEndTests: XCTestCase {
                                    settings: CastSettings(cropBlackBars: true), lowMemory: true) { _ in }
         engine.start()
 
-        let pics = (0..<8).map { n in Pic.make(888, 1920) { x, y in UInt8(truncatingIfNeeded: (x + n * 16) ^ (y + n * 8)) } }
+        let quiet = ProcessInfo.processInfo.environment["JINGTOU_REAL_TV"] != nil
+        // 真电视：斜着走的宽条纹，左上角一块白，方向不对一眼能看出来
+        let pics = (0..<8).map { n in Pic.make(888, 1920) { x, y in
+            if quiet { return x < 200 && y < 200 ? 235 : ((x + y + n * 32) / 128) % 2 == 0 ? 60 : 160 }
+            return UInt8(truncatingIfNeeded: (x + n * 16) ^ (y + n * 8))
+        } }
         let format = AudioStreamBasicDescription(mSampleRate: 44100, mFormatID: kAudioFormatLinearPCM,
                                                  mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked | kAudioFormatFlagIsBigEndian,
                                                  mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 2, mBitsPerChannel: 16, mReserved: 0)
+        if quiet {
+            let limit = Date().addingTimeInterval(40)
+            while engine.snapshot.phase != .streaming, Date() < limit { usleep(50_000) }
+        }
         let start = HostClock.nowNs()
         var frame = 0, sound = 0
         func run(until s: Double, orientation: UInt32, moving: Bool) {
@@ -28,7 +38,8 @@ final class EndToEndTests: XCTestCase {
                 let now = HostClock.nowNs(), t = Double(now - start) / 1e9
                 if moving, t * 60 >= Double(frame) { pipe.video(Pic.sample(pics[frame % 8], now), orientation: orientation); frame = Int(t * 60) + 1 }
                 while Double(sound) * 1024 / 44100 < t {
-                    pipe.appAudio(Tone.sample(format, first: sound * 1024, frames: 1024, ns: start + Int64(Double(sound) * 1024 / 44100 * 1e9)))
+                    pipe.appAudio(Tone.sample(format, first: sound * 1024, frames: 1024,
+                                              ns: start + Int64(Double(sound) * 1024 / 44100 * 1e9), level: quiet ? 0 : 0.5))
                     sound += 1
                 }
                 usleep(500)
