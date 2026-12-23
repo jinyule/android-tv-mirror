@@ -37,6 +37,8 @@ final class Stats {
     volatile boolean avCapped;
     /** 尚未计算目标时为 -1，0 是有效目标。 */
     volatile int audioTargetMs = -1;
+    /** 因为声音老晚到，目标比平常加深了多少（毫秒，{@link AudioCushion}）；正在收的时候是还剩多少；0 = 没加深。 */
+    volatile int audioDeepMs;
     /** 音频延迟相对目标的偏差（平滑后，毫秒）。 */
     volatile int audioErrMs;
 

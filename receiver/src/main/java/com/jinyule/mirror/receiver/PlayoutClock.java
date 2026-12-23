@@ -37,6 +37,12 @@ final class PlayoutClock {
     private long audioMapUs;
     private long audioUpdatedUs;
 
+    static final long NO_PTS = Long.MIN_VALUE;
+    /** 最近写出的声音各块：采集时刻、听到时比采集晚多少（约 2.5 秒）。 */
+    private final long[] audioPts = new long[256];
+    private final long[] audioLate = new long[256];
+    private int audioCount;
+
     // ---------------- 时钟同步 ----------------
 
     /** 加入一个 PING/PONG 样本，返回该样本 RTT（微秒）。 */
@@ -134,6 +140,40 @@ final class PlayoutClock {
 
     synchronized void clearAudioMap() {
         audioValid = false;
+    }
+
+    /** 音频线程报告：采集时刻 ptsUs 的这一块，听到时比采集晚 latencyUs。视频层管线按它对齐（{@link AvFollow}）。 */
+    synchronized void putAudioLatency(long ptsUs, long latencyUs) {
+        int i = audioCount++ % audioPts.length;
+        audioPts[i] = ptsUs;
+        audioLate[i] = latencyUs;
+    }
+
+    /** 采集时刻 ptsUs 的声音听到时比采集晚多少：取不晚于它的最近一块，太早的取留着的最早一块；还没有声音时 -1。 */
+    synchronized long audioLatencyAtUs(long ptsUs) {
+        long late = -1;
+        for (int k = 1; k <= Math.min(audioCount, audioPts.length); k++) {
+            int i = (audioCount - k) % audioPts.length;
+            late = audioLate[i];
+            if (audioPts[i] <= ptsUs) break;
+        }
+        return late;
+    }
+
+    /** 留着的各块，从旧到新：{采集时刻, 晚多少}。测试用。 */
+    synchronized long[][] audioHistory() {
+        int n = Math.min(audioCount, audioPts.length);
+        long[][] r = new long[n][];
+        for (int k = 0; k < n; k++) {
+            int i = (audioCount - n + k) % audioPts.length;
+            r[k] = new long[]{audioPts[i], audioLate[i]};
+        }
+        return r;
+    }
+
+    /** 最近写出的那块声音的采集时刻，还没有时 {@link #NO_PTS}。 */
+    synchronized long audioNewestPtsUs() {
+        return audioCount == 0 ? NO_PTS : audioPts[(audioCount - 1) % audioPts.length];
     }
 
     synchronized boolean audioMasterActive(long nowUs) {

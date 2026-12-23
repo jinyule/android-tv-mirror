@@ -68,9 +68,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private volatile KeyValues lastVideoFormat;
     private volatile Message lastCodecConfig;
     /** quality 下视频延后多少写给视频层（对齐音频），控制线程每秒调整。 */
-    private long avPaceUs;
-    /** 视频层管线的延后上限和进出统计（DAY2-review2 m2；MediaCodec 管线的在 AudioPipeline 里）。 */
-    private final AvFollowCap hiVoCap = new AvFollowCap(stats, "视频层延后");
+    /** 屏幕上那一帧和同一时刻的声音差多少：这一秒的平均 / 最大（日志用）。 */
+    private String avSame = "未知";
     private long llAvAllowUs = LL_AV_ALLOW_US;
 
     /** HELLO 里手机的持久随机标识（缺失时为空串，按"不同设备"处理）。 */
@@ -160,7 +159,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         }
         if (vo) {
             boolean lowDelay = !"0".equals(VideoPipeline.sysProp("debug.mirror.vo_lowdelay").trim());
-            hiVo = new HiVoVideoPipeline(this, stats, clock, lowDelay);
+            hiVo = new HiVoVideoPipeline(this, stats, clock, lowDelay, llAvAllowUs);
             video = hiVo;
             Log.i(TAG, "#" + id + " 使用视频层管线 low delay=" + (lowDelay ? "开" : "关"));
         } else {
@@ -530,7 +529,6 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
             mc.stop();
             return;
         }
-        avPaceUs = 0;
         stats.voFallbacks.incrementAndGet();
         synchronized (ctlLock) {
             wantCaps = true;
@@ -805,7 +803,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
 
     /**
      * 音画对齐（每秒一次，视频层管线）：视频层 low delay 约 100ms，而音频受 AudioTrack 最小缓冲和 85ms HAL 周期限制，
-     * 要 200ms 左右才不欠载。把视频延后写给播放器（vo_pace），让视频延迟跟上音频：
+     * 要 200ms 左右才不欠载。把视频延后写给播放器（{@link AvFollow}），让视频延迟跟上音频：
      * quality 目标偏差 0（实测控制在 ±15ms 内）；low_latency 只把偏差压到 {@link #LL_AV_ALLOW_US}（视频多等约 40ms），
      * 可用 debug.mirror.av_ll_allow_ms 调整（0 = 也完全对齐；很大 = 视频不延后）。
      */
@@ -823,12 +821,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         // 用音频目标延迟（稳定）而不是瞬时值；视频用 /proc/msp 测到的显示延迟（已含延后量）
         long audioUs = (audio.targetUs() + stats.audioErrMs * 1000L);
         long diff = audioUs - stats.latencyMs * 1000L; // >0：音频比画面晚
-        long allow = isQualityMode() ? 0 : llAvAllowUs;
-        long err = diff - allow;
-        if (err > 10000L || (err < -10000L && avPaceUs > 0)) {
-            avPaceUs = hiVoCap.apply(nextAvPaceUs(avPaceUs, err, isQualityMode()), Protocol.nowUs());
-            v.setPaceUs(avPaceUs);
-        }
+        avSame = v.follow().adapt(Protocol.nowUs(), audio.latencyForVideoUs(stats.audioErrMs * 1000L), stats.latencyMs * 1000L,
+                isQualityMode());
         stats.avOffsetMs = (int) (diff / 1000L);
     }
 
@@ -844,13 +838,13 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     /** 每 5 秒打一行统计日志，便于用 logcat 验证。 */
     private void logStats() {
         String audioLine = String.format(java.util.Locale.US,
-                "音频块%d 整块丢%d（积压%d次） 微调删%d 插%d 跳变%d 重对齐%d 音频延迟%dms 目标%dms 偏差%dms 音画偏差%s 视频延后%dms"
+                "音频块%d 整块丢%d（积压%d次） 微调删%d 插%d 跳变%d 重对齐%d 音频延迟%dms 目标%dms（加深%d） 偏差%dms 音画偏差%s 同刻%s 视频延后%dms"
                         + " 延后到顶%d次共%dms%s",
                 stats.audioChunks.get(), stats.audioDropped.get(), stats.audioBacklogDrops.get(),
                 stats.audioFramesDropped.get(), stats.audioFramesInserted.get(), stats.audioJumps.get(),
                 stats.audioResyncs.get(),
-                stats.audioLatencyMs, stats.audioTargetMs, stats.audioErrMs,
-                stats.avOffsetMs == Stats.AV_OFFSET_UNKNOWN ? "未知" : stats.avOffsetMs + "ms", avPaceUs / 1000,
+                stats.audioLatencyMs, stats.audioTargetMs, stats.audioDeepMs, stats.audioErrMs,
+                stats.avOffsetMs == Stats.AV_OFFSET_UNKNOWN ? "未知" : stats.avOffsetMs + "ms", avSame, hiVo == null ? 0 : hiVo.follow().paceUs() / 1000,
                 stats.avCapEnters.get(), stats.avCapMs.get(), stats.avCapped ? "（正在顶）" : "");
         HiVoVideoPipeline v = hiVo;
         if (v != null) {
