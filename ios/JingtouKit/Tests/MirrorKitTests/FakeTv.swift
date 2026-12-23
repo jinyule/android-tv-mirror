@@ -44,6 +44,7 @@ final class FakeTv: @unchecked Sendable {
     private var answer: (KeyValues, Int) -> [String: String]
     private var all: [Link] = []
     private var byes: [KeyValues] = []
+    private var shut = false
 
     /// - Parameter answer: 参数是 HELLO 和第几次来（从 0 数），返回要写进 HELLO_ACK 的字段
     init(port: Int = 0, _ answer: @escaping (KeyValues, Int) -> [String: String] = { _, _ in [:] }) {
@@ -66,7 +67,11 @@ final class FakeTv: @unchecked Sendable {
         Thread { [self] in while case let c = accept(fd, nil, nil), c >= 0 { Thread { [self] in serve(c) }.start() } }.start()
     }
 
-    func close() { shutdown(fd, SHUT_RDWR); Darwin.close(fd); links.forEach { $0.drop() } }
+    func close() {
+        let first: Bool = lock.withLock { defer { shut = true }; return !shut }
+        if first { shutdown(fd, SHUT_RDWR); Darwin.close(fd) }
+        links.forEach { $0.drop() }
+    }
 
     var links: [Link] { lock.withLock { all } }
     /// 单独连过来只为撤回确认的 BYE。
