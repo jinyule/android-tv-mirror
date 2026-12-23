@@ -2,7 +2,7 @@ import Combine
 import CoreMedia
 import Foundation
 
-// 各模块之间的接口。改这里要先和协调者说好，别的模块都照它写。
+// 各模块之间的接口，别的模块都照它写。改这里会牵动它们，要一起改。
 
 // MARK: - 取值
 

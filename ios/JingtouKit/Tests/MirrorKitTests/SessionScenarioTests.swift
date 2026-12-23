@@ -2,7 +2,7 @@ import Darwin
 import XCTest
 @testable import MirrorKit
 
-// 按剧本应答的假电视：每条连接怎么回由测试写，看会话引擎真的发了什么。检视时写的，和 SessionEngineTests 各看各的。
+// 按剧本应答的假电视：每条连接怎么回由测试写，看会话引擎真的发了什么。和 SessionEngineTests 互不依赖，各自从头验一遍。
 
 final class TvConn: @unchecked Sendable {
     let fd: Int32
