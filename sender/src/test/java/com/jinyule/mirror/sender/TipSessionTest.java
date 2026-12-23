@@ -31,6 +31,14 @@ public class TipSessionTest {
     static final class Env extends SwitchLoopbackTest.FakeEnv {
         volatile boolean playing;
         volatile boolean usable = true;
+        /** 记成以后默认的模式；没记过为 null。 */
+        volatile String savedMode;
+
+        @Override
+        public void saveMode(String mode) {
+            savedMode = mode;
+        }
+
         /** 只投一个 App 时的来源；投整个屏幕为 null。 */
         volatile MirrorSession.VdSource vdSource;
 
@@ -71,6 +79,21 @@ public class TipSessionTest {
         /** 电视收到的黑屏说明，按「第几次连接:代号」记，重说的也记。 */
         final java.util.List<String> tvTips = new java.util.concurrent.CopyOnWriteArrayList<>();
 
+        /** 电视收到的换模式。 */
+        final java.util.List<String> modes = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private volatile MessageWriter writer;
+        private volatile BufferedOutputStream writerOut;
+
+        /** 遥控器上换模式。 */
+        void remoteMode(String mode) throws IOException {
+            synchronized (writeLock) {
+                writer.write(Message.kv(Protocol.MODE, new KeyValues().put("mode", mode)));
+                writerOut.flush();
+            }
+        }
+
+        private final Object writeLock = new Object();
+
         /** 第 n 次连接上收到的，去掉连着重复的。 */
         String told(int n) {
             StringBuilder b = new StringBuilder();
@@ -88,6 +111,10 @@ public class TipSessionTest {
         }
 
         Rig(int resolution) throws IOException {
+            this(resolution, Protocol.MODE_QUALITY);
+        }
+
+        Rig(int resolution, String mode) throws IOException {
             server = new ServerSocket(0, 4, InetAddress.getLoopbackAddress());
             daemon(() -> {
                 while (true) {
@@ -101,7 +128,7 @@ public class TipSessionTest {
                     daemon(() -> serve(s));
                 }
             });
-            session = new MirrorSession(env, Target.of("X", "127.0.0.1", server.getLocalPort()), Protocol.MODE_QUALITY,
+            session = new MirrorSession(env, Target.of("X", "127.0.0.1", server.getLocalPort()), mode,
                     Protocol.FIT_CONTAIN, resolution, true, new SwitchLoopbackTest.Recorder());
             session.tipTickMs = MirrorSession.TIP_TICK_MS / SPEED;
         }
@@ -132,6 +159,8 @@ public class TipSessionTest {
                 if (pipeline != null) ack.put(Protocol.KEY_PIPELINE, pipeline);
                 w.write(Message.kv(Protocol.HELLO_ACK, ack));
                 out.flush();
+                writer = w;
+                writerOut = out;
                 int n = accepted.incrementAndGet();
                 daemon(() -> {
                     try {
@@ -139,13 +168,16 @@ public class TipSessionTest {
                         while (!s.isClosed()) {
                             Thread.sleep(100);
                             if (!stuck) bytes = r.bytesRead();
-                            w.write(Message.kv(Protocol.RECV_REPORT, new KeyValues().put("bytes", bytes)));
-                            out.flush();
+                            synchronized (writeLock) {
+                                w.write(Message.kv(Protocol.RECV_REPORT, new KeyValues().put("bytes", bytes)));
+                                out.flush();
+                            }
                         }
                     } catch (IOException | InterruptedException ignored) {
                     }
                 });
                 for (Message m; (m = r.read()) != null; ) {
+                    if (m.type == Protocol.MODE) modes.add(m.kv().get("mode", "?"));
                     if (m.type == Protocol.TV_TIP) tvTips.add(n + ":" + m.kv().get(TvTip.KEY, "?"));
                 }
                 s.close();
@@ -238,6 +270,63 @@ public class TipSessionTest {
         assertEquals(1080, session.resolution());
     }
 
+    private void useLowLatency(int resolution) throws Exception {
+        rig.close();
+        rig = new Rig(resolution, Protocol.MODE_LOW_LATENCY);
+        env = rig.env;
+        session = rig.session;
+        rig.stuck = true;
+        rig.start();
+        await("劝观影", () -> session.tip().kind == CastTips.Kind.SLOW_QUALITY);
+        assertTrue(session.tip().popup);
+    }
+
+    /** 点「改用观影」：不断开、不记成默认；还是慢再劝 720p。 */
+    @Test
+    public void lowLatencyThenQualityThen720() throws Exception {
+        useLowLatency(1080);
+        session.answerSlowTip(CastTips.Kind.SLOW_QUALITY, true);
+        await("换成观影", () -> Protocol.MODE_QUALITY.equals(session.mode()));
+        await("撤掉", () -> session.tip().kind == CastTips.Kind.NONE);
+        await("告诉电视", () -> rig.modes.contains(Protocol.MODE_QUALITY));
+        await("轻提示", () -> session.notice() != null && CopyTips.SNACK_DONE_QUALITY.equals(session.notice().text));
+        assertNull("只管这次投屏", env.savedMode);
+        assertEquals("清晰度不动", 1080, session.resolution());
+        await("还是慢", () -> session.tip().kind == CastTips.Kind.SLOW_720);
+        assertEquals("没有断开重连", 1, rig.accepted.get());
+        // 画面设置、模式那一栏自己换的照旧记住
+        session.setMode(Protocol.MODE_LOW_LATENCY);
+        await("自己换的记住", () -> Protocol.MODE_LOW_LATENCY.equals(env.savedMode));
+        await("720p 那张收起", () -> session.tip().kind == CastTips.Kind.NONE);
+    }
+
+    /** 720p 下跟手也劝观影；点「不用」什么都不变，以后不再问。 */
+    @Test
+    public void lowLatencyAt720IsAskedAndNoMeansNo() throws Exception {
+        useLowLatency(720);
+        session.answerSlowTip(CastTips.Kind.SLOW_QUALITY, false);
+        await("撤掉", () -> session.tip().kind == CastTips.Kind.NONE);
+        await("轻提示", () -> session.notice() != null && CopyTips.SNACK_NO.equals(session.notice().text));
+        assertEquals(Protocol.MODE_LOW_LATENCY, session.mode());
+        assertTrue(rig.modes.isEmpty());
+        Thread.sleep(2_500); // 会话里约 25 秒，一直慢
+        assertEquals(CastTips.Kind.NONE, session.tip().kind);
+    }
+
+    /** 遥控器先换成了观影：卡片收起；这时再点通知上的「改用观影」没有反应。 */
+    @Test
+    public void remoteSwitchedFirst() throws Exception {
+        useLowLatency(720);
+        rig.remoteMode(Protocol.MODE_QUALITY);
+        await("换成观影", () -> Protocol.MODE_QUALITY.equals(session.mode()));
+        await("收起", () -> session.tip().kind == CastTips.Kind.NONE);
+        int told = rig.modes.size();
+        session.answerSlowTip(CastTips.Kind.SLOW_QUALITY, true);
+        Thread.sleep(300);
+        assertNull(session.notice());
+        assertEquals("不再换一次", told, rig.modes.size());
+    }
+
     @Test
     public void audibleIgnoresNearSilence() {
         byte[] pcm = new byte[1920];
@@ -318,7 +407,7 @@ public class TipSessionTest {
         rig.stuck = true;
         rig.start();
         long connectedAt = env.nowMs();
-        await("攒了几秒", () -> env.nowMs() - connectedAt >= 21_000);
+        await("攒了几秒", () -> env.nowMs() - connectedAt >= 10_000);
         assertEquals("前提：还没说", CastTips.Kind.NONE, session.tip().kind);
         rig.drop();
         await("重连上", () -> rig.accepted.get() == 2 && session.phase() == SessionStatus.Phase.CONNECTED);

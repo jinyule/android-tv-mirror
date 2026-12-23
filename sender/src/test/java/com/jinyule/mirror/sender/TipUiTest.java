@@ -18,6 +18,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
+import com.jinyule.mirror.proto.Protocol;
+
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -106,6 +108,28 @@ public class TipUiTest {
     }
 
     @Test
+    public void lowLatencyNotificationOffersQuality() {
+        new TipNotifier(context).sync(show(CastTips.Kind.SLOW_QUALITY, true));
+        Notification n = posted();
+        assertEquals("网络有点慢", title(n));
+        assertEquals("声音和画面可能会断。看视频的话，改用「观影」会稳一些，只是画面会比手上的操作慢一点。",
+                String.valueOf(n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)));
+        assertEquals("改用观影", String.valueOf(n.actions[0].title));
+        assertEquals("不用", String.valueOf(n.actions[1].title));
+        // 换成另一条以后，两条的按钮各说各的，不会串
+        new TipNotifier(context).sync(show(CastTips.Kind.SLOW_720, true));
+        Notification other = posted();
+        for (int i = 0; i < 2; i++) {
+            assertEquals("SLOW_QUALITY", tipOf(n, i));
+            assertEquals("SLOW_720", tipOf(other, i));
+        }
+    }
+
+    private static String tipOf(Notification n, int button) {
+        return Shadows.shadowOf(n.actions[button].actionIntent).getSavedIntent().getStringExtra(MirrorService.EXTRA_TIP);
+    }
+
+    @Test
     public void notificationFollowsTheCard() {
         TipNotifier t = new TipNotifier(context);
         t.sync(show(CastTips.Kind.BLACK, true));
@@ -135,6 +159,16 @@ public class TipUiTest {
 
     // ---------------- 通知按钮 ----------------
 
+    /** 换成一场跟手的投屏，等到劝观影。 */
+    private void waitForSlowInLowLatency() throws Exception {
+        rig.close();
+        rig = new TipSessionTest.Rig(1080, Protocol.MODE_LOW_LATENCY);
+        setSession(rig.session);
+        rig.start();
+        rig.stuck = true;
+        TipSessionTest.await("劝观影", () -> rig.session.tip().kind == CastTips.Kind.SLOW_QUALITY);
+    }
+
     private void waitForSlow() throws Exception {
         rig.start();
         rig.stuck = true;
@@ -159,6 +193,30 @@ public class TipUiTest {
         assertEquals("不改保存的设置", 1080, DeviceHistory.loadResolution(context));
         assertEquals("画面设置里显示这一次实际用的", 720, TipsUi.resolution(context, rig.session));
         assertEquals(1080, TipsUi.resolution(context, null));
+    }
+
+    /** 只点通知按钮就换成观影，保存的模式不变。 */
+    @Test
+    public void notificationButtonSwitchesToQuality() throws Exception {
+        waitForSlowInLowLatency();
+        press(MirrorService.ACTION_TIP_USE, CastTips.Kind.SLOW_QUALITY);
+        assertEquals("已改用「观影」", title(posted()));
+        assertTrue(posted().getTimeoutAfter() > 0);
+        TipSessionTest.await("换成观影", () -> Protocol.MODE_QUALITY.equals(rig.session.mode()));
+        assertEquals("没有断开重连", 1, rig.accepted.get());
+        assertNull("不改保存的模式", rig.env.savedMode);
+        assertEquals(1080, rig.session.resolution());
+    }
+
+    /** 旧的那条通知上的按钮点晚了：会话已经在问另一条，不动。 */
+    @Test
+    public void buttonOfTheOtherTipDoesNothing() throws Exception {
+        waitForSlow();
+        press(MirrorService.ACTION_TIP_USE, CastTips.Kind.SLOW_QUALITY);
+        assertNull(posted());
+        Thread.sleep(300);
+        assertEquals(CastTips.Kind.SLOW_720, rig.session.tip().kind);
+        assertEquals(1080, rig.session.resolution());
     }
 
     @Test
@@ -218,6 +276,38 @@ public class TipUiTest {
         assertNull(find(root, CopyTips.SLOW_TITLE));
         assertNotNull("说一句可以换回来", find(root, CopyTips.SNACK_DONE_720));
         assertEquals(1, rig.accepted.get());
+        c.pause().stop().destroy();
+    }
+
+    @Test
+    public void slowCardInLowLatencySwitchesToQuality() throws Exception {
+        waitForSlowInLowLatency();
+        ActivityController<MainActivity> c = open();
+        View root = c.get().getWindow().getDecorView();
+        assertNotNull(find(root, CopyTips.SLOW_TITLE));
+        assertNotNull(find(root, CopyTips.SLOW_QUALITY_BODY));
+        assertNull(find(root, CopyTips.SLOW_720_USE));
+        clickable(find(root, CopyTips.SLOW_QUALITY_USE)).performClick();
+        TipSessionTest.await("换成观影", () -> Protocol.MODE_QUALITY.equals(rig.session.mode()));
+        ShadowLooper.idleMainLooper(1200, TimeUnit.MILLISECONDS);
+        assertNull(find(root, CopyTips.SLOW_TITLE));
+        assertNotNull(find(root, "已改用「观影」，可以在「模式」里换回来"));
+        assertEquals(1, rig.accepted.get());
+        c.pause().stop().destroy();
+    }
+
+    /** 遥控器先换了模式：卡片自己变成劝 720p 的那张，不留没用的建议。 */
+    @Test
+    public void cardChangesWhenRemoteSwitchesMode() throws Exception {
+        waitForSlowInLowLatency();
+        ActivityController<MainActivity> c = open();
+        View root = c.get().getWindow().getDecorView();
+        assertNotNull(find(root, CopyTips.SLOW_QUALITY_USE));
+        rig.remoteMode(Protocol.MODE_QUALITY);
+        TipSessionTest.await("劝 720p", () -> rig.session.tip().kind == CastTips.Kind.SLOW_720);
+        ShadowLooper.idleMainLooper(1200, TimeUnit.MILLISECONDS);
+        assertNull(find(root, CopyTips.SLOW_QUALITY_USE));
+        assertNotNull(find(root, CopyTips.SLOW_720_USE));
         c.pause().stop().destroy();
     }
 
@@ -309,8 +399,13 @@ public class TipUiTest {
         assumeTrue("没设 TIP_SHOTS_DIR，跳过渲染图", dir != null && !dir.isEmpty());
         File out = new File(dir);
         if (!out.isDirectory() && !out.mkdirs()) throw new IOException("建不了目录 " + out);
-        waitForSlow();
-        shootAll(out, "slow");
+        waitForSlowInLowLatency();
+        shootAll(out, "slow-quality");
+        rig.session.answerSlowTip(CastTips.Kind.SLOW_QUALITY, true);
+        TipSessionTest.await("轻提示", () -> rig.session.notice() != null);
+        shoot(new File(out, "after-quality-day.png"));
+        TipSessionTest.await("还是慢", () -> rig.session.tip().kind == CastTips.Kind.SLOW_720);
+        shootAll(out, "slow-720");
         rig.session.answerSlowTip(CastTips.Kind.SLOW_720, true);
         TipSessionTest.await("轻提示", () -> rig.session.notice() != null && rig.session.resolution() == 720);
         shoot(new File(out, "after-720-day.png"));
