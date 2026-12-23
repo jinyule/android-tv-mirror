@@ -2,7 +2,7 @@
 JINGTOU_BUNDLE_ID = com.jinyule.mirror.ios
 JINGTOU_APP_GROUP = group.com.jinyule.mirror
 
-MARKETING_VERSION = 0.1.0
+MARKETING_VERSION = 0.1.7
 CURRENT_PROJECT_VERSION = 1
 
 #include? "Local.xcconfig"
