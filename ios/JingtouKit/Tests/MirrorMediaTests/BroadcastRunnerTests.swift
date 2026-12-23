@@ -101,7 +101,7 @@ final class BroadcastRunnerTests: XCTestCase {
         runner.start()
         wait("开始") { app.readSnapshot()?.phase == .streaming }
         session.end("replaced")
-        wait("说清楚原因") { messages.first??.contains("另一台手机") == true }
+        wait("说清楚原因") { messages.first??.contains("另一台设备") == true }
     }
 
     func testSystemStopWaitsForGoodbyeButNotForever() throws {
