@@ -15,7 +15,7 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
             return finish("镜投的安装不完整，请重新安装镜投。")
         }
         let store = TvStore(appGroup: group)
-        let r = BroadcastRunner(link: link, settings: { store.settings }, notifier: CastNotifier(),
+        let r = BroadcastRunner(link: link, settings: { store.settings }, notifier: Announcer(),
                                 makeSession: { request, pipeline, changed in
             SessionEngine(media: pipeline, store: store, tv: request.tv, settings: request.settings,
                           lowMemory: true, onChange: changed)
@@ -53,4 +53,17 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
             perform(#selector(RPBroadcastSampleHandler.finishBroadcastWithError(_:)), with: nil)
         }
     }
+}
+
+/// 会话的状态往外说：通知，还有控制中心的按钮。
+private final class Announcer: BroadcastNotifier {
+    private let notes = CastNotifier()
+    private let control = CastControlRefresher()
+
+    func update(_ snapshot: SessionSnapshot) {
+        notes.update(snapshot)
+        control.update(snapshot)
+    }
+
+    func flush(timeout: TimeInterval) { notes.flush(timeout: timeout) }
 }

@@ -1,3 +1,4 @@
+import ActivityKit
 import Combine
 import MirrorKit
 import Network
@@ -82,7 +83,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var awaitingSystem = false
     @Published private(set) var dismissedEnd: Date?
     @Published private var blackHidden = false
-    @Published private var slowHidden = false
+    /// 刚答的那条：等会话认的这几秒先不显示。
+    @Published private var slowAnswer: SlowAnswer?
+    private var slowWait: Task<Void, Never>?
 
     private var watch: AnyCancellable?
     private let monitor = NWPathMonitor()
@@ -150,13 +153,13 @@ final class AppModel: ObservableObject {
         return Ending.of(snap)
     }
 
-    enum Tip { case black, slow }
+    enum Tip: Equatable { case black, slow(SlowTip) }
 
     /// 投屏中最多一张提示，黑屏的在前。
     var tip: Tip? {
         guard snap.phase == .streaming, snap.switchingTo == nil else { return nil }
         if snap.blackScreen, !blackHidden { return .black }
-        if snap.networkSlow, !slowHidden, snap.settings.maxHeight > 720 { return .slow }
+        if let t = snap.slowAdvice?.tip, t != slowAnswer?.tip { return .slow(t) }
         return nil
     }
 
@@ -164,7 +167,7 @@ final class AppModel: ObservableObject {
 
     func setting(_ change: (inout CastSettings) -> Void) {
         var s = cast.settings
-        // 投屏中以正在用的为底，免得把「只管这次」的 720p 冲掉
+        // 投屏中以正在用的为底，免得把「只管这次」的冲掉
         if busy { s = snap.settings }
         change(&s)
         cast.settings = s
@@ -175,6 +178,12 @@ final class AppModel: ObservableObject {
 
     /// 切到别的 App 会不会断：系统直播那条路不会；App 自己采集那条还没在真机上证实，先不说。
     var survivesSwitching: Bool { startMethod == .broadcastButton }
+
+    /// 投着时有没有实时卡片：只有会话跑在 App 里那条路有，系统直播那条路是普通通知；用户在系统里关了「实时活动」也是。
+    var castsWithCard: Bool {
+        guard startMethod == .contentPicker, #available(iOS 16.1, *) else { return false }
+        return ActivityAuthorizationInfo().areActivitiesEnabled
+    }
 
     // MARK: 状态变化
 
@@ -196,6 +205,10 @@ final class AppModel: ObservableObject {
             if s.switchingTo == nil, let target { switchFinished(target, s) }
         }
         if !s.blackScreen { blackHidden = false }
+        if let a = slowAnswer, a.settled(s) {
+            slowAnswer = nil
+            if let text = a.reply(s, saved: cast.settings) { show(Snack(text: text, seconds: 4)) }
+        }
         if !cast.searching { autoSelect() }
     }
 
@@ -208,7 +221,7 @@ final class AppModel: ObservableObject {
             if old == .idle || old == .ended || old == .denied {
                 stoppedByUser = false
                 blackHidden = false
-                slowHidden = false
+                slowAnswer = nil
                 managing = false
                 launchNotice = nil
                 if sheet == .startGuide { sheet = nil }
@@ -334,19 +347,16 @@ final class AppModel: ObservableObject {
 
     func dismissEnding() { dismissedEnd = snap.phaseSince }
 
-    func hideTip(_ tip: Tip) {
-        switch tip {
-        case .black: blackHidden = true
-        case .slow:
-            slowHidden = true
-            show(Snack(text: "这次投屏不再提醒"))
-        }
-    }
+    func hideBlackTip() { blackHidden = true }
 
-    func use720() {
-        slowHidden = true
-        setting { $0.maxHeight = 720 }
-        show(Snack(text: "已改用 720p，可以在「画面设置」里换回来", seconds: 4))
+    func answerSlow(_ tip: SlowTip, accept: Bool) {
+        slowAnswer = SlowAnswer(tip: tip, accept: accept)
+        cast.answerSlow(tip, accept: accept)
+        slowWait?.cancel()
+        slowWait = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(SlowAnswer.waitSeconds * 1e9))
+            if !Task.isCancelled { self?.slowAnswer = nil }
+        }
     }
 
     func show(_ s: Snack) {

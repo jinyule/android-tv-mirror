@@ -15,7 +15,7 @@ final class InAppRunner: CastRunner {
 
     var onSnapshot: ((SessionSnapshot) -> Void)?
     private let store: TvStore
-    private let notifier: CastNotifier
+    private let signs: CastSigns
     private var plan: Plan?
     private var source: ScreenCaptureSource?
     private var pipeline: CapturePipeline?
@@ -25,7 +25,7 @@ final class InAppRunner: CastRunner {
 
     init(store: TvStore, link: CastLink?) {
         self.store = store
-        notifier = CastNotifier(link: link)
+        signs = CastSigns(card: CastCardKeeper(board: CastCardPresenter()), notes: CastNotifier(link: link))
     }
 
     func start(tv: TvRecord, settings: CastSettings, scope: CaptureScope) {
@@ -80,9 +80,11 @@ final class InAppRunner: CastRunner {
     }
 
     private func report(_ snap: SessionSnapshot) {
-        notifier.update(snap)
+        signs.update(snap)
         onSnapshot?(snap)
     }
+
+    func cameToFront() { signs.cameToFront() }
 
     /// 不报结束：界面上已经是直播那一路了。
     func giveUp() {
@@ -108,5 +110,6 @@ final class InAppRunner: CastRunner {
     }
 
     func switchTv(to tv: TvRecord) { engine?.switchTv(to: tv) }
+    func answerSlow(_ tip: SlowTip, accept: Bool) { engine?.answerSlow(tip, accept: accept) }
 }
 #endif

@@ -41,6 +41,7 @@ final class NoticePermission: ObservableObject {
 
 struct NoticeSection: View {
     @EnvironmentObject private var notices: NoticePermission
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
         Section {
@@ -56,7 +57,11 @@ struct NoticeSection: View {
                 .tint(Brand.amber).accessibilityIdentifier(ID.notices)
             }
         } footer: {
-            Text(notices.state == .denied ? "投屏断了没法告诉你，也不能从通知里停止。不影响投屏。" : "投屏断了告诉你；长按通知，能停止投屏、换模式。")
+            if model.castsWithCard {
+                Text(notices.state == .denied ? "投屏断了没法告诉你。不影响投屏。" : "投屏时在通知中心放一张卡片，能停止投屏、换模式；投屏断了也告诉你。")
+            } else {
+                Text(notices.state == .denied ? "投屏断了没法告诉你，也不能从通知里停止。不影响投屏。" : "投屏断了告诉你；长按通知，能停止投屏、换模式。")
+            }
         }
     }
 }

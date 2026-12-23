@@ -40,6 +40,7 @@ final class BroadcastExitTests: XCTestCase {
             return snapshot.phase == .ended
         }
         func switchTv(to tv: TvRecord) {}
+        func answerSlow(_ tip: SlowTip, accept: Bool) {}
     }
 
     private func make(_ session: FakeSession, finished: Locked<Date?>, poster: NotePoster = Silent()) throws -> (BroadcastRunner, CastLink, URL) {

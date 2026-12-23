@@ -1,0 +1,10 @@
+#include "Base.xcconfig"
+PRODUCT_NAME = JingtouWidgets
+PRODUCT_BUNDLE_IDENTIFIER = $(JINGTOU_BUNDLE_ID).widgets
+INFOPLIST_FILE = Config/Widgets-Info.plist
+CODE_SIGN_ENTITLEMENTS = Config/Widgets.entitlements
+APPLICATION_EXTENSION_API_ONLY = YES
+SKIP_INSTALL = YES
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks @executable_path/../../Frameworks
+// 控制中心按钮要 iOS 26（见 Shared/CastControlIntents.swift）。App 仍是 iOS 15 起，旧系统会略过这个扩展。
+IPHONEOS_DEPLOYMENT_TARGET = 26.0

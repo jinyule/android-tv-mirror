@@ -40,6 +40,17 @@ public struct CastSettings: Codable, Equatable, Sendable {
         self.cropBlackBars = cropBlackBars
         self.sendAudio = sendAudio
     }
+
+    /// 只把 `old` 到 `new` 之间改了的几项搬过来。存设置用：正在用的里面可能有「只管这次投屏」的，不能一起存。
+    public func taking(changesFrom old: CastSettings, to new: CastSettings) -> CastSettings {
+        var s = self
+        if new.mode != old.mode { s.mode = new.mode }
+        if new.fit != old.fit { s.fit = new.fit }
+        if new.maxHeight != old.maxHeight { s.maxHeight = new.maxHeight }
+        if new.cropBlackBars != old.cropBlackBars { s.cropBlackBars = new.cropBlackBars }
+        if new.sendAudio != old.sendAudio { s.sendAudio = new.sendAudio }
+        return s
+    }
 }
 
 public struct TvRecord: Codable, Hashable, Identifiable, Sendable {
@@ -104,6 +115,26 @@ public struct TvCaps: Equatable, Sendable {
 
 // MARK: - 会话快照
 
+/// 「网络有点慢」时建议换成什么。
+public enum SlowTip: String, Codable, Sendable {
+    /// 跟手 → 观影。
+    case quality
+    /// 1080p → 720p。
+    case res720
+}
+
+/// 正在等用户回答的那条建议。
+public struct SlowAdvice: Codable, Equatable, Sendable {
+    public var tip: SlowTip
+    /// 这次投屏该弹第几次通知了。比上次大才弹；一样是断线后放回来的，只有卡片。
+    public var popup: Int
+
+    public init(tip: SlowTip, popup: Int) {
+        self.tip = tip
+        self.popup = popup
+    }
+}
+
 public enum SessionPhase: Codable, Equatable, Sendable {
     case idle, connecting, waitingConfirm, denied, streaming, reconnecting, ended
 }
@@ -142,7 +173,9 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
     public var latencyMs: Int?
     public var dropped: Int?
     public var audioOn: Bool
+    /// 此刻网络慢，连接详情用；要不要提醒看 `slowAdvice`。
     public var networkSlow: Bool
+    public var slowAdvice: SlowAdvice?
     public var blackScreen: Bool
 
     public init(
@@ -167,6 +200,7 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         dropped: Int? = nil,
         audioOn: Bool = false,
         networkSlow: Bool = false,
+        slowAdvice: SlowAdvice? = nil,
         blackScreen: Bool = false
     ) {
         self.phase = phase
@@ -190,6 +224,7 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         self.dropped = dropped
         self.audioOn = audioOn
         self.networkSlow = networkSlow
+        self.slowAdvice = slowAdvice
         self.blackScreen = blackScreen
     }
 }
@@ -249,6 +284,8 @@ public protocol CastControlling: AnyObject, ObservableObject {
     func undoRemove()
     func start(scope: CaptureScope)
     func stop()
+    /// 答「网络有点慢」。答应的只管这次投屏，不改存着的设置。
+    func answerSlow(_ tip: SlowTip, accept: Bool)
     /// 传当前这台的 id 表示取消正在进行的换电视。
     func switchTv(to id: String)
 }
