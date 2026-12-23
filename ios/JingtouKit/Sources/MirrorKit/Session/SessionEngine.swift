@@ -115,6 +115,8 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     private let closing = DispatchGroup()
     private let ended = DispatchSemaphore(value: 0)
     private let monitor = NWPathMonitor()
+    /// 本机现在有的地址；测试里换成假的，用来模拟换 Wi-Fi。
+    var ownAddresses: @Sendable () -> Set<String> = { SessionEngine.localAddresses() }
 
     // 只在控制队列用
     private var applied: CastSettings
@@ -436,10 +438,10 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     }
 
     /// Wi-Fi 换了：旧地址已经不在本机上的连接不等超时，等着重试的马上再试。
-    private func networkChanged() {
+    func networkChanged() {
         if s.stopped { return }
         if let c = s.current {
-            if let a = c.localAddress, !Self.localAddresses().contains(a) {
+            if let a = c.localAddress, !ownAddresses().contains(a) {
                 Log.info("网络换了，重新连接")
                 c.abort(SocketError.unreachable(ENETDOWN))
             }

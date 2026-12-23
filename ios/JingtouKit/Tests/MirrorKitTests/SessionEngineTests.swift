@@ -132,6 +132,23 @@ final class SessionEngineTests: XCTestCase {
         XCTAssertTrue(video[2].hasFlag(Proto.flagKeyFrame))
     }
 
+    /// 换 Wi-Fi：本机地址还在就不动，地址没了马上重连，不等超时。
+    func testNetworkChange() {
+        let t = tv { _, _ in ["tvId": "tv-1"] }
+        let own = Locked(Set(["127.0.0.1"]))
+        engine = SessionEngine(media: media, store: store, tv: t.record(), settings: CastSettings()) { _ in }
+        engine.ownAddresses = { own.with { $0 } }
+        engine.start()
+        streaming(t)
+        engine.networkChanged()
+        usleep(300_000)
+        XCTAssertEqual(t.links.count, 1)
+        own.with { $0 = ["10.0.0.2"] }
+        engine.networkChanged()
+        wait("换网后接上", 3) { t.links.count == 2 && t.links[1].count(MsgType.videoData) > 5 }
+        XCTAssertEqual(engine.snapshot.phase, .streaming)
+    }
+
     func testTvEnds() {
         for (reason, code) in [("replaced", "replaced"), ("user", "user"), ("tv_exit", "tv_exit")] {
             let t = tv()
