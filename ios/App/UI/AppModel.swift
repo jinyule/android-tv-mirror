@@ -212,6 +212,7 @@ final class AppModel: ObservableObject {
     private func switchFinished(_ target: TvRecord, _ s: SessionSnapshot) {
         guard s.phase == .streaming || s.phase == .reconnecting, let now = s.tv else { return }
         if now.id == target.id {
+            cast.selectedTvId = target.id
             show(Snack(text: "已切换到\(q(target))"))
             return
         }

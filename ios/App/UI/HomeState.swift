@@ -80,8 +80,10 @@ extension AppModel {
         return .init(eyebrow: "选择电视", title: "投到哪台电视？", subtitle: "在列表里点一台，再点「开始投屏」")
     }
 
-    func address(_ tv: TvRecord) -> String {
-        tv.renamed && tv.originalName != tv.host ? "\(tv.host) · 原名 \(tv.originalName)" : tv.host
+    /// 名字下面写的地址；名字本身就是地址时不重复。
+    func address(_ tv: TvRecord) -> String? {
+        if tv.showName == tv.host { return nil }
+        return tv.renamed && tv.originalName != tv.host ? "\(tv.host) · 原名 \(tv.originalName)" : tv.host
     }
 
     /// 列表行的副文后半截；true 表示用强调色。

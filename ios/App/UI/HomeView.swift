@@ -524,6 +524,7 @@ private struct TvRow: View {
         // 起过名的写电视上显示的原名，好对照；地址只在没有名字可对时才有用
         let base = Text(verbatim: tv.renamed ? "原名 " + tv.originalName : tv.host)
         guard !current, let (word, strong) = model.state(of: tv) else { return base }
+        if tv.showName == tv.host { return Text(word).foregroundColor(strong ? Palette.amberText : Palette.text2) }
         return Text(word).foregroundColor(strong ? Palette.amberText : Palette.text2) + Text(" · ") + base
     }
 
@@ -773,7 +774,7 @@ private struct ClearList: ViewModifier {
             content.scrollContentBackground(.hidden).listSectionSpacing(14).contentMargins(.top, 6, for: .scrollContent)
         } else if #available(iOS 16, *) {
             // 旧系统的列表顶上自带一大块空白，又没有接口能调，往顶栏底下收一截
-            content.scrollContentBackground(.hidden).padding(.top, -22)
+            content.scrollContentBackground(.hidden).padding(.top, -12)
         } else {
             content.onAppear { UITableView.appearance().backgroundColor = .clear }
         }
