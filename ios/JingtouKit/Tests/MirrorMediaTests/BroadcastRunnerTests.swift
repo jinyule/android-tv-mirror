@@ -105,6 +105,62 @@ final class BroadcastRunnerTests: XCTestCase {
         wait("停了") { messages.count == 1 }
     }
 
+    /// 请求读不懂（比如旧版本写的）和没选过电视一样处理。
+    func testBrokenRequest() throws {
+        try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("CastLink/request.json"))
+        runner.start()
+        wait("要提示先选电视") { messages.first??.contains("还没选电视") == true }
+    }
+
+    /// 选好的电视删掉了，App 会清掉请求。
+    func testDeletedTv() throws {
+        try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
+        app.clearRequest()
+        runner.start()
+        wait("要提示先选电视") { messages.first??.contains("还没选电视") == true }
+        XCTAssertEqual(session.log, [])
+    }
+
+    /// App 里正在投时又从控制中心开直播：说明白再退出，不投第二路，也不动 App 那一路的快照和通知。
+    func testRefusedWhileCastingInApp() throws {
+        try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
+        app.markInApp(true)
+        runner.start(inAppGrace: 0.3)
+        wait("要说已经在投") { messages.first??.contains("已经在投屏了") == true }
+        runner.systemFinished()
+        usleep(300_000)
+        XCTAssertEqual(messages.count, 1)
+        XCTAssertEqual(session.log, [])
+        XCTAssertEqual(notes.log, [])
+        XCTAssertNil(app.readSnapshot())
+    }
+
+    /// 系统开直播时把 App 的采集停了：App 一让出来就接着投。
+    func testTakesOverWhenInAppStops() throws {
+        try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
+        app.markInApp(true)
+        runner.start(inAppGrace: 2)
+        usleep(300_000)
+        XCTAssertEqual(session.log, [])
+        app.markInApp(false)
+        wait("接着投") { app.readSnapshot()?.phase == .streaming }
+        XCTAssertEqual(messages.count, 0)
+    }
+
+    /// 还在等的时候用户停了直播，之后不能又自己开起来。
+    func testStoppedWhileWaitingForInApp() throws {
+        try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
+        app.markInApp(true)
+        runner.start(inAppGrace: 2)
+        usleep(150_000)
+        runner.systemFinished()
+        app.markInApp(false)
+        usleep(400_000)
+        XCTAssertEqual(session.log, [])
+        XCTAssertEqual(messages.count, 0)
+    }
+
     func testTvEndsWithReason() throws {
         try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
         runner.start()
