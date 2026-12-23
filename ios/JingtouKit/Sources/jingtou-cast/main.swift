@@ -4,7 +4,8 @@
 //   swift run jingtou-cast --search
 //   swift run jingtou-cast --scan 二维码内容 --store 目录      只记下电视和令牌，正在等确认的另一个进程会用上
 //
-// 运行中在标准输入键入：m 切模式、f 换填充、r 换清晰度、a 开关声音、b 黑屏 / 亮屏、s 地址 换电视、s 取消换电视、q 停止
+// 运行中在标准输入键入：m 切模式、f 换填充、r 换清晰度、a 开关声音、b 黑屏 / 亮屏、s 地址 换电视、s 取消换电视、
+// y / n 答「网络有点慢」、q 停止
 
 import AVFAudio
 import CoreMedia
@@ -158,6 +159,7 @@ let engine = SessionEngine(media: pipeline, store: store, tv: record(address), s
     if s.audioOn { line += " 有声" }
     if s.blackScreen { line += " 黑屏提示" }
     if s.networkSlow { line += " 网络慢" }
+    if let a = s.slowAdvice { line += " 建议\(a.tip.accept)（第 \(a.popup) 次）" }
     if let w = s.videoWidth, let h = s.videoHeight { line += " \(w)x\(h)" }
     let numbers = " fps=\(s.fps ?? 0) kbps=\(s.bitrateKbps ?? 0) rtt=\(s.rttMs ?? -1) latency=\(s.latencyMs ?? -1) dropped=\(s.dropped ?? 0) waitLeft=\(s.waitLeftMs ?? -1)"
     if line != shown.line || Int(Date().timeIntervalSince(t0)) % 5 == 0 { say("◆ " + line + numbers) }
@@ -180,6 +182,7 @@ Thread {
         case "b": screen.setBlack(!screen.black)
         case "s":
             if p.count > 1 { engine.switchTv(to: record(p[1])) } else if let tv = engine.snapshot.tv { engine.switchTv(to: tv) }
+        case "y", "n": if let a = engine.snapshot.slowAdvice { engine.answerSlow(a.tip, accept: p[0] == "y") }
         case "q": engine.stop()
         default: break
         }
