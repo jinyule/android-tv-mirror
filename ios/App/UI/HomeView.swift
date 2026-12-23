@@ -207,7 +207,8 @@ struct HomeView: View {
                 TvRow(tv: tv).cardRow()
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                         if !model.managing, tv.recorded, !model.inUse(tv) {
-                            Button { model.remove([tv.id]) } label: { Label("删除", systemImage: "trash") }.tint(Palette.red)
+                            // 只写字：带图标时新系统把字放到图标下面，灰得看不清
+                            Button("删除") { model.remove([tv.id]) }.tint(Palette.red)
                         }
                     }
             }
