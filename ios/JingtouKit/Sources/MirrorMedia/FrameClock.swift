@@ -85,9 +85,9 @@ struct LoadGovernor {
     /// 重建编码器后的头几秒不算：多半是刚开始投，或者刚切到别的 App、系统把编码器收走了一次，这几秒本来就乱。
     mutating func rebuilt(_ nowNs: Int64) { quietUntilNs = nowNs + 5_000_000_000; badSeconds = 0 }
 
-    /// 每秒一次。skipped = 编码器还没腾出手、只好跳过的帧；busy = 每帧平均处理用掉一个帧间隔的几成；
-    /// freeMemory = 进程离上限还有多少字节（拿不到传 nil）。返回这次有没有降档。
-    mutating func tick(nowNs: Int64, encoded: Int, skipped: Int, busy: Double, freeMemory: Int?, hot: Bool) -> Bool {
+    /// 每秒一次。skipped = 编码器还没腾出手、只好跳过的帧；short = 该出的新画面少出了几帧；
+    /// busy = 每帧平均处理用掉一个帧间隔的几成；freeMemory = 进程离上限还有多少字节（拿不到传 nil）。返回这次有没有降档。
+    mutating func tick(nowNs: Int64, encoded: Int, skipped: Int, short: Int, busy: Double, freeMemory: Int?, hot: Bool) -> Bool {
         guard step != .small else { return false }
         if let m = freeMemory, m > 0, m < 6 << 20 {
             step = .small
@@ -95,9 +95,11 @@ struct LoadGovernor {
             return true
         }
         guard nowNs >= quietUntilNs else { return false }
-        let total = encoded + skipped
+        // 没少出画面就不降：画面不动时芯片会降频，单帧处理自然变慢，那不是跟不上。
+        // 处理太慢时，来不及取的画面直接被新的盖掉，不算在 skipped 里，所以单帧慢的时候再看少出了几帧
+        let lost = max(skipped, busy > 0.9 ? short : 0), total = encoded + lost
         // 减到 30 帧是拿流畅换稳，所以要真的跑不到 40 帧、并且一直这样才划算；偶尔跳几帧不管
-        let behind = total >= 10 && (Double(skipped) > Double(total) / 3 || busy > 0.9)
+        let behind = total >= 10 && Double(lost) > Double(total) / 3
         badSeconds = behind || hot ? badSeconds + 1 : 0
         guard badSeconds >= 8 else { return false }
         badSeconds = 0
