@@ -290,7 +290,7 @@ final class PipelineTests: XCTestCase {
             let t0 = HostClock.nowNs(), n = 1024
             for k in 0..<43 {
                 let ns = t0 + Int64(Double(k * n) / d.mSampleRate * 1e9)
-                p.appAudio(tone(d, first: k * n, frames: n, ns: ns))
+                p.appAudio(Tone.sample(d, first: k * n, frames: n, ns: ns))
             }
             usleep(100_000)
             a.lock.withLock {
@@ -312,8 +312,11 @@ final class PipelineTests: XCTestCase {
             p.stop()
         }
     }
+}
 
-    private func tone(_ d: AudioStreamBasicDescription, first: Int, frames: Int, ns: Int64) -> CMSampleBuffer {
+/// 造一段声音：左声道 1 kHz，右声道 500 Hz。
+enum Tone {
+    static func sample(_ d: AudioStreamBasicDescription, first: Int, frames: Int, ns: Int64) -> CMSampleBuffer {
         func v(_ i: Int, _ ch: Int) -> Double { sin(Double(first + i) / d.mSampleRate * 2 * .pi * (ch == 0 ? 1000 : 500)) * 0.5 }
         var data = Data()
         let ch = Int(d.mChannelsPerFrame)
