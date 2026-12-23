@@ -1,0 +1,110 @@
+import Foundation
+
+/// 帧节拍（安卓 FramePacer 的时间规则，纯逻辑，时间一律用纳秒）。
+/// - 新画面一到、离上一帧够久就出；片源比目标帧率快时用额度限速。
+/// - 画面不动时系统不给新帧：离上一个真实帧满 max(2I, 66.7ms) 起重复上一帧，之后每 I 一次，电视不断流。
+struct FrameClock {
+    private(set) var intervalNs: Int64 = 1_000_000_000 / 30
+    private(set) var toleranceNs: Int64 = 2_000_000
+    private var lastDrawNs = Int64.min / 4
+    private var lastRealDrawNs = Int64.min / 4
+    private var lastPtsNs: Int64 = 0
+    private var creditNs: Int64 = 0
+    private var creditAtNs: Int64 = 0
+    private var arrivals: [Int64] = []
+    private(set) var haveFrame = false
+    private(set) var newFrame = false
+
+    mutating func configure(fps: Int, nowNs: Int64) {
+        intervalNs = 1_000_000_000 / Int64(max(1, fps))
+        toleranceNs = min(2_000_000, intervalNs / 12)
+        creditNs = intervalNs
+        creditAtNs = nowNs
+    }
+
+    /// 编码器重建后马上用手上的画面出一帧，不用等下一张新画面。
+    mutating func drawSoon() { if haveFrame { newFrame = true } }
+
+    mutating func arrived(_ nowNs: Int64) {
+        arrivals.append(nowNs)
+        if arrivals.count > 256 { arrivals.removeFirst(64) }
+        haveFrame = true
+        newFrame = true
+    }
+
+    private mutating func tooFast(_ nowNs: Int64) -> Bool {
+        while let f = arrivals.first, nowNs - f > 1_000_000_000 { arrivals.removeFirst() }
+        return Int64(arrivals.count) * intervalNs > 1_100_000_000
+    }
+
+    private var repeatAfterNs: Int64 { lastRealDrawNs + max(2 * intervalNs, 66_700_000) - toleranceNs }
+
+    /// 现在该不该出一帧。
+    mutating func shouldDraw(_ nowNs: Int64) -> Bool {
+        guard haveFrame else { return false }
+        creditNs = min(intervalNs + intervalNs / 2, creditNs + (nowNs - creditAtNs))
+        creditAtNs = nowNs
+        guard nowNs >= lastDrawNs + intervalNs - toleranceNs else { return false }
+        if newFrame { return creditNs >= intervalNs || !tooFast(nowNs) }
+        return creditNs >= intervalNs && nowNs >= repeatAfterNs
+    }
+
+    /// 下一次该看的时刻；还没有画面时为 nil。
+    mutating func nextCheck(_ nowNs: Int64) -> Int64? {
+        guard haveFrame else { return nil }
+        let gap = lastDrawNs + intervalNs - toleranceNs
+        let credit = creditAtNs + max(0, intervalNs - creditNs)
+        if newFrame { return tooFast(nowNs) ? max(gap, credit) : gap }
+        return max(gap, credit, repeatAfterNs)
+    }
+
+    /// 记一帧，返回它的时间戳：真实帧用采集时刻，重复帧用当前时刻，间隔不小于 I − 容差。
+    mutating func drawn(_ nowNs: Int64, sourcePtsNs: Int64) -> Int64 {
+        var pts = newFrame && sourcePtsNs > 0 ? sourcePtsNs : nowNs
+        if lastPtsNs > 0 { pts = max(pts, lastPtsNs + intervalNs - toleranceNs) }
+        lastPtsNs = pts
+        lastDrawNs = nowNs
+        creditNs = max(0, creditNs - intervalNs)
+        if newFrame { lastRealDrawNs = nowNs }
+        newFrame = false
+        return pts
+    }
+}
+
+/// 自动降档：编码跟不上或内存快到上限时往下退一档。只降不回，免得来回跳；下一次投屏重新从最高档开始。
+struct LoadGovernor {
+    enum Step: Int, Sendable { case full = 0, half, small }
+    private(set) var step = Step.full
+    private var badSeconds = 0
+    private var quietUntilNs: Int64 = 0
+
+    /// 重建编码器后的头几秒不算。
+    mutating func rebuilt(_ nowNs: Int64) { quietUntilNs = nowNs + 3_000_000_000; badSeconds = 0 }
+
+    /// 每秒一次。skipped = 编码器还没腾出手、只好跳过的帧；busy = 每帧平均处理用掉一个帧间隔的几成；
+    /// freeMemory = 进程离上限还有多少字节（拿不到传 nil）。返回这次有没有降档。
+    mutating func tick(nowNs: Int64, encoded: Int, skipped: Int, busy: Double, freeMemory: Int?, hot: Bool) -> Bool {
+        guard step != .small else { return false }
+        if let m = freeMemory, m > 0, m < 6 << 20 {
+            step = .small
+            badSeconds = 0
+            return true
+        }
+        guard nowNs >= quietUntilNs else { return false }
+        let total = encoded + skipped
+        let behind = total >= 10 && (Double(skipped) > Double(total) * 0.1 || busy > 0.9)
+        badSeconds = behind || hot ? badSeconds + 1 : 0
+        guard badSeconds >= 3 else { return false }
+        badSeconds = 0
+        step = step == .full ? .half : .small
+        return true
+    }
+
+    /// 第一档先减到 30 帧（清晰度不变），再不行降到 720p。
+    func apply(_ l: EncodeLimits) -> EncodeLimits {
+        var l = l
+        if step.rawValue >= Step.half.rawValue { l.fps = min(l.fps, 30) }
+        if step == .small { l.boxLong = min(l.boxLong, 1280); l.boxShort = min(l.boxShort, 720) }
+        return l
+    }
+}
