@@ -357,7 +357,7 @@ private struct TvRow: View {
                     }
                     Image(systemName: "tv").foregroundColor(on || current ? Brand.accent : .secondary).frame(minWidth: 28)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(tv.showName).foregroundColor(.primary).lineLimit(2).truncationMode(.middle)
+                        Text(tv.showName).foregroundColor(.primary).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
                         if let s = subtitle(current: current, target: target) { Text(s).font(.footnote).foregroundColor(.secondary).multilineTextAlignment(.leading) }
                     }
                     Spacer(minLength: 0)

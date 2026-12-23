@@ -281,7 +281,9 @@ final class AppModel: ObservableObject {
 
     /// 问要不要换到这台。面板、扫码页还没收完也可以直接调：`SheetHost` 会等收完再弹。
     func askSwitch(to tv: TvRecord) {
-        guard busy, tv.id != snap.tv?.id else { return }
+        guard busy, let now = snap.tv, tv.id != now.id else { return }
+        // 刚加的电视排在最前，会变成默认选中；先认准正在投的这台，取消切换后不会投错
+        cast.selectedTvId = now.id
         ask = .switchTv(to: tv)
     }
 
