@@ -13,9 +13,12 @@ final class SampleHandler: RPBroadcastSampleHandler {
         guard let link = CastLink(group: group) else {
             return finish("镜投的安装不完整，请重新安装镜投。")
         }
-        let r = BroadcastRunner(link: link, makeSession: Self.makeSession) { [weak self] text in
+        let r = BroadcastRunner(link: link, makeSession: { request, pipeline, changed in
+            SessionEngine(media: pipeline, store: TvStore(appGroup: group), tv: request.tv, settings: request.settings,
+                          lowMemory: true, onChange: changed)
+        }, finish: { [weak self] text in
             DispatchQueue.main.async { self?.finish(text) }
-        }
+        })
         runner = r
         r.start()
     }

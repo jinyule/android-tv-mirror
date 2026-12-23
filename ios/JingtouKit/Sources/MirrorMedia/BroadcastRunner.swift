@@ -1,31 +1,35 @@
 import Foundation
 
-/// 直播扩展需要会话做到的事。
+/// 直播扩展用到的会话操作，和 SessionEngine 的对外接口同名；单独列出来是为了测试时能换成假的。
 public protocol BroadcastSession: AnyObject, Sendable {
     var snapshot: SessionSnapshot { get }
     func start()
-    /// reason 是 SessionSnapshot.endCode 的取值；会话要告诉电视「结束了」再断开。
-    func stop(reason: String)
-    func update(_ settings: CastSettings)
-    func switchTv(to tv: TvRecord)
+    func stop(_ code: String)
+    func update(settings: CastSettings)
+    func switchTv(to record: TvRecord)
+    /// 等「再见」发给电视、收完尾。
+    func waitUntilEnded(timeout: TimeInterval) -> Bool
 }
 
-/// 直播扩展的流程：读 App 写好的目标，开会话，每秒写一次快照，收 App 的指令，结束时给出系统弹窗要说的话。
+extension SessionEngine: BroadcastSession {}
+
+/// 直播扩展的流程：读 App 写好的目标，开会话，把快照写回去（会话至少每秒报一次），收 App 的指令，结束时给出系统弹窗要说的话。
 /// 和 ReplayKit 无关，能在 Mac 上测。
 public final class BroadcastRunner: @unchecked Sendable {
+    /// 第三个参数：会话的快照变了就叫它。
+    public typealias MakeSession = (CastRequest, CapturePipeline, @escaping @Sendable (SessionSnapshot) -> Void) -> BroadcastSession
+
     public let pipeline = CapturePipeline()
     private let link: CastLink
-    private let makeSession: (CastRequest, CapturePipeline) -> BroadcastSession
+    private let makeSession: MakeSession
     private let finish: @Sendable (String?) -> Void
     private let q = DispatchQueue(label: "镜投.直播扩展")
     private var session: BroadcastSession?
     private var observation: CastLink.Observation?
-    private var timer: DispatchSourceTimer?
     private var over = false
 
     /// - Parameter finish: 会话自己结束时叫一次；参数是系统弹窗里的话，nil 表示悄悄结束。
-    public init(link: CastLink, makeSession: @escaping (CastRequest, CapturePipeline) -> BroadcastSession,
-                finish: @escaping @Sendable (String?) -> Void) {
+    public init(link: CastLink, makeSession: @escaping MakeSession, finish: @escaping @Sendable (String?) -> Void) {
         self.link = link
         self.makeSession = makeSession
         self.finish = finish
@@ -37,41 +41,33 @@ public final class BroadcastRunner: @unchecked Sendable {
                 over = true
                 return finish(BroadcastEndMessage.text("no_target"))
             }
-            let s = makeSession(request, pipeline)
+            let s = makeSession(request, pipeline) { [weak self] snap in self?.q.async { self?.write(snap) } }
             session = s
             observation = link.observe(.command, queue: q) { [weak self] in self?.takeCommands() }
             s.start()
-            let t = DispatchSource.makeTimerSource(queue: q)
-            t.setEventHandler { [weak self] in self?.beat() }
-            t.schedule(deadline: .now(), repeating: 1, leeway: .milliseconds(50))
-            t.resume()
-            timer = t
             takeCommands() // 订阅之前就发来的
         }
     }
-
-    /// 会话的快照变了就叫一下，不用等下一秒。
-    public func snapshotChanged() { q.async { [self] in beat() } }
 
     private func takeCommands() {
         guard !over, let s = session else { return }
         for c in link.takeCommands() {
             switch c {
-            case .stop: s.stop(reason: "stopped")
-            case let .settings(v): s.update(v)
+            case .stop: s.stop("stopped")
+            case let .settings(v): s.update(settings: v)
             case let .switchTv(tv): s.switchTv(to: tv)
             }
         }
-        beat()
     }
 
-    private func beat() {
-        guard !over, let s = session else { return }
-        let snap = s.snapshot
+    private func write(_ snap: SessionSnapshot) {
+        guard !over else { return }
         try? link.writeSnapshot(snap)
         switch snap.phase {
         case .ended, .denied:
             close()
+            // 一收尾系统就会收走进程，先等「再见」发出去
+            _ = session?.waitUntilEnded(timeout: 1)
             finish(BroadcastEndMessage.text(snap.endCode))
         case .idle, .connecting, .waitingConfirm, .streaming, .reconnecting: break
         }
@@ -79,8 +75,6 @@ public final class BroadcastRunner: @unchecked Sendable {
 
     private func close() {
         over = true
-        timer?.cancel()
-        timer = nil
         observation = nil
         pipeline.stop()
     }
@@ -89,9 +83,8 @@ public final class BroadcastRunner: @unchecked Sendable {
     public func systemFinished(maxWait: TimeInterval = 1) {
         let s: BroadcastSession? = q.sync { over ? nil : session }
         guard let s else { return }
-        s.stop(reason: "projection_stopped")
-        let deadline = Date().addingTimeInterval(maxWait)
-        while Date() < deadline, s.snapshot.phase != .ended { usleep(10_000) }
+        s.stop("projection_stopped")
+        _ = s.waitUntilEnded(timeout: maxWait)
         q.sync {
             guard !over else { return }
             var snap = s.snapshot

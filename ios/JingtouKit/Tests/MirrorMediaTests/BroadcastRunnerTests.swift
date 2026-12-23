@@ -8,14 +8,20 @@ final class BroadcastRunnerTests: XCTestCase {
         var log: [String] = []
         /// 收到停止以后多快真的结束；nil = 一直不结束。
         var stopsAfter: Double? = 0
+        var onChange: (SessionSnapshot) -> Void = { _ in }
         var snapshot: SessionSnapshot { lock.withLock { snap } }
-        func start() { lock.withLock { log.append("start"); snap.phase = .streaming } }
-        func stop(reason: String) {
+        func start() { lock.withLock { log.append("start"); snap.phase = .streaming }; onChange(snapshot) }
+        func stop(_ reason: String) {
             lock.withLock { log.append("stop " + reason) }
             if let s = stopsAfter { DispatchQueue.global().asyncAfter(deadline: .now() + s) { self.end(reason) } }
         }
-        func end(_ code: String) { lock.withLock { snap.phase = .ended; snap.endCode = code } }
-        func update(_ s: CastSettings) { lock.withLock { log.append("fit " + s.fit.rawValue); snap.settings = s } }
+        func end(_ code: String) { lock.withLock { snap.phase = .ended; snap.endCode = code }; onChange(snapshot) }
+        func update(settings s: CastSettings) { lock.withLock { log.append("fit " + s.fit.rawValue); snap.settings = s }; onChange(snapshot) }
+        func waitUntilEnded(timeout: TimeInterval) -> Bool {
+            let end = Date().addingTimeInterval(timeout)
+            while snapshot.phase != .ended, Date() < end { usleep(5000) }
+            return snapshot.phase == .ended
+        }
         func switchTv(to tv: TvRecord) { lock.withLock { log.append("tv " + tv.name) } }
     }
 
@@ -31,7 +37,7 @@ final class BroadcastRunnerTests: XCTestCase {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("runner-\(UUID().uuidString)")
         let group = "test.\(UUID().uuidString)"
         app = try CastLink(container: dir, group: group)
-        runner = BroadcastRunner(link: try CastLink(container: dir, group: group), makeSession: { [session] _, _ in session },
+        runner = BroadcastRunner(link: try CastLink(container: dir, group: group), makeSession: { [session] _, _, changed in session.onChange = changed; return session },
                                  finish: { [weak self] t in self?.lock.withLock { self?.finished.append(t) } })
     }
 
@@ -71,7 +77,6 @@ final class BroadcastRunnerTests: XCTestCase {
         runner.start()
         wait("开始") { app.readSnapshot()?.phase == .streaming }
         session.end("replaced")
-        runner.snapshotChanged()
         wait("说清楚原因") { messages.first??.contains("另一台手机") == true }
     }
 
@@ -80,7 +85,7 @@ final class BroadcastRunnerTests: XCTestCase {
             session.stopsAfter = after
             session.lock.withLock { session.snap = SessionSnapshot() }
             try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
-            let r = BroadcastRunner(link: try CastLink(container: dir, group: "x.\(UUID().uuidString)"), makeSession: { [session] _, _ in session }, finish: { _ in })
+            let r = BroadcastRunner(link: try CastLink(container: dir, group: "x.\(UUID().uuidString)"), makeSession: { [session] _, _, changed in session.onChange = changed; return session }, finish: { _ in })
             r.start()
             wait("开始") { app.readSnapshot()?.phase == .streaming }
             let t = Date()
