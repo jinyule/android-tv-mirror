@@ -13,14 +13,14 @@
 
 两个都要装，一个装手机，一个装电视，别装反。
 
-| 装在哪 | 下载 | 装好以后叫 | 系统要求 |
-|---|---|---|---|
-| 手机 | [**下载手机版**](https://github.com/jinyule/android-tv-mirror/releases/download/v0.1.7/jingtou-sender-0.1.7.apk) | 镜投 | 安卓 10 或更新 |
-| 电视 | [**下载电视版**](https://github.com/jinyule/android-tv-mirror/releases/download/v0.1.7/jingtou-receiver-0.1.7.apk) | 镜投接收端 | 安卓 4.4 或更新 |
+| 装在哪 | 下载 | 下不动换这里 | 装好以后叫 | 系统要求 |
+|---|---|---|---|---|
+| 手机 | [**下载手机版**](https://gitee.com/gkimfdqqqq/android-tv-mirror/releases/download/v0.1.7/jingtou-sender-0.1.7.apk) | [GitHub](https://github.com/jinyule/android-tv-mirror/releases/download/v0.1.7/jingtou-sender-0.1.7.apk) | 镜投 | 安卓 10 或更新 |
+| 电视 | [**下载电视版**](https://gitee.com/gkimfdqqqq/android-tv-mirror/releases/download/v0.1.7/jingtou-receiver-0.1.7.apk) | [GitHub](https://github.com/jinyule/android-tv-mirror/releases/download/v0.1.7/jingtou-receiver-0.1.7.apk) | 镜投接收端 | 安卓 4.4 或更新 |
 
 现在是 0.1.7 版，[全部版本](https://github.com/jinyule/android-tv-mirror/releases)。苹果手机不能用，也没有电脑版。
 
-在微信、QQ 里点下载没反应，点右上角「…」，选「在浏览器打开」。安装包放在 GitHub 上，有的网络打开慢或者下不动，换个网络再试。
+在微信、QQ 里点下载没反应，点右上角「…」，选「在浏览器打开」。两个地方的安装包是同一个文件，GitHub 在有的网络里会慢。
 
 ## 三步投上去
 
@@ -97,6 +97,8 @@
 **以前装过旧版（0.1.6 或更早）怎么办。** 新版盖不掉旧版，系统会当成另外一个 App。手机和电视都先装新的，再把旧的卸掉，然后打开新的。电视上新旧两个都留着会抢，可能投不上。设置和记住的手机、电视要重来一次。
 
 更多问题和试过的设备，看[图文说明](https://jinyule.github.io/android-tv-mirror/#faq)。没解决的，[在这里提](https://github.com/jinyule/android-tv-mirror/issues)（要有 GitHub 账号）。
+
+代码和最新的安装包在 [GitHub](https://github.com/jinyule/android-tv-mirror) 和 [Gitee](https://gitee.com/gkimfdqqqq/android-tv-mirror) 各放一份，内容一样。
 
 ---
 
