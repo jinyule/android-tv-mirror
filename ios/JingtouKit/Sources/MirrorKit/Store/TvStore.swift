@@ -79,17 +79,13 @@ public final class TvStore: @unchecked Sendable {
         set { change { $0.settings = newValue } }
     }
 
-    /// 用户选中的那台（TvRecord.id）。
-    public var selectedId: String? {
-        get { book().selected }
-        set { change { $0.selected = newValue } }
-    }
-
     /// 用过的电视，最近的在前；online 都是 nil。
     public func records() -> [TvRecord] {
         let b = book()
         return b.history.map { b.record($0) }
     }
+
+    func isKnown(_ id: String) -> Bool { book().history.contains { $0.id == id } }
 
     /// 补上用户起的名字和记录里的最新地址。
     func refreshed(_ tv: TvRecord) -> TvRecord {
@@ -131,12 +127,20 @@ public final class TvStore: @unchecked Sendable {
     }
 
     /// 放到「最近使用」最前。since 之后用户把这台删了就不写回来。
-    func remember(_ tv: TvRecord, since: Int? = nil) {
+    /// - Parameters:
+    ///   - used: 真的投上了；只是添加进来的传 false
+    ///   - pin: 手填的地址，以后搜到它也不改写
+    func remember(_ tv: TvRecord, since: Int? = nil, used: Bool = true, pin: Bool = false) {
         change {
             if let s = since, $0.deletedSince(s, host: tv.host, port: tv.port, tvId: tv.tvId) { return }
             let name = tv.name == tv.host || tv.name == TvBook.addressText(tv.host, tv.port) ? nil : tv.name
-            $0.remember(id: tv.id, name: name, host: tv.host, port: tv.port, tvId: tv.tvId, at: Date())
+            $0.remember(id: tv.id, name: name, host: tv.host, port: tv.port, tvId: tv.tvId, at: used ? Date() : nil)
+            if pin { $0.pinned = TvBook.key(tv.host, tv.port) }
         }
+    }
+
+    func rename(_ tv: TvRecord, to name: String?) {
+        change { $0.setCustomName(host: tv.host, port: tv.port, tvId: tv.tvId, name) }
     }
 
     func applyFound(_ found: [FoundTv]) {

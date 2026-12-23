@@ -168,8 +168,8 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     }
 
     /// 停止投屏。正在进行的握手会被立刻打断。
-    /// - Parameter code: 结束原因；在系统界面里停的传 `cancelled` / `projection_stopped` / `screen_off`
-    public func stop(_ code: String = "stopped") {
+    /// - Parameter code: 结束原因，取值同 `SessionSnapshot.endCode`；在系统界面里停的传 `cancelled` / `projection_stopped` / `screen_off`
+    public func stop(reason code: String = "stopped") {
         if let gone = s.sw?.s.oldGone, code == "stopped" {
             end(gone, bye: Proto.byeUser) // 旧电视已经没了，只是在等新的：结束原因是旧电视那边的
             return
@@ -192,7 +192,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         return closing.wait(timeout: deadline) == .success
     }
 
-    public func update(settings: CastSettings) {
+    public func update(_ settings: CastSettings) {
         s.settings = settings
         ctl.async { [self] in applySettings() }
         changed()
@@ -851,7 +851,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
 
     public func captureStopped(reason: String) {
         Log.info("采集停了：\(reason)")
-        stop(reason)
+        stop(reason: reason)
     }
 
     // MARK: - Connection.Listener（读写线程，转到控制队列）

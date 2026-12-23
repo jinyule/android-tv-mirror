@@ -1,6 +1,11 @@
 import Foundation
 import os
 
+/// 命令行工具用：把内部日志接出来。
+public enum CoreLog {
+    public static func forward(_ f: @escaping @Sendable (String) -> Void) { Log.tap = f }
+}
+
 /// 日志。不写手机 id、密钥、令牌（HELLO / HELLO_ACK 先过 TrustProof.redact）；电视名和地址按系统的隐私规则打码。
 enum Log {
     private static let logger = Logger(subsystem: "com.jinyule.mirror.ios", category: "core")
