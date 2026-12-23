@@ -1,0 +1,166 @@
+package com.jinyule.mirror.receiver;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+/** 声音存货的规则：什么时候加深、加多少、什么时候收、什么时候清干净。 */
+public class AudioCushionTest {
+    private static final long MS = 1000L;
+    private static final long S = 1000000L;
+    private static final long BASE = 200 * MS;
+    /** 5.0 电视的输出端：HAL 85ms + 一个周期 85ms。 */
+    private static final long OUT = 170 * MS;
+
+    private final AudioCushion c = new AudioCushion();
+
+    private String late(long at, long lateMs) {
+        return c.late(at, lateMs * MS, OUT, BASE, BASE + c.extraUs());
+    }
+
+    /** 从 from 起每 10ms 一块地走到 to，误差一直是 errUs；返回这期间的日志。 */
+    private String run(long from, long to, double errUs) {
+        String log = null;
+        for (long t = from; t < to; t += 10 * MS) {
+            String s = c.tick(t, errUs, 0);
+            if (s != null) log = s;
+        }
+        return log;
+    }
+
+    @Test
+    public void onceIsNotEnough() {
+        assertNull(late(10 * S, 220));
+        assertFalse(c.deepened());
+        assertEquals(0, c.extraUs());
+        assertNull("隔了 10 秒多才第二次，不算", late(20 * S + 100 * MS, 220));
+        assertFalse(c.deepened());
+    }
+
+    @Test
+    public void twiceWithinTenSecondsCoversTheLatest() {
+        late(10 * S, 260);
+        assertNotNull(late(13 * S, 180));
+        assertTrue(c.deepened());
+        assertEquals("盖住两次里最晚的 260：260 + 170 + 20 − 200", 250 * MS, c.extraUs());
+        assertNull("更小的一次不用再加", late(16 * S, 200));
+        assertNotNull("更晚的一次再加", late(19 * S, 290));
+        assertEquals(280 * MS, c.extraUs());
+    }
+
+    @Test
+    public void capped() {
+        late(10 * S, 520);
+        late(13 * S, 520);
+        assertEquals(300 * MS, c.extraUs());
+        AudioCushion wide = new AudioCushion(600 * MS);
+        wide.late(10 * S, 520 * MS, OUT, BASE, BASE);
+        wide.late(13 * S, 520 * MS, OUT, BASE, BASE);
+        assertEquals(400 * MS, wide.extraUs());
+    }
+
+    /** 一次停顿的声音分几批到，只算一次。 */
+    @Test
+    public void oneStallInPiecesIsOnce() {
+        late(10 * S, 400);
+        assertNull(late(10 * S + 300 * MS, 350));
+        assertNull(late(10 * S + 700 * MS, 300));
+        assertFalse(c.deepened());
+        assertNotNull(late(13 * S, 200));
+        assertEquals("按那次最晚的 400 算，封顶", 300 * MS, c.extraUs());
+    }
+
+    @Test
+    public void resumeSkipsOnlyWhatIsTooMuch() {
+        assertEquals("偶尔一次：跳回目标", 150 * MS, c.skipOnResume(350 * MS, 200 * MS));
+        late(10 * S, 350);
+        late(13 * S, 350);
+        assertEquals("加深着：不超过总上限就一点不跳", 0, c.skipOnResume(480 * MS, 500 * MS));
+        assertEquals(60 * MS, c.skipOnResume(560 * MS, 500 * MS));
+    }
+
+    @Test
+    public void releasesAfterTwentyFiveQuietSeconds() {
+        late(10 * S, 250);
+        late(13 * S, 250);
+        assertNull(run(13 * S, 37 * S, 150 * MS));
+        assertEquals(AudioCushion.HOLDING, c.phase());
+        late(37 * S, 200);
+        run(37 * S, 61 * S, 150 * MS);
+        assertEquals("中间又晚到一次，从那次重新数 25 秒", AudioCushion.HOLDING, c.phase());
+        run(61 * S, 62 * S + 20 * MS, 150 * MS);
+        assertEquals(AudioCushion.RELEASING, c.phase());
+        assertEquals("目标回到基准，多出来的由变速慢慢收", 0, c.extraUs());
+        assertNull("还多着，没收完", run(62 * S, 70 * S, 150 * MS));
+        assertTrue(c.deepened());
+        assertNotNull(run(70 * S, 70 * S + 20 * MS, 2 * MS));
+        assertFalse(c.deepened());
+    }
+
+    @Test
+    public void lateWhileReleasingStopsAtCurrentDepth() {
+        late(10 * S, 330);
+        late(13 * S, 330);
+        run(13 * S, 38 * S + 20 * MS, 150 * MS);
+        assertEquals(AudioCushion.RELEASING, c.phase());
+        assertNotNull("一次就停", c.late(45 * S, 160 * MS, OUT, BASE, 420 * MS));
+        assertEquals(AudioCushion.HOLDING, c.phase());
+        assertEquals("停在当时的 420", 220 * MS, c.extraUs());
+    }
+
+    @Test
+    public void lateWhileReleasingGoesDeeperIfNeeded() {
+        late(10 * S, 330);
+        late(13 * S, 330);
+        run(13 * S, 38 * S + 20 * MS, 150 * MS);
+        c.late(45 * S, 300 * MS, OUT, BASE, 260 * MS);
+        assertEquals("当时的 260 盖不住 300", 290 * MS, c.extraUs());
+    }
+
+    @Test
+    public void resetForgetsEverything() {
+        late(10 * S, 250);
+        assertFalse(c.reset());
+        assertNull("清掉以后重新数两次", late(12 * S, 250));
+        late(14 * S, 250);
+        assertTrue(c.reset());
+        assertEquals(0, c.extraUs());
+        assertFalse(c.deepened());
+        assertNull(late(16 * S, 250));
+    }
+
+    /** 平时的慢规则照旧：20 秒净删超过 25ms 加 20ms，最多 100ms；三个平稳窗口退 10ms。 */
+    @Test
+    public void slowRuleAsBefore() {
+        long t = S;
+        for (int w = 0; w < 7; w++) {
+            c.tick(t, 0, 30 * MS);
+            t += 20 * S;
+        }
+        c.tick(t, 0, 30 * MS);
+        assertEquals(100 * MS, c.extraUs());
+        assertFalse(c.deepened());
+        for (int w = 0; w < 3; w++) {
+            t += 20 * S;
+            c.tick(t, 0, 0);
+        }
+        assertEquals(90 * MS, c.extraUs());
+    }
+
+    /** 加深以后只有一套规则：变速补上去的量不触发慢规则，两边的加量不相加。 */
+    @Test
+    public void rulesDoNotStack() {
+        c.tick(S, 0, 30 * MS);
+        c.tick(21 * S, 0, 30 * MS);
+        assertEquals(20 * MS, c.extraUs());
+        late(25 * S, 250);
+        late(28 * S, 250);
+        assertEquals("250 + 170 + 20 − 200，不再加那 20", 240 * MS, c.extraUs());
+        for (long t = 28 * S; t < 52 * S; t += 10 * MS) c.tick(t, 0, -200);
+        assertEquals(240 * MS, c.extraUs());
+    }
+}

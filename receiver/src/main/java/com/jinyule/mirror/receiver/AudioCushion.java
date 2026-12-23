@@ -1,0 +1,178 @@
+package com.jinyule.mirror.receiver;
+
+/**
+ * 声音存货：在基准目标延迟上再多留多少（{@link #extraUs}），全都由这里说了算。纯逻辑，时刻由调用方给，单位微秒。
+ *
+ * <p>平时（{@link #STEADY}）只有一条慢规则：20 秒里为维持目标净删 / 净插超过 25ms，加 20ms，最多 100ms；
+ * 连着三个窗口都平稳，退 10ms。
+ *
+ * <p>low_latency 下声音 10 秒内晚到两次以上（{@link #late}），一次把存货加到盖得住这段时间最晚的那一次，总目标不超过
+ * {@link #capUs}，进入 {@link #HOLDING}。这期间慢规则停用；多出来的延迟不切，不够的用变慢 2% 补，不插静音。
+ * 连着 {@link #HOLD_US} 没有晚到才开始收（{@link #RELEASING}）：静音块跳过、有声音最多快 2%；收到一半又晚到就停在当时的深度。
+ * quality 下不进这个状态，那边有自己的追回期（{@link AudioPipeline}）。
+ *
+ * <p>除 {@link #extraUs()}、{@link #deepened()} 外只在播放线程调用。
+ */
+final class AudioCushion {
+    static final int STEADY = 0;
+    static final int HOLDING = 1;
+    static final int RELEASING = 2;
+
+    static final long CAP_US = 500000L;
+    /** 两次晚到相隔不超过这么久才加深。 */
+    static final long TRIGGER_WINDOW_US = 10000000L;
+    /** 一次停顿的声音可能分几批到：这么久以内的几次晚到算一次。 */
+    static final long SAME_STALL_US = 1000000L;
+    static final long HOLD_US = 25000000L;
+    static final long MARGIN_US = 20000L;
+
+    private static final long STEP_WINDOW_US = 20000000L;
+    private static final long STEP_US = 20000L;
+    private static final long STEP_MAX_US = 100000L;
+    private static final int STEP_QUIET_WINDOWS = 3;
+    /** 比目标多不到这么多就算收完。 */
+    private static final double DONE_US = 3000;
+
+    private final long capUs;
+    private volatile long extraUs;
+    private volatile int phase = STEADY;
+
+    /** 最近这次停顿、上一次停顿：开始时刻和晚了多少；时刻 0 = 没有。 */
+    private long stallAtUs;
+    private long stallLateUs;
+    private long prevAtUs;
+    private long prevLateUs;
+    private long lastLateUs;
+    private long releaseFromUs;
+
+    private long windowStartUs;
+    private long windowNetUs;
+    private int quietWindows;
+
+    AudioCushion() {
+        this(CAP_US);
+    }
+
+    AudioCushion(long capUs) {
+        this.capUs = capUs;
+    }
+
+    long capUs() {
+        return capUs;
+    }
+
+    /** 比基准目标多留多少。 */
+    long extraUs() {
+        return extraUs;
+    }
+
+    int phase() {
+        return phase;
+    }
+
+    /** 因为晚到加深了、还没收完。 */
+    boolean deepened() {
+        return phase != STEADY;
+    }
+
+    /**
+     * low_latency 下晚到一次。
+     *
+     * @param lateUs     这一块比采集晚了多少才到
+     * @param outUs      电视输出端最少要提前多久拿到声音
+     * @param baseUs     基准目标延迟
+     * @param measuredUs 现在实际的声音延迟
+     * @return 加深了就返回要记的日志，否则 null
+     */
+    String late(long nowUs, long lateUs, long outUs, long baseUs, long measuredUs) {
+        lastLateUs = nowUs;
+        if (stallAtUs != 0 && nowUs - stallAtUs < SAME_STALL_US) {
+            stallLateUs = Math.max(stallLateUs, lateUs);
+        } else {
+            prevAtUs = stallAtUs;
+            prevLateUs = stallLateUs;
+            stallAtUs = nowUs;
+            stallLateUs = lateUs;
+        }
+        boolean again = prevAtUs != 0 && stallAtUs - prevAtUs <= TRIGGER_WINDOW_US;
+        if (phase == STEADY && !again) return null;
+        long worst = again ? Math.max(stallLateUs, prevLateUs) : stallLateUs;
+        long want = Math.min(capUs, worst + outUs + MARGIN_US) - baseUs;
+        boolean stopped = phase == RELEASING;
+        if (stopped) want = Math.max(want, Math.min(capUs, measuredUs) - baseUs);
+        if (phase == HOLDING && want <= extraUs) return null;
+        phase = HOLDING;
+        extraUs = Math.max(extraUs, want);
+        return "声音又晚到 " + lateUs / 1000 + "ms，" + (stopped ? "不再收，存货停在 " : "存货加深到 ") + extraUs / 1000
+                + "ms（目标音频延迟 " + (baseUs + extraUs) / 1000 + "ms）";
+    }
+
+    /**
+     * low_latency 下声音断过、刚接上时：直接接着放的话延迟是 resumeUs。返回开头要跳过多少，让延迟不超过此刻允许的深度。
+     * 本来就断着，在这里跳过不多出一处接缝。
+     */
+    long skipOnResume(long resumeUs, long targetUs) {
+        return Math.max(0, resumeUs - (phase == HOLDING ? capUs : targetUs));
+    }
+
+    /**
+     * 每块调用。
+     *
+     * <p>开始收时目标一下回到基准，调用方要把手里的误差换算到新目标上，再按变速慢慢追。
+     *
+     * @param errUs   实际延迟比目标多多少（平滑后），NaN = 还不知道
+     * @param netUs   这一块为维持目标删掉（正）或插入（负）了多少
+     * @return 要记的日志，或 null
+     */
+    String tick(long nowUs, double errUs, long netUs) {
+        if (phase == HOLDING) {
+            if (nowUs - lastLateUs < HOLD_US) return null;
+            phase = RELEASING;
+            releaseFromUs = nowUs;
+            extraUs = 0;
+            return null; // 收完再记一行
+        }
+        if (phase == RELEASING) {
+            if (Double.isNaN(errUs) || errUs > DONE_US) return null;
+            long ms = (nowUs - releaseFromUs) / 1000;
+            reset();
+            return "声音连着 " + HOLD_US / 1000000L + " 秒没有晚到，存货已收回，用了 " + ms + "ms";
+        }
+        return step(nowUs, netUs);
+    }
+
+    private String step(long nowUs, long netUs) {
+        if (windowStartUs == 0) windowStartUs = nowUs;
+        windowNetUs += netUs;
+        if (nowUs - windowStartUs < STEP_WINDOW_US) return null;
+        long net = Math.abs(windowNetUs);
+        boolean cut = windowNetUs > 0;
+        windowStartUs = nowUs;
+        windowNetUs = 0;
+        if (net > 25000L && extraUs < STEP_MAX_US) {
+            extraUs += STEP_US;
+            quietWindows = 0;
+            return "20 秒内净" + (cut ? "删" : "插") + " " + net / 1000 + "ms 采样（疑似欠载或网络抖动），存货加深到 "
+                    + extraUs / 1000 + "ms";
+        }
+        if (net <= 10000L && extraUs > 0 && ++quietWindows >= STEP_QUIET_WINDOWS) {
+            extraUs = Math.max(0, extraUs - 10000L);
+            quietWindows = 0;
+            return "音频平稳，存货回落到 " + extraUs / 1000 + "ms";
+        }
+        return null;
+    }
+
+    /** 真断流、换格式、切到 quality：晚到的记录和加深全部作废，回到基准目标。返回之前是不是加深着。 */
+    boolean reset() {
+        boolean was = deepened();
+        phase = STEADY;
+        if (was) extraUs = 0;
+        stallAtUs = 0;
+        prevAtUs = 0;
+        windowStartUs = 0;
+        windowNetUs = 0;
+        quietWindows = 0;
+        return was;
+    }
+}

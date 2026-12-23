@@ -42,6 +42,14 @@ public class AudioRealClockTest {
         private long tsFrame = -1;
         private long tsNs;
         volatile boolean released;
+        /** 欠载了几次（连着的几个周期算一次）。 */
+        private int underruns;
+        private boolean starving;
+
+        synchronized int underruns() {
+            advance();
+            return underruns;
+        }
 
         private synchronized void advance() {
             if (!playing) return;
@@ -57,6 +65,9 @@ public class AudioRealClockTest {
                 long at = activeNs + periods * periodNs;
                 tsFrame = consumed;
                 tsNs = at + HAL_US * 1000L;
+                boolean short0 = written - consumed < PERIOD;
+                if (short0 && !starving) underruns++;
+                starving = short0;
                 consumed += Math.min(PERIOD, written - consumed);
                 periods++;
             }

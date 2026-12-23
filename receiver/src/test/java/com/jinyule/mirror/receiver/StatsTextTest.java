@@ -34,6 +34,9 @@ public class StatsTextTest {
         StatsText.detail(old, detail::put);
         assertEquals("6.0 Mbps · 往返 2 ms", brief.get(TvText.TV_STATS_K_NET));
         assertEquals("175 ms（目标 160）", detail.get(TvText.TV_STATS_KD_AUDIO));
+        old.stats.audioDeepMs = 60;
+        StatsText.detail(old, detail::put);
+        assertEquals("175 ms（目标 160，加深 60）", detail.get(TvText.TV_STATS_KD_AUDIO));
         assertEquals("20 ms · 2.0 帧", detail.get(TvText.TV_STATS_KD_DECODE));
 
         Session next = session("手机乙");

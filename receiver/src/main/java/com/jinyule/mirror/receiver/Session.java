@@ -823,8 +823,9 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         // 用音频目标延迟（稳定）而不是瞬时值；视频用 /proc/msp 测到的显示延迟（已含延后量）
         long audioUs = (audio.targetUs() + stats.audioErrMs * 1000L);
         long diff = audioUs - stats.latencyMs * 1000L; // >0：音频比画面晚
+        long follow = audio.latencyForVideoUs(stats.audioErrMs * 1000L) - stats.latencyMs * 1000L;
         long allow = isQualityMode() ? 0 : llAvAllowUs;
-        long err = diff - allow;
+        long err = follow - allow;
         if (err > 10000L || (err < -10000L && avPaceUs > 0)) {
             avPaceUs = hiVoCap.apply(nextAvPaceUs(avPaceUs, err, isQualityMode()), Protocol.nowUs());
             v.setPaceUs(avPaceUs);
@@ -844,12 +845,12 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     /** 每 5 秒打一行统计日志，便于用 logcat 验证。 */
     private void logStats() {
         String audioLine = String.format(java.util.Locale.US,
-                "音频块%d 整块丢%d（积压%d次） 微调删%d 插%d 跳变%d 重对齐%d 音频延迟%dms 目标%dms 偏差%dms 音画偏差%s 视频延后%dms"
+                "音频块%d 整块丢%d（积压%d次） 微调删%d 插%d 跳变%d 重对齐%d 音频延迟%dms 目标%dms（加深%d） 偏差%dms 音画偏差%s 视频延后%dms"
                         + " 延后到顶%d次共%dms%s",
                 stats.audioChunks.get(), stats.audioDropped.get(), stats.audioBacklogDrops.get(),
                 stats.audioFramesDropped.get(), stats.audioFramesInserted.get(), stats.audioJumps.get(),
                 stats.audioResyncs.get(),
-                stats.audioLatencyMs, stats.audioTargetMs, stats.audioErrMs,
+                stats.audioLatencyMs, stats.audioTargetMs, stats.audioDeepMs, stats.audioErrMs,
                 stats.avOffsetMs == Stats.AV_OFFSET_UNKNOWN ? "未知" : stats.avOffsetMs + "ms", avPaceUs / 1000,
                 stats.avCapEnters.get(), stats.avCapMs.get(), stats.avCapped ? "（正在顶）" : "");
         HiVoVideoPipeline v = hiVo;
