@@ -43,4 +43,6 @@ swift test --package-path ios/JingtouKit
 
 iOS 17 及以上用 `devicectl` 安装。iOS 15、16 它不支持，脚本会改用 `scripts/legacy_device.c`，那里用的是 macOS 自带的 MobileDevice 框架，不用另装工具。看老设备上镜投的日志：`ios/build/legacy_device log 60`。
 
+Xcode 27 不支持 iOS 16 及更早的设备，所以也不会把它们登记到你的团队里，没登记就装不上。老设备要先登记一次：付费团队可以在开发者网站上加设备；免费个人团队要用支持它的旧版 Xcode 连一次。
+
 用免费个人团队签名时，装好的 App 7 天后要重装一次。

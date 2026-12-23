@@ -21,13 +21,46 @@ fi
 
 app=build/dd-device/Build/Products/Release-iphoneos/Jingtou.app
 mkdir -p build
+
+# 列出插着线、已信任的新设备：标识、UDID、机型
+json=$(mktemp -t jingtou-devices)
+trap 'rm -f "$json"' EXIT
+xcrun devicectl list devices --json-output "$json" >/dev/null 2>&1
+devices=$(/usr/bin/python3 -I - "$json" "$kind" <<'P'
+import json, sys
+kind = sys.argv[2]
+try:
+    found = json.load(open(sys.argv[1]))["result"]["devices"]
+except ValueError:
+    found = []
+for d in found:
+    h, c = d.get("hardwareProperties", {}), d.get("connectionProperties", {})
+    model = h.get("productType") or ""
+    if h.get("reality") == "simulated" or c.get("transportType") != "wired" or c.get("pairingState") != "paired":
+        continue
+    if not model.startswith(("iPhone", "iPad")) or (kind != "all" and not model.lower().startswith(kind)):
+        continue
+    print(d["identifier"], h.get("udid", ""), model)
+P
+)
+
 if [ $build = 1 ]; then
+    # 指着具体设备编译，Xcode 才会把它登记到团队里；没有新设备就编通用的
+    destinations=()
+    while read -r _ udid _; do
+        [ -n "$udid" ] && destinations+=(-destination "id=$udid")
+    done <<<"$devices"
+    [ ${#destinations[@]} -gt 0 ] || destinations=(-destination 'generic/platform=iOS')
     echo "编译签名版……"
     if ! xcodebuild -project Jingtou.xcodeproj -scheme Jingtou -configuration Release \
-        -destination 'generic/platform=iOS' -derivedDataPath build/dd-device \
-        -allowProvisioningUpdates build >build/install.log 2>&1; then
+        "${destinations[@]}" -destination-timeout 30 -derivedDataPath build/dd-device \
+        -allowProvisioningUpdates -allowProvisioningDeviceRegistration build >build/install.log 2>&1; then
         echo "编译失败（日志 ios/build/install.log）"
-        grep 'error:' build/install.log | sort -u | sed -E 's/[A-Z0-9]{10}/<团队号>/g' | head -20
+        if grep -q 'Developer Mode disabled' build/install.log; then
+            echo "设备的开发者模式没开：设置 → 隐私与安全性 → 开发者模式，打开后会重启一次。"
+        fi
+        grep 'error:' build/install.log | grep -v 'platform:' | sort -u \
+            | sed -E 's/\b[A-Z0-9]{10}\b/<团队号>/g; s/[^ ]+@[^ ]+/<账号>/g; s/[0-9A-F]{8}-[0-9A-F-]{16,}/<设备>/g' | head -20
         exit 1
     fi
 fi
@@ -36,9 +69,7 @@ fi
 done_any=0; bad=0
 
 # 新设备
-json=$(mktemp -t jingtou-devices)
-xcrun devicectl list devices --json-output "$json" >/dev/null 2>&1
-while read -r id model; do
+while read -r id _ model; do
     [ -n "$id" ] || continue
     done_any=1
     echo "装到 $model ……"
@@ -49,20 +80,7 @@ while read -r id model; do
         echo "没装上：$model"
         grep -iE 'error|reason' build/install-device.log | head -8 | sed -E 's/[0-9A-F]{8}-[0-9A-F-]{16,}/<设备>/g'
     fi
-done < <(/usr/bin/python3 -I - "$json" "$kind" <<'P'
-import json, sys
-kind = sys.argv[2]
-for d in json.load(open(sys.argv[1]))["result"]["devices"]:
-    h, c = d.get("hardwareProperties", {}), d.get("connectionProperties", {})
-    model = h.get("productType") or ""
-    if h.get("reality") == "simulated" or c.get("transportType") != "wired" or c.get("pairingState") != "paired":
-        continue
-    if not model.startswith(("iPhone", "iPad")) or (kind != "all" and not model.lower().startswith(kind)):
-        continue
-    print(d["identifier"], model)
-P
-)
-rm -f "$json"
+done <<<"$devices"
 
 # 老设备
 tool=build/legacy_device
