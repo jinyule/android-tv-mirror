@@ -20,7 +20,7 @@ struct HomeView: View {
         Group {
             if wide {
                 SplitContainer {
-                    List { tvSection }
+                    List { tvSection; if !model.managing { addSection } }
                         .listStyle(.insetGrouped).refreshable { await refresh() }
                         .navigationTitle("镜投").navigationBarTitleDisplayMode(.large)
                         .bottomBar { if model.managing { Dock.Bar { DeleteButton() } } }
@@ -39,7 +39,7 @@ struct HomeView: View {
                             castingSections(withTvs: true)
                         } else {
                             tvSection
-                            if !model.managing { setupSections }
+                            if !model.managing { addSection; setupSections }
                         }
                     }
                     .refreshable { await refresh() }
@@ -56,6 +56,7 @@ struct HomeView: View {
     private func page<C: View>(@ViewBuilder _ content: () -> C) -> some View {
         List { content() }
             .listStyle(.insetGrouped)
+            .readableWidth(wide ? width - 360 : 0)
             .bottomBar { Dock(deletes: !wide) }
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
@@ -76,7 +77,9 @@ struct HomeView: View {
     @ViewBuilder private var statusSections: some View {
         // 一台电视都没有时，下面的空状态已经说清楚了
         if model.busy || !model.tvs.isEmpty || !model.networkUp || permission.denied {
-            Section { StatusRow(info: model.screenInfo(localNetworkDenied: permission.denied)) }
+            Section { StatusRow(info: model.screenInfo(localNetworkDenied: permission.denied)) } footer: {
+                if !model.nextStep.isEmpty, !permission.denied { Text(model.nextStep) }
+            }
         }
         if model.busy { busyNotice } else { restingNotice }
         if model.snap.switchingTo != nil { Section { SwitchNotice() } }
@@ -170,27 +173,33 @@ struct HomeView: View {
                         }
                     }
             }
-            if !model.managing { addRows }
+            if model.tvs.isEmpty { noTvRow }
         } header: { tvHeader }
     }
 
     /// 搜完一台也没有，又不是网络或权限的事。
     private var nothingFound: Bool { model.tvs.isEmpty && !model.cast.searching && model.networkUp && !permission.denied }
 
-    @ViewBuilder private var addRows: some View {
-        if model.tvs.isEmpty {
-            if model.cast.searching {
-                HStack(spacing: 12) {
-                    ProgressView()
-                    Text("正在搜索同一网络里的电视…").foregroundColor(.secondary)
-                }
-            } else if nothingFound {
-                EmptyState(icon: "tv", title: "没有找到电视", message: "在电视上打开「镜投接收端」，再扫屏幕上的二维码。手机和电视要连在同一个网络。") {
-                    Button { model.sheet = .scan } label: { BigLabel(title: "扫码添加电视", icon: "qrcode.viewfinder") }
-                        .prominentButton().accessibilityIdentifier(ID.scan)
-                }
+    @ViewBuilder private var noTvRow: some View {
+        if model.cast.searching {
+            HStack(spacing: 12) {
+                ProgressView()
+                Text("正在搜索同一网络里的电视…").foregroundColor(.secondary)
             }
+        } else if nothingFound {
+            EmptyState(icon: "tv", title: "没有找到电视", message: "在电视上打开「镜投接收端」，再扫屏幕上的二维码。手机和电视要连在同一个网络。") {
+                Button { model.sheet = .scan } label: { BigLabel(title: "扫码添加电视", icon: "qrcode.viewfinder") }
+                    .prominentButton().accessibilityIdentifier(ID.scan)
+            }
+        } else {
+            Text("还没有电视").foregroundColor(.secondary)
         }
+    }
+
+    /// 和真的电视分开放，一眼分得清哪些是电视。
+    private var addSection: some View { Section { addRows } }
+
+    @ViewBuilder private var addRows: some View {
         if !nothingFound {
             Button { model.sheet = .scan } label: { RowLabel(icon: "qrcode.viewfinder", title: "扫码添加电视") }.accessibilityIdentifier(ID.scan)
         }
@@ -202,20 +211,23 @@ struct HomeView: View {
         EndsRow(spacing: 18) {
             Text(model.managing ? "选要删的电视" : "电视").accessibilityAddTraits(.isHeader)
         } tail: {
-            if model.managing {
-                let all = Set(model.tvs.filter { $0.recorded && !model.inUse($0) }.map(\.id))
-                Button(model.picked == all ? "全不选" : "全选") { model.picked = model.picked == all ? [] : all }
-                Button("完成") { withAnimation { model.managing = false; model.picked = [] } }.font(.subheadline.weight(.semibold))
-            } else {
-                if model.cast.searching {
-                    ProgressView().accessibilityLabel("正在搜索")
+            Group {
+                if model.managing {
+                    let all = Set(model.tvs.filter { $0.recorded && !model.inUse($0) }.map(\.id))
+                    Button(model.picked == all ? "全不选" : "全选") { model.picked = model.picked == all ? [] : all }
+                    Button("完成") { withAnimation { model.managing = false; model.picked = [] } }
                 } else {
-                    Button("搜索") { model.cast.search() }.disabled(!model.networkUp).accessibilityIdentifier(ID.search)
+                    if model.cast.searching {
+                        ProgressView().accessibilityLabel("正在搜索")
+                    } else {
+                        Button("搜索") { model.cast.search() }.disabled(!model.networkUp).accessibilityIdentifier(ID.search)
+                    }
+                    if model.hasRecords, !model.busy { Button("编辑") { withAnimation { model.manage() } }.accessibilityIdentifier(ID.edit) }
                 }
-                if model.hasRecords, !model.busy { Button("编辑") { withAnimation { model.manage() } }.accessibilityIdentifier(ID.edit) }
             }
+            .font(.subheadline)
         }
-        .font(.subheadline).textCase(nil)
+        .textCase(nil)
     }
 
     // MARK: 投之前
@@ -276,11 +288,11 @@ struct HomeView: View {
             Section {
                 DisclosureGroup(isExpanded: $showSwitch) {
                     ForEach(Array(model.tvs.enumerated()), id: \.element.id) { TvRow(tv: $1, index: $0) }
-                    addRows
                 } label: {
                     RowLabel(icon: "tv", title: "换一台电视").accessibilityIdentifier(ID.switchTv)
                 }
             }
+            if showSwitch { addSection }
         }
         if model.snap.phase == .streaming {
             Section {
@@ -473,8 +485,6 @@ struct StartButton<Label: View>: View {
 /// 固定在底部的主按钮，上面是刚做完的事的回话。
 struct Dock: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.verticalSizeClass) private var height
-    @Environment(\.sizeCategory) private var category
     /// 选电视删除时，这里换成删除按钮；两栏时删除按钮在左栏。
     var deletes: Bool
 
@@ -499,10 +509,6 @@ struct Dock: View {
             if deletes, model.managing {
                 DeleteButton()
             } else {
-                // 字特别大时这行会占掉半个屏幕，让给上面的内容
-                if !model.dockNote.isEmpty, height != .compact, !category.isAccessibilityCategory {
-                    Text(model.dockNote).font(.footnote).foregroundColor(.secondary).multilineTextAlignment(.center)
-                }
                 button
             }
         }
@@ -521,11 +527,11 @@ struct Dock: View {
                 if model.awaitingSystem, model.startMethod == .contentPicker {
                     Button {} label: { BigLabel(title: "等你在系统的框里点开始", color: .secondary) }.buttonStyle(WaitingButtonStyle()).disabled(true)
                 } else {
-                    StartButton { BigLabel(title: model.ending?.failed == true ? "重新连接" : "开始投屏", name: tv.showName, icon: "play.fill") }
+                    StartButton { BigLabel(title: model.startTitle, name: tv.showName, icon: "play.fill") }
                 }
             } else {
                 Button {} label: { BigLabel(title: "开始投屏", icon: "play.fill", color: .secondary) }
-                    .buttonStyle(WaitingButtonStyle()).disabled(true).accessibilityHint(model.dockNote).accessibilityIdentifier(ID.start)
+                    .buttonStyle(WaitingButtonStyle()).disabled(true).accessibilityHint(model.nextStep).accessibilityIdentifier(ID.start)
             }
         }
     }

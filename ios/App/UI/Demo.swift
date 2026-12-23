@@ -165,7 +165,8 @@ enum DemoScene: String, CaseIterable, Identifiable {
         let defaults = UserDefaults(suiteName: "demo-\(rawValue)")!
         defaults.set(true, forKey: "ui.welcomed")
         defaults.set(true, forKey: "ui.startGuided")
-        var method = StartMethod.broadcastButton
+        // iPad 图按 iOS 27 起的做法出，和真机一致
+        var method: StartMethod = Device.isPad && self != .guideBroadcast ? .contentPicker : .broadcastButton
         if [.homeSingleWindow, .homeAwaiting, .guidePicker, .guidePickerWindow, .castingWindow].contains(self) {
             method = .contentPicker
             c.canSingleWindow = true

@@ -18,12 +18,13 @@ struct NavContainer<Content: View>: View {
 
 /// 左右两栏一直都在的导航，iPad 宽窗口用。
 struct SplitContainer<Side: View, Detail: View>: View {
+    @State private var sideShown = true
     @ViewBuilder var side: Side
     @ViewBuilder var detail: Detail
 
     var body: some View {
         if #available(iOS 16, *) {
-            NavigationSplitView(columnVisibility: .constant(.all)) {
+            NavigationSplitView(columnVisibility: Binding(get: { sideShown ? .all : .detailOnly }, set: { sideShown = $0 != .detailOnly })) {
                 side.navigationSplitViewColumnWidth(min: 320, ideal: 360, max: 420).modifier(NoSidebarToggle())
             } detail: {
                 NavigationStack { detail }
@@ -45,9 +46,21 @@ extension View {
     /// 固定在底部的一条。
     @ViewBuilder func bottomBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
         if #available(iOS 26, *) {
-            safeAreaBar(edge: .bottom, spacing: 0, content: bar).scrollEdgeEffectStyle(.hard, for: .bottom)
+            safeAreaBar(edge: .bottom, spacing: 0, content: bar)
         } else {
             safeAreaInset(edge: .bottom, spacing: 0) { bar().background(.bar) }
+        }
+    }
+
+    /// 宽窗口里内容居中，一行别太长。
+    @ViewBuilder func readableWidth(_ width: CGFloat) -> some View {
+        let side = (width - 680) / 2
+        if side <= 20 {
+            self
+        } else if #available(iOS 17, *) {
+            safeAreaPadding(.horizontal, side)
+        } else {
+            frame(maxWidth: 720).frame(maxWidth: .infinity).background(Color(.systemGroupedBackground).ignoresSafeArea())
         }
     }
 
@@ -92,6 +105,7 @@ struct WaitingButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.padding(.horizontal, 20).padding(.vertical, 11)
             .background(Color(.tertiarySystemFill), in: Capsule())
+            .background(.thickMaterial, in: Capsule())
     }
 }
 
@@ -126,7 +140,7 @@ struct EndsRow<Head: View, Tail: View>: View {
                 HStack(spacing: spacing) { tail }
             }
         } else {
-            HStack(alignment: .firstTextBaseline, spacing: spacing) {
+            HStack(spacing: spacing) {
                 head
                 Spacer(minLength: 0)
                 tail

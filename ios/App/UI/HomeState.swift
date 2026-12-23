@@ -94,8 +94,10 @@ extension AppModel {
         return tv.lastUsed == nil ? ("手动添加", false) : ("最近使用", false)
     }
 
-    /// 主按钮上面那行小字。
-    var dockNote: String {
+    var startTitle: String { ending?.failed == true ? "重新连接" : "开始投屏" }
+
+    /// 状态下面那行小字：接下来该做什么、最多等多久。
+    var nextStep: String {
         switch snap.phase {
         case .connecting: return "最多等 2 分钟，电视就绪后自动开始"
         case .waitingConfirm:
@@ -108,7 +110,7 @@ extension AppModel {
         case .idle, .ended, .denied:
             if selected == nil { return networkUp ? (cast.searching ? "正在找电视…" : tvs.isEmpty ? "先找到电视" : "先选一台电视") : "先连上 Wi‑Fi" }
             let tap = startMethod == .broadcastButton ? "点「开始直播」" : scope == .singleWindow ? "选好要投的 App" : "点「共享整个屏幕」"
-            return (awaitingSystem ? "在弹出的框里" : "点了以后，在弹出的框里") + tap
+            return (awaitingSystem ? "在弹出的框里" : "点「\(startTitle)」以后，在弹出的框里") + tap
         }
     }
 
