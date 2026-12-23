@@ -85,6 +85,7 @@ final class Connection: @unchecked Sendable {
     // 只在写线程用
     private var sendBuffer = 0
     private var sendBufferActual = -1
+    private var audioWait = AudioWait()
 
     private init(host: String, port: Int, socket: TcpSocket, reader: MessageReader, helloAck: KeyValues,
                  cc: CongestionController, listener: Listener, qLimit: Int) {
@@ -286,6 +287,7 @@ final class Connection: @unchecked Sendable {
                 let stop: Bool = try autoreleasepool {
                     var out: Message?
                     var enqueueUs: Int64?
+                    var audio = false
                     var bye = false
                     let n = next(wakeAtUs: min(nextPingUs, nextStatsUs))
                     let now = Proto.nowUs()
@@ -298,6 +300,7 @@ final class Connection: @unchecked Sendable {
                         bye = out?.type == MsgType.bye
                     case .media(let item):
                         enqueueUs = item.enqueueUs
+                        audio = !item.video
                         let send = item.mustSend || (item.video
                             ? cc.shouldSendVideo(key: item.msg.hasFlag(Proto.flagKeyFrame), config: false, enqueueUs: item.enqueueUs, nowUs: now)
                             : cc.shouldSendAudio(enqueueUs: item.enqueueUs, nowUs: now))
@@ -309,6 +312,7 @@ final class Connection: @unchecked Sendable {
                         // 媒体从入队算起：排队的时间也是积压
                         cc.onSent(m.wireSize, startUs: min(t, enqueueUs ?? t))
                         windowBytes += Int64(m.wireSize)
+                        if audio, let e = enqueueUs { audioWait.add(waitUs: t - e, writeUs: Proto.nowUs() - t) }
                     }
                     return bye
                 }
@@ -327,6 +331,7 @@ final class Connection: @unchecked Sendable {
                     cc.onSent(ping.wireSize, startUs: ping.ptsUs)
                 }
                 if now >= nextStatsUs {
+                    if let line = audioWait.take(netDelayMs: cc.netDelayMs) { Log.numbers(line) }
                     adjustSendBuffer()
                     nextStatsUs = now + 1_000_000
                     let dt = now - windowStartUs
