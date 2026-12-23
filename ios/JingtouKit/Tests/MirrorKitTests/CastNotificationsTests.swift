@@ -28,8 +28,8 @@ final class CastNotificationsTests: XCTestCase {
     private let on = Locked(true)
     private let tv = TvRecord(id: "a", name: "电视", customName: "客厅", host: "tv.local", port: 1)
 
-    private func notifier(_ host: CastNotifier.Host = .broadcastExtension) -> CastNotifier {
-        CastNotifier(host, poster: poster, enabled: { [on] in on.with { $0 } }, now: { [clock] in clock.with { $0 } })
+    private func notifier() -> CastNotifier {
+        CastNotifier(poster: poster, enabled: { [on] in on.with { $0 } }, now: { [clock] in clock.with { $0 } })
     }
     private func snap(_ phase: SessionPhase, _ code: String? = nil, mode: CastMode = .lowLatency) -> SessionSnapshot {
         SessionSnapshot(phase: phase, tv: tv, endCode: code, settings: CastSettings(mode: mode))
@@ -85,15 +85,19 @@ final class CastNotificationsTests: XCTestCase {
         XCTAssertNil(shown[.ended])
     }
 
-    /// 用户自己停的不发；扩展里的「录屏停了」就是用户在系统界面里点的。
+    /// 用户自己停的，两种方式都不发，投屏中的那条和排着的也都收走；锁屏、系统停、出错照旧发。
     func testWhoStopped() {
-        for (host, code, sent) in [(CastNotifier.Host.app, "stopped", false), (.app, "cancelled", false), (.app, "projection_stopped", true),
-                                   (.broadcastExtension, "projection_stopped", false), (.broadcastExtension, "screen_off", true),
-                                   (.broadcastExtension, "encoder_error", true), (.app, "timeout_unreachable", true)] {
-            XCTAssertEqual(CastNote.ended(snap(.ended, code), host: host) != nil, sent, "\(host) \(code)")
+        for (code, sent) in [("stopped", false), ("cancelled", false), ("projection_stopped", false), ("system_stopped", true),
+                             ("screen_off", true), ("encoder_error", true), ("timeout_unreachable", true)] {
+            let n = notifier()
+            n.update(snap(.streaming))
+            XCTAssertNotNil(shown[.casting])
+            n.update(snap(.ended, code))
+            XCTAssertEqual(Array(shown.keys), sent ? [.ended] : [], code)
+            XCTAssertTrue(pending.isEmpty, code)
         }
-        XCTAssertEqual(CastNote.ended(snap(.denied, "怪的"), host: .app)?.body, "电视拒绝了连接")
-        XCTAssertNil(CastNote.ended(snap(.idle), host: .app))
+        XCTAssertEqual(CastNote.ended(snap(.denied, "怪的"))?.body, "电视拒绝了连接")
+        XCTAssertNil(CastNote.ended(snap(.idle)))
     }
 
     /// 没授权：隔一阵才再试；投到一半允许了，能补上。

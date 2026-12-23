@@ -25,7 +25,7 @@ final class InAppRunner: CastRunner {
 
     init(store: TvStore, link: CastLink?) {
         self.store = store
-        notifier = CastNotifier(.app, link: link)
+        notifier = CastNotifier(link: link)
     }
 
     func start(tv: TvRecord, settings: CastSettings, scope: CaptureScope) {
@@ -48,7 +48,7 @@ final class InAppRunner: CastRunner {
         switch event {
         case .started: connect()
         case .cancelled: finishEarly("cancelled")
-        case .failed: finishEarly("projection_stopped")
+        case .failed: finishEarly("system_stopped") // 不是用户停的
         case .stopped(let reason):
             if engine != nil { pipeline?.captureEnded(reason: reason) } else { finishEarly(reason) }
         }

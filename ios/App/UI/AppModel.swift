@@ -86,6 +86,7 @@ final class AppModel: ObservableObject {
 
     private var watch: AnyCancellable?
     private let monitor = NWPathMonitor()
+    private var lastSnap: SessionSnapshot
     private var lastPhase: SessionPhase
     private var lastSwitching: TvRecord?
     private var awaitingTimeout: Task<Void, Never>?
@@ -98,6 +99,7 @@ final class AppModel: ObservableObject {
         self.cast = cast
         self.startMethod = startMethod
         self.defaults = defaults
+        lastSnap = cast.snapshot
         lastPhase = cast.snapshot.phase
         lastSwitching = cast.snapshot.switchingTo
         showWelcome = !defaults.bool(forKey: Keys.welcomed)
@@ -179,6 +181,10 @@ final class AppModel: ObservableObject {
     private func castChanged() {
         objectWillChange.send()
         let s = cast.snapshot
+        let moved = s.moved(from: lastSnap)
+        lastSnap = s
+        // 默认选中跟着投到的那台走。还没画面就改投的不经过「切换中」，等不到 switchFinished
+        if let id = moved?.id, tvs.contains(where: { $0.id == id }) { cast.selectedTvId = id }
         if s.phase != lastPhase {
             let old = lastPhase
             lastPhase = s.phase

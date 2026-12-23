@@ -32,7 +32,7 @@ public class GoldenGen {
 
     static final String[] QR_CHARS = {"j", "/", "?", "&", "=", ",", ".", "%", "+", "v", "1", "h", "p", "n", "t", "i", "d", "0", "5", "9",
         "A", "F", "H", "T", "P", ":", "2", "电", "😀", "\u0000", "\n", " ", "#", "\u200b", "\u3000", "é", "e\u0301", "%41", "%E7", "\uFF11", "\r\n", "\u0085"};
-    static final String[] QR_BASES = {"", "jingtou://tv?v=1&h=192.168.1.2&p=27183&n=%E7%94%B5&t=ABCD",
+    static final String[] QR_BASES = {"", "jingtou://tv?v=1&h=192.0.2.102&p=27183&n=%E7%94%B5&t=ABCD",
         "https://jinyule.github.io/android-tv-mirror/tv/#v=1&h=192.0.2.2,10.0.0.3&p=27183&id=ab-1&n=TV&t=ABCD",
         "https://jinyule.github.io/android-tv-mirror/tv/#2:H10.0.0.5+192.0.2.2:TW4DE9UYM:P65535", "jingtou://tv?2:H10.0.0.5:TW4DE9UYM",
         "http://JINYULE.github.io/android-tv-mirror/tv/index.html?x=1#2:H10.0.0.5", "WIFI:T:ADB;S:x;P:123456;;", "WIFI:S:x;T:ADB;P:1;;"};
@@ -104,7 +104,7 @@ public class GoldenGen {
 
     static void address(int n) {
         String[] cs = {"1", "0", ".", ":", " ", "２", "。", "．", "：", "a", "-", "_", "电", "\u3000", "9", "5", "\t", "/"};
-        String[] bases = {"192.168.1.5", "10.0.0.7:8000", "tv.local", "010.0.0.7", "", "1.2.3", "fe80::1", "１９２．１６８．１．５"};
+        String[] bases = {"192.0.2.105", "10.0.0.7:8000", "tv.local", "010.0.0.7", "", "1.2.3", "fe80::1", "１９２．０．２．１０５"};
         for (int i = 0; i < n; i++) {
             String s = mutate(bases[r.nextInt(bases.length)], cs, i % 3 == 0 ? 0 : 4);
             AddressParser.Result a = AddressParser.parse(s);

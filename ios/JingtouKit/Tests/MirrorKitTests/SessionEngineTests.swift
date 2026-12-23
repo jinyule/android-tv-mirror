@@ -279,6 +279,42 @@ final class SessionEngineTests: XCTestCase {
         wait("撤回 A") { a.withdrawals.count == 1 }
     }
 
+    /// 界面的默认选中跟着投到的那台走：改投、切换接上了才跟，取消和被拒不动。
+    @MainActor
+    func testDefaultTvFollowsTheCast() {
+        let a = tv { _, _ in ["accepted": "0", "reason": "need_confirm"] }, b = tv(), c = tv()
+        let denied = tv { _, _ in ["accepted": "0", "reason": "denied"] }
+        for (t, name) in [(a, "A"), (b, "B"), (c, "C"), (denied, "D")] { store.remember(t.record(name), used: false) }
+        let list = TvDirectory(store: store)
+        var seen = 0
+        /// 和 AppModel.castChanged 一样，一份份快照看过去
+        func follow() -> String? {
+            let all = shots.with { $0 }
+            for i in max(seen, 1)..<max(all.count, 1) where i < all.count {
+                if let id = all[i].moved(from: all[i - 1])?.id, list.tvs.contains(where: { $0.id == id }) { list.selectedId = id }
+            }
+            seen = all.count
+            return list.tvs.first { $0.id == list.selectedId }?.name
+        }
+        list.selectedId = a.record().id
+        cast(a)
+        wait("等 A") { engine.snapshot.phase == .waitingConfirm }
+        XCTAssertEqual(follow(), "A")
+        engine.switchTv(to: b.record("B"))
+        streaming(b)
+        XCTAssertEqual(follow(), "B", "还没画面就改投")
+        engine.switchTv(to: denied.record("D"))
+        wait("被拒") { engine.snapshot.endCode == "switch_denied" }
+        XCTAssertEqual(follow(), "B", "没换成")
+        engine.switchTv(to: c.record("C"))
+        streaming(c)
+        wait("换完") { engine.snapshot.switchingTo == nil }
+        XCTAssertEqual(follow(), "C", "切换接上了")
+        engine.stop()
+        wait("结束") { engine.snapshot.phase == .ended }
+        XCTAssertEqual(follow(), "C")
+    }
+
     func testTrustIsLearnedAndProven() throws {
         let key = "00112233445566778899aabbccddeeff"
         let t = tv { _, n in n == 0 ? ["tvId": "tv-1", "trustV": "1", "trustKey": key] : ["tvId": "tv-1", "trustV": "1"] }

@@ -47,7 +47,7 @@ final class BroadcastExitTests: XCTestCase {
         let group = "test.\(UUID().uuidString)"
         let app = try CastLink(container: dir, group: group)
         try app.writeRequest(CastRequest(tv: TvRecord(id: "a", name: "客厅", host: "tv.local", port: 1), settings: CastSettings()))
-        let notifier = CastNotifier(.broadcastExtension, poster: poster, enabled: { true })
+        let notifier = CastNotifier(poster: poster, enabled: { true })
         let r = BroadcastRunner(link: try CastLink(container: dir, group: group), settings: { CastSettings() }, notifier: notifier,
                                 makeSession: { _, _, changed in session.onChange = changed; return session },
                                 finish: { _ in finished.with { $0 = Date() } })
