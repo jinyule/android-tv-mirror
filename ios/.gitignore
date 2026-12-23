@@ -1,0 +1,11 @@
+# 签名信息只留在本机
+Local.xcconfig
+# 构建产物与个人工程状态
+build/
+DerivedData/
+.build/
+.swiftpm/
+*.xcuserstate
+xcuserdata/
+*.xcresult
+*.ipa
