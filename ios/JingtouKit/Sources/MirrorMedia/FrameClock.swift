@@ -58,9 +58,13 @@ struct FrameClock {
         return max(gap, credit, repeatAfterNs)
     }
 
-    /// 记一帧，返回它的时间戳：真实帧用采集时刻，重复帧用当前时刻，间隔不小于 I − 容差。
+    /// 采集时刻比现在早这么多就不算新画面：等电视按确认、断线重连时手上那张可能是几十秒前的，
+    /// 照用旧时刻，电视会以为积压了几十秒。留 200 ms 是给编码器偶尔忙一下的余量。
+    static let staleNs: Int64 = 200_000_000
+
+    /// 记一帧，返回它的时间戳：刚采到的帧用采集时刻，重复的、放久了的用当前时刻，间隔不小于 I − 容差。
     mutating func drawn(_ nowNs: Int64, sourcePtsNs: Int64) -> Int64 {
-        var pts = newFrame && sourcePtsNs > 0 ? sourcePtsNs : nowNs
+        var pts = newFrame && sourcePtsNs > 0 && nowNs - sourcePtsNs <= Self.staleNs ? sourcePtsNs : nowNs
         if lastPtsNs > 0 { pts = max(pts, lastPtsNs + intervalNs - toleranceNs) }
         lastPtsNs = pts
         lastDrawNs = nowNs
