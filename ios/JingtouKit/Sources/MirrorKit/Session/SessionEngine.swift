@@ -1,0 +1,940 @@
+import Darwin
+import Foundation
+import Network
+
+/// 握手时报给电视的本机信息。
+public struct SenderInfo: Sendable {
+    /// 电视上显示的名字。
+    public var name: String
+    public var model: String
+
+    /// 不给名字时用「iPhone」「iPad」：系统不让 App 读用户起的设备名。
+    public init(name: String? = nil) {
+        var u = utsname()
+        uname(&u)
+        model = withUnsafeBytes(of: &u.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        self.name = name ?? ["iPad", "iPhone"].first(where: model.hasPrefix) ?? "Mac"
+    }
+}
+
+/// 一次投屏会话，对应安卓端 MirrorSession：等电视、握手、断线重连、投屏中换电视、改设置、结束。
+/// App 和直播扩展都用它；一次投屏新建一个，结束后不能再用。
+///
+/// - 「控制」队列：连接、提交、关闭和所有状态变化都在这里串行执行（当前电视的握手也在这里，最长约 8 秒）。
+/// - 「切换」队列：换过去的那台在这里握手，成功后回控制队列提交。先接上新的，再断旧的。
+/// - 「通知」队列：状态一变就回调 `onChange`，投屏期间至少每秒一次；上面两个卡在握手里时也不停。
+public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sendable {
+    private struct Ending {
+        var phase = SessionPhase.ended
+        var code: String
+        var retryAfterMs: Int?
+    }
+
+    /// 投屏中换电视：正在连的那台。
+    private final class Switch {
+        let to: TvRecord
+        let retry: RetryPolicy
+        /// 已握手、等提交的连接；只在控制队列用。
+        var candidate: Connection?
+        let s = Locked(Live())
+
+        struct Live {
+            var cancelled = false
+            var socket: TcpSocket?
+            var failure: ConnectFailure?
+            /// 旧电视已经没了，它结束的原因；换过去的也失败时会话按这个结束。
+            var oldGone: Ending?
+        }
+
+        init(to: TvRecord) {
+            self.to = to
+            retry = RetryPolicy(Proto.nowMs())
+        }
+
+        /// 任意线程：立刻打断。
+        func cancel() {
+            s.cancelled = true
+            s.socket?.cancel()
+        }
+    }
+
+    private struct State {
+        var tv: TvRecord
+        var settings: CastSettings
+        var retry = RetryPolicy(Proto.nowMs())
+        var current: Connection?
+        /// 当前连接上已经发过格式；之前的画面、声音都是旧编码器剩下的，不发。
+        var videoReady = false
+        var audioReady = false
+        var failure: ConnectFailure?
+        /// 当前电视正在握手的 socket。
+        var pending: TcpSocket?
+        /// 换过去的那台已握手成功：当前电视正在进行的这次尝试作废，不记失败、不排重试。
+        var superseded = false
+        /// 还没连上时改投别的：同上。
+        var retargeting = false
+        var sw: Switch?
+        var stopped = false
+        var ending: Ending?
+        var startedAt: Date?
+        var shownPhase = SessionPhase.connecting
+        var phaseSince = Date()
+        /// 换电视没成的原因，给界面弹一次提示。
+        var switchCode: (code: String, atMs: Int64)?
+        var pipeline: String?
+        var width: Int?
+        var height: Int?
+        var fps: Double = 0
+        var frames = 0
+        /// 画面从什么时候起是纯黑的。
+        var blackSinceMs: Int64?
+        /// 黑着的时候最近一次听到声音。
+        var heardMs = Int64.min / 2
+        /// 该提醒「电视上是黑的」了。
+        var blackTip = false
+        var netSlow = false
+        /// 每个地址最近一次连接开始时删到第几次了：之后删掉的，结果不写回。
+        var since: [String: Int] = [:]
+    }
+
+    private static let switchCodeMs: Int64 = 10_000
+
+    private let media: MediaPipeline
+    private let store: TvStore
+    private let info: SenderInfo
+    private let phoneId: String
+    private let scope: CaptureScope
+    private let lowMemory: Bool
+    private let onChange: @Sendable (SessionSnapshot) -> Void
+    private let s: Locked<State>
+
+    private let ctl = DispatchQueue(label: "镜投-控制", qos: .userInitiated)
+    private let swQ = DispatchQueue(label: "镜投-切换", qos: .userInitiated)
+    private let pub = DispatchQueue(label: "镜投-通知", qos: .userInitiated)
+    /// 还没做完的收尾：断开、撤回请求、最后一次通知。
+    private let closing = DispatchGroup()
+    private let ended = DispatchSemaphore(value: 0)
+    private let monitor = NWPathMonitor()
+
+    // 只在控制队列用
+    private var applied: CastSettings
+    private var caps = KeyValues()
+    private var linkGen = 0
+    private var retryItem: DispatchWorkItem?
+    private var ticker: DispatchSourceTimer?
+    private var tips = CastTips()
+    private var tvTip = TvTipSender()
+    private var lastTickMs = Proto.nowMs()
+    // 只在通知队列用
+    private var heartbeat: DispatchSourceTimer?
+    private var finished = false
+
+    /// - Parameters:
+    ///   - lowMemory: 直播扩展里传 true，发送队列压小
+    ///   - onChange: 在引擎自己的队列上调用，别在里面等引擎
+    public init(media: MediaPipeline, store: TvStore, tv: TvRecord, settings: CastSettings, scope: CaptureScope = .wholeScreen,
+                info: SenderInfo = SenderInfo(), lowMemory: Bool = false, onChange: @escaping @Sendable (SessionSnapshot) -> Void) {
+        self.media = media
+        self.store = store
+        self.info = info
+        self.scope = scope
+        self.lowMemory = lowMemory
+        self.onChange = onChange
+        phoneId = store.phoneId
+        applied = settings
+        s = Locked(State(tv: store.refreshed(tv), settings: settings))
+    }
+
+    // MARK: - 对外操作（任意线程，不阻塞）
+
+    public func start() {
+        media.attach(self)
+        s.with {
+            $0.retry = RetryPolicy(Proto.nowMs())
+            $0.phaseSince = Date()
+        }
+        ctl.async { [self] in connect(linkGen) }
+        pub.async { [self] in
+            let t = DispatchSource.makeTimerSource(queue: pub)
+            t.schedule(deadline: .now(), repeating: 1)
+            t.setEventHandler { [weak self] in self?.publish() }
+            t.resume()
+            heartbeat = t
+        }
+        monitor.pathUpdateHandler = { [weak self] path in
+            if path.status == .satisfied { self?.networkChanged() }
+        }
+        monitor.start(queue: ctl)
+    }
+
+    /// 停止投屏。正在进行的握手会被立刻打断。
+    /// - Parameter code: 结束原因；在系统界面里停的传 `cancelled` / `projection_stopped` / `screen_off`
+    public func stop(_ code: String = "stopped") {
+        if let gone = s.sw?.s.oldGone, code == "stopped" {
+            end(gone, bye: Proto.byeUser) // 旧电视已经没了，只是在等新的：结束原因是旧电视那边的
+            return
+        }
+        let bye: String
+        switch code {
+        case "stopped", "cancelled": bye = Proto.byeUser
+        case "encoder_error": bye = Proto.byeEncoderError
+        default: bye = Proto.byeProjectionStopped
+        }
+        end(Ending(code: code), bye: bye)
+    }
+
+    /// 等会话收完尾（BYE 发出、采集停掉、最后一次 `onChange` 回调完）。扩展退出前调用，不要在 `onChange` 里调。
+    @discardableResult
+    public func waitUntilEnded(timeout: TimeInterval) -> Bool {
+        let deadline = DispatchTime.now() + timeout
+        guard ended.wait(timeout: deadline) == .success else { return false }
+        ended.signal()
+        return closing.wait(timeout: deadline) == .success
+    }
+
+    public func update(settings: CastSettings) {
+        s.settings = settings
+        ctl.async { [self] in applySettings() }
+        changed()
+    }
+
+    /// 换到另一台。还没连上过 → 直接改连它；已经在投 → 先接上新的再断旧的。传当前这台 = 取消正在进行的切换。
+    public func switchTv(to record: TvRecord) {
+        let to = store.refreshed(record)
+        let (stopped, tv, old, current, retry) = s.with { ($0.stopped, $0.tv, $0.sw, $0.current, $0.retry) }
+        if stopped { return }
+        let same = Self.same(to, tv)
+        if same {
+            guard let old = old else { return }
+            if old.s.oldGone == nil {
+                cancelSwitch(old)
+                return
+            }
+        }
+        if let old = old, !Self.same(old.to, to) {
+            old.cancel()
+            withdraw(old.to, old.retry)
+        }
+        if current == nil && retry.firstConnection && !same {
+            s.retargeting = true
+            withdraw(tv, retry)
+            s.pending?.cancel()
+        }
+        ctl.async { [self] in doSwitch(to) }
+    }
+
+    /// 任意线程随时可读。
+    public var snapshot: SessionSnapshot {
+        let now = Proto.nowMs()
+        return s.with { s in
+            let phase: SessionPhase = s.ending?.phase ?? (s.current != nil ? .streaming
+                : !s.retry.firstConnection ? .reconnecting
+                : s.failure?.retryEverySecond == true ? .waitingConfirm : .connecting)
+            if phase != s.shownPhase {
+                s.shownPhase = phase
+                s.phaseSince = Date()
+            }
+            var out = SessionSnapshot(phase: phase, tv: s.tv, scope: scope, startedAt: s.startedAt, phaseSince: s.phaseSince,
+                                      settings: s.settings)
+            if let e = s.ending {
+                out.endCode = e.code
+                out.retryAfterMs = e.retryAfterMs
+                return out
+            }
+            // 换电视时，等多久、卡在哪说的是换过去的那台
+            let waiting = s.sw.map { ($0.retry, $0.s.failure) } ?? (s.current == nil ? (s.retry, s.failure) : nil)
+            if let (retry, failure) = waiting {
+                out.waitLeftMs = Int(max(0, retry.budgetMs - retry.waitedMs(now)))
+                out.hint = failure?.rawValue
+            }
+            out.switchingTo = s.sw?.to
+            if let c = s.switchCode, now - c.atMs < Self.switchCodeMs { out.endCode = c.code }
+            guard let c = s.current else { return out }
+            let cc = c.cc.snapshot()
+            out.pipeline = s.pipeline
+            out.videoWidth = s.width
+            out.videoHeight = s.height
+            out.fps = Int(s.fps.rounded())
+            out.bitrateKbps = Int(c.sendBps / 1000)
+            out.rttMs = c.bestRttMs
+            out.latencyMs = c.tvLatencyMs
+            out.dropped = Int(cc.droppedVideo)
+            out.audioOn = s.audioReady && s.settings.sendAudio
+            out.networkSlow = s.netSlow
+            out.blackScreen = s.blackTip
+            return out
+        }
+    }
+
+    // MARK: - 通知
+
+    private func changed() { pub.async { [self] in publish() } }
+
+    private func publish() {
+        if finished { return }
+        let snap = snapshot
+        if snap.phase == .ended || snap.phase == .denied {
+            finished = true
+            heartbeat?.cancel()
+        }
+        onChange(snap)
+    }
+
+    // MARK: - 当前电视的连接（控制队列）
+
+    private func schedule(_ delayMs: Int64) {
+        retryItem?.cancel()
+        let gen = linkGen
+        let item = DispatchWorkItem { [weak self] in self?.connect(gen) }
+        retryItem = item
+        ctl.asyncAfter(deadline: .now() + .milliseconds(Int(max(0, delayMs))), execute: item)
+    }
+
+    private func hello(_ to: TvRecord, _ settings: CastSettings, _ retry: RetryPolicy) -> KeyValues {
+        var kv = KeyValues()
+        kv.put("proto", Proto.version)
+        kv.put("name", info.name)
+        kv.put("model", info.model)
+        kv.put("sdk", ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
+        kv.put("id", phoneId)
+        kv.put("mode", settings.mode.rawValue)
+        kv.put("fit", settings.fit.rawValue)
+        let since = store.sign(&kv, host: to.host, port: to.port)
+        s.with { $0.since[TvBook.key(to.host, to.port)] = since }
+        // 电视按这个决定确认框亮多久
+        let waited = retry.waitedMs(Proto.nowMs())
+        ProtocolFields.putWait(&kv, waitMs: waited, waitLeftMs: retry.budgetMs - waited)
+        return kv
+    }
+
+    private func since(_ host: String, _ port: Int) -> Int { s.with { $0.since[TvBook.key(host, port)] ?? .max } }
+
+    private func open(_ sock: TcpSocket, _ to: TvRecord, _ settings: CastSettings, _ retry: RetryPolicy) throws -> Connection {
+        let actions = EncoderActions(self)
+        do {
+            let c = try Connection.open(sock, host: to.host, port: to.port, hello: hello(to, settings, retry), mode: settings.mode,
+                                        res: settings.maxHeight, audioOn: settings.sendAudio, smallMemory: lowMemory,
+                                        actions: actions, listener: self)
+            actions.owner = c
+            return c
+        } catch let r as Rejected {
+            store.rejected(host: to.host, port: to.port, tvId: r.tvId, firstVisit: r.firstVisit, since: since(to.host, to.port))
+            if r.reason == Proto.reasonNeedConfirm && retry.sawConfirmationRequest() { sendWithdrawal(to) }
+            throw r
+        }
+    }
+
+    private func connect(_ gen: Int) {
+        retryItem = nil
+        let sock = TcpSocket()
+        let (go, tv, settings, retry): (Bool, TvRecord, CastSettings, RetryPolicy) = s.with {
+            let go = !$0.stopped && gen == linkGen && $0.current == nil && !$0.superseded && !$0.retargeting
+            if go { $0.pending = sock }
+            return (go, $0.tv, $0.settings, $0.retry)
+        }
+        if !go { return }
+        defer { s.pending = nil }
+        retry.onAttemptStart(Proto.nowMs())
+        Log.info("连接 \(tv.host)（\(retry.firstConnection ? "首次" : "重连")），已等 \(retry.waitedMs(Proto.nowMs()) / 1000) 秒，第 \(retry.attempts + 1) 次")
+        do {
+            let c = try open(sock, tv, settings, retry)
+            if s.stopped {
+                c.closeAsync(bye: Proto.byeUser, waitMs: 500)
+                return
+            }
+            onConnected(c, hello: settings)
+        } catch {
+            if s.with({ $0.stopped || $0.superseded || $0.retargeting }) { return }
+            guard let f = ConnectFailure.classify(error) else {
+                Log.info("电视拒绝：\((error as? Rejected)?.reason ?? "")")
+                currentGone(Self.ending(rejected: error))
+                return
+            }
+            s.failure = f
+            guard let delay = retry.onFailure(Proto.nowMs(), f) else {
+                currentGone(Self.timeout(retry, f))
+                return
+            }
+            Log.info("没连上（\(f.rawValue)），\(delay) 毫秒后再试")
+            schedule(delay)
+            changed()
+        }
+    }
+
+    private static func timeout(_ retry: RetryPolicy, _ f: ConnectFailure) -> Ending {
+        Ending(code: retry.firstConnection ? "timeout_" + f.rawValue : "reconnect_failed")
+    }
+
+    private static func ending(rejected e: Error) -> Ending {
+        guard let r = e as? Rejected else { return Ending(code: "timeout_handshake") }
+        if let d = r.denial {
+            return Ending(phase: .denied, code: r.firstVisit ? "first_visit" : d.idle ? "denied_idle" : "denied_busy",
+                          retryAfterMs: d.idle ? 0 : Int(d.retryAfterMs))
+        }
+        return Ending(code: r.versionMismatch ? "version" : r.mediaStuck ? "media_stuck" : r.reason)
+    }
+
+    /// 当前电视没了（拒绝、等满、BYE）。正在换电视就只剩那一台，等它的结果；否则会话结束。
+    private func currentGone(_ e: Ending) {
+        if let sw = s.sw, !s.stopped {
+            retryItem?.cancel()
+            retryItem = nil
+            linkGen += 1
+            sw.s.oldGone = e
+            Log.info("换电视途中旧电视没了（\(e.code)）")
+            changed()
+            return
+        }
+        shutdown(e, bye: nil)
+    }
+
+    private func onConnected(_ c: Connection, hello sent: CastSettings) {
+        Log.info("已连接，HELLO_ACK \(TrustProof.redact(c.helloAck))")
+        caps = c.helloAck
+        let (tv, settings): (TvRecord, CastSettings) = s.with {
+            $0.current = c
+            $0.videoReady = false
+            $0.audioReady = false
+            $0.failure = nil
+            $0.startedAt = $0.startedAt ?? Date()
+            $0.pipeline = ProtocolFields.pipeline(caps)
+            if let n = TvBook.displayName(caps.get("name")) { $0.tv.name = n }
+            $0.tv.tvId = ProtocolFields.tvId(caps) ?? $0.tv.tvId
+            $0.tv.online = true
+            return ($0.tv, $0.settings)
+        }
+        s.retry.onConnected()
+        store.remember(tv, since: since(c.host, c.port))
+        c.setStatsSource { [weak self] in
+            guard let v = self?.s.with({ ($0.fps, $0.width ?? 0, $0.height ?? 0, $0.audioReady) }) else { return [] }
+            return [("fps", String(format: "%.1f", v.0)), ("size", "\(v.1)x\(v.2)"), ("audio", v.3 ? "1" : "0")]
+        }
+        // 模式以本端为准：握手之后又改过的，补告诉电视
+        applied = settings
+        c.cc.setAudioOn(settings.sendAudio)
+        if settings.mode != sent.mode {
+            c.cc.setMode(settings.mode, nowUs: Proto.nowUs())
+            c.sendMode(settings.mode)
+        }
+        if settings.maxHeight != sent.maxHeight { updateBitrateCaps(c) }
+        if settings.fit != sent.fit { c.sendView(settings.fit) }
+        if let kv = c.lastCaps { mergeCaps(c, kv) }
+        media.start(caps: tvCaps(c), settings: settings)
+        media.setBitrate(c.cc.bitrate)
+        tips.netChanged(Proto.nowMs())
+        startTicker()
+        changed()
+    }
+
+    private func detach(_ c: Connection) {
+        let was: Bool = s.with {
+            guard $0.current === c else { return false }
+            $0.current = nil
+            return true
+        }
+        if was { media.setVideoPaused(true) }
+    }
+
+    /// Wi-Fi 换了：旧地址已经不在本机上的连接不等超时，等着重试的马上再试。
+    private func networkChanged() {
+        if s.stopped { return }
+        if let c = s.current {
+            if let a = c.localAddress, !Self.localAddresses().contains(a) {
+                Log.info("网络换了，重新连接")
+                c.abort(SocketError.unreachable(ENETDOWN))
+            }
+        } else if retryItem != nil, !s.retry.firstConnection, s.failure?.retryEverySecond != true {
+            schedule(0)
+        }
+    }
+
+    private static func localAddresses() -> Set<String> {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return [] }
+        defer { freeifaddrs(list) }
+        var out = Set<String>()
+        var p = list
+        while let i = p?.pointee {
+            p = i.ifa_next
+            guard let a = i.ifa_addr, a.pointee.sa_family == UInt8(AF_INET) else { continue }
+            out.insert(a.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { IPv4.text(UInt32(bigEndian: $0.pointee.sin_addr.s_addr)) })
+        }
+        return out
+    }
+
+    // MARK: - 设置和电视能力（控制队列）
+
+    private func tvCaps(_ c: Connection) -> TvCaps {
+        let box = Caps(caps, mode: applied.mode, res: applied.maxHeight)
+        return TvCaps(maxBitrate: Int(max(0, min(caps.getLong("maxBitrate", 0), 1 << 40))), maxFps: box.fps, maxWidth: box.boxLong,
+                      maxHeight: box.boxShort, pipeline: s.pipeline,
+                      decoders: caps.get("decoders", "").split(separator: ",").map { String($0).javaTrimmed },
+                      tvTip: TvTip.supported(c.helloAck))
+    }
+
+    private func updateBitrateCaps(_ c: Connection) {
+        let bps = Caps.defaultBitrates(caps, res: s.settings.maxHeight)
+        c.cc.setCaps(maxBitrate: max(0, min(caps.getLong("maxBitrate", 0), 1 << 40)), lowLatencyDefaultBps: bps.lowLatency,
+                     qualityDefaultBps: bps.quality, nowUs: Proto.nowUs())
+    }
+
+    /// 把 `settings` 里和上次不同的用上。电视请求的（confirm）就算没变也要回一条，它等着确认。
+    private func applySettings(confirmMode: Bool = false, confirmFit: Bool = false) {
+        let new = s.settings
+        let old = applied
+        applied = new
+        if new != old { store.settings = new }
+        guard !s.stopped, let c = s.current else { return }
+        // MODE 要赶在重建编码器之前：电视先按新模式准备好，再收新的格式和关键帧
+        if new.mode != old.mode { c.cc.setMode(new.mode, nowUs: Proto.nowUs()) }
+        if new.mode != old.mode || confirmMode { c.sendMode(new.mode) }
+        if new.fit != old.fit || confirmFit { c.sendView(new.fit) }
+        if new.maxHeight != old.maxHeight { updateBitrateCaps(c) }
+        if new.sendAudio != old.sendAudio { c.cc.setAudioOn(new.sendAudio) }
+        if new != old {
+            media.update(caps: tvCaps(c), settings: new)
+            media.setBitrate(c.cc.bitrate)
+        }
+        if new.mode != old.mode || new.maxHeight != old.maxHeight { tips.netChanged(Proto.nowMs()) }
+        changed()
+    }
+
+    /// CAPS 整体替换能力字段；没给 maxBitrate 时沿用旧值。
+    private func mergeCaps(_ c: Connection, _ kv: KeyValues) {
+        var next = kv
+        for k in ["maxBitrate", "decoders"] where !next.has(k) {
+            if let v = caps.get(k) { next.put(k, v) }
+        }
+        caps = next
+        if let p = ProtocolFields.pipeline(kv) { s.pipeline = p }
+        Log.info("电视能力变了：\(Caps(caps, mode: applied.mode, res: applied.maxHeight))")
+        updateBitrateCaps(c)
+    }
+
+    // MARK: - 每秒看一次
+
+    private func startTicker() {
+        if ticker != nil { return }
+        lastTickMs = Proto.nowMs()
+        let t = DispatchSource.makeTimerSource(queue: ctl)
+        t.schedule(deadline: .now() + 1, repeating: 1)
+        t.setEventHandler { [weak self] in self?.tick() }
+        t.resume()
+        ticker = t
+    }
+
+    private func tick() {
+        let now = Proto.nowMs()
+        let dt = Double(max(1, now - lastTickMs)) / 1000
+        lastTickMs = now
+        s.with {
+            $0.fps = Double($0.frames) / dt
+            $0.frames = 0
+        }
+        let (current, switching, blackSince, heard) = s.with { ($0.current, $0.sw != nil, $0.blackSinceMs, $0.heardMs) }
+        var i = CastTips.Input()
+        i.wholeScreen = scope == .wholeScreen
+        if let c = current, !switching {
+            let q = c.cc.snapshot()
+            i.steady = true
+            i.above720 = Caps(caps, mode: applied.mode, res: applied.maxHeight).boxShort > 720
+            i.blackForMs = blackSince.map { max(1, now - $0) } ?? 0
+            i.sound = now - heard <= 2_000
+            i.net = .init(mode: q.mode, bitrate: q.bitrate, maxBitrate: c.cc.modeMaxBps, sendBps: c.sendBps, audio: c.cc.audioOn,
+                          delayMs: q.netDelayMs, rttMs: q.rttMs, congested: q.congested, congestionEvents: q.congestionEvents)
+        }
+        tips.tick(now, i)
+        s.with {
+            $0.netSlow = tips.netSlow && tips.show != .black
+            $0.blackTip = tips.show == .black
+        }
+        syncTvTip()
+    }
+
+    /// 电视上该写黑屏说明就写；画面一亮马上收。
+    private func syncTvTip() {
+        let now = Proto.nowMs()
+        let (c, black) = s.with { ($0.current, $0.blackSinceMs != nil) }
+        if let code = tvTip.next(now, link: c, supported: TvTip.supported(c?.helloAck), want: black && tips.blackOnTv(now)) {
+            c?.sendTvTip(code)
+        }
+    }
+
+    /// s16le 里有没有超过约 -54dBFS 的采样。
+    static func audible(_ pcm: Data) -> Bool {
+        pcm.withUnsafeBytes { b in
+            stride(from: 0, to: b.count - 1, by: 2).contains {
+                abs(Int(Int16(littleEndian: b.loadUnaligned(fromByteOffset: $0, as: Int16.self)))) > 64
+            }
+        }
+    }
+
+    // MARK: - 换电视
+
+    private static func same(_ a: TvRecord, _ b: TvRecord) -> Bool {
+        a.id == b.id || TvBook.same(a.host, a.port, a.tvId, b.host, b.port, b.tvId)
+    }
+
+    private func cancelSwitch(_ sw: Switch) {
+        sw.cancel()
+        withdraw(sw.to, sw.retry)
+        ctl.async { [self] in endSwitch(sw, "switch_cancelled") }
+    }
+
+    private func doSwitch(_ to: TvRecord) {
+        if s.stopped { return }
+        let retargeted: Bool = s.with {
+            defer { $0.retargeting = false }
+            return $0.retargeting
+        }
+        let (tv, old, current, retry) = s.with { ($0.tv, $0.sw, $0.current, $0.retry) }
+        let backToGone = Self.same(to, tv) && old?.s.oldGone != nil
+        if Self.same(to, tv) && !backToGone {
+            if let old = old { endSwitch(old, "switch_cancelled") }
+            if retargeted { resumeOldIfIdle() }
+            return
+        }
+        if current == nil && retry.firstConnection && !backToGone {
+            // 电视上还没有画面：放弃它，直接连新的
+            linkGen += 1
+            s.with {
+                $0.tv = to
+                $0.retry = RetryPolicy(Proto.nowMs())
+                $0.failure = nil
+                $0.phaseSince = Date()
+            }
+            schedule(0)
+            changed()
+            return
+        }
+        if retargeted { resumeOldIfIdle() }
+        if let old = old, Self.same(old.to, to), !old.s.cancelled { return }
+        let gone = old?.s.oldGone
+        if let old = old { abandon(old) }
+        let sw = Switch(to: to)
+        sw.s.oldGone = gone
+        s.with {
+            $0.sw = sw
+            $0.switchCode = nil
+        }
+        Log.info("开始换电视：\(tv.host) → \(to.host)")
+        swQ.async { [self] in attempt(sw) }
+        changed()
+    }
+
+    /// 切换队列：连一次新电视。
+    private func attempt(_ sw: Switch) {
+        let sock = TcpSocket()
+        let go: Bool = sw.s.with {
+            if !$0.cancelled { $0.socket = sock }
+            return !$0.cancelled
+        }
+        if !go || s.stopped { return }
+        sw.retry.onAttemptStart(Proto.nowMs())
+        let settings = s.settings
+        do {
+            defer { sw.s.socket = nil }
+            let c = try open(sock, sw.to, settings, sw.retry)
+            // 旧电视要是正在重连，让那次握手马上返回，好提交
+            s.with {
+                $0.superseded = true
+                $0.pending?.cancel()
+            }
+            ctl.async { [self] in accepted(sw, c, settings) }
+        } catch {
+            if s.stopped || sw.s.cancelled { return }
+            if let f = ConnectFailure.classify(error) {
+                failed(sw, f)
+            } else {
+                ctl.async { [self] in endSwitch(sw, "switch_denied", candidate: Self.ending(rejected: error)) }
+            }
+        }
+    }
+
+    private func failed(_ sw: Switch, _ f: ConnectFailure) {
+        if s.stopped || sw.s.cancelled { return }
+        sw.s.failure = f
+        guard let delay = sw.retry.onFailure(Proto.nowMs(), f) else {
+            ctl.async { [self] in endSwitch(sw, f == .unreachable || f == .refused ? "switch_unreachable" : "switch_timeout") }
+            return
+        }
+        changed()
+        swQ.asyncAfter(deadline: .now() + .milliseconds(Int(delay))) { [self] in attempt(sw) }
+    }
+
+    private func accepted(_ sw: Switch, _ c: Connection, _ sent: CastSettings) {
+        if s.stopped || sw.s.cancelled || s.sw !== sw {
+            c.closeAsync(bye: Proto.byeUser, waitMs: 300)
+            afterNoCommit()
+            return
+        }
+        if c.isClosed {
+            // 断开的回调比这里先到，已经被丢掉了，在这里补处理
+            afterNoCommit()
+            if c.remoteBye != nil {
+                endSwitch(sw, "switch_denied")
+            } else {
+                failed(sw, c.lostError.flatMap(ConnectFailure.classify) ?? .handshake)
+            }
+            return
+        }
+        linkGen += 1
+        retryItem?.cancel()
+        retryItem = nil
+        let (x, old, retry) = s.with { ($0.current, $0.tv, $0.retry) }
+        if let x = x {
+            detach(x)
+            x.closeAsync(bye: Proto.byeSwitched, waitMs: 300)
+        } else if !Self.same(old, sw.to) {
+            withdraw(old, retry) // 重连旧电视时它可能正弹着确认框
+        }
+        s.with {
+            $0.superseded = false
+            $0.tv = sw.to
+            $0.retry = sw.retry
+            $0.sw = nil
+        }
+        Log.info("换到 \(sw.to.host)")
+        onConnected(c, hello: sent)
+    }
+
+    private func afterNoCommit() {
+        s.superseded = false
+        resumeOldIfIdle()
+    }
+
+    /// 旧电视没连着、也没在等重试：接着重连，等满了就算没了。
+    private func resumeOldIfIdle(failedSwitch: Bool = false) {
+        let (busy, retry, failure) = s.with {
+            ($0.stopped || $0.current != nil || $0.superseded || $0.retargeting || $0.sw?.s.oldGone != nil, $0.retry, $0.failure)
+        }
+        if busy || retryItem != nil { return }
+        if retry.waitedMs(Proto.nowMs()) < retry.budgetMs {
+            schedule(0)
+        } else {
+            currentGone(Self.timeout(retry, failure ?? .unreachable))
+        }
+    }
+
+    private func abandon(_ sw: Switch) {
+        sw.cancel()
+        s.with { if $0.sw === sw { $0.sw = nil } }
+    }
+
+    /// 没换成。旧电视还在就接着投、弹个提示；旧电视也没了会话就结束。
+    private func endSwitch(_ sw: Switch, _ code: String, candidate: Ending? = nil) {
+        guard s.sw === sw else { return }
+        abandon(sw)
+        if let gone = sw.s.oldGone {
+            shutdown(gone, bye: nil)
+            return
+        }
+        s.switchCode = (code, Proto.nowMs())
+        Log.info("没换成：\(code) \(candidate?.code ?? "")")
+        afterNoCommit()
+        changed()
+    }
+
+    // MARK: - 撤回确认请求
+
+    private func withdraw(_ tv: TvRecord, _ retry: RetryPolicy) {
+        if retry.withdrawConfirmationRequest() { sendWithdrawal(tv) }
+    }
+
+    /// 电视上正问「要不要接」，本端不投了：让它马上收起。
+    private func sendWithdrawal(_ tv: TvRecord) {
+        DispatchQueue.global(qos: .userInitiated).async(group: closing) { [phoneId] in
+            do {
+                try Connection.withdrawConfirmation(host: tv.host, port: tv.port, phoneId: phoneId)
+            } catch {
+                Log.info("撤回确认请求没送到：\(error)")
+            }
+        }
+    }
+
+    // MARK: - 结束
+
+    private func end(_ e: Ending, bye: String) {
+        let (first, tv, retry, current, pending, sw) = s.with {
+            defer { $0.stopped = true }
+            return (!$0.stopped, $0.tv, $0.retry, $0.current, $0.pending, $0.sw)
+        }
+        if !first { return }
+        if current == nil { withdraw(tv, retry) }
+        pending?.cancel()
+        if let sw = sw {
+            sw.cancel()
+            withdraw(sw.to, sw.retry)
+        }
+        ctl.async { [self] in shutdown(e, bye: bye) }
+    }
+
+    private func shutdown(_ e: Ending, bye: String?) {
+        let (first, current, sw) = s.with {
+            defer {
+                $0.stopped = true
+                $0.ending = $0.ending ?? e
+            }
+            return ($0.ending == nil, $0.current, $0.sw)
+        }
+        if !first { return }
+        Log.info("投屏结束：\(e.code)")
+        monitor.cancel()
+        retryItem?.cancel()
+        ticker?.cancel()
+        if let sw = sw { abandon(sw) }
+        if let c = current {
+            detach(c)
+            c.close(bye: bye, waitMs: 800)
+        }
+        media.stop()
+        pub.async(group: closing) { [self] in publish() }
+        ended.signal()
+    }
+
+    // MARK: - MediaSink（媒体线程，不阻塞）
+
+    public func videoFormat(codec: String, width: Int, height: Int, fps: Int, bitrate: Int, rotation: Int) {
+        let c: Connection? = s.with {
+            $0.width = width
+            $0.height = height
+            $0.videoReady = $0.current != nil
+            return $0.current
+        }
+        guard let c = c else { return }
+        c.cc.expectKeyFrame()
+        var kv = KeyValues()
+        kv.put("codec", codec)
+        kv.put("width", width)
+        kv.put("height", height)
+        kv.put("fps", fps)
+        kv.put("bitrate", bitrate)
+        kv.put("rotation", rotation)
+        c.sendVideoFormat(kv)
+        changed()
+    }
+
+    public func videoConfig(_ annexB: Data) {
+        s.with { $0.videoReady ? $0.current : nil }?.sendVideo(annexB, flags: Proto.flagCodecConfig, ptsUs: 0)
+    }
+
+    public func videoFrame(_ annexB: Data, key: Bool, ptsUs: Int64) {
+        let c: Connection? = s.with {
+            guard $0.videoReady, let c = $0.current else { return nil }
+            $0.frames += 1
+            return c
+        }
+        c?.sendVideo(annexB, flags: key ? Proto.flagKeyFrame : 0, ptsUs: ptsUs)
+    }
+
+    public func audioFormat(rate: Int, channels: Int) {
+        let c: Connection? = s.with {
+            $0.audioReady = $0.current != nil
+            return $0.current
+        }
+        var kv = KeyValues()
+        kv.put("encoding", Proto.audioPcmS16le)
+        kv.put("rate", rate)
+        kv.put("channels", channels)
+        c?.sendAudioFormat(kv)
+    }
+
+    public func audio(_ pcmS16LE: Data, ptsUs: Int64) {
+        if s.blackSinceMs != nil && Self.audible(pcmS16LE) { s.heardMs = Proto.nowMs() }
+        s.with { $0.audioReady ? $0.current : nil }?.sendAudio(pcmS16LE, ptsUs: ptsUs)
+    }
+
+    public func blackScreenChanged(_ black: Bool) {
+        s.with { $0.blackSinceMs = black ? $0.blackSinceMs ?? Proto.nowMs() : nil }
+        ctl.async { [self] in syncTvTip() }
+    }
+
+    public func captureStopped(reason: String) {
+        Log.info("采集停了：\(reason)")
+        stop(reason)
+    }
+
+    // MARK: - Connection.Listener（读写线程，转到控制队列）
+
+    func connectionAccepted(_ c: Connection) {
+        store.accepted(host: c.host, port: c.port, ack: c.helloAck, since: since(c.host, c.port))
+    }
+
+    func connectionWantsKeyFrame(_ c: Connection) {
+        if s.current === c { media.requestKeyFrame() }
+    }
+
+    func connection(_ c: Connection, wantsMode mode: String) {
+        guard let m = CastMode(rawValue: mode) else { return }
+        ctl.async { [self] in
+            guard s.current === c else { return }
+            s.with { $0.settings.mode = m }
+            applySettings(confirmMode: true)
+        }
+    }
+
+    func connection(_ c: Connection, wantsFit fit: String) {
+        guard let f = FitMode(rawValue: fit) else { return }
+        ctl.async { [self] in
+            guard s.current === c else { return }
+            s.with { $0.settings.fit = f }
+            applySettings(confirmFit: true)
+        }
+    }
+
+    func connection(_ c: Connection, caps kv: KeyValues) {
+        // 还没提交的连接由 lastCaps 记着，接上时补用
+        ctl.async { [self] in
+            guard s.current === c else { return }
+            mergeCaps(c, kv)
+            tips.netChanged(Proto.nowMs())
+            media.update(caps: tvCaps(c), settings: applied)
+            media.setBitrate(c.cc.bitrate)
+            changed()
+        }
+    }
+
+    func connection(_ c: Connection, bye reason: String) {
+        ctl.async { [self] in
+            guard s.current === c else { return } // 还没提交的连接在 accepted 里处理
+            Log.info("电视结束了投屏：\(reason)")
+            detach(c)
+            currentGone(Ending(code: reason.isEmpty ? Proto.byeTvExit : reason))
+        }
+    }
+
+    func connection(_ c: Connection, lost error: Error) {
+        ctl.async { [self] in
+            guard s.current === c else { return }
+            detach(c)
+            if s.stopped { return }
+            s.failure = nil
+            schedule(s.retry.onLost(Proto.nowMs()))
+            changed()
+        }
+    }
+
+    // MARK: - 拥塞控制对编码器的操作
+
+    /// 每条连接一份，只在这条连接是当前连接时才管用：换电视时两条连接同时在，只能有一条说了算。
+    private final class EncoderActions: CongestionController.Actions {
+        private weak var engine: SessionEngine?
+        weak var owner: Connection?
+
+        init(_ e: SessionEngine) { engine = e }
+
+        func setVideoBitrate(_ bps: Int) {
+            guard let e = engine, let o = owner, e.s.current === o else { return }
+            e.media.setBitrate(bps)
+            // 刚判断完就换了连接：再按新连接对齐一次
+            if let now = e.s.current, now !== o { e.media.setBitrate(now.cc.bitrate) }
+        }
+
+        func requestKeyFrame() {
+            guard let e = engine, let o = owner, e.s.current === o else { return }
+            e.media.requestKeyFrame()
+        }
+
+        func onEvent(_ msg: String) { Log.info(msg) }
+    }
+}
