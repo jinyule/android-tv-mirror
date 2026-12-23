@@ -32,6 +32,40 @@ struct MediaScheduler {
     }
 }
 
+/// 声音在本机等了多久：最近一秒里排队最久、写出最久的各记一个，加起来超过 150ms 才值得写日志。
+/// 声音断了的时候靠它分清是本机发不出去，还是路上或电视的事。
+struct AudioWait {
+    static let logUs: Int64 = 150_000
+    private var waitUs: Int64 = 0
+    private var writeUs: Int64 = 0
+
+    mutating func add(waitUs: Int64, writeUs: Int64) {
+        self.waitUs = max(self.waitUs, waitUs)
+        self.writeUs = max(self.writeUs, writeUs)
+    }
+
+    /// 每秒取一次，取完清零；不到门槛返回 nil。
+    mutating func take(netDelayMs: Int64) -> String? {
+        defer { self = AudioWait() }
+        if waitUs + writeUs <= Self.logUs { return nil }
+        return "近 1 秒声音在本机最多排队 \(waitUs / 1000)ms、写出 \(writeUs / 1000)ms（网络积压 \(netDelayMs)ms）"
+    }
+}
+
+/// 网络一停一停的次数：一条媒体排队加写出（或等到被丢掉）超过 150ms 算停了一次，和上一次隔不到 1 秒的并成一次。
+struct StallCounter {
+    static let stallUs = AudioWait.logUs
+    static let mergeUs: Int64 = 1_000_000
+    private(set) var count: Int64 = 0
+    private var lastUs = Int64.min / 2
+
+    mutating func add(spentUs: Int64, nowUs: Int64) {
+        if spentUs <= Self.stallUs { return }
+        if nowUs - lastUs >= Self.mergeUs { count += 1 }
+        lastUs = nowUs
+    }
+}
+
 /// 连接失败的分类。rawValue 就是界面用的 hint 代号。
 enum ConnectFailure: String {
     /// 连接被拒：电视开着，接收端还没起来。

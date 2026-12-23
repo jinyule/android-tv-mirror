@@ -66,6 +66,8 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         /// 当前连接上已经发过格式；之前的画面、声音都是旧编码器剩下的，不发。
         var videoReady = false
         var audioReady = false
+        /// 上一块声音什么时候来的。
+        var audioAtMs = Int64.min / 2
         var failure: ConnectFailure?
         /// 当前电视正在握手的 socket。
         var pending: TcpSocket?
@@ -93,6 +95,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         /// 该提醒「电视上是黑的」了。
         var blackTip = false
         var netSlow = false
+        var slowAdvice: SlowAdvice?
         /// 每个地址最近一次连接开始时删到第几次了：之后删掉的，结果不写回。
         var since: [String: Int] = [:]
     }
@@ -117,6 +120,9 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     private let monitor = NWPathMonitor()
     /// 本机现在有的地址；测试里换成假的，用来模拟换 Wi-Fi。
     var ownAddresses: @Sendable () -> Set<String> = { SessionEngine.localAddresses() }
+    /// 两种提示用的钟和网络停顿次数；测试里换成假的，不用真等。
+    var tipClock: @Sendable () -> Int64 = { Proto.nowMs() }
+    var stallsSeen: @Sendable (Connection) -> Int64 = { $0.stalls }
 
     // 只在控制队列用
     private var applied: CastSettings
@@ -126,6 +132,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     private var ticker: DispatchSourceTimer?
     private var tips = CastTips()
     private var tvTip = TvTipSender()
+    private var audioComing: Bool?
     private var lastTickMs = Proto.nowMs()
     // 只在通知队列用
     private var heartbeat: DispatchSourceTimer?
@@ -200,6 +207,27 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         changed()
     }
 
+    /// 答「网络有点慢」。答应的走换模式、换清晰度的同一条路，只管这次投屏，不存。
+    public func answerSlow(_ tip: SlowTip, accept: Bool) {
+        ctl.async { [self] in
+            // 提示每秒才跟一次，这一秒里用户或电视遥控器可能刚自己换过：没用了就只收起
+            let fits = tip == advice(s.settings)
+            guard !s.stopped, tips.answerSlow(tip, accept: accept) else { return }
+            Log.info("网络慢的提醒：\(tip.rawValue) \(!accept ? "不用" : fits ? "改用" : "已经不用换了")")
+            if accept, fits {
+                s.with {
+                    switch tip {
+                    case .quality: $0.settings.mode = .quality
+                    case .res720: $0.settings.maxHeight = 720
+                    }
+                }
+                applySettings(save: false)
+            }
+            showTips()
+            changed()
+        }
+    }
+
     /// 换到另一台。还没连上过 → 直接改连它；已经在投 → 先接上新的再断旧的。传当前这台 = 取消正在进行的切换。
     public func switchTv(to record: TvRecord) {
         let to = store.refreshed(record)
@@ -263,6 +291,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
             out.dropped = Int(cc.droppedVideo)
             out.audioOn = s.audioReady && s.settings.sendAudio
             out.networkSlow = s.netSlow
+            out.slowAdvice = s.slowAdvice.flatMap { $0.tip.fits(s.settings) ? $0 : nil }
             out.blackScreen = s.blackTip
             return out
         }
@@ -423,7 +452,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         if let kv = c.lastCaps { mergeCaps(c, kv) }
         media.start(caps: tvCaps(c), settings: settings)
         media.setBitrate(c.cc.bitrate)
-        tips.netChanged(Proto.nowMs())
+        tips.netChanged(tipClock())
         startTicker()
         changed()
     }
@@ -481,11 +510,11 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     }
 
     /// 把 `settings` 里和上次不同的用上。电视请求的（confirm）就算没变也要回一条，它等着确认。
-    private func applySettings(confirmMode: Bool = false, confirmFit: Bool = false) {
+    private func applySettings(confirmMode: Bool = false, confirmFit: Bool = false, save: Bool = true) {
         let new = s.settings
         let old = applied
         applied = new
-        if new != old { store.settings = new }
+        if save, new != old { store.settings = store.settings.taking(changesFrom: old, to: new) }
         guard !s.stopped, let c = s.current else { return }
         // MODE 要赶在重建编码器之前：电视先按新模式准备好，再收新的格式和关键帧
         if new.mode != old.mode { c.cc.setMode(new.mode, nowUs: Proto.nowUs()) }
@@ -497,7 +526,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
             media.update(caps: tvCaps(c), settings: new)
             media.setBitrate(c.cc.bitrate)
         }
-        if new.mode != old.mode || new.maxHeight != old.maxHeight { tips.netChanged(Proto.nowMs()) }
+        if new.mode != old.mode || new.maxHeight != old.maxHeight { tips.netChanged(tipClock(), mode: new.mode != old.mode) }
         changed()
     }
 
@@ -536,28 +565,49 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         let (current, switching, blackSince, heard) = s.with { ($0.current, $0.sw != nil, $0.blackSinceMs, $0.heardMs) }
         var i = CastTips.Input()
         i.wholeScreen = scope == .wholeScreen
+        i.lowLatency = applied.mode == .lowLatency
+        i.above720 = above720(applied)
         if let c = current, !switching {
             let q = c.cc.snapshot()
             i.steady = true
-            i.above720 = Caps(caps, mode: applied.mode, res: applied.maxHeight).boxShort > 720
             i.blackForMs = blackSince.map { max(1, now - $0) } ?? 0
             i.sound = now - heard <= 2_000
             i.net = .init(mode: q.mode, bitrate: q.bitrate, maxBitrate: c.cc.modeMaxBps, sendBps: c.sendBps, audio: c.cc.audioOn,
-                          delayMs: q.netDelayMs, rttMs: q.rttMs, congested: q.congested, congestionEvents: q.congestionEvents)
+                          delayMs: q.netDelayMs, rttMs: q.rttMs, congested: q.congested, congestionEvents: q.congestionEvents, stalls: stallsSeen(c))
         }
-        tips.tick(now, i)
+        logAudio(now)
+        let turned = tips.tick(tipClock(), i)
+        showTips()
+        if turned { changed() }
+        syncTvTip()
+    }
+
+    /// 系统给不给声音样本，变了才记一行：没在放东西时也可能一块都不给。
+    private func logAudio(_ now: Int64) {
+        let coming = now - s.audioAtMs <= 2_000
+        guard applied.sendAudio, coming != audioComing else { return }
+        audioComing = coming
+        Log.numbers(coming ? "系统在给声音样本" : "系统没有给声音样本")
+    }
+
+    private func above720(_ s: CastSettings) -> Bool { Caps(caps, mode: s.mode, res: s.maxHeight).boxShort > 720 }
+
+    /// 网络慢时按这份设置该建议什么。
+    private func advice(_ s: CastSettings) -> SlowTip? { CastTips.advice(lowLatency: s.mode == .lowLatency, above720: above720(s)) }
+
+    private func showTips() {
         s.with {
             $0.netSlow = tips.netSlow && tips.show != .black
             $0.blackTip = tips.show == .black
+            if case .slow(let t) = tips.show { $0.slowAdvice = SlowAdvice(tip: t, popup: tips.slowPopups) } else { $0.slowAdvice = nil }
         }
-        syncTvTip()
     }
 
     /// 电视上该写黑屏说明就写；画面一亮马上收。
     private func syncTvTip() {
         let now = Proto.nowMs()
         let (c, black) = s.with { ($0.current, $0.blackSinceMs != nil) }
-        if let code = tvTip.next(now, link: c, supported: TvTip.supported(c?.helloAck), want: black && tips.blackOnTv(now)) {
+        if let code = tvTip.next(now, link: c, supported: TvTip.supported(c?.helloAck), want: black && tips.blackOnTv(tipClock())) {
             c?.sendTvTip(code)
         }
     }
@@ -843,7 +893,11 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
 
     public func audio(_ pcmS16LE: Data, ptsUs: Int64) {
         if s.blackSinceMs != nil && Self.audible(pcmS16LE) { s.heardMs = Proto.nowMs() }
-        s.with { $0.audioReady ? $0.current : nil }?.sendAudio(pcmS16LE, ptsUs: ptsUs)
+        let c: Connection? = s.with {
+            $0.audioAtMs = Proto.nowMs()
+            return $0.audioReady ? $0.current : nil
+        }
+        c?.sendAudio(pcmS16LE, ptsUs: ptsUs)
     }
 
     public func blackScreenChanged(_ black: Bool) {
@@ -889,7 +943,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         ctl.async { [self] in
             guard s.current === c else { return }
             mergeCaps(c, kv)
-            tips.netChanged(Proto.nowMs())
+            tips.netChanged(tipClock())
             media.update(caps: tvCaps(c), settings: applied)
             media.setBitrate(c.cc.bitrate)
             changed()

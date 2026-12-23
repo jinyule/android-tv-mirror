@@ -7,6 +7,7 @@ public protocol BroadcastSession: AnyObject, Sendable {
     func stop(_ code: String)
     func update(settings: CastSettings)
     func switchTv(to record: TvRecord)
+    func answerSlow(_ tip: SlowTip, accept: Bool)
     /// 等「再见」发给电视、收完尾。
     func waitUntilEnded(timeout: TimeInterval) -> Bool
 }
@@ -89,6 +90,7 @@ public final class BroadcastRunner: @unchecked Sendable {
             case .stop: s.stop("stopped")
             case let .settings(v): s.update(settings: v)
             case let .switchTv(tv): s.switchTv(to: tv)
+            case let .answerSlow(t, accept): s.answerSlow(t, accept: accept)
             }
         }
     }

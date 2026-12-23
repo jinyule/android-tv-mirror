@@ -120,12 +120,11 @@ struct HomeView: View {
                 switch tip {
                 case .black:
                     Notice(tone: .warn, icon: "eye.slash", title: "电视上是黑的？",
-                           message: "这个 App 可能不让录屏，不是镜投坏了。声音可能还在，换个 App 试试。", onClose: { model.hideTip(.black) })
-                case .slow:
-                    Notice(tone: .warn, icon: "wifi.exclamationmark", title: "网络有点慢",
-                           message: "画面可能会卡。换成 720p 会顺一些，画面没那么清楚。", extra: nil, onClose: nil) {
-                        Button("改用 720p") { model.use720() }
-                        Button("不用") { model.hideTip(.slow) }
+                           message: "这个 App 可能不让录屏，不是镜投坏了。声音可能还在，换个 App 试试。", onClose: { model.hideBlackTip() })
+                case .slow(let t):
+                    Notice(tone: .warn, icon: "wifi.exclamationmark", title: SlowTip.title, message: t.body, extra: nil, onClose: nil) {
+                        Button(t.accept) { model.answerSlow(t, accept: true) }
+                        Button(SlowTip.refuse) { model.answerSlow(t, accept: false) }
                     }
                 }
             }

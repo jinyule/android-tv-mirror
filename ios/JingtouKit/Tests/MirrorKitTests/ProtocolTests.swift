@@ -133,4 +133,14 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(out.found, [FoundTv(name: "客厅", host: "127.0.0.1", port: 27200, tvId: "tv-1")])
         XCTAssertFalse(out.nothingSent)
     }
+
+    func testAudioWaitSpeaksOnlyWhenLate() {
+        var w = AudioWait()
+        w.add(waitUs: 100_000, writeUs: 50_000)
+        XCTAssertNil(w.take(netDelayMs: 9), "刚好 150 毫秒不算")
+        w.add(waitUs: 160_000, writeUs: 1_000)
+        w.add(waitUs: 20_000, writeUs: 40_000)
+        XCTAssertEqual(w.take(netDelayMs: 210), "近 1 秒声音在本机最多排队 160ms、写出 40ms（网络积压 210ms）")
+        XCTAssertNil(w.take(netDelayMs: 0), "取过就清零")
+    }
 }

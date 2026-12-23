@@ -12,6 +12,8 @@
 		A10000000000000000000103 /* MirrorKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000203 /* MirrorKit */; };
 		A10000000000000000000104 /* MirrorMedia in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000204 /* MirrorMedia */; };
 		A10000000000000000000105 /* JingtouBroadcast.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000302 /* JingtouBroadcast.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A10000000000000000000106 /* MirrorKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000205 /* MirrorKit */; };
+		A10000000000000000000107 /* JingtouWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000307 /* JingtouWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -21,6 +23,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = A10000000000000000000502;
 			remoteInfo = JingtouBroadcast;
+		};
+		A10000000000000000000403 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A10000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A10000000000000000000503;
+			remoteInfo = JingtouWidgets;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -32,6 +41,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				A10000000000000000000105 /* JingtouBroadcast.appex in Embed Foundation Extensions */,
+				A10000000000000000000107 /* JingtouWidgets.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -43,6 +53,8 @@
 		A10000000000000000000302 /* JingtouBroadcast.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = JingtouBroadcast.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000303 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = "<group>"; };
 		A10000000000000000000304 /* BroadcastExtension.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = BroadcastExtension.xcconfig; sourceTree = "<group>"; };
+		A10000000000000000000307 /* JingtouWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = JingtouWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000308 /* WidgetsExtension.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = WidgetsExtension.xcconfig; sourceTree = "<group>"; };
 		A10000000000000000000305 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
 		A10000000000000000000306 /* Config */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Config; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -50,6 +62,8 @@
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A10000000000000000000701 /* App */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = App; sourceTree = "<group>"; };
 		A10000000000000000000702 /* BroadcastExtension */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = BroadcastExtension; sourceTree = "<group>"; };
+		A10000000000000000000703 /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Shared; sourceTree = "<group>"; };
+		A10000000000000000000704 /* WidgetsExtension */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = WidgetsExtension; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -71,6 +85,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A10000000000000000000622 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000106 /* MirrorKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -80,6 +102,9 @@
 				A10000000000000000000701 /* App */,
 				A10000000000000000000702 /* BroadcastExtension */,
 				A10000000000000000000306 /* Config */,
+				A10000000000000000000703 /* Shared */,
+				A10000000000000000000704 /* WidgetsExtension */,
+				A10000000000000000000308 /* WidgetsExtension.xcconfig */,
 				A10000000000000000000305 /* Base.xcconfig */,
 				A10000000000000000000303 /* App.xcconfig */,
 				A10000000000000000000304 /* BroadcastExtension.xcconfig */,
@@ -92,6 +117,7 @@
 			children = (
 				A10000000000000000000301 /* Jingtou.app */,
 				A10000000000000000000302 /* JingtouBroadcast.appex */,
+				A10000000000000000000307 /* JingtouWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -112,9 +138,11 @@
 			);
 			dependencies = (
 				A10000000000000000000402 /* PBXTargetDependency */,
+				A10000000000000000000404 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A10000000000000000000701 /* App */,
+				A10000000000000000000703 /* Shared */,
 			);
 			name = Jingtou;
 			packageProductDependencies = (
@@ -149,6 +177,30 @@
 			productReference = A10000000000000000000302 /* JingtouBroadcast.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		A10000000000000000000503 /* JingtouWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000000000000000000904 /* Build configuration list for PBXNativeTarget "JingtouWidgets" */;
+			buildPhases = (
+				A10000000000000000000621 /* Sources */,
+				A10000000000000000000622 /* Frameworks */,
+				A10000000000000000000623 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A10000000000000000000704 /* WidgetsExtension */,
+				A10000000000000000000703 /* Shared */,
+			);
+			name = JingtouWidgets;
+			packageProductDependencies = (
+				A10000000000000000000205 /* MirrorKit */,
+			);
+			productName = JingtouWidgets;
+			productReference = A10000000000000000000307 /* JingtouWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -178,6 +230,7 @@
 			targets = (
 				A10000000000000000000501 /* Jingtou */,
 				A10000000000000000000502 /* JingtouBroadcast */,
+				A10000000000000000000503 /* JingtouWidgets */,
 			);
 		};
 /* End PBXProject section */
@@ -191,6 +244,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A10000000000000000000613 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000623 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -214,6 +274,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A10000000000000000000621 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -221,6 +288,11 @@
 			isa = PBXTargetDependency;
 			target = A10000000000000000000502 /* JingtouBroadcast */;
 			targetProxy = A10000000000000000000401 /* PBXContainerItemProxy */;
+		};
+		A10000000000000000000404 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A10000000000000000000503 /* JingtouWidgets */;
+			targetProxy = A10000000000000000000403 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -278,9 +350,23 @@
 			};
 			name = Debug;
 		};
+		A10000000000000000000B07 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000308 /* WidgetsExtension.xcconfig */;
+			buildSettings = {
+			};
+			name = Debug;
+		};
 		A10000000000000000000B06 /* Release */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = A10000000000000000000304 /* BroadcastExtension.xcconfig */;
+			buildSettings = {
+			};
+			name = Release;
+		};
+		A10000000000000000000B08 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000308 /* WidgetsExtension.xcconfig */;
 			buildSettings = {
 			};
 			name = Release;
@@ -315,6 +401,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		A10000000000000000000904 /* Build configuration list for PBXNativeTarget "JingtouWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000000000000000000B07 /* Debug */,
+				A10000000000000000000B08 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -334,6 +429,10 @@
 			productName = MirrorMedia;
 		};
 		A10000000000000000000203 /* MirrorKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MirrorKit;
+		};
+		A10000000000000000000205 /* MirrorKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = MirrorKit;
 		};
