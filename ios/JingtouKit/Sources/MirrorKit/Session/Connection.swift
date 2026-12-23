@@ -77,6 +77,8 @@ final class Connection: @unchecked Sendable {
     private var capsSeen: KeyValues?
     private var tvLatency: Int?
     private var tvDropped: Int64 = 0
+    /// 上次把电视的回报写进日志的时刻，只在读线程用。
+    private var reportLoggedUs: Int64 = 0
     private var sendRate: Int64 = 0
     private var stats: (() -> [(String, String)])?
 
@@ -402,6 +404,10 @@ final class Connection: @unchecked Sendable {
         case MsgType.recvReport:
             let kv = m.kv
             cc.onReport(bytes: max(0, kv.getLong("bytes", 0)), nowUs: now)
+            if now - reportLoggedUs >= 1_000_000 {
+                reportLoggedUs = now
+                Log.info("电视回报 \(kv)")
+            }
             let latency = kv.getInt("latencyMs", -1)
             cond.withLock {
                 tvLatency = (1...60_000).contains(latency) ? latency : nil
