@@ -82,8 +82,8 @@ struct LoadGovernor {
     private var badSeconds = 0
     private var quietUntilNs: Int64 = 0
 
-    /// 重建编码器后的头几秒不算。
-    mutating func rebuilt(_ nowNs: Int64) { quietUntilNs = nowNs + 3_000_000_000; badSeconds = 0 }
+    /// 重建编码器后的头几秒不算：多半是刚开始投，或者刚切到别的 App、系统把编码器收走了一次，这几秒本来就乱。
+    mutating func rebuilt(_ nowNs: Int64) { quietUntilNs = nowNs + 5_000_000_000; badSeconds = 0 }
 
     /// 每秒一次。skipped = 编码器还没腾出手、只好跳过的帧；busy = 每帧平均处理用掉一个帧间隔的几成；
     /// freeMemory = 进程离上限还有多少字节（拿不到传 nil）。返回这次有没有降档。
@@ -96,9 +96,10 @@ struct LoadGovernor {
         }
         guard nowNs >= quietUntilNs else { return false }
         let total = encoded + skipped
-        let behind = total >= 10 && (Double(skipped) > Double(total) * 0.1 || busy > 0.9)
+        // 减到 30 帧是拿流畅换稳，所以要真的跑不到 40 帧、并且一直这样才划算；偶尔跳几帧不管
+        let behind = total >= 10 && (Double(skipped) > Double(total) / 3 || busy > 0.9)
         badSeconds = behind || hot ? badSeconds + 1 : 0
-        guard badSeconds >= 3 else { return false }
+        guard badSeconds >= 8 else { return false }
         badSeconds = 0
         step = step == .full ? .half : .small
         return true

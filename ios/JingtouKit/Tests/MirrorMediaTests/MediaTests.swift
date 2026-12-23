@@ -297,7 +297,7 @@ final class PipelineTests: XCTestCase {
         p.stop()
     }
 
-    /// 刚出过关键帧又来要：不挨着再出一个，但 1 秒内一定有；隔久了再要就马上给。编码器自己卡住时重测，同上。
+    /// 刚出过关键帧又来要：不挨着再出一个，隔满 250 毫秒就补；隔久了再要就马上给。编码器自己卡住时重测，同上。
     func testKeyFrameRequestsDoNotPileUp() throws {
         let p = CapturePipeline(), a = RecordingSink(), settings = CastSettings(mode: .quality, sendAudio: false)
         defer { p.stop() }
@@ -326,7 +326,7 @@ final class PipelineTests: XCTestCase {
             slowest = max(slowest, slow)
             if slow > 50 { continue }
             XCTAssertEqual(early.count, 2)
-            if early.count == 2 { XCTAssertEqual(Double(early[1] - early[0]), 1e6, accuracy: 120_000) }
+            if early.count == 2 { XCTAssertEqual(Double(early[1] - early[0]), 250_000, accuracy: 60_000) }
             XCTAssertEqual(late.count, 1)
             XCTAssertLessThan(abs((late.first ?? 0) - asked), 100_000)
             return

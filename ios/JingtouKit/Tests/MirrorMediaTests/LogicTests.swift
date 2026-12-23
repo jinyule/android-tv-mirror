@@ -186,12 +186,21 @@ final class ClockTests: XCTestCase {
         g.rebuilt(0)
         XCTAssertFalse(g.tick(nowNs: s, encoded: 30, skipped: 30, busy: 1, freeMemory: nil, hot: false))
         var steps: [Int64] = []
-        for t in Int64(4)...12 where g.tick(nowNs: t * s, encoded: 40, skipped: 20, busy: 0.5, freeMemory: nil, hot: false) { steps.append(t) }
-        XCTAssertEqual(steps, [6, 9])
+        for t in Int64(4)...24 where g.tick(nowNs: t * s, encoded: 35, skipped: 25, busy: 0.5, freeMemory: nil, hot: false) { steps.append(t) }
+        XCTAssertEqual(steps, [12, 20])
         XCTAssertEqual(g.apply(EncodeLimits(boxLong: 1920, boxShort: 1080, fps: 60)), EncodeLimits(boxLong: 1280, boxShort: 720, fps: 30))
         var m = LoadGovernor()
         XCTAssertTrue(m.tick(nowNs: 0, encoded: 60, skipped: 0, busy: 0.1, freeMemory: 3 << 20, hot: false))
         XCTAssertEqual(m.step, .small)
+        // 还能跑 40 多帧就不减到 30；切 App 时乱几秒、过后恢复的也不减
+        var fine = LoadGovernor()
+        for t in Int64(0)...30 { XCTAssertFalse(fine.tick(nowNs: t * s, encoded: 45, skipped: 16, busy: 0.3, freeMemory: nil, hot: false)) }
+        var blip = LoadGovernor()
+        blip.rebuilt(0)
+        for t in Int64(1)...30 {
+            let bad = t < 12
+            XCTAssertFalse(blip.tick(nowNs: t * s, encoded: bad ? 12 : 58, skipped: bad ? 30 : 0, busy: 0.3, freeMemory: nil, hot: false))
+        }
         var idle = LoadGovernor()
         for t in Int64(0)...10 { XCTAssertFalse(idle.tick(nowNs: t * s, encoded: 60, skipped: 1, busy: 0.3, freeMemory: 30 << 20, hot: false)) }
     }
