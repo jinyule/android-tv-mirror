@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 @testable import MirrorKit
 
-private final class FdSource: ByteSource {
+final class FdSource: ByteSource {
     let fd: Int32
     init(_ fd: Int32) { self.fd = fd }
     func read(into b: UnsafeMutableRawBufferPointer) throws -> Int { max(0, Darwin.read(fd, b.baseAddress, b.count)) }

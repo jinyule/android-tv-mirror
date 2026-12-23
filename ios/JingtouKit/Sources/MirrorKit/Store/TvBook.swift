@@ -288,7 +288,11 @@ struct TvBook: Codable, Equatable {
             t.hasKey = true
         }
         // 电视记住了；老电视不认识这些字段，令牌留到过期
-        if TrustProof.supported(ack) && t.hasKey { t.useToken = false }
+        if TrustProof.supported(ack) && t.hasKey {
+            t.useToken = false
+            t.token = ""
+            t.tokenWallMs = 0
+        }
         putTrust(t, at: 0)
     }
 
