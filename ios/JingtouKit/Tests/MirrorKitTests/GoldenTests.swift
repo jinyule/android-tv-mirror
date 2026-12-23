@@ -147,9 +147,9 @@ final class GoldenTests: XCTestCase {
 
     func testTips() throws {
         final class Link {}
-        var c = CastTips(), tv = TvTipSender(), links: [String: Link] = [:]
+        var c = CastTips(), tv = TvTipSender(), links: [String: Link] = [:], wasQuality: String?
         for f in try lines("session", ["tips0", "tips"]) {
-            if f[0] == "tips0" { c = CastTips(); tv = TvTipSender(); links = [:]; continue }
+            if f[0] == "tips0" { c = CastTips(); tv = TvTipSender(); links = [:]; wasQuality = nil; continue }
             let now = Int64(f[1])!, n = { (i: Int) in Int64(f[i])! }, b = { (i: Int) in f[i] == "true" }
             let act = f[16]
             switch act {
@@ -163,6 +163,9 @@ final class GoldenTests: XCTestCase {
                 let tip = rest.hasPrefix("Q") ? SlowTip.quality : .res720
                 XCTAssertEqual("\(c.answerSlow(tip, accept: yes))", String(rest.dropFirst(tip == .quality ? 1 : 3)), "\(f)")
             }
+            // 模式翻了的那行，按换模式重新算
+            if let q = wasQuality, q != f[7] { c.netChanged(now, mode: true) }
+            wasQuality = f[7]
             var i = CastTips.Input()
             i.steady = b(2); i.sound = b(3); i.selfFront = b(4); i.above720 = b(5); i.blackForMs = n(6); i.lowLatency = !b(7)
             if i.steady {

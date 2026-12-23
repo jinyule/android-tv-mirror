@@ -164,8 +164,8 @@ public class GoldenGen {
         for (int t = 0; t < n; t++) {
             CastTips c = new CastTips();
             TvTipSender tv = new TvTipSender();
-            long now = 5000, blackSince = -1, events = 0;
-            boolean poor = false, sound = false, big = true, steady = true, front = false;
+            long now = 5000, blackSince = -1, events = 0, stalls = 0;
+            boolean poor = false, sound = false, big = true, steady = true, front = false, q = r.nextBoolean();
             Object link = new Object();
             int linkNo = 0;
             line("tips0");
@@ -180,21 +180,29 @@ public class GoldenGen {
                 if (r.nextInt(90) == 0) { link = new Object(); linkNo++; }
                 String act = "-";
                 int x = r.nextInt(70);
-                if (x == 0) act = "slow" + c.answerSlow();
-                if (x == 1) act = "black" + c.dismissBlack();
-                if (x == 2) { c.netChanged(now); act = "net"; }
+                if (x == 0 || c.show().kind.slow() && r.nextInt(12) == 0) {
+                    boolean use = r.nextInt(4) != 0, quality = c.show().kind.slow() && r.nextInt(5) != 0
+                            ? c.show().kind == CastTips.Kind.SLOW_QUALITY : r.nextBoolean();
+                    act = (use ? "yes" : "no") + (quality ? "Q" : "720")
+                            + c.answerSlow(quality ? CastTips.Kind.SLOW_QUALITY : CastTips.Kind.SLOW_720, use);
+                }
+                else if (x == 1) act = "black" + c.dismissBlack();
+                else if (x == 2) { c.netChanged(now, 8000); act = "net8"; }
+                else if (x == 3) { c.netChanged(now, 15000); act = "net15"; }
+                if (r.nextInt(60) == 0) { q = !q; c.netChanged(now, 15000); }
                 CastTips.In in = new CastTips.In();
                 in.steady = steady; in.wholeScreen = true; in.sound = sound; in.selfFront = front; in.above720 = big;
                 in.blackForMs = blackSince < 0 ? 0 : now - blackSince + 1;
-                boolean q = r.nextBoolean();
+                in.lowLatency = !q;
                 if (poor && r.nextInt(6) == 0) events++;
+                if (r.nextInt(poor ? 5 : 40) == 0) stalls++;
                 int rate = poor ? 1_000_000 + r.nextInt(4_000_000) : 7_000_000;
                 long send = rate + r.nextInt(3_000_000), delay = r.nextInt(poor ? 500 : 60), rtt = r.nextInt(40);
                 boolean cong = poor && r.nextInt(4) == 0;
-                if (steady) in.net = new SlowNetJudge.Sample(q ? "quality" : "low_latency", rate, 8_000_000, send, true, delay, rtt, cong, events);
+                if (steady) in.net = new SlowNetJudge.Sample(q ? "quality" : "low_latency", rate, 8_000_000, send, true, delay, rtt, cong, events, stalls);
                 boolean ch = c.tick(now, in);
                 boolean want = in.blackForMs > 0 && c.blackOnTv(now);
-                line("tips", now, steady, sound, front, big, in.blackForMs, q, rate, send, delay, rtt, cong, events, linkNo, act,
+                line("tips", now, steady, sound, front, big, in.blackForMs, q, rate, send, delay, rtt, cong, events, stalls, linkNo, act,
                         ch, c.show().kind, c.netSlow(), c.blackOnTv(now), tv.next(now, link, linkNo % 3 != 2, want));
             }
         }
@@ -296,7 +304,7 @@ public class GoldenGen {
         int k = Integer.parseInt(a[1]);
         r = new Random(Long.parseLong(a[2]));
         file(a[0], "proto", () -> { qr(250 * k); build(80 * k); trust(60 * k); kv(100 * k); address(120 * k); clock(240 * k); });
-        file(a[0], "session", () -> { retry(3 * k); scheduler(500 * k); tips(3 * k); });
+        file(a[0], "session", () -> { retry(3 * k); scheduler(500 * k); tips(14 * k); });
         file(a[0], "congestion", () -> congestion(4 * k));
     }
 }

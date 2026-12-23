@@ -2,9 +2,14 @@ import Foundation
 
 /// 网络慢不慢（BEHAVIOR-SPEC 第 53 节）。两种都算慢：一直吃力，或者一停一停。每秒喂一次，只读、不影响拥塞控制。
 struct SlowNetJudge {
-    /// 最近这么多秒里，有 `badSeconds` 秒以上吃力。
-    static let window = 20
-    static let badSeconds = 12
+    /// 最近这么多秒里，有 `badSeconds` 秒以上吃力。门槛用真机日志回放定的（SlowNetReplayTests）。
+    static let window = 12
+    static let badSeconds: Int64 = 9
+    static let rateFraction = 0.5
+    /// 吃力得厉害的可以早说：真慢时码率会掉到上限的四分之一以下，短抖动不会。
+    static let heavyWindow = 8
+    static let heavySeconds: Int64 = 6
+    static let heavyFraction = 0.25
     /// 最近这么多秒里，停了 `stallsNeeded` 次以上。
     static let stallWindow = 15
     static let stallsNeeded: Int64 = 3
@@ -12,7 +17,6 @@ struct SlowNetJudge {
     static let warmupMs: Int64 = 8_000
     /// 换模式以后这么久不算。
     static let modeWarmupMs: Int64 = 15_000
-    static let rateFraction = 0.5
 
     struct Sample {
         var mode: CastMode
@@ -29,32 +33,50 @@ struct SlowNetJudge {
         var stalls: Int64 = 0
     }
 
-    private var bad = [Bool](repeating: false, count: window)
-    private var stalled = [Int64](repeating: 0, count: stallWindow)
-    private var ticks = 0
+    /// 最近几秒的合计。
+    private struct Recent {
+        private var ring: [Int64]
+        private var next = 0
+        private(set) var sum: Int64 = 0
+
+        init(_ seconds: Int) { ring = [Int64](repeating: 0, count: seconds) }
+
+        mutating func add(_ v: Int64) {
+            sum += v - ring[next]
+            ring[next] = v
+            next = (next + 1) % ring.count
+        }
+    }
+
+    private var bad = Recent(window)
+    private var heavy = Recent(heavyWindow)
+    private var stalled = Recent(stallWindow)
     private var quietUntilMs: Int64 = 0
     private var lastEvents: Int64 = -1
     private var lastStalls: Int64 = -1
 
-    var slow: Bool { bad.filter { $0 }.count >= Self.badSeconds || stalled.reduce(0, +) >= Self.stallsNeeded }
+    var slow: Bool { bad.sum >= Self.badSeconds || heavy.sum >= Self.heavySeconds || stalled.sum >= Self.stallsNeeded }
 
+    /// 重新开始算。接连几样一起变时，不算的时间取最晚结束的那个。
     mutating func reset(_ nowMs: Int64, quietMs: Int64 = warmupMs) {
+        let until = max(quietUntilMs, nowMs + quietMs)
         self = SlowNetJudge()
-        quietUntilMs = nowMs + quietMs
+        quietUntilMs = until
     }
 
     mutating func tick(_ nowMs: Int64, _ s: Sample) {
         let newEvent = lastEvents >= 0 && s.congestionEvents > lastEvents
+        // 换了连接会从 0 数起
         let newStalls = lastStalls >= 0 ? max(0, s.stalls - lastStalls) : 0
         lastEvents = s.congestionEvents
         lastStalls = s.stalls
         if nowMs < quietUntilMs { return }
-        bad[ticks % Self.window] = newEvent || Self.struggling(s)
-        stalled[ticks % Self.stallWindow] = newStalls
-        ticks += 1
+        bad.add(newEvent || Self.struggling(s, Self.rateFraction) ? 1 : 0)
+        heavy.add(newEvent || Self.struggling(s, Self.heavyFraction) ? 1 : 0)
+        stalled.add(newStalls)
     }
 
-    static func struggling(_ s: Sample) -> Bool {
+    static func struggling(_ s: Sample, _ rateFraction: Double) -> Bool {
         let limit = s.mode == .quality ? CongestionController.qDecreaseMs : CongestionController.llCongestMs
         if s.congested || s.delayMs > limit + s.rttMs { return true }
         let want = Int64(s.bitrate) + (s.audio ? CongestionController.audioBps : 0)
