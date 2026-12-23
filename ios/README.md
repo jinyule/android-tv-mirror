@@ -14,9 +14,118 @@
 
 两种采集方式：iOS 27 起用 ScreenCaptureKit，会话在 App 里；iOS 15～26 用系统直播扩展，会话在扩展里，App 通过共享组看状态、下指令。
 
+## 装到自己的 iPad、iPhone 上
+
+没有上架，也没有现成的安装包，只能用 Mac 自己装。第一次大约要做下面六步，多半时间花在下载 Xcode 上。
+
+我们只在 iPadOS 27 的 iPad 上装过、投过。**iPhone 还没有真机试过。** iPadOS 17～26 走的是另一种投法（系统直播），没在那些系统上试过。
+
+### 要准备什么
+
+- 一台 Mac，系统 macOS 26.6 或更新。
+- Xcode 27 或更新，在 Mac 的 App Store 里免费下载。它支持 iOS、iPadOS 17 或更新的设备，再老的看后面「iOS 15、16 的老设备」。
+- 一个苹果账号，免费的就行。
+- 一根能传数据的线，把设备接到 Mac 上。只能充电的线不行。
+- 电视上先装好「镜投接收端」，见[首页说明](../README.md)。
+
+### 1. 装好 Xcode，拿到代码
+
+第一次打开 Xcode，同意许可，它问要装哪些组件时勾上 iOS，等它下完。然后打开「终端」，一行一行执行：
+
+```sh
+sudo xcode-select -s /Applications/Xcode.app
+git clone https://gitee.com/gkimfdqqqq/android-tv-mirror.git
+cd android-tv-mirror
+```
+
+第一行会要 Mac 的开机密码。人在国外，把第二行换成 `git clone https://github.com/jinyule/android-tv-mirror.git`。
+
+### 2. 在 Xcode 里登录苹果账号，查团队号
+
+1. 菜单栏 Xcode → Settings… → Apple Accounts，登录你的苹果账号。
+2. 点开这个账号，选你的团队（免费账号的叫 Personal Team），点 Manage Certificates…，按左下角的「+」，选 Apple Development。列表里已经有一个了就不用再加。
+3. 回到终端执行下面这行，打出来的 10 位大写字母和数字就是团队号：
+
+   ```sh
+   security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject | sed -E 's/.*OU ?= ?([A-Z0-9]{10}).*/\1/'
+   ```
+
+   证书名字后面括号里也有 10 位，那个不是团队号，别填错。Mac 上登录过几个账号的，这一行只查得到其中一个。
+
+### 3. 填 Local.xcconfig
+
+```sh
+cp ios/Local.xcconfig.example ios/Local.xcconfig
+open -e ios/Local.xcconfig
+```
+
+三行都要改，改完存盘。比如团队号是 `ABCDE12345`，名字想用 `xiaoming2027`，就写成：
+
+```
+DEVELOPMENT_TEAM = ABCDE12345
+JINGTOU_BUNDLE_ID = com.xiaoming2027.mirror.ios
+JINGTOU_APP_GROUP = group.com.xiaoming2027.mirror
+```
+
+名字只用字母和数字，全球不能重复，定下来就别再改。这个文件只留在你的 Mac 上，不会进仓库。
+
+### 4. 接上设备，打开开发者模式
+
+1. 插线，解锁，设备上问要不要信任这台电脑，点「信任」。
+2. 打开 Xcode，菜单栏 Window → Devices and Simulators，等到左边看得到你的设备。
+3. 在设备上打开 设置 → 隐私与安全性，拉到最下面，打开「开发者模式」，照提示重启。重启完解锁，还会再问一次，点「打开」。
+
+设置里没有「开发者模式」，多半是第 2 步没做完，拔下来重插再等一会儿。
+
+### 5. 编译并装上去
+
+设备插着、解锁着，在终端执行：
+
+```sh
+ios/scripts/install.sh          # 所有插着线的设备
+ios/scripts/install.sh ipad     # 只装 iPad
+```
+
+第一次要编译几分钟。中间可能弹框说 codesign 要用钥匙串，输 Mac 的开机密码，点「始终允许」。看到「装好了」就行。
+
+### 6. 在设备上信任自己
+
+直接点开镜投，会说「不受信任的开发者」。设备连着网，打开 设置 → 通用 → VPN 与设备管理，点你自己的苹果账号，点「信任」。再打开镜投，它问能不能查找本地网络上的设备，点「允许」，不允许就找不到电视。
+
+### 7 天后要重装一次
+
+免费账号签的 App，7 天后就打不开了。插上线，把第 5 步再做一遍就行，不用先删。删掉再装，用过的电视要重新添加。付费的开发者账号一年装一次。
+
+### 装不上怎么办
+
+编译的完整记录在 `ios/build/install.log`，安装的在 `ios/build/install-device.log`。里面有你的账号和设备信息，贴出去问人之前先删掉。
+
+| 看到什么 | 怎么办 |
+|---|---|
+| `tool 'xcodebuild' requires Xcode` | 第 1 步的 `sudo xcode-select …` 没执行 |
+| `You have not agreed to the Xcode license` | 执行 `sudo xcodebuild -license accept` |
+| `iOS 27.x is not installed` | Xcode → Settings… → Components，把 iOS 下载下来 |
+| 先把 Local.xcconfig.example 复制成 Local.xcconfig | 第 3 步没做，或者团队号不是 10 位大写字母和数字 |
+| 还有「改成你自己的」没换掉 | 第 3 步的后两行没改 |
+| `No Account for Team` | 团队号填错了，或者 Xcode 里还没登录这个账号 |
+| `… is not available. Change your bundle identifier` | 名字被别人用过了，第 3 步的后两行换一个 |
+| `maximum App ID limit` | 7 天里用过的名字超过 10 个。改回以前用过的，或者等几天 |
+| `maximum number of installed apps using a free developer profile` | 免费账号在一台设备上最多装 3 个自己签的 App，先删掉一个 |
+| 设备的开发者模式没开 | 第 4 步没做完 |
+| `errSecInternalComponent` | 没让 codesign 用钥匙串。重来一次，弹框时点「始终允许」 |
+| 没找到能装的设备 | 换一根能传数据的线，解锁，点「信任」，拔下来重插 |
+| 镜投点开就说「不受信任的开发者」 | 第 6 步没做，或者设备没连网 |
+| 镜投以前能开，现在打不开 | 过了 7 天，重装一次 |
+
+### iOS 15、16 的老设备
+
+**这条路还没有在真机上走通过。** 镜投最低支持 iOS 15，但 Xcode 27 不支持 iOS 16 及更早的设备，也就不会把它们登记到你的团队里，没登记就装不上。所以要先登记一次：付费团队可以在开发者网站上加设备；免费个人团队要用支持它的旧版 Xcode 连一次。
+
+登记过以后还是用 `install.sh`。`devicectl` 不支持这些老系统，脚本会改用 `scripts/legacy_device.c`，那里用的是 macOS 自带的 MobileDevice 框架，不用另装工具。看老设备上镜投的日志：`ios/build/legacy_device log 60`。
+
 ## 编译和测试
 
-需要 Xcode 27（要用 iOS 27 的 SDK）。不用账号，也不用设备：
+给改代码的人看的，只想装上用可以跳过。需要 Xcode 27（要用 iOS 27 的 SDK）和 iOS 模拟器。不用账号，也不用设备：
 
 ```sh
 ios/scripts/check.sh
@@ -28,27 +137,6 @@ ios/scripts/check.sh
 swift test --package-path ios/JingtouKit
 ```
 
-## 装到自己的设备上
-
-1. Xcode → 设置 → Apple 账户，登录你的 Apple 账号。
-2. 复制 `ios/Local.xcconfig.example` 为 `ios/Local.xcconfig`，填团队号。包名和共享组也要换成你自己的，因为它们全球唯一。这个文件不进仓库。
-3. 设备插线、解锁，点「信任」这台电脑。
-4. iOS 16 及以上打开 设置 → 隐私与安全性 → 开发者模式，会重启一次。
-5. 运行：
-
-   ```sh
-   ios/scripts/install.sh          # 所有插着线的设备
-   ios/scripts/install.sh ipad     # 只装 iPad
-   ```
-
-6. 第一次装好后，在设备上打开 设置 → 通用 → VPN 与设备管理，信任你自己的开发者 App。
-
-iOS 17 及以上用 `devicectl` 安装。iOS 15、16 它不支持，脚本会改用 `scripts/legacy_device.c`，那里用的是 macOS 自带的 MobileDevice 框架，不用另装工具。看老设备上镜投的日志：`ios/build/legacy_device log 60`。
-
-Xcode 27 不支持 iOS 16 及更早的设备，所以也不会把它们登记到你的团队里，没登记就装不上。老设备要先登记一次：付费团队可以在开发者网站上加设备；免费个人团队要用支持它的旧版 Xcode 连一次。
-
-用免费个人团队签名时，装好的 App 7 天后要重装一次。
-
 ## 已知限制和以后要改的
 
 - iPad 上现在只能投整个屏幕，还不能只投一个 App。
@@ -56,4 +144,6 @@ Xcode 27 不支持 iOS 16 及更早的设备，所以也不会把它们登记到
 - 投着时的实时卡片只有 iOS 27 起的 App 内采集有；走系统直播时是普通通知，要长按才有停止和换模式。
 - 用着别的 App 时，投屏被电视停掉、断线停掉或被系统杀掉，过一阵再看，控制中心的按钮可能还写着「正在投到某某」：镜投在后台时，系统不让改没露出来的按钮。按一下或打开镜投就改过来，按这一下不会误开投屏。停没停以实时卡片和通知为准。
 - 锁屏后投屏会停，这是系统的规定。
+- 投屏时 iPad 自己也会出声。苹果不让 App 替你静音，要自己把 iPad 的音量调小。
+- 网络差的时候，声音可能断断续续，画面会掉帧。可以换成「观影」模式，再把清晰度改成 720p。
 - 正式版要自己存一份关键事件（开始、停止和原因、出错、换电视），不含电视名、地址这类隐私，能在「关于」里导出。现在要插着线从电脑上看日志，用户自己打开的那次查不到。

@@ -52,6 +52,10 @@
   .wrap { max-width: 1120px; margin: 0 auto; padding-left: 20px; padding-right: 20px; }
   .small { font-size: 16px; color: var(--text2); }
   .nw { white-space: nowrap; }
+  /* 同一个去处的两个地址：国内在前、国外在后，全页一个样子 */
+  .two { display: inline-flex; gap: 8px; margin: 2px 0; vertical-align: middle; white-space: nowrap; }
+  .two a { padding: 3px 13px; border: 1px solid var(--line); border-radius: 8px; font-size: 16px; line-height: 1.6; text-decoration: none; }
+  .two a:hover { border-color: var(--amber); }
 
   /* 首屏：放映厅，日间夜间都是暗的 */
   .hall {
@@ -224,8 +228,13 @@
   .tested li span { display: block; font-size: 16px; color: var(--text2); }
 
   footer { margin-top: 64px; padding-top: 28px; padding-bottom: 44px; border-top: 1px solid var(--line); font-size: 16px; color: var(--text2); }
-  footer .links { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-bottom: 12px; }
+  footer .links { margin: 10px 0 14px; }
+  footer .links > div { display: grid; grid-template-columns: 2.4em 1fr; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+  footer .links > div:last-child { border-bottom: 1px solid var(--line); }
+  footer .links dt { padding: 6px 0; font-weight: 700; color: var(--text); }
+  footer .links dd { display: flex; flex-wrap: wrap; gap: 0 22px; }
   footer .links a { padding: 6px 0; }
+  footer p + p { margin-top: 8px; }
 
   @media (max-width: 359px) {
     body { font-size: 17px; }
@@ -288,8 +297,10 @@
   /* 电脑上才放二维码，方便换手机看 */
   @media (min-width: 960px) and (hover: hover) and (pointer: fine) {
     .wx { display: none; }
-    .qr { display: flex; align-items: center; gap: 16px; margin-top: 20px; font-size: 16px; color: var(--text2); }
-    .qr svg { flex: none; width: 116px; height: 116px; border-radius: 8px; }
+    .qr { display: flex; flex-wrap: wrap; gap: 10px 24px; margin-top: 20px; font-size: 16px; color: var(--text2); }
+    .qr p { flex: 0 0 100%; }
+    .qr svg { width: 116px; height: 116px; border-radius: 8px; }
+    .qr figcaption { margin-top: 4px; text-align: center; }
   }
 </style>
 </head>
@@ -365,13 +376,17 @@
         </div>
       </div>
       <p class="which">人在国内点「国内下载」。下不动就换另一个，两个是同一个文件。</p>
-      <p class="after">手机版和电视版都要装，电视上那个叫「镜投接收端」。现在是 0.1.7 版，<a class="nw" href="https://github.com/jinyule/android-tv-mirror/releases">全部版本</a></p>
+      <p class="after">手机版和电视版都要装，电视上那个叫「镜投接收端」。现在是 0.1.7 版。</p>
       <!-- ↑↑↑ 发新版只改这一块 ↑↑↑ -->
+      <!-- 国内发行版页里的附件，手机会存成 .apk.zip，装不了，所以这里只让人去看改了什么，不让去那儿下。 -->
+      <p class="after">手机版只能装在安卓手机上。<a href="#apple">苹果手机、iPad 看这里</a></p>
+      <p class="after">每一版改了什么：<span class="two"><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror/releases" aria-label="每一版改了什么，国内">国内</a><a href="https://github.com/jinyule/android-tv-mirror/releases" aria-label="每一版改了什么，国外">国外</a></span><br>那里只用来看，安装包点上面的按钮下。国内那页附件里的，有的手机下来装不了。</p>
       <p class="after"><a href="#brands">先看你的电视能不能装</a></p>
       <p class="after wx">在微信、QQ 里点下载没反应？<span class="nw">点右上角 <span class="menu">…</span>，</span>选「在浏览器打开」。</p>
       <div class="qr">
-        <svg viewBox="0 0 41 41" role="img" aria-label="这一页网址的二维码" shape-rendering="crispEdges"><path fill="#fff" d="M0 0h41v41H0z"/><path fill="#000" d="M4 4h7v1h-7zM13 4h1v1h-1zM15 4h4v1h-4zM20 4h5v1h-5zM27 4h1v1h-1zM30 4h7v1h-7zM4 5h1v1h-1zM10 5h1v1h-1zM13 5h1v1h-1zM15 5h5v1h-5zM21 5h1v1h-1zM24 5h1v1h-1zM26 5h1v1h-1zM30 5h1v1h-1zM36 5h1v1h-1zM4 6h1v1h-1zM6 6h3v1h-3zM10 6h1v1h-1zM12 6h1v1h-1zM16 6h2v1h-2zM19 6h4v1h-4zM24 6h1v1h-1zM30 6h1v1h-1zM32 6h3v1h-3zM36 6h1v1h-1zM4 7h1v1h-1zM6 7h3v1h-3zM10 7h1v1h-1zM12 7h2v1h-2zM15 7h2v1h-2zM18 7h3v1h-3zM24 7h3v1h-3zM28 7h1v1h-1zM30 7h1v1h-1zM32 7h3v1h-3zM36 7h1v1h-1zM4 8h1v1h-1zM6 8h3v1h-3zM10 8h1v1h-1zM12 8h1v1h-1zM14 8h3v1h-3zM19 8h1v1h-1zM22 8h1v1h-1zM28 8h1v1h-1zM30 8h1v1h-1zM32 8h3v1h-3zM36 8h1v1h-1zM4 9h1v1h-1zM10 9h1v1h-1zM12 9h4v1h-4zM17 9h1v1h-1zM19 9h4v1h-4zM24 9h3v1h-3zM30 9h1v1h-1zM36 9h1v1h-1zM4 10h7v1h-7zM12 10h1v1h-1zM14 10h1v1h-1zM16 10h1v1h-1zM18 10h1v1h-1zM20 10h1v1h-1zM22 10h1v1h-1zM24 10h1v1h-1zM26 10h1v1h-1zM28 10h1v1h-1zM30 10h7v1h-7zM12 11h1v1h-1zM19 11h1v1h-1zM22 11h1v1h-1zM25 11h1v1h-1zM27 11h1v1h-1zM4 12h1v1h-1zM6 12h5v1h-5zM13 12h1v1h-1zM17 12h3v1h-3zM21 12h2v1h-2zM24 12h1v1h-1zM26 12h2v1h-2zM30 12h5v1h-5zM4 13h1v1h-1zM6 13h1v1h-1zM8 13h1v1h-1zM11 13h1v1h-1zM15 13h2v1h-2zM20 13h1v1h-1zM22 13h4v1h-4zM27 13h1v1h-1zM30 13h2v1h-2zM33 13h2v1h-2zM36 13h1v1h-1zM4 14h1v1h-1zM6 14h5v1h-5zM14 14h2v1h-2zM19 14h1v1h-1zM22 14h1v1h-1zM25 14h1v1h-1zM30 14h1v1h-1zM32 14h1v1h-1zM34 14h1v1h-1zM4 15h2v1h-2zM7 15h1v1h-1zM9 15h1v1h-1zM11 15h1v1h-1zM13 15h1v1h-1zM15 15h2v1h-2zM18 15h1v1h-1zM20 15h1v1h-1zM25 15h2v1h-2zM28 15h2v1h-2zM32 15h3v1h-3zM5 16h1v1h-1zM8 16h1v1h-1zM10 16h2v1h-2zM13 16h2v1h-2zM22 16h2v1h-2zM25 16h1v1h-1zM27 16h3v1h-3zM31 16h3v1h-3zM35 16h1v1h-1zM6 17h1v1h-1zM11 17h1v1h-1zM13 17h1v1h-1zM15 17h2v1h-2zM18 17h4v1h-4zM24 17h7v1h-7zM33 17h1v1h-1zM35 17h2v1h-2zM5 18h1v1h-1zM7 18h5v1h-5zM13 18h1v1h-1zM15 18h1v1h-1zM17 18h2v1h-2zM21 18h1v1h-1zM23 18h1v1h-1zM25 18h2v1h-2zM28 18h3v1h-3zM33 18h3v1h-3zM4 19h1v1h-1zM12 19h3v1h-3zM20 19h1v1h-1zM22 19h9v1h-9zM32 19h3v1h-3zM4 20h2v1h-2zM10 20h2v1h-2zM13 20h2v1h-2zM17 20h1v1h-1zM21 20h1v1h-1zM23 20h1v1h-1zM29 20h1v1h-1zM31 20h3v1h-3zM36 20h1v1h-1zM4 21h2v1h-2zM9 21h1v1h-1zM11 21h3v1h-3zM16 21h3v1h-3zM20 21h5v1h-5zM27 21h1v1h-1zM30 21h2v1h-2zM33 21h2v1h-2zM36 21h1v1h-1zM6 22h1v1h-1zM10 22h1v1h-1zM12 22h1v1h-1zM14 22h8v1h-8zM26 22h1v1h-1zM28 22h1v1h-1zM31 22h2v1h-2zM34 22h2v1h-2zM4 23h1v1h-1zM6 23h2v1h-2zM11 23h4v1h-4zM16 23h1v1h-1zM18 23h2v1h-2zM21 23h2v1h-2zM24 23h1v1h-1zM27 23h1v1h-1zM30 23h6v1h-6zM4 24h3v1h-3zM10 24h1v1h-1zM13 24h1v1h-1zM15 24h1v1h-1zM19 24h2v1h-2zM24 24h4v1h-4zM29 24h1v1h-1zM31 24h3v1h-3zM36 24h1v1h-1zM4 25h3v1h-3zM11 25h1v1h-1zM17 25h1v1h-1zM19 25h1v1h-1zM21 25h2v1h-2zM27 25h1v1h-1zM29 25h2v1h-2zM33 25h2v1h-2zM36 25h1v1h-1zM4 26h1v1h-1zM6 26h2v1h-2zM10 26h2v1h-2zM14 26h2v1h-2zM18 26h3v1h-3zM22 26h1v1h-1zM24 26h1v1h-1zM26 26h1v1h-1zM30 26h1v1h-1zM34 26h2v1h-2zM4 27h1v1h-1zM6 27h1v1h-1zM9 27h1v1h-1zM11 27h2v1h-2zM17 27h1v1h-1zM19 27h1v1h-1zM25 27h1v1h-1zM27 27h1v1h-1zM30 27h1v1h-1zM32 27h3v1h-3zM4 28h1v1h-1zM6 28h2v1h-2zM9 28h5v1h-5zM15 28h5v1h-5zM21 28h1v1h-1zM24 28h1v1h-1zM26 28h8v1h-8zM35 28h2v1h-2zM12 29h1v1h-1zM20 29h1v1h-1zM22 29h4v1h-4zM28 29h1v1h-1zM32 29h1v1h-1zM34 29h1v1h-1zM36 29h1v1h-1zM4 30h7v1h-7zM15 30h6v1h-6zM22 30h1v1h-1zM24 30h2v1h-2zM27 30h2v1h-2zM30 30h1v1h-1zM32 30h1v1h-1zM34 30h2v1h-2zM4 31h1v1h-1zM10 31h1v1h-1zM12 31h2v1h-2zM15 31h1v1h-1zM20 31h1v1h-1zM25 31h4v1h-4zM32 31h5v1h-5zM4 32h1v1h-1zM6 32h3v1h-3zM10 32h1v1h-1zM12 32h5v1h-5zM18 32h1v1h-1zM22 32h2v1h-2zM25 32h1v1h-1zM28 32h6v1h-6zM35 32h2v1h-2zM4 33h1v1h-1zM6 33h3v1h-3zM10 33h1v1h-1zM12 33h1v1h-1zM14 33h2v1h-2zM18 33h4v1h-4zM24 33h6v1h-6zM32 33h3v1h-3zM36 33h1v1h-1zM4 34h1v1h-1zM6 34h3v1h-3zM10 34h1v1h-1zM12 34h3v1h-3zM16 34h2v1h-2zM21 34h1v1h-1zM23 34h1v1h-1zM26 34h1v1h-1zM30 34h2v1h-2zM4 35h1v1h-1zM10 35h1v1h-1zM13 35h1v1h-1zM15 35h4v1h-4zM20 35h1v1h-1zM23 35h4v1h-4zM32 35h1v1h-1zM34 35h1v1h-1zM4 36h7v1h-7zM12 36h4v1h-4zM17 36h1v1h-1zM21 36h3v1h-3zM26 36h3v1h-3zM30 36h2v1h-2zM35 36h1v1h-1z"/></svg>
-        <p>用手机扫一下，<br>在手机上看这一页、下载。</p>
+        <p>用手机扫，在手机上看、下载。一个打不开就扫另一个。</p>
+        <figure><svg viewBox="0 0 41 41" role="img" aria-label="国内地址的二维码" shape-rendering="crispEdges"><path fill="#fff" d="M0 0h41v41H0z"/><path fill="#000" d="M4 4h7v1h-7zM12 4h2v1h-2zM15 4h1v1h-1zM20 4h1v1h-1zM22 4h3v1h-3zM27 4h2v1h-2zM30 4h7v1h-7zM4 5h1v1h-1zM10 5h1v1h-1zM12 5h1v1h-1zM15 5h1v1h-1zM18 5h1v1h-1zM20 5h2v1h-2zM25 5h4v1h-4zM30 5h1v1h-1zM36 5h1v1h-1zM4 6h1v1h-1zM6 6h3v1h-3zM10 6h1v1h-1zM13 6h1v1h-1zM16 6h4v1h-4zM22 6h2v1h-2zM28 6h1v1h-1zM30 6h1v1h-1zM32 6h3v1h-3zM36 6h1v1h-1zM4 7h1v1h-1zM6 7h3v1h-3zM10 7h1v1h-1zM12 7h1v1h-1zM14 7h3v1h-3zM22 7h2v1h-2zM26 7h1v1h-1zM28 7h1v1h-1zM30 7h1v1h-1zM32 7h3v1h-3zM36 7h1v1h-1zM4 8h1v1h-1zM6 8h3v1h-3zM10 8h1v1h-1zM13 8h1v1h-1zM15 8h1v1h-1zM20 8h1v1h-1zM22 8h1v1h-1zM25 8h2v1h-2zM28 8h1v1h-1zM30 8h1v1h-1zM32 8h3v1h-3zM36 8h1v1h-1zM4 9h1v1h-1zM10 9h1v1h-1zM16 9h2v1h-2zM19 9h2v1h-2zM22 9h1v1h-1zM25 9h1v1h-1zM30 9h1v1h-1zM36 9h1v1h-1zM4 10h7v1h-7zM12 10h1v1h-1zM14 10h1v1h-1zM16 10h1v1h-1zM18 10h1v1h-1zM20 10h1v1h-1zM22 10h1v1h-1zM24 10h1v1h-1zM26 10h1v1h-1zM28 10h1v1h-1zM30 10h7v1h-7zM12 11h1v1h-1zM14 11h1v1h-1zM19 11h5v1h-5zM4 12h1v1h-1zM6 12h2v1h-2zM9 12h3v1h-3zM13 12h4v1h-4zM18 12h5v1h-5zM25 12h1v1h-1zM30 12h1v1h-1zM33 12h1v1h-1zM35 12h2v1h-2zM4 13h1v1h-1zM6 13h1v1h-1zM13 13h1v1h-1zM17 13h1v1h-1zM21 13h5v1h-5zM27 13h1v1h-1zM30 13h2v1h-2zM33 13h2v1h-2zM36 13h1v1h-1zM7 14h1v1h-1zM9 14h2v1h-2zM12 14h2v1h-2zM15 14h1v1h-1zM17 14h1v1h-1zM20 14h1v1h-1zM22 14h1v1h-1zM25 14h1v1h-1zM27 14h7v1h-7zM35 14h2v1h-2zM5 15h1v1h-1zM7 15h2v1h-2zM12 15h1v1h-1zM14 15h2v1h-2zM20 15h2v1h-2zM26 15h1v1h-1zM28 15h4v1h-4zM33 15h1v1h-1zM35 15h2v1h-2zM5 16h1v1h-1zM9 16h3v1h-3zM13 16h1v1h-1zM16 16h1v1h-1zM18 16h3v1h-3zM23 16h3v1h-3zM32 16h2v1h-2zM4 17h1v1h-1zM6 17h1v1h-1zM11 17h2v1h-2zM14 17h2v1h-2zM18 17h1v1h-1zM21 17h1v1h-1zM24 17h1v1h-1zM28 17h1v1h-1zM31 17h1v1h-1zM34 17h2v1h-2zM7 18h1v1h-1zM9 18h2v1h-2zM12 18h1v1h-1zM18 18h1v1h-1zM21 18h6v1h-6zM30 18h1v1h-1zM32 18h3v1h-3zM8 19h1v1h-1zM13 19h1v1h-1zM15 19h1v1h-1zM17 19h3v1h-3zM22 19h1v1h-1zM25 19h6v1h-6zM33 19h2v1h-2zM4 20h4v1h-4zM9 20h3v1h-3zM13 20h1v1h-1zM15 20h2v1h-2zM18 20h1v1h-1zM20 20h1v1h-1zM22 20h1v1h-1zM24 20h4v1h-4zM29 20h2v1h-2zM32 20h3v1h-3zM5 21h2v1h-2zM8 21h1v1h-1zM13 21h2v1h-2zM16 21h2v1h-2zM19 21h1v1h-1zM24 21h1v1h-1zM26 21h5v1h-5zM32 21h2v1h-2zM36 21h1v1h-1zM8 22h1v1h-1zM10 22h3v1h-3zM19 22h2v1h-2zM22 22h1v1h-1zM24 22h2v1h-2zM28 22h5v1h-5zM34 22h2v1h-2zM5 23h1v1h-1zM9 23h1v1h-1zM11 23h1v1h-1zM13 23h1v1h-1zM15 23h1v1h-1zM17 23h2v1h-2zM21 23h3v1h-3zM27 23h4v1h-4zM32 23h1v1h-1zM36 23h1v1h-1zM4 24h1v1h-1zM7 24h2v1h-2zM10 24h1v1h-1zM13 24h4v1h-4zM18 24h1v1h-1zM20 24h1v1h-1zM23 24h1v1h-1zM26 24h1v1h-1zM28 24h1v1h-1zM31 24h1v1h-1zM33 24h2v1h-2zM4 25h1v1h-1zM6 25h2v1h-2zM11 25h2v1h-2zM15 25h1v1h-1zM19 25h2v1h-2zM24 25h1v1h-1zM27 25h1v1h-1zM30 25h1v1h-1zM36 25h1v1h-1zM10 26h3v1h-3zM18 26h2v1h-2zM21 26h11v1h-11zM35 26h2v1h-2zM5 27h2v1h-2zM12 27h2v1h-2zM15 27h1v1h-1zM18 27h2v1h-2zM24 27h1v1h-1zM30 27h2v1h-2zM33 27h1v1h-1zM35 27h2v1h-2zM4 28h1v1h-1zM7 28h2v1h-2zM10 28h3v1h-3zM18 28h1v1h-1zM20 28h2v1h-2zM23 28h1v1h-1zM26 28h7v1h-7zM35 28h2v1h-2zM12 29h2v1h-2zM17 29h1v1h-1zM19 29h2v1h-2zM22 29h2v1h-2zM25 29h1v1h-1zM28 29h1v1h-1zM32 29h2v1h-2zM4 30h7v1h-7zM12 30h4v1h-4zM17 30h2v1h-2zM21 30h5v1h-5zM27 30h2v1h-2zM30 30h1v1h-1zM32 30h1v1h-1zM4 31h1v1h-1zM10 31h1v1h-1zM12 31h2v1h-2zM17 31h1v1h-1zM19 31h1v1h-1zM21 31h4v1h-4zM27 31h2v1h-2zM32 31h3v1h-3zM36 31h1v1h-1zM4 32h1v1h-1zM6 32h3v1h-3zM10 32h1v1h-1zM15 32h2v1h-2zM18 32h1v1h-1zM20 32h4v1h-4zM26 32h7v1h-7zM34 32h2v1h-2zM4 33h1v1h-1zM6 33h3v1h-3zM10 33h1v1h-1zM12 33h2v1h-2zM17 33h1v1h-1zM20 33h1v1h-1zM23 33h1v1h-1zM25 33h3v1h-3zM31 33h1v1h-1zM33 33h1v1h-1zM35 33h2v1h-2zM4 34h1v1h-1zM6 34h3v1h-3zM10 34h1v1h-1zM12 34h1v1h-1zM17 34h1v1h-1zM19 34h2v1h-2zM22 34h1v1h-1zM24 34h3v1h-3zM30 34h2v1h-2zM34 34h1v1h-1zM4 35h1v1h-1zM10 35h1v1h-1zM15 35h1v1h-1zM17 35h1v1h-1zM21 35h2v1h-2zM24 35h1v1h-1zM26 35h4v1h-4zM31 35h3v1h-3zM36 35h1v1h-1zM4 36h7v1h-7zM12 36h3v1h-3zM16 36h1v1h-1zM18 36h1v1h-1zM21 36h3v1h-3zM25 36h3v1h-3zM32 36h1v1h-1zM34 36h1v1h-1z"/></svg><figcaption>国内</figcaption></figure>
+        <figure><svg viewBox="0 0 41 41" role="img" aria-label="国外地址的二维码，就是这一页" shape-rendering="crispEdges"><path fill="#fff" d="M0 0h41v41H0z"/><path fill="#000" d="M4 4h7v1h-7zM13 4h1v1h-1zM15 4h4v1h-4zM20 4h5v1h-5zM27 4h1v1h-1zM30 4h7v1h-7zM4 5h1v1h-1zM10 5h1v1h-1zM13 5h1v1h-1zM15 5h5v1h-5zM21 5h1v1h-1zM24 5h1v1h-1zM26 5h1v1h-1zM30 5h1v1h-1zM36 5h1v1h-1zM4 6h1v1h-1zM6 6h3v1h-3zM10 6h1v1h-1zM12 6h1v1h-1zM16 6h2v1h-2zM19 6h4v1h-4zM24 6h1v1h-1zM30 6h1v1h-1zM32 6h3v1h-3zM36 6h1v1h-1zM4 7h1v1h-1zM6 7h3v1h-3zM10 7h1v1h-1zM12 7h2v1h-2zM15 7h2v1h-2zM18 7h3v1h-3zM24 7h3v1h-3zM28 7h1v1h-1zM30 7h1v1h-1zM32 7h3v1h-3zM36 7h1v1h-1zM4 8h1v1h-1zM6 8h3v1h-3zM10 8h1v1h-1zM12 8h1v1h-1zM14 8h3v1h-3zM19 8h1v1h-1zM22 8h1v1h-1zM28 8h1v1h-1zM30 8h1v1h-1zM32 8h3v1h-3zM36 8h1v1h-1zM4 9h1v1h-1zM10 9h1v1h-1zM12 9h4v1h-4zM17 9h1v1h-1zM19 9h4v1h-4zM24 9h3v1h-3zM30 9h1v1h-1zM36 9h1v1h-1zM4 10h7v1h-7zM12 10h1v1h-1zM14 10h1v1h-1zM16 10h1v1h-1zM18 10h1v1h-1zM20 10h1v1h-1zM22 10h1v1h-1zM24 10h1v1h-1zM26 10h1v1h-1zM28 10h1v1h-1zM30 10h7v1h-7zM12 11h1v1h-1zM19 11h1v1h-1zM22 11h1v1h-1zM25 11h1v1h-1zM27 11h1v1h-1zM4 12h1v1h-1zM6 12h5v1h-5zM13 12h1v1h-1zM17 12h3v1h-3zM21 12h2v1h-2zM24 12h1v1h-1zM26 12h2v1h-2zM30 12h5v1h-5zM4 13h1v1h-1zM6 13h1v1h-1zM8 13h1v1h-1zM11 13h1v1h-1zM15 13h2v1h-2zM20 13h1v1h-1zM22 13h4v1h-4zM27 13h1v1h-1zM30 13h2v1h-2zM33 13h2v1h-2zM36 13h1v1h-1zM4 14h1v1h-1zM6 14h5v1h-5zM14 14h2v1h-2zM19 14h1v1h-1zM22 14h1v1h-1zM25 14h1v1h-1zM30 14h1v1h-1zM32 14h1v1h-1zM34 14h1v1h-1zM4 15h2v1h-2zM7 15h1v1h-1zM9 15h1v1h-1zM11 15h1v1h-1zM13 15h1v1h-1zM15 15h2v1h-2zM18 15h1v1h-1zM20 15h1v1h-1zM25 15h2v1h-2zM28 15h2v1h-2zM32 15h3v1h-3zM5 16h1v1h-1zM8 16h1v1h-1zM10 16h2v1h-2zM13 16h2v1h-2zM22 16h2v1h-2zM25 16h1v1h-1zM27 16h3v1h-3zM31 16h3v1h-3zM35 16h1v1h-1zM6 17h1v1h-1zM11 17h1v1h-1zM13 17h1v1h-1zM15 17h2v1h-2zM18 17h4v1h-4zM24 17h7v1h-7zM33 17h1v1h-1zM35 17h2v1h-2zM5 18h1v1h-1zM7 18h5v1h-5zM13 18h1v1h-1zM15 18h1v1h-1zM17 18h2v1h-2zM21 18h1v1h-1zM23 18h1v1h-1zM25 18h2v1h-2zM28 18h3v1h-3zM33 18h3v1h-3zM4 19h1v1h-1zM12 19h3v1h-3zM20 19h1v1h-1zM22 19h9v1h-9zM32 19h3v1h-3zM4 20h2v1h-2zM10 20h2v1h-2zM13 20h2v1h-2zM17 20h1v1h-1zM21 20h1v1h-1zM23 20h1v1h-1zM29 20h1v1h-1zM31 20h3v1h-3zM36 20h1v1h-1zM4 21h2v1h-2zM9 21h1v1h-1zM11 21h3v1h-3zM16 21h3v1h-3zM20 21h5v1h-5zM27 21h1v1h-1zM30 21h2v1h-2zM33 21h2v1h-2zM36 21h1v1h-1zM6 22h1v1h-1zM10 22h1v1h-1zM12 22h1v1h-1zM14 22h8v1h-8zM26 22h1v1h-1zM28 22h1v1h-1zM31 22h2v1h-2zM34 22h2v1h-2zM4 23h1v1h-1zM6 23h2v1h-2zM11 23h4v1h-4zM16 23h1v1h-1zM18 23h2v1h-2zM21 23h2v1h-2zM24 23h1v1h-1zM27 23h1v1h-1zM30 23h6v1h-6zM4 24h3v1h-3zM10 24h1v1h-1zM13 24h1v1h-1zM15 24h1v1h-1zM19 24h2v1h-2zM24 24h4v1h-4zM29 24h1v1h-1zM31 24h3v1h-3zM36 24h1v1h-1zM4 25h3v1h-3zM11 25h1v1h-1zM17 25h1v1h-1zM19 25h1v1h-1zM21 25h2v1h-2zM27 25h1v1h-1zM29 25h2v1h-2zM33 25h2v1h-2zM36 25h1v1h-1zM4 26h1v1h-1zM6 26h2v1h-2zM10 26h2v1h-2zM14 26h2v1h-2zM18 26h3v1h-3zM22 26h1v1h-1zM24 26h1v1h-1zM26 26h1v1h-1zM30 26h1v1h-1zM34 26h2v1h-2zM4 27h1v1h-1zM6 27h1v1h-1zM9 27h1v1h-1zM11 27h2v1h-2zM17 27h1v1h-1zM19 27h1v1h-1zM25 27h1v1h-1zM27 27h1v1h-1zM30 27h1v1h-1zM32 27h3v1h-3zM4 28h1v1h-1zM6 28h2v1h-2zM9 28h5v1h-5zM15 28h5v1h-5zM21 28h1v1h-1zM24 28h1v1h-1zM26 28h8v1h-8zM35 28h2v1h-2zM12 29h1v1h-1zM20 29h1v1h-1zM22 29h4v1h-4zM28 29h1v1h-1zM32 29h1v1h-1zM34 29h1v1h-1zM36 29h1v1h-1zM4 30h7v1h-7zM15 30h6v1h-6zM22 30h1v1h-1zM24 30h2v1h-2zM27 30h2v1h-2zM30 30h1v1h-1zM32 30h1v1h-1zM34 30h2v1h-2zM4 31h1v1h-1zM10 31h1v1h-1zM12 31h2v1h-2zM15 31h1v1h-1zM20 31h1v1h-1zM25 31h4v1h-4zM32 31h5v1h-5zM4 32h1v1h-1zM6 32h3v1h-3zM10 32h1v1h-1zM12 32h5v1h-5zM18 32h1v1h-1zM22 32h2v1h-2zM25 32h1v1h-1zM28 32h6v1h-6zM35 32h2v1h-2zM4 33h1v1h-1zM6 33h3v1h-3zM10 33h1v1h-1zM12 33h1v1h-1zM14 33h2v1h-2zM18 33h4v1h-4zM24 33h6v1h-6zM32 33h3v1h-3zM36 33h1v1h-1zM4 34h1v1h-1zM6 34h3v1h-3zM10 34h1v1h-1zM12 34h3v1h-3zM16 34h2v1h-2zM21 34h1v1h-1zM23 34h1v1h-1zM26 34h1v1h-1zM30 34h2v1h-2zM4 35h1v1h-1zM10 35h1v1h-1zM13 35h1v1h-1zM15 35h4v1h-4zM20 35h1v1h-1zM23 35h4v1h-4zM32 35h1v1h-1zM34 35h1v1h-1zM4 36h7v1h-7zM12 36h4v1h-4zM17 36h1v1h-1zM21 36h3v1h-3zM26 36h3v1h-3zM30 36h2v1h-2zM35 36h1v1h-1z"/></svg><figcaption>国外</figcaption></figure>
       </div>
     </div>
   </div>
@@ -386,7 +401,7 @@
         <div><dt>可以只投一个 App，手机照常用</dt><dd>电视上放视频，你在手机上回消息、看别的，电视上都看不到。安卓 13 或更新的手机，锁了屏也接着放。</dd></div>
         <div><dt>免费，没有广告，不用注册</dt><dd>没有会员，也没有试用后自动扣钱。不要手机号，打开就能用。</dd></div>
         <div><dt>只在家里的网络里传</dt><dd>画面和声音从手机直接到电视，不经过外面的服务器。</dd></div>
-        <div><dt>代码全部公开</dt><dd>它做了什么、没做什么，谁都能<a href="https://github.com/jinyule/android-tv-mirror">到 GitHub 上看</a>。</dd></div>
+        <div><dt>代码全部公开</dt><dd>它做了什么、没做什么，谁都能看：<span class="two"><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror" aria-label="看代码，国内">国内</a><a href="https://github.com/jinyule/android-tv-mirror" aria-label="看代码，国外">国外</a></span></dd></div>
       </dl>
     </div>
   </section>
@@ -478,7 +493,7 @@
           </div>
         </details>
 
-        <p class="tell">装上了，或者没装上，都欢迎到<a href="https://github.com/jinyule/android-tv-mirror/issues">反馈页</a>说一下电视型号，好帮后面的人。</p>
+        <p class="tell">装上了，或者没装上，都欢迎说一下电视型号，好帮后面的人：<span class="two"><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror/issues" aria-label="说一下电视型号，国内">国内</a><a href="https://github.com/jinyule/android-tv-mirror/issues" aria-label="说一下电视型号，国外">国外</a></span></p>
       </div>
     </div>
   </section>
@@ -492,7 +507,7 @@
       <li><svg class="pic" aria-hidden="true"><use href="#p-allow"/></svg><div>下完点「打开」。手机问能不能安装未知应用，把开关打开，再按返回。<span class="small">这是允许浏览器装 App，装完可以再关掉。</span></div></li>
       <li><svg class="pic" aria-hidden="true"><use href="#p-put"/></svg><div>点「安装」或「继续安装」。<span class="small">iQOO 上会先出一页「外部来源应用」，点「继续安装」。</span></div></li>
     </ol>
-    <p class="tip"><b>安装包只从这一页下。</b>别人转发给你的、别的网站上的，不能保证没被改过。</p>
+    <p class="tip"><b>安装包只从这一页，或者<a href="https://gitee.com/gkimfdqqqq/android-tv-mirror#%E4%B8%8B%E8%BD%BD">国内那一页</a>下。</b>别人转发给你的、别的网站上的，不能保证没被改过。</p>
   </section>
 
   <section class="part wrap" id="use">
@@ -607,9 +622,19 @@
             <p>电视上写着「播放功能卡住了」，就把电视关机，拔掉电源等 10 秒再开。</p>
           </div>
         </details>
-        <details>
-          <summary>苹果手机能用吗</summary>
-          <div class="a"><p>不能，镜投只有安卓版。</p></div>
+        <details id="apple">
+          <summary>苹果手机、iPad 能用吗</summary>
+          <div class="a">
+            <p><b>iPad 能用了</b>，系统要 iPadOS 27。我们拿一台真的 iPad 投过真的电视。</p>
+            <p><b>iPhone 版写好了，但还没在真的 iPhone 上试过</b>，不敢说能用。</p>
+            <p>苹果版没有上架，也没有能直接下载的安装包，上面的「手机版」苹果设备装不了。现在要有一台 Mac，照说明自己装：<span class="two"><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror/blob/main/ios/README.md" aria-label="苹果版怎么装，国内">国内</a><a href="https://github.com/jinyule/android-tv-mirror/blob/main/ios/README.md" aria-label="苹果版怎么装，国外">国外</a></span></p>
+            <p>用免费的苹果账号装，7 天后就打不开了，要用 Mac 重装一次。</p>
+            <p>还有两件事做不到：</p>
+            <ul>
+              <li>不能只投一个 App，只能投整个屏幕，弹出的消息电视上也看得到。</li>
+              <li>一锁屏，投屏就停。</li>
+            </ul>
+          </div>
         </details>
         <details>
           <summary>能把电脑投到电视上吗</summary>
@@ -636,13 +661,14 @@
 
   <section class="part wrap" id="tested">
     <h2>试过的设备</h2>
-    <p class="intro">下面这些是真的拿来试过的。没列出来的不是不能用，是还没试过。安卓 11、12、13 的手机，还有小米、海信、TCL 这些牌子的电视，都还没有真机试过。</p>
+    <p class="intro">下面这些是真的拿来试过的。没列出来的不是不能用，是还没试过。安卓 11、12、13 的手机，还有 iPhone，和小米、海信、TCL 这些牌子的电视，都还没有真机试过。</p>
     <div class="tested">
       <div>
-        <h3>手机</h3>
+        <h3>手机和平板</h3>
         <ul>
           <li>iQOO 12<span>安卓 16，两种投法都用过</span></li>
           <li>荣耀 70<span>安卓 14，只试过「只投一个 App」的第一次设置</span></li>
+          <li>iPad<span>iPadOS 27，投整个屏幕</span></li>
         </ul>
       </div>
       <div>
@@ -654,19 +680,20 @@
       </div>
     </div>
     <p class="tip">这几台电视上的镜投，是我们用电脑装上去的，不是用 U 盘。</p>
-    <p class="tip">手机要安卓 10 或更新，电视要安卓 4.4 或更新。用过别的型号，好不好用都欢迎<a href="https://github.com/jinyule/android-tv-mirror/issues">告诉我们</a>。</p>
+    <p class="tip">安卓手机要安卓 10 或更新，电视要安卓 4.4 或更新。用过别的型号，好不好用都欢迎告诉我们：<span class="two"><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror/issues" aria-label="告诉我们，国内">国内</a><a href="https://github.com/jinyule/android-tv-mirror/issues" aria-label="告诉我们，国外">国外</a></span></p>
   </section>
 </main>
 
 <footer>
   <div class="wrap">
-    <p class="links">
-      <a href="#download">回到下载</a>
-      <a href="https://github.com/jinyule/android-tv-mirror/issues">提问题、说建议</a>
-      <a href="https://github.com/jinyule/android-tv-mirror">看代码</a>
-      <a href="https://github.com/jinyule/android-tv-mirror/blob/main/LICENSE">MIT 许可</a>
-    </p>
-    <p>提问题在 GitHub 上，要先有一个 GitHub 账号。这一页不收集任何信息。</p>
+    <p><a href="#download">回到下载</a></p>
+    <dl class="links">
+      <div><dt>国内</dt><dd><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror">说明和代码</a><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror/issues">提问题、说建议</a><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror/releases">每一版改了什么</a><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror/blob/main/LICENSE">MIT 许可</a></dd></div>
+      <div><dt>国外</dt><dd><a href="https://jinyule.github.io/android-tv-mirror/">说明（这一页）</a><a href="https://github.com/jinyule/android-tv-mirror">代码</a><a href="https://github.com/jinyule/android-tv-mirror/issues">提问题、说建议</a><a href="https://github.com/jinyule/android-tv-mirror/releases">每一版改了什么</a><a href="https://github.com/jinyule/android-tv-mirror/blob/main/LICENSE">MIT 许可</a></dd></div>
+    </dl>
+    <p><b>这一页打不开，就换国内的地址</b>，可以先存下来：<a href="https://gitee.com/gkimfdqqqq/android-tv-mirror">gitee.com/gkimfdqqqq/android-tv-mirror</a>。那边一样能下载，怎么装也写着，只是图少一些。</p>
+    <p>提问题要先登录：国内用 Gitee 账号，国外用 GitHub 账号。只是看看，不用登录。</p>
+    <p>这一页不收集任何信息。</p>
   </div>
 </footer>
 

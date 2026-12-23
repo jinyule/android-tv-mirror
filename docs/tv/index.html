@@ -72,6 +72,9 @@
     background: transparent; color: var(--sub); border: 2px solid var(--line);
     font-size: 17px; font-weight: 500; padding: 12px;
   }
+  /* 同一个去处的两个地址，和宣传页一个样子 */
+  .two { display: inline-flex; gap: 8px; margin: 2px 0; vertical-align: middle; white-space: nowrap; }
+  .two a { padding: 3px 13px; border: 1px solid var(--line); border-radius: 8px; font-size: 16px; text-decoration: none; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -128,14 +131,14 @@
       <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 L10 17.5 L19 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span><b>不用注册</b>　不要手机号，打开就能用</span></li>
     </ul>
     <ol class="note">
-      <li>到<a href="https://jinyule.github.io/android-tv-mirror/#download">镜投的下载页</a>下载「手机版」，装好。</li>
+      <li>到镜投的下载页下载「手机版」，装好：<span class="two"><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror#%E4%B8%8B%E8%BD%BD" aria-label="镜投的下载页，国内">国内</a><a href="https://jinyule.github.io/android-tv-mirror/#download" aria-label="镜投的下载页，国外">国外</a></span><br>国内那页往下翻一点，就是「下载」。</li>
       <li>再扫一次电视上的二维码，或者打开镜投点「扫码」。</li>
     </ol>
     <p class="note" id="inapp-dl" style="margin:10px 0 0" hidden>在<span id="inapp-app3">微信</span>里下载可能没反应：先点右上角 …，选「<span id="inapp-verb2">在浏览器打开</span>」，再去下载页。</p>
     <p class="note" style="margin:10px 0 0">手机要求安卓 10 或更新的版本。电视上要装的「电视版」也在同一个下载页。</p>
   </div>
 
-  <p class="note" style="text-align:center"><a href="../">镜投是什么、怎么装到电视上</a></p>
+  <p class="note" style="text-align:center">镜投是什么、怎么装到电视上：<span class="two"><a href="https://gitee.com/gkimfdqqqq/android-tv-mirror" aria-label="镜投是什么、怎么装到电视上，国内">国内</a><a href="../" aria-label="镜投是什么、怎么装到电视上，国外">国外</a></span></p>
   <p class="note" style="text-align:center">这一页不联网收集任何信息：电视的地址只在你的手机里用。</p>
 </main>
 
@@ -143,7 +146,9 @@
 (function () {
   'use strict';
   var PKG = 'com.jinyule.mirror.sender';
-  // 宣传页的下载区（上面「镜投的下载页」也是它）。发新版只改宣传页，这里不用动。
+  // 宣传页的下载区（上面「镜投的下载页」国外那个也是它，国内那个是 Gitee 上的 README）。
+  // 浏览器自己跳过去时只能给一个地址，用这个：能打开这一页，就连得上同一个网站。
+  // 发新版只改宣传页和 README，这里不用动。
   var DOWNLOAD = 'https://jinyule.github.io/android-tv-mirror/#download';
 
   function show(id) { document.getElementById(id).hidden = false; }
