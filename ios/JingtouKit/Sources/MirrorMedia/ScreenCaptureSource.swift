@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) && canImport(ScreenCaptureKit)
 import AVFoundation
 import CoreMedia
 import Foundation
