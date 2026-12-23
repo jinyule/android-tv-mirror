@@ -51,21 +51,35 @@ public final class BroadcastRunner: @unchecked Sendable {
         self.finish = finish
     }
 
-    public func start() {
+    /// - Parameter inAppGrace: App 里正在投时最多等这么久：系统开了直播可能会停掉 App 的采集，那样就接着投；还在投就不投第二路。
+    public func start(inAppGrace: TimeInterval = 1.5) {
         q.async { [self] in
             // 上一次投屏没来得及取走的指令不能算到这一次头上，不然一开始就被旧的「停止」停掉
             _ = link.takeCommands()
-            guard var request = link.readRequest() else {
-                over = true
-                return finish(BroadcastEndMessage.text("no_target"))
-            }
-            request.settings = settings()
-            let s = makeSession(request, pipeline) { [weak self] snap in self?.q.async { self?.write(snap) } }
-            session = s
-            observation = link.observe(.command, queue: q) { [weak self] in self?.takeCommands() }
-            s.start()
-            takeCommands() // 订阅之前就发来的
+            begin(giveUpAt: Date(timeIntervalSinceNow: inAppGrace))
         }
+    }
+
+    private func begin(giveUpAt: Date) {
+        guard !over else { return }
+        guard var request = link.readRequest() else { return refuse("no_target") }
+        if link.isInAppCasting() {
+            guard Date() < giveUpAt else { return refuse("in_app") }
+            q.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.begin(giveUpAt: giveUpAt) }
+            return
+        }
+        request.settings = settings()
+        let s = makeSession(request, pipeline) { [weak self] snap in self?.q.async { self?.write(snap) } }
+        session = s
+        observation = link.observe(.command, queue: q) { [weak self] in self?.takeCommands() }
+        s.start()
+        takeCommands() // 订阅之前就发来的
+    }
+
+    /// 没开会话就结束。不写快照也不发通知：App 里那一路可能正投着。
+    private func refuse(_ code: String) {
+        over = true
+        finish(BroadcastEndMessage.text(code))
     }
 
     private func takeCommands() {
@@ -102,7 +116,10 @@ public final class BroadcastRunner: @unchecked Sendable {
 
     /// 用户在系统界面里停了录屏。返回以后进程随时会被收走，所以在这里等会话跟电视说完再见，最多等 maxWait 秒。
     public func systemFinished(maxWait: TimeInterval = 1) {
-        let s: BroadcastSession? = q.sync { over ? nil : session }
+        let s: BroadcastSession? = q.sync {
+            if session == nil { over = true } // 还在等 App 那一路，别等到以后又开起来
+            return over ? nil : session
+        }
         guard let s else { return }
         s.stop("projection_stopped")
         _ = s.waitUntilEnded(timeout: maxWait)

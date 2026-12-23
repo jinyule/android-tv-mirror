@@ -15,7 +15,7 @@ final class InAppRunner: CastRunner {
 
     var onSnapshot: ((SessionSnapshot) -> Void)?
     private let store: TvStore
-    private let notifier = CastNotifier(.app)
+    private let notifier: CastNotifier
     private var plan: Plan?
     private var source: ScreenCaptureSource?
     private var pipeline: CapturePipeline?
@@ -23,10 +23,10 @@ final class InAppRunner: CastRunner {
     /// 每次投屏一个号，上一次迟到的回调不算数。
     private var run = 0
 
-    init(store: TvStore) { self.store = store }
-
-    func resume() {}
-    func prepare(tv: TvRecord?, settings: CastSettings) {}
+    init(store: TvStore, link: CastLink?) {
+        self.store = store
+        notifier = CastNotifier(.app, link: link)
+    }
 
     func start(tv: TvRecord, settings: CastSettings, scope: CaptureScope) {
         guard engine == nil else { return }
@@ -82,6 +82,11 @@ final class InAppRunner: CastRunner {
     private func report(_ snap: SessionSnapshot) {
         notifier.update(snap)
         onSnapshot?(snap)
+    }
+
+    /// 不报结束：界面上已经是直播那一路了。
+    func giveUp() {
+        if engine == nil, plan != nil { cleanUp() }
     }
 
     private func cleanUp() {
