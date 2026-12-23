@@ -219,15 +219,20 @@ public class PhonesPageTest {
         assertFalse(left().contains("phone-1"));
     }
 
-    /** 等待页要把电视现在的时间交给名单，不然永远写不出「今天」。 */
+    /**
+     * 等待页要把电视现在的时间交给名单，不然永远写不出「今天」。
+     * 页面用的 System.currentTimeMillis() 在这里拨不动，是电脑的真实时间，所以上次投屏也记成此刻，不写死日期。
+     */
     @Test
     public void pageTellsTheListWhatDayItIs() {
-        long now = 1797940800000L;
-        SystemClock.setCurrentTimeMillis(now);
+        long now = System.currentTimeMillis();
         FixedNics.wifi();
         openAt(now, "甲");
         press(DOWN);
-        assertTrue(shows("上次投屏：今天 "));
+        if (shows("上次投屏：今天 ")) return;
+        // 只有跑到一半正好过了零点，才可以是「昨天」
+        String after = WaitingPage.phoneWhen(now, System.currentTimeMillis(), TimeZone.getDefault());
+        assertTrue(after, after.startsWith("昨天 ") && shows("上次投屏：昨天 "));
     }
 
     /** 还剩一台同名的：说清只忘了一台，免得以为没忘掉。 */
