@@ -83,7 +83,7 @@ struct StartGuidePanel: View {
             }
             if !single {
                 NoticeCard(icon: "bell", title: "弹出的消息，电视上也看得到",
-                           message: "投整个屏幕时，手机上看到的都会出现在电视上，包括微信、短信弹出的提醒。怕别人看到，先在控制中心打开「勿扰模式」。")
+                           message: "投整个屏幕时，手机上看到的都会出现在电视上，包括微信、短信弹出的提醒。怕别人看到，先在控制中心点「专注模式」，打开「勿扰模式」。")
             }
         } footer: {
             if let tv = model.selected {

@@ -18,7 +18,7 @@ final class LaunchInbox: ObservableObject {
 /// 长按主屏幕「镜投」图标出来的「投到 某某」：指上次投的那台，和安卓一样只有一项。
 @MainActor
 enum QuickActions {
-    private static let castType = "com.jinyule.mirror.ios.cast"
+    private static let castType = "cast"
     private static var written: [KnownTv]?
 
     static func sync(_ tvs: [TvRecord]) {
