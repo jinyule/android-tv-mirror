@@ -1,4 +1,5 @@
 import Foundation
+import os
 import UserNotifications
 #if canImport(UIKit)
 import UIKit
@@ -310,6 +311,29 @@ public final class CastNotificationCenter: NSObject, UNUserNotificationCenterDel
     /// 打开 App 就能看到结果，那条不用留了。扩展被杀时没人清「正在投到」，也在这里清：
     /// 投着的时候一定排着一条「中断了」，没有就是早停了。
     @objc private func opened() {
+        #if DEBUG
+        Self.logLeftovers { DispatchQueue.main.async { Self.clearOnOpen() } }
+        #else
+        Self.clearOnOpen()
+        #endif
+    }
+
+    #if DEBUG
+    /// 调试版：打开时、清理之前，先记下还留着哪些。系统只给本 App 自己的，只记编号。
+    private nonisolated static func logLeftovers(_ done: @escaping @Sendable () -> Void) {
+        UNUserNotificationCenter.current().getDeliveredNotifications { shown in
+            let left = shown.map(\.request.identifier).sorted()
+            UNUserNotificationCenter.current().getPendingNotificationRequests { waiting in
+                let queued = waiting.map(\.identifier).sorted()
+                Logger(subsystem: "com.jinyule.mirror.ios", category: "notes")
+                    .notice("打开时留着的通知：已送达 \(left, privacy: .public)，排着 \(queued, privacy: .public)")
+                done()
+            }
+        }
+    }
+    #endif
+
+    private nonisolated static func clearOnOpen() {
         let center = UNUserNotificationCenter.current()
         center.removeDeliveredNotifications(withIdentifiers: [CastNote.Id.ended.rawValue])
         center.getPendingNotificationRequests { all in
