@@ -26,6 +26,15 @@ final class BroadcastRunnerTests: XCTestCase {
         func switchTv(to tv: TvRecord) { lock.withLock { log.append("tv " + tv.name) } }
     }
 
+    private final class FakeNotes: BroadcastNotifier, @unchecked Sendable {
+        let lock = NSLock()
+        var log: [String] = []
+        func update(_ s: SessionSnapshot) { lock.withLock { log.append(s.phase == .ended ? "结束 " + (s.endCode ?? "") : "\(s.phase)") } }
+        func flush(timeout: TimeInterval) { lock.withLock { log.append("送完") } }
+        var last: [String] { lock.withLock { Array(log.suffix(2)) } }
+    }
+
+    private let notes = FakeNotes()
     private var dir: URL!
     private var app: CastLink!
     private var runner: BroadcastRunner!
@@ -40,7 +49,7 @@ final class BroadcastRunnerTests: XCTestCase {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("runner-\(UUID().uuidString)")
         let group = "test.\(UUID().uuidString)"
         app = try CastLink(container: dir, group: group)
-        runner = BroadcastRunner(link: try CastLink(container: dir, group: group), settings: { [stored] in stored.value },
+        runner = BroadcastRunner(link: try CastLink(container: dir, group: group), settings: { [stored] in stored.value }, notifier: notes,
                                  makeSession: { [session] r, _, changed in
                                      session.lock.withLock { session.startedWith = r }
                                      session.onChange = changed
@@ -101,7 +110,8 @@ final class BroadcastRunnerTests: XCTestCase {
         runner.start()
         wait("开始") { app.readSnapshot()?.phase == .streaming }
         session.end("replaced")
-        wait("说清楚原因") { messages.first??.contains("另一台手机") == true }
+        wait("说清楚原因") { messages.first??.contains("另一台设备") == true }
+        XCTAssertEqual(notes.last, ["结束 replaced", "送完"]) // 先送完通知再结束，不然进程就没了
     }
 
     func testSystemStopWaitsForGoodbyeButNotForever() throws {
@@ -109,7 +119,7 @@ final class BroadcastRunnerTests: XCTestCase {
             session.stopsAfter = after
             session.lock.withLock { session.snap = SessionSnapshot() }
             try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
-            let r = BroadcastRunner(link: try CastLink(container: dir, group: "x.\(UUID().uuidString)"), settings: { CastSettings() }, makeSession: { [session] _, _, changed in session.onChange = changed; return session }, finish: { _ in })
+            let r = BroadcastRunner(link: try CastLink(container: dir, group: "x.\(UUID().uuidString)"), settings: { CastSettings() }, notifier: notes, makeSession: { [session] _, _, changed in session.onChange = changed; return session }, finish: { _ in })
             r.start()
             wait("开始") { app.readSnapshot()?.phase == .streaming }
             let t = Date()
@@ -117,6 +127,7 @@ final class BroadcastRunnerTests: XCTestCase {
             XCTAssertLessThan(Date().timeIntervalSince(t), limit)
             XCTAssertEqual(app.readSnapshot()?.phase, .ended)
             XCTAssertEqual(app.readSnapshot()?.endCode, "projection_stopped")
+            XCTAssertEqual(notes.last, ["结束 projection_stopped", "送完"])
         }
     }
 }

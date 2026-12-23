@@ -243,6 +243,10 @@ final class BroadcastEndMessageTests: XCTestCase {
             let t = BroadcastEndMessage.text(c)
             XCTAssertNotNil(t, c)
             XCTAssertFalse(t!.contains("_"), c)
+            XCTAssertFalse(t!.contains("手机"), c) // iPad 上也是这几句
         }
+        let odd = BroadcastEndMessage.text("some_new_code")
+        XCTAssertEqual(odd?.hasPrefix("投屏已结束。"), true)
+        XCTAssertFalse(odd!.contains("some_new_code"))
     }
 }
