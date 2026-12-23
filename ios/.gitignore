@@ -9,3 +9,8 @@ DerivedData/
 xcuserdata/
 *.xcresult
 *.ipa
+# 证书和描述文件
+*.mobileprovision
+*.p12
+*.cer
+*.certSigningRequest
