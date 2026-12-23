@@ -10,6 +10,7 @@ struct ScanView: View {
     @StateObject private var camera: ScanCamera
     @State private var wrong: String?
     @State private var wrongTask: Task<Void, Never>?
+    @State private var leaving = false
 
     init(state: ScanCamera.State? = nil) { _camera = StateObject(wrappedValue: ScanCamera(fixed: state)) }
 
@@ -43,12 +44,14 @@ struct ScanView: View {
             VStack { header; Spacer() }
         }
         .environment(\.colorScheme, .dark)
-        .preferredColorScheme(.dark)
+        // 去别的面板时先放开深色，不然日间打开的面板也是黑的
+        .preferredColorScheme(leaving ? nil : .dark)
         .onAppear {
             camera.onCode = { found($0) }
             camera.start()
         }
         .onDisappear { camera.stop() }
+        .onChange(of: model.sheet) { if $0 != .scan { leaving = true } }
         .onChange(of: scenePhase) { if $0 == .active { camera.start() } }
     }
 
@@ -62,6 +65,7 @@ struct ScanView: View {
             Spacer()
         }
         .padding(.horizontal, 8)
+        .clearOfWindowControls()
     }
 
     private var viewfinder: some View {
@@ -162,6 +166,12 @@ enum SystemSettings {
     /// 直接到「设置」里镜投自己那一页：本地网络、相机都在那里。
     @MainActor static func open() {
         if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+    }
+
+    /// 直接到镜投的通知那一页；旧系统没有这个入口，到镜投自己那一页。
+    @MainActor static func openNotices() {
+        guard #available(iOS 16, *), let url = URL(string: UIApplication.openNotificationSettingsURLString) else { return open() }
+        UIApplication.shared.open(url)
     }
 }
 

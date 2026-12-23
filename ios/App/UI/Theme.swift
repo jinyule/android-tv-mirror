@@ -79,6 +79,11 @@ extension View {
         modifier(ScaledFont(size: size, weight: weight, digits: digits, limit: limit))
     }
 
+    /// iPad 上窗口没占满屏幕时，系统在左上角放关闭、缩小、放大三个钮；顶栏左边让开它们。
+    @ViewBuilder func clearOfWindowControls() -> some View {
+        if #available(iOS 26, *) { containerCornerOffset(.leading, sizeToFit: true) } else { self }
+    }
+
     /// 卡片底：底色、圆角、一像素描边。
     func card(_ fill: Color = Palette.surface1, line: Color = Palette.line) -> some View {
         background(RoundedRectangle(cornerRadius: Metrics.card, style: .continuous).fill(fill))
@@ -96,7 +101,9 @@ func t(_ text: String) -> String { Device.isPad ? padWording(text) : text }
 
 func padWording(_ text: String) -> String {
     var out = ""
-    var rest = Substring(text.replacingOccurrences(of: "这部手机", with: "这台手机"))
+    // 引用电视屏幕上的原话，电视上写的就是「手机」，不能换
+    let quoted = "「在手机上输入电视地址」", mark = "\u{E000}"
+    var rest = Substring(text.replacingOccurrences(of: quoted, with: mark).replacingOccurrences(of: "这部手机", with: "这台手机"))
     func isHan(_ c: Character?) -> Bool {
         guard let u = c?.unicodeScalars.first?.value else { return false }
         return (0x4E00...0x9FFF).contains(u)
@@ -108,5 +115,5 @@ func padWording(_ text: String) -> String {
         rest = rest[r.upperBound...]
         if isHan(rest.first) { out += " " }
     }
-    return out + rest
+    return (out + rest).replacingOccurrences(of: mark, with: quoted)
 }

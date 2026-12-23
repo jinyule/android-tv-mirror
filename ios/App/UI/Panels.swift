@@ -70,7 +70,7 @@ struct StartGuidePanel: View {
         Panel(title: broadcast ? "接下来，点「开始直播」" : "接下来，系统会问你投什么",
               lead: broadcast ? "苹果把投屏叫「直播」。放心，画面只送到你家的电视，不会发到网上。"
                               : "这个框是系统弹的，要你同意，镜投才能拿到画面。画面只送到你家的电视，不会发到网上。") {
-            SystemBoxArt(broadcast: broadcast, single: single)
+            SystemBoxArt(broadcast: broadcast, single: single, choosable: model.cast.canSingleWindow)
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(Array(steps.enumerated()), id: \.offset) { i, s in
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -113,7 +113,7 @@ struct StartGuidePanel: View {
         if single {
             return ["屏幕上会弹出一个框，让你挑一个 App 的窗口。", "点你想投的那个，再点同意开始。", "电视上就只有它，别的看不到。"]
         }
-        return ["屏幕上会弹出一个框，问你要共享什么。", "选整个屏幕，再点同意开始。", "电视上就有画面了，切到别的 App 不会断。"]
+        return ["屏幕上会弹出一个框，问你要共享什么。", "选整个屏幕，再点同意开始。", "等一会儿，电视上就有画面了。"]
     }
 }
 
@@ -121,6 +121,8 @@ struct StartGuidePanel: View {
 private struct SystemBoxArt: View {
     var broadcast: Bool
     var single: Bool
+    /// 能不能只投一个 App；不能就不画那一项。
+    var choosable: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -140,7 +142,7 @@ private struct SystemBoxArt: View {
             } else {
                 HStack(spacing: 14) {
                     option(icon: Device.isPad ? "ipad" : "iphone", text: "整个屏幕", on: !single)
-                    option(icon: "macwindow", text: "一个 App", on: single)
+                    if choosable { option(icon: "macwindow", text: "一个 App", on: single) }
                 }
                 .padding(16)
             }
@@ -256,12 +258,14 @@ struct ManualPanel: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        ScrollViewReader { scroll in
         Panel(title: "输入电视地址",
               lead: "在电视上打开「镜投接收端」，左下角「在手机上输入电视地址」后面写的就是。" + (model.busy ? "正在投屏时，会先问你要不要切换。" : ""),
               height: 360) {
             TextField("例如 10.0.0.11", text: $text)
                 .jt(21, digits: true, limit: 1.6)
-                .keyboardType(.decimalPad)
+                // iPad 没有数字小键盘，给它会变成全字母键盘
+                .keyboardType(Device.isPad ? .numbersAndPunctuation : .decimalPad)
                 .autocorrectionDisabled().textInputAutocapitalization(.never)
                 .focused($focused)
                 .submitLabel(.go).onSubmit(go)
@@ -272,6 +276,7 @@ struct ManualPanel: View {
                     .strokeBorder(error != nil ? Palette.red : focused ? Palette.amberLine : Palette.text3, lineWidth: 1.5))
                 .accessibilityLabel("电视地址")
             Text(error ?? "数字和点照着电视上写的填。").jt(13.5).foregroundColor(error == nil ? Palette.text3 : Palette.red)
+                .id("note")
         } footer: {
             Button(action: go) { CtaLabel(title: working ? "正在找这台电视…" : "添加这台电视", kind: working ? .waiting : .primary) }
                 .buttonStyle(PressScale()).disabled(working)
@@ -281,6 +286,13 @@ struct ManualPanel: View {
             focused = true
         }
         .onChange(of: text) { _ in error = nil }
+        // 字特别大时，说明会落到按钮后面，滚上来给用户看到
+        .onChange(of: error) { _ in withAnimation { scroll.scrollTo("note", anchor: .bottom) } }
+        .task(id: focused) {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            if !Task.isCancelled { withAnimation { scroll.scrollTo("note", anchor: .bottom) } }
+        }
+        }
     }
 
     private func go() {
@@ -300,7 +312,7 @@ struct ManualPanel: View {
                         if tv.id != model.snap.tv?.id { model.ask = .switchTv(to: tv) }
                     } else {
                         model.cast.selectedTvId = tv.id
-                        model.show(Snack(text: "已添加\(q(tv))，可以开始投屏了"))
+                        model.showAdded(tv)
                     }
                 } catch {
                     fail("这个地址上没找到电视。看看有没有填错，电视上的「镜投接收端」开着没有。")
@@ -442,11 +454,13 @@ struct HelpPanel: View {
         Panel(title: "使用提示") {
             VStack(spacing: 10) {
                 link("play.rectangle", "怎么开始投屏", "点开始以后，系统会弹出一个框，看看该点哪个") { model.sheet = .startGuide }
-                tip("lock", "看的时候别锁屏", "手机一锁屏，电视上就没有画面了；切到别的 App 不会断。")
+                tip("lock", "看的时候别锁屏", "手机一锁屏，电视上就没有画面了\(model.survivesSwitching ? "；切到别的 App 不会断" : "")。")
                 tip("bell", "手机上的通知也会出现在电视上", "投整个屏幕时才会这样；不想被看到的内容，投屏前先关掉，或者打开「勿扰模式」。")
                 tip("eye.slash", "有的视频投出去是黑的", "部分视频 App 不让录屏，投出去是黑屏或没有声音，不是镜投坏了。")
                 tip("clock", "电视刚开机要等约 1 分钟", "电视主页出现后接收端才会启动；这期间点开始，手机会自动等它。")
-                tip("hand.tap", "一点就投到上次的电视", "长按桌面上的「镜投」图标，点写着电视名的那一项。")
+                tip("hand.tap", "长按图标，投到上次的电视", "长按主屏幕上的「镜投」图标，点写着电视名的那一项，再照着点开始。")
+                tip("record.circle", "从控制中心直接开始", "打开控制中心，长按录屏按钮（圆圈里一个圆点），选「镜投」，点「开始直播」，就投到上次的电视。没有这个按钮，先在控制中心里添加「屏幕录制」。")
+                tip("bell.badge", "不回镜投也能停", "投屏的时候打开通知，长按镜投那一条，能停止投屏，也能换模式。要先允许镜投发通知，在「设置」里能打开。")
                 link("magnifyingglass", "搜不到电视？", "先扫电视上的码；扫不了，点这里看怎么对两边的网络") { model.sheet = .findTv }
             }
         } footer: {
@@ -475,6 +489,7 @@ struct SettingsPanel: View {
             VStack(spacing: 10) {
                 row("slider.horizontal.3", "画面设置", "清晰度、画面填充、裁黑边、声音") { model.sheet = .picture }
                 row("questionmark.circle", "使用提示", "锁屏、通知、黑屏这些要知道的事") { model.sheet = .help }
+                NoticeRow()
                 row("hand.raised", "权限", "本地网络用来找电视，相机用来扫码。点这里到系统设置里开关") { SystemSettings.open() }
                 row("sparkles", "再看一遍第一次使用的介绍", nil) {
                     model.sheet = nil
