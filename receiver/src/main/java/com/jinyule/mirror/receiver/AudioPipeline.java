@@ -247,6 +247,9 @@ final class AudioPipeline {
     /** 给画面用的延迟：追回期里平滑得快的那个（NaN = 没在用）；刚接上、切过，还没量准时打算的深度（0 = 没有）。 */
     private double fastLateUs = Double.NaN;
     private long aimUs;
+    private final boolean rawLog = AvFollow.rawLog();
+    private int rawCount;
+    private int rawTrack;
     /**
      * 声音最多晚到这么久还赶得上播放：目标延迟（实际更浅就按实际，更深最多多认 {@link #DEEPER_OK_US}）减去这台电视输出端的延迟。播放线程算、读线程用；这场刚开始放的
      * 3 秒里不判断。
@@ -738,6 +741,7 @@ final class AudioPipeline {
                 + " 帧（" + bufferFrames * 1000L / format.rate + "ms） 输出延迟估计=" + halLatencyUs / 1000
                 + "ms 目标音频延迟=" + targetUs() / 1000 + "ms");
         openDump();
+        rawTrack++;
         return true;
     }
 
@@ -973,7 +977,14 @@ final class AudioPipeline {
             fadeIn = false;
         }
         // 写之前就报：写会一直等到输出有空，画面正等着这个数
-        if (haveClock && outFrames > 0) clock.putAudioLatency(m.ptsUs, followLatencyUs(rawL, now));
+        if (haveClock && outFrames > 0) {
+            long follow = followLatencyUs(rawL, now);
+            clock.putAudioLatency(m.ptsUs, follow);
+            // 调试：采集时刻、从第几个采样开始写、报给画面的延迟、最近一次系统时间戳（第几个采样在什么时刻响），事后可以独立再算
+            if (rawLog && rawCount++ % 5 == 0) {
+                Log.i(AvFollow.RAW_TAG, "声 " + captureLocal + " " + written + " " + follow + " " + ts[0] + " " + ts[1] / 1000 + " " + rawTrack);
+            }
+        }
         writeWork(outFrames, ch, true);
         if (haveClock) {
             int lat = (int) (rawL / 1000L);

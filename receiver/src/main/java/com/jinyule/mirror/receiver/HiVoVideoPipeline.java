@@ -277,6 +277,15 @@ final class HiVoVideoPipeline implements VideoSink {
             }
         }, "镜投-视频层监控");
         monitorThread.start();
+        if (AvFollow.rawLog()) {
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    rawLoop();
+                }
+            }, "镜投-显示原始记录");
+            t.start();
+        }
         schedulePlayerRebuild("启动", 0);
     }
 
@@ -738,6 +747,27 @@ final class HiVoVideoPipeline implements VideoSink {
     }
 
     // ---------------- 监控线程：/proc/msp/win* ----------------
+
+    /** 调试（debug.mirror.av_raw）：每 100ms 记一次屏幕上正在显示的那一帧：现在的时刻、它的采集时刻（都是本机时钟，微秒）。 */
+    private void rawLoop() {
+        while (running) {
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                return;
+            }
+            String name = winName;
+            long base = baseUs;
+            long written = lastWrittenPtsUs;
+            if (name.isEmpty() || base == Long.MIN_VALUE || written == Long.MIN_VALUE || !clock.hasOffset()) continue;
+            String txt = readAll(new File("/proc/msp", name));
+            long now = Protocol.nowUs();
+            if (txt == null) continue;
+            long disp = VoChecks.validDispPtsMs(hexField(txt, "SrcPTS/PTS"));
+            if (disp < 0) continue;
+            Log.i(AvFollow.RAW_TAG, "画 " + now + " " + clock.senderToLocal(written - VoChecks.pipeLatencyUs(written, base, disp)));
+        }
+    }
 
     private void monitorLoop() {
         long lastCfg = -1;

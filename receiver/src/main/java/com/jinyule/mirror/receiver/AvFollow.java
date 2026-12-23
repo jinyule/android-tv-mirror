@@ -14,6 +14,7 @@ package com.jinyule.mirror.receiver;
 final class AvFollow {
     /** 写给播放器到显示出来，一般要这么久（5.0 真电视实测 72～80ms）。 */
     static final long USUAL_PIPE_US = 75000L;
+    static final String RAW_TAG = "MirrorAvRaw";
     private static final long PIPE_MIN_US = 20000L;
     private static final long PIPE_MAX_US = 200000L;
     /** 按延后量算出来要等这么久以上，多半是时钟不对，不等。要比 {@link AvFollowCap#VO_MAX_US} 大。 */
@@ -71,6 +72,11 @@ final class AvFollow {
         this.llAllowUs = llAllowUs;
         fixedUs = initialUs;
         lastUs = initialUs;
+    }
+
+    /** 调试：debug.mirror.av_raw=1 时把声音、画面实际出来的时刻一条条记进日志（默认关）。 */
+    static boolean rawLog() {
+        return "1".equals(VideoPipeline.sysProp("debug.mirror.av_raw").trim());
     }
 
     /** 现在的延后量（统计用）。 */
