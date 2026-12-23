@@ -75,6 +75,11 @@ public final class CastLink: @unchecked Sendable {
 
     public func readRequest() -> CastRequest? { read("request.json") }
 
+    /// 没有选中的电视了：扩展读不到目标，会请用户先回 App 选。
+    public func clearRequest() {
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("request.json"))
+    }
+
     public func send(_ command: CastCommand) throws {
         lock.lock()
         // 用时间打底，App 重启后序号也不会倒退。

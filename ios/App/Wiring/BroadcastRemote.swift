@@ -47,6 +47,18 @@ final class BroadcastRemote: CastRunner {
         }
     }
 
+    func prepare(tv: TvRecord?, settings: CastSettings) {
+        guard var tv else {
+            link?.clearRequest()
+            return
+        }
+        // 在不在线、什么时候用过随时在变，和投到哪台无关
+        tv.online = nil
+        tv.lastUsed = nil
+        if let old = link?.readRequest(), old.tv == tv, old.settings == settings { return }
+        try? link?.writeRequest(CastRequest(tv: tv, settings: settings))
+    }
+
     func start(tv: TvRecord, settings: CastSettings, scope: CaptureScope) {
         link?.clearSnapshot()
         try? link?.writeRequest(CastRequest(tv: tv, settings: settings))

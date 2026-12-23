@@ -25,6 +25,7 @@ final class InAppRunner: CastRunner {
     init(store: TvStore) { self.store = store }
 
     func resume() {}
+    func prepare(tv: TvRecord?, settings: CastSettings) {}
 
     func start(tv: TvRecord, settings: CastSettings, scope: CaptureScope) {
         guard engine == nil else { return }

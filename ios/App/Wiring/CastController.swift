@@ -49,9 +49,13 @@ final class CastController: ObservableObject, CastControlling {
         #else
         runner = BroadcastRemote()
         #endif
-        directory.onChange = { [weak self] in self?.objectWillChange.send() }
+        directory.onChange = { [weak self] in
+            self?.objectWillChange.send()
+            self?.prepare()
+        }
         runner.onSnapshot = { [weak self] in self?.show($0) }
         runner.resume()
+        prepare()
     }
 
     private func show(_ s: SessionSnapshot) {
@@ -59,7 +63,16 @@ final class CastController: ObservableObject, CastControlling {
         snapshot = s
         // 镜投开在前台时别自动锁屏，一锁屏系统就停掉投屏
         UIApplication.shared.isIdleTimerDisabled = active
+        prepare()
     }
+
+    /// 没在投的时候，把选中的电视和设置随时交代好：用户可能不点 App 里的按钮，直接从控制中心开始。
+    private func prepare() {
+        guard !active else { return }
+        runner.prepare(tv: selected, settings: settings)
+    }
+
+    private var selected: TvRecord? { selectedTvId.flatMap { id in tvs.first { $0.id == id } } }
 
     private var active: Bool {
         switch snapshot.phase {
@@ -91,12 +104,12 @@ final class CastController: ObservableObject, CastControlling {
         set {
             objectWillChange.send()
             store.settings = newValue
-            if active { runner.update(settings: newValue) }
+            if active { runner.update(settings: newValue) } else { prepare() }
         }
     }
 
     func start(scope: CaptureScope) {
-        guard !active, let id = selectedTvId, let tv = tvs.first(where: { $0.id == id }) else { return }
+        guard !active, let tv = selected else { return }
         runner.start(tv: tv, settings: settings, scope: canSingleWindow ? scope : .wholeScreen)
     }
 
@@ -116,6 +129,8 @@ protocol CastRunner: AnyObject {
     var onSnapshot: ((SessionSnapshot) -> Void)? { get set }
     /// App 刚起来：接上可能还在跑的投屏。
     func resume()
+    /// 没在投时，选中的电视或设置变了；nil 是没有选中的电视。
+    func prepare(tv: TvRecord?, settings: CastSettings)
     func start(tv: TvRecord, settings: CastSettings, scope: CaptureScope)
     func stop()
     func update(settings: CastSettings)
