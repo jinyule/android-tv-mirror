@@ -104,8 +104,14 @@ extension View {
 struct WaitingButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.padding(.horizontal, 20).padding(.vertical, 11)
-            .background(Color(.tertiarySystemFill), in: Capsule())
-            .background(.thickMaterial, in: Capsule())
+            .background(Color(.tertiarySystemFill), in: shape)
+            .background(.thickMaterial, in: shape)
+    }
+
+    /// 和各版本系统的大按钮一样的圆角。
+    private var shape: RoundedRectangle {
+        if #available(iOS 26, *) { return RoundedRectangle(cornerRadius: 26, style: .continuous) }
+        return RoundedRectangle(cornerRadius: 12, style: .continuous)
     }
 }
 

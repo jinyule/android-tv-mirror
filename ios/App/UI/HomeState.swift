@@ -109,7 +109,7 @@ extension AppModel {
         case .streaming, .reconnecting: return ""
         case .idle, .ended, .denied:
             if selected == nil { return networkUp ? (cast.searching ? "正在找电视…" : tvs.isEmpty ? "先找到电视" : "先选一台电视") : "先连上 Wi‑Fi" }
-            let tap = startMethod == .broadcastButton ? "点「开始直播」" : scope == .singleWindow ? "选好要投的 App" : "点「共享整个屏幕」"
+            let tap = startMethod == .broadcastButton ? "点「\(Device.broadcastBox.go)」" : scope == .singleWindow ? "选好要投的 App" : "点「共享整个屏幕」"
             return (awaitingSystem ? "在弹出的框里" : "点「\(startTitle)」以后，在弹出的框里") + tap
         }
     }

@@ -28,6 +28,11 @@ extension Color {
 enum Device {
     static var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     static var systemName: String { isPad ? "iPadOS" : "iOS" }
+    /// 系统直播那个框的标题和按钮，iOS 27 起改了叫法（iPadOS 27 真机上看到的）。
+    static var broadcastBox: (title: String, go: String) {
+        if #available(iOS 27, *) { return ("屏幕共享", "开始共享") }
+        return ("屏幕直播", "开始直播")
+    }
     static var icon: String { isPad ? "ipad" : "iphone" }
 }
 

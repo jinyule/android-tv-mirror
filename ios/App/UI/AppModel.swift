@@ -271,7 +271,7 @@ final class AppModel: ObservableObject {
         if managing { return togglePick(tv) }
         if busy {
             guard tv.id != snap.tv?.id, tv.id != snap.switchingTo?.id else { return }
-            askSwitch(to: tv, after: ask == nil ? 0 : 0.1)
+            askSwitch(to: tv)
         } else {
             if cast.selectedTvId != tv.id { Haptic.pick() }
             cast.selectedTvId = tv.id
@@ -279,14 +279,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 问要不要换到这台。面板、扫码页还在收起时弹不出对话框，而且系统会一直当它弹着，以后再点也不出来，所以等收完再问。
-    func askSwitch(to tv: TvRecord, after delay: TimeInterval) {
-        ask = nil
-        let show = { [weak self] in
-            guard let self, self.busy, tv.id != self.snap.tv?.id else { return }
-            self.ask = .switchTv(to: tv)
-        }
-        if delay == 0 { show() } else { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { show() } }
+    /// 问要不要换到这台。面板、扫码页还没收完也可以直接调：`SheetHost` 会等收完再弹。
+    func askSwitch(to tv: TvRecord) {
+        guard busy, tv.id != snap.tv?.id else { return }
+        ask = .switchTv(to: tv)
     }
 
     /// 真正开始。系统直播按钮那条路由按钮自己弹框，这里只是先把投到哪台、投什么交代好。
@@ -352,7 +348,7 @@ final class AppModel: ObservableObject {
     func add(scanned text: String) -> Bool {
         guard let tv = try? cast.add(scanned: text) else { return false }
         if busy {
-            askSwitch(to: tv, after: 0.7)
+            askSwitch(to: tv)
         } else {
             cast.selectedTvId = tv.id
             launchNotice = nil

@@ -16,8 +16,8 @@ struct StartGuidePanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(broadcast ? "接下来，点「开始直播」" : single ? "接下来，系统会问你投什么" : "接下来，点「共享整个屏幕」").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                        Text(broadcast ? "苹果把投屏叫「直播」。放心，画面只送到你家的电视，不会发到网上。"
+                        Text(broadcast ? "接下来，点「\(Device.broadcastBox.go)」" : single ? "接下来，系统会问你投什么" : "接下来，点「共享整个屏幕」").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                        Text(broadcast ? (Device.broadcastBox.go == "开始直播" ? "苹果把投屏叫「直播」。" : "") + "放心，画面只送到你家的电视，不会发到网上。"
                                        : "这个框是系统弹的，要你同意，镜投才能拿到画面。画面只送到你家的电视，不会发到网上。")
                             .font(.subheadline).foregroundColor(.secondary)
                     }
@@ -66,7 +66,7 @@ struct StartGuidePanel: View {
 
     private var steps: [String] {
         if broadcast {
-            return ["屏幕上会弹出一个框，里面选着「镜投」，不用改。", "点「开始直播」。",
+            return ["屏幕上会弹出一个框，里面选着「镜投」，不用改。", "点「\(Device.broadcastBox.go)」。",
                     "倒数 3 秒后，点一下框外面的空白处把它收起来，电视上就有画面了。"]
         }
         if single {
@@ -85,7 +85,7 @@ private struct SystemBoxArt: View {
     var body: some View {
         VStack(spacing: 0) {
             if broadcast || !single {
-                Text(broadcast ? "屏幕直播" : "屏幕共享").font(.system(size: 14, weight: .semibold)).padding(.vertical, 12)
+                Text(broadcast ? Device.broadcastBox.title : "屏幕共享").font(.system(size: 14, weight: .semibold)).padding(.vertical, 12)
                 Divider()
                 HStack(spacing: 10) {
                     BrandMark(size: 18).frame(width: 28, height: 28)
@@ -96,7 +96,7 @@ private struct SystemBoxArt: View {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 9)
                 Divider()
-                Text(broadcast ? "开始直播" : "共享整个屏幕").font(.system(size: 15, weight: .semibold)).foregroundColor(Brand.accent)
+                Text(broadcast ? Device.broadcastBox.go : "共享整个屏幕").font(.system(size: 15, weight: .semibold)).foregroundColor(Brand.accent)
                     .padding(.horizontal, 22).padding(.vertical, 8)
                     .overlay(Capsule().strokeBorder(Brand.amber, lineWidth: 2.5))
                     .overlay(alignment: .bottomTrailing) { finger.offset(x: 16, y: 18) }
@@ -237,7 +237,7 @@ struct ManualPanel: View {
                     last = port == AddressParser.defaultPort ? host : "\(host):\(port)"
                     model.sheet = nil
                     if model.busy {
-                        model.askSwitch(to: tv, after: 0.7)
+                        model.askSwitch(to: tv)
                     } else {
                         model.cast.selectedTvId = tv.id
                         model.showAdded(tv)
@@ -400,7 +400,7 @@ struct HelpList: View {
             }
             Section {
                 tip("hand.tap", "长按图标，投到上次的电视", "长按主屏幕上的「镜投」图标，点写着电视名的那一项，再照着点开始。")
-                tip("record.circle", "从控制中心直接开始", "打开控制中心，长按录屏按钮（圆圈里一个圆点），选「镜投」，点「开始直播」，就投到上次的电视。\(addRecordButton)")
+                tip("record.circle", "从控制中心直接开始", "打开控制中心，长按录屏按钮（圆圈里一个圆点），选「镜投」，点「\(Device.broadcastBox.go)」，就投到上次的电视。\(addRecordButton)")
                 tip("bell.badge", "不回镜投也能停", "投屏的时候打开通知，长按镜投那一条，能停止投屏，也能换模式。要先允许镜投发通知，在「设置」里能打开。")
             }
         }
