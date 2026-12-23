@@ -291,6 +291,29 @@ final class PipelineTests: XCTestCase {
         p.stop()
     }
 
+    /// 整条管线也一样：先收到画面、过一阵才开始投；停一阵再恢复。
+    func testStartsLongAfterLastPicture() throws {
+        let p = CapturePipeline(), a = RecordingSink()
+        defer { p.stop() }
+        p.attach(a)
+        feed(p, [pictures(1920, 1080)[0]], seconds: 0.02)
+        usleep(1_500_000)
+        let t = HostClock.nowUs()
+        p.start(caps: caps, settings: CastSettings(sendAudio: false))
+        usleep(700_000)
+        p.setVideoPaused(true)
+        usleep(1_000_000)
+        let n = a.lock.withLock { a.frames.count }, t2 = HostClock.nowUs()
+        p.setVideoPaused(false)
+        usleep(500_000)
+        a.lock.withLock {
+            XCTAssertGreaterThan(n, 0)
+            XCTAssertGreaterThan(a.frames.count, n)
+            XCTAssertGreaterThanOrEqual(a.frames.first?.pts ?? 0, t)
+            if a.frames.count > n { XCTAssertGreaterThanOrEqual(a.frames[n].pts, t2) }
+        }
+    }
+
     /// 状态栏还在、中间全黑也算黑；亮了马上报。
     func testReportsBlack() throws {
         for crop in [true, false] {

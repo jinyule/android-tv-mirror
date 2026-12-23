@@ -5,7 +5,8 @@ import ReplayKit
 
 /// 系统直播扩展的入口（iOS 15～26，以及用户在 iOS 27 上选了这种方式时）。
 /// 整个会话都在这个进程里跑，内存上限约 50 MB；流程在 BroadcastRunner。
-final class SampleHandler: RPBroadcastSampleHandler {
+/// runner 只在开播时写一次，之后各线程只读。
+final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
     private var runner: BroadcastRunner?
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {

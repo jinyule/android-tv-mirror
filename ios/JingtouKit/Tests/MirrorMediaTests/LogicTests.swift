@@ -161,6 +161,25 @@ final class ClockTests: XCTestCase {
         XCTAssertEqual(Double(n), 90, accuracy: 3)
     }
 
+    /// 画面不动时才接上电视（等确认、断线重连）：第一帧的时间戳要贴着现在，不能是最后一张画面到的时候。
+    func testFirstFrameAfterLongWaitIsStampedNow() {
+        let ms: Int64 = 1_000_000, t0: Int64 = 100_000 * ms
+        for drawnBefore in [false, true] {
+            var c = FrameClock()
+            c.configure(fps: 60, nowNs: t0)
+            c.arrived(t0)
+            if drawnBefore { XCTAssertEqual(c.drawn(t0 + ms, sourcePtsNs: t0), t0) }
+            let now = t0 + 20_000 * ms
+            c.configure(fps: 60, nowNs: now)
+            c.drawSoon()
+            XCTAssertTrue(c.shouldDraw(now))
+            XCTAssertEqual(c.drawn(now, sourcePtsNs: t0), now)
+            // 接着的真画面照旧用采集时刻
+            c.arrived(now + 30 * ms)
+            XCTAssertEqual(c.drawn(now + 31 * ms, sourcePtsNs: now + 30 * ms), now + 30 * ms)
+        }
+    }
+
     func testGovernor() {
         var g = LoadGovernor()
         let s: Int64 = 1_000_000_000
