@@ -21,7 +21,7 @@ final class AudioCushion {
     static final long CAP_US = 500000L;
     /** 两次晚到相隔不超过这么久才加深。 */
     static final long TRIGGER_WINDOW_US = 10000000L;
-    /** 一次停顿的声音可能分几批到：这么久以内的几次晚到算一次。 */
+    /** 连着的一串迟到算一次：离上一块迟到的不到这么久就并进去，免得一次停顿凑够两次。 */
     static final long SAME_STALL_US = 1000000L;
     static final long HOLD_US = 25000000L;
     static final long MARGIN_US = 20000L;
@@ -85,8 +85,9 @@ final class AudioCushion {
      * @return 加深了就返回要记的日志，否则 null
      */
     String late(long nowUs, long lateUs, long outUs, long baseUs, long measuredUs) {
+        boolean same = stallAtUs != 0 && nowUs - lastLateUs < SAME_STALL_US;
         lastLateUs = nowUs;
-        if (stallAtUs != 0 && nowUs - stallAtUs < SAME_STALL_US) {
+        if (same) {
             stallLateUs = Math.max(stallLateUs, lateUs);
         } else {
             prevAtUs = stallAtUs;

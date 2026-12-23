@@ -45,10 +45,17 @@ public class AudioRealClockTest {
         /** 欠载了几次（连着的几个周期算一次）。 */
         private int underruns;
         private boolean starving;
+        private long missingFrames;
 
         synchronized int underruns() {
             advance();
             return underruns;
+        }
+
+        /** 欠载一共少了多少毫秒的声音。 */
+        synchronized long missingMs() {
+            advance();
+            return missingFrames * 1000 / RATE;
         }
 
         private synchronized void advance() {
@@ -68,6 +75,7 @@ public class AudioRealClockTest {
                 boolean short0 = written - consumed < PERIOD;
                 if (short0 && !starving) underruns++;
                 starving = short0;
+                missingFrames += Math.max(0, PERIOD - (written - consumed));
                 consumed += Math.min(PERIOD, written - consumed);
                 periods++;
             }

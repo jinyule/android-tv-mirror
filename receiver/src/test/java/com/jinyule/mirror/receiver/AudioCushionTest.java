@@ -68,9 +68,11 @@ public class AudioCushionTest {
     public void oneStallInPiecesIsOnce() {
         late(10 * S, 400);
         assertNull(late(10 * S + 300 * MS, 350));
-        assertNull(late(10 * S + 700 * MS, 300));
+        assertNull(late(10 * S + 1200 * MS, 300));
+        assertNull("连着 3 秒一直迟到也是一次", late(10 * S + 2100 * MS, 300));
+        assertNull(late(10 * S + 3000 * MS, 300));
         assertFalse(c.deepened());
-        assertNotNull(late(13 * S, 200));
+        assertNotNull(late(15 * S, 200));
         assertEquals("按那次最晚的 400 算，封顶", 300 * MS, c.extraUs());
     }
 
