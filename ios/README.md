@@ -117,7 +117,7 @@ ios/scripts/install.sh --back
 | `iOS 27.x is not installed` | Xcode → Settings… → Components，把 iOS 下载下来 |
 | 先把 Local.xcconfig.example 复制成 Local.xcconfig | 第 3 步没做，或者团队号不是 10 位大写字母和数字 |
 | 还有「改成你自己的」没换掉 | 第 3 步的后两行没改 |
-| `No Account for Team` | 团队号填错了，或者 Xcode 里还没登录这个账号 |
+| `No Account for Team`、`No Accounts` | 团队号填错了，或者 Xcode 里还没登录这个账号。以前能编、现在忽然这样，多半是钥匙串锁着：打开 Xcode 的 Apple Accounts 看一眼，弹框就输 Mac 的开机密码 |
 | `… is not available. Change your bundle identifier` | 名字被别人用过了，第 3 步的后两行换一个 |
 | `maximum App ID limit` | 7 天里登记的名字超过 10 个，镜投一次用 3 个：App 和两个扩展。改回以前用过的，或者等几天 |
 | `maximum number of installed apps using a free developer profile` | 免费账号在一台设备上最多装 3 个自己签的 App，先删掉一个 |

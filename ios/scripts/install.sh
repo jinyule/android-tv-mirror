@@ -100,6 +100,9 @@ if [ $build = 1 ]; then
         if grep -q 'Developer Mode disabled' build/install.log; then
             echo "设备的开发者模式没开：设置 → 隐私与安全性 → 开发者模式，打开后会重启一次。"
         fi
+        if grep -qE 'No Accounts|No Account for Team|Failed to load credentials' build/install.log; then
+            echo "读不到 Xcode 里登录的苹果账号：打开 Xcode → Settings… → Apple Accounts，看账号还在不在，要重新登录就登录；弹框要用钥匙串时点「始终允许」。"
+        fi
         if grep -qi 'maximum App ID limit' build/install.log; then
             echo "免费账号每 7 天最多登记 10 个 App ID，已经用完了，等几天再来。镜投要三个：App 和两个扩展。"
         fi
