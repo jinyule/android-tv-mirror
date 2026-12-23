@@ -1,0 +1,92 @@
+import MirrorKit
+import SwiftUI
+
+/// 界面的入口：`RootView(cast: 真的控制器)`。
+public struct RootView: View {
+    @StateObject private var model: AppModel
+    @StateObject private var permission: LocalNetworkPermission
+    @ObservedObject private var inbox = LaunchInbox.shared
+    @Environment(\.scenePhase) private var scenePhase
+
+    @MainActor
+    public init<C: CastControlling>(cast: C) {
+        _model = StateObject(wrappedValue: AppModel(cast))
+        _permission = StateObject(wrappedValue: LocalNetworkPermission())
+    }
+
+    @MainActor
+    init(model: AppModel, permission: LocalNetworkPermission) {
+        _model = StateObject(wrappedValue: model)
+        _permission = StateObject(wrappedValue: permission)
+    }
+
+    public var body: some View {
+        ZStack {
+            if model.showWelcome {
+                WelcomeView().transition(.opacity)
+            } else {
+                HomeView().transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.25), value: model.showWelcome)
+        .environmentObject(model)
+        .environmentObject(permission)
+        .onAppear {
+            model.appeared()
+            if !model.showWelcome { permission.check() }
+            handleLaunch()
+        }
+        .onChange(of: scenePhase) { phase in
+            guard phase == .active else { return }
+            model.appeared()
+            if !model.showWelcome { permission.check() }
+        }
+        .onChange(of: model.showWelcome) { if !$0 { permission.check() } }
+        .onChange(of: inbox.request) { _ in handleLaunch() }
+        .onReceive(model.objectWillChange) { _ in
+            DispatchQueue.main.async { QuickActions.sync(model.tvs) }
+        }
+        .onOpenURL { model.open(url: $0) }
+    }
+
+    private func handleLaunch() {
+        guard let r = inbox.request else { return }
+        inbox.request = nil
+        model.launch(tvId: r.tvId)
+    }
+}
+
+/// 面板统一从这里出，一个面板里点到另一个时直接换内容。
+struct SheetHost: ViewModifier {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var permission: LocalNetworkPermission
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: Binding(get: { model.sheet == .scan ? nil : model.sheet }, set: { new in
+                // 换成扫码页时系统会回写一次 nil，别把扫码页也关了
+                if new == nil, model.sheet == .scan { return }
+                model.sheet = new
+            })) { sheet in
+                panel(sheet).environmentObject(model).environmentObject(permission)
+            }
+            .fullScreenCover(isPresented: Binding(get: { model.sheet == .scan }, set: { if !$0, model.sheet == .scan { model.sheet = nil } })) {
+                ScanView().environmentObject(model)
+            }
+    }
+
+    @ViewBuilder private func panel(_ sheet: Sheet) -> some View {
+        switch sheet {
+        case .startGuide: StartGuidePanel()
+        case .picture: PicturePanel()
+        case .manual: ManualPanel()
+        case .findTv: FindTvPanel()
+        case .help: HelpPanel()
+        case .settings: SettingsPanel()
+        case .about: AboutPanel()
+        case .rename(let id):
+            if let tv = model.tvs.first(where: { $0.id == id }) { RenamePanel(tv: tv) }
+        case .scan: EmptyView()
+        }
+    }
+}
