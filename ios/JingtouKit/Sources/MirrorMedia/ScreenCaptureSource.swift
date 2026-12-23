@@ -41,7 +41,7 @@ public final class ScreenCaptureSource: NSObject {
         self.onEvent = onEvent
         super.init()
         let c = NotificationCenter.default
-        // 锁屏时系统先发「受保护数据将不可用」，用来区分是锁屏停的还是用户停的
+        // 分辨是不是锁屏停的，主要看错误码（见 CaptureStop），这个通知只当补充
         observers.append(c.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.locked = true }
         })
@@ -126,8 +126,9 @@ public final class ScreenCaptureSource: NSObject {
         output = nil
         keeper.stop()
         let e = error as NSError
-        Self.log.notice("采集停了：\(e.domain, privacy: .public) \(e.code) \(e.localizedDescription, privacy: .public)")
-        onEvent(.stopped(reason: locked ? "screen_off" : "projection_stopped"))
+        let reason = CaptureStop.reason(code: e.code, locked: locked)
+        Self.log.notice("采集停了：\(e.domain, privacy: .public) \(e.code) \(e.localizedDescription, privacy: .public)，已锁屏 \(self.locked)，算作 \(reason, privacy: .public)")
+        onEvent(.stopped(reason: reason))
     }
 
     /// 流的回调在系统的队列上来，和主线程上的状态分开放。

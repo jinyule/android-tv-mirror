@@ -1,5 +1,6 @@
 import CoreMedia
 import CoreVideo
+import ScreenCaptureKit
 import VideoToolbox
 import XCTest
 @testable import MirrorMedia
@@ -297,7 +298,7 @@ final class PipelineTests: XCTestCase {
         p.stop()
     }
 
-    /// 刚出过关键帧又来要：不挨着再出一个，但 1 秒内一定有；隔久了再要就马上给。编码器自己卡住时重测，同上。
+    /// 刚出过关键帧又来要：不挨着再出一个，隔满 250 毫秒就补；隔久了再要就马上给。编码器自己卡住时重测，同上。
     func testKeyFrameRequestsDoNotPileUp() throws {
         let p = CapturePipeline(), a = RecordingSink(), settings = CastSettings(mode: .quality, sendAudio: false)
         defer { p.stop() }
@@ -326,12 +327,33 @@ final class PipelineTests: XCTestCase {
             slowest = max(slowest, slow)
             if slow > 50 { continue }
             XCTAssertEqual(early.count, 2)
-            if early.count == 2 { XCTAssertEqual(Double(early[1] - early[0]), 1e6, accuracy: 120_000) }
+            if early.count == 2 { XCTAssertEqual(Double(early[1] - early[0]), 250_000, accuracy: 60_000) }
             XCTAssertEqual(late.count, 1)
             XCTAssertLessThan(abs((late.first ?? 0) - asked), 100_000)
             return
         }
         throw XCTSkip("系统编码器太忙（最慢一帧 \(Int(slowest)) ms），关键帧间隔没法判断")
+    }
+
+    /// 屏幕共享（方式 A）的方向挂在整个采样上：横过来要跟着重建成横的。
+    func testReadsOrientationFromSample() throws {
+        guard #available(macOS 27.0, *) else { throw XCTSkip("系统低于 macOS 27") }
+        let p = CapturePipeline(), a = RecordingSink()
+        defer { p.stop() }
+        p.attach(a)
+        p.start(caps: caps, settings: CastSettings(sendAudio: false))
+        let pic = pictures(888, 1920)[0]
+        for o in [1, 6, 8] {
+            for _ in 0..<12 {
+                let s = Pic.sample(pic, HostClock.nowNs())
+                CMSetAttachment(s, key: SCStreamFrameInfo.videoOrientation.rawValue as CFString, value: NSNumber(value: o), attachmentMode: kCMAttachmentMode_ShouldNotPropagate)
+                p.video(s, orientation: nil)
+                usleep(16_000)
+            }
+            usleep(150_000)
+        }
+        // 6 和 8 一样大，不用重建
+        a.lock.withLock { XCTAssertEqual(a.formats.map { Array($0.prefix(2)) }, [[496, 1072], [1920, 880]]) }
     }
 
     /// 转回来以后，旋转用的中间缓冲不留着。

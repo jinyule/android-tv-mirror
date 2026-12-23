@@ -100,6 +100,17 @@ public final class CastLink: @unchecked Sendable {
         }
     }
 
+    /// 会话跑在 App 里时每秒报一次，停了报 false：直播扩展看到就不再投第二路。
+    public func markInApp(_ casting: Bool, now: Date = Date()) {
+        if casting { try? write(now, to: "inapp.json") } else { try? FileManager.default.removeItem(at: dir.appendingPathComponent("inapp.json")) }
+    }
+
+    /// App 里是不是正在投。App 被杀时来不及清，太久没报就当没有。
+    public func isInAppCasting(now: Date = Date()) -> Bool {
+        guard let at: Date = read("inapp.json") else { return false }
+        return abs(now.timeIntervalSince(at)) <= Self.staleAfter
+    }
+
     // MARK: 扩展写、App 读
 
     public func writeSnapshot(_ snapshot: SessionSnapshot, now: Date = Date()) throws {

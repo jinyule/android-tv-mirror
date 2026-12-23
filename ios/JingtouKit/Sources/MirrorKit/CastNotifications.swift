@@ -41,16 +41,23 @@ public final class CastNotifier: Sendable {
     private let poster: NotePoster
     private let now: @Sendable () -> Int64
     private let enabled: @Sendable () -> Bool
+    /// 另一路正在投：通知是它的，这边结束时别去清。
+    private let otherCasting: @Sendable () -> Bool
     private let s = Locked(State())
     private let sending = DispatchGroup()
 
-    public convenience init(_ host: Host) { self.init(host, poster: SystemNotePoster(), enabled: { Self.isEnabled }) }
+    /// - Parameter link: App 里那一路要传，用来看直播扩展是不是正在投（两边共用通知编号）。
+    public convenience init(_ host: Host, link: CastLink? = nil) {
+        self.init(host, poster: SystemNotePoster(), enabled: { Self.isEnabled }, otherCasting: { link?.readSnapshot()?.phase.isActive ?? false })
+    }
 
-    init(_ host: Host, poster: NotePoster, enabled: @escaping @Sendable () -> Bool, now: @escaping @Sendable () -> Int64 = { Proto.nowMs() }) {
+    init(_ host: Host, poster: NotePoster, enabled: @escaping @Sendable () -> Bool, otherCasting: @escaping @Sendable () -> Bool = { false },
+         now: @escaping @Sendable () -> Int64 = { Proto.nowMs() }) {
         self.host = host
         self.poster = poster
         self.now = now
         self.enabled = enabled
+        self.otherCasting = otherCasting
     }
 
     /// 任意线程，不阻塞。
@@ -62,12 +69,12 @@ public final class CastNotifier: Sendable {
         }
     }
 
-    /// 扩展进程要退出前叫一次，等发出去的都交到系统手里。
+    /// 扩展进程要退出前叫一次，等发的、撤的都在系统那边办完。
     public func flush(timeout: TimeInterval = 0.5) { _ = sending.wait(timeout: .now() + timeout) }
 
     private func running(_ snap: SessionSnapshot) {
         let t = now()
-        let (first, show, arm): (Bool, CastNote?, Bool) = s.with {
+        let (first, show, again, arm, late): (Bool, CastNote?, CastNote?, Bool, Bool) = s.with {
             let first = !$0.active
             if first { $0 = State(active: true, lastEnd: $0.lastEnd) }
             var show: CastNote?
@@ -81,16 +88,22 @@ public final class CastNotifier: Sendable {
                     show = note
                 }
             }
-            let arm = t - ($0.armedMs ?? .min / 2) >= Self.renewMs
+            let sinceArm = t - ($0.armedMs ?? t)
+            let arm = $0.armedMs == nil || sinceArm >= Self.renewMs
             if arm { $0.armedMs = t }
-            return (first, show, arm)
+            return (first, show, arm && show == nil ? $0.shown : nil, arm, sinceArm >= Self.deadAfterMs)
         }
-        if first { poster.remove([.ended]) }
+        // 上一次的结果；上次的进程要是被杀了，「正在投到」也还挂着
+        if first { remove(CastNote.Id.allCases) }
+        // 被挂起太久，「中断了」已经弹出来了，可现在又接着投
+        if late { remove([.ended]) }
         if let show = show {
             post(show, .casting) { [s] ok in
                 if !ok { s.with { if $0.shown == show { $0.shown = nil } } }
             }
         }
+        // 被用户划掉、或通知权限关过又打开：补回来，还在就不动它
+        if let again = again { post(again, .casting, ifMissing: true) }
         if arm { post(.interrupted, .ended, after: Double(Self.deadAfterMs) / 1000) }
     }
 
@@ -100,10 +113,10 @@ public final class CastNotifier: Sendable {
             $0 = State(lastEnd: snap.phaseSince)
             return same
         }
-        if repeated { return }
-        poster.remove([.casting])
+        if repeated || otherCasting() { return }
+        remove([.casting])
         // 同一个编号，直接顶掉排着的「中断了」
-        if let note = CastNote.ended(snap, host: host) { post(note, .ended) } else { poster.remove([.ended]) }
+        if let note = CastNote.ended(snap, host: host) { post(note, .ended) } else { remove([.ended]) }
     }
 
     /// 投到一半关了开关：清掉一次；再打开时当新的一次重新放。
@@ -112,15 +125,21 @@ public final class CastNotifier: Sendable {
             defer { $0 = State(lastEnd: $0.lastEnd) }
             return $0.active
         }
-        if wasActive { poster.remove(CastNote.Id.allCases) }
+        if wasActive { remove(CastNote.Id.allCases) }
     }
 
-    private func post(_ note: CastNote, _ id: CastNote.Id, after: TimeInterval? = nil, _ done: @escaping @Sendable (Bool) -> Void = { _ in }) {
+    private func post(_ note: CastNote, _ id: CastNote.Id, after: TimeInterval? = nil, ifMissing: Bool = false,
+                      _ done: @escaping @Sendable (Bool) -> Void = { _ in }) {
         sending.enter()
-        poster.post(note, id, after: after) { [sending] ok in
+        poster.post(note, id, after: after, ifMissing: ifMissing) { [sending] ok in
             done(ok)
             sending.leave()
         }
+    }
+
+    private func remove(_ ids: [CastNote.Id]) {
+        sending.enter()
+        poster.remove(ids) { [sending] in sending.leave() }
     }
 
     // MARK: 开关和授权（给界面用）
@@ -130,7 +149,7 @@ public final class CastNotifier: Sendable {
         get { switches.object(forKey: enabledKey) as? Bool ?? true }
         set {
             switches.set(newValue, forKey: enabledKey)
-            if !newValue { SystemNotePoster().remove(CastNote.Id.allCases) }
+            if !newValue { SystemNotePoster().remove(CastNote.Id.allCases) {} }
         }
     }
 
@@ -171,34 +190,16 @@ struct CastNote: Equatable, Sendable {
         return CastNote(title: "正在投到\(s.tv == nil ? "电视" : quoted(s.tv))", body: low ? "跟手模式" : "观影模式", switchTo: low ? .quality : .lowLatency)
     }
 
-    /// nil = 用户自己停的，不发。说法和安卓端的结果通知、首页的结果卡一致。
+    /// nil = 用户自己停的，不发。说法在 CastEndText。
     static func ended(_ s: SessionSnapshot, host: CastNotifier.Host) -> CastNote? {
         guard s.phase != .idle else { return nil }
-        let body: String
-        switch s.endCode ?? "" {
+        let code = s.endCode ?? "", body: String
+        switch code {
         case "stopped", "cancelled": return nil
         // 直播扩展里，这是用户在系统的录屏标志上点了停止；锁屏、出错都有自己的原因
         case "projection_stopped" where host == .broadcastExtension: return nil
-        case "projection_stopped": body = "屏幕共享被停止了"
-        case "screen_off": body = "锁屏后，系统停止了投屏"
-        case "encoder_error": body = "画面处理出错，投屏已停止"
-        case "user": body = "电视\(quoted(s.tv))结束了投屏"
-        case "tv_exit": body = "电视\(quoted(s.tv))离开了投屏画面"
-        case "replaced": body = "已被另一台设备接管投屏"
-        case "reconnect_failed": body = "断线后 30 秒没能重连"
-        case "denied_busy": body = "电视拒绝了这次投屏"
-        case "denied_idle": body = "电视那边离开了投屏"
-        case "first_visit": body = "电视上没有同意这次投屏"
-        case "version": body = "电视上的镜投和这边对不上"
-        case "media_stuck": body = "电视自带的播放功能卡住了，现在投不了"
-        case "timeout_first_visit": body = "等了 2 分钟，电视上没人按「确认」"
-        case "timeout_need_confirm": body = "等了 2 分钟，电视上没人确认"
-        case "timeout_first_scan": body = "现在只能扫码投屏"
-        case "timeout_first_busy", "timeout_busy": body = "等了 2 分钟，电视一直很忙"
-        case "timeout_refused": body = "等了 2 分钟，接收端还没启动"
-        case "timeout_handshake": body = "等了 2 分钟，电视一直没有正常应答"
-        case let c where c.hasPrefix("timeout_"): body = "等了 2 分钟仍连不上电视"
-        default: body = s.phase == .denied ? "电视拒绝了连接" : "电视端已结束投屏"
+        default:
+            body = CastEndText.of(code, tv: quoted(s.tv))?.note ?? (s.phase == .denied ? "电视拒绝了连接" : CastEndText.unknown.note)
         }
         return CastNote(title: "投屏已结束", body: body)
     }
@@ -206,15 +207,48 @@ struct CastNote: Equatable, Sendable {
     private static func quoted(_ tv: TvRecord?) -> String { tv.map { "「\($0.customName ?? $0.name)」" } ?? "" }
 }
 
+/// 先叫的先办完。
 protocol NotePoster: Sendable {
-    /// 同一个编号的旧通知会被顶掉。`after` 是几秒后才出来，nil 是马上。
-    func post(_ note: CastNote, _ id: CastNote.Id, after: TimeInterval?, done: @escaping @Sendable (Bool) -> Void)
-    /// 已经出来的和排着的都去掉。
-    func remove(_ ids: [CastNote.Id])
+    /// 同一个编号的旧通知会被顶掉。
+    /// - Parameters:
+    ///   - after: 几秒后才出来，nil 是马上
+    ///   - ifMissing: 这个编号的还在通知中心里就不发
+    func post(_ note: CastNote, _ id: CastNote.Id, after: TimeInterval?, ifMissing: Bool, done: @escaping @Sendable (Bool) -> Void)
+    /// 已经出来的和排着的都去掉，真的没了才回话。
+    func remove(_ ids: [CastNote.Id], done: @escaping @Sendable () -> Void)
 }
 
 private struct SystemNotePoster: NotePoster {
-    func post(_ note: CastNote, _ id: CastNote.Id, after: TimeInterval?, done: @escaping @Sendable (Bool) -> Void) {
+    /// 系统的撤和发走不同的线程，一件办完再办下一件，免得撤的把后发的也撤掉。
+    private static let queue = DispatchQueue(label: "镜投-系统通知")
+
+    /// 系统一直不回话时不能把后面的都堵死。
+    private func oneByOne(_ work: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void) {
+        Self.queue.async {
+            let finished = DispatchSemaphore(value: 0)
+            work { finished.signal() }
+            _ = finished.wait(timeout: .now() + 2)
+        }
+    }
+
+    func post(_ note: CastNote, _ id: CastNote.Id, after: TimeInterval?, ifMissing: Bool, done: @escaping @Sendable (Bool) -> Void) {
+        oneByOne { next in
+            let add: @Sendable () -> Void = {
+                UNUserNotificationCenter.current().add(Self.request(note, id, after: after)) {
+                    done($0 == nil)
+                    next()
+                }
+            }
+            guard ifMissing else { return add() }
+            UNUserNotificationCenter.current().getDeliveredNotifications { shown in
+                guard shown.contains(where: { $0.request.identifier == id.rawValue }) else { return add() }
+                done(true)
+                next()
+            }
+        }
+    }
+
+    private static func request(_ note: CastNote, _ id: CastNote.Id, after: TimeInterval?) -> UNNotificationRequest {
         let c = UNMutableNotificationContent()
         c.title = note.title
         c.body = note.body
@@ -223,13 +257,30 @@ private struct SystemNotePoster: NotePoster {
         c.interruptionLevel = id == .casting ? .passive : .active
         if let m = note.switchTo { c.categoryIdentifier = CastNotificationCenter.category(m) }
         let trigger = after.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id.rawValue, content: c, trigger: trigger)) { done($0 == nil) }
+        return UNNotificationRequest(identifier: id.rawValue, content: c, trigger: trigger)
     }
 
-    func remove(_ ids: [CastNote.Id]) {
-        let c = UNUserNotificationCenter.current(), names = ids.map(\.rawValue)
-        c.removePendingNotificationRequests(withIdentifiers: names)
-        c.removeDeliveredNotifications(withIdentifiers: names)
+    func remove(_ ids: [CastNote.Id], done: @escaping @Sendable () -> Void) {
+        oneByOne { next in
+            Self.removeAndCheck(ids.map(\.rawValue), tries: 10) {
+                done()
+                next()
+            }
+        }
+    }
+
+    /// 撤的接口没有回调，进程可能马上就被收走，所以撤完查一遍，还在就再撤。
+    private static func removeAndCheck(_ ids: [String], tries: Int, _ done: @escaping @Sendable () -> Void) {
+        let c = UNUserNotificationCenter.current()
+        c.removePendingNotificationRequests(withIdentifiers: ids)
+        c.removeDeliveredNotifications(withIdentifiers: ids)
+        c.getPendingNotificationRequests { pending in
+            let waiting = pending.contains { ids.contains($0.identifier) }
+            UNUserNotificationCenter.current().getDeliveredNotifications { shown in
+                guard waiting || shown.contains(where: { ids.contains($0.request.identifier) }), tries > 1 else { return done() }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.03) { removeAndCheck(ids, tries: tries - 1, done) }
+            }
+        }
     }
 }
 
@@ -305,11 +356,7 @@ public final class CastNotificationCenter: NSObject, UNUserNotificationCenterDel
 extension CastLink {
     /// 会话在直播扩展里时执行通知上的动作。扩展已经不在了就什么都不做，免得指令留给下一次投屏。
     public func perform(_ action: CastNotificationAction, store: TvStore) {
-        guard let snap = readSnapshot() else { return }
-        switch snap.phase {
-        case .idle, .denied, .ended: return
-        case .connecting, .waitingConfirm, .streaming, .reconnecting: break
-        }
+        guard let snap = readSnapshot(), snap.phase.isActive else { return }
         do {
             switch action {
             case .stop: try send(.stop)

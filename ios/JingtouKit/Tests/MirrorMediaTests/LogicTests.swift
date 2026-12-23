@@ -1,3 +1,6 @@
+#if canImport(ScreenCaptureKit)
+import ScreenCaptureKit
+#endif
 import XCTest
 @testable import MirrorMedia
 
@@ -50,6 +53,11 @@ final class LayoutTests: XCTestCase {
         var small = caps
         small.maxBitrate = 10_000_000
         XCTAssertEqual(rate(.quality, 1080, small), 10_000_000 - 1_548_800)
+    }
+
+    /// 以真机抓到的画面为准：6 的上边在右侧，8 的上边在左侧。
+    func testTurnFromSystemOrientation() {
+        XCTAssertEqual([nil, 1, 3, 6, 8].map { Turn(orientation: $0) }, [.none, .none, .half, .cw270, .cw90])
     }
 
     func testTurnMapsBack() {
@@ -186,12 +194,21 @@ final class ClockTests: XCTestCase {
         g.rebuilt(0)
         XCTAssertFalse(g.tick(nowNs: s, encoded: 30, skipped: 30, busy: 1, freeMemory: nil, hot: false))
         var steps: [Int64] = []
-        for t in Int64(4)...12 where g.tick(nowNs: t * s, encoded: 40, skipped: 20, busy: 0.5, freeMemory: nil, hot: false) { steps.append(t) }
-        XCTAssertEqual(steps, [6, 9])
+        for t in Int64(4)...24 where g.tick(nowNs: t * s, encoded: 35, skipped: 25, busy: 0.5, freeMemory: nil, hot: false) { steps.append(t) }
+        XCTAssertEqual(steps, [12, 20])
         XCTAssertEqual(g.apply(EncodeLimits(boxLong: 1920, boxShort: 1080, fps: 60)), EncodeLimits(boxLong: 1280, boxShort: 720, fps: 30))
         var m = LoadGovernor()
         XCTAssertTrue(m.tick(nowNs: 0, encoded: 60, skipped: 0, busy: 0.1, freeMemory: 3 << 20, hot: false))
         XCTAssertEqual(m.step, .small)
+        // 还能跑 40 多帧就不减到 30；切 App 时乱几秒、过后恢复的也不减
+        var fine = LoadGovernor()
+        for t in Int64(0)...30 { XCTAssertFalse(fine.tick(nowNs: t * s, encoded: 45, skipped: 16, busy: 0.3, freeMemory: nil, hot: false)) }
+        var blip = LoadGovernor()
+        blip.rebuilt(0)
+        for t in Int64(1)...30 {
+            let bad = t < 12
+            XCTAssertFalse(blip.tick(nowNs: t * s, encoded: bad ? 12 : 58, skipped: bad ? 30 : 0, busy: 0.3, freeMemory: nil, hot: false))
+        }
         var idle = LoadGovernor()
         for t in Int64(0)...10 { XCTAssertFalse(idle.tick(nowNs: t * s, encoded: 60, skipped: 1, busy: 0.3, freeMemory: 30 << 20, hot: false)) }
     }
@@ -249,4 +266,20 @@ final class BroadcastEndMessageTests: XCTestCase {
         XCTAssertEqual(odd?.hasPrefix("投屏已结束。"), true)
         XCTAssertFalse(odd!.contains("some_new_code"))
     }
+}
+
+final class CaptureStopTests: XCTestCase {
+    func testLockScreenIsToldApartFromUserStop() {
+        XCTAssertEqual(CaptureStop.reason(code: -3821, locked: false), "screen_off") // 锁屏通知还没来，系统已经停了
+        XCTAssertEqual(CaptureStop.reason(code: -3817, locked: false), "projection_stopped")
+        XCTAssertEqual(CaptureStop.reason(code: -3817, locked: true), "screen_off")
+        XCTAssertEqual(CaptureStop.reason(code: -3811, locked: false), "projection_stopped")
+    }
+
+    #if canImport(ScreenCaptureKit)
+    func testCodesMatchSystemHeader() {
+        XCTAssertEqual(CaptureStop.userStopped, SCStreamError.Code.userStopped.rawValue)
+        if #available(macOS 15.0, iOS 27.0, *) { XCTAssertEqual(CaptureStop.systemStopped, SCStreamError.Code.systemStoppedStream.rawValue) }
+    }
+    #endif
 }

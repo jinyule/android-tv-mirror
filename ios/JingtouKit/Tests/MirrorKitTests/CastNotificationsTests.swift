@@ -6,8 +6,9 @@ final class CastNotificationsTests: XCTestCase {
     private final class FakePoster: NotePoster {
         struct Box { var shown: [CastNote.Id: CastNote] = [:]; var pending: [CastNote.Id: CastNote] = [:]; var posts: [CastNote] = []; var allowed = true }
         let s = Locked(Box())
-        func post(_ n: CastNote, _ id: CastNote.Id, after: TimeInterval?, done: @escaping @Sendable (Bool) -> Void) {
+        func post(_ n: CastNote, _ id: CastNote.Id, after: TimeInterval?, ifMissing: Bool, done: @escaping @Sendable (Bool) -> Void) {
             let ok: Bool = s.with {
+                if ifMissing, $0.shown[id] != nil { return true }
                 $0.posts.append(n)
                 guard $0.allowed else { return false }
                 $0.pending[id] = after == nil ? nil : n
@@ -16,7 +17,10 @@ final class CastNotificationsTests: XCTestCase {
             }
             done(ok)
         }
-        func remove(_ ids: [CastNote.Id]) { s.with { b in ids.forEach { b.shown[$0] = nil; b.pending[$0] = nil } } }
+        func remove(_ ids: [CastNote.Id], done: @escaping @Sendable () -> Void) {
+            s.with { b in ids.forEach { b.shown[$0] = nil; b.pending[$0] = nil } }
+            done()
+        }
     }
 
     private let poster = FakePoster()

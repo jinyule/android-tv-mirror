@@ -36,34 +36,49 @@ final class CastController: ObservableObject, CastControlling {
 
     private let store: TvStore
     private let directory: TvDirectory
-    private let runner: CastRunner
+    private let link = CastLink(group: AppGroup.identifier)
+    /// 直播扩展那一路。不管现在用哪种方式都管着：用户随时能从控制中心开始。
+    private let remote: BroadcastRemote
+    /// App 里那一路；nil 是现在不用这种方式。
+    private let inApp: CastRunner?
+    private var lanes = CastLanes()
+
+    /// 点「开始投屏」用哪一路。
+    private var starter: CastRunner { inApp ?? remote }
+    /// 正在投的是哪一路。
+    private var running: CastRunner { lanes.owner == .broadcast ? remote : starter }
 
     init(way: CaptureWay = .current) {
         self.way = way
         store = TvStore(appGroup: AppGroup.identifier)
         directory = TvDirectory(store: store)
+        remote = BroadcastRemote(link: link)
         #if canImport(ScreenCaptureKit)
-        if #available(iOS 27, *), way == .inApp {
-            runner = InAppRunner(store: store)
-        } else {
-            runner = BroadcastRemote()
-        }
+        if #available(iOS 27, *), way == .inApp { inApp = InAppRunner(store: store, link: link) } else { inApp = nil }
         #else
-        runner = BroadcastRemote()
+        inApp = nil
         #endif
         directory.onChange = { [weak self] in
             self?.objectWillChange.send()
             self?.prepare()
         }
-        runner.onSnapshot = { [weak self] in self?.show($0) }
-        runner.resume()
+        link?.markInApp(false) // 上次在 App 里投着时被杀掉，来不及清
+        inApp?.onSnapshot = { [weak self] in
+            self?.link?.markInApp($0.phase.isActive)
+            self?.show($0, from: .inApp)
+        }
+        remote.onSnapshot = { [weak self] in self?.show($0, from: .broadcast) }
+        remote.resume()
         prepare()
     }
 
     /// 真机自测用：启动参数 `-keepAwake YES`，不管有没有在投都不自动锁屏。
     static let keepAwake = UserDefaults.standard.bool(forKey: "keepAwake")
 
-    private func show(_ s: SessionSnapshot) {
+    private func show(_ s: SessionSnapshot, from lane: CastLanes.Lane) {
+        guard lanes.report(s, from: lane) else { return }
+        // 系统的选择框还开着，用户却从控制中心开了直播
+        if lanes.owner == .broadcast { inApp?.giveUp() }
         guard s != snapshot else { return }
         snapshot = s
         // 镜投开在前台时别自动锁屏，一锁屏系统就停掉投屏
@@ -71,20 +86,15 @@ final class CastController: ObservableObject, CastControlling {
         prepare()
     }
 
-    /// 没在投的时候，把选中的电视和设置随时交代好：用户可能不点 App 里的按钮，直接从控制中心开始。
+    /// 把选中的电视和设置随时交代给直播扩展：用户可能不点 App 里的按钮，直接从控制中心开始。扩展正在投时不用。
     private func prepare() {
-        guard !active else { return }
-        runner.prepare(tv: selected, settings: settings)
+        guard lanes.owner != .broadcast else { return }
+        remote.prepare(tv: selected, settings: settings)
     }
 
     private var selected: TvRecord? { selectedTvId.flatMap { id in tvs.first { $0.id == id } } }
 
-    private var active: Bool {
-        switch snapshot.phase {
-        case .connecting, .waitingConfirm, .streaming, .reconnecting: return true
-        case .idle, .denied, .ended: return false
-        }
-    }
+    private var active: Bool { snapshot.phase.isActive }
 
     // MARK: 电视名单
 
@@ -110,21 +120,22 @@ final class CastController: ObservableObject, CastControlling {
         set {
             objectWillChange.send()
             store.settings = newValue
-            if active { runner.update(settings: newValue) } else { prepare() }
+            if active { running.update(settings: newValue) }
+            prepare()
         }
     }
 
     func start(scope: CaptureScope) {
         guard !active, let tv = selected else { return }
-        runner.start(tv: tv, settings: settings, scope: canSingleWindow ? scope : .wholeScreen)
+        starter.start(tv: tv, settings: settings, scope: canSingleWindow ? scope : .wholeScreen)
     }
 
-    func stop() { runner.stop() }
+    func stop() { running.stop() }
 
     /// 通知上的动作。会话在 App 里就直接做；不在就交给直播扩展，扩展也没在投时什么都不会发生。
     func perform(_ action: CastNotificationAction) {
-        guard way == .inApp, active else {
-            CastLink(group: AppGroup.identifier)?.perform(action, store: store)
+        guard lanes.owner == .inApp else {
+            link?.perform(action, store: store)
             return
         }
         switch action {
@@ -135,7 +146,7 @@ final class CastController: ObservableObject, CastControlling {
             // 以正在用的为底，别把「只管这次」的 720p 存下来
             var using = snapshot.settings
             using.mode = mode
-            runner.update(settings: using)
+            running.update(settings: using)
         }
     }
 
@@ -143,7 +154,7 @@ final class CastController: ObservableObject, CastControlling {
         guard active else { return }
         // 正在用的那台可能已经不在名单里了
         guard let tv = tvs.first(where: { $0.id == id }) ?? [snapshot.tv].compactMap({ $0 }).first(where: { $0.id == id }) else { return }
-        runner.switchTv(to: tv)
+        running.switchTv(to: tv)
     }
 }
 
@@ -151,12 +162,14 @@ final class CastController: ObservableObject, CastControlling {
 @MainActor
 protocol CastRunner: AnyObject {
     var onSnapshot: ((SessionSnapshot) -> Void)? { get set }
-    /// App 刚起来：接上可能还在跑的投屏。
-    func resume()
-    /// 没在投时，选中的电视或设置变了；nil 是没有选中的电视。
-    func prepare(tv: TvRecord?, settings: CastSettings)
     func start(tv: TvRecord, settings: CastSettings, scope: CaptureScope)
     func stop()
     func update(settings: CastSettings)
     func switchTv(to tv: TvRecord)
+    /// 另一路已经投上了：还没真正开始的就算了。
+    func giveUp()
+}
+
+extension CastRunner {
+    func giveUp() {}
 }

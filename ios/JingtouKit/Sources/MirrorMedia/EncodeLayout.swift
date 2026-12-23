@@ -8,12 +8,13 @@ enum Turn: Int, Sendable {
 
     var swapsSides: Bool { self == .cw90 || self == .cw270 }
 
-    /// CGImagePropertyOrientation：6 = 顺时针转 90° 才正，8 = 逆时针转 90° 才正，3 = 倒着。
+    /// 系统给录屏画面标的方向，数值借用 CGImagePropertyOrientation，但意思和图片文件里的相反：
+    /// iPad 真机上抓下来看，6 时画面的上边在缓冲的右侧（逆时针转才正），8 时在左侧（顺时针转才正），3 是倒着。
     init(orientation: UInt32?) {
         switch orientation {
         case 3, 4: self = .half
-        case 6, 7: self = .cw90
-        case 5, 8: self = .cw270
+        case 6, 7: self = .cw270
+        case 5, 8: self = .cw90
         default: self = .none
         }
     }

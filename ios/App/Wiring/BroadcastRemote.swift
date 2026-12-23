@@ -6,11 +6,14 @@ import UIKit
 @MainActor
 final class BroadcastRemote: CastRunner {
     var onSnapshot: ((SessionSnapshot) -> Void)?
-    private let link = CastLink(group: AppGroup.identifier)
+    private let link: CastLink?
     private var watch: CastLink.Observation?
     private var timer: Timer?
     private var foreground: NSObjectProtocol?
 
+    init(link: CastLink?) { self.link = link }
+
+    /// App 刚起来：接上可能还在跑的投屏。
     func resume() {
         watch = link?.observe(.snapshot) { [weak self] in
             MainActor.assumeIsolated { self?.refresh() }
@@ -47,6 +50,7 @@ final class BroadcastRemote: CastRunner {
         }
     }
 
+    /// 选中的电视或设置变了就重写请求；nil 是没有选中的电视。
     func prepare(tv: TvRecord?, settings: CastSettings) {
         guard var tv else {
             link?.clearRequest()

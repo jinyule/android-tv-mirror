@@ -87,11 +87,11 @@ final class ProtocolTests: XCTestCase {
     // MARK: 发现
 
     func testSweepTargets() {
-        let ip = IPv4.value("192.168.1.77")!
+        let ip = IPv4.value("192.0.2.77")!
         let small = DeviceDiscovery.targets(ip: ip, prefix: 24)
         XCTAssertEqual(small.count, 253)
         XCTAssertFalse(small.contains(ip))
-        XCTAssertEqual(Set([small.min()!, small.max()!].map(IPv4.text)), ["192.168.1.1", "192.168.1.254"])
+        XCTAssertEqual(Set([small.min()!, small.max()!].map(IPv4.text)), ["192.0.2.1", "192.0.2.254"])
         XCTAssertEqual(DeviceDiscovery.targets(ip: ip, prefix: 28).count, 13)
         // /16 只问附近 1024 个，自己这一段排最前
         let big = DeviceDiscovery.targets(ip: ip, prefix: 16)
