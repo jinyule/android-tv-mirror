@@ -77,6 +77,8 @@ final class AudioPipeline {
     static final long LATE_PTS_TOLERANCE_US = 30000L;
     /** 一块比一块晚的时候，隔这么久报一次。 */
     private static final long MISSED_EVERY_US = 200000L;
+    /** 量「平时晚多少」看最近这么多秒：比 {@link AudioCushion#HOLD_US} 短一点，开始收的时候里面没有停顿。 */
+    private static final int USUAL_SECONDS = 24;
     /** 同一次迟到里，比已经报过的又晚了这么多就再报。 */
     private static final long MISSED_WORSE_US = 10000L;
     /**
@@ -214,6 +216,13 @@ final class AudioPipeline {
     private int arrivalBytesPerSec = 48000 * 4;
     private long lastMissedUs;
     private long missedWorstUs;
+    /** 最近每一秒里最晚的一块晚多少，循环存。 */
+    private final long[] lateSeconds = new long[USUAL_SECONDS];
+    private int lateSecondCount;
+    private long lateSecondAtUs;
+    private long lateSecondMaxUs;
+    /** 这台手机的声音平时晚多少到（播放线程读）；负数 = 还没量够。 */
+    private volatile long usualLateUs = -1;
     /**
      * 声音最多晚到这么久还赶得上播放：量到的实际延迟减去这台电视输出端的延迟。播放线程算、读线程用；刚起播、刚重建输出、
      * 断过刚接上还没量准的时候不判断。
@@ -350,9 +359,26 @@ final class AudioPipeline {
             offer(new Late(late, false));
         }
         if (late > LOW_LATENCY_TARGET_US - halLatencyUs) lastTightUs = now;
+        if (clock.hasOffset()) countUsual(now, late);
         lastArrivalUs = now;
         lastArrivalPtsEndUs = m.ptsUs + m.length * 1000000L / arrivalBytesPerSec;
         offer(m);
+    }
+
+    /** 平时晚多少：每秒取最晚的一块，最近 {@link #USUAL_SECONDS} 秒里排在八成的那个，偶尔晚一下不算。 */
+    private void countUsual(long now, long late) {
+        if (lateSecondAtUs == 0) lateSecondAtUs = now;
+        if (now - lateSecondAtUs >= 1000000L) {
+            lateSeconds[lateSecondCount++ % USUAL_SECONDS] = lateSecondMaxUs;
+            lateSecondAtUs = now;
+            lateSecondMaxUs = 0;
+            if (lateSecondCount >= USUAL_SECONDS) {
+                long[] s = lateSeconds.clone();
+                java.util.Arrays.sort(s);
+                usualLateUs = s[USUAL_SECONDS * 4 / 5];
+            }
+        }
+        lateSecondMaxUs = Math.max(lateSecondMaxUs, late);
     }
 
     /** 记下这次迟到到此为止最晚多少：断过以后没量准的那一会儿 reachUs 不能用，还在变晚就靠它接着报，报的都并进同一次。 */
@@ -452,7 +478,7 @@ final class AudioPipeline {
         lateChunk = null;
         long before = cushion.extraUs();
         if (!q || !cushion.reset()) return;
-        retarget(before + LOW_LATENCY_TARGET_US - QUALITY_TARGET_US);
+        retarget(before - cushion.extraUs() + LOW_LATENCY_TARGET_US - QUALITY_TARGET_US);
         catchUpUntilUs = Protocol.nowUs() + CATCHUP_WINDOW_US;
         Log.i(TAG, "切到 quality：加深的存货不切，慢慢追回");
     }
@@ -849,6 +875,8 @@ final class AudioPipeline {
             long net = stats.audioFramesDropped.get() - stats.audioFramesInserted.get() - before;
             boolean deep = cushion.deepened();
             long extra = cushion.extraUs();
+            long usual = usualLateUs;
+            cushion.needAtLeast(usual < 0 ? 0 : usual + halLatencyUs + periodUs() - baseTargetUs());
             String log = cushion.tick(now, smoothErrUs, net * 1000000L / format.rate);
             if (deep) retarget(extra - cushion.extraUs());
             if (log != null) Log.i(TAG, log);

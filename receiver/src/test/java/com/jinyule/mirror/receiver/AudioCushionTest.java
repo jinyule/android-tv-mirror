@@ -97,7 +97,9 @@ public class AudioCushionTest {
         run(61 * S, 62 * S + 20 * MS, 150 * MS);
         assertEquals(AudioCushion.RELEASING, c.phase());
         assertEquals("目标回到基准，多出来的由变速慢慢收", 0, c.extraUs());
-        assertNull("还多着，没收完", run(62 * S, 70 * S, 150 * MS));
+        String log = null;
+        for (int i = 0; i < 700 && log == null; i++) log = c.tick(62 * S + (3 + i) * 10 * MS, 150 * MS - i * 200, 200);
+        assertNull("还多着，没收完", log);
         assertTrue(c.deepened());
         assertNotNull(run(70 * S, 70 * S + 20 * MS, 2 * MS));
         assertFalse(c.deepened());
@@ -133,6 +135,70 @@ public class AudioCushionTest {
         assertEquals(0, c.extraUs());
         assertFalse(c.deepened());
         assertNull(late(16 * S, 250));
+    }
+
+    /** 加深之前慢规则加到了 60：收回到 60 为止，不是基准；清掉加深也只退回 60。 */
+    @Test
+    public void releaseKeepsWhatTheSlowRuleLearned() {
+        for (int w = 0; w < 4; w++) c.tick(S + w * 20 * S, 0, 30 * MS);
+        assertEquals(60 * MS, c.extraUs());
+        late(70 * S, 250);
+        late(73 * S, 250);
+        run(73 * S, 98 * S + 20 * MS, 50 * MS);
+        assertEquals(AudioCushion.RELEASING, c.phase());
+        assertEquals(60 * MS, c.extraUs());
+        assertNotNull(run(98 * S + 20 * MS, 98 * S + 40 * MS, 0));
+        assertEquals(AudioCushion.STEADY, c.phase());
+        assertEquals(60 * MS, c.extraUs());
+        late(110 * S, 250);
+        late(113 * S, 250);
+        assertTrue(c.reset());
+        assertEquals(60 * MS, c.extraUs());
+    }
+
+    /** 这台手机平时就要比基准多 55：收到 55 为止，慢规则以后也不退到 55 以下。 */
+    @Test
+    public void releaseStopsAtWhatThePhoneNeeds() {
+        c.needAtLeast(55 * MS);
+        late(10 * S, 250);
+        late(13 * S, 250);
+        run(13 * S, 38 * S + 40 * MS, 0);
+        assertEquals(AudioCushion.STEADY, c.phase());
+        assertEquals(55 * MS, c.extraUs());
+        run(39 * S, 400 * S, 0);
+        assertEquals(55 * MS, c.extraUs());
+    }
+
+    /** 边删边欠载，延迟降不下去：两秒就停在当时的深度，回到平时，慢规则接着管。 */
+    @Test
+    public void stuckReleaseGivesUp() {
+        late(10 * S, 250);
+        late(13 * S, 250);
+        run(13 * S, 38 * S + 20 * MS, 50 * MS);
+        assertEquals(AudioCushion.RELEASING, c.phase());
+        String log = null;
+        long t = 38 * S + 20 * MS;
+        for (; log == null && t < 50 * S; t += 10 * MS) log = c.tick(t, 55 * MS, 200);
+        assertTrue("两秒多就停：" + t, t <= 41 * S);
+        assertEquals(AudioCushion.STEADY, c.phase());
+        assertEquals("55 加 20 余量", 75 * MS, c.extraUs());
+        run(t, t + 70 * S, 0);
+        assertEquals("慢规则接着管", 65 * MS, c.extraUs());
+    }
+
+    /** 声音一直就晚 275：收到盖得住它的地方，还算加深着，过一阵好了再收。 */
+    @Test
+    public void constantlyLateStaysDeep() {
+        c.needAtLeast(245 * MS);
+        late(10 * S, 300);
+        late(13 * S, 300);
+        run(13 * S, 39 * S, 0);
+        assertEquals(AudioCushion.HOLDING, c.phase());
+        assertEquals(245 * MS, c.extraUs());
+        c.needAtLeast(-20 * MS);
+        run(39 * S, 65 * S, 0);
+        assertEquals(AudioCushion.STEADY, c.phase());
+        assertEquals(0, c.extraUs());
     }
 
     /** 平时的慢规则照旧：20 秒净删超过 25ms 加 20ms，最多 100ms；三个平稳窗口退 10ms。 */
