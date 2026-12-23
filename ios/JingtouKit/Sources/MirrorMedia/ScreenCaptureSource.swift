@@ -127,7 +127,7 @@ public final class ScreenCaptureSource: NSObject {
         keeper.stop()
         let e = error as NSError
         Self.log.notice("采集停了：\(e.domain, privacy: .public) \(e.code) \(e.localizedDescription, privacy: .public)")
-        onEvent(.stopped(reason: locked ? "screen_off" : e.code == SCStreamError.Code.userStopped.rawValue ? "stopped" : "projection_stopped"))
+        onEvent(.stopped(reason: locked ? "screen_off" : "projection_stopped"))
     }
 
     /// 流的回调在系统的队列上来，和主线程上的状态分开放。

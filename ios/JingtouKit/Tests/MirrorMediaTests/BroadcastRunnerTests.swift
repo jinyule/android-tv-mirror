@@ -1,0 +1,93 @@
+import XCTest
+@testable import MirrorMedia
+
+final class BroadcastRunnerTests: XCTestCase {
+    private final class FakeSession: BroadcastSession, @unchecked Sendable {
+        let lock = NSLock()
+        var snap = SessionSnapshot()
+        var log: [String] = []
+        /// 收到停止以后多快真的结束；nil = 一直不结束。
+        var stopsAfter: Double? = 0
+        var snapshot: SessionSnapshot { lock.withLock { snap } }
+        func start() { lock.withLock { log.append("start"); snap.phase = .streaming } }
+        func stop(reason: String) {
+            lock.withLock { log.append("stop " + reason) }
+            if let s = stopsAfter { DispatchQueue.global().asyncAfter(deadline: .now() + s) { self.end(reason) } }
+        }
+        func end(_ code: String) { lock.withLock { snap.phase = .ended; snap.endCode = code } }
+        func update(_ s: CastSettings) { lock.withLock { log.append("fit " + s.fit.rawValue); snap.settings = s } }
+        func switchTv(to tv: TvRecord) { lock.withLock { log.append("tv " + tv.name) } }
+    }
+
+    private var dir: URL!
+    private var app: CastLink!
+    private var runner: BroadcastRunner!
+    private let session = FakeSession()
+    private let lock = NSLock()
+    private var finished: [String?] = []
+    private let tv = TvRecord(id: "a", name: "客厅", host: "tv.local", port: 1)
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("runner-\(UUID().uuidString)")
+        let group = "test.\(UUID().uuidString)"
+        app = try CastLink(container: dir, group: group)
+        runner = BroadcastRunner(link: try CastLink(container: dir, group: group), makeSession: { [session] _, _ in session },
+                                 finish: { [weak self] t in self?.lock.withLock { self?.finished.append(t) } })
+    }
+
+    override func tearDown() { try? FileManager.default.removeItem(at: dir) }
+
+    private func wait(_ what: String, _ ok: () -> Bool) {
+        let end = Date().addingTimeInterval(2.5)
+        while !ok(), Date() < end { usleep(5000) }
+        XCTAssertTrue(ok(), what)
+    }
+
+    private var messages: [String?] { lock.withLock { finished } }
+
+    func testNoTarget() {
+        runner.start()
+        wait("要提示先选电视") { messages.first??.contains("还没选电视") == true }
+    }
+
+    func testCommandsSnapshotsAndQuietStop() throws {
+        try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
+        runner.start()
+        wait("快照写出来") { app.readSnapshot()?.phase == .streaming }
+        try app.send(.settings(CastSettings(fit: .cover)))
+        try app.send(.switchTv(tv))
+        wait("设置写回快照") { app.readSnapshot()?.settings.fit == .cover }
+        try app.send(.stop)
+        wait("停了") { messages.count == 1 }
+        XCTAssertNil(messages[0]) // 自己停的不弹窗
+        XCTAssertEqual(app.readSnapshot()?.endCode, "stopped")
+        XCTAssertEqual(session.log, ["start", "fit cover", "tv 客厅", "stop stopped"])
+        runner.systemFinished() // 系统随后还会叫一次，不能再来一遍
+        XCTAssertEqual(messages.count, 1)
+    }
+
+    func testTvEndsWithReason() throws {
+        try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
+        runner.start()
+        wait("开始") { app.readSnapshot()?.phase == .streaming }
+        session.end("replaced")
+        runner.snapshotChanged()
+        wait("说清楚原因") { messages.first??.contains("另一台手机") == true }
+    }
+
+    func testSystemStopWaitsForGoodbyeButNotForever() throws {
+        for (after, limit) in [(0.1 as Double?, 0.6), (nil, 0.6)] {
+            session.stopsAfter = after
+            session.lock.withLock { session.snap = SessionSnapshot() }
+            try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
+            let r = BroadcastRunner(link: try CastLink(container: dir, group: "x.\(UUID().uuidString)"), makeSession: { [session] _, _ in session }, finish: { _ in })
+            r.start()
+            wait("开始") { app.readSnapshot()?.phase == .streaming }
+            let t = Date()
+            r.systemFinished(maxWait: 0.4)
+            XCTAssertLessThan(Date().timeIntervalSince(t), limit)
+            XCTAssertEqual(app.readSnapshot()?.phase, .ended)
+            XCTAssertEqual(app.readSnapshot()?.endCode, "projection_stopped")
+        }
+    }
+}

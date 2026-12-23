@@ -210,3 +210,20 @@ final class AudioBlockerTests: XCTestCase {
         XCTAssertEqual(b.feed(pcm(480), ptsUs: 5_000_000).first?.ptsUs, 5_000_000) // 断太久就接着新的走
     }
 }
+
+final class BroadcastEndMessageTests: XCTestCase {
+    func testQuietWhenUserStops() {
+        for c in [nil, "stopped", "projection_stopped"] { XCTAssertNil(BroadcastEndMessage.text(c)) }
+    }
+
+    func testEveryCodeHasPlainChinese() {
+        let codes = ["no_target", "user", "tv_exit", "replaced", "denied_busy", "denied_idle", "first_visit", "version", "media_stuck",
+                     "reconnect_failed", "screen_off", "encoder_error"]
+            + ["unreachable", "refused", "handshake", "need_confirm", "busy", "first_visit", "first_busy", "first_scan"].map { "timeout_" + $0 }
+        for c in codes {
+            let t = BroadcastEndMessage.text(c)
+            XCTAssertNotNil(t, c)
+            XCTAssertFalse(t!.contains("_"), c)
+        }
+    }
+}
