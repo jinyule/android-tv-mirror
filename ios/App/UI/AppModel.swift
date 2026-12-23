@@ -83,8 +83,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var awaitingSystem = false
     @Published private(set) var dismissedEnd: Date?
     @Published private var blackHidden = false
-    /// 刚答过的那条：会话还没收起它之前先不显示。
-    @Published private var slowAnswered: SlowTip?
+    /// 刚答的那条：等会话认的这几秒先不显示。
+    @Published private var slowAnswer: SlowAnswer?
+    private var slowWait: Task<Void, Never>?
 
     private var watch: AnyCancellable?
     private let monitor = NWPathMonitor()
@@ -158,7 +159,7 @@ final class AppModel: ObservableObject {
     var tip: Tip? {
         guard snap.phase == .streaming, snap.switchingTo == nil else { return nil }
         if snap.blackScreen, !blackHidden { return .black }
-        if let t = snap.slowAdvice?.tip, t != slowAnswered { return .slow(t) }
+        if let t = snap.slowAdvice?.tip, t != slowAnswer?.tip { return .slow(t) }
         return nil
     }
 
@@ -204,7 +205,10 @@ final class AppModel: ObservableObject {
             if s.switchingTo == nil, let target { switchFinished(target, s) }
         }
         if !s.blackScreen { blackHidden = false }
-        if s.slowAdvice?.tip != slowAnswered { slowAnswered = nil }
+        if let a = slowAnswer, a.settled(s) {
+            slowAnswer = nil
+            if let text = a.reply(s) { show(Snack(text: text, seconds: 4)) }
+        }
         if !cast.searching { autoSelect() }
     }
 
@@ -217,7 +221,7 @@ final class AppModel: ObservableObject {
             if old == .idle || old == .ended || old == .denied {
                 stoppedByUser = false
                 blackHidden = false
-                slowAnswered = nil
+                slowAnswer = nil
                 managing = false
                 launchNotice = nil
                 if sheet == .startGuide { sheet = nil }
@@ -346,9 +350,13 @@ final class AppModel: ObservableObject {
     func hideBlackTip() { blackHidden = true }
 
     func answerSlow(_ tip: SlowTip, accept: Bool) {
-        slowAnswered = tip
+        slowAnswer = SlowAnswer(tip: tip, accept: accept)
         cast.answerSlow(tip, accept: accept)
-        show(accept ? Snack(text: tip.accepted, seconds: 4) : Snack(text: SlowTip.refused))
+        slowWait?.cancel()
+        slowWait = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(SlowAnswer.waitSeconds * 1e9))
+            if !Task.isCancelled { self?.slowAnswer = nil }
+        }
     }
 
     func show(_ s: Snack) {

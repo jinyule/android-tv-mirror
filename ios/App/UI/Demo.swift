@@ -119,10 +119,9 @@ final class DemoCast: CastControlling {
 
     /// 答应了以后还是慢，过两秒接着问下一条。
     func answerSlow(_ tip: SlowTip, accept: Bool) {
+        if accept { if tip == .res720 { settings.maxHeight = 720 } else { settings.mode = .quality } }
         snapshot.slowAdvice = nil
-        guard accept else { return }
-        if tip == .res720 { return settings.maxHeight = 720 }
-        settings.mode = .quality
+        guard accept, tip == .quality else { return }
         Task {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             if live, settings.maxHeight > 720 { slow(.res720) }

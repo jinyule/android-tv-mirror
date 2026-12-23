@@ -118,6 +118,24 @@ final class CastTipsTests: XCTestCase {
         XCTAssertEqual(c.count, 2)
     }
 
+    /// 界面上点完：会话认了才说「已改用」，没认就什么都不说（卡片会放回来）。
+    func testAnswerWaitsForSession() {
+        func snap(_ s: CastSettings, _ tip: SlowTip?, _ phase: SessionPhase = .streaming) -> SessionSnapshot {
+            SessionSnapshot(phase: phase, settings: s, slowAdvice: tip.map { SlowAdvice(tip: $0, popup: 1) })
+        }
+        let low = CastSettings(), high = CastSettings(mode: .quality), small = CastSettings(mode: .quality, maxHeight: 720)
+        let yes = SlowAnswer(tip: .quality, accept: true)
+        XCTAssertFalse(yes.settled(snap(low, .quality)), "指令还没送到")
+        XCTAssertTrue(yes.settled(snap(high, nil)))
+        XCTAssertEqual(yes.reply(snap(high, nil)), SlowTip.quality.accepted)
+        XCTAssertNil(yes.reply(snap(low, nil)), "收起了但没换")
+        XCTAssertNil(yes.reply(snap(high, nil, .reconnecting)))
+        let res = SlowAnswer(tip: .res720, accept: true)
+        XCTAssertEqual(res.reply(snap(small, nil)), SlowTip.res720.accepted)
+        XCTAssertNil(res.reply(snap(low, nil)), "正好被换成了跟手")
+        XCTAssertEqual(SlowAnswer(tip: .quality, accept: false).reply(snap(low, nil)), SlowTip.refused)
+    }
+
     func testOnlyChangedFieldsAreSaved() {
         let saved = CastSettings(mode: .lowLatency, maxHeight: 1080)
         let using = CastSettings(mode: .quality, maxHeight: 720)
