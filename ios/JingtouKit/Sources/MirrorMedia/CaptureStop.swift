@@ -8,9 +8,10 @@ enum CaptureStop {
     /// SCStreamErrorSystemStoppedStream：系统自己停的。
     static let systemStopped = -3821
 
-    /// 返回 `SessionSnapshot.endCode` 的取值。locked = 停下来的这一刻已经有锁屏的佐证。
+    /// 返回 `SessionSnapshot.endCode` 的取值。`projection_stopped` 只留给用户自己停的（通知靠它认出来、不发），
+    /// 认不出的一律算系统停的。locked = 停下来的这一刻已经有锁屏的佐证。
     static func reason(code: Int, locked: Bool) -> String {
         if locked { return "screen_off" }
-        return code == systemStopped ? "system_stopped" : "projection_stopped"
+        return code == userStopped ? "projection_stopped" : "system_stopped"
     }
 }

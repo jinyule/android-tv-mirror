@@ -128,7 +128,7 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
     /// - `phase == .denied`：`denied_busy`、`denied_idle`、`first_visit`，`retryAfterMs` 给剩余毫秒。
     /// - 拒绝连接：`version`、`media_stuck`，其它原样。
     /// - 等满 2 分钟：`timeout_` 加 `hint` 的值；断线没连上：`reconnect_failed`。
-    /// - 系统停了采集 `projection_stopped`，锁屏引起的 `screen_off`，系统自己停的、说不准为什么 `system_stopped`；编码出错 `encoder_error`。
+    /// - 用户在系统的录屏标志上点了停止 `projection_stopped`，锁屏引起的 `screen_off`，系统自己停的、说不准为什么 `system_stopped`；编码出错 `encoder_error`。
     /// - 换电视失败但原来那台还在投：`phase` 仍是 `.streaming`，这里是 `switch_` 加原因
     ///   （`switch_denied`、`switch_timeout`、`switch_unreachable`、`switch_cancelled`）。
     public var endCode: String?

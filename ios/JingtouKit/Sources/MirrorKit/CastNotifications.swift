@@ -21,9 +21,6 @@ public enum CastNotificationAction: Equatable, Sendable {
 
 /// 会话每报一次快照就 `update` 一次，要不要发、要不要清由它判断。没授权时系统不收，不影响投屏。
 public final class CastNotifier: Sendable {
-    /// 会话跑在哪个进程。
-    public enum Host: Sendable { case app, broadcastExtension }
-
     /// 进程被系统杀掉时来不及说话：先排一条「中断了」，活着就不停往后推。
     static let deadAfterMs: Int64 = 60_000
     /// 隔多久往后推一次；上次没发出去的（比如还没授权）也隔这么久再试。
@@ -37,7 +34,6 @@ public final class CastNotifier: Sendable {
         var lastEnd: Date?
     }
 
-    private let host: Host
     private let poster: NotePoster
     private let now: @Sendable () -> Int64
     private let enabled: @Sendable () -> Bool
@@ -47,13 +43,12 @@ public final class CastNotifier: Sendable {
     private let sending = DispatchGroup()
 
     /// - Parameter link: App 里那一路要传，用来看直播扩展是不是正在投（两边共用通知编号）。
-    public convenience init(_ host: Host, link: CastLink? = nil) {
-        self.init(host, poster: SystemNotePoster(), enabled: { Self.isEnabled }, otherCasting: { link?.readSnapshot()?.phase.isActive ?? false })
+    public convenience init(link: CastLink? = nil) {
+        self.init(poster: SystemNotePoster(), enabled: { Self.isEnabled }, otherCasting: { link?.readSnapshot()?.phase.isActive ?? false })
     }
 
-    init(_ host: Host, poster: NotePoster, enabled: @escaping @Sendable () -> Bool, otherCasting: @escaping @Sendable () -> Bool = { false },
+    init(poster: NotePoster, enabled: @escaping @Sendable () -> Bool, otherCasting: @escaping @Sendable () -> Bool = { false },
          now: @escaping @Sendable () -> Int64 = { Proto.nowMs() }) {
-        self.host = host
         self.poster = poster
         self.now = now
         self.enabled = enabled
@@ -116,7 +111,7 @@ public final class CastNotifier: Sendable {
         if repeated || otherCasting() { return }
         remove([.casting])
         // 同一个编号，直接顶掉排着的「中断了」
-        if let note = CastNote.ended(snap, host: host) { post(note, .ended) } else { remove([.ended]) }
+        if let note = CastNote.ended(snap) { post(note, .ended) } else { remove([.ended]) }
     }
 
     /// 投到一半关了开关：清掉一次；再打开时当新的一次重新放。
@@ -191,13 +186,12 @@ struct CastNote: Equatable, Sendable {
     }
 
     /// nil = 用户自己停的，不发。说法在 CastEndText。
-    static func ended(_ s: SessionSnapshot, host: CastNotifier.Host) -> CastNote? {
+    static func ended(_ s: SessionSnapshot) -> CastNote? {
         guard s.phase != .idle else { return nil }
         let code = s.endCode ?? "", body: String
         switch code {
-        case "stopped", "cancelled": return nil
-        // 直播扩展里，这是用户在系统的录屏标志上点了停止；锁屏、出错都有自己的原因
-        case "projection_stopped" where host == .broadcastExtension: return nil
+        // 最后一个是用户在系统的录屏标志上点了停止，两种方式都一样；锁屏、系统停、出错都有自己的原因
+        case "stopped", "cancelled", "projection_stopped": return nil
         default:
             body = CastEndText.of(code, tv: quoted(s.tv))?.note ?? (s.phase == .denied ? "电视拒绝了连接" : CastEndText.unknown.note)
         }
