@@ -229,7 +229,7 @@ final class AppModel: ObservableObject {
     private func network(up: Bool) {
         guard up != networkUp else { return }
         networkUp = up
-        if up, !busy { cast.search() }
+        if up, !busy { cast.search(auto: true) }
     }
 
     /// 上次投过的默认选中；没投过、又只搜到一台，也替用户选上。
@@ -243,7 +243,7 @@ final class AppModel: ObservableObject {
 
     func appeared() {
         autoSelect()
-        if !busy, !showWelcome { cast.search() }
+        if !busy, !showWelcome { cast.search(auto: true) }
     }
 
     func finishWelcome() {
@@ -399,7 +399,7 @@ final class AppModel: ObservableObject {
             return
         }
         cast.selectedTvId = tv.id
-        cast.search()
+        cast.search(auto: true)
         launchNotice = nil
         launchTask?.cancel()
         launchTask = Task { [weak self] in

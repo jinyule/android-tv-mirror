@@ -238,7 +238,10 @@ public protocol CastControlling: AnyObject, ObservableObject {
     var canSingleWindow: Bool { get }
     var settings: CastSettings { get set }
 
+    /// 用户自己点的搜索。
     func search()
+    /// auto 为 true：打开、回到镜投或网络恢复时自动搜，刚搜过就不再搜，刚删掉的电视也不冒出来。
+    func search(auto: Bool)
     func add(scanned: String) throws -> TvRecord
     func add(host: String, port: Int) async throws -> TvRecord
     func rename(_ id: String, to: String?)
@@ -248,4 +251,9 @@ public protocol CastControlling: AnyObject, ObservableObject {
     func stop()
     /// 传当前这台的 id 表示取消正在进行的换电视。
     func switchTv(to id: String)
+}
+
+public extension CastControlling {
+    /// 不分自动和手动的实现（演示用的）不必另写。
+    func search(auto: Bool) { search() }
 }
