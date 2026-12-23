@@ -6,7 +6,7 @@ package com.jinyule.mirror.receiver;
  * <p>平时（{@link #STEADY}）只有一条慢规则：20 秒里为维持目标净删 / 净插超过 25ms，加 20ms，最多 100ms；
  * 连着三个窗口都平稳，退 10ms。
  *
- * <p>low_latency 下声音 10 秒内晚到两次以上（{@link #late}），一次把存货加到盖得住这段时间最晚的那一次，总目标不超过
+ * <p>low_latency 下声音 25 秒内晚到两次以上（{@link #late}），一次把存货加到盖得住这段时间最晚的那一次，总目标不超过
  * {@link #capUs}，进入 {@link #HOLDING}。这期间慢规则停用；多出来的延迟不切，不够的用变慢 2% 补，不插静音。
  * 连着 {@link #HOLD_US} 没有晚到才开始收（{@link #RELEASING}）：静音块跳过、有声音最多快 2%；收到一半又晚到就停在当时的深度。
  *
@@ -23,8 +23,8 @@ final class AudioCushion {
     static final int RELEASING = 2;
 
     static final long CAP_US = 500000L;
-    /** 两次晚到相隔不超过这么久才加深。 */
-    static final long TRIGGER_WINDOW_US = 10000000L;
+    /** 两次晚到相隔不超过这么久才加深；和 {@link #HOLD_US} 一样长：隔得更久的，加深了也会在下一次之前收掉。 */
+    static final long TRIGGER_WINDOW_US = 25000000L;
     /** 连着的一串迟到算一次：离上一块迟到的不到这么久就并进去，免得一次停顿凑够两次。 */
     static final long SAME_STALL_US = 1000000L;
     static final long HOLD_US = 25000000L;
@@ -34,6 +34,8 @@ final class AudioCushion {
     private static final long STEP_US = 20000L;
     private static final long STEP_MAX_US = 100000L;
     private static final int STEP_QUIET_WINDOWS = 3;
+    /** 平时就要多留的量在这以内算平时（画面照常跟着声音）；再多就是一直跟不上，留在加深里，过一阵再看能不能收。 */
+    private static final long USUAL_MAX_US = 150000L;
     /** 比目标多不到这么多就算收完。 */
     private static final double DONE_US = 3000;
     /** 收回时每隔这么久看一次：延迟降下去的不到删掉的一半，就是收不动了（边删边欠载）。 */
@@ -158,7 +160,7 @@ final class AudioCushion {
     String tick(long nowUs, double errUs, long netUs) {
         if (phase == HOLDING) {
             if (nowUs - holdFromUs < HOLD_US) return null;
-            if (needUs > STEP_MAX_US && releaseToUs() > extraUs - NEAR_US) {
+            if (needUs > USUAL_MAX_US && releaseToUs() > extraUs - NEAR_US) {
                 holdFromUs = nowUs; // 一直就这么晚，没有可收的：过一阵再看
                 return null;
             }
@@ -192,8 +194,8 @@ final class AudioCushion {
             done = errUs <= NEAR_US;
         }
         long ms = (nowUs - releaseFromUs) / 1000;
-        if (done && needUs > STEP_MAX_US) {
-            // 平时就晚这么多，慢规则管不了：接着按加深算，过一阵再看能不能收
+        if (done && needUs > USUAL_MAX_US) {
+            // 一直晚这么多，不是平时该有的：接着按加深算，过一阵再看能不能收
             phase = HOLDING;
             holdFromUs = nowUs;
             return "存货收到 " + extraUs / 1000 + "ms，声音一直就这么晚，先不再收，用了 " + ms + "ms";
@@ -230,8 +232,9 @@ final class AudioCushion {
     /** 真断流、换格式、切到 quality：晚到的记录和加深全部作废，回到加深之前（慢规则加的留着）。返回之前是不是加深着。 */
     boolean reset() {
         boolean was = deepened();
-        phase = STEADY;
+        // 先改量再改状态：控制线程随时会读，不能让它读到「没加深、却还多着几百毫秒」
         if (was) extraUs = slowUs;
+        phase = STEADY;
         stallAtUs = 0;
         prevAtUs = 0;
         windowStartUs = 0;

@@ -28,6 +28,7 @@ public class AudioLowLatencyStallTest {
     private Stats stats;
     private final List<CountingSink> sinks = new CopyOnWriteArrayList<>();
     private volatile boolean quality;
+    private boolean silent;
     private long t0;
     private int next;
     /** 实际最晚一块比设定的多晚了多少毫秒：编译机太忙时会到几十毫秒，那就不是要测的场景了。 */
@@ -108,7 +109,7 @@ public class AudioLowLatencyStallTest {
         long wait = t0 + (pts + lateMs) * 1000L - Protocol.nowUs();
         if (wait > 0) Thread.sleep(wait / 1000, (int) (wait % 1000) * 1000);
         overslept = Math.max(overslept, (Protocol.nowUs() - t0) / 1000 - pts - lateMs);
-        pipeline.enqueue(sine(t0 + pts * 1000L));
+        pipeline.enqueue(silent ? new Message(Protocol.AUDIO_DATA, 0, t0 + pts * 1000L, new byte[480 * 4]) : sine(t0 + pts * 1000L));
     }
 
     private static Message sine(long ptsUs) {
@@ -279,6 +280,30 @@ public class AudioLowLatencyStallTest {
         assertEquals(0, stats.audioDeepMs);
         assertEquals(200, stats.audioTargetMs);
         assertTrue("延迟回到 200 上下，实际 " + stats.audioLatencyMs, Math.abs(stats.audioLatencyMs - 200) <= 40);
+    }
+
+    /** 苹果端没声音可送时自己补静音，补的静音晚一两百毫秒才到：不是网络晚到，不加深；声音回来也不断。 */
+    @Test
+    public void lateSilenceIsNotLate() throws Exception {
+        start();
+        feed(3500, 0, 0);
+        silent = true;
+        for (int round = 0; round < 2; round++) {
+            long from = next * 10L;
+            for (; next * 10L < from + 4000; next++) send(next * 10L, 165 + (4 - next % 5) * 10);
+        }
+        silent = false;
+        assertEquals(0, stats.audioDeepMs);
+        feed(from(next) + 1500, 0, 0);
+        int breaks = breaks();
+        feed(from(next) + 2000, 0, 0);
+        assertEquals("声音回来以后不断", breaks, breaks());
+        assertEquals(0, stats.audioDeepMs);
+        assertTrue("回到 200 上下：" + stats.audioLatencyMs, Math.abs(stats.audioLatencyMs - 200) <= 60);
+    }
+
+    private static long from(int block) {
+        return block * 10L;
     }
 
     /** 视频对齐用的声音延迟：没加深时原样；加深以后按平常的目标算，画面不跟着等。 */

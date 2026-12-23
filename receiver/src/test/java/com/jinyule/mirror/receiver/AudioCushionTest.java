@@ -37,7 +37,7 @@ public class AudioCushionTest {
         assertNull(late(10 * S, 220));
         assertFalse(c.deepened());
         assertEquals(0, c.extraUs());
-        assertNull("隔了 10 秒多才第二次，不算", late(20 * S + 100 * MS, 220));
+        assertNull("隔了 25 秒多才第二次，不算", late(35 * S + 100 * MS, 220));
         assertFalse(c.deepened());
     }
 

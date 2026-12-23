@@ -35,7 +35,7 @@ import java.io.IOException;
  * 晚到超过 {@link #RESYNC_GAP_US} 也照旧重建输出，但开头只跳过超出 {@link #CATCHUP_MAX_US} 的部分。
  * 采集时刻也断开的（助手被杀那种真断流）照旧当新起点。
  *
- * low_latency 延迟优先、视频不等音频：偶尔晚到一次，断过之后在刚接上的地方一次跳过多出来的部分，回到 L*。10 秒内晚到两次以上
+ * low_latency 延迟优先、视频不等音频：偶尔晚到一次，断过之后在刚接上的地方一次跳过多出来的部分，回到 L*。25 秒内晚到两次以上
  * 就把声音存货加深（{@link AudioCushion}），之后同样的停顿不再断；视频照样不等，这一阵声音比画面晚。
  *
  * L 用 AudioTimestamp 估计（拿不到时用播放头位置 + 输出延迟），本机 HAL 一次取 4096 帧（约 85ms），
@@ -103,6 +103,8 @@ final class AudioPipeline {
     private static final long RESYNC_KEEP_MARGIN_US = 30000L;
     /** 峰值低于这个（约 -40dBFS）的块算静音块，追回时整块跳过。 */
     private static final int QUIET_PEAK = 330;
+    /** 峰值不超过这个算全静音（补的静音是全零）。 */
+    private static final int SILENT_PEAK = 4;
     /** 每增减 1 个采样对应的误差。 */
     private static final long US_PER_STRETCH_FRAME = 4000L;
     private static final double SMOOTH_ALPHA = 0.02;
@@ -136,10 +138,13 @@ final class AudioPipeline {
         final long lateUs;
         /** 停顿以后一口气送来的；false = 没有明显停顿，一块比一块晚，已经赶不上播放。 */
         final boolean burst;
+        /** 晚到的是全静音：照样要接好，但断了也听不见，不算进「要不要加深」。 */
+        final boolean silent;
 
-        Late(long lateUs, boolean burst) {
+        Late(long lateUs, boolean burst, boolean silent) {
             this.lateUs = lateUs;
             this.burst = burst;
+            this.silent = silent;
         }
     }
 
@@ -176,6 +181,8 @@ final class AudioPipeline {
     private short[] lastFrame = new short[2];
     private short[] work = new short[4096];
     private byte[] out = new byte[16384];
+    /** 变速时放原样的一块；加深、收回时连着十几秒每块都变速，不每块新建。 */
+    private short[] stretchSrc = new short[0];
     private long targetOverrideUs = -1;
     /** 跳变待切掉/待补上的帧数（可跨块）。 */
     private long pendingCutFrames;
@@ -319,8 +326,10 @@ final class AudioPipeline {
      * 只按基准目标算。
      */
     long latencyForVideoUs(long errUs) {
+        // 播放线程随时会改：加深先改状态、清掉先改量，所以读量的前后各看一次状态
+        boolean deep = cushion.deepened();
         long us = targetUs() + errUs;
-        return cushion.deepened() && !host.isQualityMode() ? Math.min(us, baseTargetUs()) : us;
+        return (deep || cushion.deepened()) && !host.isQualityMode() ? Math.min(us, baseTargetUs()) : us;
     }
 
     /** 不含加量的基准目标（视频跟音频延后的上限从这里算，加的量也算在 400ms 以内）。 */
@@ -349,20 +358,31 @@ final class AudioPipeline {
         long gap = now - lastArrivalUs;
         long ptsGap = m.ptsUs - lastArrivalPtsEndUs;
         long late = clock.hasOffset() ? now - clock.senderToLocal(m.ptsUs) : gap;
+        boolean silent = isSilent(m);
         if (lastArrivalUs != 0 && isLate(gap, ptsGap)) {
             missed(now, late); // 跟着一口气到的几块不另报
-            offer(new Late(late, true));
+            offer(new Late(late, true, silent));
         } else if (lastArrivalUs != 0 && (isMissed(late, reachUs, ptsGap) && now - lastMissedUs > MISSED_EVERY_US
                 || isMissed(late, missedWorstUs + MISSED_WORSE_US, ptsGap)
                 && now - lastMissedUs < AudioCushion.SAME_STALL_US)) {
             missed(now, late);
-            offer(new Late(late, false));
+            offer(new Late(late, false, silent));
         }
         if (late > LOW_LATENCY_TARGET_US - halLatencyUs) lastTightUs = now;
-        if (clock.hasOffset()) countUsual(now, late);
+        if (!silent && clock.hasOffset()) countUsual(now, late);
         lastArrivalUs = now;
         lastArrivalPtsEndUs = m.ptsUs + m.length * 1000000L / arrivalBytesPerSec;
         offer(m);
+    }
+
+    /** 整块几乎全零。苹果端没声音可送时自己补静音，补的本来就晚一百多毫秒，不是网络的事。 */
+    private static boolean isSilent(Message m) {
+        byte[] p = m.payload;
+        for (int i = m.offset, end = m.offset + m.length - 1; i < end; i += 2) {
+            int v = (short) ((p[i] & 0xFF) | (p[i + 1] << 8));
+            if (v > SILENT_PEAK || v < -SILENT_PEAK) return false;
+        }
+        return true;
     }
 
     /** 平时晚多少：每秒取最晚的一块，最近 {@link #USUAL_SECONDS} 秒里排在八成的那个，偶尔晚一下不算。 */
@@ -495,7 +515,7 @@ final class AudioPipeline {
         long measured = targetUs() + (Double.isNaN(smoothErrUs) ? 0 : (long) smoothErrUs);
         // 输出端每个周期整块取走，周期约是缓冲的一半：最坏要提前一个周期加 HAL 延迟拿到声音
         long outUs = halLatencyUs + periodUs();
-        String log = cushion.late(Protocol.nowUs(), l.lateUs, outUs, baseTargetUs(), measured);
+        String log = l.silent ? null : cushion.late(Protocol.nowUs(), l.lateUs, outUs, baseTargetUs(), measured);
         if (log == null) return;
         retarget(before - cushion.extraUs());
         Log.i(TAG, log);
@@ -899,9 +919,9 @@ final class AudioPipeline {
             }
         }
         stats.audioTargetMs = (int) (targetUs() / 1000);
+        stats.audioErrMs = Double.isNaN(smoothErrUs) ? 0 : (int) Math.round(smoothErrUs / 1000);
         stats.audioDeepMs = cushion.phase() == AudioCushion.HOLDING ? (int) (cushion.extraUs() / 1000)
                 : cushion.phase() == AudioCushion.RELEASING ? Math.max(0, stats.audioErrMs) : 0;
-        stats.audioErrMs = Double.isNaN(smoothErrUs) ? 0 : (int) Math.round(smoothErrUs / 1000);
     }
 
     /**
@@ -960,7 +980,7 @@ final class AudioPipeline {
         }
         startSkipFrames = skip;
         Log.i(TAG, "新起点垫静音 " + padUs / 1000 + "ms（缓冲 " + bufUs / 1000 + "ms），开头跳过 " + skipUs / 1000
-                + "ms，到目标音频延迟 " + target / 1000 + "ms" + (keep ? "（晚到：多出来的最多留 " + keepUs / 1000
+                + "ms，到目标音频延迟 " + target / 1000 + "ms" + (keepUs > 0 ? "（晚到：多出来的最多留 " + keepUs / 1000
                 + "ms 慢慢追回）" : ""));
     }
 
@@ -988,10 +1008,10 @@ final class AudioPipeline {
 
     /** frames 帧 → 约 outFrames 帧（跨块相位连续，见 {@link PhaseResampler}），结果写回 work[]，返回实际帧数。 */
     private int resample(int frames, int outFrames, int ch) {
-        short[] src = new short[frames * ch];
-        System.arraycopy(work, 0, src, 0, frames * ch);
+        if (stretchSrc.length < frames * ch) stretchSrc = new short[frames * ch];
+        System.arraycopy(work, 0, stretchSrc, 0, frames * ch);
         if (work.length < (outFrames + 2) * ch) work = new short[(outFrames + 2) * ch * 2];
-        return resampler.process(src, frames, outFrames, ch, work);
+        return resampler.process(stretchSrc, frames, outFrames, ch, work);
     }
 
     /**
