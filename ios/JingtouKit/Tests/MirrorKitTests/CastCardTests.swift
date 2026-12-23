@@ -266,4 +266,17 @@ final class CastCardTests: XCTestCase {
         try link.writeSnapshot(snap(.ended), now: t)
         XCTAssertNil(link.current(now: t))
     }
+
+    /// 写的那边没了，系统时间又往回调过：两种投法都照样过期，不会一直算在投。
+    func testExpiresWhenClockGoesBack() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("card-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let link = try CastLink(container: dir, group: "test"), t = Date()
+        try link.writeSnapshot(snap(.streaming), now: t)
+        XCTAssertEqual(link.current(now: t - 1)?.phase, .streaming, "只差一点不算")
+        XCTAssertNil(link.current(now: t - 3600))
+        XCTAssertEqual(link.readSnapshot(now: t - 3600)?.phase, .ended)
+        link.writeInApp(snap(.streaming), now: t)
+        XCTAssertNil(link.current(now: t - 3600))
+    }
 }
