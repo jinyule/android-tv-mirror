@@ -34,6 +34,8 @@ final class CastLinkTests: XCTestCase {
         try app.send(.stop)
         try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
         XCTAssertEqual(ext.takeCommands(), [])
+        app.clearRequest()
+        XCTAssertNil(ext.readRequest())
     }
 
     func testStaleSnapshotBecomesEnded() throws {

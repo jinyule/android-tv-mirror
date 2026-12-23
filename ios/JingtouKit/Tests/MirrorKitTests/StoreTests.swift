@@ -93,11 +93,23 @@ final class StoreTests: XCTestCase {
         let h = signed(s, "10.0.0.5")
         XCTAssertNil(h.get("qrToken"))
         XCTAssertTrue(TrustProof.verify(TrustProof.read(h), key: key, tvId: "tv-5", phoneId: s.phoneId))
-        // 电视说不认识：令牌重新带上，密钥不丢
+        XCTAssertEqual(s.book().trust[0].token, "", "用完就清")
+        // 电视说不认识：密钥不丢；重新扫码后令牌又带上
         s.rejected(host: "10.0.0.5", port: 27183, tvId: "tv-5", firstVisit: true, since: 0)
+        XCTAssertNil(signed(s, "10.0.0.5").get("qrToken"))
+        XCTAssertNotNil(signed(s, "10.0.0.5").get("trustMac"))
+        s.scanned(DiscoveryQr.parse("jingtou://tv?2:H10.0.0.5:TABCD2346")!)
         let again = signed(s, "10.0.0.5")
-        XCTAssertEqual(again.get("qrToken"), "ABCD2345")
+        XCTAssertEqual(again.get("qrToken"), "ABCD2346")
         XCTAssertNotNil(again.get("trustMac"))
+    }
+
+    /// 老电视不认识信任字段：令牌留到过期。
+    func testTokenKeptForOldTv() {
+        let s = store()
+        s.scanned(DiscoveryQr.parse("jingtou://tv?2:H10.0.0.5:TABCD2345")!)
+        s.accepted(host: "10.0.0.5", port: 27183, ack: ack(["tvId": "tv-5"]), since: 0)
+        XCTAssertEqual(signed(s, "10.0.0.5").get("qrToken"), "ABCD2345")
     }
 
     func testTokenExpiresAfterADay() {
@@ -185,10 +197,62 @@ final class StoreTests: XCTestCase {
         o["trust"] = "坏的"
         try JSONSerialization.data(withJSONObject: o).write(to: f)
         XCTAssertEqual(s.records().count, 1)
-        try Data("不是 JSON".utf8).write(to: f)
-        XCTAssertTrue(s.records().isEmpty)
-        XCTAssertNotNil(UUID(uuidString: s.phoneId))
-        XCTAssertEqual(s.phoneId, s.phoneId)
+        // 整个文件坏了：正开着的这边接着用读到过的，手机标识不变；坏文件改名留底
+        let id = s.phoneId, bad = Data("不是 JSON".utf8)
+        try bad.write(to: f)
+        XCTAssertEqual(s.phoneId, id)
+        XCTAssertEqual(s.records().count, 1)
+        XCTAssertEqual(store().phoneId, id, "已经重新写好")
+        XCTAssertEqual(try damaged().map { try Data(contentsOf: $0) }, [bad])
+        // 刚启动就碰上坏文件：只能从头来，但坏文件还在
+        try bad.write(to: f)
+        let fresh = store()
+        XCTAssertTrue(fresh.records().isEmpty)
+        XCTAssertNotNil(UUID(uuidString: fresh.phoneId))
+        XCTAssertEqual(fresh.phoneId, store().phoneId)
+        XCTAssertEqual(try damaged().count, 2)
+    }
+
+    private func damaged() throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasPrefix("tvs.damaged-") }
+    }
+
+    /// 只是这会儿读不了（开机后还没解锁过）：不改名、不覆盖，读得了以后原样还在。
+    func testUnreadableFileIsLeftAlone() throws {
+        let s = store()
+        s.remember(tv("10.0.0.5"))
+        let id = s.phoneId, f = dir.appendingPathComponent("tvs.json")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: f.path)
+        let other = store()
+        XCTAssertEqual(other.phoneId, other.phoneId)
+        other.remember(tv("10.0.0.6"))
+        XCTAssertEqual(s.phoneId, id)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: f.path)
+        XCTAssertEqual(other.phoneId, id)
+        XCTAssertEqual(other.records().map(\.host), ["10.0.0.5"])
+        XCTAssertEqual(try damaged().count, 0)
+    }
+
+    /// 另一边拿着锁被挂起：等一会儿就不等了，会话不能卡死。
+    func testStuckLockDoesNotBlock() {
+        let s = store()
+        let id = s.phoneId
+        let fd = open(dir.appendingPathComponent("tvs.lock").path, O_RDWR)
+        XCTAssertEqual(flock(fd, LOCK_EX), 0)
+        let t = Proto.nowMs()
+        s.remember(tv("10.0.0.5"))
+        let took = Proto.nowMs() - t
+        XCTAssertGreaterThanOrEqual(took, TvStore.lockWaitMs)
+        XCTAssertLessThan(took, TvStore.lockWaitMs + 1000)
+        close(fd)
+        XCTAssertEqual(store().records().count, 1)
+        XCTAssertEqual(store().phoneId, id)
+    }
+
+    func testNotInBackup() throws {
+        store().remember(tv("10.0.0.5"))
+        let v = try URL(fileURLWithPath: dir.path).resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(v.isExcludedFromBackup, true)
     }
 
     // MARK: 名单

@@ -7,6 +7,8 @@ import Foundation
 public final class TvStore: @unchecked Sendable {
     private let file: URL
     private let lockFile: URL
+    /// 最近一次读到或改成的内容，文件坏了时用它接着写，手机标识和凭据不丢。
+    private let lastGood = Locked<TvBook?>(nil)
     let secrets: SecretStore
     /// 另一边（或自己）改过以后收到的通知名。
     public let changedSignal: String
@@ -14,6 +16,11 @@ public final class TvStore: @unchecked Sendable {
     /// - Parameter directory: 共享组目录；单测用临时目录
     public init(directory: URL, secrets: SecretStore, signal: String = "com.jinyule.mirror.tvs") {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // 不进备份：密钥只留在本机，手机标识跟着备份到了另一台设备，电视会把两台当成一台
+        var dir = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        do { try dir.setResourceValues(values) } catch { Log.warn("电视记录没能设成不备份：\(error)") }
         file = directory.appendingPathComponent("tvs.json")
         lockFile = directory.appendingPathComponent("tvs.lock")
         self.secrets = secrets
@@ -31,25 +38,76 @@ public final class TvStore: @unchecked Sendable {
 
     // MARK: 读写
 
+    /// 平时持锁只有几毫秒；等这么久还拿不到，多半是另一边拿着锁被系统挂起了。
+    static let lockWaitMs: Int64 = 500
+
+    /// 拿不到锁也照做：会话不能一直卡在这里，信任计数用系统时间打底，撞上的机会极小。
     private func locked<T>(_ body: () -> T) -> T {
         let fd = open(lockFile.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        if fd >= 0 { while flock(fd, LOCK_EX) != 0 && errno == EINTR {} }
         defer { if fd >= 0 { close(fd) } }
+        let end = Proto.nowMs() + Self.lockWaitMs
+        while fd >= 0, flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK || errno == EINTR, Proto.nowMs() < end else {
+                Log.warn("电视记录的文件锁拿不到（\(errno)），不等了")
+                break
+            }
+            usleep(1000)
+        }
         return body()
     }
 
-    private func load() -> TvBook? {
-        guard let d = try? Data(contentsOf: file) else { return nil }
-        return try? JSONDecoder().decode(TvBook.self, from: d)
+    private enum Loaded {
+        case book(TvBook)
+        /// 还没有文件。
+        case none
+        /// 有文件，这会儿读不了（比如开机后还没解锁过）。
+        case unreadable(Error)
+        /// 读到了，但内容坏了。
+        case damaged(Error)
+    }
+
+    private func load() -> Loaded {
+        let d: Data
+        do { d = try Data(contentsOf: file) } catch {
+            return (error as? CocoaError)?.code == .fileReadNoSuchFile ? .none : .unreadable(error)
+        }
+        do {
+            let b = try JSONDecoder().decode(TvBook.self, from: d)
+            lastGood.with { $0 = b }
+            return .book(b)
+        } catch { return .damaged(error) }
+    }
+
+    /// 坏文件改名留底。留不下来时返回 false，调用方不能去覆盖它。
+    private func setAside(_ why: Error) -> Bool {
+        let kept = file.deletingLastPathComponent().appendingPathComponent("tvs.damaged-\(Proto.wallMs()).json")
+        do {
+            try FileManager.default.moveItem(at: file, to: kept)
+            Log.warn("电视记录坏了，已改名留底：\(why)")
+            return true
+        } catch {
+            Log.warn("电视记录坏了，也没能改名留底：\(error)")
+            return false
+        }
     }
 
     @discardableResult
     func change<T>(_ body: (inout TvBook) -> T) -> T {
         let (result, wrote): (T, Bool) = locked {
-            let before = load()
-            var book = before ?? TvBook()
+            var before: TvBook?
+            var canWrite = true
+            switch load() {
+            case .book(let b): before = b
+            case .none: break
+            case .unreadable(let e):
+                Log.warn("电视记录这会儿读不了，这次的改动不存：\(e)")
+                canWrite = false
+            case .damaged(let e): canWrite = setAside(e)
+            }
+            var book = before ?? lastGood.with { $0 } ?? TvBook()
             let r = body(&book)
-            if book == before { return (r, false) }
+            lastGood.with { $0 = book } // 没存成的也记着，免得手机标识每读一次变一次
+            if book == before || !canWrite { return (r, false) }
             do {
                 var options: Data.WritingOptions = .atomic
                 #if os(iOS)
@@ -66,7 +124,10 @@ public final class TvStore: @unchecked Sendable {
     }
 
     /// 只读。写是整个文件换掉的，读不用锁。
-    func book() -> TvBook { load() ?? change { $0 } }
+    func book() -> TvBook {
+        if case .book(let b) = load() { return b }
+        return change { $0 }
+    }
 
     private func key(_ t: TvBook.Trust) -> String? { t.key ?? secrets.get(t.tvId) }
 
