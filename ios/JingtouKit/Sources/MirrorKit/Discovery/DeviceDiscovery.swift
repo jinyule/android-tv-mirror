@@ -20,6 +20,22 @@ public struct FoundTv: Equatable, Sendable {
     var displayName: String { name ?? TvBook.addressText(host, port) }
 }
 
+/// 能不能连本地网络。系统没有直接的查询接口，靠真的往局域网发一个包来判断。
+public enum LocalNetworkAccess: Sendable {
+    case allowed
+    /// 有局域网但包发不出去：用户没允许「本地网络」，或者系统的询问框还没点。
+    case blocked
+    /// 没连 Wi-Fi 或有线。
+    case noNetwork
+
+    /// 第一次调用会让系统弹出询问框（要在 App 打开着时）。不阻塞。
+    public static func check() -> LocalNetworkAccess {
+        let nets = LanInterface.current()
+        if nets.isEmpty { return .noNetwork }
+        return nets.contains { DeviceDiscovery.probe($0) } ? .allowed : .blocked
+    }
+}
+
 /// 本机的一个局域网接口。
 struct LanInterface: Equatable {
     var name: String
@@ -132,6 +148,12 @@ enum DeviceDiscovery {
             }
             return n > 0 ? (Data(buf[0..<n]), UInt32(bigEndian: a.sin_addr.s_addr)) : nil
         }
+    }
+
+    /// 往网段里发两个搜索包，看系统放不放行。
+    static func probe(_ i: LanInterface) -> Bool {
+        guard let p = Port(interface: i.index) else { return false }
+        return targets(ip: i.ip, prefix: i.prefix, max: 2).contains { p.send(Discovery.buildRequest(), to: $0, port: Proto.discoveryPort) }
     }
 
     /// 阻塞调用，放后台线程。每收到一台新的就回调一次。
