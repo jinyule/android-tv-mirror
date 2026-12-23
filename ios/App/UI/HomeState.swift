@@ -48,7 +48,7 @@ extension AppModel {
         }
         if let tv = selected {
             if awaitingSystem {
-                return .init(eyebrow: "等你在系统的框里点开始", tone: .live, title: tv.showName, chips: chips)
+                return .init(eyebrow: awaitingText, tone: .live, title: tv.showName, chips: chips)
             }
             var info = StatusInfo(eyebrow: "", title: tv.showName, chips: chips)
             if let e = ending {
@@ -94,9 +94,17 @@ extension AppModel {
         return tv.lastUsed == nil ? ("手动添加", false) : ("最近使用", false)
     }
 
+    /// 系统的框里该点哪个，按框里真有的字写。
+    private var boxStep: String {
+        startMethod == .broadcastButton ? "点「\(Device.broadcastBox.go)」" : scope == .singleWindow ? "选好要投的 App" : "点「共享整个屏幕」"
+    }
+
+    /// 系统的框开着，等用户点。
+    var awaitingText: String { "等你" + boxStep }
+
     var startTitle: String { ending?.failed == true ? "重新连接" : "开始投屏" }
 
-    /// 状态下面那行小字：接下来该做什么、最多等多久。
+    /// 状态下面那行小字：接下来该做什么、最多等多久，投着时要当心什么。
     var nextStep: String {
         switch snap.phase {
         case .connecting: return "最多等 2 分钟，电视就绪后自动开始"
@@ -106,11 +114,13 @@ extension AppModel {
             case .firstScan: return "扫一下电视上的码就能投"
             default: return "最多等 2 分钟 · 不想等了随时可以取消"
             }
-        case .streaming, .reconnecting: return ""
+        case .streaming, .reconnecting:
+            return snap.scope == .singleWindow
+                ? "看的时候别锁屏，锁屏后电视上就没有画面了。"
+                : "锁屏后电视上就没有画面了\(survivesSwitching ? "；切到别的 App 不会断" : "")。手机上弹出的通知，电视上也看得到。"
         case .idle, .ended, .denied:
             if selected == nil { return networkUp ? (cast.searching ? "正在找电视…" : tvs.isEmpty ? "先找到电视" : "先选一台电视") : "先连上 Wi‑Fi" }
-            let tap = startMethod == .broadcastButton ? "点「\(Device.broadcastBox.go)」" : scope == .singleWindow ? "选好要投的 App" : "点「共享整个屏幕」"
-            return (awaitingSystem ? "在弹出的框里" : "点「\(startTitle)」以后，在弹出的框里") + tap
+            return (awaitingSystem ? "在弹出的框里" : "点「\(startTitle)」以后，在弹出的框里") + boxStep
         }
     }
 

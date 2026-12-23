@@ -64,6 +64,11 @@ extension View {
         }
     }
 
+    /// 分组之间收紧一点，横屏一屏多放几行。
+    @ViewBuilder func compactSections(_ on: Bool) -> some View {
+        if on, #available(iOS 17, *) { listSectionSpacing(.compact) } else { self }
+    }
+
     /// 最要紧的那个大按钮。
     @ViewBuilder func prominentButton(_ color: Color = Brand.amber) -> some View {
         if #available(iOS 26, *) {
@@ -186,17 +191,23 @@ struct RowLabel: View {
     var icon: String
     var title: String
     var note: String?
+    @Environment(\.sizeCategory) private var category
 
     var body: some View {
-        Label {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).foregroundColor(.primary)
-                if let note { Text(note).font(.footnote).foregroundColor(.secondary) }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        } icon: {
-            Image(systemName: icon).foregroundColor(Brand.accent)
+        // 字特别大时不画图标：系统会让第二行字绕到图标下面，排不齐
+        if category.isAccessibilityCategory {
+            words
+        } else {
+            Label { words } icon: { Image(systemName: icon).foregroundColor(Brand.accent) }
         }
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).foregroundColor(.primary)
+            if let note { Text(note).font(.footnote).foregroundColor(.secondary) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -205,14 +216,24 @@ struct ValueRow: View {
     var icon: String?
     var title: String
     var value: String
+    /// 点了会进下一页，右边加箭头。
+    var opens = false
     @Environment(\.sizeCategory) private var category
 
     var body: some View {
         Group {
             if category.isAccessibilityCategory {
-                VStack(alignment: .leading, spacing: 2) { head; tail }
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) { head; tail }
+                    if opens { Spacer(minLength: 8); Chevron() }
+                }
             } else {
-                HStack { head; Spacer(minLength: 12); tail.multilineTextAlignment(.trailing) }
+                HStack {
+                    head
+                    Spacer(minLength: 12)
+                    tail.multilineTextAlignment(.trailing)
+                    if opens { Chevron() }
+                }
             }
         }
         .contentShape(Rectangle())
@@ -226,6 +247,12 @@ struct ValueRow: View {
     private var tail: some View { Text(value).foregroundColor(.secondary) }
 }
 
+struct Chevron: View {
+    var body: some View {
+        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(Color(.tertiaryLabel)).accessibilityHidden(true)
+    }
+}
+
 /// 点了会打开面板的行。
 struct OpenRow: View {
     var icon: String
@@ -236,7 +263,7 @@ struct OpenRow: View {
         HStack {
             RowLabel(icon: icon, title: title, note: note)
             Spacer(minLength: 8)
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(Color(.tertiaryLabel)).accessibilityHidden(true)
+            Chevron()
         }
         .contentShape(Rectangle())
     }
@@ -274,10 +301,14 @@ struct Notice<Buttons: View>: View {
     var extra: String?
     var onClose: (() -> Void)?
     @ViewBuilder var buttons: Buttons
+    @Environment(\.sizeCategory) private var category
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: icon).font(.title3).foregroundColor(tint).frame(minWidth: 28).accessibilityHidden(true)
+            // 字特别大时让给文字
+            if !category.isAccessibilityCategory {
+                Image(systemName: icon).font(.title3).foregroundColor(tint).frame(minWidth: 28).accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(t(title)).font(.headline).accessibilityAddTraits(.isHeader)
                 Text(t(message)).font(.subheadline).foregroundColor(.secondary)

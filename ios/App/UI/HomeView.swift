@@ -7,6 +7,7 @@ struct HomeView: View {
     @State private var showDetails: Bool
     @State private var showSwitch: Bool
     @State private var width: CGFloat = 0
+    @Environment(\.sizeCategory) private var category
 
     init(details: Bool = false, switching: Bool = false) {
         _showDetails = State(initialValue: details)
@@ -57,6 +58,7 @@ struct HomeView: View {
         List { content() }
             .listStyle(.insetGrouped)
             .readableWidth(wide ? width - 360 : 0)
+            .compactSections(wide)
             .bottomBar { Dock(deletes: !wide) }
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
@@ -75,13 +77,16 @@ struct HomeView: View {
     // MARK: 状态 + 一张说明
 
     @ViewBuilder private var statusSections: some View {
+        // 字特别大时，状态那一格就占满第一屏，先说为什么停了、该怎么办
+        let reasonFirst = category.isAccessibilityCategory && !model.busy
+        if reasonFirst { restingNotice }
         // 一台电视都没有时，下面的空状态已经说清楚了
         if model.busy || !model.tvs.isEmpty || !model.networkUp || permission.denied {
-            Section { StatusRow(info: model.screenInfo(localNetworkDenied: permission.denied)) } footer: {
-                if !model.nextStep.isEmpty, !permission.denied { Text(model.nextStep) }
+            Section { StatusRow(info: model.screenInfo(localNetworkDenied: permission.denied), timerBeside: wide && !category.isAccessibilityCategory) } footer: {
+                if !model.nextStep.isEmpty, !permission.denied { Text(t(model.nextStep)) }
             }
         }
-        if model.busy { busyNotice } else { restingNotice }
+        if model.busy { busyNotice } else if !reasonFirst { restingNotice }
         if model.snap.switchingTo != nil { Section { SwitchNotice() } }
         if model.snap.phase == .streaming, !model.snap.settings.sendAudio || model.snap.pipeline == "codec" {
             Section {
@@ -274,7 +279,25 @@ struct HomeView: View {
 
     @ViewBuilder private func castingSections(withTvs: Bool) -> some View {
         modeSection
-        Section { pictureRow }
+        // 这几行放一组，iPad 横屏时一屏放得下，不会压在停止按钮下面
+        Section {
+            pictureRow
+            if withTvs {
+                DisclosureGroup(isExpanded: $showSwitch) {
+                    ForEach(Array(model.tvs.enumerated()), id: \.element.id) { TvRow(tv: $1, index: $0) }
+                } label: {
+                    RowLabel(icon: "tv", title: "换一台电视").accessibilityIdentifier(ID.switchTv)
+                }
+            }
+            if model.snap.phase == .streaming {
+                DisclosureGroup(isExpanded: $showDetails) {
+                    ForEach(details, id: \.0) { ValueRow(title: $0, value: $1) }
+                } label: {
+                    RowLabel(icon: "waveform.path.ecg", title: "连接详情", note: detailsSummary).accessibilityIdentifier(ID.details)
+                }
+            }
+        }
+        if withTvs, showSwitch { addSection }
         // 苹果不让 App 替用户改音量，只能把系统的音量条摆在这里
         if model.snap.phase == .streaming, model.snap.settings.sendAudio {
             Section {
@@ -283,32 +306,6 @@ struct HomeView: View {
                     VolumeBar().frame(height: 34).accessibilityLabel(t("手机音量"))
                 }
             } footer: { Text(t("手机自己也在响？在这里把它的音量调小。")) }
-        }
-        if withTvs {
-            Section {
-                DisclosureGroup(isExpanded: $showSwitch) {
-                    ForEach(Array(model.tvs.enumerated()), id: \.element.id) { TvRow(tv: $1, index: $0) }
-                } label: {
-                    RowLabel(icon: "tv", title: "换一台电视").accessibilityIdentifier(ID.switchTv)
-                }
-            }
-            if showSwitch { addSection }
-        }
-        if model.snap.phase == .streaming {
-            Section {
-                DisclosureGroup(isExpanded: $showDetails) {
-                    ForEach(details, id: \.0) { ValueRow(title: $0, value: $1) }
-                } label: {
-                    RowLabel(icon: "waveform.path.ecg", title: "连接详情", note: detailsSummary).accessibilityIdentifier(ID.details)
-                }
-            }
-        }
-        if model.snap.phase == .streaming || model.snap.phase == .reconnecting {
-            Section {} footer: {
-                Text(t(model.snap.scope == .singleWindow
-                    ? "看的时候别锁屏，锁屏后电视上就没有画面了。"
-                    : "锁屏后电视上就没有画面了\(model.survivesSwitching ? "；切到别的 App 不会断" : "")。手机上弹出的通知，电视上也看得到。"))
-            }
         }
     }
 
@@ -366,7 +363,6 @@ private struct TvRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.borderless).disabled(current || target)
-            .accessibilityElement(children: .ignore)
             .accessibilityLabel([tv.showName, subtitle(current: current, target: target)].compactMap { $0 }.joined(separator: "，"))
             .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
             .accessibilityIdentifier(ID.tv(index))
@@ -525,7 +521,7 @@ struct Dock: View {
         case .idle, .ended, .denied:
             if let tv = model.selected {
                 if model.awaitingSystem, model.startMethod == .contentPicker {
-                    Button {} label: { BigLabel(title: "等你在系统的框里点开始", color: .secondary) }.buttonStyle(WaitingButtonStyle()).disabled(true)
+                    Button {} label: { BigLabel(title: model.awaitingText, color: .secondary) }.buttonStyle(WaitingButtonStyle()).disabled(true)
                 } else {
                     StartButton { BigLabel(title: model.startTitle, name: tv.showName, icon: "play.fill") }
                 }

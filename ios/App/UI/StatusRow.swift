@@ -26,6 +26,8 @@ struct StatusInfo {
 /// 现在是什么状态、投到哪台。
 struct StatusRow: View {
     var info: StatusInfo
+    /// 时长放在电视名右边，省一行高度。
+    var timerBeside = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { content(now: $0.date) }
@@ -54,12 +56,11 @@ struct StatusRow: View {
                     Image(systemName: "appletvremote.gen2").font(.largeTitle).foregroundColor(Brand.accent).accessibilityHidden(true)
                 } else if info.sweeping || waiting(now) {
                     ProgressView()
+                } else if timerBeside, let since = info.since {
+                    timer(since, now)
                 }
             }
-            if let since = info.since {
-                Text(clock(since: since, now: now)).font(.largeTitle.weight(.semibold)).monospacedDigit()
-                    .accessibilityLabel("已投 " + clock(since: since, now: now))
-            }
+            if !timerBeside, let since = info.since { timer(since, now) }
             if let step = info.step {
                 Text("第 \(step + 1) 步，共 3 步：\(["连上网络", "等接收端启动", info.thirdStep == "画面" ? "等画面" : info.thirdStep][step])")
                     .font(.footnote).foregroundColor(.secondary)
@@ -69,6 +70,11 @@ struct StatusRow: View {
             if let v = info.progress?(now) { ProgressView(value: min(1, max(0, v))).tint(Brand.amber) }
         }
         .padding(.vertical, 6)
+    }
+
+    private func timer(_ since: Date, _ now: Date) -> some View {
+        Text(clock(since: since, now: now)).font(.largeTitle.weight(.semibold)).monospacedDigit()
+            .accessibilityLabel("已投 " + clock(since: since, now: now))
     }
 
     /// 还说不准到哪一步：转圈，不画空的进度条。

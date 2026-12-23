@@ -77,6 +77,11 @@ final class DemoCast: CastControlling {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             if Task.isCancelled { return }
             go(.streaming, tv: tv, scope: scope)
+            // `-demoEnd 秒数`：投这么久以后，电视上按返回结束
+            let end = UserDefaults.standard.double(forKey: "demoEnd")
+            guard end > 0 else { return }
+            try? await Task.sleep(nanoseconds: UInt64(end * 1_000_000_000))
+            if !Task.isCancelled { go(.ended, tv: snapshot.tv, end: "user") }
         }
     }
 

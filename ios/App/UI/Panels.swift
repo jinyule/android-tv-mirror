@@ -265,7 +265,7 @@ struct TvInfoPanel: View {
         SheetScreen(title: tv.showName) {
             Form {
                 Section {
-                    Button { model.sheet = .rename(tv.id) } label: { ValueRow(title: "名称", value: tv.showName) }
+                    Button { model.sheet = .rename(tv.id) } label: { ValueRow(title: "名称", value: tv.showName, opens: true) }
                     if tv.renamed { ValueRow(title: "电视原来的名字", value: tv.originalName) }
                     ValueRow(title: "地址", value: tv.host)
                     if let s = model.state(of: tv)?.0 { ValueRow(title: "状态", value: s) }

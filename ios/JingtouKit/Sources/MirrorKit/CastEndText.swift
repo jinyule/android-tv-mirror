@@ -16,7 +16,7 @@ public struct CastEndText: Equatable, Sendable {
         // 直播扩展里，这是用户在系统的录屏标志上点了停止，不弹窗
         case "projection_stopped": return t("屏幕共享被停止了", nil)
         case "no_target": return t("还没选电视", "还没选电视。先打开「镜投」选好电视，再点「开始投屏」。")
-        case "in_app": return t("「镜投」已经在投屏了", "「镜投」已经在投屏了，不用再开直播。想停止或换电视，打开「镜投」操作。")
+        case "in_app": return t("「镜投」已经在投屏了", "「镜投」已经在投屏了，不用再开一次。想停止或换电视，打开「镜投」操作。")
         case "user": return t("电视\(tv)结束了投屏", "有人在电视上按了「返回」结束投屏。" + again)
         case "tv_exit": return t("电视\(tv)离开了投屏画面", "电视离开了投屏画面（按了主页键，或切换了信号源）。" + again)
         case "replaced": return t("已被另一台设备接管投屏", "电视上有人允许了另一台设备投屏，你的投屏已结束。")

@@ -195,6 +195,8 @@ final class AppModel: ObservableObject {
 
     private func phaseChanged(from old: SessionPhase, to s: SessionSnapshot) {
         if s.phase != .idle { endAwaiting() }
+        // 问着要不要换电视，这边已经停了：框上的话不对了，收掉，下面会写为什么停
+        if !busy, case .switchTv = ask { ask = nil }
         switch s.phase {
         case .connecting, .waitingConfirm, .streaming:
             if old == .idle || old == .ended || old == .denied {
@@ -315,7 +317,10 @@ final class AppModel: ObservableObject {
         cast.stop()
     }
 
-    func confirmSwitch(_ tv: TvRecord) { cast.switchTv(to: tv.id) }
+    func confirmSwitch(_ tv: TvRecord) {
+        // 点下去的那一刻正好停了，就选中这台，再点开始就投到它
+        if busy { cast.switchTv(to: tv.id) } else { cast.selectedTvId = tv.id }
+    }
 
     func cancelSwitch() {
         if let now = snap.tv { cast.switchTv(to: now.id) }

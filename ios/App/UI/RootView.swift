@@ -71,6 +71,8 @@ struct SheetHost: ViewModifier {
     @EnvironmentObject private var notices: NoticePermission
     @State private var sheetUp = false
     @State private var scanUp = false
+    /// 最近问过的一句
+    @State private var asked: Ask?
 
     func body(content: Content) -> some View {
         content
@@ -86,11 +88,27 @@ struct SheetHost: ViewModifier {
                 ScanView().environmentObject(model).onAppear { scanUp = true }
             }
             // 面板没收完时弹不出来，还会一直占着不再弹，所以也等它收完
-            .alert(item: Binding(get: { model.sheet == nil && !sheetUp && !scanUp ? model.ask : nil },
-                                 set: { if $0 == nil, model.sheet == nil, !sheetUp, !scanUp { model.ask = nil } }), content: alert)
+            // 用 isPresented 这种：旧的 alert(item:) 在 ask 清掉以后框还留着
+            .alert(question?.title ?? "", isPresented: Binding(
+                get: { model.ask != nil && model.sheet == nil && !sheetUp && !scanUp },
+                set: { if !$0, model.sheet == nil, !sheetUp, !scanUp { model.ask = nil } }), presenting: question) { q in
+                    Button(q.go, role: q.role) { q.run() }
+                    Button(q.cancel, role: .cancel) {}
+                } message: { Text($0.body) }
+            .onChange(of: model.ask) { if let a = $0 { asked = a } }
     }
 
-    private func alert(_ ask: Ask) -> Alert {
+    private struct Question {
+        var title: String, body: String, go: String
+        var cancel = "取消"
+        var role: ButtonRole?
+        var run: () -> Void
+    }
+
+    /// 收起的那一下还照原来的字写，不闪成空的。
+    private var question: Question? { (model.ask ?? asked).map(question) }
+
+    private func question(_ ask: Ask) -> Question {
         switch ask {
         case .switchTv(let tv):
             let s = model.snap
@@ -103,12 +121,11 @@ struct SheetHost: ViewModifier {
             } else {
                 (title, body, go) = ("切换到\(q(tv))？", "正在投屏到\(now)。\(q(tv))接上之前，\(now)上的画面会继续；接上后\(now)立即断开。", "切换")
             }
-            return Alert(title: Text(title), message: Text(body), primaryButton: .default(Text(go)) { model.confirmSwitch(tv) },
-                         secondaryButton: .cancel(Text("取消")))
+            return Question(title: title, body: body, go: go) { model.confirmSwitch(tv) }
         case .localNetwork:
-            return Alert(title: Text("先允许镜投找家里的电视"),
-                         message: Text("没有「本地网络」这一项，镜投连不上电视。点「去打开」，把「本地网络」打开，再回来点开始。"),
-                         primaryButton: .default(Text("去打开")) { SystemSettings.open() }, secondaryButton: .cancel(Text("先不投")))
+            return Question(title: "先允许镜投找家里的电视",
+                            body: "没有「本地网络」这一项，镜投连不上电视。点「去打开」，把「本地网络」打开，再回来点开始。",
+                            go: "去打开", cancel: "先不投") { SystemSettings.open() }
         case .delete(let ids):
             let gone = model.tvs.filter { ids.contains($0.id) }
             let title: String
@@ -117,9 +134,8 @@ struct SheetHost: ViewModifier {
             case 2: title = "删除\(q(gone[0]))和\(q(gone[1]))？"
             default: title = "删除\(q(gone[0]))\(q(gone[1]))等 \(gone.count) 台电视？"
             }
-            return Alert(title: Text(title), message: Text("起的名字会一起删掉。以后要投，重新搜索或扫码就行，电视上可能要再确认一次。"),
-                         primaryButton: .destructive(Text("删除")) { withAnimation { model.remove(ids) } },
-                         secondaryButton: .cancel(Text("取消")))
+            return Question(title: title, body: "起的名字会一起删掉。以后要投，重新搜索或扫码就行，电视上可能要再确认一次。",
+                            go: "删除", role: .destructive) { withAnimation { model.remove(ids) } }
         }
     }
 
