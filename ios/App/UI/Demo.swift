@@ -73,10 +73,10 @@ final class DemoCast: CastControlling {
             go(.connecting, tv: tv, scope: scope)
             try? await Task.sleep(nanoseconds: 1_800_000_000)
             if Task.isCancelled { return }
-            go(.waitingConfirm, tv: tv, scope: scope, hint: "first_visit")
+            go(.waitingConfirm, tv: snapshot.tv, scope: scope, hint: "first_visit")
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             if Task.isCancelled { return }
-            go(.streaming, tv: tv, scope: scope)
+            go(.streaming, tv: snapshot.tv, scope: scope)
             // `-demoEnd 秒数`：投这么久以后，电视上按返回结束
             let end = UserDefaults.standard.double(forKey: "demoEnd")
             guard end > 0 else { return }
@@ -97,6 +97,8 @@ final class DemoCast: CastControlling {
             snapshot.switchingTo = nil
             return
         }
+        // 还没有画面：和真的一样直接改投，不经过「切换中」
+        if snapshot.phase == .connecting || snapshot.phase == .waitingConfirm { return snapshot.tv = tv }
         snapshot.switchingTo = tv
         if frozen { return }
         Task {

@@ -52,8 +52,8 @@ final class CastNoteScenarioTests: XCTestCase {
     private let tv = TvRecord(id: "a", name: "电视", customName: "客厅", host: "tv.local", port: 1)
     private let tv2 = TvRecord(id: "b", name: "电视", customName: "卧室", host: "tv2.local", port: 1)
 
-    private func notifier(_ host: CastNotifier.Host, other: Bool = false) -> CastNotifier {
-        CastNotifier(host, poster: center, enabled: { [on] in on.with { $0 } }, otherCasting: { other }, now: { [center] in center.s.with { $0.nowMs } })
+    private func notifier(other: Bool = false) -> CastNotifier {
+        CastNotifier(poster: center, enabled: { [on] in on.with { $0 } }, otherCasting: { other }, now: { [center] in center.s.with { $0.nowMs } })
     }
     private func snap(_ phase: SessionPhase, _ code: String? = nil, tv: TvRecord? = nil, since: Date = Date(timeIntervalSince1970: 1)) -> SessionSnapshot {
         SessionSnapshot(phase: phase, tv: tv ?? self.tv, phaseSince: since, endCode: code, settings: CastSettings())
@@ -65,7 +65,7 @@ final class CastNoteScenarioTests: XCTestCase {
 
     /// 用户在通知中心把「正在投到」划掉（或点「全部清除」）以后，回不回来。
     func testUserClearsCastingNote() {
-        let n = notifier(.broadcastExtension)
+        let n = notifier()
         run(n, .streaming, seconds: 5)
         XCTAssertNotNil(center.shown[.casting])
         center.s.with { $0.shown[.casting] = nil } // 用户划掉
@@ -76,7 +76,7 @@ final class CastNoteScenarioTests: XCTestCase {
 
     /// 系统设置里把通知权限关了再开（关的时候系统会清掉已有的和排着的）。
     func testPermissionRevokedThenGranted() {
-        let n = notifier(.broadcastExtension)
+        let n = notifier()
         run(n, .streaming, seconds: 5)
         center.s.with { $0.allowed = false; $0.shown = [:]; $0.pending = [:] }
         run(n, .streaming, seconds: 60)
@@ -89,21 +89,21 @@ final class CastNoteScenarioTests: XCTestCase {
     /// 一直没权限时，10 分钟里白发多少次。
     func testDeniedCost() {
         center.s.with { $0.allowed = false }
-        let n = notifier(.broadcastExtension)
+        let n = notifier()
         run(n, .streaming, seconds: 600)
         XCTAssertLessThanOrEqual(center.adds, 60)
     }
 
     /// 有权限时 10 分钟的开销。
     func testAllowedCost() {
-        let n = notifier(.broadcastExtension)
+        let n = notifier()
         run(n, .streaming, seconds: 600)
         XCTAssertLessThanOrEqual(center.adds, 31, "还在就不重发")
     }
 
     /// App 里的会话被挂起 90 秒（没人续期），之后接着投：那条到点出来的「中断了」还在不在。
     func testSuspendedThenResumed() {
-        let n = notifier(.app)
+        let n = notifier()
         run(n, .streaming, seconds: 30)
         center.pass(90_000) // 进程被挂起，没人续
         let fired = center.shown[.ended]
@@ -117,7 +117,7 @@ final class CastNoteScenarioTests: XCTestCase {
 
     /// iPad 27 上两条路同时存在。扩展正在投（从控制中心开始的），用户在 App 里点开始又在系统框里取消。
     func testAppCancelWhileExtensionCasting() {
-        let ext = notifier(.broadcastExtension), app = notifier(.app, other: true)
+        let ext = notifier(), app = notifier(other: true)
         run(ext, .streaming, seconds: 5)
         app.update(snap(.ended, "cancelled", since: Date()))
         XCTAssertNotNil(center.shown[.casting])
@@ -126,7 +126,7 @@ final class CastNoteScenarioTests: XCTestCase {
 
     /// 各种正常变化会不会误出「中断了」。
     func testNormalFlowsNeverFireInterrupted() {
-        let n = notifier(.broadcastExtension)
+        let n = notifier()
         var bad: [String] = []
         func check(_ what: String) { if center.shown[.ended] == .interrupted { bad.append(what) } }
         run(n, .connecting, seconds: 2); check("连接")
@@ -143,11 +143,11 @@ final class CastNoteScenarioTests: XCTestCase {
 
     /// 等确认时扩展被杀，60 秒后说的话对不对；之后从控制中心开始新的一次，旧的清不清。
     func testKilledThenNextCast() {
-        let a = notifier(.broadcastExtension)
+        let a = notifier()
         run(a, .streaming, seconds: 30)
         center.pass(61_000) // 被杀
         XCTAssertEqual(center.shown[.ended], .interrupted)
-        let b = notifier(.broadcastExtension)
+        let b = notifier()
         run(b, .connecting, seconds: 1)
         run(b, .waitingConfirm, seconds: 20)
         XCTAssertTrue(center.shown.isEmpty, "上一次的都清掉")

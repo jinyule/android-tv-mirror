@@ -346,7 +346,7 @@ final class CaptureStopTests: XCTestCase {
         XCTAssertEqual(CaptureStop.reason(code: -3821, locked: true), "screen_off")
         XCTAssertEqual(CaptureStop.reason(code: -3817, locked: false), "projection_stopped")
         XCTAssertEqual(CaptureStop.reason(code: -3817, locked: true), "screen_off")
-        XCTAssertEqual(CaptureStop.reason(code: -3811, locked: false), "projection_stopped")
+        for c in [-3811, 0] { XCTAssertEqual(CaptureStop.reason(code: c, locked: false), "system_stopped", "认不出的不算用户停的") }
     }
 
     #if canImport(ScreenCaptureKit)

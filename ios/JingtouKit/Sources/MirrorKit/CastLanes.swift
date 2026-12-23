@@ -8,6 +8,14 @@ extension SessionPhase {
     }
 }
 
+extension SessionSnapshot {
+    /// 这次投屏从 `old` 那台换到了另一台（切换接上了，或者还没画面就改投）：返回现在这台。没换、取消了、开始和结束都是 nil。
+    public func moved(from old: SessionSnapshot) -> TvRecord? {
+        guard old.phase.isActive, phase.isActive, let was = old.tv, let now = tv, was.id != now.id else { return nil }
+        return now
+    }
+}
+
 /// 投屏可能跑在 App 里，也可能跑在直播扩展里（用户随时能从控制中心开），两边各报各的快照，界面只看正在投的那一路。
 public struct CastLanes: Sendable {
     public enum Lane: Sendable { case inApp, broadcast }
