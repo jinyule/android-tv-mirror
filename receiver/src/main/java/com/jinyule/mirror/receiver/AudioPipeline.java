@@ -487,9 +487,10 @@ final class AudioPipeline {
         if (track == null || !started || resyncPad || !clock.hasOffset()) return;
         long now = Protocol.nowUs();
         if (!late.burst && (now < settleUntilUs || startSkipFrames > 0)) return; // 刚处理过，还没量准
-        long resumeUs = now + halLatencyUs + periodUs() / 2 - clock.senderToLocal(m.ptsUs);
+        long lateUs = now - clock.senderToLocal(m.ptsUs);
         long target = targetUs();
-        if (resumeUs <= target + (Double.isNaN(smoothErrUs) ? 0 : (long) smoothErrUs)) return; // 盖住了，没断
+        if (brokeAboveUs(lateUs) <= target + (Double.isNaN(smoothErrUs) ? 0 : (long) smoothErrUs)) return; // 盖住了，没断
+        long resumeUs = resumedUs(lateUs, late.burst);
         // 不是一口气送来的，后面的也还晚着：跳了马上又断，先让它自己变深，等测量稳了再说
         long skipUs = late.burst ? cushion.skipOnResume(resumeUs, target) : 0;
         startSkipFrames = skipUs * format.rate / 1000000L;
@@ -509,6 +510,22 @@ final class AudioPipeline {
                 + (padUs > 0 ? "再等 " + padUs / 1000 + "ms 补足存货" : "开头跳过 " + skipUs / 1000 + "ms"));
     }
 
+    /**
+     * 晚到 lateUs 的声音，实际延迟不到多少就断了。输出端每个周期取一次，正好赶上哪一段说不准：平时按平均算；存货加深着时
+     * 只认肯定断了的，没断却当断了会白白多补一段静音。
+     */
+    private long brokeAboveUs(long lateUs) {
+        return lateUs + halLatencyUs + (cushion.phase() == AudioCushion.HOLDING ? 0 : periodUs() / 2);
+    }
+
+    /**
+     * 断过以后晚到 lateUs 的声音接上来，实际延迟是多少。5.0 真电视断声时混音端不往 HAL 送东西，HAL 放空了，接上来就少等
+     * 这一段；一口气到的、加深以后都按放空算，不然跳多了又要补，或者补不够、下次停顿还会断。
+     */
+    private long resumedUs(long lateUs, boolean burst) {
+        return lateUs + periodUs() / 2 + (burst || cushion.phase() == AudioCushion.HOLDING ? 0 : halLatencyUs);
+    }
+
     /** 存货加深着、断口接上来离目标还差 shortUs：在断口上补多少。 */
     private long resumePadUs(long shortUs) {
         if (cushion.phase() != AudioCushion.HOLDING) return 0;
@@ -522,8 +539,9 @@ final class AudioPipeline {
             resumeFloorUs = 0;
             return;
         }
-        long us = now + halLatencyUs + periodUs() / 2 - captureLocal;
-        if (us <= resumeFloorUs + 10000L) return;
+        // 输出缓冲还有一个周期以上就没断：这一块只是在队列里等着写
+        if (written - track.headFrames() >= bufferFrames / 2 || brokeAboveUs(now - captureLocal) <= resumeFloorUs + 10000L) return;
+        long us = resumedUs(now - captureLocal, false);
         long padUs = resumePadUs(targetUs() - us);
         pendingInsertFrames += padUs * format.rate / 1000000L;
         resumeFloorUs = us + padUs;

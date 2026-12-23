@@ -38,6 +38,10 @@ public class AudioLowLatencyStallTest {
     /** 数欠载：该取满一个周期却不够，连着的几个周期算一次。 */
     static final class CountingSink implements AudioSink {
         private final AudioRealClockTest.HalSink in = new AudioRealClockTest.HalSink();
+        CountingSink() {
+            in.drains = true;
+        }
+
         @Override public void play() { in.play(); }
         @Override public void pause() { in.pause(); }
         @Override public void flush() { in.flush(); }
