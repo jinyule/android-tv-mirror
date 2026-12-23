@@ -4,7 +4,7 @@ import UIKit
 
 /// 会话在直播扩展里：这里把要投哪台写好，之后只看扩展写回来的快照、发指令。
 @MainActor
-final class BroadcastRunner: CastRunner {
+final class BroadcastRemote: CastRunner {
     var onSnapshot: ((SessionSnapshot) -> Void)?
     private let link = CastLink(group: AppGroup.identifier)
     private var watch: CastLink.Observation?

@@ -44,10 +44,10 @@ final class CastController: ObservableObject, CastControlling {
         if #available(iOS 27, *), way == .inApp {
             runner = InAppRunner(store: store)
         } else {
-            runner = BroadcastRunner()
+            runner = BroadcastRemote()
         }
         #else
-        runner = BroadcastRunner()
+        runner = BroadcastRemote()
         #endif
         directory.onChange = { [weak self] in self?.objectWillChange.send() }
         runner.onSnapshot = { [weak self] in self?.show($0) }
