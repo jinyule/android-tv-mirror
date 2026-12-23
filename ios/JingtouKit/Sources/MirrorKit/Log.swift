@@ -18,6 +18,12 @@ enum Log {
         tap?(t)
     }
 
+    /// 只有数字的诊断行：不打码、系统会留存，事后能从系统日志里查。里面不许有名字和地址。
+    static func numbers(_ t: String) {
+        logger.notice("\(t, privacy: .public)")
+        tap?(t)
+    }
+
     static func warn(_ s: @autoclosure () -> String) {
         let t = s()
         logger.warning("\(t, privacy: .private)")
