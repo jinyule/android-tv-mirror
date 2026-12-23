@@ -1,0 +1,8 @@
+#include "Base.xcconfig"
+PRODUCT_NAME = JingtouBroadcast
+PRODUCT_BUNDLE_IDENTIFIER = $(JINGTOU_BUNDLE_ID).broadcast
+INFOPLIST_FILE = Config/Broadcast-Info.plist
+CODE_SIGN_ENTITLEMENTS = Config/Broadcast.entitlements
+APPLICATION_EXTENSION_API_ONLY = YES
+SKIP_INSTALL = YES
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks @executable_path/../../Frameworks

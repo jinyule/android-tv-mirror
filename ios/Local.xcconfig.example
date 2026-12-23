@@ -1,0 +1,7 @@
+// 复制成 Local.xcconfig 再填；Local.xcconfig 不进仓库。
+// 团队号：Xcode → 设置 → 账号 里能看到，免费的个人团队也行。
+DEVELOPMENT_TEAM = 填你的团队号
+
+// 用自己的团队签名时，下面两个名字必须换成你自己的（App ID 全球唯一）。
+// JINGTOU_BUNDLE_ID = com.example.mirror.ios
+// JINGTOU_APP_GROUP = group.com.example.mirror
