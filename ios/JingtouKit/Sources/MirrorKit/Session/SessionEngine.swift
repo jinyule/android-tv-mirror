@@ -207,9 +207,11 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     /// 答「网络有点慢」。答应的走换模式、换清晰度的同一条路，只管这次投屏，不存。
     public func answerSlow(_ tip: SlowTip, accept: Bool) {
         ctl.async { [self] in
+            // 提示每秒才跟一次，这一秒里用户或电视遥控器可能刚自己换过：没用了就只收起
+            let fits = tip == advice(s.settings)
             guard !s.stopped, tips.answerSlow(tip, accept: accept) else { return }
-            Log.info("网络慢的提醒：\(tip.rawValue) \(accept ? "改用" : "不用")")
-            if accept {
+            Log.info("网络慢的提醒：\(tip.rawValue) \(!accept ? "不用" : fits ? "改用" : "已经不用换了")")
+            if accept, fits {
                 s.with {
                     switch tip {
                     case .quality: $0.settings.mode = .quality
@@ -561,7 +563,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         var i = CastTips.Input()
         i.wholeScreen = scope == .wholeScreen
         i.lowLatency = applied.mode == .lowLatency
-        i.above720 = Caps(caps, mode: applied.mode, res: applied.maxHeight).boxShort > 720
+        i.above720 = above720(applied)
         if let c = current, !switching {
             let q = c.cc.snapshot()
             i.steady = true
@@ -575,6 +577,11 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         if turned { changed() }
         syncTvTip()
     }
+
+    private func above720(_ s: CastSettings) -> Bool { Caps(caps, mode: s.mode, res: s.maxHeight).boxShort > 720 }
+
+    /// 网络慢时按这份设置该建议什么。
+    private func advice(_ s: CastSettings) -> SlowTip? { CastTips.advice(lowLatency: s.mode == .lowLatency, above720: above720(s)) }
 
     private func showTips() {
         s.with {

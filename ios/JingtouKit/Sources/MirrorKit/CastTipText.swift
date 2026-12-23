@@ -61,9 +61,10 @@ public struct SlowAnswer: Equatable, Sendable {
     public func settled(_ s: SessionSnapshot) -> Bool { s.slowAdvice?.tip != tip }
 
     /// 收起以后跟用户说的话；没真的换成就不说。
-    public func reply(_ s: SessionSnapshot) -> String? {
+    /// - Parameter saved: 存着的设置。答应的不存，里面已经是那样，说明是用户或电视遥控器抢先换的，也不说。
+    public func reply(_ s: SessionSnapshot, saved: CastSettings) -> String? {
         guard s.phase == .streaming else { return nil }
         if !accept { return SlowTip.refused }
-        return tip.inUse(s.settings) ? tip.accepted : nil
+        return tip.inUse(s.settings) && !tip.inUse(saved) ? tip.accepted : nil
     }
 }

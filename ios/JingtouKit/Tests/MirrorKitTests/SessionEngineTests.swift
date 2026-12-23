@@ -238,6 +238,26 @@ final class SessionEngineTests: XCTestCase {
         XCTAssertEqual(t.links.count, 1, "没有断开过")
     }
 
+    /// 问着要不要 720p，刚自己换成了跟手，提示还没来得及收就点了「改用 720p」：只收起，不换。
+    func testLateAnswerToOutdatedAdvice() {
+        let t = tv()
+        engine = SessionEngine(media: media, store: store, tv: t.record(), settings: CastSettings(mode: .quality)) { [shots] x in shots.with { $0.append(x) } }
+        let clock = Locked<Int64>(1_000_000), stalls = Locked<Int64>(0)
+        engine.tipClock = { clock.with { $0 += 10_000; return $0 } }
+        engine.stallsSeen = { _ in stalls.with { $0 += 3; return $0 } }
+        engine.start()
+        streaming(t)
+        wait("问要不要 720p", 15) { engine.snapshot.slowAdvice?.tip == .res720 }
+        var s = engine.snapshot.settings
+        s.mode = .lowLatency
+        engine.update(settings: s)
+        engine.answerSlow(.res720, accept: true)
+        wait("跟手") { t.links[0].last(MsgType.mode)?.get("mode") == "low_latency" }
+        wait("接着按跟手问") { engine.snapshot.slowAdvice?.tip == .quality }
+        XCTAssertEqual(engine.snapshot.settings.maxHeight, 1080)
+        XCTAssertEqual(media.now { $0.settings?.maxHeight }, 1080)
+    }
+
     func testSwitchKeepsOldUntilNewIsReady() {
         let a = tv { _, _ in ["tvId": "tv-a", "name": "A"] }
         let b = tv { _, n in n < 1 ? ["accepted": "0", "reason": "need_confirm"] : ["tvId": "tv-b", "name": "B"] }

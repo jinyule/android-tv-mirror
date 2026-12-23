@@ -207,7 +207,7 @@ final class AppModel: ObservableObject {
         if !s.blackScreen { blackHidden = false }
         if let a = slowAnswer, a.settled(s) {
             slowAnswer = nil
-            if let text = a.reply(s) { show(Snack(text: text, seconds: 4)) }
+            if let text = a.reply(s, saved: cast.settings) { show(Snack(text: text, seconds: 4)) }
         }
         if !cast.searching { autoSelect() }
     }

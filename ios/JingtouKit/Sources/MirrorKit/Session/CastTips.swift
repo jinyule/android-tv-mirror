@@ -6,7 +6,7 @@ struct SlowNetJudge {
     static let window = 12
     static let badSeconds: Int64 = 9
     static let rateFraction = 0.5
-    /// 吃力得厉害的可以早说：真慢时码率会掉到上限的四分之一以下，短抖动不会。
+    /// 吃力得厉害的可以早说。和吃力只差码率那一条：要掉到上限的四分之一以下；正在拥塞、积压超门槛的秒两边都算。
     static let heavyWindow = 8
     static let heavySeconds: Int64 = 6
     static let heavyFraction = 0.25
@@ -56,6 +56,9 @@ struct SlowNetJudge {
     private var lastStalls: Int64 = -1
 
     var slow: Bool { bad.sum >= Self.badSeconds || heavy.sum >= Self.heavySeconds || stalled.sum >= Self.stallsNeeded }
+
+    /// 刚连上、刚换过那几秒已经过了，正在看。
+    func judging(_ nowMs: Int64) -> Bool { nowMs >= quietUntilMs }
 
     /// 重新开始算。接连几样一起变时，不算的时间取最晚结束的那个。
     mutating func reset(_ nowMs: Int64, quietMs: Int64 = warmupMs) {
@@ -186,6 +189,10 @@ struct CastTips {
     enum Kind: Equatable { case none, black, slow(SlowTip) }
     /// 两次提示至少隔这么久。
     static let popupGapMs: Int64 = 15_000
+    /// 「网络有点慢」没人答，网络连着这么久不慢，就自己收起。
+    static let fadeMs: Int64 = 30_000
+    /// 自己收起以后又慢了：离收起至少这么久才再问，同一条只再问一次。
+    static let askAgainMs: Int64 = 60_000
 
     struct Input {
         /// 已连上、没在切换电视。
@@ -200,14 +207,27 @@ struct CastTips {
         var above720 = false
         var net: SlowNetJudge.Sample?
 
-        /// 网络慢时该建议什么；nil 是没什么可换的了。
-        var advice: SlowTip? { lowLatency ? .quality : above720 ? .res720 : nil }
+        var advice: SlowTip? { CastTips.advice(lowLatency: lowLatency, above720: above720) }
+    }
+
+    /// 网络慢时现在该建议什么：跟手先改观影，观影再改 720p；nil 是没什么可换的了。
+    static func advice(lowLatency: Bool, above720: Bool) -> SlowTip? { lowLatency ? .quality : above720 ? .res720 : nil }
+
+    /// 一条建议问过几次。
+    private struct Asked {
+        var times = 0
+        /// 上一次没人答、什么时候自己收起的；别的情况不再问。
+        var fadedMs: Int64?
+
+        func mayAsk(_ now: Int64) -> Bool { times == 0 || times == 1 && fadedMs.map { now - $0 >= askAgainMs } == true }
     }
 
     private var black = BlackTipJudge()
     private var net = SlowNetJudge()
-    /// 这次投屏问过的，每条只问一次。
-    private var asked: Set<SlowTip> = []
+    private var asked: [SlowTip: Asked] = [:]
+    private var wasSteady = true
+    /// 网络从什么时候起一直不慢；正慢着、没在看、还没开始算都是 nil。
+    private var fineSinceMs: Int64?
     /// 答过「不用」，这次投屏都不再问。
     private var declined = false
     /// 在等回答的那条。
@@ -226,11 +246,21 @@ struct CastTips {
     mutating func tick(_ now: Int64, _ i: Input) -> Bool {
         let blackDue = black.tick(now, counting: i.steady && i.wholeScreen && i.screenUsable, blackForMs: i.blackForMs,
                                   sound: i.sound, selfFront: i.selfFront)
+        // 重连、取消换电视以后重新算：没看的那段时间里攒下的停顿不能一次算进来
+        if i.steady, !wasSteady { netChanged(now) }
+        wasSteady = i.steady
         if i.steady, let s = i.net { net.tick(now, s) }
         netSlow = net.slow
         let advice = i.advice
         // 用户或电视遥控器自己换了，这条建议就没用了
         if waiting != advice { waiting = nil }
+        if !i.steady || netSlow || !net.judging(now) { fineSinceMs = nil } else if fineSinceMs == nil { fineSinceMs = now }
+        // 没人答，网络早就好了：收起，不算「不用」
+        if let w = waiting, let since = fineSinceMs, now - since >= Self.fadeMs {
+            waiting = nil
+            owed = false
+            asked[w]?.fadedMs = now
+        }
         let gap = now - lastPopupMs >= Self.popupGapMs
         var popped = false
         if blackDue && gap {
@@ -238,10 +268,9 @@ struct CastTips {
             popped = true
             owed = waiting != nil && !repeated
         } else if let advice, i.steady, gap, netSlow, !black.on, !black.black, !declined,
-                  !asked.contains(advice) || waiting != nil && owed {
-            if asked.contains(advice) { repeated = true }
+                  waiting != nil ? owed : asked[advice, default: Asked()].mayAsk(now) {
+            if waiting != nil { repeated = true } else { asked[advice] = Asked(times: asked[advice, default: Asked()].times + 1) }
             owed = false
-            asked.insert(advice)
             waiting = advice
             slowPopups += 1
             popped = true
@@ -261,6 +290,7 @@ struct CastTips {
     mutating func netChanged(_ now: Int64, mode: Bool = false) {
         net.reset(now, quietMs: mode ? SlowNetJudge.modeWarmupMs : SlowNetJudge.warmupMs)
         netSlow = false
+        fineSinceMs = nil
     }
 
     /// 用户答了「网络有点慢」。返回真有这条在等回答：通知上的按钮可能点晚了。

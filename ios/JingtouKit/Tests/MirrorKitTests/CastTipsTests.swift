@@ -17,14 +17,16 @@ final class CastTipsTests: XCTestCase {
         return i
     }
 
-    /// 每秒一次走这么久；每隔 `every` 秒停一下。返回第几秒开始显示 `want`。
+    /// 每秒一次走这么久；每隔 `every` 秒停一下。返回第几秒开始显示 `want`，或第几秒收起。
     @discardableResult
-    private func run(_ s: CastSettings, _ seconds: Int, stallEvery every: Int? = nil, bad: Bool = false, until want: SlowTip? = nil) -> Int? {
+    private func run(_ s: CastSettings, _ seconds: Int, stallEvery every: Int? = nil, bad: Bool = false, until want: SlowTip? = nil,
+                     untilGone: Bool = false) -> Int? {
         for k in 1...seconds {
             now += 1000
             if let every, k % every == 0 { stalls += 1 }
             tips.tick(now, input(s, bad: bad))
             if let want, tips.show == .slow(want) { return k }
+            if untilGone, tips.show == .none { return k }
         }
         return nil
     }
@@ -108,6 +110,39 @@ final class CastTipsTests: XCTestCase {
         XCTAssertNotNil(run(CastSettings(mode: .quality), 60, stallEvery: 2, until: .res720))
     }
 
+    /// 没人答、网络连着 30 秒不慢：自己收起，不算「不用」；满 60 秒又慢了再问一次，再收起就不问了。
+    func testFadesWhenNetworkIsFine() {
+        start()
+        XCTAssertNotNil(run(CastSettings(), 60, stallEvery: 2, until: .quality))
+        run(CastSettings(), 14)
+        XCTAssertEqual(tips.show, .slow(.quality), "停顿还在最近 15 秒里")
+        XCTAssertNotNil(run(CastSettings(), 32, untilGone: true))
+        XCTAssertFalse(tips.answerSlow(.quality, accept: true), "已经收起")
+        XCTAssertNil(run(CastSettings(), 55, stallEvery: 2, until: .quality), "离收起不到 60 秒")
+        XCTAssertNotNil(run(CastSettings(), 10, stallEvery: 2, until: .quality))
+        XCTAssertEqual(tips.slowPopups, 2)
+        XCTAssertNotNil(run(CastSettings(), 60, untilGone: true))
+        XCTAssertNil(run(CastSettings(), 200, stallEvery: 2, until: .quality), "最多再问一次")
+        // 另一条不受影响
+        tips.netChanged(now, mode: true)
+        XCTAssertNotNil(run(CastSettings(mode: .quality), 60, stallEvery: 2, until: .res720))
+    }
+
+    /// 换电视途中取消、断线重连：没看的那段时间里停过几次都不算，重新等 8 秒。
+    func testStallsWhileNotWatchingDoNotCount() {
+        start()
+        run(CastSettings(), 20)
+        var away = input(CastSettings())
+        away.steady = false
+        for _ in 0..<30 {
+            now += 1000
+            stalls += 1
+            tips.tick(now, away)
+        }
+        XCTAssertNil(run(CastSettings(), 60, until: .quality))
+        XCTAssertFalse(tips.netSlow)
+    }
+
     func testStallCounter() {
         var c = StallCounter()
         c.add(spentUs: 150_000, nowUs: 1_000_000)
@@ -127,13 +162,14 @@ final class CastTipsTests: XCTestCase {
         let yes = SlowAnswer(tip: .quality, accept: true)
         XCTAssertFalse(yes.settled(snap(low, .quality)), "指令还没送到")
         XCTAssertTrue(yes.settled(snap(high, nil)))
-        XCTAssertEqual(yes.reply(snap(high, nil)), SlowTip.quality.accepted)
-        XCTAssertNil(yes.reply(snap(low, nil)), "收起了但没换")
-        XCTAssertNil(yes.reply(snap(high, nil, .reconnecting)))
+        XCTAssertEqual(yes.reply(snap(high, nil), saved: low), SlowTip.quality.accepted)
+        XCTAssertNil(yes.reply(snap(low, nil), saved: low), "收起了但没换")
+        XCTAssertNil(yes.reply(snap(high, nil), saved: high), "遥控器抢先换的")
+        XCTAssertNil(yes.reply(snap(high, nil, .reconnecting), saved: low))
         let res = SlowAnswer(tip: .res720, accept: true)
-        XCTAssertEqual(res.reply(snap(small, nil)), SlowTip.res720.accepted)
-        XCTAssertNil(res.reply(snap(low, nil)), "正好被换成了跟手")
-        XCTAssertEqual(SlowAnswer(tip: .quality, accept: false).reply(snap(low, nil)), SlowTip.refused)
+        XCTAssertEqual(res.reply(snap(small, nil), saved: high), SlowTip.res720.accepted)
+        XCTAssertNil(res.reply(snap(low, nil), saved: low), "正好被换成了跟手")
+        XCTAssertEqual(SlowAnswer(tip: .quality, accept: false).reply(snap(low, nil), saved: low), SlowTip.refused)
     }
 
     func testOnlyChangedFieldsAreSaved() {
