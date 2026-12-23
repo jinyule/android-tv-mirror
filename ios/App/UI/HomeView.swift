@@ -88,6 +88,7 @@ struct HomeView: View {
         }
         .padding(.leading, 22).padding(.trailing, 12)
         .frame(height: 54)
+        .clearOfWindowControls()
         .background(Palette.bg)
         .zIndex(1)
     }
@@ -103,7 +104,7 @@ struct HomeView: View {
 
     private var statusSection: some View {
         Section {
-            ScreenCard(info: model.screenInfo).plainRow()
+            ScreenCard(info: model.screenInfo(localNetworkDenied: permission.denied)).plainRow()
             notice
             if model.snap.switchingTo != nil { SwitchCard().plainRow(top: 12) }
             if model.snap.phase == .streaming { castingLines }
@@ -423,7 +424,7 @@ struct HomeView: View {
             if model.snap.phase == .streaming || model.snap.phase == .reconnecting {
                 Footnote(icon: "lock", text: model.snap.scope == .singleWindow
                     ? "看的时候别锁屏，锁屏后电视上就没有画面了。"
-                    : "锁屏后电视上就没有画面了；切到别的 App 不会断。手机上弹出的通知，电视上也看得到。").plainRow()
+                    : "锁屏后电视上就没有画面了\(model.survivesSwitching ? "；切到别的 App 不会断" : "")。手机上弹出的通知，电视上也看得到。").plainRow()
             } else if !model.busy {
                 Footnote(icon: "info.circle", text: "部分视频 App 不让录屏，投出去是黑屏或没有声音。").plainRow()
             }
@@ -681,6 +682,7 @@ private struct EndingCard: View {
 struct StartButton<Label: View>: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var permission: LocalNetworkPermission
+    @EnvironmentObject private var notices: NoticePermission
     var before: () -> Void = {}
     @ViewBuilder var label: Label
 
@@ -689,12 +691,20 @@ struct StartButton<Label: View>: View {
             // 直播扩展里问不了这个权限，不先开好，点了系统的框也只会白等
             Button { model.ask = .localNetwork } label: { label }.buttonStyle(PressScale())
         } else if model.needsStartGuide {
-            Button { before(); model.sheet = .startGuide } label: { label }.buttonStyle(PressScale())
+            Button { before(); guide() } label: { label }.buttonStyle(PressScale())
         } else if model.startMethod == .broadcastButton {
             BroadcastButton(accessibilityLabel: "开始投屏" + (model.selected.map { "到\($0.showName)" } ?? ""),
                             willStart: { before(); model.start() }) { label }
         } else {
             Button { before(); model.start() } label: { label }.buttonStyle(PressScale())
+        }
+    }
+
+    /// 和安卓一样，第一次开始前顺带问一次能不能发通知；答什么都接着投。
+    private func guide() {
+        Task {
+            await notices.askOnce()
+            if !model.busy { model.sheet = .startGuide }
         }
     }
 }

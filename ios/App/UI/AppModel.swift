@@ -164,6 +164,9 @@ final class AppModel: ObservableObject {
     /// 首次开始前要不要先看一眼「系统的框里点哪个」。
     var needsStartGuide: Bool { !defaults.bool(forKey: Keys.guided) }
 
+    /// 切到别的 App 会不会断：系统直播那条路不会；App 自己采集那条还没在真机上证实，先不说。
+    var survivesSwitching: Bool { startMethod == .broadcastButton }
+
     // MARK: 状态变化
 
     private func castChanged() {
@@ -335,9 +338,14 @@ final class AppModel: ObservableObject {
         } else {
             cast.selectedTvId = tv.id
             launchNotice = nil
-            show(Snack(text: "已添加\(q(tv))，可以开始投屏了"))
+            showAdded(tv)
         }
         return true
+    }
+
+    /// 有的码里没有名字，这时名字就是一串地址，不念给用户听。
+    func showAdded(_ tv: TvRecord) {
+        show(Snack(text: "已添加\(tv.showName.hasPrefix(tv.host) ? "这台电视" : q(tv))，可以开始投屏了"))
     }
 
     func open(url: URL) {

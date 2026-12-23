@@ -6,6 +6,7 @@ import SwiftUI
 struct RootView: View {
     @StateObject private var model: AppModel
     @StateObject private var permission: LocalNetworkPermission
+    @StateObject private var notices = NoticePermission()
     @ObservedObject private var inbox = LaunchInbox.shared
     @Environment(\.scenePhase) private var scenePhase
 
@@ -32,6 +33,8 @@ struct RootView: View {
         .animation(.easeOut(duration: 0.25), value: model.showWelcome)
         .environmentObject(model)
         .environmentObject(permission)
+        .environmentObject(notices)
+        .task { await notices.check() }
         .onAppear {
             model.appeared()
             if !model.showWelcome { permission.check() }
@@ -39,6 +42,7 @@ struct RootView: View {
         }
         .onChange(of: scenePhase) { phase in
             guard phase == .active else { return }
+            Task { await notices.check() }
             model.appeared()
             if !model.showWelcome { permission.check() }
         }
@@ -62,6 +66,7 @@ struct RootView: View {
 struct SheetHost: ViewModifier {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var permission: LocalNetworkPermission
+    @EnvironmentObject private var notices: NoticePermission
     @State private var sheetUp = false
     @State private var scanUp = false
 
@@ -70,7 +75,7 @@ struct SheetHost: ViewModifier {
             .sheet(item: Binding(get: { model.sheet == .scan || scanUp ? nil : model.sheet },
                                  set: { if $0 == nil, model.sheet != .scan, !scanUp { model.sheet = nil } }),
                    onDismiss: { sheetUp = false }) { sheet in
-                panel(sheet).environmentObject(model).environmentObject(permission).onAppear { sheetUp = true }
+                panel(sheet).environmentObject(model).environmentObject(permission).environmentObject(notices).onAppear { sheetUp = true }
             }
             .fullScreenCover(isPresented: Binding(get: { model.sheet == .scan && !sheetUp },
                                                   set: { if !$0, model.sheet == .scan { model.sheet = nil } }),

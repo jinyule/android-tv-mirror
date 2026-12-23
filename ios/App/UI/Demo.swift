@@ -129,7 +129,7 @@ enum DemoScene: String, CaseIterable, Identifiable {
     case welcome1, welcome2, welcome3
     case homeFirstSearching, homeNone, homeTwoFound, home, homeMissing, homeNoNetwork, homeSingleWindow, homeLocalNetworkDenied
     case homeManaging, homeUndo, homeAwaiting, homeLaunchNotFound
-    case guideBroadcast, guidePicker, guidePickerWindow, picture, manual, rename, findTv, help, settings, about
+    case guideBroadcast, guidePicker, guidePickerWindow, picture, manual, rename, findTv, help, settings, settingsNoticesOff, about
     case scan, scanAsk, scanDenied, scanShared
     case connecting, connectingOffline, connectingStarting, confirmFirst, confirmTakeover, tvBusy, scanOnly
     case casting, castingDetails, castingSilent, castingCompat, castingBlack, castingSlow, castingSwitchList, castingSwitching, castingWindow
@@ -151,6 +151,7 @@ enum DemoScene: String, CaseIterable, Identifiable {
             HomeView(details: self == .castingDetails, switching: self == .castingSwitchList)
                 .environmentObject(model())
                 .environmentObject(LocalNetworkPermission(fixed: self == .homeLocalNetworkDenied))
+                .environmentObject(NoticePermission(fixed: self == .settingsNoticesOff ? .denied : .allowed))
         }
     }
 
@@ -242,7 +243,7 @@ enum DemoScene: String, CaseIterable, Identifiable {
         case .rename: later { m.sheet = .rename(a.id) }
         case .findTv: later { m.sheet = .findTv }
         case .help: later { m.sheet = .help }
-        case .settings: later { m.sheet = .settings }
+        case .settings, .settingsNoticesOff: later { m.sheet = .settings }
         case .about: later { m.sheet = .about }
         default: break
         }

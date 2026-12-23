@@ -3,11 +3,11 @@ import MirrorKit
 
 extension AppModel {
     /// 银幕卡写什么。
-    var screenInfo: ScreenCard.Info {
+    func screenInfo(localNetworkDenied: Bool) -> ScreenCard.Info {
         let s = snap
         let name = s.tv?.showName ?? "电视"
         switch s.phase {
-        case .idle, .ended, .denied: return restingInfo
+        case .idle, .ended, .denied: return restingInfo(localNetworkDenied)
         case .connecting:
             return .init(eyebrow: "正在连接", tone: .live,
                          meta: { now in now.timeIntervalSince(s.phaseSince) < 3 ? nil : "已等 " + clock(since: s.phaseSince, now: now) },
@@ -41,7 +41,7 @@ extension AppModel {
         }
     }
 
-    private var restingInfo: ScreenCard.Info {
+    private func restingInfo(_ localNetworkDenied: Bool) -> ScreenCard.Info {
         let chips: [ChipRow.Chip] = [.init(text: settings.mode.title), .init(text: "\(settings.maxHeight)p"), .init(text: settings.fit.title)]
         guard networkUp || selected != nil else {
             return .init(eyebrow: "没有连接网络", tone: .fail, title: "手机没有连上 Wi‑Fi", subtitle: "连上和电视同一个 Wi‑Fi 后会自动搜索")
@@ -57,6 +57,9 @@ extension AppModel {
             } else if !networkUp {
                 info.eyebrow = "没有连上 Wi‑Fi"
                 info.tone = .fail
+            } else if localNetworkDenied {
+                info.eyebrow = "还不能找电视 · 看下面的说明"
+                info.tone = .fail
             } else if tv.online == true {
                 info.eyebrow = "在线 · 就绪"
                 info.tone = .live
@@ -71,6 +74,9 @@ extension AppModel {
             }
             return info
         }
+        if tvs.isEmpty, localNetworkDenied {
+            return .init(eyebrow: "还不能找电视", tone: .fail, title: "先允许镜投找电视", subtitle: "照下面的说明打开「本地网络」，就会自动搜索")
+        }
         if tvs.isEmpty, cast.searching {
             return .init(eyebrow: "寻找电视", title: "正在寻找附近的电视…", subtitle: "手机和电视要连在同一个网络", sweeping: true)
         }
@@ -82,7 +88,7 @@ extension AppModel {
 
     /// 名字下面写的地址；名字本身就是地址时不重复。
     func address(_ tv: TvRecord) -> String? {
-        if tv.showName == tv.host { return nil }
+        if tv.showName.hasPrefix(tv.host) { return nil }
         return tv.renamed && tv.originalName != tv.host ? "\(tv.host) · 原名 \(tv.originalName)" : tv.host
     }
 
@@ -106,7 +112,7 @@ extension AppModel {
             }
         case .streaming, .reconnecting: return ""
         case .idle, .ended, .denied:
-            if selected == nil { return networkUp ? (cast.searching ? "正在找电视…" : "先选一台电视") : "先连上 Wi‑Fi" }
+            if selected == nil { return networkUp ? (cast.searching ? "正在找电视…" : tvs.isEmpty ? "先找到电视" : "先选一台电视") : "先连上 Wi‑Fi" }
             if awaitingSystem { return startMethod == .broadcastButton ? "在弹出的框里点「开始直播」" : "在弹出的框里选好，点开始" }
             return startMethod == .broadcastButton ? "点了以后，在弹出的框里点「开始直播」" : "点了以后，系统会问你要共享什么"
         }
