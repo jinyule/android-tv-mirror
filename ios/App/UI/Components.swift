@@ -1,104 +1,252 @@
 import SwiftUI
 import UIKit
 
-// MARK: 按钮
+// MARK: 新旧系统的容器
 
-struct PressScale: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .animation(.linear(duration: 0.1), value: configuration.isPressed)
+/// 一栏的导航。
+struct NavContainer<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        if #available(iOS 16, *) {
+            NavigationStack { content }
+        } else {
+            NavigationView { content }.navigationViewStyle(.stack)
+        }
     }
 }
 
-/// 底部主按钮的样子（系统直播按钮盖在同样的样子上面，所以单独成一个 View）。
-struct CtaLabel: View {
-    enum Kind { case primary, ghost, stop, waiting, disabled }
-    var title: String
-    /// 电视名单独截断，「开始投屏」几个字始终完整。
-    var name: String?
-    var icon: String?
-    var kind: Kind = .primary
+/// 左右两栏一直都在的导航，iPad 宽窗口用。
+struct SplitContainer<Side: View, Detail: View>: View {
+    @ViewBuilder var side: Side
+    @ViewBuilder var detail: Detail
 
     var body: some View {
-        HStack(spacing: 10) {
-            if kind == .waiting {
-                ProgressView().tint(Palette.text2)
-            } else if let icon {
-                Image(systemName: icon).jt(kind == .stop ? 13 : 15, .semibold, limit: 1.3)
+        if #available(iOS 16, *) {
+            NavigationSplitView(columnVisibility: .constant(.all)) {
+                side.navigationSplitViewColumnWidth(min: 320, ideal: 360, max: 420).modifier(NoSidebarToggle())
+            } detail: {
+                NavigationStack { detail }
             }
-            // 后面没有电视名时，字特别大就折成两行，不截断
-            Text(title).jt(17, .semibold, limit: 1.45).lineLimit(name == nil ? 2 : 1).multilineTextAlignment(.center).layoutPriority(1)
-            if let name {
-                Text("·").jt(17, .semibold, limit: 1.45).opacity(0.55)
-                Text(name).jt(17, .semibold, limit: 1.45).lineLimit(1).truncationMode(.middle)
+            .navigationSplitViewStyle(.balanced)
+        } else {
+            NavigationView { side; detail }.navigationViewStyle(.columns)
+        }
+    }
+}
+
+private struct NoSidebarToggle: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 17, *) { content.toolbar(removing: .sidebarToggle) } else { content }
+    }
+}
+
+extension View {
+    /// 固定在底部的一条。
+    @ViewBuilder func bottomBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
+        if #available(iOS 26, *) {
+            safeAreaBar(edge: .bottom, spacing: 0, content: bar).scrollEdgeEffectStyle(.hard, for: .bottom)
+        } else {
+            safeAreaInset(edge: .bottom, spacing: 0) { bar().background(.bar) }
+        }
+    }
+
+    /// 最要紧的那个大按钮。
+    @ViewBuilder func prominentButton(_ color: Color = Brand.amber) -> some View {
+        if #available(iOS 26, *) {
+            buttonStyle(.glassProminent).controlSize(.large).tint(color)
+        } else {
+            buttonStyle(.borderedProminent).controlSize(.large).tint(color)
+        }
+    }
+
+    /// 次要的大按钮。
+    @ViewBuilder func quietButton() -> some View {
+        if #available(iOS 26, *) {
+            buttonStyle(.glass).controlSize(.large)
+        } else {
+            buttonStyle(.bordered).controlSize(.large).tint(Color(.systemGray))
+        }
+    }
+
+    /// 面板先出一半高，能拉满；iOS 15 是整页。
+    @ViewBuilder func halfSheet() -> some View {
+        if #available(iOS 16.4, *) {
+            // 新系统的半高面板是透明的，下面的橙色按钮会透上来
+            presentationDetents([.medium, .large]).presentationBackground(Color(.systemGroupedBackground))
+        } else if #available(iOS 16, *) {
+            presentationDetents([.medium, .large])
+        } else {
+            self
+        }
+    }
+
+    /// 自己画顶栏的页面用：iPad 窗口没占满屏幕时，左上角让开系统的三个窗口按钮。系统导航栏自己会让。
+    @ViewBuilder func clearOfWindowControls() -> some View {
+        if #available(iOS 26, *) { containerCornerOffset(.leading, sizeToFit: true) } else { self }
+    }
+}
+
+/// 现在点不了的大按钮：灰底灰字。系统自带的变灰在日间淡得几乎看不见。
+struct WaitingButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.padding(.horizontal, 20).padding(.vertical, 11)
+            .background(Color(.tertiarySystemFill), in: Capsule())
+    }
+}
+
+/// 底部面板：系统标题栏，右上角「完成」。
+struct SheetScreen<Content: View>: View {
+    var title: String
+    @ViewBuilder var content: Content
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavContainer {
+            content
+                .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+    }
+}
+
+// MARK: 跟着字号变的摆法
+
+/// 一头一尾：平时靠在两边，字特别大时上下摆。
+struct EndsRow<Head: View, Tail: View>: View {
+    var spacing: CGFloat
+    @ViewBuilder var head: Head
+    @ViewBuilder var tail: Tail
+    @Environment(\.sizeCategory) private var category
+
+    var body: some View {
+        if category.isAccessibilityCategory {
+            VStack(alignment: .leading, spacing: 6) {
+                head
+                HStack(spacing: spacing) { tail }
+            }
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: spacing) {
+                head
+                Spacer(minLength: 0)
+                tail
             }
         }
-        .padding(.horizontal, 20)
-        .frame(maxWidth: .infinity, minHeight: Metrics.ctaHeight)
-        .foregroundColor(foreground)
-        .background(Capsule().fill(kind == .primary ? Palette.amber : Palette.surface2))
-        .overlay(Capsule().strokeBorder(kind == .stop ? Palette.redSoft : .clear, lineWidth: 1))
-        .contentShape(Capsule())
-        // 旁白一口气读完，不拆成三段
+    }
+}
+
+// MARK: 按钮里的字
+
+/// 整宽大按钮的字：电视名单独截断，「开始投屏」几个字始终完整。
+struct BigLabel: View {
+    var title: String
+    var name: String?
+    var icon: String?
+    var color: Color = Brand.ink
+    @Environment(\.sizeCategory) private var category
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let icon { Image(systemName: icon) }
+            Text(title).lineLimit(name == nil ? 2 : 1).multilineTextAlignment(.center).layoutPriority(1)
+            if let name, !category.isAccessibilityCategory { Text(name).lineLimit(1).truncationMode(.middle).opacity(0.75) }
+        }
+        .font(.headline).foregroundColor(color)
+        .frame(maxWidth: .infinity, minHeight: 28)
+        // 旁白一口气读完，不拆成几段
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(name.map { "\(title)到\($0)" } ?? title)
     }
-
-    private var foreground: Color {
-        switch kind {
-        case .primary: return Palette.ink
-        case .ghost: return Palette.text1
-        case .stop: return Palette.red
-        case .waiting: return Palette.text2
-        case .disabled: return Palette.text3
-        }
-    }
 }
 
-struct PillButton: View {
+// MARK: 列表里的行
+
+/// 图标加标题，和「设置」里的行一样。
+struct RowLabel: View {
+    var icon: String
     var title: String
-    var primary = false
-    var icon: String?
-    var action: () -> Void
+    var note: String?
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if let icon { Image(systemName: icon).jt(14, .medium) }
-                Text(title).jt(14, .semibold).multilineTextAlignment(.center)
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).foregroundColor(.primary)
+                if let note { Text(note).font(.footnote).foregroundColor(.secondary) }
             }
-            .padding(.horizontal, 16).padding(.vertical, 10)
-            .frame(minHeight: Metrics.touch)
-            .foregroundColor(primary ? Palette.ink : Palette.amberText)
-            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(primary ? Palette.amber : Palette.surface2))
+            .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: icon).foregroundColor(Brand.accent)
         }
-        .buttonStyle(PressScale())
     }
 }
 
-/// 面板底部的整宽按钮。
-struct WideButton: View {
+/// 左边标题，右边灰字；放不下就上下摆。
+struct ValueRow: View {
+    var icon: String?
     var title: String
-    var primary = true
+    var value: String
+    @Environment(\.sizeCategory) private var category
+
+    var body: some View {
+        Group {
+            if category.isAccessibilityCategory {
+                VStack(alignment: .leading, spacing: 2) { head; tail }
+            } else {
+                HStack { head; Spacer(minLength: 12); tail.multilineTextAlignment(.trailing) }
+            }
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var head: some View {
+        if let icon { RowLabel(icon: icon, title: title) } else { Text(title).foregroundColor(.primary) }
+    }
+
+    private var tail: some View { Text(value).foregroundColor(.secondary) }
+}
+
+/// 点了会打开面板的行。
+struct OpenRow: View {
+    var icon: String
+    var title: String
+    var note: String?
+
+    var body: some View {
+        HStack {
+            RowLabel(icon: icon, title: title, note: note)
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(Color(.tertiaryLabel)).accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+/// 单选的一行，选中的打勾。
+struct CheckRow: View {
+    var title: String
+    var note: String?
+    var on: Bool
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(title).jt(16, .semibold, limit: 1.8)
-                .padding(.horizontal, 16).padding(.vertical, 12)
-                .frame(maxWidth: .infinity, minHeight: 50)
-                .foregroundColor(primary ? Palette.ink : Palette.text1)
-                .background(RoundedRectangle(cornerRadius: 25, style: .continuous).fill(primary ? Palette.amber : Palette.surface2))
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).foregroundColor(.primary)
+                    if let note { Text(note).font(.footnote).foregroundColor(.secondary) }
+                }
+                Spacer(minLength: 8)
+                if on { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundColor(Brand.accent).accessibilityHidden(true) }
+            }
+            .contentShape(Rectangle())
         }
-        .buttonStyle(PressScale())
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
-// MARK: 卡片
-
-struct NoticeCard<Buttons: View>: View {
+/// 说明：出了什么事、怎么办。下面可以带按钮。
+struct Notice<Buttons: View>: View {
     var tone: Ending.Tone = .neutral
     var icon: String
     var title: String
@@ -109,222 +257,88 @@ struct NoticeCard<Buttons: View>: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: icon).jt(15, .medium, limit: 1.4)
-                .frame(width: 32, height: 32)
-                .foregroundColor(tint)
-                .background(Circle().fill(soft))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(t(title)).jt(15, .semibold).foregroundColor(Palette.text1)
-                    .padding(.trailing, onClose == nil ? 0 : 28)
-                    .accessibilityAddTraits(.isHeader)
-                Text(t(message)).jt(13.5).foregroundColor(Palette.text2).lineSpacing(3)
-                if let extra { Text(extra).jt(13.5, digits: true).foregroundColor(Palette.text2) }
-                buttons.padding(.top, 4)
+            Image(systemName: icon).font(.title3).foregroundColor(tint).frame(minWidth: 28).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(t(title)).font(.headline).accessibilityAddTraits(.isHeader)
+                Text(t(message)).font(.subheadline).foregroundColor(.secondary)
+                if let extra { Text(extra).font(.subheadline).foregroundColor(.secondary).monospacedDigit() }
+                HStack(spacing: 10) { buttons }.buttonStyle(.bordered).font(.subheadline.weight(.semibold)).padding(.top, 6)
             }
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-        }
-        .padding(14)
-        .card()
-        .overlay(alignment: .topTrailing) {
             if let onClose {
                 Button(action: onClose) {
-                    Image(systemName: "xmark").jt(13, .medium, limit: 1.3).foregroundColor(Palette.text3)
-                        .frame(width: Metrics.touch, height: Metrics.touch)
+                    Image(systemName: "xmark.circle.fill").font(.title3).symbolRenderingMode(.hierarchical).foregroundColor(.secondary)
                 }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("收起这条说明")
+                .buttonStyle(.borderless).accessibilityLabel("收起这条说明")
             }
         }
+        .padding(.vertical, 4)
     }
 
     private var tint: Color {
         switch tone {
-        case .neutral: return Palette.text2
-        case .warn: return Palette.amberText
-        case .error: return Palette.red
-        }
-    }
-
-    private var soft: Color {
-        switch tone {
-        case .neutral: return Palette.surface2
-        case .warn: return Palette.amberSoft
-        case .error: return Palette.redSoft
+        case .neutral: return .secondary
+        case .warn: return .orange
+        case .error: return .red
         }
     }
 }
 
-extension NoticeCard where Buttons == EmptyView {
+extension Notice where Buttons == EmptyView {
     init(tone: Ending.Tone = .neutral, icon: String, title: String, message: String, onClose: (() -> Void)? = nil) {
         self.init(tone: tone, icon: icon, title: title, message: message, extra: nil, onClose: onClose) { EmptyView() }
     }
 }
 
-struct CheckDot: View {
-    var on: Bool
-    var square = false
-
-    var body: some View {
-        ZStack {
-            shape.strokeBorder(Palette.text3.opacity(on ? 0 : 0.6), lineWidth: 1.5)
-            if on {
-                shape.fill(Palette.amber)
-                Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundColor(Palette.ink)
-            }
-        }
-        .frame(width: 24, height: 24)
-        .accessibilityHidden(true)
-    }
-
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: square ? 7 : 12, style: .continuous) }
-}
-
-/// 列表行：左图标框、标题、副文、右边随意。
-struct RowBody<Trailing: View>: View {
+/// 没有内容时居中的一块，样子同系统的空状态（系统那个要 iOS 17，也放不进列表的一行里）。
+struct EmptyState<Buttons: View>: View {
     var icon: String
     var title: String
-    var subtitle: Text?
-    var active = false
-    var dashed = false
-    var titleLines = 2
-    @ViewBuilder var trailing: Trailing
-    @Environment(\.sizeCategory) private var category
+    var message: String
+    @ViewBuilder var buttons: Buttons
 
     var body: some View {
-        HStack(spacing: 14) {
-            // 字特别大时把图标的地方让给名字
-            if category < .accessibilityMedium {
-                Image(systemName: icon).font(.system(size: 17, weight: .regular))
-                    .foregroundColor(active ? Palette.amberText : Palette.text2)
-                    .frame(width: 38, height: 38)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(dashed ? .clear : active ? Palette.amberSoft : Palette.surface2))
-                    .overlay {
-                        if dashed {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(Palette.line2, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-                        }
-                    }
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).jt(16, .semibold).foregroundColor(Palette.text1).lineLimit(titleLines).truncationMode(.middle)
-                if let subtitle { subtitle.jt(13, digits: true).foregroundColor(Palette.text2) }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            trailing
+        VStack(spacing: 8) {
+            Image(systemName: icon).font(.system(size: 48)).foregroundColor(.secondary).padding(.bottom, 8).accessibilityHidden(true)
+            Text(t(title)).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            Text(t(message)).font(.subheadline).foregroundColor(.secondary)
+            VStack(spacing: 12) { buttons }.padding(.top, 16)
         }
-        .padding(.leading, 14).padding(.trailing, 14).padding(.vertical, 11)
-        .frame(minHeight: 62)
-        .contentShape(Rectangle())
-    }
-}
-
-struct Chevron: View {
-    var open = false
-    var body: some View {
-        Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 14, weight: .semibold))
-            .foregroundColor(Palette.text3).accessibilityHidden(true)
-    }
-}
-
-struct Tag: View {
-    var text: String
-    var body: some View {
-        Text(text).jt(12, limit: 1.6).foregroundColor(Palette.amberText)
-            .padding(.horizontal, 7).padding(.vertical, 3)
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.amberLine, lineWidth: 1))
-    }
-}
-
-struct SectionTitle: View {
-    var title: String
-    var note: String?
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(title).jt(14, .semibold).foregroundColor(Palette.text2).accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            if let note { Text(note).jt(12).foregroundColor(Palette.text3).multilineTextAlignment(.trailing) }
-        }
-    }
-}
-
-struct Footnote: View {
-    var icon: String
-    var text: String
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: icon).jt(13).foregroundColor(Palette.text3).accessibilityHidden(true)
-            Text(t(text)).jt(13).foregroundColor(Palette.text3).lineSpacing(3)
-            Spacer(minLength: 0)
-        }
+        .multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 4)
+        .frame(maxWidth: 380).frame(maxWidth: .infinity)
+        .padding(.vertical, 20)
     }
 }
 
+/// 做完一件事的回话，几秒后自己收起；删除时带「撤销」。
 struct SnackView: View {
     var snack: Snack
     var undo: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: snack.icon).jt(17, limit: 1.5).foregroundColor(Palette.snackIcon).accessibilityHidden(true)
-            Text(snack.text).jt(14).foregroundColor(Palette.snackText).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
+        HStack(spacing: 10) {
+            Image(systemName: snack.icon).foregroundColor(.secondary).accessibilityHidden(true)
+            Text(snack.text).fixedSize(horizontal: false, vertical: true)
             if snack.undo {
-                Button(action: undo) {
-                    Text("撤销").jt(15, .semibold).foregroundColor(Palette.snackIcon).frame(minWidth: 44, minHeight: 44)
-                }
+                Button("撤销", action: undo).font(.subheadline.weight(.semibold)).foregroundColor(Brand.accent).frame(minWidth: 44, minHeight: 44)
+                    .accessibilityIdentifier(ID.undo)
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, snack.undo ? 3 : 12)
-        .frame(maxWidth: 520, minHeight: 50)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.snackBg))
-        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+        .font(.subheadline)
+        .padding(.horizontal, 18).padding(.vertical, snack.undo ? 2 : 12)
+        .modifier(Floating())
     }
 }
 
-/// 自动折行的一排小标签（iOS 15 没有 Layout）。
-struct ChipRow: View {
-    struct Chip: Hashable { var text: String; var warn = false }
-    var chips: [Chip]
-
-    var body: some View {
-        ViewThatFitsCompat {
-            HStack(spacing: 6) { items }
-        } fallback: {
-            VStack(alignment: .leading, spacing: 5) { items }
-        }
-    }
-
-    private var items: some View {
-        ForEach(chips, id: \.self) { c in
-            Text(c.text).jt(12, digits: true).lineLimit(1).fixedSize()
-                .foregroundColor(c.warn ? Palette.amberText : Palette.screenChip)
-                .padding(.horizontal, 7).padding(.vertical, 3)
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(c.warn ? Palette.amberLine : Palette.screenLine, lineWidth: 1))
-        }
-    }
-}
-
-/// iOS 16 起按放不放得下选；iOS 15 按文字大小选。
-struct ViewThatFitsCompat<A: View, B: View>: View {
-    @ViewBuilder var first: A
-    @ViewBuilder var fallback: B
-    @Environment(\.sizeCategory) private var category
-
-    var body: some View {
-        if #available(iOS 16, *) {
-            ViewThatFits(in: .horizontal) { first; fallback }
-        } else if category.isAccessibilityCategory {
-            fallback
+private struct Floating: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         } else {
-            first
+            content.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
         }
     }
 }

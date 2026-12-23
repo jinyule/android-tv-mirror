@@ -15,6 +15,9 @@ final class NoticePermission: ObservableObject {
         if let fixed { state = fixed }
     }
 
+    /// 还没问过，镜投自己的开关也开着：开始投屏前该问一次。
+    var shouldAsk: Bool { on && state == .notAsked }
+
     func check() async {
         if !fixed { state = await CastNotifier.permission() }
     }
@@ -23,7 +26,7 @@ final class NoticePermission: ObservableObject {
     func askOnce() async {
         guard !fixed else { return }
         await check()
-        guard state == .notAsked else { return }
+        guard shouldAsk else { return }
         _ = await CastNotifier.requestPermission()
         await check()
     }
@@ -36,26 +39,24 @@ final class NoticePermission: ObservableObject {
     }
 }
 
-struct NoticeRow: View {
+struct NoticeSection: View {
     @EnvironmentObject private var notices: NoticePermission
 
     var body: some View {
-        if notices.state == .denied {
-            Button { SystemSettings.openNotices() } label: {
-                RowBody(icon: "bell.slash", title: "投屏通知没有打开", subtitle: Text("投屏断了没法告诉你，也不能从通知里停止。不影响投屏")) {
-                    Text("去打开").jt(14, .semibold).foregroundColor(Palette.amberText)
+        Section {
+            if notices.state == .denied {
+                Button { SystemSettings.openNotices() } label: {
+                    ValueRow(icon: "bell.slash", title: "投屏通知没有打开", value: "去打开")
                 }
-                .card()
+                .accessibilityIdentifier(ID.notices)
+            } else {
+                Toggle(isOn: Binding(get: { notices.on && notices.state == .allowed }, set: { notices.set($0) })) {
+                    RowLabel(icon: "bell.badge", title: "投屏通知")
+                }
+                .tint(Brand.amber).accessibilityIdentifier(ID.notices)
             }
-            .buttonStyle(PressScale())
-        } else {
-            Toggle(isOn: Binding(get: { notices.on && notices.state == .allowed }, set: { notices.set($0) })) {
-                RowBody(icon: "bell", title: "投屏通知", subtitle: Text("投屏断了告诉你；长按通知，能停止投屏、换模式")) { EmptyView() }
-                    .padding(.leading, -14).padding(.trailing, -14)
-            }
-            .tint(Palette.amber)
-            .padding(.horizontal, 14)
-            .card()
+        } footer: {
+            Text(notices.state == .denied ? "投屏断了没法告诉你，也不能从通知里停止。不影响投屏。" : "投屏断了告诉你；长按通知，能停止投屏、换模式。")
         }
     }
 }

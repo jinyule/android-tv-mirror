@@ -20,10 +20,15 @@ enum StartMethod {
 enum Sheet: Identifiable, Equatable {
     case startGuide, picture, manual, findTv, help, settings, about, scan
     case rename(String)
+    /// 一台电视的详情：原名、地址、改名、删除。
+    case tvInfo(String)
 
     var id: String {
-        if case .rename(let tv) = self { return "rename-" + tv }
-        return String(describing: self)
+        switch self {
+        case .rename(let tv): return "rename-" + tv
+        case .tvInfo(let tv): return "tvInfo-" + tv
+        default: return String(describing: self)
+        }
     }
 }
 
@@ -61,6 +66,8 @@ enum LaunchNotice: Equatable {
 final class AppModel: ObservableObject {
     let cast: any CastControlling
     let startMethod: StartMethod
+    /// 开始投屏前要先办的事：没问过能不能发通知的，问一次。由 RootView 接上。
+    var beforeStart: () async -> Void = {}
 
     @Published var sheet: Sheet?
     @Published var snack: Snack?
@@ -266,6 +273,7 @@ final class AppModel: ObservableObject {
             guard tv.id != snap.tv?.id, tv.id != snap.switchingTo?.id else { return }
             ask = .switchTv(to: tv)
         } else {
+            if cast.selectedTvId != tv.id { Haptic.pick() }
             cast.selectedTvId = tv.id
             if case .notFound = launchNotice { launchNotice = nil }
         }
@@ -423,7 +431,11 @@ final class AppModel: ObservableObject {
 
     /// 不是从主按钮来的开始：能直接弹系统框就弹，不能就摆出带按钮的说明。
     func beginStart() {
-        if startMethod == .contentPicker, !needsStartGuide { start() } else { sheet = .startGuide }
+        Task {
+            await beforeStart()
+            guard !busy else { return }
+            if startMethod == .contentPicker, !needsStartGuide { start() } else { sheet = .startGuide }
+        }
     }
 }
 
@@ -434,6 +446,7 @@ extension AppModel {
 #endif
 
 enum Haptic {
+    @MainActor static func pick() { UISelectionFeedbackGenerator().selectionChanged() }
     @MainActor static func success() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
     @MainActor static func warning() { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
 }

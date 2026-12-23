@@ -15,7 +15,7 @@ struct ScanView: View {
 
     var body: some View {
         ZStack {
-            Color(argb: 0xFF0B0B0D).ignoresSafeArea()
+            Color.black.ignoresSafeArea()
             switch camera.state {
             case .running, .starting:
                 CameraPreview(session: camera.session).ignoresSafeArea()
@@ -23,22 +23,12 @@ struct ScanView: View {
                     .ignoresSafeArea().allowsHitTesting(false)
                 viewfinder
             case .asking:
-                message(icon: "camera", title: "扫码要用相机", body: "镜投只在这个页面打开相机，不拍照，也不保存画面。") {
-                    WideButton(title: "继续") { camera.request() }
-                }
+                message("扫码要用相机", "镜投只在这个页面打开相机，不拍照，也不保存画面。", "继续") { camera.request() }
             case .denied:
-                message(icon: "camera", title: "没有相机权限，扫不了码",
-                        body: "点「去打开」，把「相机」那一项打开，再回到这里就能扫。也可以改用搜索，或者输入电视地址。") {
-                    WideButton(title: "去打开") { SystemSettings.open() }
-                }
-            case .missing:
-                message(icon: "camera", title: "这部手机没有能用的相机", body: "可以改用搜索，或者输入电视地址。") { EmptyView() }
-            case .shared:
-                message(icon: "rectangle.split.2x1", title: "分屏的时候用不了相机", body: "把镜投放大到整个屏幕，就能扫了。") { EmptyView() }
-            case .failed:
-                message(icon: "camera", title: "相机打不开", body: "可能正被别的 App 使用。关掉它再试一次。") {
-                    WideButton(title: "再试一次") { camera.start() }
-                }
+                message("没有相机权限，扫不了码", "点「去打开」，把「相机」那一项打开，再回到这里就能扫。也可以改用搜索，或者输入电视地址。", "去打开") { SystemSettings.open() }
+            case .missing: message("这部手机没有能用的相机", "可以改用搜索，或者输入电视地址。")
+            case .shared: message("分屏的时候用不了相机", "把镜投放大到整个屏幕，就能扫了。")
+            case .failed: message("相机打不开", "可能正被别的 App 使用。关掉它再试一次。", "再试一次") { camera.start() }
             }
             VStack { header; Spacer() }
         }
@@ -46,6 +36,7 @@ struct ScanView: View {
         // 不用 preferredColorScheme：它会连后面打开的面板一起变黑，旧系统上还退不回来。
         // 状态栏的字在日间是黑的，压在黑底上看不见，和系统相机一样收起来
         .statusBarHidden()
+        .tint(Brand.accent)
         .onAppear {
             camera.onCode = { found($0) }
             camera.start()
@@ -57,10 +48,10 @@ struct ScanView: View {
     private var header: some View {
         HStack(spacing: 4) {
             Button { dismiss() } label: {
-                Image(systemName: "xmark").font(.system(size: 18, weight: .medium)).foregroundColor(.white).frame(width: 48, height: 48)
+                Image(systemName: "xmark").font(.body.weight(.semibold)).foregroundColor(.white).frame(width: 44, height: 44)
             }
             .accessibilityLabel("关闭")
-            Text("扫码添加电视").jt(17, .semibold, limit: 1.6).foregroundColor(.white).accessibilityAddTraits(.isHeader)
+            Text("扫码添加电视").font(.headline).foregroundColor(.white).accessibilityAddTraits(.isHeader)
             Spacer()
         }
         .padding(.horizontal, 8)
@@ -70,59 +61,38 @@ struct ScanView: View {
     private var viewfinder: some View {
         GeometryReader { g in
             let side = min(g.size.width * 0.72, g.size.height * 0.46, 340)
-            let wide = g.size.height < 480
-            let layout = VStack(spacing: 8) {
-                Text(wrong ?? "对准电视上的二维码").jt(17, .semibold, limit: 1.8)
-                    .foregroundColor(wrong == nil ? .white : Color(argb: 0xFFF3B54A))
-                Text("在电视上打开「镜投接收端」，二维码就在屏幕正中间").jt(14, limit: 1.8).foregroundColor(.white.opacity(0.85))
-            }
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 28)
-
-            VStack(spacing: wide ? 10 : 22) {
+            VStack(spacing: g.size.height < 480 ? 10 : 22) {
                 Spacer(minLength: 48)
-                Corners().stroke(Color(argb: 0xFFF3B54A), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                Corners().stroke(Brand.amber, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
                     .frame(width: side, height: side)
                     .accessibilityHidden(true)
-                layout
+                VStack(spacing: 6) {
+                    Text(wrong ?? "对准电视上的二维码").font(.headline).foregroundColor(wrong == nil ? .white : Brand.amber)
+                    Text("在电视上打开「镜投接收端」，二维码就在屏幕正中间").font(.subheadline).foregroundColor(.white.opacity(0.85))
+                }
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 28)
                 Spacer(minLength: 0)
                 HStack(spacing: 12) {
-                    if camera.canZoom { glass(camera.zoomed ? "还原" : "拉近") { camera.toggleZoom() } }
-                    glass("改用搜索") { dismiss(); model.cast.search() }
-                    glass("输入地址") { model.sheet = .manual }
+                    if camera.canZoom { Button(camera.zoomed ? "还原" : "拉近") { camera.toggleZoom() }.quietButton() }
+                    Button("改用搜索") { dismiss(); model.cast.search() }.quietButton()
+                    Button("输入地址") { model.sheet = .manual }.quietButton()
                 }
-                .padding(.bottom, 24)
+                .foregroundColor(.white).lineLimit(1).minimumScaleFactor(0.7)
+                .padding(.horizontal, 16).padding(.bottom, 24)
             }
             .frame(maxWidth: .infinity)
         }
     }
 
-    private func glass(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).jt(15, .semibold, limit: 1.4).foregroundColor(.white).lineLimit(1)
-                .padding(.horizontal, 18).frame(minHeight: 46)
-                .background(Capsule().fill(.ultraThinMaterial))
-        }
-    }
-
-    private func message<B: View>(icon: String, title: String, body: String, @ViewBuilder button: () -> B) -> some View {
+    private func message(_ title: String, _ body: String, _ button: String? = nil, _ go: @escaping () -> Void = {}) -> some View {
         ScrollView {
-            VStack(spacing: 16) {
-                Image(systemName: icon).font(.system(size: 40, weight: .light)).foregroundColor(Palette.amber).padding(.bottom, 6)
-                Text(t(title)).jt(21, .semibold).foregroundColor(Palette.text1).accessibilityAddTraits(.isHeader)
-                Text(t(body)).jt(15).foregroundColor(Palette.text2).lineSpacing(4)
-                VStack(spacing: 10) {
-                    button()
-                    WideButton(title: "改用搜索", primary: false) { dismiss(); model.cast.search() }
-                    WideButton(title: "输入电视地址", primary: false) { model.sheet = .manual }
-                }
-                .padding(.top, 10)
+            EmptyState(icon: "camera", title: title, message: body) {
+                if let button { Button(action: go) { BigLabel(title: button) }.prominentButton() }
+                Button { dismiss(); model.cast.search() } label: { BigLabel(title: "改用搜索", color: .primary) }.quietButton()
+                Button { model.sheet = .manual } label: { BigLabel(title: "输入电视地址", color: .primary) }.quietButton()
             }
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 380)
-            .padding(.horizontal, 28).padding(.top, 110).padding(.bottom, 30)
-            .frame(maxWidth: .infinity)
+            .foregroundColor(.primary)
+            .padding(.horizontal, 28).padding(.top, 90).padding(.bottom, 30)
         }
     }
 

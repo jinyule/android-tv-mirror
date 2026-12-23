@@ -6,7 +6,7 @@ struct BrandMark: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let stroke = Palette.text1
+        let stroke = Color.primary
         let beam = scheme == .dark ? Color(argb: 0xFFF3B54A) : Color(argb: 0xFFB97A14)
         Canvas { ctx, canvas in
             ctx.scaleBy(x: canvas.width / 24, y: canvas.height / 24)

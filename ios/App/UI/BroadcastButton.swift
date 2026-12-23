@@ -13,24 +13,28 @@ struct BroadcastButton<Label: View>: View {
     }
 
     var accessibilityLabel: String
+    var identifier: String
     /// 手指点下去、系统框弹出来之前：把投到哪台电视先存好。
     var willStart: () -> Void
     @ViewBuilder var label: Label
 
     var body: some View {
         label
+            .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .overlay(Picker(label: accessibilityLabel, willStart: willStart))
+            .overlay(Picker(label: accessibilityLabel, identifier: identifier, willStart: willStart))
     }
 
     private struct Picker: UIViewRepresentable {
         var label: String
+        var identifier: String
         var willStart: () -> Void
 
         func makeUIView(context: Context) -> PickerHost { PickerHost() }
 
         func updateUIView(_ view: PickerHost, context: Context) {
             view.willStart = willStart
+            view.identifier = identifier
             view.spoken = label
         }
     }
@@ -39,6 +43,7 @@ struct BroadcastButton<Label: View>: View {
 /// 系统按钮默认只有中间一小块能点，这里把它撑满整个主按钮，图标藏掉。
 final class PickerHost: UIView {
     var willStart: () -> Void = {}
+    var identifier = ""
     var spoken = "" { didSet { dress() } }
     private let picker = RPSystemBroadcastPickerView(frame: .zero)
 
@@ -77,6 +82,7 @@ final class PickerHost: UIView {
         b.imageView?.alpha = 0
         b.tintColor = .clear
         b.accessibilityLabel = spoken
+        b.accessibilityIdentifier = identifier
         b.accessibilityTraits = .button
         b.removeTarget(self, action: #selector(touched), for: .touchDown)
         b.removeTarget(self, action: #selector(touched), for: .primaryActionTriggered)
