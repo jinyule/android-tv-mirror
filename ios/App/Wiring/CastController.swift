@@ -1,0 +1,123 @@
+import Combine
+import Foundation
+import MirrorKit
+import MirrorMedia
+import UIKit
+
+/// 画面从哪来、会话跑在哪个进程。
+enum CaptureWay: String {
+    /// ScreenCaptureKit，会话在 App 里。iOS 27 起才有。
+    case inApp
+    /// 系统直播扩展，会话在扩展里，App 只看快照、发指令。
+    case broadcast
+
+    /// 内部开关：启动参数 `-captureWay broadcast`，或把它写进 UserDefaults。
+    static var current: CaptureWay {
+        #if canImport(ScreenCaptureKit)
+        if #available(iOS 27, *) {
+            return UserDefaults.standard.string(forKey: "captureWay").flatMap(CaptureWay.init) ?? .inApp
+        }
+        #endif
+        return .broadcast
+    }
+
+    var startMethod: StartMethod { self == .inApp ? .contentPicker : .broadcastButton }
+}
+
+/// 界面背后真正干活的：电视名单 + 一次投屏。
+@MainActor
+final class CastController: ObservableObject, CastControlling {
+    @Published private(set) var snapshot = SessionSnapshot()
+    let way: CaptureWay
+    /// 真机证实能选到别的 App 之前一律不开。
+    let canSingleWindow = false
+
+    private let store: TvStore
+    private let directory: TvDirectory
+    private let runner: CastRunner
+
+    init(way: CaptureWay = .current) {
+        self.way = way
+        store = TvStore(appGroup: AppGroup.identifier)
+        directory = TvDirectory(store: store)
+        #if canImport(ScreenCaptureKit)
+        if #available(iOS 27, *), way == .inApp {
+            runner = InAppRunner(store: store)
+        } else {
+            runner = BroadcastRunner()
+        }
+        #else
+        runner = BroadcastRunner()
+        #endif
+        directory.onChange = { [weak self] in self?.objectWillChange.send() }
+        runner.onSnapshot = { [weak self] in self?.show($0) }
+        runner.resume()
+    }
+
+    private func show(_ s: SessionSnapshot) {
+        guard s != snapshot else { return }
+        snapshot = s
+        // 镜投开在前台时别自动锁屏，一锁屏系统就停掉投屏
+        UIApplication.shared.isIdleTimerDisabled = active
+    }
+
+    private var active: Bool {
+        switch snapshot.phase {
+        case .connecting, .waitingConfirm, .streaming, .reconnecting: return true
+        case .idle, .denied, .ended: return false
+        }
+    }
+
+    // MARK: 电视名单
+
+    var tvs: [TvRecord] { directory.tvs }
+    var searching: Bool { directory.searching }
+    var selectedTvId: String? {
+        get { directory.selectedId }
+        set { directory.selectedId = newValue }
+    }
+
+    func search() { directory.search() }
+    func add(scanned: String) throws -> TvRecord { try directory.add(scanned: scanned) }
+    func add(host: String, port: Int) async throws -> TvRecord { try await directory.add(host: host, port: port) }
+    func rename(_ id: String, to name: String?) { directory.rename(id, to: name) }
+    func remove(_ ids: Set<String>) { directory.remove(ids) }
+    func undoRemove() { directory.undoRemove() }
+
+    // MARK: 投屏
+
+    var settings: CastSettings {
+        get { store.settings }
+        set {
+            objectWillChange.send()
+            store.settings = newValue
+            if active { runner.update(settings: newValue) }
+        }
+    }
+
+    func start(scope: CaptureScope) {
+        guard !active, let id = selectedTvId, let tv = tvs.first(where: { $0.id == id }) else { return }
+        runner.start(tv: tv, settings: settings, scope: canSingleWindow ? scope : .wholeScreen)
+    }
+
+    func stop() { runner.stop() }
+
+    func switchTv(to id: String) {
+        guard active else { return }
+        // 正在用的那台可能已经不在名单里了
+        guard let tv = tvs.first(where: { $0.id == id }) ?? [snapshot.tv].compactMap({ $0 }).first(where: { $0.id == id }) else { return }
+        runner.switchTv(to: tv)
+    }
+}
+
+/// 一次投屏的跑法。
+@MainActor
+protocol CastRunner: AnyObject {
+    var onSnapshot: ((SessionSnapshot) -> Void)? { get set }
+    /// App 刚起来：接上可能还在跑的投屏。
+    func resume()
+    func start(tv: TvRecord, settings: CastSettings, scope: CaptureScope)
+    func stop()
+    func update(settings: CastSettings)
+    func switchTv(to tv: TvRecord)
+}
