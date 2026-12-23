@@ -18,6 +18,9 @@ done
 if ! grep -qE '^DEVELOPMENT_TEAM *= *[A-Z0-9]{10}' Local.xcconfig 2>/dev/null; then
     echo "先把 Local.xcconfig.example 复制成 Local.xcconfig，填上团队号。"; exit 1
 fi
+if grep -qE '^JINGTOU_.*改成你自己的' Local.xcconfig; then
+    echo "Local.xcconfig 里还有「改成你自己的」没换掉，换成只有你会用的字母和数字。"; exit 1
+fi
 
 app=build/dd-device/Build/Products/Release-iphoneos/Jingtou.app
 mkdir -p build
@@ -59,8 +62,11 @@ if [ $build = 1 ]; then
         if grep -q 'Developer Mode disabled' build/install.log; then
             echo "设备的开发者模式没开：设置 → 隐私与安全性 → 开发者模式，打开后会重启一次。"
         fi
+        if grep -q 'is not available. Change your bundle identifier' build/install.log; then
+            echo "包名被别人用过了：在 Local.xcconfig 里换一个 JINGTOU_BUNDLE_ID 和 JINGTOU_APP_GROUP。"
+        fi
         grep 'error:' build/install.log | grep -v 'platform:' | sort -u \
-            | sed -E 's/\b[A-Z0-9]{10}\b/<团队号>/g; s/[^ ]+@[^ ]+/<账号>/g; s/[0-9A-F]{8}-[0-9A-F-]{16,}/<设备>/g' | head -20
+            | sed -E 's/[[:<:]][A-Z0-9]{10}[[:>:]]/<团队号>/g; s/[^ ]+@[^ ]+/<账号>/g; s/[0-9A-F]{8}-[0-9A-F-]{16,}/<设备>/g' | head -20
         exit 1
     fi
 fi

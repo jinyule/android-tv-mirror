@@ -1,7 +1,9 @@
 // 复制成 Local.xcconfig 再填；Local.xcconfig 不进仓库。
-// 团队号：Xcode → 设置 → 账号 里能看到，免费的个人团队也行。
+
+// 团队号，10 位大写字母和数字。免费的苹果账号也有，怎么查见 README.md。
 DEVELOPMENT_TEAM = 填你的团队号
 
-// 用自己的团队签名时，下面两个名字必须换成你自己的（App ID 全球唯一）。
-// JINGTOU_BUNDLE_ID = com.example.mirror.ios
-// JINGTOU_APP_GROUP = group.com.example.mirror
+// 下面两个名字全球只能有一个人用，把「改成你自己的」换成别人不会用的字母和数字，两行换成一样的。
+// 定下来就别再改：免费账号 7 天里最多用 10 个名字，镜投一次用掉 2 个。
+JINGTOU_BUNDLE_ID = com.改成你自己的.mirror.ios
+JINGTOU_APP_GROUP = group.com.改成你自己的.mirror
