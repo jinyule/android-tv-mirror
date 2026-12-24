@@ -50,6 +50,11 @@ final class VideoPipeline implements VideoSink {
 
         void onVideoSize(int width, int height);
 
+        /**
+         * 视频层起了一个新播放器（已绑上画面区域、已开始准备）：画面区域要再排一次版，它才知道画面该放在哪（BEHAVIOR-SPEC 第 66 节）。
+         */
+        void onNewPlayer();
+
         /** 视频层管线无法继续（出错、/proc/msp 读不到、追帧连续失败、mediaserver 挂住），要求退回 MediaCodec。 */
         void onVideoLayerFailed(String reason);
     }

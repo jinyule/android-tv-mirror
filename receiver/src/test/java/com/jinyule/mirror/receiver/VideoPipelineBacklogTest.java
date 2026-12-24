@@ -43,6 +43,10 @@ public class VideoPipelineBacklogTest {
         }
 
         @Override
+        public void onNewPlayer() {
+        }
+
+        @Override
         public void onVideoLayerFailed(String reason) {
         }
     }

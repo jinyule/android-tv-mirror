@@ -340,6 +340,10 @@ public class FirstVisitActivity extends Activity implements MirrorHub.Listener {
     }
 
     @Override
+    public void onNewPlayer() {
+    }
+
+    @Override
     public void onRecreateSurface() {
     }
 

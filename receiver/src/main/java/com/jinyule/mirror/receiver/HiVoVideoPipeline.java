@@ -109,6 +109,8 @@ final class HiVoVideoPipeline implements VideoSink {
 
     // 播放器线程写，封装线程/监控线程读
     private volatile MediaPlayer mpRef;
+    /** 已绑上画面区域、开始准备、还没开始释放的播放器（{@link #playerInUse}）。 */
+    private volatile MediaPlayer placed;
     /** 正在创建、还没就绪的播放器从何时开始创建（0 = 没有）；监控线程据此判定 5 秒未就绪。 */
     private volatile long createStartedUs;
     /** 投给播放器线程、还没执行的心跳是何时投的（0 = 没有）。 */
@@ -221,6 +223,14 @@ final class HiVoVideoPipeline implements VideoSink {
         StringBuilder sb = new StringBuilder("/live-");
         for (byte b : rnd) sb.append(String.format(Locale.US, "%02x", b & 0xFF));
         this.streamPath = sb.append(".ts").toString();
+    }
+
+    /**
+     * 画面区域上绑着的播放器还在用，没开始释放。系统把它记在画面区域上，释放了也不清，排版时照样去调它；
+     * 不能由我们清：系统排版时先判断再调用，读了两次，从别的线程清掉反而会让它调到空的。
+     */
+    boolean playerInUse() {
+        return placed != null;
     }
 
     boolean lowDelay() {
@@ -658,6 +668,9 @@ final class HiVoVideoPipeline implements VideoSink {
             });
             p.setDataSource(url);
             p.prepareAsync();
+            // setSurface 不带位置：不说的话它按整个屏幕记着，以后真要铺满时以为没变，画面留在原来的框里
+            placed = p;
+            host.onNewPlayer();
             // 5 秒没就绪由监控线程判定（这里的调用本身可能卡在 mediaserver 里）
         } catch (Exception e) {
             Log.e(TAG, "创建播放器失败", e);
@@ -669,6 +682,7 @@ final class HiVoVideoPipeline implements VideoSink {
     private void releasePlayer() {
         playerGen++;
         createStartedUs = 0;
+        placed = null;
         MediaPlayer p = mp;
         mp = null;
         mpRef = null;
