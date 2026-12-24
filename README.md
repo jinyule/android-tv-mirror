@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/img/hero.webp" width="800" alt="电视上放着一片风景，前面一部手机上是同样的画面"></p>
+<p align="center"><img src="docs/img/hero.webp" width="800" alt="客厅里，一只手横拿着手机，手机和后面的电视上是同一片雪山湖景"></p>
 
 # 镜投：把安卓手机投到电视上
 
