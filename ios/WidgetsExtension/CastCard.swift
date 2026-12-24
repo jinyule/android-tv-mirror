@@ -24,7 +24,7 @@ struct CastCard: Widget {
                 DynamicIslandExpandedRegion(.trailing) {
                     if !context.isStale { Clock(since: s.startedAt).padding([.trailing, .top], 10) }
                 }
-                DynamicIslandExpandedRegion(.center) { Words(state: s, stale: context.isStale) }
+                DynamicIslandExpandedRegion(.center) { Words(state: s, stale: context.isStale, island: true) }
                 DynamicIslandExpandedRegion(.bottom) {
                     if !context.isStale { Actions(state: s).padding([.horizontal, .bottom], 8).padding(.top, 4) }
                 }
@@ -70,14 +70,16 @@ private struct Words: View {
     @Environment(\.dynamicTypeSize) private var size
     let state: CastCardState
     let stale: Bool
+    /// 灵动岛的高度有上限，超了会切掉下面的按钮：字号比默认大时只留得下两行字。
+    var island = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             LineText(line: stale ? .init(before: "投屏中断了") : state.title).font(.headline)
             if stale {
                 Text("点一下打开镜投，再投一次").font(.subheadline).foregroundStyle(.secondary)
-            } else if !size.isAccessibilitySize || state.phase == .confirming {
-                LineText(line: state.detail).font(.subheadline).foregroundStyle(.secondary)
+            } else if state.phase == .confirming || (island ? size <= .large : !size.isAccessibilitySize) {
+                LineText(line: state.detail, canStack: !island).font(.subheadline).foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)
@@ -88,13 +90,17 @@ private struct Words: View {
 private struct LineText: View {
     @Environment(\.dynamicTypeSize) private var size
     let line: CastCardState.Line
+    var canStack = true
 
     var body: some View {
         Group {
             if let tv = line.tv {
                 ViewThatFits(in: .horizontal) {
                     Text(line.text).lineLimit(1)
-                    if size > .large {
+                    if !canStack, size > .large {
+                        // 不能拆行又只剩一两个字的地方：先截好，再整行缩小
+                        Text(line.before + tv.fitted(7) + line.after).lineLimit(1).minimumScaleFactor(0.7)
+                    } else if size > .large {
                         VStack(alignment: .leading, spacing: 0) {
                             fixed(line.before)
                             row(tv, before: "")
