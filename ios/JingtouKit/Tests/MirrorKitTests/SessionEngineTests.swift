@@ -343,6 +343,20 @@ final class SessionEngineTests: XCTestCase {
         wait("撤回 A") { a.withdrawals.count == 1 }
     }
 
+    /// 回环地址正好只有默认网络连得上，绑在局域网接口上连不到：手填加得上，也真的投得上。投屏连接不许绑在局域网接口上。
+    @MainActor
+    func testTypedTvOffTheLanCanBeCast() async throws {
+        let a = tv()
+        XCTAssertFalse(TvProbe().connects("127.0.0.1", a.port, LanInterface.current(), 500))
+        var probe = TvProbe()
+        probe.ask = { _, _, _, _, _ in DeviceDiscovery.Outcome(found: [], nothingSent: false) }
+        let list = TvDirectory(store: store, probe: probe)
+        let added = try await list.add(host: "127.0.0.1", port: a.port)
+        XCTAssertNil(added.online)
+        cast(a)
+        streaming(a)
+    }
+
     /// 界面的默认选中跟着投到的那台走：改投、切换接上了才跟，取消和被拒不动。
     @MainActor
     func testDefaultTvFollowsTheCast() {

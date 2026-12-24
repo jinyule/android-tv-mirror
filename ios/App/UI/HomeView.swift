@@ -170,7 +170,7 @@ struct HomeView: View {
             ForEach(Array(model.tvs.enumerated()), id: \.element.id) { i, tv in
                 TvRow(tv: tv, index: i)
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        if !model.managing, tv.recorded {
+                        if !model.managing, model.recorded(tv) {
                             // 只写字：带图标时新系统把字放到图标下面，灰得看不清
                             if !model.inUse(tv) { Button("删除") { model.remove([tv.id]) }.tint(.red) }
                             Button("改名") { model.sheet = .rename(tv.id) }.tint(Color(.systemGray))
@@ -217,7 +217,7 @@ struct HomeView: View {
         } tail: {
             Group {
                 if model.managing {
-                    let all = Set(model.tvs.filter { $0.recorded && !model.inUse($0) }.map(\.id))
+                    let all = Set(model.tvs.filter { model.recorded($0) && !model.inUse($0) }.map(\.id))
                     Button(model.picked == all ? "全不选" : "全选") { model.picked = model.picked == all ? [] : all }
                     Button("完成") { withAnimation { model.managing = false; model.picked = [] } }
                 } else {
@@ -349,7 +349,7 @@ private struct TvRow: View {
                 HStack(spacing: 12) {
                     if model.managing {
                         Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.title3)
-                            .foregroundColor(on ? Brand.accent : Color(.tertiaryLabel)).opacity(tv.recorded ? 1 : 0.35)
+                            .foregroundColor(on ? Brand.accent : Color(.tertiaryLabel)).opacity(model.recorded(tv) ? 1 : 0.35)
                     }
                     Image(systemName: "tv").foregroundColor(on || current ? Brand.accent : .secondary).frame(minWidth: 28)
                     VStack(alignment: .leading, spacing: 2) {
@@ -374,10 +374,10 @@ private struct TvRow: View {
             if !model.managing {
                 Button { model.sheet = .tvInfo(tv.id) } label: { Label("详情", systemImage: "info.circle") }
                 Button { model.sheet = .rename(tv.id) } label: { Label("改名", systemImage: "pencil") }
-                if tv.recorded, !model.busy {
+                if model.recorded(tv), !model.busy {
                     Button { withAnimation { model.manage(starting: tv) } } label: { Label("选几台一起删", systemImage: "checklist") }
                 }
-                if tv.recorded, !model.inUse(tv) {
+                if model.recorded(tv), !model.inUse(tv) {
                     Button(role: .destructive) { withAnimation { model.remove([tv.id]) } } label: { Label("删除", systemImage: "trash") }
                 }
             }
@@ -385,7 +385,7 @@ private struct TvRow: View {
     }
 
     private func subtitle(current: Bool, target: Bool) -> String? {
-        if model.managing, !tv.recorded { return "只是搜到的，没有记录，不用删" }
+        if model.managing, !model.recorded(tv) { return "只是搜到的，没有记录，不用删" }
         if target { return "切换中" }
         if current {
             switch model.snap.phase {

@@ -26,7 +26,7 @@ enum CaptureWay: String {
 
 /// 界面背后真正干活的：电视名单 + 一次投屏。
 @MainActor
-final class CastController: ObservableObject, CastControlling {
+final class CastController: ObservableObject, CastControlling, TvListKeeping {
     static let shared = CastController()
 
     @Published private(set) var snapshot = SessionSnapshot()
@@ -62,6 +62,7 @@ final class CastController: ObservableObject, CastControlling {
         #else
         inApp = nil
         #endif
+        directory.inFront = { UIApplication.shared.applicationState != .background }
         directory.onChange = { [weak self] in
             self?.objectWillChange.send()
             self?.prepare()
@@ -121,7 +122,9 @@ final class CastController: ObservableObject, CastControlling {
         // 系统的选择框还开着，用户却从控制中心开了直播
         if lanes.owner == .broadcast { inApp?.giveUp() }
         guard s != snapshot else { return }
+        let was = snapshot
         snapshot = s
+        seen(s, was)
         control.update(s)
         if !active { chaseControl() }
         #if DEBUG
@@ -134,6 +137,19 @@ final class CastController: ObservableObject, CastControlling {
         // 镜投开在前台时别自动锁屏，一锁屏系统就停掉投屏
         UIApplication.shared.isIdleTimerDisabled = active || Self.keepAwake
         prepare()
+    }
+
+    /// 投屏里知道的「电视在不在」也告诉名单。
+    private func seen(_ s: SessionSnapshot, _ was: SessionSnapshot) {
+        guard let tv = s.tv else { return }
+        switch s.phase {
+        case .waitingConfirm, .streaming: directory.connected(tv)
+        // 打开镜投时读到的可能是很久以前的
+        case .denied: if Date().timeIntervalSince(s.phaseSince) < 10 { directory.connected(tv) }
+        case .idle, .connecting, .reconnecting, .ended: break
+        }
+        // 停下来可能就是因为电视关了，再搜一轮。在后台停的不搜，回到镜投时本来就会搜
+        if was.phase.isActive, !s.phase.isActive { directory.search(auto: true) }
     }
 
     /// 镜投不在前台、按钮又没露出来时，系统不让改按钮上的字（iPadOS 26.5 上试过），也不会等露出来了再补。
@@ -188,6 +204,9 @@ final class CastController: ObservableObject, CastControlling {
     func search(auto: Bool) { directory.search(auto: auto) }
     func add(scanned: String) throws -> TvRecord { try directory.add(scanned: scanned) }
     func add(host: String, port: Int) async throws -> TvRecord { try await directory.add(host: host, port: port) }
+    func isRecorded(_ id: String) -> Bool { directory.isRecorded(id) }
+    func isOffLan(_ id: String) -> Bool { directory.isOffLan(id) }
+    func watchMissing(_ on: Bool) { directory.watchMissing(on) }
     func rename(_ id: String, to name: String?) { directory.rename(id, to: name) }
     func remove(_ ids: Set<String>) { directory.remove(ids) }
     func undoRemove() { directory.undoRemove() }

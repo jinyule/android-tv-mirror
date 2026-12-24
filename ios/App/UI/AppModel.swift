@@ -70,17 +70,19 @@ final class AppModel: ObservableObject {
     /// 开始投屏前要先办的事：没问过能不能发通知的，问一次。由 RootView 接上。
     var beforeStart: () async -> Void = {}
 
-    @Published var sheet: Sheet?
+    @Published var sheet: Sheet? { didSet { watchMissing() } }
     @Published var snack: Snack?
     @Published var ask: Ask?
     @Published var scope: CaptureScope = .wholeScreen
     @Published var managing = false
     @Published var picked: Set<String> = []
-    @Published var showWelcome = false
+    @Published var showWelcome = false { didSet { watchMissing() } }
     @Published var launchNotice: LaunchNotice?
     @Published private(set) var networkUp = true
     /// 点了开始，正在等用户在系统的框里点。
-    @Published private(set) var awaitingSystem = false
+    @Published private(set) var awaitingSystem = false { didSet { watchMissing() } }
+    /// 镜投开在前台。由 RootView 跟着改。
+    var inFront = false { didSet { watchMissing() } }
     @Published private(set) var dismissedEnd: Date?
     @Published private var blackHidden = false
     /// 刚答的那条：等会话认的这几秒先不显示。
@@ -94,6 +96,7 @@ final class AppModel: ObservableObject {
     private var lastSwitching: TvRecord?
     private var awaitingTimeout: Task<Void, Never>?
     private var launchTask: Task<Void, Never>?
+    private var launchWait: LaunchWait?
     private var stoppedByUser = false
     private let defaults: UserDefaults
 
@@ -145,7 +148,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    var hasRecords: Bool { tvs.contains { $0.recorded } }
+    var hasRecords: Bool { tvs.contains { recorded($0) } }
 
     /// 上次为什么结束；用户收掉了、或者是自己点的停止，就没有。
     var ending: Ending? {
@@ -210,6 +213,14 @@ final class AppModel: ObservableObject {
             if let text = a.reply(s, saved: cast.settings) { show(Snack(text: text, seconds: 4)) }
         }
         if !cast.searching { autoSelect() }
+        // 后来找到了：收掉「没找到」的提示。隔了一会儿的，不突然替用户开始
+        if case .notFound(let tv) = launchNotice, tvs.contains(where: { $0.id == tv.id && $0.online == true }) { launchNotice = nil }
+        watchMissing()
+    }
+
+    /// 首页露在前台、没在投、也没在等系统的框，才悄悄问「没找到」的那几台开了没有。
+    private func watchMissing() {
+        (cast as? TvListKeeping)?.watchMissing(inFront && sheet == nil && !showWelcome && !busy && !awaitingSystem)
     }
 
     private func phaseChanged(from old: SessionPhase, to s: SessionSnapshot) {
@@ -311,6 +322,7 @@ final class AppModel: ObservableObject {
     /// 真正开始。系统直播按钮那条路由按钮自己弹框，这里只是先把投到哪台、投什么交代好。
     func start() {
         guard selected != nil, !busy else { return }
+        dropLaunch()
         defaults.set(true, forKey: Keys.guided)
         dismissedEnd = snap.phaseSince
         launchNotice = nil
@@ -406,7 +418,7 @@ final class AppModel: ObservableObject {
     }
 
     func remove(_ ids: Set<String>) {
-        let gone = tvs.filter { ids.contains($0.id) && $0.recorded && !inUse($0) }
+        let gone = tvs.filter { ids.contains($0.id) && recorded($0) && !inUse($0) }
         guard !gone.isEmpty else { return }
         cast.remove(Set(gone.map(\.id)))
         if gone.contains(where: { $0.id == snap.tv?.id }), !busy { dismissedEnd = snap.phaseSince }
@@ -422,12 +434,12 @@ final class AppModel: ObservableObject {
 
     func manage(starting tv: TvRecord? = nil) {
         guard !busy else { return }
-        picked = tv.map { $0.recorded ? [$0.id] : [] } ?? []
+        picked = tv.map { recorded($0) ? [$0.id] : [] } ?? []
         managing = true
     }
 
     func togglePick(_ tv: TvRecord) {
-        guard tv.recorded, !inUse(tv) else { return }
+        guard recorded(tv), !inUse(tv) else { return }
         if picked.contains(tv.id) { picked.remove(tv.id) } else { picked.insert(tv.id) }
     }
 
@@ -447,19 +459,31 @@ final class AppModel: ObservableObject {
         cast.search(auto: true)
         launchNotice = nil
         launchTask?.cancel()
+        // 靠 VPN 才连得到的搜不到，直接开始
+        if (cast as? TvListKeeping)?.isOffLan(tv.id) == true { return beginStart() }
+        launchWait = LaunchWait(tvId: tv.id)
         launchTask = Task { [weak self] in
-            // 和安卓一样最多找 2.5 秒，听到它就不再等
-            for _ in 0..<25 {
-                try? await Task.sleep(nanoseconds: 100_000_000)
+            while true {
+                try? await Task.sleep(nanoseconds: LaunchWait.tickMs * 1_000_000)
                 guard let self, !Task.isCancelled, !self.busy else { return }
-                if self.tvs.first(where: { $0.id == tv.id })?.online == true { return self.beginStart() }
+                let online = self.tvs.first { $0.id == tv.id }?.online == true
+                switch self.launchWait?.tick(selected: self.cast.selectedTvId, panelOpen: self.sheet != nil, online: online) {
+                case .wait: continue
+                case .start: return self.beginStart()
+                case .notFound: self.launchNotice = .notFound(tv)
+                case .dropped, nil: break
+                }
+                return
             }
-            self?.launchNotice = .notFound(tv)
         }
     }
 
+    /// 进了后台，或者用户自己点了开始：不再替他等。
+    func dropLaunch() { launchWait?.drop() }
+
     /// 不是从主按钮来的开始：能直接弹系统框就弹，不能就摆出带按钮的说明。
     func beginStart() {
+        dropLaunch()
         Task {
             await beforeStart()
             guard !busy else { return }
