@@ -24,12 +24,12 @@ struct CastCard: Widget {
                 DynamicIslandExpandedRegion(.trailing) {
                     if !context.isStale { Clock(since: s.startedAt).padding([.trailing, .top], 10) }
                 }
-                DynamicIslandExpandedRegion(.center) { Words(state: s, stale: context.isStale) }
+                DynamicIslandExpandedRegion(.center) { Words(state: s, stale: context.isStale, island: true) }
                 DynamicIslandExpandedRegion(.bottom) {
                     if !context.isStale { Actions(state: s).padding([.horizontal, .bottom], 8).padding(.top, 4) }
                 }
             } compactLeading: {
-                Image(systemName: "tv.fill").foregroundStyle(Tint.amber).accessibilityLabel(context.isStale ? "投屏中断了" : s.title)
+                Image(systemName: "tv.fill").foregroundStyle(Tint.amber).accessibilityLabel(context.isStale ? "投屏中断了" : s.title.text)
             } compactTrailing: {
                 if context.isStale || s.phase == .reconnecting {
                     Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
@@ -37,7 +37,7 @@ struct CastCard: Widget {
                     Clock(since: s.startedAt).frame(maxWidth: 52)
                 }
             } minimal: {
-                Image(systemName: "tv.fill").foregroundStyle(Tint.amber).accessibilityLabel(context.isStale ? "投屏中断了" : s.title)
+                Image(systemName: "tv.fill").foregroundStyle(Tint.amber).accessibilityLabel(context.isStale ? "投屏中断了" : s.title.text)
             }
             .keylineTint(Tint.amber)
         }
@@ -70,17 +70,63 @@ private struct Words: View {
     @Environment(\.dynamicTypeSize) private var size
     let state: CastCardState
     let stale: Bool
+    /// 灵动岛的高度有上限，超了会切掉下面的按钮：字号比默认大时只留得下两行字。
+    var island = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(stale ? "投屏中断了" : state.title).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
+            LineText(line: stale ? .init(before: "投屏中断了") : state.title).font(.headline)
             if stale {
                 Text("点一下打开镜投，再投一次").font(.subheadline).foregroundStyle(.secondary)
-            } else if !size.isAccessibilitySize || state.phase == .confirming {
-                Text(state.detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+            } else if state.phase == .confirming || (island ? size <= .large : !size.isAccessibilitySize) {
+                LineText(line: state.detail, canStack: !island).font(.subheadline).foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// 一行字，放不下就先缩小一点，再截电视名；短号和别的字都留着。字号比默认大时电视名另起一行。
+private struct LineText: View {
+    @Environment(\.dynamicTypeSize) private var size
+    let line: CastCardState.Line
+    var canStack = true
+
+    var body: some View {
+        Group {
+            if let tv = line.tv {
+                ViewThatFits(in: .horizontal) {
+                    Text(line.text).lineLimit(1)
+                    if !canStack, size > .large {
+                        // 不能拆行又只剩一两个字的地方：先截好，再整行缩小
+                        Text(line.before + tv.fitted(7) + line.after).lineLimit(1).minimumScaleFactor(0.7)
+                    } else if size > .large {
+                        VStack(alignment: .leading, spacing: 0) {
+                            fixed(line.before)
+                            row(tv, before: "")
+                        }
+                    } else {
+                        row(tv, before: line.before)
+                    }
+                }
+            } else {
+                Text(line.text).lineLimit(1).minimumScaleFactor(0.7)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(line.text)
+    }
+
+    private func row(_ tv: TvName, before: String) -> some View {
+        HStack(spacing: 0) {
+            fixed(before)
+            Text(tv.name).lineLimit(1).truncationMode(.tail)
+            fixed(tv.code + line.after)
+        }
+    }
+
+    @ViewBuilder private func fixed(_ s: String) -> some View {
+        if !s.isEmpty { Text(s).lineLimit(1).minimumScaleFactor(0.7).layoutPriority(1) }
     }
 }
 
@@ -90,7 +136,7 @@ private struct Clock: View {
 
     var body: some View {
         if let since {
-            Text(since, style: .timer).monospacedDigit().multilineTextAlignment(.trailing).font(.subheadline)
+            Text(since, style: .timer).monospacedDigit().multilineTextAlignment(.trailing).font(.subheadline).lineLimit(1).minimumScaleFactor(0.5)
                 .frame(maxWidth: 64, alignment: .trailing)
                 .accessibilityLabel("已经投了").accessibilityValue(Text(since, style: .timer))
         }

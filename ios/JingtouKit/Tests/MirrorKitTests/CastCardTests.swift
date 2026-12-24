@@ -76,18 +76,18 @@ final class CastCardTests: XCTestCase {
         let k = keeper()
         XCTAssertFalse(k.update(snap(.idle)))
         XCTAssertTrue(k.update(snap(.connecting)))
-        XCTAssertEqual(board.card?.title, "正在连接客厅")
+        XCTAssertEqual(board.card?.title.text, "正在连接客厅")
         XCTAssertNil(board.card?.switchTo, "还没投上，没有换模式")
         k.update(snap(.waitingConfirm))
-        XCTAssertEqual(board.card?.detail, "在客厅上按「确认」")
+        XCTAssertEqual(board.card?.detail.text, "在客厅上按「确认」")
         k.update(snap(.streaming))
-        XCTAssertEqual(board.card?.title, "正在投到客厅")
+        XCTAssertEqual(board.card?.title.text, "正在投到客厅")
         XCTAssertEqual(board.card?.switchTo, .quality)
         k.update(snap(.streaming, mode: .quality))
-        XCTAssertEqual(board.card?.detail, "观影模式")
+        XCTAssertEqual(board.card?.detail.text, "观影模式")
         XCTAssertEqual(board.card?.switchTo, .lowLatency)
         k.update(snap(.reconnecting, mode: .quality))
-        XCTAssertEqual(board.card?.title, "连接断了，正在重连")
+        XCTAssertEqual(board.card?.title.text, "连接断了，正在重连")
         XCTAssertFalse(k.update(snap(.ended)))
         XCTAssertNil(board.card)
         XCTAssertEqual(board.opens, 1)
@@ -180,7 +180,7 @@ final class CastCardTests: XCTestCase {
         board.card = nil
         time += 1
         s.update(snap(.reconnecting))
-        XCTAssertEqual(poster.shown[.casting], CastNote(title: "连接断了，正在重连", body: "跟手模式", switchTo: .quality))
+        XCTAssertEqual(poster.shown[.casting], CastNote(title: "连接断了，正在重连", body: "客厅 · 跟手模式", switchTo: .quality))
         XCTAssertNotNil(poster.pending[.ended])
         for _ in 0..<60 {
             time += 1
@@ -188,9 +188,9 @@ final class CastCardTests: XCTestCase {
         }
         XCTAssertEqual(poster.posts[.casting], 1, "补一次就够，不反复弹")
         s.update(snap(.streaming))
-        XCTAssertEqual(poster.shown[.casting]?.title, "正在投到「客厅」")
+        XCTAssertEqual(poster.shown[.casting]?.title, "正在投屏")
         s.update(snap(.reconnecting))
-        XCTAssertEqual(poster.shown[.casting]?.title, "正在投到「客厅」", "已经有一条的，重连不打扰")
+        XCTAssertEqual(poster.shown[.casting]?.title, "正在投屏", "已经有一条的，重连不打扰")
     }
 
     /// 镜投被系统杀掉只说一遍：卡片在就等它过期改口，没有卡片才靠排好的通知。
@@ -230,7 +230,7 @@ final class CastCardTests: XCTestCase {
     func testControlFace() {
         XCTAssertEqual(CastControlFace(nil).text, "开始投屏")
         XCTAssertFalse(CastControlFace(snap(.ended)).isOn)
-        XCTAssertEqual(CastControlFace(snap(.streaming)).text, "正在投到客厅")
+        XCTAssertEqual(CastControlFace(snap(.streaming)).text, "客厅")
         XCTAssertEqual(CastControlFace(snap(.streaming)).hint, "停止投屏")
         for p in [SessionPhase.connecting, .waitingConfirm, .reconnecting] { XCTAssertTrue(CastControlFace(snap(p)).isOn, "\(p) 时按一下也是停") }
     }

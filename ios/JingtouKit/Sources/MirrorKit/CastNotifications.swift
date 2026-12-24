@@ -216,10 +216,12 @@ struct CastNote: Equatable, Sendable {
 
     static let interrupted = CastNote(title: "投屏已结束", body: "投屏中断了，可能是系统把镜投停掉了")
 
+    /// 电视名写在正文里：标题只有一行，字号一大短号就被系统截掉；正文会折行。
     static func casting(_ s: SessionSnapshot) -> CastNote {
         let low = s.settings.mode == .lowLatency
-        let title = s.phase == .reconnecting ? "连接断了，正在重连" : "正在投到\(s.tv == nil ? "电视" : quoted(s.tv))"
-        return CastNote(title: title, body: low ? "跟手模式" : "观影模式", switchTo: low ? .quality : .lowLatency)
+        return CastNote(title: s.phase == .reconnecting ? "连接断了，正在重连" : "正在投屏",
+                        body: [s.tv?.showName, low ? "跟手模式" : "观影模式"].compactMap { $0 }.joined(separator: " · "),
+                        switchTo: low ? .quality : .lowLatency)
     }
 
     static func slow(_ t: SlowTip) -> CastNote { CastNote(title: SlowTip.title, body: t.body, tip: t) }
@@ -237,7 +239,7 @@ struct CastNote: Equatable, Sendable {
         return CastNote(title: "投屏已结束", body: body)
     }
 
-    private static func quoted(_ tv: TvRecord?) -> String { tv.map { "「\($0.customName ?? $0.name)」" } ?? "" }
+    private static func quoted(_ tv: TvRecord?) -> String { tv.map { "「\($0.showName)」" } ?? "" }
 }
 
 /// 先叫的先办完。

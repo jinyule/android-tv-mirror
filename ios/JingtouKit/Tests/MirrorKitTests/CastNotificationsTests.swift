@@ -92,7 +92,7 @@ final class CastNotificationsTests: XCTestCase {
         n.update(snap(.waitingConfirm))
         XCTAssertTrue(shown.isEmpty, "接上以后才放")
         n.update(snap(.streaming))
-        XCTAssertEqual(shown[.casting], CastNote(title: "正在投到「客厅」", body: "跟手模式", switchTo: .quality))
+        XCTAssertEqual(shown[.casting], CastNote(title: "正在投屏", body: "客厅 · 跟手模式", switchTo: .quality))
         // 每秒一次的快照、断线重连都不重发
         let before = count
         for _ in 0..<10 { pass(1000); n.update(snap(.streaming)) }
@@ -101,7 +101,7 @@ final class CastNotificationsTests: XCTestCase {
         XCTAssertEqual(count, before)
         n.update(snap(.streaming, mode: .quality))
         XCTAssertEqual(shown[.casting]?.switchTo, .lowLatency)
-        XCTAssertEqual(shown[.casting]?.body, "观影模式")
+        XCTAssertEqual(shown[.casting]?.body, "客厅 · 观影模式")
         n.update(snap(.ended, "stopped"))
         XCTAssertTrue(shown.isEmpty && pending.isEmpty, "自己停的什么都不留")
     }

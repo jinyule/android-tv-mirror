@@ -134,7 +134,7 @@ final class CastNoteScenarioTests: XCTestCase {
         run(n, .streaming, seconds: 300); check("静止 5 分钟")
         run(n, .reconnecting, seconds: 30); check("重连 30 秒")
         run(n, .streaming, seconds: 10, tv: tv2); check("换电视")
-        XCTAssertEqual(center.shown[.casting]?.title, "正在投到「卧室」")
+        XCTAssertEqual(center.shown[.casting]?.body, "卧室 · 跟手模式")
         n.update(snap(.ended, "stopped", since: Date()))
         center.pass(120_000); check("正常停止后 2 分钟")
         XCTAssertEqual(bad, [])

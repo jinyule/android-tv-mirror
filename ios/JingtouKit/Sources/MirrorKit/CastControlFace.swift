@@ -16,17 +16,26 @@ public struct CastControlFace: Equatable, Sendable {
     /// 「按住以……」后面接的话，也是旁白念的动作。
     public var hint: String { isOn ? "停止投屏" : "开始投屏" }
 
+    /// 中号按钮的第二行只放得下 7 个字宽，系统又只从末尾截：先截好，短号才留得住。
+    /// 旁白也只念看得见的字：在按钮里另写读屏文字，系统不认（iOS 26.5 试过）。
+    static let nameWidth = 7
+    /// 字号调大以后：系统缩字有下限，放得下的字变少；到了辅助功能的字号，多出来的直接画到按钮外面。
+    static let bigTextNameWidth = 6
+
     private init(isOn: Bool, text: String) {
         self.isOn = isOn
         self.text = text
     }
 
-    public init(_ snap: SessionSnapshot?) {
+    /// - Parameter bigText: 系统字号比默认的大
+    public init(_ snap: SessionSnapshot?, bigText: Bool = false) {
         isOn = snap?.phase.isActive ?? false
         switch snap?.phase {
         case .connecting, .waitingConfirm: text = "正在连接"
         case .reconnecting: text = "正在重连"
-        case .streaming: text = "正在投到" + (snap?.tv.map { $0.customName ?? $0.name } ?? "电视")
+        case .streaming:
+            // 按钮亮着就是在投，字只写哪台，和系统的无线局域网按钮一样
+            text = snap?.tv?.shown.fitted(bigText ? Self.bigTextNameWidth : Self.nameWidth) ?? "正在投屏"
         case .idle, .denied, .ended, nil: text = "开始投屏"
         }
     }
