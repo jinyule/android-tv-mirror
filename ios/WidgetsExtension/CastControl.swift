@@ -30,6 +30,9 @@ struct CastControl: ControlWidget {
     struct Provider: ControlValueProvider {
         var previewValue: CastControlFace { .idle }
 
-        func currentValue() async throws -> CastControlFace { CastControlFace(CastLink.casting) }
+        func currentValue() async throws -> CastControlFace {
+            let bigText = await MainActor.run { UITraitCollection.current.preferredContentSizeCategory > .large }
+            return CastControlFace(CastLink.casting, bigText: bigText)
+        }
     }
 }

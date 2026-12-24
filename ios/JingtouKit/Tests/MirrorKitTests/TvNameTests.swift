@@ -1,3 +1,4 @@
+import CoreText
 @testable import MirrorKit
 import XCTest
 
@@ -39,10 +40,35 @@ final class TvNameTests: XCTestCase {
     func testFitted() {
         XCTAssertEqual(tv("示例电视").shown.fitted(7), "示例电视-7F3A", "正好放下的不截")
         XCTAssertEqual(tv(Self.long).shown.fitted(10), "示例电视名字…-7F3A")
-        XCTAssertEqual(tv("Example TV in the living").shown.fitted(10), "Example TV in…-7F3A")
-        XCTAssertEqual(tv("示例👨‍👩‍👧‍👦的大电视机").shown.fitted(7), "示例👨‍👩‍👧‍👦…-7F3A")
+        XCTAssertEqual(tv("Example TV in the living").shown.fitted(10), "Example TV i…-7F3A")
+        XCTAssertEqual(tv("示例👨‍👩‍👧‍👦的大电视机").shown.fitted(8), "示例👨‍👩‍👧‍👦…-7F3A")
         XCTAssertEqual(tv("示例电视", custom: "一二三四五六七八九十").shown.fitted(6), "一二三四五…", "自己起的没有短号")
         for w in 1...30 { XCTAssertTrue(tv(Self.long).shown.fitted(w).hasSuffix("-7F3A")) }
+    }
+
+    /// 估的宽度不能比系统字体画出来的窄，也不能宽得离谱。
+    func testWidthAgainstTheRealFont() {
+        func real(_ s: String) -> Double {
+            [12, 13, 15, 17].map { size -> Double in
+                let font = CTFontCreateUIFontForLanguage(.system, size, "zh-Hans" as CFString)!
+                func line(_ s: String) -> Double {
+                    let t = NSAttributedString(string: s, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+                    return CTLineGetTypographicBounds(CTLineCreateWithAttributedString(t), nil, nil, nil)
+                }
+                return line(s) / (line("示例电视") / 4) * 100
+            }.max()!
+        }
+        for c in (0x20...0x7E).map({ String(UnicodeScalar(UInt8($0))) }) + ["é", "Ж", "Щ", "あ", "한", "電", "·", "📺", "👨‍👩‍👧‍👦", "🇨🇳", "❤️"] {
+            let ten = String(repeating: c, count: 10)
+            XCTAssertGreaterThanOrEqual(Double(TvName.width(ten)) + 0.01, real(ten), c)
+        }
+        for name in ["示例电视", "SKYWORTH TV 55E6200", "55E6200", "WWMMWWMM", "Example TV in the living", "示例📺客厅👨‍👩‍👧‍👦大屏电视", Self.long] {
+            for id in [Self.id, "dddd0000-1", "wwmm0000-1", "11110000-1"] {
+                let n = tv(name, id: id).shown
+                XCTAssertLessThan(Double(TvName.width(n.full)), real(n.full) * 1.1, n.full)
+                for w in [7, 10, 14] { XCTAssertLessThanOrEqual(real(n.fitted(w)), Double(w * 100), n.fitted(w)) }
+            }
+        }
     }
 
     /// 卡片、按钮、通知和列表写的是同一个名字。
@@ -52,12 +78,11 @@ final class TvNameTests: XCTestCase {
             XCTAssertEqual(CastCardState(s)?.title.text, "正在投到" + n)
             XCTAssertEqual(CastCardState(snap(t, .waitingConfirm))?.detail.text, "在\(n)上按「确认」")
             XCTAssertEqual(CastControlFace(s).text, t.shown.fitted(7))
-            XCTAssertEqual(CastNote.casting(s).title, "正在投到「\(n)」")
-            XCTAssertEqual(CastNote.casting(s).body, "跟手模式", "没截的不重复写")
+            XCTAssertEqual(CastNote.casting(s).body, n + " · 跟手模式")
         }
         XCTAssertEqual(CastCardState(snap(nil))?.title.text, "正在投到电视")
         XCTAssertEqual(CastControlFace(snap(nil)).text, "正在投屏")
-        XCTAssertEqual(CastNote.casting(snap(nil)).title, "正在投到电视")
+        XCTAssertEqual(CastNote.casting(snap(nil)).body, "跟手模式")
     }
 
     func testLongNameKeepsCode() throws {
@@ -67,9 +92,10 @@ final class TvNameTests: XCTestCase {
         XCTAssertEqual(card.title.text, "正在投到" + full, "旁白念完整的")
         let face = CastControlFace(s)
         XCTAssertEqual(face.text, "示例电…-7F3A")
+        XCTAssertEqual(CastControlFace(s, bigText: true).text, "示例…-7F3A")
         let note = CastNote.casting(s)
-        XCTAssertTrue(note.title.hasSuffix("…-7F3A」"), note.title)
-        XCTAssertTrue(note.body.contains(full), "标题截了，完整的名字写在正文里")
+        XCTAssertFalse(note.title.contains("示例"), "标题只有一行，字号大了会截掉短号")
+        XCTAssertEqual(note.body, full + " · 跟手模式")
     }
 
     /// 装新版时上一版的卡片可能还在：它没有短号那一项。

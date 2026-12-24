@@ -85,6 +85,22 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(names("aa05-1"), ["示例又改-AA05", "示例又改-AA05"])
     }
 
+    /// 老记录没有编号，电视升级后带了编号、端口也变了：起的名字跟过去；已经按编号起过的不被旧的盖掉。
+    func testCustomNameSurvivesUpgradeWithNewPort() {
+        let s = store()
+        s.remember(TvRecord(id: "a", name: "示例电视", host: "10.0.0.5", port: 27190))
+        s.rename(s.records()[0], to: "客厅")
+        s.applyFound([FoundTv(name: "示例电视", host: "10.0.0.5", port: 27183, tvId: "aa05-1")])
+        XCTAssertEqual(s.records().map(\.port), [27183])
+        XCTAssertEqual(s.records()[0].showName, "客厅")
+        s.applyFound([FoundTv(name: "示例电视", host: "10.0.0.9", port: 27183, tvId: "aa05-1")])
+        XCTAssertEqual(s.records()[0].showName, "客厅")
+
+        // 同一个地址后来是另一台：不沿用
+        s.applyFound([FoundTv(name: "别的", host: "10.0.0.9", port: 27183, tvId: "bb06-1")])
+        XCTAssertNotEqual(s.records().first { $0.tvId == "bb06-1" }?.showName, "客厅")
+    }
+
     func testCustomNamesFollowTheTv() {
         let s = store()
         s.remember(tv("10.0.0.5", nil, "电视"))

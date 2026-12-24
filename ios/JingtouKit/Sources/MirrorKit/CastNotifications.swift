@@ -216,19 +216,12 @@ struct CastNote: Equatable, Sendable {
 
     static let interrupted = CastNote(title: "投屏已结束", body: "投屏中断了，可能是系统把镜投停掉了")
 
-    /// 标题只有一行，系统只从末尾截；按最窄的手机留。
-    static let nameWidth = 11
-
+    /// 电视名写在正文里：标题只有一行，字号一大短号就被系统截掉；正文会折行。
     static func casting(_ s: SessionSnapshot) -> CastNote {
         let low = s.settings.mode == .lowLatency
-        var title = "连接断了，正在重连", body = low ? "跟手模式" : "观影模式"
-        if s.phase != .reconnecting {
-            let tv = s.tv?.shown, short = tv?.fitted(nameWidth)
-            title = "正在投到" + (short.map { "「\($0)」" } ?? "电视")
-            // 通知没法单独交代旁白念什么：标题截了，正文里就写全
-            if let tv, short != tv.full { body += "，电视是「\(tv.full)」" }
-        }
-        return CastNote(title: title, body: body, switchTo: low ? .quality : .lowLatency)
+        return CastNote(title: s.phase == .reconnecting ? "连接断了，正在重连" : "正在投屏",
+                        body: [s.tv?.showName, low ? "跟手模式" : "观影模式"].compactMap { $0 }.joined(separator: " · "),
+                        switchTo: low ? .quality : .lowLatency)
     }
 
     static func slow(_ t: SlowTip) -> CastNote { CastNote(title: SlowTip.title, body: t.body, tip: t) }

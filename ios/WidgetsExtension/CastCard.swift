@@ -84,7 +84,7 @@ private struct Words: View {
     }
 }
 
-/// 一行字，放不下就先缩小一点，再截电视名；短号和别的字都留着。字特别大时电视名另起一行。
+/// 一行字，放不下就先缩小一点，再截电视名；短号和别的字都留着。字号比默认大时电视名另起一行。
 private struct LineText: View {
     @Environment(\.dynamicTypeSize) private var size
     let line: CastCardState.Line
@@ -94,7 +94,7 @@ private struct LineText: View {
             if let tv = line.tv {
                 ViewThatFits(in: .horizontal) {
                     Text(line.text).lineLimit(1)
-                    if size.isAccessibilitySize {
+                    if size > .large {
                         VStack(alignment: .leading, spacing: 0) {
                             fixed(line.before)
                             row(tv, before: "")

@@ -180,7 +180,7 @@ final class CastCardTests: XCTestCase {
         board.card = nil
         time += 1
         s.update(snap(.reconnecting))
-        XCTAssertEqual(poster.shown[.casting], CastNote(title: "连接断了，正在重连", body: "跟手模式", switchTo: .quality))
+        XCTAssertEqual(poster.shown[.casting], CastNote(title: "连接断了，正在重连", body: "客厅 · 跟手模式", switchTo: .quality))
         XCTAssertNotNil(poster.pending[.ended])
         for _ in 0..<60 {
             time += 1
@@ -188,9 +188,9 @@ final class CastCardTests: XCTestCase {
         }
         XCTAssertEqual(poster.posts[.casting], 1, "补一次就够，不反复弹")
         s.update(snap(.streaming))
-        XCTAssertEqual(poster.shown[.casting]?.title, "正在投到「客厅」")
+        XCTAssertEqual(poster.shown[.casting]?.title, "正在投屏")
         s.update(snap(.reconnecting))
-        XCTAssertEqual(poster.shown[.casting]?.title, "正在投到「客厅」", "已经有一条的，重连不打扰")
+        XCTAssertEqual(poster.shown[.casting]?.title, "正在投屏", "已经有一条的，重连不打扰")
     }
 
     /// 镜投被系统杀掉只说一遍：卡片在就等它过期改口，没有卡片才靠排好的通知。

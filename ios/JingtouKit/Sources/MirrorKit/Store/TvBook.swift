@@ -165,6 +165,8 @@ struct TvBook: Codable, Equatable {
         guard let i = byId ?? byAddr ?? legacy else { return }
         let keep = pinned != nil && pinned == Self.key(history[i].host, history[i].port)
         history[i].name = Self.displayName(name) ?? history[i].name
+        // 端口也变了的话，起的名字还按旧地址记着：趁现在知道旧地址，先转过去
+        if history[i].tvId == nil { learnName(host: history[i].host, port: history[i].port, tvId: tv) }
         history[i].tvId = tv
         if !keep {
             history[i].host = host
