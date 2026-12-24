@@ -165,10 +165,11 @@ public enum DeviceDiscovery {
     ///
     /// - Parameters:
     ///   - known: 历史、扫码、手填的地址，优先问；主机名会先解析
+    ///   - again: 过一会儿再问一遍，防丢包；只轻轻问一声时为 false
     ///   - sweep: 要不要把整个网段问一遍；只问某一台时为 false
     ///   - cancelled: 返回 true 就提前结束
     static func search(known: [String], interfaces: [LanInterface], sweep: Bool, timeoutMs: Int64, port: Int = Proto.discoveryPort,
-                       cancelled: () -> Bool = { false }, enough: (FoundTv) -> Bool = { _ in false },
+                       again: Bool = true, cancelled: () -> Bool = { false }, enough: (FoundTv) -> Bool = { _ in false },
                        onFound: (FoundTv) -> Void = { _ in }) -> Outcome {
         var out = Outcome()
         var ports: [Port] = []
@@ -206,7 +207,7 @@ public enum DeviceDiscovery {
         while !cancelled() {
             let now = Proto.nowMs()
             if now >= deadline { break }
-            if !secondQueued && queue.isEmpty && now - start >= min(secondRoundMs, timeoutMs / 2) {
+            if again && !secondQueued && queue.isEmpty && now - start >= min(secondRoundMs, timeoutMs / 2) {
                 secondQueued = true
                 queue = second[...]
             }

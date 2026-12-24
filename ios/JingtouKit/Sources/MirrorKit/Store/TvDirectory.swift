@@ -14,6 +14,14 @@ struct TvProbe: Sendable {
         }, onFound: heard)
     }
     var clock: @Sendable () -> Int64 = { Proto.nowMs() }
+    /// 给这几个地址各发一个搜索包，等一秒；cancelled 时马上停。
+    var nudge: @Sendable (_ hosts: [String], _ nets: [LanInterface], _ cancelled: () -> Bool) -> [FoundTv] = { hosts, nets, cancelled in
+        var left = hosts.count
+        return DeviceDiscovery.search(known: hosts, interfaces: nets, sweep: false, timeoutMs: 1_000, again: false, cancelled: cancelled, enough: { _ in
+            left -= 1
+            return left <= 0
+        }).found
+    }
     /// 有的路由器挡搜索用的 UDP：端口连得上也算在。
     var connects: @Sendable (_ host: String, _ port: Int, _ timeoutMs: Int64) -> Bool = { host, port, timeout in
         let s = TcpSocket()
@@ -63,6 +71,7 @@ public final class TvDirectory {
     private var searchedOnce = false
     private var lastSearchMs: Int64?
     private var watching = false
+    private var missing: Task<Void, Never>?
     /// 用户点过的那台。
     private var picked: TvRecord?
     /// 刚删掉的多半还开着、马上又会搜到：先不显示，直到用户自己搜、扫码或手填。
@@ -205,6 +214,43 @@ public final class TvDirectory {
                 }
             }
         }
+    }
+
+    // MARK: 「没找到」的，后来开了
+
+    /// 首页开在前台、没在投时打开，离开就关。镜投先开着、电视后来才开，不用用户再点「搜索」：
+    /// 每隔 `every` 秒给正写着「没找到」的那几台各发一个搜索包，答了就改成在线。反过来只由 `search` 来定，免得丢一个包就来回跳。
+    public func watchMissing(_ on: Bool, every seconds: Double = 10) {
+        if on == (missing != nil) { return }
+        missing?.cancel()
+        missing = !on ? nil : Task { [weak self] in
+            while true {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                guard !Task.isCancelled, let self else { return }
+                await self.nudgeMissing()
+            }
+        }
+    }
+
+    private func nudgeMissing() async {
+        // 还没放行「本地网络」时不发，免得弹出系统的询问框
+        guard access == .allowed, !searching else { return }
+        let asked = tvs.filter { $0.online == false && store.isKnown($0.id) }
+        let nets = probe.nets(), probe = probe
+        if asked.isEmpty || nets.isEmpty { return }
+        var hosts: [String] = []
+        for t in asked where !hosts.contains(t.host) { hosts.append(t.host) }
+        let work = Task.detached(priority: .utility) { [hosts] in probe.nudge(hosts, nets) { Task.isCancelled } }
+        let answers = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        if Task.isCancelled { return }
+        // 那个地址可能已经换给另一台了：对得上的才算；这会儿刚删掉的、已经在线的也不用管
+        let mine = answers.filter { f in
+            tvs.contains { t in t.online == false && asked.contains { $0.id == t.id } && TvBook.same(t.host, t.port, t.tvId, f.host, f.port, f.tvId) }
+        }
+        if mine.isEmpty { return }
+        store.applyFound(mine)
+        mine.forEach(confirm)
+        refresh()
     }
 
     // MARK: 增删改名

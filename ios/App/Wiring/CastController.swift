@@ -26,7 +26,7 @@ enum CaptureWay: String {
 
 /// 界面背后真正干活的：电视名单 + 一次投屏。
 @MainActor
-final class CastController: ObservableObject, CastControlling, TvRecordKeeping {
+final class CastController: ObservableObject, CastControlling, TvListKeeping {
     static let shared = CastController()
 
     @Published private(set) var snapshot = SessionSnapshot()
@@ -204,6 +204,7 @@ final class CastController: ObservableObject, CastControlling, TvRecordKeeping {
     func add(scanned: String) throws -> TvRecord { try directory.add(scanned: scanned) }
     func add(host: String, port: Int) async throws -> TvRecord { try await directory.add(host: host, port: port) }
     func isRecorded(_ id: String) -> Bool { directory.isRecorded(id) }
+    func watchMissing(_ on: Bool) { directory.watchMissing(on) }
     func rename(_ id: String, to name: String?) { directory.rename(id, to: name) }
     func remove(_ ids: Set<String>) { directory.remove(ids) }
     func undoRemove() { directory.undoRemove() }

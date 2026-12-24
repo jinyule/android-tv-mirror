@@ -38,11 +38,13 @@ struct RootView: View {
         .task { await notices.check() }
         .onAppear {
             model.beforeStart = { [notices] in await notices.askOnce() }
+            model.inFront = scenePhase == .active
             model.appeared()
             if !model.showWelcome { permission.check() }
             handleLaunch()
         }
         .onChange(of: scenePhase) { phase in
+            model.inFront = phase == .active
             guard phase == .active else { return }
             Task { await notices.check() }
             model.appeared()

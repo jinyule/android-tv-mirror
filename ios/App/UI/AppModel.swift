@@ -70,17 +70,19 @@ final class AppModel: ObservableObject {
     /// 开始投屏前要先办的事：没问过能不能发通知的，问一次。由 RootView 接上。
     var beforeStart: () async -> Void = {}
 
-    @Published var sheet: Sheet?
+    @Published var sheet: Sheet? { didSet { watchMissing() } }
     @Published var snack: Snack?
     @Published var ask: Ask?
     @Published var scope: CaptureScope = .wholeScreen
     @Published var managing = false
     @Published var picked: Set<String> = []
-    @Published var showWelcome = false
+    @Published var showWelcome = false { didSet { watchMissing() } }
     @Published var launchNotice: LaunchNotice?
     @Published private(set) var networkUp = true
     /// 点了开始，正在等用户在系统的框里点。
-    @Published private(set) var awaitingSystem = false
+    @Published private(set) var awaitingSystem = false { didSet { watchMissing() } }
+    /// 镜投开在前台。由 RootView 跟着改。
+    var inFront = false { didSet { watchMissing() } }
     @Published private(set) var dismissedEnd: Date?
     @Published private var blackHidden = false
     /// 刚答的那条：等会话认的这几秒先不显示。
@@ -210,6 +212,12 @@ final class AppModel: ObservableObject {
             if let text = a.reply(s, saved: cast.settings) { show(Snack(text: text, seconds: 4)) }
         }
         if !cast.searching { autoSelect() }
+        watchMissing()
+    }
+
+    /// 首页露在前台、没在投、也没在等系统的框，才悄悄问「没找到」的那几台开了没有。
+    private func watchMissing() {
+        (cast as? TvListKeeping)?.watchMissing(inFront && sheet == nil && !showWelcome && !busy && !awaitingSystem)
     }
 
     private func phaseChanged(from old: SessionPhase, to s: SessionSnapshot) {
