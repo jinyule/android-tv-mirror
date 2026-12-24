@@ -243,6 +243,7 @@ public final class TvDirectory {
 
     /// 首页开在前台、没在投时打开，离开就关。镜投先开着、电视后来才开，不用用户再点「搜索」：
     /// 每隔 `every` 秒给正写着「没找到」的那几台各发一个搜索包，答了就改成在线。反过来只由 `search` 来定，免得丢一个包就来回跳。
+    /// 只改在线这一样，不碰记录：地址、名字、编号都由 `search` 来认。
     public func watchMissing(_ on: Bool, every seconds: Double = 10) {
         if on == (missing != nil) { return }
         missing?.cancel()
@@ -258,7 +259,7 @@ public final class TvDirectory {
     private func nudgeMissing() async {
         // 还没放行「本地网络」时不发，免得弹出系统的询问框
         guard access == .allowed, !searching else { return }
-        let asked = tvs.filter { $0.online == false && store.isKnown($0.id) }
+        let asked = tvs.filter { $0.online == false && $0.tvId != nil && store.isKnown($0.id) }
         let nets = probe.nets(), probe = probe
         if asked.isEmpty || nets.isEmpty { return }
         var hosts: [String] = []
@@ -266,12 +267,14 @@ public final class TvDirectory {
         let work = Task.detached(priority: .utility) { [hosts] in probe.nudge(hosts, nets) { Task.isCancelled } }
         let answers = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
         if Task.isCancelled { return }
-        // 那个地址可能已经换给另一台了：对得上的才算；这会儿刚删掉的、已经在线的也不用管
+        // 编号对得上、又是从记着的地址答的才算：地址可能已经换给另一台；搬了家的写成在线，照旧地址也连不上。没有编号的认不准，不动
         let mine = answers.filter { f in
-            tvs.contains { t in t.online == false && asked.contains { $0.id == t.id } && TvBook.same(t.host, t.port, t.tvId, f.host, f.port, f.tvId) }
+            tvs.contains { t in
+                t.online == false && asked.contains { $0.id == t.id } && t.tvId != nil && t.tvId == f.tvId
+                    && TvBook.key(t.host, t.port) == TvBook.key(f.host, f.port)
+            }
         }
         if mine.isEmpty { return }
-        store.applyFound(mine)
         mine.forEach(confirm)
         refresh()
     }

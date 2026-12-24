@@ -20,6 +20,8 @@ final class TvPresenceTests: XCTestCase {
             var knocks = 0
             /// 轻轻问过的地址，一次一行
             var nudged: [[String]] = []
+            /// 只给定时询问的答复
+            var nudgeAnswers: [FoundTv] = []
             var nowMs: Int64 = 1_000_000
             /// 放行以前，问了不返回
             var hold: DispatchSemaphore?
@@ -41,7 +43,7 @@ final class TvPresenceTests: XCTestCase {
             p.nudge = { hosts, _, _ in
                 let (list, hold) = self.s.with { s -> ([FoundTv], DispatchSemaphore?) in
                     s.nudged.append(hosts)
-                    return (s.answering.filter { hosts.contains($0.host) }, s.hold)
+                    return ((s.answering + s.nudgeAnswers).filter { hosts.contains($0.host) }, s.hold)
                 }
                 hold?.wait()
                 return list
@@ -78,8 +80,8 @@ final class TvPresenceTests: XCTestCase {
     }
     private var online: Bool? { list.tvs.first { $0.host == "10.0.0.5" }?.online }
     /// 用过这台，搜的时候它没开。
-    private func missed() async {
-        store.remember(TvRecord(id: "tv-5", tvId: "tv-5", name: "客厅", host: "10.0.0.5", port: 27183))
+    private func missed(remember: Bool = true) async {
+        if remember { store.remember(TvRecord(id: "tv-5", tvId: "tv-5", name: "客厅", host: "10.0.0.5", port: 27183)) }
         await search()
         XCTAssertEqual(online, false)
     }
@@ -326,6 +328,41 @@ final class TvPresenceTests: XCTestCase {
         await until("问过") { nudged.count >= 2 }
         XCTAssertEqual(online, false)
         XCTAssertEqual(store.records().map(\.tvId), ["tv-5"])
+    }
+
+    /// 两台都有记录，乙搬到了甲原来的地址并答了询问：谁都不变，记录一条不少、一字不改。下一轮搜索再认。
+    func testMovedTvIsLeftToTheSearch() async {
+        store.remember(TvRecord(id: "tv-6", tvId: "tv-6", name: "卧室", host: "10.0.0.6", port: 27183))
+        await missed()
+        let before = store.records()
+        home.set { $0.nudgeAnswers = [FoundTv(name: "改了名", host: "10.0.0.5", port: 27183, tvId: "tv-6")] }
+        list.watchMissing(true, every: 0.02)
+        await until("问过") { nudged.count >= 3 }
+        XCTAssertEqual(list.tvs.map(\.online), [false, false])
+        XCTAssertEqual(store.records(), before)
+    }
+
+    /// 对得上的那台只变在线：它这会儿报的新名字也不写进记录。
+    func testNudgeDoesNotTouchTheRecord() async {
+        await missed()
+        let before = store.records()
+        home.set { $0.nudgeAnswers = [FoundTv(name: "改了名", host: "10.0.0.5", port: 27183, tvId: "tv-5")] }
+        list.watchMissing(true, every: 0.02)
+        await until("变在线") { online == true }
+        XCTAssertEqual(store.records(), before)
+    }
+
+    /// 没有编号的记录认不准是谁答的：不问、不动。
+    func testRecordWithoutIdIsNotTouched() async {
+        store.remember(TvRecord(id: "addr/10.0.0.5:27183", name: "10.0.0.5", host: "10.0.0.5", port: 27183))
+        await missed(remember: false)
+        let before = store.records()
+        home.set { $0.nudgeAnswers = [FoundTv(name: "别人", host: "10.0.0.5", port: 27183, tvId: "tv-9")] }
+        list.watchMissing(true, every: 0.02)
+        await wait()
+        XCTAssertTrue(nudged.isEmpty)
+        XCTAssertEqual(online, false)
+        XCTAssertEqual(store.records(), before)
     }
 
     /// 少答一次不会从在线掉下去；没搜过之前不发包，免得弹出系统的询问框。
