@@ -523,6 +523,72 @@ public class TvPresenceTest {
         assertOnline("回话了");
     }
 
+    private void seen(SessionStatus.Phase p, String name) {
+        ReflectionHelpers.callInstanceMethod(controller.get(), "watchCast",
+                ReflectionHelpers.ClassParameter.from(MirrorSession.class, rig.session),
+                ReflectionHelpers.ClassParameter.from(SessionStatus.class, new SessionStatus(p,
+                        Target.of(name, HOST, 27183), 0, 120_000, null, null, "low_latency", "contain", 1080,
+                        SessionStatus.Audio.ON, 0, false, null)));
+    }
+
+    /** 首页列表用的那份，每台写什么。 */
+    private String listed() {
+        List<TvList.Item> items = ReflectionHelpers.callInstanceMethod(controller.get(), "items");
+        StringBuilder out = new StringBuilder();
+        for (TvList.Item it : items) out.append(TvNames.show(it)).append('\n');
+        return out.toString();
+    }
+
+    private static void searched(String name) {
+        ReflectionHelpers.setStaticField(MainActivity.class, "lastFound",
+                new ArrayList<>(Arrays.asList(new DeviceDiscovery.Found(name, HOST, 27183, ID, 1),
+                        new DeviceDiscovery.Found("另一台", "10.0.0.97", 27183, ID2))));
+    }
+
+    /** 第 67 节：电视改了名，手机没再搜、直接连上：列表马上是新名。投着的时候又改、又搜到的，不被连上时的名字盖回去。 */
+    @Test public void nameFromConnectingReachesTheListAtOnce() throws Exception {
+        DeviceHistory.remember(ctx(), "旧名字", HOST, 27183, ID);
+        launch();
+        rig = new TipSessionTest.Rig();
+        searched("旧名字");
+        seen(SessionStatus.Phase.CONNECTING, "旧名字");
+        assertTrue(listed(), listed().contains("旧名字"));
+        seen(SessionStatus.Phase.CONNECTED, "新名字");
+        String t = listed();
+        assertTrue(t, t.contains("新名字") && !t.contains("旧名字") && t.contains("另一台"));
+        List<DeviceDiscovery.Found> now = ReflectionHelpers.getStaticField(MainActivity.class, "lastFound");
+        assertEquals("别的都不动", 1, now.get(0).pairQr);
+        assertEquals(ID, now.get(0).tvId);
+        searched("更新的名字");
+        seen(SessionStatus.Phase.CONNECTED, "新名字");
+        assertTrue(listed(), listed().contains("更新的名字"));
+        // 断线重连又问到一次名字
+        seen(SessionStatus.Phase.RECONNECTING, "新名字");
+        seen(SessionStatus.Phase.CONNECTED, "第三个名字");
+        assertTrue(listed(), listed().contains("第三个名字"));
+    }
+
+    /** 自己在手机上起的名字永远排在前面，电视改名只改小字里的原名。 */
+    @Test public void nameGivenOnThePhoneStaysFirst() throws Exception {
+        DeviceHistory.remember(ctx(), "旧名字", HOST, 27183, ID);
+        TvNames.rename(ctx(), Target.of("旧名字", HOST, 27183), ID, "我起的");
+        launch();
+        rig = new TipSessionTest.Rig();
+        searched("旧名字");
+        seen(SessionStatus.Phase.CONNECTED, "新名字");
+        assertTrue(listed(), listed().contains("我起的") && !listed().contains("新名字"));
+        assertEquals("我起的", TvNames.show(Target.of("新名字", HOST, 27183), ID));
+    }
+
+    @Test public void renamedMatchesByIdThenAddress() {
+        List<DeviceDiscovery.Found> l = Arrays.asList(new DeviceDiscovery.Found("甲", HOST, 27183, ID),
+                new DeviceDiscovery.Found("乙", "10.0.0.97", 27183, null));
+        assertEquals("新", TvPresence.renamed(l, Target.of("新", "10.0.0.99", 1), ID).get(0).name);
+        assertEquals("地址换了主人", "甲", TvPresence.renamed(l, Target.of("新", HOST, 27183), ID2).get(0).name);
+        assertEquals("新", TvPresence.renamed(l, Target.of("新", "10.0.0.97", 27183), ID2).get(1).name);
+        assertEquals("没报名字", "甲", TvPresence.renamed(l, Target.of(null, HOST, 27183), ID).get(0).name);
+    }
+
     /** 连上以后它又应答了：以应答为准，不出两份。 */
     @Test public void lateAnswerWinsOverTheKnock() {
         FakeLan.get().open(KEY);

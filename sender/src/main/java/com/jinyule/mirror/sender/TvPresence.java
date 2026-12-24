@@ -199,6 +199,18 @@ final class TvPresence {
         return new DeviceDiscovery.Found(t.nameIsAddress() ? null : t.name, t.host, t.port, tvId);
     }
 
+    /** {@code found} 里是 {@code tv} 的那一台换上它现在的名字；tv 只有地址、没有名字时不动。 */
+    static List<DeviceDiscovery.Found> renamed(List<DeviceDiscovery.Found> found, Target tv, String tvId) {
+        if (tv.nameIsAddress()) return found;
+        List<DeviceDiscovery.Found> out = new ArrayList<>(found);
+        for (int i = 0; i < out.size(); i++) {
+            DeviceDiscovery.Found f = out.get(i);
+            boolean same = tvId != null && f.tvId != null ? tvId.equals(f.tvId) : tv.key().equals(Target.key(f.host, f.port));
+            if (same) out.set(i, new DeviceDiscovery.Found(tv.name, f.host, f.port, f.tvId, f.pairQr));
+        }
+        return out;
+    }
+
     /** {@code found} 加上另外确认过在的（已经在里面的不重复）。 */
     static List<DeviceDiscovery.Found> with(List<DeviceDiscovery.Found> found, List<ScanAdded.Entry> confirmed) {
         List<DeviceDiscovery.Found> out = new ArrayList<>(found);

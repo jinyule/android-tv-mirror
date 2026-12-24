@@ -432,6 +432,11 @@ final class TakeoverPolicy {
 
     /** 同上，名字为空（或全是空白）时返回 fallback（m6：过渡页、结束卡、「上次」不该写「另一台手机」）。 */
     static String sanitizeName(String name, String fallback) {
+        return cleanName(name, fallback, MAX_NAME_CHARS, "…");
+    }
+
+    /** 去掉换行、控制字符和半个表情，连着的空白并成一个空格，最多 max 个字；截掉过就在后面加 cutMark。 */
+    static String cleanName(String name, String fallback, int max, String cutMark) {
         if (name == null) return fallback;
         StringBuilder sb = new StringBuilder();
         boolean space = false;
@@ -440,20 +445,21 @@ final class TakeoverPolicy {
         for (int i = 0; i < name.length(); ) {
             int cp = name.codePointAt(i);
             i += Character.charCount(cp);
+            if (Character.getType(cp) == Character.SURROGATE) continue;
             boolean blank = Character.isISOControl(cp) || Character.isWhitespace(cp) || Character.isSpaceChar(cp)
                     || Character.getType(cp) == Character.FORMAT;
             if (blank) {
                 space = sb.length() > 0;
                 continue;
             }
-            if (count >= MAX_NAME_CHARS) {
+            if (count >= max) {
                 cut = true;
                 break;
             }
             if (space) {
                 sb.append(' ');
                 space = false;
-                if (++count >= MAX_NAME_CHARS) {
+                if (++count >= max) {
                     cut = true;
                     break;
                 }
@@ -463,7 +469,7 @@ final class TakeoverPolicy {
         }
         String s = sb.toString().trim();
         if (s.isEmpty()) return fallback;
-        return cut ? s + "…" : s;
+        return cut ? s + cutMark : s;
     }
 
     /** 提示是否还应显示：最后一次请求后 5 秒内，且没过手机预算截止 + 1.5 秒（A6）。 */

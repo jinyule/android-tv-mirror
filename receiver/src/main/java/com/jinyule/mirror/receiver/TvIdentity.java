@@ -17,6 +17,11 @@ final class TvIdentity {
         return new TvIdentity(name, screen, decoders, tvId, pairQr);
     }
 
+    /** 换上现在的电视名：用户随时可能在电视上改名。 */
+    TvIdentity withName(String name) {
+        return new TvIdentity(name, screen, decoders, tvId, pairQr);
+    }
+
     TvIdentity(String name, String screen, String decoders, String tvId) {
         this(name, screen, decoders, tvId, false);
     }

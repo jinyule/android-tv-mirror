@@ -48,7 +48,10 @@ public class MirrorService extends Service implements MirrorHub.Listener {
     private volatile boolean running;
     private volatile ServerSocket serverSocket;
     private volatile DatagramSocket udpSocket;
+    /** 名字以外的都不变；要名字时用 {@link #identity}。 */
     private TvIdentity tv;
+    /** 读电视设置里的本机名称；没有这个服务的电视上是 null。 */
+    private TvOwnName ownName;
 
     static void start(Context ctx) {
         ctx.startService(new Intent(ctx, MirrorService.class));
@@ -102,9 +105,10 @@ public class MirrorService extends Service implements MirrorHub.Listener {
         tv = new TvIdentity(DeviceInfo.deviceName(this), DeviceInfo.screen(this), "", DeviceInfo.tvId(this), pairQr);
         MirrorHub.useTrustStore(new TrustStore(new TextStorage.Prefs(this, "trusted_phones"), tv.tvId));
         DiscoveryScans.get().attach(new TextStorage.Prefs(this, "discovery_tokens"));
-        Log.i(TAG, "服务启动 name=" + tv.name + " screen=" + tv.screen + " tvId=" + tv.tvId
+        Log.i(TAG, "服务启动 screen=" + tv.screen + " tvId=" + tv.tvId
                 + " pairQr=" + pairQr);
         startForeground(NOTIFICATION_ID, buildNotification());
+        ownName = TvOwnName.start(this);
         MirrorHub.addListener(this);
         running = true;
         new Thread(new Runnable() {
@@ -120,6 +124,11 @@ public class MirrorService extends Service implements MirrorHub.Listener {
             }
         }, "镜投-UDP发现").start();
         MirrorHub.notifyChanged();
+    }
+
+    /** 带上现在的电视名：和等待页同一个来源，改名后下一次应答就是新的（第 67 节）。 */
+    private TvIdentity identity() {
+        return tv.withName(DeviceInfo.deviceName(this));
     }
 
     private void startMediaCheck() {
@@ -154,6 +163,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
         Log.i(TAG, "服务停止");
         running = false;
         starting = false;
+        if (ownName != null) ownName.stop();
         MirrorHub.removeListener(this);
         closeQuietly(serverSocket);
         if (udpSocket != null) udpSocket.close();
@@ -298,20 +308,20 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 return;
             }
             if (session.proto() != Protocol.VERSION) {
-                session.rejectHello(tv, MAX_BITRATE, "协议版本不支持: " + session.proto());
+                session.rejectHello(identity(), MAX_BITRATE, "协议版本不支持: " + session.proto());
                 throw new MessageReader.ProtocolException("协议版本不符 " + session.proto());
             }
             MediaCheck media = MediaCheck.get();
             String decoders = media.decodersIfReady();
             if (decoders == null) {
                 Log.w(TAG, "#" + session.id + " " + session.senderName + " 不接：电视的播放功能卡住了");
-                session.rejectMediaStuck(this.tv.withDecoders(DeviceInfo.DEFAULT_DECODERS), MAX_BITRATE);
+                session.rejectMediaStuck(identity().withDecoders(DeviceInfo.DEFAULT_DECODERS), MAX_BITRATE);
                 closeQuietly(s);
                 // 等待页可能已经变暗：叫醒它，让人看到怎么办
                 if (media.refused()) MirrorHub.notifyChanged();
                 return;
             }
-            TvIdentity tv = this.tv.withDecoders(decoders);
+            TvIdentity tv = identity().withDecoders(decoders);
             TakeoverPolicy.Decision d = MirrorHub.admit(session);
             if (!d.accepted()) {
                 Log.i(TAG, "#" + session.id + " " + session.senderName + " 暂不接受：" + d);
@@ -379,12 +389,12 @@ public class MirrorService extends Service implements MirrorHub.Listener {
                 ds.bind(udpAddr);
                 udpSocket = ds;
                 Log.i(TAG, "UDP 发现监听 " + ds.getLocalPort());
-                byte[] resp = Discovery.buildResponse(tv.name, Protocol.DEFAULT_PORT, tv.tvId, tv.pairQr);
                 while (running) {
                     DatagramPacket p = new DatagramPacket(buf, buf.length);
                     ds.receive(p);
                     if (!Discovery.isRequest(p.getData(), p.getOffset(), p.getLength())) continue;
                     Log.i(TAG, "收到发现请求，来自 " + p.getAddress().getHostAddress() + ":" + p.getPort());
+                    byte[] resp = Discovery.buildResponse(identity().name, Protocol.DEFAULT_PORT, tv.tvId, tv.pairQr);
                     ds.send(new DatagramPacket(resp, resp.length, p.getAddress(), p.getPort()));
                 }
             } catch (IOException e) {

@@ -20,20 +20,31 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /** 本机信息：设备名、IP、屏幕、可用硬件解码器。 */
 final class DeviceInfo {
     private DeviceInfo() {}
 
-    /** 电视名（A33：不再加「镜投-」前缀）：系统设置里的设备名，取不到时用厂商 + 型号。 */
+    /**
+     * 电视名（A33：不再加「镜投-」前缀）：用户在创维 / 酷开设置里起的名字（{@link TvOwnName}）、系统设置里的设备名、
+     * 厂商 + 型号，前面的没有才用后面的（第 67 节）。等待页、搜索应答、连接应答都从这里取，每次现取。
+     */
     static String deviceName(Context ctx) {
+        String own = TvOwnName.get(ctx);
+        if (own != null) return own;
         String n = null;
         try {
             n = Settings.Global.getString(ctx.getContentResolver(), "device_name");
         } catch (Exception ignored) {
         }
+        // 只有创维 / 酷开会自己填这种；别的牌子写什么就显示什么
+        if (n != null && AUTO_NAME.matcher(n.trim()).matches() && SkyTvName.available(ctx)) n = null;
         return displayName(n, Build.MANUFACTURER + " " + Build.MODEL);
     }
+
+    /** 创维 / 酷开第一次开机时系统自己填的设备名，后面是随机数。 */
+    private static final Pattern AUTO_NAME = Pattern.compile("Living Room 1_[0-9]{1,4}");
 
     /** 纯逻辑（便于单测）：设备名为空时退回厂商 + 型号，去首尾空白。 */
     static String displayName(String deviceName, String fallback) {
