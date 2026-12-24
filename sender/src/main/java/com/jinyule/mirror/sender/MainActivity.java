@@ -1124,11 +1124,14 @@ public class MainActivity extends Activity {
                 && MirrorService.starting() == null && vdPages.preparingTarget() == null;
     }
 
-    /** 用过的电视里正写着「没找到」的。 */
-    private List<DeviceHistory.Entry> missing(List<DeviceHistory.Entry> history) {
+    /** 用过的电视里正写着「没找到」、又知道编号的。没有编号的认不准，留给正常搜索。 */
+    private List<DeviceHistory.Entry> missing() {
+        List<DeviceHistory.Entry> history = DeviceHistory.load(this);
         List<DeviceHistory.Entry> out = new ArrayList<>();
         List<TvList.Item> list = items(); // 前面几项和历史一一对应
-        for (int i = 0; i < history.size(); i++) if (!list.get(i).found) out.add(history.get(i));
+        for (int i = 0; i < history.size(); i++) {
+            if (!list.get(i).found && history.get(i).tvId != null) out.add(history.get(i));
+        }
         return out;
     }
 
@@ -1137,10 +1140,10 @@ public class MainActivity extends Activity {
         long now = SystemClock.elapsedRealtime();
         if (looking || discovering || !searchedOnce || now - Math.max(lastDiscoverStartMs, lastLookMs) < LOOK_GAP_MS
                 || !atHome()) return;
-        List<String> hosts = new ArrayList<>();
-        for (DeviceHistory.Entry e : missing(DeviceHistory.load(this))) if (!hosts.contains(e.host)) hosts.add(e.host);
-        if (hosts.isEmpty()) return;
         lastLookMs = now;
+        List<String> hosts = new ArrayList<>();
+        for (DeviceHistory.Entry e : missing()) if (!hosts.contains(e.host)) hosts.add(e.host);
+        if (hosts.isEmpty()) return;
         looking = true;
         final int gen = discoveryGen;
         asker.ask(getApplicationContext(), LOOK_WINDOW_MS, hosts, found -> handler.post(() -> {
@@ -1150,19 +1153,18 @@ public class MainActivity extends Activity {
         }));
     }
 
+    /** 编号对得上、又是从记录里那个地址答的才算；只改在不在，记录一个字都不动，换了地址的等正常搜索去改。 */
     private void looked(List<DeviceDiscovery.Found> found) {
         List<DeviceDiscovery.Found> mine = new ArrayList<>();
-        for (DeviceDiscovery.Found f : found) {
-            List<DeviceHistory.Entry> history = DeviceHistory.load(this);
-            List<TvList.Item> alone = TvList.merge(history, Collections.singletonList(f), DeviceHistory.manualKey(this));
-            List<DeviceHistory.Entry> missing = missing(history);
-            // 那个地址上答话的是另一台电视：不算
-            for (int i = 0; i < history.size(); i++) {
-                if (alone.get(i).found && missing.contains(history.get(i))) mine.add(f);
+        for (DeviceHistory.Entry e : missing()) {
+            for (DeviceDiscovery.Found f : found) {
+                if (e.tvId.equals(f.tvId) && e.host.equalsIgnoreCase(f.host)) {
+                    mine.add(TvPresence.found(e.target(), e.tvId));
+                    break;
+                }
             }
         }
         if (mine.isEmpty()) return;
-        DeviceHistory.onFound(this, mine);
         List<DeviceDiscovery.Found> all = new ArrayList<>(lastFound);
         all.addAll(mine);
         lastFound = all;

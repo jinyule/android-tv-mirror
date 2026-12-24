@@ -3,6 +3,7 @@ package com.jinyule.mirror.sender;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
@@ -32,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 /** 电视开着、搜索却听不到它时，首页写什么（第 65 节）。真 MainActivity，电视由 {@link FakeLan} 给。 */
@@ -255,14 +257,101 @@ public class TvPresenceTest {
         assertTrue(texts(), texts().contains(" · " + Copy.P_DEV_ONLINE));
     }
 
-    @Test public void anotherTvAnsweringOnThatAddressDoesNotCount() {
+    private static String saved() {
+        StringBuilder out = new StringBuilder();
+        for (DeviceHistory.Entry e : DeviceHistory.load(ctx())) {
+            out.append(e.name).append(' ').append(e.address()).append(' ').append(e.tvId).append('\n');
+        }
+        return out.toString();
+    }
+
+    /** 编号对不上（或答话的没带编号）：不变在线，记录一个字不改，也不显示出来。 */
+    @Test public void anotherTvAnsweringOnThatAddressChangesNothing() {
+        DeviceHistory.remember(ctx(), "另一台", "10.0.0.12", 27183, ID2);
         launchWithMissingTv();
+        String before = saved();
         FakeLan.get().answer(new DeviceDiscovery.Found("别的电视", HOST, 27183, ID2));
         idle(25_000);
         assertTrue(looks() >= 2);
         assertMissing("答话的是另一台");
-        assertFalse(texts(), texts().contains("别的电视"));
-        assertEquals("历史也没被改掉", ID, DeviceHistory.load(ctx()).get(0).tvId);
+        FakeLan.get().answer(new DeviceDiscovery.Found("没编号的", HOST, 27183, null));
+        idle(20_000);
+        assertMissing("答话的没有编号");
+        assertFalse(texts(), texts().contains("别的电视") || texts().contains("没编号的"));
+        assertEquals(before, saved());
+    }
+
+    /** 记录里没有编号：认不准是不是它，不问也不动，等正常搜索。 */
+    @Test public void recordWithoutIdIsLeftAlone() {
+        DeviceHistory.remember(ctx(), "老记录", HOST, 27183, null);
+        launch();
+        String before = saved();
+        FakeLan.get().answer(TV);
+        idle(25_000);
+        assertMissing("没有编号");
+        assertEquals("问了也没用，不发包", 0, looks());
+        assertEquals(before, saved());
+        assertNull(DeviceHistory.load(ctx()).get(0).tvId);
+    }
+
+    /** 编号对得上、却是从别的地址答的：先不动，等正常搜索改好地址再写在线。 */
+    @Test public void sameTvAnsweringFromAnotherAddressWaitsForTheNextSearch() {
+        launchWithMissingTv();
+        String before = saved();
+        FakeLan.get().holdLooks();
+        idle(11_000);
+        FakeLan.get().releaseLook(new DeviceDiscovery.Found("示例电视", "10.0.0.77", 27183, ID));
+        idle(100);
+        assertMissing("地址变了");
+        assertEquals(before, saved());
+        FakeLan.get().answer(new DeviceDiscovery.Found("示例电视", "10.0.0.77", 27183, ID));
+        leaveAndReturn(12_000);
+        assertOnline("正常搜索认出来了");
+        assertEquals("10.0.0.77", DeviceHistory.load(ctx()).get(0).host);
+    }
+
+    /** 随便什么记录碰上随便什么应答，单独问以后记录一个字节都不变。 */
+    @Test public void lookingLeavesEveryRecordUntouched() {
+        String[] ids = {ID, ID2, "33333333-3333-3333-3333-333333333333", "44444444-4444-4444-4444-444444444444"};
+        Random r = new Random(20261224);
+        int looks = 0;
+        for (int c = 0; c < 150; c++) {
+            if (controller != null) controller.pause().stop().destroy();
+            controller = null;
+            android.content.SharedPreferences p = ctx().getSharedPreferences(DeviceHistory.PREFS, Context.MODE_PRIVATE);
+            p.edit().clear().commit();
+            FakeLan.install();
+            HermeticTestApp.resetDiscoveryState();
+            TvNames.clear();
+            for (int i = 1 + r.nextInt(4); i > 0; i--) {
+                DeviceHistory.remember(ctx(), "电视" + i, "10.0.0." + (11 + r.nextInt(4)), r.nextInt(6) == 0 ? 27190 : 27183,
+                        r.nextInt(4) == 0 ? null : ids[r.nextInt(3)]);
+            }
+            String before = p.getString(DeviceHistory.KEY, "");
+            controller = Robolectric.buildActivity(MainActivity.class, new Intent()).setup();
+            idle(100);
+            DeviceDiscovery.Found[] answers = new DeviceDiscovery.Found[1 + r.nextInt(3)];
+            for (int i = 0; i < answers.length; i++) {
+                answers[i] = new DeviceDiscovery.Found("新名" + i, "10.0.0." + (11 + r.nextInt(4)),
+                        r.nextInt(6) == 0 ? 27190 : 27183, r.nextInt(4) == 0 ? null : ids[r.nextInt(4)]);
+            }
+            FakeLan.get().answer(answers);
+            idle(10_600);
+            looks += FakeLan.get().looks().size();
+            assertEquals("第 " + c + " 组", before, p.getString(DeviceHistory.KEY, ""));
+        }
+        assertTrue("真的问过：" + looks, looks > 100);
+    }
+
+    /** 就算对得上，询问也只管在不在：名字、端口留给正常搜索去改。 */
+    @Test public void lookingNeverRewritesTheRecord() {
+        launchWithMissingTv();
+        String before = saved();
+        FakeLan.get().answer(new DeviceDiscovery.Found("改过名的", HOST, 27199, ID));
+        idle(11_000);
+        assertOnline("是它");
+        assertEquals(before, saved());
+        assertTrue("写的还是记录里的名字和地址：" + texts(), texts().contains("示例电视") && texts().contains(HOST + " · "));
     }
 
     @Test public void lookingStopsInBackground() {
