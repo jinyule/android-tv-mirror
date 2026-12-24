@@ -148,6 +148,12 @@ public final class TvStore: @unchecked Sendable {
 
     func isKnown(_ id: String) -> Bool { book().history.contains { $0.id == id } }
 
+    /// 在局域网里听到了这几台。
+    func heardOnLan(_ found: [FoundTv]) {
+        guard book().history.contains(where: { $0.offLan == true }) else { return }
+        change { b in found.forEach { b.setOffLan(false, host: $0.host, port: $0.port) } }
+    }
+
     /// 补上用户起的名字和记录里的最新地址。
     func refreshed(_ tv: TvRecord) -> TvRecord {
         let b = book()
@@ -191,12 +197,14 @@ public final class TvStore: @unchecked Sendable {
     /// - Parameters:
     ///   - used: 真的投上了；只是添加进来的传 false
     ///   - pin: 手填的地址，以后搜到它也不改写
-    func remember(_ tv: TvRecord, since: Int? = nil, used: Bool = true, pin: Bool = false) {
+    ///   - offLan: 手填时知道的：true 是只有默认网络连得上；nil 照旧
+    func remember(_ tv: TvRecord, since: Int? = nil, used: Bool = true, pin: Bool = false, offLan: Bool? = nil) {
         change {
             if let s = since, $0.deletedSince(s, host: tv.host, port: tv.port, tvId: tv.tvId) { return }
             let name = tv.name == tv.host || tv.name == TvBook.addressText(tv.host, tv.port) ? nil : tv.name
             $0.remember(id: tv.id, name: name, host: tv.host, port: tv.port, tvId: tv.tvId, at: used ? Date() : nil)
             if pin { $0.pinned = TvBook.key(tv.host, tv.port) }
+            if let off = offLan { $0.setOffLan(off, host: tv.host, port: tv.port) }
         }
     }
 

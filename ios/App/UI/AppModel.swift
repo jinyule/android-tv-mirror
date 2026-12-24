@@ -457,6 +457,8 @@ final class AppModel: ObservableObject {
         cast.search(auto: true)
         launchNotice = nil
         launchTask?.cancel()
+        // 靠 VPN 才连得到的搜不到，直接开始
+        if (cast as? TvListKeeping)?.isOffLan(tv.id) == true { return beginStart() }
         launchTask = Task { [weak self] in
             // 和安卓一样最多找 2.5 秒，听到它就不再等
             for _ in 0..<25 {

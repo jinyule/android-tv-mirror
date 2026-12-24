@@ -16,6 +16,9 @@ final class TvPresenceTests: XCTestCase {
             var answering: [FoundTv] = []
             /// 端口连得上的地址
             var open: Set<String> = []
+            /// 只有默认网络（VPN、代理）连得上的地址
+            var openByDefault: Set<String> = []
+            var nets = [LanInterface(name: "en0", index: 1, ip: 0x0A00_0002, prefix: 24)]
             var asked: [(known: [String], sweep: Bool)] = []
             var knocks = 0
             /// 轻轻问过的地址，一次一行
@@ -29,7 +32,7 @@ final class TvPresenceTests: XCTestCase {
         let s = Locked(State())
         var probe: TvProbe {
             var p = TvProbe()
-            p.nets = { [LanInterface(name: "en0", index: 1, ip: 0x0A00_0002, prefix: 24)] }
+            p.nets = { self.s.with { $0.nets } }
             p.clock = { self.s.with { $0.nowMs } }
             p.ask = { known, _, sweep, _, heard in
                 let (list, hold) = self.s.with { s -> ([FoundTv], DispatchSemaphore?) in
@@ -49,7 +52,9 @@ final class TvPresenceTests: XCTestCase {
                 return list
             }
             p.knockAfterMs = 20
-            p.connects = { host, _, _, _ in self.s.with { $0.knocks += 1; return $0.open.contains(host) } }
+            p.connects = { host, _, nets, _ in
+                self.s.with { $0.knocks += 1; return nets == nil ? $0.openByDefault.contains(host) : $0.open.contains(host) }
+            }
             return p
         }
         func set(_ f: (inout State) -> Void) { s.with { f(&$0) } }
@@ -111,6 +116,54 @@ final class TvPresenceTests: XCTestCase {
         let added = try await list.add(host: "10.0.0.5")
         XCTAssertEqual(added.online, true)
         XCTAssertEqual(home.s.with { $0.knocks }, 0, "答了就不用再连端口")
+    }
+
+    /// 靠 VPN 才连得到的：照样加得上；不写在线，搜不到也不写「没找到」，重开镜投、投过以后都一样。
+    func testTypedAddressOnlyByDefaultNetwork() async throws {
+        await search()
+        home.set { $0.openByDefault = ["10.0.0.5"] }
+        let added = try await list.add(host: "10.0.0.5")
+        XCTAssertNil(added.online)
+        XCTAssertEqual(list.selectedId, added.id)
+        XCTAssertTrue(list.isOffLan(added.id))
+        await search()
+        XCTAssertEqual(list.tvs.map(\.online), [nil])
+        store.remember(TvRecord(id: added.id, tvId: "tv-5", name: "客厅", host: "10.0.0.5", port: 27183))
+        list = TvDirectory(store: store, probe: home.probe)
+        await search()
+        XCTAssertEqual(list.tvs.map(\.online), [nil])
+
+        // 后来在局域网里连上了，就和别的电视一样
+        home.set { $0.open = ["10.0.0.5"] }
+        await search()
+        XCTAssertEqual(online, true)
+        XCTAssertFalse(list.isOffLan(added.id))
+        home.set { $0.open = [] }
+        await search()
+        XCTAssertEqual(online, false)
+    }
+
+    /// 刚才还在线的，重新填一遍地址时局域网里已经连不上：不能还写在线。
+    func testTypedAddressDropsOldOnline() async throws {
+        home.set { $0.answering = [self.tv] }
+        await search()
+        XCTAssertEqual(online, true)
+        home.set { $0.answering = []; $0.openByDefault = ["10.0.0.5"] }
+        _ = try await list.add(host: "10.0.0.5")
+        XCTAssertEqual(list.tvs.map(\.online), [nil])
+    }
+
+    /// 没连局域网：搜索包走的也是默认网络，答了只用来认它是谁，不写在线。
+    func testTypedAddressWithoutLan() async throws {
+        home.set { $0.nets = []; $0.answering = [self.tv] }
+        let added = try await list.add(host: "10.0.0.5")
+        XCTAssertEqual(added.tvId, "tv-5")
+        XCTAssertNil(added.online)
+    }
+
+    func testTypedAddressNowhere() async {
+        do { _ = try await list.add(host: "10.0.0.5"); XCTFail("不该加上") } catch { XCTAssertEqual(error as? TvDirectory.AddFailure, .notFound) }
+        XCTAssertTrue(list.tvs.isEmpty)
     }
 
     func testCastingTvIsOnline() async {

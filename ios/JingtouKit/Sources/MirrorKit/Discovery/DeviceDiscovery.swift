@@ -190,7 +190,7 @@ public enum DeviceDiscovery {
             nets.append(i)
             ports.append(p)
         }
-        // 没指定接口的只有单测
+        // 没指定接口的：单测，和没连局域网时手填地址
         if interfaces.isEmpty, let p = Port(interface: nil) { ports.append(p) }
         if ports.isEmpty { return out }
         for h in known {

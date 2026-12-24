@@ -24,8 +24,8 @@ struct TvProbe: Sendable {
             return left <= 0
         }).found
     }
-    /// 有的路由器挡搜索用的 UDP：端口连得上也算在。只走搜索包走的那几个接口。
-    var connects: @Sendable (_ host: String, _ port: Int, _ nets: [LanInterface], _ timeoutMs: Int64) -> Bool = { host, port, nets, timeout in
+    /// 有的路由器挡搜索用的 UDP：端口连得上也算在。只走搜索包走的那几个接口；nets 为 nil 走默认网络，和投屏一样。
+    var connects: @Sendable (_ host: String, _ port: Int, _ nets: [LanInterface]?, _ timeoutMs: Int64) -> Bool = { host, port, nets, timeout in
         let s = TcpSocket()
         defer { s.cancel() }
         return (try? s.connect(host: host, port: port, timeoutMs: timeout, lan: nets)) != nil
@@ -209,6 +209,7 @@ public final class TvDirectory {
             found = out.found
             // 连端口在前、答话在后：那个地址上答话的是另一台，连得上的就不是它
             let mine = open.filter { o in !found.contains { TvBook.key($0.host, $0.port) == TvBook.key(o.host, o.port) } }
+            store.heardOnLan(out.found + mine)
             for f in mine + fresh where !found.contains(where: { Self.same($0, f) }) { found.append(f) }
             if !found.isEmpty { heardNow() }
             Log.numbers("搜电视：\(out.found.count) 台答了，另有 \(found.count - out.found.count) 台确认在线")
@@ -295,36 +296,50 @@ public final class TvDirectory {
         // 码里有几个地址时，用和本机同一网段的
         let host = info.hosts.first { h in IPv4.value(h).map { ip in nets.contains { $0.contains(ip) } } ?? false } ?? info.hosts[0]
         for h in info.hosts { hidden.removeAll { Self.same($0, h, info.port, info.tvId) } }
-        return insert(name: info.name, host: host, port: info.port, tvId: info.tvId, pin: false)
+        return insert(name: info.name, host: host, port: info.port, tvId: info.tvId)
     }
 
     /// 手填的地址。格式不对抛 `AddressParser.Failure`；那里没有电视抛 `AddFailure.notFound`。
+    /// 用户自己要连的，默认网络连得上就能加，和投屏走同一张网：有的电视要靠 VPN 才连得到。写不写在线只看局域网。
     public func add(host text: String, port: Int = Proto.defaultPort) async throws -> TvRecord {
         let address = try AddressParser.parse(text).get()
         guard DiscoveryQr.isValidPort(port) else { throw AddressParser.Failure.port }
         let typed = address.port != Proto.defaultPort ? address.port : port
         let nets = probe.nets(), probe = probe
-        let answer = try await Task.detached(priority: .userInitiated) { () throws -> FoundTv? in
-            if let f = probe.ask([address.host], nets, false, 1_200, { _ in }).found.first { return f }
-            guard probe.connects(address.host, typed, nets, 2_000) else { throw AddFailure.notFound }
-            return nil
+        let (answer, onLan) = try await Task.detached(priority: .userInitiated) { () throws -> (FoundTv?, Bool) in
+            // 没有局域网接口时，搜索包走的也是默认网络，答了不算在局域网里
+            if let f = probe.ask([address.host], nets, false, 1_200, { _ in }).found.first { return (f, !nets.isEmpty) }
+            if probe.connects(address.host, typed, nets, Self.knockMs) { return (nil, true) }
+            guard probe.connects(address.host, typed, nil, 2_000) else { throw AddFailure.notFound }
+            return (nil, false)
         }.value
         let port = typed == Proto.defaultPort ? answer?.port ?? typed : typed
         hidden.removeAll { Self.same($0, address.host, port, answer?.tvId) }
-        return insert(name: answer?.name, host: address.host, port: port, tvId: answer?.tvId, pin: true)
+        return insert(name: answer?.name, host: address.host, port: port, tvId: answer?.tvId, typedOnLan: onLan)
     }
 
-    private func insert(name: String?, host: String, port: Int, tvId: String?, pin: Bool) -> TvRecord {
+    /// - Parameter typedOnLan: 手填的才传：局域网里连不连得上
+    private func insert(name: String?, host: String, port: Int, tvId: String?, typedOnLan: Bool? = nil) -> TvRecord {
         let new = TvRecord(id: TvBook.recordId(tvId: tvId, host: host, port: port), tvId: tvId, name: name ?? host, host: host, port: port)
-        store.remember(new, used: false, pin: pin)
+        store.remember(new, used: false, pin: typedOnLan != nil, offLan: typedOnLan.map { !$0 })
         picked = new
-        confirm(FoundTv(name: name, host: host, port: port, tvId: tvId))
+        let f = FoundTv(name: name, host: host, port: port, tvId: tvId)
+        if typedOnLan == false {
+            // 刚试过，局域网里没有它：以前搜到的不算了
+            found.removeAll { Self.same($0, f) }
+            fresh.removeAll { Self.same($0, f) }
+        } else {
+            confirm(f)
+        }
         refresh(force: true)
         return tvs.first { Self.same($0, new) } ?? new
     }
 
     /// 名单里有记录的（投过、扫过、手动加的）；只是搜到的没有。
     public func isRecorded(_ id: String) -> Bool { store.isKnown(id) }
+
+    /// 手填的、只有默认网络（VPN、代理）连得上的：搜索找不到它，不用等搜到再开始。
+    public func isOffLan(_ id: String) -> Bool { store.book().history.contains { $0.id == id && $0.offLan == true } }
 
     /// 传 nil 或空恢复电视自己的名字。
     public func rename(_ id: String, to name: String?) {
@@ -392,7 +407,7 @@ public final class TvDirectory {
             let i = rest.firstIndex { TvBook.same(e.host, e.port, e.tvId, $0.host, $0.port, $0.tvId) }
                 ?? (alone ? rest.firstIndex { sameHost($0) && (e.tvId == nil || $0.tvId == nil) } : nil)
             var r = book.record(e)
-            r.online = i != nil ? true : searched ? false : nil
+            r.online = i != nil ? true : searched && e.offLan != true ? false : nil
             if let i = i { rest.remove(at: i) }
             out.append(r)
         }

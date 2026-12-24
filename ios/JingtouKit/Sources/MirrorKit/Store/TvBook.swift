@@ -20,6 +20,8 @@ struct TvBook: Codable, Equatable {
         var port: Int
         var tvId: String?
         var lastUsed: Date?
+        /// 手填时局域网里连不上、只有默认网络（VPN、代理）连得上：在不在线说不准，搜不到也不写「没找到」。
+        var offLan: Bool?
     }
 
     /// 哪些电视认得这台设备。
@@ -128,6 +130,7 @@ struct TvBook: Codable, Equatable {
         var keepTv = tv
         var keepId: String?
         var keepUsed = at
+        var keepOff: Bool?
         for i in history.indices.reversed() {
             let e = history[i]
             let sameAddr = Self.sameHost(e.host, host) && e.port == port
@@ -137,12 +140,18 @@ struct TvBook: Codable, Equatable {
             if keepTv == nil && sameAddr { keepTv = e.tvId }
             if keepId == nil || sameTv { keepId = e.id }
             keepUsed = keepUsed ?? e.lastUsed
+            if sameAddr { keepOff = e.offLan }
             history.remove(at: i)
         }
         let newId = keepId ?? freeId(id ?? Self.recordId(tvId: keepTv, host: host, port: port))
-        history.insert(Entry(id: newId, name: keepName ?? host, host: host, port: port, tvId: keepTv, lastUsed: keepUsed), at: 0)
+        history.insert(Entry(id: newId, name: keepName ?? host, host: host, port: port, tvId: keepTv, lastUsed: keepUsed, offLan: keepOff), at: 0)
         if history.count > Self.maxHistory { history.removeLast(history.count - Self.maxHistory) }
         learnNames()
+    }
+
+    /// 这个地址在局域网里连不连得上。从别的地址答话的不算：记着的还是那个只有 VPN 连得到的地址。
+    mutating func setOffLan(_ off: Bool, host: String, port: Int) {
+        for i in history.indices where Self.key(history[i].host, history[i].port) == Self.key(host, port) { history[i].offLan = off ? true : nil }
     }
 
     /// 搜到或连上一台带 tvId 的电视：地址、端口跟随电视自报的；手填的地址不改写，只补 tvId 和名字。
