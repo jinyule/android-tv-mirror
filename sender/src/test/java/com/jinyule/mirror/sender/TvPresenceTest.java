@@ -211,6 +211,113 @@ public class TvPresenceTest {
         assertMissing("停下以后电视不在了");
     }
 
+    // ---------------- 自动更新：镜投先开着，电视后来才开 ----------------
+
+    private static final DeviceDiscovery.Found TV = new DeviceDiscovery.Found("示例电视", HOST, 27183, ID);
+
+    private void launchWithMissingTv() {
+        DeviceHistory.remember(ctx(), "示例电视", HOST, 27183, ID);
+        launch();
+        assertMissing("电视还没开");
+    }
+
+    private static int looks() {
+        return FakeLan.get().looks().size();
+    }
+
+    @Test public void tvSwitchedOnLaterTurnsOnlineByItselfThenNoMorePackets() {
+        launchWithMissingTv();
+        idle(9_000);
+        assertEquals("离搜索不到 10 秒", 0, looks());
+        idle(12_000);
+        assertEquals("每 10 秒一次", 2, looks());
+        assertEquals("只问这一台", Collections.singletonList(HOST), FakeLan.get().looks().get(0));
+        assertMissing("还没开");
+        FakeLan.get().answer(TV);
+        idle(10_000);
+        assertOnline("自己变过来");
+        int n = looks();
+        idle(60_000);
+        assertEquals("都在线了，一个包也不发", n, looks());
+        assertEquals("不是靠重新搜索", 1, FakeLan.get().searches());
+        assertEquals("只有正常那轮连过端口", 1, FakeLan.get().knocked().size());
+    }
+
+    @Test public void lookingNeverTakesOnlineAway() {
+        DeviceHistory.remember(ctx(), "另一台", "10.0.0.12", 27183, ID2);
+        DeviceHistory.remember(ctx(), "示例电视", HOST, 27183, ID);
+        FakeLan.get().answer(TV);
+        launch();
+        FakeLan.get().answer();
+        idle(25_000);
+        assertEquals(2, looks());
+        assertEquals("在线的不问", Collections.singletonList("10.0.0.12"), FakeLan.get().looks().get(0));
+        assertTrue(texts(), texts().contains(" · " + Copy.P_DEV_ONLINE));
+    }
+
+    @Test public void anotherTvAnsweringOnThatAddressDoesNotCount() {
+        launchWithMissingTv();
+        FakeLan.get().answer(new DeviceDiscovery.Found("别的电视", HOST, 27183, ID2));
+        idle(25_000);
+        assertTrue(looks() >= 2);
+        assertMissing("答话的是另一台");
+        assertFalse(texts(), texts().contains("别的电视"));
+        assertEquals("历史也没被改掉", ID, DeviceHistory.load(ctx()).get(0).tvId);
+    }
+
+    @Test public void lookingStopsInBackground() {
+        launchWithMissingTv();
+        idle(11_000);
+        assertEquals(1, looks());
+        controller.pause();
+        idle(60_000);
+        assertEquals("进了后台就停", 1, looks());
+    }
+
+    @Test public void answerArrivingAfterLeavingIsDropped() {
+        launchWithMissingTv();
+        FakeLan.get().holdLooks();
+        idle(11_000);
+        controller.pause();
+        FakeLan.get().releaseLook(TV);
+        idle(100);
+        assertMissing("人都走了，晚到的不算");
+    }
+
+    @Test public void lookingStopsOnOtherPages() {
+        launchWithMissingTv();
+        VdPages pages = ReflectionHelpers.getField(controller.get(), "vdPages");
+        pages.openApps(true, null, "");
+        assertTrue(pages.open());
+        idle(30_000);
+        assertEquals("离开首页就停", 0, looks());
+    }
+
+    @Test public void lookingStopsWhileStartingAndCasting() throws Exception {
+        launchWithMissingTv();
+        ReflectionHelpers.setField(controller.get(), "pendingHost", HOST);
+        ReflectionHelpers.setField(controller.get(), "pendingPort", 27183);
+        idle(20_000);
+        assertEquals("等系统授权", 0, looks());
+        ReflectionHelpers.setField(controller.get(), "pendingHost", null);
+        ReflectionHelpers.setStaticField(MirrorService.class, "starting", Target.of("示例电视", HOST, 27183));
+        ReflectionHelpers.setStaticField(MirrorService.class, "startingAtMs", SystemClock.elapsedRealtime() + 20_000);
+        idle(20_000);
+        assertEquals("正在开始", 0, looks());
+        ReflectionHelpers.setStaticField(MirrorService.class, "starting", null);
+        cast();
+        idle(20_000);
+        assertEquals("投着的时候", 0, looks());
+    }
+
+    @Test public void nothingToLookForWithoutHistory() {
+        launch();
+        scan(compact(), 12_000);
+        assertMissing("扫过、没投过");
+        idle(30_000);
+        assertEquals("只管用过的电视", 0, looks());
+    }
+
     // ---------------- 连端口 ----------------
 
     @Test public void knocksOnlyKnownQuietTvsOncePerRound() {

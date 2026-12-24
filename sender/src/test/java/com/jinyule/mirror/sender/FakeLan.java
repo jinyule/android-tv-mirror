@@ -22,6 +22,9 @@ final class FakeLan implements MainActivity.Discoverer {
     private final List<Consumer<List<DeviceDiscovery.Found>>> pending = new ArrayList<>();
     private final List<String> open = new ArrayList<>();
     private final List<String> knocked = new ArrayList<>();
+    private final List<List<String>> looks = new ArrayList<>();
+    private final List<Consumer<List<DeviceDiscovery.Found>>> pendingLooks = new ArrayList<>();
+    private boolean holdLooks;
     private boolean hold;
 
     /** 换一个新的假发现源装进 MainActivity（每个测试开始前）。 */
@@ -29,6 +32,7 @@ final class FakeLan implements MainActivity.Discoverer {
         FakeLan f = new FakeLan();
         current = f;
         MainActivity.discoverer = f;
+        MainActivity.asker = f::ask;
         TvPresence.knocker = (host, port, timeoutMs) -> f.knock(Target.key(host, port));
         // 和真的一样：应答一个一个来，听到要找的那台就停，后面的不要了
         CastShortcutActivity.finder = (app, timeoutMs, hosts, enough, done) -> f.discover(app, timeoutMs, hosts, all -> {
@@ -64,6 +68,39 @@ final class FakeLan implements MainActivity.Discoverer {
     private synchronized boolean knock(String key) {
         knocked.add(key);
         return open.contains(key);
+    }
+
+    /** 自动更新单独问：每一次问了哪些地址。按 {@link #answer} 里地址对得上的答。 */
+    private void ask(Context app, int timeoutMs, List<String> hosts, Consumer<List<DeviceDiscovery.Found>> done) {
+        List<DeviceDiscovery.Found> result = new ArrayList<>();
+        synchronized (this) {
+            looks.add(new ArrayList<>(hosts));
+            if (holdLooks) {
+                pendingLooks.add(done);
+                return;
+            }
+            for (DeviceDiscovery.Found f : answers) if (hosts.contains(f.host)) result.add(f);
+        }
+        done.accept(result);
+    }
+
+    synchronized List<List<String>> looks() {
+        return new ArrayList<>(looks);
+    }
+
+    synchronized FakeLan holdLooks() {
+        holdLooks = true;
+        return this;
+    }
+
+    /** 把压着的那一次按 {@code found} 交回。 */
+    void releaseLook(DeviceDiscovery.Found... found) {
+        Consumer<List<DeviceDiscovery.Found>> d;
+        synchronized (this) {
+            holdLooks = false;
+            d = pendingLooks.remove(0);
+        }
+        d.accept(Arrays.asList(found));
     }
 
     /** 连过哪些端口，一次一条。 */

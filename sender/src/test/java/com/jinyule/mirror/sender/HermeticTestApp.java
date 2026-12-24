@@ -63,6 +63,9 @@ public class HermeticTestApp extends Application implements TestLifecycleApplica
         ReflectionHelpers.setStaticField(c, "noNetwork", false);
         ReflectionHelpers.setStaticField(c, "searchedSinceMs", Long.MIN_VALUE / 2);
         ReflectionHelpers.setStaticField(c, "castSeen", null);
+        ReflectionHelpers.setStaticField(c, "looking", false);
+        ReflectionHelpers.setStaticField(c, "lastLookMs", Long.MIN_VALUE / 2);
+        ReflectionHelpers.setStaticField(c, "lookFoundAtMs", Long.MIN_VALUE / 2);
         ReflectionHelpers.setStaticField(c, "checkAfterCast", false);
     }
 }

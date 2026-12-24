@@ -88,6 +88,20 @@ public class DeviceDiscoveryTest {
         }
     }
 
+    /** 第 65 节的自动更新：只发给这几台，各一个包，不广播；都答了就结束。 */
+    @Test public void askSendsOnePacketToEachHostOnly() throws Exception {
+        try (RecordingSocket socket = new RecordingSocket()) {
+            long start = System.nanoTime();
+            assertDiscovered(DeviceDiscovery.ask(context, 20_000, List.of(TV_HOST), socket, (network, ds) -> { }));
+            assertTrue((System.nanoTime() - start) / 1_000_000 < 10_000);
+            assertEquals(List.of(TV_HOST), socket.sent);
+        }
+        try (RecordingSocket socket = new RecordingSocket()) {
+            assertDiscovered(DeviceDiscovery.ask(context, 900, List.of(TV_HOST, "10.0.0.41"), socket, (network, ds) -> { }));
+            assertEquals("有一台没答，也不重发", List.of(TV_HOST, "10.0.0.41"), socket.sent);
+        }
+    }
+
     @Test public void sendsWithoutBindingWhenOnlyVpnIsAvailable() throws Exception {
         try (RecordingSocket socket = new RecordingSocket()) {
             assertDiscovered(DeviceDiscovery.discover(context, 650, List.of(TV_HOST), socket,
@@ -137,6 +151,7 @@ public class DeviceDiscoveryTest {
     /** 记录发现报文，并给单播探测回一份应答。测试不会往真实局域网发包。 */
     private static final class RecordingSocket extends DatagramSocket {
         final Set<String> targets = new LinkedHashSet<>();
+        final List<String> sent = new java.util.ArrayList<>();
         private boolean replied;
 
         RecordingSocket() throws SocketException {
@@ -147,6 +162,7 @@ public class DeviceDiscoveryTest {
             assertEquals(Protocol.DISCOVERY_PORT, packet.getPort());
             assertTrue(Discovery.isRequest(packet.getData(), packet.getOffset(), packet.getLength()));
             targets.add(packet.getAddress().getHostAddress());
+            sent.add(packet.getAddress().getHostAddress());
         }
 
         @Override public void receive(DatagramPacket packet) throws IOException {

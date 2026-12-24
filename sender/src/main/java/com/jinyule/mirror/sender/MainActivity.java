@@ -76,6 +76,20 @@ public class MainActivity extends Activity {
     static Discoverer discoverer = (app, timeoutMs, hosts, done) ->
             new Thread(() -> done.accept(DeviceDiscovery.discover(app, timeoutMs, hosts)), "镜投-发现").start();
 
+    /** 第 65 节的自动更新：每隔这么久单独问一次写着「没找到」的那几台，等这么久。 */
+    static final long LOOK_GAP_MS = 10_000;
+    private static final int LOOK_WINDOW_MS = 1200;
+
+    /** 单独问这几个地址，问完（任意线程）把应答交给 {@code done}。 */
+    interface Asker {
+        void ask(android.content.Context app, int timeoutMs, List<String> hosts,
+                 java.util.function.Consumer<List<DeviceDiscovery.Found>> done);
+    }
+
+    /** 测试接缝，同 {@link #discoverer}。 */
+    static Asker asker = (app, timeoutMs, hosts, done) ->
+            new Thread(() -> done.accept(DeviceDiscovery.ask(app, timeoutMs, hosts)), "镜投-看电视").start();
+
     // ---- 进程内保持的状态（Activity 重建不丢） ----
     /**
      * A19：用户手动选中的电视，保持到进程结束或下一次投屏开始。存整项而不只是 key（检视 m8）：
@@ -99,6 +113,10 @@ public class MainActivity extends Activity {
     private static long searchedSinceMs = Long.MIN_VALUE / 2;
     /** 最近看到正投着的那台；断线重连时为 null。 */
     private static ScanAdded.Entry castSeen;
+    private static boolean looking;
+    private static long lastLookMs = Long.MIN_VALUE / 2;
+    /** 最近一次自动更新问到电视的时刻。 */
+    private static long lookFoundAtMs = Long.MIN_VALUE / 2;
     /** 投着的停了要马上搜一轮。 */
     private static boolean checkAfterCast;
     private static boolean noNetwork;
@@ -189,6 +207,7 @@ public class MainActivity extends Activity {
     private String renderedMode;
     private boolean renderedCasting;
     private boolean wasRunning;
+    private boolean inFront;
     private boolean expanded;
     private boolean detailsExpanded;
     private List<Object> renderedListKey;
@@ -230,6 +249,7 @@ public class MainActivity extends Activity {
             if (vdTest == null && online && !discovering && vdPages.wantsQrDiscovery()
                     && SystemClock.elapsedRealtime() - lastDiscoverStartMs > AUTO_DISCOVER_THROTTLE_MS) discover();
             refreshStatus();
+            look();
             handler.postDelayed(this, 500);
         }
     };
@@ -448,6 +468,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        inFront = true;
         com.jinyule.mirror.sender.a11y.A11yAssist.setAppVisible(true);
         if (ui == null) return;
         if (!deferredResults.isEmpty()) {
@@ -472,6 +493,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        inFront = false;
         com.jinyule.mirror.sender.a11y.A11yAssist.setAppVisible(false);
         handler.removeCallbacks(refresher);
         if (manage != null) manage.closeOpen();
@@ -1094,6 +1116,60 @@ public class MainActivity extends Activity {
         for (Runnable r : done) r.run();
     }
 
+    // ---------------- 自动更新：电视后来才开（第 65 节） ----------------
+
+    /** 首页就在眼前、没在投也没在准备投。 */
+    private boolean atHome() {
+        return inFront && vdTest == null && !noNetwork && !vdPages.open() && !isRunning() && pendingHost == null
+                && MirrorService.starting() == null && vdPages.preparingTarget() == null;
+    }
+
+    /** 用过的电视里正写着「没找到」的。 */
+    private List<DeviceHistory.Entry> missing(List<DeviceHistory.Entry> history) {
+        List<DeviceHistory.Entry> out = new ArrayList<>();
+        List<TvList.Item> list = items(); // 前面几项和历史一一对应
+        for (int i = 0; i < history.size(); i++) if (!list.get(i).found) out.add(history.get(i));
+        return out;
+    }
+
+    /** 每 10 秒单独问一次写着「没找到」的那几台，答了就改成「在线」；不转圈、不连端口，也不会把「在线」改掉。 */
+    private void look() {
+        long now = SystemClock.elapsedRealtime();
+        if (looking || discovering || !searchedOnce || now - Math.max(lastDiscoverStartMs, lastLookMs) < LOOK_GAP_MS
+                || !atHome()) return;
+        List<String> hosts = new ArrayList<>();
+        for (DeviceHistory.Entry e : missing(DeviceHistory.load(this))) if (!hosts.contains(e.host)) hosts.add(e.host);
+        if (hosts.isEmpty()) return;
+        lastLookMs = now;
+        looking = true;
+        final int gen = discoveryGen;
+        asker.ask(getApplicationContext(), LOOK_WINDOW_MS, hosts, found -> handler.post(() -> {
+            looking = false;
+            // 这会儿又正常搜了一轮、离开了或开始投了：不要了
+            if (gen == discoveryGen && atHome()) looked(found);
+        }));
+    }
+
+    private void looked(List<DeviceDiscovery.Found> found) {
+        List<DeviceDiscovery.Found> mine = new ArrayList<>();
+        for (DeviceDiscovery.Found f : found) {
+            List<DeviceHistory.Entry> history = DeviceHistory.load(this);
+            List<TvList.Item> alone = TvList.merge(history, Collections.singletonList(f), DeviceHistory.manualKey(this));
+            List<DeviceHistory.Entry> missing = missing(history);
+            // 那个地址上答话的是另一台电视：不算
+            for (int i = 0; i < history.size(); i++) {
+                if (alone.get(i).found && missing.contains(history.get(i))) mine.add(f);
+            }
+        }
+        if (mine.isEmpty()) return;
+        DeviceHistory.onFound(this, mine);
+        List<DeviceDiscovery.Found> all = new ArrayList<>(lastFound);
+        all.addAll(mine);
+        lastFound = all;
+        lookFoundAtMs = SystemClock.elapsedRealtime();
+        refreshStatus();
+    }
+
     /** 正投着的那台肯定在。停下以后马上搜一轮：停下也可能就是因为电视关了。 */
     private void watchCast(MirrorSession session, SessionStatus status) {
         if (status != null) {
@@ -1223,7 +1299,7 @@ public class MainActivity extends Activity {
                 casting && session != null && session.tvPlaysCompat(), resolution);
         if (casting) renderCastTip(vdCasting ? vdLive : null);
         refreshVdOptions();
-        shortcut.bind(status, selected, lastFoundAtMs, result != null, vdTest != null);
+        shortcut.bind(status, selected, Math.max(lastFoundAtMs, lookFoundAtMs), result != null, vdTest != null);
         if (picture != null) picture.bind(running, resolution, fit, crop);
         if (vdTest == null) showNotices(session);
     }
