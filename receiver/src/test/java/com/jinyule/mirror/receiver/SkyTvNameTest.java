@@ -4,12 +4,19 @@ import static org.junit.Assert.*;
 
 import android.app.Application;
 import android.content.ComponentName;
+import android.content.ContentProvider;
+import android.content.ContentProviderClient;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
+import android.content.pm.ProviderInfo;
 import android.content.pm.ServiceInfo;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Parcel;
 
 import com.jinyule.mirror.proto.Discovery;
@@ -31,6 +38,12 @@ import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.annotation.RealObject;
+import org.robolectric.shadows.ShadowContentProviderClient;
+import org.robolectric.shadows.ShadowContentResolver;
+import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.util.ReflectionHelpers;
 
@@ -55,7 +68,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * 改名后三处都变。服务只听本机回环的临时端口。
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = {19, 21, 33}, qualifiers = "w1920dp-h1080dp-land-mdpi")
+@Config(sdk = {19, 21, 33}, qualifiers = "w1920dp-h1080dp-land-mdpi", shadows = SkyTvNameTest.Clients.class)
 public class SkyTvNameTest {
     private static final ComponentName IPC =
             new ComponentName("com.tianci.ipc", "com.skyworth.tvos.ipcservice.SkyIPCService");
@@ -98,6 +111,89 @@ public class SkyTvNameTest {
         }
     }
 
+    /** 新系统的假提供者：记下别人都叫它干了什么，回答由测试定。 */
+    private static final class FakeProvider extends ContentProvider {
+        final List<String> calls = Collections.synchronizedList(new ArrayList<String>());
+        volatile Bundle answer;
+        volatile RuntimeException error;
+        volatile CountDownLatch hang;
+
+        @Override
+        public Bundle call(String method, String arg, Bundle extras) {
+            calls.add(method + " " + arg + " " + extras);
+            try {
+                if (hang != null) hang.await();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            if (error != null) throw error;
+            return answer;
+        }
+
+        @Override
+        public boolean onCreate() {
+            return true;
+        }
+
+        @Override
+        public Cursor query(Uri uri, String[] p, String s, String[] a, String o) {
+            throw new AssertionError("只许用 call");
+        }
+
+        @Override
+        public String getType(Uri uri) {
+            throw new AssertionError("只许用 call");
+        }
+
+        @Override
+        public Uri insert(Uri uri, ContentValues v) {
+            throw new AssertionError("只许用 call");
+        }
+
+        @Override
+        public int delete(Uri uri, String s, String[] a) {
+            throw new AssertionError("只许用 call");
+        }
+
+        @Override
+        public int update(Uri uri, ContentValues v, String s, String[] a) {
+            throw new AssertionError("只许用 call");
+        }
+    }
+
+    /** 记下用过的每一个提供者连接，看有没有放开。 */
+    @Implements(ContentProviderClient.class)
+    public static class Clients extends ShadowContentProviderClient {
+        static final List<Clients> used = Collections.synchronizedList(new ArrayList<Clients>());
+        @RealObject private ContentProviderClient real;
+
+        @Implementation
+        @Override
+        protected Bundle call(String method, String arg, Bundle extras) throws android.os.RemoteException {
+            used.add(this);
+            return super.call(method, arg, extras);
+        }
+
+        /** 4.4、5.0 的真框架就是这样：放开过再放会抛。 */
+        @Implementation
+        protected boolean release() {
+            if (isReleased()) throw new IllegalStateException("Already released");
+            return Shadow.directlyOn(real, ContentProviderClient.class, "release");
+        }
+
+        static int held() {
+            int n = 0;
+            for (Clients c : used.toArray(new Clients[0])) if (!c.isReleased()) n++;
+            return n;
+        }
+    }
+
+    private static Bundle ret(String name) {
+        Bundle b = new Bundle();
+        b.putString("ret", name);
+        return b;
+    }
+
     private static byte[] answer(byte[] body, int headerBytes) {
         Parcel p = Parcel.obtain();
         p.writeInt(headerBytes);
@@ -115,6 +211,7 @@ public class SkyTvNameTest {
 
     private final Application app = RuntimeEnvironment.getApplication();
     private final FakeIpc ipc = new FakeIpc();
+    private final FakeProvider provider = new FakeProvider();
     private final CountDownLatch release = new CountDownLatch(1);
     private MediaCheck oldMedia;
     private QrPairHub oldHub;
@@ -126,6 +223,9 @@ public class SkyTvNameTest {
         TvOwnName.resetForTest();
         ipc.body = named("示例电视");
         Shadows.shadowOf(app).setComponentNameAndServiceForBindService(IPC, ipc);
+        Clients.used.clear();
+        provider.answer = ret("示例电视");
+        ShadowContentResolver.registerProviderInternal("com.tianci.provider", provider);
     }
 
     @After
@@ -157,6 +257,27 @@ public class SkyTvNameTest {
         Shadows.shadowOf(app.getPackageManager()).installPackage(p);
     }
 
+    private void installProvider(String pkg, boolean system, boolean exported) {
+        PackageInfo p = new PackageInfo();
+        p.packageName = pkg;
+        p.applicationInfo = new ApplicationInfo();
+        p.applicationInfo.packageName = pkg;
+        p.applicationInfo.flags = system ? ApplicationInfo.FLAG_SYSTEM : 0;
+        ProviderInfo i = new ProviderInfo();
+        i.packageName = pkg;
+        i.name = "com.tianci.provider.SystemContentProvider";
+        i.authority = "com.tianci.provider";
+        i.exported = exported;
+        i.applicationInfo = p.applicationInfo;
+        p.providers = new ProviderInfo[] {i};
+        Shadows.shadowOf(app.getPackageManager()).installPackage(p);
+    }
+
+    /** 新系统的酷开：没有中转服务，只有提供者。 */
+    private void newSystem() {
+        installProvider("com.tianci.system", true, true);
+    }
+
     /** 在别的线程上读一次，主线程照常转。 */
     private String read(long advanceMs) throws Exception {
         final AtomicReference<Object> out = new AtomicReference<>();
@@ -183,6 +304,7 @@ public class SkyTvNameTest {
 
     @Test
     public void asksOnlyForTheNameThenUnbinds() throws Exception {
+        install(true, true);
         assertEquals("示例电视", read(0));
         assertEquals(2, ipc.calls.size());
         assertEquals("查编号 com.tianci.system", ipc.calls.get(0));
@@ -193,6 +315,7 @@ public class SkyTvNameTest {
 
     @Test
     public void notReadyOrWrongAnswerIsNothing() throws Exception {
+        install(true, true);
         ipc.target = 0;
         assertEquals("null", read(0));
         assertEquals("对方没登记就不发命令", 1, ipc.calls.size());
@@ -216,6 +339,7 @@ public class SkyTvNameTest {
     /** 对方一直不回答：到时间先解绑。 */
     @Test(timeout = 30000)
     public void hungAnswerStillReleases() throws Exception {
+        install(true, true);
         ipc.hang = release;
         Thread t = new Thread(() -> {
             try {
@@ -279,6 +403,112 @@ public class SkyTvNameTest {
         assertFalse(SkyTvName.isNameChanged(new Intent(SkyTvName.ACTION_CHANGED).putExtra(SkyTvName.EXTRA_BODY, "TVNAME")));
         assertFalse(SkyTvName.isNameChanged(changed("TVNAME").setAction("other")));
         assertFalse(SkyTvName.isNameChanged(null));
+        assertTrue(SkyTvName.isNameChanged(new Intent("TVNAME_CHANGE").putExtra("tvname", "别人写的")));
+        assertTrue("里面是什么都不看", SkyTvName.isNameChanged(new Intent("TVNAME_CHANGE")));
+        assertFalse(SkyTvName.isNameChanged(new Intent("TVNAME_CHANGE2")));
+    }
+
+    // ---------------- 新系统的提供者 ----------------
+
+    private static final String ONLY_CALL = "COMMON get_tv_name null";
+
+    @Test
+    public void providerIsAskedOnlyForTheNameThenReleased() throws Exception {
+        newSystem();
+        assertTrue(SkyTvName.available(app));
+        assertEquals("示例电视", read(0));
+        assertEquals(Collections.singletonList(ONLY_CALL), provider.calls);
+        assertEquals(1, Clients.used.size());
+        assertEquals("用完就放开", 0, Clients.held());
+        assertFalse("对方进程没了不能连累镜投", Clients.used.get(0).isStable());
+        assertTrue("不碰中转服务", ipc.calls.isEmpty());
+    }
+
+    /** 两个入口都有：和以前一样只用中转服务，它没回答也不换。 */
+    @Test
+    public void serviceWinsWhenBothExist() throws Exception {
+        install(true, true);
+        newSystem();
+        provider.answer = ret("不该用这个");
+        assertEquals("示例电视", read(0));
+        ipc.target = 0;
+        assertEquals("null", read(0));
+        assertTrue(provider.calls.isEmpty());
+        // 占名字的假中转服务不算有
+        install(false, true);
+        assertEquals("不该用这个", read(0));
+    }
+
+    /** 不是系统自带、包名不对、没有对外开放：都不去问。 */
+    @Test
+    public void onlyTheRealSystemProviderCounts() throws Exception {
+        assertEquals("什么都没有", "null", read(0));
+        installProvider("com.tianci.system", false, true);
+        assertFalse("不是系统自带的", SkyTvName.available(app));
+        assertEquals("null", read(0));
+        assertNull(TvOwnName.start(app));
+        installProvider("com.tianci.system", true, false);
+        assertFalse("没有对外开放", SkyTvName.available(app));
+        assertEquals("null", read(0));
+        Shadows.shadowOf(app.getPackageManager()).deletePackage("com.tianci.system");
+        installProvider("com.example.other", true, true);
+        assertFalse("包名不对", SkyTvName.available(app));
+        assertEquals("null", read(0));
+        assertTrue(provider.calls.isEmpty());
+        assertTrue(ipc.calls.isEmpty());
+    }
+
+    @Test
+    public void wrongProviderAnswerIsNothing() throws Exception {
+        newSystem();
+        provider.answer = null;
+        assertEquals("null", read(0));
+        provider.answer = new Bundle();
+        assertEquals("没有这一项", "null", read(0));
+        provider.answer = ret(null);
+        assertEquals("null", read(0));
+        provider.answer = new Bundle();
+        provider.answer.putInt("ret", 7);
+        assertEquals("不是文字", "null", read(0));
+        StringBuilder huge = new StringBuilder();
+        for (int i = 0; i < 1025; i++) huge.append('长');
+        provider.answer = ret(huge.toString());
+        assertEquals("长得离谱", "null", read(0));
+        provider.answer = ret("");
+        assertEquals("明确说没有名字", "", read(0));
+        provider.error = new SecurityException("示例");
+        try {
+            SkyTvName.read(app);
+            fail("抛的异常交给 TvOwnName 处理");
+        } catch (SecurityException expected) {
+            // 就该这样
+        }
+        assertEquals(7, Clients.used.size());
+        assertEquals("哪种结果都放开", 0, Clients.held());
+    }
+
+    /** 对方一直不回答：到时间先放开。 */
+    @Test(timeout = 30000)
+    public void hungProviderStillReleases() throws Exception {
+        newSystem();
+        provider.hang = release;
+        AtomicReference<Object> got = new AtomicReference<>();
+        Thread t = new Thread(() -> {
+            try {
+                got.set(SkyTvName.read(app));
+            } catch (Exception e) {
+                got.set(e);
+            }
+        });
+        t.start();
+        for (int i = 0; i < 500 && provider.calls.isEmpty(); i++) Thread.sleep(10);
+        assertEquals(1, Clients.held());
+        ShadowLooper.idleMainLooper(SkyTvName.RELEASE_AFTER_MS, TimeUnit.MILLISECONDS);
+        assertEquals(0, Clients.held());
+        release.countDown();
+        t.join(5000);
+        assertFalse(t.isAlive());
+        assertEquals("晚回来的照样算数，不会再放一次出错", "示例电视", got.get());
     }
 
     // ---------------- 接上真的服务和等待页 ----------------
@@ -430,8 +660,10 @@ public class SkyTvNameTest {
         everywhere(MODEL);
         assertNull(ReflectionHelpers.getField(service.get(), "ownName"));
         assertTrue(ipc.calls.isEmpty());
+        assertTrue(provider.calls.isEmpty());
         for (org.robolectric.shadows.ShadowApplication.Wrapper w : Shadows.shadowOf(app).getRegisteredReceivers()) {
             assertFalse(w.intentFilter.hasAction(SkyTvName.ACTION_CHANGED));
+            assertFalse(w.intentFilter.hasAction(SkyTvName.ACTION_NAME_CHANGED));
         }
     }
 
@@ -448,6 +680,115 @@ public class SkyTvNameTest {
         assertEquals(asked, ipc.calls.size());
         service = Robolectric.buildService(MirrorService.class).create();
         awaitOwnName("示例电视");
+    }
+
+    // ---------------- 新系统接上真的服务和等待页 ----------------
+
+    private static Intent renamed(String inside) {
+        return new Intent("TVNAME_CHANGE").putExtra("tvname", inside);
+    }
+
+    /** 等到没有在读的，也没有马上要读的。 */
+    private void settle() throws Exception {
+        for (int i = 0; i < 50 || readers() > 0; i++) {
+            ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
+            Thread.sleep(5);
+        }
+    }
+
+    /** 改名后三处都变；用的是重新问到的，不是广播里写的。 */
+    @Test(timeout = 60000)
+    public void newSystemRenameReachesAllThreePlaces() throws Exception {
+        newSystem();
+        deviceName("Living Room 1_0000");
+        up();
+        awaitOwnName("示例电视");
+        everywhere("示例电视");
+        settle();
+        int asked = provider.calls.size();
+        app.sendBroadcast(renamed("别人写的"));
+        settle();
+        assertEquals("收到就重读", asked + 1, provider.calls.size());
+        everywhere("示例电视");
+        provider.answer = ret("新\n名字");
+        app.sendBroadcast(renamed("别人写的"));
+        awaitOwnName("新 名字");
+        everywhere("新 名字");
+        for (String c : provider.calls) assertEquals("自始至终只有这一种问法", ONLY_CALL, c);
+        assertEquals(0, Clients.held());
+        assertTrue(ipc.calls.isEmpty());
+    }
+
+    /** 别的应用一直发改名广播：不会跟着一直问。 */
+    @Test(timeout = 60000)
+    public void renameFloodIsLimited() throws Exception {
+        newSystem();
+        up();
+        awaitOwnName("示例电视");
+        settle();
+        int asked = provider.calls.size();
+        for (int i = 0; i < 500; i++) {
+            app.sendBroadcast(renamed("别人写的" + i));
+            ShadowLooper.idleMainLooper(20, TimeUnit.MILLISECONDS);
+            if (i % 25 == 0) Thread.sleep(5);
+        }
+        settle();
+        int n = provider.calls.size() - asked;
+        assertTrue("10 秒里问了 " + n + " 次", n >= 1 && n <= 7);
+        assertEquals("示例电视", TvOwnName.get(app));
+    }
+
+    /** 出错、没准备好：先用原来的取法，好了自己跟上；以前读到过的一直留着。 */
+    @Test(timeout = 60000)
+    public void newSystemFailureFallsBackThenRecovers() throws Exception {
+        newSystem();
+        deviceName("Living Room 1_0000");
+        provider.error = new IllegalStateException("示例");
+        up();
+        settle();
+        everywhere(MODEL);
+        provider.error = null;
+        awaitOwnName("示例电视");
+        provider.answer = ret(null);
+        app.sendBroadcast(renamed("别人写的"));
+        settle();
+        everywhere("示例电视");
+        provider.answer = ret("");
+        app.sendBroadcast(renamed("别人写的"));
+        settle();
+        everywhere(MODEL);
+    }
+
+    /** 提供者一直不回答：三处照常，服务重建、广播多少条都只有一个线程卡着。 */
+    @Test(timeout = 60000)
+    public void hungProviderKeepsOneThread() throws Exception {
+        newSystem();
+        provider.hang = release;
+        up();
+        for (int i = 0; i < 200 && provider.calls.isEmpty(); i++) {
+            ShadowLooper.idleMainLooper();
+            Thread.sleep(10);
+        }
+        everywhere(MODEL);
+        for (int i = 0; i < 5; i++) {
+            service.destroy();
+            startService();
+            app.sendBroadcast(renamed("别人写的"));
+            ShadowLooper.idleMainLooper(20_000, TimeUnit.MILLISECONDS);
+            Thread.sleep(20);
+        }
+        assertEquals("只问过一次", 1, provider.calls.size());
+        assertEquals(1, readers());
+        assertEquals("线程卡着，连接早放开了", 0, Clients.held());
+        everywhere(MODEL);
+        for (int i = 0; i < 5; i++) {
+            app.sendBroadcast(renamed("别人写的"));
+            ShadowLooper.idleMainLooper(20 * 60_000, TimeUnit.MILLISECONDS);
+            Thread.sleep(20);
+        }
+        assertEquals("最多两个", TvOwnName.MAX_READING, provider.calls.size());
+        assertEquals(TvOwnName.MAX_READING, readers());
+        assertNull(TvOwnName.get(app));
     }
 
     // ---------------- 进程重来、一直不回答、别的牌子 ----------------
@@ -658,7 +999,7 @@ public class SkyTvNameTest {
         android.provider.Settings.Global.putString(app.getContentResolver(), "device_name", n);
     }
 
-    /** 别的牌子和 0.1.7 一样：写什么就显示什么，只去首尾空白。 */
+    /** 没有这两个入口的电视和 0.1.7 一样：写什么就显示什么，只去首尾空白。 */
     @Test
     public void otherBrandsShowDeviceNameAsBefore() {
         String longName = "A Very Long Television Name 0123456789";
@@ -680,6 +1021,10 @@ public class SkyTvNameTest {
             deviceName(n);
             assertEquals(MODEL, DeviceInfo.deviceName(app));
         }
+        Shadows.shadowOf(app.getPackageManager()).deletePackage(IPC.getPackageName());
+        assertEquals("Living Room 1_0000", DeviceInfo.deviceName(app));
+        newSystem();
+        assertEquals("新系统的也不算", MODEL, DeviceInfo.deviceName(app));
         for (String n : new String[] {Build.MODEL, "Living Room 1_", "Living Room 1_00000", "Living Room", "Untitled"}) {
             deviceName(n);
             assertEquals(n, DeviceInfo.deviceName(app));

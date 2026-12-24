@@ -131,7 +131,7 @@ final class TvOwnName {
         instance = null;
     }
 
-    /** 这台电视没有这个服务时返回 null，什么都不做。 */
+    /** 这台电视两个入口都没有时返回 null，什么都不做。 */
     static TvOwnName start(Context ctx) {
         final Context app = ctx.getApplicationContext();
         if (!SkyTvName.available(app)) return null;

@@ -38,7 +38,7 @@ final class DeviceInfo {
             n = Settings.Global.getString(ctx.getContentResolver(), "device_name");
         } catch (Exception ignored) {
         }
-        // 只有创维 / 酷开会自己填这种；别的牌子写什么就显示什么
+        // 只有问得到「本机名称」的电视才这样处理，这种是系统自己填的；别的电视写什么就显示什么
         if (n != null && AUTO_NAME.matcher(n.trim()).matches() && SkyTvName.available(ctx)) n = null;
         return displayName(n, Build.MANUFACTURER + " " + Build.MODEL);
     }
