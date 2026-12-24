@@ -127,7 +127,7 @@
 <p>
   <img src="docs/img/phone-app.webp" width="150" alt="手机上选「只投一个 App」以后，挑要投哪个 App 的页面">
   <img src="docs/img/phone-casting.webp" width="150" alt="手机上正在投屏的页面">
-  <img src="docs/img/tv-play.webp" width="480" alt="电视正在放手机投来的风景画面，左下角写着「已切换到观影模式」">
+  <img src="docs/img/tv-play.webp" width="480" alt="电视正在放手机投来的雪山湖景，左下角写着「已切换到观影模式」">
 </p>
 
 投屏的时候，用电视的遥控器也能调：

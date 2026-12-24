@@ -1,6 +1,6 @@
 #!/bin/bash
-# 重出宣传页和 README 用的界面图、风景图和分享卡片。加 --og-only 只重出分享卡片。
-# 要有：node、cwebp、ffmpeg、Chromium（默认用 Playwright 装好的那份，也可以用环境变量 CHROME 指定）。
+# 重出宣传页和 README 用的界面图和分享卡片。加 --og-only 只重出分享卡片。
+# 要有：cwebp、ffmpeg、Chromium（默认用 Playwright 装好的那份，也可以用环境变量 CHROME 指定）。
 # 只重出分享卡片需要 ffmpeg 和 Chromium。
 set -euo pipefail
 case "${1:-}" in
@@ -37,11 +37,9 @@ if [ "${1:-}" = --og-only ]; then
 fi
 
 cp "$here/scan-bg.html" "$work/"
-node "$here/scene.mjs" > "$work/scene.svg"
-snap scene.svg scene.png 1920 1080
 
 # 电视的图先出：扫码那张的取景里要放等待页
-PROMO_OUT="$work" PROMO_SCENE="$work/scene.png" \
+PROMO_OUT="$work" PROMO_SCENE="$PWD/$here/snow-lake.webp" \
   ./gradlew -q :receiver:testDebugUnitTest --rerun --tests '*PromoShotsTest'
 for n in wait confirm keys play; do
   ffmpeg -v error -y -i "$work/tv-$n.png" -vf scale=1280:720:flags=lanczos "$work/tv-$n-720.png" &
@@ -53,7 +51,6 @@ PROMO_OUT="$work" PROMO_SCAN_BG="$work/scan-bg.png" \
 
 for n in wait confirm keys play; do webp "tv-$n-720.png" 92 "tv-$n" & done
 for n in home home-dark app casting scan setup; do webp "phone-$n.png" 90 "phone-$n" & done
-webp scene.png 88 scene &
 all
 cp "$work/og.png" "$img/og.png"
 ls -l "$img"
