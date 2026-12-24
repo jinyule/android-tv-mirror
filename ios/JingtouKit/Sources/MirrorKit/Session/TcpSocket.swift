@@ -35,14 +35,16 @@ final class TcpSocket: ByteSource, @unchecked Sendable {
         }
     }
 
-    func connect(host: String, port: Int, timeoutMs: Int64) throws {
+    /// - Parameter lan: 给了就只走这几个局域网接口，挑法和搜索包一样；空的、指定不了的都算连不上，不退回默认网络。
+    ///   开着代理或 VPN 时走默认网络，对谁都会马上「连上」。
+    func connect(host: String, port: Int, timeoutMs: Int64, lan: [LanInterface]? = nil) throws {
         let addrs = try TcpSocket.resolve(host: host, port: port)
         let deadline = Proto.nowMs() + timeoutMs
         var last: Error = SocketError.unreachable(EHOSTUNREACH)
         for a in addrs {
             if isCancelled { throw SocketError.cancelled }
             do {
-                return try connect(a, deadline: deadline)
+                return try connect(a, deadline: deadline, lan: lan)
             } catch SocketError.cancelled {
                 throw SocketError.cancelled
             } catch {
@@ -52,12 +54,16 @@ final class TcpSocket: ByteSource, @unchecked Sendable {
         throw last
     }
 
-    private func connect(_ addr: Data, deadline: Int64) throws {
+    private func connect(_ addr: Data, deadline: Int64, lan: [LanInterface]?) throws {
         let family = addr.withUnsafeBytes { Int32($0.loadUnaligned(as: sockaddr.self).sa_family) }
         let s = socket(family, SOCK_STREAM, 0)
         guard s >= 0 else { throw SocketError.io(errno) }
         var ok = false
         defer { if !ok { Darwin.close(s) } }
+        if let lan {
+            guard family == AF_INET, let i = LanInterface.via(addr.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(as: sockaddr_in.self).sin_addr.s_addr) }, lan),
+                  lan[i].bind(s) else { throw SocketError.unreachable(EHOSTUNREACH) }
+        }
         setOption(s, SOL_SOCKET, SO_NOSIGPIPE, 1)
         setOption(s, IPPROTO_TCP, TCP_NODELAY, 1)
         let flags = fcntl(s, F_GETFL)

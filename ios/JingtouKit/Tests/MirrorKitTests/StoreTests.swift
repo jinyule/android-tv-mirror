@@ -275,6 +275,7 @@ final class StoreTests: XCTestCase {
         // 本机可能正开着别的模拟接收端，会替假地址答搜索包
         var probe = TvProbe()
         probe.ask = { _, _, _, _, _ in DeviceDiscovery.Outcome(found: [], nothingSent: false) }
+        probe.nets = { [.loopback] }
         let s = store(), d = TvDirectory(store: s, probe: probe)
         var changes = 0
         d.onChange = { changes += 1 }

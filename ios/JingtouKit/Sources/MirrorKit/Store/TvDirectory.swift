@@ -13,6 +13,8 @@ struct TvProbe: Sendable {
             return !sweep && left <= 0
         }, onFound: heard)
     }
+    /// 搜索开始这么久还没答的，就去连它的端口，不等搜完。
+    var knockAfterMs: Int64 = 1_000
     var clock: @Sendable () -> Int64 = { Proto.nowMs() }
     /// 给这几个地址各发一个搜索包，等一秒；cancelled 时马上停。
     var nudge: @Sendable (_ hosts: [String], _ nets: [LanInterface], _ cancelled: () -> Bool) -> [FoundTv] = { hosts, nets, cancelled in
@@ -22,11 +24,11 @@ struct TvProbe: Sendable {
             return left <= 0
         }).found
     }
-    /// 有的路由器挡搜索用的 UDP：端口连得上也算在。
-    var connects: @Sendable (_ host: String, _ port: Int, _ timeoutMs: Int64) -> Bool = { host, port, timeout in
+    /// 有的路由器挡搜索用的 UDP：端口连得上也算在。只走搜索包走的那几个接口。
+    var connects: @Sendable (_ host: String, _ port: Int, _ nets: [LanInterface], _ timeoutMs: Int64) -> Bool = { host, port, nets, timeout in
         let s = TcpSocket()
         defer { s.cancel() }
-        return (try? s.connect(host: host, port: port, timeoutMs: timeout)) != nil
+        return (try? s.connect(host: host, port: port, timeoutMs: timeout, lan: nets)) != nil
     }
 }
 
@@ -58,6 +60,9 @@ public final class TvDirectory {
     public private(set) var searching = false
     /// 最近一次看到的本地网络情况；nil 是还没试过。blocked 时应拦住「开始投屏」：扩展里连电视系统会直接拒绝、不弹框。
     public private(set) var access: LocalNetworkAccess?
+
+    /// 镜投露在前台没有。后台不搜索、不连端口。
+    public var inFront: @MainActor () -> Bool = { true }
 
     private let store: TvStore
     private let probe: TvProbe
@@ -106,7 +111,7 @@ public final class TvDirectory {
 
     /// - Parameter auto: 打开或回到镜投时自动搜的传 true：10 秒内搜过就不再搜，刚删掉的也不冒出来
     public func search(auto: Bool = false) {
-        if searching { return }
+        if searching || !inFront() { return }
         let now = probe.clock()
         if auto, let last = lastSearchMs, now - last < Self.autoGapMs { return }
         if !auto { hidden = [] }
@@ -126,26 +131,41 @@ public final class TvDirectory {
         let store = store, probe = probe
         if now - lastHeardMs > Self.staleMs { found = [] }
         Task.detached(priority: .userInitiated) { [weak self] in
-            let out = probe.ask(hosts, nets, true, Self.windowMs) { f in
-                store.applyFound([f])
+            let (out, open) = Self.oneRound(hosts, nets, store, probe, mayKnock: {
+                DispatchQueue.main.sync { MainActor.assumeIsolated { self?.inFront() == true } }
+            }, heard: { f in
                 Task { @MainActor in self?.heard(f) }
-            }
-            let open = out.nothingSent ? [] : Self.stillOpen(store.book(), out.found, probe)
+            })
             await self?.finish(out, open)
         }
         refresh(force: true)
     }
 
-    /// 用过的几台里，没答搜索包、但端口还连得上的：有的路由器挡搜索包，偶尔也会丢。每轮只连一次，连上就断，不发 HELLO。
-    private nonisolated static func stillOpen(_ book: TvBook, _ answered: [FoundTv], _ probe: TvProbe) -> [FoundTv] {
-        let quiet = book.history.map { FoundTv(name: $0.name, host: $0.host, port: $0.port, tvId: $0.tvId) }
-            .filter { t in !answered.contains { same($0, t) } }
-        if quiet.isEmpty { return [] }
-        let open = Locked<[FoundTv]>([])
-        DispatchQueue.concurrentPerform(iterations: quiet.count) { i in
-            if probe.connects(quiet[i].host, quiet[i].port, knockMs) { open.with { $0.append(quiet[i]) } }
+    /// 搜一轮，阻塞到完。发搜索包的同时，过 `knockAfterMs` 还没答的那几台去连一下端口：有的路由器挡搜索包，偶尔也会丢。
+    /// 每轮每台只连一次，连上就断，不发 HELLO。两样都是听到一台说一台；返回搜索包的结果和端口连得上的。
+    private nonisolated static func oneRound(_ hosts: [String], _ nets: [LanInterface], _ store: TvStore, _ probe: TvProbe,
+                                             mayKnock: @escaping () -> Bool, heard: @escaping (FoundTv) -> Void) -> (DeviceDiscovery.Outcome, [FoundTv]) {
+        let answered = Locked<[FoundTv]>([]), open = Locked<[FoundTv]>([])
+        let asked = DispatchSemaphore(value: 0), knocking = DispatchGroup()
+        DispatchQueue.global(qos: .userInitiated).async(group: knocking) {
+            _ = asked.wait(timeout: .now() + .milliseconds(Int(probe.knockAfterMs)))
+            guard mayKnock() else { return }
+            let quiet = store.book().history.map { FoundTv(name: $0.name, host: $0.host, port: $0.port, tvId: $0.tvId) }
+                .filter { t in !answered.with { $0.contains { same($0, t) } } }
+            DispatchQueue.concurrentPerform(iterations: quiet.count) { i in
+                guard probe.connects(quiet[i].host, quiet[i].port, nets, knockMs) else { return }
+                open.with { $0.append(quiet[i]) }
+                heard(quiet[i])
+            }
         }
-        return open.with { $0 }
+        let out = probe.ask(hosts, nets, true, windowMs) { f in
+            answered.with { $0.append(f) }
+            store.applyFound([f])
+            heard(f)
+        }
+        asked.signal()
+        knocking.wait()
+        return (out, open.with { $0 })
     }
 
     /// 刚扫了它的码、按地址连上了它、正投着：它就在。之后关了，由下一轮搜索改回来。
@@ -187,7 +207,9 @@ public final class TvDirectory {
         } else {
             searchedOnce = true
             found = out.found
-            for f in open + fresh where !found.contains(where: { Self.same($0, f) }) { found.append(f) }
+            // 连端口在前、答话在后：那个地址上答话的是另一台，连得上的就不是它
+            let mine = open.filter { o in !found.contains { TvBook.key($0.host, $0.port) == TvBook.key(o.host, o.port) } }
+            for f in mine + fresh where !found.contains(where: { Self.same($0, f) }) { found.append(f) }
             if !found.isEmpty { heardNow() }
             Log.numbers("搜电视：\(out.found.count) 台答了，另有 \(found.count - out.found.count) 台确认在线")
         }
@@ -202,6 +224,7 @@ public final class TvDirectory {
             while true {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard let self = self else { return }
+                if !self.inFront() { continue }
                 let now = LocalNetworkAccess.check()
                 if now != self.access {
                     self.access = now
@@ -280,7 +303,7 @@ public final class TvDirectory {
         let nets = probe.nets(), probe = probe
         let answer = try await Task.detached(priority: .userInitiated) { () throws -> FoundTv? in
             if let f = probe.ask([address.host], nets, false, 1_200, { _ in }).found.first { return f }
-            guard probe.connects(address.host, typed, 2_000) else { throw AddFailure.notFound }
+            guard probe.connects(address.host, typed, nets, 2_000) else { throw AddFailure.notFound }
             return nil
         }.value
         let port = typed == Proto.defaultPort ? answer?.port ?? typed : typed

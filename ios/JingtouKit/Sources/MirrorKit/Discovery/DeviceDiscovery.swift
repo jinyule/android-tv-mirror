@@ -48,6 +48,14 @@ struct LanInterface: Equatable {
         return ip & mask == other & mask
     }
 
+    /// 去这个地址走第几个接口：在谁的网段里就走谁；都不在就走第一个接口的网关。
+    static func via(_ ip: UInt32, _ list: [LanInterface]) -> Int? {
+        list.firstIndex { $0.contains(ip) } ?? (list.isEmpty ? nil : 0)
+    }
+
+    /// 绑上以后只从这个接口收发，开着代理、VPN 时也不会从隧道里出去。false 是绑不上，这个 socket 就别用了。
+    func bind(_ fd: Int32) -> Bool { index != 0 && setOption(fd, IPPROTO_IP, IP_BOUND_IF, Int32(bitPattern: index)) == 0 }
+
     /// Wi-Fi / 有线（en*）和个人热点（bridge*）；不要蜂窝、VPN、回环。
     static func current() -> [LanInterface] {
         var list: UnsafeMutablePointer<ifaddrs>?
@@ -114,13 +122,12 @@ public enum DeviceDiscovery {
 
     private final class Port {
         let fd: Int32
-        init?(interface: UInt32?) {
+        init?(interface: LanInterface?) {
             fd = socket(AF_INET, SOCK_DGRAM, 0)
             if fd < 0 { return nil }
             _ = fcntl(fd, F_SETFL, O_NONBLOCK)
             setOption(fd, SOL_SOCKET, SO_NOSIGPIPE, 1)
-            // 绑在接口上：开着 VPN 时也不会从隧道里发出去
-            if let i = interface { setOption(fd, IPPROTO_IP, IP_BOUND_IF, Int32(bitPattern: i)) }
+            if let i = interface, !i.bind(fd) { return nil }
         }
         deinit { close(fd) }
 
@@ -157,7 +164,7 @@ public enum DeviceDiscovery {
 
     /// 往网段里发两个搜索包，看系统放不放行。
     static func probe(_ i: LanInterface) -> Bool {
-        guard let p = Port(interface: i.index) else { return false }
+        guard let p = Port(interface: i) else { return false }
         return targets(ip: i.ip, prefix: i.prefix, max: 2).contains { p.send(Discovery.buildRequest(), to: $0, port: Proto.discoveryPort) }
     }
 
@@ -176,20 +183,26 @@ public enum DeviceDiscovery {
         // {用哪个 socket, 地址}
         var first: [(Int, UInt32)] = []
         var names: [UInt32: String] = [:]
-        for i in interfaces { if let p = Port(interface: i.index) { ports.append(p) } }
-        if ports.isEmpty, let p = Port(interface: nil) { ports.append(p) }
+        // 和 ports 一一对应；绑不上的接口不用
+        var nets: [LanInterface] = []
+        for i in interfaces {
+            guard let p = Port(interface: i) else { continue }
+            nets.append(i)
+            ports.append(p)
+        }
+        // 没指定接口的只有单测
+        if interfaces.isEmpty, let p = Port(interface: nil) { ports.append(p) }
         if ports.isEmpty { return out }
         for h in known {
             guard let ip = IPv4.value(h) ?? resolve(h) else { continue }
             if IPv4.value(h) == nil { names[ip] = h }
-            // 在哪个接口的网段里就从哪个发；都不在就走第一个接口的网关
-            let via = interfaces.firstIndex { $0.contains(ip) } ?? 0
+            let via = LanInterface.via(ip, nets) ?? 0
             if !first.contains(where: { $0.1 == ip }) { first.append((via, ip)) }
         }
         var second = first
         if sweep {
             var asked = Set(first.map(\.1))
-            for (n, i) in interfaces.enumerated() where n < ports.count {
+            for (n, i) in nets.enumerated() {
                 for t in targets(ip: i.ip, prefix: i.prefix) where asked.insert(t).inserted {
                     first.append((n, t))
                     // 第二轮（防丢包）只补自己所在的这一段

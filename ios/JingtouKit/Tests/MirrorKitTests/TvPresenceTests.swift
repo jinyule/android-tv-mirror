@@ -1,6 +1,11 @@
 @testable import MirrorKit
 import XCTest
 
+extension LanInterface {
+    /// 本机回环，连本机的假电视用。
+    static let loopback = LanInterface(name: "lo0", index: if_nametoindex("lo0"), ip: 0x7F00_0001, prefix: 8)
+}
+
 /// 名单上的「在线」「没找到」什么时候变。
 @MainActor
 final class TvPresenceTests: XCTestCase {
@@ -41,7 +46,8 @@ final class TvPresenceTests: XCTestCase {
                 hold?.wait()
                 return list
             }
-            p.connects = { host, _, _ in self.s.with { $0.knocks += 1; return $0.open.contains(host) } }
+            p.knockAfterMs = 20
+            p.connects = { host, _, _, _ in self.s.with { $0.knocks += 1; return $0.open.contains(host) } }
             return p
         }
         func set(_ f: (inout State) -> Void) { s.with { f(&$0) } }
@@ -149,6 +155,72 @@ final class TvPresenceTests: XCTestCase {
         await search()
         XCTAssertEqual(online, false)
         XCTAssertEqual(home.s.with { $0.knocks }, 2)
+    }
+
+    /// 不等搜完：没答的先去连端口，连上马上写在线。从图标进来只等 2.5 秒，靠的就是这个。
+    func testPortIsTriedWhileSearching() async {
+        await missed()
+        let hold = DispatchSemaphore(value: 0)
+        home.set { $0.hold = hold; $0.open = ["10.0.0.5"] }
+        list.search()
+        await until("没搜完就在线") { online == true }
+        XCTAssertTrue(list.searching)
+        hold.signal()
+        await until("搜完") { !list.searching }
+        XCTAssertEqual(online, true)
+    }
+
+    /// 连端口在前、答话在后，答话的是搬到那个地址的另一台：原来那台不能写在线。
+    func testPortBelongsToAnotherTv() async {
+        let b = FoundTv(name: "卧室", host: "10.0.0.5", port: 27183, tvId: "tv-6")
+        await missed()
+        let hold = DispatchSemaphore(value: 0)
+        home.set { $0.hold = hold; $0.open = ["10.0.0.5"]; $0.answering = [b] }
+        list.search()
+        await until("连过端口") { online == true }
+        hold.signal()
+        await until("搜完") { !list.searching }
+        XCTAssertFalse(list.tvs.contains { $0.tvId == "tv-5" && $0.online == true })
+        XCTAssertEqual(list.tvs.first { $0.tvId == "tv-6" }?.online, true)
+    }
+
+    /// 在后台：不搜索；搜到一半退到后台，不再连端口。
+    func testNothingInBackground() async {
+        await missed()
+        var front = false
+        list.inFront = { front }
+        home.set { $0.asked = []; $0.knocks = 0 }
+        list.search()
+        XCTAssertFalse(list.searching)
+        XCTAssertEqual(home.s.with { $0.asked.count }, 0)
+        front = true
+        let hold = DispatchSemaphore(value: 0)
+        home.set { $0.hold = hold }
+        list.search()
+        front = false
+        hold.signal()
+        await until("搜完") { !list.searching }
+        XCTAssertEqual(home.s.with { $0.knocks }, 0)
+    }
+
+    /// 开着代理时，默认网络对谁都会马上「连上」。指定不了局域网接口就算连不上，不许写在线。
+    func testPortOnlyOverTheLan() async {
+        let tv = FakeTv()
+        defer { tv.close() }
+        let real = TvProbe()
+        XCTAssertTrue(real.connects("127.0.0.1", tv.port, [.loopback], 1_000))
+        let gone = LanInterface(name: "en99", index: 0x7FFF, ip: 0x7F00_0001, prefix: 8)
+        XCTAssertFalse(real.connects("127.0.0.1", tv.port, [], 1_000))
+        XCTAssertFalse(real.connects("127.0.0.1", tv.port, [gone], 1_000))
+
+        var probe = home.probe
+        probe.connects = real.connects
+        probe.nets = { [gone] }
+        list = TvDirectory(store: store, probe: probe)
+        store.remember(TvRecord(id: "tv-7", tvId: "tv-7", name: "本机", host: "127.0.0.1", port: tv.port))
+        await search()
+        XCTAssertEqual(list.tvs.map(\.online), [false])
+        XCTAssertTrue(DeviceDiscovery.search(known: ["127.0.0.1"], interfaces: [gone], sweep: false, timeoutMs: 50).nothingSent, "搜索包也不退回默认网络")
     }
 
     func testDeletedTvIsNotKnocked() async {

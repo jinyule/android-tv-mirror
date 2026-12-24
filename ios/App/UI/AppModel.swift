@@ -212,6 +212,8 @@ final class AppModel: ObservableObject {
             if let text = a.reply(s, saved: cast.settings) { show(Snack(text: text, seconds: 4)) }
         }
         if !cast.searching { autoSelect() }
+        // 后来找到了：收掉「没找到」的提示。隔了一会儿的，不突然替用户开始
+        if case .notFound(let tv) = launchNotice, tvs.contains(where: { $0.id == tv.id && $0.online == true }) { launchNotice = nil }
         watchMissing()
     }
 

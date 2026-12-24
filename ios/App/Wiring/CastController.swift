@@ -62,6 +62,7 @@ final class CastController: ObservableObject, CastControlling, TvListKeeping {
         #else
         inApp = nil
         #endif
+        directory.inFront = { UIApplication.shared.applicationState != .background }
         directory.onChange = { [weak self] in
             self?.objectWillChange.send()
             self?.prepare()
@@ -147,8 +148,8 @@ final class CastController: ObservableObject, CastControlling, TvListKeeping {
         case .denied: if Date().timeIntervalSince(s.phaseSince) < 10 { directory.connected(tv) }
         case .idle, .connecting, .reconnecting, .ended: break
         }
-        // 停下来可能就是因为电视关了，再搜一轮。在后台停的，回到镜投时本来就会搜
-        if was.phase.isActive, !s.phase.isActive, UIApplication.shared.applicationState == .active { directory.search(auto: true) }
+        // 停下来可能就是因为电视关了，再搜一轮。在后台停的不搜，回到镜投时本来就会搜
+        if was.phase.isActive, !s.phase.isActive { directory.search(auto: true) }
     }
 
     /// 镜投不在前台、按钮又没露出来时，系统不让改按钮上的字（iPadOS 26.5 上试过），也不会等露出来了再补。
