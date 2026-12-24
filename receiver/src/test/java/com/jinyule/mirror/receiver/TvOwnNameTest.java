@@ -9,50 +9,44 @@ import org.junit.Test;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 第 66 节：先用哪个名字、哪些算没起过名、怎么清理；什么时候去读电视的本机名称（假的钟和假的回答）。 */
+/** 第 66 节：电视的本机名称怎么清理、什么时候去读、存不存（假的钟和假的回答）。 */
 public class TvOwnNameTest {
-    private static String pick(String own, String deviceName) {
-        return DeviceInfo.displayName(own, deviceName, "Skyworth", "8H00");
-    }
+    private final TextStorage.Memory saved = new TextStorage.Memory();
 
     @Before
     @After
     public void clear() {
-        TvOwnName.setForTest(null);
+        TvOwnName.resetForTest();
     }
 
-    @Test
-    public void ownNameThenDeviceNameThenModel() {
-        assertEquals("示例电视", pick("示例电视", "另一个名字"));
-        assertEquals("另一个名字", pick(null, "另一个名字"));
-        assertEquals("另一个名字", pick(" ", "另一个名字"));
-        assertEquals("Skyworth 8H00", pick(null, null));
-        assertEquals("没起过名时电视也这么回答，和它的设置页一致", "客厅电视", pick("客厅电视", "另一个名字"));
+    private static String got() {
+        return TvOwnName.get(null);
     }
 
-    @Test
-    public void defaultsDoNotCount() {
-        for (String d : new String[] {"", " \n\t", "Living Room 1_", "Living Room 1_7", "Living Room 1_0000", "未命名",
-                "Untitled", "untitled", "8H00", "Skyworth 8H00", "skyworth 8h00", " 8H00 "}) {
-            assertEquals("[" + d + "]", "Skyworth 8H00", pick(null, d));
-            assertEquals("[" + d + "]", "示例电视", pick(d, "示例电视"));
-        }
-        // 只是长得像，是用户自己起的
-        for (String n : new String[] {"Living Room", "Living Room 1", "Living Room 1_00000", "Living Room 1_a", "8H00 书房"}) {
-            assertEquals(n, pick(n, null));
-        }
+    /** 电视回答 raw 时用什么名字；null = 当作没有名字。 */
+    private String cleaned(String raw) {
+        clear();
+        saved.save("");
+        answer = raw;
+        names.begin(null);
+        clock.advance(TvOwnName.MIN_GAP_MS);
+        names.stop();
+        assertEquals("存的和用的一样", got() == null ? "" : got(), saved.load());
+        return got();
     }
 
     @Test
     public void cleaned() {
-        assertEquals("示 例", pick(" 示\r\n \u0000例\u200f ", null));
-        assertEquals("完整的表情留着", "示例📺", pick("示例📺", null));
-        assertEquals("半个表情去掉", "示例电视", pick("示例\uD83D电视\uDCFA", null));
-        assertEquals("只有半个表情等于没起名", "Skyworth 8H00", pick("\uD83D", null));
+        assertEquals("示 例", cleaned(" 示\r\n \u0000例\u200f "));
+        assertEquals("完整的表情留着", "示例📺", cleaned("示例📺"));
+        assertEquals("半个表情去掉", "示例电视", cleaned("示例\uD83D电视\uDCFA"));
+        assertNull("只有半个表情等于没起名", cleaned("\uD83D"));
+        assertNull(cleaned(" \n\t"));
         String s24 = "一二三四五六七八九十一二三四五六七八九十一二三四";
-        assertEquals(s24, pick(s24, null));
-        assertEquals("多的截掉，不加省略号", s24, pick(s24 + "五六", null));
-        assertEquals("按字算，不把表情切成两半", 48, pick(repeat("📺", 30), null).length());
+        assertEquals(s24, cleaned(s24));
+        assertEquals("多的截掉，不加省略号", s24, cleaned(s24 + "五六"));
+        assertEquals("按字算，不把表情切成两半", 48, cleaned(repeat("📺", 30)).length());
+        assertEquals("没起过名时电视也这么回答，和它的设置页一致", "客厅电视", cleaned("客厅电视"));
         // 手机名那边照旧
         assertEquals(repeat("手", 30) + "…", TakeoverPolicy.sanitizeName(repeat("手", 31), ""));
     }
@@ -91,6 +85,16 @@ public class TvOwnNameTest {
             return now;
         }
 
+        /** 读的「线程」：hold 时先攒着，像卡住了一样。 */
+        boolean hold;
+        final List<Runnable> stuck = new ArrayList<>();
+
+        @Override
+        public void inThread(Runnable r) {
+            if (hold) stuck.add(r);
+            else r.run();
+        }
+
         void advance(long ms) {
             long end = now + ms;
             while (true) {
@@ -116,24 +120,24 @@ public class TvOwnNameTest {
         if (whileReading != null) whileReading.run();
         if (fail) throw new SecurityException("示例");
         return a;
-    }, clock);
+    }, clock, saved);
 
     @Test
     public void readsOnceAtStart() {
         answer = "示例电视";
-        names.request(0, false);
+        names.begin(null);
         clock.advance(10 * 60_000);
-        assertEquals("示例电视", TvOwnName.get());
+        assertEquals("示例电视", got());
         assertEquals("读到就不再问", 1, reads);
     }
 
     /** 开机时电视还没准备好：隔一会儿再试；一直没有就停，不一直问。 */
     @Test
     public void retriesThenGivesUp() {
-        names.request(0, false);
+        names.begin(null);
         clock.advance(2_999);
         assertEquals(1, reads);
-        assertNull(TvOwnName.get());
+        assertNull(got());
         clock.advance(1);
         assertEquals(2, reads);
         fail = true;
@@ -144,16 +148,16 @@ public class TvOwnNameTest {
         answer = "示例电视";
         names.onChanged();
         clock.advance(TvOwnName.MERGE_MS);
-        assertEquals("示例电视", TvOwnName.get());
+        assertEquals("示例电视", got());
     }
 
     @Test
     public void readyLater() {
-        names.request(0, false);
+        names.begin(null);
         clock.advance(5_000);
         answer = "示例电视";
         clock.advance(10_000);
-        assertEquals("示例电视", TvOwnName.get());
+        assertEquals("示例电视", got());
         int n = reads;
         clock.advance(10 * 60_000);
         assertEquals(n, reads);
@@ -162,7 +166,7 @@ public class TvOwnNameTest {
     @Test
     public void changesAreMerged() {
         answer = "示例电视";
-        names.request(0, false);
+        names.begin(null);
         clock.advance(60_000);
         answer = "新名字";
         for (int i = 0; i < 5; i++) {
@@ -171,33 +175,33 @@ public class TvOwnNameTest {
         }
         assertEquals("还没到时候", 1, reads);
         clock.advance(TvOwnName.MERGE_MS);
-        assertEquals("新名字", TvOwnName.get());
+        assertEquals("新名字", got());
         assertEquals("几条只读一次", 2, reads);
     }
 
     /** 谁都能发这条广播：一直发，名字照样会读到，也不会一直问。 */
     @Test
     public void floodIsLimited() {
-        names.request(0, false);
+        names.begin(null);
         answer = "示例电视";
         for (int i = 0; i < 1000; i++) {
             names.onChanged();
             clock.advance(10);
         }
-        assertEquals("示例电视", TvOwnName.get());
+        assertEquals("示例电视", got());
         assertTrue("10 秒里读了 " + reads + " 次", reads <= 6);
     }
 
     /** 等着重试（可能要等两分钟）时改了名：马上读。 */
     @Test
     public void changeCutsRetryWait() {
-        names.request(0, false);
+        names.begin(null);
         clock.advance(3_000 + 10_000 + 30_000 + 60_000 + 1_000);
         int n = reads;
         answer = "示例电视";
         names.onChanged();
         clock.advance(TvOwnName.MIN_GAP_MS);
-        assertEquals("示例电视", TvOwnName.get());
+        assertEquals("示例电视", got());
         assertEquals(n + 1, reads);
     }
 
@@ -209,9 +213,9 @@ public class TvOwnNameTest {
             answer = "新名字";
             names.onChanged();
         };
-        names.request(0, false);
+        names.begin(null);
         clock.advance(TvOwnName.MIN_GAP_MS);
-        assertEquals("新名字", TvOwnName.get());
+        assertEquals("新名字", got());
         assertEquals(2, reads);
     }
 
@@ -219,32 +223,126 @@ public class TvOwnNameTest {
     @Test
     public void failureKeepsLastName() {
         answer = "示例电视";
-        names.request(0, false);
+        names.begin(null);
         clock.advance(60_000);
         fail = true;
         names.onChanged();
         clock.advance(60 * 60_000);
-        assertEquals("示例电视", TvOwnName.get());
+        assertEquals("示例电视", got());
     }
 
     @Test
     public void nothingAfterStop() {
         answer = "示例电视";
-        names.request(0, false);
+        names.begin(null);
         names.stop();
         names.onChanged();
         clock.advance(60_000);
         assertEquals(0, reads);
-        assertNull(TvOwnName.get());
+        assertNull(got());
+    }
+
+    /** 停下时正在读：读到的照样留着（下次启动用得上），不再接着问。 */
+    @Test
+    public void answerAfterStopIsKeptButNoMoreReads() {
+        answer = "示例电视";
+        whileReading = names::stop;
+        names.begin(null);
+        names.onChanged();
+        clock.advance(60_000);
+        assertEquals(1, reads);
+        assertEquals("示例电视", got());
+        assertEquals("示例电视", saved.load());
+    }
+
+    // ---------------- 存 ----------------
+
+    @Test
+    public void savesOnlyWhenItChanges() {
+        answer = "示例电视";
+        names.begin(null);
+        clock.advance(5_000);
+        assertEquals("示例电视", saved.load());
+        saved.save("没动过");
+        names.onChanged();
+        clock.advance(5_000);
+        assertEquals("名字没变就不写盘", "没动过", saved.load());
+        fail = true;
+        names.onChanged();
+        clock.advance(60 * 60_000);
+        assertEquals("没读到不动存的", "没动过", saved.load());
+        fail = false;
+        answer = "";
+        names.onChanged();
+        clock.advance(5_000);
+        assertNull("明确说没有", got());
+        assertEquals("", saved.load());
+    }
+
+    // ---------------- 对方一直不回答 ----------------
+
+    @Test
+    public void oneStuckReaderWhateverAsks() {
+        clock.hold = true;
+        names.begin(null);
+        clock.advance(100);
+        for (int i = 0; i < 20; i++) {
+            names.stop();
+            names.begin(null);
+            names.ask(0, false);
+            clock.advance(60_000);
+        }
+        assertEquals("不是电视说改名了，卡多久都不再开", 1, clock.stuck.size());
+        // 回来以后补问一次
+        clock.hold = false;
+        answer = "示例电视";
+        clock.stuck.remove(0).run();
+        clock.advance(60_000);
+        assertEquals("示例电视", got());
+        assertEquals(2, reads);
     }
 
     @Test
-    public void lateAnswerAfterStopIsDropped() {
-        answer = "示例电视";
-        whileReading = names::stop;
-        names.request(0, false);
+    public void renameWhileStuckAsksAgainAfterTenMinutes() {
+        clock.hold = true;
+        names.begin(null);
         clock.advance(60_000);
-        assertEquals(1, reads);
-        assertNull(TvOwnName.get());
+        names.onChanged();
+        clock.advance(TvOwnName.STUCK_MS - 60_000 - 1);
+        assertEquals("还没卡够久", 1, clock.stuck.size());
+        clock.advance(1);
+        assertEquals(2, clock.stuck.size());
+        for (int i = 0; i < 20; i++) {
+            names.onChanged();
+            clock.advance(TvOwnName.STUCK_MS);
+        }
+        assertEquals("到顶不再开", 2, clock.stuck.size());
+        // 旧的先回来：过时了，不用
+        clock.hold = false;
+        answer = "旧名字";
+        Runnable old = clock.stuck.remove(0);
+        old.run();
+        assertNull(got());
+        answer = "新名字";
+        clock.stuck.remove(0).run();
+        clock.advance(60_000);
+        assertEquals("新名字", got());
+    }
+
+    /** 卡了一会儿自己回来了：不用等满 10 分钟，也不会到时候又多问一次。 */
+    @Test
+    public void answeredBeforeTenMinutes() {
+        clock.hold = true;
+        names.begin(null);
+        clock.advance(60_000);
+        names.onChanged();
+        clock.advance(1_000);
+        clock.hold = false;
+        answer = "示例电视";
+        clock.stuck.remove(0).run();
+        clock.advance(TvOwnName.MIN_GAP_MS);
+        assertEquals(2, reads);
+        clock.advance(60 * 60_000);
+        assertEquals(2, reads);
     }
 }

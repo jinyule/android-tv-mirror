@@ -88,10 +88,10 @@ public class WaitingPageTest {
     /** A33：电视名不加「镜投-」前缀；取不到时用厂商 + 型号。 */
     @Test
     public void tvNameHasNoPrefix() {
-        assertEquals("示例电视", DeviceInfo.displayName(null, " 示例电视 ", "Coocaa", "8H84"));
-        assertEquals("Coocaa 8H84", DeviceInfo.displayName(null, null, "Coocaa", "8H84"));
-        assertEquals("Coocaa 8H84", DeviceInfo.displayName(null, "  ", "Coocaa", "8H84"));
-        assertFalse(DeviceInfo.displayName(null, "示例电视", "x", "y").startsWith("镜投-"));
+        assertEquals("示例电视", DeviceInfo.displayName(" 示例电视 ", "Coocaa 8H84"));
+        assertEquals("Coocaa 8H84", DeviceInfo.displayName(null, "Coocaa 8H84"));
+        assertEquals("Coocaa 8H84", DeviceInfo.displayName("  ", "Coocaa 8H84"));
+        assertFalse(DeviceInfo.displayName("示例电视", "x").startsWith("镜投-"));
     }
 
     /** A16：说明面板不列信息键，菜单写作齿轮。 */

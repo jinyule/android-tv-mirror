@@ -113,6 +113,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        TvOwnName.onPageShown();
         awake.setDimAfterMs(debugSeconds("debug.mirror.dim_s") * 1000L);
         awake.setHoldMs(debugSeconds("debug.mirror.hold_s") * 1000L);
         awake.onVisible(SystemClock.elapsedRealtime());

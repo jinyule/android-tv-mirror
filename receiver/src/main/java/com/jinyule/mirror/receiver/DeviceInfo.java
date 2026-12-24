@@ -27,37 +27,30 @@ final class DeviceInfo {
     private DeviceInfo() {}
 
     /**
-     * 电视名（A33：不再加「镜投-」前缀）：用户在电视设置里起的名字（{@link TvOwnName}）、系统设置里的设备名、厂商 + 型号，
-     * 前面的没有才用后面的（第 66 节）。等待页、搜索应答、连接应答都从这里取，每次现取。
+     * 电视名（A33：不再加「镜投-」前缀）：用户在创维 / 酷开设置里起的名字（{@link TvOwnName}）、系统设置里的设备名、
+     * 厂商 + 型号，前面的没有才用后面的（第 66 节）。等待页、搜索应答、连接应答都从这里取，每次现取。
      */
     static String deviceName(Context ctx) {
+        String own = TvOwnName.get(ctx);
+        if (own != null) return own;
         String n = null;
         try {
             n = Settings.Global.getString(ctx.getContentResolver(), "device_name");
         } catch (Exception ignored) {
         }
-        return displayName(TvOwnName.get(), n, Build.MANUFACTURER, Build.MODEL);
+        // 只有创维 / 酷开会自己填这种；别的牌子写什么就显示什么
+        if (n != null && AUTO_NAME.matcher(n.trim()).matches() && SkyTvName.available(ctx)) n = null;
+        return displayName(n, Build.MANUFACTURER + " " + Build.MODEL);
     }
 
-    /** 电视名最多这么多个字，多的截掉。 */
-    static final int MAX_TV_NAME_CHARS = 24;
     /** 创维 / 酷开第一次开机时系统自己填的设备名，后面是随机数。 */
-    private static final Pattern AUTO_NAME = Pattern.compile("Living Room 1_[0-9]{0,4}");
+    private static final Pattern AUTO_NAME = Pattern.compile("Living Room 1_[0-9]{1,4}");
 
-    /** 纯逻辑（便于单测）：前两个依次看是不是用户起的，都不是就用厂商 + 型号。 */
-    static String displayName(String ownName, String deviceName, String manufacturer, String model) {
-        String fallback = (manufacturer + " " + model).trim();
-        for (String raw : new String[] {ownName, deviceName}) {
-            String n = TakeoverPolicy.cleanName(raw, "", MAX_TV_NAME_CHARS, "");
-            if (!n.isEmpty() && !isDefaultName(n, fallback, model)) return n;
-        }
-        return fallback;
-    }
-
-    /** 没起过名：系统自动填的、占位的、就是型号。「客厅电视」照样算名字，电视的设置页上写的也是它。 */
-    private static boolean isDefaultName(String n, String fallback, String model) {
-        return AUTO_NAME.matcher(n).matches() || "未命名".equals(n) || "Untitled".equalsIgnoreCase(n)
-                || n.equalsIgnoreCase(fallback) || n.equalsIgnoreCase(model);
+    /** 纯逻辑（便于单测）：设备名为空时退回厂商 + 型号，去首尾空白。 */
+    static String displayName(String deviceName, String fallback) {
+        String n = deviceName;
+        if (n == null || n.trim().isEmpty()) n = fallback;
+        return n == null ? "" : n.trim();
     }
 
     private static final String PREFS = "tv_identity";

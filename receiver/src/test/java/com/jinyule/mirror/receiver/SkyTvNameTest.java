@@ -123,7 +123,7 @@ public class SkyTvNameTest {
 
     @Before
     public void setUp() {
-        TvOwnName.setForTest(null);
+        TvOwnName.resetForTest();
         ipc.body = named("示例电视");
         Shadows.shadowOf(app).setComponentNameAndServiceForBindService(IPC, ipc);
     }
@@ -139,7 +139,7 @@ public class SkyTvNameTest {
             MediaCheck.installForTest(oldMedia);
             QrPairHub.install(oldHub);
         }
-        TvOwnName.setForTest(null);
+        TvOwnName.resetForTest();
     }
 
     private void install(boolean system, boolean exported) {
@@ -298,11 +298,11 @@ public class SkyTvNameTest {
     }
 
     private void awaitOwnName(String want) throws Exception {
-        for (int i = 0; i < 500 && !want.equals(TvOwnName.get()); i++) {
+        for (int i = 0; i < 500 && !want.equals(TvOwnName.get(app)); i++) {
             ShadowLooper.idleMainLooper(20, TimeUnit.MILLISECONDS);
             Thread.sleep(10);
         }
-        assertEquals(want, TvOwnName.get());
+        assertEquals(want, TvOwnName.get(app));
     }
 
     private <T> T awaitField(String name) throws Exception {
@@ -316,7 +316,8 @@ public class SkyTvNameTest {
 
     private String discoveryName() throws Exception {
         DatagramSocket tv = awaitField("udpSocket");
-        try (DatagramSocket s = new DatagramSocket()) {
+        // 明确绑回环：不写的话偶尔会分到和「电视」一样的端口号，请求就绕回给自己了
+        try (DatagramSocket s = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"))) {
             s.setSoTimeout(5000);
             byte[] q = Discovery.buildRequest();
             s.send(new DatagramPacket(q, q.length, InetAddress.getByName("127.0.0.1"), tv.getLocalPort()));
@@ -382,6 +383,11 @@ public class SkyTvNameTest {
         ShadowLooper.idleMainLooper();
         MirrorHub.addListener(l);
         try {
+            // 等待页打开时补读的那一次先读完
+            for (int i = 0; i < 200 && (ipc.calls.size() < 4 || readers() > 0); i++) {
+                ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS);
+                Thread.sleep(10);
+            }
             ipc.body = named("新名字");
             int asked = ipc.calls.size();
             app.sendBroadcast(changed("SKY_CFG_OTHER"));
@@ -410,18 +416,18 @@ public class SkyTvNameTest {
             Thread.sleep(10);
         }
         assertEquals("已经在问了", 2, ipc.calls.size());
-        everywhere(DeviceInfo.displayName(null, null, Build.MANUFACTURER, Build.MODEL));
+        everywhere(MODEL);
         app.sendBroadcast(changed("TVNAME"));
         ShadowLooper.idleMainLooper(60_000, TimeUnit.MILLISECONDS);
         assertEquals("卡着时不再多问", 2, ipc.calls.size());
-        assertNull(TvOwnName.get());
+        assertNull(TvOwnName.get(app));
     }
 
     /** 不是创维 / 酷开：什么都不绑、不听，名字照旧。 */
     @Test(timeout = 60000)
     public void otherTvsUnchanged() throws Exception {
         up();
-        everywhere(DeviceInfo.displayName(null, null, Build.MANUFACTURER, Build.MODEL));
+        everywhere(MODEL);
         assertNull(ReflectionHelpers.getField(service.get(), "ownName"));
         assertTrue(ipc.calls.isEmpty());
         for (org.robolectric.shadows.ShadowApplication.Wrapper w : Shadows.shadowOf(app).getRegisteredReceivers()) {
@@ -442,5 +448,178 @@ public class SkyTvNameTest {
         assertEquals(asked, ipc.calls.size());
         service = Robolectric.buildService(MirrorService.class).create();
         awaitOwnName("示例电视");
+    }
+
+    // ---------------- 进程重来、一直不回答、别的牌子 ----------------
+
+    private static final String MODEL = (Build.MANUFACTURER + " " + Build.MODEL).trim();
+
+    /** 镜投进程没了再起来：先开等待页，服务随后才建，和真的一样。 */
+    private void restartProcess() throws Exception {
+        page.pause().stop().destroy();
+        page = null;
+        service.destroy();
+        TvOwnName.resetForTest();
+        page = Robolectric.buildActivity(MainActivity.class).setup();
+    }
+
+    private String pageNow() {
+        StringBuilder sb = new StringBuilder();
+        texts(((WaitingView) ReflectionHelpers.getField(page.get(), "view")).content, sb);
+        return sb.toString();
+    }
+
+    private String shown(String name) {
+        return name + "-" + TvLabel.code(DeviceInfo.tvId(app));
+    }
+
+    private void startService() {
+        service = Robolectric.buildService(MirrorService.class).create();
+    }
+
+    /** 上次读到过：第一屏、头几次应答就是它，一次型号都不出；读到新的再换。 */
+    @Test(timeout = 60000)
+    public void coldStartShowsTheLastNameFirst() throws Exception {
+        install(true, true);
+        up();
+        awaitOwnName("示例电视");
+        ipc.target = 0;
+        restartProcess();
+        String t = pageNow();
+        assertTrue("第一屏：" + t, t.contains(shown("示例电视")) && !t.contains(shown(MODEL)));
+        startService();
+        everywhere("示例电视");
+        // 一直连不上，重试完了也还是它
+        ShadowLooper.idleMainLooper(10 * 60_000, TimeUnit.MILLISECONDS);
+        everywhere("示例电视");
+        ipc.target = 7;
+        ipc.body = named("新名字");
+        app.sendBroadcast(changed("TVNAME"));
+        for (int i = 0; i < 300 && !"新名字".equals(discoveryName()); i++) {
+            ShadowLooper.idleMainLooper(20, TimeUnit.MILLISECONDS);
+            Thread.sleep(10);
+        }
+        everywhere("新名字");
+        restartProcess();
+        assertTrue(pageNow(), pageNow().contains(shown("新名字")));
+        startService();
+    }
+
+    /** 存的坏了：当作没存过，不崩；读到新的盖掉。 */
+    @Test(timeout = 60000)
+    public void brokenSaveIsIgnoredAndReplaced() throws Exception {
+        android.content.SharedPreferences sp = app.getSharedPreferences(TvOwnName.FILE, 0);
+        sp.edit().putString("text", " \n\uD83D").commit();
+        assertEquals(MODEL, DeviceInfo.deviceName(app));
+        TvOwnName.resetForTest();
+        sp.edit().remove("text").putInt("text", 7).commit();
+        assertEquals(MODEL, DeviceInfo.deviceName(app));
+        install(true, true);
+        up();
+        awaitOwnName("示例电视");
+        for (int i = 0; i < 100 && !"示例电视".equals(sp.getAll().get("text")); i++) Thread.sleep(10);
+        TvOwnName.resetForTest();
+        assertEquals("示例电视", DeviceInfo.deviceName(app));
+    }
+
+    /** 明确说没有名字：存的也不要了，下次启动也不冒出来。 */
+    @Test(timeout = 60000)
+    public void clearedNameIsForgotten() throws Exception {
+        install(true, true);
+        up();
+        awaitOwnName("示例电视");
+        ipc.body = named("");
+        app.sendBroadcast(changed("TVNAME"));
+        for (int i = 0; i < 300 && !MODEL.equals(discoveryName()); i++) {
+            ShadowLooper.idleMainLooper(20, TimeUnit.MILLISECONDS);
+            Thread.sleep(10);
+        }
+        everywhere(MODEL);
+        restartProcess();
+        assertTrue(pageNow(), pageNow().contains(shown(MODEL)));
+        startService();
+    }
+
+    private static int readers() {
+        int n = 0;
+        for (Thread t : Thread.getAllStackTraces().keySet()) if (t.isAlive() && t.getName().startsWith("镜投-读电视名")) n++;
+        return n;
+    }
+
+    /** 电视一直不回答，服务重建多少次都只有一个线程卡着；很久以后电视说改名了，还能再问。 */
+    @Test(timeout = 60000)
+    public void hungTvKeepsOneThreadHoweverOftenRebuilt() throws Exception {
+        install(true, true);
+        ipc.hang = release;
+        up();
+        for (int i = 0; i < 200 && ipc.calls.size() < 2; i++) {
+            ShadowLooper.idleMainLooper();
+            Thread.sleep(10);
+        }
+        for (int i = 0; i < 5; i++) {
+            service.destroy();
+            startService();
+            ShadowLooper.idleMainLooper(5_000, TimeUnit.MILLISECONDS);
+            Thread.sleep(50);
+        }
+        assertEquals("只问过一次", 2, ipc.calls.size());
+        assertEquals(1, readers());
+        ShadowLooper.idleMainLooper(20 * 60_000, TimeUnit.MILLISECONDS);
+        ipc.hang = null;
+        app.sendBroadcast(changed("TVNAME"));
+        for (int i = 0; i < 300 && !"示例电视".equals(discoveryName()); i++) {
+            ShadowLooper.idleMainLooper(20, TimeUnit.MILLISECONDS);
+            Thread.sleep(10);
+        }
+        assertEquals("示例电视", discoveryName());
+    }
+
+    /** 改名的广播没来（别的固件可能不一样）：从电视设置回到等待页也会重读。 */
+    @Test(timeout = 60000)
+    public void comingBackToThePageRereads() throws Exception {
+        install(true, true);
+        up();
+        awaitOwnName("示例电视");
+        ShadowLooper.idleMainLooper(5_000, TimeUnit.MILLISECONDS);
+        page.pause();
+        ipc.body = named("新名字");
+        page.resume();
+        for (int i = 0; i < 100 && !"新名字".equals(discoveryName()); i++) {
+            ShadowLooper.idleMainLooper(20, TimeUnit.MILLISECONDS);
+            Thread.sleep(10);
+        }
+        everywhere("新名字");
+    }
+
+    private void deviceName(String n) {
+        android.provider.Settings.Global.putString(app.getContentResolver(), "device_name", n);
+    }
+
+    /** 别的牌子和 0.1.7 一样：写什么就显示什么，只去首尾空白。 */
+    @Test
+    public void otherBrandsShowDeviceNameAsBefore() {
+        String longName = "A Very Long Television Name 0123456789";
+        for (String n : new String[] {Build.MODEL, MODEL, longName, "未命名", "Untitled", "Living Room 1_0000", "a  b"}) {
+            deviceName(" " + n + " ");
+            assertEquals(n, DeviceInfo.deviceName(app));
+        }
+        for (String n : new String[] {null, "", "  "}) {
+            deviceName(n);
+            assertEquals(MODEL, DeviceInfo.deviceName(app));
+        }
+    }
+
+    /** 创维 / 酷开还没读到本机名称时：只有系统自动填的那种不算，别的照旧。 */
+    @Test
+    public void onlyTheAutoNameIsSkippedOnSkyTvs() {
+        install(true, true);
+        for (String n : new String[] {"Living Room 1_0", "Living Room 1_0000"}) {
+            deviceName(n);
+            assertEquals(MODEL, DeviceInfo.deviceName(app));
+        }
+        for (String n : new String[] {Build.MODEL, "Living Room 1_", "Living Room 1_00000", "Living Room", "Untitled"}) {
+            deviceName(n);
+            assertEquals(n, DeviceInfo.deviceName(app));
+        }
     }
 }

@@ -105,7 +105,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
         tv = new TvIdentity(DeviceInfo.deviceName(this), DeviceInfo.screen(this), "", DeviceInfo.tvId(this), pairQr);
         MirrorHub.useTrustStore(new TrustStore(new TextStorage.Prefs(this, "trusted_phones"), tv.tvId));
         DiscoveryScans.get().attach(new TextStorage.Prefs(this, "discovery_tokens"));
-        Log.i(TAG, "服务启动 name=" + tv.name + " screen=" + tv.screen + " tvId=" + tv.tvId
+        Log.i(TAG, "服务启动 screen=" + tv.screen + " tvId=" + tv.tvId
                 + " pairQr=" + pairQr);
         startForeground(NOTIFICATION_ID, buildNotification());
         ownName = TvOwnName.start(this);
