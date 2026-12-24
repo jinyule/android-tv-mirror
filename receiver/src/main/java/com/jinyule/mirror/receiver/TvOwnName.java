@@ -15,6 +15,9 @@ import android.util.Log;
  * {@link DeviceInfo#deviceName} 现取，不用另外通知。
  *
  * <p>对方一直不回答时，那次调用中断不了，线程只能一直等着。所以「正在读」是一个进程一份：服务重建、回到等待页都不会再开一个。
+ *
+ * <p>两把锁：对象的管调度，{@link #NAME_LOCK} 只管名字。只许拿着对象的再拿 NAME_LOCK，反过来不行；拿着 NAME_LOCK 时不再拿别的。
+ * 问电视、存盘时都不拿锁，主线程不会等它们。
  */
 final class TvOwnName {
     private static final String TAG = "TvOwnName";
@@ -49,9 +52,10 @@ final class TvOwnName {
     /** 没回来的读最多这么多个，到顶不再开。 */
     static final int MAX_READING = 2;
 
+    private static final Object NAME_LOCK = new Object();
     private static volatile String name;
     private static volatile boolean loaded;
-    private static TvOwnName instance;
+    private static volatile TvOwnName instance;
 
     private final Source source;
     private final Scheduler scheduler;
@@ -91,8 +95,7 @@ final class TvOwnName {
         return name;
     }
 
-    private static synchronized void load(Context ctx) {
-        if (loaded) return;
+    private static void load(Context ctx) {
         String saved = null;
         try {
             saved = clean(new TextStorage.Prefs(ctx, FILE).load());
@@ -100,13 +103,19 @@ final class TvOwnName {
             // 存的坏了：当作没存过，读到新的会盖掉
             Log.w(TAG, "存的电视名读不出来：" + e.getClass().getSimpleName());
         }
-        name = saved;
-        loaded = true;
+        synchronized (NAME_LOCK) {
+            // 这会儿已经从电视读到了：以读到的为准
+            if (loaded) return;
+            name = saved;
+            loaded = true;
+        }
     }
 
-    private static synchronized void set(String n) {
-        name = n;
-        loaded = true;
+    private static void set(String n) {
+        synchronized (NAME_LOCK) {
+            name = n;
+            loaded = true;
+        }
     }
 
     /** 清理过的名字；空的、只有空白的是 null。 */
@@ -116,23 +125,17 @@ final class TvOwnName {
     }
 
     /** 像进程刚起来一样。 */
-    static synchronized void resetForTest() {
+    static void resetForTest() {
         name = null;
         loaded = false;
         instance = null;
     }
 
     /** 这台电视没有这个服务时返回 null，什么都不做。 */
-    static synchronized TvOwnName start(Context ctx) {
+    static TvOwnName start(Context ctx) {
         final Context app = ctx.getApplicationContext();
         if (!SkyTvName.available(app)) return null;
-        if (instance == null) instance = new TvOwnName(new Source() {
-            @Override
-            public String read() throws Exception {
-                return SkyTvName.read(app);
-            }
-        }, new MainScheduler(), new TextStorage.Prefs(app, FILE));
-        final TvOwnName n = instance;
+        final TvOwnName n = shared(app);
         n.stop();
         get(app);
         final BroadcastReceiver changed = new BroadcastReceiver() {
@@ -149,6 +152,19 @@ final class TvOwnName {
             }
         });
         return n;
+    }
+
+    /** 一个进程一份。只在这里拿类的锁，拿着时不碰别的锁。 */
+    private static synchronized TvOwnName shared(final Context app) {
+        if (instance == null) {
+            instance = new TvOwnName(new Source() {
+                @Override
+                public String read() throws Exception {
+                    return SkyTvName.read(app);
+                }
+            }, new MainScheduler(), new TextStorage.Prefs(app, FILE));
+        }
+        return instance;
     }
 
     private static final class MainScheduler implements Scheduler {
@@ -201,10 +217,7 @@ final class TvOwnName {
 
     /** 等待页回到前台：用户可能刚从电视设置改完名回来，广播没收到也能跟上。 */
     static void onPageShown() {
-        TvOwnName n;
-        synchronized (TvOwnName.class) {
-            n = instance;
-        }
+        TvOwnName n = instance;
         if (n != null) n.ask(0, false);
     }
 

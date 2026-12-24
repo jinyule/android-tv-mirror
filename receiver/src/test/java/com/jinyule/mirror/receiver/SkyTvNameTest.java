@@ -249,7 +249,7 @@ public class SkyTvNameTest {
         assertNull(SkyTvName.parse(null));
     }
 
-    @Test
+    @Test(timeout = 60000)
     public void onlySystemServiceCounts() {
         assertFalse("没有这个服务", SkyTvName.available(app));
         assertNull(TvOwnName.start(app));
@@ -572,6 +572,69 @@ public class SkyTvNameTest {
             Thread.sleep(10);
         }
         assertEquals("示例电视", discoveryName());
+    }
+
+    private static Thread reader() {
+        for (Thread t : Thread.getAllStackTraces().keySet()) if (t.isAlive() && t.getName().startsWith("镜投-读电视名")) return t;
+        return null;
+    }
+
+    /**
+     * 反复重建，每次都让读正好在重建到一半时回来：谁也不等谁，限时内都要结束。
+     * 重建中途会去查有没有这个服务，就停在那里等读的线程走完，或者被锁挡住。
+     */
+    @Test(timeout = 60000)
+    public void answerArrivingDuringRebuildNeverDeadlocks() throws Exception {
+        install(true, true);
+        final AtomicReference<Runnable> midway = new AtomicReference<>();
+        android.content.Context ctx = new android.content.ContextWrapper(app) {
+            @Override
+            public android.content.Context getApplicationContext() {
+                return this;
+            }
+
+            @Override
+            public android.content.pm.PackageManager getPackageManager() {
+                Runnable r = midway.getAndSet(null);
+                if (r != null) r.run();
+                return super.getPackageManager();
+            }
+        };
+        for (int round = 0; round < 10; round++) {
+            TvOwnName.resetForTest();
+            ipc.calls.clear();
+            CountDownLatch answer = new CountDownLatch(1);
+            ipc.hang = answer;
+            ipc.body = named("示例电视" + round);
+            TvOwnName.start(ctx);
+            for (int i = 0; i < 500 && ipc.calls.size() < 2; i++) {
+                ShadowLooper.idleMainLooper(20, TimeUnit.MILLISECONDS);
+                Thread.sleep(5);
+            }
+            assertEquals("正在读", 2, ipc.calls.size());
+            midway.set(() -> {
+                answer.countDown();
+                try {
+                    for (int i = 0; i < 600; i++) {
+                        Thread t = reader();
+                        if (t == null || t.getState() == Thread.State.BLOCKED) return;
+                        Thread.sleep(5);
+                    }
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            AtomicReference<TvOwnName> again = new AtomicReference<>();
+            Thread rebuild = new Thread(() -> again.set(TvOwnName.start(ctx)), "重建");
+            rebuild.setDaemon(true);
+            rebuild.start();
+            rebuild.join(5_000);
+            assertFalse("第 " + round + " 次重建和读的线程互相等住了", rebuild.isAlive());
+            for (int i = 0; i < 500 && reader() != null; i++) Thread.sleep(5);
+            assertNull("读的线程也走完了", reader());
+            assertEquals("示例电视" + round, TvOwnName.get(app));
+            again.get().stop();
+        }
     }
 
     /** 改名的广播没来（别的固件可能不一样）：从电视设置回到等待页也会重读。 */
