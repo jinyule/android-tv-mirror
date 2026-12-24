@@ -145,7 +145,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    var hasRecords: Bool { tvs.contains { $0.recorded } }
+    var hasRecords: Bool { tvs.contains { recorded($0) } }
 
     /// 上次为什么结束；用户收掉了、或者是自己点的停止，就没有。
     var ending: Ending? {
@@ -406,7 +406,7 @@ final class AppModel: ObservableObject {
     }
 
     func remove(_ ids: Set<String>) {
-        let gone = tvs.filter { ids.contains($0.id) && $0.recorded && !inUse($0) }
+        let gone = tvs.filter { ids.contains($0.id) && recorded($0) && !inUse($0) }
         guard !gone.isEmpty else { return }
         cast.remove(Set(gone.map(\.id)))
         if gone.contains(where: { $0.id == snap.tv?.id }), !busy { dismissedEnd = snap.phaseSince }
@@ -422,12 +422,12 @@ final class AppModel: ObservableObject {
 
     func manage(starting tv: TvRecord? = nil) {
         guard !busy else { return }
-        picked = tv.map { $0.recorded ? [$0.id] : [] } ?? []
+        picked = tv.map { recorded($0) ? [$0.id] : [] } ?? []
         managing = true
     }
 
     func togglePick(_ tv: TvRecord) {
-        guard tv.recorded, !inUse(tv) else { return }
+        guard recorded(tv), !inUse(tv) else { return }
         if picked.contains(tv.id) { picked.remove(tv.id) } else { picked.insert(tv.id) }
     }
 

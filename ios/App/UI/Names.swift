@@ -21,9 +21,19 @@ extension TvRecord {
     }
 
     var renamed: Bool { !(customName ?? "").isEmpty }
+}
 
+/// 知道哪几台有记录的控制器。`TvRecord` 自己看不出来：扫过码、没投过、正在线的那台，和只是搜到的一模一样。
+@MainActor
+protocol TvRecordKeeping {
+    func isRecorded(_ id: String) -> Bool
+}
+
+extension AppModel {
     /// 有记录的（投过、扫过、手动加的）才有名字可起、有东西可删；只是搜到的没有。
-    var recorded: Bool { lastUsed != nil || renamed || online != true }
+    func recorded(_ tv: TvRecord) -> Bool {
+        tv.lastUsed != nil || tv.renamed || tv.online != true || (cast as? TvRecordKeeping)?.isRecorded(tv.id) == true
+    }
 }
 
 /// 名字外面加「」。

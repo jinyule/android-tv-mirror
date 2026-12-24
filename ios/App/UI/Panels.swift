@@ -273,7 +273,7 @@ struct TvInfoPanel: View {
                         ValueRow(title: "上次投屏", value: d.formatted(.dateTime.month().day().hour().minute().locale(Locale(identifier: "zh_CN"))))
                     }
                 } footer: { Text(t("点「名称」可以改，只有这部手机看得到。")) }
-                if tv.recorded, !model.inUse(tv) {
+                if model.recorded(tv), !model.inUse(tv) {
                     Section {
                         Button("删除这台电视", role: .destructive) {
                             model.sheet = nil

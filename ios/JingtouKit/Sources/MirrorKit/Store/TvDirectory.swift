@@ -1,5 +1,27 @@
 import Foundation
 
+/// 怎么问电视在不在。都会阻塞，放后台线程；单测换成假的。
+struct TvProbe: Sendable {
+    typealias Heard = (FoundTv) -> Void
+    var nets: @Sendable () -> [LanInterface] = { LanInterface.current() }
+    /// 问这几个地址；sweep 时连本网段一起问。
+    var ask: @Sendable (_ known: [String], _ nets: [LanInterface], _ sweep: Bool, _ timeoutMs: Int64, _ heard: Heard) -> DeviceDiscovery.Outcome = {
+        known, nets, sweep, timeout, heard in
+        var left = known.count
+        return DeviceDiscovery.search(known: known, interfaces: nets, sweep: sweep, timeoutMs: timeout, enough: { _ in
+            left -= 1
+            return !sweep && left <= 0
+        }, onFound: heard)
+    }
+    var clock: @Sendable () -> Int64 = { Proto.nowMs() }
+    /// 有的路由器挡搜索用的 UDP：端口连得上也算在。
+    var connects: @Sendable (_ host: String, _ port: Int, _ timeoutMs: Int64) -> Bool = { host, port, timeout in
+        let s = TcpSocket()
+        defer { s.cancel() }
+        return (try? s.connect(host: host, port: port, timeoutMs: timeout)) != nil
+    }
+}
+
 /// 首页的电视名单：用过的加上这次搜到的，对应安卓端的 TvList、TvDelete 和首页里的搜索流程。
 @MainActor
 public final class TvDirectory {
@@ -16,6 +38,10 @@ public final class TvDirectory {
 
     private nonisolated static let windowMs: Int64 = 3_000
     private static let autoGapMs: Int64 = 10_000
+    /// 没答搜索的，连端口最多等这么久。
+    private nonisolated static let knockMs: Int64 = 800
+    /// 比这还旧的「在线」不算数：镜投在后台待久了再回来，先写「正在找」。
+    private static let staleMs: Int64 = 120_000
 
     /// 名单、在线状态、searching、选中、access 变了都叫一次；扩展改了共享文件也算。
     public var onChange: (() -> Void)?
@@ -26,8 +52,14 @@ public final class TvDirectory {
     public private(set) var access: LocalNetworkAccess?
 
     private let store: TvStore
+    private let probe: TvProbe
     private var signal: DarwinSignal?
+    /// 在线的：最近一次搜到的，加上之后确认过在的。
     private var found: [FoundTv] = []
+    /// 这一轮搜索开始以后才确认的：这一轮没听到它也不算没了。
+    private var fresh: [FoundTv] = []
+    /// 最近一次有电视答话、或者确认过在。
+    private var lastHeardMs: Int64 = 0
     private var searchedOnce = false
     private var lastSearchMs: Int64?
     private var watching = false
@@ -37,8 +69,11 @@ public final class TvDirectory {
     private var hidden: [TvBook.Victim] = []
     private var undo: TvBook.Undo?
 
-    public init(store: TvStore) {
+    public convenience init(store: TvStore) { self.init(store: store, probe: TvProbe()) }
+
+    init(store: TvStore, probe: TvProbe) {
         self.store = store
+        self.probe = probe
         signal = DarwinSignal(store.changedSignal) { [weak self] in
             Task { @MainActor in self?.refresh() }
         }
@@ -63,10 +98,10 @@ public final class TvDirectory {
     /// - Parameter auto: 打开或回到镜投时自动搜的传 true：10 秒内搜过就不再搜，刚删掉的也不冒出来
     public func search(auto: Bool = false) {
         if searching { return }
-        let now = Proto.nowMs()
+        let now = probe.clock()
         if auto, let last = lastSearchMs, now - last < Self.autoGapMs { return }
         if !auto { hidden = [] }
-        let nets = LanInterface.current()
+        let nets = probe.nets()
         if nets.isEmpty {
             access = .noNetwork
             watchAccess()
@@ -75,29 +110,66 @@ public final class TvDirectory {
         }
         lastSearchMs = now
         searching = true
+        fresh = []
         // 删掉以后又自己搜的：原来的地址也问一声，别的网段的才找得回来
         let book = store.book()
         let hosts = book.history.map(\.host) + book.gone.filter { g in !hidden.contains { Self.same($0, g.host, g.port, g.tvId) } }.map(\.host)
-        let store = store
+        let store = store, probe = probe
+        if now - lastHeardMs > Self.staleMs { found = [] }
         Task.detached(priority: .userInitiated) { [weak self] in
-            let out = DeviceDiscovery.search(known: hosts, interfaces: nets, sweep: true, timeoutMs: Self.windowMs, onFound: { f in
+            let out = probe.ask(hosts, nets, true, Self.windowMs) { f in
                 store.applyFound([f])
                 Task { @MainActor in self?.heard(f) }
-            })
-            await self?.finish(out)
+            }
+            let open = out.nothingSent ? [] : Self.stillOpen(store.book(), out.found, probe)
+            await self?.finish(out, open)
         }
         refresh(force: true)
     }
 
+    /// 用过的几台里，没答搜索包、但端口还连得上的：有的路由器挡搜索包，偶尔也会丢。每轮只连一次，连上就断，不发 HELLO。
+    private nonisolated static func stillOpen(_ book: TvBook, _ answered: [FoundTv], _ probe: TvProbe) -> [FoundTv] {
+        let quiet = book.history.map { FoundTv(name: $0.name, host: $0.host, port: $0.port, tvId: $0.tvId) }
+            .filter { t in !answered.contains { same($0, t) } }
+        if quiet.isEmpty { return [] }
+        let open = Locked<[FoundTv]>([])
+        DispatchQueue.concurrentPerform(iterations: quiet.count) { i in
+            if probe.connects(quiet[i].host, quiet[i].port, knockMs) { open.with { $0.append(quiet[i]) } }
+        }
+        return open.with { $0 }
+    }
+
+    /// 刚扫了它的码、按地址连上了它、正投着：它就在。之后关了，由下一轮搜索改回来。
+    private func confirm(_ f: FoundTv) {
+        Self.put(f, in: &fresh)
+        Self.put(f, in: &found)
+        heardNow()
+    }
+
+    /// 电视答话了：正投着，或者在等它点头。每次快照都可以叫。
+    public func connected(_ tv: TvRecord) {
+        heardNow()
+        if tvs.contains(where: { $0.online == true && Self.same($0, tv) }) { return }
+        confirm(FoundTv(name: tv.name, host: tv.host, port: tv.port, tvId: tv.tvId))
+        refresh()
+    }
+
     private func heard(_ f: FoundTv) {
         guard searching else { return }
-        found.removeAll { $0.tvId != nil && $0.tvId == f.tvId || TvBook.key($0.host, $0.port) == TvBook.key(f.host, f.port) }
-        found.append(f)
+        Self.put(f, in: &found)
+        heardNow()
         access = .allowed
         refresh()
     }
 
-    private func finish(_ out: DeviceDiscovery.Outcome) {
+    private func heardNow() { lastHeardMs = probe.clock() }
+
+    private static func put(_ f: FoundTv, in list: inout [FoundTv]) {
+        list.removeAll { $0.tvId != nil && $0.tvId == f.tvId || TvBook.key($0.host, $0.port) == TvBook.key(f.host, f.port) }
+        list.append(f)
+    }
+
+    private func finish(_ out: DeviceDiscovery.Outcome, _ open: [FoundTv]) {
         searching = false
         access = out.nothingSent ? .blocked : .allowed
         if out.nothingSent {
@@ -106,6 +178,9 @@ public final class TvDirectory {
         } else {
             searchedOnce = true
             found = out.found
+            for f in open + fresh where !found.contains(where: { Self.same($0, f) }) { found.append(f) }
+            if !found.isEmpty { heardNow() }
+            Log.numbers("搜电视：\(out.found.count) 台答了，另有 \(found.count - out.found.count) 台确认在线")
         }
         refresh(force: true)
     }
@@ -144,7 +219,7 @@ public final class TvDirectory {
             }
         }
         store.scanned(info)
-        let nets = LanInterface.current()
+        let nets = probe.nets()
         // 码里有几个地址时，用和本机同一网段的
         let host = info.hosts.first { h in IPv4.value(h).map { ip in nets.contains { $0.contains(ip) } } ?? false } ?? info.hosts[0]
         for h in info.hosts { hidden.removeAll { Self.same($0, h, info.port, info.tvId) } }
@@ -156,22 +231,14 @@ public final class TvDirectory {
         let address = try AddressParser.parse(text).get()
         guard DiscoveryQr.isValidPort(port) else { throw AddressParser.Failure.port }
         let typed = address.port != Proto.defaultPort ? address.port : port
-        let nets = LanInterface.current()
+        let nets = probe.nets(), probe = probe
         let answer = try await Task.detached(priority: .userInitiated) { () throws -> FoundTv? in
-            if let f = DeviceDiscovery.search(known: [address.host], interfaces: nets, sweep: false, timeoutMs: 1_200, enough: { _ in true })
-                .found.first { return f }
-            // 有的路由器挡 UDP：端口连得上也算
-            let s = TcpSocket()
-            defer { s.cancel() }
-            guard (try? s.connect(host: address.host, port: typed, timeoutMs: 2_000)) != nil else { throw AddFailure.notFound }
+            if let f = probe.ask([address.host], nets, false, 1_200, { _ in }).found.first { return f }
+            guard probe.connects(address.host, typed, 2_000) else { throw AddFailure.notFound }
             return nil
         }.value
         let port = typed == Proto.defaultPort ? answer?.port ?? typed : typed
         hidden.removeAll { Self.same($0, address.host, port, answer?.tvId) }
-        if let a = answer {
-            found.removeAll { TvBook.key($0.host, $0.port) == TvBook.key(a.host, a.port) }
-            found.append(a)
-        }
         return insert(name: answer?.name, host: address.host, port: port, tvId: answer?.tvId, pin: true)
     }
 
@@ -179,9 +246,13 @@ public final class TvDirectory {
         let new = TvRecord(id: TvBook.recordId(tvId: tvId, host: host, port: port), tvId: tvId, name: name ?? host, host: host, port: port)
         store.remember(new, used: false, pin: pin)
         picked = new
+        confirm(FoundTv(name: name, host: host, port: port, tvId: tvId))
         refresh(force: true)
         return tvs.first { Self.same($0, new) } ?? new
     }
+
+    /// 名单里有记录的（投过、扫过、手动加的）；只是搜到的没有。
+    public func isRecorded(_ id: String) -> Bool { store.isKnown(id) }
 
     /// 传 nil 或空恢复电视自己的名字。
     public func rename(_ id: String, to name: String?) {
@@ -211,6 +282,10 @@ public final class TvDirectory {
 
     private static func same(_ v: TvBook.Victim, _ host: String, _ port: Int, _ tvId: String?) -> Bool {
         TvBook.same(v.host, v.port, v.tvId, host, port, tvId)
+    }
+
+    private nonisolated static func same(_ a: FoundTv, _ b: FoundTv) -> Bool {
+        TvBook.same(a.host, a.port, a.tvId, b.host, b.port, b.tvId)
     }
 
     private static func same(_ a: TvRecord, _ b: TvRecord) -> Bool {
