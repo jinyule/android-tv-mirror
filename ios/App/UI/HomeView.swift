@@ -522,7 +522,7 @@ struct Dock: View {
                 if model.awaitingSystem, model.startMethod == .contentPicker {
                     Button {} label: { BigLabel(title: model.awaitingText, color: .secondary) }.buttonStyle(WaitingButtonStyle()).disabled(true)
                 } else {
-                    StartButton { BigLabel(title: model.startTitle, name: tv.showName, icon: "play.fill") }
+                    StartButton { BigLabel(title: model.startTitle, name: tv.shown, icon: "play.fill") }
                 }
             } else {
                 Button {} label: { BigLabel(title: "开始投屏", icon: "play.fill", color: .secondary) }

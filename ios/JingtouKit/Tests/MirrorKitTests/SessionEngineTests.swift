@@ -29,8 +29,8 @@ final class SessionEngineTests: XCTestCase {
         return t
     }
 
-    private func cast(_ t: FakeTv, _ s: CastSettings = CastSettings()) {
-        engine = SessionEngine(media: media, store: store, tv: t.record(), settings: s) { [shots] x in shots.with { $0.append(x) } }
+    private func cast(_ t: FakeTv, _ s: CastSettings = CastSettings(), as record: TvRecord? = nil) {
+        engine = SessionEngine(media: media, store: store, tv: record ?? t.record(), settings: s) { [shots] x in shots.with { $0.append(x) } }
         engine.start()
     }
 
@@ -391,6 +391,23 @@ final class SessionEngineTests: XCTestCase {
         engine.stop()
         wait("结束") { engine.snapshot.phase == .ended }
         XCTAssertEqual(follow(), "C")
+    }
+
+    /// 连上时电视报了新名字：正在投的这份和记录都换成新的，用户起的名字还在。
+    func testNewNameIsTakenOnConnect() {
+        let t = tv { _, _ in ["tvId": "aa01-1", "name": "示例新名"] }
+        for own in [nil, "客厅"] {
+            store.remember(TvRecord(id: "a", tvId: "aa01-1", name: "示例电视", host: "127.0.0.1", port: t.port), used: false)
+            if let own { store.rename(store.records()[0], to: own) }
+            XCTAssertEqual(store.records()[0].originalName, "示例电视-AA01")
+            cast(t, as: store.records()[0])
+            streaming(t)
+            XCTAssertEqual(engine.snapshot.tv?.showName, own ?? "示例新名-AA01")
+            wait("记录更新") { store.records()[0].originalName == "示例新名-AA01" }
+            XCTAssertEqual(store.records()[0].showName, own ?? "示例新名-AA01")
+            engine.stop()
+            wait("结束") { engine.snapshot.phase == .ended }
+        }
     }
 
     func testTrustIsLearnedAndProven() throws {

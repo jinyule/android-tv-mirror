@@ -8,7 +8,10 @@ public struct CastCardState: Codable, Hashable, Sendable {
     public enum Phase: String, Codable, Sendable { case connecting, confirming, casting, reconnecting }
 
     public var phase: Phase
+    /// 完整的电视名，带短号。
     public var tv: String
+    /// `tv` 末尾的短号；没有就是 nil。上一版留下的卡片里没有这一项，照样读得出来。
+    public var tvCode: String?
     public var mode: CastMode
     /// 开始出画面的时间，用来走表；还没开始就是 nil。
     public var startedAt: Date?
@@ -29,25 +32,46 @@ public struct CastCardState: Codable, Hashable, Sendable {
         case .reconnecting: phase = .reconnecting
         case .idle, .denied, .ended: return nil
         }
-        tv = s.tv.map { $0.customName ?? $0.name } ?? "电视"
+        let name = s.tv?.shown ?? TvName(name: "电视")
+        tv = name.full
+        tvCode = name.code.isEmpty ? nil : name.code
         mode = s.settings.mode
         startedAt = s.startedAt
     }
 
-    public var title: String {
-        switch phase {
-        case .connecting: return "正在连接\(tv)"
-        case .confirming: return "等电视同意"
-        case .casting: return "正在投到\(tv)"
-        case .reconnecting: return "连接断了，正在重连"
+    /// 一行字；里面有电视名的，名字单独一截，放不下时只截它。
+    public struct Line: Equatable, Sendable {
+        public var before: String
+        public var tv: TvName?
+        public var after: String
+        public var text: String { before + (tv?.full ?? "") + after }
+
+        public init(before: String, tv: TvName? = nil, after: String = "") {
+            self.before = before
+            self.tv = tv
+            self.after = after
         }
     }
 
-    public var detail: String {
+    private var name: TvName {
+        guard let c = tvCode, tv.hasSuffix(c) else { return TvName(name: tv) }
+        return TvName(name: String(tv.dropLast(c.count)), code: c)
+    }
+
+    public var title: Line {
         switch phase {
-        case .connecting: return "电视准备好就自动开始"
-        case .confirming: return "在\(tv)上按「确认」"
-        case .casting, .reconnecting: return mode == .lowLatency ? "跟手模式" : "观影模式"
+        case .connecting: return Line(before: "正在连接", tv: name)
+        case .confirming: return Line(before: "等电视同意")
+        case .casting: return Line(before: "正在投到", tv: name)
+        case .reconnecting: return Line(before: "连接断了，正在重连")
+        }
+    }
+
+    public var detail: Line {
+        switch phase {
+        case .connecting: return Line(before: "电视准备好就自动开始")
+        case .confirming: return Line(before: "在", tv: name, after: "上按「确认」")
+        case .casting, .reconnecting: return Line(before: mode == .lowLatency ? "跟手模式" : "观影模式")
         }
     }
 

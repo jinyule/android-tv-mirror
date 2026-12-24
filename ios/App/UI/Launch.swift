@@ -20,15 +20,17 @@ final class LaunchInbox: ObservableObject {
 enum QuickActions {
     private static let castType = "cast"
     private static var written: [KnownTv]?
+    /// 菜单只从末尾截，先截好。
+    private static let nameWidth = 10
 
     static func sync(_ tvs: [TvRecord]) {
-        let known = tvs.filter { $0.lastUsed != nil }.sorted { $0.lastUsed! > $1.lastUsed! }
-            .map { KnownTv(id: $0.id, name: $0.showName) }
+        let used = tvs.filter { $0.lastUsed != nil }.sorted { $0.lastUsed! > $1.lastUsed! }
+        let known = used.map { KnownTv(id: $0.id, name: $0.showName) }
         guard known != written else { return }
         written = known
         KnownTv.save(known)
-        UIApplication.shared.shortcutItems = known.prefix(1).map {
-            UIApplicationShortcutItem(type: castType, localizedTitle: "投到 \($0.name)", localizedSubtitle: nil,
+        UIApplication.shared.shortcutItems = used.prefix(1).map {
+            UIApplicationShortcutItem(type: castType, localizedTitle: "投到 \($0.shown.fitted(nameWidth))", localizedSubtitle: nil,
                                       icon: UIApplicationShortcutIcon(systemImageName: "tv"), userInfo: ["tv": $0.id as NSString])
         }
         if #available(iOS 16, *) { JingtouShortcuts.updateAppShortcutParameters() }

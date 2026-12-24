@@ -42,7 +42,7 @@ struct StartGuidePanel: View {
             .bottomBar {
                 Dock.Bar {
                     if let tv = model.selected, !model.busy {
-                        let label = BigLabel(title: "开始投屏", name: tv.showName, icon: "play.fill")
+                        let label = BigLabel(title: "开始投屏", name: tv.shown, icon: "play.fill")
                         if broadcast {
                             BroadcastButton(accessibilityLabel: "开始投屏到\(tv.showName)", identifier: ID.guideStart, willStart: { model.start() }) {
                                 Button {} label: { label }.prominentButton()
@@ -262,7 +262,7 @@ struct TvInfoPanel: View {
     var tv: TvRecord
 
     var body: some View {
-        SheetScreen(title: tv.showName) {
+        SheetScreen(title: tv.showName, tv: tv.shown) {
             Form {
                 Section {
                     Button { model.sheet = .rename(tv.id) } label: { ValueRow(title: "名称", value: tv.showName, opens: true) }

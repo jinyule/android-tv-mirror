@@ -17,7 +17,9 @@ final class DemoCast: CastControlling {
 
     struct NotOurs: Error {}
 
-    static let living = TvRecord(id: "a", tvId: "7f3a0000-demo", name: "客厅电视", customName: "客厅", host: "10.0.0.11", port: 27183,
+    /// `-demoName 名字`：第一台换成没起过名、叫这个名字的，看长名放不放得下
+    private static let named = UserDefaults.standard.string(forKey: "demoName")
+    static let living = TvRecord(id: "a", tvId: "7f3a0000-demo", name: named ?? "客厅电视", customName: named == nil ? "客厅" : nil, host: "10.0.0.11", port: 27183,
                                  lastUsed: Date(timeIntervalSinceNow: -3600), online: true)
     static let bedroom = TvRecord(id: "b", tvId: "21c40000-demo", name: "卧室电视", host: "10.0.0.12", port: 27183,
                                   lastUsed: Date(timeIntervalSinceNow: -90000), online: true)

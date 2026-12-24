@@ -1,3 +1,4 @@
+import MirrorKit
 import SwiftUI
 import UIKit
 
@@ -99,6 +100,15 @@ extension View {
         }
     }
 
+    /// 标题写电视名：放不下时截名字，短号留着。
+    @ViewBuilder func tvTitle(_ tv: TvName?) -> some View {
+        if let tv {
+            toolbar { ToolbarItem(placement: .principal) { TvNameText(tv: tv).font(.headline).accessibilityAddTraits(.isHeader) } }
+        } else {
+            self
+        }
+    }
+
     /// 自己画顶栏的页面用：iPad 窗口没占满屏幕时，左上角让开系统的三个窗口按钮。系统导航栏自己会让。
     @ViewBuilder func clearOfWindowControls() -> some View {
         if #available(iOS 26, *) { containerCornerOffset(.leading, sizeToFit: true) } else { self }
@@ -123,6 +133,8 @@ struct WaitingButtonStyle: ButtonStyle {
 /// 底部面板：系统标题栏，右上角「完成」。
 struct SheetScreen<Content: View>: View {
     var title: String
+    /// 标题是电视名时给它：系统只会从末尾截，会把短号截掉。
+    var tv: TvName?
     @ViewBuilder var content: Content
     @Environment(\.dismiss) private var dismiss
 
@@ -130,7 +142,10 @@ struct SheetScreen<Content: View>: View {
         NavContainer {
             content
                 .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                }
+                .tvTitle(tv)
         }
     }
 }
@@ -162,10 +177,24 @@ struct EndsRow<Head: View, Tail: View>: View {
 
 // MARK: 按钮里的字
 
+/// 一行电视名：放不下时只截名字，短号留住；旁白念完整的。
+struct TvNameText: View {
+    var tv: TvName
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text(tv.name).lineLimit(1).truncationMode(.tail)
+            if !tv.code.isEmpty { Text(tv.code).lineLimit(1).fixedSize() }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(tv.full)
+    }
+}
+
 /// 整宽大按钮的字：电视名单独截断，「开始投屏」几个字始终完整。
 struct BigLabel: View {
     var title: String
-    var name: String?
+    var name: TvName?
     var icon: String?
     var color: Color = Brand.ink
     @Environment(\.sizeCategory) private var category
@@ -174,13 +203,13 @@ struct BigLabel: View {
         HStack(spacing: 8) {
             if let icon { Image(systemName: icon) }
             Text(title).lineLimit(name == nil ? 2 : 1).multilineTextAlignment(.center).layoutPriority(1)
-            if let name, !category.isAccessibilityCategory { Text(name).lineLimit(1).truncationMode(.middle).opacity(0.75) }
+            if let name, !category.isAccessibilityCategory { TvNameText(tv: name).opacity(0.75) }
         }
         .font(.headline).foregroundColor(color)
         .frame(maxWidth: .infinity, minHeight: 28)
         // 旁白一口气读完，不拆成几段
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(name.map { "\(title)到\($0)" } ?? title)
+        .accessibilityLabel(name.map { "\(title)到\($0.full)" } ?? title)
     }
 }
 

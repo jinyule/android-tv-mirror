@@ -1,28 +1,6 @@
 import Foundation
 import MirrorKit
 
-extension TvRecord {
-    /// 电视和手机各自从编号算出来的四位短号，两边写的一样，用来对照同名的电视。
-    var shortCode: String {
-        let s = (tvId ?? "").replacingOccurrences(of: "-", with: "")
-        return s.count < 4 ? "" : String(s.prefix(4)).uppercased()
-    }
-
-    /// 电视原来的名字，带短号；只有地址时就是地址。
-    var originalName: String {
-        let n = name.trimmingCharacters(in: .whitespaces)
-        if n.isEmpty || n == host { return host }
-        return shortCode.isEmpty || n.hasSuffix("-" + shortCode) ? n : n + "-" + shortCode
-    }
-
-    var showName: String {
-        if let c = customName, !c.isEmpty { return c }
-        return originalName
-    }
-
-    var renamed: Bool { !(customName ?? "").isEmpty }
-}
-
 /// 真的控制器才有的几样，演示用的不必写。
 @MainActor
 protocol TvListKeeping {

@@ -66,6 +66,25 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(s.records().count, 2)
     }
 
+    /// 电视上改了名：搜到、连上都跟着变；用户自己起的名字不动，恢复原名时看到的是新名字。
+    func testRenamedOnTheTv() {
+        let s = store()
+        s.remember(tv("10.0.0.5", "aa05-1", "示例电视"))
+        s.remember(tv("10.0.0.6", "bb06-1", "示例电视"))
+        s.rename(s.records().first { $0.tvId == "aa05-1" }!, to: "客厅")
+        func names(_ id: String) -> [String] { s.records().filter { $0.tvId == id }.flatMap { [$0.showName, $0.originalName] } }
+        s.applyFound([FoundTv(name: "示例新名", host: "10.0.0.5", port: 27183, tvId: "aa05-1"),
+                      FoundTv(name: "示例新名", host: "10.0.0.6", port: 27183, tvId: "bb06-1")])
+        XCTAssertEqual(names("aa05-1"), ["客厅", "示例新名-AA05"])
+        XCTAssertEqual(names("bb06-1"), ["示例新名-BB06", "示例新名-BB06"])
+        s.remember(tv("10.0.0.5", "aa05-1", "示例又改"))
+        s.remember(tv("10.0.0.6", "bb06-1", "示例又改"))
+        XCTAssertEqual(names("aa05-1"), ["客厅", "示例又改-AA05"])
+        XCTAssertEqual(names("bb06-1"), ["示例又改-BB06", "示例又改-BB06"])
+        s.rename(s.records().first { $0.tvId == "aa05-1" }!, to: "")
+        XCTAssertEqual(names("aa05-1"), ["示例又改-AA05", "示例又改-AA05"])
+    }
+
     func testCustomNamesFollowTheTv() {
         let s = store()
         s.remember(tv("10.0.0.5", nil, "电视"))
