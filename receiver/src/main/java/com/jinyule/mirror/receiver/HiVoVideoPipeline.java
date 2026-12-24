@@ -13,9 +13,7 @@ import com.jinyule.mirror.proto.KeyValues;
 import com.jinyule.mirror.proto.Message;
 import com.jinyule.mirror.proto.Protocol;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileReader;
 import java.io.IOException;
 import java.io.BufferedInputStream;
 import java.io.OutputStream;
@@ -696,10 +694,13 @@ final class HiVoVideoPipeline implements VideoSink {
         new Thread(new Runnable() {
             @Override
             public void run() {
+                WinFiles.beginRelease();
                 try {
                     old.release();
                 } catch (Exception e) {
                     Log.w(TAG, "release 异常", e);
+                } finally {
+                    WinFiles.endRelease();
                 }
                 done.countDown();
                 Log.i(TAG, "播放器已释放，耗时 " + (SystemClock.uptimeMillis() - t) + "ms");
@@ -774,7 +775,7 @@ final class HiVoVideoPipeline implements VideoSink {
             long base = baseUs;
             long written = lastWrittenPtsUs;
             if (name.isEmpty() || base == Long.MIN_VALUE || written == Long.MIN_VALUE || !clock.hasOffset()) continue;
-            String txt = readAll(new File("/proc/msp", name));
+            String txt = WinFiles.read(new File(WinFiles.dir, name));
             long now = Protocol.nowUs();
             if (txt == null) continue;
             long disp = VoChecks.validDispPtsMs(hexField(txt, "SrcPTS/PTS"));
@@ -812,11 +813,11 @@ final class HiVoVideoPipeline implements VideoSink {
             checkStuck(now);
             String txt = null;
             String name = "";
-            File[] wins = "proc".equals(debugFail) ? null : new File("/proc/msp").listFiles();
-            if (wins != null) {
-                for (File w : wins) {
+            // 自己的播放器就绪以后才读：之前没有画面可看，旧播放器可能还在释放
+            if (!"proc".equals(debugFail) && mpRef != null && prepareMs >= 0) {
+                for (File w : WinFiles.list()) {
                     if (!w.getName().startsWith("win")) continue;
-                    String t = readAll(w);
+                    String t = WinFiles.read(w);
                     if (t == null || !"True".equals(field(t, "Enable"))) continue;
                     txt = t;
                     name = w.getName();
@@ -962,26 +963,6 @@ final class HiVoVideoPipeline implements VideoSink {
     }
 
     // ---------------- 工具 ----------------
-
-    private static String readAll(File f) {
-        BufferedReader br = null;
-        try {
-            br = new BufferedReader(new FileReader(f), 8192);
-            StringBuilder sb = new StringBuilder(4096);
-            String l;
-            while ((l = br.readLine()) != null) sb.append(l).append('\n');
-            return sb.toString();
-        } catch (IOException e) {
-            return null;
-        } finally {
-            if (br != null) {
-                try {
-                    br.close();
-                } catch (IOException ignored) {
-                }
-            }
-        }
-    }
 
     /** 取 "标签   :值" 的值（标签在行首或 '|' 之后，冒号前的空格数不限），去掉所有空白。 */
     private static String field(String s, String label) {
