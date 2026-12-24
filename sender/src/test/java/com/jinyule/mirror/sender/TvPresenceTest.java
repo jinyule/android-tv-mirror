@@ -1,0 +1,262 @@
+package com.jinyule.mirror.sender;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import android.content.Context;
+import android.content.Intent;
+import android.os.SystemClock;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
+
+import com.jinyule.mirror.proto.DiscoveryQr;
+
+import org.junit.After;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.util.ReflectionHelpers;
+
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+/** 电视开着、搜索却听不到它时，首页写什么（第 65 节）。真 MainActivity，电视由 {@link FakeLan} 给。 */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 36, qualifiers = "w384dp-h832dp-xxhdpi")
+public class TvPresenceTest {
+    private static final String ID = "11111111-1111-1111-1111-111111111111";
+    private static final String ID2 = "22222222-2222-2222-2222-222222222222";
+    private static final String HOST = "10.0.0.96";
+    private static final String KEY = HOST + ":27183";
+
+    private ActivityController<MainActivity> controller;
+    private TipSessionTest.Rig rig;
+
+    @After public void tearDown() throws Exception {
+        if (controller != null) controller.pause().stop().destroy();
+        ReflectionHelpers.setStaticField(MirrorService.class, "session", null);
+        if (rig != null) rig.close();
+    }
+
+    private static Context ctx() {
+        return RuntimeEnvironment.getApplication();
+    }
+
+    private void launch() {
+        controller = Robolectric.buildActivity(MainActivity.class, new Intent()).setup();
+        idle(600);
+    }
+
+    private static void idle(long ms) {
+        ShadowLooper.idleMainLooper(ms, TimeUnit.MILLISECONDS);
+    }
+
+    /** 离开一会儿再回来：过了 10 秒会自动再搜。 */
+    private void leaveAndReturn(long awayMs) {
+        controller.pause();
+        idle(awayMs);
+        controller.resume();
+        idle(100);
+    }
+
+    private static DiscoveryQr.Info compact() {
+        return DiscoveryQr.parse(DiscoveryQr.build(Collections.singletonList(HOST), 27183, "ABCD2345"));
+    }
+
+    private static DiscoveryQr.Info named() {
+        return DiscoveryQr.parse(DiscoveryQr.buildLegacy(Collections.singletonList(HOST), 27183, ID, "示例电视", "ABCD2345"));
+    }
+
+    /** 去扫码页扫到了，过 {@code awayMs} 回首页。 */
+    private void scan(DiscoveryQr.Info info, long awayMs) {
+        assertNotNull(info);
+        controller.pause();
+        idle(awayMs);
+        ScanAdded.add(info, HOST, SystemClock.elapsedRealtime());
+        if (info.tvId != null) DeviceHistory.onDiscovered(ctx(), HOST, info.port, info.tvId, info.name);
+        idle(300);
+        controller.resume();
+        idle(100);
+    }
+
+    private static void collect(View v, StringBuilder out) {
+        if (v.getVisibility() != View.VISIBLE) return;
+        if (v instanceof TextView) out.append(((TextView) v).getText().toString().replaceAll("[\u2060\u200b]", "")).append('\n');
+        if (v instanceof ViewGroup) {
+            for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) collect(((ViewGroup) v).getChildAt(i), out);
+        }
+    }
+
+    private String texts() {
+        StringBuilder out = new StringBuilder();
+        collect(controller.get().getWindow().getDecorView(), out);
+        return out.toString().replace((char) 0xa0, ' ');
+    }
+
+    private void assertOnline(String when) {
+        String t = texts();
+        assertTrue(when + "，卡片：\n" + t, t.contains(Copy.P_SCREEN_READY));
+        assertTrue(when + "，列表：\n" + t, t.contains(" · " + Copy.P_DEV_ONLINE));
+        assertFalse(when + "：\n" + t, t.contains(Copy.P_DEV_MISSING));
+    }
+
+    private void assertMissing(String when) {
+        String t = texts();
+        assertTrue(when + "，卡片：\n" + t, t.contains(Copy.P_SCREEN_MISSING));
+        assertFalse(when + "，列表：\n" + t, t.contains(" · " + Copy.P_DEV_ONLINE));
+    }
+
+    // ---------------- 扫码 ----------------
+
+    @Test public void scannedTvThatSearchCannotHearStaysOnline() {
+        FakeLan.get().open(KEY);
+        launch();
+        scan(compact(), 12_000);
+        assertEquals("扫完回来搜过一轮", 2, FakeLan.get().searches());
+        assertOnline("搜索没听到，端口连得上");
+        leaveAndReturn(12_000);
+        assertOnline("以后每一轮都一样");
+        FakeLan.get().open();
+        leaveAndReturn(12_000);
+        assertMissing("电视关了，下一轮就改回来");
+    }
+
+    @Test public void rescanningAnOldTvShowsOnlineRightAway() {
+        DeviceHistory.remember(ctx(), "示例电视", HOST, 27183, ID);
+        launch();
+        assertMissing("还没开机");
+        scan(named(), 1_000);
+        assertEquals("离上次搜索不到 10 秒，没有再搜", 1, FakeLan.get().searches());
+        assertOnline("刚扫了它的码");
+    }
+
+    /** 新电视的码不带名字：不能把历史里的名字换成地址。 */
+    @Test public void codeWithoutNameKeepsTheKnownName() {
+        DeviceHistory.remember(ctx(), "示例电视", HOST, 27183, ID);
+        launch();
+        scan(compact(), 1_000);
+        assertOnline("刚扫了它的码");
+        assertTrue(texts(), texts().contains("示例电视"));
+    }
+
+    @Test public void oldScanDoesNotFlashOnlineWhileSearchingAgain() {
+        launch();
+        scan(compact(), 12_000);
+        assertMissing("扫的是一张旧图，电视没开");
+        FakeLan.get().hold();
+        leaveAndReturn(12_000);
+        assertFalse(texts(), texts().contains(Copy.P_SCREEN_READY));
+        FakeLan.get().release();
+        idle(100);
+        assertMissing("搜完还是没有");
+    }
+
+    // ---------------- 投成功再停下 ----------------
+
+    private void cast() throws Exception {
+        rig = new TipSessionTest.Rig();
+        ReflectionHelpers.setStaticField(MirrorService.class, "session", rig.session);
+        rig.start();
+        Target t = rig.session.status().target;
+        DeviceHistory.remember(ctx(), t.name, t.host, t.port, null);
+        idle(600);
+    }
+
+    @Test public void tvStaysOnlineAfterStoppingACast() throws Exception {
+        launch();
+        cast();
+        String key = rig.session.status().target.key();
+        FakeLan.get().open(key).hold();
+        rig.session.stopByUser("测试");
+        TipSessionTest.await("停下", () -> !rig.session.status().running());
+        idle(600);
+        assertOnline("刚停下");
+        assertEquals("停下马上再搜一轮", 2, FakeLan.get().searches());
+        FakeLan.get().release();
+        idle(100);
+        assertOnline("搜完，端口连得上");
+        assertEquals(Collections.singletonList(key), FakeLan.get().knocked());
+        idle(5_000);
+        assertEquals("只在停下时多搜这一轮", 2, FakeLan.get().searches());
+    }
+
+    @Test public void neverKnocksOnTheTvBeingCastTo() throws Exception {
+        launch();
+        cast();
+        leaveAndReturn(12_000);
+        assertEquals("投着的时候回来也搜一轮", 2, FakeLan.get().searches());
+        assertEquals(Collections.emptyList(), FakeLan.get().knocked());
+    }
+
+    @Test public void tvSwitchedOffAfterACastBecomesMissing() throws Exception {
+        launch();
+        cast();
+        rig.session.stopByUser("测试");
+        TipSessionTest.await("停下", () -> !rig.session.status().running());
+        idle(1_200);
+        assertMissing("停下以后电视不在了");
+    }
+
+    // ---------------- 连端口 ----------------
+
+    @Test public void knocksOnlyKnownQuietTvsOncePerRound() {
+        DeviceHistory.remember(ctx(), "搬走的", "10.0.0.14", 27183, "id-moved");
+        DeviceHistory.remember(ctx(), "地址被占的", "10.0.0.13", 27183, "id-gone");
+        DeviceHistory.remember(ctx(), "不吭声的", "10.0.0.12", 27183, ID2);
+        DeviceHistory.remember(ctx(), "应答的", "10.0.0.11", 27183, ID);
+        FakeLan.get().answer(new DeviceDiscovery.Found("应答的", "10.0.0.11", 27183, ID),
+                new DeviceDiscovery.Found("占地址的", "10.0.0.13", 27183, "id-other"),
+                new DeviceDiscovery.Found("搬走的", "10.0.0.24", 27183, "id-moved"));
+        launch();
+        assertEquals(Collections.singletonList("10.0.0.12:27183"), FakeLan.get().knocked());
+        idle(5_000);
+        assertEquals("不会自己反复连", 1, FakeLan.get().knocked().size());
+    }
+
+    @Test public void knockSendsNothingAndClosesAtOnce() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            assertTrue(TvPresence.connects("127.0.0.1", server.getLocalPort(), 800));
+            server.setSoTimeout(2_000);
+            try (Socket s = server.accept()) {
+                s.setSoTimeout(2_000);
+                assertEquals("一个字节都没发就关了", -1, s.getInputStream().read());
+            }
+        }
+        int closed;
+        try (ServerSocket tmp = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            closed = tmp.getLocalPort();
+        }
+        assertFalse(TvPresence.connects("127.0.0.1", closed, 800));
+    }
+
+    /** 几台都不通：一起连，加起来也不超过一次的时间多一点。 */
+    @Test public void slowKnocksRunTogether() {
+        TvPresence.knocker = (host, port, timeoutMs) -> {
+            try {
+                Thread.sleep(timeoutMs * 10L);
+            } catch (InterruptedException ignored) {
+            }
+            return true;
+        };
+        List<DeviceHistory.Entry> known = new ArrayList<>();
+        for (int i = 1; i <= 8; i++) known.add(new DeviceHistory.Entry("电视" + i, "10.0.0." + i, 27183));
+        long t0 = System.nanoTime();
+        assertEquals(Arrays.asList(), TvPresence.stillOpen(known, Collections.emptyList()));
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        assertTrue("用了 " + ms + " 毫秒", ms < 2_500);
+    }
+}

@@ -20,6 +20,8 @@ final class FakeLan implements MainActivity.Discoverer {
     private final List<DeviceDiscovery.Found> answers = new ArrayList<>();
     private final List<List<String>> asked = new ArrayList<>();
     private final List<Consumer<List<DeviceDiscovery.Found>>> pending = new ArrayList<>();
+    private final List<String> open = new ArrayList<>();
+    private final List<String> knocked = new ArrayList<>();
     private boolean hold;
 
     /** 换一个新的假发现源装进 MainActivity（每个测试开始前）。 */
@@ -27,6 +29,7 @@ final class FakeLan implements MainActivity.Discoverer {
         FakeLan f = new FakeLan();
         current = f;
         MainActivity.discoverer = f;
+        TvPresence.knocker = (host, port, timeoutMs) -> f.knock(Target.key(host, port));
         // 和真的一样：应答一个一个来，听到要找的那台就停，后面的不要了
         CastShortcutActivity.finder = (app, timeoutMs, hosts, enough, done) -> f.discover(app, timeoutMs, hosts, all -> {
             List<DeviceDiscovery.Found> heard = new ArrayList<>();
@@ -49,6 +52,23 @@ final class FakeLan implements MainActivity.Discoverer {
         answers.clear();
         answers.addAll(Arrays.asList(found));
         return this;
+    }
+
+    /** 不答搜索、端口却连得上的（host:port），替换掉原来的。 */
+    synchronized FakeLan open(String... keys) {
+        open.clear();
+        open.addAll(Arrays.asList(keys));
+        return this;
+    }
+
+    private synchronized boolean knock(String key) {
+        knocked.add(key);
+        return open.contains(key);
+    }
+
+    /** 连过哪些端口，一次一条。 */
+    synchronized List<String> knocked() {
+        return new ArrayList<>(knocked);
     }
 
     /** 之后的搜索先压着不交回。 */

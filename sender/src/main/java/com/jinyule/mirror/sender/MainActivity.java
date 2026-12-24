@@ -95,6 +95,12 @@ public class MainActivity extends Activity {
     private static boolean discovering;
     private static int discoveryGen;
     private static long lastDiscoverStartMs = -AUTO_DISCOVER_THROTTLE_MS;
+    /** 最近搜完的那一轮是什么时候开始的：这之后才扫到、才投着的，那一轮说了不算（{@link TvPresence}）。 */
+    private static long searchedSinceMs = Long.MIN_VALUE / 2;
+    /** 最近看到正投着的那台；断线重连时为 null。 */
+    private static ScanAdded.Entry castSeen;
+    /** 投着的停了要马上搜一轮。 */
+    private static boolean checkAfterCast;
     private static boolean noNetwork;
     /** 轻提示看到哪了：放在进程级，Activity 重建不重放（检视 m6）。 */
     private static MirrorSession seenNoticeSession;
@@ -679,12 +685,15 @@ public class MainActivity extends Activity {
             return new ArrayList<>(Arrays.asList(new TvList.Item(TestExtras.TV, null, true, true),
                     new TvList.Item(TestExtras.TV2, null, false, true)));
         }
-        List<TvList.Item> list = TvList.merge(DeviceHistory.load(this), lastFound, DeviceHistory.manualKey(this));
+        List<ScanAdded.Entry> confirmed = ScanAdded.since(searchedSinceMs);
+        if (castSeen != null && castSeen.atMs > searchedSinceMs) confirmed.add(castSeen);
+        List<TvList.Item> list = TvList.merge(DeviceHistory.load(this), TvPresence.with(lastFound, confirmed),
+                DeviceHistory.manualKey(this));
         if (extraTarget != null && !TvList.contains(list, extraTarget.key())) {
             list.add(new TvList.Item(extraTarget, null, false, false));
         }
         // WP-SCAN：扫码添加、搜索没听到的电视
-        ScanAdded.addTo(list, lastDiscoverStartMs, discovering);
+        ScanAdded.addTo(list);
         TvList.Item m = TvList.keepManual(list, manualItem);
         if (m != null) manualItem = m;
         // 只拿到 Target 的地方（银幕卡、主按钮、通知）靠这份登记认出是哪台，和列表写一样的名字
@@ -744,6 +753,7 @@ public class MainActivity extends Activity {
         u.found = new ArrayList<>(lastFound);
         u.found.removeAll(left);
         lastFound = left;
+        if (castSeen != null && TvDelete.anySame(u.tvs, castSeen.target, castSeen.tvId)) castSeen = null;
         // 说的是它的卡片也收掉，不然点「重新投屏」又回来了
         HomeShortcut.forget(u.tvs);
         EndReason end = MirrorService.lastEnd();
@@ -1048,11 +1058,21 @@ public class MainActivity extends Activity {
         // 删掉以后用户又自己搜的：原来的地址也问一声，跨网段的才找得回来
         for (String h : TvDelete.hosts()) if (!hosts.contains(h)) hosts.add(h);
         final android.content.Context app = getApplicationContext();
+        final List<DeviceHistory.Entry> scanned = ScanAdded.known();
+        final ScanAdded.Entry casting = isRunning() ? castSeen : null;
         discoverer.discover(app, DISCOVER_WINDOW_MS, hosts, found -> {
             // A19 tvId 规则：带 tvId 的应答更新历史（换了 IP 的电视地址跟着走）
             DeviceHistory.onFound(app, found);
+            // 用过的、扫过的没应答：端口还连得上也算在（第 65 节）
+            List<DeviceHistory.Entry> known = DeviceHistory.load(app);
+            known.addAll(scanned);
+            // 自己正投着的那台不用再连
+            List<DeviceDiscovery.Found> here = casting == null ? found
+                    : TvPresence.with(found, Collections.singletonList(casting));
+            List<DeviceDiscovery.Found> all = new ArrayList<>(found);
+            all.addAll(TvPresence.stillOpen(known, here));
             handler.post(() -> {
-                if (gen == discoveryGen) finishDiscovery(found);
+                if (gen == discoveryGen) finishDiscovery(all);
             });
         });
         refreshStatus();
@@ -1061,6 +1081,7 @@ public class MainActivity extends Activity {
     void finishDiscovery(List<DeviceDiscovery.Found> found) {
         discovering = false;
         searchedOnce = true;
+        searchedSinceMs = lastDiscoverStartMs;
         lastFound = TvDelete.visible(this, found); // 刚删掉的多半还开着，先不显示
         lastFoundAtMs = SystemClock.elapsedRealtime();
         renderedListKey = null;
@@ -1073,6 +1094,18 @@ public class MainActivity extends Activity {
         for (Runnable r : done) r.run();
     }
 
+    /** 正投着的那台肯定在。停下以后马上搜一轮：停下也可能就是因为电视关了。 */
+    private void watchCast(MirrorSession session, SessionStatus status) {
+        if (status != null) {
+            boolean on = status.phase == SessionStatus.Phase.CONNECTED;
+            castSeen = on ? new ScanAdded.Entry(status.target, session.targetTvId(), SystemClock.elapsedRealtime()) : null;
+            checkAfterCast |= on;
+        } else if (checkAfterCast) {
+            checkAfterCast = false;
+            handler.post(this::discover);
+        }
+    }
+
     // ---------------- 状态刷新 ----------------
 
     void refreshStatus() {
@@ -1081,6 +1114,7 @@ public class MainActivity extends Activity {
         SessionStatus status = vdTest != null ? vdTest.status() : session == null ? null : session.status();
         if (status != null && !status.running()) status = null;
         boolean running = status != null;
+        if (vdTest == null) watchCast(session, status);
         if (undoShown && TvDelete.undo(SystemClock.elapsedRealtime()) == null) hideSnack();
         List<TvList.Item> list = items();
         boolean picking = manage.on();

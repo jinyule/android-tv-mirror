@@ -61,5 +61,8 @@ public class HermeticTestApp extends Application implements TestLifecycleApplica
         long throttle = ReflectionHelpers.getStaticField(c, "AUTO_DISCOVER_THROTTLE_MS");
         ReflectionHelpers.setStaticField(c, "lastDiscoverStartMs", -throttle);
         ReflectionHelpers.setStaticField(c, "noNetwork", false);
+        ReflectionHelpers.setStaticField(c, "searchedSinceMs", Long.MIN_VALUE / 2);
+        ReflectionHelpers.setStaticField(c, "castSeen", null);
+        ReflectionHelpers.setStaticField(c, "checkAfterCast", false);
     }
 }

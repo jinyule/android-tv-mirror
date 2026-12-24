@@ -32,6 +32,14 @@ public class ScanAddedTest {
         return i;
     }
 
+    /** 没有历史、什么都没搜到时，首页的列表（和 MainActivity 拼法一样）；{@code ms} = 最近搜完的那一轮什么时候开始的。 */
+    static List<TvList.Item> listed(long ms) {
+        List<TvList.Item> list = TvList.merge(Collections.emptyList(),
+                TvPresence.with(Collections.emptyList(), ScanAdded.since(ms)));
+        ScanAdded.addTo(list);
+        return list;
+    }
+
     @Test public void pickHostPrefersPhoneSubnet() {
         List<int[]> nets = Collections.singletonList(new int[] {ScanAdded.ipv4("192.168.6.20"), 24});
         assertEquals("192.168.6.11", ScanAdded.pickHost(Arrays.asList("10.0.0.96", "192.168.6.11"), nets));
@@ -44,8 +52,7 @@ public class ScanAddedTest {
     @Test public void scannedTvJoinsListAndIsSelectedOnce() {
         DiscoveryQr.Info i = info("10.0.0.96", ID, "示例电视", "ABCD2345");
         ScanAdded.add(i, "10.0.0.96", 1_000);
-        List<TvList.Item> list = new ArrayList<>();
-        ScanAdded.addTo(list, 0, false);
+        List<TvList.Item> list = listed(0);
         assertEquals(1, list.size());
         TvList.Item it = list.get(0);
         assertEquals("示例电视", it.target.name);
@@ -67,7 +74,7 @@ public class ScanAddedTest {
         List<TvList.Item> list = new ArrayList<>();
         TvList.Item hist = new TvList.Item(Target.of("示例电视", "192.168.1.50", 27183), ID, true, false);
         list.add(hist);
-        ScanAdded.addTo(list, 0, false);
+        ScanAdded.addTo(list);
         assertEquals(1, list.size());
         assertSame("同 tvId 选中历史那一行", hist, ScanAdded.takeSelection(list));
         // 老电视没有 tvId：按地址
@@ -75,25 +82,21 @@ public class ScanAddedTest {
         ScanAdded.add(info("10.0.0.97", null, null, null), "10.0.0.97", 1_000);
         List<TvList.Item> l2 = new ArrayList<>();
         l2.add(new TvList.Item(Target.of(null, "10.0.0.97", 27183), null, false, true));
-        ScanAdded.addTo(l2, 0, false);
+        ScanAdded.addTo(l2);
         assertEquals(1, l2.size());
     }
 
     @Test public void searchedAfterScanWithoutReplyMeansNotFound() {
         ScanAdded.add(info("10.0.0.96", ID, "示例电视", null), "10.0.0.96", 1_000);
-        List<TvList.Item> list = new ArrayList<>();
-        ScanAdded.addTo(list, 2_000, true);
-        assertTrue("扫到以后的搜索还没出结果：仍算在场", list.get(0).found);
-        list.clear();
-        ScanAdded.addTo(list, 2_000, false);
-        assertFalse(list.get(0).found);
+        assertTrue("扫到以后的搜索还没出结果：仍算在场", listed(500).get(0).found);
+        assertEquals("还在列表里", 1, listed(2_000).size());
+        assertFalse("扫到以后才开始的那一轮搜完了，没有它", listed(2_000).get(0).found);
     }
 
     @Test public void rescanReplacesSameTv() {
         ScanAdded.add(info("10.0.0.96", ID, "示例电视", "AAAA2222"), "10.0.0.96", 1_000);
         ScanAdded.add(info("192.168.1.11", ID, "示例电视", "BBBB3333"), "192.168.1.11", 2_000);
-        List<TvList.Item> list = new ArrayList<>();
-        ScanAdded.addTo(list, 0, false);
+        List<TvList.Item> list = listed(0);
         assertEquals("同 id 只留一条，地址换成新的", 1, list.size());
         assertEquals("192.168.1.11", list.get(0).target.host);
         assertEquals(Arrays.asList("192.168.1.11"), ScanAdded.hosts());

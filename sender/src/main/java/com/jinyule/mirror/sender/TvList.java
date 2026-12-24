@@ -20,7 +20,7 @@ final class TvList {
         final Target target;
         final String tvId;
         final boolean inHistory;
-        /** 这次搜索收到了它的应答（在场）。 */
+        /** 在场：这次搜索收到了它的应答，或 {@link TvPresence} 确认过。 */
         final boolean found;
 
         Item(Target target, String tvId, boolean inHistory, boolean found) {
@@ -52,7 +52,9 @@ final class TvList {
                 // 检视 m1 定论：端口跟随电视应答（带 tvId 的电视自报监听端口）；老电视（没有 tvId）沿用历史端口；
                 // 手填的地址不改
                 boolean follow = match.tvId != null && !e.target().key().equals(pinnedKey);
-                out.add(new Item(Target.of(match.name, follow ? match.host : e.host, follow ? match.port : e.port),
+                // 应答里没有名字的（新电视的码不带名字）沿用历史里的
+                String name = match.name.equals(match.host) ? e.name : match.name;
+                out.add(new Item(Target.of(name, follow ? match.host : e.host, follow ? match.port : e.port),
                         match.tvId != null ? match.tvId : e.tvId, true, true));
             } else {
                 out.add(new Item(e.target(), e.tvId, true, false));
