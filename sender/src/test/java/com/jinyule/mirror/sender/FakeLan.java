@@ -33,9 +33,9 @@ final class FakeLan implements MainActivity.Discoverer {
         current = f;
         MainActivity.discoverer = f;
         MainActivity.asker = f::ask;
-        TvPresence.knocker = (host, port, timeoutMs) -> f.knock(Target.key(host, port));
+        TvPresence.knocker = (ctx, host, port, timeoutMs) -> f.knock(Target.key(host, port));
         // 和真的一样：应答一个一个来，听到要找的那台就停，后面的不要了
-        CastShortcutActivity.finder = (app, timeoutMs, hosts, enough, done) -> f.discover(app, timeoutMs, hosts, all -> {
+        CastShortcutActivity.finder = (app, timeoutMs, hosts, enough, done) -> f.discover(app, timeoutMs, hosts, one -> { }, all -> {
             List<DeviceDiscovery.Found> heard = new ArrayList<>();
             for (DeviceDiscovery.Found one : all) {
                 heard.add(one);
@@ -139,6 +139,7 @@ final class FakeLan implements MainActivity.Discoverer {
 
     @Override
     public void discover(Context app, int timeoutMs, List<String> unicastHosts,
+                         Consumer<DeviceDiscovery.Found> heard,
                          Consumer<List<DeviceDiscovery.Found>> done) {
         List<DeviceDiscovery.Found> result;
         synchronized (this) {

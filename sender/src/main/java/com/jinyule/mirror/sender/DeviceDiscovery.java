@@ -235,8 +235,9 @@ final class DeviceDiscovery {
         }
     }
 
+    /** Wi-Fi 那张网（不是 VPN）；没有为 null。{@link TvPresence} 连端口也用它。 */
     @SuppressWarnings("deprecation") // 每轮发现只取一次网络快照，无需持续监听。
-    private static Network findWifi(ConnectivityManager cm) {
+    static Network findWifi(ConnectivityManager cm) {
         if (cm == null) return null;
         try {
             Network active = cm.getActiveNetwork();

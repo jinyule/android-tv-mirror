@@ -5,9 +5,14 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import android.content.Context;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
@@ -21,11 +26,17 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowConnectivityManager;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowNetwork;
+import org.robolectric.shadows.ShadowNetworkCapabilities;
+import org.robolectric.shadows.ShadowNetworkInfo;
 import org.robolectric.util.ReflectionHelpers;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -39,6 +50,7 @@ import java.util.concurrent.TimeUnit;
 /** 电视开着、搜索却听不到它时，首页写什么（第 65 节）。真 MainActivity，电视由 {@link FakeLan} 给。 */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 36, qualifiers = "w384dp-h832dp-xxhdpi")
+@SuppressWarnings("deprecation") // Robolectric 用 NetworkInfo 设置默认网络。
 public class TvPresenceTest {
     private static final String ID = "11111111-1111-1111-1111-111111111111";
     private static final String ID2 = "22222222-2222-2222-2222-222222222222";
@@ -211,6 +223,25 @@ public class TvPresenceTest {
         TipSessionTest.await("停下", () -> !rig.session.status().running());
         idle(1_200);
         assertMissing("停下以后电视不在了");
+    }
+
+    /** 从别的 App 切回来会搜一轮，这时点停止：那一轮说了不算，搜完要马上补一轮。 */
+    @Test public void stoppingWhileASearchIsRunningSearchesAgain() throws Exception {
+        launch();
+        cast();
+        FakeLan.get().hold();
+        leaveAndReturn(12_000);
+        assertEquals(2, FakeLan.get().searches());
+        rig.session.stopByUser("测试");
+        TipSessionTest.await("停下", () -> !rig.session.status().running());
+        idle(600);
+        assertOnline("刚停下");
+        FakeLan.get().release();
+        idle(600);
+        assertEquals("补搜一轮", 3, FakeLan.get().searches());
+        assertMissing("电视其实已经关了");
+        idle(5_000);
+        assertEquals("只补一轮", 3, FakeLan.get().searches());
     }
 
     // ---------------- 自动更新：镜投先开着，电视后来才开 ----------------
@@ -423,9 +454,97 @@ public class TvPresenceTest {
         assertEquals("不会自己反复连", 1, FakeLan.get().knocked().size());
     }
 
+    /** 真的按时间走：0.7 秒还没应答的才连，和搜索并行；早答了话的不连。 */
+    @Test public void knocksRunAlongsideTheSearch() throws Exception {
+        List<DeviceHistory.Entry> known = Arrays.asList(new DeviceHistory.Entry("答了的", "10.0.0.11", 27183, ID),
+                new DeviceHistory.Entry("不吭声的", "10.0.0.12", 27183, ID2));
+        FakeLan.get().open("10.0.0.11:27183", "10.0.0.12:27183");
+        List<DeviceDiscovery.Found> told = Collections.synchronizedList(new ArrayList<>());
+        long t0 = System.nanoTime();
+        TvPresence.Round round = new TvPresence.Round(ctx(), known, told::addAll);
+        DeviceDiscovery.Found first = new DeviceDiscovery.Found("答了的", "10.0.0.11", 27183, ID);
+        round.heard(first);
+        Thread.sleep(300);
+        assertEquals("还早", Collections.emptyList(), FakeLan.get().knocked());
+        TipSessionTest.await("连上就说", () -> !told.isEmpty());
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        assertTrue("不等整轮搜完，用了 " + ms, ms >= TvPresence.KNOCK_AFTER_MS - 20 && ms < 1_400);
+        assertEquals(Collections.singletonList("10.0.0.12:27183"), FakeLan.get().knocked());
+        List<DeviceDiscovery.Found> open = round.finish(Collections.singletonList(first));
+        assertEquals(1, open.size());
+        assertEquals("10.0.0.12", open.get(0).host);
+        assertEquals("搜完不再连一遍", 1, FakeLan.get().knocked().size());
+    }
+
+    /** 刚开始搜就点了开始投：到点时看的是那一刻，已经投上了就不去连它；停了才连。 */
+    @Test public void tvBeingCastToByThenIsNotKnocked() throws Exception {
+        launch();
+        cast();
+        Target t = rig.session.status().target;
+        List<DeviceHistory.Entry> known = Collections.singletonList(new DeviceHistory.Entry(t.name, t.host, t.port, null));
+        FakeLan.get().open(t.key());
+        assertEquals(0, new TvPresence.Round(ctx(), known, null).finish(Collections.emptyList()).size());
+        assertEquals(Collections.emptyList(), FakeLan.get().knocked());
+        rig.session.stopByUser("测试");
+        TipSessionTest.await("停下", () -> !rig.session.status().running());
+        assertEquals(1, new TvPresence.Round(ctx(), known, null).finish(Collections.emptyList()).size());
+    }
+
+    /** 刚点了开始、还在连的那台也不去连。 */
+    @Test public void tvBeingConnectedToIsNotKnocked() throws Exception {
+        Target t = Target.of("示例电视", HOST, 27183);
+        List<DeviceHistory.Entry> known = Collections.singletonList(new DeviceHistory.Entry(t.name, HOST, 27183, ID));
+        ReflectionHelpers.setStaticField(MirrorService.class, "startingAtMs", SystemClock.elapsedRealtime());
+        ReflectionHelpers.setStaticField(MirrorService.class, "starting", t);
+        new TvPresence.Round(ctx(), known, null).finish(Collections.emptyList());
+        ReflectionHelpers.setStaticField(MirrorService.class, "starting", null);
+        rig = new TipSessionTest.Rig();
+        ReflectionHelpers.setStaticField(MirrorService.class, "session", rig.session);
+        assertEquals("还没连上", SessionStatus.Phase.CONNECTING, rig.session.status().phase);
+        Target to = rig.session.status().target;
+        new TvPresence.Round(ctx(), Collections.singletonList(new DeviceHistory.Entry(to.name, to.host, to.port)), null)
+                .finish(Collections.emptyList());
+        assertEquals(Collections.emptyList(), FakeLan.get().knocked());
+    }
+
+    /** 等电视上按确认：电视已经回话了，就是在；拒绝以后也不写「没找到」。只是在连、没回话的不算。 */
+    @Test public void tvWaitingForConfirmCountsAsOnline() throws Exception {
+        launchWithMissingTv();
+        rig = new TipSessionTest.Rig();
+        Target t = Target.of("示例电视", HOST, 27183);
+        for (SessionStatus.Phase p : new SessionStatus.Phase[] {SessionStatus.Phase.CONNECTING, SessionStatus.Phase.WAIT_CONFIRM}) {
+            ReflectionHelpers.callInstanceMethod(controller.get(), "watchCast",
+                    ReflectionHelpers.ClassParameter.from(MirrorSession.class, rig.session),
+                    ReflectionHelpers.ClassParameter.from(SessionStatus.class, new SessionStatus(p, t, 0, 120_000,
+                            null, null, "low_latency", "contain", 1080, SessionStatus.Audio.ON, 0, false, null)));
+            controller.get().refreshStatus();
+            if (p == SessionStatus.Phase.CONNECTING) assertMissing("还没回话");
+        }
+        assertOnline("回话了");
+    }
+
+    /** 连上以后它又应答了：以应答为准，不出两份。 */
+    @Test public void lateAnswerWinsOverTheKnock() {
+        FakeLan.get().open(KEY);
+        TvPresence.Round round = new TvPresence.Round(ctx(),
+                Collections.singletonList(new DeviceHistory.Entry("示例电视", HOST, 27183, ID)), null);
+        assertEquals(1, round.finish(Collections.emptyList()).size());
+        assertEquals(0, round.finish(Collections.singletonList(TV)).size());
+    }
+
+    @Test public void cancelledRoundNeverKnocks() throws Exception {
+        FakeLan.get().open(KEY);
+        TvPresence.Round round = new TvPresence.Round(ctx(),
+                Collections.singletonList(new DeviceHistory.Entry("示例电视", HOST, 27183, ID)), f -> fail("已经不用连了"));
+        round.cancel();
+        assertEquals(Collections.emptyList(), round.finish(Collections.emptyList()));
+        assertEquals(Collections.emptyList(), FakeLan.get().knocked());
+    }
+
     @Test public void knockSendsNothingAndClosesAtOnce() throws Exception {
+        vpnOver(true);
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            assertTrue(TvPresence.connects("127.0.0.1", server.getLocalPort(), 800));
+            assertTrue(TvPresence.connects(ctx(), "127.0.0.1", server.getLocalPort(), 800, (n, s) -> { }));
             server.setSoTimeout(2_000);
             try (Socket s = server.accept()) {
                 s.setSoTimeout(2_000);
@@ -436,12 +555,81 @@ public class TvPresenceTest {
         try (ServerSocket tmp = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             closed = tmp.getLocalPort();
         }
-        assertFalse(TvPresence.connects("127.0.0.1", closed, 800));
+        assertFalse(TvPresence.connects(ctx(), "127.0.0.1", closed, 800, (n, s) -> { }));
+    }
+
+    // 开着代理 / VPN：默认网络连什么都「成功」，只有绑在 Wi-Fi 上连的才算数。下面的端口都是真的连得上的
+
+    /** 当前网络是 VPN；{@code wifi} = 底下还有没有 Wi-Fi，返回它。 */
+    private static Network vpnOver(boolean wifi) {
+        ConnectivityManager cm = ctx().getSystemService(ConnectivityManager.class);
+        ShadowConnectivityManager nets = Shadows.shadowOf(cm);
+        nets.clearAllNetworks();
+        nets.setActiveNetworkInfo(ShadowNetworkInfo.newInstance(NetworkInfo.DetailedState.CONNECTED,
+                ConnectivityManager.TYPE_VPN, 0, true, true));
+        caps(nets, cm.getActiveNetwork(), NetworkCapabilities.TRANSPORT_VPN, NetworkCapabilities.TRANSPORT_WIFI);
+        if (!wifi) return null;
+        Network n = ShadowNetwork.newInstance(ConnectivityManager.TYPE_WIFI);
+        nets.addNetwork(n, ShadowNetworkInfo.newInstance(NetworkInfo.DetailedState.CONNECTED,
+                ConnectivityManager.TYPE_WIFI, 0, true, true));
+        caps(nets, n, NetworkCapabilities.TRANSPORT_WIFI);
+        return n;
+    }
+
+    private static void caps(ShadowConnectivityManager nets, Network n, int... transports) {
+        NetworkCapabilities c = ShadowNetworkCapabilities.newInstance();
+        for (int t : transports) Shadows.shadowOf(c).addTransportType(t);
+        nets.setNetworkCapabilities(n, c);
+    }
+
+    @Test public void knockGoesOverWifiEvenUnderVpn() throws Exception {
+        Network wifi = vpnOver(true);
+        List<Network> bound = new ArrayList<>();
+        try (ServerSocket server = new ServerSocket(0, 4, InetAddress.getLoopbackAddress())) {
+            assertTrue(TvPresence.connects(ctx(), "127.0.0.1", server.getLocalPort(), 800, (n, s) -> {
+                assertFalse("先绑再连", s.isConnected());
+                bound.add(n);
+            }));
+        }
+        assertEquals("绑在 Wi-Fi 上，不是 VPN", Collections.singletonList(wifi), bound);
+    }
+
+    @Test public void knockCountsAsClosedWhenWifiCannotBeUsed() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 4, InetAddress.getLoopbackAddress())) {
+            int port = server.getLocalPort();
+            vpnOver(true);
+            assertFalse("绑不上", TvPresence.connects(ctx(), "127.0.0.1", port, 800, (n, s) -> {
+                throw new IOException("VPN 不让绕过");
+            }));
+            assertFalse("绑的时候出别的错", TvPresence.connects(ctx(), "127.0.0.1", port, 800, (n, s) -> {
+                throw new SecurityException("不让绑");
+            }));
+            vpnOver(false);
+            assertFalse("没有 Wi-Fi，不退回默认网络", TvPresence.connects(ctx(), "127.0.0.1", port, 800, (n, s) -> { }));
+            server.setSoTimeout(200);
+            try {
+                server.accept();
+                fail("一次都不该真的去连");
+            } catch (java.net.SocketTimeoutException expected) {
+            }
+        }
+    }
+
+    @Test public void homeDoesNotSayOnlineWhenWifiCannotBeUsed() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 4, InetAddress.getLoopbackAddress())) {
+            DeviceHistory.remember(ctx(), "示例电视", "127.0.0.1", server.getLocalPort(), ID);
+            vpnOver(true);
+            TvPresence.knocker = (c, host, port, ms) -> TvPresence.connects(c, host, port, ms, (n, s) -> {
+                throw new IOException("VPN 不让绕过");
+            });
+            launch();
+            assertMissing("绑不上");
+        }
     }
 
     /** 几台都不通：一起连，加起来也不超过一次的时间多一点。 */
     @Test public void slowKnocksRunTogether() {
-        TvPresence.knocker = (host, port, timeoutMs) -> {
+        TvPresence.knocker = (ctx, host, port, timeoutMs) -> {
             try {
                 Thread.sleep(timeoutMs * 10L);
             } catch (InterruptedException ignored) {
@@ -451,7 +639,7 @@ public class TvPresenceTest {
         List<DeviceHistory.Entry> known = new ArrayList<>();
         for (int i = 1; i <= 8; i++) known.add(new DeviceHistory.Entry("电视" + i, "10.0.0." + i, 27183));
         long t0 = System.nanoTime();
-        assertEquals(Arrays.asList(), TvPresence.stillOpen(known, Collections.emptyList()));
+        assertEquals(Arrays.asList(), TvPresence.stillOpen(ctx(), known, Collections.emptyList()));
         long ms = (System.nanoTime() - t0) / 1_000_000;
         assertTrue("用了 " + ms + " 毫秒", ms < 2_500);
     }

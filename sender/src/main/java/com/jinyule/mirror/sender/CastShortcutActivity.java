@@ -22,6 +22,7 @@ import android.widget.Toast;
 import com.jinyule.mirror.proto.Protocol;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -72,6 +73,8 @@ public final class CastShortcutActivity extends Activity {
     static BeforeWholeScreen beforeWholeScreen = CastShortcutActivity::remind;
 
     private Dialog reminder;
+    /** 这次找电视已经有结果了。 */
+    private boolean settled;
     private final Handler handler = new Handler(Looper.getMainLooper());
     /** 要投的电视；只在 {@link #waiting} 时有用。 */
     private Target target;
@@ -178,12 +181,19 @@ public final class CastShortcutActivity extends Activity {
         for (DeviceHistory.Entry e : history) if (!hosts.contains(e.host)) hosts.add(e.host);
         String pinnedKey = DeviceHistory.manualKey(this);
         Context app = getApplicationContext();
-        finder.find(app, FIND_WINDOW_MS, hosts,
-                f -> match(history, index, java.util.Collections.singletonList(f), pinnedKey) != null, found -> {
-                    Target t = match(history, index, found, pinnedKey);
-                    DeviceHistory.onFound(app, found);
-                    handler.post(() -> found(t, ref, name));
-                });
+        // 没应答的话，同时看看它的端口（第 65 节）；连上了就接着投，不等搜完
+        TvPresence.Round round = new TvPresence.Round(app, Collections.singletonList(tv),
+                open -> handler.post(() -> found(tv.target(), ref, name)));
+        finder.find(app, FIND_WINDOW_MS, hosts, f -> {
+            round.heard(f);
+            return match(history, index, Collections.singletonList(f), pinnedKey) != null;
+        }, found -> {
+            Target t = match(history, index, found, pinnedKey);
+            DeviceHistory.onFound(app, found);
+            if (t != null) round.cancel();
+            Target at = t == null && !round.finish(found).isEmpty() ? tv.target() : t;
+            handler.post(() -> found(at, ref, name));
+        });
     }
 
     /**
@@ -204,7 +214,9 @@ public final class CastShortcutActivity extends Activity {
     }
 
     private void found(Target t, CastShortcuts.Ref ref, String name) {
-        if (isFinishing() || isDestroyed()) return;
+        // 搜索和看端口各来一次，先到的算
+        if (settled || isFinishing() || isDestroyed()) return;
+        settled = true;
         handler.removeCallbacksAndMessages(null);
         if (!resumed) {
             // 找的时候用户走开了（主页键、切到别的 App）：不再弹出来，也不留提示。这时询问和提醒都还没弹，不会是它们盖住的

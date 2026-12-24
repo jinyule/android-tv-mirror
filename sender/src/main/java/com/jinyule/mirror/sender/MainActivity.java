@@ -63,9 +63,10 @@ public class MainActivity extends Activity {
     private static final long AUTO_DISCOVER_THROTTLE_MS = 10_000;
     private static final int DISCOVER_WINDOW_MS = 1500;
 
-    /** 搜一轮电视：在后台搜，搜完（任意线程）把结果交给 {@code done}。 */
+    /** 搜一轮电视：在后台搜，每听到一台先告诉 {@code heard}，搜完把结果交给 {@code done}（都在任意线程）。 */
     interface Discoverer {
         void discover(android.content.Context app, int timeoutMs, List<String> unicastHosts,
+                      java.util.function.Consumer<DeviceDiscovery.Found> heard,
                       java.util.function.Consumer<List<DeviceDiscovery.Found>> done);
     }
 
@@ -73,8 +74,11 @@ public class MainActivity extends Activity {
      * 测试接缝（test-hermetic）：产品里一直是「起一个镜投-发现线程跑 {@link DeviceDiscovery#discover}（局域网广播 + 单播）」；
      * 单测换成假的发现源，不碰真网络。每次搜索开始时读一次。
      */
-    static Discoverer discoverer = (app, timeoutMs, hosts, done) ->
-            new Thread(() -> done.accept(DeviceDiscovery.discover(app, timeoutMs, hosts)), "镜投-发现").start();
+    static Discoverer discoverer = (app, timeoutMs, hosts, heard, done) ->
+            new Thread(() -> done.accept(DeviceDiscovery.discover(app, timeoutMs, hosts, f -> {
+                heard.accept(f);
+                return false;
+            })), "镜投-发现").start();
 
     /** 第 65 节的自动更新：每隔这么久单独问一次写着「没找到」的那几台，等这么久。 */
     static final long LOOK_GAP_MS = 10_000;
@@ -1080,19 +1084,15 @@ public class MainActivity extends Activity {
         // 删掉以后用户又自己搜的：原来的地址也问一声，跨网段的才找得回来
         for (String h : TvDelete.hosts()) if (!hosts.contains(h)) hosts.add(h);
         final android.content.Context app = getApplicationContext();
-        final List<DeviceHistory.Entry> scanned = ScanAdded.known();
-        final ScanAdded.Entry casting = isRunning() ? castSeen : null;
-        discoverer.discover(app, DISCOVER_WINDOW_MS, hosts, found -> {
+        // 用过的、扫过的没应答：端口还连得上也算在（第 65 节）。边搜边连，不拖长这一轮
+        List<DeviceHistory.Entry> known = DeviceHistory.load(app);
+        known.addAll(ScanAdded.known());
+        final TvPresence.Round round = new TvPresence.Round(app, known, null);
+        discoverer.discover(app, DISCOVER_WINDOW_MS, hosts, round::heard, found -> {
             // A19 tvId 规则：带 tvId 的应答更新历史（换了 IP 的电视地址跟着走）
             DeviceHistory.onFound(app, found);
-            // 用过的、扫过的没应答：端口还连得上也算在（第 65 节）
-            List<DeviceHistory.Entry> known = DeviceHistory.load(app);
-            known.addAll(scanned);
-            // 自己正投着的那台不用再连
-            List<DeviceDiscovery.Found> here = casting == null ? found
-                    : TvPresence.with(found, Collections.singletonList(casting));
             List<DeviceDiscovery.Found> all = new ArrayList<>(found);
-            all.addAll(TvPresence.stillOpen(known, here));
+            all.addAll(round.finish(found));
             handler.post(() -> {
                 if (gen == discoveryGen) finishDiscovery(all);
             });
@@ -1172,13 +1172,15 @@ public class MainActivity extends Activity {
         refreshStatus();
     }
 
-    /** 正投着的那台肯定在。停下以后马上搜一轮：停下也可能就是因为电视关了。 */
+    /** 正投着的、回了话在等确认的那台肯定在。停下以后马上搜一轮：停下也可能就是因为电视关了。 */
     private void watchCast(MirrorSession session, SessionStatus status) {
         if (status != null) {
-            boolean on = status.phase == SessionStatus.Phase.CONNECTED;
+            boolean on = status.phase == SessionStatus.Phase.CONNECTED
+                    || status.phase == SessionStatus.Phase.WAIT_CONFIRM || status.phase == SessionStatus.Phase.BUSY;
             castSeen = on ? new ScanAdded.Entry(status.target, session.targetTvId(), SystemClock.elapsedRealtime()) : null;
             checkAfterCast |= on;
-        } else if (checkAfterCast) {
+        } else if (checkAfterCast && !discovering) {
+            // 停下时正好有一轮在跑：那一轮说了不算，等它结束再搜
             checkAfterCast = false;
             handler.post(this::discover);
         }
