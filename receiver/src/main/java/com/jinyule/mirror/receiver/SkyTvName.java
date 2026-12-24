@@ -1,6 +1,6 @@
 package com.jinyule.mirror.receiver;
 
-import android.annotation.TargetApi;
+import android.annotation.SuppressLint;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -230,6 +230,7 @@ final class SkyTvName {
         return b;
     }
 
+    @SuppressLint("UnspecifiedRegisterReceiverFlag") // 老系统没有这个标记，动态注册的本来就对外开放
     static void register(Context ctx, BroadcastReceiver r) {
         IntentFilter f = new IntentFilter(ACTION_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) Api33.register(ctx, r, f);
@@ -237,7 +238,7 @@ final class SkyTvName {
     }
 
     /** 广播是电视的系统应用发的，不是本应用发的，要声明对外开放。 */
-    @TargetApi(33)
+    @SuppressLint("NewApi") // 只在 33 及以上才进来
     private static final class Api33 {
         static void register(Context ctx, BroadcastReceiver r, IntentFilter f) {
             ctx.registerReceiver(r, f, Context.RECEIVER_EXPORTED);
