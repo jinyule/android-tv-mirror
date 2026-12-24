@@ -248,9 +248,13 @@ final class AudioPipeline {
     private long missedWorstUs;
     /** 上一块比采集晚多少到。 */
     private long lastArrivalLateUs;
-    /** 停顿以后头一块是静音、还没见到带声音的：它到的时刻（0 = 没有）和停顿之前平常晚多少。 */
+    /**
+     * 停顿以后头一块是静音、还没见到带声音的：它到的时刻（0 = 没有）、停顿之前最后一块晚多少、这次停顿到现在最多晚多少。
+     * 分几截到、每截头一块都是静音的，前两个都认第一截的：后面几截之前的那一块自己就被憋住了，不能当平常。
+     */
     private long silentHeadAtUs;
     private long silentHeadBaseUs;
+    private long silentHeadLateUs;
     /** 最近每一秒里最晚的一块晚多少，循环存。 */
     private final long[] lateSeconds = new long[USUAL_SECONDS];
     private int lateSecondCount;
@@ -406,12 +410,21 @@ final class AudioPipeline {
         if (lastArrivalUs != 0 && isLate(gap, ptsGap)) {
             missed(now, late); // 跟着一口气到的几块不另报
             offer(new Late(late, true, silent));
-            silentHeadAtUs = silent ? now : 0;
-            silentHeadBaseUs = lastArrivalLateUs;
+            if (!silent) {
+                silentHeadAtUs = 0;
+            } else if (silentHeadAtUs == 0) {
+                silentHeadAtUs = now;
+                silentHeadBaseUs = lastArrivalLateUs;
+                silentHeadLateUs = late;
+            } else {
+                silentHeadLateUs = Math.max(silentHeadLateUs, late);
+            }
         } else if (silentHeadAtUs != 0 && !silent) {
             silentHeadAtUs = 0;
-            missed(now, late);
-            offer(new Late(late, true, false, clock.senderToLocal(m.ptsUs)));
+            // 深度按整段停顿算：一口气到的，越靠后晚得越少，只看这一块就少算了静音头那么长
+            long worst = Math.max(silentHeadLateUs, late);
+            missed(now, worst);
+            offer(new Late(worst, true, false, clock.senderToLocal(m.ptsUs)));
         } else if (lastArrivalUs != 0 && (isMissed(late, reachUs, ptsGap) && now - lastMissedUs > MISSED_EVERY_US
                 || isMissed(late, missedWorstUs + MISSED_WORSE_US, ptsGap)
                 && now - lastMissedUs < AudioCushion.SAME_STALL_US)) {
@@ -581,7 +594,7 @@ final class AudioPipeline {
             headAtUs = Protocol.nowUs();
             headWritten = written;
             headBroke = brokeAboveUs(l.lateUs) > targetUs() + (Double.isNaN(smoothErrUs) ? 0 : (long) smoothErrUs);
-            Log.i(TAG, "声音晚到 " + l.lateUs / 1000 + "ms，头一块是静音：先不计");
+            Log.i(TAG, "停顿后头一块是静音，比采集晚 " + l.lateUs / 1000 + "ms：先不计");
         }
         long before = cushion.extraUs();
         long measured = targetUs() + (Double.isNaN(smoothErrUs) ? 0 : (long) smoothErrUs);
@@ -855,6 +868,7 @@ final class AudioPipeline {
         }
         started = false;
         written = 0;
+        headBroke = false; // 记的是旧输出写了多少，新输出从 0 数起，不能再拿来算；新输出自己会垫到目标
         clock.clearAudioMap();
     }
 

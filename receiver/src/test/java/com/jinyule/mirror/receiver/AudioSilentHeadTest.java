@@ -93,47 +93,79 @@ public class AudioSilentHeadTest {
         while (next * 10L < back) send(back + usual - next * 10L, true);
     }
 
-    private int breaks() {
-        int n = 0;
-        for (AudioLowLatencyStallTest.CountingSink s : sinks) n += s.underruns();
-        return n;
-    }
-
     private void notTooBusy() {
         Assume.assumeTrue("机器太忙，声音比设定的还晚 " + overslept + "ms", overslept <= 15);
     }
 
-    /** 停 6 次，每次头两块是静音：和带声音的一样，头两次以后加深，后面不再断。 */
-    private void silentHeads() throws Exception {
+    private long missingMs() {
+        long n = 0;
+        for (AudioLowLatencyStallTest.CountingSink s : sinks) n += s.missingMs();
+        return n;
+    }
+
+    /**
+     * 停 6 次，每次头 headBlocks 块是静音：和头一块就带声音的一样，第二次就加深，而且按整段停顿的长短加深，不能少算静音头那一截。
+     *
+     * <p>机器忙的时候声音只会到得更晚，目标只会更深，所以深度直接按最少该有多少比。断没断不数次数：机器卡一下也会断十几毫秒，
+     * 数断了多少毫秒——没加深时 4 次停顿至少断 600，少算 40 毫秒的静音头也要断 150 以上。
+     */
+    private void silentHeads(long stallMs, int headBlocks, long wantTargetMs) throws Exception {
         start();
         play(4000);
-        int breaks = 0;
+        long missing = 0;
         for (int i = 0; i < 6; i++) {
-            stall(300, 2);
-            play(2700);
+            stall(stallMs, headBlocks);
+            play(3000 - stallMs);
+            if (i == 0) assertEquals("一次不加深", 0, stats.audioDeepMs);
             if (i == 1) {
-                notTooBusy();
-                assertTrue("第二次就加深", stats.audioDeepMs > 0);
-                breaks = breaks();
+                assertTrue("第二次就加深到 " + wantTargetMs + "，实际 " + stats.audioTargetMs, stats.audioTargetMs >= wantTargetMs);
+                missing = missingMs();
             }
         }
         notTooBusy();
-        assertEquals("加深以后同样的停顿不再断", breaks, breaks());
+        missing = missingMs() - missing;
+        assertTrue("加深以后同样的停顿不再断，实际又断了 " + missing + "ms", missing < 100);
         assertEquals("不重建输出", 1, sinks.size());
     }
 
+    /** 停 300、平时晚 20、输出端要提前 170、余量 20，一共 510；跟手封顶 500。 */
     @Test
     public void silentHeadCountsLowLatency() throws Exception {
-        silentHeads();
+        silentHeads(300, 6, 500);
     }
 
     @Test
     public void silentHeadCountsQuality() throws Exception {
         quality = true;
-        silentHeads();
+        silentHeads(300, 6, 510);
     }
 
-    /** 真机上走远那次的时间线：断 1 秒、手机丢 1 秒、隔 0.4 秒又晚一下，4.7 秒后晚 266 毫秒，头一块是静音。 */
+    @Test
+    public void longSilentHeadCountsQuality() throws Exception {
+        quality = true;
+        silentHeads(400, 20, 610);
+    }
+
+    /** 一次停顿分两截到：先来 3 块静音，再等 160 毫秒才到其余的，头 3 块还是静音。也要算，深度按两截里最晚的。 */
+    private void splitStalls() throws Exception {
+        start();
+        play(4000);
+        for (int i = 0; i < 2; i++) {
+            assertEquals("第 " + (i + 1) + " 次之前没有加深", 0, stats.audioDeepMs);
+            for (int k = 0; k < 3; k++) send(usual + 300 - k * 10L, true);
+            for (int k = 3; k < 46; k++) send(usual + 460 - k * 10L, k < 6);
+            play(2500);
+        }
+        notTooBusy();
+        assertTrue("两截里最晚的是 430，要顶到封顶 500，实际 " + stats.audioTargetMs, stats.audioTargetMs >= 500);
+    }
+
+    @Test
+    public void splitStallCounts() throws Exception {
+        splitStalls();
+    }
+
+    /** 断 1 秒、手机自己丢 1 秒、隔 0.4 秒又晚一下，4.7 秒后晚 266 毫秒，头一块是静音。 */
     @Test
     public void walkAwayTimelineDeepens() throws Exception {
         quality = true;
@@ -150,6 +182,42 @@ public class AudioSilentHeadTest {
         notTooBusy();
         assertTrue("25 秒内第二次，要加深", stats.audioDeepMs > 0);
         assertTrue("封顶 620，实际 " + stats.audioTargetMs, stats.audioTargetMs <= 620);
+    }
+
+    /**
+     * 停 1.3 秒、重建输出以后声音慢慢到（两倍速），头 1.1 秒是静音，带声音的在头一块之后半秒多才到：这时重建出来的输出已经垫到
+     * 目标了，不能再拿旧输出写了多少去算还差多少。算错的时候第二次停顿以后一共垫 350（跟手）、
+     * 297（观影）毫秒静音、切两刀，对的时候垫 170 出头、最多切一刀；机器忙不忙都是这样，延迟的高低反而看忙不忙。
+     */
+    private void slowAfterRebuild() throws Exception {
+        start();
+        play(4000);
+        long inserted = 0;
+        long jumps = 0;
+        for (int i = 0; i < 2; i++) {
+            inserted = stats.audioFramesInserted.get();
+            jumps = stats.audioJumps.get();
+            for (int k = 0; k < 260; k++) send(Math.max(usual, usual + 1300 - k * 5L), k < 110);
+            play(4000);
+        }
+        notTooBusy();
+        assertTrue("要加深", stats.audioDeepMs > 0);
+        assertEquals("每次停顿重建一次输出", 3, sinks.size());
+        inserted = (stats.audioFramesInserted.get() - inserted) / 48;
+        assertTrue("重建时垫过了又垫，一共 " + inserted + "ms", inserted < 235);
+        assertTrue("切了 " + (stats.audioJumps.get() - jumps) + " 刀", stats.audioJumps.get() - jumps <= 1);
+    }
+
+    @Test
+    public void rebuiltOutputIsNotPaddedTwiceQuality() throws Exception {
+        quality = true;
+        slowAfterRebuild();
+    }
+
+    @Test
+    public void rebuiltOutputIsNotPaddedTwiceLowLatency() throws Exception {
+        slowAfterRebuild();
+        assertTrue("切完不能落到目标下面，实际 " + stats.audioLatencyMs, stats.audioLatencyMs > stats.audioTargetMs - 60);
     }
 
     /** 停顿时根本没放东西，整段都是静音：断了也听不见，不算。 */
