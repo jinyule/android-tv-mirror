@@ -339,8 +339,11 @@ private struct TvRow: View {
     @EnvironmentObject private var model: AppModel
     var tv: TvRecord
     var index: Int
+    @Environment(\.sizeCategory) private var category
 
     var body: some View {
+        // 字特别大时让出装饰图标，名字先截好、不限行数：一行只有三四个字，让系统从中间截会截到短号
+        let huge = category.isAccessibilityCategory
         let current = model.busy && tv.id == model.snap.tv?.id
         let target = model.busy && tv.id == model.snap.switchingTo?.id
         let on = model.managing ? model.picked.contains(tv.id) : !model.busy && tv.id == model.cast.selectedTvId
@@ -351,9 +354,9 @@ private struct TvRow: View {
                         Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.title3)
                             .foregroundColor(on ? Brand.accent : Color(.tertiaryLabel)).opacity(model.recorded(tv) ? 1 : 0.35)
                     }
-                    Image(systemName: "tv").foregroundColor(on || current ? Brand.accent : .secondary).frame(minWidth: 28)
+                    if !huge { Image(systemName: "tv").foregroundColor(on || current ? Brand.accent : .secondary).frame(minWidth: 28) }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(tv.showName).foregroundColor(.primary).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
+                        Text(huge ? tv.shown.fitted(14) : tv.showName).foregroundColor(.primary).lineLimit(huge ? nil : 2).truncationMode(.middle).multilineTextAlignment(.leading)
                         if let s = subtitle(current: current, target: target) { Text(s).font(.footnote).foregroundColor(.secondary).multilineTextAlignment(.leading) }
                     }
                     Spacer(minLength: 0)

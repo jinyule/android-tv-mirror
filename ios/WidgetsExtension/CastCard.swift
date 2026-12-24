@@ -130,7 +130,7 @@ private struct Clock: View {
 
     var body: some View {
         if let since {
-            Text(since, style: .timer).monospacedDigit().multilineTextAlignment(.trailing).font(.subheadline)
+            Text(since, style: .timer).monospacedDigit().multilineTextAlignment(.trailing).font(.subheadline).lineLimit(1).minimumScaleFactor(0.5)
                 .frame(maxWidth: 64, alignment: .trailing)
                 .accessibilityLabel("已经投了").accessibilityValue(Text(since, style: .timer))
         }
