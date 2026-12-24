@@ -485,6 +485,65 @@ public class CastShortcutTest {
         assertTrue(a.isFinishing());
     }
 
+    // 路由器挡了搜索的包（第 65 节）：图标自己也连一下端口
+
+    @Test public void tapCastsWhenOnlyThePortAnswers() {
+        castedA();
+        FakeLan.get().open("10.0.0.8:27183");
+        CastShortcutActivity a = tap(ref(ID_A)).get();
+        ShadowActivity.IntentForResult ask = prompt(a);
+        assertNotNull("不用先去首页", ask);
+        assertNull(HomeShortcut.notice());
+        assertEquals("只连要投的这台，一次", Collections.singletonList("10.0.0.8:27183"), FakeLan.get().knocked());
+        shadowOf(a).receiveResult(ask.intent, Activity.RESULT_OK, new Intent("grant"));
+        assertEquals("10.0.0.8", shadowOf(app).getNextStartedService().getStringExtra(MirrorService.EXTRA_HOST));
+    }
+
+    /** 还在等的时候端口就连上了：马上接着问，不等 2.5 秒；搜索后来结束也不再问第二次。 */
+    @Test public void tapGoesOnAsSoonAsThePortAnswers() throws Exception {
+        castedA();
+        FakeLan.get().hold().open("10.0.0.8:27183");
+        CastShortcutActivity a = tap(ref(ID_A)).get();
+        assertNull(prompt(a));
+        TipSessionTest.await("连端口", () -> !FakeLan.get().knocked().isEmpty());
+        Thread.sleep(100);
+        ShadowLooper.idleMainLooper();
+        assertNotNull("搜索还没结束就接着问了", prompt(a));
+        FakeLan.get().release();
+        ShadowLooper.idleMainLooper();
+        assertNull("不问第二次", prompt(a));
+        assertNull(HomeShortcut.notice());
+        assertFalse(a.isFinishing());
+    }
+
+    @Test public void portIsNotTrustedWhenAnotherTvAnswersThere() {
+        castedA();
+        FakeLan.get().open("10.0.0.8:27183").answer(tv("示例乙", "10.0.0.8", ID_B));
+        assertNull("不弹询问", prompt(tap(ref(ID_A)).get()));
+        assertEquals(HomeShortcut.Kind.NOT_FOUND, HomeShortcut.notice().kind);
+        assertTrue(FakeLan.get().knocked().isEmpty());
+    }
+
+    @Test public void answeredTvIsNotKnocked() {
+        castedA();
+        FakeLan.get().answer(tv("示例甲", "10.0.0.8", ID_A));
+        assertNotNull(prompt(tap(ref(ID_A)).get()));
+        assertTrue(FakeLan.get().knocked().isEmpty());
+    }
+
+    /** 已经说了「没找到」，首页后来确认它在：只收掉提示，不自己开投。 */
+    @Test public void homeFindingItLaterOnlyDropsTheCard() {
+        castedA();
+        tap(ref(ID_A));
+        assertEquals(HomeShortcut.Kind.NOT_FOUND, HomeShortcut.notice().kind);
+        FakeLan.get().open("10.0.0.8:27183");
+        shadowOf(app).clearNextStartedActivities();
+        MainActivity a = openHome();
+        assertFalse(shows(shortcut(a).card, "没找到"));
+        assertNull("没有自己开投", shadowOf(app).getNextStartedService());
+        assertNull(shadowOf(a).getNextStartedActivity());
+    }
+
     @Test public void oldTvWithoutIdIsMatchedByAddress() {
         DeviceHistory.remember(app, "老电视", "10.0.0.7", PORT, null);
         FakeLan.get().answer(tv("老电视", "10.0.0.7", null));

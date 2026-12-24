@@ -20,10 +20,12 @@ import java.net.InetAddress;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Predicate;
@@ -96,8 +98,32 @@ final class DeviceDiscovery {
         return discover(ctx, timeoutMs, unicastHosts, ds, binder, f -> false);
     }
 
+    /** 只问这几个地址，各发一个包，不广播、不重发；都答了就不等了（第 65 节的自动更新）。 */
+    static List<Found> ask(Context ctx, int timeoutMs, List<String> hosts) {
+        try (DatagramSocket socket = new DatagramSocket()) {
+            return ask(ctx, timeoutMs, hosts, socket, Network::bindSocket);
+        } catch (SocketException | RuntimeException e) {
+            Log.w(TAG, "单独问失败", e);
+            return new ArrayList<>();
+        }
+    }
+
+    static List<Found> ask(Context ctx, int timeoutMs, List<String> hosts, DatagramSocket ds, SocketBinder binder) {
+        Set<String> left = new HashSet<>(hosts);
+        return discover(ctx, timeoutMs, hosts, ds, binder, f -> {
+            left.remove(f.host);
+            return left.isEmpty();
+        }, false);
+    }
+
     static List<Found> discover(Context ctx, int timeoutMs, List<String> unicastHosts,
                                 DatagramSocket ds, SocketBinder binder, Predicate<Found> enough) {
+        return discover(ctx, timeoutMs, unicastHosts, ds, binder, enough, true);
+    }
+
+    /** @param wide true = 连广播一起，发两轮；false = 只发给 unicastHosts，一轮 */
+    private static List<Found> discover(Context ctx, int timeoutMs, List<String> unicastHosts,
+                                DatagramSocket ds, SocketBinder binder, Predicate<Found> enough, boolean wide) {
         Map<String, Found> result = new LinkedHashMap<>();
         long start = System.currentTimeMillis();
         long deadline = start + timeoutMs;
@@ -116,7 +142,7 @@ final class DeviceDiscovery {
                     Log.w(TAG, "发现套接字无法绑定 Wi-Fi，使用默认路由", e);
                 }
             }
-            List<InetAddress> targets = broadcastTargets(cm, wifi);
+            List<InetAddress> targets = wide ? broadcastTargets(cm, wifi) : new ArrayList<>();
             List<String> names = new ArrayList<>();
             for (String h : unicastHosts) {
                 if (AddressParser.isIpv4Literal(h)) {
@@ -147,7 +173,7 @@ final class DeviceDiscovery {
                 t.start();
             }
             sendRound(ds, req, targets);
-            boolean secondSent = false;
+            boolean secondSent = !wide;
             byte[] buf = new byte[1500];
             while (true) {
                 // 窗口内新解析出来的主机名：立即补发（第二轮也会带上）
@@ -209,8 +235,9 @@ final class DeviceDiscovery {
         }
     }
 
+    /** Wi-Fi 那张网（不是 VPN）；没有为 null。{@link TvPresence} 连端口也用它。 */
     @SuppressWarnings("deprecation") // 每轮发现只取一次网络快照，无需持续监听。
-    private static Network findWifi(ConnectivityManager cm) {
+    static Network findWifi(ConnectivityManager cm) {
         if (cm == null) return null;
         try {
             Network active = cm.getActiveNetwork();

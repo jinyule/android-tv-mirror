@@ -32,7 +32,6 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.List;
@@ -108,8 +107,7 @@ public class ScanActivityTest {
         Intent next = shadowOf(a).getNextStartedActivity();
         assertNotNull(next);
         assertEquals(MainActivity.class.getName(), next.getComponent().getClassName());
-        List<TvList.Item> list = new ArrayList<>();
-        ScanAdded.addTo(list, -1, false);
+        List<TvList.Item> list = ScanAddedTest.listed(-1);
         assertEquals(1, list.size());
         assertEquals("示例电视", list.get(0).target.name);
         assertEquals("10.0.0.96", list.get(0).target.host);
@@ -167,8 +165,7 @@ public class ScanActivityTest {
             ScanActivity a = Robolectric.buildActivity(ScanActivity.class, new Intent(Intent.ACTION_VIEW, Uri.parse(u)))
                     .setup().get();
             assertTrue(u, a.isFinishing());
-            List<TvList.Item> list = new ArrayList<>();
-            ScanAdded.addTo(list, -1, false);
+            List<TvList.Item> list = ScanAddedTest.listed(-1);
             assertEquals(1, list.size());
             assertEquals("10.0.0.98", list.get(0).target.host);
             assertEquals("10.0.0.98", list.get(0).target.name);
@@ -186,8 +183,7 @@ public class ScanActivityTest {
         ScanActivity a = Robolectric.buildActivity(ScanActivity.class, new Intent(Intent.ACTION_VIEW, Uri.parse(app)))
                 .setup().get();
         assertTrue(a.isFinishing());
-        List<TvList.Item> list = new ArrayList<>();
-        ScanAdded.addTo(list, -1, false);
+        List<TvList.Item> list = ScanAddedTest.listed(-1);
         assertEquals(1, list.size());
         assertEquals("备用电视", list.get(0).target.name);
         assertEquals("10.0.0.97", list.get(0).target.host);

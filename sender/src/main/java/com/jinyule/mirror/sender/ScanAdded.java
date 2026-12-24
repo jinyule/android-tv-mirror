@@ -85,16 +85,28 @@ final class ScanAdded {
     }
 
     /**
-     * 把扫到、但列表里还没有的电视追加进去（已在列表里的，由搜索结果或历史负责显示）。
+     * {@code ms} 之后扫到的：刚看着它的码，算在场，直到扫到以后才开始的那一轮搜完，由那一轮说了算。
      *
-     * @param lastSearchStartMs 最近一次开始搜索的单调时钟毫秒：扫到以后又搜完一轮而且没听到它，就标成不在场
-     * @param searching         正在搜（还没出结果前沿用「在场」，刚扫到回首页时不闪「正在找」）
+     * @param ms 最近搜完的那一轮开始搜的单调时钟毫秒
      */
-    static synchronized void addTo(List<TvList.Item> list, long lastSearchStartMs, boolean searching) {
+    static synchronized List<Entry> since(long ms) {
+        List<Entry> out = new ArrayList<>();
+        for (Entry e : entries) if (e.atMs > ms) out.add(e);
+        return out;
+    }
+
+    /** 把扫到、但列表里还没有的电视追加进去，标成不在场（在场的已经由搜索结果或 {@link #since} 放进列表了）。 */
+    static synchronized void addTo(List<TvList.Item> list) {
         for (Entry e : entries) {
-            if (find(list, e) != null) continue;
-            list.add(new TvList.Item(e.target, e.tvId, false, searching || e.atMs > lastSearchStartMs));
+            if (find(list, e) == null) list.add(new TvList.Item(e.target, e.tvId, false, false));
         }
+    }
+
+    /** 扫到的每一台，按历史条目的样子给（{@link TvPresence#stillOpen} 用）。 */
+    static synchronized List<DeviceHistory.Entry> known() {
+        List<DeviceHistory.Entry> out = new ArrayList<>();
+        for (Entry e : entries) out.add(new DeviceHistory.Entry(e.target.name, e.target.host, e.target.port, e.tvId));
+        return out;
     }
 
     private static TvList.Item find(List<TvList.Item> list, Entry e) {
