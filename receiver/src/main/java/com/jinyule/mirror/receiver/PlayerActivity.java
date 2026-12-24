@@ -492,6 +492,16 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     }
 
     /**
+     * 视频层起了新播放器（断线重连、顶替、播放器重建）：大小没变也再排一次版。这几台电视的系统只在 SurfaceView 排版时
+     * 把位置告诉绑在上面的播放器，大小一样时本来不会再排（BEHAVIOR-SPEC 第 66 节）。播放器这时还在准备，画面不会跳。
+     * 两页并存时旧页不排：新播放器不在它上面，绑过的那个早就释放了。
+     */
+    @Override
+    public void onNewPlayer() {
+        if (MirrorHub.lastPlayer(order)) surfaceView.requestLayout();
+    }
+
+    /**
      * 视频管线换了（视频层退回 MediaCodec）：换一个新的 SurfaceView，不复用可能还被 MediaPlayer 占着的旧 Surface。
      * 待办只能取一次：两页并存时留给最后出来的那一页，旧页不取。
      */

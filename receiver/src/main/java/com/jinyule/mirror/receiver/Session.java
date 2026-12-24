@@ -571,6 +571,17 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         MirrorHub.onVideoSize(this, width, height);
     }
 
+    @Override
+    public void onNewPlayer() {
+        MirrorHub.onNewPlayer(this);
+    }
+
+    /** 视频层的播放器还在用（没开始释放）；没走视频层时是 false。 */
+    boolean videoLayerInUse() {
+        VideoSink v = video;
+        return v instanceof HiVoVideoPipeline && ((HiVoVideoPipeline) v).playerInUse();
+    }
+
     /** 遥控器请求切换模式（目标由播放页按 A9 规则算出）：只发请求，等手机回 MODE 才真正切换。 */
     void requestMode(String target) {
         synchronized (ctlLock) {

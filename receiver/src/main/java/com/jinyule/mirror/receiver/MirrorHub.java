@@ -38,6 +38,9 @@ final class MirrorHub {
 
         void onVideoSize(int width, int height);
 
+        /** 视频层起了新播放器：画面区域再排一次版，把位置告诉它。 */
+        void onNewPlayer();
+
         /** 模式等状态变化，界面刷新即可。 */
         void onChanged();
 
@@ -586,6 +589,20 @@ final class MirrorHub {
             public void run() {
                 if (current() != s) return;
                 for (Listener l : new ArrayList<Listener>(listeners)) l.onVideoSize(w, h);
+            }
+        });
+    }
+
+    /**
+     * 视频层起了新播放器（播放器线程调用），转到主线程：和 {@link #onVideoSize} 同一个队列，排的一定是最后到的尺寸。
+     * 轮到时这个播放器已经开始释放（会话结束、又换了一个）就不通知：再换的那个自己会来通知。
+     */
+    static void onNewPlayer(final Session s) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (current() != s || !s.videoLayerInUse()) return;
+                for (Listener l : new ArrayList<Listener>(listeners)) l.onNewPlayer();
             }
         });
     }

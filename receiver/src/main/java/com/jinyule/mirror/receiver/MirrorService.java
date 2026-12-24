@@ -446,6 +446,10 @@ public class MirrorService extends Service implements MirrorHub.Listener {
     }
 
     @Override
+    public void onNewPlayer() {
+    }
+
+    @Override
     public void onRecreateSurface() {
     }
 

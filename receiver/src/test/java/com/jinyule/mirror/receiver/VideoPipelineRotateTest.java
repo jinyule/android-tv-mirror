@@ -51,6 +51,10 @@ public class VideoPipelineRotateTest {
         }
 
         @Override
+        public void onNewPlayer() {
+        }
+
+        @Override
         public void onVideoLayerFailed(String reason) {
         }
 
