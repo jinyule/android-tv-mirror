@@ -106,6 +106,11 @@ final class AudioCushion {
         return phase != STEADY;
     }
 
+    /** nowUs 报的那次晚到是不是新的一次（没有并进上一次）。 */
+    boolean newStall(long nowUs) {
+        return stallAtUs == nowUs;
+    }
+
     /**
      * 晚到一次。
      *

@@ -148,11 +148,18 @@ final class AudioPipeline {
         final boolean burst;
         /** 晚到的是全静音：照样要接好，但断了也听不见，不算进「要不要加深」。 */
         final boolean silent;
+        /** 停顿以后头几块是静音，这是同一口气里第一块带声音、自己也晚到了的：前面已经接上了，只补算次数和深度。0 = 不是，否则是它的采集时刻。 */
+        final long soundAtUs;
 
         Late(long lateUs, boolean burst, boolean silent) {
+            this(lateUs, burst, silent, 0);
+        }
+
+        Late(long lateUs, boolean burst, boolean silent, long soundAtUs) {
             this.lateUs = lateUs;
             this.burst = burst;
             this.silent = silent;
+            this.soundAtUs = soundAtUs;
         }
     }
 
@@ -185,6 +192,10 @@ final class AudioPipeline {
     private int resumeAvg = RESUME_AVG_CHUNKS;
     /** 这一块前面有晚到的标记（low_latency）。 */
     private Late lateChunk;
+    /** 停顿以后头一块是静音的那次：接上来的时刻、那时写到第几个采样、断了没有。 */
+    private long headAtUs;
+    private long headWritten;
+    private boolean headBroke;
     private boolean lastQuality;
     private long startedAtUs;
     /** 这场投屏第一次有声音的时刻（重建输出不重新算）。 */
@@ -235,6 +246,15 @@ final class AudioPipeline {
     private int arrivalBytesPerSec = 48000 * 4;
     private long lastMissedUs;
     private long missedWorstUs;
+    /** 上一块比采集晚多少到。 */
+    private long lastArrivalLateUs;
+    /**
+     * 停顿以后头一块是静音、还没见到带声音的：它到的时刻（0 = 没有）、停顿之前最后一块晚多少、这次停顿到现在最多晚多少。
+     * 分几截到、每截头一块都是静音的，前两个都认第一截的：后面几截之前的那一块自己就被憋住了，不能当平常。
+     */
+    private long silentHeadAtUs;
+    private long silentHeadBaseUs;
+    private long silentHeadLateUs;
     /** 最近每一秒里最晚的一块晚多少，循环存。 */
     private final long[] lateSeconds = new long[USUAL_SECONDS];
     private int lateSecondCount;
@@ -372,6 +392,7 @@ final class AudioPipeline {
         Log.i(TAG, "AUDIO_FORMAT " + kv + (ok ? "" : "（不支持，忽略音频）"));
         lastArrivalUs = 0;
         lastMissedUs = 0;
+        silentHeadAtUs = 0;
         if (ok) arrivalBytesPerSec = rate * ch * 2;
         offer(new Format(ok, rate, ch));
     }
@@ -383,9 +404,27 @@ final class AudioPipeline {
         long ptsGap = m.ptsUs - lastArrivalPtsEndUs;
         long late = clock.hasOffset() ? now - clock.senderToLocal(m.ptsUs) : gap;
         boolean silent = isSilent(m);
+        if (silentHeadAtUs != 0 && !stillHeldUp(now - silentHeadAtUs, late - silentHeadBaseUs, ptsGap)) {
+            silentHeadAtUs = 0; // 这一口气完了，憋着的全是静音：断了也听不见，不算
+        }
         if (lastArrivalUs != 0 && isLate(gap, ptsGap)) {
             missed(now, late); // 跟着一口气到的几块不另报
             offer(new Late(late, true, silent));
+            if (!silent) {
+                silentHeadAtUs = 0;
+            } else if (silentHeadAtUs == 0) {
+                silentHeadAtUs = now;
+                silentHeadBaseUs = lastArrivalLateUs;
+                silentHeadLateUs = late;
+            } else {
+                silentHeadLateUs = Math.max(silentHeadLateUs, late);
+            }
+        } else if (silentHeadAtUs != 0 && !silent) {
+            silentHeadAtUs = 0;
+            // 深度按整段停顿算：一口气到的，越靠后晚得越少，只看这一块就少算了静音头那么长
+            long worst = Math.max(silentHeadLateUs, late);
+            missed(now, worst);
+            offer(new Late(worst, true, false, clock.senderToLocal(m.ptsUs)));
         } else if (lastArrivalUs != 0 && (isMissed(late, reachUs, ptsGap) && now - lastMissedUs > MISSED_EVERY_US
                 || isMissed(late, missedWorstUs + MISSED_WORSE_US, ptsGap)
                 && now - lastMissedUs < AudioCushion.SAME_STALL_US)) {
@@ -396,8 +435,19 @@ final class AudioPipeline {
         if (late > LOW_LATENCY_TARGET_US - halLatencyUs) lastTightUs = now;
         if (!silent && clock.hasOffset()) countUsual(now, late);
         lastArrivalUs = now;
+        lastArrivalLateUs = late;
         lastArrivalPtsEndUs = m.ptsUs + m.length * 1000000L / arrivalBytesPerSec;
         offer(m);
+    }
+
+    /**
+     * 停顿以后的这一口气还没完：离头一块到不超过 {@link AudioCushion#SAME_STALL_US}，采集时刻连着，而且这一块自己也被憋住了
+     * （比停顿之前多晚 {@link #LATE_GAP_US} 以上，和判晚到同一条线）。暂停以后重新放、换视频时，苹果端补的静音晚到，声音本身
+     * 是准时的，不满足最后一条。
+     */
+    static boolean stillHeldUp(long sinceHeadUs, long extraLateUs, long ptsGapUs) {
+        return sinceHeadUs < AudioCushion.SAME_STALL_US && Math.abs(ptsGapUs) <= LATE_PTS_TOLERANCE_US
+                && extraLateUs > LATE_GAP_US;
     }
 
     /** 整块几乎全零。苹果端没声音可送时自己补静音，补的本来就晚一百多毫秒，不是网络的事。 */
@@ -536,9 +586,19 @@ final class AudioPipeline {
 
     private void onLate(Late l) {
         if (legacy || targetOverrideUs > 0) return;
+        if (l.soundAtUs != 0) {
+            onSoundAfterSilentHead(l);
+            return;
+        }
+        if (l.burst && l.silent) {
+            headAtUs = Protocol.nowUs();
+            headWritten = written;
+            headBroke = brokeAboveUs(l.lateUs) > targetUs() + (Double.isNaN(smoothErrUs) ? 0 : (long) smoothErrUs);
+            Log.i(TAG, "停顿后头一块是静音，比采集晚 " + l.lateUs / 1000 + "ms：先不计");
+        }
         long before = cushion.extraUs();
         long measured = targetUs() + (Double.isNaN(smoothErrUs) ? 0 : (long) smoothErrUs);
-        String log = l.silent ? null : cushion.late(Protocol.nowUs(), l.lateUs, outUs(), baseTargetUs(), measured);
+        String log = l.silent ? null : countLate(l, measured);
         if (host.isQualityMode() && !cushion.deepened()) {
             // 只晚到一次：不切，慢慢追回
             if (track != null && started) startCatchUp(l.lateUs);
@@ -551,6 +611,54 @@ final class AudioPipeline {
         if (log == null) return;
         retarget(before - cushion.extraUs());
         Log.i(TAG, log);
+    }
+
+    private String countLate(Late l, long measuredUs) {
+        long now = Protocol.nowUs();
+        String log = cushion.late(now, l.lateUs, outUs(), baseTargetUs(), measuredUs);
+        if (log == null && !cushion.deepened() && cushion.newStall(now)) {
+            Log.i(TAG, "声音晚到 " + l.lateUs / 1000 + "ms，记一次");
+        }
+        return log;
+    }
+
+    /**
+     * 停顿以后头几块是静音，现在来了同一口气里带声音的：补算一次晚到。要加深的话趁还没出声补足——先少跳一点开头，不够再多等一下，
+     * 都落在静音里，不多一处接缝。
+     */
+    private void onSoundAfterSilentHead(Late l) {
+        long before = cushion.extraUs();
+        long now = Protocol.nowUs();
+        long measured = targetUs() + (Double.isNaN(smoothErrUs) ? 0 : (long) smoothErrUs);
+        String log = countLate(l, measured);
+        if (host.isQualityMode() && !cushion.deepened()) return; // 追回期在头一块那里已经进了
+        catchUpUntilUs = 0;
+        catchingUp = false;
+        if (log == null) return;
+        retarget(before - cushion.extraUs());
+        Log.i(TAG, log + "，停顿后头几块是静音");
+        if (track == null || !started || !clock.hasOffset()) return;
+        // 照现在这样接下去，延迟是多少
+        boolean resumed = now < settleUntilUs && aimUs > 0;
+        if (!resumed && !headBroke) return; // 没断：靠变慢补
+        long us = resumed ? aimUs
+                : headAtUs + resumedUs(0, true) + (written - headWritten) * 1000000L / format.rate - l.soundAtUs;
+        long shortUs = targetUs() - us;
+        if (shortUs <= 0) return;
+        long unskip = Math.min(startSkipFrames, shortUs * format.rate / 1000000L);
+        startSkipFrames -= unskip;
+        long keptUs = unskip * 1000000L / format.rate;
+        long padUs = resumePadUs(shortUs - keptUs);
+        pendingCutFrames = 0;
+        pendingInsertFrames += padUs * format.rate / 1000000L;
+        smoothErrUs = Double.NaN;
+        resumeAvg = 0;
+        resampler.reset();
+        resumeSettleUs = RESYNC_SETTLE_US;
+        settleUntilUs = now + resumeSettleUs;
+        resumeFloorUs = us + keptUs + padUs;
+        aimUs = resumeFloorUs;
+        resumedAtUs = now;
     }
 
     /** quality 下只晚到一次：多出来的延迟不切，慢慢追回。 */
@@ -760,6 +868,7 @@ final class AudioPipeline {
         }
         started = false;
         written = 0;
+        headBroke = false; // 记的是旧输出写了多少，新输出从 0 数起，不能再拿来算；新输出自己会垫到目标
         clock.clearAudioMap();
     }
 
