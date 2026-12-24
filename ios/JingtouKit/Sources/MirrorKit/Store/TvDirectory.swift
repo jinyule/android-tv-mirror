@@ -296,7 +296,7 @@ public final class TvDirectory {
         // 码里有几个地址时，用和本机同一网段的
         let host = info.hosts.first { h in IPv4.value(h).map { ip in nets.contains { $0.contains(ip) } } ?? false } ?? info.hosts[0]
         for h in info.hosts { hidden.removeAll { Self.same($0, h, info.port, info.tvId) } }
-        return insert(name: info.name, host: host, port: info.port, tvId: info.tvId)
+        return insert(name: info.name, host: host, port: info.port, tvId: info.tvId, pin: false, offLan: false)
     }
 
     /// 手填的地址。格式不对抛 `AddressParser.Failure`；那里没有电视抛 `AddFailure.notFound`。
@@ -315,16 +315,16 @@ public final class TvDirectory {
         }.value
         let port = typed == Proto.defaultPort ? answer?.port ?? typed : typed
         hidden.removeAll { Self.same($0, address.host, port, answer?.tvId) }
-        return insert(name: answer?.name, host: address.host, port: port, tvId: answer?.tvId, typedOnLan: onLan)
+        return insert(name: answer?.name, host: address.host, port: port, tvId: answer?.tvId, pin: true, offLan: !onLan)
     }
 
-    /// - Parameter typedOnLan: 手填的才传：局域网里连不连得上
-    private func insert(name: String?, host: String, port: Int, tvId: String?, typedOnLan: Bool? = nil) -> TvRecord {
+    /// - Parameter offLan: 手填的、只有默认网络连得上
+    private func insert(name: String?, host: String, port: Int, tvId: String?, pin: Bool, offLan: Bool) -> TvRecord {
         let new = TvRecord(id: TvBook.recordId(tvId: tvId, host: host, port: port), tvId: tvId, name: name ?? host, host: host, port: port)
-        store.remember(new, used: false, pin: typedOnLan != nil, offLan: typedOnLan.map { !$0 })
+        store.remember(new, used: false, pin: pin, offLan: offLan)
         picked = new
         let f = FoundTv(name: name, host: host, port: port, tvId: tvId)
-        if typedOnLan == false {
+        if offLan {
             // 刚试过，局域网里没有它：以前搜到的不算了
             found.removeAll { Self.same($0, f) }
             fresh.removeAll { Self.same($0, f) }

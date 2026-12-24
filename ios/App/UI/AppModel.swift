@@ -96,6 +96,7 @@ final class AppModel: ObservableObject {
     private var lastSwitching: TvRecord?
     private var awaitingTimeout: Task<Void, Never>?
     private var launchTask: Task<Void, Never>?
+    private var launchWait: LaunchWait?
     private var stoppedByUser = false
     private let defaults: UserDefaults
 
@@ -321,6 +322,7 @@ final class AppModel: ObservableObject {
     /// 真正开始。系统直播按钮那条路由按钮自己弹框，这里只是先把投到哪台、投什么交代好。
     func start() {
         guard selected != nil, !busy else { return }
+        dropLaunch()
         defaults.set(true, forKey: Keys.guided)
         dismissedEnd = snap.phaseSince
         launchNotice = nil
@@ -459,19 +461,29 @@ final class AppModel: ObservableObject {
         launchTask?.cancel()
         // 靠 VPN 才连得到的搜不到，直接开始
         if (cast as? TvListKeeping)?.isOffLan(tv.id) == true { return beginStart() }
+        launchWait = LaunchWait(tvId: tv.id)
         launchTask = Task { [weak self] in
-            // 和安卓一样最多找 2.5 秒，听到它就不再等
-            for _ in 0..<25 {
-                try? await Task.sleep(nanoseconds: 100_000_000)
+            while true {
+                try? await Task.sleep(nanoseconds: LaunchWait.tickMs * 1_000_000)
                 guard let self, !Task.isCancelled, !self.busy else { return }
-                if self.tvs.first(where: { $0.id == tv.id })?.online == true { return self.beginStart() }
+                let online = self.tvs.first { $0.id == tv.id }?.online == true
+                switch self.launchWait?.tick(selected: self.cast.selectedTvId, panelOpen: self.sheet != nil, online: online) {
+                case .wait: continue
+                case .start: return self.beginStart()
+                case .notFound: self.launchNotice = .notFound(tv)
+                case .dropped, nil: break
+                }
+                return
             }
-            self?.launchNotice = .notFound(tv)
         }
     }
 
+    /// 进了后台，或者用户自己点了开始：不再替他等。
+    func dropLaunch() { launchWait?.drop() }
+
     /// 不是从主按钮来的开始：能直接弹系统框就弹，不能就摆出带按钮的说明。
     func beginStart() {
+        dropLaunch()
         Task {
             await beforeStart()
             guard !busy else { return }

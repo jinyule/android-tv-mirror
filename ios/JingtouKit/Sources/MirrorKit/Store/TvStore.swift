@@ -197,7 +197,7 @@ public final class TvStore: @unchecked Sendable {
     /// - Parameters:
     ///   - used: 真的投上了；只是添加进来的传 false
     ///   - pin: 手填的地址，以后搜到它也不改写
-    ///   - offLan: 手填时知道的：true 是只有默认网络连得上；nil 照旧
+    ///   - offLan: 手填的、只有默认网络连得上的传 true；扫了码的传 false；nil 照旧
     func remember(_ tv: TvRecord, since: Int? = nil, used: Bool = true, pin: Bool = false, offLan: Bool? = nil) {
         change {
             if let s = since, $0.deletedSince(s, host: tv.host, port: tv.port, tvId: tv.tvId) { return }

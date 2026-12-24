@@ -143,6 +143,19 @@ final class TvPresenceTests: XCTestCase {
         XCTAssertEqual(online, false)
     }
 
+    /// 扫了它的码，就按普通电视对待：没答搜索的写「没找到」。
+    func testScanClearsOffLan() async throws {
+        home.set { $0.openByDefault = ["10.0.0.5"] }
+        let typed = try await list.add(host: "10.0.0.5")
+        XCTAssertTrue(list.isOffLan(typed.id))
+        let scanned = try list.add(scanned: code)
+        XCTAssertEqual(scanned.id, typed.id, "还是原来那条记录")
+        XCTAssertFalse(list.isOffLan(typed.id))
+        XCTAssertEqual(online, true)
+        await search()
+        XCTAssertEqual(online, false)
+    }
+
     /// 刚才还在线的，重新填一遍地址时局域网里已经连不上：不能还写在线。
     func testTypedAddressDropsOldOnline() async throws {
         home.set { $0.answering = [self.tv] }

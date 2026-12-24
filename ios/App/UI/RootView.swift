@@ -45,6 +45,7 @@ struct RootView: View {
         }
         .onChange(of: scenePhase) { phase in
             model.inFront = phase == .active
+            if phase == .background { model.dropLaunch() }
             guard phase == .active else { return }
             Task { await notices.check() }
             model.appeared()
