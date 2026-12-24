@@ -117,6 +117,8 @@ public class MainActivity extends Activity {
     private static long searchedSinceMs = Long.MIN_VALUE / 2;
     /** 最近看到正投着的那台；断线重连时为 null。 */
     private static ScanAdded.Entry castSeen;
+    /** 这次连上以后，已经把哪个地址、哪个名字记进 {@link #lastFound}；没连着时为 null。 */
+    private static String castNamed;
     private static boolean looking;
     private static long lastLookMs = Long.MIN_VALUE / 2;
     /** 最近一次自动更新问到电视的时刻。 */
@@ -1179,7 +1181,16 @@ public class MainActivity extends Activity {
                     || status.phase == SessionStatus.Phase.WAIT_CONFIRM || status.phase == SessionStatus.Phase.BUSY;
             castSeen = on ? new ScanAdded.Entry(status.target, session.targetTvId(), SystemClock.elapsedRealtime()) : null;
             checkAfterCast |= on;
-        } else if (checkAfterCast && !discovering) {
+            // 电视改过名：连上时回的是新名，列表不用等下一轮搜索。只在刚连上时改，投着的时候又搜到的更新，不盖
+            String named = status.phase == SessionStatus.Phase.CONNECTED ? status.target.key() + " " + status.target.name : null;
+            if (named != null && !named.equals(castNamed)) {
+                lastFound = TvPresence.renamed(lastFound, status.target, session.targetTvId());
+            }
+            castNamed = named;
+            return;
+        }
+        castNamed = null;
+        if (checkAfterCast && !discovering) {
             // 停下时正好有一轮在跑：那一轮说了不算，等它结束再搜
             checkAfterCast = false;
             handler.post(this::discover);
