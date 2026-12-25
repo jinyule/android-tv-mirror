@@ -70,19 +70,19 @@ final class AppModel: ObservableObject {
     /// 开始投屏前要先办的事：没问过能不能发通知的，问一次。由 RootView 接上。
     var beforeStart: () async -> Void = {}
 
-    @Published var sheet: Sheet? { didSet { watchMissing() } }
+    @Published var sheet: Sheet? { didSet { watchTvs() } }
     @Published var snack: Snack?
-    @Published var ask: Ask?
+    @Published var ask: Ask? { didSet { watchTvs() } }
     @Published var scope: CaptureScope = .wholeScreen
     @Published var managing = false
     @Published var picked: Set<String> = []
-    @Published var showWelcome = false { didSet { watchMissing() } }
+    @Published var showWelcome = false { didSet { watchTvs() } }
     @Published var launchNotice: LaunchNotice?
     @Published private(set) var networkUp = true
     /// 点了开始，正在等用户在系统的框里点。
-    @Published private(set) var awaitingSystem = false { didSet { watchMissing() } }
+    @Published private(set) var awaitingSystem = false { didSet { watchTvs() } }
     /// 镜投开在前台。由 RootView 跟着改。
-    var inFront = false { didSet { watchMissing() } }
+    var inFront = false { didSet { watchTvs() } }
     @Published private(set) var dismissedEnd: Date?
     @Published private var blackHidden = false
     /// 刚答的那条：等会话认的这几秒先不显示。
@@ -215,12 +215,13 @@ final class AppModel: ObservableObject {
         if !cast.searching { autoSelect() }
         // 后来找到了：收掉「没找到」的提示。隔了一会儿的，不突然替用户开始
         if case .notFound(let tv) = launchNotice, tvs.contains(where: { $0.id == tv.id && $0.online == true }) { launchNotice = nil }
-        watchMissing()
+        watchTvs()
     }
 
-    /// 首页露在前台、没在投、也没在等系统的框，才悄悄问「没找到」的那几台开了没有。
-    private func watchMissing() {
-        (cast as? TvListKeeping)?.watchMissing(inFront && sheet == nil && !showWelcome && !busy && !awaitingSystem)
+    /// 首页开着、没在投时，悄悄问用过的电视开了没有、改名没有。
+    private func watchTvs() {
+        (cast as? TvListKeeping)?.watchTvs(TvDirectory.mayWatch(inFront: inFront, covered: sheet != nil || ask != nil || showWelcome,
+                                                               preparing: awaitingSystem, phase: snap.phase))
     }
 
     private func phaseChanged(from old: SessionPhase, to s: SessionSnapshot) {

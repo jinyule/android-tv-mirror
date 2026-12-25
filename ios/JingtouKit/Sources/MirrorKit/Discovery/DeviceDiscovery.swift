@@ -168,6 +168,16 @@ public enum DeviceDiscovery {
         return targets(ip: i.ip, prefix: i.prefix, max: 2).contains { p.send(Discovery.buildRequest(), to: $0, port: Proto.discoveryPort) }
     }
 
+    /// 只问这几个地址，各发一个包，不重发；都答了就不等了。阻塞调用。
+    static func ask(_ hosts: [String], interfaces: [LanInterface], timeoutMs: Int64, port: Int = Proto.discoveryPort,
+                    cancelled: () -> Bool = { false }) -> [FoundTv] {
+        var left = Set(hosts)
+        return search(known: hosts, interfaces: interfaces, sweep: false, timeoutMs: timeoutMs, port: port, again: false, cancelled: cancelled, enough: {
+            left.remove($0.host)
+            return left.isEmpty
+        }).found
+    }
+
     /// 阻塞调用，放后台线程。每收到一台新的就回调一次。
     ///
     /// - Parameters:
@@ -239,7 +249,9 @@ public enum DeviceDiscovery {
                     guard DiscoveryQr.isValidPort(p) else { continue }
                     let host = names[from] ?? IPv4.text(from)
                     let f = FoundTv(name: kv.get("name"), host: host, port: p, tvId: ProtocolFields.tvId(kv))
-                    guard keys.insert(f.tvId ?? TvBook.key(host, p)).inserted else { continue }
+                    // 单独问时要看是从哪个地址答的：同一台电视从两个地址答（网线和 Wi-Fi 都连着），两份都留
+                    let key = sweep ? f.tvId ?? TvBook.key(host, p) : TvBook.key(host, p)
+                    guard keys.insert(key).inserted else { continue }
                     out.found.append(f)
                     onFound(f)
                     if enough(f) { return out }

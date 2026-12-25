@@ -16,13 +16,9 @@ struct TvProbe: Sendable {
     /// 搜索开始这么久还没答的，就去连它的端口，不等搜完。
     var knockAfterMs: Int64 = 1_000
     var clock: @Sendable () -> Int64 = { Proto.nowMs() }
-    /// 给这几个地址各发一个搜索包，等一秒；cancelled 时马上停。
+    /// 给这几个地址各发一个搜索包，最多等 1.2 秒，都答了就不等；cancelled 时马上停。
     var nudge: @Sendable (_ hosts: [String], _ nets: [LanInterface], _ cancelled: () -> Bool) -> [FoundTv] = { hosts, nets, cancelled in
-        var left = hosts.count
-        return DeviceDiscovery.search(known: hosts, interfaces: nets, sweep: false, timeoutMs: 1_000, again: false, cancelled: cancelled, enough: { _ in
-            left -= 1
-            return left <= 0
-        }).found
+        DeviceDiscovery.ask(hosts, interfaces: nets, timeoutMs: 1_200, cancelled: cancelled)
     }
     /// 有的路由器挡搜索用的 UDP：端口连得上也算在。只走搜索包走的那几个接口；nets 为 nil 走默认网络，和投屏一样。
     var connects: @Sendable (_ host: String, _ port: Int, _ nets: [LanInterface]?, _ timeoutMs: Int64) -> Bool = { host, port, nets, timeout in
@@ -76,7 +72,7 @@ public final class TvDirectory {
     private var searchedOnce = false
     private var lastSearchMs: Int64?
     private var watching = false
-    private var missing: Task<Void, Never>?
+    private var asking: Task<Void, Never>?
     /// 用户点过的那台。
     private var picked: TvRecord?
     /// 刚删掉的多半还开着、马上又会搜到：先不显示，直到用户自己搜、扫码或手填。
@@ -240,43 +236,52 @@ public final class TvDirectory {
         }
     }
 
-    // MARK: 「没找到」的，后来开了
+    // MARK: 首页开着时，悄悄问用过的电视
 
-    /// 首页开在前台、没在投时打开，离开就关。镜投先开着、电视后来才开，不用用户再点「搜索」：
-    /// 每隔 `every` 秒给正写着「没找到」的那几台各发一个搜索包，答了就改成在线。反过来只由 `search` 来定，免得丢一个包就来回跳。
-    /// 只改在线这一样，不碰记录：地址、名字、编号都由 `search` 来认。
-    public func watchMissing(_ on: Bool, every seconds: Double = 10) {
-        if on == (missing != nil) { return }
-        missing?.cancel()
-        missing = !on ? nil : Task { [weak self] in
+    /// 这会儿能不能问：首页露在前台，没有别的页面、对话框盖着，没在投，也没在准备投。
+    public nonisolated static func mayWatch(inFront: Bool, covered: Bool, preparing: Bool, phase: SessionPhase) -> Bool {
+        inFront && !covered && !preparing && !phase.isActive
+    }
+
+    /// `mayWatch` 时打开，不是了就关，那时晚到的应答不要。每隔 `every` 秒给用过的、有编号的每台各发一个搜索包：
+    /// 写着「没找到」的答了，改成在线；电视自己的名字变了，跟着换。
+    /// 没答的一样不动：在线的不会变成「没找到」，那只由 `search` 来定，免得丢一个包就来回跳。
+    public func watchTvs(_ on: Bool, every seconds: Double = 5) {
+        if on == (asking != nil) { return }
+        asking?.cancel()
+        asking = !on ? nil : Task { [weak self] in
+            let gap = Int64(seconds * 1_000)
+            var wait = gap
             while true {
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000)
                 guard !Task.isCancelled, let self else { return }
-                await self.nudgeMissing()
+                let start = Proto.nowMs()
+                await self.askTvs()
+                // 解析主机名可能卡很久、不算在 1.2 秒里：一轮再长，也要歇够五分之一（1 秒）才问下一轮
+                wait = max(gap / 5, gap - (Proto.nowMs() - start))
             }
         }
     }
 
-    private func nudgeMissing() async {
+    private func askTvs() async {
         // 还没放行「本地网络」时不发，免得弹出系统的询问框
         guard access == .allowed, !searching else { return }
-        let asked = tvs.filter { $0.online == false && $0.tvId != nil && store.isKnown($0.id) }
-        let nets = probe.nets(), probe = probe
-        if asked.isEmpty || nets.isEmpty { return }
         var hosts: [String] = []
-        for t in asked where !hosts.contains(t.host) { hosts.append(t.host) }
+        // 没有编号的认不准是谁答的，不问
+        for e in store.book().history where e.tvId != nil && !hosts.contains(e.host) { hosts.append(e.host) }
+        let nets = probe.nets(), probe = probe
+        if hosts.isEmpty || nets.isEmpty { return }
         let work = Task.detached(priority: .utility) { [hosts] in probe.nudge(hosts, nets) { Task.isCancelled } }
         let answers = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-        if Task.isCancelled { return }
-        // 编号对得上、又是从记着的地址答的才算：地址可能已经换给另一台；搬了家的写成在线，照旧地址也连不上。没有编号的认不准，不动
-        let mine = answers.filter { f in
-            tvs.contains { t in
-                t.online == false && asked.contains { $0.id == t.id } && t.tvId != nil && t.tvId == f.tvId
-                    && TvBook.key(t.host, t.port) == TvBook.key(f.host, f.port)
-            }
-        }
+        // 等的时候又开始搜了：以搜到的为准，它更新
+        if Task.isCancelled || searching { return }
+        // 编号对得上、又是从记着的地址答的才算：地址可能已经换给另一台；搬了家的写成在线，照旧地址也连不上。等的时候删掉了的，这里也对不上
+        let known = store.book().history
+        let mine = answers.filter { f in known.contains { $0.isAt(f.host, f.port, f.tvId) } }
         if mine.isEmpty { return }
-        mine.forEach(confirm)
+        // 本来就在线的不算重新确认：别的电视的「在线」新不新，不能靠它
+        for f in mine where tvs.contains(where: { $0.online == false && $0.tvId == f.tvId }) { confirm(f) }
+        store.takeNames(mine)
         refresh()
     }
 

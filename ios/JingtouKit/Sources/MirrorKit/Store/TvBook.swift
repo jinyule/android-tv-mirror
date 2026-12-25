@@ -22,6 +22,11 @@ struct TvBook: Codable, Equatable {
         var lastUsed: Date?
         /// 手填时局域网里连不上、只有默认网络（VPN、代理）连得上：在不在线说不准，搜不到也不写「没找到」。
         var offLan: Bool?
+
+        /// 编号、地址、端口都是记着的这一台。没有编号的认不准，不算。
+        func isAt(_ host: String, _ port: Int, _ tvId: String?) -> Bool {
+            self.tvId != nil && self.tvId == tvId && TvBook.key(self.host, self.port) == TvBook.key(host, port)
+        }
     }
 
     /// 哪些电视认得这台设备。
@@ -89,6 +94,16 @@ struct TvBook: Codable, Equatable {
         if n.hasPrefix(legacyNamePrefix) { n = String(n.dropFirst(legacyNamePrefix.count)).javaTrimmed }
         n = DiscoveryQr.cleanName(n.replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: " "))
         return n.isEmpty ? nil : n
+    }
+
+    /// 有没有看得见的字；空白、控制字符、零宽字符都不算。
+    static func isVisible(_ s: String) -> Bool {
+        s.unicodeScalars.contains {
+            switch $0.properties.generalCategory {
+            case .spaceSeparator, .lineSeparator, .paragraphSeparator, .control, .format, .surrogate: return false
+            default: return true
+            }
+        }
     }
 
     /// 默认端口时只写 host。
@@ -174,6 +189,13 @@ struct TvBook: Codable, Equatable {
         }
         if let a = byAddr, byId != nil, a != i { history.remove(at: a) }
         learnNames()
+    }
+
+    /// 悄悄问的时候，记着的这台说了自己的名字：只换名字，别的一样不动，不新增。没说的、说的只是地址、全是看不见的字的不换。
+    mutating func takeName(_ name: String?, host: String, port: Int, tvId: String?) {
+        guard let n = Self.displayName(name), Self.isVisible(n), n != host, n != Self.addressText(host, port),
+              let i = history.firstIndex(where: { $0.isAt(host, port, tvId) }) else { return }
+        history[i].name = n
     }
 
     // MARK: 名字

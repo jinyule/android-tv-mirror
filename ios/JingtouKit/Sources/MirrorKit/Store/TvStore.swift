@@ -221,6 +221,15 @@ public final class TvStore: @unchecked Sendable {
         }
     }
 
+    /// 几秒就来一次：名字都没变时只读一遍，不去拿锁，也不写。
+    func takeNames(_ found: [FoundTv]) {
+        func take(_ b: inout TvBook) { for f in found { b.takeName(f.name, host: f.host, port: f.port, tvId: f.tvId) } }
+        let old = book()
+        var new = old
+        take(&new)
+        if new != old { change(take) }
+    }
+
     func delete(_ victims: [TvBook.Victim]) -> TvBook.Undo {
         let (undo, drop): (TvBook.Undo, [String]) = change { b in
             let before = b.trust
