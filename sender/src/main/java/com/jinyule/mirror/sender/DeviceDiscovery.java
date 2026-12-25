@@ -98,7 +98,7 @@ final class DeviceDiscovery {
         return discover(ctx, timeoutMs, unicastHosts, ds, binder, f -> false);
     }
 
-    /** 只问这几个地址，各发一个包，不广播、不重发；都答了就不等了（第 65 节的自动更新）。 */
+    /** 只问这几个地址，各发一个包，不广播、不重发；都答了就不等了（第 69 节的自动更新）。 */
     static List<Found> ask(Context ctx, int timeoutMs, List<String> hosts) {
         try (DatagramSocket socket = new DatagramSocket()) {
             return ask(ctx, timeoutMs, hosts, socket, Network::bindSocket);
@@ -214,7 +214,8 @@ final class DeviceDiscovery {
                 String host = hostNames.getOrDefault(ip, ip);
                 int port = kv.getInt("port", Protocol.DEFAULT_PORT);
                 String tvId = ProtocolFields.tvId(kv);
-                String key = tvId == null ? Target.key(host, port) : tvId;
+                // 单独问时要看是从哪个地址答的：同一台电视从两个地址答（网线和 Wi-Fi 都连着），两份都留
+                String key = tvId == null || !wide ? Target.key(host, port) : tvId;
                 Found f = new Found(kv.get("name", null), host, port, tvId, ProtocolFields.pairQrVersion(kv));
                 result.putIfAbsent(key, f);
                 if (enough.test(f)) break;

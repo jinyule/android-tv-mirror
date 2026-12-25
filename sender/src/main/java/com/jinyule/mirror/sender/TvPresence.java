@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * 电视在不在，搜索之外的两条根据（BEHAVIOR-SPEC 第 65 节）：刚扫了它的码、刚投上过它；以及搜索没听到时，端口还连得上。
@@ -209,6 +210,43 @@ final class TvPresence {
             if (same) out.set(i, new DeviceDiscovery.Found(tv.name, f.host, f.port, f.tvId, f.pairQr));
         }
         return out;
+    }
+
+    /** 看不见的字：空白、控制字符、零宽字符、半个表情。 */
+    private static final Pattern INVISIBLE = Pattern.compile("[\\s\\p{Z}\\p{Cc}\\p{Cf}\\p{Cs}]*");
+
+    /** 单独问的时候，编号对得上、又是从记录里那个地址答的，才算是它；没有为 null（第 69 节）。 */
+    static DeviceDiscovery.Found answerOf(DeviceHistory.Entry e, List<DeviceDiscovery.Found> answers) {
+        if (e.tvId == null) return null;
+        for (DeviceDiscovery.Found f : answers) {
+            if (e.tvId.equals(f.tvId) && e.host.equalsIgnoreCase(f.host)) return f;
+        }
+        return null;
+    }
+
+    /** 应答里电视自己的名字；没带、或者全是看不见的字为 null。 */
+    static String nameIn(DeviceDiscovery.Found f) {
+        boolean none = Target.of(f.name, f.host, f.port).nameIsAddress() || INVISIBLE.matcher(f.name).matches();
+        return none ? null : f.name;
+    }
+
+    /**
+     * {@code found} 里是 {@code now} 的那一台换上 {@code now} 的名字，地址、端口、能不能显示二维码都留着；没有就加上。
+     *
+     * @return 真的变了
+     */
+    static boolean put(List<DeviceDiscovery.Found> found, DeviceDiscovery.Found now) {
+        for (int i = 0; i < found.size(); i++) {
+            DeviceDiscovery.Found f = found.get(i);
+            boolean same = f.tvId != null ? f.tvId.equals(now.tvId)
+                    : Target.key(f.host, f.port).equals(Target.key(now.host, now.port));
+            if (!same) continue;
+            if (f.name.equals(now.name)) return false;
+            found.set(i, new DeviceDiscovery.Found(now.name, f.host, f.port, f.tvId, f.pairQr));
+            return true;
+        }
+        found.add(now);
+        return true;
     }
 
     /** {@code found} 加上另外确认过在的（已经在里面的不重复）。 */
