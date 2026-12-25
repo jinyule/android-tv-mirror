@@ -93,6 +93,8 @@ public enum DeviceDiscovery {
         var found: [FoundTv] = []
         /// 一个包都没发出去：没连网，或没给本地网络权限。
         var nothingSent = true
+        /// 有包被系统拦下：没给本地网络权限，或者网断了。电视关了、地址上没人的不算，那种报「主机不在」。
+        var refused = false
     }
 
     /// 要问的地址，自己所在的 /24 在前，再由近到远；不含自己、网络地址和广播地址。
@@ -170,12 +172,12 @@ public enum DeviceDiscovery {
 
     /// 只问这几个地址，各发一个包，不重发；都答了就不等了。阻塞调用。
     static func ask(_ hosts: [String], interfaces: [LanInterface], timeoutMs: Int64, port: Int = Proto.discoveryPort,
-                    cancelled: () -> Bool = { false }) -> [FoundTv] {
+                    cancelled: () -> Bool = { false }) -> Outcome {
         var left = Set(hosts)
         return search(known: hosts, interfaces: interfaces, sweep: false, timeoutMs: timeoutMs, port: port, again: false, cancelled: cancelled, enough: {
             left.remove($0.host)
             return left.isEmpty
-        }).found
+        })
     }
 
     /// 阻塞调用，放后台线程。每收到一台新的就回调一次。
@@ -235,7 +237,9 @@ public enum DeviceDiscovery {
                 queue = second[...]
             }
             if !queue.isEmpty && Proto.nowUs() >= nextSendUs {
-                for (via, ip) in queue.prefix(batch) where ports[via].send(request, to: ip, port: port) { out.nothingSent = false }
+                for (via, ip) in queue.prefix(batch) {
+                    if ports[via].send(request, to: ip, port: port) { out.nothingSent = false } else if errno != EHOSTDOWN { out.refused = true }
+                }
                 queue = queue.dropFirst(batch)
                 nextSendUs = Proto.nowUs() + batchGapUs
             }

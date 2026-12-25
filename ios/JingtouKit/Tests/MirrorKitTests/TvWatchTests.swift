@@ -9,6 +9,8 @@ final class TvWatchTests: XCTestCase {
     private var store: TvStore!
     private var list: TvDirectory!
     private var changes = 0
+    /// 搜到但没用过的
+    private let c = FoundTv(name: "没用过的", host: "192.0.2.14", port: 27183, tvId: "cc14-1")
     private let a = FoundTv(name: "示例电视", host: "192.0.2.11", port: 27183, tvId: "aa11-1")
     private let b = FoundTv(name: "示例电视二", host: "192.0.2.12", port: 27183, tvId: "bb12-1")
 
@@ -49,6 +51,13 @@ final class TvWatchTests: XCTestCase {
         let had = nudged.count
         await until("又问了几次", line: line) { nudged.count >= had + n }
     }
+    /// 再问 n 轮，a 都没答；第 n + 1 轮起又答了。
+    private func miss(_ n: Int, line: UInt = #line) async {
+        home.set { $0.nudgeScript = Array(repeating: [], count: n); $0.nudgeAnswers = [self.a] }
+        watch()
+        await until("\(n) 轮没答", line: line) { home.s.with { $0.nudgeScript.isEmpty } }
+        await rounds(2, line: line)
+    }
     /// 够问好几次的时间。
     private func wait() async { try? await Task.sleep(nanoseconds: 150_000_000) }
     private func row(_ f: FoundTv) -> TvRecord? { list.tvs.first { $0.tvId == f.tvId } }
@@ -57,22 +66,23 @@ final class TvWatchTests: XCTestCase {
 
     // MARK: 问谁
 
-    /// 在线的、没找到的都问；没有编号的、只是搜到没用过的不问。不连端口，不搜网段。
-    func testAsksEveryUsedTv() async {
+    /// 在线的、没找到的、搜到但没用过的都问；用过但没有编号的不问。不搜网段。
+    func testAsksEveryTvInTheList() async {
         store.remember(TvRecord(id: "addr/192.0.2.13:27183", name: "192.0.2.13", host: "192.0.2.13", port: 27183))
         used(a, b)
-        await search(answering: a, FoundTv(name: "没用过的", host: "192.0.2.14", port: 27183, tvId: "cc14-1"))
+        await search(answering: a, c)
         XCTAssertEqual(list.tvs.count, 4)
+        home.set { $0.nudgeAnswers = [self.a, self.c] }
         watch()
         await rounds()
-        XCTAssertEqual(Set(nudged.map(Set.init)), [["192.0.2.11", "192.0.2.12"]])
-        XCTAssertTrue(nudged.allSatisfy { $0.count == 2 }, "每台一次只问一遍")
+        XCTAssertEqual(Set(nudged.map(Set.init)), [["192.0.2.11", "192.0.2.12", "192.0.2.14"]])
+        XCTAssertTrue(nudged.allSatisfy { $0.count == 3 }, "每台一次只问一遍")
         XCTAssertEqual(home.s.with { $0.knocks + $0.asked.count }, 0)
         XCTAssertFalse(list.searching)
     }
 
-    func testNothingUsedNothingSent() async {
-        await search(answering: a, b)
+    func testEmptyListNothingSent() async {
+        await search()
         watch()
         await wait()
         XCTAssertTrue(nudged.isEmpty)
@@ -193,7 +203,7 @@ final class TvWatchTests: XCTestCase {
     /// 单独问：地址加端口不同的都留；另一个地址没答，同一个地址答几次也不能提前收工。搜索：按编号只留一份。
     func testAskKeepsEveryAddressButSearchKeepsOne() throws {
         let tv = try LoopbackTv(id: "aa11-1", ports: [27183, 27184, 27185])
-        let asked = DeviceDiscovery.ask(["127.0.0.1", "192.0.2.1"], interfaces: [.loopback], timeoutMs: 600, port: tv.port)
+        let asked = DeviceDiscovery.ask(["127.0.0.1", "192.0.2.1"], interfaces: [.loopback], timeoutMs: 600, port: tv.port).found
         XCTAssertEqual(asked.map(\.port), [27183, 27184, 27185])
         XCTAssertEqual(tv.requests, 1, "只发一个包，不重发")
         // 网段写成 32 位：除了 127.0.0.1 不问别的
@@ -205,20 +215,213 @@ final class TvWatchTests: XCTestCase {
     func testAskStopsWhenAllAnswered() throws {
         let tv = try LoopbackTv(id: "aa11-1", ports: [27183])
         let start = Proto.nowMs()
-        XCTAssertEqual(DeviceDiscovery.ask(["127.0.0.1"], interfaces: [.loopback], timeoutMs: 20_000, port: tv.port).count, 1)
+        XCTAssertEqual(DeviceDiscovery.ask(["127.0.0.1"], interfaces: [.loopback], timeoutMs: 20_000, port: tv.port).found.count, 1)
         XCTAssertLessThan(Proto.nowMs() - start, 10_000)
     }
 
     // MARK: 没答、没变
 
-    func testSilentStaysOnline() async {
-        used(a, b)
+    /// 丢一两个包不跳；答了就重新数。
+    func testOneOrTwoLostPacketsDoNotMatter() async {
+        used(a)
         await search(answering: a)
-        watch()
-        await rounds()
-        XCTAssertEqual(row(a)?.online, true)
-        XCTAssertEqual(row(b)?.online, false)
+        for lost in [1, 2, 2, 1, 2] {
+            await miss(lost)
+            XCTAssertEqual(row(a)?.online, true)
+        }
         XCTAssertEqual(changes, 0)
+        XCTAssertEqual(home.s.with { $0.knocks }, 0, "没到三轮不连端口")
+    }
+
+    // MARK: 电视关了、镜投退了
+
+    /// 连着 3 轮没答，端口也连不上：没找到。存着的一样不动，还是选中它；再开了几秒内变回来。
+    func testTurnsMissingAndComesBack() async {
+        used(b, a)
+        await search(answering: a, b)
+        let before = store.book()
+        home.set { $0.nudgeAnswers = [self.b] }
+        watch()
+        await until("变成没找到") { row(a)?.online == false }
+        XCTAssertEqual(row(b)?.online, true)
+        XCTAssertEqual(Array(nudged.map(Set.init).drop { $0.count == 2 }.first ?? []), [a.host], "赶着问的只有没答的那台")
+        XCTAssertEqual(home.s.with { $0.knocked }, [a.host], "只连一次")
+        XCTAssertEqual(store.book(), before)
+        XCTAssertEqual(list.selectedId, a.tvId)
+        XCTAssertEqual(changes, 1)
+        home.set { $0.nudgeAnswers = [self.a, self.b] }
+        await until("再开了") { row(a)?.online == true }
+    }
+
+    /// 答话的编号不对、端口不对、地址不对：都不算它答了。
+    func testWrongAnswersDoNotKeepItOnline() async {
+        for f in [says(a, nil, port: 27190), says(a, nil, host: "192.0.2.99"), FoundTv(name: nil, host: a.host, port: a.port, tvId: nil)] {
+            used(a)
+            await search(answering: a)
+            home.set { $0.nudgeAnswers = [f]; $0.nudgeAll = true }
+            watch()
+            await until("变成没找到") { row(a)?.online == false }
+            list.watchTvs(false)
+        }
+    }
+
+    /// 路由器挡了搜索包，端口连得上：还在线，30 秒内不再连，过了再连。
+    func testOpenPortKeepsItOnline() async {
+        used(a)
+        await search(answering: a)
+        home.set { $0.open = [self.a.host] }
+        watch()
+        await until("连了端口") { home.s.with { $0.knocks } == 1 }
+        await rounds(8)
+        XCTAssertEqual(row(a)?.online, true)
+        XCTAssertEqual(home.s.with { $0.knocks }, 1)
+        home.set { $0.nowMs += 29_000 }
+        await rounds(5)
+        XCTAssertEqual(home.s.with { $0.knocks }, 1)
+        home.set { $0.nowMs += 2_000; $0.open = [] }
+        await until("也连不上了") { row(a)?.online == false }
+        XCTAssertEqual(home.s.with { $0.knocks }, 2)
+    }
+
+    /// 那个地址记着两台：端口连得上也分不出是谁，不连。
+    func testSharedAddressIsNotKnocked() async {
+        used(a, says(b, "示例电视二", host: a.host))
+        await search(answering: a)
+        home.set { $0.open = [self.a.host] }
+        watch()
+        await until("变成没找到") { row(a)?.online == false }
+        XCTAssertEqual(home.s.with { $0.knocks }, 0)
+    }
+
+    /// 那个地址上答话的是另一台，只答了一轮也算：不连端口。
+    func testAddressTakenByAnotherIsNotKnocked() async {
+        used(a)
+        await search(answering: a)
+        home.set { $0.open = [self.a.host]; $0.nudgeScript = [[FoundTv(name: "别人", host: self.a.host, port: self.a.port, tvId: "dd15-1")]] }
+        watch()
+        await until("变成没找到") { row(a)?.online == false }
+        XCTAssertEqual(home.s.with { $0.knocks }, 0)
+        XCTAssertEqual(list.tvs.count, 1)
+    }
+
+    /// 手填的、不在局域网里的：在不在线说不准，不写「没找到」。
+    func testOffLanTvIsNeverMissing() async {
+        used(a)
+        await search(answering: a)
+        store.change { $0.history[0].offLan = true }
+        watch()
+        await until("不写在线了") { row(a)?.online == nil }
+        await rounds(5)
+        XCTAssertNil(row(a)?.online)
+    }
+
+    /// 没投过的不在了：收掉。
+    func testUnusedTvIsRemoved() async {
+        used(a)
+        await search(answering: a, c)
+        home.set { $0.nudgeAnswers = [self.a] }
+        watch()
+        await until("收掉") { list.tvs.map(\.tvId) == [a.tvId] }
+        XCTAssertEqual(store.records().count, 1)
+    }
+
+    /// 没投过的正选中着：留着写「没找到」，再开了变回来。没点过、只有它一台时也算选中。
+    func testSelectedUnusedTvStays() async {
+        for tap in [true, false] {
+            await search(answering: c)
+            if tap { list.selectedId = c.tvId }
+            XCTAssertEqual(list.selectedId, c.tvId)
+            watch()
+            await until("变成没找到") { row(c)?.online == false }
+            XCTAssertEqual(list.selectedId, c.tvId)
+            home.set { $0.nudgeAnswers = [self.c] }
+            await until("再开了") { row(c)?.online == true }
+            XCTAssertTrue(store.records().isEmpty, "不记成用过的")
+            list = TvDirectory(store: store, probe: home.probe)
+            home.set { $0.nudgeAnswers = [] }
+        }
+    }
+
+    // MARK: 不判的时候
+
+    /// 离开首页、弹着框：停下重新数，正连着的端口也不算；回来从头数。
+    func testLeavingStartsOver() async {
+        used(a)
+        await search(answering: a)
+        for _ in 0..<4 {
+            await miss(2)
+            list.watchTvs(false)
+        }
+        XCTAssertEqual(row(a)?.online, true)
+        XCTAssertEqual(home.s.with { $0.knocks }, 0)
+        let hold = DispatchSemaphore(value: 0)
+        home.set { $0.knockHold = hold; $0.nudgeAnswers = [] }
+        watch()
+        await until("正连着端口") { home.s.with { $0.knocks } == 1 }
+        list.watchTvs(false)
+        home.set { $0.knockHold = nil }
+        hold.signal()
+        await wait()
+        XCTAssertEqual(row(a)?.online, true, "框开着，不动")
+        XCTAssertEqual(changes, 0)
+        watch()
+        await until("关了框再改") { row(a)?.online == false }
+    }
+
+    func testSearchStartsOver() async {
+        used(a)
+        await search(answering: a)
+        for _ in 0..<3 {
+            await miss(2)
+            list.watchTvs(false)
+            await search(answering: a)
+        }
+        XCTAssertEqual(row(a)?.online, true)
+        // 搜着的时候不问也不判
+        let hold = DispatchSemaphore(value: 0)
+        home.set { $0.hold = hold; $0.answering = [self.a] }
+        list.search()
+        let n = nudged.count
+        watch()
+        await wait()
+        XCTAssertEqual(nudged.count, n)
+        XCTAssertEqual(row(a)?.online, true)
+        hold.signal()
+        await until("搜完") { !list.searching }
+    }
+
+    /// 换了网络、断了网、包发不出去（没给本地网络权限）：都重新数。
+    func testNetworkTroubleStartsOver() async {
+        used(a)
+        await search(answering: a)
+        let net = home.s.with { $0.nets }
+        for i in 1...4 {
+            await miss(2)
+            home.set { $0.nets = [LanInterface(name: "en0", index: 1, ip: 0x0A00_0002 + UInt32(i), prefix: 24)] }
+        }
+        XCTAssertEqual(row(a)?.online, true)
+        home.set { $0.nets = [] }
+        await wait()
+        XCTAssertEqual(row(a)?.online, true)
+        home.set { $0.nets = net; $0.nudgeRefused = true; $0.nudgeAnswers = [] }
+        await rounds(8)
+        XCTAssertEqual(row(a)?.online, true)
+        XCTAssertEqual(home.s.with { $0.knocks }, 0)
+        XCTAssertEqual(changes, 0)
+        home.set { $0.nudgeRefused = false }
+        await until("网好了照样判") { row(a)?.online == false }
+    }
+
+    /// 间隔 1 秒时：没答的隔 0.4 秒就再问，不等下一个 1 秒；别的照旧。
+    func testAsksAgainSooner() async {
+        used(a)
+        await search(answering: a)
+        let start = Proto.nowMs()
+        list.watchTvs(true, every: 1)
+        await until("变成没找到") { row(a)?.online == false }
+        let took = Proto.nowMs() - start
+        XCTAssertGreaterThanOrEqual(took, 1_790)
+        XCTAssertLessThan(took, 2_600)
     }
 
     /// 除了那台自己的名字，存着的一样都不变。

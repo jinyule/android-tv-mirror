@@ -227,7 +227,7 @@ final class AppModel: ObservableObject {
         watchTvs()
     }
 
-    /// 首页开着、没在投时，悄悄问用过的电视开了没有、改名没有。
+    /// 首页开着、没在投时，悄悄问列表里的电视还在不在、改名没有。
     private func watchTvs() {
         (cast as? TvListKeeping)?.watchTvs(TvDirectory.mayWatch(inFront: inFront, covered: sheet != nil || ask != nil || showWelcome,
                                                                preparing: awaitingSystem, phase: snap.phase))

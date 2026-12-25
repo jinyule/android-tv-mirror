@@ -22,8 +22,16 @@ final class FakeHome: @unchecked Sendable {
         var nudged: [[String]] = []
         /// 只给定时询问的答复
         var nudgeAnswers: [FoundTv] = []
+        /// 接下来几轮各答什么，用完了才轮到 `nudgeAnswers`
+        var nudgeScript: [[FoundTv]] = []
         /// `nudgeAnswers` 里不是从问的地址答的也算进来
         var nudgeAll = false
+        /// 轻轻问时包发不出去：没给权限、断网
+        var nudgeRefused = false
+        /// 放行以前，连端口不返回
+        var knockHold: DispatchSemaphore?
+        /// 连过端口的地址
+        var knocked: [String] = []
         /// 放行以前，轻轻问了不返回
         var nudgeHold: DispatchSemaphore?
         var nowMs: Int64 = 1_000_000
@@ -49,16 +57,19 @@ final class FakeHome: @unchecked Sendable {
             return DeviceDiscovery.Outcome(found: list, nothingSent: self.s.with { $0.nothingSent })
         }
         p.nudge = { hosts, _, _ in
-            let (list, hold) = self.s.with { s -> ([FoundTv], DispatchSemaphore?) in
+            let (list, hold) = self.s.with { s -> ([FoundTv]?, DispatchSemaphore?) in
                 s.nudged.append(hosts)
-                return ((s.answering + s.nudgeAnswers).filter { s.nudgeAll || hosts.contains($0.host) }, s.nudgeHold)
+                if s.nudgeRefused { return (nil, s.nudgeHold) }
+                let says = s.nudgeScript.isEmpty ? s.answering + s.nudgeAnswers : s.nudgeScript.removeFirst()
+                return (says.filter { s.nudgeAll || hosts.contains($0.host) }, s.nudgeHold)
             }
             hold?.wait()
             return list
         }
         p.knockAfterMs = 20
         p.connects = { host, _, nets, _ in
-            self.s.with { $0.knocks += 1; return nets == nil ? $0.openByDefault.contains(host) : $0.open.contains(host) }
+            self.s.with { $0.knocks += 1; $0.knocked.append(host); return $0.knockHold }?.wait()
+            return self.s.with { nets == nil ? $0.openByDefault.contains(host) : $0.open.contains(host) }
         }
         return p
     }
