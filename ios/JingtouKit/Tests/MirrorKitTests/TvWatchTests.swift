@@ -500,8 +500,10 @@ final class TvWatchTests: XCTestCase {
     /// 记的是主机名，电视关了解析不出来：算没答，不算包发不出去。
     func testUnknownHostNameCountsAsNoAnswer() {
         let p = TvProbe()
-        XCTAssertEqual(p.nudge(["no-such-tv.invalid"], [.loopback]) { false }, [])
-        XCTAssertFalse(p.connects("no-such-tv.invalid", 27183, [.loopback], 100))
+        XCTAssertEqual(p.nudge(["no-such-tv..x"], [.loopback]) { false }, [])
+        XCTAssertFalse(DeviceDiscovery.ask(["no-such-tv..x"], interfaces: [.loopback], timeoutMs: 200).refused)
+        XCTAssertTrue(DeviceDiscovery.probe(.loopback))
+        XCTAssertFalse(p.connects("no-such-tv..x", 27183, [.loopback], 100))
     }
 
     /// 断了网不问；包发不出去（没给本地网络权限）不算没答。好了照样判。
