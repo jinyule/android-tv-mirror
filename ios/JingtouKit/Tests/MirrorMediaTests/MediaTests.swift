@@ -418,11 +418,14 @@ final class PipelineTests: XCTestCase {
         for (name, d) in [("44.1k 大端", be), ("48k 浮点分声道", fl), ("单声道", mono)] {
             let p = CapturePipeline(), a = RecordingSink()
             p.attach(a)
+            // 先把声音全造好，再定起点：Mac 上头一次造声音采样，系统的音频组件服务要现起，会卡住一秒多，
+            // 起点定早了，送进去时头几块已经晚了一秒以上，会被当成时刻离谱
+            let n = 1024
+            let tones = (0..<43).map { Tone.sample(d, first: $0 * n, frames: n, ns: 0) }
             p.start(caps: caps, settings: CastSettings())
-            let t0 = HostClock.nowNs(), n = 1024
-            for k in 0..<43 {
-                let ns = t0 + Int64(Double(k * n) / d.mSampleRate * 1e9)
-                p.appAudio(Tone.sample(d, first: k * n, frames: n, ns: ns))
+            let t0 = HostClock.nowNs()
+            for (k, tone) in tones.enumerated() {
+                p.appAudio(Tone.at(tone, ns: t0 + Int64(Double(k * n) / d.mSampleRate * 1e9)))
             }
             usleep(100_000)
             a.lock.withLock {
@@ -467,6 +470,16 @@ enum Tone {
         _ = data.withUnsafeBytes { CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block!, offsetIntoDestination: 0, dataLength: data.count) }
         CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: block!, formatDescription: f!, sampleCount: frames,
                                                              presentationTimeStamp: CMTime(value: ns, timescale: 1_000_000_000), packetDescriptions: nil, sampleBufferOut: &s)
+        return s!
+    }
+
+    /// 同一段声音换个时刻。
+    static func at(_ tone: CMSampleBuffer, ns: Int64) -> CMSampleBuffer {
+        var timing = CMSampleTimingInfo(), s: CMSampleBuffer?
+        CMSampleBufferGetSampleTimingInfo(tone, at: 0, timingInfoOut: &timing)
+        timing.presentationTimeStamp = CMTime(value: ns, timescale: 1_000_000_000)
+        CMSampleBufferCreateCopyWithNewTiming(allocator: nil, sampleBuffer: tone, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+                                              sampleBufferOut: &s)
         return s!
     }
 }
