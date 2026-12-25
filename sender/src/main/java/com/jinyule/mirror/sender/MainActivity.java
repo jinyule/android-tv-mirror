@@ -265,9 +265,9 @@ public class MainActivity extends Activity {
         public void run() {
             // 快捷面板切换网络不一定触发 onResume；恢复时立即搜索。
             boolean online = vdTest != null || DeviceDiscovery.hasNetwork(MainActivity.this);
-            // 只回来了蜂窝数据时不搜：什么也搜不到，反而把列表清了。等 Wi-Fi 回来（look）
+            // 只回来了蜂窝数据、已经搜过的不再搜：多半什么也搜不到，反而把列表清了。等 Wi-Fi 回来（look）
             if (vdTest == null && noNetwork && online && !discovering
-                    && DeviceDiscovery.current(MainActivity.this) != null) discover();
+                    && (!searchedOnce || DeviceDiscovery.current(MainActivity.this) != null)) discover();
             else noNetwork = !online;
             // DESIGN-qr-pairing §2.1「提前找」：设置页第 1 / 2 步、第 3 步还没开始时每 10 秒一轮，走到第 3 步时结论已经有了
             if (vdTest == null && online && !discovering && vdPages.wantsQrDiscovery()
@@ -1197,11 +1197,9 @@ public class MainActivity extends Activity {
         android.net.Network net = DeviceDiscovery.current(this);
         if (!java.util.Objects.equals(net, lookNet)) absence.newNetwork();
         lookNet = net;
-        if (net == null) { // 只剩蜂窝数据：和断网一样，不问、不数
-            wifiLost = true;
-            return;
-        }
-        if (wifiLost && SystemClock.elapsedRealtime() - lastDiscoverStartMs > AUTO_DISCOVER_THROTTLE_MS) {
+        // 只剩蜂窝数据：可能是手机开着热点给电视用，照旧问；没答的不数
+        if (net == null) wifiLost = true;
+        else if (wifiLost && SystemClock.elapsedRealtime() - lastDiscoverStartMs > AUTO_DISCOVER_THROTTLE_MS) {
             discover();
             return;
         }
@@ -1230,7 +1228,7 @@ public class MainActivity extends Activity {
                 return;
             }
             looked(found);
-            count(asked, found);
+            if (net != null) count(asked, found);
         }));
     }
 

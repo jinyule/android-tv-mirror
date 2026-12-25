@@ -299,6 +299,15 @@ public class TvOfflineTest {
         assertEquals(2, items().size());
     }
 
+    /** 老电视关了，它的地址归了列表里的甲：甲在那里答话，不能算它答。 */
+    @Test public void anotherListedTvAnsweringThereIsNotTheOldOne() {
+        launch(A, B, tv("老电视", HOST_C, null));
+        assertEquals(3, items().size());
+        lan().answer(tv(A.name, HOST_C, ID_A), B);
+        idle(12_000);
+        assertEquals("收掉了", 2, items().size());
+    }
+
     /** 刚扫了码、还没再搜过：在线是按扫码算的，关了也要变。 */
     @Test public void justScannedTvAlsoGoesMissing() {
         launch(A, B);
@@ -545,7 +554,8 @@ public class TvOfflineTest {
         cellularOnly();
         int looks = lan().looks().size();
         idle(60_000);
-        assertEquals("不问", looks, lan().looks().size());
+        assertEquals("照旧 5 秒一次，不提前问", looks + 12, lan().looks().size(), 1);
+        assertEquals("不连端口", Collections.emptyList(), lan().knocked());
         assertTrue("显示原样", online(ID_A) && online(ID_B) && online(ID_C));
         assertEquals("也不在蜂窝上搜", 1, lan().searches());
         lan().answer(A, C);
@@ -556,6 +566,40 @@ public class TvOfflineTest {
         assertFalse("搜的结果说了算", online(ID_B));
         idle(30_000);
         assertEquals("只搜一轮", 2, lan().searches());
+    }
+
+    /** 手机开热点给电视用：系统看来只有蜂窝数据。电视开了、改了名照旧自己变，回到首页、自己点的搜索照旧搜。 */
+    @Test public void phoneHotspotStillWorks() {
+        cellularOnly();
+        launch(B);
+        assertEquals("打开就搜", 1, lan().searches());
+        assertFalse(online(ID_A));
+        lan().answer(tv("新甲", HOST_A, ID_A), B);
+        idle(6_000);
+        assertTrue("自己变回在线", online(ID_A));
+        assertEquals("新甲", item(ID_A).target.name);
+        lan().answer(B, C);
+        ReflectionHelpers.callInstanceMethod(a, "searchAgain");
+        idle(100);
+        assertEquals("自己点的搜索", 2, lan().searches());
+        assertFalse("搜的结果说了算", online(ID_A));
+        assertTrue(online(ID_C));
+        controller.pause();
+        idle(12_000);
+        controller.resume();
+        idle(100);
+        assertEquals("回到首页", 3, lan().searches());
+    }
+
+    /** 断着网打开，先回来的是蜂窝数据：还一次都没搜过，要搜。 */
+    @Test public void firstSearchRunsOnCellularToo() {
+        noNetworkAtAll();
+        launch(A, B);
+        assertEquals(0, lan().searches());
+        cellularOnly();
+        idle(1_000);
+        assertEquals(1, lan().searches());
+        assertTrue(online(ID_A));
     }
 
     @Test public void flappingWifiDoesNotSearchOverAndOver() {

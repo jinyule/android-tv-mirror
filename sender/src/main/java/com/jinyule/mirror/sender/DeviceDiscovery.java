@@ -246,7 +246,7 @@ final class DeviceDiscovery {
         }
     }
 
-    /** 找电视走的是哪张网：有 Wi-Fi 就是它。没有网、只剩蜂窝数据为 null：那里问不到电视。 */
+    /** 找电视走的是哪张网：有 Wi-Fi 就是它。没有网、只剩蜂窝数据为 null：没答说明不了什么。 */
     static Network current(Context ctx) {
         ConnectivityManager cm = ctx.getSystemService(ConnectivityManager.class);
         Network wifi = findWifi(cm);
