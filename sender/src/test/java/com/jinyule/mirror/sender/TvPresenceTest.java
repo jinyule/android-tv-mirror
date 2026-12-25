@@ -278,18 +278,6 @@ public class TvPresenceTest {
         assertEquals("只有正常那轮连过端口", 1, FakeLan.get().knocked().size());
     }
 
-    @Test public void lookingNeverTakesOnlineAway() {
-        DeviceHistory.remember(ctx(), "另一台", "10.0.0.12", 27183, ID2);
-        DeviceHistory.remember(ctx(), "示例电视", HOST, 27183, ID);
-        FakeLan.get().answer(TV);
-        launch();
-        FakeLan.get().answer();
-        idle(25_000);
-        assertTrue("问了 " + looks() + " 次", looks() >= 4);
-        assertEquals("在线的也问", Arrays.asList(HOST, "10.0.0.12"), FakeLan.get().looks().get(0));
-        assertTrue("没答的什么都不改：" + texts(), texts().contains(HOST + " · " + Copy.P_DEV_ONLINE));
-    }
-
     private static String saved() {
         StringBuilder out = new StringBuilder();
         for (DeviceHistory.Entry e : DeviceHistory.load(ctx())) {
@@ -465,7 +453,7 @@ public class TvPresenceTest {
         scan(compact(), 12_000);
         assertMissing("扫过、没投过");
         idle(30_000);
-        assertEquals("只管用过的电视", 0, looks());
+        assertEquals("扫过、一次都没搜到、又没有编号的不问", 0, looks());
     }
 
     // ---------------- 连端口 ----------------

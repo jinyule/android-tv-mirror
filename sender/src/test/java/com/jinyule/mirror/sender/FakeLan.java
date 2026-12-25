@@ -34,6 +34,7 @@ final class FakeLan implements MainActivity.Discoverer {
         current = f;
         MainActivity.discoverer = f;
         MainActivity.asker = f::ask;
+        MainActivity.knocks = Runnable::run;
         TvPresence.knocker = (ctx, host, port, timeoutMs) -> f.knock(Target.key(host, port));
         TvPresence.seeker = (ctx, timeoutMs, hosts, enough) -> {
             synchronized (f) {

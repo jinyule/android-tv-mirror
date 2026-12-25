@@ -236,6 +236,13 @@ final class DeviceDiscovery {
         }
     }
 
+    /** 找电视走的是哪张网：有 Wi-Fi 就是它。没有网为 null。 */
+    static Network current(Context ctx) {
+        ConnectivityManager cm = ctx.getSystemService(ConnectivityManager.class);
+        Network wifi = findWifi(cm);
+        return wifi != null || cm == null ? wifi : cm.getActiveNetwork();
+    }
+
     /** Wi-Fi 那张网（不是 VPN）；没有为 null。{@link TvPresence} 连端口也用它。 */
     @SuppressWarnings("deprecation") // 每轮发现只取一次网络快照，无需持续监听。
     static Network findWifi(ConnectivityManager cm) {

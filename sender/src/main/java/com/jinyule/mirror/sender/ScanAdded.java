@@ -101,6 +101,12 @@ final class ScanAdded {
         return out;
     }
 
+    /** 这台后来不在了：刚扫过码也不再算在场（第 71 节）。 */
+    static synchronized void gone(DeviceHistory.Entry tv) {
+        entries.replaceAll(e -> TvDelete.same(tv, e.target.host, e.target.port, e.tvId)
+                ? new Entry(e.target, e.tvId, Long.MIN_VALUE) : e);
+    }
+
     /** 把扫到、但列表里还没有的电视追加进去，标成不在场（在场的已经由搜索结果或 {@link #since} 放进列表了）。 */
     static synchronized void addTo(List<TvList.Item> list) {
         for (Entry e : entries) {
