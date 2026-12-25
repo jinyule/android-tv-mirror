@@ -406,6 +406,43 @@ public class TvSwapTest {
         assertTrue(proof(second, KEY_B, ID_B));
     }
 
+    /** 那个地址只写着甲、现在却是乙：回绝时乙说了自己是谁，下一次不能还拿甲的去。 */
+    @Test public void aWrongGuessFromTheRecordIsRightTheSecondTime() {
+        trustBoth();
+        restart();
+        Target typed = Target.of(null, H1, PORT);
+        MirrorSessionAndroid env = env();
+        KeyValues first = new KeyValues().put("id", PHONE);
+        env.signHello(first, typed);
+        assertTrue(proof(first, KEY_A, ID_A));
+        env.tvRejected(typed, new Connection.RejectedException("need_confirm", -1, null, false, ID_B));
+        KeyValues second = new KeyValues().put("id", PHONE);
+        env.signHello(second, typed);
+        assertTrue(proof(second, KEY_B, ID_B));
+    }
+
+    /** 扫不带编号的码，不抹掉「最近在这个地址上连上的是谁」：重开后还要靠它认。 */
+    @Test public void aBareCodeKeepsWhoWasThere() {
+        trustBoth();
+        TvTrust.scanned(ctx(), newCode(H1));
+        restart();
+        assertEquals(ID_A, TvTrust.lastAt(ctx(), Target.key(H1, PORT)));
+    }
+
+    /** 知道编号、编号又不一样的，同地址也是两台；有一边不知道编号就按地址。 */
+    @Test public void sameAddressDifferentIdsAreTwoTvs() {
+        Target a = Target.of("示例甲", H1, PORT).withId(ID_A);
+        assertFalse(a.sameAddress(Target.of("示例乙", H1, PORT).withId(ID_B)));
+        assertTrue(a.sameAddress(Target.of(null, H1, PORT)));
+        assertFalse(a.sameAddress(Target.of("示例甲", H2, PORT).withId(ID_A)));
+    }
+
+    /** 迟到的「连上了」：用户已经改投地址不同的另一台，不把次序改回去。 */
+    @Test public void aLateConnectionKeepsTheOrder() {
+        DeviceHistory.connected(ctx(), "示例乙", H2, PORT, ID_B, Integer.MAX_VALUE);
+        assertEquals("示例甲 " + H1 + " A\n示例乙 " + H2 + " B\n", saved());
+    }
+
     /** 手填地址：记到最前的和带的凭证是同一台，重开前后都是。 */
     @Test public void typedAddressRecordsAndProvesTheSameTv() {
         trustBoth();
