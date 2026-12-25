@@ -8,9 +8,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
-    <!-- 问创维 / 酷开的「本机名称」（SkyTvName）：Android 11 起要声明才看得到这个系统应用 -->
+    <!-- 问创维 / 酷开的「本机名称」（SkyTvName）：Android 11 起要声明才看得到这两个系统应用 -->
     <queries>
         <package android:name="com.tianci.ipc" />
+        <package android:name="com.tianci.system" />
     </queries>
 
     <uses-feature android:name="android.software.leanback" android:required="false" />

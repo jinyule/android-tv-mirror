@@ -50,7 +50,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
     private volatile DatagramSocket udpSocket;
     /** 名字以外的都不变；要名字时用 {@link #identity}。 */
     private TvIdentity tv;
-    /** 读电视设置里的本机名称；没有这个服务的电视上是 null。 */
+    /** 读电视设置里的本机名称；两个入口都没有的电视上是 null。 */
     private TvOwnName ownName;
 
     static void start(Context ctx) {
