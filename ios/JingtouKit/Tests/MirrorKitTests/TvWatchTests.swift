@@ -342,6 +342,34 @@ final class TvWatchTests: XCTestCase {
         }
     }
 
+    /// 扫的码不带编号，电视刚搜到过：名字、编号都接上；关了留着名字写「没找到」，再开变回来。
+    func testScannedWithoutIdKeepsTheName() async throws {
+        await search(answering: c)
+        let tv = try list.add(scanned: "jingtou://tv?2:H192.0.2.14:TABCD2345")
+        XCTAssertEqual(tv.showName, "没用过的-CC14")
+        await missingAndBack()
+    }
+
+    /// 没搜到过就扫了：马上问出名字和编号，以后一样。
+    func testScannedWithoutIdAsksWhoItIs() async throws {
+        await search()
+        home.set { $0.nudgeAnswers = [self.c] }
+        let tv = try list.add(scanned: "jingtou://tv?2:H192.0.2.14:TABCD2345")
+        await until("问出名字") { row(c)?.showName == "没用过的-CC14" }
+        XCTAssertEqual(list.selectedId, tv.id)
+        home.set { $0.nudgeAnswers = [] }
+        await missingAndBack()
+    }
+
+    private func missingAndBack(line: UInt = #line) async {
+        watch()
+        await until("变成没找到", line: line) { row(c)?.online == false }
+        XCTAssertEqual(list.tvs.map(\.showName), ["没用过的-CC14"], line: line)
+        home.set { $0.nudgeAnswers = [self.c] }
+        await until("再开了", line: line) { row(c)?.online == true }
+        XCTAssertEqual(list.tvs.map(\.showName), ["没用过的-CC14"], line: line)
+    }
+
     // MARK: 不判的时候
 
     /// a 正好 2 轮没答，第 3 轮问出去、还没回来时做一件事；第 3 轮也是没答，再往后都答了。
@@ -385,6 +413,7 @@ final class TvWatchTests: XCTestCase {
         XCTAssertEqual(home.s.with { $0.knocks }, 0)
         // 搜着的时候不问也不判
         list.watchTvs(false)
+        await wait() // 停的那一下可能正要问出去，停稳了再数
         let hold = DispatchSemaphore(value: 0)
         home.set { $0.hold = hold; $0.answering = [self.a] }
         list.search()
@@ -429,6 +458,50 @@ final class TvWatchTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(row(a)?.online, true)
         XCTAssertEqual(home.s.with { $0.knocks }, 0)
+    }
+
+    /// 断了网：不问、不收、不改；回来自动搜一轮，换了 Wi-Fi 也是。10 秒内不反复搜。
+    func testSearchesOnceWhenNetworkComesBack() async {
+        used(a)
+        await search(answering: a, c)
+        let net = home.s.with { $0.nets }
+        home.set { $0.nets = [] }
+        watch()
+        await wait()
+        XCTAssertTrue(nudged.isEmpty)
+        XCTAssertEqual(list.tvs.map(\.online), [true, true])
+        XCTAssertEqual(changes, 0)
+        home.set { $0.answering = [self.a, self.c]; $0.nowMs += 20_000; $0.nets = net }
+        await until("回来搜一轮") { home.s.with { $0.asked.count } == 1 && !list.searching }
+        move(1)
+        await rounds()
+        XCTAssertEqual(home.s.with { $0.asked.count }, 1, "刚搜过，不再搜")
+        home.set { $0.nowMs += 20_000 }
+        move(2)
+        await until("换了网络也搜") { home.s.with { $0.asked.count } == 2 && !list.searching }
+        XCTAssertEqual(list.tvs.map(\.online), [true, true])
+    }
+
+    /// 锁屏醒来网还没回来，回来以后头两轮也没答：不判。
+    func testWakingUpWithoutNetwork() async {
+        used(a)
+        await search(answering: a)
+        let net = home.s.with { $0.nets }
+        home.set { $0.nets = [] }
+        watch()
+        await wait()
+        home.set { $0.nudgeScript = [[], []]; $0.nudgeAnswers = [self.a]; $0.nets = net }
+        await until("头两轮没答") { home.s.with { $0.nudgeScript.isEmpty } }
+        await rounds()
+        XCTAssertEqual(row(a)?.online, true)
+        XCTAssertEqual(changes, 0)
+    }
+
+    /// 记的是主机名，电视关了解析不出来：算没答，不算包发不出去。
+    func testUnknownHostNameCountsAsNoAnswer() {
+        let p = TvProbe()
+        XCTAssertEqual(p.nudge(["no-such-tv.invalid"], [.loopback]) { false }, [])
+        XCTAssertFalse(p.connects("no-such-tv.invalid", 27183, [.loopback], 100))
     }
 
     /// 断了网不问；包发不出去（没给本地网络权限）不算没答。好了照样判。

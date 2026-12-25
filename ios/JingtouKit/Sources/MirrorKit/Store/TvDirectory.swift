@@ -83,7 +83,8 @@ public final class TvDirectory {
     private var asking: Task<Void, Never>?
     /// 首页开着时没答的那几台，见 `watchTvs`。
     private var quiet: [String: Quiet] = [:]
-    private var quietNets: [LanInterface] = []
+    /// 上一轮用的网络；nil 是还没问过。
+    private var quietNets: [LanInterface]?
     /// 用户点过的那台。
     private var picked: TvRecord?
     /// 刚删掉的多半还开着、马上又会搜到：先不显示，直到用户自己搜、扫码或手填。
@@ -329,11 +330,17 @@ public final class TvDirectory {
         // 还没放行「本地网络」时不发，免得弹出系统的询问框
         guard access == .allowed, !searching, !nets.isEmpty else {
             forgetMisses()
+            if nets.isEmpty { quietNets = [] }
             return false
         }
-        // 换了网络，以前没答的不算
-        if nets != quietNets { forgetMisses() }
-        quietNets = nets
+        // 换了网络、断了又回来：以前没答的不算，先正常搜一轮（10 秒内搜过就不搜）
+        if nets != quietNets {
+            forgetMisses()
+            let was = quietNets
+            quietNets = nets
+            if was != nil { search(auto: true) }
+            if searching { return false }
+        }
         let asked = targets().filter { t in all || quiet[t.key].map { $0.misses > 0 && !resting($0) } ?? false }
         var hosts: [String] = []
         for t in asked where !hosts.contains(t.tv.host) { hosts.append(t.tv.host) }
@@ -415,18 +422,17 @@ public final class TvDirectory {
         // 码里有几个地址时，用和本机同一网段的
         let host = info.hosts.first { h in IPv4.value(h).map { ip in nets.contains { $0.contains(ip) } } ?? false } ?? info.hosts[0]
         for h in info.hosts { hidden.removeAll { Self.same($0, h, info.port, info.tvId) } }
-        // 现在的码不带编号，光看地址会认成原来在那里的另一台：先用刚搜到的，再去问一声
+        // 现在的码不带编号，光看地址会认成原来在那里的另一台，也没有名字：先用刚搜到的，再去问一声
         let atHost = { (h: String, p: Int) in TvBook.key(h, p) == TvBook.key(host, info.port) }
         let book = store.book()
-        let recorded = book.history.contains { $0.tvId != nil && atHost($0.host, $0.port) }
-        let seen = info.tvId == nil && recorded ? found.first { $0.tvId != nil && atHost($0.host, $0.port) } : nil
+        let seen = info.tvId == nil ? found.first { $0.tvId != nil && atHost($0.host, $0.port) } : nil
         var f = FoundTv(name: info.name ?? seen?.name, host: host, port: info.port, tvId: info.tvId ?? seen?.tvId)
         // 编号没见过：多半是原来那台换了编号，先选中那台、令牌也先记给它，问清楚再改
         let maybeNewId = Self.mayHaveNewId(f, book)
         if maybeNewId { f = FoundTv(name: nil, host: host, port: info.port, tvId: nil) }
         let before = store.scanned(DiscoveryQr.Info(hosts: info.hosts, port: info.port, tvId: f.tvId, name: nil, token: info.token))
         let tv = insert(name: f.name, host: host, port: info.port, tvId: f.tvId, pin: false, offLan: false)
-        if info.tvId == nil && recorded || maybeNewId { askWho(info, host, tv, before) }
+        if info.tvId == nil || maybeNewId { askWho(info, host, tv, before) }
         return tv
     }
 
