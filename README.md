@@ -17,12 +17,12 @@
 
 | 装在哪 | 国内下载 | 国外下载 | 装好以后叫 | 系统要求 |
 |---|---|---|---|---|
-| 手机 | [**手机版 · 国内下载**](https://gitee.com/gkimfdqqqq/android-tv-mirror/raw/download/jingtou-sender-0.1.8.apk) | [手机版 · 国外下载](https://github.com/jinyule/android-tv-mirror/releases/download/v0.1.8/jingtou-sender-0.1.8.apk) | 镜投 | 安卓 10 或更新 |
-| 电视 | [**电视版 · 国内下载**](https://gitee.com/gkimfdqqqq/android-tv-mirror/raw/download/jingtou-receiver-0.1.8.apk) | [电视版 · 国外下载](https://github.com/jinyule/android-tv-mirror/releases/download/v0.1.8/jingtou-receiver-0.1.8.apk) | 镜投接收端 | 安卓 4.4 或更新 |
+| 手机 | [**手机版 · 国内下载**](https://gitee.com/gkimfdqqqq/android-tv-mirror/raw/download/jingtou-sender-0.1.9.apk) | [手机版 · 国外下载](https://github.com/jinyule/android-tv-mirror/releases/download/v0.1.9/jingtou-sender-0.1.9.apk) | 镜投 | 安卓 10 或更新 |
+| 电视 | [**电视版 · 国内下载**](https://gitee.com/gkimfdqqqq/android-tv-mirror/raw/download/jingtou-receiver-0.1.9.apk) | [电视版 · 国外下载](https://github.com/jinyule/android-tv-mirror/releases/download/v0.1.9/jingtou-receiver-0.1.9.apk) | 镜投接收端 | 安卓 4.4 或更新 |
 
 人在国内点「国内下载」。下不动就换另一个，两个是同一个文件。
 
-现在是 0.1.8 版。手机版只能装在安卓手机上，没有电脑版。
+现在是 0.1.9 版。手机版只能装在安卓手机上，没有电脑版。
 
 **苹果手机、iPad**：iPad 能用了，iPhone 版还没在真的 iPhone 上试过。都不能直接下载，要有一台 Mac 自己装，先看下面的[「苹果手机、iPad 能用吗」](#常见问题)。
 
