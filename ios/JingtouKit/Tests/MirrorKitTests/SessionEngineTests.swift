@@ -9,6 +9,8 @@ final class SessionEngineTests: XCTestCase {
     private var engine: SessionEngine!
     private var tvs: [FakeTv] = []
     private let shots = Locked([SessionSnapshot]())
+    /// 按编号去找时谁答了，和找过几次。
+    private let home = Locked((answers: [FoundTv](), looks: 0, hosts: [String](), sweeps: [Bool]()))
 
     override func setUp() {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("engine-\(UUID().uuidString)")
@@ -31,6 +33,7 @@ final class SessionEngineTests: XCTestCase {
 
     private func cast(_ t: FakeTv, _ s: CastSettings = CastSettings(), as record: TvRecord? = nil) {
         engine = SessionEngine(media: media, store: store, tv: record ?? t.record(), settings: s) { [shots] x in shots.with { $0.append(x) } }
+        engine.look = { [home] hosts, _, sweep, _ in home.with { $0.looks += 1; $0.hosts = hosts; $0.sweeps.append(sweep); return $0.answers } }
         engine.start()
     }
 
@@ -408,6 +411,200 @@ final class SessionEngineTests: XCTestCase {
             engine.stop()
             wait("结束") { engine.snapshot.phase == .ended }
         }
+    }
+
+    // MARK: 不投错
+
+    private func used(_ id: String, _ port: Int) -> TvRecord {
+        let r = TvRecord(id: id, tvId: id, name: "示例\(id)", host: "127.0.0.1", port: port)
+        store.remember(r, used: false)
+        return r
+    }
+    private func said(_ id: String, _ port: Int) -> FoundTv { FoundTv(name: "示例\(id)", host: "127.0.0.1", port: port, tvId: id) }
+    private var ports: [String: Int] { Dictionary(uniqueKeysWithValues: store.records().map { ($0.tvId ?? "无", $0.port) }) }
+    private func video(_ t: FakeTv) -> Int { t.links.reduce(0) { $0 + $1.count(MsgType.videoFormat) + $1.count(MsgType.videoData) } }
+
+    /// 记录还没来得及改、搜索包也被挡了：连上才发现是另一台。不投，不再去连；要投的那台从别处出现了就投它。
+    func testAnotherTvAnswersAtTheAddress() {
+        let a = tv { _, _ in ["tvId": "aa01"] }, b = tv { _, _ in ["tvId": "bb02"] }
+        _ = used("aa01", 9)
+        let want = used("bb02", a.port)
+        cast(a, as: want)
+        wait("当作连不上") { engine.snapshot.hint == "unreachable" }
+        wait("又试一次", 6) { home.with { $0.looks } > 0 }
+        XCTAssertEqual(ports, ["aa01": a.port, "bb02": a.port])
+        XCTAssertEqual(engine.snapshot.phase, .connecting)
+        home.with { $0.answers = [said("aa01", a.port), said("bb02", b.port)] }
+        streaming(b)
+        XCTAssertEqual(a.links.count, 1)
+        XCTAssertEqual(video(a), 0)
+        wait("和它断开") { a.links[0].closed }
+        XCTAssertEqual(a.links[0].last(MsgType.bye)?.get("reason"), Proto.byeUser)
+        XCTAssertEqual(ports, ["aa01": a.port, "bb02": b.port])
+        XCTAssertEqual(engine.snapshot.tv?.port, b.port)
+        XCTAssertEqual(media.now { $0.starts }, 1)
+    }
+
+    /// 刚扫过 bb02 的码，那个地址上接的却是记录里的 aa01：aa01 新发的密钥记在它自己名下，别的凭证一样不动。
+    /// 之后找到 bb02，令牌还在；aa01 也能直接投。
+    func testAnotherTvLeavesTheTrustAlone() {
+        let old = "00112233445566778899aabbccddeeff", new = "ffeeddccbbaa99887766554433221100"
+        let says: [(String, [String: String])] = [
+            ("接受了", ["tvId": "aa01", "trustV": "1", "trustKey": new]),
+            ("回绝了", ["tvId": "aa01", "trustV": "1", "accepted": "0", "reason": "need_confirm", TrustProof.keyConfirmFor: TrustProof.confirmFirst]),
+        ]
+        for (what, ack) in says {
+            for known in [true, false] {
+                store = TvStore(directory: dir.appendingPathComponent("\(what)\(known)"), secrets: NoSecrets(), signal: "test.\(UUID().uuidString)")
+                let a = tv { _, _ in ack }, b = tv { _, _ in ["tvId": "bb02", "trustV": "1", "trustKey": new] }
+                home.with { $0.answers = [] }
+                func trusted(_ id: String, _ port: Int) {
+                    var kv = KeyValues()
+                    for (k, v) in ["tvId": id, "trustV": "1", "trustKey": old] { kv.put(k, v) }
+                    store.accepted(host: "127.0.0.1", port: port, ack: kv, since: 0)
+                    store.scanned(DiscoveryQr.Info(hosts: ["127.0.0.1"], port: port, tvId: id, name: nil, token: id == "aa01" ? "WXYZ2345" : "ABCD2345"))
+                }
+                if known { trusted("aa01", 9) }
+                trusted("bb02", a.port)
+                _ = used("aa01", 9)
+                var want = store.book().trust
+                cast(a, as: used("bb02", a.port))
+                wait("当作连不上") { engine.snapshot.hint == "unreachable" }
+                if what == "接受了" {
+                    if known { want[1].key = new } else {
+                        var t = TvBook.Trust()
+                        (t.tvId, t.key, t.hasKey) = ("aa01", new, true)
+                        want.insert(t, at: 0)
+                    }
+                }
+                let plain = { (t: TvBook.Trust) in var t = t; t.ctr = 0; return t }
+                XCTAssertEqual(store.book().trust.map(plain), want.map(plain), "\(what) \(known)")
+                home.with { $0.answers = [said("aa01", a.port), said("bb02", b.port)] }
+                streaming(b)
+                XCTAssertEqual(b.links[0].hello.get("qrToken"), "ABCD2345", "\(what) \(known)")
+                engine.stop()
+                wait("结束") { engine.snapshot.phase == .ended }
+                var kv = KeyValues()
+                kv.put("id", store.phoneId)
+                _ = store.sign(&kv, host: "127.0.0.1", port: a.port, tvId: "aa01")
+                let key = what == "接受了" ? new : known ? old : nil
+                if let key { XCTAssertTrue(TrustProof.verify(TrustProof.read(kv), key: key, tvId: "aa01", phoneId: store.phoneId), "\(what) \(known)") }
+            }
+        }
+    }
+
+    /// 搜过了，知道那个地址上是另一台：一次都不连它，等到最后也是连不上。
+    func testKnownToBeAnotherTv() {
+        let a = tv { _, _ in ["tvId": "aa01"] }
+        _ = used("aa01", a.port)
+        for (id, host) in [("cc03", "192.0.2.7"), ("dd04", "tv.example")] {
+            store.remember(TvRecord(id: id, tvId: id, name: "示例\(id)", host: host, port: 27183), used: false)
+        }
+        home.with { $0.answers = [said("aa01", a.port)] }
+        cast(a, as: used("bb02", a.port))
+        store.accepted(host: "192.0.2.9", port: 9, ack: { var a = KeyValues(); a.put("tvId", "aa01"); return a }(), since: 0)
+        wait("试了四次", 9) { home.with { $0.looks } > 3 }
+        XCTAssertEqual(home.with { $0.sweeps.prefix(4) }, [true, false, false, true], "整个网段隔几次才问一遍")
+        XCTAssertEqual(home.with { Set($0.hosts) }, ["127.0.0.1", "192.0.2.7", "192.0.2.9"], "记着的、以前连上过的都问，主机名不问")
+        XCTAssertEqual(engine.snapshot.hint, "unreachable")
+        XCTAssertTrue(a.links.isEmpty)
+        engine.stop()
+        wait("结束") { engine.snapshot.phase == .ended }
+        XCTAssertTrue(a.withdrawals.isEmpty)
+    }
+
+    /// 等着连的时候，名单那边搜到它换了地址：下一次直接连新地址，不用找。停的时候也去新地址撤回。
+    func testFollowsTheRecordWhileWaiting() {
+        let b = tv { _, _ in ["tvId": "bb02"] }
+        cast(b, as: used("bb02", 9))
+        wait("连不上") { engine.snapshot.hint != nil }
+        store.applyFound([said("bb02", b.port)])
+        streaming(b)
+        XCTAssertEqual(home.with { $0.looks }, 0)
+        engine.stop()
+        wait("结束") { engine.snapshot.phase == .ended }
+
+        let old = tv { _, _ in ["tvId": "bb02", "accepted": "0", "reason": "need_confirm"] }, now = tv()
+        cast(old, as: used("bb02", old.port))
+        wait("等确认") { engine.snapshot.hint == "need_confirm" }
+        store.applyFound([said("bb02", now.port)])
+        engine.stop()
+        wait("撤回") { now.withdrawals.count == 1 }
+        XCTAssertTrue(old.withdrawals.isEmpty)
+    }
+
+    /// 连上过一次就重新数：下次断了，第一次找就问整个网段。
+    func testSweepsAgainAfterConnecting() {
+        let a = tv { _, _ in ["tvId": "aa01"] }
+        _ = used("bb02", a.port)
+        cast(a, as: used("aa01", a.port))
+        streaming(a)
+        a.links[0].drop()
+        wait("又接上") { a.links.count == 2 }
+        XCTAssertEqual(home.with { $0.sweeps }, [true, true])
+    }
+
+    /// 同一个地址记着两台，投真在那里的那台：照常，搜索包被挡也一样。
+    func testSharedAddressStillCasts() {
+        for heard in [true, false] {
+            let a = tv { _, _ in ["tvId": "aa01"] }
+            _ = used("bb02", a.port)
+            home.with { $0.answers = heard ? [said("aa01", a.port)] : [] }
+            cast(a, as: used("aa01", a.port))
+            streaming(a)
+            engine.stop()
+            wait("结束") { engine.snapshot.phase == .ended }
+        }
+    }
+
+    /// 另一台说要在电视上确认：不等它，让它把提示收起来。
+    func testAnotherTvAsksToConfirm() {
+        let a = tv { _, _ in ["tvId": "aa01", "accepted": "0", "reason": "need_confirm"] }
+        _ = used("aa01", 9)
+        cast(a, as: used("bb02", a.port))
+        wait("撤回") { a.withdrawals.count == 1 }
+        wait("当作连不上") { engine.snapshot.hint == "unreachable" }
+        XCTAssertEqual(engine.snapshot.phase, .connecting)
+        XCTAssertFalse(shots.with { $0.contains { $0.phase == .waitingConfirm } })
+    }
+
+    /// 断线重连时地址已经换给了另一台：不接到那台上，找到原来那台接着投。
+    func testReconnectFollowsTheTv() {
+        let a = tv { _, n in ["tvId": n == 0 ? "bb02" : "aa01"] }, b = tv { _, _ in ["tvId": "bb02"] }
+        _ = used("aa01", 9)
+        cast(a, as: used("bb02", a.port))
+        streaming(a)
+        home.with { $0.answers = [said("bb02", b.port)] }
+        a.links[0].drop()
+        wait("换到新地址", 8) { (b.links.last?.count(MsgType.videoData) ?? 0) > 5 }
+        XCTAssertEqual(a.links.dropFirst().reduce(0) { $0 + $1.count(MsgType.videoData) }, 0)
+        XCTAssertEqual(ports, ["aa01": a.port, "bb02": b.port])
+    }
+
+    /// 投着一台时换到另一台，那个地址上却是第三台：不换过去，原来的接着投。
+    func testSwitchDoesNotReachAnotherTv() {
+        let c = tv { _, _ in ["tvId": "cc03"] }, a = tv { _, _ in ["tvId": "aa01"] }
+        _ = used("aa01", 9)
+        let want = used("bb02", a.port)
+        cast(c, as: used("cc03", c.port))
+        streaming(c)
+        engine.switchTv(to: want)
+        wait("连过一次") { a.links.count == 1 }
+        wait("又试一次", 6) { home.with { $0.looks } > 0 }
+        XCTAssertEqual(engine.snapshot.tv?.tvId, "cc03")
+        XCTAssertEqual(engine.snapshot.phase, .streaming)
+        XCTAssertEqual(a.links.count, 1)
+        XCTAssertEqual(video(a), 0)
+        XCTAssertFalse(c.links[0].closed)
+    }
+
+    /// 报了个没见过的编号：是这台重装过，照投，还是那条记录。
+    func testTvWithNewIdStillCasts() {
+        let t = tv { _, _ in ["tvId": "dd04"] }
+        cast(t, as: used("bb02", t.port))
+        streaming(t)
+        wait("记录更新") { ports == ["dd04": t.port] }
+        XCTAssertEqual(store.records()[0].id, "bb02")
     }
 
     func testTrustIsLearnedAndProven() throws {

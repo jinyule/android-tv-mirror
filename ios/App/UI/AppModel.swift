@@ -96,6 +96,8 @@ final class AppModel: ObservableObject {
     private var lastSwitching: TvRecord?
     private var awaitingTimeout: Task<Void, Never>?
     private var launchTask: Task<Void, Never>?
+    private var reask: Task<Void, Never>?
+    private var reaskTo: TvRecord?
     private var launchWait: LaunchWait?
     private var stoppedByUser = false
     private let defaults: UserDefaults
@@ -115,6 +117,13 @@ final class AppModel: ObservableObject {
         // objectWillChange 在改之前发，放到下一轮主循环再读新值
         watch = cast.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
             MainActor.assumeIsolated { self?.castChanged() }
+        }
+        // 正问着要不要换到扫的那台，才知道是另一台：重新问。框已经收了的不管
+        (cast as? TvListKeeping)?.onScannedAnother = { [weak self] first, real in
+            guard let self, case .switchTv(let tv) = self.ask, tv.id == first.id else { return }
+            self.reaskTo = real
+            self.reask?.cancel()
+            self.reask = Task { [weak self] in await self?.askAgain() }
         }
         if watchNetwork {
             monitor.pathUpdateHandler = { [weak self] path in
@@ -320,6 +329,29 @@ final class AppModel: ObservableObject {
         ask = .switchTv(to: tv)
     }
 
+    /// 框开着时换不了里面的字，要收掉重弹。正在弹出来的框不能收、没收完的时候不能弹：不然新的框点了没反应。
+    private func askAgain() async {
+        let old = ask
+        await waitForPage { $0?.isBeingPresented == true || $0?.isBeingDismissed == true }
+        if Task.isCancelled { return }
+        // 等的时候取消了
+        guard ask == old else { return reaskTo = nil }
+        ask = nil
+        await waitForPage { $0 != nil }
+        guard !Task.isCancelled, let tv = reaskTo else { return }
+        reaskTo = nil
+        if ask == nil { askSwitch(to: tv) }
+    }
+
+    /// 等到最上面盖着的页面、对话框不再是 `busy` 那样，最多 3 秒。
+    private func waitForPage(while busy: (UIViewController?) -> Bool) async {
+        for _ in 0..<30 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            if Task.isCancelled || !busy(scene?.windows.first?.rootViewController?.presentedViewController) { return }
+        }
+    }
+
     /// 真正开始。系统直播按钮那条路由按钮自己弹框，这里只是先把投到哪台、投什么交代好。
     func start() {
         guard selected != nil, !busy else { return }
@@ -350,6 +382,10 @@ final class AppModel: ObservableObject {
     }
 
     func confirmSwitch(_ tv: TvRecord) {
+        // 已经知道扫的是另一台，框还没来得及换
+        let tv = reaskTo ?? tv
+        reask?.cancel()
+        reaskTo = nil
         // 点下去的那一刻正好停了，就选中这台，再点开始就投到它
         if busy { cast.switchTv(to: tv.id) } else { cast.selectedTvId = tv.id }
     }

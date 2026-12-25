@@ -29,6 +29,9 @@ final class FakeHome: @unchecked Sendable {
         var nowMs: Int64 = 1_000_000
         /// 放行以前，问了不返回
         var hold: DispatchSemaphore?
+        /// 放行以前，都答了也不算搜完
+        var holdAfter: DispatchSemaphore?
+        var nothingSent = false
     }
     let s = Locked(State())
     var probe: TvProbe {
@@ -42,7 +45,8 @@ final class FakeHome: @unchecked Sendable {
             }
             hold?.wait()
             list.forEach(heard)
-            return DeviceDiscovery.Outcome(found: list, nothingSent: false)
+            self.s.with { $0.holdAfter }?.wait()
+            return DeviceDiscovery.Outcome(found: list, nothingSent: self.s.with { $0.nothingSent })
         }
         p.nudge = { hosts, _, _ in
             let (list, hold) = self.s.with { s -> ([FoundTv], DispatchSemaphore?) in

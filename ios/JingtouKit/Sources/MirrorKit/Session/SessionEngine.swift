@@ -98,6 +98,10 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         var slowAdvice: SlowAdvice?
         /// 每个地址最近一次连接开始时删到第几次了：之后删掉的，结果不写回。
         var since: [String: Int] = [:]
+        /// 这一场里连过、接的却是另一台的：地址键 + 要投的编号。
+        var misled: Set<String> = []
+        /// 按编号连着找了几次还没连上：要投的编号 → 次数。
+        var looks: [String: Int] = [:]
     }
 
     private static let switchCodeMs: Int64 = 10_000
@@ -123,6 +127,13 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     /// 两种提示用的钟和网络停顿次数；测试里换成假的，不用真等。
     var tipClock: @Sendable () -> Int64 = { Proto.nowMs() }
     var stallsSeen: @Sendable (Connection) -> Int64 = { $0.stalls }
+    /// 要投的那台不一定还在这个地址上时，按编号找它：先问这几个地址，sweep 时再问整个网段，找到就停。测试里换成假的。
+    var look: @Sendable (_ hosts: [String], _ tvId: String, _ sweep: Bool, _ cancelled: () -> Bool) -> [FoundTv] = { hosts, tvId, sweep, cancelled in
+        DeviceDiscovery.search(known: hosts, interfaces: LanInterface.current(), sweep: sweep, timeoutMs: sweep ? 1_500 : 800,
+                               cancelled: cancelled, enough: { $0.tvId == tvId }).found
+    }
+    /// 一直找不到时，每这么多次才把整个网段问一遍，别的几次只问记着的地址：那台一直没开，网上不能一直吵。
+    private static let sweepEvery = 3
 
     // 只在控制队列用
     private var applied: CastSettings
@@ -330,7 +341,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         kv.put("id", phoneId)
         kv.put("mode", settings.mode.rawValue)
         kv.put("fit", settings.fit.rawValue)
-        let since = store.sign(&kv, host: to.host, port: to.port)
+        let since = store.sign(&kv, host: to.host, port: to.port, tvId: to.tvId)
         s.with { $0.since[TvBook.key(to.host, to.port)] = since }
         // 电视按这个决定确认框亮多久
         let waited = retry.waitedMs(Proto.nowMs())
@@ -340,15 +351,71 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
 
     private func since(_ host: String, _ port: Int) -> Int { s.with { $0.since[TvBook.key(host, port)] ?? .max } }
 
-    private func open(_ sock: TcpSocket, _ to: TvRecord, _ settings: CastSettings, _ retry: RetryPolicy) throws -> Connection {
+    // MARK: 不投错：电视的地址会对调、会被别的电视占
+
+    private static func misledKey(_ tv: TvRecord) -> String { TvBook.key(tv.host, tv.port) + " " + (tv.tvId ?? "") }
+
+    /// 这台现在在哪。那个地址上现在是另一台时当作连不上，等它自己出现。
+    private func locate(_ tv: TvRecord, _ sock: TcpSocket) throws -> TvRecord {
+        var to = store.located(tv)
+        guard let id = to.tvId else { return to }
+        let misled = s.with { $0.misled.contains(Self.misledKey(to)) }
+        let book = store.book()
+        if !misled && book.others(at: to.host, to.port, than: id).isEmpty { return to }
+        var hosts = [to.host]
+        // 主机名要先解析，可能卡很久，不问
+        for h in book.history.map(\.host).filter({ IPv4.value($0) != nil }) + book.vacated() where !hosts.contains(h) { hosts.append(h) }
+        let n = s.with { st -> Int in
+            defer { st.looks[id, default: 0] += 1 }
+            return st.looks[id] ?? 0
+        }
+        let found = look(hosts, id, n % Self.sweepEvery == 0) { sock.isCancelled }
+        if sock.isCancelled { throw SocketError.cancelled }
+        store.applyFound(found, settled: false)
+        if let f = found.first(where: { $0.tvId == id }) {
+            to.host = f.host
+            to.port = f.port
+            return to
+        }
+        // 谁都没答、也没连错过：可能只是搜索包被挡了，连上再看编号
+        if misled || found.contains(where: { TvBook.key($0.host, $0.port) == TvBook.key(to.host, to.port) }) {
+            Log.info("\(to.host) 上现在是另一台电视，不连")
+            throw SocketError.unreachable(EHOSTUNREACH)
+        }
+        return to
+    }
+
+    /// 接的是记录里的另一台：记下它在这个地址上，返回 true。没见过的编号不算，那是要投的这台换了编号。
+    private func isAnother(_ tvId: String?, _ name: String?, _ to: TvRecord) -> Bool {
+        guard let want = to.tvId, let id = tvId, id != want, store.book().history.contains(where: { $0.tvId == id }) else { return false }
+        Log.info("\(to.host) 上接的是另一台电视，不投")
+        s.with { _ = $0.misled.insert(Self.misledKey(to)) }
+        store.applyFound([FoundTv(name: name, host: to.host, port: to.port, tvId: id)], settled: false)
+        return true
+    }
+
+    private func open(_ sock: TcpSocket, _ tv: TvRecord, _ settings: CastSettings, _ retry: RetryPolicy) throws -> Connection {
+        let to = try locate(tv, sock)
         let actions = EncoderActions(self)
         do {
             let c = try Connection.open(sock, host: to.host, port: to.port, hello: hello(to, settings, retry), mode: settings.mode,
                                         res: settings.maxHeight, audioOn: settings.sendAudio, smallMemory: lowMemory,
                                         actions: actions, listener: self)
             actions.owner = c
+            // 先认清是哪台，再记凭证
+            let another = isAnother(ProtocolFields.tvId(c.helloAck), c.helloAck.get("name"), to)
+            store.accepted(host: to.host, port: to.port, ack: c.helloAck, since: since(to.host, to.port), another: another)
+            if another {
+                c.closeAsync(bye: Proto.byeUser, waitMs: 300)
+                throw SocketError.unreachable(EHOSTUNREACH)
+            }
+            if let id = to.tvId { s.with { $0.looks[id] = nil } }
             return c
         } catch let r as Rejected {
+            if isAnother(r.tvId, nil, to) {
+                if r.reason == Proto.reasonNeedConfirm { sendWithdrawal(to) }
+                throw SocketError.unreachable(EHOSTUNREACH)
+            }
             store.rejected(host: to.host, port: to.port, tvId: r.tvId, firstVisit: r.firstVisit, since: since(to.host, to.port))
             if r.reason == Proto.reasonNeedConfirm && retry.sawConfirmationRequest() { sendWithdrawal(to) }
             throw r
@@ -432,6 +499,8 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
             if let n = TvBook.displayName(caps.get("name")) { $0.tv.name = n }
             $0.tv.tvId = ProtocolFields.tvId(caps) ?? $0.tv.tvId
             $0.tv.online = true
+            $0.tv.host = c.host
+            $0.tv.port = c.port
             return ($0.tv, $0.settings)
         }
         s.retry.onConnected()
@@ -790,7 +859,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     // MARK: - 撤回确认请求
 
     private func withdraw(_ tv: TvRecord, _ retry: RetryPolicy) {
-        if retry.withdrawConfirmationRequest() { sendWithdrawal(tv) }
+        if retry.withdrawConfirmationRequest() { sendWithdrawal(store.located(tv)) }
     }
 
     /// 电视上正问「要不要接」，本端不投了：让它马上收起。
@@ -911,10 +980,6 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     }
 
     // MARK: - Connection.Listener（读写线程，转到控制队列）
-
-    func connectionAccepted(_ c: Connection) {
-        store.accepted(host: c.host, port: c.port, ack: c.helloAck, since: since(c.host, c.port))
-    }
 
     func connectionWantsKeyFrame(_ c: Connection) {
         if s.current === c { media.requestKeyFrame() }
