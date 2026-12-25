@@ -88,7 +88,7 @@ public class DeviceDiscoveryTest {
         }
     }
 
-    /** 第 65 节的自动更新：只发给这几台，各一个包，不广播；都答了就结束。 */
+    /** 第 69 节的自动更新：只发给这几台，各一个包，不广播；都答了就结束。 */
     @Test public void askSendsOnePacketToEachHostOnly() throws Exception {
         try (RecordingSocket socket = new RecordingSocket()) {
             long start = System.nanoTime();
@@ -99,6 +99,32 @@ public class DeviceDiscoveryTest {
         try (RecordingSocket socket = new RecordingSocket()) {
             assertDiscovered(DeviceDiscovery.ask(context, 900, List.of(TV_HOST, "10.0.0.41"), socket, (network, ds) -> { }));
             assertEquals("有一台没答，也不重发", List.of(TV_HOST, "10.0.0.41"), socket.sent);
+        }
+    }
+
+    /** 第 69 节：同一台电视从两个地址答（网线和 Wi-Fi 都连着）。单独问时两份都要，不然认不出从记录里那个地址答的。 */
+    @Test public void askKeepsAnswersFromBothAddressesOfOneTv() throws Exception {
+        try (RecordingSocket socket = new RecordingSocket()) {
+            socket.tvId = "11111111-1111-1111-1111-111111111111";
+            socket.from.add(0, "192.0.2.41");
+            List<DeviceDiscovery.Found> found = DeviceDiscovery.ask(context, 20_000, List.of("192.0.2.41", TV_HOST), socket,
+                    (network, ds) -> { });
+            assertEquals(2, found.size());
+            assertEquals("192.0.2.41", found.get(0).host);
+            assertEquals(TV_HOST, found.get(1).host);
+        }
+    }
+
+    /** 正常搜索照旧：同一编号从两个地址答，只留先到的一份，列表里不会出两行。 */
+    @Test public void searchKeepsOnlyTheFirstAnswerOfOneTv() throws Exception {
+        try (RecordingSocket socket = new RecordingSocket()) {
+            socket.tvId = "11111111-1111-1111-1111-111111111111";
+            socket.from.add(0, "192.0.2.41");
+            List<DeviceDiscovery.Found> found = DeviceDiscovery.discover(context, 650, List.of("192.0.2.41", TV_HOST), socket,
+                    (network, ds) -> { });
+            assertTrue("两个地址都答过了", socket.from.isEmpty());
+            assertEquals(1, found.size());
+            assertEquals("192.0.2.41", found.get(0).host);
         }
     }
 
@@ -152,7 +178,9 @@ public class DeviceDiscoveryTest {
     private static final class RecordingSocket extends DatagramSocket {
         final Set<String> targets = new LinkedHashSet<>();
         final List<String> sent = new java.util.ArrayList<>();
-        private boolean replied;
+        /** 从哪几个地址各答一次。 */
+        final List<String> from = new java.util.ArrayList<>(List.of(TV_HOST));
+        String tvId;
 
         RecordingSocket() throws SocketException {
             super(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
@@ -166,10 +194,9 @@ public class DeviceDiscoveryTest {
         }
 
         @Override public void receive(DatagramPacket packet) throws IOException {
-            if (!replied && targets.contains(TV_HOST)) {
-                replied = true;
-                packet.setData(Discovery.buildResponse("示例电视", Protocol.DEFAULT_PORT));
-                packet.setAddress(InetAddress.getByName(TV_HOST));
+            if (!from.isEmpty() && targets.contains(from.get(0))) {
+                packet.setData(Discovery.buildResponse("示例电视", Protocol.DEFAULT_PORT, tvId));
+                packet.setAddress(InetAddress.getByName(from.remove(0)));
                 return;
             }
             super.receive(packet);

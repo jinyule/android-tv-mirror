@@ -80,8 +80,8 @@ public class MainActivity extends Activity {
                 return false;
             })), "镜投-发现").start();
 
-    /** 第 65 节的自动更新：每隔这么久单独问一次写着「没找到」的那几台，等这么久。 */
-    static final long LOOK_GAP_MS = 10_000;
+    /** 第 69 节的自动更新：每隔这么久单独问一次用过的那几台，等这么久。 */
+    static final long LOOK_GAP_MS = 5_000;
     private static final int LOOK_WINDOW_MS = 1200;
 
     /** 单独问这几个地址，问完（任意线程）把应答交给 {@code done}。 */
@@ -121,7 +121,7 @@ public class MainActivity extends Activity {
     private static String castNamed;
     private static boolean looking;
     private static long lastLookMs = Long.MIN_VALUE / 2;
-    /** 最近一次自动更新问到电视的时刻。 */
+    /** 最近一次自动更新把「没找到」改成「在线」的时刻。 */
     private static long lookFoundAtMs = Long.MIN_VALUE / 2;
     /** 投着的停了要马上搜一轮。 */
     private static boolean checkAfterCast;
@@ -1118,7 +1118,7 @@ public class MainActivity extends Activity {
         for (Runnable r : done) r.run();
     }
 
-    // ---------------- 自动更新：电视后来才开（第 65 节） ----------------
+    // ---------------- 自动更新：电视后来才开、电视改了名（第 69 节） ----------------
 
     /** 首页就在眼前、没在投也没在准备投。 */
     private boolean atHome() {
@@ -1126,25 +1126,17 @@ public class MainActivity extends Activity {
                 && MirrorService.starting() == null && vdPages.preparingTarget() == null;
     }
 
-    /** 用过的电视里正写着「没找到」、又知道编号的。没有编号的认不准，留给正常搜索。 */
-    private List<DeviceHistory.Entry> missing() {
-        List<DeviceHistory.Entry> history = DeviceHistory.load(this);
-        List<DeviceHistory.Entry> out = new ArrayList<>();
-        List<TvList.Item> list = items(); // 前面几项和历史一一对应
-        for (int i = 0; i < history.size(); i++) {
-            if (!list.get(i).found && history.get(i).tvId != null) out.add(history.get(i));
-        }
-        return out;
-    }
-
-    /** 每 10 秒单独问一次写着「没找到」的那几台，答了就改成「在线」；不转圈、不连端口，也不会把「在线」改掉。 */
+    /** 每 5 秒单独问一次用过的、知道编号的那几台；不转圈、不连端口，没答的什么都不改。 */
     private void look() {
         long now = SystemClock.elapsedRealtime();
         if (looking || discovering || !searchedOnce || now - Math.max(lastDiscoverStartMs, lastLookMs) < LOOK_GAP_MS
                 || !atHome()) return;
         lastLookMs = now;
         List<String> hosts = new ArrayList<>();
-        for (DeviceHistory.Entry e : missing()) if (!hosts.contains(e.host)) hosts.add(e.host);
+        for (DeviceHistory.Entry e : DeviceHistory.load(this)) {
+            // 没有编号的认不准是不是它，留给正常搜索
+            if (e.tvId != null && !hosts.contains(e.host)) hosts.add(e.host);
+        }
         if (hosts.isEmpty()) return;
         looking = true;
         final int gen = discoveryGen;
@@ -1155,22 +1147,30 @@ public class MainActivity extends Activity {
         }));
     }
 
-    /** 编号对得上、又是从记录里那个地址答的才算；只改在不在，记录一个字都不动，换了地址的等正常搜索去改。 */
-    private void looked(List<DeviceDiscovery.Found> found) {
-        List<DeviceDiscovery.Found> mine = new ArrayList<>();
-        for (DeviceHistory.Entry e : missing()) {
-            for (DeviceDiscovery.Found f : found) {
-                if (e.tvId.equals(f.tvId) && e.host.equalsIgnoreCase(f.host)) {
-                    mine.add(TvPresence.found(e.target(), e.tvId));
-                    break;
-                }
-            }
-        }
-        if (mine.isEmpty()) return;
+    /**
+     * 答了的：「没找到」改成「在线」，电视自己的名字变了就换上。按现在的记录认，刚删掉的不会回来；记录里只动名字，
+     * 换了地址的等正常搜索去改。什么都没变就不写、不刷新。
+     */
+    private void looked(List<DeviceDiscovery.Found> answers) {
+        List<DeviceHistory.Entry> history = DeviceHistory.load(this);
+        List<TvList.Item> list = items(); // 前面几项和历史一一对应
         List<DeviceDiscovery.Found> all = new ArrayList<>(lastFound);
-        all.addAll(mine);
+        boolean changed = false;
+        for (int i = 0; i < history.size(); i++) {
+            DeviceHistory.Entry e = history.get(i);
+            DeviceDiscovery.Found f = TvPresence.answerOf(e, answers);
+            if (f == null) continue;
+            boolean back = !list.get(i).found;
+            String name = TvPresence.nameIn(f);
+            // 记录变了，图标和长按菜单自己会跟着变（CastShortcuts.watch）
+            if (name != null) changed |= DeviceHistory.renameHeard(this, e.host, e.tvId, name);
+            if (back || name != null) {
+                changed |= TvPresence.put(all, TvPresence.found(name == null ? e.target() : e.target().withName(name), e.tvId));
+            }
+            if (back) lookFoundAtMs = SystemClock.elapsedRealtime();
+        }
+        if (!changed) return;
         lastFound = all;
-        lookFoundAtMs = SystemClock.elapsedRealtime();
         refreshStatus();
     }
 

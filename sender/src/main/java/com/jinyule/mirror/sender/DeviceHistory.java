@@ -170,6 +170,37 @@ final class DeviceHistory {
         }
     }
 
+    /**
+     * 首页单独问到了电视现在的名字（第 69 节）：只换「编号和地址都对得上」的那一条的名字，别的一个字不动；没有这一条
+     * （刚删了）就什么都不做。名字没变时不写。
+     *
+     * @return 真的换了
+     */
+    static boolean renameHeard(Context ctx, String host, String tvId, String name) {
+        synchronized (DeviceHistory.class) {
+            String raw = prefs(ctx).getString(KEY, "");
+            String next = renamedHeard(raw, host, tvId, name);
+            if (next.equals(raw)) return false;
+            prefs(ctx).edit().putString(KEY, next).apply();
+            return true;
+        }
+    }
+
+    /** {@link #renameHeard} 的纯函数。 */
+    static String renamedHeard(String raw, String host, String tvId, String name) {
+        String n = displayName(name);
+        if (n == null || host == null || tvId == null) return raw;
+        List<Entry> list = parse(raw);
+        boolean changed = false;
+        for (int i = 0; i < list.size(); i++) {
+            Entry e = list.get(i);
+            if (!tvId.equals(e.tvId) || !e.host.equalsIgnoreCase(host) || e.name.equals(n)) continue;
+            list.set(i, new Entry(n, e.host, e.port, e.tvId));
+            changed = true;
+        }
+        return changed ? format(list) : raw;
+    }
+
     /** 搜索到一台带 tvId 的电视：按 A19 冲突规则更新历史（见 {@link #applyDiscovery}）。 */
     static void onDiscovered(Context ctx, String host, int port, String tvId, String name) {
         synchronized (DeviceHistory.class) {

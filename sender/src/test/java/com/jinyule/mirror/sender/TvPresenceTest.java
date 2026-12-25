@@ -43,7 +43,9 @@ import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
@@ -258,20 +260,20 @@ public class TvPresenceTest {
         return FakeLan.get().looks().size();
     }
 
-    @Test public void tvSwitchedOnLaterTurnsOnlineByItselfThenNoMorePackets() {
+    @Test public void tvSwitchedOnLaterTurnsOnlineByItself() {
         launchWithMissingTv();
-        idle(9_000);
-        assertEquals("离搜索不到 10 秒", 0, looks());
-        idle(12_000);
-        assertEquals("每 10 秒一次", 2, looks());
+        idle(4_000);
+        assertEquals("离搜索不到 5 秒", 0, looks());
+        idle(1_500);
+        assertEquals("每 5 秒一次", 1, looks());
         assertEquals("只问这一台", Collections.singletonList(HOST), FakeLan.get().looks().get(0));
         assertMissing("还没开");
         FakeLan.get().answer(TV);
-        idle(10_000);
+        idle(5_000);
         assertOnline("自己变过来");
         int n = looks();
-        idle(60_000);
-        assertEquals("都在线了，一个包也不发", n, looks());
+        idle(30_000);
+        assertEquals("在线了也接着问，改了名才知道", n + 6, looks());
         assertEquals("不是靠重新搜索", 1, FakeLan.get().searches());
         assertEquals("只有正常那轮连过端口", 1, FakeLan.get().knocked().size());
     }
@@ -283,9 +285,9 @@ public class TvPresenceTest {
         launch();
         FakeLan.get().answer();
         idle(25_000);
-        assertEquals(2, looks());
-        assertEquals("在线的不问", Collections.singletonList("10.0.0.12"), FakeLan.get().looks().get(0));
-        assertTrue(texts(), texts().contains(" · " + Copy.P_DEV_ONLINE));
+        assertTrue("问了 " + looks() + " 次", looks() >= 4);
+        assertEquals("在线的也问", Arrays.asList(HOST, "10.0.0.12"), FakeLan.get().looks().get(0));
+        assertTrue("没答的什么都不改：" + texts(), texts().contains(HOST + " · " + Copy.P_DEV_ONLINE));
     }
 
     private static String saved() {
@@ -330,7 +332,7 @@ public class TvPresenceTest {
         launchWithMissingTv();
         String before = saved();
         FakeLan.get().holdLooks();
-        idle(11_000);
+        idle(6_000);
         FakeLan.get().releaseLook(new DeviceDiscovery.Found("示例电视", "10.0.0.77", 27183, ID));
         idle(100);
         assertMissing("地址变了");
@@ -341,12 +343,16 @@ public class TvPresenceTest {
         assertEquals("10.0.0.77", DeviceHistory.load(ctx()).get(0).host);
     }
 
-    /** 随便什么记录碰上随便什么应答，单独问以后记录一个字节都不变。 */
-    @Test public void lookingLeavesEveryRecordUntouched() {
+    /**
+     * 随便什么记录碰上随便什么应答：只有编号和地址都对得上的那条换名字，换成应答里的；条数、次序、地址、端口、编号，
+     * 还有同一个文件里别的东西、信任凭证、起的名字，一个字节都不变。
+     */
+    @Test public void lookingOnlyEverTouchesTheMatchingName() {
         String[] ids = {ID, ID2, "33333333-3333-3333-3333-333333333333", "44444444-4444-4444-4444-444444444444"};
         Random r = new Random(20261224);
         int looks = 0;
-        for (int c = 0; c < 150; c++) {
+        int renamed = 0;
+        for (int c = 0; c < 200; c++) {
             if (controller != null) controller.pause().stop().destroy();
             controller = null;
             android.content.SharedPreferences p = ctx().getSharedPreferences(DeviceHistory.PREFS, Context.MODE_PRIVATE);
@@ -358,36 +364,60 @@ public class TvPresenceTest {
                 DeviceHistory.remember(ctx(), "电视" + i, "10.0.0." + (11 + r.nextInt(4)), r.nextInt(6) == 0 ? 27190 : 27183,
                         r.nextInt(4) == 0 ? null : ids[r.nextInt(3)]);
             }
-            String before = p.getString(DeviceHistory.KEY, "");
+            DeviceHistory.saveManualAddress(ctx(), "10.0.0.11");
+            List<DeviceHistory.Entry> before = DeviceHistory.load(ctx());
             controller = Robolectric.buildActivity(MainActivity.class, new Intent()).setup();
             idle(100);
+            Map<String, Object> rest = othersThanHistory();
             DeviceDiscovery.Found[] answers = new DeviceDiscovery.Found[1 + r.nextInt(3)];
             for (int i = 0; i < answers.length; i++) {
-                answers[i] = new DeviceDiscovery.Found("新名" + i, "10.0.0." + (11 + r.nextInt(4)),
+                answers[i] = new DeviceDiscovery.Found(r.nextInt(5) == 0 ? null : "新名" + i, "10.0.0." + (11 + r.nextInt(4)),
                         r.nextInt(6) == 0 ? 27190 : 27183, r.nextInt(4) == 0 ? null : ids[r.nextInt(4)]);
             }
             FakeLan.get().answer(answers);
-            idle(10_600);
+            idle(5_600);
             looks += FakeLan.get().looks().size();
-            assertEquals("第 " + c + " 组", before, p.getString(DeviceHistory.KEY, ""));
+            StringBuilder want = new StringBuilder();
+            for (DeviceHistory.Entry e : before) {
+                String name = e.name;
+                for (DeviceDiscovery.Found f : answers) {
+                    if (e.tvId == null || !e.tvId.equals(f.tvId) || !e.host.equals(f.host)) continue;
+                    if (!f.name.startsWith("10.")) name = f.name;
+                    break;
+                }
+                if (!name.equals(e.name)) renamed++;
+                want.append(name).append(' ').append(e.address()).append(' ').append(e.tvId).append('\n');
+            }
+            assertEquals("第 " + c + " 组", want.toString(), saved());
+            assertEquals("第 " + c + " 组", rest, othersThanHistory());
         }
         assertTrue("真的问过：" + looks, looks > 100);
+        assertTrue("真的换过：" + renamed, renamed > 10);
     }
 
-    /** 就算对得上，询问也只管在不在：名字、端口留给正常搜索去改。 */
-    @Test public void lookingNeverRewritesTheRecord() {
+    /** 历史以外存着的：信任凭证、起的名字、手填地址、模式。 */
+    private static Map<String, Object> othersThanHistory() {
+        Map<String, Object> out = new HashMap<>();
+        for (String file : new String[] {DeviceHistory.PREFS, "tv_names", "tv_trust"}) {
+            out.put(file, new HashMap<>(ctx().getSharedPreferences(file, Context.MODE_PRIVATE).getAll()));
+        }
+        ((Map<?, ?>) out.get(DeviceHistory.PREFS)).remove(DeviceHistory.KEY);
+        return out;
+    }
+
+    /** 改了名的换名字；端口留给正常搜索去改。 */
+    @Test public void lookingTakesTheNameButNotThePort() {
         launchWithMissingTv();
-        String before = saved();
         FakeLan.get().answer(new DeviceDiscovery.Found("改过名的", HOST, 27199, ID));
-        idle(11_000);
+        idle(6_000);
         assertOnline("是它");
-        assertEquals(before, saved());
-        assertTrue("写的还是记录里的名字和地址：" + texts(), texts().contains("示例电视") && texts().contains(HOST + " · "));
+        assertEquals("改过名的 " + KEY + " " + ID + "\n", saved());
+        assertTrue("地址还是记录里的：" + texts(), texts().contains("改过名的") && texts().contains(HOST + " · "));
     }
 
     @Test public void lookingStopsInBackground() {
         launchWithMissingTv();
-        idle(11_000);
+        idle(6_000);
         assertEquals(1, looks());
         controller.pause();
         idle(60_000);
@@ -397,7 +427,7 @@ public class TvPresenceTest {
     @Test public void answerArrivingAfterLeavingIsDropped() {
         launchWithMissingTv();
         FakeLan.get().holdLooks();
-        idle(11_000);
+        idle(6_000);
         controller.pause();
         FakeLan.get().releaseLook(TV);
         idle(100);
