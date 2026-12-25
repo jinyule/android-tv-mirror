@@ -63,7 +63,7 @@ final class TvManage implements SwipeRow.Owner {
 
     /** 勾的时候还不知道 tvId、后来搜到了的，按地址认。 */
     private boolean ticked(TvList.Item it) {
-        return ticks.contains(id(it)) || ticks.contains("at-" + it.key());
+        return ticks.contains(id(it)) || ticks.contains("at-" + it.target.key());
     }
 
     boolean on() {
@@ -335,7 +335,7 @@ final class TvManage implements SwipeRow.Owner {
     void toggle(TvList.Item it) {
         if (ticked(it)) {
             ticks.remove(id(it));
-            ticks.remove("at-" + it.key());
+            ticks.remove("at-" + it.target.key());
         } else {
             ticks.add(id(it));
         }

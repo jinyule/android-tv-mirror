@@ -25,6 +25,7 @@ final class FakeLan implements MainActivity.Discoverer {
     private final List<List<String>> looks = new ArrayList<>();
     private final List<Consumer<List<DeviceDiscovery.Found>>> pendingLooks = new ArrayList<>();
     private boolean holdLooks;
+    private final List<List<String>> sought = new ArrayList<>();
     private boolean hold;
 
     /** 换一个新的假发现源装进 MainActivity（每个测试开始前）。 */
@@ -34,6 +35,12 @@ final class FakeLan implements MainActivity.Discoverer {
         MainActivity.discoverer = f;
         MainActivity.asker = f::ask;
         TvPresence.knocker = (ctx, host, port, timeoutMs) -> f.knock(Target.key(host, port));
+        TvPresence.seeker = (ctx, timeoutMs, hosts, enough) -> {
+            synchronized (f) {
+                f.sought.add(new ArrayList<>(hosts));
+                return new ArrayList<>(f.answers);
+            }
+        };
         // 和真的一样：应答一个一个来，听到要找的那台就停，后面的不要了
         CastShortcutActivity.finder = (app, timeoutMs, hosts, enough, done) -> f.discover(app, timeoutMs, hosts, one -> { }, all -> {
             List<DeviceDiscovery.Found> heard = new ArrayList<>();
@@ -101,6 +108,11 @@ final class FakeLan implements MainActivity.Discoverer {
             d = pendingLooks.remove(0);
         }
         d.accept(Arrays.asList(found));
+    }
+
+    /** 要连的时候地址归了别的电视，按编号另找过：每一轮问了哪些地址。 */
+    synchronized List<List<String>> sought() {
+        return new ArrayList<>(sought);
     }
 
     /** 连过哪些端口，一次一条。 */

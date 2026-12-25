@@ -24,14 +24,15 @@ final class TvList {
         final boolean found;
 
         Item(Target target, String tvId, boolean inHistory, boolean found) {
-            this.target = target;
+            this.target = target.withId(tvId);
             this.tvId = tvId;
             this.inHistory = inHistory;
             this.found = found;
         }
 
+        /** 是哪台：有编号用编号（两台可能记着同一个地址），没有用地址。 */
         String key() {
-            return target.key();
+            return tvId != null ? tvId : target.key();
         }
     }
 
@@ -51,7 +52,8 @@ final class TvList {
                 rest.remove(match);
                 // 检视 m1 定论：端口跟随电视应答（带 tvId 的电视自报监听端口）；老电视（没有 tvId）沿用历史端口；
                 // 手填的地址不改
-                boolean follow = match.tvId != null && !e.target().key().equals(pinnedKey);
+                boolean follow = match.tvId != null
+                        && !e.target().key().equals(DeviceHistory.pinnedFor(pinnedKey, match.tvId, found));
                 // 应答里没有名字的（新电视的码不带名字）沿用历史里的
                 String name = match.name.equals(match.host) ? e.name : match.name;
                 out.add(new Item(Target.of(name, follow ? match.host : e.host, follow ? match.port : e.port),
@@ -74,7 +76,7 @@ final class TvList {
         DeviceDiscovery.Found sameHost = null;
         for (DeviceDiscovery.Found f : remaining) {
             if (!entry.host.equalsIgnoreCase(f.host)) continue;
-            if (f.port == entry.port && (entry.tvId == null || f.tvId == null)) return f;
+            if (f.port == entry.port && (entry.tvId == null || f.tvId == null && isAt(entry, history))) return f;
             if (entry.tvId == null && (f.tvId == null || !ownedByHistory(history, f.tvId))) sameHost = f;
         }
         // 同 host 的历史只有一条、应答也只有一条：按 host 视为同一台（A19 单播细节；检视 m1 第 1 种情况）
@@ -104,12 +106,31 @@ final class TvList {
         return out;
     }
 
+    /** 只知道地址、不知道编号的那台能不能算是 {@code e}：那个地址还记着别的电视时，只认刚在那里答过话的（第 70 节）。 */
+    private static boolean isAt(DeviceHistory.Entry e, List<DeviceHistory.Entry> history) {
+        return DeviceHistory.countAt(history, e.host, e.port) < 2 || e.tvId.equals(TvNames.idAt(Target.key(e.host, e.port)));
+    }
+
+    /**
+     * 列表里哪一行是 {@code t}（没有编号的只按地址）。几台写着同一个地址时：刚在那里答过话的 → 不知道编号的那一行；都没有就是
+     * 认不准，返回 null。写着「在线」不算：没听到应答时，那是端口连得上、再照凭证猜的，可能是另一台。
+     */
+    static Item at(List<Item> items, Target t) {
+        List<Item> same = new ArrayList<>(items);
+        same.removeIf(it -> !it.target.sameAddress(t));
+        if (same.size() < 2) return same.isEmpty() ? null : same.get(0);
+        String here = TvNames.idAt(t.key());
+        for (Item it : same) if (here != null && here.equals(it.tvId)) return it;
+        for (Item it : same) if (it.tvId == null) return it;
+        return null;
+    }
+
     private static boolean ownedByHistory(List<DeviceHistory.Entry> history, String tvId) {
         for (DeviceHistory.Entry e : history) if (tvId.equals(e.tvId)) return true;
         return false;
     }
 
-    /** 默认选中（A19）；manualKey 是用户手动选中的 {@link Target#key()}，没有时为 null。 */
+    /** 默认选中（A19）；manualKey 是用户手动选中的 {@link Item#key()}，没有时为 null。 */
     static Item select(List<Item> items, String manualKey) {
         if (manualKey != null) {
             for (Item it : items) {
@@ -142,19 +163,18 @@ final class TvList {
                 if (manual.tvId.equals(it.tvId)) return it;
             }
         }
-        for (Item it : items) {
-            if (it.key().equals(manual.key())) return it;
-        }
+        Item at = at(items, manual.target);
+        if (at != null) return at;
         Item kept = new Item(manual.target, manual.tvId, manual.inHistory, false);
         items.add(kept);
         return kept;
     }
 
-    /** 列表里是否有手动选中的那一台（被选中的那台从列表消失时退回自动选中）。 */
+    /** 列表里有没有这个地址（{@link Target#key}）。 */
     static boolean contains(List<Item> items, String key) {
         if (key == null) return false;
         for (Item it : items) {
-            if (it.key().equals(key)) return true;
+            if (it.target.key().equals(key)) return true;
         }
         return false;
     }
@@ -165,7 +185,7 @@ final class TvList {
      */
     static String qrSelectKey(Item selected) {
         if (selected == null) return null;
-        return selected.tvId != null ? selected.tvId : selected.key();
+        return selected.key();
     }
 
     /**

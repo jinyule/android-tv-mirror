@@ -93,8 +93,9 @@ public final class CastShortcutActivity extends Activity {
             // 系统询问开着的时候被回收重建：结果随后送到 onActivityResult / onRequestPermissionsResult。
             // 别的时候重建没有结果可等，重新找（已经投上的会直接打开投屏页）
             waiting = true;
-            target = Target.of(state.getString("name"), state.getString("host"), state.getInt("port"));
             targetRef = CastShortcuts.Ref.of(new Intent().putExtras(state));
+            target = Target.of(state.getString("name"), state.getString("host"), state.getInt("port"))
+                    .withId(targetRef == null ? null : targetRef.tvId);
             return;
         }
         find();
@@ -179,6 +180,7 @@ public final class CastShortcutActivity extends Activity {
         // 要找的那台排最前；别的也问一声，和首页一样顺便更新它们的地址
         hosts.add(tv.host);
         for (DeviceHistory.Entry e : history) if (!hosts.contains(e.host)) hosts.add(e.host);
+        for (String h : TvTrust.vacated(this, history)) if (!hosts.contains(h)) hosts.add(h);
         String pinnedKey = DeviceHistory.manualKey(this);
         Context app = getApplicationContext();
         // 没应答的话，同时看看它的端口（第 65 节）；连上了就接着投，不等搜完
@@ -186,7 +188,9 @@ public final class CastShortcutActivity extends Activity {
                 open -> handler.post(() -> found(tv.target(), ref, name)));
         finder.find(app, FIND_WINDOW_MS, hosts, f -> {
             round.heard(f);
-            return match(history, index, Collections.singletonList(f), pinnedKey) != null;
+            Target t = match(history, index, Collections.singletonList(f), pinnedKey);
+            // 手填的地址不跟着应答改：它从别处答的，要听完整轮，看手填的那个地址是不是归了另一台
+            return t != null && t.host.equalsIgnoreCase(f.host);
         }, found -> {
             Target t = match(history, index, found, pinnedKey);
             DeviceHistory.onFound(app, found);
@@ -204,6 +208,7 @@ public final class CastShortcutActivity extends Activity {
     static Target match(List<DeviceHistory.Entry> history, int index, List<DeviceDiscovery.Found> found,
             String pinnedKey) {
         String tvId = history.get(index).tvId;
+        pinnedKey = DeviceHistory.pinnedFor(pinnedKey, tvId, found);
         List<DeviceDiscovery.Found> same = found;
         if (tvId != null) {
             same = new ArrayList<>(found);
@@ -294,7 +299,8 @@ public final class CastShortcutActivity extends Activity {
             fail(HomeShortcut.Kind.REMOVED, null, null);
             return;
         }
-        DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port);
+        DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port,
+                target.tvId);
         MainActivity.clearManualChoice();
         MirrorService.start(this, target, DeviceHistory.loadMode(this, Protocol.MODE_LOW_LATENCY), resultCode, data);
         openMainWhenStarted(SystemClock.elapsedRealtime() + SESSION_WAIT_MS);

@@ -42,7 +42,7 @@ final class DeviceHistory {
         }
 
         Target target() {
-            return Target.of(name, host, port);
+            return Target.of(name, host, port).withId(tvId);
         }
     }
 
@@ -120,24 +120,98 @@ final class DeviceHistory {
 
     static void remember(Context ctx, String name, String host, int port, String tvId) {
         synchronized (DeviceHistory.class) {
-            String next = merge(prefs(ctx).getString(KEY, ""), name, host, port, tvId);
-            prefs(ctx).edit().putString(KEY, next).apply();
             TvNames.load(ctx);
-            TvNames.learn(ctx, host, port, tvId);
+            String raw = prefs(ctx).getString(KEY, "");
+            String who = tvId == null ? whoAt(ctx, host, port) : null;
+            for (Entry e : parse(raw)) if (who != null && who.equals(e.tvId) && TvDelete.same(e, host, port, null)) tvId = who;
+            String next = merge(raw, name, host, port, tvId);
+            prefs(ctx).edit().putString(KEY, next).apply();
+            // 还没连上，不能当成它就在这个地址上
             TvNames.learn(ctx, parse(next));
         }
+    }
+
+    /** 这个地址上记着几台。 */
+    static int countAt(List<Entry> history, String host, int port) {
+        int n = 0;
+        for (Entry e : history) if (TvDelete.same(e, host, port, null)) n++;
+        return n;
+    }
+
+    /**
+     * 只知道地址时，那里是哪台（第 70 节）：这次打开镜投以后在那里答过话的 → 记着这个地址的几台里，信任凭证说最近在那里连上的 →
+     * 记着这个地址的第一台。都没有为 null。
+     */
+    static String whoAt(Context ctx, String host, int port) {
+        String who = likelyAt(ctx, host, port);
+        for (Entry e : load(ctx)) if (who == null && TvDelete.same(e, host, port, null)) who = e.tvId;
+        return who;
+    }
+
+    /** 同 {@link #whoAt}，但不拿第一台来猜。凭证说的可能过时：连上还要再看编号。 */
+    static String likelyAt(Context ctx, String host, int port) {
+        String at = TvNames.idAt(Target.key(host, port));
+        List<Entry> history = load(ctx);
+        if (at != null || countAt(history, host, port) < 2) return at;
+        String last = TvTrust.lastAt(ctx, Target.key(host, port));
+        for (Entry e : history) if (e.tvId != null && e.tvId.equals(last) && TvDelete.same(e, host, port, null)) return last;
+        return null;
+    }
+
+    /** 投的是 {@code was} 这台，握手报的编号记录里没有：它重装过，就换它那一条的编号，不管那个地址上还记着谁。 */
+    private static void renumber(Context ctx, String was, String tvId) {
+        if (was == null || !ProtocolFields.isValidTvId(tvId)) return;
+        List<Entry> list = load(ctx);
+        int at = -1;
+        for (int i = 0; i < list.size(); i++) {
+            if (tvId.equals(list.get(i).tvId)) return;
+            if (was.equals(list.get(i).tvId)) at = i;
+        }
+        if (at < 0) return;
+        Entry e = list.get(at);
+        list.set(at, new Entry(e.name, e.host, e.port, tvId));
+        prefs(ctx).edit().putString(KEY, format(list)).apply();
     }
 
     /**
      * 投屏会话在后台记的：连接开始以后（{@code since}，见 {@link TvDelete#seq}）用户把这台删了，就不写回来。
      */
     static void rememberUnlessDeleted(Context ctx, String name, String host, int port, String tvId, int since) {
+        rememberUnlessDeleted(ctx, name, host, port, tvId, since, null);
+    }
+
+    /** @param was 要投的是哪台（{@link Target#tvId}），不知道为 null */
+    static void rememberUnlessDeleted(Context ctx, String name, String host, int port, String tvId, int since, String was) {
         synchronized (DeviceHistory.class) {
             if (TvDelete.deletedSince(since, host, port, tvId)) return;
+            renumber(ctx, was, tvId);
             List<Entry> before = load(ctx);
+            if (tvId != null) onDiscovered(ctx, host, port, tvId, name);
             remember(ctx, name, host, port, tvId);
             // 另一台排到了最前：刚才删的再插回原位，次序就错了，不能再撤销（开始连在前、删在中间、连上在后）
             if (before.isEmpty() || !TvDelete.same(before.get(0), host, port, tvId)) TvDelete.settle();
+        }
+    }
+
+    /**
+     * 连上了一台带编号的电视（{@code since} 同上）：按应答更新记录。开始投的时候只知道地址、当成了记录里的另一台，或者
+     * 记录里没有这台的，这时才知道是谁：把它记到最前。
+     */
+    static void connected(Context ctx, String name, String host, int port, String tvId, int since) {
+        connected(ctx, name, host, port, tvId, since, null);
+    }
+
+    /** @param was 同上 */
+    static void connected(Context ctx, String name, String host, int port, String tvId, int since, String was) {
+        synchronized (DeviceHistory.class) {
+            renumber(ctx, was, tvId);
+            onDiscovered(ctx, host, port, tvId, name);
+            List<Entry> now = load(ctx);
+            if (now.isEmpty() || tvId.equals(now.get(0).tvId)) return;
+            boolean known = now.stream().anyMatch(e -> tvId.equals(e.tvId));
+            if (!known || TvDelete.same(now.get(0), host, port, null)) {
+                rememberUnlessDeleted(ctx, name, host, port, tvId, since);
+            }
         }
     }
 
@@ -203,9 +277,13 @@ final class DeviceHistory {
 
     /** 搜索到一台带 tvId 的电视：按 A19 冲突规则更新历史（见 {@link #applyDiscovery}）。 */
     static void onDiscovered(Context ctx, String host, int port, String tvId, String name) {
+        onDiscovered(ctx, host, port, tvId, name, manualKey(ctx));
+    }
+
+    private static void onDiscovered(Context ctx, String host, int port, String tvId, String name, String pinnedKey) {
         synchronized (DeviceHistory.class) {
             String raw = prefs(ctx).getString(KEY, "");
-            String next = applyDiscovery(raw, host, port, tvId, name, manualKey(ctx));
+            String next = applyDiscovery(raw, host, port, tvId, name, pinnedKey);
             if (!next.equals(raw)) prefs(ctx).edit().putString(KEY, next).apply();
             // 应答的地址要记；历史里这一条可能留着手填的另一个地址，也要认得
             TvNames.load(ctx);
@@ -217,12 +295,32 @@ final class DeviceHistory {
     /**
      * 搜到的每一台都交给这里：带 tvId 的按 {@link #onDiscovered} 更新历史；不带的只清掉这个地址以前登记的 tvId
      * （历史里这个地址还记着 tvId 的不动：列表把它们当成同一台，见 {@link TvList#merge}）。
+     * 记录里有的先换地址，再轮到没见过的：没见过的可能正占着别人的旧地址，先来先得会把别人的记录盖掉（第 70 节）。
      */
     static void onFound(Context ctx, List<DeviceDiscovery.Found> found) {
-        for (DeviceDiscovery.Found f : found) {
-            if (f.tvId != null) onDiscovered(ctx, f.host, f.port, f.tvId, f.name);
-            else TvNames.forget(f.host, f.port);
+        synchronized (DeviceHistory.class) {
+            java.util.Set<String> known = new java.util.HashSet<>();
+            for (Entry e : load(ctx)) known.add(e.tvId);
+            String pinnedKey = manualKey(ctx);
+            for (boolean old : new boolean[] {true, false}) {
+                for (DeviceDiscovery.Found f : found) {
+                    if (f.tvId == null) {
+                        if (old) TvNames.forget(f.host, f.port);
+                    } else if (known.contains(f.tvId) == old) {
+                        onDiscovered(ctx, f.host, f.port, f.tvId, f.name, pinnedFor(pinnedKey, f.tvId, found));
+                    }
+                }
+            }
         }
+    }
+
+    /** 手填的地址不跟着应答改；可是这一轮那个地址上答话的是另一台，就不能再守着它，返回 null。 */
+    static String pinnedFor(String pinnedKey, String tvId, List<DeviceDiscovery.Found> found) {
+        if (pinnedKey == null) return null;
+        for (DeviceDiscovery.Found f : found) {
+            if (f.tvId != null && !f.tvId.equals(tvId) && pinnedKey.equals(Target.key(f.host, f.port))) return null;
+        }
+        return pinnedKey;
     }
 
     static String merge(String raw, String name, String host, int port) {
@@ -231,18 +329,23 @@ final class DeviceHistory {
 
     /**
      * 把一次投屏目标合并进历史（纯函数，便于单测）：同地址（或同 tvId）去重、放到最前、名字为空时沿用旧名字，
-     * 名字去前缀（A33）。
+     * 名字去前缀（A33）。同地址、编号却不同的是另一台，留着；不知道编号时当成这个地址上的第一条。
      */
     static String merge(String raw, String name, String host, int port, String tvId) {
         // 没有有效目标（例如授权期间界面被回收、目标丢失）就不改历史
         if (host == null || host.isEmpty() || port <= 0 || port > 65535) return raw;
         if (!ProtocolFields.isValidTvId(tvId)) tvId = null;
         List<Entry> list = parse(raw);
+        for (int i = 0; tvId == null && i < list.size(); i++) {
+            Entry e = list.get(i);
+            if (e.host.equalsIgnoreCase(host) && e.port == port) tvId = e.tvId;
+        }
         String keepName = displayName(name);
         String keepTvId = tvId;
         for (int i = list.size() - 1; i >= 0; i--) {
             Entry e = list.get(i);
-            boolean sameAddr = e.host.equalsIgnoreCase(host) && e.port == port;
+            boolean sameAddr = e.host.equalsIgnoreCase(host) && e.port == port
+                    && (tvId == null || e.tvId == null || tvId.equals(e.tvId));
             boolean sameTv = tvId != null && tvId.equals(e.tvId);
             if (sameAddr || sameTv) {
                 if (keepName == null && !e.name.equals(e.host)) keepName = e.name;
@@ -255,11 +358,12 @@ final class DeviceHistory {
         return format(list);
     }
 
-    /** 按地址改名（纯函数）；名字为空或没有这一条时不变。 */
+    /** 按地址改名（纯函数）；名字为空、没有这一条、或这个地址记着不止一台（认不准是谁）时不变。 */
     static String renamed(String raw, String host, int port, String name) {
         String n = displayName(name);
         if (n == null || host == null) return raw;
         List<Entry> list = parse(raw);
+        if (countAt(list, host, port) > 1) return raw;
         boolean changed = false;
         for (int i = 0; i < list.size(); i++) {
             Entry e = list.get(i);
@@ -282,7 +386,10 @@ final class DeviceHistory {
      *       按 host 匹配并补上 tvId（老历史用的是别的端口时不再出两条）。</li>
      *   <li>匹配上后地址和端口改为应答里电视自报的。中转 / 端口转发只是开发场景，不为它保留历史端口。</li>
      *   <li>例外：用户手填的地址（pinnedKey = 上次手填的 host:port）不被改写，只补 tvId 和名字。</li>
-     *   <li>同端点出现新 tvId 时以应答为准；按 tvId 匹配到别的条目时，原来占着这个端点的条目删掉。</li>
+     *   <li>同端点出现记录里没有的 tvId 时以应答为准（重装过的电视会换 tvId，和换了一台分不出来）；这个端点记着好几台时
+     *       认不准是哪台，都不动。</li>
+     *   <li>按 tvId 匹配到别的条目时，原来记着这个端点的条目：有 tvId 的是另一台，留着（两台地址对调，或那台关着；第 70 节）；
+     *       没有 tvId 的认不出是谁，同一地址算同一台，删掉。</li>
      * </ul>
      */
     static String applyDiscovery(String raw, String host, int port, String tvId, String name, String pinnedKey) {
@@ -290,6 +397,7 @@ final class DeviceHistory {
         String n = displayName(name);
         List<Entry> list = parse(raw);
         int byAddress = -1;
+        int idsHere = 0;
         int byId = -1;
         int sameHost = -1;
         int sameHostCount = 0;
@@ -300,16 +408,20 @@ final class DeviceHistory {
                 sameHostCount++;
                 sameHost = i;
             }
-            if (byAddress < 0 && hostMatch && e.port == port) byAddress = i;
+            if (hostMatch && e.port == port) {
+                if (byAddress < 0 || e.tvId == null) byAddress = i;
+                if (e.tvId != null) idsHere++;
+            }
             if (byId < 0 && tvId.equals(e.tvId)) byId = i;
         }
+        if (byId < 0 && idsHere > 1) return raw;
         int legacy = sameHostCount == 1 && list.get(sameHost).tvId == null ? sameHost : -1;
         int match = byId >= 0 ? byId : byAddress >= 0 ? byAddress : legacy;
         if (match < 0) return raw;
         Entry e = list.get(match);
         boolean pinned = pinnedKey != null && pinnedKey.equals(Target.key(e.host, e.port));
         Entry next = new Entry(n == null ? e.name : n, pinned ? e.host : host, pinned ? e.port : port, tvId);
-        boolean dropOther = byId >= 0 && byAddress >= 0 && byId != byAddress;
+        boolean dropOther = byId >= 0 && byAddress >= 0 && byId != byAddress && list.get(byAddress).tvId == null;
         if (!dropOther && same(e, next)) return raw;
         list.set(match, next);
         if (dropOther) list.remove(byAddress);

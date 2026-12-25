@@ -99,6 +99,12 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         /** 镜投自己的界面在前台。 */
         default boolean appInFront() { return false; }
 
+        /** 连之前：记着的地址归了另一台时给它现在的地址，找不到返回 null（第 70 节）。会阻塞。 */
+        default Target locate(Target t) { return t; }
+
+        /** {@code t} 那个地址上答话的是 {@code tvId}：是记录里的另一台就记下它在这里，返回 true（第 70 节）。 */
+        default boolean isAnother(Target t, String name, String tvId) { return false; }
+
         /** 第 51 节：往 HELLO 里加扫码令牌和信任证明（老电视忽略）。 */
         default void signHello(KeyValues hello, Target t) {}
 
@@ -139,7 +145,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     /** A20 的一次切换（候选电视）。 */
     private static final class Switch {
         final int gen;
-        final Target to;
+        /** 按编号在新地址上找到它时会换（{@link Env#locate}）。 */
+        volatile Target to;
         final RetryPolicy retry;
         /** 候选正在握手的 Socket（取消 / 停止时在调用线程上直接关）。 */
         volatile Socket socket;
@@ -692,6 +699,13 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         sender.start();
     }
 
+    /** 握手时才知道连到的是记录里的另一台（路由器重启后地址对调，记录还没更新）：不能投，断开，下次按编号找。 */
+    private boolean another(Target t, String name, String tvId) {
+        if (t.tvId == null || tvId == null || t.tvId.equals(tvId) || !env.isAnother(t, name, tvId)) return false;
+        Log.i(TAG, "这个地址上现在是另一台电视，断开，按编号另找");
+        return true;
+    }
+
     /** 当前电视的一次连接尝试（同步握手，在控制线程上）。 */
     private void connect(int gen) {
         if (stopped || gen != linkGen || current != null || vdDisplayOff) return;
@@ -709,8 +723,21 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             if (stopped || xSuperseded || xRetargeting) return;
             Log.i(TAG, "连接 " + t + (rp.firstConnection() ? "（首次连接" : "（断线重连") + "，已等 "
                     + rp.waitedMs(now) / 1000 + " 秒，第 " + (rp.attempts() + 1) + " 次）");
+            Target at = env.locate(t);
+            if (stopped || xSuperseded || xRetargeting || gen != linkGen) return;
+            if (at == null) {
+                Log.i(TAG, "记着的地址归了另一台电视，按编号没找到它，不连");
+                onConnectFailed(ConnectFailure.UNREACHABLE);
+                return;
+            }
+            target = t = at;
             c = Connection.open(sock, t.host, t.port, hello(hm, hf, rp, t), hm, resolution, audio.available(), acts, this);
         } catch (Connection.RejectedException e) {
+            if (another(t, null, e.tvId)) {
+                if (Protocol.REASON_NEED_CONFIRM.equals(e.reason)) sendConfirmationWithdrawal(t);
+                if (!stopped && !xSuperseded && !xRetargeting && gen == linkGen) onConnectFailed(ConnectFailure.UNREACHABLE);
+                return;
+            }
             env.tvRejected(t, e);
             if (Protocol.REASON_NEED_CONFIRM.equals(e.reason) && rp.sawConfirmationRequest()) {
                 sendConfirmationWithdrawal(t);
@@ -743,6 +770,11 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         acts.owner = c;
         if (stopped || gen != linkGen) {
             c.closeAsync(Protocol.BYE_USER, 500);
+            return;
+        }
+        if (another(t, c.helloAck.get("name", null), ProtocolFields.tvId(c.helloAck))) {
+            c.closeAsync(Protocol.BYE_USER, 300);
+            if (!xSuperseded && !xRetargeting) onConnectFailed(ConnectFailure.UNREACHABLE);
             return;
         }
         onConnected(c, hm, hf);
@@ -791,17 +823,20 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         if (castingSinceWallMs == 0) castingSinceWallMs = env.wallMs();
         // A22 / D14：用电视回的名字（去前缀）回填
         String ackName = DeviceHistory.displayName(c.helloAck.get("name", null));
+        targetTvId = ProtocolFields.tvId(c.helloAck);
         if (ackName != null && !ackName.equals(target.name)) {
             target = target.withName(ackName);
-            if (!rememberOnConnect) env.rename(target);
+            // 有编号的下面按编号更新；按地址改会把记着同一个地址的另一台也改了
+            if (!rememberOnConnect && targetTvId == null) env.rename(target);
         }
-        targetTvId = ProtocolFields.tvId(c.helloAck);
         if (rememberOnConnect) {
             rememberOnConnect = false;
             env.remember(target, targetTvId);
         } else if (targetTvId != null) {
             env.learnTvId(target, targetTvId);
         }
+        // 上面两处要知道原来想投的是哪台：编号没见过的，换它那一条的
+        target = target.withId(targetTvId);
         tips.netChanged(env.nowMs(), SlowNetJudge.WARMUP_MS);
         c.setStatsSource(this::fillStats);
         final Connection conn = c;
@@ -1222,9 +1257,22 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         try {
             Log.i(TAG, "切换：连接 " + s.to + "，已等 " + s.retry.waitedMs(env.nowMs()) / 1000 + " 秒，第 "
                     + (s.retry.attempts() + 1) + " 次");
+            Target at = env.locate(s.to);
+            if (stopped || s.cancelled) return;
+            if (at == null) {
+                Log.i(TAG, "切换：记着的地址归了另一台电视，按编号没找到它，不连");
+                candidateFailed(s, ConnectFailure.UNREACHABLE);
+                return;
+            }
+            s.to = at;
             c = Connection.open(sock, s.to.host, s.to.port, hello(hm, hf, s.retry, s.to), hm, resolution, audio.available(),
                     acts, this);
         } catch (Connection.RejectedException e) {
+            if (another(s.to, null, e.tvId)) {
+                if (Protocol.REASON_NEED_CONFIRM.equals(e.reason)) sendConfirmationWithdrawal(s.to);
+                candidateFailed(s, ConnectFailure.UNREACHABLE);
+                return;
+            }
             env.tvRejected(s.to, e);
             if (Protocol.REASON_NEED_CONFIRM.equals(e.reason)
                     && s.retry.sawConfirmationRequest()) sendConfirmationWithdrawal(s.to);
@@ -1248,6 +1296,11 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             s.socket = null;
         }
         acts.owner = c;
+        if (another(s.to, c.helloAck.get("name", null), ProtocolFields.tvId(c.helloAck))) {
+            c.closeAsync(Protocol.BYE_USER, 300);
+            candidateFailed(s, ConnectFailure.UNREACHABLE);
+            return;
+        }
         Consumer<Connection> hook = testBeforeCandidateAccepted;
         if (hook != null) hook.accept(c);
         // n2：当前电视正在握手（控制线程阻塞在它的 open 里）就让它立即返回，返回后不记失败、不排重试

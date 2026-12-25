@@ -110,14 +110,16 @@ public class DeviceHistoryTest {
 
     @Test
     public void discoveryAddressNowBelongsToAnotherKnownTv() {
-        // 历史：A 在 .11，B 在 .12；DHCP 后 B 拿到了 .11 → 地址合并到 B 那一条，旧的 .11（A）条目删掉
+        // 历史：A 在 .11，B 在 .12；DHCP 后 B 拿到了 .11 → B 那一条换到 .11，A 是另一台，原样留着（第 70 节）
         String raw = DeviceHistory.merge("", "乙", "192.168.1.12", 27183, ID_B);
         raw = DeviceHistory.merge(raw, "甲", "192.168.1.11", 27183, ID_A);
         raw = DeviceHistory.applyDiscovery(raw, "192.168.1.11", 27183, ID_B, "乙");
         List<DeviceHistory.Entry> l = DeviceHistory.parse(raw);
-        assertEquals(1, l.size());
-        assertEquals(ID_B, l.get(0).tvId);
+        assertEquals(2, l.size());
+        assertEquals(ID_A, l.get(0).tvId);
         assertEquals("192.168.1.11", l.get(0).host);
+        assertEquals(ID_B, l.get(1).tvId);
+        assertEquals("两台写着同一个地址", l.get(0).host, l.get(1).host);
     }
 
     @Test
