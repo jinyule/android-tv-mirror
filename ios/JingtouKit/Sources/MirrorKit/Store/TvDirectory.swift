@@ -16,13 +16,9 @@ struct TvProbe: Sendable {
     /// 搜索开始这么久还没答的，就去连它的端口，不等搜完。
     var knockAfterMs: Int64 = 1_000
     var clock: @Sendable () -> Int64 = { Proto.nowMs() }
-    /// 给这几个地址各发一个搜索包，等一秒；cancelled 时马上停。
+    /// 给这几个地址各发一个搜索包，最多等 1.2 秒，都答了就不等；cancelled 时马上停。
     var nudge: @Sendable (_ hosts: [String], _ nets: [LanInterface], _ cancelled: () -> Bool) -> [FoundTv] = { hosts, nets, cancelled in
-        var left = hosts.count
-        return DeviceDiscovery.search(known: hosts, interfaces: nets, sweep: false, timeoutMs: 1_000, again: false, cancelled: cancelled, enough: { _ in
-            left -= 1
-            return left <= 0
-        }).found
+        DeviceDiscovery.ask(hosts, interfaces: nets, timeoutMs: 1_200, cancelled: cancelled)
     }
     /// 有的路由器挡搜索用的 UDP：端口连得上也算在。只走搜索包走的那几个接口；nets 为 nil 走默认网络，和投屏一样。
     var connects: @Sendable (_ host: String, _ port: Int, _ nets: [LanInterface]?, _ timeoutMs: Int64) -> Bool = { host, port, nets, timeout in
@@ -55,6 +51,8 @@ public final class TvDirectory {
 
     /// 名单、在线状态、searching、选中、access 变了都叫一次；扩展改了共享文件也算。
     public var onChange: (() -> Void)?
+    /// 刚扫的码问清楚了：那里不是 `add(scanned:)` 先给的那台，是另一台，已经在名单里了。
+    public var onScannedAnother: ((_ first: TvRecord, _ real: TvRecord) -> Void)?
     /// 用过的在前（最近的最前），后面是这次搜到的新电视。online：true 在，false 搜过没应答，nil 还不知道。
     public private(set) var tvs: [TvRecord] = []
     public private(set) var searching = false
@@ -76,7 +74,7 @@ public final class TvDirectory {
     private var searchedOnce = false
     private var lastSearchMs: Int64?
     private var watching = false
-    private var missing: Task<Void, Never>?
+    private var asking: Task<Void, Never>?
     /// 用户点过的那台。
     private var picked: TvRecord?
     /// 刚删掉的多半还开着、马上又会搜到：先不显示，直到用户自己搜、扫码或手填。
@@ -127,7 +125,7 @@ public final class TvDirectory {
         fresh = []
         // 删掉以后又自己搜的：原来的地址也问一声，别的网段的才找得回来
         let book = store.book()
-        let hosts = book.history.map(\.host) + book.gone.filter { g in !hidden.contains { Self.same($0, g.host, g.port, g.tvId) } }.map(\.host)
+        let hosts = book.history.map(\.host) + book.vacated() + book.gone.filter { g in !hidden.contains { Self.same($0, g.host, g.port, g.tvId) } }.map(\.host)
         let store = store, probe = probe
         if now - lastHeardMs > Self.staleMs { found = [] }
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -150,8 +148,11 @@ public final class TvDirectory {
         DispatchQueue.global(qos: .userInitiated).async(group: knocking) {
             _ = asked.wait(timeout: .now() + .milliseconds(Int(probe.knockAfterMs)))
             guard mayKnock() else { return }
-            let quiet = store.book().history.map { FoundTv(name: $0.name, host: $0.host, port: $0.port, tvId: $0.tvId) }
-                .filter { t in !answered.with { $0.contains { same($0, t) } } }
+            // 地址上已经有别的电视答了、或者记着不止一台的，端口连得上也分不出是谁，不连
+            let book = store.book()
+            let quiet = book.history.filter { book.others(at: $0.host, $0.port, than: $0.tvId).isEmpty }
+                .map { FoundTv(name: $0.name, host: $0.host, port: $0.port, tvId: $0.tvId) }
+                .filter { t in !answered.with { $0.contains { same($0, t) || TvBook.key($0.host, $0.port) == TvBook.key(t.host, t.port) } } }
             DispatchQueue.concurrentPerform(iterations: quiet.count) { i in
                 guard probe.connects(quiet[i].host, quiet[i].port, nets, knockMs) else { return }
                 open.with { $0.append(quiet[i]) }
@@ -160,9 +161,10 @@ public final class TvDirectory {
         }
         let out = probe.ask(hosts, nets, true, windowMs) { f in
             answered.with { $0.append(f) }
-            store.applyFound([f])
+            store.applyFound([f], settled: false)
             heard(f)
         }
+        if !out.found.isEmpty { store.applyFound(out.found) }
         asked.signal()
         knocking.wait()
         return (out, open.with { $0 })
@@ -240,43 +242,52 @@ public final class TvDirectory {
         }
     }
 
-    // MARK: 「没找到」的，后来开了
+    // MARK: 首页开着时，悄悄问用过的电视
 
-    /// 首页开在前台、没在投时打开，离开就关。镜投先开着、电视后来才开，不用用户再点「搜索」：
-    /// 每隔 `every` 秒给正写着「没找到」的那几台各发一个搜索包，答了就改成在线。反过来只由 `search` 来定，免得丢一个包就来回跳。
-    /// 只改在线这一样，不碰记录：地址、名字、编号都由 `search` 来认。
-    public func watchMissing(_ on: Bool, every seconds: Double = 10) {
-        if on == (missing != nil) { return }
-        missing?.cancel()
-        missing = !on ? nil : Task { [weak self] in
+    /// 这会儿能不能问：首页露在前台，没有别的页面、对话框盖着，没在投，也没在准备投。
+    public nonisolated static func mayWatch(inFront: Bool, covered: Bool, preparing: Bool, phase: SessionPhase) -> Bool {
+        inFront && !covered && !preparing && !phase.isActive
+    }
+
+    /// `mayWatch` 时打开，不是了就关，那时晚到的应答不要。每隔 `every` 秒给用过的、有编号的每台各发一个搜索包：
+    /// 写着「没找到」的答了，改成在线；电视自己的名字变了，跟着换。
+    /// 没答的一样不动：在线的不会变成「没找到」，那只由 `search` 来定，免得丢一个包就来回跳。
+    public func watchTvs(_ on: Bool, every seconds: Double = 5) {
+        if on == (asking != nil) { return }
+        asking?.cancel()
+        asking = !on ? nil : Task { [weak self] in
+            let gap = Int64(seconds * 1_000)
+            var wait = gap
             while true {
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000)
                 guard !Task.isCancelled, let self else { return }
-                await self.nudgeMissing()
+                let start = Proto.nowMs()
+                await self.askTvs()
+                // 解析主机名可能卡很久、不算在 1.2 秒里：一轮再长，也要歇够五分之一（1 秒）才问下一轮
+                wait = max(gap / 5, gap - (Proto.nowMs() - start))
             }
         }
     }
 
-    private func nudgeMissing() async {
+    private func askTvs() async {
         // 还没放行「本地网络」时不发，免得弹出系统的询问框
         guard access == .allowed, !searching else { return }
-        let asked = tvs.filter { $0.online == false && $0.tvId != nil && store.isKnown($0.id) }
-        let nets = probe.nets(), probe = probe
-        if asked.isEmpty || nets.isEmpty { return }
         var hosts: [String] = []
-        for t in asked where !hosts.contains(t.host) { hosts.append(t.host) }
+        // 没有编号的认不准是谁答的，不问
+        for e in store.book().history where e.tvId != nil && !hosts.contains(e.host) { hosts.append(e.host) }
+        let nets = probe.nets(), probe = probe
+        if hosts.isEmpty || nets.isEmpty { return }
         let work = Task.detached(priority: .utility) { [hosts] in probe.nudge(hosts, nets) { Task.isCancelled } }
         let answers = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-        if Task.isCancelled { return }
-        // 编号对得上、又是从记着的地址答的才算：地址可能已经换给另一台；搬了家的写成在线，照旧地址也连不上。没有编号的认不准，不动
-        let mine = answers.filter { f in
-            tvs.contains { t in
-                t.online == false && asked.contains { $0.id == t.id } && t.tvId != nil && t.tvId == f.tvId
-                    && TvBook.key(t.host, t.port) == TvBook.key(f.host, f.port)
-            }
-        }
+        // 等的时候又开始搜了：以搜到的为准，它更新
+        if Task.isCancelled || searching { return }
+        // 编号对得上、又是从记着的地址答的才算：地址可能已经换给另一台；搬了家的写成在线，照旧地址也连不上。等的时候删掉了的，这里也对不上
+        let known = store.book().history
+        let mine = answers.filter { f in known.contains { $0.isAt(f.host, f.port, f.tvId) } }
         if mine.isEmpty { return }
-        mine.forEach(confirm)
+        // 本来就在线的不算重新确认：别的电视的「在线」新不新，不能靠它
+        for f in mine where tvs.contains(where: { $0.online == false && $0.tvId == f.tvId }) { confirm(f) }
+        store.takeNames(mine)
         refresh()
     }
 
@@ -291,12 +302,60 @@ public final class TvDirectory {
             case .discovery, .other: throw AddFailure.notTvCode
             }
         }
-        store.scanned(info)
         let nets = probe.nets()
         // 码里有几个地址时，用和本机同一网段的
         let host = info.hosts.first { h in IPv4.value(h).map { ip in nets.contains { $0.contains(ip) } } ?? false } ?? info.hosts[0]
         for h in info.hosts { hidden.removeAll { Self.same($0, h, info.port, info.tvId) } }
-        return insert(name: info.name, host: host, port: info.port, tvId: info.tvId, pin: false, offLan: false)
+        // 现在的码不带编号，光看地址会认成原来在那里的另一台：先用刚搜到的，再去问一声
+        let atHost = { (h: String, p: Int) in TvBook.key(h, p) == TvBook.key(host, info.port) }
+        let book = store.book()
+        let recorded = book.history.contains { $0.tvId != nil && atHost($0.host, $0.port) }
+        let seen = info.tvId == nil && recorded ? found.first { $0.tvId != nil && atHost($0.host, $0.port) } : nil
+        var f = FoundTv(name: info.name ?? seen?.name, host: host, port: info.port, tvId: info.tvId ?? seen?.tvId)
+        // 编号没见过：多半是原来那台换了编号，先选中那台、令牌也先记给它，问清楚再改
+        let maybeNewId = Self.mayHaveNewId(f, book)
+        if maybeNewId { f = FoundTv(name: nil, host: host, port: info.port, tvId: nil) }
+        let before = store.scanned(DiscoveryQr.Info(hosts: info.hosts, port: info.port, tvId: f.tvId, name: nil, token: info.token))
+        let tv = insert(name: f.name, host: host, port: info.port, tvId: f.tvId, pin: false, offLan: false)
+        if info.tvId == nil && recorded || maybeNewId { askWho(info, host, tv, before) }
+        return tv
+    }
+
+    /// 那个地址上只记着一台，答的却是没见过的编号：可能是那台重装过、换了编号。
+    private nonisolated static func mayHaveNewId(_ f: FoundTv, _ book: TvBook) -> Bool {
+        f.tvId != nil && !book.history.contains { $0.tvId == f.tvId } && book.others(at: f.host, f.port, than: f.tvId).count == 1
+    }
+
+    /// 扫码、手填时听到了没见过的编号，规矩和搜索一样：先问一轮，原来那台没从别处答，就当成它换了编号，改它的记录。阻塞。
+    /// - Parameter known: 问完了、改记录以前叫一次；不用问的马上叫
+    private nonisolated static func settle(_ f: FoundTv, _ nets: [LanInterface], _ store: TvStore, _ probe: TvProbe, known: () -> Void = {}) {
+        let book = store.book()
+        let out = mayHaveNewId(f, book) ? probe.ask(book.history.map(\.host), nets, true, windowMs) { _ in } : nil
+        known()
+        // 没问出去，说不准：另记一条
+        if let out, !out.nothingSent { store.applyFound(out.found + [f]) }
+    }
+
+    /// 刚扫的码指的是哪台：编号和 `tv` 不一样，就换成那台，`tv` 的记录留着；编号没见过的先 `settle`。没答的照旧。
+    /// 令牌和记录挨着改：问的那几秒里开始投，按 `tv` 还找得到令牌。
+    private func askWho(_ info: DiscoveryQr.Info, _ host: String, _ tv: TvRecord, _ before: [TvBook.Trust]) {
+        let nets = probe.nets(), probe = probe
+        Task { [weak self] in
+            let known = info.tvId.map { [FoundTv(name: info.name, host: host, port: info.port, tvId: $0)] }
+            let answers = await Task.detached(priority: .userInitiated) { known ?? probe.nudge([host], nets) { false } }.value
+            guard let self, let f = answers.first(where: { $0.host == host && $0.port == info.port && $0.tvId != nil }), f.tvId != tv.tvId,
+                  self.isRecorded(tv.id) else { return }
+            let store = self.store
+            await Task.detached(priority: .userInitiated) {
+                Self.settle(f, nets, store, probe) { store.scanned(info, tvId: f.tvId, before: before) }
+            }.value
+            guard self.isRecorded(tv.id) else { return }
+            // 这会儿又点了别的：只加进来，不去抢选中
+            let pick = self.picked.map { Self.same($0, tv) } ?? false
+            let real = self.insert(name: f.name, host: host, port: f.port, tvId: f.tvId, pin: false, offLan: false, pick: pick)
+            // 只是换了编号的，还是那条记录
+            if real.id != tv.id { self.onScannedAnother?(tv, real) }
+        }
     }
 
     /// 手填的地址。格式不对抛 `AddressParser.Failure`；那里没有电视抛 `AddFailure.notFound`。
@@ -305,10 +364,13 @@ public final class TvDirectory {
         let address = try AddressParser.parse(text).get()
         guard DiscoveryQr.isValidPort(port) else { throw AddressParser.Failure.port }
         let typed = address.port != Proto.defaultPort ? address.port : port
-        let nets = probe.nets(), probe = probe
+        let nets = probe.nets(), probe = probe, store = store
         let (answer, onLan) = try await Task.detached(priority: .userInitiated) { () throws -> (FoundTv?, Bool) in
             // 没有局域网接口时，搜索包走的也是默认网络，答了不算在局域网里
-            if let f = probe.ask([address.host], nets, false, 1_200, { _ in }).found.first { return (f, !nets.isEmpty) }
+            if let f = probe.ask([address.host], nets, false, 1_200, { _ in }).found.first {
+                Self.settle(FoundTv(name: f.name, host: address.host, port: typed == Proto.defaultPort ? f.port : typed, tvId: f.tvId), nets, store, probe)
+                return (f, !nets.isEmpty)
+            }
             if probe.connects(address.host, typed, nets, Self.knockMs) { return (nil, true) }
             guard probe.connects(address.host, typed, nil, 2_000) else { throw AddFailure.notFound }
             return (nil, false)
@@ -319,10 +381,10 @@ public final class TvDirectory {
     }
 
     /// - Parameter offLan: 手填的、只有默认网络连得上
-    private func insert(name: String?, host: String, port: Int, tvId: String?, pin: Bool, offLan: Bool) -> TvRecord {
+    private func insert(name: String?, host: String, port: Int, tvId: String?, pin: Bool, offLan: Bool, pick: Bool = true) -> TvRecord {
         let new = TvRecord(id: TvBook.recordId(tvId: tvId, host: host, port: port), tvId: tvId, name: name ?? host, host: host, port: port)
         store.remember(new, used: false, pin: pin, offLan: offLan)
-        picked = new
+        if pick { picked = new }
         let f = FoundTv(name: name, host: host, port: port, tvId: tvId)
         if offLan {
             // 刚试过，局域网里没有它：以前搜到的不算了
@@ -411,9 +473,12 @@ public final class TvDirectory {
             if let i = i { rest.remove(at: i) }
             out.append(r)
         }
-        return out + rest.map {
-            TvRecord(id: TvBook.recordId(tvId: $0.tvId, host: $0.host, port: $0.port), tvId: $0.tvId, name: $0.displayName,
-                     customName: book.customName(host: $0.host, port: $0.port, tvId: $0.tvId), host: $0.host, port: $0.port, online: true)
+        return out + rest.map { f in
+            // 有条记录以前是它、后来换了编号：身份不能撞上，不然点它选到的是那一条
+            let own = TvBook.recordId(tvId: f.tvId, host: f.host, port: f.port)
+            let id = book.history.contains { $0.id == own } ? TvBook.recordId(tvId: nil, host: f.host, port: f.port) : own
+            return TvRecord(id: id, tvId: f.tvId, name: f.displayName,
+                            customName: book.customName(host: f.host, port: f.port, tvId: f.tvId), host: f.host, port: f.port, online: true)
         }
     }
 }

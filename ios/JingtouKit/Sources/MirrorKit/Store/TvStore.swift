@@ -151,7 +151,7 @@ public final class TvStore: @unchecked Sendable {
     /// 在局域网里听到了这几台。
     func heardOnLan(_ found: [FoundTv]) {
         guard book().history.contains(where: { $0.offLan == true }) else { return }
-        change { b in found.forEach { b.setOffLan(false, host: $0.host, port: $0.port) } }
+        change { b in found.forEach { b.setOffLan(false, host: $0.host, port: $0.port, tvId: $0.tvId) } }
     }
 
     /// 补上用户起的名字和记录里的最新地址。
@@ -167,21 +167,42 @@ public final class TvStore: @unchecked Sendable {
         return r
     }
 
-    func scanned(_ info: DiscoveryQr.Info) {
-        change { $0.scanned(hosts: info.hosts, port: info.port, tvId: info.tvId, token: info.token, wallMs: Proto.wallMs()) }
+    /// 记录里这台现在的地址；没有编号的、没有记录的照旧。
+    func located(_ tv: TvRecord) -> TvRecord {
+        guard let id = tv.tvId, let e = book().history.first(where: { $0.tvId == id }) else { return tv }
+        var r = tv
+        r.host = e.host
+        r.port = e.port
+        return r
+    }
+
+    /// 返回扫码以前的凭证。
+    /// - Parameters:
+    ///   - tvId: 码里没有编号、问出来的
+    ///   - before: 这张码先记到了别的电视上，现在才问出来：那次返回的，用来恢复
+    @discardableResult
+    func scanned(_ info: DiscoveryQr.Info, tvId: String? = nil, before: [TvBook.Trust]? = nil) -> [TvBook.Trust] {
+        change {
+            let old = $0.trust
+            if let b = before, let id = tvId, let token = info.token { $0.unscan(token, tvId: id, before: b) }
+            $0.scanned(hosts: info.hosts, port: info.port, tvId: info.tvId ?? tvId, token: info.token, wallMs: Proto.wallMs())
+            return old
+        }
     }
 
     /// 往 HELLO 里加信任字段，返回现在删到第几次了（交给 accepted / rejected / remember）。
-    func sign(_ hello: inout KeyValues, host: String, port: Int) -> Int {
+    func sign(_ hello: inout KeyValues, host: String, port: Int, tvId: String? = nil) -> Int {
         change {
-            $0.sign(&hello, host: host, port: port, wallMs: Proto.wallMs(), key: key)
+            $0.sign(&hello, host: host, port: port, tvId: tvId, wallMs: Proto.wallMs(), key: key)
             return $0.seq
         }
     }
 
-    func accepted(host: String, port: Int, ack: KeyValues, since: Int) {
+    /// - Parameter another: 接的不是要投的那台，是记录里的另一台
+    func accepted(host: String, port: Int, ack: KeyValues, since: Int, another: Bool = false) {
         change {
             if $0.deletedSince(since, host: host, port: port, tvId: ProtocolFields.tvId(ack)) { return }
+            if another { return $0.keepKey(ack: ack, storeKey: secrets.set) }
             $0.accepted(host: host, port: port, ack: ack, storeKey: secrets.set)
         }
     }
@@ -204,7 +225,7 @@ public final class TvStore: @unchecked Sendable {
             let name = tv.name == tv.host || tv.name == TvBook.addressText(tv.host, tv.port) ? nil : tv.name
             $0.remember(id: tv.id, name: name, host: tv.host, port: tv.port, tvId: tv.tvId, at: used ? Date() : nil)
             if pin { $0.pinned = TvBook.key(tv.host, tv.port) }
-            if let off = offLan { $0.setOffLan(off, host: tv.host, port: tv.port) }
+            if let off = offLan { $0.setOffLan(off, host: tv.host, port: tv.port, tvId: tv.tvId) }
         }
     }
 
@@ -212,13 +233,25 @@ public final class TvStore: @unchecked Sendable {
         change { $0.setCustomName(host: tv.host, port: tv.port, tvId: tv.tvId, name) }
     }
 
-    func applyFound(_ found: [FoundTv]) {
-        change {
-            for f in found {
-                $0.applyDiscovery(host: f.host, port: f.port, tvId: f.tvId, name: f.name)
-                $0.learnName(host: f.host, port: f.port, tvId: f.tvId)
+    /// - Parameter settled: 一轮搜完了、`found` 是这一轮的全部；一台一台边搜边写时传 false
+    func applyFound(_ found: [FoundTv], settled: Bool = true) {
+        change { b in
+            // 记着的先认完，各自搬到新地址，剩下的才可能是换了编号
+            let known = found.filter { f in b.history.contains { $0.tvId != nil && $0.tvId == f.tvId } }
+            for f in settled ? known + found : found {
+                b.applyDiscovery(host: f.host, port: f.port, tvId: f.tvId, name: f.name, settled: settled)
+                b.learnName(host: f.host, port: f.port, tvId: f.tvId)
             }
         }
+    }
+
+    /// 几秒就来一次：名字都没变时只读一遍，不去拿锁，也不写。
+    func takeNames(_ found: [FoundTv]) {
+        func take(_ b: inout TvBook) { for f in found { b.takeName(f.name, host: f.host, port: f.port, tvId: f.tvId) } }
+        let old = book()
+        var new = old
+        take(&new)
+        if new != old { change(take) }
     }
 
     func delete(_ victims: [TvBook.Victim]) -> TvBook.Undo {

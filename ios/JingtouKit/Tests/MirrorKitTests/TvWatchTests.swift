@@ -1,0 +1,442 @@
+@testable import MirrorKit
+import XCTest
+
+/// 首页开着时，隔几秒悄悄问一遍用过的电视：开了没有、改名没有。
+@MainActor
+final class TvWatchTests: XCTestCase {
+    private var dir: URL!
+    private var home: FakeHome!
+    private var store: TvStore!
+    private var list: TvDirectory!
+    private var changes = 0
+    private let a = FoundTv(name: "示例电视", host: "192.0.2.11", port: 27183, tvId: "aa11-1")
+    private let b = FoundTv(name: "示例电视二", host: "192.0.2.12", port: 27183, tvId: "bb12-1")
+
+    override func setUp() async throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("watch-\(UUID().uuidString)")
+        home = FakeHome()
+        store = TvStore(directory: dir, secrets: NoSecrets(), signal: "test.\(UUID().uuidString)")
+        list = TvDirectory(store: store, probe: home.probe)
+    }
+    override func tearDown() async throws {
+        list.watchTvs(false)
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func until(_ what: String, line: UInt = #line, _ ok: () -> Bool) async {
+        for _ in 0..<300 where !ok() { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(ok(), what, line: line)
+    }
+    private func used(_ tvs: FoundTv...) {
+        for f in tvs { store.remember(TvRecord(id: f.tvId!, tvId: f.tvId, name: f.name!, host: f.host, port: f.port)) }
+    }
+    /// 搜一轮，这几台答了；之后谁也不答，改由 `nudgeAnswers` 说。
+    private func search(answering: FoundTv...) async {
+        home.set { $0.answering = answering }
+        list.search()
+        await until("搜完") { !list.searching }
+        home.set { $0.answering = []; $0.asked = []; $0.knocks = 0 }
+        list.onChange = { [unowned self] in changes += 1 }
+        changes = 0
+    }
+    private func says(_ f: FoundTv, _ name: String?, host: String? = nil, port: Int? = nil) -> FoundTv {
+        FoundTv(name: name, host: host ?? f.host, port: port ?? f.port, tvId: f.tvId)
+    }
+    private func watch() { list.watchTvs(true, every: 0.02) }
+    private var nudged: [[String]] { home.s.with { $0.nudged } }
+    /// 再问满几次：前面问的都处理完了。
+    private func rounds(_ n: Int = 3, line: UInt = #line) async {
+        let had = nudged.count
+        await until("又问了几次", line: line) { nudged.count >= had + n }
+    }
+    /// 够问好几次的时间。
+    private func wait() async { try? await Task.sleep(nanoseconds: 150_000_000) }
+    private func row(_ f: FoundTv) -> TvRecord? { list.tvs.first { $0.tvId == f.tvId } }
+    /// 每写一次文件都换一个编号。
+    private var fileNumber: Int? { try? FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent("tvs.json").path)[.systemFileNumber] as? Int }
+
+    // MARK: 问谁
+
+    /// 在线的、没找到的都问；没有编号的、只是搜到没用过的不问。不连端口，不搜网段。
+    func testAsksEveryUsedTv() async {
+        store.remember(TvRecord(id: "addr/192.0.2.13:27183", name: "192.0.2.13", host: "192.0.2.13", port: 27183))
+        used(a, b)
+        await search(answering: a, FoundTv(name: "没用过的", host: "192.0.2.14", port: 27183, tvId: "cc14-1"))
+        XCTAssertEqual(list.tvs.count, 4)
+        watch()
+        await rounds()
+        XCTAssertEqual(Set(nudged.map(Set.init)), [["192.0.2.11", "192.0.2.12"]])
+        XCTAssertTrue(nudged.allSatisfy { $0.count == 2 }, "每台一次只问一遍")
+        XCTAssertEqual(home.s.with { $0.knocks + $0.asked.count }, 0)
+        XCTAssertFalse(list.searching)
+    }
+
+    func testNothingUsedNothingSent() async {
+        await search(answering: a, b)
+        watch()
+        await wait()
+        XCTAssertTrue(nudged.isEmpty)
+    }
+
+    /// 没搜过之前不发包，免得弹出系统的询问框。
+    func testWaitsForPermission() async {
+        used(a)
+        watch()
+        await wait()
+        XCTAssertTrue(nudged.isEmpty)
+    }
+
+    // MARK: 答了
+
+    func testMissingTurnsOnline() async {
+        used(a, b)
+        await search(answering: b)
+        XCTAssertEqual(row(a)?.online, false)
+        home.set { $0.nudgeAnswers = [self.a] }
+        watch()
+        await until("变在线") { row(a)?.online == true }
+        XCTAssertEqual(row(b)?.online, true)
+    }
+
+    /// 在线的改了名：列表、选中的那台都是新名字，只通知一次。
+    func testNewNameShowsUp() async {
+        used(b, a)
+        await search(answering: a, b)
+        XCTAssertEqual(list.selectedId, a.tvId)
+        home.set { $0.nudgeAnswers = [self.says(self.a, "新名字"), self.b] }
+        watch()
+        await until("换成新名字") { row(a)?.showName == "新名字-AA11" }
+        await rounds()
+        XCTAssertEqual(list.tvs.first { $0.id == list.selectedId }?.name, "新名字")
+        XCTAssertEqual(store.records().map(\.name), ["新名字", "示例电视二"])
+        XCTAssertEqual(changes, 1)
+    }
+
+    func testMissingComesBackWithNewName() async {
+        used(a)
+        await search()
+        home.set { $0.nudgeAnswers = [self.says(self.a, "新名字")] }
+        watch()
+        await until("变在线") { row(a)?.online == true }
+        XCTAssertEqual(row(a)?.name, "新名字")
+        XCTAssertEqual(changes, 1, "两样一起变，只刷新一次")
+    }
+
+    /// 编号对不上、换了地址、换了端口的都不算，也不会冒出新的一台。
+    func testOnlyTheSameTvAtTheSameAddress() async {
+        used(a, b)
+        await search()
+        let before = store.book()
+        for f in [FoundTv(name: "别人", host: a.host, port: a.port, tvId: "cc14-1"), FoundTv(name: "别人", host: a.host, port: a.port, tvId: nil),
+                  says(b, "搬家了", host: a.host), says(a, "换端口了", port: 27190)] {
+            home.set { $0.nudgeAnswers = [f] }
+            watch()
+            await rounds()
+            XCTAssertEqual(list.tvs.map(\.online), [false, false])
+            XCTAssertEqual(store.book(), before)
+        }
+        XCTAssertEqual(changes, 0)
+    }
+
+    /// 没有编号的记录，那个地址上答话的有编号：不补编号，不改名字。
+    func testRecordWithoutIdIsNotTouched() async {
+        store.remember(TvRecord(id: "addr/192.0.2.11:27183", name: "192.0.2.11", host: "192.0.2.11", port: 27183))
+        used(b)
+        await search()
+        let before = store.book()
+        home.set { $0.nudgeAnswers = [self.a] }
+        watch()
+        await rounds()
+        XCTAssertEqual(store.book(), before)
+        XCTAssertEqual(list.tvs.map(\.online), [false, false])
+    }
+
+    /// 手填的、只有 VPN 连得到的：名字跟着变，在不在线照旧不说。
+    func testOffLanTvOnlyTakesTheName() async {
+        store.remember(TvRecord(id: "aa11-1", tvId: "aa11-1", name: "示例电视", host: a.host, port: a.port), offLan: true)
+        await search()
+        home.set { $0.nudgeAnswers = [self.says(self.a, "新名字")] }
+        watch()
+        await until("换成新名字") { row(a)?.name == "新名字" }
+        XCTAssertNil(row(a)?.online)
+        XCTAssertTrue(list.isOffLan("aa11-1"))
+    }
+
+    /// 在线的答了询问，不等于别的电视也刚确认过：隔久了再搜，照旧先不写在线。
+    func testAnswersDoNotRefreshOldOnline() async {
+        used(a, b)
+        await search(answering: a, b)
+        home.set { $0.nowMs += 600_000; $0.nudgeAnswers = [self.a] }
+        watch()
+        await rounds()
+        let hold = DispatchSemaphore(value: 0)
+        home.set { $0.hold = hold }
+        list.search()
+        XCTAssertNotEqual(row(b)?.online, true)
+        hold.signal()
+        await until("搜完") { !list.searching }
+    }
+
+    /// 同一台从两个地址答（网线和 Wi-Fi 都连着）：先到的那份不是记录里的地址，也不耽误后面那份。
+    func testAnswersFromTwoAddresses() async {
+        used(a)
+        await search()
+        home.set { $0.nudgeAnswers = [self.says(self.a, "新名字", host: "192.0.2.99"), self.says(self.a, "新名字")] }
+        home.set { $0.nudgeAll = true }
+        watch()
+        await until("变在线") { row(a)?.online == true }
+        XCTAssertEqual(store.records().map(\.name), ["新名字"])
+        XCTAssertEqual(store.records().map(\.host), ["192.0.2.11"])
+    }
+
+    /// 真的发包，只在本机回环上。电视收到一个包，先后答三次：编号一样，报的端口不同。
+    /// 单独问：地址加端口不同的都留；另一个地址没答，同一个地址答几次也不能提前收工。搜索：按编号只留一份。
+    func testAskKeepsEveryAddressButSearchKeepsOne() throws {
+        let tv = try LoopbackTv(id: "aa11-1", ports: [27183, 27184, 27185])
+        let asked = DeviceDiscovery.ask(["127.0.0.1", "192.0.2.1"], interfaces: [.loopback], timeoutMs: 600, port: tv.port)
+        XCTAssertEqual(asked.map(\.port), [27183, 27184, 27185])
+        XCTAssertEqual(tv.requests, 1, "只发一个包，不重发")
+        // 网段写成 32 位：除了 127.0.0.1 不问别的
+        let only = LanInterface(name: "lo0", index: if_nametoindex("lo0"), ip: 0x7F00_0001, prefix: 32)
+        let found = DeviceDiscovery.search(known: ["127.0.0.1"], interfaces: [only], sweep: true, timeoutMs: 600, port: tv.port).found
+        XCTAssertEqual(found.map(\.port), [27183])
+    }
+
+    func testAskStopsWhenAllAnswered() throws {
+        let tv = try LoopbackTv(id: "aa11-1", ports: [27183])
+        let start = Proto.nowMs()
+        XCTAssertEqual(DeviceDiscovery.ask(["127.0.0.1"], interfaces: [.loopback], timeoutMs: 20_000, port: tv.port).count, 1)
+        XCTAssertLessThan(Proto.nowMs() - start, 10_000)
+    }
+
+    // MARK: 没答、没变
+
+    func testSilentStaysOnline() async {
+        used(a, b)
+        await search(answering: a)
+        watch()
+        await rounds()
+        XCTAssertEqual(row(a)?.online, true)
+        XCTAssertEqual(row(b)?.online, false)
+        XCTAssertEqual(changes, 0)
+    }
+
+    /// 除了那台自己的名字，存着的一样都不变。
+    func testOnlyTheNameChanges() async {
+        used(a, b)
+        store.change {
+            $0.pinned = TvBook.key("192.0.2.11", 27183)
+            $0.trust = [TvBook.Trust(tvId: "aa11-1", addrs: ["192.0.2.11:27183"], token: "ABCD2345", tokenWallMs: 5, useToken: true, hasKey: true, key: "k", ctr: 7)]
+            $0.history[1].lastUsed = Date(timeIntervalSince1970: 1_000)
+        }
+        await search(answering: a, b)
+        list.selectedId = a.tvId
+        var want = store.book()
+        XCTAssertEqual(want.history.map(\.tvId), ["bb12-1", "aa11-1"])
+        want.history[1].name = "新名字"
+        home.set { $0.nudgeAnswers = [self.says(self.a, "新名字"), self.b] }
+        watch()
+        await until("换成新名字") { row(a)?.name == "新名字" }
+        await rounds()
+        XCTAssertEqual(store.book(), want)
+        XCTAssertEqual(list.selectedId, a.tvId)
+    }
+
+    /// 自己起的名字不被盖掉，电视原来的名字照样跟着变。
+    func testOwnNameWins() async {
+        used(a)
+        await search(answering: a)
+        list.rename("aa11-1", to: "我起的")
+        home.set { $0.nudgeAnswers = [self.says(self.a, "新名字")] }
+        watch()
+        await until("原名变了") { row(a)?.originalName == "新名字-AA11" }
+        XCTAssertEqual(row(a)?.showName, "我起的")
+    }
+
+    /// 名字是空的、清理完是空的、和现在一样的：不写文件，不刷新界面。
+    func testNothingNewNothingWritten() async {
+        used(a)
+        await search(answering: a)
+        let file = fileNumber
+        XCTAssertNotNil(file)
+        for name in [nil, "", " \n\t", "\u{200B}\u{7}", "示例电视", " 示例电视\n", "镜投-示例电视"] {
+            home.set { $0.nudgeAnswers = [self.says(self.a, name)] }
+            watch()
+            await rounds()
+        }
+        XCTAssertEqual(row(a)?.name, "示例电视")
+        XCTAssertEqual(fileNumber, file)
+        XCTAssertEqual(changes, 0)
+    }
+
+    /// 全是看不见的字、只是地址的，当作没说名字；在线照改。
+    func testInvisibleNameIsNoName() async {
+        for name in ["\u{3000}", "\u{A0}\u{A0}", "\u{200D}", "\u{200B}\u{2060}\u{FEFF}", "\u{7}\u{85}", "镜投-\u{3000}", "192.0.2.11"] {
+            used(a)
+            await search()
+            let before = store.book()
+            home.set { $0.nudgeAnswers = [self.says(self.a, name)] }
+            watch()
+            await until("变在线") { row(a)?.online == true }
+            XCTAssertEqual(store.book(), before, name.unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: " "))
+            list.watchTvs(false)
+        }
+        home.set { $0.nudgeAnswers = [self.says(self.a, "新\u{3000}名字")] }
+        watch()
+        await until("夹着空白的照用") { row(a)?.name == "新\u{3000}名字" }
+    }
+
+    /// 名字没变时不去拿锁：拿锁会把锁文件建出来。
+    func testNothingNewTakesNoLock() async throws {
+        used(a)
+        await search(answering: a)
+        let lock = dir.appendingPathComponent("tvs.lock")
+        try FileManager.default.removeItem(at: lock)
+        home.set { $0.nudgeAnswers = [self.a] }
+        watch()
+        await rounds()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lock.path))
+        home.set { $0.nudgeAnswers = [self.says(self.a, "新名字")] }
+        await until("换成新名字") { row(a)?.name == "新名字" }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lock.path), "真要写时拿")
+    }
+
+    // MARK: 应答晚到
+
+    /// 问出去还没答：先停在这里，`meanwhile` 做完再让应答回来。
+    private func late(_ answers: [FoundTv], _ meanwhile: () -> Void) async {
+        let hold = DispatchSemaphore(value: 0)
+        home.set { $0.nudgeAnswers = answers; $0.nudgeHold = hold }
+        watch()
+        await until("问出去了") { !nudged.isEmpty }
+        meanwhile()
+        home.set { $0.nudgeHold = nil }
+        hold.signal()
+        await wait()
+    }
+
+    /// 删掉的不回来；撤销以后是原来那条，再问才换名字。
+    func testDeletedStaysDeleted() async {
+        used(b, a)
+        await search(answering: a, b)
+        await late([says(a, "新名字"), b]) { list.remove(["aa11-1"]) }
+        XCTAssertEqual(list.tvs.map(\.tvId), ["bb12-1"])
+        XCTAssertEqual(store.records().map(\.tvId), ["bb12-1"])
+        list.watchTvs(false)
+        list.undoRemove()
+        XCTAssertEqual(list.tvs.map(\.name), ["示例电视", "示例电视二"])
+        watch()
+        await until("撤销以后接着跟") { row(a)?.name == "新名字" }
+        XCTAssertEqual(list.tvs.count, 2)
+    }
+
+    func testNamedWhileAsking() async {
+        used(a)
+        await search(answering: a)
+        await late([says(a, "新名字")]) { list.rename("aa11-1", to: "我起的") }
+        XCTAssertEqual(row(a)?.showName, "我起的")
+    }
+
+    /// 离开首页（进后台、打开别的页面、开始投）以后才到的不要；回来接着问。
+    func testLeavingDropsLateAnswers() async {
+        used(a, b)
+        await search(answering: a)
+        let before = store.book()
+        await late([says(a, "新名字"), b]) { list.watchTvs(false) }
+        XCTAssertEqual(store.book(), before)
+        XCTAssertEqual(row(b)?.online, false)
+        XCTAssertEqual(changes, 0)
+        let n = nudged.count
+        await wait()
+        XCTAssertEqual(nudged.count, n, "停了就不再问")
+        watch()
+        await until("回来接着问") { row(a)?.name == "新名字" && row(b)?.online == true }
+    }
+
+    /// 等的时候又开始搜了：搜到的更新，晚到的不能把名字改回去。
+    func testSearchWinsOverLateAnswers() async {
+        used(a)
+        await search(answering: a)
+        let hold = DispatchSemaphore(value: 0)
+        home.set { $0.hold = hold; $0.answering = [self.says(self.a, "更新的")] }
+        let old = says(a, "旧应答")
+        await late([old]) { list.search() }
+        XCTAssertEqual(row(a)?.name, "示例电视")
+        XCTAssertTrue(list.searching)
+        list.watchTvs(false)
+        hold.signal()
+        await until("搜完") { !list.searching }
+        XCTAssertEqual(row(a)?.name, "更新的")
+    }
+
+    // MARK: 什么时候问
+
+    /// 一轮比间隔还长（主机名解析卡住了）：完了要歇一会儿，不能一轮接一轮。间隔 1 秒时至少歇 0.2 秒。
+    func testLongRoundIsFollowedByARest() async {
+        used(a)
+        await search(answering: a)
+        let hold = DispatchSemaphore(value: 0)
+        home.set { $0.nudgeHold = hold }
+        list.watchTvs(true, every: 1)
+        await until("问出去了") { !nudged.isEmpty }
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        XCTAssertEqual(nudged.count, 1, "上一轮没完，不叠着问")
+        home.set { $0.nudgeHold = nil }
+        let end = Proto.nowMs()
+        hold.signal()
+        await until("歇完接着问") { nudged.count > 1 }
+        XCTAssertGreaterThanOrEqual(Proto.nowMs() - end, 190)
+    }
+
+    func testOnlyOnAnIdleHomePage() {
+        func ok(inFront: Bool = true, covered: Bool = false, preparing: Bool = false, _ phase: SessionPhase = .idle) -> Bool {
+            TvDirectory.mayWatch(inFront: inFront, covered: covered, preparing: preparing, phase: phase)
+        }
+        for p in [SessionPhase.idle, .ended, .denied] { XCTAssertTrue(ok(p), "\(p)") }
+        for p in [SessionPhase.connecting, .waitingConfirm, .streaming, .reconnecting] { XCTAssertFalse(ok(p), "\(p)") }
+        XCTAssertFalse(ok(inFront: false))
+        XCTAssertFalse(ok(covered: true))
+        XCTAssertFalse(ok(preparing: true))
+    }
+}
+
+/// 本机回环上答搜索包的电视：收到一个包，隔一会儿答一次，每次报一个端口。
+private final class LoopbackTv: @unchecked Sendable {
+    let port: Int
+    private let count = Locked(0)
+    var requests: Int { count.with { $0 } }
+
+    init(id: String, ports: [Int]) throws {
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        var a = sockaddr_in(), n = socklen_t(MemoryLayout<sockaddr_in>.size)
+        a.sin_family = sa_family_t(AF_INET)
+        a.sin_addr.s_addr = in_addr_t(0x7F00_0001).bigEndian
+        let ok = withUnsafeMutablePointer(to: &a) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, n) == 0 && getsockname(fd, $0, &n) == 0 }
+        }
+        guard ok else { throw POSIXError(.EADDRNOTAVAIL) }
+        // 5 秒没人问就收摊
+        var quiet = timeval(tv_sec: 5, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &quiet, socklen_t(MemoryLayout<timeval>.size))
+        port = Int(UInt16(bigEndian: a.sin_port))
+        Thread.detachNewThread { [count] in
+            var buf = [UInt8](repeating: 0, count: 1500)
+            while true {
+                var from = sockaddr_in(), len = socklen_t(MemoryLayout<sockaddr_in>.size)
+                let got = withUnsafeMutablePointer(to: &from) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { recvfrom(fd, &buf, buf.count, 0, $0, &len) }
+                }
+                if got <= 0 { break }
+                count.with { $0 += 1 }
+                for p in ports {
+                    let d = Discovery.buildResponse(name: "示例电视", port: p, tvId: id)
+                    _ = d.withUnsafeBytes { b in
+                        withUnsafePointer(to: &from) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, b.baseAddress, b.count, 0, $0, len) } }
+                    }
+                    usleep(50_000)
+                }
+            }
+            close(fd)
+        }
+    }
+}

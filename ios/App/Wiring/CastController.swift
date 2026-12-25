@@ -206,7 +206,11 @@ final class CastController: ObservableObject, CastControlling, TvListKeeping {
     func add(host: String, port: Int) async throws -> TvRecord { try await directory.add(host: host, port: port) }
     func isRecorded(_ id: String) -> Bool { directory.isRecorded(id) }
     func isOffLan(_ id: String) -> Bool { directory.isOffLan(id) }
-    func watchMissing(_ on: Bool) { directory.watchMissing(on) }
+    func watchTvs(_ on: Bool) { directory.watchTvs(on) }
+    var onScannedAnother: ((_ first: TvRecord, _ real: TvRecord) -> Void)? {
+        get { directory.onScannedAnother }
+        set { directory.onScannedAnother = newValue }
+    }
     func rename(_ id: String, to name: String?) { directory.rename(id, to: name) }
     func remove(_ ids: Set<String>) { directory.remove(ids) }
     func undoRemove() { directory.undoRemove() }

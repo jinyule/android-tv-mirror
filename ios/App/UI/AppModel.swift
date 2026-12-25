@@ -70,19 +70,19 @@ final class AppModel: ObservableObject {
     /// 开始投屏前要先办的事：没问过能不能发通知的，问一次。由 RootView 接上。
     var beforeStart: () async -> Void = {}
 
-    @Published var sheet: Sheet? { didSet { watchMissing() } }
+    @Published var sheet: Sheet? { didSet { watchTvs() } }
     @Published var snack: Snack?
-    @Published var ask: Ask?
+    @Published var ask: Ask? { didSet { watchTvs() } }
     @Published var scope: CaptureScope = .wholeScreen
     @Published var managing = false
     @Published var picked: Set<String> = []
-    @Published var showWelcome = false { didSet { watchMissing() } }
+    @Published var showWelcome = false { didSet { watchTvs() } }
     @Published var launchNotice: LaunchNotice?
     @Published private(set) var networkUp = true
     /// 点了开始，正在等用户在系统的框里点。
-    @Published private(set) var awaitingSystem = false { didSet { watchMissing() } }
+    @Published private(set) var awaitingSystem = false { didSet { watchTvs() } }
     /// 镜投开在前台。由 RootView 跟着改。
-    var inFront = false { didSet { watchMissing() } }
+    var inFront = false { didSet { watchTvs() } }
     @Published private(set) var dismissedEnd: Date?
     @Published private var blackHidden = false
     /// 刚答的那条：等会话认的这几秒先不显示。
@@ -96,6 +96,8 @@ final class AppModel: ObservableObject {
     private var lastSwitching: TvRecord?
     private var awaitingTimeout: Task<Void, Never>?
     private var launchTask: Task<Void, Never>?
+    private var reask: Task<Void, Never>?
+    private var reaskTo: TvRecord?
     private var launchWait: LaunchWait?
     private var stoppedByUser = false
     private let defaults: UserDefaults
@@ -115,6 +117,13 @@ final class AppModel: ObservableObject {
         // objectWillChange 在改之前发，放到下一轮主循环再读新值
         watch = cast.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
             MainActor.assumeIsolated { self?.castChanged() }
+        }
+        // 正问着要不要换到扫的那台，才知道是另一台：重新问。框已经收了的不管
+        (cast as? TvListKeeping)?.onScannedAnother = { [weak self] first, real in
+            guard let self, case .switchTv(let tv) = self.ask, tv.id == first.id else { return }
+            self.reaskTo = real
+            self.reask?.cancel()
+            self.reask = Task { [weak self] in await self?.askAgain() }
         }
         if watchNetwork {
             monitor.pathUpdateHandler = { [weak self] path in
@@ -215,12 +224,13 @@ final class AppModel: ObservableObject {
         if !cast.searching { autoSelect() }
         // 后来找到了：收掉「没找到」的提示。隔了一会儿的，不突然替用户开始
         if case .notFound(let tv) = launchNotice, tvs.contains(where: { $0.id == tv.id && $0.online == true }) { launchNotice = nil }
-        watchMissing()
+        watchTvs()
     }
 
-    /// 首页露在前台、没在投、也没在等系统的框，才悄悄问「没找到」的那几台开了没有。
-    private func watchMissing() {
-        (cast as? TvListKeeping)?.watchMissing(inFront && sheet == nil && !showWelcome && !busy && !awaitingSystem)
+    /// 首页开着、没在投时，悄悄问用过的电视开了没有、改名没有。
+    private func watchTvs() {
+        (cast as? TvListKeeping)?.watchTvs(TvDirectory.mayWatch(inFront: inFront, covered: sheet != nil || ask != nil || showWelcome,
+                                                               preparing: awaitingSystem, phase: snap.phase))
     }
 
     private func phaseChanged(from old: SessionPhase, to s: SessionSnapshot) {
@@ -319,6 +329,29 @@ final class AppModel: ObservableObject {
         ask = .switchTv(to: tv)
     }
 
+    /// 框开着时换不了里面的字，要收掉重弹。正在弹出来的框不能收、没收完的时候不能弹：不然新的框点了没反应。
+    private func askAgain() async {
+        let old = ask
+        await waitForPage { $0?.isBeingPresented == true || $0?.isBeingDismissed == true }
+        if Task.isCancelled { return }
+        // 等的时候取消了
+        guard ask == old else { return reaskTo = nil }
+        ask = nil
+        await waitForPage { $0 != nil }
+        guard !Task.isCancelled, let tv = reaskTo else { return }
+        reaskTo = nil
+        if ask == nil { askSwitch(to: tv) }
+    }
+
+    /// 等到最上面盖着的页面、对话框不再是 `busy` 那样，最多 3 秒。
+    private func waitForPage(while busy: (UIViewController?) -> Bool) async {
+        for _ in 0..<30 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            if Task.isCancelled || !busy(scene?.windows.first?.rootViewController?.presentedViewController) { return }
+        }
+    }
+
     /// 真正开始。系统直播按钮那条路由按钮自己弹框，这里只是先把投到哪台、投什么交代好。
     func start() {
         guard selected != nil, !busy else { return }
@@ -349,6 +382,10 @@ final class AppModel: ObservableObject {
     }
 
     func confirmSwitch(_ tv: TvRecord) {
+        // 已经知道扫的是另一台，框还没来得及换
+        let tv = reaskTo ?? tv
+        reask?.cancel()
+        reaskTo = nil
         // 点下去的那一刻正好停了，就选中这台，再点开始就投到它
         if busy { cast.switchTv(to: tv.id) } else { cast.selectedTvId = tv.id }
     }

@@ -6,62 +6,70 @@ extension LanInterface {
     static let loopback = LanInterface(name: "lo0", index: if_nametoindex("lo0"), ip: 0x7F00_0001, prefix: 8)
 }
 
+/// 假的家里网络。
+final class FakeHome: @unchecked Sendable {
+    struct State {
+        /// 答搜索包的电视
+        var answering: [FoundTv] = []
+        /// 端口连得上的地址
+        var open: Set<String> = []
+        /// 只有默认网络（VPN、代理）连得上的地址
+        var openByDefault: Set<String> = []
+        var nets = [LanInterface(name: "en0", index: 1, ip: 0x0A00_0002, prefix: 24)]
+        var asked: [(known: [String], sweep: Bool)] = []
+        var knocks = 0
+        /// 轻轻问过的地址，一次一行
+        var nudged: [[String]] = []
+        /// 只给定时询问的答复
+        var nudgeAnswers: [FoundTv] = []
+        /// `nudgeAnswers` 里不是从问的地址答的也算进来
+        var nudgeAll = false
+        /// 放行以前，轻轻问了不返回
+        var nudgeHold: DispatchSemaphore?
+        var nowMs: Int64 = 1_000_000
+        /// 放行以前，问了不返回
+        var hold: DispatchSemaphore?
+        /// 放行以前，都答了也不算搜完
+        var holdAfter: DispatchSemaphore?
+        var nothingSent = false
+    }
+    let s = Locked(State())
+    var probe: TvProbe {
+        var p = TvProbe()
+        p.nets = { self.s.with { $0.nets } }
+        p.clock = { self.s.with { $0.nowMs } }
+        p.ask = { known, _, sweep, _, heard in
+            let (list, hold) = self.s.with { s -> ([FoundTv], DispatchSemaphore?) in
+                s.asked.append((known, sweep))
+                return (s.answering.filter { sweep || known.contains($0.host) }, s.hold)
+            }
+            hold?.wait()
+            list.forEach(heard)
+            self.s.with { $0.holdAfter }?.wait()
+            return DeviceDiscovery.Outcome(found: list, nothingSent: self.s.with { $0.nothingSent })
+        }
+        p.nudge = { hosts, _, _ in
+            let (list, hold) = self.s.with { s -> ([FoundTv], DispatchSemaphore?) in
+                s.nudged.append(hosts)
+                return ((s.answering + s.nudgeAnswers).filter { s.nudgeAll || hosts.contains($0.host) }, s.nudgeHold)
+            }
+            hold?.wait()
+            return list
+        }
+        p.knockAfterMs = 20
+        p.connects = { host, _, nets, _ in
+            self.s.with { $0.knocks += 1; return nets == nil ? $0.openByDefault.contains(host) : $0.open.contains(host) }
+        }
+        return p
+    }
+    func set(_ f: (inout State) -> Void) { s.with { f(&$0) } }
+}
+
 /// 名单上的「在线」「没找到」什么时候变。
 @MainActor
 final class TvPresenceTests: XCTestCase {
-    /// 假的家里网络。
-    private final class Home: @unchecked Sendable {
-        struct State {
-            /// 答搜索包的电视
-            var answering: [FoundTv] = []
-            /// 端口连得上的地址
-            var open: Set<String> = []
-            /// 只有默认网络（VPN、代理）连得上的地址
-            var openByDefault: Set<String> = []
-            var nets = [LanInterface(name: "en0", index: 1, ip: 0x0A00_0002, prefix: 24)]
-            var asked: [(known: [String], sweep: Bool)] = []
-            var knocks = 0
-            /// 轻轻问过的地址，一次一行
-            var nudged: [[String]] = []
-            /// 只给定时询问的答复
-            var nudgeAnswers: [FoundTv] = []
-            var nowMs: Int64 = 1_000_000
-            /// 放行以前，问了不返回
-            var hold: DispatchSemaphore?
-        }
-        let s = Locked(State())
-        var probe: TvProbe {
-            var p = TvProbe()
-            p.nets = { self.s.with { $0.nets } }
-            p.clock = { self.s.with { $0.nowMs } }
-            p.ask = { known, _, sweep, _, heard in
-                let (list, hold) = self.s.with { s -> ([FoundTv], DispatchSemaphore?) in
-                    s.asked.append((known, sweep))
-                    return (s.answering.filter { sweep || known.contains($0.host) }, s.hold)
-                }
-                hold?.wait()
-                list.forEach(heard)
-                return DeviceDiscovery.Outcome(found: list, nothingSent: false)
-            }
-            p.nudge = { hosts, _, _ in
-                let (list, hold) = self.s.with { s -> ([FoundTv], DispatchSemaphore?) in
-                    s.nudged.append(hosts)
-                    return ((s.answering + s.nudgeAnswers).filter { hosts.contains($0.host) }, s.hold)
-                }
-                hold?.wait()
-                return list
-            }
-            p.knockAfterMs = 20
-            p.connects = { host, _, nets, _ in
-                self.s.with { $0.knocks += 1; return nets == nil ? $0.openByDefault.contains(host) : $0.open.contains(host) }
-            }
-            return p
-        }
-        func set(_ f: (inout State) -> Void) { s.with { f(&$0) } }
-    }
-
     private var dir: URL!
-    private var home: Home!
+    private var home: FakeHome!
     private var store: TvStore!
     private var list: TvDirectory!
     private let tv = FoundTv(name: "客厅", host: "10.0.0.5", port: 27183, tvId: "tv-5")
@@ -69,7 +77,7 @@ final class TvPresenceTests: XCTestCase {
 
     override func setUp() async throws {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("presence-\(UUID().uuidString)")
-        home = Home()
+        home = FakeHome()
         store = TvStore(directory: dir, secrets: NoSecrets(), signal: "test.\(UUID().uuidString)")
         list = TvDirectory(store: store, probe: home.probe)
     }
@@ -332,116 +340,5 @@ final class TvPresenceTests: XCTestCase {
         XCTAssertEqual(list.tvs.count, 2)
         XCTAssertTrue(list.isRecorded(added.id))
         XCTAssertFalse(list.isRecorded("tv-9"))
-    }
-
-    // MARK: 「没找到」的，后来开了
-
-    private var nudged: [[String]] { home.s.with { $0.nudged } }
-    /// 够问好几次的时间。
-    private func wait() async { try? await Task.sleep(nanoseconds: 150_000_000) }
-
-    func testTurnsOnlineByItself() async {
-        store.remember(TvRecord(id: "tv-6", tvId: "tv-6", name: "卧室", host: "10.0.0.6", port: 27183))
-        home.set { $0.answering = [FoundTv(name: "卧室", host: "10.0.0.6", port: 27183, tvId: "tv-6")] }
-        await missed()
-        home.set { $0.knocks = 0; $0.asked = [] }
-        list.watchMissing(true, every: 0.02)
-        await until("问过") { nudged.count >= 2 }
-        XCTAssertEqual(Set(nudged), [["10.0.0.5"]], "只问没找到的那台")
-        XCTAssertEqual(online, false)
-        home.set { $0.answering.append(self.tv) }
-        await until("变在线") { online == true }
-        await wait()
-        let n = nudged.count
-        await wait()
-        XCTAssertEqual(nudged.count, n, "都在线了，一个包也不发")
-        XCTAssertEqual(home.s.with { $0.knocks + $0.asked.count }, 0, "不连端口，不搜网段")
-        XCTAssertFalse(list.searching)
-    }
-
-    func testStopsWhenLeavingHome() async {
-        await missed()
-        list.watchMissing(true, every: 0.02)
-        await until("问过") { !nudged.isEmpty }
-        list.watchMissing(false)
-        let n = nudged.count
-        home.set { $0.answering = [self.tv] }
-        await wait()
-        XCTAssertEqual(nudged.count, n)
-        XCTAssertEqual(online, false)
-        list.watchMissing(true, every: 0.02)
-        await until("回来接着问") { online == true }
-    }
-
-    /// 问到一半离开首页：晚到的答复不算。
-    func testLateAnswerAfterLeavingIsDropped() async {
-        await missed()
-        let hold = DispatchSemaphore(value: 0)
-        home.set { $0.hold = hold; $0.answering = [self.tv] }
-        list.watchMissing(true, every: 0.02)
-        await until("问过") { !nudged.isEmpty }
-        list.watchMissing(false)
-        hold.signal()
-        await wait()
-        XCTAssertEqual(online, false)
-    }
-
-    /// 那个地址换给了另一台电视：答话的不是它，不能写在线，也不能把记录改成那一台。
-    func testAnswerFromAnotherTvDoesNotCount() async {
-        await missed()
-        home.set { $0.answering = [FoundTv(name: "别人", host: "10.0.0.5", port: 27183, tvId: "tv-9")] }
-        list.watchMissing(true, every: 0.02)
-        await until("问过") { nudged.count >= 2 }
-        XCTAssertEqual(online, false)
-        XCTAssertEqual(store.records().map(\.tvId), ["tv-5"])
-    }
-
-    /// 两台都有记录，乙搬到了甲原来的地址并答了询问：谁都不变，记录一条不少、一字不改。下一轮搜索再认。
-    func testMovedTvIsLeftToTheSearch() async {
-        store.remember(TvRecord(id: "tv-6", tvId: "tv-6", name: "卧室", host: "10.0.0.6", port: 27183))
-        await missed()
-        let before = store.records()
-        home.set { $0.nudgeAnswers = [FoundTv(name: "改了名", host: "10.0.0.5", port: 27183, tvId: "tv-6")] }
-        list.watchMissing(true, every: 0.02)
-        await until("问过") { nudged.count >= 3 }
-        XCTAssertEqual(list.tvs.map(\.online), [false, false])
-        XCTAssertEqual(store.records(), before)
-    }
-
-    /// 对得上的那台只变在线：它这会儿报的新名字也不写进记录。
-    func testNudgeDoesNotTouchTheRecord() async {
-        await missed()
-        let before = store.records()
-        home.set { $0.nudgeAnswers = [FoundTv(name: "改了名", host: "10.0.0.5", port: 27183, tvId: "tv-5")] }
-        list.watchMissing(true, every: 0.02)
-        await until("变在线") { online == true }
-        XCTAssertEqual(store.records(), before)
-    }
-
-    /// 没有编号的记录认不准是谁答的：不问、不动。
-    func testRecordWithoutIdIsNotTouched() async {
-        store.remember(TvRecord(id: "addr/10.0.0.5:27183", name: "10.0.0.5", host: "10.0.0.5", port: 27183))
-        await missed(remember: false)
-        let before = store.records()
-        home.set { $0.nudgeAnswers = [FoundTv(name: "别人", host: "10.0.0.5", port: 27183, tvId: "tv-9")] }
-        list.watchMissing(true, every: 0.02)
-        await wait()
-        XCTAssertTrue(nudged.isEmpty)
-        XCTAssertEqual(online, false)
-        XCTAssertEqual(store.records(), before)
-    }
-
-    /// 少答一次不会从在线掉下去；没搜过之前不发包，免得弹出系统的询问框。
-    func testNeverTurnsMissingAndWaitsForPermission() async {
-        store.remember(TvRecord(id: "tv-5", tvId: "tv-5", name: "客厅", host: "10.0.0.5", port: 27183))
-        list.watchMissing(true, every: 0.02)
-        await wait()
-        XCTAssertTrue(nudged.isEmpty)
-        home.set { $0.answering = [self.tv] }
-        await search()
-        home.set { $0.answering = [] }
-        await wait()
-        XCTAssertEqual(online, true)
-        XCTAssertTrue(nudged.isEmpty)
     }
 }

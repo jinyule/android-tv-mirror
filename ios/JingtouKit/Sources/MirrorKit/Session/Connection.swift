@@ -11,7 +11,6 @@ import Foundation
 final class Connection: @unchecked Sendable {
     protocol Listener: AnyObject {
         /// 电视接受了，读写线程还没启动：电视发的密钥要在发出下一条消息之前存好。
-        func connectionAccepted(_ c: Connection)
         func connectionWantsKeyFrame(_ c: Connection)
         func connection(_ c: Connection, wantsMode mode: String)
         func connection(_ c: Connection, wantsFit fit: String)
@@ -130,7 +129,6 @@ final class Connection: @unchecked Sendable {
                                           initialSentBytes: Int64(Proto.preamble.count + h.wireSize), nowUs: Proto.nowUs())
             let c = Connection(host: host, port: port, socket: s, reader: r, helloAck: kv, cc: cc, listener: listener,
                                qLimit: smallMemory ? qQueueLimitSmall : qQueueLimit)
-            listener.connectionAccepted(c)
             c.start()
             return c
         } catch let e as Rejected {
