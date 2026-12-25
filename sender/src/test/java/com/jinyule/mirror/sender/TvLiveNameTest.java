@@ -190,7 +190,7 @@ public class TvLiveNameTest {
         idle(30_000);
         assertEquals("30 秒 6 次", 6, looks());
         for (List<String> hosts : FakeLan.get().looks()) {
-            assertEquals("在线的、没找到的都问，没编号的、没投过的不问", Arrays.asList(HOST_A, HOST_B), hosts);
+            assertEquals("在线的、没找到的、没投过的都问，没编号的记录不问", Arrays.asList(HOST_A, HOST_B, "192.0.2.14"), hosts);
         }
         assertEquals("没有另外搜索", 1, FakeLan.get().searches());
     }
@@ -274,16 +274,6 @@ public class TvLiveNameTest {
     }
 
     // ---------------- 不该变的 ----------------
-
-    @Test public void silenceNeverTakesOnlineAway() {
-        launch();
-        String before = home();
-        FakeLan.get().answer();
-        idle(40_000);
-        assertTrue(looks() >= 7);
-        assertEquals(before, home());
-        assertEquals(SAVED, saved());
-    }
 
     @Test public void wrongIdOrWrongAddressChangesNothing() {
         launch();

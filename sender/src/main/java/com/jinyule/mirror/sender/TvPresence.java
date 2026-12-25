@@ -273,6 +273,16 @@ final class TvPresence {
         return null;
     }
 
+    /** 问 {@code e}，算不算答了（第 71 节）。没有编号的，那个地址上答话的不是列表里另一台就算。 */
+    static boolean answered(DeviceHistory.Entry e, List<DeviceDiscovery.Found> answers, List<TvList.Item> list) {
+        if (e.tvId != null) return answerOf(e, answers) != null;
+        for (DeviceDiscovery.Found f : answers) {
+            if (e.host.equalsIgnoreCase(f.host)
+                    && (f.tvId == null || list.stream().noneMatch(it -> f.tvId.equals(it.tvId)))) return true;
+        }
+        return false;
+    }
+
     /** 应答里电视自己的名字；没带、或者全是看不见的字为 null。 */
     static String nameIn(DeviceDiscovery.Found f) {
         boolean none = Target.of(f.name, f.host, f.port).nameIsAddress() || INVISIBLE.matcher(f.name).matches();

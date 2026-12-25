@@ -25,6 +25,7 @@ final class FakeLan implements MainActivity.Discoverer {
     private final List<List<String>> looks = new ArrayList<>();
     private final List<Consumer<List<DeviceDiscovery.Found>>> pendingLooks = new ArrayList<>();
     private boolean holdLooks;
+    private boolean cannotSend;
     private final List<List<String>> sought = new ArrayList<>();
     private boolean hold;
 
@@ -34,6 +35,7 @@ final class FakeLan implements MainActivity.Discoverer {
         current = f;
         MainActivity.discoverer = f;
         MainActivity.asker = f::ask;
+        MainActivity.knocks = Runnable::run;
         TvPresence.knocker = (ctx, host, port, timeoutMs) -> f.knock(Target.key(host, port));
         TvPresence.seeker = (ctx, timeoutMs, hosts, enough) -> {
             synchronized (f) {
@@ -87,12 +89,19 @@ final class FakeLan implements MainActivity.Discoverer {
                 return;
             }
             for (DeviceDiscovery.Found f : answers) if (hosts.contains(f.host)) result.add(f);
+            if (cannotSend) result = null;
         }
         done.accept(result);
     }
 
     synchronized List<List<String>> looks() {
         return new ArrayList<>(looks);
+    }
+
+    /** 单独问的包发不出去。 */
+    synchronized FakeLan cannotSend(boolean on) {
+        cannotSend = on;
+        return this;
     }
 
     synchronized FakeLan holdLooks() {

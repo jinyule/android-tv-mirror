@@ -101,6 +101,25 @@ final class ScanAdded {
         return out;
     }
 
+    /** 这台后来不在了：刚扫过码也不再算在场（第 71 节）。 */
+    static synchronized void gone(DeviceHistory.Entry tv) {
+        entries.replaceAll(e -> TvDelete.same(tv, e.target.host, e.target.port, e.tvId) ? known(e, tv, Long.MIN_VALUE) : e);
+    }
+
+    /** 又搜了一轮，{@code was} 里原来搜到的、这次没有了的：同样记住它是谁。 */
+    static synchronized void searched(List<DeviceDiscovery.Found> was, List<DeviceDiscovery.Found> now) {
+        for (DeviceDiscovery.Found f : was) {
+            DeviceHistory.Entry tv = new DeviceHistory.Entry(f.name, f.host, f.port, f.tvId);
+            if (now.stream().anyMatch(n -> n.host.equalsIgnoreCase(f.host) || TvDelete.same(tv, n.host, n.port, n.tvId))) continue;
+            entries.replaceAll(e -> TvDelete.same(tv, e.target.host, e.target.port, e.tvId) ? known(e, tv, e.atMs) : e);
+        }
+    }
+
+    /** 现在的码只有地址：搜到时知道的名字和编号记下来，不在了还写得出是哪台，回来了也认得。 */
+    private static Entry known(Entry e, DeviceHistory.Entry tv, long atMs) {
+        return new Entry(tv.target().nameIsAddress() ? e.target : tv.target(), tv.tvId != null ? tv.tvId : e.tvId, atMs);
+    }
+
     /** 把扫到、但列表里还没有的电视追加进去，标成不在场（在场的已经由搜索结果或 {@link #since} 放进列表了）。 */
     static synchronized void addTo(List<TvList.Item> list) {
         for (Entry e : entries) {

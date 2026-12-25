@@ -98,32 +98,40 @@ final class DeviceDiscovery {
         return discover(ctx, timeoutMs, unicastHosts, ds, binder, f -> false);
     }
 
-    /** 只问这几个地址，各发一个包，不广播、不重发；都答了就不等了（第 69 节的自动更新）。 */
+    /**
+     * 只问这几个地址，各发一个包，不广播、不重发；都答了就不等了（第 69 节的自动更新）。
+     * 发包都报错（没网、没有权限）返回 null：等于没问。主机名解析不出来的不算，那是没人答。
+     */
     static List<Found> ask(Context ctx, int timeoutMs, List<String> hosts) {
         try (DatagramSocket socket = new DatagramSocket()) {
             return ask(ctx, timeoutMs, hosts, socket, Network::bindSocket);
         } catch (SocketException | RuntimeException e) {
             Log.w(TAG, "单独问失败", e);
-            return new ArrayList<>();
+            return null;
         }
     }
 
     static List<Found> ask(Context ctx, int timeoutMs, List<String> hosts, DatagramSocket ds, SocketBinder binder) {
         Set<String> left = new HashSet<>(hosts);
-        return discover(ctx, timeoutMs, hosts, ds, binder, f -> {
+        boolean[] sent = new boolean[2];
+        List<Found> found = discover(ctx, timeoutMs, hosts, ds, binder, f -> {
             left.remove(f.host);
             return left.isEmpty();
-        }, false);
+        }, false, sent);
+        return sent[1] && !sent[0] ? null : found;
     }
 
     static List<Found> discover(Context ctx, int timeoutMs, List<String> unicastHosts,
                                 DatagramSocket ds, SocketBinder binder, Predicate<Found> enough) {
-        return discover(ctx, timeoutMs, unicastHosts, ds, binder, enough, true);
+        return discover(ctx, timeoutMs, unicastHosts, ds, binder, enough, true, new boolean[2]);
     }
 
-    /** @param wide true = 连广播一起，发两轮；false = 只发给 unicastHosts，一轮 */
+    /**
+     * @param wide true = 连广播一起，发两轮；false = 只发给 unicastHosts，一轮
+     * @param sent 有包发出去了，第 0 个改成 true；有包发的时候报错，第 1 个改成 true
+     */
     private static List<Found> discover(Context ctx, int timeoutMs, List<String> unicastHosts,
-                                DatagramSocket ds, SocketBinder binder, Predicate<Found> enough, boolean wide) {
+                                DatagramSocket ds, SocketBinder binder, Predicate<Found> enough, boolean wide, boolean[] sent) {
         Map<String, Found> result = new LinkedHashMap<>();
         long start = System.currentTimeMillis();
         long deadline = start + timeoutMs;
@@ -172,7 +180,7 @@ final class DeviceDiscovery {
                 t.setDaemon(true);
                 t.start();
             }
-            sendRound(ds, req, targets);
+            sendRound(ds, req, targets, sent);
             boolean secondSent = !wide;
             byte[] buf = new byte[1500];
             while (true) {
@@ -185,11 +193,11 @@ final class DeviceDiscovery {
                         fresh.add(late);
                     }
                 }
-                if (!fresh.isEmpty()) sendRound(ds, req, fresh);
+                if (!fresh.isEmpty()) sendRound(ds, req, fresh, sent);
                 long now = System.currentTimeMillis();
                 if (!secondSent && now - start >= SECOND_ROUND_MS) {
                     // UDP 可能丢包，第 500 毫秒再发一轮
-                    sendRound(ds, req, targets);
+                    sendRound(ds, req, targets, sent);
                     secondSent = true;
                 }
                 long until = secondSent ? deadline : Math.min(deadline, start + SECOND_ROUND_MS);
@@ -226,14 +234,29 @@ final class DeviceDiscovery {
         return new ArrayList<>(result.values());
     }
 
-    private static void sendRound(DatagramSocket ds, byte[] req, List<InetAddress> targets) {
+    private static void sendRound(DatagramSocket ds, byte[] req, List<InetAddress> targets, boolean[] sent) {
         for (InetAddress target : targets) {
             try {
                 ds.send(new DatagramPacket(req, req.length, target, Protocol.DISCOVERY_PORT));
+                sent[0] = true;
             } catch (Exception e) {
+                sent[1] = true;
                 Log.w(TAG, "发现请求发到 " + target + " 失败: " + e);
             }
         }
+    }
+
+    /** 找电视走的是哪张网：有 Wi-Fi 就是它。没有网、只剩蜂窝数据为 null：没答说明不了什么。 */
+    static Network current(Context ctx) {
+        ConnectivityManager cm = ctx.getSystemService(ConnectivityManager.class);
+        Network wifi = findWifi(cm);
+        if (wifi != null || cm == null) return wifi;
+        Network active = cm.getActiveNetwork();
+        NetworkCapabilities caps = active == null ? null : cm.getNetworkCapabilities(active);
+        boolean cellular = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                && !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                && !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+        return cellular ? null : active;
     }
 
     /** Wi-Fi 那张网（不是 VPN）；没有为 null。{@link TvPresence} 连端口也用它。 */

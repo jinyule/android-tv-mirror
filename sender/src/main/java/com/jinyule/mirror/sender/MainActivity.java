@@ -84,7 +84,7 @@ public class MainActivity extends Activity {
     static final long LOOK_GAP_MS = 5_000;
     private static final int LOOK_WINDOW_MS = 1200;
 
-    /** 单独问这几个地址，问完（任意线程）把应答交给 {@code done}。 */
+    /** 单独问这几个地址，问完（任意线程）把应答交给 {@code done}；一个包都没发出去时交 null。 */
     interface Asker {
         void ask(android.content.Context app, int timeoutMs, List<String> hosts,
                  java.util.function.Consumer<List<DeviceDiscovery.Found>> done);
@@ -93,6 +93,9 @@ public class MainActivity extends Activity {
     /** 测试接缝，同 {@link #discoverer}。 */
     static Asker asker = (app, timeoutMs, hosts, done) ->
             new Thread(() -> done.accept(DeviceDiscovery.ask(app, timeoutMs, hosts)), "镜投-看电视").start();
+
+    /** 在后台连端口。测试接缝，同 {@link #discoverer}。 */
+    static java.util.concurrent.Executor knocks = r -> new Thread(r, "镜投-再看端口").start();
 
     // ---- 进程内保持的状态（Activity 重建不丢） ----
     /**
@@ -121,6 +124,13 @@ public class MainActivity extends Activity {
     private static String castNamed;
     private static boolean looking;
     private static long lastLookMs = Long.MIN_VALUE / 2;
+    /** 最近一次单独问（不管问几台）是什么时候。 */
+    private static long lastAskMs = Long.MIN_VALUE / 2;
+    /** 上次问的时候手机连的是哪张网。 */
+    private static android.net.Network lookNet;
+    /** 首页开着时没了 Wi-Fi，等它回来要搜一轮。 */
+    private static boolean wifiLost;
+    private static final TvAbsence absence = new TvAbsence();
     /** 最近一次自动更新把「没找到」改成「在线」的时刻。 */
     private static long lookFoundAtMs = Long.MIN_VALUE / 2;
     /** 投着的停了要马上搜一轮。 */
@@ -255,7 +265,9 @@ public class MainActivity extends Activity {
         public void run() {
             // 快捷面板切换网络不一定触发 onResume；恢复时立即搜索。
             boolean online = vdTest != null || DeviceDiscovery.hasNetwork(MainActivity.this);
-            if (vdTest == null && noNetwork && online && !discovering) discover();
+            // 只回来了蜂窝数据、已经搜过的不再搜：多半什么也搜不到，反而把列表清了。等 Wi-Fi 回来（look）
+            if (vdTest == null && noNetwork && online && !discovering
+                    && (!searchedOnce || DeviceDiscovery.current(MainActivity.this) != null)) discover();
             else noNetwork = !online;
             // DESIGN-qr-pairing §2.1「提前找」：设置页第 1 / 2 步、第 3 步还没开始时每 10 秒一轮，走到第 3 步时结论已经有了
             if (vdTest == null && online && !discovering && vdPages.wantsQrDiscovery()
@@ -513,6 +525,7 @@ public class MainActivity extends Activity {
         inFront = false;
         com.jinyule.mirror.sender.a11y.A11yAssist.setAppVisible(false);
         handler.removeCallbacks(refresher);
+        absence.reset();
         if (manage != null) manage.closeOpen();
         if (vdPages != null) vdPages.pause();
         if (vdHelper != null) vdHelper.pause();
@@ -1085,6 +1098,7 @@ public class MainActivity extends Activity {
         if (host == null) return;
         final android.content.Context app = getApplicationContext();
         asker.ask(app, LOOK_WINDOW_MS, java.util.Collections.singletonList(host), found -> {
+            if (found == null) return;
             DeviceHistory.onFound(app, found);
             handler.post(() -> {
                 manualItem = ScanAdded.settle(app, found, manualItem);
@@ -1115,6 +1129,8 @@ public class MainActivity extends Activity {
         lastDiscoverStartMs = SystemClock.elapsedRealtime();
         noNetwork = false;
         discovering = true;
+        absence.reset();
+        if (DeviceDiscovery.current(this) != null) wifiLost = false;
         final int gen = ++discoveryGen;
         List<String> hosts = new ArrayList<>();
         List<DeviceHistory.Entry> history = DeviceHistory.load(this);
@@ -1149,6 +1165,7 @@ public class MainActivity extends Activity {
         discovering = false;
         searchedOnce = true;
         searchedSinceMs = lastDiscoverStartMs;
+        ScanAdded.searched(lastFound, found);
         lastFound = TvDelete.visible(this, found); // 刚删掉的多半还开着，先不显示
         lastFoundAtMs = SystemClock.elapsedRealtime();
         renderedListKey = null;
@@ -1161,7 +1178,7 @@ public class MainActivity extends Activity {
         for (Runnable r : done) r.run();
     }
 
-    // ---------------- 自动更新：电视后来才开、电视改了名（第 69 节） ----------------
+    // ---------------- 自动更新：电视后来才开、改了名（第 69 节）、关了（第 71 节） ----------------
 
     /** 首页就在眼前、没在投也没在准备投。 */
     private boolean atHome() {
@@ -1169,25 +1186,154 @@ public class MainActivity extends Activity {
                 && MirrorService.starting() == null && vdPages.preparingTarget() == null;
     }
 
-    /** 每 5 秒单独问一次用过的、知道编号的那几台；不转圈、不连端口，没答的什么都不改。 */
+    /**
+     * 每 5 秒单独问一次：用过的、知道编号的，和列表里搜到但没投过的。有没答的，2 秒后只再问它们（第 71 节）。不转圈。
+     */
     private void look() {
-        long now = SystemClock.elapsedRealtime();
-        if (looking || discovering || !searchedOnce || now - Math.max(lastDiscoverStartMs, lastLookMs) < LOOK_GAP_MS
-                || !atHome()) return;
-        lastLookMs = now;
-        List<String> hosts = new ArrayList<>();
-        for (DeviceHistory.Entry e : DeviceHistory.load(this)) {
-            // 没有编号的认不准是不是它，留给正常搜索
-            if (e.tvId != null && !hosts.contains(e.host)) hosts.add(e.host);
+        if (discovering || !searchedOnce || !atHome()) {
+            absence.reset();
+            return;
         }
+        android.net.Network net = DeviceDiscovery.current(this);
+        if (!java.util.Objects.equals(net, lookNet)) absence.newNetwork();
+        lookNet = net;
+        // 只剩蜂窝数据：可能是手机开着热点给电视用，照旧问；没答的不数
+        if (net == null) wifiLost = true;
+        else if (wifiLost && SystemClock.elapsedRealtime() - lastDiscoverStartMs > AUTO_DISCOVER_THROTTLE_MS) {
+            discover();
+            return;
+        }
+        if (looking) return;
+        dropGone();
+        long now = SystemClock.elapsedRealtime();
+        boolean all = now - Math.max(lastDiscoverStartMs, lastLookMs) >= LOOK_GAP_MS;
+        if (!all && now - lastAskMs < TvAbsence.AGAIN_MS) return;
+        List<DeviceHistory.Entry> asked = new ArrayList<>();
+        List<String> hosts = new ArrayList<>();
+        for (DeviceHistory.Entry e : watched()) {
+            if (!all && !absence.askAgain(keyOf(e), now)) continue;
+            asked.add(e);
+            if (!hosts.contains(e.host)) hosts.add(e.host);
+        }
+        if (all) lastLookMs = now;
         if (hosts.isEmpty()) return;
+        lastAskMs = now;
         looking = true;
-        final int gen = discoveryGen;
+        java.util.function.BooleanSupplier stale = staleCheck();
         asker.ask(getApplicationContext(), LOOK_WINDOW_MS, hosts, found -> handler.post(() -> {
             looking = false;
-            // 这会儿又正常搜了一轮、离开了或开始投了：不要了
-            if (gen == discoveryGen && atHome()) looked(found);
+            if (stale.getAsBoolean()) return;
+            if (found == null) { // 没问成，不算没答
+                absence.reset();
+                return;
+            }
+            looked(found);
+            if (net != null) count(asked, found);
         }));
+    }
+
+    /** 从现在起，这会儿又正常搜了一轮、离开过、换了网络或开始投了，结果就不要了。 */
+    private java.util.function.BooleanSupplier staleCheck() {
+        final int gen = discoveryGen;
+        final int epoch = absence.epoch();
+        return () -> gen != discoveryGen || epoch != absence.epoch() || !atHome()
+                || !java.util.Objects.equals(lookNet, DeviceDiscovery.current(this));
+    }
+
+    /** 要问的：没有编号的记录认不准是不是它，留给正常搜索；没投过的，搜到过的才问。 */
+    private List<DeviceHistory.Entry> watched() {
+        List<DeviceHistory.Entry> out = new ArrayList<>();
+        for (DeviceHistory.Entry e : DeviceHistory.load(this)) if (e.tvId != null) out.add(e);
+        for (TvList.Item it : items()) {
+            if (!it.inHistory && (it.found || it.tvId != null)) {
+                out.add(new DeviceHistory.Entry(it.target.name, it.target.host, it.target.port, it.tvId));
+            }
+        }
+        return out;
+    }
+
+    /** 同 {@link TvList.Item#key()}。 */
+    private static String keyOf(DeviceHistory.Entry e) {
+        return e.tvId != null ? e.tvId : Target.key(e.host, e.port);
+    }
+
+    /** 数一数写着「在线」却没答的；连着几轮没答的再连一次端口，也连不上才算不在（第 71 节）。 */
+    private void count(List<DeviceHistory.Entry> asked, List<DeviceDiscovery.Found> answers) {
+        long now = SystemClock.elapsedRealtime();
+        List<TvList.Item> list = items();
+        List<DeviceHistory.Entry> doubt = new ArrayList<>();
+        for (DeviceHistory.Entry e : asked) {
+            String key = keyOf(e);
+            boolean online = false;
+            int here = 0;
+            for (TvList.Item it : list) {
+                online |= it.found && it.key().equals(key);
+                if (it.target.key().equals(Target.key(e.host, e.port))) here++;
+            }
+            // 是从别的地址搜到的（手填的地址不跟着改）：记着的那里没人答，说明不了什么
+            for (DeviceDiscovery.Found f : lastFound) {
+                online &= e.tvId == null || !e.tvId.equals(f.tvId) || e.host.equalsIgnoreCase(f.host);
+            }
+            if (!online || TvPresence.answered(e, answers, list)) {
+                absence.clear(key);
+                continue;
+            }
+            boolean other = here > 1;
+            for (DeviceDiscovery.Found f : answers) other |= e.host.equalsIgnoreCase(f.host);
+            if (!absence.missed(key, other, now)) continue;
+            // 端口分不出是哪台：那里不止一台，就不连
+            if (absence.taken(key)) absence.gone(key);
+            else doubt.add(e);
+        }
+        dropGone();
+        if (doubt.isEmpty()) return;
+        looking = true;
+        java.util.function.BooleanSupplier stale = staleCheck();
+        final android.content.Context app = getApplicationContext();
+        knocks.execute(() -> {
+            List<DeviceDiscovery.Found> open = TvPresence.stillOpen(app, doubt, new ArrayList<>());
+            handler.post(() -> {
+                looking = false;
+                if (stale.getAsBoolean()) return;
+                for (DeviceHistory.Entry e : doubt) {
+                    if (open.stream().anyMatch(f -> TvDelete.same(e, f.host, f.port, f.tvId))) {
+                        absence.open(keyOf(e), SystemClock.elapsedRealtime());
+                    } else {
+                        absence.gone(keyOf(e));
+                    }
+                }
+                dropGone();
+            });
+        });
+    }
+
+    /** 不在了的：「在线」改成「没找到」；没投过的收掉，正选中的留着。正弹着说它的框，等关了再改。 */
+    private void dropGone() {
+        List<String> gone = absence.gone();
+        if (gone.isEmpty()) return;
+        List<TvList.Item> list = items();
+        TvList.Item selected = selected(list);
+        List<DeviceDiscovery.Found> left = new ArrayList<>(lastFound);
+        boolean changed = false;
+        for (TvList.Item it : list) {
+            if (!gone.contains(it.key()) || askingAbout(it)) continue;
+            absence.clear(it.key());
+            if (it == selected && !it.inHistory) manualItem = it;
+            DeviceHistory.Entry e = new DeviceHistory.Entry(it.target.name, it.target.host, it.target.port, it.tvId);
+            left.removeIf(f -> TvDelete.same(e, f.host, f.port, f.tvId));
+            if (castSeen != null && TvDelete.same(e, castSeen.target.host, castSeen.target.port, castSeen.tvId)) castSeen = null;
+            ScanAdded.gone(e);
+            changed = true;
+        }
+        if (!changed) return;
+        lastFound = left;
+        refreshStatus();
+    }
+
+    /** 正弹着起名、换电视、「要删吗」，说的是（或可能是）这一台。 */
+    private boolean askingAbout(TvList.Item it) {
+        if (renaming != null && renaming.key().equals(it.key())) return true;
+        return confirmation != null && confirmation.isShowing() && (switchTarget == null || isTv(it, switchTarget));
     }
 
     /**
@@ -1211,6 +1357,13 @@ public class MainActivity extends Activity {
                 changed |= TvPresence.put(all, TvPresence.found(name == null ? e.target() : e.target().withName(name), e.tvId));
             }
             if (back) lookFoundAtMs = SystemClock.elapsedRealtime();
+        }
+        // 没投过、写着「没找到」留在列表里的，也会回来
+        for (TvList.Item it : list) {
+            if (it.inHistory || it.found) continue;
+            DeviceDiscovery.Found f = TvPresence.answerOf(
+                    new DeviceHistory.Entry(it.target.name, it.target.host, it.target.port, it.tvId), answers);
+            if (f != null) changed |= TvPresence.put(all, f);
         }
         if (!changed) return;
         lastFound = all;
