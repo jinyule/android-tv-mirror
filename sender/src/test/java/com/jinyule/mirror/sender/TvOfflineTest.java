@@ -313,6 +313,57 @@ public class TvOfflineTest {
         assertEquals("没有重新搜", 1, lan().searches());
     }
 
+    /** 现在的码只有地址和令牌，不带编号和名字。 */
+    private void scanBareCode() {
+        controller.pause();
+        ScanAdded.add(DiscoveryQr.parse(DiscoveryQr.build(Collections.singletonList(HOST_C), PORT, "ABCD2345")),
+                HOST_C, SystemClock.elapsedRealtime());
+        controller.resume();
+        idle(100);
+    }
+
+    private void keepsItsNameAndComesBack() {
+        TvList.Item it = item(ID_C);
+        assertNotNull("还认得是哪台", it);
+        assertFalse(it.found);
+        assertEquals(C.name, it.target.name);
+        assertEquals("没有多出一行", 3, items().size());
+        assertEquals(Copy.P_DEV_MISSING, SessionUi.rowMeta(it, false, true).text);
+        lan().answer(A, B, C);
+        idle(6_000);
+        assertTrue("自己回来", online(ID_C));
+        assertEquals(3, items().size());
+    }
+
+    @Test public void tvAddedByABareCodeKeepsItsNameAndComesBack() {
+        launch(A, B, C);
+        scanBareCode();
+        assertTrue(online(ID_C));
+        lan().answer(A, B);
+        assertTrue(untilOffline(ID_C, 15_000) >= 0);
+        keepsItsNameAndComesBack();
+    }
+
+    /** 同上，但不在了是正常那轮搜索发现的。 */
+    @Test public void searchAlsoKeepsTheNameOfATvAddedByABareCode() {
+        launch(A, B, C);
+        scanBareCode();
+        lan().answer(A, B);
+        ReflectionHelpers.callInstanceMethod(a, "discover");
+        idle(100);
+        keepsItsNameAndComesBack();
+    }
+
+    /** 在线是因为刚投过：判了不在，也要清掉。 */
+    @Test public void justCastTvAlsoGoesMissing() {
+        launch(B);
+        assertFalse(online(ID_A));
+        ReflectionHelpers.setStaticField(MainActivity.class, "castSeen",
+                new ScanAdded.Entry(A2(), ID_A, SystemClock.elapsedRealtime()));
+        assertTrue(online(ID_A));
+        assertTrue(untilOffline(ID_A, 15_000) >= 0);
+    }
+
     // ---------------- 弹着框 ----------------
 
     @Test public void nothingMovesWhileItsRenameBoxIsOpen() {
@@ -429,7 +480,15 @@ public class TvOfflineTest {
         assertTrue("一直发不出去也不判", online(ID_A));
     }
 
-    /** 真的 {@link DeviceDiscovery#ask}：一个都没发出去是 null，发出去了没人答是空的。 */
+    /** 真的 {@link DeviceDiscovery#ask}：主机名解析不出来，算没人答，不算没问成。 */
+    @Test public void unresolvedHostNameCountsAsUnanswered() throws Exception {
+        try (java.net.DatagramSocket ds = new java.net.DatagramSocket()) {
+            assertEquals(Collections.emptyList(),
+                    DeviceDiscovery.ask(ctx(), 150, Collections.singletonList("[解析不了"), ds, (n, s) -> { }));
+        }
+    }
+
+    /** 真的 {@link DeviceDiscovery#ask}：发包报错是 null，发出去了没人答是空的。 */
     @Test public void askTellsUnsentFromUnanswered() throws Exception {
         for (boolean broken : new boolean[] {true, false}) {
             try (java.net.DatagramSocket ds = new java.net.DatagramSocket() {
@@ -456,6 +515,93 @@ public class TvOfflineTest {
         idle(20_000);
         assertEquals("没网不问", n, lan().looks().size());
         assertTrue("也不判", online(ID_A));
+    }
+
+    // ---------------- 只剩蜂窝数据 ----------------
+
+    private static void cellularOnly() {
+        ConnectivityManager cm = ctx().getSystemService(ConnectivityManager.class);
+        ShadowConnectivityManager nets = Shadows.shadowOf(cm);
+        nets.clearAllNetworks();
+        nets.setActiveNetworkInfo(ShadowNetworkInfo.newInstance(NetworkInfo.DetailedState.CONNECTED,
+                ConnectivityManager.TYPE_MOBILE, 0, true, true));
+        NetworkCapabilities c = ShadowNetworkCapabilities.newInstance();
+        Shadows.shadowOf(c).addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR);
+        nets.setNetworkCapabilities(cm.getActiveNetwork(), c);
+    }
+
+    private static void noNetworkAtAll() {
+        Shadows.shadowOf(ctx().getSystemService(ConnectivityManager.class)).setActiveNetworkInfo(null);
+    }
+
+    @Test public void cellularOnlyJudgesNothingAndWifiBackSearchesOnce() {
+        wifi(7);
+        launch(A, B, C);
+        lan().answer();
+        nextLook();
+        nextLook();
+        noNetworkAtAll(); // 路由器重启：先是一张网都没有，再退到蜂窝数据
+        idle(1_000);
+        cellularOnly();
+        int looks = lan().looks().size();
+        idle(60_000);
+        assertEquals("不问", looks, lan().looks().size());
+        assertTrue("显示原样", online(ID_A) && online(ID_B) && online(ID_C));
+        assertEquals("也不在蜂窝上搜", 1, lan().searches());
+        lan().answer(A, C);
+        wifi(8);
+        idle(1_000);
+        assertEquals("Wi-Fi 回来搜一轮", 2, lan().searches());
+        assertTrue(online(ID_A) && online(ID_C));
+        assertFalse("搜的结果说了算", online(ID_B));
+        idle(30_000);
+        assertEquals("只搜一轮", 2, lan().searches());
+    }
+
+    @Test public void flappingWifiDoesNotSearchOverAndOver() {
+        wifi(7);
+        launch(A, B);
+        idle(12_000);
+        for (int i = 0; i < 10; i++) {
+            cellularOnly();
+            idle(1_000);
+            wifi(10 + i);
+            idle(1_000);
+        }
+        assertTrue("20 秒里搜了 " + (lan().searches() - 1) + " 轮", lan().searches() - 1 <= 2);
+        idle(12_000);
+        int n = lan().searches();
+        idle(30_000);
+        assertEquals("稳住以后不再搜", n, lan().searches());
+    }
+
+    @Test public void wifiBackWhilePreparingToCastDoesNotSearch() {
+        wifi(7);
+        launch(A, B);
+        idle(12_000);
+        cellularOnly();
+        idle(1_000);
+        ReflectionHelpers.setField(a, "pendingHost", HOST_A);
+        ReflectionHelpers.setField(a, "pendingPort", PORT);
+        wifi(8);
+        idle(20_000);
+        assertEquals(1, lan().searches());
+        ReflectionHelpers.setField(a, "pendingHost", null);
+    }
+
+    /** 换了网络，「端口连得上」就过时了：不等 30 秒，数满三轮就再连。 */
+    @Test public void newNetworkForgetsThePortWasOpen() {
+        wifi(7);
+        lan().open(KEY_A);
+        launch(A, B);
+        lan().answer(B);
+        for (int i = 0; i < 3; i++) nextLook();
+        assertEquals(1, lan().knocked().size());
+        lan().open();
+        wifi(8);
+        for (int i = 0; i < 3; i++) nextLook();
+        assertEquals("又连了一次", 2, lan().knocked().size());
+        assertFalse(online(ID_A));
     }
 
     private static void wifi(int netId) {

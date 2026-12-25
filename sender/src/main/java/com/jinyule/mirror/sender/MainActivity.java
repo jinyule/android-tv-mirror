@@ -128,6 +128,8 @@ public class MainActivity extends Activity {
     private static long lastAskMs = Long.MIN_VALUE / 2;
     /** 上次问的时候手机连的是哪张网。 */
     private static android.net.Network lookNet;
+    /** 首页开着时没了 Wi-Fi，等它回来要搜一轮。 */
+    private static boolean wifiLost;
     private static final TvAbsence absence = new TvAbsence();
     /** 最近一次自动更新把「没找到」改成「在线」的时刻。 */
     private static long lookFoundAtMs = Long.MIN_VALUE / 2;
@@ -263,7 +265,9 @@ public class MainActivity extends Activity {
         public void run() {
             // 快捷面板切换网络不一定触发 onResume；恢复时立即搜索。
             boolean online = vdTest != null || DeviceDiscovery.hasNetwork(MainActivity.this);
-            if (vdTest == null && noNetwork && online && !discovering) discover();
+            // 只回来了蜂窝数据时不搜：什么也搜不到，反而把列表清了。等 Wi-Fi 回来（look）
+            if (vdTest == null && noNetwork && online && !discovering
+                    && DeviceDiscovery.current(MainActivity.this) != null) discover();
             else noNetwork = !online;
             // DESIGN-qr-pairing §2.1「提前找」：设置页第 1 / 2 步、第 3 步还没开始时每 10 秒一轮，走到第 3 步时结论已经有了
             if (vdTest == null && online && !discovering && vdPages.wantsQrDiscovery()
@@ -1126,6 +1130,7 @@ public class MainActivity extends Activity {
         noNetwork = false;
         discovering = true;
         absence.reset();
+        if (DeviceDiscovery.current(this) != null) wifiLost = false;
         final int gen = ++discoveryGen;
         List<String> hosts = new ArrayList<>();
         List<DeviceHistory.Entry> history = DeviceHistory.load(this);
@@ -1160,6 +1165,7 @@ public class MainActivity extends Activity {
         discovering = false;
         searchedOnce = true;
         searchedSinceMs = lastDiscoverStartMs;
+        ScanAdded.searched(lastFound, found);
         lastFound = TvDelete.visible(this, found); // 刚删掉的多半还开着，先不显示
         lastFoundAtMs = SystemClock.elapsedRealtime();
         renderedListKey = null;
@@ -1191,6 +1197,14 @@ public class MainActivity extends Activity {
         android.net.Network net = DeviceDiscovery.current(this);
         if (!java.util.Objects.equals(net, lookNet)) absence.newNetwork();
         lookNet = net;
+        if (net == null) { // 只剩蜂窝数据：和断网一样，不问、不数
+            wifiLost = true;
+            return;
+        }
+        if (wifiLost && SystemClock.elapsedRealtime() - lastDiscoverStartMs > AUTO_DISCOVER_THROTTLE_MS) {
+            discover();
+            return;
+        }
         if (looking) return;
         dropGone();
         long now = SystemClock.elapsedRealtime();

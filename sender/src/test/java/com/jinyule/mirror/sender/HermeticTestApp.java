@@ -70,6 +70,7 @@ public class HermeticTestApp extends Application implements TestLifecycleApplica
         TvAbsence absence = ReflectionHelpers.getStaticField(c, "absence");
         absence.newNetwork();
         ReflectionHelpers.setStaticField(c, "lookNet", null);
+        ReflectionHelpers.setStaticField(c, "wifiLost", false);
         ReflectionHelpers.setStaticField(c, "lookFoundAtMs", Long.MIN_VALUE / 2);
         ReflectionHelpers.setStaticField(c, "checkAfterCast", false);
     }
