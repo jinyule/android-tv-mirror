@@ -375,8 +375,8 @@ private struct TvRow: View {
         }
         .contextMenu {
             if !model.managing {
-                Button { model.sheet = .tvInfo(tv.id) } label: { Label("详情", systemImage: "info.circle") }
-                Button { model.sheet = .rename(tv.id) } label: { Label("改名", systemImage: "pencil") }
+                Button { model.fromMenu(.tvInfo(tv.id), tv) } label: { Label("详情", systemImage: "info.circle") }
+                Button { model.fromMenu(.rename(tv.id), tv) } label: { Label("改名", systemImage: "pencil") }
                 if model.recorded(tv), !model.busy {
                     Button { withAnimation { model.manage(starting: tv) } } label: { Label("选几台一起删", systemImage: "checklist") }
                 }

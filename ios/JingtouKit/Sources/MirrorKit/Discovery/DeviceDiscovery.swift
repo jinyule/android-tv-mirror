@@ -93,7 +93,7 @@ public enum DeviceDiscovery {
         var found: [FoundTv] = []
         /// 一个包都没发出去：没连网，或没给本地网络权限。
         var nothingSent = true
-        /// 有包被系统拦下：没给本地网络权限，或者网断了。电视关了、地址上没人的不算，那种报「主机不在」。
+        /// 有包没发出去，像是被系统拦下，见 `isRefusal`。
         var refused = false
     }
 
@@ -163,6 +163,10 @@ public enum DeviceDiscovery {
     public static func scan(timeoutMs: Int64 = 2_500) -> [FoundTv] {
         search(known: [], interfaces: LanInterface.current(), sweep: true, timeoutMs: timeoutMs).found
     }
+
+    /// 发不出去多半是没给本地网络权限或者网断了；报「主机不在」的不是，那是地址上没人。
+    /// 地址上没人时系统偶尔也先报一次「没有路」，光看这个不够，还要用 `probe` 核对。
+    static func isRefusal(_ error: Int32) -> Bool { error != EHOSTDOWN }
 
     /// 往网段里发两个搜索包，看系统放不放行。
     static func probe(_ i: LanInterface) -> Bool {
@@ -238,7 +242,7 @@ public enum DeviceDiscovery {
             }
             if !queue.isEmpty && Proto.nowUs() >= nextSendUs {
                 for (via, ip) in queue.prefix(batch) {
-                    if ports[via].send(request, to: ip, port: port) { out.nothingSent = false } else if errno != EHOSTDOWN { out.refused = true }
+                    if ports[via].send(request, to: ip, port: port) { out.nothingSent = false } else if isRefusal(errno) { out.refused = true }
                 }
                 queue = queue.dropFirst(batch)
                 nextSendUs = Proto.nowUs() + batchGapUs

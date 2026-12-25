@@ -344,15 +344,24 @@ final class TvWatchTests: XCTestCase {
 
     // MARK: 不判的时候
 
+    /// a 正好 2 轮没答，第 3 轮问出去、还没回来时做一件事；第 3 轮也是没答，再往后都答了。
+    private func afterTwoMisses(line: UInt = #line, _ what: () async -> Void) async {
+        let hold = DispatchSemaphore(value: 0), had = nudged.count
+        home.set { $0.nudgeAnswers = []; $0.nudgeFree = had + 2; $0.nudgeHold = hold }
+        watch()
+        await until("第 3 轮问出去了", line: line) { nudged.count == had + 3 }
+        await what()
+        home.set { $0.nudgeAnswers = [self.a]; $0.nudgeHold = nil }
+        hold.signal()
+        await wait()
+    }
+
     /// 离开首页、弹着框：停下重新数，正连着的端口也不算；回来从头数。
     func testLeavingStartsOver() async {
         used(a)
         await search(answering: a)
-        for _ in 0..<4 {
-            await miss(2)
-            list.watchTvs(false)
-        }
-        XCTAssertEqual(row(a)?.online, true)
+        for _ in 0..<3 { await afterTwoMisses { list.watchTvs(false) } }
+        XCTAssertEqual(changes, 0)
         XCTAssertEqual(home.s.with { $0.knocks }, 0)
         let hold = DispatchSemaphore(value: 0)
         home.set { $0.knockHold = hold; $0.nudgeAnswers = [] }
@@ -371,13 +380,11 @@ final class TvWatchTests: XCTestCase {
     func testSearchStartsOver() async {
         used(a)
         await search(answering: a)
-        for _ in 0..<3 {
-            await miss(2)
-            list.watchTvs(false)
-            await search(answering: a)
-        }
-        XCTAssertEqual(row(a)?.online, true)
+        await afterTwoMisses { await search(answering: a) }
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(home.s.with { $0.knocks }, 0)
         // 搜着的时候不问也不判
+        list.watchTvs(false)
         let hold = DispatchSemaphore(value: 0)
         home.set { $0.hold = hold; $0.answering = [self.a] }
         list.search()
@@ -390,26 +397,62 @@ final class TvWatchTests: XCTestCase {
         await until("搜完") { !list.searching }
     }
 
-    /// 换了网络、断了网、包发不出去（没给本地网络权限）：都重新数。
-    func testNetworkTroubleStartsOver() async {
+    private func move(_ n: UInt32) { home.set { $0.nets = [LanInterface(name: "en0", index: 1, ip: 0x0A00_0002 + n, prefix: 24)] } }
+
+    /// 等应答、连端口的时候换了网络：这一轮不算，重新数。
+    func testNetworkChangeWhileAsking() async {
+        used(a)
+        await search(answering: a)
+        await afterTwoMisses { move(1) }
+        XCTAssertEqual(home.s.with { $0.knocks }, 0)
+        list.watchTvs(false)
+        let hold = DispatchSemaphore(value: 0)
+        home.set { $0.knockHold = hold; $0.nudgeAnswers = [] }
+        watch()
+        await until("正连着端口") { home.s.with { $0.knocks } == 1 }
+        move(2)
+        home.set { $0.knockHold = nil; $0.nudgeAnswers = [self.a] }
+        hold.signal()
+        await rounds()
+        XCTAssertEqual(changes, 0)
+    }
+
+    /// 两轮中间换了网络：以前没答的不算。
+    func testNetworkChangeBetweenRounds() async {
+        used(a)
+        await search(answering: a)
+        list.watchTvs(true, every: 1)
+        await until("两轮没答") { nudged.count == 2 }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        move(1)
+        await until("又问了两轮") { nudged.count == 4 }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(row(a)?.online, true)
+        XCTAssertEqual(home.s.with { $0.knocks }, 0)
+    }
+
+    /// 断了网不问；包发不出去（没给本地网络权限）不算没答。好了照样判。
+    func testNoNetworkOrPermissionDoesNotCount() async {
         used(a)
         await search(answering: a)
         let net = home.s.with { $0.nets }
-        for i in 1...4 {
-            await miss(2)
-            home.set { $0.nets = [LanInterface(name: "en0", index: 1, ip: 0x0A00_0002 + UInt32(i), prefix: 24)] }
-        }
-        XCTAssertEqual(row(a)?.online, true)
         home.set { $0.nets = [] }
+        watch()
         await wait()
-        XCTAssertEqual(row(a)?.online, true)
-        home.set { $0.nets = net; $0.nudgeRefused = true; $0.nudgeAnswers = [] }
+        XCTAssertTrue(nudged.isEmpty)
+        home.set { $0.nets = net; $0.nudgeRefused = true }
         await rounds(8)
         XCTAssertEqual(row(a)?.online, true)
         XCTAssertEqual(home.s.with { $0.knocks }, 0)
         XCTAssertEqual(changes, 0)
         home.set { $0.nudgeRefused = false }
         await until("网好了照样判") { row(a)?.online == false }
+    }
+
+    /// 电视关了，系统报「主机不在」：那是真没答。别的发不出去是权限或网络的事。
+    func testDeadHostIsNotARefusal() {
+        XCTAssertFalse(DeviceDiscovery.isRefusal(EHOSTDOWN))
+        for e in [EHOSTUNREACH, ENETUNREACH, ENETDOWN, EPERM] { XCTAssertTrue(DeviceDiscovery.isRefusal(e)) }
     }
 
     /// 间隔 1 秒时：没答的隔 0.4 秒就再问，不等下一个 1 秒；别的照旧。
@@ -420,6 +463,7 @@ final class TvWatchTests: XCTestCase {
         list.watchTvs(true, every: 1)
         await until("变成没找到") { row(a)?.online == false }
         let took = Proto.nowMs() - start
+        XCTAssertEqual(nudged.count, 3, "正好三轮")
         XCTAssertGreaterThanOrEqual(took, 1_790)
         XCTAssertLessThan(took, 2_600)
     }

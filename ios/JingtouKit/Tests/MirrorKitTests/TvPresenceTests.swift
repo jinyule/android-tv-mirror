@@ -32,8 +32,9 @@ final class FakeHome: @unchecked Sendable {
         var knockHold: DispatchSemaphore?
         /// 连过端口的地址
         var knocked: [String] = []
-        /// 放行以前，轻轻问了不返回
+        /// 放行以前，轻轻问了不返回；前 `nudgeFree` 次不拦
         var nudgeHold: DispatchSemaphore?
+        var nudgeFree = 0
         var nowMs: Int64 = 1_000_000
         /// 放行以前，问了不返回
         var hold: DispatchSemaphore?
@@ -59,9 +60,10 @@ final class FakeHome: @unchecked Sendable {
         p.nudge = { hosts, _, _ in
             let (list, hold) = self.s.with { s -> ([FoundTv]?, DispatchSemaphore?) in
                 s.nudged.append(hosts)
-                if s.nudgeRefused { return (nil, s.nudgeHold) }
+                let hold = s.nudged.count > s.nudgeFree ? s.nudgeHold : nil
+                if s.nudgeRefused { return (nil, hold) }
                 let says = s.nudgeScript.isEmpty ? s.answering + s.nudgeAnswers : s.nudgeScript.removeFirst()
-                return (says.filter { s.nudgeAll || hosts.contains($0.host) }, s.nudgeHold)
+                return (says.filter { s.nudgeAll || hosts.contains($0.host) }, hold)
             }
             hold?.wait()
             return list

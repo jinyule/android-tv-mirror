@@ -321,6 +321,11 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 从长按菜单打开面板。菜单开着时，没投过的那台关了，那一行已经收掉：说一声，不弹空面板。
+    func fromMenu(_ panel: Sheet, _ tv: TvRecord) {
+        if tvs.contains(where: { $0.id == tv.id }) { sheet = panel } else { show(Snack(text: "没找到\(q(tv))，可能关了", icon: "exclamationmark.circle")) }
+    }
+
     /// 问要不要换到这台。面板、扫码页还没收完也可以直接调：`SheetHost` 会等收完再弹。
     func askSwitch(to tv: TvRecord) {
         guard busy, let now = snap.tv, tv.id != now.id else { return }
