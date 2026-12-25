@@ -49,7 +49,7 @@ final class TvNames {
             if (e.getValue() instanceof String) names.put(e.getKey(), (String) e.getValue());
         }
         TvDelete.finishInterrupted(ctx);
-        for (DeviceHistory.Entry e : DeviceHistory.load(ctx)) learn(ctx, e.host, e.port, e.tvId);
+        learn(ctx, DeviceHistory.load(ctx));
     }
 
     /** 知道了这个地址上是哪台电视（搜到、连上、扫码、历史）。 */
@@ -73,8 +73,17 @@ final class TvNames {
         ids.remove(Target.key(host, port));
     }
 
-    static void learn(Context ctx, List<DeviceHistory.Entry> history) {
-        for (DeviceHistory.Entry e : history) learn(ctx, e.host, e.port, e.tvId);
+    /** 照记录登记。记录可能过时：已经知道这个地址上是另一台的，或者记录里就有两台写着同一个地址的，不登记。 */
+    static synchronized void learn(Context ctx, List<DeviceHistory.Entry> history) {
+        for (DeviceHistory.Entry e : history) {
+            if (e.tvId == null) continue;
+            String at = ids.get(Target.key(e.host, e.port));
+            boolean other = at != null && !at.equals(e.tvId);
+            for (DeviceHistory.Entry o : history) {
+                other |= o.tvId != null && !o.tvId.equals(e.tvId) && Target.key(o.host, o.port).equals(Target.key(e.host, e.port));
+            }
+            if (!other) learn(ctx, e.host, e.port, e.tvId);
+        }
     }
 
     /** 起名；空名字 = 恢复原名。名字先经 {@link #clean}。 */
@@ -172,7 +181,7 @@ final class TvNames {
     }
 
     private static String idOf(Target t, String tvId) {
-        return ProtocolFields.isValidTvId(tvId) ? tvId : ids.get(t.key());
+        return ProtocolFields.isValidTvId(tvId) ? tvId : t.tvId != null ? t.tvId : ids.get(t.key());
     }
 
     private static String keyOf(Target t, String tvId) {

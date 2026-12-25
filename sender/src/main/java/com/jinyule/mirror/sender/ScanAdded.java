@@ -1,5 +1,7 @@
 package com.jinyule.mirror.sender;
 
+import android.content.Context;
+
 import com.jinyule.mirror.proto.DiscoveryQr;
 
 import java.util.ArrayList;
@@ -30,7 +32,7 @@ final class ScanAdded {
         final long atMs;
 
         Entry(Target target, String tvId, long atMs) {
-            this.target = target;
+            this.target = target.withId(tvId);
             this.tvId = tvId;
             this.atMs = atMs;
         }
@@ -39,6 +41,8 @@ final class ScanAdded {
     private static final List<Entry> entries = new ArrayList<>();
     private static TvList.Item pendingSelection;
     private static String pendingName;
+    private static Target bare;
+    private static String bareKey;
 
     /**
      * 码里有多个地址时选哪一个：和手机在同一网段的优先（按手机各个 IPv4 的前缀比较），都不在时用第一个。
@@ -79,6 +83,8 @@ final class ScanAdded {
         while (entries.size() > MAX) entries.remove(entries.size() - 1);
         TvList.Item item = new TvList.Item(t, info.tvId, false, true);
         pendingSelection = item;
+        bare = info.tvId == null ? t : null;
+        bareKey = null;
         // 码里没名字（新电视的紧凑码）时不拿地址冒充名字，首页按列表里的名字或通用说法提示
         pendingName = info.name != null ? t.name : null;
         return item;
@@ -112,25 +118,66 @@ final class ScanAdded {
     private static TvList.Item find(List<TvList.Item> list, Entry e) {
         for (TvList.Item it : list) {
             if (e.tvId != null && e.tvId.equals(it.tvId)) return it;
-            if (it.target.sameAddress(e.target)) return it;
         }
-        return null;
+        return TvList.at(list, e.target);
     }
 
     /**
      * 取走排着的选中（只取一次）。列表里同 tvId 的那一项优先（历史里有这台时用历史那一行，不出两行）。
      */
     static synchronized TvList.Item takeSelection(List<TvList.Item> list) {
+        TvList.Item it = pick(list);
+        if (it != null && bare != null) bareKey = it.key();
+        return it;
+    }
+
+    /**
+     * 扫的码不带编号、还没问出那里现在是哪台：选中的那一行（{@code key}）只是按地址认的，可能过时。用户正对着这台电视，
+     * 投它就按扫到的地址连，不带编号，连上由电视说自己是谁（第 70 节）。别的目标原样返回。
+     */
+    static synchronized Target asScanned(Target t) {
+        String key = t.tvId != null ? t.tvId : t.key();
+        return bare == null || !key.equals(bareKey) ? t : Target.of(t.nameIsAddress() ? null : t.name, bare.host, bare.port);
+    }
+
+    /**
+     * 搜完一轮，看刚扫的那个地址上答话的是哪台。{@code picked} 是首页现在选中的那一行：还是扫码选中的那一行才换，
+     * 用户另选了的不抢。没问出来，或者不用换，原样返回。
+     */
+    static synchronized TvList.Item settle(Context ctx, List<DeviceDiscovery.Found> answers, TvList.Item picked) {
+        for (DeviceDiscovery.Found f : answers) {
+            if (bare == null || f.tvId == null || !bare.key().equals(Target.key(f.host, f.port))) continue;
+            TvTrust.heard(ctx, f.host, f.port, f.tvId);
+            boolean still = picked != null && picked.key().equals(bareKey);
+            started();
+            return still ? new TvList.Item(Target.of(f.name, f.host, f.port), f.tvId, false, true) : picked;
+        }
+        return picked;
+    }
+
+    /** 开始投了：之后由连上的那台说了算。 */
+    static synchronized void started() {
+        bare = null;
+        bareKey = null;
+    }
+
+    /** 刚扫的码不带编号，那个地址上记着的又是有编号的：要再问一声那里现在是谁。返回要问的地址，不用问时 null。 */
+    static synchronized String unsure(List<DeviceHistory.Entry> history) {
+        for (DeviceHistory.Entry e : history) {
+            if (bare != null && e.tvId != null && TvDelete.same(e, bare.host, bare.port, null)) return bare.host;
+        }
+        return null;
+    }
+
+    private static TvList.Item pick(List<TvList.Item> list) {
         TvList.Item p = pendingSelection;
         pendingSelection = null;
         if (p == null) return null;
         for (TvList.Item it : list) {
             if (p.tvId != null && p.tvId.equals(it.tvId)) return it;
         }
-        for (TvList.Item it : list) {
-            if (it.target.sameAddress(p.target)) return it;
-        }
-        return p;
+        TvList.Item at = TvList.at(list, p.target);
+        return at != null ? at : p;
     }
 
     /** 刚扫到的电视名（首页轻提示用，只取一次）；没有（或码里没带名字）时 null。 */
@@ -169,5 +216,6 @@ final class ScanAdded {
         entries.clear();
         pendingSelection = null;
         pendingName = null;
+        started();
     }
 }

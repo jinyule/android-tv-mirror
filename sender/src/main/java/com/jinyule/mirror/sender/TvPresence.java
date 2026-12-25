@@ -62,16 +62,65 @@ final class TvPresence {
         }
     }
 
+    /** 找电视：听到 {@code enough} 的那台就提前结束。会阻塞。 */
+    interface Seeker {
+        List<DeviceDiscovery.Found> seek(Context ctx, int timeoutMs, List<String> hosts,
+                java.util.function.Predicate<DeviceDiscovery.Found> enough);
+    }
+
+    /** 测试接缝，同 {@link #knocker}。 */
+    static Seeker seeker = DeviceDiscovery::discover;
+    /** 没找到过约 2 秒还会再连一次、再搜一轮；搜的时候停不下来，所以不搜久。 */
+    private static final int SEEK_MS = 800;
+
+    /**
+     * 这个地址记着（或刚答过话的是）记录里的另一台，不能当成 {@code tvId} 这台。最近就是它自己在这里的则不算
+     * （{@link DeviceHistory#likelyAt}）。
+     */
+    static boolean taken(Context ctx, String host, int port, String tvId) {
+        String key = Target.key(host, port);
+        String here = DeviceHistory.likelyAt(ctx, host, port);
+        if (tvId == null || tvId.equals(here)) return false;
+        for (DeviceHistory.Entry e : DeviceHistory.load(ctx)) {
+            if (e.tvId != null && !e.tvId.equals(tvId) && (e.tvId.equals(here) || Target.key(e.host, e.port).equals(key))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 要连 {@code t} 了（第 70 节）：记着的地址可能归了记录里的另一台时，按编号搜一轮，在新地址上听到它就给新地址；
+     * 那个地址上答话的是别的电视，返回 null，不连。谁都没答，可能只是搜索包被挡了：照原来的地址连，握手时再看编号。
+     * 别的情况原样返回，不搜。会阻塞，在后台线程调。
+     *
+     * @param misled 这一场投屏里已经在那个地址上连到过另一台：不再连它，只搜
+     */
+    static Target locate(Context ctx, Target t, boolean misled) {
+        if (!misled && !taken(ctx, t.host, t.port, t.tvId)) return t;
+        List<DeviceHistory.Entry> history = DeviceHistory.load(ctx);
+        List<String> hosts = new ArrayList<>();
+        for (DeviceHistory.Entry e : history) if (!hosts.contains(e.host)) hosts.add(e.host);
+        for (String h : TvTrust.vacated(ctx, history)) if (!hosts.contains(h)) hosts.add(h);
+        List<DeviceDiscovery.Found> found = seeker.seek(ctx, SEEK_MS, hosts, f -> t.tvId.equals(f.tvId));
+        DeviceHistory.onFound(ctx, found);
+        for (DeviceDiscovery.Found f : found) {
+            if (t.tvId.equals(f.tvId)) return Target.of(t.nameIsAddress() ? f.name : t.name, f.host, f.port).withId(t.tvId);
+        }
+        for (DeviceDiscovery.Found f : found) misled |= Target.key(f.host, f.port).equals(t.key());
+        return misled ? null : t;
+    }
+
     /**
      * 记着的电视里，这一轮没应答、但端口还连得上的。会阻塞（最多 {@link #KNOCK_MS}），在后台线程调。
-     * 那个地址上已经有别的电视应答的不连：地址换了主人。自己这会儿正投着、正在连的那台也不连，在不在看那边的结果。
+     * 那个地址上已经有别的电视应答的、或者归了记录里另一台的不连：地址换了主人。自己这会儿正投着、正在连的那台也不连，在不在看那边的结果。
      */
     static List<DeviceDiscovery.Found> stillOpen(Context ctx, List<DeviceHistory.Entry> known,
             List<DeviceDiscovery.Found> answered) {
         List<DeviceHistory.Entry> quiet = new ArrayList<>();
         for (DeviceHistory.Entry e : known) {
-            boolean skip = answered(e.host, e.tvId, answered) || castingTo(e);
-            for (DeviceHistory.Entry q : quiet) skip |= TvDelete.same(q, e.host, e.port, null);
+            boolean skip = answered(e.host, e.tvId, answered) || castingTo(e) || taken(ctx, e.host, e.port, e.tvId);
+            for (DeviceHistory.Entry q : quiet) skip |= TvDelete.same(q, e.host, e.port, e.tvId);
             if (!skip) quiet.add(e);
         }
         boolean[] open = new boolean[quiet.size()];
@@ -108,7 +157,7 @@ final class TvPresence {
         SessionStatus st = s == null ? null : s.status();
         if (st != null && st.running()) return TvDelete.same(e, st.target.host, st.target.port, s.targetTvId());
         Target soon = MirrorService.starting();
-        return soon != null && TvDelete.same(e, soon.host, soon.port, null);
+        return soon != null && TvDelete.same(e, soon.host, soon.port, soon.tvId);
     }
 
     /** 和一轮搜索并行的连端口：过了 {@link #KNOCK_AFTER_MS} 还没应答的各连一次，不拖长搜索。 */

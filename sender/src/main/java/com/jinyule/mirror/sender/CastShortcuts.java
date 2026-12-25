@@ -63,7 +63,7 @@ final class CastShortcuts {
         }
 
         static Ref of(TvList.Item it) {
-            return new Ref(it.tvId, it.key());
+            return new Ref(it.tvId, it.target.key());
         }
 
         /** 没带（或带坏了）时返回 null，按「上次的电视」处理。 */

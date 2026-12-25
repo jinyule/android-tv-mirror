@@ -116,9 +116,13 @@ final class TvDelete {
                 for (DeviceHistory.Entry e : known) gone.add(new Gone(e, seq));
             }
             String manualKey = DeviceHistory.manualKey(ctx);
+            int port = manualKey == null ? 0 : Integer.parseInt(manualKey.substring(manualKey.lastIndexOf(':') + 1));
+            String host = manualKey == null ? null : manualKey.substring(0, manualKey.lastIndexOf(':'));
+            String manualId = manualKey == null ? null : DeviceHistory.likelyAt(ctx, host, port);
+            boolean kept = manualKey != null && DeviceHistory.countAt(keep, host, port) > 0;
             for (DeviceHistory.Entry e : known) {
-                if (manualKey != null && (manualKey.equals(Target.key(e.host, e.port))
-                        || e.tvId != null && e.tvId.equals(TvNames.idAt(manualKey)))) {
+                if (manualKey != null && (e.tvId != null && manualId != null ? e.tvId.equals(manualId)
+                        : !kept && manualKey.equals(Target.key(e.host, e.port)))) {
                     u.manualAddress = DeviceHistory.loadManualAddress(ctx);
                 }
             }

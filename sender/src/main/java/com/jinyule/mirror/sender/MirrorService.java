@@ -48,6 +48,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
     static final String EXTRA_HOST = "host";
     static final String EXTRA_PORT = "port";
     static final String EXTRA_NAME = "name";
+    static final String EXTRA_TV_ID = "tvId";
     static final String EXTRA_MODE = "mode";
     static final String EXTRA_RESULT_CODE = "resultCode";
     static final String EXTRA_RESULT_DATA = "resultData";
@@ -125,6 +126,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
         Intent i = new Intent(ctx, MirrorService.class).setAction(ACTION_START)
                 .putExtra(EXTRA_HOST, target.host).putExtra(EXTRA_PORT, target.port)
                 .putExtra(EXTRA_NAME, target.nameIsAddress() ? null : target.name).putExtra(EXTRA_MODE, mode)
+                .putExtra(EXTRA_TV_ID, target.tvId)
                 .putExtra(EXTRA_RESULT_CODE, resultCode).putExtra(EXTRA_RESULT_DATA, data);
         starting(target);
         ctx.startForegroundService(i);
@@ -138,6 +140,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
         Intent i = new Intent(ctx, MirrorService.class).setAction(ACTION_START)
                 .putExtra(EXTRA_HOST, target.host).putExtra(EXTRA_PORT, target.port)
                 .putExtra(EXTRA_NAME, target.nameIsAddress() ? null : target.name).putExtra(EXTRA_MODE, mode)
+                .putExtra(EXTRA_TV_ID, target.tvId)
                 .putExtra(EXTRA_APP, app.pkg).putExtra(EXTRA_APP_LABEL, app.label).putExtra(EXTRA_VD_AUDIO, audio);
         starting(target);
         ctx.startForegroundService(i);
@@ -297,7 +300,8 @@ public class MirrorService extends Service implements MirrorSession.Callback {
     private int buildSession(Intent intent) {
         String host = intent.getStringExtra(EXTRA_HOST);
         int port = intent.getIntExtra(EXTRA_PORT, 27183);
-        Target target = Target.of(intent.getStringExtra(EXTRA_NAME), host, port);
+        Target target = Target.of(intent.getStringExtra(EXTRA_NAME), host, port)
+                .withId(intent.getStringExtra(EXTRA_TV_ID));
         String mode = intent.getStringExtra(EXTRA_MODE);
         int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
         Intent data = resultData(intent);

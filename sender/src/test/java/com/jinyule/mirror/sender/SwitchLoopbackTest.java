@@ -244,8 +244,9 @@ public class SwitchLoopbackTest {
         }
 
         KeyValues reject(String reason) {
-            return new KeyValues().put("proto", Protocol.VERSION).put("accepted", 0).put("reason", reason)
+            KeyValues kv = new KeyValues().put("proto", Protocol.VERSION).put("accepted", 0).put("reason", reason)
                     .put("name", name);
+            return tvId == null ? kv : kv.put(Protocol.KEY_TV_ID, tvId);
         }
 
         /** 最近一条已接受的连接。 */
@@ -466,6 +467,30 @@ public class SwitchLoopbackTest {
         final List<String> rememberedTvIds = new CopyOnWriteArrayList<>();
         final List<String> learnedTvIds = new CopyOnWriteArrayList<>();
         volatile boolean released;
+        /** 第 70 节：记录里另一台的编号；握手时认出过它以后，按编号另找会给出的地址（null = 没找到）。 */
+        volatile String anotherId;
+        volatile Target foundAt;
+        volatile boolean metAnother;
+        final AtomicInteger rejections = new AtomicInteger();
+        /** 记到历史时「想投的编号>握手报的编号」。 */
+        final List<String> wanted = new CopyOnWriteArrayList<>();
+
+        @Override
+        public Target locate(Target t) {
+            return metAnother && anotherId != null && !anotherId.equals(t.tvId) ? foundAt : t;
+        }
+
+        @Override
+        public boolean isAnother(Target t, String name, String tvId) {
+            if (!tvId.equals(anotherId)) return false;
+            metAnother = true;
+            return true;
+        }
+
+        @Override
+        public void tvRejected(Target t, Connection.RejectedException e) {
+            rejections.incrementAndGet();
+        }
 
         @Override
         public long nowMs() {
@@ -515,12 +540,14 @@ public class SwitchLoopbackTest {
 
         @Override
         public void remember(Target t, String tvId) {
+            wanted.add(t.tvId + ">" + tvId);
             remembered.add(t.host + ":" + t.port + "=" + t.name);
             if (tvId != null) rememberedTvIds.add(tvId);
         }
 
         @Override
         public void learnTvId(Target t, String tvId) {
+            wanted.add(t.tvId + ">" + tvId);
             learnedTvIds.add(t.name + "=" + tvId);
         }
 
@@ -1682,4 +1709,157 @@ public class SwitchLoopbackTest {
         session = null;
     }
 
+    // ---------------- 地址换了主人（第 70 节） ----------------
+
+    private static final String TV_X = "3f2a9c1e-7b4d-4e8a-9f00-1234567890ab";
+    private static final String TV_Y = "b7c10000-0000-4000-8000-000000000002";
+
+    /** 要投 X，那个地址上接话的却是记录里的 Y：一帧都不发，断开；X 在新地址出现后投过去。 */
+    @Test
+    public void addressTakenByAnotherTvIsNeverCastTo() throws Exception {
+        FakeTv y = new FakeTv("Y");
+        FakeTv x = new FakeTv("X");
+        y.tvId = TV_Y;
+        x.tvId = TV_X;
+        env = new FakeEnv();
+        env.anotherId = TV_Y;
+        session = new MirrorSession(env, y.target().withId(TV_X), Protocol.MODE_LOW_LATENCY, Protocol.FIT_CONTAIN, 1080, true, cb);
+        session.start();
+        await("Y 那边断开", 3000, () -> y.accepted() != null && y.accepted().byeReason() != null);
+        assertEquals("一帧都没给 Y", 0, y.accepted().count(Protocol.VIDEO_DATA));
+        Thread.sleep(2_500);
+        assertEquals("没再去连 Y", 1, y.hellos.get());
+        assertEquals("照旧等着", SessionStatus.Phase.CONNECTING, session.status().phase);
+        assertTrue(env.learnedTvIds.isEmpty() && env.remembered.isEmpty());
+        env.foundAt = x.target().withId(TV_X);
+        await("投到 X", 5000, () -> x.accepted() != null && x.accepted().count(Protocol.VIDEO_DATA) > 3);
+        assertEquals(x.port(), session.status().target.port);
+        assertEquals(1, y.hellos.get());
+    }
+
+    /** 正投着，路由器重启、地址对调：自动重连接到了 Y，也不能投过去。 */
+    @Test
+    public void reconnectNeverLandsOnAnotherTv() throws Exception {
+        FakeTv x = new FakeTv("X");
+        x.tvId = TV_X;
+        TvConn xc = castOn(x);
+        env.anotherId = TV_Y;
+        x.tvId = TV_Y; // 同一个地址，换成 Y 在答
+        xc.close();
+        await("重连接到 Y，又断开", 6000, () -> x.acceptedCount() == 2 && x.accepted().byeReason() != null);
+        assertEquals(0, x.accepted().count(Protocol.VIDEO_DATA));
+        FakeTv moved = new FakeTv("X");
+        moved.tvId = TV_X;
+        env.foundAt = moved.target().withId(TV_X);
+        await("接着投到搬了家的 X", 8000, () -> moved.accepted() != null && moved.accepted().count(Protocol.VIDEO_DATA) > 3);
+        assertEquals(2, x.hellos.get());
+    }
+
+    /** 切换也一样；Y 正忙着要确认时，把请求撤掉，也不按「X 回绝了」记。 */
+    @Test
+    public void switchNeverLandsOnAnotherTv() throws Exception {
+        FakeTv z = new FakeTv("Z");
+        FakeTv y = new FakeTv("Y");
+        FakeTv x = new FakeTv("X");
+        TvConn zc = castOn(z);
+        y.tvId = TV_Y;
+        x.tvId = TV_X;
+        y.policy = Policy.NEED_CONFIRM;
+        env.anotherId = TV_Y;
+        session.switchTo(y.target().withId(TV_X));
+        await("撤掉 Y 上的询问", 4000, () -> !y.withdrawals.isEmpty());
+        assertEquals(0, env.rejections.get());
+        assertStillReceiving(zc, 2_500);
+        assertEquals(1, y.hellos.get());
+        assertNotNull("还在等 X", session.status().switching);
+        env.foundAt = x.target().withId(TV_X);
+        await("切到 X", 5000, () -> x.accepted() != null && x.accepted().count(Protocol.VIDEO_DATA) > 3);
+        await("Z 收到结束", 3000, () -> zc.byeReason() != null);
+        assertEquals(x.port(), session.status().target.port);
+    }
+
+    @Test
+    public void switchAcceptedByAnotherTvIsDropped() throws Exception {
+        FakeTv z = new FakeTv("Z");
+        FakeTv y = new FakeTv("Y");
+        TvConn zc = castOn(z);
+        y.tvId = TV_Y;
+        env.anotherId = TV_Y;
+        session.switchTo(y.target().withId(TV_X));
+        await("Y 接受后被断开", 4000, () -> y.accepted() != null && y.accepted().byeReason() != null);
+        assertEquals(0, y.accepted().count(Protocol.VIDEO_DATA));
+        assertStillReceiving(zc, 300);
+        assertNull(zc.byeReason());
+    }
+
+    /** 第一次连就被 Y 拦下要确认（真电视上最常走的）：撤掉询问，不再碰它，照旧等 X。 */
+    @Test
+    public void firstConnectRejectedByAnotherTv() throws Exception {
+        FakeTv y = new FakeTv("Y");
+        FakeTv x = new FakeTv("X");
+        y.tvId = TV_Y;
+        x.tvId = TV_X;
+        y.policy = Policy.NEED_CONFIRM;
+        env = new FakeEnv();
+        env.anotherId = TV_Y;
+        session = new MirrorSession(env, y.target().withId(TV_X), Protocol.MODE_LOW_LATENCY, Protocol.FIT_CONTAIN, 1080, true, cb);
+        session.start();
+        await("撤掉 Y 上的询问", 4000, () -> !y.withdrawals.isEmpty());
+        Thread.sleep(2_500);
+        assertEquals("没再去连 Y", 1, y.hellos.get());
+        assertEquals("不按 X 回绝了记", 0, env.rejections.get());
+        assertEquals(SessionStatus.Phase.CONNECTING, session.status().phase);
+        env.foundAt = x.target().withId(TV_X);
+        await("投到 X", 5000, () -> x.accepted() != null && x.accepted().count(Protocol.VIDEO_DATA) > 3);
+        assertEquals(1, y.hellos.get());
+    }
+
+    /** 投着的时候地址换给了 Y，重连时 Y 要确认。 */
+    @Test
+    public void reconnectRejectedByAnotherTv() throws Exception {
+        FakeTv x = new FakeTv("X");
+        x.tvId = TV_X;
+        TvConn xc = castOn(x);
+        env.anotherId = TV_Y;
+        x.tvId = TV_Y;
+        x.policy = Policy.NEED_CONFIRM;
+        xc.close();
+        await("撤掉 Y 上的询问", 6000, () -> !x.withdrawals.isEmpty());
+        Thread.sleep(2_500);
+        assertEquals("只碰了 Y 一次", 2, x.hellos.get());
+        assertEquals(0, env.rejections.get());
+        FakeTv moved = new FakeTv("X");
+        moved.tvId = TV_X;
+        env.foundAt = moved.target().withId(TV_X);
+        await("接着投到搬了家的 X", 8000, () -> moved.accepted() != null && moved.accepted().count(Protocol.VIDEO_DATA) > 3);
+    }
+
+    /** 扫码、手填只知道地址：那里是谁就投谁，不断开；之后重连认的就是这一台。 */
+    @Test
+    public void addressOnlyTargetCastsToWhoeverIsThere() throws Exception {
+        FakeTv y = new FakeTv("Y");
+        y.tvId = TV_Y;
+        env = new FakeEnv();
+        env.anotherId = TV_Y;
+        session = new MirrorSession(env, y.target(), Protocol.MODE_LOW_LATENCY, Protocol.FIT_CONTAIN, 1080, true, cb);
+        session.start();
+        await("投到 Y", 5000, () -> y.accepted() != null && y.accepted().count(Protocol.VIDEO_DATA) > 3);
+        assertEquals(TV_Y, session.status().target.tvId);
+        assertEquals(1, y.hellos.get());
+        assertFalse(env.metAnother);
+    }
+
+    /** 报的编号没见过（重装过）：照投，记的时候要知道原来想投的是哪一条。 */
+    @Test
+    public void newIdIsCastAndRecordedAgainstTheWantedTv() throws Exception {
+        FakeTv x = new FakeTv("X");
+        x.tvId = "c8d20000-0000-4000-8000-000000000003";
+        env = new FakeEnv();
+        env.anotherId = TV_Y;
+        session = new MirrorSession(env, x.target().withId(TV_X), Protocol.MODE_LOW_LATENCY, Protocol.FIT_CONTAIN, 1080, true, cb);
+        session.start();
+        await("投到 X", 5000, () -> x.accepted() != null && x.accepted().count(Protocol.VIDEO_DATA) > 3);
+        assertEquals(Collections.singletonList(TV_X + ">" + x.tvId), env.wanted);
+        assertEquals(x.tvId, session.status().target.tvId);
+    }
 }

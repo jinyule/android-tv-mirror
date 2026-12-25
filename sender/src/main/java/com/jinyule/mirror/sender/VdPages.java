@@ -605,19 +605,23 @@ final class VdPages {
             out.putString("vdPrepHost", prepTarget.host);
             out.putString("vdPrepName", prepTarget.name);
             out.putInt("vdPrepPort", prepTarget.port);
+            out.putString("vdPrepTvId", prepTarget.tvId);
             out.putBoolean("vdPrepRetried", prepRetried);
         }
         if (next != null) {
             out.putString("vdHost", next.host);
             out.putString("vdName", next.name);
             out.putInt("vdPort", next.port);
+            out.putString("vdTvId", next.tvId);
         }
         if (search != null) out.putString("vdSearch", search.getText().toString());
     }
 
     void restore(Bundle state) {
         String host = state.getString("vdHost");
-        if (host != null) next = Target.of(state.getString("vdName"), host, state.getInt("vdPort"));
+        if (host != null) {
+            next = Target.of(state.getString("vdName"), host, state.getInt("vdPort")).withId(state.getString("vdTvId"));
+        }
         fromOptions = state.getBoolean("vdFromOptions");
         page = Page.valueOf(state.getString("vdPage", Page.NONE.name()));
         pairParent = Page.valueOf(state.getString("vdPairParent", Page.NONE.name()));
@@ -629,7 +633,8 @@ final class VdPages {
         }
         String prep = state.getString("vdPrepHost");
         if (prep != null) {
-            prepTarget = Target.of(state.getString("vdPrepName"), prep, state.getInt("vdPrepPort"));
+            prepTarget = Target.of(state.getString("vdPrepName"), prep, state.getInt("vdPrepPort"))
+                    .withId(state.getString("vdPrepTvId"));
             prepRetried = state.getBoolean("vdPrepRetried");
             main.removeCallbacks(prepGiveUp);
             main.postDelayed(prepGiveUp, PREP_WAIT_MS);

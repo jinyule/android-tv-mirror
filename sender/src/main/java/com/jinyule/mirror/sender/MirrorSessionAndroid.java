@@ -50,7 +50,26 @@ final class MirrorSessionAndroid implements MirrorSession.Env {
     public void signHello(KeyValues hello, Target t) {
         // 每次连接都从这里开始：之后用户把这台删了，这次连接的结果就不再写回来
         startedAt.put(t.key(), TvDelete.seq());
-        TvTrust.sign(context, hello, t.host, t.port);
+        TvTrust.sign(context, hello, t.host, t.port, t.tvId);
+    }
+
+    @Override
+    public Target locate(Target t) { return TvPresence.locate(context, t, misled.contains(misledKey(t))); }
+
+    /** 这一场投屏里连过、接话的却是另一台的：地址和要投的编号。 */
+    private final java.util.Set<String> misled = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static String misledKey(Target t) { return t.key() + " " + t.tvId; }
+
+    @Override
+    public boolean isAnother(Target t, String name, String tvId) {
+        for (DeviceHistory.Entry e : DeviceHistory.load(context)) {
+            if (!tvId.equals(e.tvId)) continue;
+            misled.add(misledKey(t));
+            DeviceHistory.onDiscovered(context, t.host, t.port, tvId, name);
+            return true;
+        }
+        return false;
     }
 
     private int since(String host, int port) {
@@ -63,6 +82,8 @@ final class MirrorSessionAndroid implements MirrorSession.Env {
     @Override
     public void tvRejected(Target t, Connection.RejectedException e) {
         TvTrust.rejected(context, t.host, t.port, e, since(t.host, t.port));
+        // 只知道地址时猜错了凭证的，它说了自己是谁，下一次就带对
+        if (t.tvId == null) TvNames.learn(context, t.host, t.port, e.tvId);
     }
 
     static KeyValues helloBase(Context context) {
@@ -103,12 +124,12 @@ final class MirrorSessionAndroid implements MirrorSession.Env {
     @Override
     public void remember(Target t, String tvId) {
         DeviceHistory.rememberUnlessDeleted(context, t.nameIsAddress() ? null : t.name, t.host, t.port, tvId,
-                since(t.host, t.port));
+                since(t.host, t.port), t.tvId);
     }
 
     @Override
     public void learnTvId(Target t, String tvId) {
-        DeviceHistory.onDiscovered(context, t.host, t.port, tvId, t.nameIsAddress() ? null : t.name);
+        DeviceHistory.connected(context, t.nameIsAddress() ? null : t.name, t.host, t.port, tvId, since(t.host, t.port), t.tvId);
     }
 
     @Override

@@ -240,9 +240,15 @@ public class MainActivity extends Activity {
     private static final String STATE_PENDING_HOST = "pendingHost";
     private static final String STATE_PENDING_PORT = "pendingPort";
     private static final String STATE_PENDING_NAME = "pendingName";
+    private static final String STATE_PENDING_TV_ID = "pendingTvId";
     private String pendingHost;
     private int pendingPort;
     private String pendingName;
+    private String pendingTvId;
+
+    private Target pendingTarget() {
+        return Target.of(pendingName, pendingHost, pendingPort).withId(pendingTvId);
+    }
 
     private final Runnable refresher = new Runnable() {
         @Override
@@ -309,6 +315,7 @@ public class MainActivity extends Activity {
             pendingHost = savedInstanceState.getString(STATE_PENDING_HOST);
             pendingPort = savedInstanceState.getInt(STATE_PENDING_PORT);
             pendingName = savedInstanceState.getString(STATE_PENDING_NAME);
+            pendingTvId = savedInstanceState.getString(STATE_PENDING_TV_ID);
             String pkg = savedInstanceState.getString("vdPendingApp");
             if (pkg != null) pendingVdApp = new VdUi.App(pkg, savedInstanceState.getString("vdPendingLabel"));
             if (!replayIntent) {
@@ -347,14 +354,15 @@ public class MainActivity extends Activity {
                 showRename(item, savedInstanceState.getString("renameText"));
             } else if (Panel.REMIND.name().equals(panel)) {
                 remind(Target.of(savedInstanceState.getString("remindTv"), savedInstanceState.getString("remindHost"),
-                        savedInstanceState.getInt("remindPort")));
+                        savedInstanceState.getInt("remindPort")).withId(savedInstanceState.getString("remindTvId")));
             } else if (vdTest == null && Panel.VD_OPTIONS.name().equals(panel)) {
                 showVdOptions();
             }
             manage.restoreAsk(savedInstanceState);
             String host = savedInstanceState.getString("switchHost");
             if (host != null && isRunning()) {
-                confirmSwitch(Target.of(savedInstanceState.getString("switchName"), host, savedInstanceState.getInt("switchPort")));
+                confirmSwitch(Target.of(savedInstanceState.getString("switchName"), host, savedInstanceState.getInt("switchPort"))
+                        .withId(savedInstanceState.getString("switchTvId")));
             }
         }
         if (savedInstanceState == null || replayIntent) {
@@ -374,6 +382,7 @@ public class MainActivity extends Activity {
         out.putString(STATE_PENDING_HOST, pendingHost);
         out.putInt(STATE_PENDING_PORT, pendingPort);
         out.putString(STATE_PENDING_NAME, pendingName);
+        out.putString(STATE_PENDING_TV_ID, pendingTvId);
         out.putBoolean("tvExpanded", expanded);
         manage.save(out);
         if (vdPages != null) vdPages.save(out);
@@ -404,12 +413,14 @@ public class MainActivity extends Activity {
                 out.putString("remindTv", remindTarget.name);
                 out.putString("remindHost", remindTarget.host);
                 out.putInt("remindPort", remindTarget.port);
+                out.putString("remindTvId", remindTarget.tvId);
             }
         }
         if (confirmation != null && confirmation.isShowing() && switchTarget != null) {
             out.putString("switchHost", switchTarget.host);
             out.putInt("switchPort", switchTarget.port);
             out.putString("switchName", switchTarget.name);
+            out.putString("switchTvId", switchTarget.tvId);
         }
     }
 
@@ -725,7 +736,9 @@ public class MainActivity extends Activity {
         TvList.Item m = TvList.keepManual(list, manualItem);
         if (m != null) manualItem = m;
         // 只拿到 Target 的地方（银幕卡、主按钮、通知）靠这份登记认出是哪台，和列表写一样的名字
-        for (TvList.Item it : list) TvNames.learn(this, it.target.host, it.target.port, it.tvId);
+        List<DeviceHistory.Entry> shown = new ArrayList<>();
+        for (TvList.Item it : list) shown.add(new DeviceHistory.Entry(it.target.name, it.target.host, it.target.port, it.tvId));
+        TvNames.learn(this, shown);
         return list;
     }
 
@@ -748,11 +761,12 @@ public class MainActivity extends Activity {
             return true;
         }
         return isTv(it, MirrorService.starting()) || isTv(it, vdPages.preparingTarget())
-                || pendingHost != null && isTv(it, Target.of(pendingName, pendingHost, pendingPort));
+                || pendingHost != null && isTv(it, pendingTarget());
     }
 
     private static boolean isTv(TvList.Item it, Target t) {
-        return t != null && (it.target.sameAddress(t) || it.tvId != null && it.tvId.equals(TvNames.idAt(t.key())));
+        return t != null && (it.target.sameAddress(t) || it.tvId != null
+                && it.tvId.equals(t.tvId != null ? t.tvId : TvNames.idAt(t.key())));
     }
 
     /** 能放进一句话里的电视名。 */
@@ -773,7 +787,7 @@ public class MainActivity extends Activity {
             u.picked = manualItem;
             manualItem = null;
         }
-        if (extraTarget != null && TvDelete.anySame(u.tvs, extraTarget, null)) {
+        if (extraTarget != null && TvDelete.anySame(u.tvs, extraTarget, extraTarget.tvId)) {
             u.extra = extraTarget;
             extraTarget = null;
         }
@@ -785,7 +799,7 @@ public class MainActivity extends Activity {
         // 说的是它的卡片也收掉，不然点「重新投屏」又回来了
         HomeShortcut.forget(u.tvs);
         EndReason end = MirrorService.lastEnd();
-        if (end != null && end.target != null && TvDelete.anySame(u.tvs, end.target, null)) MirrorService.dismissLastEnd();
+        if (end != null && end.target != null && TvDelete.anySame(u.tvs, end.target, end.target.tvId)) MirrorService.dismissLastEnd();
         String one = null;
         for (int i = 0; i < go.size(); i++) if (one == null && TvDelete.anySame(u.tvs, go.get(i))) one = names.get(i);
         u.text = u.tvs.size() == 1 ? Copy.f(CopyTvDelete.TD_DONE, one) : Copy.f(CopyTvDelete.TD_DONE_N, u.tvs.size());
@@ -867,7 +881,7 @@ public class MainActivity extends Activity {
         if (status != null) {
             boolean hasCurrent = list.stream().anyMatch(item -> isCurrentTv(item.target, item.tvId, status));
             if (!hasCurrent) list.add(0, new TvList.Item(status.target, null, false, false));
-            if (status.switching != null && !TvList.contains(list, status.switching.to.key())) {
+            if (status.switching != null && list.stream().noneMatch(item -> status.switching.to.sameAddress(item.target))) {
                 list.add(new TvList.Item(status.switching.to, null, false, false));
             }
         }
@@ -875,7 +889,7 @@ public class MainActivity extends Activity {
         key.addAll(Arrays.asList(status != null, expanded, discovering, searchedOnce, noNetwork, manage.on(),
                 selected == null ? null : selected.key()));
         for (TvList.Item item : list) {
-            key.addAll(Arrays.asList(item.key(), TvNames.show(item), item.target.name, item.found, item.inHistory,
+            key.addAll(Arrays.asList(item.key(), item.target.key(), TvNames.show(item), item.target.name, item.found, item.inHistory,
                     tvBusy(item), status == null ? null : rowRole(item, status)));
         }
         if (status != null) key.add(SessionUi.currentTag(status));
@@ -1055,6 +1069,7 @@ public class MainActivity extends Activity {
         if (scanned == null) return;
         manualItem = scanned;
         renderedListKey = null;
+        askScanned();
         String added = ScanAdded.takeAddedName();
         // 新电视的码不带名字：列表里那一行（历史或已搜到）有真名字就用它，否则用通用说法
         Target t = scanned.target.nameIsAddress() && added != null ? scanned.target.withName(added) : scanned.target;
@@ -1062,6 +1077,30 @@ public class MainActivity extends Activity {
         if (t.nameIsAddress() && TvNames.given(t, scanned.tvId) == null) name = null;
         showSnack(name != null ? Copy.f(CopyScan.SC_ADDED, name) : CopyScan.SC_ADDED_NONAME, "check", 4000);
         refreshStatus();
+    }
+
+    /** 刚扫的码不带编号，那个地址上记着的可能已经换了人：单独问那里一声。没答的什么都不改，照地址投（第 70 节）。 */
+    private void askScanned() {
+        String host = ScanAdded.unsure(DeviceHistory.load(this));
+        if (host == null) return;
+        final android.content.Context app = getApplicationContext();
+        asker.ask(app, LOOK_WINDOW_MS, java.util.Collections.singletonList(host), found -> {
+            DeviceHistory.onFound(app, found);
+            handler.post(() -> {
+                manualItem = ScanAdded.settle(app, found, manualItem);
+                List<DeviceDiscovery.Found> all = new ArrayList<>(found);
+                for (DeviceDiscovery.Found f : lastFound) {
+                    boolean stale = false; // 那个地址上原来那台、它自己原来的地址，都过时了
+                    for (DeviceDiscovery.Found now : found) {
+                        stale |= now.tvId != null && now.tvId.equals(f.tvId)
+                                || Target.key(now.host, now.port).equals(Target.key(f.host, f.port));
+                    }
+                    if (!stale) all.add(f);
+                }
+                lastFound = TvDelete.visible(app, all);
+                refreshStatus();
+            });
+        });
     }
 
     /** A21：同一时刻最多一个搜索；代次号丢弃过期结果；开始时不清空上一次的结果。 */
@@ -1078,9 +1117,11 @@ public class MainActivity extends Activity {
         discovering = true;
         final int gen = ++discoveryGen;
         List<String> hosts = new ArrayList<>();
-        for (DeviceHistory.Entry e : DeviceHistory.load(this)) {
+        List<DeviceHistory.Entry> history = DeviceHistory.load(this);
+        for (DeviceHistory.Entry e : history) {
             if (!hosts.contains(e.host)) hosts.add(e.host);
         }
+        for (String h : TvTrust.vacated(this, history)) if (!hosts.contains(h)) hosts.add(h);
         // WP-SCAN：扫码添加的电视也单播一次（跨网段时广播听不到）
         for (String h : ScanAdded.hosts()) if (!hosts.contains(h)) hosts.add(h);
         // 删掉以后用户又自己搜的：原来的地址也问一声，跨网段的才找得回来
@@ -1096,7 +1137,9 @@ public class MainActivity extends Activity {
             List<DeviceDiscovery.Found> all = new ArrayList<>(found);
             all.addAll(round.finish(found));
             handler.post(() -> {
-                if (gen == discoveryGen) finishDiscovery(all);
+                if (gen != discoveryGen) return;
+                manualItem = ScanAdded.settle(app, found, manualItem);
+                finishDiscovery(all);
             });
         });
         refreshStatus();
@@ -1245,7 +1288,7 @@ public class MainActivity extends Activity {
             expanded = false;
             detailsExpanded = false;
             SessionUi.Home home = new SessionUi.Home();
-            home.selected = pendingHost != null ? Target.of(pendingName, pendingHost, pendingPort)
+            home.selected = pendingHost != null ? pendingTarget()
                     : selected != null ? selected.target : null;
             home.selectedFound = selected != null && selected.found;
             home.searching = vdTest == null && discovering;
@@ -1615,7 +1658,7 @@ public class MainActivity extends Activity {
             requestStart(target);
             return;
         }
-        if ((isCurrentTv(target, null, status) && !status.onlyCandidateLeft())
+        if ((isCurrentTv(target, target.tvId, status) && !status.onlyCandidateLeft())
                 || (status.switching != null && target.sameAddress(status.switching.to))) return;
         SessionUi.Ask ask = SessionUi.ask(status, target, to -> TvNames.given(to, null) == null && to.nameIsAddress()
                 && AddressParser.isIpv4Literal(to.host)
@@ -1624,7 +1667,8 @@ public class MainActivity extends Activity {
         switchTarget = target;
         confirmation = Overlays.confirm(this, ui, ask.title, ask.body, ask.ok, () -> {
             TvDelete.settle();
-            MirrorService.switchTo(target);
+            MirrorService.switchTo(ScanAdded.asScanned(target));
+            ScanAdded.started();
             expanded = false;
             refreshStatus();
         });
@@ -2249,11 +2293,12 @@ public class MainActivity extends Activity {
     static void clearManualChoice() {
         TvDelete.settle(); // 投过的要排到最前，再撤销次序就对不上了
         manualItem = null;
+        ScanAdded.started();
         extraTarget = null;
     }
 
     private void requestStart(Target t) {
-        if (pendingHost == null && vdTest == null) vdPages.start(t);
+        if (pendingHost == null && vdTest == null) vdPages.start(ScanAdded.asScanned(t));
     }
 
     void beginStart(Target t, VdUi.App app) {
@@ -2267,6 +2312,7 @@ public class MainActivity extends Activity {
         pendingName = t.nameIsAddress() ? null : t.name;
         pendingHost = t.host;
         pendingPort = t.port;
+        pendingTvId = t.tvId;
         refreshStatus();
         List<String> perms = new ArrayList<>();
         if (app == null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -2325,12 +2371,14 @@ public class MainActivity extends Activity {
         }
         VdUi.App app = pendingVdApp;
         pendingVdApp = null;
-        Target target = pendingHost == null ? null : Target.of(pendingName, pendingHost, pendingPort);
+        Target target = pendingHost == null ? null : pendingTarget();
         pendingHost = null;
         pendingName = null;
         pendingPort = 0;
+        pendingTvId = null;
         if (target != null) {
-            DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port);
+            DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port,
+                    target.tvId);
             clearManualChoice();
             renderedListKey = null;
             MirrorService.startVd(this, target, selectedMode(), app);
@@ -2378,17 +2426,19 @@ public class MainActivity extends Activity {
 
     private void activityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode != REQ_CAPTURE) return;
-        Target target = pendingHost == null ? null : Target.of(pendingName, pendingHost, pendingPort);
+        Target target = pendingHost == null ? null : pendingTarget();
         pendingHost = null;
         pendingName = null;
         pendingPort = 0;
+        pendingTvId = null;
         if (resultCode != RESULT_OK || data == null) {
             MirrorService.showStartResult(EndReason.Kind.AUTH_CANCELLED, target);
         } else if (target == null) {
             MirrorService.showStartResult(EndReason.Kind.TARGET_LOST, null);
         } else {
             // A19/A22：授权通过才写历史，下一次开始后清掉手动选择。
-            DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port);
+            DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port,
+                    target.tvId);
             clearManualChoice();
             renderedListKey = null;
             MirrorService.start(this, target, selectedMode(), resultCode, data);
