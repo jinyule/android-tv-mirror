@@ -98,32 +98,40 @@ final class DeviceDiscovery {
         return discover(ctx, timeoutMs, unicastHosts, ds, binder, f -> false);
     }
 
-    /** 只问这几个地址，各发一个包，不广播、不重发；都答了就不等了（第 69 节的自动更新）。 */
+    /**
+     * 只问这几个地址，各发一个包，不广播、不重发；都答了就不等了（第 69 节的自动更新）。
+     * 一个包都没发出去（没网、没有权限）返回 null：等于没问。
+     */
     static List<Found> ask(Context ctx, int timeoutMs, List<String> hosts) {
         try (DatagramSocket socket = new DatagramSocket()) {
             return ask(ctx, timeoutMs, hosts, socket, Network::bindSocket);
         } catch (SocketException | RuntimeException e) {
             Log.w(TAG, "单独问失败", e);
-            return new ArrayList<>();
+            return null;
         }
     }
 
     static List<Found> ask(Context ctx, int timeoutMs, List<String> hosts, DatagramSocket ds, SocketBinder binder) {
         Set<String> left = new HashSet<>(hosts);
-        return discover(ctx, timeoutMs, hosts, ds, binder, f -> {
+        boolean[] sent = {false};
+        List<Found> found = discover(ctx, timeoutMs, hosts, ds, binder, f -> {
             left.remove(f.host);
             return left.isEmpty();
-        }, false);
+        }, false, sent);
+        return sent[0] ? found : null;
     }
 
     static List<Found> discover(Context ctx, int timeoutMs, List<String> unicastHosts,
                                 DatagramSocket ds, SocketBinder binder, Predicate<Found> enough) {
-        return discover(ctx, timeoutMs, unicastHosts, ds, binder, enough, true);
+        return discover(ctx, timeoutMs, unicastHosts, ds, binder, enough, true, new boolean[1]);
     }
 
-    /** @param wide true = 连广播一起，发两轮；false = 只发给 unicastHosts，一轮 */
+    /**
+     * @param wide true = 连广播一起，发两轮；false = 只发给 unicastHosts，一轮
+     * @param sent 有包发出去了就把第 0 个改成 true
+     */
     private static List<Found> discover(Context ctx, int timeoutMs, List<String> unicastHosts,
-                                DatagramSocket ds, SocketBinder binder, Predicate<Found> enough, boolean wide) {
+                                DatagramSocket ds, SocketBinder binder, Predicate<Found> enough, boolean wide, boolean[] sent) {
         Map<String, Found> result = new LinkedHashMap<>();
         long start = System.currentTimeMillis();
         long deadline = start + timeoutMs;
@@ -172,7 +180,7 @@ final class DeviceDiscovery {
                 t.setDaemon(true);
                 t.start();
             }
-            sendRound(ds, req, targets);
+            sent[0] |= sendRound(ds, req, targets);
             boolean secondSent = !wide;
             byte[] buf = new byte[1500];
             while (true) {
@@ -185,7 +193,7 @@ final class DeviceDiscovery {
                         fresh.add(late);
                     }
                 }
-                if (!fresh.isEmpty()) sendRound(ds, req, fresh);
+                if (!fresh.isEmpty()) sent[0] |= sendRound(ds, req, fresh);
                 long now = System.currentTimeMillis();
                 if (!secondSent && now - start >= SECOND_ROUND_MS) {
                     // UDP 可能丢包，第 500 毫秒再发一轮
@@ -226,14 +234,18 @@ final class DeviceDiscovery {
         return new ArrayList<>(result.values());
     }
 
-    private static void sendRound(DatagramSocket ds, byte[] req, List<InetAddress> targets) {
+    /** @return 至少发出去一个 */
+    private static boolean sendRound(DatagramSocket ds, byte[] req, List<InetAddress> targets) {
+        boolean sent = false;
         for (InetAddress target : targets) {
             try {
                 ds.send(new DatagramPacket(req, req.length, target, Protocol.DISCOVERY_PORT));
+                sent = true;
             } catch (Exception e) {
                 Log.w(TAG, "发现请求发到 " + target + " 失败: " + e);
             }
         }
+        return sent;
     }
 
     /** 找电视走的是哪张网：有 Wi-Fi 就是它。没有网为 null。 */

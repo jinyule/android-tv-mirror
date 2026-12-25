@@ -84,7 +84,7 @@ public class MainActivity extends Activity {
     static final long LOOK_GAP_MS = 5_000;
     private static final int LOOK_WINDOW_MS = 1200;
 
-    /** 单独问这几个地址，问完（任意线程）把应答交给 {@code done}。 */
+    /** 单独问这几个地址，问完（任意线程）把应答交给 {@code done}；一个包都没发出去时交 null。 */
     interface Asker {
         void ask(android.content.Context app, int timeoutMs, List<String> hosts,
                  java.util.function.Consumer<List<DeviceDiscovery.Found>> done);
@@ -1094,6 +1094,7 @@ public class MainActivity extends Activity {
         if (host == null) return;
         final android.content.Context app = getApplicationContext();
         asker.ask(app, LOOK_WINDOW_MS, java.util.Collections.singletonList(host), found -> {
+            if (found == null) return;
             DeviceHistory.onFound(app, found);
             handler.post(() -> {
                 manualItem = ScanAdded.settle(app, found, manualItem);
@@ -1210,6 +1211,10 @@ public class MainActivity extends Activity {
         asker.ask(getApplicationContext(), LOOK_WINDOW_MS, hosts, found -> handler.post(() -> {
             looking = false;
             if (stale.getAsBoolean()) return;
+            if (found == null) { // 没问成，不算没答
+                absence.reset();
+                return;
+            }
             looked(found);
             count(asked, found);
         }));

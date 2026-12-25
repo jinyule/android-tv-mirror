@@ -416,6 +416,33 @@ public class TvOfflineTest {
         startsOver("换了 Wi-Fi", () -> wifi(7));
     }
 
+    @Test public void packetsThatCannotBeSentAreNotCounted() {
+        startsOver("有一轮没发出去", () -> {
+            lan().cannotSend(true);
+            nextLook();
+            lan().cannotSend(false);
+        });
+        lan().answer(A, B);
+        idle(6_000);
+        lan().cannotSend(true);
+        idle(40_000);
+        assertTrue("一直发不出去也不判", online(ID_A));
+    }
+
+    /** 真的 {@link DeviceDiscovery#ask}：一个都没发出去是 null，发出去了没人答是空的。 */
+    @Test public void askTellsUnsentFromUnanswered() throws Exception {
+        for (boolean broken : new boolean[] {true, false}) {
+            try (java.net.DatagramSocket ds = new java.net.DatagramSocket() {
+                @Override public void send(java.net.DatagramPacket p) throws java.io.IOException {
+                    if (broken) throw new java.io.IOException("没有权限");
+                }
+            }) {
+                assertEquals(broken ? null : Collections.emptyList(),
+                        DeviceDiscovery.ask(ctx(), 50, Collections.singletonList(HOST_A), ds, (n, s) -> { }));
+            }
+        }
+    }
+
     @Test public void losingNetworkStartsOver() {
         launch(A, B);
         nextLook();
