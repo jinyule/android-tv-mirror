@@ -8,7 +8,7 @@ protocol TvListKeeping {
     func isRecorded(_ id: String) -> Bool
     /// 手填的、不在局域网里的：搜索找不到它，但能投。
     func isOffLan(_ id: String) -> Bool
-    /// 首页开在前台、没在投时为 true：用过的电视后来开了、改了名，自己跟着变。
+    /// 首页开在前台、没在投时为 true：电视后来开了、关了、改了名，自己跟着变。
     func watchTvs(_ on: Bool)
     /// 扫的码问清楚了，不是先给的那台，是另一台。
     var onScannedAnother: ((_ first: TvRecord, _ real: TvRecord) -> Void)? { get nonmutating set }

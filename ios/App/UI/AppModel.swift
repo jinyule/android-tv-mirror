@@ -227,7 +227,7 @@ final class AppModel: ObservableObject {
         watchTvs()
     }
 
-    /// 首页开着、没在投时，悄悄问用过的电视开了没有、改名没有。
+    /// 首页开着、没在投时，悄悄问列表里的电视还在不在、改名没有。
     private func watchTvs() {
         (cast as? TvListKeeping)?.watchTvs(TvDirectory.mayWatch(inFront: inFront, covered: sheet != nil || ask != nil || showWelcome,
                                                                preparing: awaitingSystem, phase: snap.phase))
@@ -319,6 +319,11 @@ final class AppModel: ObservableObject {
             cast.selectedTvId = tv.id
             if case .notFound = launchNotice { launchNotice = nil }
         }
+    }
+
+    /// 从长按菜单打开面板。菜单开着时，没投过的那台关了，那一行已经收掉：说一声，不弹空面板。
+    func fromMenu(_ panel: Sheet, _ tv: TvRecord) {
+        if tvs.contains(where: { $0.id == tv.id }) { sheet = panel } else { show(Snack(text: "没找到\(q(tv))，可能关了", icon: "exclamationmark.circle")) }
     }
 
     /// 问要不要换到这台。面板、扫码页还没收完也可以直接调：`SheetHost` 会等收完再弹。

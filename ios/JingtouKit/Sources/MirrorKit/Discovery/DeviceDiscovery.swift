@@ -93,6 +93,8 @@ public enum DeviceDiscovery {
         var found: [FoundTv] = []
         /// 一个包都没发出去：没连网，或没给本地网络权限。
         var nothingSent = true
+        /// 有包没发出去，像是被系统拦下，见 `isRefusal`。
+        var refused = false
     }
 
     /// 要问的地址，自己所在的 /24 在前，再由近到远；不含自己、网络地址和广播地址。
@@ -162,6 +164,10 @@ public enum DeviceDiscovery {
         search(known: [], interfaces: LanInterface.current(), sweep: true, timeoutMs: timeoutMs).found
     }
 
+    /// 发不出去多半是没给本地网络权限或者网断了；报「主机不在」的不是，那是地址上没人。
+    /// 地址上没人时系统偶尔也先报一次「没有路」，光看这个不够，还要用 `probe` 核对。
+    static func isRefusal(_ error: Int32) -> Bool { error != EHOSTDOWN }
+
     /// 往网段里发两个搜索包，看系统放不放行。
     static func probe(_ i: LanInterface) -> Bool {
         guard let p = Port(interface: i) else { return false }
@@ -170,12 +176,12 @@ public enum DeviceDiscovery {
 
     /// 只问这几个地址，各发一个包，不重发；都答了就不等了。阻塞调用。
     static func ask(_ hosts: [String], interfaces: [LanInterface], timeoutMs: Int64, port: Int = Proto.discoveryPort,
-                    cancelled: () -> Bool = { false }) -> [FoundTv] {
+                    cancelled: () -> Bool = { false }) -> Outcome {
         var left = Set(hosts)
         return search(known: hosts, interfaces: interfaces, sweep: false, timeoutMs: timeoutMs, port: port, again: false, cancelled: cancelled, enough: {
             left.remove($0.host)
             return left.isEmpty
-        }).found
+        })
     }
 
     /// 阻塞调用，放后台线程。每收到一台新的就回调一次。
@@ -235,7 +241,9 @@ public enum DeviceDiscovery {
                 queue = second[...]
             }
             if !queue.isEmpty && Proto.nowUs() >= nextSendUs {
-                for (via, ip) in queue.prefix(batch) where ports[via].send(request, to: ip, port: port) { out.nothingSent = false }
+                for (via, ip) in queue.prefix(batch) {
+                    if ports[via].send(request, to: ip, port: port) { out.nothingSent = false } else if isRefusal(errno) { out.refused = true }
+                }
                 queue = queue.dropFirst(batch)
                 nextSendUs = Proto.nowUs() + batchGapUs
             }
