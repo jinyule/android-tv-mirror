@@ -10,7 +10,6 @@ import Foundation
 /// 发送缓冲限制到约 50ms 的码率（不小于带宽 × 2 倍 RTT）：不限的话视频一冲高积压全堆在内核里，后写的音频只能排在后面。
 final class Connection: @unchecked Sendable {
     protocol Listener: AnyObject {
-        /// 电视接受了，读写线程还没启动：电视发的密钥要在发出下一条消息之前存好。
         func connectionWantsKeyFrame(_ c: Connection)
         func connection(_ c: Connection, wantsMode mode: String)
         func connection(_ c: Connection, wantsFit fit: String)
