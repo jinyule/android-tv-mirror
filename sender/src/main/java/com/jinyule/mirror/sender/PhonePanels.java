@@ -287,12 +287,14 @@ final class PhonePanels {
         }
     }
 
-    /** @param vdTip「想锁屏也不停」那一条的说明：Android 12+ 内置路径用 vd_help_tip_in（不提 Shizuku）。 */
+    /** @param vdTip 「只投一个 App」的说明。传 null 时整条提示和入口都不显示。 */
     static View help(PhoneUi ui, String vdTip, Runnable done, Runnable openVdOptions, Runnable openFind) {
         LinearLayout items = ui.vbox();
         helpItem(ui, items, "lock", Copy.P_HELP_LOCK, Copy.P_HELP_LOCK_SUB);
-        View vd = helpItem(ui, items, "vd", Copy.VD_HELP_TIP_TITLE, vdTip);
-        ui.clickable(vd, ui.rect(0, 12), 12, v -> openVdOptions.run());
+        if (vdTip != null) {
+            View vd = helpItem(ui, items, "vd", Copy.VD_HELP_TIP_TITLE, vdTip);
+            ui.clickable(vd, ui.rect(0, 12), 12, v -> openVdOptions.run());
+        }
         helpItem(ui, items, "bell", Copy.P_HELP_NOTIF, Copy.P_HELP_NOTIF_SUB);
         helpItem(ui, items, "shield", Copy.P_HELP_PROTECTED, Copy.P_HELP_PROTECTED_SUB);
         helpItem(ui, items, "tv", Copy.P_HELP_BOOT, Copy.P_HELP_BOOT_SUB);

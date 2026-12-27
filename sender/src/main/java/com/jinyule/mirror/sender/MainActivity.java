@@ -1947,10 +1947,15 @@ public class MainActivity extends Activity {
 
     private void showHelp() {
         if (sheet != null) return;
-        View help = PhonePanels.help(ui, vdPages.builtinUi(vdRoute())
-                ? CopyVdSetup.VD_HELP_TIP_IN : Copy.VD_HELP_TIP, this::closeSheet, () -> {
+        VdRoute.Route route = vdRoute();
+        String vdTip = null;
+        if (!route.disabled()) {
+            vdTip = vdPages.builtinUi(route) ? CopyVdSetup.VD_HELP_TIP_IN : Copy.VD_HELP_TIP;
+        }
+        View help = PhonePanels.help(ui, vdTip, this::closeSheet, () -> {
             Overlays.dismissNow(sheet);
-            showVdOptions();
+            // 面板打开后，助手或 Shizuku 的状态可能已变。
+            if (vdPages.canSingle()) showVdOptions();
         }, () -> {
             Overlays.dismissNow(sheet);
             showFindTv();

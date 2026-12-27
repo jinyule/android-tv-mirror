@@ -14,11 +14,13 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
+import android.graphics.Rect;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.jinyule.mirror.proto.Protocol;
@@ -40,6 +42,7 @@ import org.robolectric.util.ReflectionHelpers;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /** 首页：两种投法、第一次投整个屏幕前的提醒、给电视起名、找不到电视。真 MainActivity，电视由 {@link FakeLan} 给。 */
 @RunWith(RobolectricTestRunner.class)
@@ -236,13 +239,27 @@ public class HomePageTest {
         assertFalse(VdUi.single(ctx()));
     }
 
-    /** 帮助里的「去选投什么」：没在投屏时回到首页这一块，不再弹一个一样的面板。 */
-    @Test public void showOptionsRevealsHomeInsteadOfSheet() {
-        MainActivity a = launch(36);
-        a.showVdOptions();
-        ShadowLooper.idleMainLooper();
+    /** 还没设置也能从使用提示回到首页「投什么」，不再弹一个一样的面板。 */
+    @Test @Config(qualifiers = "w384dp-h560dp-xxhdpi") public void showOptionsRevealsHomeInsteadOfSheet() {
+        MainActivity a = launch(31, new VdBuiltinUi.Builder().build(), new Intent(), null);
+        checkHelpRevealsChoice(a, CopyVdSetup.VD_HELP_TIP_IN);
+    }
+
+    private static void checkHelpRevealsChoice(MainActivity a, String tip) {
+        View options = choice(a);
+        Rect visible = new Rect();
+        assertTrue(options.getHeight() > 0);
+        assertFalse("前提：「投什么」在屏幕外", options.getLocalVisibleRect(visible));
+        click(home(a), Copy.P_HELP);
+        assertTrue(shows(sheet(), tip));
+        click(sheet(), Copy.VD_HELP_TIP_TITLE);
         assertNull(sheet());
-        assertEquals(View.VISIBLE, choice(a).getVisibility());
+        // Robolectric 不自动绘制滚动帧，推进虚拟时间后取出平滑滚动的结果。
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS);
+        ScrollView scroll = ReflectionHelpers.getField(a, "scroll");
+        scroll.computeScroll();
+        assertTrue("应滚到「投什么」", options.getLocalVisibleRect(visible));
+        assertEquals(options.getHeight(), visible.height());
     }
 
     /** 假的投屏会话：正在连示例电视。 */
@@ -253,6 +270,47 @@ public class HomePageTest {
                         : m.getReturnType() == boolean.class ? false : null);
         ReflectionHelpers.setStaticField(MirrorService.class, "session", new MirrorSession(env,
                 Target.of(TV.name, TV.host, TV.port), Protocol.MODE_QUALITY, Protocol.FIT_CONTAIN, 1080, true, null));
+    }
+
+    private static View helpWithoutSingleApp(MainActivity a) {
+        click(home(a), Copy.P_HELP);
+        View help = sheet();
+        assertNotNull(help);
+        assertTrue(shows(help, Copy.P_HELP_LOCK));
+        assertTrue(shows(help, Copy.P_HELP_LOCK_SUB));
+        assertTrue(shows(help, Copy.P_HELP_NOTIF));
+        assertTrue(shows(help, Copy.P_HELP_PROTECTED));
+        assertTrue(shows(help, Copy.P_HELP_BOOT));
+        assertFalse(shows(help, Copy.VD_HELP_TIP_TITLE));
+        assertFalse(shows(help, Copy.VD_OPT_APP));
+        return help;
+    }
+
+    @Test @Config(sdk = 29) public void android10HelpSkipsSingleAppTip() {
+        MainActivity a = launch(29, new VdBuiltinUi.Builder().build(), new Intent(), null);
+        View help = helpWithoutSingleApp(a);
+        click(help, Copy.P_HELP_SEARCH);
+        assertTrue(shows(sheet(), CopyHome.HM_FIND_STEP1));
+    }
+
+    @Test public void helpSkipsSingleAppTipWhenWirelessDebuggingIsUnavailable() {
+        MainActivity a = launch(36, new VdBuiltinUi.Builder().noWd(true).build(), new Intent(), null);
+        helpWithoutSingleApp(a);
+    }
+
+    @Test @Config(sdk = 30, qualifiers = "w384dp-h560dp-xxhdpi") public void android11HelpStillExplainsShizuku() {
+        MainActivity a = launch(30, new VdBuiltinUi.Builder().build(), new Intent(), null);
+        checkHelpRevealsChoice(a, Copy.VD_HELP_TIP);
+    }
+
+    /** 投屏中若仍能单独投，点提示会弹投法面板；打开提示后能力失效时只能关掉提示。 */
+    @Test public void helpRechecksSingleAppBeforeOpeningOptions() {
+        casting();
+        MainActivity a = launch(36);
+        click(home(a), Copy.P_HELP);
+        helper(a, new VdBuiltinUi.Builder().noWd(true));
+        click(sheet(), Copy.VD_HELP_TIP_TITLE);
+        assertNull(sheet());
     }
 
     /** 投屏中首页没有「投什么」这一块，面板是唯一入口；使用提示里的入口也先关提示再弹它。 */
@@ -268,6 +326,7 @@ public class HomePageTest {
         ShadowDialog.getLatestDialog().dismiss();
         ShadowLooper.idleMainLooper();
         click(home(a), Copy.P_HELP);
+        assertTrue(shows(sheet(), CopyVdSetup.VD_HELP_TIP_IN));
         click(sheet(), Copy.VD_HELP_TIP_TITLE);
         assertTrue(texts(sheet()), shows(sheet(), Copy.VD_SHEET_DESC_LIVE));
     }
