@@ -239,9 +239,7 @@ final class VdSetupPages {
             group.addView(step(i + 1, i == current ? 0 : i < current ? 1 : -1, st, c, m));
         }
         content.addView(group, ui.fillW(lead == null ? 8 : 16));
-        Step now = current < steps.size() ? steps.get(current) : null;
-        if (now == Step.PAIR) content.addView(variant(m, c.s).qr() ? qrHelp(c.s, m) : help(c.s, m),
-                ui.fillW(8));
+        if (at == Step.PAIR) content.addView(help(c.s, m), ui.fillW(8));
         if (flow == Flow.WIFI) {
             content.addView(ui.tip("wifi", CopyVdSetup.VD_HR_WIFI_HOTSPOT), ui.fillW(12));
             content.addView(ui.link(CopyVdSetup.VD_HR_WIFI_TOSCREEN, null, true, false, v -> host.toScreen()),
@@ -273,13 +271,6 @@ final class VdSetupPages {
     }
 
     private View assistCard(A11yAssist a, SettingsNav.Goal goal) {
-        LinearLayout card = ui.topRow();
-        card.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
-        card.setBackground(ui.rect(ui.c.surface1, 14, ui.c.amberLine, 1));
-        FrameLayout ic = new FrameLayout(activity);
-        ic.setBackground(ui.rect(ui.c.amberSoft, 14));
-        ic.addView(ui.icon("bolt", 16, ui.c.amberText), new FrameLayout.LayoutParams(ui.dp(16), ui.dp(16), Gravity.CENTER));
-        card.addView(ic, PhoneUi.lp(ui.dp(28), ui.dp(28)));
         LinearLayout words = ui.vbox();
         words.addView(assistTitle(ui), PhoneUi.fillW());
         A11yAssist.Phase p = a.phase();
@@ -313,8 +304,7 @@ final class VdSetupPages {
                         () -> startAssist(a, goal)), ui.wrap(10));
             }
         }
-        card.addView(words, ui.weight1(10, 0));
-        return card;
+        return noticeCard("bolt", words);
     }
 
     private TextView assistText(String body) {
@@ -394,9 +384,7 @@ final class VdSetupPages {
         }
         if (st == Step.DEV) title = host.names().text(title);
         words.addView(titleLine(title, time, active), PhoneUi.fillW());
-        if (active && st == Step.PAIR && variant(m, s).qr()) {
-            qrBody(words, c, m);
-        } else if (active && st == Step.PAIR) {
+        if (active && st == Step.PAIR) {
             pairBody(words, c, m);
         } else {
             String body = host.names().text(VdSetupFlow.stepBody(flow, st));
@@ -419,28 +407,29 @@ final class VdSetupPages {
         return ui.text(host.marked(body, ui.c.text1), PhoneType.VD_STEP_BODY, ui.c.text2);
     }
 
-    /**
-     * 第 3 步「配对」的整块内容（当前步时）：通知提示卡、说明、①②③、通知示意图、状态行、按钮。
-     * 配对方式（现在是在镜投通知里填配对码；以后可能换成扫电视上的二维码，填码作后备）只改这一处，
-     * 步骤圈、标题行、耗时和前后步骤不动。
-     */
+    /** 第 3 步两种方式都有通知提示、三行操作、锁屏提醒和示意图；后面的状态、按钮各自处理。 */
     private void pairBody(LinearLayout words, VdSetupFlow.Ctx c, Model m) {
         VdBuiltinUi.State s = c.s;
-        if (VdSetupFlow.notifText(s.notif) != null) words.addView(notifCard(s.notif, false), ui.fillW(8));
-        String body = VdSetupFlow.stepBody(flow, Step.PAIR);
-        if (body != null) words.addView(stepBody(body), ui.fillW(3));
-        int gap = 3;
-        for (String line : new String[] {CopyVdSetup.VD_HS3_A, CopyVdSetup.VD_HS3_B, CopyVdSetup.VD_HS3_C}) {
-            words.addView(numbered(line), ui.fillW(gap));
-            gap = 6;
+        VdSetupFlow.PairVariant variant = variant(m, s);
+        boolean qr = variant.qr();
+        String notice = VdSetupFlow.notifText(s.notif, qr);
+        if (notice != null) words.addView(notifCard(s.notif, notice), ui.fillW(8));
+        String[] lines = qr ? new String[] {CopyVdSetup.VD_HQ3_A, CopyVdSetup.VD_HQ3_B, CopyVdSetup.VD_HQ3_C}
+                : new String[] {CopyVdSetup.VD_HS3_A, CopyVdSetup.VD_HS3_B, CopyVdSetup.VD_HS3_C};
+        for (int i = 0; i < lines.length; i++) {
+            words.addView(numbered(lines[i]), ui.fillW(i == 0 ? 3 : 6));
         }
-        words.addView(ui.text(CopyVdSetup.VD_HS3_NOLOCK, PhoneType.VD_STEP_NOTE, ui.c.text3),
-                ui.fillW(6));
-        words.addView(sketch(), ui.fillW(10));
+        String note = qr ? CopyVdSetup.VD_HQ3_NOLOCK : CopyVdSetup.VD_HS3_NOLOCK;
+        words.addView(ui.text(note, PhoneType.VD_STEP_NOTE, ui.c.text3), ui.fillW(6));
+        words.addView(qr ? tvSketch() : sketch(), ui.fillW(10));
+        if (qr) {
+            qrControls(words, c, m);
+            return;
+        }
         View status = statusRow(Step.PAIR, c);
         if (status != null) words.addView(status, ui.fillW(10));
         actions(words, Step.PAIR, c, m);
-        View toQr = codeQrLine(variant(m, s));
+        View toQr = codeQrLine(variant);
         if (toQr != null) words.addView(toQr, ui.fillW(4));
     }
 
@@ -548,26 +537,7 @@ final class VdSetupPages {
             default:
                 return null;
         }
-        if (text == null) return null;
-        int color = mark == Mark.ERROR ? ui.c.red : ui.c.amberText;
-        LinearLayout line = ui.topRow();
-        TextView label = ui.text(text, PhoneType.VD_STATE, color);
-        LinearLayout.LayoutParams ip = PhoneUi.lp(ui.dp(14), ui.dp(14));
-        ip.topMargin = Math.max(0, Math.round((label.getLineHeight() - ui.dp(14)) / 2f));
-        ip.rightMargin = ui.dp(6);
-        if (mark == Mark.SPIN) {
-            ProgressBar spin = new ProgressBar(activity);
-            spin.setIndeterminate(true);
-            spin.setIndeterminateTintList(ColorStateList.valueOf(ui.c.amber));
-            if (!PhoneUi.animationsOn() || host.testing()) spin.setIndeterminateDrawable(
-                    ui.iconDrawable("refresh", 14, ui.c.amber));
-            line.addView(spin, ip);
-        } else if (mark != Mark.NONE) {
-            line.addView(ui.icon(mark == Mark.BELL ? "bell" : "info", 14, color), ip);
-        }
-        line.addView(label, PhoneUi.weight1());
-        line.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        return line;
+        return text == null ? null : statusLine(text, mark, mark == Mark.ERROR ? ui.c.red : ui.c.amberText);
     }
 
     /** 这一步的按钮。 */
@@ -714,17 +684,21 @@ final class VdSetupPages {
     }
 
     /** V46 提醒卡（§3.1.6 notice 的 warn 样式，没有标题）：正文 + 去处按钮。 */
-    private View notifCard(Notif n, boolean qr) {
+    private View notifCard(Notif n, String notice) {
+        LinearLayout words = ui.vbox();
+        words.addView(ui.text(notice, PhoneType.NOTICE_BODY, ui.c.text1));
+        words.addView(ui.nbtn(VdSetupFlow.notifButton(n), v -> fixNotifications(n)), ui.wrap(8));
+        return noticeCard("bell", words);
+    }
+
+    private View noticeCard(String icon, LinearLayout words) {
         LinearLayout card = ui.topRow();
         card.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
         card.setBackground(ui.rect(ui.c.surface1, 14, ui.c.amberLine, 1));
         FrameLayout ic = new FrameLayout(activity);
         ic.setBackground(ui.rect(ui.c.amberSoft, 14));
-        ic.addView(ui.icon("bell", 16, ui.c.amberText), new FrameLayout.LayoutParams(ui.dp(16), ui.dp(16), Gravity.CENTER));
+        ic.addView(ui.icon(icon, 16, ui.c.amberText), new FrameLayout.LayoutParams(ui.dp(16), ui.dp(16), Gravity.CENTER));
         card.addView(ic, PhoneUi.lp(ui.dp(28), ui.dp(28)));
-        LinearLayout words = ui.vbox();
-        words.addView(ui.text(VdSetupFlow.notifText(n, qr), PhoneType.NOTICE_BODY, ui.c.text1));
-        words.addView(ui.nbtn(VdSetupFlow.notifButton(n), v -> fixNotifications(n)), ui.wrap(8));
         card.addView(words, ui.weight1(10, 0));
         return card;
     }
@@ -765,25 +739,32 @@ final class VdSetupPages {
 
     /** 「遇到问题？」折叠（§12.10.3）：一行 48 dp；展开后每条前加粗短标题，条间 10 dp。 */
     private View help(VdBuiltinUi.State s, Model m) {
-        boolean open = VdSetupFlow.helpExpanded(s.pair, s.notif, helpChoice);
+        VdSetupFlow.PairVariant variant = variant(m, s);
+        boolean open = variant.qr() ? VdSetupFlow.qrHelpExpanded(s, helpChoice)
+                : VdSetupFlow.helpExpanded(s.pair, s.notif, helpChoice);
         LinearLayout box = helpHead(open);
         if (!open) return box;
         LinearLayout items = ui.vbox();
         items.setPadding(ui.dp(32), 0, ui.dp(4), ui.dp(4));
-        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_NONOTIF), PhoneUi.fillW());
-        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_NOBTN), ui.fillW(10));
-        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_LOCKED), ui.fillW(10));
-        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_MANUAL), ui.fillW(10));
-        items.addView(ui.link(CopyVdSetup.VD_HP_MANUAL_LINK, null, true, false, v -> host.openManual()), PhoneUi.wrap());
-        if (variant(m, s) == VdSetupFlow.PairVariant.CODE_QR_NONE) {
-            items.addView(helpItem(CopyVdSetup.VD_HP_HELP_QR_NONE), ui.fillW(6));
-        }
+        if (variant.qr()) qrHelp(items, s);
+        else codeHelp(items, variant);
         if (m.shizukuInstalled) {
             items.addView(helpItem(CopyVdSetup.VD_HP_HELP_SHIZUKU), ui.fillW(6));
             items.addView(ui.link(CopyVdHelper.VD_HZ_LINK, null, true, false, v -> links.shizuku()), PhoneUi.wrap());
         }
         box.addView(items, PhoneUi.fillW());
         return box;
+    }
+
+    private void codeHelp(LinearLayout items, VdSetupFlow.PairVariant variant) {
+        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_NONOTIF), PhoneUi.fillW());
+        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_NOBTN), ui.fillW(10));
+        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_LOCKED), ui.fillW(10));
+        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_MANUAL), ui.fillW(10));
+        items.addView(ui.link(CopyVdSetup.VD_HP_MANUAL_LINK, null, true, false, v -> host.openManual()), PhoneUi.wrap());
+        if (variant == VdSetupFlow.PairVariant.CODE_QR_NONE) {
+            items.addView(helpItem(CopyVdSetup.VD_HP_HELP_QR_NONE), ui.fillW(6));
+        }
     }
 
     /** 「遇到问题？」的标题行（可点展开 / 收起）。 */
@@ -793,9 +774,7 @@ final class VdSetupPages {
         row.setMinimumHeight(ui.dp(48));
         row.setPadding(ui.dp(4), 0, ui.dp(4), 0);
         row.addView(ui.icon("help", 18, ui.c.text2), PhoneUi.lp(ui.dp(18), ui.dp(18)));
-        LinearLayout.LayoutParams tp = PhoneUi.weight1();
-        tp.leftMargin = ui.dp(10);
-        row.addView(ui.text(CopyVdSetup.VD_HP_HELP_TITLE, PhoneType.AROW, ui.c.text1), tp);
+        row.addView(ui.text(CopyVdSetup.VD_HP_HELP_TITLE, PhoneType.AROW, ui.c.text1), ui.weight1(10, 0));
         row.addView(ui.icon(open ? "chevd" : "chev", 16, ui.c.text3), PhoneUi.lp(ui.dp(16), ui.dp(16)));
         ui.clickable(row, ui.rect(0, 12), 12, v -> {
             helpChoice = !open;
@@ -814,24 +793,13 @@ final class VdSetupPages {
 
     // ---------------- 第 3 步 · 二维码版（DESIGN-qr-pairing §3.1–§3.7）----------------
 
-    /** 二维码版第 3 步的整块内容（V62–V66）：通知提示卡、①②③、电视示意图、目标行、状态行、按钮、文字链接。 */
-    private void qrBody(LinearLayout words, VdSetupFlow.Ctx c, Model m) {
+    /** 二维码版的目标行、状态行、按钮和文字链接（V62–V66）。 */
+    private void qrControls(LinearLayout words, VdSetupFlow.Ctx c, Model m) {
         VdBuiltinUi.State s = c.s;
-        if (VdSetupFlow.notifText(s.notif, true) != null) words.addView(notifCard(s.notif, true),
-                ui.fillW(8));
-        int gap = 3;
-        for (String line : new String[] {CopyVdSetup.VD_HQ3_A, CopyVdSetup.VD_HQ3_B, CopyVdSetup.VD_HQ3_C}) {
-            words.addView(numbered(line), ui.fillW(gap));
-            gap = 6;
-        }
-        words.addView(ui.text(CopyVdSetup.VD_HQ3_NOLOCK, PhoneType.VD_STEP_NOTE, ui.c.text3),
-                ui.fillW(6));
-        words.addView(tvSketch(), ui.fillW(10));
         VdBuiltinUi.QrTv tv = VdSetupFlow.pickQrTv(m.qrTvs, qrPickKey);
-        if (s.pair == Pair.NONE && tv != null) {
-            words.addView(qrTarget(tv, m.qrTvs.size() > 1), ui.fillW(10));
-        } else if (s.pair == Pair.NONE && m.qrTvs.size() > 1) {
-            words.addView(qrTargetRequired(), ui.fillW(10));
+        boolean many = m.qrTvs.size() > 1;
+        if (s.pair == Pair.NONE && (tv != null || many)) {
+            words.addView(qrTarget(tv, many), ui.fillW(10));
         }
         String tvName = s.qrTv != null ? s.qrTv : tv != null ? tv.name : null;
         View status = qrStatusRow(s, tvName);
@@ -863,25 +831,14 @@ final class VdSetupPages {
     /** 目标行：「二维码会显示在「示例电视」上」+ 右侧「换一台」（不止一台时；§3.1、§3.7）。 */
     private View qrTarget(VdBuiltinUi.QrTv tv, boolean many) {
         LinearLayout line = ui.hbox();
-        line.setGravity(Gravity.CENTER_VERTICAL);
-        TextView t = ui.text(Copy.f(CopyVdSetup.VD_HQ_TV, tv.name), PhoneType.VD_QR_TV, ui.c.text2);
+        String text = tv == null ? CopyVdSetup.VD_HQ_PICK_REQUIRED : Copy.f(CopyVdSetup.VD_HQ_TV, tv.name);
         // 不截断：电视名是动态内容，断行规则保证整名不拆开；放不下整段换行
-        line.addView(t, PhoneUi.weight1());
+        line.addView(ui.text(text, PhoneType.VD_QR_TV, ui.c.text2), PhoneUi.weight1());
         if (many) {
             LinearLayout.LayoutParams lp = PhoneUi.wrap();
             lp.leftMargin = ui.dp(12);
             line.addView(ui.link(CopyVdSetup.VD_HQ_TV_CHANGE, null, true, false, v -> host.pickQrTv()), lp);
         }
-        return line;
-    }
-
-    private View qrTargetRequired() {
-        LinearLayout line = ui.hbox();
-        line.setGravity(Gravity.CENTER_VERTICAL);
-        line.addView(ui.text(CopyVdSetup.VD_HQ_PICK_REQUIRED, PhoneType.VD_QR_TV, ui.c.text2), PhoneUi.weight1());
-        LinearLayout.LayoutParams lp = PhoneUi.wrap();
-        lp.leftMargin = ui.dp(12);
-        line.addView(ui.link(CopyVdSetup.VD_HQ_TV_CHANGE, null, true, false, v -> host.pickQrTv()), lp);
         return line;
     }
 
@@ -991,20 +948,15 @@ final class VdSetupPages {
     }
 
     /** 二维码版「遇到问题？」（§3.6）。 */
-    private View qrHelp(VdBuiltinUi.State s, Model m) {
-        boolean open = VdSetupFlow.qrHelpExpanded(s, helpChoice);
-        LinearLayout box = helpHead(open);
-        if (!open) return box;
-        LinearLayout items = ui.vbox();
-        items.setPadding(ui.dp(32), 0, ui.dp(4), ui.dp(4));
+    private void qrHelp(LinearLayout items, VdBuiltinUi.State s) {
         items.addView(helpItem(CopyVdSetup.VD_HQ_HELP_NOENTRY), PhoneUi.fillW());
         items.addView(helpItem(CopyVdSetup.VD_HQ_HELP_NOTV), ui.fillW(10));
-        View stuck = helpItem(CopyVdSetup.VD_HQ_HELP_STUCK);
+        TextView stuck = helpItem(CopyVdSetup.VD_HQ_HELP_STUCK);
         if (VdSetupFlow.qrStuck(s)) {
             // 点了 3 次通知还没配好：突出这一条（协调者 12-19 裁定 4）
             stuck.setBackground(ui.rect(ui.c.amberSoft, 10, ui.c.amberLine, 1));
             stuck.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
-            ((TextView) stuck).setTextColor(ui.c.text1);
+            stuck.setTextColor(ui.c.text1);
         }
         items.addView(stuck, ui.fillW(10));
         items.addView(helpItem(CopyVdSetup.VD_HQ_HELP_PIP), ui.fillW(10));
@@ -1012,12 +964,6 @@ final class VdSetupPages {
         VdSetupFlow.QrAct toCode = s.pair == Pair.NONE ? VdSetupFlow.QrAct.CODE_PAGE : VdSetupFlow.QrAct.TO_CODE;
         items.addView(ui.link(CopyVdSetup.VD_HQ_TOCODE_LINK, null, true, false, v -> qrDo(toCode, s, null)),
                 PhoneUi.wrap());
-        if (m.shizukuInstalled) {
-            items.addView(helpItem(CopyVdSetup.VD_HP_HELP_SHIZUKU), ui.fillW(6));
-            items.addView(ui.link(CopyVdHelper.VD_HZ_LINK, null, true, false, v -> links.shizuku()), PhoneUi.wrap());
-        }
-        box.addView(items, PhoneUi.fillW());
-        return box;
     }
 
     /**
