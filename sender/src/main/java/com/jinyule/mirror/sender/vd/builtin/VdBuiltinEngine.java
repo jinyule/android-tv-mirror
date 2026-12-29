@@ -924,18 +924,24 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private void unpairNow(Done done, AdbPairingCoordinator.Unpairing u) {
         EnumSet<UnpairIssue> issues = comp.planUnpair();
         boolean partial = unpairSteps(realUnpairSteps(app, u, () -> {
-            IVdService s = ensureHelper(UNPAIR_PREPARE_MS);
-            if (s == null) return true;
-            removeCurrentPairingRecord(s);
-            comp.revokeForUnpair(helper(s), issues);
+            IVdService s = null;
             try {
-                if (com.jinyule.mirror.sender.a11y.A11ySwitch.listed(app)
-                        && s.setOwnAccessibility(false) != ShellOps.A11Y_OK) {
+                s = ensureHelper(UNPAIR_PREPARE_MS);
+                if (s != null) {
+                    removeCurrentPairingRecord(s);
+                    comp.revokeForUnpair(helper(s), issues);
+                }
+            } finally {
+                // 能独立读到已列出时，即使没拿到助手也要报告未处理，不改用其他写入路径。
+                try {
+                    if (com.jinyule.mirror.sender.a11y.A11ySwitch.listed(app)
+                            && (s == null || s.setOwnAccessibility(false) != ShellOps.A11Y_OK)) {
+                        issues.add(UnpairIssue.ACCESSIBILITY);
+                    }
+                } catch (Exception e) {
+                    AdbLog.w(TAG, "解除配对：经助手收回无障碍失败", e);
                     issues.add(UnpairIssue.ACCESSIBILITY);
                 }
-            } catch (Exception e) {
-                AdbLog.w(TAG, "解除配对：经助手收回无障碍失败", e);
-                issues.add(UnpairIssue.ACCESSIBILITY);
             }
             return !issues.isEmpty();
         }, connector::stop, () -> {

@@ -6,7 +6,11 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
+import android.os.Handler;
+import android.provider.Settings;
 
+import com.jinyule.mirror.sender.a11y.A11yList;
+import com.jinyule.mirror.sender.a11y.A11ySwitch;
 import com.jinyule.mirror.sender.adb.AdbIdentitySource;
 import com.jinyule.mirror.sender.adb.AdbKeyStore.ClearResult;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
@@ -19,7 +23,10 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -37,6 +44,37 @@ import java.util.concurrent.atomic.AtomicReference;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 36)
 public class VdBuiltinUnpairSeamTest {
+    @Test public void noHelperStillReportsListedAccessibilityWithoutChangingIt() throws Exception {
+        VdBuiltinEngine engine = VdBuiltinEngine.get(RuntimeEnvironment.getApplication());
+        AdbPairingCoordinator c = AdbSeamAccess.freshCoordinator(RuntimeEnvironment.getApplication());
+        Context app = AdbSeamAccess.appOf(c);
+        Runnable restore = AdbSeamAccess.useMemoryKeys(new AdbSeamAccess.MemKeys());
+        try {
+            AndroidAdb.forget(app);
+            assertFalse(AndroidAdb.paired(app)); // 无配对，准备不会发起连接
+            Handler work = ReflectionHelpers.getField(engine, "work");
+            for (boolean listed : new boolean[]{false, true}) {
+                Settings.Secure.putString(app.getContentResolver(), A11yList.KEY,
+                        listed ? A11ySwitch.component(app) : "");
+                assertEquals(listed, A11ySwitch.listed(app));
+                List<java.util.Set<UnpairIssue>> calls = new ArrayList<>();
+                engine.unpair(new VdBuiltinActions.Done() {
+                    @Override public void onDone(VdBuiltinActions.Result result) { throw new AssertionError(result); }
+                    @Override public void onUnpaired(java.util.Set<UnpairIssue> issues) { calls.add(issues); }
+                });
+                Shadows.shadowOf(work.getLooper()).idle();
+                ShadowLooper.idleMainLooper();
+                EnumSet<UnpairIssue> expected = EnumSet.of(UnpairIssue.SECURE_SETTINGS, UnpairIssue.BATTERY);
+                if (listed) expected.add(UnpairIssue.ACCESSIBILITY);
+                assertEquals(List.of(expected), calls);
+                assertEquals(listed, A11ySwitch.listed(app));
+            }
+        } finally {
+            Settings.Secure.putString(app.getContentResolver(), A11yList.KEY, null);
+            finish(c, restore);
+        }
+    }
+
     @Test public void unpairSealsSynchronouslyThenRevokesStopsAndForgets() throws Exception {
         VdBuiltin.get(RuntimeEnvironment.getApplication());
         AdbPairingCoordinator c = AdbSeamAccess.freshCoordinator(RuntimeEnvironment.getApplication());
