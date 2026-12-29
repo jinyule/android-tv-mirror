@@ -81,7 +81,7 @@ public final class KeyValues {
             int end = s.indexOf('\n', start);
             if (end < 0) end = s.length();
             String line = s.substring(start, end);
-            if (line.endsWith("\r")) line = line.substring(0, line.length() - 1);
+            while (line.endsWith("\r")) line = line.substring(0, line.length() - 1);
             int eq = line.indexOf('=');
             if (eq > 0) {
                 kv.map.put(line.substring(0, eq), line.substring(eq + 1));

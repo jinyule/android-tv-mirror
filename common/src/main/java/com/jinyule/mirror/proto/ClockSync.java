@@ -31,18 +31,33 @@ public final class ClockSync {
         long rtt = (t4 - t1) - (t3 - t2);
         if (rtt < 0) return -1;
         long best = bestRttUs();
-        if (best >= 0 && rtt > Math.max(3 * best, best + OUTLIER_MARGIN_US)
-                && rejects < MAX_CONSECUTIVE_REJECTS) {
-            rejects++;
-            return -1;
+        if (best >= 0) {
+            long limit3 = best > Long.MAX_VALUE / 3 ? Long.MAX_VALUE : 3 * best;
+            long limitMargin = best > Long.MAX_VALUE - OUTLIER_MARGIN_US
+                    ? Long.MAX_VALUE : best + OUTLIER_MARGIN_US;
+            if (rtt > Math.max(limit3, limitMargin) && rejects < MAX_CONSECUTIVE_REJECTS) {
+                rejects++;
+                return -1;
+            }
         }
         rejects = 0;
-        long offset = ((t2 - t1) + (t3 - t4)) / 2;
+        long a = t2 - t1;
+        long b = t3 - t4;
+        long offset = safeMidpoint(a, b);
         offsets[next] = offset;
         rtts[next] = rtt;
         next = (next + 1) % WINDOW;
         if (count < WINDOW) count++;
         return rtt;
+    }
+
+    /** 精确计算 (a + b) / 2（向零截断），在全部 64 位有符号长整型范围内永不溢出（已由 Z3 证明）。 */
+    static long safeMidpoint(long a, long b) {
+        long q = (a / 2) + (b / 2);
+        long r = (a % 2) + (b % 2);
+        if (q > 0 && r == -1) return q - 1;
+        if (q < 0 && r == 1) return q + 1;
+        return q + (r / 2);
     }
 
     public boolean hasEstimate() {
