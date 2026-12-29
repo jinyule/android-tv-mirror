@@ -31,6 +31,12 @@ public class AudioResyncTest {
      * 有数据时前进（欠载时停在已写的位置，再来数据接着放），没有 AudioTimestamp。
      */
     static final class RealtimeSink implements AudioSink {
+        private final AudioTimeline time;
+
+        RealtimeSink(AudioTimeline time) {
+            this.time = time;
+        }
+
         private long written;
         private double head;
         private long lastNs = -1;
@@ -46,7 +52,7 @@ public class AudioResyncTest {
         volatile boolean rejectWrites;
 
         private synchronized void advance() {
-            long now = System.nanoTime();
+            long now = time.nowUs() * 1000L;
             if (!filled && written >= bufferFrames()) filled = true;
             if (playing && filled && lastNs >= 0) head = Math.min(written, head + (now - lastNs) * (double) RATE / 1e9);
             if (playing && filled && playStartNs < 0) playStartNs = now;
@@ -91,7 +97,7 @@ public class AudioResyncTest {
 
         @Override public synchronized boolean timestamp(long[] out) {
             advance();
-            long now = System.nanoTime();
+            long now = time.nowUs() * 1000L;
             if (bogusTsNs <= 0 || playStartNs < 0 || now - playStartNs > bogusTsNs || head < 1) return false;
             // 播放头 head 处的采样「在 100ms 前就放过了」，而实际还要等 HAL 的 50ms：偏早 150ms
             out[0] = (long) head;
@@ -113,11 +119,12 @@ public class AudioResyncTest {
     }
 
     private final List<RealtimeSink> sinks = new ArrayList<>();
+    private final AudioTimeline time = new AudioTimeline();
     private AudioPipeline pipeline;
 
     @After
     public void tearDown() {
-        if (pipeline != null) pipeline.stop();
+        if (pipeline != null) time.stop(pipeline);
     }
 
     private static final AudioPipeline.Host HOST = new AudioPipeline.Host() {
@@ -134,28 +141,27 @@ public class AudioResyncTest {
 
     /** 像手机那样按实时每 10ms 送一块，采集时刻就是送出的时刻。 */
     private void feed(long durationMs) throws InterruptedException {
-        long start = Protocol.nowUs();
+        long start = time.nowUs();
         for (int i = 0; i * 10L < durationMs; i++) {
             long at = start + i * 10_000L;
-            long wait = at - Protocol.nowUs();
-            if (wait > 0) Thread.sleep(wait / 1000, (int) (wait % 1000) * 1000);
+            time.until(at);
             pipeline.enqueue(chunk(at));
         }
     }
 
     private Stats startPipeline(long bogusOnSecondNs) {
         PlayoutClock clock = new PlayoutClock();
-        long now = Protocol.nowUs();
+        long now = time.nowUs();
         clock.addPong(now, now, now, now);
         Stats stats = new Stats();
         pipeline = new AudioPipeline(HOST, stats, clock, null, (rate, ch) -> {
-            RealtimeSink s = new RealtimeSink();
+            RealtimeSink s = new RealtimeSink(time);
             synchronized (sinks) {
                 if (!sinks.isEmpty()) s.bogusTsNs = bogusOnSecondNs;
                 sinks.add(s);
             }
             return s;
-        });
+        }, time);
         return stats;
     }
 
@@ -163,13 +169,13 @@ public class AudioResyncTest {
     @Test
     public void earlyBogusTimestampsAfterRestartDoNotTriggerJumps() throws Exception {
         Stats stats = startPipeline(300_000_000L);
-        pipeline.start();
+        time.start(pipeline);
         feed(1_000);
-        Thread.sleep(50);
+        time.sleep(50);
         long jumpsBefore = stats.audioJumps.get();
-        Thread.sleep(800);
+        time.sleep(800);
         feed(1_500);
-        Thread.sleep(100);
+        time.sleep(100);
         assertEquals(1, stats.audioResyncs.get());
         assertEquals("新起点头几次时间戳不准也不跳变", jumpsBefore, stats.audioJumps.get());
         assertTrue("误差已收敛：" + stats.audioErrMs, Math.abs(stats.audioErrMs) < 30);
@@ -178,15 +184,15 @@ public class AudioResyncTest {
     @Test
     public void gapAfterCaptureRestartRealignsWithoutInsertThenDrop() throws Exception {
         Stats stats = startPipeline(0);
-        pipeline.start();
+        time.start(pipeline);
         feed(1_500);
-        Thread.sleep(50);
+        time.sleep(50);
         long jumpsBefore = stats.audioJumps.get();
         long insertedBefore = stats.audioFramesInserted.get();
         // 助手被杀：声音断 1.2 秒
-        Thread.sleep(1_200);
+        time.sleep(1_200);
         feed(1_500);
-        Thread.sleep(100);
+        time.sleep(100);
 
         assertEquals("新起点之后不再靠跳变插静音（修前这里会先补上一大段）", jumpsBefore, stats.audioJumps.get());
         assertEquals("断开后按新起点重新对齐一次", 1, stats.audioResyncs.get());
@@ -207,7 +213,7 @@ public class AudioResyncTest {
     @Test
     public void playingCallbackWaitsForRealSoundNotResyncPadding() throws Exception {
         PlayoutClock clock = new PlayoutClock();
-        long now = Protocol.nowUs();
+        long now = time.nowUs();
         clock.addPong(now, now, now, now);
         Stats stats = new Stats();
         List<Boolean> soundAtCallback = new ArrayList<>();
@@ -227,21 +233,21 @@ public class AudioResyncTest {
             }
         };
         pipeline = new AudioPipeline(host, stats, clock, null, (rate, ch) -> {
-            RealtimeSink s = new RealtimeSink();
+            RealtimeSink s = new RealtimeSink(time);
             synchronized (sinks) {
                 s.rejectWrites = sinks.isEmpty();
                 sinks.add(s);
             }
             return s;
-        });
-        pipeline.start();
+        }, time);
+        time.start(pipeline);
         feed(300);
-        Thread.sleep(600);
+        time.sleep(600);
         synchronized (soundAtCallback) {
             assertTrue("第一个 track 什么都没写进去：还没回调", soundAtCallback.isEmpty());
         }
         feed(800);
-        Thread.sleep(100);
+        time.sleep(100);
         assertEquals(1, stats.audioResyncs.get());
         assertEquals(2, sinks.size());
         assertTrue("新起点垫了静音", sinks.get(1).leadingZeroBytes > 0);

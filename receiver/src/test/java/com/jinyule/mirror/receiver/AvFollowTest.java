@@ -7,6 +7,7 @@ import com.jinyule.mirror.proto.Message;
 import com.jinyule.mirror.proto.Protocol;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -36,8 +37,9 @@ public class AvFollowTest {
         }
     }
 
-    /** 一场：声音、画面、每秒一次的控制各一个线程，按实时跑。 */
+    /** 一场：声音、画面、每秒一次的控制各一个线程，按虚拟时钟跑。 */
     private static final class Scene {
+        final AudioTimeline time = new AudioTimeline();
         final boolean oldWay;
         final long stallMs;
         final int stalls;
@@ -46,21 +48,20 @@ public class AvFollowTest {
         final PlayoutClock clock = new PlayoutClock();
         final Stats stats = new Stats();
         final List<AudioLowLatencyStallTest.CountingSink> sinks = new CopyOnWriteArrayList<>();
-        final List<Shown> shown = new CopyOnWriteArrayList<>();
+        final List<Shown> shown = Collections.synchronizedList(new ArrayList<Shown>());
         final List<String> errors = new CopyOnWriteArrayList<>();
         final AvFollowCap cap = new AvFollowCap(stats, "测试", AvFollowCap.VO_MAX_US);
         final AvFollow follow = new AvFollow(clock, cap, 0, 60000L);
         /** 旧办法读到的偏差：每秒一格。 */
         final List<Integer> reported = new CopyOnWriteArrayList<>();
         /** 每块声音：采集时刻、听到的时刻。 */
-        final List<long[]> heard = new CopyOnWriteArrayList<>();
+        final List<long[]> heard = Collections.synchronizedList(new ArrayList<long[]>());
         final List<String> breakAtMs = new CopyOnWriteArrayList<>();
         AudioPipeline pipeline;
         long t0;
         volatile long oldPaceUs;
-        /** 电脑太忙，送晚了最多多少毫秒。 */
+        /** 比预定时间晚到的最大毫秒数。 */
         volatile long lateMs;
-        final List<Thread> threads = new ArrayList<>();
 
         Scene(boolean oldWay, boolean quality, long stallMs, int stalls) {
             this.oldWay = oldWay;
@@ -80,7 +81,7 @@ public class AvFollowTest {
         }
 
         void start() {
-            long now = Protocol.nowUs();
+            long now = time.nowUs();
             clock.addPong(now, now, now, now);
             pipeline = new AudioPipeline(new AudioPipeline.Host() {
                 @Override public boolean isQualityMode() { return quality; }
@@ -88,12 +89,12 @@ public class AvFollowTest {
                 @Override public boolean audioIsMasterClock() { return oldWay && quality; }
                 @Override public void onAudioPlaying() {}
             }, stats, clock, null, (rate, ch) -> {
-                AudioLowLatencyStallTest.CountingSink s = new AudioLowLatencyStallTest.CountingSink();
+                AudioLowLatencyStallTest.CountingSink s = new AudioLowLatencyStallTest.CountingSink(time);
                 sinks.add(s);
                 return s;
-            });
-            pipeline.start();
-            t0 = Protocol.nowUs();
+            }, time);
+            time.start(pipeline);
+            t0 = time.nowUs();
             run("声音", this::feedAudio);
             run("画面", this::writeVideo);
             run("控制", this::control);
@@ -111,14 +112,13 @@ public class AvFollowTest {
                     errors.add(name + " " + e);
                 }
             }, name);
-            threads.add(t);
-            t.start();
+            time.start(t);
         }
 
         void feedAudio() throws Exception {
             for (long p = 0; running; p += 10) {
-                sleepUntil(t0 + arrivesMs(p) * 1000L);
-                lateMs = Math.max(lateMs, (Protocol.nowUs() - t0) / 1000 - arrivesMs(p));
+                time.until(t0 + arrivesMs(p) * 1000L);
+                lateMs = Math.max(lateMs, (time.nowUs() - t0) / 1000 - arrivesMs(p));
                 pipeline.enqueue(voice(t0 + p * 1000L, p));
             }
         }
@@ -126,26 +126,26 @@ public class AvFollowTest {
         void writeVideo() throws Exception {
             for (long n = 0; running; n++) {
                 long pts = t0 + n * FRAME_US;
-                sleepUntil(t0 + arrivesMs((pts - t0) / 1000) * 1000L);
+                time.until(t0 + arrivesMs((pts - t0) / 1000) * 1000L);
                 if (oldWay) {
-                    long wait = pts + oldPaceUs - Protocol.nowUs();
-                    if (oldPaceUs > 0 && wait > 1000L && wait < 700000L) sleepUntil(pts + oldPaceUs);
+                    long wait = pts + oldPaceUs - time.nowUs();
+                    if (oldPaceUs > 0 && wait > 1000L && wait < 700000L) time.until(pts + oldPaceUs);
                 } else {
-                    long since = Protocol.nowUs();
+                    long since = time.nowUs();
                     long wait;
-                    while ((wait = follow.waitUs(pts, Protocol.nowUs(), since, quality)) > 0) {
-                        Thread.sleep(wait / 1000, (int) (wait % 1000) * 1000);
+                    while ((wait = follow.waitUs(pts, time.nowUs(), since, quality)) > 0) {
+                        time.until(time.nowUs() + wait);
                     }
                 }
-                shown.add(new Shown(Protocol.nowUs() + PIPE_US, pts));
+                shown.add(new Shown(time.nowUs() + PIPE_US, pts));
             }
         }
 
         void control() throws Exception {
             double ema = -1;
             for (int i = 1; running; i++) {
-                sleepUntil(t0 + i * 250000L);
-                long now = Protocol.nowUs();
+                time.until(t0 + i * 250000L);
+                long now = time.nowUs();
                 Shown s = shownAt(now);
                 if (s == null) continue;
                 double ms = (now - s.ptsUs) / 1000.0;
@@ -175,14 +175,12 @@ public class AvFollowTest {
 
         void stop() throws Exception {
             running = false;
-            for (Thread t : threads) t.interrupt();
-            for (Thread t : threads) t.join(2000);
-            pipeline.stop();
+            time.stop(pipeline);
             assertTrue("线程出错 " + errors, errors.isEmpty());
         }
 
         void sleepTo(long ms) throws InterruptedException {
-            sleepUntil(t0 + ms * 1000L);
+            time.until(t0 + ms * 1000L);
         }
 
         long audioTargetAtEndMs() {
@@ -205,8 +203,8 @@ public class AvFollowTest {
         void measure() throws Exception {
             long[] last = {PlayoutClock.NO_PTS};
             while (running) {
-                Thread.sleep(200);
-                while (breakAtMs.size() < breaks()) breakAtMs.add("" + (Protocol.nowUs() - t0) / 1000 + "秒存" + stats.audioTargetMs + "差" + stats.audioErrMs + "晚" + lateMs + "少" + missingMs());
+                time.sleep(200);
+                while (breakAtMs.size() < breaks()) breakAtMs.add("" + (time.nowUs() - t0) / 1000 + "秒存" + stats.audioTargetMs + "差" + stats.audioErrMs + "晚" + lateMs + "少" + missingMs());
                 for (long[] a : clock.audioHistory()) {
                     if (a[0] <= last[0]) continue;
                     heard.add(new long[]{a[0], a[0] + a[1]});
@@ -265,7 +263,7 @@ public class AvFollowTest {
     /** 换到 quality 起、到换回来以后，断了几次。 */
     private static int switchBreaks;
 
-    /** 四场一起跑，约 50 秒。 */
+    /** 四条独立时间轴，分别跑满 30 / 49 秒。 */
     @BeforeClass
     public static void runScenes() throws Exception {
         oldBack = new Scene(true, true, 350, 2);
@@ -273,20 +271,22 @@ public class AvFollowTest {
         new500 = new Scene(false, true, 500, 6);
         newSwitch = new Scene(false, false, 350, 6);
         Scene[] all = {oldBack, newBack, new500, newSwitch};
-        for (Scene s : all) s.start();
-        newSwitch.sleepTo(16000);
-        int before = newSwitch.breaks();
-        newSwitch.quality = true;
-        newSwitch.sleepTo(24500);
-        newSwitch.quality = false;
-        newSwitch.sleepTo(26000);
-        switchBreaks = newSwitch.breaks() - before;
-        newSwitch.sleepTo(30000);
-        new500.stop();
-        newSwitch.stop();
-        oldBack.sleepTo(49000);
-        oldBack.stop();
-        newBack.stop();
+        try {
+            for (Scene s : all) s.start();
+            newSwitch.sleepTo(16000);
+            int before = newSwitch.breaks();
+            newSwitch.quality = true;
+            newSwitch.sleepTo(24500);
+            newSwitch.quality = false;
+            newSwitch.sleepTo(26000);
+            switchBreaks = newSwitch.breaks() - before;
+            newSwitch.sleepTo(30000);
+            new500.sleepTo(30000);
+            oldBack.sleepTo(49000);
+            newBack.sleepTo(49000);
+        } finally {
+            for (Scene s : all) if (s.pipeline != null) s.stop();
+        }
         for (Scene s : all) {
             System.out.println("== 断 " + s.breaks() + " 在 " + s.breakAtMs + " 读数 " + s.reported + "\n   实际 " + s.offsets(7000, s == oldBack || s == newBack ? 48000 : 29000));
         }
@@ -376,11 +376,6 @@ public class AvFollowTest {
         // 切回去两秒内画面不再等加深的声音：回到比基准早六十毫秒上下
         long latency = newSwitch.audioTargetAtEndMs() - newSwitch.mean(26500, 29000);
         assertTrue("画面延迟 " + latency, latency <= 200);
-    }
-
-    private static void sleepUntil(long us) throws InterruptedException {
-        long wait = us - Protocol.nowUs();
-        if (wait > 0) Thread.sleep(wait / 1000, (int) (wait % 1000) * 1000);
     }
 
     /** 像说话：1.2 秒有声、0.9 秒空隙（低底噪，不是全零）。 */

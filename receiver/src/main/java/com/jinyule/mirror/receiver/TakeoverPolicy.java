@@ -120,6 +120,7 @@ final class TakeoverPolicy {
         boolean scanOnly;
         /** 接受时用掉的电视端批准；null = 没用到。 */
         Approval approval;
+        private long exitGeneration;
 
         private Decision(String reason, String key, String denyScope, long retryAfterMs) {
             this.reason = reason;
@@ -245,6 +246,8 @@ final class TakeoverPolicy {
     private long promptDeadlineUs = -1;
     private long promptShownAtUs;
     private int promptCycle;
+    /** 已经 settle 的批准只挂在会话上，离开时也要作废。 */
+    private long exitGeneration;
 
     /**
      * 判定一个新连接。
@@ -398,8 +401,15 @@ final class TakeoverPolicy {
         return sn;
     }
 
-    private static Decision accept(String key) {
-        return new Decision(null, key, null, 0);
+    private Decision accept(String key) {
+        Decision d = new Decision(null, key, null, 0);
+        d.exitGeneration = exitGeneration;
+        return d;
+    }
+
+    /** 电视离开之前接受的连接，即使异步清理还没跑完也不能再接管或取得重连宽限。 */
+    synchronized boolean exited(Decision d) {
+        return d != null && d.exitGeneration != exitGeneration;
     }
 
     private static Decision needConfirm(String key) {
@@ -574,6 +584,7 @@ final class TakeoverPolicy {
      */
     synchronized Set<String> onTvExit(long nowUs, Current current) {
         expire(nowUs);
+        exitGeneration++;
         String curKey = current == null ? null : current.key;
         Set<String> keys = new LinkedHashSet<String>();
         if (promptVisible(nowUs)) keys.add(promptKey);
@@ -583,7 +594,11 @@ final class TakeoverPolicy {
         }
         keys.addAll(approved.keySet());
         keys.addAll(consumed.keySet());
-        if (curKey != null) keys.remove(curKey);
+        if (curKey != null) {
+            keys.remove(curKey);
+            approved.remove(curKey);
+            consumed.remove(curKey);
+        }
         for (String k : keys) {
             deniedUntil.put(k, nowUs + DENY_US);
             approved.remove(k);
@@ -627,7 +642,19 @@ final class TakeoverPolicy {
      * 免得刚按过确认又问一遍。
      */
     synchronized void restoreApproval(Decision d, long nowUs) {
-        if (d != null && d.approval != null && d.approval.untilUs > nowUs) approved.put(d.key, d.approval);
+        if (d == null || d.approval == null) return;
+        Approval a = d.approval;
+        d.approval = null; // 清理和重连谁先看到断线都只能退一次
+        if (!exited(d) && a.untilUs > nowUs) approved.put(d.key, a);
+    }
+
+    /** 旧连接还没听到第一句话，同一台已经在接管：批准随这次握手结算，不能另外留一份。 */
+    synchronized void transferApproval(Decision old, Decision next, long nowUs) {
+        if (old == null || old.approval == null || exited(old) || exited(next)
+                || old.approval.untilUs <= nowUs || !old.key.equals(next.key) || next.approval != null) return;
+        next.approval = old.approval;
+        consumed.put(next.key, next.approval);
+        old.approval = null;
     }
 
     /** 「忘掉记住的手机」：没用上的批准一起作废。 */

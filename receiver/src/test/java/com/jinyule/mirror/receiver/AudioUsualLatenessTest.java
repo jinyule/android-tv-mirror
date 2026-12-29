@@ -17,9 +17,9 @@ import org.robolectric.annotation.Config;
 
 /**
  * 真手机的声音平时就比采集晚几十毫秒到（只投一个 App 时采音本身晚约 85ms），基准目标在 5.0 电视上站不住。存货加深过再收回，
- * 不能收到站不住的地方一直欠载。假输出每 85ms 整块取走 4096 帧，按实时跑，几场同时跑。
+ * 不能收到站不住的地方一直欠载。假输出每 85ms 整块取走 4096 帧，按虚拟时钟跑，几场同时跑。
  *
- * <p>长的那组（每场五分多钟）只在设了环境变量 AUDIO_LONG=low 或 quality 时跑，只用新旧版本都有的接口，可以拿去和旧版对比。
+ * <p>长的那组（每场五分多钟）只在设了环境变量 AUDIO_LONG=low 或 quality 时跑。
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 21)
@@ -41,7 +41,7 @@ public class AudioUsualLatenessTest {
         int breaks;
         long missing;
         long overslept;
-        Exception error;
+        Throwable error;
 
         Scene(String name, int usualMs, boolean quality, int seconds, int settleSec, int... stalls) {
             this.name = name;
@@ -56,14 +56,15 @@ public class AudioUsualLatenessTest {
         public void run() {
             try {
                 play();
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 error = e;
             }
         }
 
         private void play() throws InterruptedException {
+            AudioTimeline time = new AudioTimeline();
             PlayoutClock clock = new PlayoutClock();
-            long now = Protocol.nowUs();
+            long now = time.nowUs();
             clock.addPong(now, now, now, now);
             AudioPipeline.Host host = new AudioPipeline.Host() {
                 @Override public boolean isQualityMode() { return quality; }
@@ -71,33 +72,35 @@ public class AudioUsualLatenessTest {
                 @Override public void onAudioPlaying() {}
             };
             AudioPipeline p = new AudioPipeline(host, stats, clock, null, (rate, ch) -> {
-                AudioRealClockTest.HalSink s = new AudioRealClockTest.HalSink();
+                AudioRealClockTest.HalSink s = new AudioRealClockTest.HalSink(time);
                 s.drains = true;
                 sinks.add(s);
                 return s;
-            });
-            p.start();
-            long t0 = Protocol.nowUs();
-            int from = (stalls.length == 0 ? 0 : stalls[stalls.length - 1]) + settleSec;
-            for (int i = 0; i < seconds * 100; i++) {
-                long pts = i * 10L;
-                long at = pts + usualMs + i * 7 % 13;
-                for (int s : stalls) {
-                    if (pts >= s * 1000L && pts < s * 1000L + 350) at = Math.max(at, s * 1000L + 350 + usualMs);
+            }, time);
+            time.start(p);
+            try {
+                long t0 = time.nowUs();
+                int from = (stalls.length == 0 ? 0 : stalls[stalls.length - 1]) + settleSec;
+                for (int i = 0; i < seconds * 100; i++) {
+                    long pts = i * 10L;
+                    long at = pts + usualMs + i * 7 % 13;
+                    for (int s : stalls) {
+                        if (pts >= s * 1000L && pts < s * 1000L + 350) at = Math.max(at, s * 1000L + 350 + usualMs);
+                    }
+                    time.until(t0 + at * 1000L);
+                    overslept = Math.max(overslept, (time.nowUs() - t0) / 1000 - at);
+                    p.enqueue(new Message(Protocol.AUDIO_DATA, 0, t0 + pts * 1000L, tone(i)));
+                    if (i == from * 100) {
+                        breaksBefore = breaks();
+                        missingBefore = missing();
+                    }
+                    if (i % 1000 == 999) targets.append(stats.audioTargetMs).append('/').append(stats.audioLatencyMs).append(' ');
                 }
-                long wait = t0 + at * 1000L - Protocol.nowUs();
-                if (wait > 0) Thread.sleep(wait / 1000, (int) (wait % 1000) * 1000);
-                overslept = Math.max(overslept, (Protocol.nowUs() - t0) / 1000 - at);
-                p.enqueue(new Message(Protocol.AUDIO_DATA, 0, t0 + pts * 1000L, tone(i)));
-                if (i == from * 100) {
-                    breaksBefore = breaks();
-                    missingBefore = missing();
-                }
-                if (i % 1000 == 999) targets.append(stats.audioTargetMs).append('/').append(stats.audioLatencyMs).append(' ');
+                breaks = breaks();
+                missing = missing();
+            } finally {
+                time.stop(p);
             }
-            breaks = breaks();
-            missing = missing();
-            p.stop();
         }
 
         private int breaks() {
@@ -138,7 +141,7 @@ public class AudioUsualLatenessTest {
         for (Scene s : scenes) s.start();
         for (Scene s : scenes) s.join();
         for (Scene s : scenes) {
-            if (s.error != null) throw s.error;
+            if (s.error != null) throw new AssertionError(s.error);
             System.out.println(s);
         }
     }
@@ -152,9 +155,9 @@ public class AudioUsualLatenessTest {
             all.add(new Scene("停两次", late, true, 60, 5, 5, 8));
         }
         runAll(all);
-        for (Scene s : all) Assume.assumeTrue("机器太忙：" + s, s.overslept <= 25);
+        for (Scene s : all) assertTrue("投递超过预定时刻：" + s, s.overslept <= 25);
         for (Scene s : all) {
-            // 编译机睡过头几毫秒时，偶尔差一两毫秒取不满，不算
+            // 保留原场景按毫秒累计的 5ms 欠载容差。
             assertTrue("恢复以后不断：" + s, s.missing - s.missingBefore <= 5);
             int need = Math.max(s.quality ? 220 : 200, s.usualMs + 13 + 171);
             assertTrue("收到该收的地方：" + s, s.stats.audioTargetMs <= need + 10 && s.stats.audioDeepMs == 0);

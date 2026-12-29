@@ -423,4 +423,30 @@ public class ApiLevelCompatTest {
         android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
         v.draw(new android.graphics.Canvas(bmp));
     }
+
+    /** 酷开 hdpi 桌面和升一档取图的启动器都要拿到 192px 版，不能只按图片内容去重。 */
+    @Test
+    public void launcherAndBannerSelectOriginalDensities() {
+        int[] dpi = {160, 240, 320, 480, 640};
+        int[] launcher = {48, 192, 192, 144, 192};
+        for (int i = 0; i < dpi.length; i++) {
+            checkDensity(R.drawable.ic_launcher, dpi[i], dpi[i], launcher[i], launcher[i]);
+            int selected = Math.min(dpi[i], 480);
+            checkDensity(R.drawable.banner, dpi[i], selected, selected * 2, selected * 9 / 8);
+            checkDensity(R.drawable.ic_notify, dpi[i], selected, selected * 3 / 20, selected * 3 / 20);
+        }
+    }
+
+    private static void checkDensity(int id, int dpi, int selected, int width, int height) {
+        Resources r = ctx().getResources();
+        TypedValue value = new TypedValue();
+        r.getValueForDensity(id, dpi, value, true);
+        String label = r.getResourceEntryName(id) + "@" + dpi;
+        assertEquals(label, selected, value.density);
+        assertTrue(label, value.string.toString().endsWith(".png"));
+        BitmapDrawable d = (BitmapDrawable) r.getDrawableForDensity(id, dpi);
+        assertEquals(label, width, d.getBitmap().getWidth());
+        assertEquals(label, height, d.getBitmap().getHeight());
+    }
+
 }

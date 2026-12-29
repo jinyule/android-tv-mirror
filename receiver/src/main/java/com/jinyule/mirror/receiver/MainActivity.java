@@ -84,7 +84,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        forceFirstGuide = DebugExtras.forceFirstGuide(getApplicationInfo().flags, getIntent());
+        forceFirstGuide = BuildConfig.DEBUG && DebugExtras.forceFirstGuide(getApplicationInfo().flags, getIntent());
         MirrorService.start(this);
         view = new WaitingView(this);
         TvViews.Stage stage = new TvViews.Stage(this);
@@ -100,7 +100,7 @@ public class MainActivity extends Activity implements MirrorHub.Listener {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        forceFirstGuide = DebugExtras.forceFirstGuide(getApplicationInfo().flags, intent);
+        forceFirstGuide = BuildConfig.DEBUG && DebugExtras.forceFirstGuide(getApplicationInfo().flags, intent);
     }
 
     @Override

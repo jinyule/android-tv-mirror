@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.junit.After;
-import org.junit.Assume;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -19,11 +18,12 @@ import org.robolectric.annotation.Config;
 
 /**
  * 网络一停一停（每 3 秒一次），主要是 low_latency，quality 也走一遍：用接近真实 AudioTrack 的假输出（{@link AudioRealClockTest.HalSink}，
- * 每 85ms 整块取走 4096 帧）按实时跑整条声音管线，数欠载几次、切补几次。
+ * 每 85ms 整块取走 4096 帧）按虚拟时钟跑整条声音管线，数欠载几次、切补几次。
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 21)
 public class AudioLowLatencyStallTest {
+    private final AudioTimeline time = new AudioTimeline();
     private AudioPipeline pipeline;
     private Stats stats;
     private final List<CountingSink> sinks = new CopyOnWriteArrayList<>();
@@ -31,15 +31,18 @@ public class AudioLowLatencyStallTest {
     private boolean silent;
     private long t0;
     private int next;
-    /** 实际最晚一块比设定的多晚了多少毫秒：编译机太忙时会到几十毫秒，那就不是要测的场景了。 */
+    /** 实际最晚一块比设定的多晚了多少毫秒。 */
     private long overslept;
     /** {@link #stalls} 里每次停顿少了多少毫秒声音。 */
     private final long[] missing = new long[4];
 
     /** 数欠载：该取满一个周期却不够，连着的几个周期算一次。 */
     static final class CountingSink implements AudioSink {
-        private final AudioRealClockTest.HalSink in = new AudioRealClockTest.HalSink();
-        CountingSink() {
+        private final AudioRealClockTest.HalSink in;
+        private final AudioTimeline time;
+        CountingSink(AudioTimeline time) {
+            this.time = time;
+            in = new AudioRealClockTest.HalSink(time);
             in.drains = true;
         }
 
@@ -54,7 +57,7 @@ public class AudioLowLatencyStallTest {
             long ms = blockMs;
             blockMs = 0;
             try {
-                if (ms > 0) Thread.sleep(ms);
+                if (ms > 0) time.sleep(ms);
             } catch (InterruptedException e) {
                 return 0;
             }
@@ -70,12 +73,12 @@ public class AudioLowLatencyStallTest {
 
     @After
     public void tearDown() {
-        if (pipeline != null) pipeline.stop();
+        if (pipeline != null) time.stop(pipeline);
     }
 
     private void start() {
         PlayoutClock clock = new PlayoutClock();
-        long now = Protocol.nowUs();
+        long now = time.nowUs();
         clock.addPong(now, now, now, now);
         stats = new Stats();
         AudioPipeline.Host host = new AudioPipeline.Host() {
@@ -84,12 +87,12 @@ public class AudioLowLatencyStallTest {
             @Override public void onAudioPlaying() {}
         };
         pipeline = new AudioPipeline(host, stats, clock, null, (rate, ch) -> {
-            CountingSink s = new CountingSink();
+            CountingSink s = new CountingSink(time);
             sinks.add(s);
             return s;
-        });
-        pipeline.start();
-        t0 = Protocol.nowUs();
+        }, time);
+        time.start(pipeline);
+        t0 = time.nowUs();
     }
 
     /** 送到 untilMs；从 fromMs 起每 3 秒，最后 stallMs 里采的声音憋到这 3 秒结束才一口气到。 */
@@ -106,9 +109,8 @@ public class AudioLowLatencyStallTest {
     }
 
     private void send(long pts, long lateMs) throws InterruptedException {
-        long wait = t0 + (pts + lateMs) * 1000L - Protocol.nowUs();
-        if (wait > 0) Thread.sleep(wait / 1000, (int) (wait % 1000) * 1000);
-        overslept = Math.max(overslept, (Protocol.nowUs() - t0) / 1000 - pts - lateMs);
+        time.until(t0 + (pts + lateMs) * 1000L);
+        overslept = Math.max(overslept, (time.nowUs() - t0) / 1000 - pts - lateMs);
         pipeline.enqueue(silent ? new Message(Protocol.AUDIO_DATA, 0, t0 + pts * 1000L, new byte[480 * 4]) : sine(t0 + pts * 1000L));
     }
 
@@ -152,7 +154,7 @@ public class AudioLowLatencyStallTest {
             missing[i] = missingMs() - gone;
             gone += missing[i];
         }
-        Assume.assumeTrue("机器太忙，声音比设定的还晚 " + overslept + "ms", overslept <= 15);
+        assertTrue("投递超过预定时刻，声音比设定的还晚 " + overslept + "ms", overslept <= 15);
         assertEquals("断过以后不再切、不再补", jumps, stats.audioJumps.get());
         assertEquals("不整段丢", 0, stats.audioBacklogDrops.get());
         assertTrue("加深了", stats.audioDeepMs > 0);

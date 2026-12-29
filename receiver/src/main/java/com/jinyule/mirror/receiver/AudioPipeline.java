@@ -163,6 +163,15 @@ final class AudioPipeline {
         }
     }
 
+    /** 到达和播放必须使用同一单调时钟。测试可以同步控制等待；生产只有这一种实现。 */
+    static class Timing {
+        long nowUs() { return Protocol.nowUs(); }
+        Object poll(FrameQueue queue) throws InterruptedException { return queue.poll(100); }
+        void sleep(long ms) throws InterruptedException { Thread.sleep(ms); }
+    }
+
+    private static final Timing SYSTEM = new Timing();
+    private final Timing timing;
     private final Host host;
     private final Stats stats;
     private final PlayoutClock clock;
@@ -295,6 +304,11 @@ final class AudioPipeline {
     }
 
     AudioPipeline(Host host, Stats stats, PlayoutClock clock, File dumpDir, AudioSink.Factory sinkFactory) {
+        this(host, stats, clock, dumpDir, sinkFactory, SYSTEM);
+    }
+
+    AudioPipeline(Host host, Stats stats, PlayoutClock clock, File dumpDir, AudioSink.Factory sinkFactory, Timing timing) {
+        this.timing = timing;
         this.host = host;
         this.stats = stats;
         this.clock = clock;
@@ -399,7 +413,7 @@ final class AudioPipeline {
 
     void enqueue(Message m) {
         stats.audioChunks.incrementAndGet();
-        long now = Protocol.nowUs();
+        long now = timing.nowUs();
         long gap = now - lastArrivalUs;
         long ptsGap = m.ptsUs - lastArrivalPtsEndUs;
         long late = clock.hasOffset() ? now - clock.senderToLocal(m.ptsUs) : gap;
@@ -512,7 +526,7 @@ final class AudioPipeline {
             while (running) {
                 Object o;
                 try {
-                    o = queue.poll(100);
+                    o = timing.poll(queue);
                 } catch (InterruptedException e) {
                     break;
                 }
@@ -591,7 +605,7 @@ final class AudioPipeline {
             return;
         }
         if (l.burst && l.silent) {
-            headAtUs = Protocol.nowUs();
+            headAtUs = timing.nowUs();
             headWritten = written;
             headBroke = brokeAboveUs(l.lateUs) > targetUs() + (Double.isNaN(smoothErrUs) ? 0 : (long) smoothErrUs);
             Log.i(TAG, "停顿后头一块是静音，比采集晚 " + l.lateUs / 1000 + "ms：先不计");
@@ -614,7 +628,7 @@ final class AudioPipeline {
     }
 
     private String countLate(Late l, long measuredUs) {
-        long now = Protocol.nowUs();
+        long now = timing.nowUs();
         String log = cushion.late(now, l.lateUs, outUs(), baseTargetUs(), measuredUs);
         if (log == null && !cushion.deepened() && cushion.newStall(now)) {
             Log.i(TAG, "声音晚到 " + l.lateUs / 1000 + "ms，记一次");
@@ -628,7 +642,7 @@ final class AudioPipeline {
      */
     private void onSoundAfterSilentHead(Late l) {
         long before = cushion.extraUs();
-        long now = Protocol.nowUs();
+        long now = timing.nowUs();
         long measured = targetUs() + (Double.isNaN(smoothErrUs) ? 0 : (long) smoothErrUs);
         String log = countLate(l, measured);
         if (host.isQualityMode() && !cushion.deepened()) return; // 追回期在头一块那里已经进了
@@ -667,7 +681,7 @@ final class AudioPipeline {
             Log.i(TAG, "声音晚到 " + lateUs / 1000 + "ms（采集时刻连续）：多出来的延迟不切，慢慢追回（最多留 "
                     + CATCHUP_MAX_US / 1000 + "ms）");
         }
-        catchUpUntilUs = Protocol.nowUs() + CATCHUP_WINDOW_US;
+        catchUpUntilUs = timing.nowUs() + CATCHUP_WINDOW_US;
     }
 
     /** 输出端每个周期整块取走，周期约是缓冲的一半：最坏要提前一个周期加 HAL 延迟拿到声音。 */
@@ -693,7 +707,7 @@ final class AudioPipeline {
         if (late == null) return;
         lateChunk = null;
         if (track == null || !started || resyncPad || !clock.hasOffset()) return;
-        long now = Protocol.nowUs();
+        long now = timing.nowUs();
         if (!late.burst && (now < settleUntilUs || startSkipFrames > 0)) return; // 刚处理过，还没量准
         long lateUs = now - clock.senderToLocal(m.ptsUs);
         long target = targetUs();
@@ -770,7 +784,7 @@ final class AudioPipeline {
 
     /** 声音断开太久：丢掉旧 track 和纠偏状态，这一块按新起点处理（见类说明）。 */
     private void resyncIfGap(Message m) {
-        long now = Protocol.nowUs();
+        long now = timing.nowUs();
         int bpf = 2 * format.channels;
         long durUs = (long) (m.length / bpf) * 1000000L / format.rate;
         long arrivalGap = now - lastChunkAtUs;
@@ -879,7 +893,7 @@ final class AudioPipeline {
         if (!started) {
             track.play();
             started = true;
-            startedAtUs = Protocol.nowUs();
+            startedAtUs = timing.nowUs();
         }
         if (resyncPad) {
             resyncPad = false;
@@ -904,11 +918,11 @@ final class AudioPipeline {
             decode(m, frames, ch);
             writeWork(frames, ch, true);
             if (clock.hasOffset()) {
-                stats.audioLatencyMs = (int) ((Protocol.nowUs() + pendingUs + halLatencyUs - clock.senderToLocal(m.ptsUs)) / 1000L);
+                stats.audioLatencyMs = (int) ((timing.nowUs() + pendingUs + halLatencyUs - clock.senderToLocal(m.ptsUs)) / 1000L);
             }
             return;
         }
-        long now = Protocol.nowUs();
+        long now = timing.nowUs();
         long target = targetUs();
         boolean haveClock = clock.hasOffset();
         long captureLocal = clock.senderToLocal(m.ptsUs);
@@ -1076,12 +1090,12 @@ final class AudioPipeline {
             boolean deep = cushion.deepened();
             long extra = cushion.extraUs();
             long usual = usualLateUs;
-            cushion.needAtLeast(usual < 0 ? 0 : usual + outUs() - baseTargetUs());
+            cushion.needAtLeast(usual < 0 ? Long.MIN_VALUE : usual + outUs() - baseTargetUs());
             String log = cushion.tick(now, smoothErrUs, net * 1000000L / format.rate);
             if (deep) retarget(extra - cushion.extraUs());
             if (log != null) Log.i(TAG, log);
         }
-        if (fadeIn) {
+        if (fadeIn && outFrames > 0) {
             applyFadeIn(outFrames, ch);
             fadeIn = false;
         }
@@ -1127,7 +1141,7 @@ final class AudioPipeline {
         boolean keep = resyncKeep;
         resyncKeep = false;
         if (!clock.hasOffset()) return;
-        long now = Protocol.nowUs();
+        long now = timing.nowUs();
         settleUntilUs = now + RESYNC_SETTLE_US;
         long target = targetUs();
         long rawL = estimateHearLocal(written, now) - clock.senderToLocal(m.ptsUs);
@@ -1228,11 +1242,11 @@ final class AudioPipeline {
     }
 
     /**
-     * 切掉 pendingCutFrames（本块最多切到只剩 FADE_FRAMES 帧，余下的下一块接着切）。
+     * 切掉 pendingCutFrames（通常留下 FADE_FRAMES 帧做淡化；短块留一半，单帧直接切掉）。
      * 切口处交叉淡化：原本紧接着要播的 work[j] 淡出，切口后的 work[c+j] 淡入。返回剩余帧数。
      */
     private int cut(int frames, int ch) {
-        int c = (int) Math.min(pendingCutFrames, Math.max(0, frames - FADE_FRAMES));
+        int c = (int) Math.min(pendingCutFrames, frames > FADE_FRAMES ? frames - FADE_FRAMES : frames - frames / 2);
         if (c <= 0) return frames;
         pendingCutFrames -= c;
         stats.audioFramesDropped.addAndGet(c);
@@ -1391,10 +1405,10 @@ final class AudioPipeline {
         }
     }
 
-    private static void sleepQuietly(long ms) {
+    private void sleepQuietly(long ms) {
         if (ms <= 0) return;
         try {
-            Thread.sleep(ms);
+            timing.sleep(ms);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
