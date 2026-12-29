@@ -24,12 +24,18 @@ public final class ClockSync {
 
     /**
      * 加入一个样本，返回该样本的 RTT（微秒）。
-     * 样本无效（rtt < 0）或被判为排队污染而丢弃时返回 -1，且不加入窗口。
+     * 同钟时间倒退、四个时间差中有任一个超出 long 或 RTT 为负时返回 -1，不改变窗口或连续丢弃计数。
+     * 排队污染也返回 -1，但计入连续丢弃次数。
      * 拥塞时 PONG 会排在积压的媒体数据后面，RTT 和偏移都会严重失真，所以要过滤。
      */
     public long addSample(long t1, long t2, long t3, long t4) {
-        long rtt = (t4 - t1) - (t3 - t2);
-        if (rtt < 0) return -1;
+        long elapsed = t4 - t1;
+        long processing = t3 - t2;
+        if (t4 < t1 || t3 < t2 || elapsed < 0 || processing < 0 || processing > elapsed) return -1;
+        long rtt = elapsed - processing;
+        long a = t2 - t1;
+        long b = t3 - t4;
+        if (subOverflow(t2, t1, a) || subOverflow(t3, t4, b)) return -1;
         long best = bestRttUs();
         if (best >= 0) {
             long limit3 = best > Long.MAX_VALUE / 3 ? Long.MAX_VALUE : 3 * best;
@@ -41,8 +47,6 @@ public final class ClockSync {
             }
         }
         rejects = 0;
-        long a = t2 - t1;
-        long b = t3 - t4;
         long offset = safeMidpoint(a, b);
         offsets[next] = offset;
         rtts[next] = rtt;
@@ -51,7 +55,12 @@ public final class ClockSync {
         return rtt;
     }
 
-    /** 精确计算 (a + b) / 2（向零截断），在全部 64 位有符号长整型范围内永不溢出（已由 Z3 证明）。 */
+    // API 19 没有 Math.subtractExact。异号相减且结果与被减数异号即溢出。
+    private static boolean subOverflow(long x, long y, long diff) {
+        return ((x ^ y) & (x ^ diff)) < 0;
+    }
+
+    /** 精确计算 (a + b) / 2（向零截断），避免先相加溢出。 */
     static long safeMidpoint(long a, long b) {
         long q = (a / 2) + (b / 2);
         long r = (a % 2) + (b % 2);
@@ -76,14 +85,20 @@ public final class ClockSync {
         return best < 0 ? -1 : rtts[best];
     }
 
-    /** 把对方时钟的时间换算成本方时钟。 */
+    /** 把对方时钟的时间换算成本方时钟，越界时饱和到 long 端点。 */
     public long remoteToLocal(long remoteUs) {
-        return remoteUs - offsetUs();
+        long offset = offsetUs();
+        long local = remoteUs - offset;
+        if (!subOverflow(remoteUs, offset, local)) return local;
+        return remoteUs < 0 ? Long.MIN_VALUE : Long.MAX_VALUE;
     }
 
-    /** 把本方时钟的时间换算成对方时钟。 */
+    /** 把本方时钟的时间换算成对方时钟，越界时饱和到 long 端点。 */
     public long localToRemote(long localUs) {
-        return localUs + offsetUs();
+        long offset = offsetUs();
+        long remote = localUs + offset;
+        if (((localUs ^ remote) & (offset ^ remote)) >= 0) return remote;
+        return localUs < 0 ? Long.MIN_VALUE : Long.MAX_VALUE;
     }
 
     public void reset() {

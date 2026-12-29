@@ -47,7 +47,8 @@ public final class Prop {
         public long nextLong(long minInclusive, long maxInclusive) {
             if (minInclusive > maxInclusive) throw new IllegalArgumentException();
             long span = maxInclusive - minInclusive + 1L;
-            if (span <= 0) return nextLong();
+            // 负值表示无符号宽度 >= 2^63；只有 0 覆盖全部 2^64 个值。
+            if (span == 0) return nextLong();
             return minInclusive + Long.remainderUnsigned(nextLong(), span);
         }
 
@@ -144,7 +145,8 @@ public final class Prop {
     }
 
     /**
-     * 有状态命令序列属性测试：失败时自动执行前缀二分缩减 + 单步删除缩减，输出最小复现命令序列。
+     * 有状态命令序列属性测试：前缀二分 + 单步删除，保留同一异常类型和抛出位置。
+     * 命令应不可变且 toString 稳定，factory 每次返回新状态；不保证全局最短。
      */
     public static <S, C> void stateMachine(
             String name,
@@ -161,15 +163,18 @@ public final class Prop {
             }
             Throwable failure = runSequence(factory, commands, applyAndAssert);
             if (failure != null) {
-                List<C> shrunk = shrinkSequence(factory, commands, applyAndAssert);
+                List<C> shrunk = shrinkSequence(factory, commands, applyAndAssert, failure);
+                Throwable shrunkErr = runSequence(factory, shrunk, applyAndAssert);
+                if (!sameFailure(failure, shrunkErr)) {
+                    throw new AssertionError("StateMachine [" + name + "] failure did not replay", failure);
+                }
                 StringBuilder sb = new StringBuilder();
                 sb.append("StateMachine [").append(name).append("] failed; shrunk trace (")
                         .append(shrunk.size()).append("/").append(commands.size()).append(" steps):\n");
                 for (int i = 0; i < shrunk.size(); i++) {
                     sb.append("  ").append(i + 1).append(". ").append(shrunk.get(i)).append('\n');
                 }
-                Throwable shrunkErr = runSequence(factory, shrunk, applyAndAssert);
-                throw new AssertionError(sb.toString(), shrunkErr != null ? shrunkErr : failure);
+                throw new AssertionError(sb.toString(), shrunkErr);
             }
         });
     }
@@ -187,27 +192,41 @@ public final class Prop {
         return null;
     }
 
+    private static StackTraceElement failureSite(Throwable t) {
+        for (StackTraceElement frame : t.getStackTrace()) {
+            if (!frame.getClassName().startsWith("org.junit.")) return frame;
+        }
+        return null;
+    }
+
+    private static boolean sameFailure(Throwable original, Throwable candidate) {
+        if (candidate == null || original.getClass() != candidate.getClass()) return false;
+        StackTraceElement site = failureSite(original);
+        return site != null ? site.equals(failureSite(candidate))
+                : java.util.Objects.equals(original.getMessage(), candidate.getMessage());
+    }
+
     private static <S, C> List<C> shrinkSequence(
-            Supplier<S> factory, List<C> original, BiConsumer<S, C> applyAndAssert) {
+            Supplier<S> factory, List<C> original, BiConsumer<S, C> applyAndAssert, Throwable failure) {
         // 1. 前缀二分缩减到最早失败步
         int lo = 1, hi = original.size();
         while (lo < hi) {
             int mid = (lo + hi) >>> 1;
-            if (runSequence(factory, original.subList(0, mid), applyAndAssert) != null) {
+            if (sameFailure(failure, runSequence(factory, original.subList(0, mid), applyAndAssert))) {
                 hi = mid;
             } else {
                 lo = mid + 1;
             }
         }
         List<C> best = new ArrayList<>(original.subList(0, lo));
-        // 2. 单步删除缩减（最多 3 轮）
-        for (int pass = 0; pass < 3; pass++) {
+        // 2. 每轮至少删一步，否则终止。
+        while (true) {
             boolean removed = false;
-            for (int i = 0; i < best.size() - 1; ) {
+            for (int i = 0; i < best.size(); ) {
                 List<C> candidate = new ArrayList<>(best.size() - 1);
                 candidate.addAll(best.subList(0, i));
                 candidate.addAll(best.subList(i + 1, best.size()));
-                if (runSequence(factory, candidate, applyAndAssert) != null) {
+                if (sameFailure(failure, runSequence(factory, candidate, applyAndAssert))) {
                     best = candidate;
                     removed = true;
                 } else {
