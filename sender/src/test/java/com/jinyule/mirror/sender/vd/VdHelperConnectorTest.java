@@ -44,6 +44,7 @@ public class VdHelperConnectorTest {
         volatile boolean mayResume;
         volatile long processAge = 60_000;
         final AtomicInteger forgets = new AtomicInteger();
+        boolean forgetThrows;
         final AtomicLong elapsedOffset = new AtomicLong();
 
         @Override public boolean supported() { return true; }
@@ -61,7 +62,10 @@ public class VdHelperConnectorTest {
             return "nonce" + nonces.incrementAndGet();
         }
         @Override public boolean mayResume() { return mayResume; }
-        @Override public void forgetNonces() { forgets.incrementAndGet(); }
+        @Override public void forgetNonces() {
+            forgets.incrementAndGet();
+            if (forgetThrows) throw new IllegalStateException();
+        }
         @Override public boolean debuggable() { return true; }
 
         /** 默认已固定 peer-A（大多数用例不关心确认）；测确认的用例自己清掉。 */
@@ -103,6 +107,8 @@ public class VdHelperConnectorTest {
         volatile boolean linked;
         Runnable beforeLink;
         Runnable afterLink;
+        Runnable beforeDestroy;
+        boolean ignoresDestroy;
         final AtomicInteger unlinks = new AtomicInteger();
         final AtomicInteger destroys = new AtomicInteger();
 
@@ -128,6 +134,8 @@ public class VdHelperConnectorTest {
         @Override
         public void destroy() {
             destroys.incrementAndGet();
+            if (beforeDestroy != null) beforeDestroy.run();
+            if (ignoresDestroy) return;
             destroyed = true;
             kill();
         }
@@ -817,6 +825,86 @@ public class VdHelperConnectorTest {
         assertEquals(3, launches.get());
         assertEquals(2, round.attempt());
         assertEquals(FailCause.STOPPED_AGAIN, round.cause());
+    }
+
+    @Test
+    public void repeatedStopSharesBlockedDestroyAndLateDeathCannotStopReplacement() throws Exception {
+        try (Barrier destroying = new Barrier()) {
+            Peer old = queuePeer();
+            old.beforeDestroy = destroying;
+            assertTrue(connector().onHandoff(null, 777, 2000, true));
+            assertTrue(phaseIs(Phase.READY, 1_000));
+            Runnable late = old.death;
+            assertNotNull(late);
+            VdHelperConnector.StopResult first = connector().stopAsync();
+            destroying.awaitEntry();
+            assertTrue(old.alive);
+            assertEquals(VdHelperConnector.State.STOPPED, connector().state());
+            assertEquals(first, connector().stopAsync());
+            handoffOnLaunch();
+            connector().request(false, true);
+            assertTrue(phaseIs(Phase.READY, 3_000));
+            Peer replacement = (Peer) peerOf(connector());
+            destroying.close();
+            assertTrue(first.awaitConfirmed());
+            late.run();
+            assertEquals(1, old.destroys.get());
+            assertEquals(0, replacement.destroys.get());
+            assertEquals(1001, connector().helperPid());
+            assertEquals(0, round.shortLives());
+            assertTrue(connector().stopAsync().awaitConfirmed());
+            assertEquals(1, replacement.destroys.get());
+        }
+    }
+
+    @Test
+    public void failedNonceCleanupDoesNotSkipDestroyOrDisappearOnRepeatedStop() throws Exception {
+        Peer p = queuePeer();
+        assertTrue(connector().onHandoff(null, 777, 2000, true));
+        assertTrue(phaseIs(Phase.READY, 1_000));
+        env.forgetThrows = true;
+        assertFalse(connector().stopAsync().awaitConfirmed());
+        env.forgetThrows = false;
+        assertFalse(connector().stopAsync().awaitConfirmed());
+        assertEquals(1, p.destroys.get());
+        assertFalse(p.alive);
+    }
+
+    @Test
+    public void notificationFailureStillDispatchesDestroyOutsideLock() throws Exception {
+        Peer p = queuePeer();
+        assertTrue(connector().onHandoff(null, 777, 2000, true));
+        assertTrue(phaseIs(Phase.READY, 1_000));
+        VdHelperConnector.Listener broken = (state, detail) -> {
+            if (state == VdHelperConnector.State.STOPPED) throw new IllegalStateException();
+        };
+        connector().addListener(broken);
+        try {
+            org.junit.Assert.assertThrows(IllegalStateException.class, connector()::stop);
+        } finally {
+            connector().removeListener(broken);
+        }
+        assertTrue(connector().stopAsync().awaitConfirmed());
+        assertEquals(1, p.destroys.get());
+        assertFalse(p.alive);
+    }
+
+    @Test
+    public void acceptedButUnclaimedHelperAlsoNeedsExitConfirmation() throws Exception {
+        try (Barrier launch = new Barrier()) {
+            Peer p = queuePeer();
+            p.ignoresDestroy = true; // 正常返回，但还活着
+            onLaunch = n -> {
+                assertTrue(connector().onHandoff(null, 777, 2000, false));
+                launch.run();
+            };
+            connector().request(false, true);
+            launch.awaitEntry();
+            assertFalse(p.linked);
+            assertFalse(connector().stopAsync().awaitConfirmed());
+            assertFalse(connector().stopAsync().awaitConfirmed());
+            assertEquals(1, p.destroys.get());
+        }
     }
 
     @Test

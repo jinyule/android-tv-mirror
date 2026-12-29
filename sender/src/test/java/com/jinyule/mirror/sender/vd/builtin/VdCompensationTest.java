@@ -6,8 +6,11 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.Result;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
 
 import org.junit.Test;
+
+import java.util.EnumSet;
 
 /** 集成检视 A9：跨失败、跨进程重启的补偿。「进程被杀」= 丢掉 VdCompensation 对象，只留存储，下次新建一个接着做。 */
 public class VdCompensationTest {
@@ -99,6 +102,44 @@ public class VdCompensationTest {
 
     private final Mem store = new Mem();
     private final FakeSystem sys = new FakeSystem();
+
+    @Test public void throwingGrantBlocksEnableButNeverSkipsBatteryRemoval() {
+        FakeSystem h = new FakeSystem() {
+            @Override public int grantSecureSettings(boolean on) { throw new IllegalStateException(); }
+        };
+        VdCompensation c = new VdCompensation(store);
+        assertEquals(Result.FAILED, c.setAuto(h, true));
+        assertFalse(h.idle);
+        assertEquals(Boolean.TRUE, store.auto);
+        h.idle = true;
+        EnumSet<UnpairIssue> issues = c.planUnpair();
+        c.revokeForUnpair(h, issues);
+        assertFalse(h.idle);
+        assertEquals(EnumSet.of(UnpairIssue.SECURE_SETTINGS), issues);
+        assertEquals(Boolean.FALSE, store.auto);
+    }
+
+    @Test public void throwingBatteryRemovalPreservesGrantOutcomeAndPendingWork() {
+        for (boolean throwGrant : new boolean[]{false, true}) {
+            FakeSystem h = new FakeSystem() {
+                @Override public int grantSecureSettings(boolean on) {
+                    if (throwGrant) throw new IllegalStateException();
+                    return super.grantSecureSettings(on);
+                }
+                @Override public boolean setIdleWhitelist(boolean on) {
+                    idle = true; // 记录已尝试
+                    throw new IllegalStateException();
+                }
+            };
+            VdCompensation c = new VdCompensation(store);
+            EnumSet<UnpairIssue> issues = c.planUnpair();
+            c.revokeForUnpair(h, issues);
+            assertTrue(h.idle);
+            assertEquals(throwGrant ? EnumSet.of(UnpairIssue.BATTERY, UnpairIssue.SECURE_SETTINGS)
+                    : EnumSet.of(UnpairIssue.BATTERY), issues);
+            assertEquals(Boolean.FALSE, store.auto);
+        }
+    }
 
     /** 用户能在进程不在时自行改设置。直接解除和先就绪再解除，都不能替用户撤销。 */
     @Test public void userZeroBetweenIntentAndHelperSurvivesUnpair() throws Exception {

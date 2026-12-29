@@ -120,10 +120,17 @@ final class VdCompensation {
                 }
                 return Result.FAILED;
             }
+        } catch (Exception e) {
+            if (on) return Result.FAILED;
+            // 关闭时两次调用互不依赖。第一项应答丢失，仍要尝试移出白名单。
+            grant = GRANT_FAILED;
+        }
+        try {
             idleOk = h.setIdleWhitelist(on);
             if (issues != null && idleOk) issues.remove(UnpairIssue.BATTERY);
         } catch (Exception e) {
-            return Result.FAILED;
+            if (on) return Result.FAILED;
+            idleOk = false;
         }
         if (grant == GRANT_OK && idleOk) {
             if (!store.setAutoPending(null)) {
