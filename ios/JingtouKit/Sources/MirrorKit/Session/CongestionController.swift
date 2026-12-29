@@ -8,7 +8,7 @@ import Foundation
 /// - 应用受限（画面静止、发不满）时不用接收速率估链路容量；积压持续上涨且对端稳定接收时按测得的容量降。
 ///
 /// 所有方法加锁，可在任意线程调用；动作回调在锁外发出。
-final class CongestionController: @unchecked Sendable {
+package final class CongestionController: @unchecked Sendable {
     /// 对编码器的动作，任意线程。
     protocol Actions: AnyObject {
         func setVideoBitrate(_ bps: Int)
@@ -211,11 +211,12 @@ final class CongestionController: @unchecked Sendable {
     }
 
     /// 以 1920×1080@30 为基准，按「像素率的 0.6 次方」缩放，取 0.5Mbps 的整数倍。
-    static func defaultVideoBps(lowLatency: Bool, fps: Int, boxLong: Int, boxShort: Int) -> Int {
+    package static func defaultVideoBps(lowLatency: Bool, fps: Int, boxLong: Int, boxShort: Int,
+                                        maxBitrate: Int64 = 0, audioOn: Bool = false) -> Int {
         let ratio = Double(boxLong) * Double(boxShort) / (1920.0 * 1080.0) * Double(max(1, fps)) / 30.0
         let base = Double(lowLatency ? lowLatencyDefaultBps : qualityDefaultBps)
         let bps = (base * pow(ratio, 0.6) / 500_000.0 + 0.5).rounded(.down) * 500_000
-        return Int(max(Double(minBps), min(60_000_000, bps)))
+        return min(Int(videoCap(maxBitrate, audioOn)), Int(max(Double(minBps), min(60_000_000, bps))))
     }
 
     private var isLowLatency: Bool { modeValue != .quality }

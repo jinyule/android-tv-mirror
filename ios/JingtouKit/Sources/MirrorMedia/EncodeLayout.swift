@@ -112,11 +112,8 @@ struct EncodeLimits: Equatable, Sendable {
 
     /// 默认码率：1080p30 为 8 / 12 Mbps，按像素率的 0.6 次方缩放，取 0.5 Mbps 的整数倍，再受电视给的总上限约束。
     static func defaultBitrate(mode: CastMode, limits l: EncodeLimits, tvMaxBitrate: Int, audio: Bool) -> Int {
-        let ratio = Double(l.boxLong * l.boxShort) / (1920.0 * 1080.0) * Double(max(1, l.fps)) / 30
-        let base = mode == .lowLatency ? 8_000_000.0 : 12_000_000.0
-        let bps = Int((base * pow(ratio, 0.6) / 500_000).rounded()) * 500_000
-        let cap = tvMaxBitrate > 0 ? tvMaxBitrate - (audio ? 1_536_000 + 100 * 16 * 8 : 0) : Int.max
-        return max(1_000_000, min(60_000_000, min(bps, cap)))
+        CongestionController.defaultVideoBps(lowLatency: mode == .lowLatency, fps: l.fps, boxLong: l.boxLong,
+                                             boxShort: l.boxShort, maxBitrate: Int64(tvMaxBitrate), audioOn: audio)
     }
 
     static func keyFrameIntervalNs(_ mode: CastMode) -> Int64 { mode == .lowLatency ? 1_000_000_000 : 2_000_000_000 }
