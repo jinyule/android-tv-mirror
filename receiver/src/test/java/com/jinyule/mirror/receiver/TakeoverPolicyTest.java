@@ -833,4 +833,90 @@ public class TakeoverPolicyTest {
         assertTrue(p.cancel("phone", "ip", NEW, 3 * S));
         assertTrue(p.onTvExit(4 * S).isEmpty());
     }
+
+    private static TakeoverPolicy.Decision useApproval(TakeoverPolicy p, String tag, boolean disputed) {
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(round(tag).disputed(disputed), "X", 0).reason);
+        assertTrue(p.approve(S));
+        TakeoverPolicy.Decision d = p.decide(round(tag).disputed(disputed), "X", 2 * S);
+        assertTrue(d.accepted());
+        return d;
+    }
+
+    @Test public void matchingWithdrawalDuringAdmissionExcludesExitAndLaterRefund() {
+        for (String tag : new String[]{null, OLD}) {
+            TakeoverPolicy p = new TakeoverPolicy();
+            TakeoverPolicy.Decision d = useApproval(p, tag, false);
+            assertTrue(p.cancel("phone", "ip", tag, 3 * S));
+            assertFalse(p.cancel("phone", "ip", tag, 3 * S));
+            assertTrue(p.onTvExit(4 * S).isEmpty());
+            p.refund(d.key, 5 * S);
+            assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(round(NEW), "X", 6 * S).reason);
+        }
+    }
+
+    @Test public void matchingWithdrawalSurvivesHistoryEvictionAndAckSuccess() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        TakeoverPolicy.Decision d = useApproval(p, OLD, false);
+        p.cancel("phone", "ip", OLD, 3 * S);
+        for (int i = 0; i <= TakeoverPolicy.ROUND_LIMIT; ++i) p.cancel("other" + i, "ip", OLD, 4 * S);
+        p.settle(d.key);
+        p.restoreApproval(d, 5 * S);
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(round(NEW), "X", 6 * S).reason);
+    }
+
+    @Test public void disputedApprovalWithdrawalRequiresBothIpAndClaimedId() {
+        for (boolean started : new boolean[]{false, true}) {
+            TakeoverPolicy p = new TakeoverPolicy();
+            TakeoverPolicy.Decision d = useApproval(p, OLD, true);
+            if (started) p.settle(d.key);
+            assertFalse(p.cancel("phone", "other", OLD, 3 * S));
+            assertFalse(p.cancel("", "ip", OLD, 3 * S));
+            assertFalse(p.cancel("other", "ip", OLD, 3 * S));
+            assertTrue(p.cancel("phone", "ip", OLD, 3 * S));
+            if (started) p.restoreApproval(d, 4 * S);
+            else p.refund(d.key, 4 * S);
+            assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(round(NEW).disputed(true), "X", 5 * S).reason);
+        }
+    }
+
+    @Test public void newRoundCanUseApprovalWithoutInheritingOldWithdrawal() {
+        for (boolean cancelNew : new boolean[]{false, true}) {
+            TakeoverPolicy p = new TakeoverPolicy();
+            p.decide(round(OLD), "X", 0);
+            assertTrue(p.approve(S));
+            TakeoverPolicy.Decision next = p.decide(round(NEW), "X", 2 * S);
+            assertTrue(next.accepted());
+            assertFalse(p.cancel("phone", "ip", OLD, 3 * S));
+            assertFalse(p.cancel("phone", "ip", null, 3 * S));
+            if (cancelNew) assertTrue(p.cancel("phone", "ip", NEW, 3 * S));
+            p.refund(next.key, 4 * S);
+            assertEquals(!cancelNew, p.decide(round("cccccccccccccccccccccccccccccccc"), "X", 5 * S).accepted());
+        }
+    }
+
+    @Test public void lateRecoveryCannotOverwriteANewerApprovalOrExtendItsOwnExpiry() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        TakeoverPolicy.Decision old = useApproval(p, OLD, false);
+        p.settle(old.key);
+        p.decide(round(NEW), "X", 3 * S);
+        assertTrue(p.approve(4 * S));
+        p.restoreApproval(old, 5 * S);
+        assertFalse(p.cancel("phone", "ip", OLD, 6 * S));
+        assertTrue(p.decide(round(NEW), "X", 62 * S).accepted());
+        TakeoverPolicy q = new TakeoverPolicy();
+        TakeoverPolicy.Decision expired = useApproval(q, OLD, false);
+        q.settle(expired.key);
+        q.restoreApproval(expired, 61 * S);
+        assertFalse(q.decide(round(NEW), "X", 61 * S).accepted());
+    }
+
+    @Test public void disputedRefundStillBelongsToTheSameSourceWithoutTag() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        TakeoverPolicy.Decision d = useApproval(p, null, true);
+        p.refund(d.key, 3 * S);
+        assertFalse(p.cancel("", "ip", 4 * S));
+        assertFalse(p.cancel("phone", "other", 4 * S));
+        assertTrue(p.cancel("phone", "ip", 4 * S));
+        assertFalse(p.decide(round(null).disputed(true), "X", 5 * S).accepted());
+    }
 }

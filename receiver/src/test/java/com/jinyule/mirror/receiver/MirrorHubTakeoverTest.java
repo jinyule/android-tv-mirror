@@ -583,4 +583,53 @@ public class MirrorHubTakeoverTest {
         assertFalse(MirrorHub.takeoverPromptVisible());
         assertEquals(Protocol.REASON_BUSY, reason);
     }
+
+    /** 与 failHandshake 一样走真实 ACK 写失败。先读完独立 BYE，控制它和 cancelAdmit 的顺序。 */
+    private void failedAck(boolean cancelBefore, boolean exit) throws Exception {
+        phone("X", "正在投屏");
+        Session playing = tvAccept();
+        assertNotNull(playing);
+        request(BEFORE_SLEEP);
+        assertTrue(MirrorHub.approveTakeover());
+        phone("B", "手机B", new KeyValues().put(Protocol.KEY_WAIT_ID, BEFORE_SLEEP));
+        Socket socket = server.accept();
+        Session retry = new Session(socket);
+        sessions.add(retry);
+        retry.readHello();
+        assertTrue(MirrorHub.admit(retry).accepted());
+        Session bye = pendingCancel(BEFORE_SLEEP);
+        if (cancelBefore) MirrorHub.cancelRequest(bye);
+        socket.shutdownOutput();
+        try {
+            retry.acceptHello(TV, 0);
+            fail("关闭写端后 ACK 不应成功");
+        } catch (java.net.SocketException expected) {
+            MirrorHub.cancelAdmit(retry);
+        }
+        if (!cancelBefore) MirrorHub.cancelRequest(bye);
+        assertSame(playing, MirrorHub.current());
+        assertFalse(playing.isClosed());
+        if (exit) {
+            MirrorHub.onTvExit();
+            assertFalse(MirrorHub.hasExitDeniedForTest("B", retry.remoteIp()));
+        } else {
+            request(AFTER_WAKE);
+        }
+    }
+
+    @Test(timeout = 10000) public void withdrawalBeforeFailedAckPreventsRefund() throws Exception {
+        failedAck(true, false);
+    }
+
+    @Test(timeout = 10000) public void withdrawalAfterFailedAckClearsRefund() throws Exception {
+        failedAck(false, false);
+    }
+
+    @Test(timeout = 10000) public void withdrawalBeforeFailedAckDoesNotDenyOnExit() throws Exception {
+        failedAck(true, true);
+    }
+
+    @Test(timeout = 10000) public void withdrawalAfterFailedAckDoesNotDenyOnExit() throws Exception {
+        failedAck(false, true);
+    }
 }
