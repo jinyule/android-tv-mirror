@@ -24,6 +24,11 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
 export PATH="$JAVA_HOME/bin:$PATH"
 ./gradlew :common:test --rerun-tasks
 ./gradlew :common:test --rerun-tasks -Dprop.trials=1000
+./gradlew :receiver:testDebugUnitTest -Dprop.seed=-42 --tests '*AudioPropertiesTest'
+# 两种模式分别执行。切换 AUDIO_LONG 会使测试输入变化，--rerun 可强制重跑同一模式。
+for mode in low quality; do
+  AUDIO_LONG="$mode" ./gradlew :receiver:testDebugUnitTest --rerun --tests '*AudioUsualLatenessTest.longComparison'
+done
 ./gradlew :common:test --rerun-tasks -Dprop.seed=-42 --tests '*ClockSyncBoundaryTest'
 python3 tools/verify/formal_verify.py --java
 # macOS 需 swiftc。合入后的完整检出或导出树默认实测本地文件，不需要 Git。
@@ -33,11 +38,11 @@ python3 tools/verify/cross_check.py
 python3 tools/verify/cross_check.py --ios-ref 7549e4e4 --android-ref e440c223
 ```
 
-`--java` 在临时目录编译当前检出的 V3 Java 源文件，需要 `ANDROID_HOME/platforms/android-36/android.jar` 或设置 `ANDROID_JAR` 指向已安装平台的 android.jar。仅运行本地 JVM，无需连接设备。可单独运行 `sh tools/verify/java_checks.sh`。不带 `--java` 只跑模型并明确标记跳过。Gradle 的 `-Dprop.*` 透传配置限于 common，其他模块可用环境变量 `JAVA_TOOL_OPTIONS=-Dprop.seed=-42` 传到测试 JVM。
+`--java` 在临时目录编译当前检出的 V3 Java 源文件，需要 `ANDROID_HOME/platforms/android-36/android.jar` 或设置 `ANDROID_JAR` 指向已安装平台的 android.jar。仅运行本地 JVM，无需连接设备。可单独运行 `sh tools/verify/java_checks.sh`。不带 `--java` 只跑模型并明确标记跳过。common 的 test 和 receiver 的单元测试会把 Gradle 的 `-Dprop.seed`、`-Dprop.trials` 传给测试 JVM。未配置透传的模块可用环境变量 `JAVA_TOOL_OPTIONS=-Dprop.seed=-42`。
 
 **阅读结果**。每个 SMT 查询以自由变量寻找一个违反性质的取值，先检查前提可满足。SAT 给出预期反例，UNSAT 只排除该域内的反例。BFS 对有限状态图按状态去重，列状态数、边数、最大最短路径长度及最短反例，另要求正向路径可达。它不计全部调度序列。ENUM 枚举指定输入域。意外结果、空域、unknown 或单次 SMT 检查超时（30 秒）均以非零码退出，`python3 -O` 也执行检查。退出 0 表示与预期一致，其中包括**仍有反例**的情形。
 
-本机重跑得到 17 个 SAT、20 个 UNSAT、11 组枚举、11 张有限图。W1c、D2 在基线只有标题，现已加入检查。原先五态的 V3 示例已由检出 Java 类上的断言替代。
+本机重跑得到 17 个 SAT、29 个 UNSAT、11 组枚举、11 张有限图。W1c、D2 在基线只有标题，现已加入检查。原先五态的 V3 示例已由检出 Java 类上的断言替代。
 
 ## 跨端实测与历史对照
 
@@ -66,8 +71,8 @@ python3 tools/verify/cross_check.py --ios-ref 7549e4e4 --android-ref e440c223
 | W1a ClockSync.addSample / safeMidpoint / 两个换算 | 父提交求和与阈值均有反例。基线的向零中点及 3 倍、加 10000 两项饱和值、严格大于判定成立，但四时刻及换算可回绕。本次 guard 与宽算术条件等价，接受时 RTT 和中点两个输入精确，两个换算等于饱和值 | i64 四元组、i64 差对、任意非负 i64 best 与样本、任意 i64 时间与偏移。66 位符号扩展作参考，余数用 SRem。各引理组合，不含窗口状态或编译器证明 |
 | W1b 两端 CongestionController.onReport | 基线 Android 可把 ACK 推过 sent，Swift 的 max/min 保持单调且不超 sent。即便限定 ACK，50ms 内 delivered=1152921504607、原积压再多 1501 字节，busy 乘法仍越界。加 1500 也有反例 | 数学整数，0 ≤ 前 ACK ≤ 前 sent ≤ sent ≤ MAX，报告为 i64，busy 间隔 50–500ms。只查一个报告。候选截断增量与新版两端的积压减增量、Java BigInteger 和 Swift 全宽乘除兜底不同，未验证新版全链路 |
 | W1c 两端 Connection.sendBufferBytes | 基线 Android 未限 RTT，8Mbps 也有乘积越界。基线 Swift 的 10s RTT 上限在此域保持精确夹取结果 | 非负 int32 视频码率、i64 RTT、音频 1548800bps、无估计用 100ms、64KiB–1MiB。新版大码率提前返回仅核对源码，未证明 long 码率全集 |
-| S2 receiver AudioPipeline.cut | 240 帧时旧式可以不消减积欠。12fd3451 对 ≤240 帧留整除的一半，更长块留 240 帧，因而 241 帧最多切 1 帧。每次至少减一 | 正 int32 帧数及正 i64 积欠。只查一次调用，不推出整个线程活性、零输出合法性或音质 |
-| S3 receiver AudioCushion.late / tick / switchMode | 两次独立迟到可在额外量为零时进入 HOLDING。quality 收回时 extra=310001、need=300001、slow=0，切到 low_latency 后总量 500001，超过 500000。基线 RELEASING 仅返回基准差，未修改额外量。12fd3451 在无额外需求时不进入 HOLDING，切换时重算最低需求并限制上限 | 正常目标和上限为 220/620ms 与 200/500ms，余量 20ms。假设 25s 内两次不同停顿，worst 为 (150,1000]ms，out 为 [10,100]ms，初始 STEADY 且无额外量。切换单独建模，已到收回时刻，extra 和 need 各 0–400ms，新版切换检查限 rawNeed ≥ 10ms。不涵盖整条播放路径或定制上限 |
+| S2 receiver AudioPipeline.cut | 旧式 240 帧可以不消减积欠。12fd3451 每块实际切除量应为积欠与本块预算的较小者。预算为 ≤240 帧时向上取半，否则为帧数减 240。1 帧可切完，240、241 帧最多分别切 120、1 帧。另查移位源下标与淡化区间 | 正 int32 帧数、正 i64 积欠，Z3 无界整数。实际 JVM 测试还查零积欠、单双声道、每个输出样本。单次调用不推出线程活性或听感 |
+| S3 receiver AudioCushion.late / tick / switchMode / skipOnResume | 基线可零加量进入 HOLDING。观影收回时 extra=310001、need=300001、slow=0，切跟手会超上限 1µs。12fd3451 的双向切换分别检查保持期按需求补到新上限、收回期按绝对延迟保底。观影按测量收回、无慢加量、原始需求 ≥10ms 时切跟手应补回 20ms，受 500ms 总量限制。恢复时 HOLDING 超过 cap 才跳过，收回换挡后以实际目标为界 | 观影和跟手基准/上限为 220/620、200/500ms，余量 20ms。迟到入口假设 25s 内两次独立停顿，worst ∈ (150,1000]ms，out ∈ [10,100]ms，起初无加量。保持期切换单查 slow=0。收回模型从合法正加量开始，慢加量不超过它，原始需求未知或介于负基准与 400ms 之间，含 10ms 去毛刺、150ms 常态门槛、0–50s 内等待 25s 的边界。恢复延迟为非负 i64。未建模后续逐块变速、定制上限或真机 HAL |
 | S4 FramePacer.presentationNs / FrameClock.drawn | 基线一次超前 10s 会拉高下一帧。Android 80ba4b66 与 Swift 7549e4e4 的位向量模型核对任意正 i64 上帧值、正 i64 间隔的饱和下限。另查各自上界及递增保持步，达到 MAX 后允许相等。旧 35a0763c 回绕只作历史反例 | 保持步用数学整数，正 i64 now，i64 src，新帧或重复帧。24/30/60/120fps，I 取整，gap=I−min(2ms,I/12)。前帧满足相应上界且两次实际绘制至少隔当前 gap 时，递增至少为 min(gap, MAX−lastPts)。去掉绘制间隔前提，两端都可能超过超前上界。未证明调度满足前提或 Android 过旧下界 |
 
 ## 时序模型与直接运行检查
