@@ -686,4 +686,151 @@ public class TakeoverPolicyTest {
             assertEquals(!cancelCurrent, p.onTvExit(4 * S).contains("id:phone"));
         }
     }
+
+    @Test public void knownRetryAfterNewRoundCannotAlterDeadlineOrExtendPrompt() {
+        // 两种标签顺序都要成立。UUID、等待时长都不能当成序号。
+        for (String old : new String[]{OLD, NEW}) {
+            String fresh = OLD.equals(old) ? NEW : OLD;
+            TakeoverPolicy p = new TakeoverPolicy();
+            p.decide(round(old), "X", 0);
+            p.decide(round(fresh), "X", S);
+            p.decide(round(fresh), "X", 2 * S);
+            TakeoverPolicy.Prompt before = p.prompt(2 * S);
+            assertTrue(before.visible);
+            p.decide(new TakeoverPolicy.Request("phone", "old", "ip", 70000, 9000, old), "X", 5 * S);
+            TakeoverPolicy.Prompt after = p.prompt(5 * S);
+            assertEquals(before.startUs, after.startUs);
+            assertEquals(before.deadlineUs, after.deadlineUs);
+            assertEquals(before.cycle, after.cycle);
+            assertFalse(p.promptVisible(7 * S + 1));
+            assertEquals(Protocol.REASON_BUSY, p.decide(round(old), "X", 8 * S).reason);
+            assertFalse(p.promptVisible(8 * S));
+            assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(round(fresh), "X", 9 * S).reason);
+        }
+    }
+
+    @Test public void staleLastChanceCannotHideOrShortenNewPromptOrClearExitDenial() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(round(OLD), "X", 0);
+        p.decide(round(NEW), "X", S);
+        p.decide(new TakeoverPolicy.Request("phone", "", "ip", 0, 1, OLD), "X", 2 * S);
+        assertTrue(p.promptVisible(2 * S));
+        assertTrue(p.onTvExit(2 * S).contains("id:phone"));
+        assertEquals(Protocol.REASON_BUSY, p.decide(round(OLD), null, 3 * S).reason);
+        assertTrue(p.decide(round(NEW), null, 10 * S).denied());
+    }
+
+    @Test public void staleBusyRetryDoesNotRequeueOrDefeatMatchingCancellation() {
+        for (boolean cancel : new boolean[]{false, true}) {
+            TakeoverPolicy p = new TakeoverPolicy();
+            decide(p, "other", "", "other", "X", 0);
+            p.decide(round(OLD), "X", S);
+            p.decide(round(NEW), "X", 2 * S);
+            assertEquals(Protocol.REASON_BUSY, p.decide(round(OLD), "X", 4 * S).reason);
+            if (cancel) assertTrue(p.cancel("phone", "ip", NEW, 4 * S));
+            assertFalse(p.onTvExit(cancel ? 4 * S : 8 * S).contains("id:phone"));
+        }
+    }
+
+    @Test public void cancellationCanArriveBeforeFirstHelloAndDoesNotRetireAnotherSource() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        assertFalse(p.cancel("phone", "ip", OLD, 0));
+        assertEquals(Protocol.REASON_BUSY, p.decide(round(OLD), "X", S).reason);
+        assertTrue(p.onTvExit(S).isEmpty());
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(
+                new TakeoverPolicy.Request("other", "", "ip", 0, 120000, OLD), "X", 2 * S).reason);
+        assertTrue(p.cancel("other", "ip", OLD, 3 * S));
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(round(NEW), "X", 4 * S).reason);
+        assertTrue(p.cancel("phone", "ip", NEW, 5 * S));
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(round(null), "X", 6 * S).reason);
+        assertTrue(p.cancel("phone", "ip", 7 * S));
+    }
+
+    @Test public void genuinelyUnseenTagAfterCurrentIsNewEvenWithSameWaitTimes() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(round(NEW), "X", 0);
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(round(OLD), "X", 1).reason);
+        assertFalse(p.cancel("phone", "ip", NEW, 2));
+        assertTrue(p.cancel("phone", "ip", OLD, 3));
+    }
+
+    @Test public void retiredTagsExpireWithoutRenewalAndResetClearsThem() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(round(OLD), "X", 0);
+        assertTrue(p.cancel("phone", "ip", OLD, S));
+        long expiry = S + TakeoverPolicy.ROUND_TTL_US;
+        assertFalse(p.cancel("phone", "ip", OLD, expiry - 2));
+        assertEquals(Protocol.REASON_BUSY, p.decide(round(OLD), "X", expiry - 1).reason);
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(round(OLD), "X", expiry).reason);
+        assertTrue(p.cancel("phone", "ip", OLD, expiry + 1));
+        p.reset();
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(round(OLD), "X", expiry + 2).reason);
+    }
+
+    @Test public void roundLimitIsGlobalAndStaleRetriesDoNotPinOldEntries() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.cancel("phone", "ip", OLD, 0);
+        for (int i = 1; i < TakeoverPolicy.ROUND_LIMIT; ++i) {
+            p.cancel("other" + i, "ip", OLD, i);
+        }
+        assertEquals(Protocol.REASON_BUSY, p.decide(round(OLD), "X", S).reason);
+        p.cancel("other", "ip", NEW, S + 1);
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(round(OLD), "X", S + 2).reason);
+        assertEquals(Protocol.REASON_BUSY, p.decide(
+                new TakeoverPolicy.Request("other", "", "ip", 0, 120000, NEW).trusted(true), null, S + 3).reason);
+    }
+
+    @Test public void sourceIsolationIncludesAnonymousAndDisputedPhones() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.cancel("", "ip", OLD, 0);
+        assertEquals(Protocol.REASON_BUSY, p.decide(
+                new TakeoverPolicy.Request("", "", "ip", 0, 120000, OLD), "X", S).reason);
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(
+                new TakeoverPolicy.Request("", "", "other", 0, 120000, OLD), "X", 2 * S).reason);
+        assertTrue(p.cancel("", "other", OLD, 3 * S));
+        p.decide(round(OLD), "X", 4 * S);
+        assertEquals(Protocol.REASON_BUSY, p.decide(round(NEW).disputed(true), "X", 5 * S).reason);
+        assertTrue(p.approve(6 * S));
+        assertTrue("争议来源的新轮不能结束真手机的当前轮", p.decide(round(OLD), "X", 7 * S).accepted());
+    }
+
+    @Test public void retryWhoseProofIsNowDisputedStillCannotReappear() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(round(OLD), "X", 0);
+        p.decide(round(NEW), "X", S);
+        assertTrue(p.cancel("phone", "ip", NEW, 2 * S));
+        assertEquals(Protocol.REASON_BUSY, p.decide(round(OLD).disputed(true), "X", 3 * S).reason);
+        assertFalse(p.promptVisible(3 * S));
+        assertTrue(p.onTvExit(3 * S).isEmpty());
+    }
+
+    @Test public void currentRetryDoesNotMoveFirstReadPastPendingNewRound() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(new TakeoverPolicy.Request("phone", "", "ip", 0, 120000, OLD, 1), "X", 0);
+        p.decide(new TakeoverPolicy.Request("phone", "", "ip", 0, 120000, OLD, 3), "X", S);
+        assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(
+                new TakeoverPolicy.Request("phone", "", "ip", 0, 120000, NEW, 2), "X", 2 * S).reason);
+        assertTrue(p.cancel("phone", "ip", NEW, 3 * S));
+    }
+
+    @Test public void disputedTaggedCancellationStillMatchesAfterApprovalAndInQueue() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(round(OLD).disputed(true), "X", 0);
+        assertTrue(p.approve(S));
+        assertFalse("共用 IP 的匿名请求不能撤回其他 id 的批准", p.cancel("", "ip", OLD, 2 * S));
+        assertTrue(p.cancel("phone", "ip", OLD, 3 * S));
+        decide(p, "other", "", "other", "X", 4 * S);
+        assertEquals(Protocol.REASON_BUSY, p.decide(round(NEW).disputed(true), "X", 5 * S).reason);
+        assertFalse(p.cancel("", "ip", NEW, 6 * S));
+        assertTrue(p.cancel("phone", "ip", NEW, 7 * S));
+        assertFalse(p.onTvExit(8 * S).contains("ip:ip"));
+    }
+
+    @Test public void olderReadCannotJoinQueueThroughDisputedFallback() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        p.decide(new TakeoverPolicy.Request("phone", "", "ip", 0, 120000, NEW, 2), "X", S);
+        p.decide(new TakeoverPolicy.Request("phone", "", "ip", 0, 120000, OLD, 1).disputed(true), "X", 2 * S);
+        assertTrue(p.cancel("phone", "ip", NEW, 3 * S));
+        assertTrue(p.onTvExit(4 * S).isEmpty());
+    }
 }

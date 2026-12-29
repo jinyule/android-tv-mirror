@@ -491,6 +491,7 @@ def retry():
                 trace = prefix + tail + ("active",)
                 require(replay(trace, True)[:2] == ("SENT", 1), f"S1 cancel exactly once: {trace}")
     withdrawal_rounds()
+    withdrawal_orderings()
 
 
 def confirmation(conf, event):
@@ -502,6 +503,68 @@ def confirmation(conf, event):
     if conf == "WAITING":
         return "SENT", True
     return ("WITHDRAWN" if conf == "NONE" else conf), False
+
+
+def withdrawal_orderings():
+    # One source, no eviction. Admit A once or leave its first
+    # already-read HELLO pending. The later B is visible before the TV action.
+    # Histories differ only in when the TV learns that A cannot return.
+    def trace(case, policy):
+        initial, target, events = case
+        owner = approved = spent = None
+        active = None
+        retired = set()
+        first_read = {}
+        states = []
+        for step, event in enumerate(events):
+            if event in ("A", "B", "retryA", "retryB"):
+                tag = event[-1]
+                read = {"A": 1, "B": 3, "retryA": 4 if initial == "later-read" else 2, "retryB": 5}[event]
+                # Specification: after B or A's BYE, omit the old A packet entirely.
+                if policy == "oracle" and event == "retryA":
+                    prior = events[:step]
+                    if "B" in prior or "byeA" in prior:
+                        states.append(states[-1])
+                        continue
+                if policy == "history" and tag != active and read < max(first_read.values(), default=0):
+                    retired.add(tag)
+                if tag not in retired:
+                    if policy == "history" and active and active != tag:
+                        retired.add(active)
+                    first_read.setdefault(tag, read)
+                    active = tag
+                    if approved:
+                        spent, approved = tag, None
+                    else:
+                        owner = (tag, "busy" if target == "busy" else "prompt", step)
+            elif event == "approve":
+                if owner and owner[1] == "prompt":
+                    approved, owner = owner[0], None
+            else:
+                tag = event[-1]
+                if policy in ("bye-only", "history"):
+                    retired.add(tag)
+                if owner and owner[0] == tag:
+                    owner = None
+                if approved == tag:
+                    approved = None
+            # A15 would include any surviving prompt, queued entry or unused approval.
+            states.append((owner, approved, spent))
+        return states
+
+    cases = []
+    for initial, target in product(("held-retry", "later-read", "held-first"), ("prompt", "busy", "approval")):
+        action = "approve" if target == "approval" else "byeB"
+        for order in permutations(("retryA", "byeA", "B", action)):
+            if order.index("B") < order.index(action):
+                events = (() if initial == "held-first" else ("A",)) + order
+                if action == "approve":
+                    events += ("retryB",)
+                cases.append((initial, target, events))
+    for policy in ("last-hello", "bye-only", "history"):
+        enumeration("P8 reordered HELLO and BYE, " + policy, cases,
+                    lambda case: trace(case, policy) != trace(case, "oracle"),
+                    witness=policy != "history")
 
 
 def withdrawal_rounds():
@@ -846,7 +909,7 @@ def main():
     parser.add_argument("--java", action="store_true", help="also run V3 against checked-out Java sources")
     args = parser.parse_args()
     print(f"Z3 {z.get_version_string()} | handwritten models | base=76d8dff7 | S1=e440c223 "
-          "P8=9c9f45a2/a2fc72a7 V1=9430f57c | candidates hypothetical")
+          "P8=9c9f45a2/a2fc72a7+c73b4542/order-history V1=9430f57c | candidates hypothetical")
     print("SAT = expected witness, UNSAT = no violation in stated domain. See README for assumptions.")
     for group in (clocks, network, media, frames, discovery, trust, retry, approval, compensation, nonce_slots):
         group()

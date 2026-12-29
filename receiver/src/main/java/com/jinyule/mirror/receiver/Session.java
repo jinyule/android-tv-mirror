@@ -44,6 +44,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private static final double DEFAULT_DECODE_DEPTH = 4.0;
 
     private static int nextId = 1;
+    private static final java.util.concurrent.atomic.AtomicLong HELLO_ORDER = new java.util.concurrent.atomic.AtomicLong();
+    private long readOrder;
 
     final int id;
     private final Socket socket;
@@ -329,6 +331,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
             throw new MessageReader.ProtocolException("第一条消息不是 HELLO: " + hello);
         }
         KeyValues kv = hello.kv();
+        // 读完 HELLO 后的本地顺序。随后查信任、等接管槽位时，其他握手线程可能先进入策略。
+        readOrder = HELLO_ORDER.incrementAndGet();
         // 令牌和信任证明不能进日志
         Log.i(TAG, "#" + id + " HELLO " + TrustProof.redact(kv));
         deviceId = TrustStore.idOrNone(kv.get("id", ""));
@@ -356,7 +360,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     }
 
     TakeoverPolicy.Request takeoverRequest() {
-        return new TakeoverPolicy.Request(deviceId, senderName, remoteIp(), waitMs, waitLeftMs, waitId);
+        return new TakeoverPolicy.Request(deviceId, senderName, remoteIp(), waitMs, waitLeftMs, waitId, readOrder);
     }
 
     /** HELLO 里的协议版本。 */

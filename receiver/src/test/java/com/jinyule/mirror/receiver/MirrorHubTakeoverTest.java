@@ -14,6 +14,9 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -471,10 +474,12 @@ public class MirrorHubTakeoverTest {
         }
         MirrorHub.cancelRequest(pendingCancel(AFTER_WAKE));
         assertFalse(MirrorHub.takeoverPromptVisible());
-        request(AFTER_WAKE);
+        // 撤回后重新请求会另起一轮。
+        String nextRound = "cccccccccccccccccccccccccccccccc";
+        request(nextRound);
         assertTrue(MirrorHub.approveTakeover());
-        MirrorHub.cancelRequest(pendingCancel(AFTER_WAKE));
-        request(AFTER_WAKE);
+        MirrorHub.cancelRequest(pendingCancel(nextRound));
+        request("dddddddddddddddddddddddddddddddd");
     }
 
     @Test(timeout = 10000)
@@ -488,5 +493,94 @@ public class MirrorHubTakeoverTest {
         assertTrue(MirrorHub.takeoverPromptVisible());
         MirrorHub.cancelRequest(pendingCancel(null));
         assertFalse(MirrorHub.takeoverPromptVisible());
+    }
+
+    /** 在真实回环握手读完 HELLO 之后挂起，主线程安排其他连接和按键，再放行 admit。 */
+    private String delayedHello(RunnableWithIo whilePending) throws Exception {
+        MessageReader old = phone("B", "手机B", new KeyValues().put("waitId", BEFORE_SLEEP));
+        Session s = new Session(server.accept());
+        sessions.add(s);
+        CountDownLatch read = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        FutureTask<Void> retry = new FutureTask<>(() -> {
+            s.readHello();
+            read.countDown();
+            assertTrue(release.await(5, TimeUnit.SECONDS));
+            TakeoverPolicy.Decision d = MirrorHub.admit(s);
+            if (d.accepted()) {
+                MirrorHub.cancelAdmit(s);
+                fail("旧轮不能消费新批准");
+            }
+            MirrorHub.reject(s, TV, 1000000, d);
+            return null;
+        });
+        new Thread(retry, "late-hello").start();
+        try {
+            assertTrue(read.await(5, TimeUnit.SECONDS));
+            whilePending.run();
+        } finally {
+            release.countDown();
+            retry.get(5, TimeUnit.SECONDS);
+        }
+        return next(old, Protocol.HELLO_ACK).kv().get("reason", "");
+    }
+
+    private interface RunnableWithIo {
+        void run() throws IOException;
+    }
+
+    @Test(timeout = 15000)
+    public void retryAfterWithdrawalCannotBreakWakeCancellationOrCauseExitDenial() throws Exception {
+        phone("X", "正在投屏");
+        Session playing = tvAccept();
+        request(BEFORE_SLEEP);
+        String reason = delayedHello(() -> {
+            MirrorHub.cancelRequest(pendingCancel(BEFORE_SLEEP));
+            assertFalse(MirrorHub.takeoverPromptVisible());
+            request(AFTER_WAKE);
+        });
+        MirrorHub.cancelRequest(pendingCancel(AFTER_WAKE));
+        boolean visible = MirrorHub.takeoverPromptVisible();
+        assertSame(playing, MirrorHub.current());
+        MirrorHub.onTvExit();
+        assertFalse(MirrorHub.hasExitDeniedForTest("B", "127.0.0.1"));
+        assertFalse(visible);
+        assertEquals(Protocol.REASON_BUSY, reason);
+    }
+
+    @Test(timeout = 15000)
+    public void retryBeforeWithdrawalCannotRelabelWakeApproval() throws Exception {
+        phone("X", "正在投屏");
+        assertNotNull(tvAccept());
+        request(BEFORE_SLEEP);
+        String reason = delayedHello(() -> request(AFTER_WAKE));
+        assertTrue(MirrorHub.approveTakeover());
+        MirrorHub.cancelRequest(pendingCancel(BEFORE_SLEEP));
+        phone("B", "手机B", new KeyValues().put("waitId", AFTER_WAKE));
+        assertNotNull(tvAccept());
+        assertEquals(Protocol.REASON_BUSY, reason);
+    }
+
+    @Test(timeout = 15000)
+    public void retryCannotSpendAlreadyGrantedWakeApproval() throws Exception {
+        phone("X", "正在投屏");
+        assertNotNull(tvAccept());
+        request(BEFORE_SLEEP);
+        assertEquals(Protocol.REASON_BUSY, delayedHello(() -> {
+            request(AFTER_WAKE);
+            assertTrue(MirrorHub.approveTakeover());
+        }));
+        phone("B", "手机B", new KeyValues().put("waitId", AFTER_WAKE));
+        assertNotNull(tvAccept());
+    }
+
+    @Test(timeout = 15000)
+    public void earlierReadFirstHelloCannotTakeBackPromptAtLaterAdmission() throws Exception {
+        phone("X", "正在投屏");
+        assertNotNull(tvAccept());
+        String reason = delayedHello(() -> request(AFTER_WAKE));
+        MirrorHub.cancelRequest(pendingCancel(AFTER_WAKE));
+        assertFalse(MirrorHub.takeoverPromptVisible());
+        assertEquals(Protocol.REASON_BUSY, reason);
     }
 }

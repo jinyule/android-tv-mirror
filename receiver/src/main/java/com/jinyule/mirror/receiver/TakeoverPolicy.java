@@ -79,14 +79,20 @@ final class TakeoverPolicy {
         /** 现在不方便问（正在显示配对码）：先排队。 */
         private boolean hold;
 
-        /** 只标记撤回的归属，绝不参与 key、信任、限频或批准判定。 */
+        /** 只辨别等待轮次，不参与 key、信任或权限判定。 */
         final String waitId;
+        final long readOrder;
 
         Request(String id, String name, String remoteIp, long waitMs, long waitLeftMs) {
             this(id, name, remoteIp, waitMs, waitLeftMs, null);
         }
 
         Request(String id, String name, String remoteIp, long waitMs, long waitLeftMs, String waitId) {
+            this(id, name, remoteIp, waitMs, waitLeftMs, waitId, 0);
+        }
+
+        Request(String id, String name, String remoteIp, long waitMs, long waitLeftMs, String waitId, long readOrder) {
+            this.readOrder = readOrder;
             this.waitId = waitId;
             this.id = id == null ? "" : id;
             this.name = name;
@@ -223,11 +229,82 @@ final class TakeoverPolicy {
 
     /** 一台手机在当前请求周期里的请求记录（A6 本地计时、A15 busy 对象）。 */
     private static final class Seen {
+        String id;
         String waitId;
         long firstUs;
         long lastUs;
         long lastBusyUs = -1;
         long waitLeftMs = -1;
+    }
+
+    // P8：全电视共享上限，记到最长等待预算。只在合法刷新、换轮或首次撤回时续期。
+    static final int ROUND_LIMIT = 256;
+    static final long ROUND_TTL_US = Protocol.MAX_WAIT_LEFT_MS * 1000L;
+    private final ArrayDeque<Round> rounds = new ArrayDeque<>();
+
+    private static final class Round {
+        final String key;
+        final String id;
+        final String ip;
+        final String tag;
+        final long firstRead;
+        boolean retired;
+        long untilUs;
+
+        Round(String key, String id, String ip, String tag, long firstRead) {
+            this.ip = ip;
+            this.key = key;
+            this.id = id;
+            this.tag = tag;
+            this.firstRead = firstRead;
+        }
+    }
+
+    private void remember(Round round, boolean retired, long nowUs) {
+        rounds.remove(round);
+        if (rounds.size() == ROUND_LIMIT) rounds.removeFirst();
+        round.retired = retired;
+        round.untilUs = nowUs + ROUND_TTL_US;
+        rounds.addLast(round);
+    }
+
+    /** 同源旧轮不能凭另一个握手线程更晚进入 decide 就重新成为当前轮。 */
+    private boolean recordIfCurrent(Request r, String key, long nowUs) {
+        Round current = null;
+        boolean earlier = false;
+        for (Round round : rounds) {
+            if (!round.id.equals(r.id)) continue;
+            // 等槽位期间另一连接可能已推进证明计数。即使旧包现在按 IP 判，也不能让它重新排队。
+            boolean sameKey = round.key.equals(key);
+            if (!sameKey && !(r.disputed && r.remoteIp.equals(round.ip))) continue;
+            if (round.retired && round.tag.equals(r.waitId)) return false;
+            if (sameKey && !round.retired) current = round;
+            if (r.readOrder > 0 && r.readOrder < round.firstRead) earlier = true;
+        }
+        if (current != null && current.tag.equals(r.waitId)) {
+            remember(current, false, nowUs);
+            return true;
+        }
+        // 无标签仍按旧端处理。新的有效标签没有可排序的手机端序号，只能按电视首次观察的顺序。
+        if (r.waitId != null && earlier) {
+            remember(new Round(key, r.id, r.remoteIp, r.waitId, r.readOrder), true, nowUs);
+            return false;
+        }
+        if (current != null) remember(current, true, nowUs);
+        if (r.waitId != null) remember(new Round(key, r.id, r.remoteIp, r.waitId, r.readOrder), false, nowUs);
+        return true;
+    }
+
+    private void retire(String key, String id, String ip, String tag, long nowUs) {
+        if (tag == null) return;
+        for (Round round : rounds) {
+            if (round.key.equals(key) && round.id.equals(id) && round.tag.equals(tag)) {
+                if (!round.retired) remember(round, true, nowUs);
+                return;
+            }
+        }
+        // BYE 也可能先于首个 HELLO 处理。只结束精确匹配的轮次，不能顶掉同源的当前轮。
+        remember(new Round(key, id, ip, tag, 0), true, nowUs);
     }
 
     private final Map<String, Approval> approved = new HashMap<String, Approval>();
@@ -271,6 +348,8 @@ final class TakeoverPolicy {
     synchronized Decision decide(Request r, String currentId, long nowUs) {
         expire(nowUs);
         String key = r.key();
+        // 不调用 busy(sn, ...)，它会刷新 A15 的排队记录。也不能替新轮送达 denied 或消费批准。
+        if (!recordIfCurrent(r, key, nowUs)) return new Decision(Protocol.REASON_BUSY, key, null, 0);
         boolean sameAsCurrent = !r.disputed && !r.id.isEmpty() && r.id.equals(currentId);
         // A15：主页键离开时记下的拒绝，电视空闲时也生效（判空闲之前先查）
         if (exitDenied.containsKey(key) && !sameAsCurrent) {
@@ -318,6 +397,7 @@ final class TakeoverPolicy {
     /** 要在电视上同意的两种情况：换手机（first=false）、第一次来访（first=true）。 */
     private Decision ask(Request r, String key, boolean first, long nowUs) {
         Seen sn = touch(key, r.waitLeftMs, nowUs);
+        sn.id = r.id;
         sn.waitId = r.waitId;
         if (deniedUntil.containsKey(key)) return deny(key, Protocol.DENY_SCOPE_BUSY, remainingMs(deniedUntil, key, nowUs));
         Approval ok = approved.get(key);
@@ -572,25 +652,35 @@ final class TakeoverPolicy {
     synchronized boolean cancel(String id, String remoteIp, String waitId, long nowUs) {
         expire(nowUs);
         String key = key(id, remoteIp);
-        if (promptKey != null && !key.equals(promptKey) && promptId.equals(id) && remoteIp != null
+        if (id == null) id = "";
+        if (waitId != null) {
+            // 证明对不上的请求按 IP 记，批准或排队时已不能靠提示找回它。共用 IP 仍须对上自报 id。
+            String ipKey = key("", remoteIp);
+            Seen queued = seen.get(ipKey);
+            Approval ok = approved.get(ipKey);
+            if ((ipKey.equals(promptKey) && id.equals(promptId) && waitId.equals(promptWaitId))
+                    || (queued != null && id.equals(queued.id) && waitId.equals(queued.waitId))
+                    || (ok != null && id.equals(ok.id) && waitId.equals(ok.waitId))) key = ipKey;
+        } else if (promptKey != null && !key.equals(promptKey) && promptId.equals(id) && remoteIp != null
                 && remoteIp.equals(promptIp)) {
             key = promptKey; // 冒名的（或证明对不上的）手机按来源 IP 记，它自己的撤回也要能对上
         }
+        retire(key, id, remoteIp, waitId, nowUs);
         // 分别核对提示、排队和未用的批准。两端都没带轮次时才兼容旧式撤回。
         boolean changed = false;
-        if (key.equals(promptKey) && Objects.equals(waitId, promptWaitId)) {
+        if (key.equals(promptKey) && matches(waitId, id, promptWaitId, promptId)) {
             // 请求方自己撤了：这个来源 IP 的限频也一并清掉，同一 IP 后面的另一台手机可以立即弹自己的提示（同 §1.3）
             clearIpLimit();
             endPrompt();
             changed = true;
         }
         Seen sn = seen.get(key);
-        if (sn != null && Objects.equals(waitId, sn.waitId)) {
+        if (sn != null && matches(waitId, id, sn.waitId, sn.id)) {
             seen.remove(key);
             changed = true;
         }
         Approval a = approved.get(key);
-        if (a != null && Objects.equals(waitId, a.waitId)) {
+        if (a != null && matches(waitId, id, a.waitId, a.id)) {
             approved.remove(key);
             changed = true;
         }
@@ -598,6 +688,10 @@ final class TakeoverPolicy {
             lastWaitLeftMs.remove(key);
         }
         return changed;
+    }
+
+    private static boolean matches(String tag, String id, String storedTag, String storedId) {
+        return Objects.equals(tag, storedTag) && (tag == null || id.equals(storedId));
     }
 
     /** 没有当前会话时的 {@link #onTvExit(long, Current)}。 */
@@ -709,6 +803,7 @@ final class TakeoverPolicy {
 
     /** 清空全部状态（单元测试用：MirrorHub 里的实例是进程级的）。 */
     synchronized void reset() {
+        rounds.clear();
         approved.clear();
         deniedUntil.clear();
         consumed.clear();
@@ -746,6 +841,9 @@ final class TakeoverPolicy {
     }
 
     private void expire(long nowUs) {
+        for (Iterator<Round> it = rounds.iterator(); it.hasNext(); ) {
+            if (it.next().untilUs <= nowUs) it.remove();
+        }
         expireApprovals(approved, nowUs);
         expire(deniedUntil, nowUs);
         expireApprovals(consumed, nowUs);
