@@ -708,7 +708,7 @@ final class VdHelperPages {
         if (!fresh && Objects.equals(key, drawnKey)) return;
         drawnKey = key;
         LinearLayout content = page(CopyVdHelper.VD_HZ_TITLE, fresh);
-        content.addView(lead(CopyVdHelper.VD_HZ_LEAD), PhoneUi.fillW());
+        content.addView(host.styledLead(marked(CopyVdHelper.VD_HZ_LEAD)), PhoneUi.fillW());
         if (z.status == ShizukuStatus.NOT_INSTALLED) {
             LinearLayout card = ui.vbox();
             card.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16));
@@ -859,28 +859,8 @@ final class VdHelperPages {
     private LinearLayout page(String title, boolean fresh) {
         int keepY = !fresh && scroll != null ? scroll.getScrollY() : 0;
         LinearLayout root = ui.vbox();
-        root.setFocusableInTouchMode(true);
-        root.setBackgroundColor(ui.c.bg);
-        root.setClickable(true);
-        LinearLayout top = ui.hbox();
-        FrameLayout backButton = new FrameLayout(activity);
-        backButton.setContentDescription(Copy.VD_PAGE_BACK);
-        backButton.addView(ui.icon("arrowl", 22, ui.c.text1), centered(22));
-        ui.clickable(backButton, ui.rect(0, 24), 24, v -> back());
-        top.addView(backButton, PhoneUi.lp(ui.dp(48), ui.dp(48)));
-        TextView name = ui.text(title, PhoneType.DIALOG_TITLE, ui.c.text1);
-        name.setAccessibilityHeading(true);
-        PhoneType.singleLine(name);
-        top.addView(name, PhoneUi.weight1());
-        top.setPadding(ui.dp(8), 0, ui.dp(20), 0);
-        root.addView(top, PhoneUi.lp(-1, ui.dp(56)));
         ScrollView sv = new ScrollView(activity);
-        sv.setEdgeEffectColor(ui.c.amber);
-        sv.setVerticalScrollBarEnabled(false);
-        LinearLayout content = ui.vbox();
-        content.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), ui.dp(32));
-        sv.addView(content);
-        root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout content = host.pageContent(root, sv, title, true, v -> back());
         scroll = sv;
         activity.showVdTop(root);
         if (keepY > 0) sv.post(() -> sv.scrollTo(0, keepY));
@@ -894,12 +874,6 @@ final class VdHelperPages {
         t.setAccessibilityHeading(true);
         parent.addView(t, ui.fillW(top));
         parent.addView(ui.text(marked(body), PhoneType.DIALOG_BODY, ui.c.text2), ui.fillW(4));
-    }
-
-    private TextView lead(String value) {
-        TextView lead = ui.text(marked(value), PhoneType.VD_LEAD, ui.c.text2);
-        lead.setPadding(ui.dp(4), ui.dp(2), ui.dp(4), 0);
-        return lead;
     }
 
     private CharSequence marked(String value) {

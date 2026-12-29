@@ -37,7 +37,6 @@ import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions;
 
 import java.util.Arrays;
 import java.util.List;
-import java.util.function.Consumer;
 
 /**
  * Android 12+ 内置路径的整页（IMPL-SPEC §12.10.4 首次设置 V39–V49 / V10，§12.10.7 恢复页 V50–V53、V49 一步页）
@@ -46,22 +45,6 @@ import java.util.function.Consumer;
 final class VdSetupPages {
     /** 配对码频道（ENG-B 的 n_pair_channel；P5b 时打开它的设置页）。 */
     static final int REQ_PAIR_NOTIF = 44;
-
-    /** 指向 UI-B 页面（V54 同意面板、V55 设置页、V58、V61）的入口；UI-B 合并时在 {@link MainActivity} 里换成真实现。 */
-    interface Links {
-        void manage();
-        void privacy();
-        void shizuku();
-        /** 拨开「不让配对过期」：打开 V54，结果 true = 确认后已设置好。 */
-        void askExpire(Flow from, Consumer<Boolean> result);
-    }
-
-    static final Links NO_LINKS = new Links() {
-        @Override public void manage() {}
-        @Override public void privacy() {}
-        @Override public void shizuku() {}
-        @Override public void askExpire(Flow from, Consumer<Boolean> result) { result.accept(false); }
-    };
 
     /** 一次渲染要的全部输入。 */
     static final class Model {
@@ -78,11 +61,6 @@ final class VdSetupPages {
         final String phone;
 
         Model(VdBuiltinUi.State s, VdBuiltinUi.Sys sys, VdRoute.Route route, boolean shizukuWasReady,
-                boolean shizukuInstalled) {
-            this(s, sys, route, shizukuWasReady, shizukuInstalled, java.util.Collections.emptyList(), "");
-        }
-
-        Model(VdBuiltinUi.State s, VdBuiltinUi.Sys sys, VdRoute.Route route, boolean shizukuWasReady,
                 boolean shizukuInstalled, List<VdBuiltinUi.QrTv> qrTvs, String phone) {
             this.s = s;
             this.sys = sys;
@@ -97,7 +75,6 @@ final class VdSetupPages {
     private final VdPages host;
     private final MainActivity activity;
     private final PhoneUi ui;
-    Links links = NO_LINKS;
 
     Flow flow;
     /** 无线调试读不到时点过「已经打开了，下一步」。 */
@@ -250,7 +227,7 @@ final class VdSetupPages {
             content.addView(ui.tip("shield", CopyVdSetup.VD_HS_SCOPE), ui.fillW(10));
         }
         if (flow == Flow.REPAIR || flow == Flow.FAILED) {
-            content.addView(ui.link(CopyVdHelper.VD_HM_ENTRY, "gear", true, false, v -> links.manage()),
+            content.addView(ui.link(CopyVdHelper.VD_HM_ENTRY, "gear", true, false, v -> activity.vdHelper().openManage()),
                     ui.wrap(12));
         }
     }
@@ -358,7 +335,7 @@ final class VdSetupPages {
         box.addView(ui.tip("info", CopyVdSetup.VD_HS_WHY), PhoneUi.fillW());
         LinearLayout.LayoutParams lp = PhoneUi.wrap();
         lp.leftMargin = ui.dp(22);
-        box.addView(ui.link(CopyVdHelper.VD_HX_LINK, null, true, false, v -> links.privacy()), lp);
+        box.addView(ui.link(CopyVdHelper.VD_HX_LINK, null, true, false, v -> activity.vdHelper().openPrivacy()), lp);
         return box;
     }
 
@@ -750,7 +727,7 @@ final class VdSetupPages {
         else codeHelp(items, variant);
         if (m.shizukuInstalled) {
             items.addView(helpItem(CopyVdSetup.VD_HP_HELP_SHIZUKU), ui.fillW(6));
-            items.addView(ui.link(CopyVdHelper.VD_HZ_LINK, null, true, false, v -> links.shizuku()), PhoneUi.wrap());
+            items.addView(ui.link(CopyVdHelper.VD_HZ_LINK, null, true, false, v -> activity.vdHelper().openShizuku()), PhoneUi.wrap());
         }
         box.addView(items, PhoneUi.fillW());
         return box;
@@ -851,13 +828,14 @@ final class VdSetupPages {
         LinearLayout line = statusLine(text, mark, mark == Mark.ERROR ? ui.c.red : ui.c.amberText);
         if (s.pair == Pair.QR_WAITING && !host.testing()) {
             TextView label = (TextView) line.getChildAt(line.getChildCount() - 1);
-            Runnable[] tick = new Runnable[1];
-            tick[0] = () -> {
-                if (!label.isAttachedToWindow()) return;
-                label.setText(VdSetupFlow.qrStatus(s.pair, tv, VdSetupFlow.countdown(s.qrDeadline - host.clock())));
-                label.postDelayed(tick[0], 1000);
-            };
-            label.postDelayed(tick[0], 1000 - Math.floorMod(left, 1000L));
+            label.postDelayed(new Runnable() {
+                @Override public void run() {
+                    if (!label.isAttachedToWindow()) return;
+                    String leftText = VdSetupFlow.countdown(s.qrDeadline - host.clock());
+                    label.setText(VdSetupFlow.qrStatus(s.pair, tv, leftText));
+                    label.postDelayed(this, 1000);
+                }
+            }, 1000 - Math.floorMod(left, 1000L));
             // 倒计时每秒变：读屏不跟着每秒播报
             line.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
         }
@@ -1100,7 +1078,7 @@ final class VdSetupPages {
         content.addView(auto, ui.fillW(12));
         if (expireCardShown == null) expireCardShown = VdSetupFlow.showExpireCard(s);
         if (expireCardShown) content.addView(expireCard(expireOn || s.expireOff, s), ui.fillW(12));
-        content.addView(ui.link(CopyVdHelper.VD_HM_ENTRY, "gear", true, false, v -> links.manage()),
+        content.addView(ui.link(CopyVdHelper.VD_HM_ENTRY, "gear", true, false, v -> activity.vdHelper().openManage()),
                 ui.wrap(8));
         content.addView(ui.tip("shield", CopyVdSetup.VD_HS_SCOPE), ui.fillW(12));
         host.dockButton(VdSetupFlow.doneCta(host.hasNext(), host.selected()), host::builtinDone);
@@ -1123,7 +1101,8 @@ final class VdSetupPages {
         if (Build.VERSION.SDK_INT >= 30) card.setStateDescription(on ? "已开启" : "已关闭");
         ui.clickable(card, ui.rect(ui.c.surface1, 14, flow == Flow.REPAIR ? ui.c.amberLine : ui.c.line, 1), 14, v -> {
             if (on || host.testing()) return; // 拨关在「镜投助手设置」里（V55）
-            links.askExpire(flow, ok -> {
+            // 点击时才取上层页面，等设置结果回来再刷新。
+            activity.vdHelper().openConsent(ok -> {
                 expireOn = ok;
                 drawn = null;
                 host.refreshBuiltin();

@@ -87,24 +87,6 @@ final class VdPages {
         this.ui = ui;
         shizuku = ShizukuClient.get(activity);
         builtin = new VdSetupPages(this, activity, ui);
-        builtin.links = helperLinks(activity);
-    }
-
-    /**
-     * 首次设置 / 重新配对 / V49 页上指向 UI-B 页面的入口（集成时接上，原来是 {@link VdSetupPages#NO_LINKS}）。
-     * 点的时候才取 {@link MainActivity#vdHelper()}（构造时它还没建好）。
-     */
-    private static VdSetupPages.Links helperLinks(MainActivity activity) {
-        return new VdSetupPages.Links() {
-            @Override public void manage() { activity.vdHelper().openManage(); }
-            @Override public void privacy() { activity.vdHelper().openPrivacy(); }
-            @Override public void shizuku() { activity.vdHelper().openShizuku(); }
-            @Override public void askExpire(VdSetupFlow.Flow from, java.util.function.Consumer<Boolean> result) {
-                VdHelperPages h = activity.vdHelper();
-                // 检视 m2：等「打开」有了结果再回调，不在面板关掉那一刻读快照
-                h.openConsent((Boolean ok) -> result.accept(ok));
-            }
-        };
     }
 
     // ---------------- Android 12+ 内置路径（IMPL-SPEC §12.10；P1-UI-A）----------------
@@ -1433,10 +1415,10 @@ final class VdPages {
             return;
         }
         if (current == 6) {
-            content.addView(setupDone(), ui.fillW(8));
+            content.addView(okCard(Copy.VD_OK_TITLE, Copy.VD_OK_BODY), ui.fillW(8));
             content.addView(ui.tip("shield", Copy.VD_OK_SCOPE), ui.fillW(12));
             VdUi.App app = selected();
-            dock(app == null ? Copy.VD_OK_CTA_PICK : Copy.VD_OK_CTA_DONE, this::setupDoneAction);
+            dockButton(app == null ? Copy.VD_OK_CTA_PICK : Copy.VD_OK_CTA_DONE, this::setupDoneAction);
             return;
         }
         content.addView(lead(Copy.VD_SETUP_LEAD), PhoneUi.fillW());
@@ -1459,7 +1441,11 @@ final class VdPages {
 
     /** 引导段：文案里 **…** 的部分加粗、用 text1（检视 m3）。 */
     TextView lead(String value) {
-        TextView lead = ui.text(ui.marked(value), PhoneType.VD_LEAD, ui.c.text2);
+        return styledLead(ui.marked(value));
+    }
+
+    TextView styledLead(CharSequence value) {
+        TextView lead = ui.text(value, PhoneType.VD_LEAD, ui.c.text2);
         lead.setPadding(ui.dp(4), ui.dp(2), ui.dp(4), 0);
         return lead;
     }
@@ -1472,9 +1458,6 @@ final class VdPages {
     }
 
     /** 设置成功卡（§12.2 .vok，dev-verify-4 A3）：内边距 18 / 16，左 32 实心琥珀圆 + 深色对勾，标题 16 sp 600。 */
-    private View setupDone() { return okCard(Copy.VD_OK_TITLE, Copy.VD_OK_BODY); }
-
-    /** 设置成功卡（V10；内置路径换标题和正文）。 */
     View okCard(String title, String body) {
         LinearLayout card = ui.topRow();
         card.setPadding(ui.dp(16), ui.dp(18), ui.dp(16), ui.dp(18));
@@ -1511,9 +1494,7 @@ final class VdPages {
     }
 
     /** 二级页底部操作坞里的主按钮（§3.1.1 CTA：高 56、圆角 28、amber 底、ink 字）。 */
-    void dockButton(String label, Runnable action) { dock(label, action); }
-
-    private void dock(String label, Runnable action) {
+    void dockButton(String label, Runnable action) {
         if (pageRoot == null) return;
         TextView cta = ui.text(label, PhoneType.CTA, ui.c.ink);
         cta.setGravity(Gravity.CENTER);
@@ -1616,18 +1597,21 @@ final class VdPages {
      * （琥珀描边 + 实心按钮）。
      */
     private View repairCard(boolean emphasized) {
-        LinearLayout card = ui.topRow();
-        card.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
-        card.setBackground(ui.rect(ui.c.surface1, 14, emphasized ? ui.c.amberLine : ui.c.line, 1));
-        ImageView icon = ui.icon("refresh", 18, emphasized ? ui.c.amberText : ui.c.text2);
-        LinearLayout.LayoutParams ip = PhoneUi.lp(ui.dp(18), ui.dp(18));
-        ip.topMargin = ui.dp(2);
-        card.addView(icon, ip);
         LinearLayout words = ui.vbox();
         words.addView(ui.text(Copy.VD_REPAIR_TITLE, PhoneType.ROW_TITLE, ui.c.text1));
         words.addView(ui.text(Copy.VD_REPAIR_BODY, PhoneType.HELP, ui.c.text2), ui.fillW(3));
         TextView button = ui.nbtn(Copy.VD_REPAIR_BTN, emphasized, v -> openPair());
         words.addView(button, ui.wrap(10));
+        return helpCard("refresh", emphasized, words);
+    }
+
+    private View helpCard(String icon, boolean emphasized, LinearLayout words) {
+        LinearLayout card = ui.topRow();
+        card.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
+        card.setBackground(ui.rect(ui.c.surface1, 14, emphasized ? ui.c.amberLine : ui.c.line, 1));
+        LinearLayout.LayoutParams ip = PhoneUi.lp(ui.dp(18), ui.dp(18));
+        ip.topMargin = ui.dp(2);
+        card.addView(ui.icon(icon, 18, emphasized ? ui.c.amberText : ui.c.text2), ip);
         card.addView(words, ui.weight1(12, 0));
         return card;
     }
@@ -1662,7 +1646,7 @@ final class VdPages {
         steps.addView(guide(5, Copy.VD_PAIR5_TITLE, Copy.VD_PAIR5_BODY, null, null, null, null, null));
         content.addView(steps, ui.fillW(16));
         content.addView(stuckCard(), ui.fillW(12));
-        dock(Copy.VD_PAIR_CTA, this::pairDone);
+        dockButton(Copy.VD_PAIR_CTA, this::pairDone);
     }
 
     /** 配对页底部主按钮：记下配对过了，回到原页，再去 Shizuku 点启动（回来时原页按启动判定显示）。 */
@@ -1702,22 +1686,12 @@ final class VdPages {
 
     /** 「通知一直是正在搜索」卡：10 秒没变点通知解冻；超过 3 分钟停止搜索重来（B7 真机事实 3）。 */
     private View stuckCard() {
-        LinearLayout card = ui.topRow();
-        card.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
-        card.setBackground(ui.rect(ui.c.surface1, 14, ui.c.amberLine, 1));
-        LinearLayout.LayoutParams ip = PhoneUi.lp(ui.dp(18), ui.dp(18));
-        ip.topMargin = ui.dp(2);
-        card.addView(ui.icon("bell", 18, ui.c.amberText), ip);
         LinearLayout words = ui.vbox();
         words.addView(ui.text(Copy.VD_PAIR_STUCK_TITLE, PhoneType.ROW_TITLE, ui.c.text1));
-        words.addView(ui.text(marked(Copy.VD_PAIR_STUCK_10S, ui.c.text1), PhoneType.HELP, ui.c.text2),
-                ui.fillW(6));
-        words.addView(ui.text(marked(Copy.VD_PAIR_STUCK_BG, ui.c.text1), PhoneType.HELP, ui.c.text2),
-                ui.fillW(6));
-        words.addView(ui.text(marked(Copy.VD_PAIR_STUCK_3MIN, ui.c.text1), PhoneType.HELP, ui.c.text2),
-                ui.fillW(6));
-        card.addView(words, ui.weight1(12, 0));
-        return card;
+        for (String tip : new String[] {Copy.VD_PAIR_STUCK_10S, Copy.VD_PAIR_STUCK_BG, Copy.VD_PAIR_STUCK_3MIN}) {
+            words.addView(ui.text(marked(tip, ui.c.text1), PhoneType.HELP, ui.c.text2), ui.fillW(6));
+        }
+        return helpCard("bell", true, words);
     }
 
     /** Shizuku 配对第 4 步与内置配对共用的通知示意图。整块读屏只读一遍说明文字。 */
@@ -1933,32 +1907,41 @@ final class VdPages {
         int keepY = keepKey != null && keepKey.equals(pageScrollKey) && pageScroll != null
                 && pageScroll.isAttachedToWindow() ? pageScroll.getScrollY() : 0;
         LinearLayout root = ui.vbox();
-        root.setFocusableInTouchMode(true);
-        root.setBackgroundColor(ui.c.bg);
-        LinearLayout top = ui.hbox();
-        FrameLayout back = new FrameLayout(activity);
-        back.setContentDescription(Copy.VD_PAGE_BACK);
-        back.addView(ui.icon("arrowl", 22, ui.c.text1), new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
-        ui.clickable(back, ui.rect(0, 24), 24, v -> back());
-        top.addView(back, PhoneUi.lp(ui.dp(48), ui.dp(48)));
-        TextView name = ui.text(title, PhoneType.DIALOG_TITLE, ui.c.text1);
-        PhoneType.singleLine(name);
-        top.addView(name, PhoneUi.weight1());
-        top.setPadding(ui.dp(8), 0, ui.dp(20), 0);
-        root.addView(top, PhoneUi.lp(-1, ui.dp(56)));
         ScrollView scroll = new ScrollView(activity);
-        scroll.setEdgeEffectColor(ui.c.amber);
-        scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout content = ui.vbox();
-        content.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), ui.dp(24));
-        scroll.addView(content);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout content = pageContent(root, scroll, title, false, v -> back());
         pageScroll = scroll;
         pageScrollKey = keepKey;
         if (keepY > 0) keepScroll(scroll, keepY);
         pageRoot = root;
         activity.showVdOverlay(root);
         root.requestFocus();
+        return content;
+    }
+
+    /** 设置页和上层助手页共用顶栏与滚动区；焦点、滚动恢复时机由各自的页面管理。 */
+    LinearLayout pageContent(LinearLayout root, ScrollView scroll, String title, boolean helper,
+                             View.OnClickListener onBack) {
+        root.setFocusableInTouchMode(true);
+        root.setBackgroundColor(ui.c.bg);
+        if (helper) root.setClickable(true);
+        LinearLayout top = ui.hbox();
+        FrameLayout back = new FrameLayout(activity);
+        back.setContentDescription(Copy.VD_PAGE_BACK);
+        back.addView(ui.icon("arrowl", 22, ui.c.text1), new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
+        ui.clickable(back, ui.rect(0, 24), 24, onBack);
+        top.addView(back, PhoneUi.lp(ui.dp(48), ui.dp(48)));
+        TextView name = ui.text(title, PhoneType.DIALOG_TITLE, ui.c.text1);
+        if (helper) name.setAccessibilityHeading(true);
+        PhoneType.singleLine(name);
+        top.addView(name, PhoneUi.weight1());
+        top.setPadding(ui.dp(8), 0, ui.dp(20), 0);
+        root.addView(top, PhoneUi.lp(-1, ui.dp(56)));
+        scroll.setEdgeEffectColor(ui.c.amber);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout content = ui.vbox();
+        content.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), ui.dp(helper ? 32 : 24));
+        scroll.addView(content);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         return content;
     }
 
