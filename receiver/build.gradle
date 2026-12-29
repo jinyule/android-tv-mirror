@@ -72,6 +72,8 @@ android {
         // JVM 单测只测纯逻辑；android.util.Log 等桩方法返回默认值，不抛 "Method ... not mocked"
         unitTests.returnDefaultValues = true
         unitTests.all { test ->
+            // 两组长回放是不同测试输入，切换模式不能命中另一组的缓存。
+            test.inputs.property('audioLong', providers.environmentVariable('AUDIO_LONG').orElse(''))
             // 把 Prop 报告的种子传给单测 JVM，支持 -Dprop.seed=... 单例复现。
             ['prop.seed', 'prop.trials'].each { key ->
                 def value = providers.systemProperty(key).orNull
