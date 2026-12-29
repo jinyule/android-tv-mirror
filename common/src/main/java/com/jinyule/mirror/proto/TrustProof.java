@@ -17,7 +17,7 @@ import javax.crypto.spec.SecretKeySpec;
  *
  * <p>防不住的：第一次信任那一刻的监听（密钥是明文传的）、中途改包（整条连接没有加密）。
  *
- * <p>安全：密钥、证明、扫码令牌、手机 id 都不能进日志，打 HELLO / HELLO_ACK 一律用 {@link #redact}。
+ * <p>安全：密钥、证明、扫码令牌、手机 id 和等待轮次 都不能进日志，打 HELLO / HELLO_ACK 一律用 {@link #redact}。
  */
 public final class TrustProof {
     private TrustProof() {}
@@ -156,13 +156,14 @@ public final class TrustProof {
         return ack != null && CONFIRM_FIRST.equals(ack.get(KEY_CONFIRM_FOR, "").trim());
     }
 
-    /** 写日志用：密钥、证明、扫码令牌、手机 id 只写「带了」，其余字段照旧。 */
+    /** 写日志用：密钥、证明、扫码令牌、手机 id 和等待轮次 只写「带了」，其余字段照旧。 */
     public static String redact(KeyValues kv) {
         if (kv == null) return "null";
         KeyValues out = new KeyValues();
         for (Map.Entry<String, String> e : kv.asMap().entrySet()) {
             String k = e.getKey();
-            boolean secret = KEY_KEY.equals(k) || KEY_MAC.equals(k) || KEY_ID.equals(k) || DiscoveryQr.KEY_QR_TOKEN.equals(k);
+            boolean secret = KEY_KEY.equals(k) || KEY_MAC.equals(k) || KEY_ID.equals(k)
+                    || Protocol.KEY_WAIT_ID.equals(k) || DiscoveryQr.KEY_QR_TOKEN.equals(k);
             out.put(k, secret ? HIDDEN : e.getValue());
         }
         return out.toString();

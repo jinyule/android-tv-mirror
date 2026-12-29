@@ -111,6 +111,20 @@ public class TrustProofTest {
     }
 
     @Test
+    public void helloAndByeLogsHideEvenMalformedWaitIdsWithoutChangingPayload() {
+        for (String value : new String[]{"0123456789abcdef0123456789abcdef", "malformed-tag"}) {
+            KeyValues kv = new KeyValues().put("name", "手机").put("reason", Protocol.BYE_USER)
+                    .put(Protocol.KEY_WAIT_ID, value);
+            String log = TrustProof.redact(kv);
+            assertFalse(log.contains(value));
+            assertTrue(log.contains("waitId="));
+            assertTrue(log.contains("name=手机"));
+            assertTrue(log.contains("reason=" + Protocol.BYE_USER));
+            assertEquals(value, kv.get(Protocol.KEY_WAIT_ID, ""));
+        }
+    }
+
+    @Test
     public void logsNeverCarrySecrets() {
         KeyValues kv = TrustProof.putProof(new KeyValues().put("id", "phone-1").put("name", "手机"), KEY, "tv-1", "phone-1", 42);
         DiscoveryQr.putQrToken(kv, "ABCD2345");
