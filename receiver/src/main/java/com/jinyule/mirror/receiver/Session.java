@@ -240,6 +240,9 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private BufferedInputStream bufferedIn;
     /** P8：这条连接的第一条消息是 BYE，是来取消换手机请求的（没有 HELLO）。 */
     private boolean cancelRequest;
+    /** 独立 P8 取 BYE 上的值，同连接撤回沿用 HELLO 的值。 */
+    String waitId;
+    boolean invalidWaitId;
 
     /** P8：这条连接是来取消换手机请求的（第一条消息是 BYE）。 */
     boolean isCancelRequest() {
@@ -272,7 +275,10 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         try {
             if (bufferedIn == null || bufferedIn.available() <= 0) return false;
             Message m = reader.read(Protocol.MAX_HANDSHAKE_PAYLOAD);
-            return m != null && m.type == Protocol.BYE;
+            if (m == null || m.type != Protocol.BYE) return false;
+            // 同一连接已由 HELLO 定位。老式 BYE 可省略轮次，显式给出的轮次必须合法且一致。
+            KeyValues bye = m.kv();
+            return !bye.has(Protocol.KEY_WAIT_ID) || waitId != null && waitId.equals(ProtocolFields.waitId(bye));
         } catch (IOException e) {
             return false;
         }
@@ -306,6 +312,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
             // P8「取消请求」：手机取消 / 停止换手机请求时新开一条连接，第一条就是 BYE（带和 HELLO 相同的 id）
             KeyValues kv = hello.kv();
             deviceId = TrustStore.idOrNone(kv.get("id", ""));
+            waitId = ProtocolFields.waitId(kv);
+            invalidWaitId = waitId == null && kv.has(Protocol.KEY_WAIT_ID);
             cancelRequest = true;
             Log.i(TAG, "#" + id + " 取消请求 BYE " + TrustProof.redact(kv));
             return;
@@ -330,6 +338,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
         mode = Protocol.MODE_QUALITY.equals(m) ? Protocol.MODE_QUALITY : Protocol.MODE_LOW_LATENCY;
         fit = normalizeFit(kv.get("fit", Protocol.FIT_CONTAIN));
         proto = kv.getInt("proto", -1);
+        waitId = ProtocolFields.waitId(kv);
         waitMs = ProtocolFields.waitMs(kv);
         waitLeftMs = ProtocolFields.waitLeftMs(kv);
         trustProof = TrustProof.read(kv);
@@ -347,7 +356,7 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     }
 
     TakeoverPolicy.Request takeoverRequest() {
-        return new TakeoverPolicy.Request(deviceId, senderName, remoteIp(), waitMs, waitLeftMs);
+        return new TakeoverPolicy.Request(deviceId, senderName, remoteIp(), waitMs, waitLeftMs, waitId);
     }
 
     /** HELLO 里的协议版本。 */

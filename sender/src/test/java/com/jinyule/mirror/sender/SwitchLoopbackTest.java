@@ -54,7 +54,7 @@ public class SwitchLoopbackTest {
 
     // ---------------- 假电视 ----------------
 
-    enum Policy { ACCEPT, NEED_CONFIRM, DENIED, STALL, ACCEPT_THEN_CLOSE, ACCEPT_THEN_BYE, HOLD }
+    enum Policy { ACCEPT, BUSY, DROP, NEED_CONFIRM, DENIED, STALL, ACCEPT_THEN_CLOSE, ACCEPT_THEN_BYE, HOLD }
 
     /** 假电视的一条连接。 */
     static final class TvConn {
@@ -107,6 +107,7 @@ public class SwitchLoopbackTest {
         final AtomicInteger hellos = new AtomicInteger();
         final List<Long> helloTimes = Collections.synchronizedList(new ArrayList<>());
         volatile CountDownLatch hold = new CountDownLatch(1);
+        volatile CountDownLatch holdWithdrawal;
         volatile boolean closed;
         /** HELLO_ACK 里的 P6 tvId（null = 老电视）。 */
         volatile String tvId;
@@ -159,7 +160,13 @@ public class SwitchLoopbackTest {
                 r.readPreamble();
                 Message hello = r.read();
                 if (hello == null || hello.type != Protocol.HELLO) {
-                    if (hello != null && hello.type == Protocol.BYE) withdrawals.add(hello);
+                    if (hello != null && hello.type == Protocol.BYE) {
+                        // 旧电视不看 waitId，先发前导，处理完撤回再关连接。
+                        withdrawals.add(hello);
+                        w.writePreamble();
+                        CountDownLatch gate = holdWithdrawal;
+                        if (gate != null) gate.await(5, TimeUnit.SECONDS);
+                    }
                     s.close();
                     return;
                 }
@@ -173,9 +180,14 @@ public class SwitchLoopbackTest {
                     p = Policy.ACCEPT;
                 }
                 switch (p) {
+                    case DROP:
+                        s.close();
+                        return;
+                    case BUSY:
                     case NEED_CONFIRM:
                         w.writePreamble();
-                        w.write(Message.kv(Protocol.HELLO_ACK, reject(Protocol.REASON_NEED_CONFIRM)));
+                        w.write(Message.kv(Protocol.HELLO_ACK, reject(p == Policy.BUSY
+                                ? Protocol.REASON_BUSY : Protocol.REASON_NEED_CONFIRM)));
                         s.close();
                         return;
                     case DENIED:
@@ -267,6 +279,7 @@ public class SwitchLoopbackTest {
         public void close() throws IOException {
             closed = true;
             hold.countDown();
+            if (holdWithdrawal != null) holdWithdrawal.countDown();
             server.close();
             for (TvConn c : conns) c.close();
         }
@@ -472,6 +485,7 @@ public class SwitchLoopbackTest {
         volatile Target foundAt;
         volatile boolean metAnother;
         final AtomicInteger rejections = new AtomicInteger();
+        volatile Runnable onRejection;
         /** 记到历史时「想投的编号>握手报的编号」。 */
         final List<String> wanted = new CopyOnWriteArrayList<>();
 
@@ -490,6 +504,8 @@ public class SwitchLoopbackTest {
         @Override
         public void tvRejected(Target t, Connection.RejectedException e) {
             rejections.incrementAndGet();
+            Runnable hook = onRejection;
+            if (hook != null) hook.run();
         }
 
         @Override
@@ -564,9 +580,12 @@ public class SwitchLoopbackTest {
     static final class Recorder implements MirrorSession.Callback {
         volatile EndReason ended;
         final CountDownLatch endLatch = new CountDownLatch(1);
+        volatile Runnable onChange;
 
         @Override
         public void onStateChanged(MirrorSession s) {
+            Runnable hook = onChange;
+            if (hook != null) hook.run();
         }
 
         @Override
@@ -587,7 +606,11 @@ public class SwitchLoopbackTest {
     }
 
     private MirrorSession startOn(FakeTv x) {
-        env = new FakeEnv();
+        return startOn(x, new FakeEnv());
+    }
+
+    private MirrorSession startOn(FakeTv x, FakeEnv fake) {
+        env = fake;
         session = new MirrorSession(env, x.target(), Protocol.MODE_LOW_LATENCY, Protocol.FIT_CONTAIN, 1080, true, cb);
         session.start();
         return session;
@@ -1253,6 +1276,8 @@ public class SwitchLoopbackTest {
         KeyValues bye = tv.withdrawals.get(0).kv();
         assertEquals(Protocol.BYE_USER, bye.get("reason", ""));
         assertEquals(tv.conns.get(0).hello.kv().get("id", ""), bye.get("id", ""));
+        assertNotNull(ProtocolFields.waitId(bye));
+        assertEquals(ProtocolFields.waitId(tv.conns.get(tv.conns.size() - 1).hello.kv()), ProtocolFields.waitId(bye));
     }
 
     /** 检视 P1 / m1：切换中（Y 握手挂起）点停止 → X 收到 BYE user，Y 上不留活连接，之后不再请求 Y。 */
@@ -1287,7 +1312,7 @@ public class SwitchLoopbackTest {
         TvConn xc = castOn(x);
         assertTrue("控制线程 shutdown 后要执行已排队的任务", session.keepsQueuedTasksAfterShutdown());
         y.policy = Policy.HOLD;
-        session.testBeforeCandidateAccepted = c -> session.stopByUser("测试");
+        session.testAfterCandidateClaim = () -> session.stopByUser("测试");
         session.switchTo(y.target());
         await("Y 收到 HELLO", 3000, () -> y.hellos.get() == 1);
         y.hold.countDown();
@@ -1440,9 +1465,8 @@ public class SwitchLoopbackTest {
         xc.close();
         await("X 的重连握手卡住", 4000, () -> x.hellos.get() == 2);
         x.policy = Policy.ACCEPT;
-        // Y 握手成功、xSuperseded 置上之前改投 Z：doSwitchTo(Z) 排在控制线程（阻塞在 X 的握手里）上，
-        // 先于 Y 的 candidateAccepted 执行
-        session.testBeforeCandidateAccepted = c -> session.switchTo(z.target());
+        // Y 仍有效时已取到本次握手，关闭前改投 Z：doSwitchTo(Z) 排在 Y 的提交前。
+        session.testAfterCandidateClaim = () -> session.switchTo(z.target());
         y.hold.countDown();
         await("Z 拒绝", 4000, () -> z.hellos.get() >= 1 && session.status().switching == null);
         await("X 重连上", 4000, () -> x.acceptedCount() == 2
@@ -1892,8 +1916,9 @@ public class SwitchLoopbackTest {
                 x.policy = reconnect;
                 x.accepted().close();
                 await("新一轮已发 HELLO", 4000, () -> x.hellos.get() == 2);
-                if (reconnect == Policy.NEED_CONFIRM) {
-                    await("新一轮在等确认", 3000, () -> session.status().failure == ConnectFailure.NEED_CONFIRM);
+                if (reconnect == Policy.NEED_CONFIRM || reconnect == Policy.BUSY) {
+                    ConnectFailure expected = reconnect == Policy.BUSY ? ConnectFailure.BUSY : ConnectFailure.NEED_CONFIRM;
+                    await("新一轮在等确认或排队", 3000, () -> session.status().failure == expected);
                 }
             } catch (IOException | InterruptedException e) {
                 throw new AssertionError(e);
@@ -1920,5 +1945,317 @@ public class SwitchLoopbackTest {
         session.stopByUser("测试");
         assertWithdrawal(x);
         assertWithdrawal(y);
+    }
+
+    @Test public void busyReconnectSurvivesDelayedFirstRetarget() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        delayedRetarget(x, y, Policy.BUSY);
+        await("重连排队且候选在等确认", 4000, () -> {
+            SessionStatus status = session.status();
+            return status.failure == ConnectFailure.BUSY && status.switching != null
+                    && status.switching.phase == SessionStatus.Phase.WAIT_CONFIRM;
+        });
+        assertTrue(x.withdrawals.isEmpty());
+        session.stopByUser("测试");
+        assertWithdrawal(x);
+        assertWithdrawal(y);
+    }
+
+    @Test public void busyFirstRetargetWithdrawsOnce() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        x.policy = Policy.BUSY;
+        startOn(x);
+        await("首连排队", 3000, () -> session.phase() == SessionStatus.Phase.BUSY);
+        session.switchTo(y.target());
+        assertWithdrawal(x);
+        await("改投成功", 3000, () -> y.accepted() != null && y.accepted().count(Protocol.VIDEO_DATA) > 0);
+        assertEquals(1, x.withdrawals.size());
+        assertTrue(y.withdrawals.isEmpty());
+    }
+
+    @Test public void busyCandidateCancelWithdrawsOnceAndKeepsCasting() throws Exception {
+        FakeTv x = new FakeTv("X");
+        TvConn xc = castOn(x);
+        FakeTv y = new FakeTv("Y");
+        y.policy = Policy.BUSY;
+        session.switchTo(y.target());
+        await("候选排队", 3000, () -> {
+            SessionStatus.Switching sw = session.status().switching;
+            return sw != null && sw.phase == SessionStatus.Phase.BUSY;
+        });
+        session.cancelSwitch();
+        session.cancelSwitch();
+        assertWithdrawal(y);
+        await("取消完成", 2000, () -> session.status().switching == null);
+        assertStillReceiving(xc, 150);
+        assertTrue(x.withdrawals.isEmpty());
+        assertEquals(1, y.withdrawals.size());
+    }
+
+    @Test public void busyReconnectWithdrawsOnlyOnCommit() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        x.policy = Policy.BUSY;
+        xc.close();
+        await("重连排队", 4000, () -> session.status().failure == ConnectFailure.BUSY);
+        y.policy = Policy.HOLD;
+        session.switchTo(y.target());
+        await("候选握手中", 2000, () -> y.hellos.get() == 1);
+        assertTrue(x.withdrawals.isEmpty());
+        y.hold.countDown();
+        await("候选接上", 3000, () -> y.accepted() != null && y.accepted().count(Protocol.VIDEO_DATA) > 0);
+        assertWithdrawal(x);
+        assertTrue(y.withdrawals.isEmpty());
+    }
+
+    /** 收到了拒绝，但还没交给 RetryPolicy 就发生撤回。 */
+    @Test public void busyFirstStopBeforeRegistration() throws Exception {
+        FakeTv x = new FakeTv("X");
+        x.policy = Policy.BUSY;
+        FakeEnv fake = new FakeEnv();
+        fake.onRejection = () -> session.stopByUser("取消首连");
+        startOn(x, fake);
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        assertWithdrawal(x);
+    }
+
+    @Test public void busyReconnectStopBeforeRegistration() throws Exception {
+        FakeTv x = new FakeTv("X");
+        TvConn xc = castOn(x);
+        x.policy = Policy.BUSY;
+        env.onRejection = () -> session.stopByUser("取消重连");
+        xc.close();
+        assertTrue(cb.endLatch.await(4, TimeUnit.SECONDS));
+        assertWithdrawal(x);
+    }
+
+    @Test public void busyCandidateCancelBeforeRegistration() throws Exception {
+        FakeTv x = new FakeTv("X");
+        castOn(x);
+        FakeTv y = new FakeTv("Y");
+        y.policy = Policy.BUSY;
+        env.onRejection = () -> session.cancelSwitch();
+        session.switchTo(y.target());
+        assertWithdrawal(y);
+        await("取消完成", 2000, () -> session.status().switching == null);
+        assertTrue(x.withdrawals.isEmpty());
+    }
+
+    @Test public void busyThenConfirmCandidateRetargetWithdrawsOnce() throws Exception {
+        FakeTv x = new FakeTv("X");
+        castOn(x);
+        FakeTv y = new FakeTv("Y");
+        FakeTv z = new FakeTv("Z");
+        y.script.add(Policy.BUSY);
+        y.policy = Policy.NEED_CONFIRM;
+        env.onRejection = () -> {
+            if (env.rejections.get() == 2) session.switchTo(z.target());
+        };
+        session.switchTo(y.target());
+        await("改投完成", 4000, () -> z.accepted() != null && z.accepted().count(Protocol.VIDEO_DATA) > 0);
+        assertEquals(2, y.hellos.get());
+        assertEquals(waitId(y, 0), waitId(y, 1));
+        assertFalse(waitId(x, 0).equals(waitId(y, 0)));
+        assertWithdrawal(y);
+        assertTrue(x.withdrawals.isEmpty());
+    }
+
+    @Test public void busyThenConfirmFirstStopWithdrawsOnce() throws Exception {
+        FakeTv x = new FakeTv("X");
+        x.script.add(Policy.BUSY);
+        x.policy = Policy.NEED_CONFIRM;
+        startOn(x);
+        await("首连排队后等确认", 4000, () -> session.phase() == SessionStatus.Phase.WAIT_CONFIRM);
+        assertTrue(x.withdrawals.isEmpty());
+        session.stopByUser("测试");
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        assertWithdrawal(x);
+    }
+
+    @Test public void busyReconnectSleepAndWakeHaveSeparateWithdrawals() throws Exception {
+        FakeTv x = new FakeTv("X");
+        castVdOn(x);
+        x.policy = Policy.BUSY;
+        x.accepted().close();
+        await("重连排队", 4000, () -> session.status().failure == ConnectFailure.BUSY);
+        session.onVdDisplayPowerChanged(false);
+        assertWithdrawal(x);
+        x.policy = Policy.NEED_CONFIRM;
+        session.onVdDisplayPowerChanged(true);
+        await("唤醒等确认", 3000, () -> session.status().failure == ConnectFailure.NEED_CONFIRM);
+        assertEquals(1, x.withdrawals.size());
+        session.stopByUser("测试");
+        await("新一轮单独撤回", 3000, () -> x.withdrawals.size() == 2);
+    }
+
+    @Test public void droppedHandshakeIsNotARequestToWithdraw() throws Exception {
+        FakeTv x = new FakeTv("X");
+        x.policy = Policy.DROP;
+        startOn(x);
+        await("握手无应答", 3000, () -> session.status().failure == ConnectFailure.HANDSHAKE);
+        session.stopByUser("测试");
+        assertTrue(cb.endLatch.await(3, TimeUnit.SECONDS));
+        assertEquals(0, env.rejections.get());
+        assertTrue(x.withdrawals.isEmpty());
+    }
+
+    private static void awaitGate(CountDownLatch gate) {
+        try {
+            assertTrue(gate.await(8, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /** Y 的提交已排队。直到 Z 也握手成功才允许控制线程处理 Y，此时丢弃 Y 不可清掉 Z 的打断标志。 */
+    @Test public void staleCommitCannotReleaseNewCandidateClaim() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        FakeTv z = new FakeTv("Z");
+        castVdOn(x);
+        CountDownLatch claimedZ = new CountDownLatch(1);
+        CountDownLatch releaseZ = new CountDownLatch(1);
+        session.testAfterCandidateClaim = () -> {
+            session.testAfterCandidateClaim = () -> {
+                claimedZ.countDown();
+                awaitGate(releaseZ);
+            };
+            session.switchTo(z.target());
+        };
+        cb.onChange = () -> {
+            SessionStatus.Switching sw = session.status().switching;
+            if (sw != null && sw.to.sameAddress(z.target())) awaitGate(claimedZ);
+        };
+        session.switchTo(y.target());
+        try {
+            assertTrue(claimedZ.await(3, TimeUnit.SECONDS));
+            await("Y 的迟到提交已被丢弃", 2000, () -> y.accepted() != null && y.accepted().closedByPeer);
+            session.onVdDisplayPowerChanged(false);
+            session.onVdDisplayPowerChanged(true);
+            // 唤醒任务会排一次立即重连。分两次过控制队列，确保连这次重连也已经处理。
+            session.captureNotice("唤醒完成", false);
+            await("处理唤醒", 2000, () -> session.notice() != null && "唤醒完成".equals(session.notice().text));
+            session.captureNotice("重连完成", false);
+            await("处理重连", 2000, () -> "重连完成".equals(session.notice().text));
+            assertEquals("Z 正要提交，不应再握手 X", 1, x.hellos.get());
+        } finally {
+            releaseZ.countDown();
+        }
+        await("Z 恢复投屏", 3000, () -> z.accepted() != null && z.accepted().count(Protocol.VIDEO_DATA) > 0);
+        assertEquals(1, z.hellos.get());
+    }
+
+    /** 改投排在 X 握手后面。即使还没换代，Y 也已取消，不得打断 X 来加速 Z。 */
+    @Test public void retargetBeforeClaimLeavesBlockedHandshakeAlone() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        FakeTv z = new FakeTv("Z");
+        TvConn xc = castOn(x);
+        y.policy = Policy.HOLD;
+        z.policy = Policy.DENIED;
+        session.switchTo(y.target());
+        await("Y 正在握手", 3000, () -> y.hellos.get() == 1);
+        x.policy = Policy.HOLD;
+        xc.close();
+        await("X 第二次握手", 4000, () -> x.hellos.get() == 2);
+        session.testBeforeCandidateAccepted = c -> session.switchTo(z.target());
+        y.hold.countDown();
+        await("失效的 Y 立即关闭", 2000, () -> y.accepted() != null && y.accepted().closedByPeer);
+        assertEquals(Protocol.BYE_USER, y.accepted().byeReason());
+        assertEquals(0, z.hellos.get());
+        x.hold.countDown();
+        await("X 恢复且 Z 拒绝", 3000, () -> z.hellos.get() == 1 && session.status().switching == null
+                && session.phase() == SessionStatus.Phase.CONNECTED);
+        assertEquals(2, x.hellos.get());
+    }
+
+    /** Y 已握手，取消完成后 X 才掉线。等 Y 收到 BYE 后才放行 X 的第二次握手。 */
+    @Test public void cancelledCandidateCannotInterruptLaterReconnect() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        TvConn xc = castOn(x);
+        CountDownLatch accepted = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        session.testBeforeCandidateAccepted = c -> {
+            accepted.countDown();
+            awaitGate(release);
+        };
+        session.switchTo(y.target());
+        try {
+            assertTrue(accepted.await(3, TimeUnit.SECONDS));
+            session.cancelSwitch();
+            await("取消 Y 完成", 2000, () -> session.status().switching == null);
+            x.policy = Policy.HOLD;
+            xc.close();
+            await("X 的第二次握手", 4000, () -> x.hellos.get() == 2);
+        } finally {
+            release.countDown();
+        }
+        await("只关 Y", 2000, () -> y.accepted() != null && y.accepted().closedByPeer);
+        assertEquals(Protocol.BYE_USER, y.accepted().byeReason());
+        x.hold.countDown();
+        await("X 恢复投屏", 2000, () -> x.accepted() != null && x.accepted() != xc
+                && x.accepted().count(Protocol.VIDEO_DATA) > 0);
+        assertEquals(2, x.hellos.get());
+        assertEquals(1, env.createVideoCalls.get());
+    }
+
+    private static String waitId(FakeTv tv, int attempt) {
+        String id = ProtocolFields.waitId(tv.conns.get(attempt).hello.kv());
+        assertNotNull(id);
+        return id;
+    }
+
+    /** 控制队列在旧端尚未处理撤回时仍能响应；只让唤醒重连等 EOF，最长一秒。 */
+    private void sleepHandoff(boolean timeout) throws Exception {
+        FakeTv x = new FakeTv("X");
+        castVdOn(x);
+        x.policy = Policy.BUSY;
+        x.accepted().close();
+        await("重连排队", 4000, () -> session.status().failure == ConnectFailure.BUSY);
+        assertFalse(waitId(x, 0).equals(waitId(x, 1)));
+        x.holdWithdrawal = new CountDownLatch(1);
+        session.onVdDisplayPowerChanged(false);
+        assertWithdrawal(x);
+        int before = x.hellos.get();
+        x.policy = Policy.NEED_CONFIRM;
+        session.onVdDisplayPowerChanged(true);
+        session.captureNotice("控制队列可用", false);
+        await("撤回中仍响应", 700, () -> session.notice() != null && "控制队列可用".equals(session.notice().text));
+        assertEquals("旧端未关连接，暂缓唤醒 HELLO", before, x.hellos.get());
+        if (!timeout) x.holdWithdrawal.countDown();
+        await("有界交接后重连", timeout ? 2500 : 700,
+                () -> session.status().failure == ConnectFailure.NEED_CONFIRM);
+        assertFalse(waitId(x, 1).equals(waitId(x, before)));
+        x.holdWithdrawal.countDown();
+        session.stopByUser("测试");
+        await("新一轮仍可撤回", 2000, () -> x.withdrawals.size() == 2);
+        assertEquals(waitId(x, before), ProtocolFields.waitId(x.withdrawals.get(1).kv()));
+    }
+
+    @Test public void sleepHandoffWaitsForLegacyClose() throws Exception { sleepHandoff(false); }
+
+    @Test public void sleepHandoffTimesOutWithoutBlockingControl() throws Exception { sleepHandoff(true); }
+
+    @Test public void waitIdFitsHandshakeLimitWithoutCuttingUnicodeOrIdentity() throws Exception {
+        FakeTv x = new FakeTv("X");
+        x.policy = Policy.BUSY;
+        startOn(x, new FakeEnv() {
+            @Override public KeyValues helloBase() {
+                return super.helloBase().put("name", "客厅📺".repeat(700)).put("model", "测试机");
+            }
+        });
+        await("长名称仍可握手", 3000, () -> session.phase() == SessionStatus.Phase.BUSY);
+        Message hello = x.conns.get(0).hello;
+        assertTrue(hello.length <= Protocol.MAX_HANDSHAKE_PAYLOAD);
+        assertTrue(hello.length > Protocol.MAX_HANDSHAKE_PAYLOAD - 4);
+        assertFalse(hello.kv().get("name", "").contains("�"));
+        assertEquals("测试机", hello.kv().get("model", ""));
+        assertEquals(env.helloBase().get("id", ""), hello.kv().get("id", ""));
+        session.stopByUser("测试");
+        assertWithdrawal(x);
     }
 }

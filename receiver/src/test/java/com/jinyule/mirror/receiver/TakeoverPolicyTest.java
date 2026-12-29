@@ -635,4 +635,55 @@ public class TakeoverPolicyTest {
     private static String decide(TakeoverPolicy p, String id, String name, String ip, String currentId, long nowUs) {
         return p.decide(new TakeoverPolicy.Request(id, name, ip, -1, -1).trusted(true), currentId, nowUs).reason;
     }
+
+    private static final String OLD = "0123456789abcdef0123456789abcdef";
+    private static final String NEW = "abcdef0123456789abcdef0123456789";
+
+    private static TakeoverPolicy.Request round(String waitId) {
+        return new TakeoverPolicy.Request("phone", "phone", "ip", 0, 120000, waitId);
+    }
+
+    @Test public void approvalBelongsToLatestPromptRefreshEvenAfterRefund() {
+        for (boolean late : new boolean[]{false, true}) {
+            TakeoverPolicy p = new TakeoverPolicy();
+            assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(round(OLD), "another", S).reason);
+            if (!late) assertTrue(p.cancel("phone", "ip", OLD, S + 1));
+            assertEquals(Protocol.REASON_NEED_CONFIRM, p.decide(round(NEW), "another", S + 2).reason);
+            assertTrue(p.approve(S + 3));
+            if (late) assertFalse(p.cancel("phone", "ip", OLD, S + 4));
+            assertFalse(p.cancel("phone", "ip", S + 5));
+            assertTrue(p.decide(round(NEW), "another", 2 * S).accepted());
+            p.refund("phone", "ip", 3 * S);
+            assertFalse(p.cancel("phone", "ip", OLD, 4 * S));
+            assertTrue(p.cancel("phone", "ip", NEW, 5 * S));
+            assertFalse(p.decide(round(NEW), "another", 6 * S).accepted());
+        }
+    }
+
+    @Test public void tagOnlyScopesCancellationNotPermissionOrTimeout() {
+        TakeoverPolicy p = new TakeoverPolicy();
+        assertFalse(p.decide(round(OLD), "another", 0).accepted());
+        assertTrue(p.approve(S));
+        assertTrue("批准仍按设备判定", p.decide(round(NEW), "another", 2 * S).accepted());
+        TakeoverPolicy q = new TakeoverPolicy();
+        assertFalse(q.decide(round(NEW), "another", 0).accepted());
+        assertTrue(q.approve(S));
+        assertFalse(q.cancel("phone", "ip", OLD, 59 * S));
+        assertFalse(q.decide(round(NEW), "another", 62 * S).accepted());
+        assertTrue(q.deny(63 * S));
+        assertFalse("换轮次也不能跳过拒绝", q.decide(round(OLD), "another", 64 * S).accepted());
+    }
+
+    @Test public void delayedCancellationDoesNotRemoveNewBusyEntry() {
+        for (boolean cancelCurrent : new boolean[]{false, true}) {
+            TakeoverPolicy p = new TakeoverPolicy();
+            decide(p, "A", "A", "other", "current", 0);
+            assertEquals(Protocol.REASON_BUSY, p.decide(round(OLD), "current", S).reason);
+            assertEquals(Protocol.REASON_BUSY, p.decide(round(NEW), "current", 2 * S).reason);
+            assertFalse(p.cancel("phone", "ip", OLD, 3 * S));
+            if (cancelCurrent) assertTrue(p.cancel("phone", "ip", NEW, 3 * S));
+            assertTrue(p.promptVisible(3 * S));
+            assertEquals(!cancelCurrent, p.onTvExit(4 * S).contains("id:phone"));
+        }
+    }
 }

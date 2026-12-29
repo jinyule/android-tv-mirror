@@ -1,5 +1,9 @@
 package com.jinyule.mirror.sender;
 
+import com.jinyule.mirror.proto.Protocol;
+
+import java.util.UUID;
+
 /**
  * 连接重试策略（纯 Java，便于单测）。时间都用调用方给的单调时钟毫秒数。见 DESIGN 第 6 节"连接等待"。
  *
@@ -36,6 +40,22 @@ final class RetryPolicy {
     private volatile long pausedAtMs;
     private enum Confirmation { NONE, WAITING, WITHDRAWN, SENT }
     private Confirmation confirmation = Confirmation.NONE;
+    /** P8：每轮等待一个值，重试不换。它不是设备身份或凭据。 */
+    private volatile String waitId = newWaitId();
+
+    private static String newWaitId() {
+        return UUID.randomUUID().toString().replace("-", "");
+    }
+
+    String waitId() {
+        return waitId;
+    }
+
+    /** 取走发送权的同时定格旧轮次，不能让异步撤回读到唤醒后的新值。 */
+    synchronized String withdrawWaitId(boolean firstOnly) {
+        boolean send = firstOnly ? withdrawFirstConfirmationRequest() : withdrawConfirmationRequest();
+        return send ? waitId : null;
+    }
 
     RetryPolicy(long nowMs) {
         waitStartMs = nowMs;
@@ -47,7 +67,16 @@ final class RetryPolicy {
         return !everConnected;
     }
 
-    /** P8：取消可能恰好发生在收到 need_confirm 的同时，两个调用先后顺序都只发送一次。 */
+    /** P8：排队也已在电视上登记。只认实际拒绝的原因，网络错误和终止性拒绝不新建请求。 */
+    static boolean isConfirmationRequest(String reason) {
+        return Protocol.REASON_BUSY.equals(reason) || Protocol.REASON_NEED_CONFIRM.equals(reason);
+    }
+
+    boolean sawRejection(String reason) {
+        return isConfirmationRequest(reason) && sawConfirmationRequest();
+    }
+
+    /** busy 转 need_confirm 仍属同一轮；取消与回复无论谁先到都只撤回一次。 */
     synchronized boolean sawConfirmationRequest() {
         if (confirmation == Confirmation.WITHDRAWN) {
             confirmation = Confirmation.SENT;
@@ -116,6 +145,7 @@ final class RetryPolicy {
 
     /** 投屏中断线：开始新一轮（重连）等待，返回第一次重连前要等的毫秒数。 */
     synchronized long onLost(long nowMs) {
+        waitId = newWaitId();
         confirmation = Confirmation.NONE;
         pausedAtMs = 0;
         waitStartMs = nowMs;

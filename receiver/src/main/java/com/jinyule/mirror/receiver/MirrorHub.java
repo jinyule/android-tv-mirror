@@ -315,14 +315,17 @@ final class MirrorHub {
      * 是正在提示 / 在请求周期里的那台就立即收起提示、结束它的请求周期（不记拒绝），界面跟着刷新。
      */
     static void cancelRequest(Session s) {
-        boolean changed = takeover.cancel(s.deviceId, s.remoteIp(), Protocol.nowUs());
+        if (s.invalidWaitId) return;
+        boolean changed = takeover.cancel(s.deviceId, s.remoteIp(), s.waitId, Protocol.nowUs());
         Log.i(TAG, "#" + s.id + " 手机取消了请求"
                 + (changed ? "：收起提示，结束它的请求周期" : "：不是请求中的手机，忽略"));
         if (!changed) return;
         main.post(new Runnable() {
             @Override
             public void run() {
-                for (Listener l : new ArrayList<Listener>(listeners)) l.onTakeoverPrompt(null);
+                // 取消排队者时，或回调晚于新一轮提示时，不要收掉仍在显示的提示。
+                TakeoverPolicy.Prompt p = takeover.prompt(Protocol.nowUs());
+                for (Listener l : new ArrayList<Listener>(listeners)) l.onTakeoverPrompt(p.visible ? p.name : null);
             }
         });
     }

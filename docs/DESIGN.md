@@ -144,6 +144,10 @@ tools/testsender/       Mac 上的假手机：把 H.264 文件 + PCM 按协议�
     - `busy`（电视正在为另一台手机显示确认提示）不是终止：同样在预算内重试，界面显示"电视正在处理另一台手机的请求，请稍后"；提示结束后它的下一次请求会弹出自己的提示。
     - `denied` 是终止，显示"电视端拒绝了这次投屏"。
     - 收到 `BYE reason=replaced` 是终止，不重连，显示"已被另一台手机接管投屏"。
+- **P8 撤回的轮次**（可选，仍为 `proto=1`）。手机首次连接、切换候选、每次断线重连和息屏后唤醒时，各生成一个新的 `waitId`（随机 UUID 去掉连字符，32 个小写十六进制字符）。同一轮的 HELLO 重试复用它，包括从 `busy` 排队转到 `need_confirm`。取消本轮时，另开连接发一次 BYE，带 `reason=user`、同一 `id` 和本轮 `waitId`。握手负载上限仍为 4096 字节，Android 发送端必要时按 UTF-8 边界缩短显示名称和型号。
+  - 电视在原有来源匹配后，分别核对提示、排队记录和未使用批准的轮次。提示按最近一次刷新它的 HELLO 更新轮次，批准沿用该值。独立撤回只能清同轮记录，非法值忽略，缺字段只匹配也没带字段的旧式请求。同连接 BYE 沿用 HELLO 的轮次，显式携带时必须一致。`waitId` 不用于验证身份、授予权限或绕过拒绝。
+  - 老手机仍可用原来的撤回，老电视忽略新字段。遇到旧端就不能单凭 `id` 区分迟到的撤回。Android 息屏时在后台发送，唤醒重连最多等一秒让旧电视处理后关连接，期间控制线程仍响应。超时或连接出错就继续，没有处理回执，仍可能乱序。
+
 - **投屏中切换电视**（UI 重设计 A20，手机端功能）：先连新、接上再断旧。手机对新电视 Y 发普通 HELLO（`waitMs` 从开始切换算），
   Y 回 `accepted=1` 之前旧电视 X 照常播放（X 断线也照常重连）；Y 接受后手机立即给 X 发 `BYE reason=switched` 并断开，
   采集和编码器不重建，只把输出换到 Y 的连接上（补发 VIDEO_FORMAT + CODEC_CONFIG + 关键帧、AUDIO_FORMAT），**不重新弹录屏授权**。
@@ -200,7 +204,7 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 
 | type | 名称 | 方向 | flags | ptsUs | 负载 |
 |---|---|---|---|---|---|
-| 0x01 | HELLO | S→R | 0 | 0 | KV：`proto=1` `id`（手机的持久随机标识）`name` `model` `sdk` `mode` `fit` `waitMs` `waitLeftMs`。后两个是本轮等待已过去 / 预算还剩的毫秒数（相对时长，分别钳到 [0, 600000]、[0, 120000]，解析失败当没带；首次连接从会话开始算，切换电视从开始切换算），见第 4 节；老手机不带。可选（第 4 节「第一次来访」）：`qrToken`（扫发现码得到的令牌，有密钥后不再带）`trustV=1` `trustCtr`（正整数，只增不减）`trustMac`（64 位小写十六进制）。日志里 `id` 和这几个值都打码 |
+| 0x01 | HELLO | S→R | 0 | 0 | KV：`proto=1` `id`（手机的持久随机标识）`name` `model` `sdk` `mode` `fit` `waitMs` `waitLeftMs`。后两个是本轮等待已过去 / 预算还剩的毫秒数（相对时长，分别钳到 [0, 600000]、[0, 120000]，解析失败当没带；首次连接从会话开始算，切换电视从开始切换算），见第 4 节；老手机不带。可选 `waitId` 见第 4 节 P8。可选（第 4 节「第一次来访」）：`qrToken`（扫发现码得到的令牌，有密钥后不再带）`trustV=1` `trustCtr`（正整数，只增不减）`trustMac`（64 位小写十六进制）。日志里 `id` 和这几个值都打码 |
 | 0x02 | HELLO_ACK | R→S | 0 | 0 | KV：`proto=1` `name` `screen=1920x1080` `decoders=avc,hevc` `maxBitrate`（bps，建议上限）`maxFps` `maxSize`（如 `1920x1080`）以及**分模式能力** `maxFps.low_latency` `maxSize.low_latency` `maxFps.quality` `maxSize.quality` `accepted=1\|0` `reason` `pipeline=vo\|codec`（当前播放管线：视频层 / MediaCodec 兼容播放）`tvId`（可选，同发现应答）`tvTip=1`（可选，认得 `TV_TIP`；不是整数或小于 1 当没带。不是编码能力，CAPS 里不带，S 按连接记 HELLO_ACK 里的）；`reason=denied` 时还带 `retryAfterMs`（∈ [0, 60000]）和 `denyScope=busy\|idle`（见第 4 节）。`accepted=1` 时带 `trustV=1`，第一次信任时另带 `trustKey`（32 位小写十六进制，只发一次，不进日志）；`accepted=0` 且是第一次来访时带 `confirmFor=first`，`reason=busy` 时另带 `firstWait=queue\|scan`（在排队 / 等到放弃也不会问、只能扫码；没带按 `queue`）。`accepted=0` 且电视自带的播放功能卡住时带 `rejectCode=media_stuck`，`reason` 是一整句给人看的话（老手机原样显示），S 结束、不重试。老电视没有这几个字段，也没有 `pipeline` / `tvId` / `retryAfterMs` / `denyScope`。S 必须按**当前模式**的 `maxFps.<mode>`/`maxSize.<mode>` 限制编码参数；没有分模式字段时用 `maxFps`/`maxSize`；都没有时按 30fps、1920×1080 处理。本机视频层管线：两种模式都是 60fps/1920x1080（实际分辨率由手机端用户选择，不超过此上限）；退回 MediaCodec 时两种模式都是 30fps/1920x1080 |
 | 0x03 | CAPS | R→S | 0 | 0 | KV：字段同 HELLO_ACK 中的能力字段（`maxFps*` `maxSize*` `maxBitrate`）和变化后的 `pipeline=vo\|codec`。S 判定「电视改用了兼容播放」：CAPS 带 `pipeline=codec` 且之前（HELLO_ACK 或上一条 CAPS）是 `vo`；CAPS 没有 `pipeline`（老电视）时按当前模式的 `maxFps` 比之前低且 ≤30 推断；HELLO_ACK 一开始就是 `codec` 不算「改用」。R 的播放管线变化（如视频层出错退回 MediaCodec）时发送，S 收到后按新能力重建编码器（发新的 VIDEO_FORMAT + CODEC_CONFIG + 关键帧）。语义是**整体替换**能力字段，只有没给 `maxBitrate` 时沿用旧值 |
 | 0x10 | VIDEO_FORMAT | S→R | 0 | 0 | KV：`codec=avc\|hevc` `width` `height` `fps` `bitrate` `rotation`。分辨率/编码器变化（如旋转）时必须先发它，再发新的 CODEC_CONFIG |
@@ -217,7 +221,7 @@ KV 负载 = UTF-8 文本，每行 `key=value`，以 `\n` 分隔（`common` 的 `
 | 0x60 | STATS | S→R | 0 | 0 | KV：`bitrate` `fps` `encDropped` 等，供电视叠加层显示（可选） |
 | 0x70 | PAIR_QR | S→R | 0 | 0 | KV（只在二维码配对的单独连接上，首条消息，负载 ≤ 4 KB，第 4 节「二维码配对」）：`v=1` `op=show\|hide` `sid`（8–16 位 `[0-9a-z]`，每次 `show` 新生成）`id`（同 HELLO 的持久 id，不是认证）；`show` 另带 `name`（手机显示名）`qr`（二维码内容 `WIFI:T:ADB;S:<服务名>;P:<密码>;;`，≤ 256 字节、只含可打印 ASCII）`ttlMs`（显示期，手机发 300000，电视钳到 [30000, 300000]）；`hide` 另带 `why=paired\|cancel\|fallback\|timeout\|failed`（未知取值按 `cancel`）。`v` 不支持回 `refused why=version`，其余字段不合法回 `refused why=bad`。老电视当协议错误断开 |
 | 0x71 | PAIR_QR_STATE | R→S | 0 | 0 | KV：`v=1` `sid` `state=shown\|hidden\|refused`；`shown` 带 `ttlMs`（电视实际用的显示期）；`refused` 带 `why=busy`（另一台手机的码在显示）`\|prompt`（换手机提示在显示）`\|rate`（限频）`\|bad`（字段不合法）`\|version`（`v` 不支持）`\|error`；`hidden` 带 `why=phone`（手机发了 hide）`\|user`（遥控器返回）`\|left`（页面被切走）`\|busy`（换手机提示出现）`\|ttl`（到点）`\|replaced`（同一台手机发了新码）`\|gone`（`sid` 不认识）`\|error`。手机收到未知 `why` 按 `error` |
-| 0x7F | BYE | 双向 | 0 | 0 | KV：`reason`。R 发出的取值：`replaced`（被另一台手机接管）、`user`（电视上按返回键）、`tv_exit`（离开播放页），手机收到后都结束投屏、不重连。S 发出的取值：`user`（手机上停止）、`projection_stopped`（屏幕采集被系统停止）、`encoder_error`（编码出错）、`switched`（手机改投到另一台电视，第 4 节）。收到未知取值照常结束会话（老电视把 `switched` 记成「对端结束：switched」）。P8「取消请求」：手机取消 / 停止等电视确认的换手机请求时新开一条连接（照常前导），第一条消息直接发 `BYE`（reason=`user`，带 `id` = 与 HELLO 相同的持久 id），电视按 id（老手机没有 id 时按来源 IP）认出请求中的那台，立即收起它的换手机提示、结束它的请求周期（不记拒绝）后关闭连接；手机在等 `HELLO_ACK` 时在同一连接上发的 `BYE` 同样处理；老电视把首条 `BYE` 当协议错误断开，无害 |
+| 0x7F | BYE | 双向 | 0 | 0 | KV：`reason`。R 发出的取值：`replaced`（被另一台手机接管）、`user`（电视上按返回键）、`tv_exit`（离开播放页），手机收到后都结束投屏、不重连。S 发出的取值：`user`（手机上停止）、`projection_stopped`（屏幕采集被系统停止）、`encoder_error`（编码出错）、`switched`（手机改投到另一台电视，第 4 节）。收到未知取值照常结束会话（老电视把 `switched` 记成「对端结束：switched」）。P8「取消请求」：手机取消 / 停止等电视确认的换手机请求时新开一条连接（照常前导），第一条消息直接发 `BYE`（reason=`user`，带 `id` = 与 HELLO 相同的持久 id，可选 `waitId` 见第 4 节），电视按轮次和 id（老手机没有 id 时按来源 IP）认出请求中的那台，立即收起它的换手机提示、结束它的请求周期（不记拒绝）后关闭连接；手机在等 `HELLO_ACK` 时在同一连接上发的 `BYE` 同样处理；老电视把首条 `BYE` 当协议错误断开，无害 |
 
 **UDP 发现报文**（不走上面的消息头，见第 4 节）：`MIRROR_DISCOVER`（S→R，广播或单播到 27183）；
 `MIRROR_HERE`（R→S）KV：`proto=1` `name`（设备名，不加前缀）`port`（TCP 端口）`tvId`（可选）`pairQr`（可选，能显示配对二维码时为 1）。

@@ -4,6 +4,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import com.jinyule.mirror.proto.Protocol;
+import com.jinyule.mirror.proto.testing.Prop;
+
 import org.junit.Test;
 
 public class RetryPolicyTest {
@@ -216,27 +219,58 @@ public class RetryPolicyTest {
         assertEquals(1000, p.waitedMs(101_000));
     }
 
+    private enum Event { BUSY, CONFIRM, DENIED, NETWORK, RETRY, CANCEL, FIRST_CANCEL, CONNECT, LOST }
+
+    /** 按实际拒绝、重试和撤回建模。Prop 会输出可重放的种子和缩减后的事件序列。 */
     @Test public void confirmationRoundProperty() {
         class Round {
             final RetryPolicy policy = new RetryPolicy(0);
-            boolean seen, cancelled;
-            void apply(int event) {
+            boolean seen, cancelled, connectedBefore;
+            long now;
+            void apply(Event event) {
+                now += 1000;
                 boolean alreadySent = seen && cancelled;
-                if (event == 0) {
-                    seen = true;
-                    assertEquals(cancelled && !alreadySent, policy.sawConfirmationRequest());
-                } else if (event == 1) {
-                    cancelled = true;
-                    assertEquals(seen && !alreadySent, policy.withdrawConfirmationRequest());
-                } else {
-                    if (event == 2) policy.onConnected(1);
-                    else policy.onLost(2);
-                    seen = cancelled = false;
+                boolean send = false;
+                switch (event) {
+                    case BUSY:
+                    case CONFIRM:
+                        seen = true;
+                        send = policy.sawRejection(event == Event.BUSY
+                                ? Protocol.REASON_BUSY : Protocol.REASON_NEED_CONFIRM);
+                        break;
+                    case DENIED:
+                        send = policy.sawRejection(Protocol.REASON_DENIED);
+                        break;
+                    case NETWORK:
+                        policy.onFailure(now, ConnectFailure.UNREACHABLE);
+                        break;
+                    case RETRY:
+                        policy.onAttemptStart(now);
+                        // 撤回只配对在途的应答。仍在排队的请求跨尝试保留。
+                        if (cancelled) seen = cancelled = false;
+                        break;
+                    case CANCEL:
+                        cancelled = true;
+                        send = policy.withdrawConfirmationRequest();
+                        break;
+                    case FIRST_CANCEL:
+                        if (!connectedBefore) cancelled = true;
+                        send = policy.withdrawFirstConfirmationRequest();
+                        break;
+                    case CONNECT:
+                        connectedBefore = true;
+                        policy.onConnected(now);
+                        seen = cancelled = false;
+                        break;
+                    case LOST:
+                        policy.onLost(now);
+                        seen = cancelled = false;
+                        break;
                 }
+                assertEquals(seen && cancelled && !alreadySent, send);
             }
         }
-        com.jinyule.mirror.proto.testing.Prop.stateMachine("confirmation", 200, 100,
-                Round::new, r -> r.nextInt(4), Round::apply);
+        Prop.stateMachine("confirmation", 500, 100, Round::new, r -> r.pick(Event.values()), Round::apply);
     }
 
     @Test public void staleCancellationBeforeNextAttempt() {
@@ -252,7 +286,7 @@ public class RetryPolicyTest {
 
     /** 首连改投的撤回晚到，与重连中用户主动停止有不同的归属。 */
     @Test public void delayedFirstWithdrawalProperty() {
-        com.jinyule.mirror.proto.testing.Prop.forAll("first withdrawal", 100, r -> {
+        Prop.forAll("first withdrawal", 100, r -> {
             for (int order = 0; order < 3; order++) {
                 RetryPolicy policy = new RetryPolicy(0);
                 assertTrue(policy.firstConnection());

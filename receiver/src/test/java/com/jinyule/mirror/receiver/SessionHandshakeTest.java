@@ -157,6 +157,32 @@ public class SessionHandshakeTest {
         assertEquals("phoneB", got.get().deviceId);
     }
 
+    @Test(timeout = 10000)
+    public void taggedHelloAtHandshakeLimitAndSameSocketBye() throws Exception {
+        String id = "0123456789abcdef0123456789abcdef";
+        for (String tag : new String[]{null, id, "bad", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}) {
+            try (Socket phone = new Socket("127.0.0.1", server.getLocalPort());
+                 Socket tv = server.accept()) {
+                phone.setTcpNoDelay(true);
+                MessageWriter w = new MessageWriter(phone.getOutputStream());
+                w.writePreamble();
+                KeyValues hello = new KeyValues().put("proto", 1).put("waitId", id).put("name", "");
+                char[] name = new char[Protocol.MAX_HANDSHAKE_PAYLOAD - hello.encode().length];
+                java.util.Arrays.fill(name, 'x');
+                hello.put("name", new String(name));
+                assertEquals(4096, hello.encode().length);
+                w.write(Message.kv(Protocol.HELLO, hello));
+                KeyValues bye = new KeyValues().put("reason", Protocol.BYE_USER);
+                if (tag != null) bye.put("waitId", tag);
+                w.write(Message.kv(Protocol.BYE, bye));
+                Session session = new Session(tv);
+                session.readHello();
+                assertEquals(id, session.takeoverRequest().waitId);
+                assertEquals(tag == null || tag.equals(id), session.byeAlreadySent());
+            }
+        }
+    }
+
     // ---------------- 二维码配对（DESIGN-qr-pairing §7.2、§7.5） ----------------
 
     private static final String PASSWORD = "Xy7Qp2Lm9Rt4";
