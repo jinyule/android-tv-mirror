@@ -10,7 +10,7 @@ git log --no-merges --format='%h %<(68,trunc)%s' 76d8dff7 -- '*Vd*.java' '*Prepa
 git show 76d8dff7 -- common/src/main
 ```
 
-**执行范围**。common 单测和 V3 独立 Java 驱动直接运行了检出源码。跨端驱动另编译了指定版本的两端协议和帧时间例程，也在无 Git 历史的临时导出树上重跑。W、S、P、D、V1 和 V3 重启假设为 [手写模型](README.md)，本次另在临时 JVM 上运行 RetryPolicyTest、VdCompensationTest 和 VdExpiryCrashTest，依赖裁剪与假助手对照见 README。其他测试名仅为追查入口。模型出现反例表示所列边界下性质不成立，仍需由相应子系统验证运行路径。
+**执行范围**。W、S、P、D、V1 和 V3 重启假设为[手写模型](README.md)。Java 类实跑和跨端重放范围见该文。下表为行为索引，逐提交的归类与四项新增属性见[历史清单](HISTORY-AUDIT.md)。入口存在、模型通过、测试实际运行应分开解读，不能将有属性证据的条目数当作覆盖率。
 
 ## 公共协议
 
@@ -31,8 +31,8 @@ git show 76d8dff7 -- common/src/main
 | 004fc9df、80802132、7840eb95 | 两台电视对调、旧址被占时仍按编号保留历史 | D1 基线的单记录手填冲突给出 Swift 反例。7549e4e4 改了分组和手填地址条件，未重建新版模型。双历史互换、快捷图标与投错后回滚见 TvSwapTest、TvSwapTests，未纳入模型 |
 | 12450609、b44ce2c6、3159fdb7 | 删除与撤销不影响其他电视的凭据 | D2 发现基线无编号共享地址删除差异。7549e4e4 已检查保留地址，未直接运行。TvDeleteTest、TvTrustTest、StoreTests 中的撤销合并需另核 |
 | af35455a、112f1992、9164a39f、07186718 | 只刷新同编号同地址，页面驻留期间离线可见 | TvPresenceTest、TvPresenceTests、TvWatchTests。异步旧轮结果、网络切换与超时未建模 |
-| fb9d2d4a、f6b99b54、feb79d13、9814fdbc | 首连改投和候选取消不能撤掉重连确认或捕获重连 socket，本轮主动撤回仍须生效 | S1 保留基线反例。按调用前缀检查，80ba4b66 有 116/176 条不符，含暂态。e440c223 为 0/176。另断言 WAITING 跨尝试、主动撤回先后两序和去重。RetryPolicyTest 已跑。SwitchLoopbackTest 的 delayedFirstRetarget 两条路径未跑，仍缺多轮重连、换策略及实际投递顺序 |
-| 4d2c68a2、16c92f5e、76cdc5f2、4819d4dc | 首访确认后再记录，忘记后不可因晚到回调重新记住 | P1 对基线先启动再保存给出反例。7549e4e4 启动前检查保存结果，未验证实际落盘。FirstVisitHubTest、TrustStoreTest、SessionScenarioTests 可扩到保存失败、删除与断线组合 |
+| fb9d2d4a、f6b99b54、feb79d13、9814fdbc、9c9f45a2 | 首连和候选取消不得撤掉重连或捕获已换代的套接字，当前撤回仍须生效 | S1 保留 80ba4b66 的 116/176 与 e440c223 的 0/176。P8 增加 busy、轮次与旧端对照。实际运行 SwitchLoopbackTest 的 delayedFirstRetarget、候选换代、息屏有界交接等路径。任一旧端仍可能误清后一轮 |
+| 4d2c68a2、16c92f5e、76cdc5f2、4819d4dc、cccc28c3、a2fc72a7 | 首访确认后再记录，忘记后不可因晚到回调重新记住 | P1 同步保存成功后再启动。实际运行 TrustHandshakeTest 和 SessionEngineTests 检查保存失败、取消和旧记录。未验证真实掉电、持续写入故障或全部交错 |
 | 475fe73e、6648edc3、00f764f5 | 电视退出时拒绝记录有效，过期会话不得恢复旧批准 | P3 拆分基线替换与已关闭回调。12fd3451 检查退出代次和 current，完整批准转移未建模。MirrorHubTakeoverTest、TakeoverPolicyTest 需补审批过期和 exitDenied 实际消费 |
 | 2318a63e、d4d1b03a、68d9d8e2、0e9e0092 | 只采链路忙样本，容量骤降能及时降码率且不误判应用限速 | W1b 只核基线算术前提及假设的截断。新版全宽速率算法及码率轨迹未建模。CongestionCapacityDropTest、CongestionAppLimitedTest 是回放入口 |
 | 71fc40e3、3af106fa | 音频低延迟、关键视频不饿死，发送缓冲按 RTT 调整 | W1c 仅核基线发送缓冲。新版提前返回分支只读核对。MediaSchedulerTest、ConnectionLoopbackTest 还需模拟写阻塞与双队列积压 |
@@ -51,6 +51,6 @@ git show 76d8dff7 -- common/src/main
 | f5260ae3、8549aa52、c942781c | 解除后晚到配对提交失效，清状态早于清凭据 | AdbPairingRaceTest、AdbForgetOrderTest。V3 门闩仅涉及后续准备，不代替持久化故障测试 |
 | eca912db、e69ac5e9、16fdceb8、bacb9817 | CLOSED 吸收，发布与结束只交接一次，停止、嵌套解除和旧配对票据阻止启动 | V3 直接执行 Java，范围见 README。没有验证 Binder 回调、锁调度、公平性或跨进程时序 |
 | d80d2788、8c5c8a5d | 过期启动口令不接收，消费后两槽一起轮换 | V3 内存驱动和符号模型。连接器拒收、时钟重置及写盘失败仍需分层测试 |
-| 324bc032、bf4a058a、7764a9ee、e440c223 | noExpiry 先记未确认 ON，助手成功后才认领，解除只为已确认项新增 OFF，旧记录不触发自动补偿 | V1 保留两种预认领反例。新版 11 个切点，无改动或另一非零值 0/88 违例，确认前或清除后用户设零 0/20，旧记录 0/36。确认后清除前同值 24/24 仍覆盖，假助手复核 8/8 种输入。已跑 VdCompensationTest、VdExpiryCrashTest。VdBuiltinPrefsTest 仅核对源码，未核实真实持久化、连续故障或并发写入 |
+| 324bc032、bf4a058a、7764a9ee、e440c223、9430f57c | 写入读回后才能认领，区分旧主动关闭与待核实记录 | V1 11 个切点，无改动或另一非零值 0/88 违例，确认前或清除后用户设零 0/20。确认后清除前同值覆盖 24/24，实际 JVM 同样复现。旧版明确 OFF 能恢复默认，含旧 by_us 线索时只核实。详见 VdExpiryReplayTest 和 README |
 | cfc4d80f、ee726126、bb6dabe4、d2c58d90 | 单应用恢复不误控其他应用，辅助操作退出后清理 | VdResumeTest、A11yAssistCleanupTest、A11yAssistFlowTest。系统窗口、权限和 OEM 差异未验证 |
 | f2e68cf0、60d3c86a、6d547209 | 直播扩展隔离旧指令，系统停止与过期首页操作能正确收尾 | BroadcastRunnerTests、BroadcastExitTests、TvWatchTests。未跑 iOS 目标、通知与后台生命周期 |

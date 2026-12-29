@@ -6,6 +6,7 @@ import argparse
 from collections import Counter, deque
 from itertools import permutations, product
 from pathlib import Path
+import re
 import subprocess
 from typing import NamedTuple, Optional
 
@@ -308,21 +309,26 @@ def bfs(name, initial, transitions, violation, goal, *, witness=False):
 def trust():
     # First accepted ACK with a new key. A PONG already sent can arrive after
     # the phone stops. Persist and commit are each abstract atomic successes.
-    for ordered, failed_save in [(False, False), (True, False), (True, True)]:
+    for ordered, failed_save, abort in [(False, False, False), (True, False, True),
+                                        (True, True, False), (True, True, True)]:
         def step(started, attempted, saved, sent, committed, stopped):
             if sent and not committed:
                 yield "TV hears PONG", (started, attempted, saved, sent, True, stopped)
             if stopped:
                 return
             yield "phone stops", (started, attempted, saved, sent, committed, True)
-            if not started and (not ordered or attempted):
+            if not started and (not ordered or attempted) and (not abort or saved):
                 yield "start", (True, attempted, saved, sent, committed, False)
             if not attempted and (ordered or started):
                 yield "save fails" if failed_save else "save", (started, True, not failed_save, sent, committed, False)
             if started and not sent:
                 yield "send PONG", (started, attempted, saved, True, committed, False)
 
-        label = "candidate save first" if ordered else "base Swift"
+        label = "base Swift" if not ordered else ("cccc28c3/a2fc72a7" if abort else "ignore failure")
+        if abort and failed_save:
+            bfs("P1 " + label + " abort on failed save", (False,) * 6, step,
+                lambda s: s[0] or s[3] or s[4], lambda s: s[1] and s[5])
+            continue
         bfs("P1 " + label + (" (failed save)" if failed_save else ""), (False,) * 6, step,
             lambda s: s[5] and s[4] and not s[2], lambda s: s[4] and s[5],
             witness=not ordered or failed_save)
@@ -423,17 +429,55 @@ def retry():
         require(replay(("connected", "lost", "start") + prior + ("start", "need"), True)[:2]
                 == ("WAITING", 0 if len(prior) == 1 else 1), "S1 stale cancellation across attempts")
     print("  S1 reachable: first cancellation, reconnect WAITING, active before/after NEED, retry WAITING")
+    # 9c9f45a2 and a2fc72a7 map both replies to the same policy event.
+    # No further attempt is scheduled once cancellation has been requested.
+    for reply in ("busy", "need"):
+        for prefix in ((), ("busy", "start"), ("need", "start")):
+            for tail in (("active", reply), (reply, "active")):
+                trace = prefix + tail + ("active",)
+                require(replay(trace, True)[:2] == ("SENT", 1), f"S1 cancel exactly once: {trace}")
+    withdrawal_rounds()
 
 
 def confirmation(conf, event):
     # RetryPolicy.sawConfirmationRequest vs withdrawConfirmationRequest.
-    if event == "need":
+    if event in ("need", "busy"):
         if conf == "WITHDRAWN":
             return "SENT", True
         return ("WAITING" if conf == "NONE" else conf), False
     if conf == "WAITING":
         return "SENT", True
     return ("WITHDRAWN" if conf == "NONE" else conf), False
+
+
+def withdrawal_rounds():
+    # Independent P8 connections. Fix one source key, two distinct rounds.
+    # After refresh a prompt and its unused approval carry the latest tag.
+    # A queued entry uses the last HELLO tag, even with no visible prompt.
+    def mismatch(case):
+        sender, receiver, record, late = case
+        old, new = ("sleep", "wake") if sender else (None, None)
+        incoming = old if late else new
+        prompt = seen = old
+        if record == "busy":
+            seen = new
+        else:
+            prompt = new
+        approval = prompt if record == "approved" else None
+        stored = {"busy": seen, "prompt": prompt, "approved": approval}[record]
+        removed = not receiver or stored == incoming
+        # The ideal outcome depends on causal order, including on legacy peers.
+        return removed == late
+
+    def cases(both_new):
+        return [c for c in product((False, True), (False, True), ("prompt", "approved", "busy"),
+                                  (False, True)) if (c[0] and c[1]) == both_new]
+
+    enumeration("P8 tagged phone and TV", cases(True), mismatch)
+    legacy = cases(False)
+    require(all(mismatch(c) == c[3] for c in legacy), "P8 legacy: only stale delivery must fail")
+    enumeration("P8 at least one legacy peer, delayed withdrawal can erase next round",
+                legacy, mismatch, witness=True)
 
 
 def approval():
@@ -504,6 +548,9 @@ def compensation():
     expiry_checks()
 
 
+DEFAULT = "\x00default"  # VdBuiltinEngine.Prefs encodes an absent system key.
+
+
 class Expiry(NamedTuple):
     # Observable timeout and durable Prefs projection. None means system default.
     actual: Optional[str]
@@ -513,38 +560,70 @@ class Expiry(NamedTuple):
 
     @classmethod
     def reload(cls, actual, prefs):
-        # VdBuiltinEngine.Prefs ignores legacy ownership and pending steps.
-        key = "no_expiry_confirmed"
-        return cls(actual, prefs.get("no_expiry_original"), prefs.get(key, False),
-                   prefs.get("no_expiry_pending") if key in prefs else None)
+        # 9430f57c ExpiryRecord. Presence of a legacy false flag also matters.
+        source = prefs.get("no_expiry_confirmed")
+        raw = prefs.get("no_expiry_original")
+        step = prefs.get("no_expiry_pending")
+        legacy = "no_expiry_by_us" in prefs
+        suspect = prefs.get("no_expiry") in ("ON_BY_MIRROR", "ON_UNVERIFIED")
+        valid = raw == DEFAULT or (isinstance(raw, str) and
+                                   re.fullmatch("[0-9]{1,18}", raw) is not None and int(raw) > 0)
+        original = raw if valid and raw != DEFAULT else None
+        if source is True and not legacy and valid and step in (None, "OFF"):
+            return cls(actual, original, True, step)
+        if not legacy and "no_expiry_confirmed" not in prefs and "no_expiry_original" not in prefs and step == "OFF":
+            return cls(actual, pending="DEFAULT_OFF")
+        if source is False and not legacy and valid:
+            if step in ("OFF", "DEFAULT_OFF"):
+                return cls(actual, original, False, "DEFAULT_OFF")
+            if step == "ON":
+                return cls(actual, original, False, "ON")
+            if step is None and raw == DEFAULT and not suspect:
+                return cls(actual)
+        if legacy or source is not None or raw is not None or step is not None or suspect:
+            return cls(actual, original, False, "VERIFY")
+        return cls(actual)
 
 
 def unpair(s):
     if s.pending == "ON":
-        return Expiry(s.actual)
+        return s._replace(pending="VERIFY")
     if s.confirmed:
         return s._replace(pending="OFF")
-    return s  # preserve an explicit OFF
+    return s  # retain VERIFY and explicit DEFAULT_OFF
 
 
 def resume(s):
     """Yield crash boundaries. Successful helper write includes readback."""
-    if s.pending == "ON":
+    if s.pending == "VERIFY":
+        if s.actual != "0":
+            yield "CLEAR", Expiry(s.actual)
+    elif s.pending == "ON":
         yield "CHECK", s
-        if s.actual == "0" or s.actual != s.original:
-            yield "DISCARD", Expiry(s.actual)
+        if s.actual != s.original:
+            yield "CHANGED", s._replace(pending="VERIFY") if s.actual == "0" else Expiry(s.actual)
             return
         s = s._replace(actual="0")
         yield "WRITE_ZERO", s
         yield "CONFIRM", s._replace(confirmed=True, pending=None)
-    elif s.pending == "OFF":
-        yield "PLAN_RESTORE", s
-        yield "READ_RESTORE", s
-        if s.actual == "0":
-            # RecoveryPolicy.restoreValue on canonical nonzero or absent keys.
-            s = s._replace(actual=s.original if s.confirmed else None)
-            yield "RESTORE", s
-        yield "CLEAR", Expiry(s.actual)
+    elif s.pending in ("OFF", "DEFAULT_OFF"):
+        yield from restore(s, manual=False)
+
+
+def restore(s, manual):
+    # VdCompensation.restore. Model only helper values in the numeric input domain.
+    if not manual and not s.confirmed and s.pending != "DEFAULT_OFF":
+        return
+    s = s._replace(pending="OFF" if s.confirmed else "DEFAULT_OFF")
+    yield "PLAN_RESTORE", s
+    yield "READ_RESTORE", s
+    if s.actual == "0" or (manual and s.actual is not None and int(s.actual) == 0):
+        if s.actual != "0" and s.confirmed:
+            s = Expiry(s.actual, pending="DEFAULT_OFF")
+            yield "REPLAN_DEFAULT", s
+        s = s._replace(actual=s.original if s.confirmed else None)
+        yield "RESTORE", s
+    yield "CLEAR", Expiry(s.actual)
 
 
 def expiry_prefix(original):
@@ -588,7 +667,7 @@ def expiry_checks():
     def mismatch(case):
         original, cut, change, reopen = case
         saved = prefixes[original][cut]
-        s = Expiry.reload(saved.actual, {"no_expiry_original": saved.original,
+        s = Expiry.reload(saved.actual, {"no_expiry_original": saved.original or DEFAULT,
                                          "no_expiry_confirmed": saved.confirmed,
                                          "no_expiry_pending": saved.pending})
         require(s == saved, f"V1 new-format reload changed state at {cut}")
@@ -596,19 +675,22 @@ def expiry_checks():
             s = s._replace(actual=change)
         end, writes = recover(s, reopen)
         if change != "unchanged":
+            if change == "0" and cut in ("PLAN", "CHECK", "WRITE_ZERO"):
+                return bool(writes) or end != Expiry("0", original, False, "VERIFY")
             return bool(writes) or end != Expiry(change)
-        expected = "0" if cut == "WRITE_ZERO" else original
+        if cut == "WRITE_ZERO":
+            return bool(writes) or end != Expiry("0", original, False, "VERIFY")
+        expected = original
         if cut in ("PLAN", "CHECK") and reopen:
             return writes != ["WRITE_ZERO", "RESTORE"] or end != Expiry(expected)
-        restore = cut in before_restore
-        return writes != (["RESTORE"] if restore else []) or end != Expiry(expected)
+        return writes != (["RESTORE"] if cut in before_restore else []) or end != Expiry(expected)
 
     def cases(changes, boundaries=cuts):
         return product(originals, boundaries, changes, (False, True))
 
-    enumeration("V1 e440c223 no change / different nonzero",
+    enumeration("V1 9430f57c no change / different nonzero",
                 cases(("unchanged", "900000000")), mismatch)
-    enumeration("V1 e440c223 user zero before confirmation or after clear",
+    enumeration("V1 9430f57c user zero before confirmation or after clear",
                 cases(("0",), unconfirmed + ("CLEAR",)), mismatch)
 
     # Compare histories with the same *observations*, not just equal outputs.
@@ -626,7 +708,7 @@ def expiry_checks():
         s = prefixes[original][cut]._replace(actual=change)
         require(recover(s, reopen) == (Expiry(original), ["RESTORE"]),
                 f"V1 missing same-value CE at {cut}")
-    enumeration("V1 e440c223 preserve user zero after confirmation before clear",
+    enumeration("V1 9430f57c preserve user zero after confirmation before clear",
                 ambiguous, mismatch, witness=True)
 
     def legacy_mismatch(case):
@@ -634,14 +716,59 @@ def expiry_checks():
         s = Expiry.reload(actual, {"no_expiry_by_us": by_us, "no_expiry_original": "604800000",
                                    "no_expiry_pending": pending})
         end, writes = recover(s, reopen)
-        return s.confirmed or s.pending is not None or bool(writes) or end != s
+        expected = Expiry(actual, "604800000", False, "VERIFY")
+        return s != expected or bool(writes) or end != (expected if actual == "0" else Expiry(actual))
 
-    enumeration("V1 e440c223 legacy without confirmed",
+    enumeration("V1 9430f57c legacy flag (including false), never write",
                 product((None, "0", "900000000"), (False, True), (None, "ON", "OFF"), (False, True)),
                 legacy_mismatch)
-    # An explicit user OFF, unlike unpair, may reset an unowned zero.
-    off = prefixes["604800000"]["WRITE_ZERO"]._replace(pending="OFF")
-    require(recover(off, False) == (Expiry(None), ["RESTORE"]), "V1 explicit OFF")
+    def default_off_mismatch(case):
+        prefs, actual, reopen = case
+        s = Expiry.reload(actual, prefs)
+        expected = (Expiry(None), ["RESTORE"]) if actual == "0" else (Expiry(actual), [])
+        return s.pending != "DEFAULT_OFF" or s.confirmed or recover(s, reopen) != expected
+
+    explicit = [{"no_expiry_pending": "OFF"}]
+    explicit.extend({"no_expiry_confirmed": False, "no_expiry_original": original,
+                     "no_expiry_pending": step}
+                    for original, step in product((DEFAULT, "604800000"), ("OFF", "DEFAULT_OFF")))
+    enumeration("V1 9430f57c explicit OFF survives upgrade and unpair",
+                product(explicit, (None, "0", "00", "900000000"), (False, True)), default_off_mismatch)
+
+    def uncertain_mismatch(case):
+        prefs, actual, reopen = case
+        s = Expiry.reload(actual, prefs)
+        end, writes = recover(s, reopen)
+        return (s.confirmed or s.pending != "VERIFY" or bool(writes)
+                or end != (s if actual == "0" else Expiry(actual)))
+
+    uncertain = [{"no_expiry_original": DEFAULT, "no_expiry_pending": "OFF"},
+                 {"no_expiry": "ON_BY_MIRROR"}, {"no_expiry": "ON_UNVERIFIED"}]
+    for step in ("ON", "OFF", "garbage"):
+        for fields in ({"no_expiry_confirmed": False}, {"no_expiry_confirmed": True},
+                       {"no_expiry_original": 0},
+                       {"no_expiry_confirmed": "true", "no_expiry_original": "604800000"},
+                       {"no_expiry_confirmed": True, "no_expiry_original": "0"}):
+            uncertain.append(dict(fields, no_expiry_pending=step))
+    enumeration("V1 9430f57c ambiguous history, cache or malformed record",
+                product(uncertain, (None, "0", "900000000"), (False, True)), uncertain_mismatch)
+
+    def manual_mismatch(case):
+        prior, actual = case
+        path = list(restore(prior._replace(actual=actual), manual=True))
+        written = [s.actual for step, s in path if step == "RESTORE"]
+        if actual == "0":
+            expected = [prior.original if prior.confirmed else None]
+        elif actual == "00":
+            expected = [None]
+        else:
+            expected = []
+        return written != expected or path[-1] != ("CLEAR", Expiry(expected[0] if expected else actual))
+
+    prior = [Expiry(None), Expiry(None, "604800000", False, "VERIFY"),
+             Expiry(None, "604800000", True), Expiry(None, None, True)]
+    enumeration("V1 9430f57c manual off now",
+                product(prior, (None, "0", "00", "900000000")), manual_mismatch)
 
 
 def nonce_slots():
@@ -664,7 +791,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--java", action="store_true", help="also run V3 against checked-out Java sources")
     args = parser.parse_args()
-    print(f"Z3 {z.get_version_string()} | handwritten models | base=76d8dff7 | S1/V1=e440c223 | candidates hypothetical")
+    print(f"Z3 {z.get_version_string()} | handwritten models | base=76d8dff7 | S1=e440c223 "
+          "P8=9c9f45a2/a2fc72a7 V1=9430f57c | candidates hypothetical")
     print("SAT = expected witness, UNSAT = no violation in stated domain. See README for assumptions.")
     for group in (clocks, network, media, frames, discovery, trust, retry, approval, compensation, nonce_slots):
         group()
