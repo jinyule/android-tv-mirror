@@ -209,10 +209,10 @@ public final class AndroidAdb {
             // O40：先清已配对标记、再清钥匙，两步在钥匙来源的同一把锁里（代次先加一，配对提交插不进来写回标记）。
             // 两步之间别的线程（握手前复核、引擎读配对状态）看到的是「没配对」，不会是「已配对、钥匙没了」。
             // 同步写：之后马上会结束配对会话、收回授权，标记不能晚于钥匙落盘（检视 A6）
-            return identities(context).forget(() -> {
+            return identities(context).forgetForUnpair(() -> {
                 boolean ok = prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PAIRED_SESSION).remove(KEY_PORT).commit();
                 if (!ok) AdbLog.w(TAG, "已配对标记没清掉");
-                return ok;
+                return ok ? ClearResult.CLEARED : ClearResult.FAILED;
             });
         } catch (RuntimeException e) {
             AdbLog.w(TAG, "未能确认清除本机配对信息", e);

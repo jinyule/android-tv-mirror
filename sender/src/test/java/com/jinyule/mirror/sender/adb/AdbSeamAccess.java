@@ -16,6 +16,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /**
  * 给别的包的接缝单测用（集成 WP-P1-int 检视修复合并）：配对层包内可见的几个钩子。只在测试源码里。
@@ -50,8 +51,25 @@ public final class AdbSeamAccess {
         }
     }
 
+    /** 只替换文件与别名操作，保留正式的 clearKeys 结果合并。 */
+    public static Runnable useClearSteps(Supplier<AdbKeyStore.ClearResult> file, Supplier<AdbKeyStore.ClearResult> alias) {
+        return useKeyStore(clearOnly(() -> AndroidAdb.clearKeys(clearOnly(file), alias::get)));
+    }
+
+    private static AdbKeyStore clearOnly(Supplier<AdbKeyStore.ClearResult> step) {
+        return new AdbKeyStore() {
+            @Override public byte[] read() { throw new AssertionError(); }
+            @Override public void write(byte[] bytes) { throw new AssertionError(); }
+            @Override public ClearResult clear() { return step.get(); }
+        };
+    }
+
     /** 换成内存钥匙；返回的 Runnable 恢复原来的来源和配对钥匙钩子。 */
     public static Runnable useMemoryKeys(MemKeys keys) {
+        return useKeyStore(keys);
+    }
+
+    private static Runnable useKeyStore(AdbKeyStore keys) {
         AdbIdentitySource old = AndroidAdb.swapIdentitiesForTest(new AdbIdentitySource(keys, "jingtou@test"));
         AdbPairingCoordinator.PairingKeys oldKeys = AdbPairingCoordinator.pairingKeys;
         return () -> {
