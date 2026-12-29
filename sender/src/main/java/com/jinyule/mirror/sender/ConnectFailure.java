@@ -15,29 +15,45 @@ import java.net.UnknownHostException;
 enum ConnectFailure {
     /** 连接被拒（ECONNREFUSED）：电视网络已通，但接收端还没运行（电视刚开机、首页还没出现）。 */
     RECEIVER_NOT_RUNNING(
-            "电视已开机，但接收端还没启动：电视刚开机要等首页出现（约 1 分钟）；一直这样就在电视上打开一次「镜投接收端」"),
+            "电视已开机，但接收端还没启动：电视刚开机要等首页出现（约 1 分钟）；一直这样就在电视上打开一次「镜投接收端」",
+            Copy.P_END_TIMEOUT_REFUSED_T, Copy.P_HINT_REFUSED, Copy.P_SHORT_REFUSED),
     /** 连接超时、无路由、网络不可达、地址解析失败。 */
-    UNREACHABLE("连不上电视：确认电视已开机、IP 正确、手机和电视网络互通"),
+    UNREACHABLE("连不上电视：确认电视已开机、IP 正确、手机和电视网络互通",
+            Copy.P_END_TIMEOUT_UNREACHABLE_T, Copy.P_HINT_UNREACHABLE, Copy.P_SHORT_UNREACHABLE),
     /** TCP 已连上，但握手阶段出错（协议错误、对端立即关闭、读超时）。 */
-    HANDSHAKE("电视端没有正常应答（握手失败）：在电视上重新打开一次「镜投接收端」；仍不行就确认手机和电视装的是同一版本"),
+    HANDSHAKE("电视端没有正常应答（握手失败）：在电视上重新打开一次「镜投接收端」；仍不行就确认手机和电视装的是同一版本",
+            Copy.P_END_TIMEOUT_HANDSHAKE_T, Copy.P_HINT_HANDSHAKE, Copy.P_SHORT_HANDSHAKE),
     /** HELLO_ACK accepted=0 reason=need_confirm：电视正在投另一台手机，等用户在电视上按确认键（不是终止，约每 1 秒再试）。 */
-    NEED_CONFIRM("电视正在投另一台手机，请在电视上按确认键允许切换"),
+    NEED_CONFIRM("电视正在投另一台手机，请在电视上按确认键允许切换",
+            Copy.P_END_TIMEOUT_NEED_CONFIRM_T, Copy.P_HINT_NEED_CONFIRM, Copy.P_SHORT_NEED_CONFIRM),
     /**
      * HELLO_ACK accepted=0 reason=busy：电视正在为另一台手机显示确认提示（DESIGN 第 4 节）。不是终止，
      * 和 need_confirm 一样约每 1 秒再试；那个提示结束后，本机的下一次请求会弹出自己的提示。
      */
-    BUSY("电视正在处理另一台手机的请求，请稍后"),
+    BUSY("电视正在处理另一台手机的请求，请稍后",
+            Copy.P_END_TIMEOUT_BUSY_T, Copy.P_HINT_BUSY, Copy.P_SHORT_BUSY),
     /** 第 51 节：need_confirm 而且是第一次来访，等用户在电视上按确认键。 */
-    FIRST_VISIT(CopyTrust.TR_HINT),
+    FIRST_VISIT(CopyTrust.TR_HINT,
+            CopyTrust.TR_TIMEOUT_T, CopyTrust.TR_HINT, CopyTrust.TR_SHORT),
     /** 第 51 节：第一次来访，电视现在顾不上问。 */
-    FIRST_BUSY(CopyTrust.TR_HINT_BUSY),
+    FIRST_BUSY(CopyTrust.TR_HINT_BUSY,
+            Copy.P_END_TIMEOUT_BUSY_T, CopyTrust.TR_HINT_BUSY, Copy.P_SHORT_BUSY),
     /** 第 51 节：第一次来访，等到放弃电视也不会来问，只能扫码。照样每秒再试：扫了码下一次就带着令牌。 */
-    FIRST_SCAN(CopyTrust.TR_HINT_SCAN);
+    FIRST_SCAN(CopyTrust.TR_HINT_SCAN,
+            CopyTrust.TR_SCANONLY_T, CopyTrust.TR_HINT_SCAN, CopyTrust.TR_SHORT_SCAN);
 
     private final String hint;
 
-    ConnectFailure(String hint) {
+    /** 超时结果卡的标题、正文及切换提示里的简短原因。 */
+    final String timeoutTitle;
+    final String timeoutBody;
+    final String shortText;
+
+    ConnectFailure(String hint, String timeoutTitle, String timeoutBody, String shortText) {
         this.hint = hint;
+        this.timeoutTitle = timeoutTitle;
+        this.timeoutBody = timeoutBody;
+        this.shortText = shortText;
     }
 
     /** 给用户看的原因和建议。 */
@@ -96,13 +112,6 @@ enum ConnectFailure {
             if (t.getCause() == t) break;
         }
         return false;
-    }
-
-    /** A26：被拒后的倒数行，倒数结束或 idle 时返回 null。 */
-    static String denyCountdownLine(EndReason r, long nowMs) {
-        long left = r == null ? 0 : r.denyLeftSec(nowMs);
-        if (left <= 0) return null;
-        return "约 " + left + " 秒内再请求还会被拒；对方停止投屏后可以直接连";
     }
 
     /** A20：候选电视终止性拒绝（denied 等）时的轻提示。 */

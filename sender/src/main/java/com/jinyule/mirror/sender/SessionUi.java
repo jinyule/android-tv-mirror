@@ -161,8 +161,6 @@ final class SessionUi {
         Progress progress = Progress.NONE;
         float progressValue;
         Remote remote = Remote.NONE;
-        /** 投屏中：已投时长的起点（墙钟），界面每秒刷新 meta。 */
-        long castingSinceWallMs;
     }
 
     /** 首页（未投屏）输入。 */
@@ -298,7 +296,6 @@ final class SessionUi {
             s.tone = Tone.AMBER;
             s.dot = true;
             s.glow = Glow.CAST;
-            s.castingSinceWallMs = st.castingSinceWallMs;
             s.meta = castingMeta(st.castingSinceWallMs, nowWallMs);
             s.metaNum = true;
             boolean silent = st.audio != SessionStatus.Audio.ON;
@@ -515,35 +512,13 @@ final class SessionUi {
                         Copy.f(Copy.P_END_REJECTED_B, r.code == null ? "" : r.code));
             case FIRST_TIMEOUT: {
                 ConnectFailure k = r.failure == null ? ConnectFailure.UNREACHABLE : r.failure;
-                String title;
-                switch (k) {
-                    case RECEIVER_NOT_RUNNING:
-                        title = Copy.P_END_TIMEOUT_REFUSED_T;
-                        break;
-                    case NEED_CONFIRM:
-                        title = Copy.P_END_TIMEOUT_NEED_CONFIRM_T;
-                        break;
-                    case BUSY:
-                        title = Copy.P_END_TIMEOUT_BUSY_T;
-                        break;
-                    case FIRST_VISIT:
-                    case FIRST_BUSY:
-                    case FIRST_SCAN:
-                        return new Card(Copy.P_SCREEN_EB_FAIL, CardTone.FAIL, CardKind.WARN, "alert",
-                                k == ConnectFailure.FIRST_VISIT ? CopyTrust.TR_TIMEOUT_T
-                                        : k == ConnectFailure.FIRST_SCAN ? CopyTrust.TR_SCANONLY_T : Copy.P_END_TIMEOUT_BUSY_T,
-                                Copy.hint(k), null, null, scanButton(), true);
-                    case HANDSHAKE:
-                        title = Copy.P_END_TIMEOUT_HANDSHAKE_T;
-                        break;
-                    default:
-                        title = Copy.P_END_TIMEOUT_UNREACHABLE_T;
-                        break;
-                }
-                List<CardButton> b = k == ConnectFailure.UNREACHABLE
-                        ? buttons(new CardButton(Copy.P_END_EDIT_ADDRESS, CardAction.EDIT_ADDRESS)) : new ArrayList<>();
-                return new Card(Copy.P_SCREEN_EB_FAIL, CardTone.FAIL, CardKind.WARN, "alert", title, Copy.hint(k),
-                        null, null, b, true);
+                List<CardButton> actions = switch (k) {
+                    case FIRST_VISIT, FIRST_BUSY, FIRST_SCAN -> scanButton();
+                    case UNREACHABLE -> buttons(new CardButton(Copy.P_END_EDIT_ADDRESS, CardAction.EDIT_ADDRESS));
+                    default -> new ArrayList<>();
+                };
+                return new Card(Copy.P_SCREEN_EB_FAIL, CardTone.FAIL, CardKind.WARN, "alert", k.timeoutTitle,
+                        Copy.hint(k), null, null, actions, true);
             }
             case RECONNECT_FAILED:
                 return new Card(Copy.P_SCREEN_EB_FAIL, CardTone.FAIL, CardKind.WARN, "link", Copy.P_END_RECON_FAILED_T,
