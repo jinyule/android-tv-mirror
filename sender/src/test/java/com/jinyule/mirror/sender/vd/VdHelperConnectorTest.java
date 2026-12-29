@@ -571,7 +571,7 @@ public class VdHelperConnectorTest {
                 new com.jinyule.mirror.sender.adb.AdbKeyStore() {
                     @Override public byte[] read() { return null; }
                     @Override public void write(byte[] pkcs8) { }
-                    @Override public void clear() { }
+                    @Override public ClearResult clear() { return ClearResult.ABSENT; }
                 }, "jingtou@test");
         AdbKeyUnreadableException missing = null;
         try {

@@ -39,7 +39,21 @@ public interface AdbKeyStore {
 
     void write(byte[] pkcs8) throws IOException;
 
-    void clear();
+    enum ClearResult {
+        CLEARED, ABSENT, FAILED, UNKNOWN;
+
+        public boolean complete() {
+            return this == CLEARED || this == ABSENT;
+        }
+
+        static ClearResult combine(ClearResult first, ClearResult second) {
+            if (first == FAILED || second == FAILED) return FAILED;
+            if (first == null || second == null || first == UNKNOWN || second == UNKNOWN) return UNKNOWN;
+            return first == ABSENT && second == ABSENT ? ABSENT : CLEARED;
+        }
+    }
+
+    ClearResult clear();
 
     interface WrappingKey {
         SecretKey get() throws GeneralSecurityException, IOException;
@@ -106,9 +120,19 @@ public interface AdbKeyStore {
         }
 
         @Override
-        public void clear() {
-            //noinspection ResultOfMethodCallIgnored
-            file.delete();
+        public ClearResult clear() {
+            return clearFile(file, () -> Files.notExists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        }
+
+        // delete 返回 false 也可能是本来就没有。exists 为 false 还可能是访问出错。
+        static ClearResult clearFile(File file, java.util.function.BooleanSupplier confirmedAbsent) {
+            try {
+                if (file.delete()) return ClearResult.CLEARED;
+                if (file.exists()) return ClearResult.FAILED;
+                return confirmedAbsent.getAsBoolean() ? ClearResult.ABSENT : ClearResult.UNKNOWN;
+            } catch (RuntimeException e) {
+                return ClearResult.UNKNOWN;
+            }
         }
     }
 }

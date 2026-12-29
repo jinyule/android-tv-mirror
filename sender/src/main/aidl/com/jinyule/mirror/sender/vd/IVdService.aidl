@@ -119,4 +119,7 @@ interface IVdService {
 
     /** Shizuku 约定的销毁事务（16777115 = FIRST_CALL_TRANSACTION + 16777114）：收尾后退出进程。 */
     void destroy() = 16777114;
+
+    /** 可选扩展：命令成功后的原始读数，字符串 "null" 表示已证实缺键，空引用表示未确认。 */
+    String putConnectionTimeoutReadback(String value) = 32;
 }

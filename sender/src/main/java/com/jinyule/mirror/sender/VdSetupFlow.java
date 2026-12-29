@@ -530,16 +530,17 @@ final class VdSetupFlow {
         return flow == Flow.REPAIR && !voluntary ? CopyVdSetup.VD_HC_CARD_BODY_REPAIR : CopyVdSetup.VD_HC_CARD_BODY;
     }
 
-    /**
-     * V10 卡片副文按实际值（走查 #7，第 25 轮）：开关显示开时和「镜投助手设置」（V55）同一句——系统本来就是不过期说
-     * 「系统里已设置」，镜投改的（或这一页刚打开的）说「这是整台手机的设置」；关着才是介绍这一项的那句。
-     *
-     * @param pageOn 这一页里刚在 V54 打开过（快照可能还没跟上）
-     */
-    static String expireBody(Flow flow, boolean voluntary, VdBuiltinUi.State s, boolean pageOn) {
-        if (s.expireOff) return s.expireBySystem ? CopyVdHelper.VD_HM_EXPIRE_SUB_SYSTEM : CopyVdHelper.VD_HM_EXPIRE_SUB_ON;
-        if (pageOn) return CopyVdHelper.VD_HM_EXPIRE_SUB_ON;
-        return expireBody(flow, voluntary);
+    /** V10 只提供打开入口。关闭在 V55，不能把 V55 的「关掉」指令直接贴在只读的卡片上。 */
+    static String expireBody(Flow flow, boolean voluntary, VdBuiltinUi.State s) {
+        String body;
+        switch (s.expiry) {
+            case ON_BY_SYSTEM: body = CopyVdSetup.VD_HC_CARD_SYSTEM; break;
+            case ON_UNVERIFIED: body = CopyVdSetup.VD_HC_CARD_UNVERIFIED; break;
+            case ON_BY_MIRROR: body = CopyVdHelper.VD_HM_EXPIRE_SUB_ON; break;
+            case UNKNOWN: return s.expiryReadFailed ? CopyVdHelper.VD_HC_READ_FAILED : CopyVdHelper.VD_HM_EXPIRE_UNKNOWN;
+            default: body = expireBody(flow, voluntary);
+        }
+        return s.expiryReadFailed ? CopyVdHelper.VD_HM_EXPIRE_STALE + "。" + body : body;
     }
 
     static String doneCta(boolean fromStart, VdUi.App app) {

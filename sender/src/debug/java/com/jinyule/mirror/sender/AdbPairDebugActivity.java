@@ -382,8 +382,9 @@ public final class AdbPairDebugActivity extends Activity
     private void forget() {
         Context app = getApplicationContext();
         bg.execute(() -> {
-            AndroidAdb.forget(app);
-            AdbLog.i(TAG, "已忘记配对（删了钥匙、已配对标记、端口缓存）");
+            var result = AndroidAdb.forget(app);
+            if (result.complete()) AdbLog.i(TAG, "已清除本机配对信息");
+            else AdbLog.w(TAG, "未能确认清除全部本机配对信息：" + result);
             main.post(this::refreshInfo);
         });
     }

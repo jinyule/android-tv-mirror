@@ -77,7 +77,11 @@ final class CopyVdHelper {
             + "也可以自己删掉。";
     static final String VD_HM_UNPAIR_OK = "解除配对";
     static final String VD_HM_UNPAIR_SNACK = "已解除配对";
-    static final String VD_HM_UNPAIR_PARTIAL = "已删掉配对信息。请核对开发者选项里的无线调试和镜投的电池优化设置。";
+    static final String VD_HM_UNPAIR_PARTIAL = "未能确认全部解除。请核对开发者选项里的无线调试、授权超时和镜投的电池优化设置。";
+    static final String VD_HM_UNPAIR_LOCAL_FAILED = "本机配对信息清除失败。";
+    static final String VD_HM_UNPAIR_LOCAL_UNKNOWN = "无法确认本机配对信息是否已清除。";
+    static final String VD_HM_UNPAIR_LOCAL_CHECK = "请在「无线调试 › 已配对的设备」里核对名字以 jingtou 开头的那一条（jingtou 是「镜投」的拼音）。";
+    static final String VD_HM_UNPAIR_STOP = "未确认镜投助手已停止，请在镜投助手设置里核对。";
     static final String VD_HM_UNPAIR_CLEARED = "已删掉配对信息。";
     static final String VD_HM_UNPAIR_EXPIRY = "未能确认恢复授权超时，请核对开发者选项里带「授权超时」的设置。";
     static final String VD_HM_UNPAIR_SECURE = "未确认收回自动打开无线调试的授权，请核对开发者选项里的「无线调试」。";

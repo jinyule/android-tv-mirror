@@ -27,6 +27,7 @@ public final class AdbSeamAccess {
     /** 内存里的钥匙存储。 */
     public static final class MemKeys implements AdbKeyStore {
         byte[] bytes;
+        public ClearResult clearResult = ClearResult.CLEARED;
 
         @Override
         public byte[] read() {
@@ -39,8 +40,9 @@ public final class AdbSeamAccess {
         }
 
         @Override
-        public void clear() {
-            bytes = null;
+        public ClearResult clear() {
+            if (clearResult.complete()) bytes = null;
+            return clearResult;
         }
 
         public boolean empty() {

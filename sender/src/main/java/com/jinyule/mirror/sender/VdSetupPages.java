@@ -34,6 +34,7 @@ import com.jinyule.mirror.sender.a11y.A11yAssist;
 import com.jinyule.mirror.sender.a11y.SettingsNav;
 import com.jinyule.mirror.sender.vd.VdRoute;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.NoExpiry;
 
 import java.util.Arrays;
 import java.util.List;
@@ -92,8 +93,6 @@ final class VdSetupPages {
      * 不能因此把整张卡收掉，用户要看到开关变成开）。null = 还没进成功页。
      */
     Boolean expireCardShown;
-    /** 「不让配对过期」开关的显示值（V54 确认后为开）。 */
-    boolean expireOn;
     /** 点「开始配对」时先弹了通知授权框，授权后接着开始。 */
     private boolean startAfterPermission;
     /** 弹授权框前点的是「在电视上显示二维码」：授权后开的是二维码会话（null = 配对码会话）。 */
@@ -126,7 +125,6 @@ final class VdSetupPages {
         repairVoluntary = false;
         expireCardShown = null;
         repairSessionSeen = false;
-        expireOn = false;
         startAfterPermission = false;
         startQrAfterPermission = null;
         codeChosen = false;
@@ -194,7 +192,7 @@ final class VdSetupPages {
         Step at = current < steps.size() ? steps.get(current) : null;
         SettingsNav.Goal assistGoal = at == null || host.testing() ? null : VdSetupFlow.assistGoal(flow, at, c);
         A11yAssist assist = assistGoal == null ? null : A11yAssist.get(activity);
-        Object state = Arrays.asList(flow, current, c.s, c.sys, wdAck, helpChoice, expireOn, host.hasNext(),
+        Object state = Arrays.asList(flow, current, c.s, c.sys, wdAck, helpChoice, host.hasNext(),
                 m.shizukuWasReady, m.shizukuInstalled, host.selected() == null, m.qrTvs, m.phone, codeChosen,
                 qrPickKey, qrFinding, assistGoal, assist == null ? null : assist.phase(),
                 assist == null ? null : assist.mode(), host.names());
@@ -1076,8 +1074,13 @@ final class VdSetupPages {
         TextView auto = ui.text(VdSetupFlow.doneAuto(s), PhoneType.NOTICE_BODY, ui.c.text2);
         auto.setPadding(ui.dp(4), 0, ui.dp(4), 0);
         content.addView(auto, ui.fillW(12));
-        if (expireCardShown == null) expireCardShown = VdSetupFlow.showExpireCard(s);
-        if (expireCardShown) content.addView(expireCard(expireOn || s.expireOff, s), ui.fillW(12));
+        if (expireCardShown == null) {
+            expireCardShown = VdSetupFlow.showExpireCard(s);
+            if (!host.testing()) activity.vdHelper().actions().refreshNoExpiry();
+        }
+        // 进页时已开会藏卡。之后在 V55 关闭，也要能回到这里重新打开。
+        if (!s.expireOff) expireCardShown = true;
+        if (expireCardShown) content.addView(expireCard(s), ui.fillW(12));
         content.addView(ui.link(CopyVdHelper.VD_HM_ENTRY, "gear", true, false, v -> activity.vdHelper().openManage()),
                 ui.wrap(8));
         content.addView(ui.tip("shield", CopyVdSetup.VD_HS_SCOPE), ui.fillW(12));
@@ -1085,29 +1088,31 @@ final class VdSetupPages {
     }
 
     /** 开关卡「不让配对过期」（§3.1.11 开关行 + 副文）：默认关，拨开 = 打开 V54；重新配对过来的描边强调。 */
-    /** @param on 开关显示的值：这一页里打开过，或者实际已经不过期（比如在镜投助手设置里打开的） */
-    private View expireCard(boolean on, VdBuiltinUi.State s) {
+    private View expireCard(VdBuiltinUi.State s) {
+        boolean on = s.expireOff;
+        String body = VdSetupFlow.expireBody(flow, repairVoluntary, s);
         LinearLayout card = ui.hbox();
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
         card.setBackground(ui.rect(ui.c.surface1, 14, flow == Flow.REPAIR ? ui.c.amberLine : ui.c.line, 1));
         LinearLayout words = ui.vbox();
         words.addView(ui.text(CopyVdSetup.VD_HC_CARD_TITLE, PhoneType.ROW_TITLE_SMALL, ui.c.text1));
-        words.addView(ui.text(VdSetupFlow.expireBody(flow, repairVoluntary, s, expireOn), PhoneType.ROW_SUB, ui.c.text2), ui.fillW(3));
+        words.addView(ui.text(body, PhoneType.ROW_SUB, ui.c.text2), ui.fillW(3));
         card.addView(words, ui.weight1(0, 12));
         View toggle = ui.toggle(on);
         card.addView(toggle);
-        card.setContentDescription(CopyVdSetup.VD_HC_CARD_TITLE);
-        if (Build.VERSION.SDK_INT >= 30) card.setStateDescription(on ? "已开启" : "已关闭");
-        ui.clickable(card, ui.rect(ui.c.surface1, 14, flow == Flow.REPAIR ? ui.c.amberLine : ui.c.line, 1), 14, v -> {
-            if (on || host.testing()) return; // 拨关在「镜投助手设置」里（V55）
-            // 点击时才取上层页面，等设置结果回来再刷新。
-            activity.vdHelper().openConsent(ok -> {
-                expireOn = ok;
-                drawn = null;
-                host.refreshBuiltin();
-            });
-        });
+        card.setContentDescription(CopyVdSetup.VD_HC_CARD_TITLE + "。" + body);
+        String state = on ? "已开启" : "已关闭";
+        if (s.expiry == NoExpiry.UNKNOWN) state = "状态未知";
+        else if (s.expiryReadFailed) state = on ? "上次为开启" : "上次为关闭";
+        else if (s.expiry == NoExpiry.ON_UNVERIFIED) state = "已开启，来源未确认";
+        if (Build.VERSION.SDK_INT >= 30) card.setStateDescription(state);
+        if (!on && !host.testing()) {
+            ui.clickable(card, ui.rect(ui.c.surface1, 14, flow == Flow.REPAIR ? ui.c.amberLine : ui.c.line, 1), 14,
+                    // 等 V54 返回再刷新。结果只触发重读，开关、正文和点击都使用最新快照。
+                    v -> activity.vdHelper().openConsent((Runnable) host::refreshBuiltin));
+        }
+        PhoneUi.checkable(card, android.widget.Switch.class, () -> on, !on);
         return card;
     }
 

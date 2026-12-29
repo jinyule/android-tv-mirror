@@ -7,6 +7,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.Result;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.FailCause;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.Grant;
@@ -238,6 +239,17 @@ public class VdHelperUiTest {
         assertEquals(CopyVdHelper.VD_HM_UNPAIR_SNACK, VdHelperUi.unpairSnack(Result.OK));
         assertEquals(CopyVdHelper.VD_HM_UNPAIR_PARTIAL, VdHelperUi.unpairSnack(Result.PARTIAL));
         assertEquals(CopyVdHelper.VD_HM_UNPAIR_PARTIAL, VdHelperUi.unpairSnack(Result.NOT_READY));
+        assertFalse(VdHelperUi.unpairSnack(Result.PARTIAL).contains("已删掉"));
+    }
+
+    @Test public void unconfirmedLocalClearDoesNotClaimDeletion() {
+        String text = VdHelperUi.unpairSnack(java.util.EnumSet.of(UnpairIssue.LOCAL_UNKNOWN, UnpairIssue.STORAGE));
+        assertTrue(text.startsWith(CopyVdHelper.VD_HM_UNPAIR_LOCAL_UNKNOWN));
+        assertTrue(text.contains(CopyVdHelper.VD_HM_UNPAIR_STORAGE));
+        assertFalse(text.contains("已删掉"));
+        assertFalse(VdHelperUi.unpairSnack(java.util.EnumSet.of(UnpairIssue.STORAGE)).contains("已删掉"));
+        assertTrue(VdHelperUi.unpairSnack(java.util.EnumSet.of(UnpairIssue.EXPIRY))
+                .startsWith(CopyVdHelper.VD_HM_UNPAIR_CLEARED));
     }
 
     // ---------------- V59 结果卡 ----------------

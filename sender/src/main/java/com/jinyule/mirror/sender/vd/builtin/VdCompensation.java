@@ -60,7 +60,8 @@ final class VdCompensation {
 
         String getConnectionTimeout() throws Exception;
 
-        boolean putConnectionTimeout(String value) throws Exception;
+        /** 命令成功后的读数，"null" 是缺键，null 是没有可靠读数。 */
+        String putConnectionTimeoutReadback(String value) throws Exception;
     }
 
     static final String ON = "ON";
@@ -161,7 +162,8 @@ final class VdCompensation {
             if (!observeChange(actual)) return Result.SAVE_FAILED;
             return RecoveryPolicy.isZero(actual) ? Result.UNVERIFIED : Result.FAILED;
         }
-        if (!h.putConnectionTimeout("0")) return Result.UNVERIFIED;
+        Result write = writeTimeout(h, "0");
+        if (write != Result.OK) return write;
         if (store.recordNoExpiry(original, true, null)) return Result.OK;
         // SharedPreferences 可能已经把 confirmed=true 暴露给当前进程。
         store.recordNoExpiry(original, false, VERIFY);
@@ -187,12 +189,20 @@ final class VdCompensation {
             if (!restoreOriginal && ours && !store.recordNoExpiry(null, false, DEFAULT_OFF)) {
                 return Result.SAVE_FAILED;
             }
-            if (!h.putConnectionTimeout(RecoveryPolicy.restoreValue(restoreOriginal, original))) {
-                return Result.UNVERIFIED;
-            }
+            Result write = writeTimeout(h, RecoveryPolicy.restoreValue(restoreOriginal, original));
+            if (write != Result.OK) return write;
             result = restoreOriginal ? Result.OK : Result.DEFAULTED;
         }
         return store.recordNoExpiry(null, false, null) ? result : Result.SAVE_FAILED;
+    }
+
+    /** 在下一次刷新前同步失效旧计划。未读到有效值时仍按原来的补偿规则处理。 */
+    private Result writeTimeout(Helper h, String target) throws Exception {
+        String back = h.putConnectionTimeoutReadback(target);
+        if (back == null) return Result.UNVERIFIED;
+        if (String.valueOf(target).equals(back)) return Result.OK;
+        String actual = "null".equals(back) ? null : back;
+        return observeChange(actual) ? Result.UNVERIFIED : Result.SAVE_FAILED;
     }
 
     /** 只在引擎 work 队列上调用。助手返回 null 表示确实缺键；直读 null 不能传入。 */

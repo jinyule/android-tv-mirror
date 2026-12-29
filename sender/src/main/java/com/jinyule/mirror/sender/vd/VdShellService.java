@@ -1005,6 +1005,16 @@ public final class VdShellService extends IVdService.Stub {
     }
 
     @Override
+    public String putConnectionTimeoutReadback(String value) {
+        try {
+            return ops().putConnectionTimeoutReadback(value);
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            Log.w(TAG, "写授权超时或读回出错", e);
+            return null;
+        }
+    }
+
+    @Override
     public boolean setWirelessDebugging(boolean on) {
         try {
             boolean ok = ops().setWirelessDebugging(on);

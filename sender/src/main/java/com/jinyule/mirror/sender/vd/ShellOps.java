@@ -168,11 +168,15 @@ public final class ShellOps {
 
     /** 写（或 value 为 null 时删键），再读回核对。 */
     public boolean putConnectionTimeout(String value) throws IOException, InterruptedException {
+        return String.valueOf(value).equals(putConnectionTimeoutReadback(value));
+    }
+
+    /** 保留 settings get 读到的数字原串或 "null"。命令失败时没有可信读数。 */
+    public String putConnectionTimeoutReadback(String value) throws IOException, InterruptedException {
         if (value != null && !validTimeout(value)) throw new IllegalArgumentException("值只收数字");
         Result r = runner.run(putTimeoutArgv(value));
-        if (r == null || r.exit != 0) return false;
-        String back = getConnectionTimeout();
-        return value == null ? back == null : value.equals(back);
+        if (r == null || r.exit != 0) return null;
+        return String.valueOf(getConnectionTimeout());
     }
 
     /** #24：写 adb_wifi_enabled 再读回核对（被系统拨回、写入被拒都算失败；要不要「看 3 秒」由调用方决定）。 */

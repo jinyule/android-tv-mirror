@@ -32,6 +32,7 @@ final class VdHelperFake implements VdBuiltinActions {
     Result expiryResult = Result.OK;
     Result grantResult = Result.OK;
     Result unpairResult = Result.OK;
+    final java.util.EnumSet<UnpairIssue> unpairIssues = java.util.EnumSet.noneOf(UnpairIssue.class);
     /** 动作记录（单测核对顺序）。 */
     final List<String> log = new ArrayList<>();
 
@@ -140,7 +141,7 @@ final class VdHelperFake implements VdBuiltinActions {
     @Override public void unpair(Done done) {
         log.add("unpair");
         Runnable finish = () -> {
-            // 钥匙一定删；「重启后自动准备」这个选择回到默认（开）
+            // 模拟清掉配对标记；「重启后自动准备」这个选择回到默认（开）
             VdBuiltinSnapshot.Builder n = b().pairing(Pairing.UNPAIRED)
                     .helper(Helper.IDLE, 0, false, false, VdBuiltinSnapshot.FailCause.NONE).autoPrepare(true);
             if (unpairResult == Result.OK) {
@@ -157,11 +158,12 @@ final class VdHelperFake implements VdBuiltinActions {
         withHelper(done, () -> scheduler.later(300, () -> {
             finish.run();
             if (done != null) {
+                java.util.EnumSet<UnpairIssue> issues = unpairIssues.clone();
                 if (unpairResult == Result.OK && snapshot.noExpiry == NoExpiry.ON_UNVERIFIED) {
-                    done.onUnpaired(java.util.EnumSet.of(UnpairIssue.EXPIRY));
-                } else {
-                    done.onDone(unpairResult);
+                    issues.add(UnpairIssue.EXPIRY);
                 }
+                if (!issues.isEmpty()) done.onUnpaired(issues);
+                else done.onDone(unpairResult);
             }
         }));
     }
