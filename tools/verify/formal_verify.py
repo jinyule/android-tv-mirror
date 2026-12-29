@@ -378,7 +378,9 @@ def trust():
             if started and not sent:
                 yield "send PONG", (started, attempted, saved, True, committed, False)
 
-        label = "base Swift" if not ordered else ("cccc28c3/a2fc72a7" if abort else "ignore failure")
+        # 01f88047 distinguishes SAVE_FAILED from DELETED and INVALID_ACK.
+        # Here the ACK is valid, the target exists, and only the save can fail.
+        label = "base Swift" if not ordered else ("01f88047/a2fc72a7" if abort else "ignore failure")
         if abort and failed_save:
             bfs("P1 " + label + " abort on failed save", (False,) * 6, step,
                 lambda s: s[0] or s[3] or s[4], lambda s: s[1] and s[5])
@@ -886,6 +888,54 @@ def expiry_checks():
              Expiry(None, "604800000", True), Expiry(None, None, True)]
     enumeration("V1 9430f57c manual off now",
                 product(prior, (None, "0", "00", "900000000")), manual_mismatch)
+    readback_checks()
+
+
+def readback_checks():
+    """VdExpiryReplayTest: a different helper sample precedes reselection and reload."""
+    def observe(s, value):
+        if s.pending == "ON":
+            if value == s.original:
+                return s
+            if value == "0":
+                return s._replace(pending="VERIFY")
+        return Expiry(s.actual) if value != "0" and (s.confirmed or s.pending) else s
+
+    def replay(case, raw):
+        action, reply = case
+        # Start just after persisting the write plan. The user then selects
+        # the pre-write value again before refresh (or before the next load).
+        original = "3600000"
+        if action == "on":
+            s = Expiry(original, original, False, "ON")
+        else:
+            owned = Expiry("0", original, True)
+            s = unpair(owned) if action == "unpair" else owned._replace(pending="OFF")
+        before = s.actual
+        # A missing reply is not the helper's literal "null" (confirmed absence).
+        if raw and reply is not None:
+            s = observe(s, None if reply == "null" else reply)
+        if action != "unpair":
+            s = observe(s, before)
+        prefs = {"no_expiry_original": s.original or DEFAULT,
+                 "no_expiry_confirmed": s.confirmed, "no_expiry_pending": s.pending}
+        loaded = Expiry.reload(before, prefs)
+        writes = [step for step, _ in resume(loaded) if step in ("WRITE_ZERO", "RESTORE")]
+        return bool(writes)
+
+    actions = ("on", "off", "unpair")
+    cases = list(product(actions, ("7200000", "00", "null")))
+    require(all(replay(case, False) for case in cases), "V1 lost legacy readback witness")
+    enumeration("V1 c73b4542 boolean loses different sample", cases,
+                lambda case: replay(case, False), witness=True)
+    enumeration("V1 efcfdaab observed change prevents stale replay", cases,
+                lambda case: replay(case, True))
+    # No intermediate information: the same plan and current value can also
+    # result from a write that never took effect. Retrying it is intentional.
+    missing = list(product(actions, (None,)))
+    require(all(replay(case, True) for case in missing), "V1 missing unobserved reselection witness")
+    enumeration("V1 efcfdaab lost reply cannot exclude reselection", missing,
+                lambda case: replay(case, True), witness=True)
 
 
 def nonce_slots():
@@ -909,7 +959,7 @@ def main():
     parser.add_argument("--java", action="store_true", help="also run V3 against checked-out Java sources")
     args = parser.parse_args()
     print(f"Z3 {z.get_version_string()} | handwritten models | base=76d8dff7 | S1=e440c223 "
-          "P8=9c9f45a2/a2fc72a7+c73b4542/order-history V1=9430f57c | candidates hypothetical")
+          "P8=9c9f45a2/a2fc72a7+c73b4542/0f2158ef V1=9430f57c+efcfdaab | candidates hypothetical")
     print("SAT = expected witness, UNSAT = no violation in stated domain. See README for assumptions.")
     for group in (clocks, network, media, frames, discovery, trust, retry, approval, compensation, nonce_slots):
         group()
