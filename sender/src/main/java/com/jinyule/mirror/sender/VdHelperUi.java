@@ -8,6 +8,8 @@ import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.Helper;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.NoExpiry;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.Pairing;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -201,22 +203,26 @@ final class VdHelperUi {
     }
 
     static String unpairSnack(java.util.Set<UnpairIssue> issues) {
-        if (issues.isEmpty()) return CopyVdHelper.VD_HM_UNPAIR_SNACK;
-        StringBuilder message = new StringBuilder();
+        return issues.isEmpty() ? CopyVdHelper.VD_HM_UNPAIR_SNACK : String.join("", unpairDetails(issues));
+    }
+
+    /** 每个项目的状态和核对方法放在一起，轻提示和面板共用。 */
+    static List<String> unpairDetails(java.util.Set<UnpairIssue> issues) {
+        List<String> lines = new ArrayList<>();
         if (issues.contains(UnpairIssue.LOCAL_FAILED) || issues.contains(UnpairIssue.LOCAL_UNKNOWN)) {
-            message.append(issues.contains(UnpairIssue.LOCAL_FAILED)
-                    ? CopyVdHelper.VD_HM_UNPAIR_LOCAL_FAILED : CopyVdHelper.VD_HM_UNPAIR_LOCAL_UNKNOWN);
-            message.append(CopyVdHelper.VD_HM_UNPAIR_LOCAL_CHECK);
+            String local = issues.contains(UnpairIssue.LOCAL_FAILED)
+                    ? CopyVdHelper.VD_HM_UNPAIR_LOCAL_FAILED : CopyVdHelper.VD_HM_UNPAIR_LOCAL_UNKNOWN;
+            lines.add(local + CopyVdHelper.VD_HM_UNPAIR_LOCAL_CHECK);
         } else if (!issues.contains(UnpairIssue.STORAGE)) {
-            message.append(CopyVdHelper.VD_HM_UNPAIR_CLEARED);
+            lines.add(CopyVdHelper.VD_HM_UNPAIR_CLEARED);
         }
-        if (issues.contains(UnpairIssue.STOP)) message.append(CopyVdHelper.VD_HM_UNPAIR_STOP);
-        if (issues.contains(UnpairIssue.EXPIRY)) message.append(CopyVdHelper.VD_HM_UNPAIR_EXPIRY);
-        if (issues.contains(UnpairIssue.SECURE_SETTINGS)) message.append(CopyVdHelper.VD_HM_UNPAIR_SECURE);
-        if (issues.contains(UnpairIssue.BATTERY)) message.append(CopyVdHelper.VD_HM_UNPAIR_BATTERY);
-        if (issues.contains(UnpairIssue.ACCESSIBILITY)) message.append(CopyVdHelper.VD_HM_UNPAIR_ACCESS);
-        if (issues.contains(UnpairIssue.STORAGE)) message.append(CopyVdHelper.VD_HM_UNPAIR_STORAGE);
-        return message.toString();
+        if (issues.contains(UnpairIssue.STOP)) lines.add(CopyVdHelper.VD_HM_UNPAIR_STOP);
+        if (issues.contains(UnpairIssue.EXPIRY)) lines.add(CopyVdHelper.VD_HM_UNPAIR_EXPIRY);
+        if (issues.contains(UnpairIssue.SECURE_SETTINGS)) lines.add(CopyVdHelper.VD_HM_UNPAIR_SECURE);
+        if (issues.contains(UnpairIssue.BATTERY)) lines.add(CopyVdHelper.VD_HM_UNPAIR_BATTERY);
+        if (issues.contains(UnpairIssue.ACCESSIBILITY)) lines.add(CopyVdHelper.VD_HM_UNPAIR_ACCESS);
+        if (issues.contains(UnpairIssue.STORAGE)) lines.add(CopyVdHelper.VD_HM_UNPAIR_STORAGE);
+        return lines;
     }
 
     static boolean expirySuccess(VdBuiltinActions.Result r) {

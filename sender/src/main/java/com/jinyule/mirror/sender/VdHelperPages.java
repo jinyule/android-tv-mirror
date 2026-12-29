@@ -21,12 +21,14 @@ import com.jinyule.mirror.sender.vd.ShizukuStatus;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltin;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.Result;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -88,6 +90,7 @@ final class VdHelperPages {
     private Boolean consentOutcome;
     private Dialog privacy;
     private Dialog ask;
+    private Dialog unpairResult;
 
     VdHelperPages(VdPages host, MainActivity activity, PhoneUi ui) {
         this.host = host;
@@ -278,6 +281,9 @@ final class VdHelperPages {
         Dialog a = ask;
         ask = null;
         Overlays.dismissNow(a);
+        Dialog result = unpairResult;
+        unpairResult = null;
+        Overlays.dismissNow(result);
     }
 
     /** debug 夹具（V54–V61）；null = 回到真实状态。 */
@@ -584,21 +590,42 @@ final class VdHelperPages {
                     render(false);
                     activity.stopCastThen(() -> actions.unpair(new VdBuiltinActions.Done() {
                         @Override public void onDone(Result r) {
-                            unpairFinished(VdHelperUi.unpairSnack(r), r == Result.OK);
+                            unpairFinished(r, null);
                         }
 
-                        @Override public void onUnpaired(java.util.Set<VdBuiltinActions.UnpairIssue> issues) {
-                            unpairFinished(VdHelperUi.unpairSnack(issues), issues.isEmpty());
+                        @Override public void onUnpaired(Set<UnpairIssue> issues) {
+                            unpairFinished(issues.isEmpty() ? Result.OK : Result.PARTIAL, issues);
                         }
                     }));
                 });
     }
 
-    private void unpairFinished(String text, boolean success) {
+    private void unpairFinished(Result result, Set<UnpairIssue> issues) {
         unpairBusy = false;
-        activity.showSnack(text, success ? "check" : "info", success ? 3000 : Math.max(6000, text.length() * 160L));
+        if (activity.isFinishing() || activity.isDestroyed()) return;
         drawnKey = null;
         changed();
+        if (issues == null || issues.size() <= 2) {
+            boolean success = result == Result.OK;
+            String text = issues == null ? VdHelperUi.unpairSnack(result) : VdHelperUi.unpairSnack(issues);
+            activity.showSnack(text, success ? "check" : "info", success ? 3000 : Math.max(6000, text.length() * 160L));
+            return;
+        }
+        // V57 多项结果在大字号下会超出轻提示。面板逐项滚动阅读，关闭只收起结果。
+        LinearLayout body = ui.vbox();
+        body.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        List<String> lines = VdHelperUi.unpairDetails(issues);
+        for (String line : lines) {
+            body.addView(ui.text(line, PhoneType.SNACK, ui.c.text1), ui.fillW(body.getChildCount() == 0 ? 0 : 12));
+        }
+        body.addView(ui.btn2(Copy.P_CLOSE, false, v -> Overlays.dismissAnimated(unpairResult)), ui.fillW(18));
+        String title = Copy.f(CopyVdHelper.VD_HM_UNPAIR_RESULT, lines.size());
+        Dialog d = Overlays.sheet(activity, ui, title, "info", null, body);
+        unpairResult = d;
+        d.setTitle(title);
+        d.setOnDismissListener(x -> {
+            if (unpairResult == x) unpairResult = null;
+        });
     }
 
     // ---------------- V54 同意面板 ----------------
