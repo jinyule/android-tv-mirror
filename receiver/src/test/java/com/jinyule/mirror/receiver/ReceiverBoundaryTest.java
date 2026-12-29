@@ -23,7 +23,9 @@ public class ReceiverBoundaryTest {
         work.setAccessible(true);
         for (int ch = 1; ch <= 2; ch++) {
             for (int n = 1; n <= 512; n++) {
-                for (int debt : new int[]{1, n / 2 + 1, 1234}) {
+                // 1 帧允许切完，240 帧最多切 120，241 帧恢复完整 240 帧淡化。
+                int limit = n <= 240 ? (n + 1) / 2 : n - 240;
+                for (long debt : new long[]{0, 1, limit - 1, limit, limit + 1, n / 2 + 1, n, 1234, Long.MAX_VALUE}) {
                     short[] src = new short[n * ch];
                     for (int i = 0; i < src.length; i++) src[i] = (short) (i * 7919);
                     short[] samples = src.clone();
@@ -31,13 +33,15 @@ public class ReceiverBoundaryTest {
                     pending.setLong(p, debt);
                     long before = stats.audioFramesDropped.get();
                     int left = (int) cut.invoke(p, n, ch);
-                    int drop = n - left;
-                    assertTrue("没有进度 " + n, drop > 0 && drop <= Math.min(n, debt));
-                    if (n > 240) assertEquals(Math.min(n - 240, debt), drop);
+                    int drop = (int) Math.min(limit, debt);
+                    assertEquals("块长 " + n + " 积欠 " + debt, n - drop, left);
+                    if (debt > 0) assertTrue("没有进度 " + n, left < n);
+                    else assertArrayEquals(src, samples);
                     assertEquals(debt - drop, pending.getLong(p));
                     assertEquals(drop, stats.audioFramesDropped.get() - before);
                     for (int i = 0; i < left * ch; i++) {
-                        double gain = Math.min(1, (double) (i / ch) / Math.min(240, left));
+                        // 同时覆盖首帧、淡化末帧和越过淡化窗口后的纯移位样本。
+                        double gain = Math.min(1, (double) (i / ch) / Math.min(240, n - drop));
                         assertEquals(Math.round(src[i] * (1 - gain) + src[i + drop * ch] * gain), samples[i]);
                     }
                 }
@@ -103,6 +107,58 @@ public class ReceiverBoundaryTest {
         assertEquals(55000, c.extraUs());
         assertEquals(0, c.switchMode(220000, 200000, 500000, 170000));
         assertEquals(275000, 200000 + c.extraUs());
+    }
+
+    @Test
+    public void recoveryBoundaryFollowsPhaseAndRebasedNeed() {
+        // 对照独立的总延迟预期：10ms 以下的毛刺忽略，切回跟手后按新基准重新判。
+        long[][] cases = {
+                // 观影原始需求、收回后的总量、切换到跟手后的总量
+                {Long.MIN_VALUE, 220000, 200000},
+                {-10001, 220000, 200000}, {-10000, 220000, 210000},
+                {9999, 220000, 220000}, {10000, 230000, 230000},
+                {55000, 275000, 275000}, {280000, 500000, 500000},
+                {280001, 500001, 500000}, {390000, 610000, 500000}
+        };
+        for (long[] row : cases) {
+            AudioCushion c = new AudioCushion(620000);
+            for (long t : new long[]{1, 3000001}) c.late(t, 500000, 170000, 220000, 220000);
+            c.needAtLeast(row[0]);
+            c.tick(28000000, 0, 0);
+            assertEquals(AudioCushion.HOLDING, c.phase());
+            checkResume(c, 620000, 620000);
+            c.tick(28000001, 0, 0); // 最后一次晚到恰好过去 25 秒
+            assertEquals(AudioCushion.RELEASING, c.phase());
+            assertEquals(row[1], 220000 + c.extraUs());
+            checkResume(c, row[1], row[1]);
+            assertEquals(row[1] - row[2], c.switchMode(220000, 200000, 500000, 170000));
+            assertEquals(row[2], 200000 + c.extraUs());
+            checkResume(c, row[2], row[2]);
+        }
+    }
+
+    @Test
+    public void holdingResumesAtCapAndRefillsOnUpgrade() {
+        AudioCushion c = new AudioCushion();
+        for (long t : new long[]{1, 3000001}) c.late(t, 370000, 170000, 200000, 200000);
+        assertEquals(500000, 200000 + c.extraUs());
+        assertEquals(-60000, c.switchMode(200000, 220000, 620000, 170000));
+        assertEquals(560000, 220000 + c.extraUs());
+        checkResume(c, 560000, 620000); // HOLDING 允许超过当前目标，直到新上限
+        c.needAtLeast(330001);
+        c.tick(28000001, 0, 0);
+        assertEquals(AudioCushion.HOLDING, c.phase()); // 只差 9999us，继续观察
+        c.needAtLeast(330000);
+        c.tick(53000001, 0, 0);
+        assertEquals(AudioCushion.RELEASING, c.phase());
+        checkResume(c, 550000, 550000);
+    }
+
+    private static void checkResume(AudioCushion c, long target, long bound) {
+        assertEquals(0, c.skipOnResume(bound - 1, target));
+        assertEquals(0, c.skipOnResume(bound, target));
+        assertEquals(1, c.skipOnResume(bound + 1, target));
+        assertEquals(800000 - bound, c.skipOnResume(800000, target));
     }
 
     @Test

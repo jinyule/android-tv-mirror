@@ -1,5 +1,6 @@
 package com.jinyule.mirror.receiver;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import com.jinyule.mirror.proto.Message;
@@ -24,6 +25,24 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 21)
 public class AudioUsualLatenessTest {
+    /**
+     * 76d8dff7 的播放策略接同一控时接口实跑。每行依次为无停顿、开头两次、70 秒后两次、五轮停顿。
+     * 三列都是上限（欠载次数、缺帧总数、切补次数）。允许改善，不能用整数毫秒掩盖不足 1ms 的回退。
+     * 这些是模拟 HAL 的回归界限，不是听感或真机零欠载保证。
+     */
+    private static final int[][] LOW = {
+            {0, 0, 0}, {4, 25181, 0}, {2, 26225, 0}, {12, 134783, 1},        // 15ms
+            {85, 20296, 2}, {16, 33430, 3}, {87, 48738, 2}, {24, 143315, 3}, // 60ms
+            {148, 32998, 2}, {15, 34512, 3}, {139, 60851, 2}, {23, 144397, 3}, // 85ms
+            {8, 31392, 12}, {9, 43404, 11}, {10, 59626, 12}, {17, 153289, 11} // 110ms
+    };
+    private static final int[][] QUALITY = {
+            {0, 0, 0}, {2, 18311, 0}, {2, 19773, 0}, {10, 99945, 0},
+            {45, 8740, 2}, {11, 22993, 2}, {47, 29751, 2}, {19, 109004, 2},
+            {105, 23472, 2}, {11, 25070, 2}, {107, 43999, 2}, {19, 111081, 2},
+            {167, 52451, 9}, {14, 29610, 4}, {151, 71674, 9}, {22, 115621, 4}
+    };
+
     /** 一场：平时晚 usualMs；stalls 里每一项是一次停顿开始的时刻（秒），停 350ms。 */
     private static final class Scene extends Thread {
         final int usualMs;
@@ -38,6 +57,7 @@ public class AudioUsualLatenessTest {
         final StringBuilder targets = new StringBuilder();
         int breaksBefore;
         long missingBefore;
+        long lostFramesBefore, lostFrames;
         int breaks;
         long missing;
         long overslept;
@@ -81,6 +101,7 @@ public class AudioUsualLatenessTest {
             try {
                 long t0 = time.nowUs();
                 int from = (stalls.length == 0 ? 0 : stalls[stalls.length - 1]) + settleSec;
+                long lastHead = 0;
                 for (int i = 0; i < seconds * 100; i++) {
                     long pts = i * 10L;
                     long at = pts + usualMs + i * 7 % 13;
@@ -93,11 +114,17 @@ public class AudioUsualLatenessTest {
                     if (i == from * 100) {
                         breaksBefore = breaks();
                         missingBefore = missing();
+                        lostFramesBefore = missingFrames();
                     }
-                    if (i % 1000 == 999) targets.append(stats.audioTargetMs).append('/').append(stats.audioLatencyMs).append(' ');
+                    if (i % 1000 == 999) {
+                        targets.append(stats.audioTargetMs).append('/').append(stats.audioLatencyMs).append(' ');
+                        assertTrue("播放头停住：" + this, stats.audioHeadFrames > lastHead);
+                        lastHead = stats.audioHeadFrames;
+                    }
                 }
                 breaks = breaks();
                 missing = missing();
+                lostFrames = missingFrames();
             } finally {
                 time.stop(p);
             }
@@ -115,6 +142,12 @@ public class AudioUsualLatenessTest {
             return n;
         }
 
+        private long missingFrames() {
+            long n = 0;
+            for (AudioRealClockTest.HalSink s : sinks) n += s.missingFrames();
+            return n;
+        }
+
         int breaksAfter() {
             return breaks - breaksBefore;
         }
@@ -123,7 +156,11 @@ public class AudioUsualLatenessTest {
         public String toString() {
             return (quality ? "观影 " : "跟手 ") + name + " 平时晚 " + usualMs + "：全程断 " + breaks + " 次 " + missing + "ms，恢复以后断 "
                     + breaksAfter() + " 次 " + (missing - missingBefore) + "ms，切补 " + stats.audioJumps.get() + "，晚睡 " + overslept
-                    + "ms\n    每 10 秒 目标/实际 " + targets;
+                    + "ms\n    每 10 秒 目标/实际 " + targets
+                    + "\n    帧 " + lostFrames + " 恢复后 " + (lostFrames - lostFramesBefore)
+                    + " 丢块 " + stats.audioDropped.get() + " 积压 " + stats.audioBacklogDrops.get()
+                    + " 重建 " + stats.audioResyncs.get() + " 输出 " + sinks.size() + " 深 " + stats.audioDeepMs
+                    + " 目标 " + stats.audioTargetMs + " 头 " + stats.audioHeadFrames;
         }
     }
 
@@ -177,5 +214,32 @@ public class AudioUsualLatenessTest {
             all.add(new Scene("停停好好 5 轮", late, q, 330, 5, 5, 8, 65, 68, 125, 128, 185, 188, 245, 248));
         }
         runAll(all);
+        int[][] limits = q ? QUALITY : LOW;
+        assertEquals(limits.length, all.size());
+        for (int i = 0; i < all.size(); i++) checkLong(all.get(i), limits[i]);
+    }
+
+    private static void checkLong(Scene s, int[] limit) {
+        String label = s.toString();
+        assertEquals(label, 0, s.overslept);
+        assertEquals(label, s.seconds * 100L, s.stats.audioChunks.get());
+        assertEquals(label, 1, s.sinks.size());
+        assertEquals(label, 0, s.stats.audioDropped.get());
+        assertEquals(label, 0, s.stats.audioBacklogDrops.get());
+        assertEquals(label, 0, s.stats.audioResyncs.get());
+        assertTrue("欠载次数增加：" + label, s.breaks <= limit[0]);
+        assertTrue("缺帧增加：" + label, s.lostFrames <= limit[1]);
+        assertTrue("切补增加：" + label, s.stats.audioJumps.get() <= limit[2]);
+        // 防止不写声音时欠载也碰巧是零。给起播、缓冲与最后一次整周期取数留 1 秒。
+        assertTrue("播放不足：" + label, s.stats.audioHeadFrames + s.lostFrames >= (s.seconds - 1L) * 48000);
+        if (s.stalls.length > 0) {
+            assertEquals("恢复后再次欠载：" + label, 0, s.breaksAfter());
+            assertEquals("恢复后仍缺帧：" + label, 0, s.lostFrames - s.lostFramesBefore);
+        }
+        int base = s.quality ? 220 : 200;
+        int need = Math.max(base, s.usualMs + 13 + 171);
+        assertEquals("未收回：" + label, 0, s.stats.audioDeepMs);
+        assertTrue("最终目标偏离：" + label, s.stats.audioTargetMs >= base && s.stats.audioTargetMs <= need + 10);
+        assertTrue("实际延迟未跟上：" + label, Math.abs(s.stats.audioLatencyMs - s.stats.audioTargetMs) <= 10);
     }
 }

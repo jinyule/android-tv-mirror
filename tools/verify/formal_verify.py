@@ -166,8 +166,19 @@ def media():
     old = minimum(pending, maximum(0, frames - 240))
     cut = minimum(pending, z.If(frames > 240, frames - 240, frames - frames / 2))
     check("S2 base: cut can stall on one block", [*domain, frames == 240], old == 0, witness=True)
-    check("S2 12fd3451: one-step decrease, half only for frames <= 240", domain,
-          z.Or(cut < 1, cut > frames, cut > pending, pending - cut >= pending))
+    # Independent specification in terms of the frames that must be left.
+    # Z3 Int addition is unbounded. The implementation never adds 1 to INT_MAX.
+    budget = z.If(frames <= 240, (frames + 1) / 2, frames - 240)
+    expected = z.If(pending < budget, pending, budget)
+    check("S2 12fd3451: exact cut, debt decreases, only a singleton may vanish", domain,
+          z.Or(cut != expected, cut < 1, cut > frames, cut > pending, pending - cut >= pending,
+               (frames == cut) != (frames == 1)))
+    j = z.Int("outputFrame")
+    remain = frames - cut
+    fade = minimum(240, remain)
+    check("S2 12fd3451: source indices and crossfade extent", [*domain, j >= 0, j < remain],
+          z.Or(j + cut >= frames, j + cut <= j, fade <= 0, (j < fade) != (j < 240),
+               z.And(frames <= 240, fade != remain), z.And(frames > 240, fade != 240)))
     # AudioCushion.late: two distinct stalls in 25s, initially STEADY, no slow extra.
     worst, out, extra = z.Ints("worst out extra")
     for mode, base, cap in [("quality", 220000, 620000), ("low_latency", 200000, 500000)]:
@@ -178,19 +189,62 @@ def media():
         held = z.If(want > 0, want, 0)
         check(f"S3 12fd3451 {mode}: positive entry iff demand exceeds base", inputs,
               z.Or((held > 0) != (worst + out + 20000 > base), held + base > cap))
-    # Quality -> low latency: tick drops to min(extra, max(slow, need)).
-    # need > 150ms is allowed if there is >10ms to release.
-    need = z.Int("need")
-    release = minimum(extra, need)
-    releasing = [extra >= 0, extra <= 400000, need >= 0, need <= 400000,
-                 z.Not(z.And(need > 150000, release > extra - 10000))]
-    check("S3 base RELEASING: unchanged extra exceeds new cap", releasing,
-          200000 + release > 500000, witness=True)
-    # rawNeed >= 10ms here, hence no noise filter before or after rebasing.
-    floor = minimum(need + 20000, release + 20000)
-    after = minimum(maximum(release, floor), 300000)
-    check("S3 12fd3451 RELEASING: rebase need and respect new cap", [*releasing, need >= 10000],
-          z.Or(200000 + after > 500000, after < minimum(release, 300000)))
+    # RELEASING, immediately after tick. Slow extra cannot exceed the held extra.
+    # A missing measurement stays missing, even if the base is lowered.
+    raw, slow, age, resume = z.Ints("rawNeed slow quietUs resumeUs")
+    known = z.Bool("knownNeed")
+    need = z.If(z.And(known, raw >= 10000), raw, 0)
+    release = minimum(extra, maximum(slow, need))
+    allowed = z.Not(z.And(need > 150000, release > extra - 10000))
+    for mode, base, cap, new_base, new_cap in [
+            ("quality -> low", 220000, 620000, 200000, 500000),
+            ("low -> quality", 200000, 500000, 220000, 620000)]:
+        holding = [extra > 0, extra <= cap - base, slow >= 0, slow <= extra,
+                   raw >= -base, raw <= 400000, age >= 0, age <= 50000000]
+        enter = z.And(age >= 25000000, allowed)
+        # Switch while still holding, with no slow extra to restore on reset.
+        # The old cap may have clipped the observed demand. Refill on upgrade.
+        wanted = maximum(base + extra, worst + out + 20000)
+        kept = maximum(0, minimum(new_cap - new_base, wanted - new_base))
+        total = minimum(new_cap, maximum(new_base, wanted))
+        check(f"S3 {mode}: holding switch refills or returns to base",
+              [*holding, *inputs, slow == 0, age < 25000000],
+              z.Or(new_base + kept != total, (kept > 0) != (wanted > new_base)))
+
+        # At exactly 25 s and exactly 10 ms of headroom release is permitted.
+        check(f"S3 {mode}: release gate and retained depth", holding,
+              z.Or(enter != z.And(age >= 25000000, z.Or(need <= 150000, extra - release >= 10000)),
+                   release > extra, release < slow, release < minimum(extra, need)))
+        releasing = [*holding, enter]
+        if base > new_base:
+            check("S3 base RELEASING: unchanged extra exceeds new cap", [*releasing, slow == 0],
+                  new_base + release > new_cap, witness=True)
+        previous = base + release
+        rebased = raw + base - new_base
+        new_need = z.If(z.And(known, rebased >= 10000), rebased, 0)
+        floor = minimum(new_need, previous - new_base)
+        after = minimum(maximum(release, floor), new_cap - new_base)
+
+        # Independent absolute-time reference. Keep the old extra, but cover the
+        # measured total as far as the previous total and the new cap permit.
+        measured = base + raw
+        demand = z.If(z.And(known, measured >= new_base + 10000), measured, new_base)
+        target = minimum(new_cap, maximum(new_base + release, minimum(previous, demand)))
+        check(f"S3 12fd3451 {mode}: exact target after rebasing", releasing,
+              z.Or(new_base + after != target, after < 0, new_base + after > new_cap,
+                   after < minimum(release, new_cap - new_base)))
+        if base > new_base:
+            check("S3 12fd3451: restore 20ms on measured floor up to low cap",
+                  [*releasing, known, raw >= 10000, slow == 0],
+                  after != minimum(release + 20000, 300000))
+
+        # skipOnResume allows HOLDING to reach cap. Once releasing it stops at
+        # the actual target, even when there is still room below the cap.
+        bound = z.If(enter, new_base + after, cap)
+        skip = maximum(0, resume - bound)
+        check(f"S3 {mode}: resume before release or after switch", [*holding, resume >= 0, resume <= HI],
+              z.Or(resume - skip != minimum(resume, z.If(enter, target, cap)),
+                   skip < 0, skip > resume))
 
 
 def frames():

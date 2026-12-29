@@ -68,6 +68,11 @@ public class AudioRealClockTest {
             return underruns;
         }
 
+        synchronized long missingFrames() {
+            advance();
+            return missingFrames;
+        }
+
         /** 欠载一共少了多少毫秒的声音。 */
         synchronized long missingMs() {
             advance();

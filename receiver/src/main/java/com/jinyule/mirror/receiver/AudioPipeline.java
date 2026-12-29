@@ -312,7 +312,7 @@ final class AudioPipeline {
         this.host = host;
         this.stats = stats;
         this.clock = clock;
-        this.dumpDir = dumpDir;
+        this.dumpDir = BuildConfig.DEBUG ? dumpDir : null;
         this.sinkFactory = sinkFactory;
         long cap = parseLong(VideoPipeline.sysProp("debug.mirror.audio_cap_ms"), 0) * 1000L;
         this.lowLatencyCapUs = cap > 0 ? cap : AudioCushion.CAP_US;
@@ -518,10 +518,13 @@ final class AudioPipeline {
 
     private void loop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
-        long dbg = parseLong(VideoPipeline.sysProp("debug.mirror.audio_target_ms"), -1);
-        targetOverrideUs = dbg > 0 ? dbg * 1000L : -1;
-        legacy = "1".equals(VideoPipeline.sysProp("debug.mirror.audio_legacy").trim());
-        if (legacy) Log.w(TAG, "调试：使用旧的整块丢弃策略");
+        // 强制目标和旧版丢块仅供对照。正式包保留按机型调上限、正常自适应和音画统计。
+        if (BuildConfig.DEBUG) {
+            long dbg = parseLong(VideoPipeline.sysProp("debug.mirror.audio_target_ms"), -1);
+            targetOverrideUs = dbg > 0 ? dbg * 1000L : -1;
+            legacy = "1".equals(VideoPipeline.sysProp("debug.mirror.audio_legacy").trim());
+            if (legacy) Log.w(TAG, "调试：使用旧的整块丢弃策略");
+        }
         try {
             while (running) {
                 Object o;
@@ -542,7 +545,7 @@ final class AudioPipeline {
             }
         } finally {
             releaseTrackQuietly();
-            closeDump();
+            if (BuildConfig.DEBUG) closeDump();
         }
     }
 
@@ -862,7 +865,7 @@ final class AudioPipeline {
         Log.i(TAG, "AudioTrack 已创建 rate=" + format.rate + " ch=" + format.channels + " 缓冲=" + bufferFrames
                 + " 帧（" + bufferFrames * 1000L / format.rate + "ms） 输出延迟估计=" + halLatencyUs / 1000
                 + "ms 目标音频延迟=" + targetUs() / 1000 + "ms");
-        openDump();
+        if (BuildConfig.DEBUG) openDump();
         rawTrack++;
         return true;
     }
@@ -1338,7 +1341,7 @@ final class AudioPipeline {
             playingReported = true;
             host.onAudioPlaying();
         }
-        if (dump != null) {
+        if (BuildConfig.DEBUG && dump != null) {
             try {
                 dump.write(out, 0, done);
                 dumpBytes += done;

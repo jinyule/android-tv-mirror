@@ -377,8 +377,10 @@ final class VideoPipeline implements VideoSink {
         decoder = c;
         decoderInputs = Build.VERSION.SDK_INT >= 21 ? null : legacyInputBuffers(c);
         decoderCsd = csd;
-        noRender = "1".equals(sysProp("debug.mirror.norender"));
-        if (noRender) Log.w(TAG, "调试：只解码不显示");
+        if (BuildConfig.DEBUG) {
+            noRender = "1".equals(sysProp("debug.mirror.norender"));
+            if (noRender) Log.w(TAG, "调试：只解码不显示");
+        }
         queuedInputs = stats.decoded.get();
         lastInputUs = 0;
         fedSinceOutput.set(0);
@@ -557,7 +559,7 @@ final class VideoPipeline implements VideoSink {
                     }
                     if (idx < 0) continue;
                     onDecoded();
-                    if (noRender) {
+                    if (BuildConfig.DEBUG && noRender) {
                         beforeRender();
                         codec.releaseOutputBuffer(idx, false);
                         stats.onRendered(info.presentationTimeUs, clock.hasOffset()

@@ -5,12 +5,22 @@ import static org.junit.Assert.*;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 
+import com.jinyule.mirror.proto.Message;
+import com.jinyule.mirror.proto.Protocol;
+
+import java.io.File;
+import java.nio.file.Files;
+
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowSystemProperties;
+import org.robolectric.util.ReflectionHelpers;
 
-/** O30：首次引导版等待页的 debug 入口只在可调试构建里生效，release 构建不读 Intent。 */
+/** 调试入口：首次引导、故障注入与音频对照。 */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33)
 public class DebugExtrasTest {
@@ -55,5 +65,47 @@ public class DebugExtrasTest {
         for (String p : new String[] {null, "", "0", "-5", "abc"}) assertEquals(0, DebugExtras.mediaDelayMs(debug, p));
         assertEquals(0, DebugExtras.mediaDelayMs(0, "stuck"));
         assertEquals(0, DebugExtras.mediaDelayMs(ApplicationInfo.FLAG_SYSTEM, "12"));
+    }
+
+    @Rule public final TemporaryFolder tmp = new TemporaryFolder();
+
+    /** 仅用合成样本和临时目录。检查 Debug 的对照开关与实际写入的 PCM。 */
+    @Test
+    @Config(sdk = {19, 21})
+    public void debugAudioControlsAndDump() throws Exception {
+        assertTrue(BuildConfig.DEBUG);
+        ShadowSystemProperties.override("debug.mirror.audio_dump_s", "1");
+        ShadowSystemProperties.override("debug.mirror.audio_legacy", "1");
+        ShadowSystemProperties.override("debug.mirror.audio_target_ms", "275");
+        AudioTimeline time = new AudioTimeline();
+        AudioPipeline.Host host = new AudioPipeline.Host() {
+            @Override public boolean isQualityMode() { return false; }
+            @Override public boolean audioIsMasterClock() { return false; }
+            @Override public void onAudioPlaying() {}
+        };
+        AudioPipeline p = new AudioPipeline(host, new Stats(), new PlayoutClock(), tmp.getRoot(),
+                (rate, channels) -> new AudioRealClockTest.HalSink(time), time);
+        byte[] pcm = new byte[480 * 4];
+        for (int i = 0; i < pcm.length; i++) pcm[i] = (byte) i;
+        time.start(p);
+        try {
+            assertEquals(275000, p.targetUs());
+            assertEquals(Boolean.TRUE, ReflectionHelpers.getField(p, "legacy"));
+            p.enqueue(new Message(Protocol.AUDIO_DATA, 0, time.nowUs(), pcm.clone()));
+            time.sleep(1);
+        } finally {
+            time.stop(p);
+        }
+        assertArrayEquals(pcm, Files.readAllBytes(new File(tmp.getRoot(), "audio_dump.pcm").toPath()));
+    }
+
+    @Test
+    @Config(sdk = {19, 21})
+    public void debugVideoLayerControls() {
+        ShadowSystemProperties.override("debug.mirror.vo_fail", "proc");
+        ShadowSystemProperties.override("debug.mirror.vo_pace_ms", "85");
+        HiVoVideoPipeline video = new HiVoVideoPipeline(null, new Stats(), new PlayoutClock(), true, 60000);
+        assertEquals("proc", ReflectionHelpers.getField(video, "debugFail"));
+        assertEquals(85000, video.follow().paceUs());
     }
 }
