@@ -607,6 +607,156 @@ public class VdHelperPagesTest {
         assertTrue(shows(CopyVdHelper.VD_HM_UNPAIR_PARTIAL));
     }
 
+    private VdHelperFake confirmUnpair(UnpairIssue... issues) {
+        VdHelperFake fake = (VdHelperFake) helper().actions();
+        fake.unpairIssues.addAll(List.of(issues));
+        click(activityRoot(), CopyVdHelper.VD_HM_UNPAIR_SUB);
+        click(dialogWith(CopyVdHelper.VD_HM_UNPAIR_TITLE).getWindow().getDecorView(), CopyVdHelper.VD_HM_UNPAIR_OK);
+        assertEquals(1, java.util.Collections.frequency(fake.log, "unpair"));
+        return fake;
+    }
+
+    private Dialog restoredResult(int count, String... details) {
+        idle(700);
+        assertEquals(1, dialogs().size());
+        Dialog result = dialogWith(Copy.f(CopyVdHelper.VD_HM_UNPAIR_RESULT, count));
+        assertNotNull(result);
+        for (String detail : details) checkText(find(result.getWindow().getDecorView(), detail, true));
+        assertFalse(((VdHelperFake) helper().actions()).log.contains("unpair"));
+        return result;
+    }
+
+    @Test public void unpairRecreateTwiceCloseThenNewAction() {
+        RuntimeEnvironment.setQualifiers("+w320dp-h640dp-notnight-xxhdpi");
+        RuntimeEnvironment.setFontScale(1.5f);
+        launch("V55", "unverified");
+        VdHelperFake original = confirmUnpair(UnpairIssue.SECURE_SETTINGS, UnpairIssue.BATTERY);
+        idle(600);
+        Dialog previous = dialogWith(Copy.f(CopyVdHelper.VD_HM_UNPAIR_RESULT, 4));
+        assertNotNull(previous);
+        for (int i = 0; i < 2; i++) {
+            controller.recreate();
+            assertFalse(previous.isShowing());
+            previous = restoredResult(4, CopyVdHelper.VD_HM_UNPAIR_CLEARED, CopyVdHelper.VD_HM_UNPAIR_EXPIRY,
+                    CopyVdHelper.VD_HM_UNPAIR_SECURE, CopyVdHelper.VD_HM_UNPAIR_BATTERY);
+        }
+        // 在关闭动画或 dismiss 回调结束前重建。
+        assertTrue(find(previous.getWindow().getDecorView(), Copy.P_CLOSE, true).performClick());
+        controller.recreate();
+        idle(700);
+        assertTrue(dialogs().isEmpty());
+        assertEquals(1, java.util.Collections.frequency(original.log, "unpair"));
+
+        // 新夹具模拟再次配对，再解除应只出现第二次的结果。
+        VdHelperFake next = confirmUnpair(UnpairIssue.LOCAL_FAILED, UnpairIssue.STOP);
+        idle(600);
+        controller.recreate();
+        Dialog second = restoredResult(3, CopyVdHelper.VD_HM_UNPAIR_LOCAL_FAILED + CopyVdHelper.VD_HM_UNPAIR_LOCAL_CHECK,
+                CopyVdHelper.VD_HM_UNPAIR_STOP, CopyVdHelper.VD_HM_UNPAIR_EXPIRY);
+        assertNull(find(second.getWindow().getDecorView(), CopyVdHelper.VD_HM_UNPAIR_BATTERY));
+        second.onBackPressed();
+        controller.recreate();
+        idle(700);
+        assertTrue(dialogs().isEmpty());
+        assertEquals(1, java.util.Collections.frequency(next.log, "unpair"));
+    }
+
+    @Test public void unpairRecreateWhileWaitingForResult() {
+        launch("V55", "unverified");
+        VdHelperFake original = confirmUnpair(UnpairIssue.SECURE_SETTINGS, UnpairIssue.BATTERY);
+        assertTrue(dialogs().isEmpty());
+        controller.recreate();
+        View row = (View) find(activityRoot(), CopyVdHelper.VD_HM_UNPAIR_SUB).getParent().getParent();
+        assertFalse(row.isEnabled());
+        restoredResult(4, CopyVdHelper.VD_HM_UNPAIR_EXPIRY, CopyVdHelper.VD_HM_UNPAIR_BATTERY);
+        assertEquals(1, java.util.Collections.frequency(original.log, "unpair"));
+    }
+
+    @Test public void unpairPausedCallbackWaitsForResume() {
+        launch("V55", "unverified");
+        VdHelperFake original = confirmUnpair(UnpairIssue.SECURE_SETTINGS, UnpairIssue.BATTERY);
+        controller.pause();
+        idle(600);
+        assertTrue(dialogs().isEmpty());
+        controller.resume();
+        idle(700);
+        assertNotNull(dialogWith(Copy.f(CopyVdHelper.VD_HM_UNPAIR_RESULT, 4)));
+        controller.pause().resume();
+        idle(700);
+        assertEquals(1, dialogs().size());
+        assertEquals(1, java.util.Collections.frequency(original.log, "unpair"));
+    }
+
+    @Test public void unpairRecreateDoesNotReviveReplacedSnack() {
+        launch("V55", "unverified");
+        confirmUnpair();
+        idle(600);
+        assertTrue(shows(CopyVdHelper.VD_HM_UNPAIR_EXPIRY));
+        controller.get().showSnack("替换提示", "info", 3000);
+        controller.recreate();
+        idle(600);
+        assertFalse(shows(CopyVdHelper.VD_HM_UNPAIR_EXPIRY));
+        assertTrue(dialogs().isEmpty());
+    }
+
+    @Test public void unpairRecreateOnlySavedState() {
+        RuntimeEnvironment.setQualifiers("+w320dp-h480dp-night-xxhdpi");
+        RuntimeEnvironment.setFontScale(2f);
+        launch("V55", "unverified");
+        VdHelperFake original = confirmUnpair(UnpairIssue.LOCAL_UNKNOWN);
+        idle(600);
+        assertNotNull(dialogWith(Copy.f(CopyVdHelper.VD_HM_UNPAIR_RESULT, 2)));
+        android.os.Bundle state = new android.os.Bundle();
+        controller.pause().saveInstanceState(state).stop().destroy();
+        controller = Robolectric.buildActivity(MainActivity.class, new Intent());
+        controller.create(state).start().resume().visible();
+        Dialog result = restoredResult(2, CopyVdHelper.VD_HM_UNPAIR_LOCAL_UNKNOWN + CopyVdHelper.VD_HM_UNPAIR_LOCAL_CHECK,
+                CopyVdHelper.VD_HM_UNPAIR_EXPIRY);
+        result.cancel();
+        controller.recreate();
+        idle(700);
+        assertTrue(dialogs().isEmpty());
+        assertEquals(1, java.util.Collections.frequency(original.log, "unpair"));
+    }
+
+    @Test public void unpairRecreateRemeasuresSnackButKeepsOpenSheet() {
+        RuntimeEnvironment.setQualifiers("+w320dp-h640dp-notnight-xxhdpi");
+        RuntimeEnvironment.setFontScale(1.5f);
+        launch("V55", "unverified");
+        VdHelperFake original = confirmUnpair(UnpairIssue.LOCAL_UNKNOWN);
+        idle(600);
+        String local = CopyVdHelper.VD_HM_UNPAIR_LOCAL_UNKNOWN + CopyVdHelper.VD_HM_UNPAIR_LOCAL_CHECK;
+        assertFullyVisible(find(activityRoot(), local + CopyVdHelper.VD_HM_UNPAIR_EXPIRY, true));
+        for (float scale : new float[]{2f, 1.5f}) {
+            android.os.Bundle state = new android.os.Bundle();
+            controller.pause().saveInstanceState(state).stop().destroy();
+            RuntimeEnvironment.setFontScale(scale);
+            controller = Robolectric.buildActivity(MainActivity.class, new Intent());
+            controller.create(state).start().resume().visible();
+            Dialog sheet = restoredResult(2, local, CopyVdHelper.VD_HM_UNPAIR_EXPIRY);
+            idle(60_000);
+            assertTrue(sheet.isShowing());
+        }
+        assertEquals(1, java.util.Collections.frequency(original.log, "unpair"));
+    }
+
+    @Test public void unpairRecreateSnackKeepsOriginalExpiry() {
+        launch("V55", "on");
+        VdHelperFake original = confirmUnpair();
+        idle(1800);
+        assertTrue(shows(CopyVdHelper.VD_HM_UNPAIR_SNACK));
+        controller.recreate();
+        idle(500);
+        assertTrue(shows(CopyVdHelper.VD_HM_UNPAIR_SNACK));
+        idle(1600);
+        assertFalse(shows(CopyVdHelper.VD_HM_UNPAIR_SNACK));
+        controller.recreate();
+        idle(500);
+        assertFalse(shows(CopyVdHelper.VD_HM_UNPAIR_SNACK));
+        assertTrue(dialogs().isEmpty());
+        assertEquals(1, java.util.Collections.frequency(original.log, "unpair"));
+    }
+
     @Test public void unpairSmallDay() throws Exception { checkUnpairResults(true, false); }
     @Test public void unpairSmallNight() throws Exception { checkUnpairResults(true, true); }
     @Test public void unpairRegularDay() throws Exception { checkUnpairResults(false, false); }
