@@ -101,30 +101,48 @@ public class VdHelperConnectorTest {
         volatile boolean destroyed;
         /** 连接器收下了它（盯死亡）。 */
         volatile boolean linked;
+        Runnable beforeLink;
+        Runnable afterLink;
+        final AtomicInteger unlinks = new AtomicInteger();
+        final AtomicInteger destroys = new AtomicInteger();
 
         @Override public boolean ping() { return alive; }
 
         @Override
         public boolean linkToDeath(Runnable onDeath) {
-            if (!alive) return false;
-            linked = true;
-            death = onDeath;
+            if (beforeLink != null) beforeLink.run();
+            synchronized (this) {
+                if (!alive) return false;
+                death = onDeath;
+                linked = true;
+            }
+            if (afterLink != null) afterLink.run();
             return true;
         }
 
-        @Override public void unlink() { death = null; }
+        @Override public synchronized void unlink() {
+            death = null;
+            unlinks.incrementAndGet();
+        }
 
         @Override
         public void destroy() {
+            destroys.incrementAndGet();
             destroyed = true;
             kill();
         }
 
         @Override public IVdService service() { return null; }
 
-        void kill() {
+        // 真 Binder 的死亡和通知可以分开。登记和死亡互斥，回调在锁外投递。
+        synchronized Runnable die() {
+            if (!alive) return null;
             alive = false;
-            Runnable d = death;
+            return death;
+        }
+
+        void kill() {
+            Runnable d = die();
             if (d != null) d.run();
         }
     }
@@ -687,6 +705,179 @@ public class VdHelperConnectorTest {
         assertTrue(phaseIs(Phase.READY, 3_000));
         assertFalse(connector().castHelper().provisional);
         assertTrue(connector().confirmed(g));
+    }
+
+    /** 由测试线程明确放行，超时只用来报错，不能靠超时推进受测流程。 */
+    private final class Barrier implements Runnable, AutoCloseable {
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch resume = new CountDownLatch(1);
+
+        @Override public void run() {
+            assertFalse("连接器持锁时不能等登记或通知返回", Thread.holdsLock(c));
+            entered.countDown();
+            try {
+                resume.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        }
+
+        void awaitEntry() throws InterruptedException {
+            assertTrue(entered.await(1, TimeUnit.SECONDS));
+        }
+
+        @Override public void close() { resume.countDown(); }
+    }
+
+    /** 让投屏中的就绪助手死亡，下一次 launch 交接 queuePeer 预先放好的助手。 */
+    private void loseReadyHelper() throws Exception {
+        connector().setInCast(true);
+        onLaunch = n -> connector().onHandoff(null, 1000 + n, 2000, false);
+        ((Peer) peerOf(connector())).kill();
+    }
+
+    /** 独立验收交错：发布暂用的通知还没返回时，另一线程已取用它并收到死亡通知。 */
+    @Test
+    public void deathWhileHandoffListenerIsBlockedRollsBackBeforeListenerReturns() throws Exception {
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        Peer p = queuePeer();
+        try (Barrier published = new Barrier(); Barrier retry = new Barrier()) {
+            connector().addListener((state, detail) -> {
+                if (state == VdHelperConnector.State.VERIFYING && round.phase() == Phase.HOLDING) {
+                    (launches.get() == 2 ? published : retry).run();
+                }
+            });
+            loseReadyHelper();
+            published.awaitEntry();
+            VdHelperConnector.CastHelper h = connector().castHelper();
+            assertTrue(h.provisional);
+            Runnable notification = p.die();
+            assertNotNull("投屏拿到暂用助手之前必须已经登记死亡通知", notification);
+            notification.run();
+            assertNull("死亡回调返回就撤掉暂用", connector().castHelper());
+            assertFalse(connector().confirmed(h.generation));
+            assertEquals(FailCause.STOPPED_AGAIN, round.cause());
+            assertEquals(Phase.RETRY_WAIT, round.phase());
+            // 重试和交接通知共用单线程，必须先让通知返回。
+            published.close();
+            retry.awaitEntry();
+            assertEquals(3, launches.get());
+            assertNull("重试确认前不再暂用", connector().castHelper());
+            notification.run(); // 同一代重试，旧助手的迟到回调不能结算新助手
+            assertEquals(Phase.HOLDING, round.phase());
+            retry.close();
+            assertTrue(phaseIs(Phase.READY, 3_000));
+            assertTrue(connector().confirmed(h.generation));
+            assertFalse(connector().castHelper().provisional);
+            assertEquals(1, p.unlinks.get());
+        }
+    }
+
+    @Test
+    public void pollingDuringRegistrationCannotSeeHelperAndFailedLinkRollsBack() throws Exception {
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        Peer p = queuePeer();
+        try (Barrier registering = new Barrier()) {
+            p.beforeLink = registering;
+            loseReadyHelper();
+            registering.awaitEntry();
+            assertNull("不经过监听器直接轮询也不能提前拿到助手", connector().castHelper());
+            assertEquals(Phase.HOLDING, round.phase());
+            assertNull(p.die()); // 已死，登记返回 false，不会另发回调
+        }
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertEquals(FailCause.STOPPED_AGAIN, round.cause());
+        assertEquals(3, launches.get());
+        assertFalse(p.linked);
+        assertEquals(0, p.unlinks.get());
+    }
+
+    @Test
+    public void deathInsideRegistrationNeverPublishesAndSettlesOnce() throws Exception {
+        handoffOnLaunch();
+        connector().request(false, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        Peer p = queuePeer();
+        p.afterLink = p::kill;
+        AtomicBoolean published = new AtomicBoolean();
+        connector().addListener((state, detail) -> {
+            VdHelperConnector.CastHelper h = connector().castHelper();
+            if (h != null && h.provisional) published.set(true);
+        });
+        loseReadyHelper();
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertFalse(published.get());
+        assertEquals(1, p.unlinks.get());
+        assertNull(p.death);
+        assertEquals(3, launches.get());
+        assertEquals(2, round.attempt());
+        assertEquals(FailCause.STOPPED_AGAIN, round.cause());
+    }
+
+    @Test
+    public void stopDuringRegistrationRetiresOnlyTheOldPeer() throws Exception {
+        Peer old = queuePeer();
+        try (Barrier registering = new Barrier()) {
+            old.afterLink = registering;
+            assertTrue(connector().onHandoff(null, 777, 2000, true));
+            registering.awaitEntry();
+            Runnable late = old.death;
+            assertNotNull(late);
+            connector().stop();
+            connector().stop();
+            assertEquals("登记还没返回，不能抢着注销", 0, old.unlinks.get());
+            assertTrue(waitFor(() -> old.destroyed, 1_000));
+            assertEquals(1, old.destroys.get());
+            handoffOnLaunch();
+            connector().request(false, true);
+            assertTrue(phaseIs(Phase.READY, 3_000));
+            registering.close();
+            assertTrue(waitFor(() -> old.unlinks.get() == 1, 1_000));
+            late.run();
+            assertNull(old.death);
+            assertEquals(1001, connector().helperPid());
+            assertEquals(1, launches.get());
+            assertEquals(0, round.shortLives());
+        }
+    }
+
+    @Test
+    public void adoptedRegistrationFailureUsesWatchdogWithoutOptimisticRestart() throws Exception {
+        Peer p = queuePeer();
+        p.alive = false;
+        connector().setInCast(true);
+        handoffOnLaunch();
+        AtomicBoolean provisional = new AtomicBoolean();
+        connector().addListener((state, detail) -> {
+            VdHelperConnector.CastHelper h = connector().castHelper();
+            if (h != null && h.provisional) provisional.set(true);
+        });
+        assertTrue(connector().onHandoff(null, 777, 2000, true));
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        assertFalse(provisional.get());
+        assertEquals(1, launches.get());
+        assertEquals(0, p.unlinks.get());
+        assertEquals(0, round.shortLives());
+    }
+
+    @Test
+    public void adoptedRegistrationExceptionDoesNotStrandConfirmation() throws Exception {
+        env.foreground = false;
+        Peer p = queuePeer();
+        p.beforeLink = () -> { throw new IllegalStateException("登记失败"); };
+        assertTrue(connector().onHandoff(null, 777, 2000, true));
+        assertTrue(phaseIs(Phase.IDLE, 1_000));
+        assertNull(connector().castHelper());
+        assertEquals(FailCause.STOPPED_AGAIN, round.cause());
+        assertEquals(0, connects.get());
+        assertEquals(0, p.unlinks.get());
+        assertTrue(waitFor(() -> p.destroyed, 1_000));
+        assertEquals(1, p.destroys.get());
     }
 
     /**
