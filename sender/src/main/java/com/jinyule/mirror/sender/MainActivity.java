@@ -370,7 +370,13 @@ public class MainActivity extends Activity {
         if (savedInstanceState == null || replayIntent) {
             handleIntent(getIntent());
         }
+        vdHelper.restoreUnpair(savedInstanceState, getLastNonConfigurationInstance());
         refreshStatus();
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() {
+        // 过渡实例没有建界面，继续传递正在等待的回调。
+        return vdHelper == null ? getLastNonConfigurationInstance() : vdHelper.pendingUnpair();
     }
 
     @Override
@@ -653,10 +659,7 @@ public class MainActivity extends Activity {
                 int space = measured + ui.dp(16);
                 if (scroll.getPaddingBottom() != space) scroll.setPadding(ui.dp(20), 0, ui.dp(20), space);
                 FrameLayout.LayoutParams bounds = (FrameLayout.LayoutParams) snackSlot.getLayoutParams();
-                int above = snackBottomMargin(dock.getPaddingBottom(),
-                        (manage.on() ? manage.button : primary).getHeight(),
-                        dockPre.getVisibility() == View.VISIBLE ? dockPre.getHeight() : -1,
-                        ui.dp(8), ui.dp(4), ui.dp(30));
+                int above = currentSnackBottomMargin();
                 if (bounds.bottomMargin != above) {
                     bounds.bottomMargin = above;
                     snackSlot.setLayoutParams(bounds);
@@ -669,6 +672,13 @@ public class MainActivity extends Activity {
         // 隐藏系统栏的请求也跟着留下来。新实例一开始都不在全屏层，先把系统栏显示出来；要恢复全屏层的
         // 情况（V18 夹具）会在之后 openFull() 时再隐藏
         Overlays.immersive(getWindow(), getWindow().getDecorView(), false);
+    }
+
+    private int currentSnackBottomMargin() {
+        View dock = (View) dockPre.getParent();
+        return snackBottomMargin(dock.getPaddingBottom(), (manage.on() ? manage.button : primary).getHeight(),
+                dockPre.getVisibility() == View.VISIBLE ? dockPre.getHeight() : -1,
+                ui.dp(8), ui.dp(4), ui.dp(30));
     }
 
     /**
@@ -1687,9 +1697,26 @@ public class MainActivity extends Activity {
     }
 
     private void showSnack(String text, String icon, long duration, String button, View.OnClickListener onButton) {
-        undoShown = false;
-        handler.removeCallbacks(hideSnack);
-        snackSlot.removeAllViews();
+        showSnack(snackView(text, icon, button, onButton), duration);
+    }
+
+    /** V57 用实际轻提示的宽度测出完整高度，容不下时由调用方改用可滚动的结果面板。 */
+    View showUnpairSnackIfFits(String text, String icon, long duration) {
+        int width = snackSlot.getWidth() - snackSlot.getPaddingLeft() - snackSlot.getPaddingRight();
+        // 重建首帧可能尚未执行 dock.post，不能只读还为 0 的旧边距。
+        int margin = ((FrameLayout.LayoutParams) snackSlot.getLayoutParams()).bottomMargin;
+        int bottom = Math.max(margin, currentSnackBottomMargin());
+        int height = root.getHeight() - vdInsets.top - Math.max(bottom, vdInsets.bottom);
+        if (width <= 0 || height <= 0) return null;
+        LinearLayout snack = snackView(text, icon, null, null);
+        snack.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        if (snack.getMeasuredHeight() > height) return null;
+        showSnack(snack, duration);
+        return snack;
+    }
+
+    private LinearLayout snackView(String text, String icon, String button, View.OnClickListener onButton) {
         LinearLayout snack = ui.hbox();
         snack.setMinimumHeight(ui.dp(48));
         snack.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12));
@@ -1709,6 +1736,13 @@ public class MainActivity extends Activity {
             snack.setPadding(ui.dp(16), 0, ui.dp(4), 0);
             snack.addView(b);
         }
+        return snack;
+    }
+
+    private void showSnack(LinearLayout snack, long duration) {
+        undoShown = false;
+        handler.removeCallbacks(hideSnack);
+        snackSlot.removeAllViews();
         snackSlot.addView(snack, new FrameLayout.LayoutParams(-1, -2));
         if (PhoneUi.animationsOn()) {
             snack.setAlpha(0);

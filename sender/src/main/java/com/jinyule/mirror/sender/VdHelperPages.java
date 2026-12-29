@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -24,8 +25,10 @@ import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.Result;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -76,7 +79,8 @@ final class VdHelperPages {
     /** autoBusy 时正在拨向的值。 */
     private boolean autoTarget;
     private boolean expiryBusy;
-    private boolean unpairBusy;
+    private UnpairFeedback unpair;
+    private View unpairSnack;
 
     private Dialog consent;
     private LinearLayout consentBody;
@@ -223,6 +227,11 @@ final class VdHelperPages {
 
     void resume() {
         resumed = true;
+        if (unpair != null) {
+            unpair.page = new WeakReference<>(this);
+            // 恢复轻提示时等新窗口完成布局，用新尺寸重测。
+            if (!unpairBusy()) activity.getWindow().getDecorView().post(this::showUnpairResult);
+        }
         actions.addListener(listener);
         shizuku.addListener(shizukuListener);
         if (fixture == null && top() == Page.MANAGE) actions.refreshNoExpiry();
@@ -232,12 +241,14 @@ final class VdHelperPages {
 
     void pause() {
         resumed = false;
+        if (unpair != null) unpair.page.clear();
         actions.removeListener(listener);
         shizuku.removeListener(shizukuListener);
         main.removeCallbacks(tick);
     }
 
     void save(Bundle out) {
+        if (pendingUnpair() != null && !unpairBusy()) unpair.save(out);
         if (fixture != null) out.putString("vdHelperFixture", fixture.key());
         if (stack.isEmpty()) return;
         String[] pages = new String[stack.size()];
@@ -246,7 +257,7 @@ final class VdHelperPages {
         out.putString("vdHelperOrigin", origin.name());
     }
 
-    /** 恢复页面栈（不恢复对话框：面板关掉 = 不改，安全）。 */
+    /** 恢复页面栈，不恢复操作确认框。只读的解除结果单独恢复。 */
     void restore(Bundle state) {
         String[] pages = state.getStringArray("vdHelperPages");
         if (pages == null || pages.length == 0) return;
@@ -294,7 +305,9 @@ final class VdHelperPages {
         fixture = sample;
         actions = sample == null ? VdBuiltin.get(activity) : VdHelperFake.onMain(sample.state());
         if (resumed) actions.addListener(listener);
-        autoBusy = expiryBusy = unpairBusy = false;
+        autoBusy = expiryBusy = false;
+        unpair = null;
+        unpairSnack = null;
         if (sample == null) return;
         switch (sample.kind) {
             case V54: push(Page.MANAGE); openConsent((Runnable) null); break;
@@ -390,7 +403,7 @@ final class VdHelperPages {
         String cardSub = VdHelperUi.cardSub(card, s);
         Object key = Arrays.asList(Page.MANAGE, card, cardSub, auto.on, auto.enabled, auto.sub, auto.hint, expire.on, expire.sub, expire.hint,
                 VdHelperUi.expireVisible(s), VdHelperUi.stopVisible(s), VdHelperUi.unpairVisible(s), autoBusy,
-                expiryBusy, unpairBusy, consent != null);
+                expiryBusy, unpairBusy(), consent != null);
         if (!fresh && Objects.equals(key, drawnKey)) return;
         drawnKey = key;
 
@@ -518,7 +531,7 @@ final class VdHelperPages {
         words.addView(ui.text(CopyVdHelper.VD_HM_UNPAIR_SUB, PhoneType.ROW_SUB, ui.c.text2),
                 ui.fillW(2));
         row.addView(words, PhoneUi.weight1());
-        if (unpairBusy) {
+        if (unpairBusy()) {
             row.addView(spinner(20, ui.c.red), PhoneUi.lp(ui.dp(20), ui.dp(20)));
             row.setEnabled(false);
         } else {
@@ -580,41 +593,105 @@ final class VdHelperPages {
         });
     }
 
+    /** 每次确认各有一个主线程回调。跨重建保留它，不保留窗口、引擎或页面强引用。 */
+    private static final class UnpairFeedback implements VdBuiltinActions.Done {
+        WeakReference<VdHelperPages> page = new WeakReference<>(null);
+        Result result; // null 表示还没回调
+        final EnumSet<UnpairIssue> issues = EnumSet.noneOf(UnpairIssue.class);
+        boolean panel;
+        long snackUntil;
+
+        @Override public void onUnpaired(Set<UnpairIssue> details) {
+            issues.addAll(details);
+            onDone(details.isEmpty() ? Result.OK : Result.PARTIAL);
+        }
+
+        @Override public void onDone(Result value) {
+            result = value;
+            VdHelperPages current = page.get();
+            if (current != null && current.unpair == this) current.showUnpairResult();
+        }
+
+        void save(Bundle out) {
+            String[] names = new String[issues.size()];
+            int i = 0;
+            for (UnpairIssue issue : issues) names[i++] = issue.name();
+            out.putStringArray("vdUnpairIssues", names);
+            out.putBoolean("vdUnpairOk", result == Result.OK);
+            if (panel) out.putBoolean("vdUnpairPanel", true);
+            else if (snackUntil > 0) out.putLong("vdUnpairUntil", snackUntil);
+        }
+
+        static UnpairFeedback restore(Bundle state) {
+            String[] names = state == null ? null : state.getStringArray("vdUnpairIssues");
+            if (names == null) return null;
+            UnpairFeedback saved = new UnpairFeedback();
+            saved.result = state.getBoolean("vdUnpairOk") ? Result.OK : Result.PARTIAL;
+            for (String name : names) saved.issues.add(UnpairIssue.valueOf(name));
+            saved.panel = state.getBoolean("vdUnpairPanel");
+            saved.snackUntil = state.getLong("vdUnpairUntil");
+            return saved;
+        }
+    }
+
+    void restoreUnpair(Bundle state, Object retained) {
+        // 同进程回调可能比保存页面状态更晚，优先使用它。进程重启只恢复已有结果。
+        unpair = retained instanceof UnpairFeedback ? (UnpairFeedback) retained : UnpairFeedback.restore(state);
+    }
+
+    Object pendingUnpair() {
+        // 关闭动画、异步 dismiss 尚未结束，或轻提示已过期 / 已被其他提示替换。
+        if (unpairResult != null && (!unpairResult.isShowing() || Overlays.isDismissing(unpairResult))) return null;
+        if (unpairSnack != null && (unpairSnack.getParent() == null
+                || unpair.snackUntil <= SystemClock.uptimeMillis())) return null;
+        return unpair;
+    }
+
+    private boolean unpairBusy() {
+        return unpair != null && unpair.result == null;
+    }
+
     /** V57 解除配对确认；确认后先停投屏，再交给引擎按顺序收回（§12.10.9）。 */
     private void askUnpair() {
         Overlays.dismissNow(ask);
         ask = Overlays.confirm(activity, ui, CopyVdHelper.VD_HM_UNPAIR_TITLE,
                 CopyVdHelper.VD_HM_UNPAIR_BODY + "\n\n" + CopyVdHelper.VD_HM_UNPAIR_BODY2, CopyVdHelper.VD_HM_UNPAIR_OK,
                 CopyVdHelper.VD_HM_CANCEL, true, () -> {
-                    unpairBusy = true;
+                    if (unpairBusy()) return;
+                    UnpairFeedback feedback = new UnpairFeedback();
+                    feedback.page = new WeakReference<>(this);
+                    unpair = feedback;
+                    unpairSnack = null;
                     render(false);
-                    activity.stopCastThen(() -> actions.unpair(new VdBuiltinActions.Done() {
-                        @Override public void onDone(Result r) {
-                            unpairFinished(r, null);
-                        }
-
-                        @Override public void onUnpaired(Set<UnpairIssue> issues) {
-                            unpairFinished(issues.isEmpty() ? Result.OK : Result.PARTIAL, issues);
-                        }
-                    }));
+                    VdBuiltinActions engine = actions;
+                    activity.stopCastThen(() -> engine.unpair(feedback));
                 });
     }
 
-    private void unpairFinished(Result result, Set<UnpairIssue> issues) {
-        unpairBusy = false;
-        if (activity.isFinishing() || activity.isDestroyed()) return;
+    private void showUnpairResult() {
+        if (!resumed || activity.isFinishing() || activity.isDestroyed() || unpair == null || unpairBusy()
+                || unpairResult != null || unpairSnack != null) return;
         drawnKey = null;
         changed();
-        if (issues == null || issues.size() <= 2) {
-            boolean success = result == Result.OK;
-            String text = issues == null ? VdHelperUi.unpairSnack(result) : VdHelperUi.unpairSnack(issues);
-            activity.showSnack(text, success ? "check" : "info", success ? 3000 : Math.max(6000, text.length() * 160L));
-            return;
+        Set<UnpairIssue> issues = unpair.issues;
+        boolean success = unpair.result == Result.OK;
+        String text = issues.isEmpty() ? VdHelperUi.unpairSnack(unpair.result) : VdHelperUi.unpairSnack(issues);
+        if (!unpair.panel && issues.size() <= 2) {
+            long now = SystemClock.uptimeMillis();
+            if (unpair.snackUntil == 0) unpair.snackUntil = now + (success ? 3000 : Math.max(6000, text.length() * 160L));
+            if (unpair.snackUntil <= now) {
+                unpair = null;
+                return;
+            }
+            unpairSnack = activity.showUnpairSnackIfFits(text, success ? "check" : "info", unpair.snackUntil - now);
+            if (unpairSnack != null) return;
         }
-        // V57 多项结果在大字号下会超出轻提示。面板逐项滚动阅读，关闭只收起结果。
+        unpair.panel = true;
+        // V57 多项结果或放不下的短结果，逐项滚动阅读，关闭只收起结果。
         LinearLayout body = ui.vbox();
         body.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        List<String> lines = VdHelperUi.unpairDetails(issues);
+        List<String> lines = issues.isEmpty()
+                ? java.util.Collections.singletonList(text) : VdHelperUi.unpairDetails(issues);
         for (String line : lines) {
             body.addView(ui.text(line, PhoneType.SNACK, ui.c.text1), ui.fillW(body.getChildCount() == 0 ? 0 : 12));
         }
@@ -622,9 +699,13 @@ final class VdHelperPages {
         String title = Copy.f(CopyVdHelper.VD_HM_UNPAIR_RESULT, lines.size());
         Dialog d = Overlays.sheet(activity, ui, title, "info", null, body);
         unpairResult = d;
+        UnpairFeedback shown = unpair;
         d.setTitle(title);
         d.setOnDismissListener(x -> {
-            if (unpairResult == x) unpairResult = null;
+            if (unpairResult == x) {
+                unpairResult = null;
+                if (unpair == shown) unpair = null;
+            }
         });
     }
 
