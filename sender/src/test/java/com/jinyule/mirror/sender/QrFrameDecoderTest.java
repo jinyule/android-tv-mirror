@@ -138,4 +138,43 @@ public class QrFrameDecoderTest {
             }
         });
     }
+
+    @Test public void cameraBuffersAreExclusiveAcrossRestarts() {
+        QrFrameDecoder.CameraFrame old = new QrFrameDecoder.CameraFrame();
+        QrFrameDecoder.CameraFrame current = new QrFrameDecoder.CameraFrame();
+        QrFrameDecoder reference = new QrFrameDecoder();
+        int side = 1440, stride = 1936;
+        ScanRangeSim sim = new ScanRangeSim();
+        ScanRangeSim.Setup s = new ScanRangeSim.Setup();
+        Random r = new Random(42);
+        ScanRangeSim.Hold h = ScanRangeSim.Hold.random(r);
+        byte[] y = sim.frame(s, h, ScanRangeSim.pxPerTv(s, 4), 1, h.ox, h.oy, r);
+        byte[] square = new byte[side * side];
+        java.nio.ByteBuffer plane = java.nio.ByteBuffer.allocateDirect(stride * side + 5);
+        for (int i = 0; i < side; ++i) {
+            plane.position(5 + i * stride);
+            plane.put(y, i * 1920, 1920);
+            System.arraycopy(y, i * 1920 + 240, square, i * side, side);
+        }
+        plane.position(5);
+        assertTrue(old.copy(plane, stride, 1920, side));
+        assertTrue(current.copy(plane, stride, 1920, side));
+        old.decode();
+        assertTrue(!current.copy(plane, stride, 1920, side));
+        for (int i = 0; i < 4; ++i) {
+            if (i != 0) assertTrue(current.copy(plane, stride, 1920, side));
+            assertEquals(5, plane.position());
+            QrFrameDecoder.Outcome want = reference.decode(square, side, side, side);
+            QrFrameDecoder.Outcome got = current.decode();
+            assertEquals(want.pass, got.pass);
+            assertEquals(want.text, got.text);
+            assertEquals(want.finders, got.finders);
+            assertEquals(want.cx, got.cx, 0);
+            assertEquals(want.cy, got.cy, 0);
+            assertEquals(want.modulePx, got.modulePx, 0);
+        }
+        assertTrue(current.copy(plane, stride, 1920, side));
+        current.discard();
+        assertTrue(current.copy(plane, stride, 1920, side));
+    }
 }

@@ -55,11 +55,9 @@ import android.widget.TextView;
 import com.jinyule.mirror.proto.DiscoveryQr;
 
 import java.net.Inet4Address;
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 扫码添加电视（WP-SCAN D-Phone）：全屏相机预览 + 取景框，扫电视等待页上的发现二维码（{@link DiscoveryQr}）。
@@ -111,7 +109,6 @@ public class ScanActivity extends Activity {
     private HandlerThread cameraThread;
     private Handler cameraHandler;
     private HandlerThread decodeThread;
-    private Handler decodeHandler;
     private CameraDevice camera;
     private CameraCaptureSession session;
     private ImageReader reader;
@@ -132,8 +129,6 @@ public class ScanActivity extends Activity {
     /** API 30+ 的系统变焦范围。可用时让相机选择长焦，避免只做 SCALER_CROP_REGION 数码裁切。 */
     private Range<Float> zoomRatioRange;
     private Size previewSize;
-    private final AtomicBoolean decoding = new AtomicBoolean();
-    private QrFrameDecoder decoder;
     /** 相机会话的代次：onPause 关掉后，旧回调不再动界面。 */
     private int cameraGen;
 
@@ -531,7 +526,6 @@ public class ScanActivity extends Activity {
         maxAfRegions = intOr(chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF));
         Float maxDigital = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
         zoom = zoom.withMax(maxDigital == null ? 1f : maxDigital);
-        decoder = new QrFrameDecoder();
         frames = 0;
         scanStartMs = SystemClock.elapsedRealtime();
         firstRecognitionMs = -1;
@@ -546,9 +540,10 @@ public class ScanActivity extends Activity {
         cameraHandler = new Handler(cameraThread.getLooper());
         decodeThread = new HandlerThread("镜投-扫码解码");
         decodeThread.start();
-        decodeHandler = new Handler(decodeThread.getLooper());
+        Handler decodeHandler = new Handler(decodeThread.getLooper());
+        QrFrameDecoder.CameraFrame frame = new QrFrameDecoder.CameraFrame();
         reader = ImageReader.newInstance(analysis.getWidth(), analysis.getHeight(), ImageFormat.YUV_420_888, 2);
-        reader.setOnImageAvailableListener(this::onImage, cameraHandler);
+        reader.setOnImageAvailableListener(r -> onImage(r, frame, decodeHandler, gen), cameraHandler);
         final String cameraId = id;
         try {
             cm.openCamera(cameraId, new CameraDevice.StateCallback() {
@@ -835,57 +830,41 @@ public class ScanActivity extends Activity {
     }
 
     /** 相机线程：取最新一帧的亮度，解码线程空着时交给它（忙时丢帧）。 */
-    private void onImage(ImageReader r) {
-        Image img = r.acquireLatestImage();
-        if (img == null) return;
-        try {
-            if (!decoding.compareAndSet(false, true)) return;
+    private void onImage(ImageReader reader, QrFrameDecoder.CameraFrame frame, Handler handler, int gen) {
+        // 监听器只引用本次打开的解码线程和缓冲，重开时旧回调不会释放新一代的帧。
+        try (Image img = reader.acquireLatestImage()) {
+            if (img == null) return;
             Image.Plane y = img.getPlanes()[0];
-            int w = img.getWidth();
-            int h = img.getHeight();
-            int stride = y.getRowStride();
-            ByteBuffer buf = y.getBuffer();
-            // 高分辨率流只拷中心正方形。取景框和解码器本来就只看这里，避免把边缘无关像素
-            // 复制到解码线程。坐标仍以这个正方形为准，onOutcome 用同样的宽高换算可见区域。
-            int side = Math.min(w, h);
-            int left = (w - side) / 2;
-            int top = (h - side) / 2;
-            byte[] data = new byte[side * side];
-            ByteBuffer copy = buf.duplicate();
-            for (int row = 0; row < side; row++) {
-                int pos = (top + row) * stride + left;
-                if (pos < 0 || pos + side > copy.limit()) throw new IllegalStateException("Y 平面越界");
-                copy.position(pos);
-                copy.get(data, row * side, side);
+            int side = Math.min(img.getWidth(), img.getHeight());
+            if (!frame.copy(y.getBuffer(), y.getRowStride(), img.getWidth(), img.getHeight())) return;
+            boolean queued = false;
+            try {
+                queued = handler.post(() -> decode(frame, side, side, gen));
+            } finally {
+                if (!queued) frame.discard();
             }
-            final int gen = cameraGen;
-            final QrFrameDecoder d = decoder;
-            final Handler dh = decodeHandler;
-            if (d == null || dh == null || !dh.post(() -> decode(d, data, side, side, side, gen))) decoding.set(false);
-        } catch (RuntimeException e) {
-            decoding.set(false);
-        } finally {
-            img.close();
+        } catch (RuntimeException ignored) {
+            // 停相机时 reader 可能已关闭。
         }
     }
 
-    /** 解码线程：只看中间的正方形（取景框那块），见 {@link QrFrameDecoder}。 */
-    private void decode(QrFrameDecoder decoder, byte[] data, int stride, int w, int h, int gen) {
+    /** 解码线程：结果仍使用完整取景正方形的坐标。 */
+    private void decode(QrFrameDecoder.CameraFrame frame, int w, int h, int gen) {
         QrFrameDecoder.Outcome o;
         try {
-            o = decoder.decode(data, stride, w, h);
+            o = frame.decode();
         } catch (RuntimeException e) {
             o = new QrFrameDecoder.Outcome();
-        } finally {
-            decoding.set(false);
         }
         final QrFrameDecoder.Outcome r = o;
         main.post(() -> {
             if (gen != cameraGen || isFinishing()) return;
             frames++;
-            // 每帧一行，只走 logcat（真机对账：分析尺寸、用时、定位点、变焦）
-            Log.d(FRAME_TAG, String.format(Locale.ROOT, "#%d 解码区 %dx%d %s 变焦 %.2f%s 对焦 %d/%.2f", frames, w, h,
-                    r, zoom.zoom(), zoom.auto() ? "自动" : "", afState, focusDiopter));
+            // 仅显式打开帧级诊断时格式化；扫码段汇总和识别事件始终保留。
+            if (android.util.Log.isLoggable(FRAME_TAG, android.util.Log.DEBUG)) {
+                Log.d(FRAME_TAG, String.format(Locale.ROOT, "#%d 解码区 %dx%d %s 变焦 %.2f%s 对焦 %d/%.2f",
+                        frames, w, h, r, zoom.zoom(), zoom.auto() ? "自动" : "", afState, focusDiopter));
+            }
             if (r.text != null) {
                 if (firstRecognitionMs < 0) firstRecognitionMs = scanStartMs == 0 ? 0 : SystemClock.elapsedRealtime() - scanStartMs;
                 onScanned(r.text);
@@ -928,9 +907,7 @@ public class ScanActivity extends Activity {
         if (decodeThread != null) {
             decodeThread.quitSafely();
             decodeThread = null;
-            decodeHandler = null;
         }
-        decoding.set(false);
     }
 
     State state() { return state; }

@@ -15,6 +15,8 @@ import com.google.zxing.qrcode.decoder.Decoder;
 import com.google.zxing.qrcode.detector.Detector;
 import com.google.zxing.qrcode.detector.FinderPattern;
 
+import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
@@ -67,6 +69,57 @@ final class QrFrameDecoder {
     /** 为 false 时退回改之前的做法（只 Hybrid、不 TRY_HARDER、不放大）：离线对比用。 */
     private final boolean improved;
     private int frameNo;
+    private final Upscaler upscaler = new Upscaler();
+    private byte[] square;
+
+    /** 每次打开相机创建一个。相机线程占用后，直到投递失败或解码结束才归还。 */
+    static final class CameraFrame {
+        private final AtomicBoolean busy = new AtomicBoolean();
+        private final QrFrameDecoder decoder = new QrFrameDecoder();
+        private byte[] pixels;
+        private int side;
+
+        boolean copy(ByteBuffer plane, int stride, int width, int height) {
+            if (!busy.compareAndSet(false, true)) return false;
+            try {
+                side = Math.min(width, height);
+                if (pixels == null || pixels.length != side * side) pixels = new byte[side * side];
+                // 放大帧只需中心 1/4。取整顺序与整块截取后再居中相同，含奇数尺寸。
+                int n = decoder.centerPass() ? side / 2 : side;
+                int x = (width - side) / 2 + (side - n) / 2;
+                int y = (height - side) / 2 + (side - n) / 2;
+                ByteBuffer src = plane.duplicate();
+                int offset = src.position() + y * stride + x;
+                if (stride == n) {
+                    src.position(offset);
+                    src.get(pixels, 0, n * n);
+                } else {
+                    for (int row = 0; row < n; row++) {
+                        src.position(offset + row * stride);
+                        src.get(pixels, row * n, n);
+                    }
+                }
+                return true;
+            } catch (RuntimeException e) {
+                discard();
+                throw e;
+            }
+        }
+
+        Outcome decode() {
+            try {
+                return decoder.decode(pixels, side, side, side, true);
+            } finally {
+                discard();
+            }
+        }
+
+        void discard() { busy.set(false); }
+    }
+
+    private boolean centerPass() {
+        return improved && (frameNo & 1) != 0;
+    }
 
     QrFrameDecoder() {
         this(true);
@@ -82,17 +135,23 @@ final class QrFrameDecoder {
 
     /** 一帧亮度（每行 stride 字节，w×h）中间正方形里的二维码。 */
     Outcome decode(byte[] data, int stride, int w, int h) {
+        return decode(data, stride, w, h, false);
+    }
+
+    private Outcome decode(byte[] data, int stride, int w, int h, boolean packedCenter) {
         long t0 = System.nanoTime();
         Outcome o = new Outcome();
         int side = Math.min(w, h);
         int left = (w - side) / 2;
         int top = (h - side) / 2;
-        boolean center = improved && (frameNo++ & 1) == 1;
+        boolean center = centerPass();
+        frameNo++;
         if (center) {
             // 中间一半（side/2 见方）放大 2 倍：坐标和每格大小折回整帧
             int half = side / 2;
             int cl = left + (side - half) / 2, ct = top + (side - half) / 2;
-            byte[] up = upscale2(data, stride, cl, ct, half, half);
+            byte[] up = packedCenter ? upscaler.scale(data, half, 0, 0, half, half)
+                    : upscaler.scale(data, stride, cl, ct, half, half);
             PlanarYUVLuminanceSource src = new PlanarYUVLuminanceSource(up, half * 2, half * 2, 0, 0, half * 2, half * 2, false);
             o.pass = "center2";
             attempt(src, o);
@@ -102,7 +161,15 @@ final class QrFrameDecoder {
                 o.modulePx /= 2f;
             }
         } else {
-            PlanarYUVLuminanceSource src = new PlanarYUVLuminanceSource(data, stride, h, left, top, side, side, false);
+            // ZXing 对带行间距的图每次 getMatrix 都会再分配整块。只整理一次，局部重试也复用。
+            if (stride != side || h != side) {
+                if (square == null || square.length != side * side) square = new byte[side * side];
+                for (int row = 0; row < side; row++) {
+                    System.arraycopy(data, (top + row) * stride + left, square, row * side, side);
+                }
+                data = square;
+            }
+            PlanarYUVLuminanceSource src = new PlanarYUVLuminanceSource(data, side, side, 0, 0, side, side, false);
             o.pass = "whole";
             DetectorResult det = attempt(src, o);
             if (o.text == null && improved && det != null && o.modulePx > 0 && o.modulePx < UPSCALE_BELOW_PX) {
@@ -195,7 +262,7 @@ final class QrFrameDecoder {
         int cw = x1 - x0, ch = y1 - y0;
         if (cw < 8 || ch < 8 || cw > 600 || ch > 600) return;
         byte[] lum = src.getMatrix();
-        byte[] up = upscale2(lum, sw, x0, y0, cw, ch);
+        byte[] up = upscaler.scale(lum, sw, x0, y0, cw, ch);
         PlanarYUVLuminanceSource big = new PlanarYUVLuminanceSource(up, cw * 2, ch * 2, 0, 0, cw * 2, ch * 2, false);
         Outcome u = new Outcome();
         attempt(big, u);
@@ -210,29 +277,46 @@ final class QrFrameDecoder {
      * 权重固定为 (1,3)/4，用整数算（真机上浮点版放大 720 见方要 60 多毫秒）。
      */
     static byte[] upscale2(byte[] lum, int stride, int x0, int y0, int w, int h) {
-        int ow = w * 2;
-        byte[] out = new byte[ow * h * 2];
-        int[] near = new int[ow];
-        int[] far = new int[ow];
-        for (int x = 0; x < ow; x++) {
-            int i = x >> 1;
-            near[x] = i;
-            // 偶数输出在 i 左边 1/4 处（远邻 i-1），奇数在右边 1/4 处（远邻 i+1）；边上取自己
-            far[x] = (x & 1) == 0 ? Math.max(i - 1, 0) : Math.min(i + 1, w - 1);
-        }
-        int[] rowA = new int[ow];
-        int[] rowB = new int[ow];
-        for (int y = 0; y < h * 2; y++) {
-            int i = y >> 1;
-            int fi = (y & 1) == 0 ? Math.max(i - 1, 0) : Math.min(i + 1, h - 1);
-            int rn = (y0 + i) * stride + x0, rf = (y0 + fi) * stride + x0;
-            for (int x = 0; x < ow; x++) {
-                rowA[x] = (lum[rn + near[x]] & 0xFF) * 3 + (lum[rn + far[x]] & 0xFF);
-                rowB[x] = (lum[rf + near[x]] & 0xFF) * 3 + (lum[rf + far[x]] & 0xFF);
+        return new Upscaler().scale(lum, stride, x0, y0, w, h);
+    }
+
+    /** 两行水平插值足够产出相邻的两行。中间值保留四倍精度，最后一次性舍入。 */
+    private static final class Upscaler {
+        private int[] rowA, rowB;
+        private byte[] out;
+
+        byte[] scale(byte[] lum, int stride, int x0, int y0, int w, int h) {
+            int ow = w * 2;
+            if (out == null || out.length < ow * h * 2) out = new byte[ow * h * 2];
+            if (rowA == null || rowA.length < ow) {
+                rowA = new int[ow];
+                rowB = new int[ow];
             }
-            int o = y * ow;
-            for (int x = 0; x < ow; x++) out[o + x] = (byte) ((rowA[x] * 3 + rowB[x] + 8) >> 4);
+            int[] previous = rowA, current = rowB;
+            for (int y = 0; y < h; y++) {
+                int offset = (y0 + y) * stride + x0;
+                for (int i = 0; i < w; i++) {
+                    int base = (lum[offset + i] & 255) * 3;
+                    current[2 * i] = base + (lum[offset + Math.max(i - 1, 0)] & 255);
+                    current[2 * i + 1] = base + (lum[offset + Math.min(i + 1, w - 1)] & 255);
+                }
+                int dest = 2 * y * ow;
+                if (y == 0) {
+                    for (int x = 0; x < ow; x++) out[x] = (byte) ((current[x] + 2) >> 2);
+                } else {
+                    for (int x = 0; x < ow; x++) {
+                        int a = previous[x], b = current[x];
+                        out[dest - ow + x] = (byte) ((3 * a + b + 8) >> 4);
+                        out[dest + x] = (byte) ((a + 3 * b + 8) >> 4);
+                    }
+                }
+                int[] swap = previous;
+                previous = current;
+                current = swap;
+            }
+            int last = (2 * h - 1) * ow;
+            for (int x = 0; x < ow; x++) out[last + x] = (byte) ((previous[x] + 2) >> 2);
+            return out;
         }
-        return out;
     }
 }
