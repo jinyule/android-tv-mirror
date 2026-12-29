@@ -170,7 +170,8 @@ public class GoldenGen {
             boolean ignored = t % 2 == 0;
             Object link = new Object();
             int linkNo = 0;
-            line("tips0");
+            // 第一次 tick 前也可能换模式，回放要知道原先的模式才能同步重置预热期。
+            line("tips0", q);
             for (int k = 0; k < (ignored ? 720 : 240); k++) {
                 now += 950 + r.nextInt(100);
                 if (r.nextInt(25) == 0) blackSince = blackSince < 0 ? now : -1;

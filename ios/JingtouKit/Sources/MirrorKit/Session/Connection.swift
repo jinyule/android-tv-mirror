@@ -33,6 +33,8 @@ final class Connection: @unchecked Sendable {
 
     /// 目标码率（视频 + 音频）下 max(50ms, 2 × RTT) 的量，限制在 64KB～1MB。rttUs ≤ 0 = 还没测出来。
     static func sendBufferBytes(videoBps: Int, rttUs: Int64) -> Int {
+        // 光 50 ms 的视频就已经装满上限，无须再乘 RTT。
+        if videoBps >= sendBufferMax * 8000 / sendBufferMs { return Int(sendBufferMax) }
         let perSec = (Int64(max(0, videoBps)) + CongestionController.audioBps) / 8
         let rtt = min(rttUs > 0 ? rttUs : assumedRttUs, 10_000_000)
         return Int(max(sendBufferMin, min(sendBufferMax, max(perSec * sendBufferMs / 1000, perSec * rtt * 2 / 1_000_000))))
@@ -99,7 +101,7 @@ final class Connection: @unchecked Sendable {
         self.qLimit = qLimit
     }
 
-    /// 连接并完成握手，返回时读写线程已启动。抛 `SocketError`（TCP 没连上）、`Rejected`（电视明确拒绝）或 `HandshakeFailed`。
+    /// 连接并完成握手，调用方存好凭据后才可 start。抛 `SocketError`（TCP 没连上）、`Rejected`（电视明确拒绝）或 `HandshakeFailed`。
     /// socket 由调用方新建：点停止时调用方 cancel 它，可以立刻打断。
     static func open(_ s: TcpSocket, host: String, port: Int, hello: KeyValues, mode: CastMode, res: Int, audioOn: Bool,
                      smallMemory: Bool, actions: CongestionController.Actions, listener: Listener) throws -> Connection {
@@ -112,7 +114,7 @@ final class Connection: @unchecked Sendable {
             try s.write(Array(Proto.preamble))
             try s.write(h)
             try r.readPreamble()
-            guard let ack = try r.read() else { throw WireError.truncated }
+            guard let ack = try r.read(maxPayload: Proto.maxHandshakePayload) else { throw WireError.truncated }
             if ack.type == MsgType.bye { throw Rejected(reason: ack.kv.get("reason", "对端结束")) }
             guard ack.type == MsgType.helloAck else { throw WireError.malformed("期望 HELLO_ACK，收到 \(ack)") }
             let kv = ack.kv
@@ -126,10 +128,8 @@ final class Connection: @unchecked Sendable {
             let cc = CongestionController(actions: actions, mode: mode, maxBitrate: max(0, min(kv.getLong("maxBitrate", 0), 1 << 40)),
                                           lowLatencyDefaultBps: bps.lowLatency, qualityDefaultBps: bps.quality, audioOn: audioOn,
                                           initialSentBytes: Int64(Proto.preamble.count + h.wireSize), nowUs: Proto.nowUs())
-            let c = Connection(host: host, port: port, socket: s, reader: r, helloAck: kv, cc: cc, listener: listener,
+            return Connection(host: host, port: port, socket: s, reader: r, helloAck: kv, cc: cc, listener: listener,
                                qLimit: smallMemory ? qQueueLimitSmall : qQueueLimit)
-            c.start()
-            return c
         } catch let e as Rejected {
             s.cancel()
             throw e
@@ -153,7 +153,7 @@ final class Connection: @unchecked Sendable {
         try s.write(Message(type: MsgType.bye, kv: kv))
     }
 
-    private func start() {
+    func start() {
         let r = Thread { [self] in readLoop() }
         r.name = "镜投-读"
         r.qualityOfService = .userInitiated
@@ -347,7 +347,7 @@ final class Connection: @unchecked Sendable {
                     adjustSendBuffer()
                     nextStatsUs = now + 1_000_000
                     let dt = now - windowStartUs
-                    let rate = dt > 0 ? windowBytes * 8 * 1_000_000 / dt : 0
+                    let rate = CongestionController.bitsPerSecond(windowBytes, dt)
                     windowStartUs = now
                     windowBytes = 0
                     cond.withLock { sendRate = rate }

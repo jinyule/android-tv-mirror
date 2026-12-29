@@ -81,6 +81,21 @@ final class TvWatchTests: XCTestCase {
         XCTAssertFalse(list.searching)
     }
 
+    func testUnrecordedLegacyTvReturnsWithoutChangingHistory() async {
+        let legacy = FoundTv(name: "老电视", host: a.host, port: a.port, tvId: nil)
+        await search(answering: legacy)
+        let before = store.book()
+        home.set { $0.nudgeAnswers = [legacy] }
+        watch()
+        await rounds(4)
+        XCTAssertEqual(row(legacy)?.online, true)
+        home.set { $0.nudgeAnswers = [] }
+        await until("选中的老电视保留，写没找到") { row(legacy)?.online == false }
+        home.set { $0.nudgeAnswers = [legacy] }
+        await until("原地址又答了") { row(legacy)?.online == true }
+        XCTAssertEqual(store.book(), before)
+    }
+
     func testEmptyListNothingSent() async {
         await search()
         watch()

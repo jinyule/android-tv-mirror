@@ -219,14 +219,14 @@ retry	start	61850	8803
 retry	NEED_CONFIRM	62097	753
 retry	start	63652	10605
 retry	BUSY	63859	793
-retry	saw	66240	true
+retry	saw	66240	false
 retry	start	66245	13198
 retry	UNREACHABLE	66517	1728
 retry	start	67192	14145
 retry	BUSY	67204	988
 retry	start	67310	14263
 retry	FIRST_VISIT	67558	752
-retry	withdraw	67931	false
+retry	withdraw	67931	true
 retry	start	70354	17307
 retry	RECEIVER_NOT_RUNNING	72469	200
 retry	start	72796	19749
@@ -279,7 +279,7 @@ retry	UNREACHABLE	139726	2000
 retry	withdraw	140689	false
 retry	start	143349	14919
 retry	BUSY	143417	932
-retry	saw	145804	true
+retry	saw	145804	false
 retry	start	148190	19760
 retry	NEED_CONFIRM	148328	862
 retry	start	150233	21803
@@ -302,7 +302,7 @@ retry	start	178046	49616
 retry	FIRST_SCAN	178116	-1
 retry	start	180097	51667
 retry	UNREACHABLE	180274	-1
-retry	withdraw	182700	false
+retry	withdraw	182700	true
 retry	start	184711	56281
 retry	NEED_CONFIRM	184850	-1
 retry	start	186618	58188
@@ -366,7 +366,7 @@ retry	HANDSHAKE	36498	3000
 retry	withdraw	39433	false
 retry	start	39762	8706
 retry	UNREACHABLE	47620	3000
-retry	saw	50484	true
+retry	saw	50484	false
 retry	ok	52885	0
 retry	saw	55539	false
 retry	start	55998	24942
@@ -992,7 +992,7 @@ sched	2999425	true	true	1936	true
 sched	3002909	true	true	1936	true
 sched	3014815	true	true	1936	true
 sched	3014867	true	true	1936	true
-tips0
+tips0	false
 tips	5959	true	true	false	true	0	false	7000000	7877565	57	24	false	0	0	0	-	false	NONE	false	false	null
 tips	6919	true	true	false	true	0	false	7000000	7784763	11	17	false	0	0	0	-	false	NONE	false	false	null
 tips	7927	true	true	true	true	0	false	7000000	7321563	30	34	false	0	0	0	-	false	NONE	false	false	null
@@ -1713,7 +1713,7 @@ tips	721981	true	true	false	true	0	false	7000000	7332481	49	16	false	28	53	7	-	f
 tips	722996	true	true	false	true	0	false	7000000	7830204	35	17	false	28	53	7	-	false	NONE	false	false	null
 tips	724042	true	true	false	true	0	false	7000000	8836265	47	12	false	28	53	7	-	false	NONE	false	false	null
 tips	725014	true	true	false	true	0	false	7000000	7947148	21	7	false	28	53	7	-	false	NONE	false	false	null
-tips0
+tips0	true
 tips	5960	true	true	false	true	0	true	7000000	9410342	44	20	false	0	0	0	-	false	NONE	false	false	null
 tips	6991	true	true	false	true	0	true	7000000	7967352	6	7	false	0	0	0	-	false	NONE	false	false	null
 tips	7991	true	false	false	true	0	true	7000000	7447818	46	28	false	0	0	0	-	false	NONE	false	false	null
@@ -1954,7 +1954,7 @@ tips	242122	true	false	true	true	0	false	7000000	9415207	40	27	false	14	36	5	-	f
 tips	243080	true	false	true	true	0	false	7000000	8069369	57	8	false	14	36	5	-	false	NONE	false	false	null
 tips	244107	true	false	true	true	0	false	7000000	7984306	2	22	false	14	36	5	-	false	NONE	false	false	null
 tips	245073	true	false	true	true	0	false	7000000	8045333	26	5	false	14	36	5	-	false	NONE	false	false	null
-tips0
+tips0	true
 tips	5974	true	false	false	true	0	true	7000000	9872929	33	9	false	0	0	0	-	false	NONE	false	false	null
 tips	6979	true	false	false	true	0	true	7000000	7303511	55	3	false	0	0	0	-	false	NONE	false	false	null
 tips	7960	true	false	false	true	0	true	7000000	8436443	53	24	false	0	0	0	-	false	NONE	false	false	null
@@ -2675,7 +2675,7 @@ tips	721528	true	false	true	true	9967	false	7000000	7049599	58	13	false	26	53	9	
 tips	722551	true	false	true	true	10990	false	7000000	8899761	51	32	false	26	53	9	-	false	NONE	false	false	null
 tips	723549	true	false	true	true	11988	false	7000000	9925783	53	25	false	26	53	9	-	false	NONE	false	false	null
 tips	724544	true	false	true	true	12983	false	7000000	7634495	15	20	false	26	53	9	-	false	NONE	false	false	null
-tips0
+tips0	false
 tips	6017	true	false	false	true	0	false	7000000	8264572	43	26	false	0	0	0	-	false	NONE	false	false	null
 tips	7044	true	false	false	true	0	false	7000000	7126556	59	19	false	0	0	0	-	false	NONE	false	false	null
 tips	8080	true	false	false	true	0	false	7000000	8511809	21	35	false	0	0	0	-	false	NONE	false	false	null
@@ -2916,7 +2916,7 @@ tips	242020	true	true	false	true	8020	true	7000000	7284748	26	18	false	5	19	2	-	
 tips	242995	true	true	false	true	8995	true	7000000	8673014	34	35	false	5	19	2	-	false	BLACK	false	true	null
 tips	243946	true	true	false	true	9946	true	7000000	9634391	34	31	false	5	19	2	-	false	BLACK	false	true	null
 tips	244982	true	true	false	true	10982	true	7000000	7829888	55	16	false	5	19	2	-	false	BLACK	false	true	null
-tips0
+tips0	true
 tips	6018	true	false	false	true	0	true	7000000	7560539	11	10	false	0	0	0	-	false	NONE	false	false	null
 tips	7012	true	false	false	true	0	true	7000000	9241715	48	2	false	0	0	0	-	false	NONE	false	false	null
 tips	8007	true	false	false	true	1	true	7000000	7505576	48	37	false	0	0	0	-	false	NONE	false	false	null
@@ -3637,7 +3637,7 @@ tips	722434	true	true	false	false	0	true	7000000	9923777	59	20	false	28	41	15	-	
 tips	723389	true	false	false	false	0	true	7000000	9171400	53	28	false	28	41	15	-	false	NONE	false	false	null
 tips	724362	true	false	false	false	0	true	7000000	8166834	44	18	false	28	41	15	-	false	NONE	false	false	null
 tips	725402	true	false	false	false	0	true	7000000	8637306	59	16	false	28	41	15	-	false	NONE	false	false	null
-tips0
+tips0	true
 tips	6045	true	false	false	true	0	true	7000000	9994733	53	22	false	0	0	0	-	false	NONE	false	false	null
 tips	7075	true	false	false	true	0	true	7000000	7760767	58	28	false	0	0	0	-	false	NONE	false	false	null
 tips	8054	true	false	true	true	0	true	7000000	9811272	38	38	false	0	0	0	-	false	NONE	false	false	null
@@ -3878,7 +3878,7 @@ tips	241611	true	false	true	true	962	false	7000000	9768962	51	15	false	23	19	1	-
 tips	242654	true	false	true	true	2005	false	7000000	9392979	53	10	false	23	19	1	-	false	NONE	false	false	null
 tips	243652	true	false	true	true	3003	false	7000000	8802000	42	32	false	23	19	1	-	false	NONE	false	false	null
 tips	244626	true	false	true	true	3977	false	7000000	8692840	7	23	false	23	19	1	-	false	NONE	false	false	null
-tips0
+tips0	false
 tips	5997	true	false	false	true	0	false	7000000	7678441	13	26	false	0	0	0	-	false	NONE	false	false	null
 tips	6983	true	false	false	true	0	false	7000000	7661864	14	14	false	0	0	0	-	false	NONE	false	false	null
 tips	7974	true	false	false	true	0	false	7000000	8454505	58	17	false	0	0	0	-	false	NONE	false	false	null
@@ -4599,7 +4599,7 @@ tips	722490	true	false	true	false	192852	false	7000000	8713765	27	6	false	18	44	
 tips	723446	true	false	true	false	193808	false	7000000	8613610	1	3	false	18	44	13	-	false	NONE	false	false	null
 tips	724436	true	true	true	false	0	false	7000000	7319085	25	30	false	18	44	13	-	false	NONE	false	false	null
 tips	725406	true	true	true	false	0	false	7000000	8389064	26	35	false	18	44	13	-	false	NONE	false	false	null
-tips0
+tips0	false
 tips	5997	true	false	false	true	0	false	7000000	7567864	44	38	false	0	0	0	-	false	NONE	false	false	null
 tips	6999	true	false	false	true	1	false	7000000	9655615	17	1	false	0	0	0	-	false	NONE	false	false	null
 tips	8007	true	false	false	true	1009	false	7000000	7162637	18	22	false	0	0	0	-	false	NONE	false	false	null
@@ -4840,7 +4840,7 @@ tips	241279	false	true	false	false	16068	true	7000000	9143837	38	32	false	15	15	
 tips	242319	false	true	false	false	17108	true	7000000	9089786	54	1	false	15	15	3	-	false	NONE	false	false	null
 tips	243287	false	true	false	false	18076	true	7000000	7427141	55	10	false	15	15	3	-	false	NONE	false	false	null
 tips	244335	false	true	false	false	19124	true	7000000	8201357	9	21	false	15	15	3	-	false	NONE	false	false	null
-tips0
+tips0	false
 tips	6027	true	false	false	true	0	false	7000000	8784667	30	17	false	0	0	0	-	false	NONE	false	false	null
 tips	7000	true	false	false	true	0	false	3477204	4968137	241	10	false	0	0	0	-	false	NONE	false	false	null
 tips	8013	true	false	false	false	0	false	2092403	2194217	272	19	false	0	0	0	-	false	NONE	false	false	null
@@ -5561,7 +5561,7 @@ tips	722809	true	true	true	true	54891	false	7000000	8051884	32	2	false	37	54	12	
 tips	723816	true	true	true	true	55898	false	7000000	8316997	49	23	false	37	54	12	-	false	NONE	false	true	null
 tips	724833	true	true	true	true	56915	false	7000000	8140200	39	5	false	37	54	12	-	false	NONE	false	true	black
 tips	725797	true	true	true	true	57879	false	7000000	7774623	21	22	false	37	54	12	-	false	NONE	false	true	null
-tips0
+tips0	true
 tips	6039	true	false	false	true	0	true	7000000	8275925	54	11	false	0	0	0	-	false	NONE	false	false	null
 tips	7000	true	false	false	true	0	true	7000000	9953322	51	17	false	0	0	0	-	false	NONE	false	false	null
 tips	7985	true	false	false	true	0	true	7000000	8165707	31	0	false	0	0	0	-	false	NONE	false	false	null
@@ -5802,7 +5802,7 @@ tips	241573	true	true	true	true	0	false	7000000	9056348	44	34	false	20	28	1	-	fa
 tips	242583	true	true	true	true	0	false	7000000	9313199	1	0	false	20	28	1	-	false	NONE	false	false	null
 tips	243599	true	true	true	true	1	false	7000000	7432583	29	22	false	20	28	1	-	false	NONE	false	false	null
 tips	244634	true	true	true	true	1036	false	7000000	9638452	39	7	false	20	28	1	-	false	NONE	false	false	null
-tips0
+tips0	false
 tips	5964	true	true	false	true	0	false	7000000	9221217	15	11	false	0	0	0	-	false	NONE	false	false	null
 tips	7004	true	true	false	true	0	false	7000000	9108911	6	38	false	0	0	0	-	false	NONE	false	false	null
 tips	8032	true	true	false	true	0	false	7000000	9596689	2	20	false	0	0	0	-	false	NONE	false	false	null
@@ -6523,7 +6523,7 @@ tips	722224	true	false	false	true	39886	true	4047320	5959903	317	36	false	44	54	
 tips	723195	true	false	false	true	40857	true	2187496	2859082	328	31	true	44	54	6	blackfalse	false	NONE	false	true	null
 tips	724159	true	false	false	true	41821	true	1786163	4073457	101	20	false	44	55	6	-	false	NONE	true	true	black
 tips	725126	true	false	false	true	42788	true	2546764	3322259	150	38	false	44	55	6	-	false	NONE	true	true	null
-tips0
+tips0	false
 tips	6028	true	false	false	true	0	false	7000000	8675282	22	20	false	0	0	0	-	false	NONE	false	false	null
 tips	7041	true	false	true	true	0	false	7000000	8517724	3	6	false	0	0	0	-	false	NONE	false	false	null
 tips	8080	true	false	true	true	0	false	7000000	9326654	56	36	false	0	0	0	-	false	NONE	false	false	null
@@ -6764,7 +6764,7 @@ tips	241935	true	false	false	false	26020	false	7000000	9617642	52	1	false	7	19	5
 tips	242929	true	false	false	false	27014	false	7000000	8634534	56	15	false	7	19	5	-	false	NONE	false	false	null
 tips	243973	true	false	false	false	28058	false	7000000	9548343	15	37	false	7	19	5	-	false	NONE	false	false	null
 tips	244928	true	false	false	false	29013	false	7000000	7876128	44	2	false	7	19	5	-	false	NONE	false	false	null
-tips0
+tips0	false
 tips	6037	true	true	true	true	0	false	7000000	9101442	16	10	false	0	0	0	-	false	NONE	false	false	null
 tips	6988	true	true	true	true	0	false	7000000	8501818	42	5	false	0	0	0	-	false	NONE	false	false	null
 tips	7963	true	false	true	true	0	false	7000000	8271414	37	37	false	0	0	0	-	false	NONE	false	false	null
@@ -7485,7 +7485,7 @@ tips	721991	true	false	true	true	13980	true	7000000	8230189	35	18	false	44	53	7	
 tips	722953	true	false	true	true	14942	true	7000000	8351627	23	34	false	44	53	7	-	false	BLACK	false	true	null
 tips	723979	true	false	true	true	15968	true	7000000	7147011	39	8	false	44	53	7	-	false	BLACK	false	true	black
 tips	724978	true	false	true	true	16967	true	7000000	9382920	12	5	false	44	53	7	-	false	BLACK	false	true	null
-tips0
+tips0	true
 tips	6028	true	false	false	true	1	true	7000000	7477743	57	13	false	0	0	0	-	false	NONE	false	false	null
 tips	7003	true	false	false	true	976	true	7000000	8161749	51	27	false	0	0	1	-	false	NONE	false	false	null
 tips	8035	true	true	false	true	2008	true	7000000	9856925	35	11	false	0	0	1	-	false	NONE	false	false	null

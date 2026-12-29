@@ -174,6 +174,22 @@ struct Problem: Identifiable {
 
 // MARK: 输入电视地址
 
+private extension AddressParser.Failure {
+    var explanation: String {
+        switch self {
+        case .empty: return "请输入电视的地址"
+        case .space: return "地址中间不能有空格"
+        case .ipv6: return "这种地址暂时用不了，照着电视上写的那串数字填"
+        case .port: return "冒号后面的数字不对，照着电视上写的填"
+        case .hostEmpty: return "冒号前面要填电视的地址"
+        case .chars: return "地址里有不认识的字符，照着电视上写的那串数字填"
+        case .parts(let n): return "地址要有 4 段数字，现在是 \(n) 段"
+        case .partEmpty(let i): return "第 \(i) 段是空的"
+        case .partRange(let i): return "第 \(i) 段超过 255"
+        }
+    }
+}
+
 struct ManualPanel: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -226,15 +242,16 @@ struct ManualPanel: View {
         guard !working, !text.isEmpty else { return }
         // 数字键盘在有的地区只有逗号
         let typed = text.replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: "，", with: ".")
-        switch AddressParser.parse(typed) {
-        case .bad(let why): fail("地址不对", why)
-        case .ok(let host, let port):
+        switch AddressParser.parse(typed.trimmingCharacters(in: .whitespacesAndNewlines)) {
+        case .failure(let why): fail("地址不对", why.explanation)
+        case .success(let address):
+            let (host, port) = (address.host, address.port)
             working = true
             Task {
                 defer { working = false }
                 do {
                     let tv = try await model.cast.add(host: host, port: port)
-                    last = port == AddressParser.defaultPort ? host : "\(host):\(port)"
+                    last = port == Proto.defaultPort ? host : "\(host):\(port)"
                     model.sheet = nil
                     if model.busy {
                         model.askSwitch(to: tv)

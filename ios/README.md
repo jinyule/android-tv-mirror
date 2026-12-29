@@ -149,6 +149,24 @@ ios/scripts/check.sh
 swift test --package-path ios/JingtouKit
 ```
 
+### 回归测试
+
+`GoldenTests` 读取安卓生成的对照数据。`PropertyTests` 用 Swift 生成事件序列，测试时无需第三方库。默认种子是 20261229，每条属性跑 100 轮。失败信息里有重放用的种子、轮数和缩短后的事件序列。重放时可把过滤条件换成失败的方法名。
+
+```sh
+swift test --package-path ios/JingtouKit --filter GoldenTests
+PROP_SEED=0x76d8dff7 PROP_TRIALS=500 swift test --package-path ios/JingtouKit --filter PropertyTests
+```
+
+| 历史提交 | 重点回归场景 |
+|---|---|
+| `7840eb95`、`75a3dc06`、`2de857f7`、`07186718` | 电视地址对调或被占、扫码补编号、询问时改名和离线。异步轮询另见 `TvWatchTests` |
+| `4819d4dc`、`69a5719d`、`76d8dff7` | 协议分片、重开记录、时钟极值。写入受阻时的首次 PONG 和握手上限另见 `SessionEngineTests`、`SessionScenarioTests` |
+| 安卓 `1f311c14` | 重连清旧确认、速率和确认量边界。用这版安卓运行 `Golden/gen.sh`，基准种子 7 的重试结果有五处变化 |
+| `708bd73a`、`9a4b730e`、`945bd858`、`fe425337` | 每次新请求清掉旧指令、系统时间跳变、两路投屏互斥、切换选中 |
+| `25282607`、`2c935b6d` | 持续拥塞、取消切换后的观察期、建议失效 |
+| `ea048799`、`56c9c209`、`a35427e3` | 转向与裁剪、过期画面补帧、重建后补发格式和等待关键帧 |
+
 ## 已知限制和以后要改的
 
 - iPad 上现在只能投整个屏幕，还不能只投一个 App。

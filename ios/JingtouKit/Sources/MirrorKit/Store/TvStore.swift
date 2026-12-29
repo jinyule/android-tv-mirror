@@ -93,7 +93,12 @@ public final class TvStore: @unchecked Sendable {
 
     @discardableResult
     func change<T>(_ body: (inout TvBook) -> T) -> T {
-        let (result, wrote): (T, Bool) = locked {
+        commit(body).result
+    }
+
+    /// 本地已有相同内容也算提交成功。只记在内存里的临时回退不能用来确认电视发来的新密钥。
+    private func commit<T>(_ body: (inout TvBook) -> T) -> (result: T, saved: Bool) {
+        let (result, saved, wrote): (T, Bool, Bool) = locked {
             var before: TvBook?
             var canWrite = true
             switch load() {
@@ -107,7 +112,8 @@ public final class TvStore: @unchecked Sendable {
             var book = before ?? lastGood.with { $0 } ?? TvBook()
             let r = body(&book)
             lastGood.with { $0 = book } // 没存成的也记着，免得手机标识每读一次变一次
-            if book == before || !canWrite { return (r, false) }
+            if book == before { return (r, true, false) }
+            if !canWrite { return (r, false, false) }
             do {
                 var options: Data.WritingOptions = .atomic
                 #if os(iOS)
@@ -116,11 +122,12 @@ public final class TvStore: @unchecked Sendable {
                 try JSONEncoder().encode(book).write(to: file, options: options)
             } catch {
                 Log.warn("电视记录写不进：\(error)")
+                return (r, false, false)
             }
-            return (r, true)
+            return (r, true, true)
         }
         if wrote { DarwinSignal.post(changedSignal) }
-        return result
+        return (result, saved)
     }
 
     /// 只读。写是整个文件换掉的，读不用锁。
@@ -199,12 +206,17 @@ public final class TvStore: @unchecked Sendable {
     }
 
     /// - Parameter another: 接的不是要投的那台，是记录里的另一台
-    func accepted(host: String, port: Int, ack: KeyValues, since: Int, another: Bool = false) {
-        change {
-            if $0.deletedSince(since, host: host, port: port, tvId: ProtocolFields.tvId(ack)) { return }
-            if another { return $0.keepKey(ack: ack, storeKey: secrets.set) }
-            $0.accepted(host: host, port: port, ack: ack, storeKey: secrets.set)
+    @discardableResult
+    func accepted(host: String, port: Int, ack: KeyValues, since: Int, another: Bool = false) -> Bool {
+        let id = ProtocolFields.tvId(ack)
+        let (kept, saved) = commit { b in
+            if b.deletedSince(since, host: host, port: port, tvId: id) { return false }
+            if another { b.keepKey(ack: ack, storeKey: secrets.set) }
+            else { b.accepted(host: host, port: port, ack: ack, storeKey: secrets.set) }
+            return true
         }
+        // 老电视、没有发新密钥时仍可在存储不可用时投屏。
+        return kept && (TrustProof.key(ack) == nil || (id != nil && saved))
     }
 
     func rejected(host: String, port: Int, tvId: String?, firstVisit: Bool, since: Int) {
@@ -237,8 +249,15 @@ public final class TvStore: @unchecked Sendable {
     func applyFound(_ found: [FoundTv], settled: Bool = true) {
         change { b in
             // 记着的先认完，各自搬到新地址，剩下的才可能是换了编号
-            let known = found.filter { f in b.history.contains { $0.tvId != nil && $0.tvId == f.tvId } }
-            for f in settled ? known + found : found {
+            let known = Set(b.history.compactMap(\.tvId))
+            let familiar = { (f: FoundTv) in f.tvId.map(known.contains) == true }
+            // 同一轮中原来的电视在别处答了，手填的地址也有另一台答，不能再守着它。
+            if let pin = b.pinned, let id = b.history.first(where: { TvBook.key($0.host, $0.port) == pin })?.tvId,
+               found.contains(where: { $0.tvId == id }),
+               found.contains(where: { $0.tvId != nil && $0.tvId != id && TvBook.key($0.host, $0.port) == pin }) {
+                b.pinned = nil
+            }
+            for f in settled ? found.filter(familiar) + found.filter({ !familiar($0) }) : found {
                 b.applyDiscovery(host: f.host, port: f.port, tvId: f.tvId, name: f.name, settled: settled)
                 b.learnName(host: f.host, port: f.port, tvId: f.tvId)
             }

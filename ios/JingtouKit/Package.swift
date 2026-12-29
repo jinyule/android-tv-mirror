@@ -15,7 +15,8 @@ let package = Package(
         .target(name: "MirrorMedia", dependencies: ["MirrorKit"]),
         // 电脑上的投屏工具：发假画面和声音，对着 tools/testreceiver 跑。
         .executableTarget(name: "jingtou-cast", dependencies: ["MirrorKit", "MirrorMedia"]),
-        .testTarget(name: "MirrorKitTests", dependencies: ["MirrorKit"], exclude: ["Golden"]),
-        .testTarget(name: "MirrorMediaTests", dependencies: ["MirrorMedia"]),
+        .target(name: "PropertySupport", path: "Tests/PropertySupport"),
+        .testTarget(name: "MirrorKitTests", dependencies: ["MirrorKit", "PropertySupport"], exclude: ["Golden"]),
+        .testTarget(name: "MirrorMediaTests", dependencies: ["MirrorMedia", "PropertySupport"]),
     ]
 )

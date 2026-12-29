@@ -49,6 +49,70 @@ final class SessionEngineTests: XCTestCase {
         wait("开始投", line: line) { engine.snapshot.phase == .streaming && (t.links.last?.count(MsgType.videoData) ?? 0) > 5 }
     }
 
+    private final class DelayedSecrets: SecretStore, @unchecked Sendable {
+        let saving = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        func set(_ account: String, _ value: String) -> Bool {
+            saving.signal()
+            _ = resume.wait(timeout: .now() + 3)
+            return false // 走文件回退路径
+        }
+        func get(_ account: String) -> String? { nil }
+        func remove(_ account: String) {}
+    }
+
+    func testTrustCommittedBeforePong() {
+        let secrets = DelayedSecrets()
+        store = TvStore(directory: dir, secrets: secrets)
+        func target(_ id: String) -> FakeTv {
+            tv { _, _ in ["tvId": id, "trustV": "1", "trustKey": String(repeating: "a", count: 32)] }
+        }
+        func pending(_ t: FakeTv, cancel: Bool = false) throws {
+            XCTAssertEqual(secrets.saving.wait(timeout: .now() + 3), .success)
+            let link = try XCTUnwrap(t.links.last)
+            link.send(MsgType.ping)
+            usleep(100_000)
+            XCTAssertTrue(link.types().isEmpty, "存完前连 PONG 也不能回")
+            if cancel { engine.switchTv(to: try XCTUnwrap(engine.snapshot.tv)) }
+            secrets.resume.signal()
+            if cancel {
+                wait("取消的候选关闭") { link.closed }
+                XCTAssertTrue(link.types().isEmpty)
+            } else {
+                wait("回 PONG") { link.count(MsgType.pong) == 1 }
+                let disk = TvStore(directory: dir, secrets: NoSecrets()).book()
+                XCTAssertTrue(disk.trust.contains { $0.hasKey && $0.addrs.contains(TvBook.key("127.0.0.1", t.port)) })
+                streaming(t)
+            }
+        }
+        let a = target("tv-a"), b = target("tv-b"), c = target("tv-c")
+        cast(a)
+        XCTAssertNoThrow(try pending(a))
+        a.links.first?.drop()
+        XCTAssertNoThrow(try pending(a))
+        engine.switchTv(to: b.record())
+        XCTAssertNoThrow(try pending(b))
+        engine.switchTv(to: c.record())
+        XCTAssertNoThrow(try pending(c, cancel: true))
+        XCTAssertEqual(engine.snapshot.tv?.tvId, "tv-b")
+        XCTAssertFalse(b.links[0].closed)
+        XCTAssertFalse(store.records().contains { $0.tvId == "tv-c" })
+    }
+
+    func testFailedTrustWriteClosesWithoutAcknowledging() {
+        let file = dir.appendingPathComponent("tvs.json")
+        let t = tv { _, _ in
+            // HELLO 已发出后让文件不可写，模拟拿不到共享组文件。
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+            return ["tvId": "tv-a", "trustV": "1", "trustKey": String(repeating: "b", count: 32)]
+        }
+        cast(t)
+        wait("连接关闭或错误地开始发送", 1) { t.links.first.map { $0.closed || !$0.types().isEmpty } == true }
+        XCTAssertTrue(t.links.first?.closed == true)
+        XCTAssertTrue(t.links.first?.types().isEmpty == true)
+        XCTAssertEqual(media.now { $0.starts }, 0)
+    }
+
     func testStreamThenStop() {
         let t = tv { _, _ in ["tvId": "tv-1", "name": "镜投-客厅", "pipeline": "vo", "decoders": "avc,hevc"] }
         cast(t)

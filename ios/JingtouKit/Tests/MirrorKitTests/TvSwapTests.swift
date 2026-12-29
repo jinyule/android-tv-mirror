@@ -43,6 +43,40 @@ final class TvSwapTests: XCTestCase {
         XCTAssertEqual(now.trust, before.trust, line: line)
     }
 
+    func testPinnedAddressTakenByStranger() {
+        for incremental in [false, true] {
+            for reverse in [false, true] {
+                used("aa01", x, pin: true)
+                let before = s.book()
+                var replies = [said("aa01", y), said("cc03", x)]
+                if reverse { replies.reverse() }
+                if incremental { for f in replies { s.applyFound([f], settled: false) } }
+                s.applyFound(replies)
+                XCTAssertEqual(where_, ["aa01": y])
+                XCTAssertNil(s.book().pinned)
+                assertKept(before)
+                XCTAssertEqual(s.located(record("aa01", x)).host, y)
+                _ = s.delete([.init(host: y, port: 27183, tvId: "aa01")])
+            }
+        }
+    }
+
+    func testDeletingOneSharedAddressKeepsUnassignedToken() {
+        s.remember(record("aa01", x))
+        s.remember(record("bb02", x))
+        s.scanned(.init(hosts: [x], port: 27183, tvId: nil, name: nil, token: "ABCD2345"))
+        let before = s.book()
+        XCTAssertEqual(before.trust.first?.tvId, "")
+        let undo = s.delete([.init(host: x, port: 27183, tvId: "aa01")])
+        var hello = KeyValues()
+        _ = s.sign(&hello, host: x, port: 27183, tvId: "bb02")
+        XCTAssertTrue(hello.has("qrToken"))
+        s.restore(undo)
+        XCTAssertEqual(s.book().trust, before.trust)
+        _ = s.delete(["aa01", "bb02"].map { .init(host: x, port: 27183, tvId: $0) })
+        XCTAssertTrue(s.book().trust.isEmpty)
+    }
+
     // MARK: 搜索
 
     func testTwoSwapInEitherOrder() {

@@ -140,6 +140,34 @@ final class SessionScenarioTests: XCTestCase {
                       onChange: { snaps.add($0) })
     }
 
+    func testAckLengthCheckedBeforeReadingBody() {
+        let closed = Locked(false)
+        let tv = ScriptedTv { _, c, _ in
+            defer { c.close() }
+            let header = Message.encodeHeader(type: MsgType.helloAck, flags: 0, length: 4097, ptsUs: 0)
+            _ = header.withUnsafeBytes { Darwin.write(c.fd, $0.baseAddress, $0.count) }
+            // 不发正文。若先读正文，要等 5 秒超时。
+            if c.read() == nil { closed.with { $0 = true } }
+        }
+        let media = ScriptedMedia(), e = engine(tv, media, Snaps())
+        defer { e.stop(); e.waitUntilEnded(timeout: 3); tv.stop() }
+        e.start()
+        wait("超限立即关闭并重试", 1.5) { closed.with { $0 } && e.snapshot.hint == "handshake" }
+        XCTAssertTrue(media.calls.isEmpty)
+    }
+
+    func testAckAtLimitIsAccepted() {
+        let tv = ScriptedTv { _, c, _ in
+            defer { c.close() }
+            c.send(Message(type: MsgType.helloAck, payload: Data("accepted=1\n".utf8) + Data(repeating: 32, count: 4096 - 11)))
+            ScriptedTv.serve(c)
+        }
+        let e = engine(tv, ScriptedMedia(), Snaps())
+        defer { e.stop(); e.waitUntilEnded(timeout: 3); tv.stop() }
+        e.start()
+        wait("4 KiB 合法") { e.snapshot.phase == .streaming }
+    }
+
     /// 接受 → 投屏 → 停止：HELLO 字段、BYE、结束原因。
     func testHappyPathAndStop() {
         let got = Locked([Message]())
