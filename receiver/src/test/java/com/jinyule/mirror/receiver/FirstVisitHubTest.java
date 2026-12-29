@@ -843,4 +843,97 @@ public class FirstVisitHubTest {
         assertNotNull("两个 ACK 都丢失也只需同意一次", connect(ID, fresh()).tv);
     }
 
+
+    private static final String ROUND_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private static final String ROUND_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    private static KeyValues round(String tag) {
+        return fresh().put(Protocol.KEY_WAIT_ID, tag);
+    }
+
+    private void withdraw(String tag) throws IOException {
+        Socket socket = new Socket("127.0.0.1", server.getLocalPort());
+        clients.add(socket);
+        MessageWriter w = new MessageWriter(socket.getOutputStream());
+        w.writePreamble();
+        w.write(Message.kv(Protocol.BYE, new KeyValues().put("id", ID)
+                .put("reason", Protocol.BYE_USER).put(Protocol.KEY_WAIT_ID, tag)));
+        Session bye = new Session(server.accept());
+        sessions.add(bye);
+        bye.readHello();
+        assertTrue(bye.isCancelRequest());
+        MirrorHub.cancelRequest(bye);
+    }
+
+    private Phone approvedPhone() throws IOException {
+        assertNull(connect(ID, round(ROUND_A)).tv);
+        approve();
+        Phone p = connect(ID, round(ROUND_A));
+        assertNotNull(p.tv);
+        assertFalse(p.tv.phoneHeard);
+        return p;
+    }
+
+    @Test(timeout = 15000) public void withdrawnAfterAckCannotRecoverOnSilentDisconnect() throws Exception {
+        Phone p = approvedPhone();
+        withdraw(ROUND_A);
+        assertSame(p.tv, MirrorHub.current());
+        assertFalse(p.tv.isClosed());
+        hangUp(p);
+        assertNull(connect(ID, round(ROUND_B)).tv);
+    }
+
+    @Test(timeout = 15000) public void withdrawnWhileCleanupBlockedCannotRecoverAtEarlyRetry() throws Exception {
+        Phone p = approvedPhone();
+        Phone next = hello(ID, round(ROUND_B));
+        synchronized (MirrorHub.class) {
+            p.tv.close(EndReason.connectionError("ACK 丢失"), false);
+            withdraw(ROUND_A);
+            assertEquals(Protocol.REASON_NEED_CONFIRM, MirrorHub.admit(next.session).reason);
+        }
+        hangUp(p);
+        assertTrue(MirrorHub.firstVisitPrompt().visible);
+    }
+
+    @Test(timeout = 15000) public void withdrawalAfterSilentRestorePreventsExitDenial() throws Exception {
+        Phone p = approvedPhone();
+        hangUp(p);
+        withdraw(ROUND_A);
+        MirrorHub.onTvExit();
+        assertFalse(MirrorHub.hasExitDeniedForTest(ID, p.tv.remoteIp()));
+        assertNull(connect(ID, round(ROUND_B)).tv);
+    }
+
+    @Test(timeout = 15000) public void independentByeDoesNotCloseOrForgetSpeakingPhone() throws Exception {
+        Phone p = approvedPhone();
+        speak(p);
+        withdraw(ROUND_A);
+        assertSame(p.tv, MirrorHub.current());
+        assertFalse(p.tv.isClosed());
+        assertEquals(1, MirrorHub.rememberedPhones());
+        hangUp(p);
+        MirrorHub.useTrustStore(new TrustStore(new TextStorage.Memory(), TV_ID));
+        assertNull("已经说过话，不能退还批准", connect(ID, round(ROUND_B)).tv);
+    }
+
+    @Test(timeout = 15000) public void delayedByeCannotUndoHandoffToNewRetry() throws Exception {
+        Phone p = approvedPhone();
+        Phone next = hello(ID, round(ROUND_B));
+        assertTrue(MirrorHub.admit(next.session).accepted());
+        hangUp(p); // 旧会话的批准交给仍在等 ACK 的新会话
+        withdraw(ROUND_A);
+        MirrorHub.cancelAdmit(next.session);
+        assertNotNull(connect(ID, round(ROUND_B)).tv);
+    }
+
+    @Test(timeout = 15000) public void withdrawnSuccessorCannotRefundAnApprovalTransferredLater() throws Exception {
+        Phone p = approvedPhone();
+        Phone next = hello(ID, round(ROUND_B));
+        assertTrue(MirrorHub.admit(next.session).accepted());
+        withdraw(ROUND_B);
+        assertSame("撤回不关已有连接", p.tv, MirrorHub.current());
+        hangUp(p);
+        MirrorHub.cancelAdmit(next.session);
+        assertNull(connect(ID, round("cccccccccccccccccccccccccccccccc")).tv);
+    }
 }

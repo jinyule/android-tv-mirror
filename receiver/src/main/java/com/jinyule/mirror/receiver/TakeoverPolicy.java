@@ -135,6 +135,7 @@ final class TakeoverPolicy {
         boolean scanOnly;
         /** 接受时用掉的电视端批准；null = 没用到。 */
         Approval approval;
+        private String waitId;
         private long exitGeneration;
 
         private Decision(String reason, String key, String denyScope, long retryAfterMs) {
@@ -215,15 +216,28 @@ final class TakeoverPolicy {
 
     /** 电视上的一次同意。按来源 IP 记的（没有 id 的、冒名的）还要对上当时的 id，同一 IP 上别的设备不能拿去用。 */
     static final class Approval {
+        final String key;
         final String id;
         final long untilUs;
-
         final String waitId;
 
-        Approval(String id, long untilUs, String waitId) {
+        // 只有在等首包时才可能交给同机重连。记准入对象，避免把资格交给已撤回或被替换的握手。
+        private Decision successor;
+
+        Approval(String key, String id, long untilUs, String waitId) {
+            this.key = key;
             this.id = id;
             this.waitId = waitId;
             this.untilUs = untilUs;
+        }
+
+        // 每次消费或交接都用独立对象，仍沿用最初的期限。轮次只决定哪次撤回能取消本次退还。
+        Approval forAttempt(String tag) {
+            return new Approval(key, id, untilUs, tag);
+        }
+
+        boolean matchesWithdrawal(String source, String phone, String tag) {
+            return key.equals(source) && id.equals(phone) && Objects.equals(waitId, tag);
         }
     }
 
@@ -311,6 +325,8 @@ final class TakeoverPolicy {
     private final Map<String, Long> deniedUntil = new HashMap<String, Long>();
     /** 已被 decide 消费、但会话还没真正接管的批准（HELLO_ACK 没发出去时 {@link #refund} 退还）。 */
     private final Map<String, Approval> consumed = new HashMap<String, Approval>();
+    /** 唯一已启动但尚未听到首包的会话。仍可撤回退还资格，已不属于 A15 等待队列。 */
+    private Approval awaitingFirstMessage;
     /** A15：「空闲时也拒绝」标记及其上限。 */
     private final Map<String, Long> exitDenied = new HashMap<String, Long>();
     private final Map<String, Seen> seen = new HashMap<String, Seen>();
@@ -337,7 +353,7 @@ final class TakeoverPolicy {
     private long promptDeadlineUs = -1;
     private long promptShownAtUs;
     private int promptCycle;
-    /** 已经 settle 的批准只挂在会话上，离开时也要作废。 */
+    /** 退出之前接受的会话，异步清理时不能恢复批准。 */
     private long exitGeneration;
 
     /**
@@ -366,7 +382,10 @@ final class TakeoverPolicy {
             }
             seen.remove(key);
             approved.remove(key);
-            return accept(key);
+            Decision d = accept(key, r.waitId);
+            if (awaitingFirstMessage != null && awaitingFirstMessage.key.equals(key)
+                    && awaitingFirstMessage.id.equals(r.id)) awaitingFirstMessage.successor = d;
+            return d;
         }
         Decision d = ask(r, key, currentId == null, nowUs);
         d.firstVisit = currentId == null && !d.accepted();
@@ -403,11 +422,12 @@ final class TakeoverPolicy {
         Approval ok = approved.get(key);
         if (ok != null && ok.id.equals(r.id)) {
             approved.remove(key);
-            consumed.put(key, ok);
+            Approval attempt = ok.forAttempt(r.waitId);
+            consumed.put(key, attempt);
             if (key.equals(promptKey)) endPrompt();
             seen.remove(key);
-            Decision d = accept(key);
-            d.approval = ok;
+            Decision d = accept(key, r.waitId);
+            d.approval = attempt;
             return d;
         }
         boolean lastChance = ProtocolFields.isWaitAlmostOver(r.waitLeftMs);
@@ -498,8 +518,9 @@ final class TakeoverPolicy {
         return sn;
     }
 
-    private Decision accept(String key) {
+    private Decision accept(String key, String waitId) {
         Decision d = new Decision(null, key, null, 0);
+        d.waitId = waitId;
         d.exitGeneration = exitGeneration;
         return d;
     }
@@ -600,7 +621,8 @@ final class TakeoverPolicy {
     /** 确认键：批准提示里的设备 60 秒。没有提示时返回 false（按键不归提示处理）。 */
     synchronized boolean approve(long nowUs) {
         if (!promptVisible(nowUs)) return false;
-        approved.put(promptKey, new Approval(promptId, nowUs + APPROVE_US, promptWaitId));
+        if (awaitingFirstMessage != null && promptKey.equals(awaitingFirstMessage.key)) awaitingFirstMessage = null;
+        approved.put(promptKey, new Approval(promptKey, promptId, nowUs + APPROVE_US, promptWaitId));
         seen.remove(promptKey);
         firstPrompts.clear();
         clearIpLimit();
@@ -641,7 +663,7 @@ final class TakeoverPolicy {
 
     /**
      * P8「取消请求」：手机取消 / 停止了这次换手机请求（发来 BYE）。它是正在提示的手机就立即收起提示，
-     * 并结束它的请求周期（busy 记录、没用上的批准都清掉）；不记拒绝。
+     * 并结束它的请求周期（清掉 busy 记录、没用上的批准和本次退还资格），不记拒绝。
      *
      * @return 是否有状态变了（提示收起、或清掉了它的请求记录）
      */
@@ -653,17 +675,17 @@ final class TakeoverPolicy {
         expire(nowUs);
         String key = key(id, remoteIp);
         if (id == null) id = "";
-        if (waitId != null) {
-            // 证明对不上的请求按 IP 记，批准或排队时已不能靠提示找回它。共用 IP 仍须对上自报 id。
-            String ipKey = key("", remoteIp);
-            Seen queued = seen.get(ipKey);
-            Approval ok = approved.get(ipKey);
-            if ((ipKey.equals(promptKey) && id.equals(promptId) && waitId.equals(promptWaitId))
-                    || (queued != null && id.equals(queued.id) && waitId.equals(queued.waitId))
-                    || (ok != null && id.equals(ok.id) && waitId.equals(ok.waitId))) key = ipKey;
-        } else if (promptKey != null && !key.equals(promptKey) && promptId.equals(id) && remoteIp != null
-                && remoteIp.equals(promptIp)) {
-            key = promptKey; // 冒名的（或证明对不上的）手机按来源 IP 记，它自己的撤回也要能对上
+        String ipKey = key("", remoteIp);
+        // 证明对不上的请求按 IP 记。提示消失后仍可按批准找回来源，同 IP 也须对上自报 id。
+        Seen queued = seen.get(ipKey);
+        Approval ok = approved.get(ipKey);
+        Approval inFlight = consumed.get(ipKey);
+        if ((ipKey.equals(promptKey) && id.equals(promptId) && Objects.equals(waitId, promptWaitId))
+                || (queued != null && id.equals(queued.id) && Objects.equals(waitId, queued.waitId))
+                || (ok != null && ok.matchesWithdrawal(ipKey, id, waitId))
+                || (inFlight != null && inFlight.matchesWithdrawal(ipKey, id, waitId))
+                || (awaitingFirstMessage != null && awaitingFirstMessage.matchesWithdrawal(ipKey, id, waitId))) {
+            key = ipKey;
         }
         retire(key, id, remoteIp, waitId, nowUs);
         // 分别核对提示、排队和未用的批准。两端都没带轮次时才兼容旧式撤回。
@@ -680,8 +702,23 @@ final class TakeoverPolicy {
             changed = true;
         }
         Approval a = approved.get(key);
-        if (a != null && matches(waitId, id, a.waitId, a.id)) {
+        if (a != null && a.matchesWithdrawal(key, id, waitId)) {
             approved.remove(key);
+            changed = true;
+        }
+        // P8 只撤回本次结算，不断开连接。先撤回再退还与先退还再撤回必须等价。
+        Approval pending = consumed.get(key);
+        if (pending != null && pending.matchesWithdrawal(key, id, waitId)) {
+            consumed.remove(key);
+            changed = true;
+        }
+        Approval live = awaitingFirstMessage;
+        if (live != null && live.matchesWithdrawal(key, id, waitId)) {
+            awaitingFirstMessage = null;
+            changed = true;
+        } else if (live != null && live.successor != null && live.key.equals(key)
+                && live.id.equals(id) && Objects.equals(live.successor.waitId, waitId)) {
+            live.successor = null;
             changed = true;
         }
         if (changed && !seen.containsKey(key) && !approved.containsKey(key) && !consumed.containsKey(key)) {
@@ -711,6 +748,7 @@ final class TakeoverPolicy {
     synchronized Set<String> onTvExit(long nowUs, Current current) {
         expire(nowUs);
         exitGeneration++;
+        awaitingFirstMessage = null;
         String curKey = current == null ? null : current.key;
         Set<String> keys = new LinkedHashSet<String>();
         if (promptVisible(nowUs)) keys.add(promptKey);
@@ -760,7 +798,8 @@ final class TakeoverPolicy {
 
     synchronized void refund(String key, long nowUs) {
         Approval a = consumed.remove(key);
-        if (a != null && a.untilUs > nowUs) approved.put(key, a);
+        if (awaitingFirstMessage != null && awaitingFirstMessage.key.equals(key)) awaitingFirstMessage.successor = null;
+        if (a != null && a.untilUs > nowUs && !approved.containsKey(key)) approved.put(key, a);
     }
 
     /**
@@ -771,28 +810,42 @@ final class TakeoverPolicy {
         if (d == null || d.approval == null) return;
         Approval a = d.approval;
         d.approval = null; // 清理和重连谁先看到断线都只能退一次
-        if (!exited(d) && a.untilUs > nowUs) approved.put(d.key, a);
+        if (awaitingFirstMessage != a) return;
+        awaitingFirstMessage = null;
+        if (!exited(d) && a.untilUs > nowUs && !approved.containsKey(d.key)) approved.put(d.key, a);
     }
 
     /** 旧连接还没听到第一句话，同一台已经在接管：批准随这次握手结算，不能另外留一份。 */
     synchronized void transferApproval(Decision old, Decision next, long nowUs) {
         if (old == null || old.approval == null || exited(old) || exited(next)
                 || old.approval.untilUs <= nowUs || !old.key.equals(next.key) || next.approval != null) return;
-        next.approval = old.approval;
-        consumed.put(next.key, next.approval);
+        if (awaitingFirstMessage != old.approval) return;
+        awaitingFirstMessage = null;
+        Approval a = old.approval;
         old.approval = null;
+        if (a.successor != next) return;
+        next.approval = a.forAttempt(next.waitId);
+        consumed.put(next.key, next.approval);
+    }
+
+    /** 已经证明手机收到了 ACK。迟到的旧读线程不能结算新连接。 */
+    synchronized void heard(Decision d) {
+        if (d.approval == awaitingFirstMessage) awaitingFirstMessage = null;
+        d.approval = null;
     }
 
     /** 「忘掉记住的手机」：没用上的批准一起作废。 */
     synchronized void forgetApprovals() {
         approved.clear();
         consumed.clear();
+        awaitingFirstMessage = null;
     }
 
     /** 只忘掉一台：它没用上的批准作废（按来源 IP 记的也看里面的 id），别的手机的不动。 */
     synchronized void forgetApprovals(String id) {
         dropApprovals(approved, id);
         dropApprovals(consumed, id);
+        if (awaitingFirstMessage != null && awaitingFirstMessage.id.equals(id)) awaitingFirstMessage = null;
     }
 
     private static void dropApprovals(Map<String, Approval> m, String id) {
@@ -807,6 +860,7 @@ final class TakeoverPolicy {
         approved.clear();
         deniedUntil.clear();
         consumed.clear();
+        awaitingFirstMessage = null;
         exitDenied.clear();
         seen.clear();
         lastWaitLeftMs.clear();
@@ -820,13 +874,13 @@ final class TakeoverPolicy {
         promptCycle = 0;
     }
 
-    /** 会话已接管成功：消费的批准不再退还。 */
+    /** 接管成功，退出不再算作等待。若尚未听到首包就断线，仍可能恢复本次批准。 */
     synchronized void settle(String id, String remoteIp) {
         settle(key(id, remoteIp));
     }
 
     synchronized void settle(String key) {
-        consumed.remove(key);
+        awaitingFirstMessage = consumed.remove(key);
     }
 
     static String key(String id, String remoteIp) {
@@ -847,6 +901,7 @@ final class TakeoverPolicy {
         expireApprovals(approved, nowUs);
         expire(deniedUntil, nowUs);
         expireApprovals(consumed, nowUs);
+        if (awaitingFirstMessage != null && awaitingFirstMessage.untilUs <= nowUs) awaitingFirstMessage = null;
         expire(exitDenied, nowUs);
         expire(firstIpHoldUntil, nowUs);
         while (!firstPrompts.isEmpty() && nowUs - firstPrompts.peekFirst() >= FIRST_PROMPT_WINDOW_US) firstPrompts.removeFirst();

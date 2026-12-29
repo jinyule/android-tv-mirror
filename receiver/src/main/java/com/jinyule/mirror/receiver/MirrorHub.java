@@ -238,6 +238,7 @@ final class MirrorHub {
         if (s.admission == null) return;
         long wall = System.currentTimeMillis();
         synchronized (MirrorHub.class) {
+            takeover.heard(s.admission);
             if (forgotten(s)) {
                 s.firstTrusted = false;
                 Log.i(TAG, "#" + s.id + " 接受以后被忘掉了，这次不记");
