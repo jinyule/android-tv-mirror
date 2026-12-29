@@ -53,13 +53,14 @@ public class VdBuiltinPairedTokenSeamTest {
         AdbSeamAccess.idleAll();
     }
 
-    @After public void tearDown() {
+    @After public void tearDown() throws InterruptedException {
         VdBuiltin.swapForTest(oldEngine);
-        if (c != null) c.end();
         for (AdbSeamAccess.InFlight f : inFlight) f.release();
-        AdbSeamAccess.idleAll();
-        restoreKeys.run();
-        AdbSeamAccess.dropCoordinator();
+        try {
+            AdbSeamAccess.finishCoordinator(c);
+        } finally {
+            restoreKeys.run();
+        }
     }
 
     /** 假引擎：prepareWithin 照引擎的做法——排队时取票，起助手前在 PrepareGate 锁里核对票和凭据。 */

@@ -1,8 +1,11 @@
 package com.jinyule.mirror.sender.adb;
 
 import android.content.Context;
+import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltin;
 
 import org.robolectric.Shadows;
 import org.robolectric.shadows.ShadowLooper;
@@ -10,6 +13,7 @@ import org.robolectric.util.ReflectionHelpers;
 
 import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
@@ -64,6 +68,39 @@ public final class AdbSeamAccess {
     public static void dropCoordinator() {
         AdbPairingCoordinator.resetForTest();
         unstickEngineSnapshots();
+    }
+
+    /**
+     * 接缝用例正常结束（模拟进程被杀仍用 dropCoordinator，不能把会话改成已取消）。
+     * end 从主线程投递给计时线程，回报又会排到引擎快照线程。getAllLoopers 顺序不定，
+     * 若先扫快照再扫计时，最后一次读权限可能落在 Robolectric 已清空 ActivityThread 之后。
+     */
+    public static void finishCoordinator(AdbPairingCoordinator c) throws InterruptedException {
+        if (c == null) return;
+        Handler timer = ReflectionHelpers.getField(c, "timer");
+        ExecutorService worker = ReflectionHelpers.getField(c, "worker");
+        AdbPairingHelperBridge bridge = ReflectionHelpers.getField(c, "bridge");
+        VdBuiltin.setPairingSessions(null);
+        bridge.setListener(null);
+        c.end();
+        Shadows.shadowOf(timer.getLooper()).idle();
+        // Future 被取消不代表配对 / 寻找线程已经返回，等它们交回最后的结果再拆夹具。
+        worker.shutdown();
+        if (!worker.awaitTermination(5, TimeUnit.SECONDS)) throw new AssertionError("配对任务没有结束");
+        timer.getLooper().quitSafely();
+        timer.getLooper().getThread().join(5_000);
+        if (timer.getLooper().getThread().isAlive()) throw new AssertionError("配对计时线程没有结束");
+        // 环境刷新等生产者也会触发拼装。最后按依赖顺序完成拼装和主线程投递，不能只重置排队标志。
+        idleAll();
+        snapshotLooper().idle();
+        ShadowLooper.idleMainLooper();
+        AdbPairingCoordinator.resetForTest();
+    }
+
+    public static ShadowLooper snapshotLooper() {
+        return ShadowLooper.getAllLoopers().stream()
+                .filter(l -> l.getThread().getName().equals("镜投-引擎快照"))
+                .findFirst().map(Shadows::shadowOf).orElseThrow();
     }
 
     /**
