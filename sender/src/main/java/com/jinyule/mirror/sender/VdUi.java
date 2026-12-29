@@ -235,36 +235,26 @@ final class VdUi {
 
     /** 检视 m4 定论：未就绪的提示按 Shizuku 状态区分（点开始时进的页面和提示一致，见 {@link #start}）。 */
     static String rowSub(int sdk, ShizukuStatus status, boolean wasReady) {
-        switch (notReady(status, wasReady)) {
-            case REACTIVATE: return Copy.VD_ROW_APP_REACT;
-            case UNAUTH: return Copy.VD_ROW_APP_UNAUTH;
-            case OLD_SHIZUKU: return Copy.VD_ROW_APP_OLDSHIZUKU;
-            case SETUP: return Copy.VD_ROW_APP_SETUP;
-            default: return lockMayStop(sdk) ? Copy.VD_ROW_APP_SUB_A12 : Copy.VD_ROW_APP_SUB;
-        }
+        return shizukuHint(sdk, status, wasReady, false);
     }
 
     static String dock(int sdk, ShizukuStatus status, boolean wasReady) {
-        switch (notReady(status, wasReady)) {
-            case REACTIVATE: return Copy.VD_DOCK_PRE_REACT;
-            case UNAUTH: return Copy.VD_DOCK_PRE_UNAUTH;
-            case OLD_SHIZUKU: return Copy.VD_DOCK_PRE_OLDSHIZUKU;
-            case SETUP: return Copy.VD_DOCK_PRE_SETUP;
-            default: return lockMayStop(sdk) ? Copy.VD_DOCK_PRE_A12 : Copy.VD_DOCK_PRE;
-        }
+        return shizukuHint(sdk, status, wasReady, true);
     }
 
-    private enum NotReady { NONE, SETUP, REACTIVATE, UNAUTH, OLD_SHIZUKU }
-
-    private static NotReady notReady(ShizukuStatus status, boolean wasReady) {
-        if (!needsShizuku(status)) return NotReady.NONE;
-        switch (status) {
-            case NOT_RUNNING: return wasReady ? NotReady.REACTIVATE : NotReady.SETUP;
-            case NEED_PERMISSION:
-            case PERMISSION_DENIED: return NotReady.UNAUTH;
-            case SERVER_TOO_OLD: return NotReady.OLD_SHIZUKU;
-            default: return NotReady.SETUP;
+    private static String shizukuHint(int sdk, ShizukuStatus status, boolean wasReady, boolean dock) {
+        if (!needsShizuku(status)) {
+            if (dock) return lockMayStop(sdk) ? Copy.VD_DOCK_PRE_A12 : Copy.VD_DOCK_PRE;
+            return lockMayStop(sdk) ? Copy.VD_ROW_APP_SUB_A12 : Copy.VD_ROW_APP_SUB;
         }
+        if (status == ShizukuStatus.NOT_RUNNING && wasReady) {
+            return dock ? Copy.VD_DOCK_PRE_REACT : Copy.VD_ROW_APP_REACT;
+        }
+        return switch (status) {
+            case NEED_PERMISSION, PERMISSION_DENIED -> dock ? Copy.VD_DOCK_PRE_UNAUTH : Copy.VD_ROW_APP_UNAUTH;
+            case SERVER_TOO_OLD -> dock ? Copy.VD_DOCK_PRE_OLDSHIZUKU : Copy.VD_ROW_APP_OLDSHIZUKU;
+            default -> dock ? Copy.VD_DOCK_PRE_SETUP : Copy.VD_ROW_APP_SETUP;
+        };
     }
 
     /** 检视 m3：文案里用 **…** 标加粗（文案改了加粗不会悄悄消失）。返回去掉标记的文字和加粗区间。 */

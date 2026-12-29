@@ -37,7 +37,23 @@ final class VdSetupFlow {
     }
 
     /** 一步是做什么。 */
-    enum Step { DEV, WD, WIFI, PAIR, PREPARE }
+    enum Step {
+        DEV(CopyVdSetup.VD_HS1_TITLE, CopyVdSetup.VD_HS1_TIME, CopyVdSetup.VD_HS1_BODY),
+        WD(CopyVdSetup.VD_HS2_TITLE, CopyVdSetup.VD_HS2_TIME, CopyVdSetup.VD_HS2_BODY),
+        WIFI(CopyVdSetup.VD_HR_WIFI_TITLE, null, null),
+        PAIR(CopyVdSetup.VD_HS3_TITLE, CopyVdSetup.VD_HS3_TIME, null), // 正文用三行 ①②③
+        PREPARE(CopyVdSetup.VD_HS4_TITLE, CopyVdSetup.VD_HS4_TIME, CopyVdSetup.VD_HS4_BODY);
+
+        final String title;
+        final String time;
+        final String body;
+
+        Step(String title, String time, String body) {
+            this.title = title;
+            this.time = time;
+            this.body = body;
+        }
+    }
 
     private static final List<Step> SETUP_STEPS = Arrays.asList(Step.DEV, Step.WD, Step.PAIR, Step.PREPARE);
 
@@ -182,35 +198,17 @@ final class VdSetupFlow {
 
     /** 步骤标题。V50 的那一步用自己的「打开『无线调试』开关」；V51 的那一步用页面标题。 */
     static String stepTitle(Flow flow, Step step) {
-        switch (step) {
-            case DEV: return CopyVdSetup.VD_HS1_TITLE;
-            case WD: return flow == Flow.WIRELESS ? CopyVdSetup.VD_HR_WD_STEP_TITLE : CopyVdSetup.VD_HS2_TITLE;
-            case WIFI: return CopyVdSetup.VD_HR_WIFI_TITLE;
-            case PAIR: return CopyVdSetup.VD_HS3_TITLE;
-            default: return CopyVdSetup.VD_HS4_TITLE;
-        }
+        return step == Step.WD && flow == Flow.WIRELESS ? CopyVdSetup.VD_HR_WD_STEP_TITLE : step.title;
     }
 
     /** 步骤耗时；一步页里那一步不写（§12.10.7 没给），已完成的步骤由页面隐藏。 */
     static String stepTime(Flow flow, Step step) {
         if (flow == Flow.WIRELESS || flow == Flow.WIFI || flow == Flow.FAILED) return null;
-        switch (step) {
-            case DEV: return CopyVdSetup.VD_HS1_TIME;
-            case WD: return CopyVdSetup.VD_HS2_TIME;
-            case PAIR: return CopyVdSetup.VD_HS3_TIME;
-            case PREPARE: return CopyVdSetup.VD_HS4_TIME;
-            default: return null;
-        }
+        return step.time;
     }
 
     static String stepBody(Flow flow, Step step) {
-        switch (step) {
-            case DEV: return CopyVdSetup.VD_HS1_BODY;
-            case WD: return flow == Flow.WIRELESS ? CopyVdSetup.VD_HR_WD_STEP_BODY : CopyVdSetup.VD_HS2_BODY;
-            case WIFI: return null;
-            case PAIR: return null; // 三行 ①②③
-            default: return CopyVdSetup.VD_HS4_BODY;
-        }
+        return step == Step.WD && flow == Flow.WIRELESS ? CopyVdSetup.VD_HR_WD_STEP_BODY : step.body;
     }
 
     // ---------------- 第 3 步：配对 ----------------
@@ -236,12 +234,8 @@ final class VdSetupFlow {
 
     static Mark pairMark(Pair p) {
         if (p.error()) return Mark.ERROR;
-        switch (p) {
-            case WAITING:
-            case WORKING: return Mark.SPIN;
-            case FOUND: return Mark.BELL;
-            default: return Mark.NONE;
-        }
+        if (p == Pair.FOUND) return Mark.BELL;
+        return p == Pair.WAITING || p == Pair.WORKING ? Mark.SPIN : Mark.NONE;
     }
 
     /**
@@ -265,13 +259,7 @@ final class VdSetupFlow {
 
     /** V46 提醒卡正文；通知能用时 null。 */
     static String notifText(Notif n) {
-        switch (n) {
-            case PERM:
-            case PERM_DENIED: return CopyVdSetup.VD_HP_NOTIF_PERM;
-            case OFF: return CopyVdSetup.VD_HP_NOTIF_OFF;
-            case LOW: return CopyVdSetup.VD_HP_NOTIF_LOW;
-            default: return null;
-        }
+        return notifText(n, false);
     }
 
     /**
@@ -279,13 +267,12 @@ final class VdSetupFlow {
      * 不需要横幅），返回 null。
      */
     static String notifText(Notif n, boolean qr) {
-        if (!qr) return notifText(n);
-        switch (n) {
-            case PERM:
-            case PERM_DENIED: return CopyVdSetup.VD_HQ_NOTIF_PERM;
-            case OFF: return CopyVdSetup.VD_HQ_NOTIF_OFF;
-            default: return null;
-        }
+        return switch (n) {
+            case PERM, PERM_DENIED -> qr ? CopyVdSetup.VD_HQ_NOTIF_PERM : CopyVdSetup.VD_HP_NOTIF_PERM;
+            case OFF -> qr ? CopyVdSetup.VD_HQ_NOTIF_OFF : CopyVdSetup.VD_HP_NOTIF_OFF;
+            case LOW -> qr ? null : CopyVdSetup.VD_HP_NOTIF_LOW;
+            default -> null;
+        };
     }
 
     static String notifButton(Notif n) {
@@ -384,12 +371,8 @@ final class VdSetupFlow {
     /** 状态行图标：等电视、正在配对转圈；等扫码铃铛；出错 info。 */
     static Mark qrMark(Pair p) {
         if (p.error()) return Mark.ERROR;
-        switch (p) {
-            case TV_PENDING:
-            case QR_WORKING: return Mark.SPIN;
-            case QR_WAITING: return Mark.BELL;
-            default: return Mark.NONE;
-        }
+        if (p == Pair.QR_WAITING) return Mark.BELL;
+        return p == Pair.TV_PENDING || p == Pair.QR_WORKING ? Mark.SPIN : Mark.NONE;
     }
 
     /** V64 的提醒行（锁过屏 / 见过陌生码）；没有返回 null。陌生码比锁屏要紧，两个都有时只说陌生码。 */
@@ -571,19 +554,25 @@ final class VdSetupFlow {
      * 路线是「可以启动 / 自动打开」但引擎空闲时说「点开始时会准备」）。
      */
     static String rowSub(Route r, int sdk, boolean busy) {
-        switch (r) {
-            case SETUP: return CopyVdSetup.VD_ROW_APP_SETUP_IN;
-            case PREPARING: return CopyVdSetup.VD_HR_ROW_PREPARING;
-            case AUTO_ENABLE:
-            case LAUNCH: return busy ? CopyVdSetup.VD_HR_ROW_PREPARING : CopyVdSetup.VD_HR_ROW_IDLE;
-            case NEED_WIRELESS: return CopyVdSetup.VD_HR_ROW_WIRELESS;
-            case NEED_WIFI: return CopyVdSetup.VD_HR_ROW_WIFI;
-            case REPAIR: return CopyVdSetup.VD_HR_ROW_REPAIR;
-            case NEED_DEV: return CopyVdSetup.VD_HR_ROW_DEV;
-            case LAUNCH_FAILED: return CopyVdSetup.VD_HR_ROW_FAILED;
-            case NO_WIRELESS: return CopyVdSetup.VD_HR_STATE_NOWD;
-            default: return VdUi.lockMayStop(sdk) ? Copy.VD_ROW_APP_SUB_A12 : Copy.VD_ROW_APP_SUB;
-        }
+        if (r == Route.SETUP) return CopyVdSetup.VD_ROW_APP_SETUP_IN;
+        String status = routeStatus(r, busy);
+        if (status != null) return status;
+        return VdUi.lockMayStop(sdk) ? Copy.VD_ROW_APP_SUB_A12 : Copy.VD_ROW_APP_SUB;
+    }
+
+    /** 首页副文和面板状态行共用准备、恢复和不可用文案，首次设置和就绪时各用各的。 */
+    private static String routeStatus(Route r, boolean busy) {
+        if (r.preparing()) return r == Route.PREPARING || busy
+                ? CopyVdSetup.VD_HR_ROW_PREPARING : CopyVdSetup.VD_HR_ROW_IDLE;
+        return switch (r) {
+            case NEED_WIRELESS -> CopyVdSetup.VD_HR_ROW_WIRELESS;
+            case NEED_WIFI -> CopyVdSetup.VD_HR_ROW_WIFI;
+            case REPAIR -> CopyVdSetup.VD_HR_ROW_REPAIR;
+            case NEED_DEV -> CopyVdSetup.VD_HR_ROW_DEV;
+            case LAUNCH_FAILED -> CopyVdSetup.VD_HR_ROW_FAILED;
+            case NO_WIRELESS -> CopyVdSetup.VD_HR_STATE_NOWD;
+            default -> null;
+        };
     }
 
     /** 行副文用琥珀色：要用户做事的（首次设置和 V38 各种）。准备中用 text2（§12.10.2：这不是要用户做的事）。 */
@@ -609,19 +598,10 @@ final class VdSetupFlow {
 
     /** 「投什么」面板里单独投选项的状态行。 */
     static String optionState(Route r, VdUi.App app, boolean busy) {
-        switch (r) {
-            case SETUP: return CopyVdSetup.VD_STATE_SETUP_IN;
-            case PREPARING: return CopyVdSetup.VD_HR_STATE_PREPARING;
-            case AUTO_ENABLE:
-            case LAUNCH: return busy ? CopyVdSetup.VD_HR_STATE_PREPARING : CopyVdSetup.VD_HR_STATE_IDLE;
-            case NEED_WIRELESS: return CopyVdSetup.VD_HR_STATE_WIRELESS;
-            case NEED_WIFI: return CopyVdSetup.VD_HR_STATE_WIFI;
-            case REPAIR: return CopyVdSetup.VD_HR_STATE_REPAIR;
-            case NEED_DEV: return CopyVdSetup.VD_HR_STATE_DEV;
-            case LAUNCH_FAILED: return CopyVdSetup.VD_HR_STATE_FAILED;
-            case NO_WIRELESS: return CopyVdSetup.VD_HR_STATE_NOWD;
-            default: return app == null ? Copy.VD_STATE_READY_SHORT : Copy.f(Copy.VD_STATE_READY, app.label);
-        }
+        if (r == Route.SETUP) return CopyVdSetup.VD_STATE_SETUP_IN;
+        String status = routeStatus(r, busy);
+        if (status != null) return status;
+        return app == null ? Copy.VD_STATE_READY_SHORT : Copy.f(Copy.VD_STATE_READY, app.label);
     }
 
     /** 面板状态行前的图标。 */

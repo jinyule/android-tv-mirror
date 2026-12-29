@@ -525,47 +525,11 @@ final class Copy {
     static final String P_SHORT_WAITED = "等了 2 分钟";
 
     static String hint(ConnectFailure f) {
-        if (f == null) return P_HINT_UNREACHABLE;
-        switch (f) {
-            case RECEIVER_NOT_RUNNING:
-                return P_HINT_REFUSED;
-            case HANDSHAKE:
-                return P_HINT_HANDSHAKE;
-            case NEED_CONFIRM:
-                return P_HINT_NEED_CONFIRM;
-            case BUSY:
-                return P_HINT_BUSY;
-            case FIRST_VISIT:
-                return CopyTrust.TR_HINT;
-            case FIRST_BUSY:
-                return CopyTrust.TR_HINT_BUSY;
-            case FIRST_SCAN:
-                return CopyTrust.TR_HINT_SCAN;
-            default:
-                return P_HINT_UNREACHABLE;
-        }
+        return f == null ? P_HINT_UNREACHABLE : f.timeoutBody;
     }
 
     static String shortText(ConnectFailure f) {
-        if (f == null) return P_SHORT_WAITED;
-        switch (f) {
-            case RECEIVER_NOT_RUNNING:
-                return P_SHORT_REFUSED;
-            case HANDSHAKE:
-                return P_SHORT_HANDSHAKE;
-            case NEED_CONFIRM:
-                return P_SHORT_NEED_CONFIRM;
-            case BUSY:
-                return P_SHORT_BUSY;
-            case FIRST_VISIT:
-                return CopyTrust.TR_SHORT;
-            case FIRST_BUSY:
-                return P_SHORT_BUSY;
-            case FIRST_SCAN:
-                return CopyTrust.TR_SHORT_SCAN;
-            default:
-                return P_SHORT_UNREACHABLE;
-        }
+        return f == null ? P_SHORT_WAITED : f.shortText;
     }
 
     // ---- 6.7 投屏中的行、切换、轻提示、对话框 ----

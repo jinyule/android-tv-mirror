@@ -41,13 +41,12 @@ final class HomePanels {
     }
 
     static View choice(PhoneUi ui, Choice c, View.OnClickListener onClick) {
-        LinearLayout card = ui.hbox();
-        card.setGravity(Gravity.TOP);
+        LinearLayout card = ui.topRow();
         card.setPadding(ui.dp(14), ui.dp(12), ui.dp(12), ui.dp(12));
         card.addView(c.icon);
         LinearLayout texts = ui.vbox();
         texts.addView(ui.text(c.title, PhoneType.ROW_TITLE, ui.c.text1));
-        for (String s : c.plain) texts.addView(ui.text(s, PhoneType.HELP, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 2));
+        for (String s : c.plain) texts.addView(ui.text(s, PhoneType.HELP, ui.c.text2), ui.fillW(2));
         if (c.good.length > 0) {
             PhoneUi.Flow row = new PhoneUi.Flow(ui.ctx, ui.dp(12), ui.dp(2));
             for (String s : c.good) {
@@ -56,19 +55,16 @@ final class HomePanels {
                 t.setCompoundDrawablePadding(ui.dp(4));
                 row.addView(t);
             }
-            texts.addView(row, ui.topMargin(PhoneUi.fillW(), 3));
+            texts.addView(row, ui.fillW(3));
         }
         if (c.picked != null) {
-            texts.addView(ui.text(c.picked, PhoneType.HELP, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 3));
+            texts.addView(ui.text(c.picked, PhoneType.HELP, ui.c.text2), ui.fillW(3));
         }
         if (c.state != null) {
             texts.addView(ui.text(c.state.replace("Android ", "Android\u00a0"), c.disabled ? PhoneType.VD_STATE_MUTE : PhoneType.VD_STATE,
-                    c.stateAmber ? ui.c.amberText : ui.c.text2), ui.topMargin(PhoneUi.fillW(), 4));
+                    c.stateAmber ? ui.c.amberText : ui.c.text2), ui.fillW(4));
         }
-        LinearLayout.LayoutParams tp = PhoneUi.weight1();
-        tp.leftMargin = ui.dp(12);
-        tp.rightMargin = ui.dp(8);
-        card.addView(texts, tp);
+        card.addView(texts, ui.weight1(12, 8));
         if (!c.disabled) card.addView(ui.radio(c.selected));
         card.setSelected(c.selected);
         card.setEnabled(!c.disabled);
@@ -117,7 +113,7 @@ final class HomePanels {
                 chip.setSelected(p.equals(value));
                 presets.addView(chip);
             }
-            view.addView(presets, ui.topMargin(PhoneUi.fillW(), 8));
+            view.addView(presets, ui.fillW(8));
             heading(ui, CopyHome.HM_NAME_OWN, 16);
             field = new EditText(ui.ctx);
             PhonePanels.dress(ui, field, PhoneType.ROW_TITLE);
@@ -137,8 +133,8 @@ final class HomePanels {
                 save.accept(field.getText().toString());
                 return true;
             });
-            view.addView(field, ui.topMargin(PhoneUi.fillW(), 8));
-            view.addView(message, ui.topMargin(PhoneUi.fillW(), 6));
+            view.addView(field, ui.fillW(8));
+            view.addView(message, ui.fillW(6));
             view.addView(ui.btn2(CopyHome.HM_NAME_OK, true, v -> save.accept(field.getText().toString())));
             if (restorable) view.addView(ui.btn2(CopyHome.HM_NAME_RESTORE, false, v -> onSave.accept("")));
             view.addView(ui.btn2(CopyHome.HM_NAME_CANCEL, false, v -> onCancel.run()));
@@ -155,7 +151,7 @@ final class HomePanels {
         private void heading(PhoneUi ui, String s, int top) {
             TextView t = ui.text(s, PhoneType.SUB_HEAD, ui.c.text1);
             t.setAccessibilityHeading(true);
-            view.addView(t, ui.topMargin(PhoneUi.fillW(), top));
+            view.addView(t, ui.fillW(top));
         }
 
         private static void border(PhoneUi ui, EditText field) {
@@ -171,7 +167,7 @@ final class HomePanels {
         v.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
         v.setBackground(ui.rect(ui.c.surface1, 14, ui.c.line, 1));
         v.addView(title(ui, CopyHome.HM_FIND_SCAN_T));
-        v.addView(ui.text(CopyHome.HM_FIND_SCAN_B, PhoneType.NOTICE_BODY, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 3));
+        v.addView(ui.text(CopyHome.HM_FIND_SCAN_B, PhoneType.NOTICE_BODY, ui.c.text2), ui.fillW(3));
         TextView scan = ui.btn2(CopyHome.HM_FIND_SCAN_BTN, true, onScan);
         v.addView(scan);
 
@@ -183,12 +179,12 @@ final class HomePanels {
         v.addView(line, lp);
 
         v.addView(title(ui, CopyHome.HM_FIND_NET_T));
-        v.addView(step(ui, "1", CopyHome.HM_FIND_STEP1), ui.topMargin(PhoneUi.fillW(), 8));
-        v.addView(step(ui, "2", CopyHome.HM_FIND_STEP2), ui.topMargin(PhoneUi.fillW(), 8));
+        v.addView(step(ui, "1", CopyHome.HM_FIND_STEP1), ui.fillW(8));
+        v.addView(step(ui, "2", CopyHome.HM_FIND_STEP2), ui.fillW(8));
         v.addView(ui.btn2(CopyHome.HM_FIND_WIFI_BTN, false, onWifi));
         for (String s : new String[] {CopyHome.HM_FIND_DIFF, CopyHome.HM_FIND_CABLE, CopyHome.HM_FIND_GUEST,
                 CopyHome.HM_FIND_UNKNOWN}) {
-            v.addView(ui.text(ui.marked(s), PhoneType.NOTICE_BODY, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 10));
+            v.addView(ui.text(ui.marked(s), PhoneType.NOTICE_BODY, ui.c.text2), ui.fillW(10));
         }
         return v;
     }
@@ -200,8 +196,7 @@ final class HomePanels {
     }
 
     private static View step(PhoneUi ui, String n, String s) {
-        LinearLayout row = ui.hbox();
-        row.setGravity(Gravity.TOP);
+        LinearLayout row = ui.topRow();
         TextView num = ui.text(n, PhoneType.VD_TIMER_NUM, ui.c.ink);
         num.setGravity(Gravity.CENTER);
         num.setBackground(ui.rect(ui.c.amber, 11));

@@ -26,6 +26,39 @@ public class SessionUiTest {
     }
 
     @Test
+    public void timeoutCopyAndActionsForEveryFailure() {
+        assertTimeout(null, Copy.P_END_TIMEOUT_UNREACHABLE_T, Copy.P_HINT_UNREACHABLE,
+                Copy.P_SHORT_WAITED, SessionUi.CardAction.EDIT_ADDRESS);
+        assertTimeout(ConnectFailure.RECEIVER_NOT_RUNNING, Copy.P_END_TIMEOUT_REFUSED_T,
+                Copy.P_HINT_REFUSED, Copy.P_SHORT_REFUSED, null);
+        assertTimeout(ConnectFailure.UNREACHABLE, Copy.P_END_TIMEOUT_UNREACHABLE_T,
+                Copy.P_HINT_UNREACHABLE, Copy.P_SHORT_UNREACHABLE, SessionUi.CardAction.EDIT_ADDRESS);
+        assertTimeout(ConnectFailure.HANDSHAKE, Copy.P_END_TIMEOUT_HANDSHAKE_T,
+                Copy.P_HINT_HANDSHAKE, Copy.P_SHORT_HANDSHAKE, null);
+        assertTimeout(ConnectFailure.NEED_CONFIRM, Copy.P_END_TIMEOUT_NEED_CONFIRM_T,
+                Copy.P_HINT_NEED_CONFIRM, Copy.P_SHORT_NEED_CONFIRM, null);
+        assertTimeout(ConnectFailure.BUSY, Copy.P_END_TIMEOUT_BUSY_T,
+                Copy.P_HINT_BUSY, Copy.P_SHORT_BUSY, null);
+        assertTimeout(ConnectFailure.FIRST_VISIT, CopyTrust.TR_TIMEOUT_T,
+                CopyTrust.TR_HINT, CopyTrust.TR_SHORT, SessionUi.CardAction.SCAN);
+        assertTimeout(ConnectFailure.FIRST_BUSY, Copy.P_END_TIMEOUT_BUSY_T,
+                CopyTrust.TR_HINT_BUSY, Copy.P_SHORT_BUSY, SessionUi.CardAction.SCAN);
+        assertTimeout(ConnectFailure.FIRST_SCAN, CopyTrust.TR_SCANONLY_T,
+                CopyTrust.TR_HINT_SCAN, CopyTrust.TR_SHORT_SCAN, SessionUi.CardAction.SCAN);
+    }
+
+    private static void assertTimeout(ConnectFailure cause, String title, String body, String shortText,
+                                      SessionUi.CardAction action) {
+        SessionUi.Card card = SessionUi.resultCard(EndReason.timeout(true, X, cause, 0), 1080, 0, 34);
+        assertEquals(title, card.title);
+        assertEquals(body, card.body);
+        assertEquals(shortText, Copy.shortText(cause));
+        assertEquals(action, card.firstAction());
+        assertEquals(action == null ? 0 : 1, card.buttons.size());
+        assertTrue(card.retry);
+    }
+
+    @Test
     public void targetNames() {
         assertEquals("示例电视", X.name);
         assertEquals("192.168.1.11", Target.of(null, "192.168.1.11", 27183).name);

@@ -1085,6 +1085,28 @@ public class VdSetupPagesTest {
         dialog.dismiss();
     }
 
+    @Test public void qrCountdownIsQuietAndStopsAfterLeavingThePage() {
+        VdBuiltinUi.State waiting = new VdBuiltinUi.Builder().pair(Pair.QR_WAITING).qrTv("示例电视")
+                .qrDeadline(android.os.SystemClock.elapsedRealtime() + 161_000).build();
+        MainActivity a = qrSetup(waiting, GOOD, TWO_TVS);
+        View root = a.getWindow().getDecorView();
+        TextView label = (TextView) find(root, VdSetupFlow.qrStatus(Pair.QR_WAITING, "示例电视", "2:41"));
+        assertNotNull(label);
+        assertEquals(View.ACCESSIBILITY_LIVE_REGION_NONE, ((View) label.getParent()).getAccessibilityLiveRegion());
+        ShadowLooper.idleMainLooper(1100, java.util.concurrent.TimeUnit.MILLISECONDS);
+        // 系统设置名称可能异步返回，导致整页重绘。检查当前可见的标签。
+        label = (TextView) find(root, VdSetupFlow.qrStatus(Pair.QR_WAITING, "示例电视", "2:40"));
+        assertNotNull(texts(a), label);
+
+        set(new VdBuiltinUi.Builder().pair(Pair.WAITING).build());
+        View code = find(root, CopyVdSetup.VD_HP_WAITING);
+        assertNotNull(code);
+        assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, ((View) code.getParent()).getAccessibilityLiveRegion());
+        assertFalse(label.isAttachedToWindow());
+        ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(VdSetupFlow.qrStatus(Pair.QR_WAITING, "示例电视", "2:40"), label.getText().toString());
+    }
+
     /** V64：「回去扫码」不换新码（只进小窗）；「改用配对码」交给引擎（撤码、开配对码会话）。 */
     @Test public void waitingReopenAndSwitch() {
         VdBuiltinUi.State waiting = new VdBuiltinUi.Builder().pair(Pair.QR_WAITING).qrTv("示例电视")

@@ -321,15 +321,7 @@ final class TvManage implements SwipeRow.Owner {
                 row.setStateDescription(ticked(it) ? CopyTvDelete.TD_CHECKED : CopyTvDelete.TD_UNCHECKED);
             }
         });
-        row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @SuppressWarnings("deprecation") // 新的写法要 API 36
-            @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                info.setClassName(android.widget.CheckBox.class.getName());
-                info.setCheckable(true);
-                info.setChecked(ticked(it));
-            }
-        });
+        PhoneUi.checkable(row, android.widget.CheckBox.class, () -> ticked(it), null);
     }
 
     void toggle(TvList.Item it) {

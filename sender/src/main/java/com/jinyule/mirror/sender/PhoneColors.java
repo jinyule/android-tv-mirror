@@ -25,7 +25,6 @@ final class PhoneColors {
     final int ink;
     final int red;
     final int redSoft;
-    final int scrim;
     final int screenBg;
     final int screenBorder;
     final int screenBorderCast;
@@ -50,72 +49,49 @@ final class PhoneColors {
     /** 日间银幕卡阴影色（检视 PH-m5），夜间不用。 */
     final int screenShadow;
 
-    private PhoneColors(boolean night, int[] c, int ripple, int screenShadow) {
+    private PhoneColors(boolean night) {
         this.night = night;
-        int i = 0;
-        bg = c[i++];
-        surface1 = c[i++];
-        surface2 = c[i++];
-        surface3 = c[i++];
-        line = c[i++];
-        line2 = c[i++];
-        text1 = c[i++];
-        text2 = c[i++];
-        text3 = c[i++];
-        amber = c[i++];
-        amberText = c[i++];
-        amberSoft = c[i++];
-        amberLine = c[i++];
-        ink = c[i++];
-        red = c[i++];
-        redSoft = c[i++];
-        scrim = c[i++];
-        screenBg = c[i++];
-        screenBorder = c[i++];
-        screenBorderCast = c[i++];
-        screenText1 = c[i++];
-        screenText2 = c[i++];
-        screenLine = c[i++];
-        screenChip = c[i++];
-        screenAmber = c[i++];
-        screenRed = c[i++];
-        screenProgTrack = c[i++];
-        glow = c[i++];
-        glowRed = c[i++];
-        dialogBg = c[i++];
-        sheetBg = c[i++];
-        snackBg = c[i++];
-        snackText = c[i++];
-        snackIcon = c[i++];
-        switchTrackOff = c[i++];
-        switchKnobOff = c[i];
-        this.ripple = ripple;
-        this.screenShadow = screenShadow;
+        bg = night ? 0xFF0B0B0D : 0xFFF4F0E9;
+        surface1 = night ? 0xFF151517 : 0xFFFFFDF9;
+        surface2 = night ? 0xFF1E1D21 : 0xFFEAE5DC;
+        surface3 = night ? 0xFF26252A : 0xFFE0DAD0;
+        line = night ? 0x14EFEAE2 : 0x171B1915;
+        line2 = night ? 0x29EFEAE2 : 0x2E1B1915;
+        text1 = night ? 0xFFEFEAE2 : 0xFF1B1915;
+        text2 = night ? 0xFFA8A29A : 0xFF5F584F;
+        text3 = night ? 0xFF8C877E : 0xFF6B645B;
+        amber = night ? 0xFFF3B54A : 0xFFE9A93A;
+        amberText = night ? 0xFFF3B54A : 0xFF8A5A00;
+        amberSoft = night ? 0x1FF3B54A : 0x29E9A93A;
+        amberLine = night ? 0x73F3B54A : 0x8CB07414;
+        ink = 0xFF1A1408;
+        red = night ? 0xFFF06A55 : 0xFFA33A2A;
+        redSoft = night ? 0x1FF06A55 : 0x17A33A2A;
+        screenBg = night ? 0xFF0E0E10 : 0xFFFFFDF9;
+        screenBorder = night ? 0x1AEFEAE2 : 0x1A1B1915;
+        screenBorderCast = night ? 0x8CF3B54A : 0x8CB07414;
+        screenText1 = night ? 0xFFEFEAE2 : 0xFF1B1915;
+        screenText2 = night ? 0xFFA8A29A : 0xFF5F584F;
+        screenLine = night ? 0x29EFEAE2 : 0x291B1915;
+        screenChip = night ? 0xFFD9D3CA : 0xFF3D3830;
+        screenAmber = night ? 0xFFF3B54A : 0xFF8A5A00;
+        screenRed = night ? 0xFFF06A55 : 0xFFA33A2A;
+        screenProgTrack = night ? 0x0FEFEAE2 : 0x141B1915;
+        glow = night ? 0xFFF3B54A : 0xFFE9A93A;
+        glowRed = night ? 0xFFF06A55 : 0xFFA33A2A;
+        dialogBg = night ? 0xFF18181B : 0xFFFFFDF9;
+        sheetBg = night ? 0xFF18181B : 0xFFFFFDF9;
+        snackBg = night ? 0xFF2B2A2F : 0xFF1B1915;
+        snackText = night ? 0xFFEFEAE2 : 0xFFF4F0E9;
+        snackIcon = night ? 0xFFF3B54A : 0xFFE9A93A;
+        switchTrackOff = night ? 0xFF26252A : 0xFF8F877B;
+        switchKnobOff = night ? 0xFFEFEAE2 : 0xFFFFFFFF;
+        ripple = night ? 0x29EFEAE2 : 0x1F1B1915;
+        screenShadow = night ? 0 : 0xFF281C0A;
     }
 
-    static final PhoneColors NIGHT = new PhoneColors(true, new int[] {
-            0xFF0B0B0D, 0xFF151517, 0xFF1E1D21, 0xFF26252A, 0x14EFEAE2, 0x29EFEAE2,
-            0xFFEFEAE2, 0xFFA8A29A, 0xFF8C877E,
-            0xFFF3B54A, 0xFFF3B54A, 0x1FF3B54A, 0x73F3B54A, 0xFF1A1408,
-            0xFFF06A55, 0x1FF06A55, 0x99000000,
-            0xFF0E0E10, 0x1AEFEAE2, 0x8CF3B54A, 0xFFEFEAE2, 0xFFA8A29A, 0x29EFEAE2, 0xFFD9D3CA, 0xFFF3B54A,
-            0xFFF06A55, 0x0FEFEAE2,
-            0xFFF3B54A, 0xFFF06A55,
-            0xFF18181B, 0xFF18181B, 0xFF2B2A2F, 0xFFEFEAE2, 0xFFF3B54A,
-            0xFF26252A, 0xFFEFEAE2,
-    }, 0x29EFEAE2, 0);
-
-    static final PhoneColors DAY = new PhoneColors(false, new int[] {
-            0xFFF4F0E9, 0xFFFFFDF9, 0xFFEAE5DC, 0xFFE0DAD0, 0x171B1915, 0x2E1B1915,
-            0xFF1B1915, 0xFF5F584F, 0xFF6B645B,
-            0xFFE9A93A, 0xFF8A5A00, 0x29E9A93A, 0x8CB07414, 0xFF1A1408,
-            0xFFA33A2A, 0x17A33A2A, 0x73140F0A,
-            0xFFFFFDF9, 0x1A1B1915, 0x8CB07414, 0xFF1B1915, 0xFF5F584F, 0x291B1915, 0xFF3D3830, 0xFF8A5A00,
-            0xFFA33A2A, 0x141B1915,
-            0xFFE9A93A, 0xFFA33A2A,
-            0xFFFFFDF9, 0xFFFFFDF9, 0xFF1B1915, 0xFFF4F0E9, 0xFFE9A93A,
-            0xFF8F877B, 0xFFFFFFFF,
-    }, 0x1F1B1915, 0xFF281C0A);
+    static final PhoneColors NIGHT = new PhoneColors(true);
+    static final PhoneColors DAY = new PhoneColors(false);
 
     static boolean isNight(Context ctx) {
         int mode = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
