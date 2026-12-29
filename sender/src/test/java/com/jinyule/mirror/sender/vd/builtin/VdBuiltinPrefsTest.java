@@ -20,6 +20,27 @@ import org.robolectric.annotation.Config;
 public class VdBuiltinPrefsTest {
     private final Context app = RuntimeEnvironment.getApplication();
 
+    /** 旧版单独预写 by_us=true，早于写 ON 待办和改系统，不能证明写入归属。 */
+    @Test public void legacyIntentDoesNotOwnUserZero() {
+        android.content.SharedPreferences disk = app.getSharedPreferences("legacy_timeout", Context.MODE_PRIVATE);
+        for (String step : new String[]{null, "ON", "OFF"}) {
+            for (boolean reopen : new boolean[]{false, true}) {
+                assertTrue(disk.edit().clear().putBoolean("no_expiry_by_us", true)
+                        .putString("no_expiry_original", "604800000").putString("no_expiry_pending", step).commit());
+                VdCompensationTest.FakeSystem h = new VdCompensationTest.FakeSystem();
+                h.timeout = "0";
+                VdBuiltinEngine.Prefs prefs = new VdBuiltinEngine.Prefs(disk);
+                prefs.setNoExpiry(VdBuiltinSnapshot.NoExpiry.ON_BY_MIRROR, 1);
+                assertEquals(VdBuiltinSnapshot.NoExpiry.ON_BY_SYSTEM, prefs.noExpiry());
+                VdCompensation comp = new VdCompensation(prefs);
+                if (reopen) assertTrue(comp.resumeNoExpiry(h));
+                assertTrue(comp.beginUnpair());
+                assertTrue(comp.resumeNoExpiry(h));
+                assertEquals("旧版 " + step, "0", h.timeout);
+            }
+        }
+    }
+
     @Test
     public void unpairKeepsAnUnfinishedRevokeButResetsTheSwitch() {
         VdBuiltinEngine.Prefs p = new VdBuiltinEngine.Prefs(app);
@@ -59,9 +80,9 @@ public class VdBuiltinPrefsTest {
         assertFalse("同值也要真的写一次，写不进去就是失败", p.setAutoPending(false));
         assertTrue(p.setAutoPending(false));
         fp.failNext = 1;
-        assertFalse(p.setNoExpiryPending("OFF"));
+        assertFalse(p.recordNoExpiry("604800000", true, "OFF"));
         fp.failNext = 1;
-        assertFalse(p.setNoExpiryPending("OFF"));
+        assertFalse(p.recordNoExpiry("604800000", true, "OFF"));
         fp.failNext = 1;
         assertFalse(p.setAutoPending(null));
         fp.failNext = 1;
@@ -128,5 +149,39 @@ public class VdBuiltinPrefsTest {
                 }
             };
         }
+    }
+
+    @Test public void confirmedWriteSurvivesReloadAndUnpairWithoutHelper() throws Exception {
+        android.content.SharedPreferences disk = app.getSharedPreferences("expiry", Context.MODE_PRIVATE);
+        for (String original : new String[]{null, "604800000"}) {
+            assertTrue(disk.edit().clear().putBoolean("no_expiry_by_us", true).commit());
+            VdCompensationTest.FakeSystem h = new VdCompensationTest.FakeSystem();
+            h.timeout = original;
+            assertEquals(VdBuiltinActions.Result.OK,
+                    new VdCompensation(new VdBuiltinEngine.Prefs(disk)).noExpiryOn(h));
+            assertFalse(disk.contains("no_expiry_by_us"));
+            VdBuiltinEngine.Prefs prefs = new VdBuiltinEngine.Prefs(disk);
+            assertTrue(prefs.noExpiryByUs());
+            assertEquals(original, prefs.noExpiryOriginal());
+            VdCompensation comp = new VdCompensation(prefs);
+            assertTrue(comp.beginUnpair());
+            prefs.clearAfterUnpair(comp.noExpiryPending(), comp.autoPending());
+            assertTrue(new VdCompensation(new VdBuiltinEngine.Prefs(disk)).resumeNoExpiry(h));
+            assertEquals(original, h.timeout);
+            assertFalse(prefs.noExpiryByUs());
+            assertNull(prefs.noExpiryPending());
+            prefs.clearAfterUnpair(false, false);
+            assertFalse(disk.contains("no_expiry_confirmed"));
+        }
+    }
+
+    @Test public void failedPrewriteCannotLeaveAnExecutableIntentInMemory() throws Exception {
+        FlakyPrefs fp = new FlakyPrefs(app.getSharedPreferences("expiry_flaky", Context.MODE_PRIVATE));
+        VdCompensation comp = new VdCompensation(new VdBuiltinEngine.Prefs(fp));
+        VdCompensationTest.FakeSystem h = new VdCompensationTest.FakeSystem();
+        fp.failNext = 2;
+        assertEquals(VdBuiltinActions.Result.FAILED, comp.noExpiryOn(h));
+        assertTrue(comp.resumeNoExpiry(h));
+        assertEquals("604800000", h.timeout);
     }
 }
