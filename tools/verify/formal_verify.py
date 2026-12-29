@@ -73,7 +73,7 @@ def clocks():
     # Swift takes the quotient/remainder branch only for same-sign overflow.
     overflow = wide(a + b) != wide(a) + wide(b)
     swift_mid = z.If(overflow, q + r / 2, (a + b) / 2)
-    check("W1a 7a3bc446: Swift midpoint and fallback intermediate fit", [],
+    check("W1a 7549e4e4: Swift midpoint and fallback intermediate fit", [],
           z.Or(wide(swift_mid) != exact,
                z.And(overflow, wide(q) != wide(a / 2) + wide(b / 2))))
 
@@ -93,7 +93,7 @@ def clocks():
     check("W1a common: sample guard iff wide spec (four i64 times)", [], guard != valid)
     swift_guard = z.And(wide(elapsed) == local, wide(processing) == peer, wide(t2 - t1) == da,
                         wide(t3 - t4) == db, elapsed >= processing, processing >= 0)
-    check("W1a 7a3bc446 vs common: identical invalid samples", [], guard != swift_guard)
+    check("W1a 7549e4e4 vs common: identical invalid samples", [], guard != swift_guard)
     check("W1a common: accepted RTT and midpoint inputs exact", [guard],
           z.Or(wide(rtt) != local - peer, wide(t2 - t1) != da, wide(t3 - t4) != db))
 
@@ -107,7 +107,7 @@ def clocks():
     limit = maximum(limit3, margin)
     rejects = z.Int("rejects")
     swift_test = z.And(best <= HI // 3, sample > old, rejects < 8)
-    check("W1a 7a3bc446 vs common: same outlier decision and safe evaluated operands",
+    check("W1a 7549e4e4 vs common: same outlier decision and safe evaluated operands",
           [best >= 0, sample >= 0, rejects >= 0, rejects <= 8],
           z.Or(swift_test != z.And(sample > limit, rejects < 8),
                z.And(best <= HI // 3, z.Or(wide(best) * 3 > HI, wide(best) + 10000 > HI))))
@@ -203,7 +203,16 @@ def frames():
           [prev == 10**9, now == prev + 10**9 // 60, src == prev + 10**10, gap == gaps[2]],
           maximum(now, src + gap) - now > 10**9, witness=True)
     inputs = [now > 0, now <= HI, src >= LO, src <= HI, z.Or(*(gap == g for g in gaps))]
-    for port, bound in (("Android 35a0763c", 100_000_000), ("Swift 7a3bc446", 200_000_000)):
+    # Isolate the i64 floor calculation. Android guards before addition, Swift
+    # uses addingReportingOverflow. Compare with an independent 66-bit sum.
+    p, g = z.BitVecs("priorPts minGap", 64)
+    top = z.BitVecVal(HI, 64)
+    android_floor = z.If(g > top - p, top, p + g)
+    swift_floor = z.If(wide(p + g) != wide(p) + wide(g), top, p + g)
+    check("S4 80ba4b66/7549e4e4: identical saturated floor for positive i64 last and gap",
+          [p > 0, g > 0], z.Or(android_floor != swift_floor,
+                               wide(android_floor) != minimum(wide(p) + wide(g), HI)))
+    for port, bound in (("Android 80ba4b66", 100_000_000), ("Swift 7549e4e4", 200_000_000)):
         # Positive now and positive src make Android's subtraction representable.
         # Swift's reporting subtraction rejects overflow even on unused input.
         keep = z.And(fresh, src > 0, src - now <= bound)
@@ -211,16 +220,17 @@ def frames():
             keep = z.And(keep, now - src <= bound)
         chosen = z.If(keep, src, now)
         check(f"S4 {port}: initial upper bound {bound}ns", inputs, chosen > now + bound)
-        step = [*inputs, prev > 0, now >= prev + gap, last > 0, last <= prev + bound, last <= HI - gap]
-        pts = maximum(chosen, last + gap)
-        check(f"S4 {port}: gap and inductive upper bound", step,
-              z.Or(pts > now + bound, pts - last < gap, pts > HI))
-        check(f"S4 {port}: draw gap is necessary for this bound",
+        step = [*inputs, prev > 0, now >= prev + gap, last > 0, last <= prev + bound, last <= HI]
+        pts = maximum(chosen, minimum(HI, last + gap))
+        check(f"S4 {port}: saturated gap and inductive upper bound", step,
+              z.Or(pts > now + bound, pts - last < minimum(gap, HI - last),
+                   pts > HI, z.And(last < HI, pts <= last)))
+        check(f"S4 {port}: removing draw-gap assumption allows drift",
               [*inputs, now == prev, last == prev + bound, last <= HI - gap],
               pts > now + bound, witness=True)
-    # Arithmetic edge only. Android does not saturate the last+gap addition.
-    check("S4 Android 35a0763c: i64 endpoint permits a backward step",
-          [*inputs, gap == gaps[2], prev == HI - 100_000_000, last == HI, now == prev + gap],
+    # Historical model only. Current cross_check.py must reject this behavior.
+    check("S4 historical Android 35a0763c: i64 endpoint permitted a backward step",
+          [*inputs, gap == gaps[2], prev == HI - 100_000_000, last == HI, now == prev + 10**9 // 60],
           maximum(now, last + gap - 2**64) < last, witness=True)
 
 

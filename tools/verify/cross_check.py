@@ -1,6 +1,8 @@
-"""Compare this Java common tree to pinned Swift protocol sources on macOS.
-Only reads Git objects. Isolate the two frame routines from their platform dependencies.
+"""Compare Java and Swift from the current source tree on macOS (no Git required).
+Explicit --ios-ref and --android-ref read Git objects for those ports only.
+The Java common sources always come from this tree.
 """
+import argparse
 import base64
 import itertools
 from pathlib import Path
@@ -16,14 +18,23 @@ LO, HI = -(1 << 63), (1 << 63) - 1
 
 
 def source(rev, path):
-    return subprocess.check_output(["git", "show", f"{rev}:{path}"], cwd=ROOT, text=True)
+    if rev is None:
+        return (ROOT / path).read_text(encoding="utf-8")
+    return subprocess.check_output(["git", "show", f"{rev}:{path}"], cwd=ROOT, encoding="utf-8")
 
 
-def build(tmp):
+def resolve(ref):
+    if ref is None:
+        return None
+    return subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
+                                   cwd=ROOT, text=True).strip()
+
+
+def build(tmp, ios, android):
     for name in ("Proto", "Message", "ClockSync", "KeyValues"):
         path = f"MirrorKit/Proto/{name}.swift"
-        (tmp / f"{name}.swift").write_text(source("7a3bc446", f"{IOS}/{path}"))
-    swift = source("7a3bc446", f"{IOS}/MirrorMedia/FrameClock.swift")
+        (tmp / f"{name}.swift").write_text(source(ios, f"{IOS}/{path}"), encoding="utf-8")
+    swift = source(ios, f"{IOS}/MirrorMedia/FrameClock.swift")
     (tmp / "FrameClock.swift").write_text(swift[:swift.index("\n}", swift.index("struct FrameClock")) + 2])
     (tmp / "main.swift").write_text("""
 import Foundation
@@ -51,7 +62,10 @@ while let line = readLine() {
 """)
     subprocess.run(["swiftc", *sorted(tmp.glob("*.swift")), "-o", "swift-check"], cwd=tmp, check=True)
 
-    java = source("35a0763c", f"sender/src/main/{JAVA}/sender/FramePacer.java")
+    java = source(android, f"sender/src/main/{JAVA}/sender/FramePacer.java")
+    if "    static long presentationNs(" not in java:
+        raise RuntimeError("FramePacer.presentationNs is missing from the selected Android source. "
+                           "Use an integrated tree or supply --android-ref.")
     method = java.index("    static long presentationNs(")
     (tmp / "Compare.java").write_text("""
 import com.jinyule.mirror.proto.*;
@@ -91,6 +105,16 @@ class Compare {
                    cwd=tmp, check=True)
 
 
+def kv_cases():
+    # A shared bug would pass a Java-vs-Swift comparison. Check the wire bytes
+    # independently, including the original protocol's single trailing CR rule.
+    yield "b=值=2\r\r\n", "b=值=2\r\n"
+    for count, tail in itertools.product((0, 1, 2, 3, 1024, 65536), ("", "\n")):
+        raw = "bad\n=x\nk=old\r\nn=😀\nk=客\r厅=2" + "\r" * count + tail
+        expected = "k=客\r厅=2" + "\r" * max(0, count - 1) + "\nn=😀\n"
+        yield raw, expected
+
+
 def vectors():
     edges = (LO, LO + 1, -1, 0, 1, HI // 3, HI // 3 + 1, HI - 1, HI)
     for a, b, c, d in itertools.product(edges, repeat=4):
@@ -107,31 +131,39 @@ def vectors():
             rtt = rng.choice((0, 7, 10000, 10001, HI, HI - 1))
             remote = rng.randrange(-1000, 1001)
             yield f"0 {remote} {remote} {rtt} {rng.choice(edges)}"
-    for count, tail in itertools.product((0, 1, 2, 3, 1024, 65536), ("", "\n")):
-        raw = ("bad\n=x\nk=old\r\nn=😀\nk=客\r厅=2" + "\r" * count + tail).encode()
-        yield "K " + base64.b64encode(raw).decode()
     for fps in (24, 30, 60, 120):
-        for delta in (-200000001, -200000000, 100000000, 100000001, 200000000, 200000001):
+        for delta in (-200000001, -200000000, 100000000, 100000001, 150000000, 200000000, 200000001):
             yield f"F 1000000000 {1000000000 + delta} {fps}"
         for src in (LO, 0, 1, HI):
             yield f"F 1000000000 {src} {fps}"
-    # Synthetic endpoint: the first frame is exactly on Android's acceptance boundary.
-    yield f"F {HI - 100000000} {HI} 60"
+        # Includes the original 60fps counterexample and both sides of the
+        # last+gap overflow threshold. The second draw time itself always fits.
+        interval = 10**9 // fps
+        gap = interval - min(2000000, interval // 12)
+        for room in (0, 1, gap - 1, gap, gap + 1):
+            yield f"F {HI - 100000000} {HI - room} {fps}"
 
 
 def run():
-    lines = list(vectors())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ios-ref", help="Git revision for Swift protocol and FrameClock sources")
+    parser.add_argument("--android-ref", help="Git revision for Android FramePacer only")
+    args = parser.parse_args()
+    ios, android = resolve(args.ios_ref), resolve(args.android_ref)
+    print(f"Java common=tree, Swift={ios or 'tree'}, Android FramePacer={android or 'tree'}", flush=True)
+    expected_kv = {"K " + base64.b64encode(raw.encode()).decode(): expected.encode()
+                   for raw, expected in kv_cases()}
+    lines = [*expected_kv, *vectors()]
     inputs = "\n".join(lines) + "\n"
     cases = [v for v in lines if v != "R"]
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
-        build(tmp)
+        build(tmp, ios, android)
         outputs = [subprocess.check_output(cmd, cwd=tmp, text=True, input=inputs).splitlines()
                    for cmd in (["java", "Compare"], ["./swift-check"])]
     if any(len(out) != len(cases) for out in outputs):
         raise AssertionError("missing output")
-    clocks = kv = frames = 0
-    endpoint = False
+    clocks = kv = frames = endpoints = 0
     for case, java, swift in zip(cases, *outputs):
         if case.startswith("F "):
             frames += 1
@@ -139,23 +171,24 @@ def run():
             interval = 10**9 // fps
             gap = interval - min(2000000, interval // 12)
             if now == HI - 100000000:
-                if java != f"{HI} {now + interval}" or swift != f"{HI} {HI}":
-                    raise AssertionError(f"Review endpoint behavior: Java={java}, Swift={swift}")
-                endpoint = True
-                continue
+                endpoints += 1
             for platform, result, keep in (("Android", java, src - now <= 100000000),
                                            ("Swift", swift, abs(src - now) <= 200000000)):
                 first = src if keep and src > 0 else now
-                if result != f"{first} {max(now + interval, first + gap)}":
-                    raise AssertionError(f"{platform} {case}: {result}")
-        elif java != swift:
-            raise AssertionError(f"{case[:100]}: Java={java[:100]}, Swift={swift[:100]}")
+                second = max(now + interval, min(HI, first + gap))
+                if result != f"{first} {second}":
+                    raise AssertionError(f"{platform} {case}: {result}, expected {first} {second}")
         elif case.startswith("K "):
             kv += 1
+            for platform, result in (("Java", java), ("Swift", swift)):
+                if base64.b64decode(result, validate=True) != expected_kv[case]:
+                    raise AssertionError(f"{platform} KV case {kv}: expected one trailing CR removed per line")
+        elif java != swift:
+            raise AssertionError(f"{case[:100]}: Java={java[:100]}, Swift={swift[:100]}")
         else:
             clocks += 1
     print(f"Matched ClockSync={clocks}, KV={kv}. Two-frame checks={frames} per port "
-          f"(includes expected Android near-MAX regression={endpoint}).")
+          f"(including {endpoints} near-MAX cases).")
 
 
 if __name__ == "__main__":
