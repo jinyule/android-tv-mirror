@@ -111,8 +111,7 @@ final class Connection: @unchecked Sendable {
             s.setReadTimeout(ms: readTimeoutMs)
             let r = MessageReader(BufferedSource(s))
             let h = Message(type: MsgType.hello, kv: hello)
-            try s.write(Array(Proto.preamble))
-            try s.write(h)
+            try writeHandshake(h, to: s)
             try r.readPreamble()
             guard let ack = try r.read(maxPayload: Proto.maxHandshakePayload) else { throw WireError.truncated }
             if ack.type == MsgType.bye { throw Rejected(reason: ack.kv.get("reason", "对端结束")) }
@@ -141,16 +140,22 @@ final class Connection: @unchecked Sendable {
 
     struct HandshakeFailed: Error { let cause: Error }
 
-    /// need_confirm 回包后原连接已断开：另开短连接，第一条消息直接撤回请求，电视马上收起提示。
-    static func withdrawConfirmation(host: String, port: Int, phoneId: String) throws {
+    private static func writeHandshake(_ message: Message, to socket: TcpSocket) throws {
+        guard message.payload.count <= Proto.maxHandshakePayload else { throw WireError.malformed("握手负载超限") }
+        try socket.write(Array(Proto.preamble))
+        try socket.write(message)
+    }
+
+    /// need_confirm 或 busy 回包后原连接已断开：另开短连接，第一条消息直接撤回请求，电视马上收起提示。
+    static func withdrawConfirmation(host: String, port: Int, phoneId: String, waitId: String) throws {
         if phoneId.isEmpty { return }
         let s = TcpSocket()
         try s.connect(host: host, port: port, timeoutMs: withdrawTimeoutMs)
         var kv = KeyValues()
         kv.put("reason", Proto.byeUser)
         kv.put("id", phoneId)
-        try s.write(Array(Proto.preamble))
-        try s.write(Message(type: MsgType.bye, kv: kv))
+        kv.put(Proto.keyWaitId, waitId)
+        try writeHandshake(Message(type: MsgType.bye, kv: kv), to: s)
     }
 
     func start() {

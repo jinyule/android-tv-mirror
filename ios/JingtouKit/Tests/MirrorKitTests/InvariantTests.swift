@@ -16,6 +16,26 @@ final class InvariantTests: XCTestCase {
         XCTAssertFalse(invalid.hasEstimate)
     }
 
+    func testConcurrentWithdrawalsCaptureOnlyTheirOwnRound() {
+        let retry = RetryPolicy(0)
+        var seen = Set<String>()
+        for n in 1...200 {
+            let round = retry.waitId
+            XCTAssertTrue(seen.insert(round).inserted)
+            let sent = Locked([String]())
+            let send: @Sendable (String) -> Void = { value in sent.with { $0.append(value) } }
+            DispatchQueue.concurrentPerform(iterations: 8) { i in
+                if i.isMultiple(of: 2) { retry.sawConfirmationRequest(send: send) }
+                else { retry.withdrawConfirmationRequest(send: send) }
+            }
+            retry.onConnected()
+            _ = retry.onLost(Int64(n))
+            XCTAssertEqual(sent.with { $0 }, [round])
+            XCTAssertNotEqual(retry.waitId, round)
+            XCTAssertFalse(retry.withdrawConfirmationRequest(firstOnly: true))
+        }
+    }
+
     func testFreshConfirmationAfterLoss() {
         let r = RetryPolicy(0)
         r.onConnected()

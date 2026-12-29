@@ -269,6 +269,77 @@ final class SessionEngineTests: XCTestCase {
         XCTAssertEqual(media.now { $0.starts }, 0)
     }
 
+    private func waitId(_ kv: KeyValues) throws -> String {
+        let value = try XCTUnwrap(kv.get("waitId"))
+        XCTAssertEqual(value.utf8.count, 32)
+        XCTAssertTrue(value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) })
+        return value
+    }
+
+    func testOversizeSenderStillFitsLegacyHandshakeLimit() throws {
+        var info = SenderInfo(name: String(repeating: "镜投📱", count: 1000))
+        info.model = String(repeating: "设备", count: 1000)
+        let t = tv() // 老电视不回 waitId
+        engine = SessionEngine(media: media, store: store, tv: t.record(), settings: CastSettings(), info: info) { _ in }
+        engine.start()
+        streaming(t)
+        let hello = try XCTUnwrap(t.links.first?.hello)
+        XCTAssertEqual(hello.get("proto"), "1")
+        XCTAssertLessThanOrEqual(hello.encode().count, 4096)
+        XCTAssertGreaterThan(hello.encode().count, 4092)
+        XCTAssertTrue(info.name.hasPrefix(try XCTUnwrap(hello.get("name"))))
+        XCTAssertTrue(info.model.hasPrefix(try XCTUnwrap(hello.get("model"))))
+        let round = try waitId(hello)
+        XCTAssertFalse(TrustProof.redact(hello).contains(round))
+    }
+
+    func testBusyStopAndRepeatedCandidateCancellation() throws {
+        let y = tv { _, _ in ["accepted": "0", "reason": "busy"] }
+        cast(y)
+        wait("首连排队") { engine.snapshot.hint == "busy" }
+        engine.stop("cancelled")
+        XCTAssertTrue(engine.waitUntilEnded(timeout: 2))
+        XCTAssertEqual(engine.snapshot.endCode, "cancelled")
+        wait("纯 busy 也撤回", 1) { y.withdrawals.count == 1 }
+        let x = tv()
+        cast(x)
+        streaming(x)
+        for n in 2...3 {
+            engine.switchTv(to: y.record())
+            wait("候选排队") { engine.snapshot.hint == "busy" }
+            engine.switchTv(to: x.record())
+            wait("取消且原连接还在") { engine.snapshot.switchingTo == nil && engine.snapshot.phase == .streaming }
+            wait("每轮一次撤回", 1) { y.withdrawals.count == n }
+        }
+        XCTAssertEqual(y.links.count, 3)
+        XCTAssertEqual(y.withdrawals.count, 3)
+        let rounds = try y.links.map { try waitId($0.hello) }
+        XCTAssertEqual(Set(rounds).count, 3)
+        XCTAssertEqual(try y.withdrawals.map(waitId), rounds)
+        XCTAssertTrue(y.withdrawals.allSatisfy { $0.encode().count <= 4096 })
+        XCTAssertTrue(y.withdrawals.allSatisfy { $0.get("id") == store.phoneId && $0.get("reason") == "user" })
+        XCTAssertFalse(x.links[0].closed)
+    }
+
+    func testBusyThenConfirmReusesWaitIdOnReconnect() throws {
+        let t = tv { _, n in
+            n == 0 ? [:] : ["accepted": "0", "reason": n == 1 ? "busy" : "need_confirm"]
+        }
+        cast(t)
+        streaming(t)
+        try XCTUnwrap(t.links.first).drop()
+        wait("重连排队") { engine.snapshot.hint == "busy" }
+        wait("轮到确认") { engine.snapshot.hint == "need_confirm" }
+        engine.stop()
+        XCTAssertTrue(engine.waitUntilEnded(timeout: 2))
+        wait("撤回") { t.withdrawals.count == 1 }
+        let rounds = try t.links.map { try waitId($0.hello) }
+        XCTAssertEqual(rounds.count, 3)
+        XCTAssertNotEqual(rounds.first, rounds.last)
+        XCTAssertEqual(Set(rounds.dropFirst()).count, 1)
+        XCTAssertEqual(try t.withdrawals.map(waitId), Array(rounds.suffix(1)))
+    }
+
     func testDenied() {
         for (fields, code, after) in [(["denyScope": "busy", "retryAfterMs": "42000"], "denied_busy", 42_000), (["denyScope": "idle"], "denied_idle", 0),
                                       ([:], "denied_busy", 60_000), (["confirmFor": "first", "retryAfterMs": "9000"], "first_visit", 9_000)] {
@@ -440,6 +511,53 @@ final class SessionEngineTests: XCTestCase {
         media.noSound = true
         wait("没声音") { lines.with { $0 }.count == 2 }
         XCTAssertEqual(lines.with { $0 }.last, "系统没有给声音样本")
+    }
+
+    func testCancelledCandidateCannotInterruptLaterReconnect() throws {
+        let ready = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0), reply = DispatchSemaphore(value: 0)
+        defer { resume.signal(); reply.signal() }
+        let x = tv { _, n in
+            if n == 1 { _ = reply.wait(timeout: .now() + 5) }
+            return [:]
+        }
+        let y = tv()
+        cast(x)
+        streaming(x)
+        engine.beforeCandidateCommit = {
+            ready.signal()
+            _ = resume.wait(timeout: .now() + 5)
+        }
+        engine.switchTv(to: y.record())
+        XCTAssertEqual(ready.wait(timeout: .now() + 2), .success)
+        engine.switchTv(to: x.record())
+        wait("取消已完成") { self.engine.snapshot.endCode == "switch_cancelled" }
+        try XCTUnwrap(x.links.first).drop()
+        wait("旧电视的重连握手阻塞") { x.links.count >= 2 }
+        resume.signal()
+        wait("候选已关闭") { y.links.first?.closed == true }
+        reply.signal()
+        streaming(x)
+        XCTAssertEqual(x.links.count, 2, "作废的候选不能让已发出的第二次 HELLO 失效")
+        XCTAssertFalse(try XCTUnwrap(x.links.dropFirst().first).closed)
+    }
+
+    func testLiveCandidateInterruptsBlockedReconnect() throws {
+        let reply = DispatchSemaphore(value: 0), approve = Locked(false)
+        defer { reply.signal() }
+        let x = tv { _, n in
+            if n == 1 { _ = reply.wait(timeout: .now() + 5) }
+            return [:]
+        }
+        let y = tv { _, _ in approve.with { $0 } ? [:] : ["accepted": "0", "reason": "busy"] }
+        cast(x)
+        streaming(x)
+        engine.switchTv(to: y.record())
+        wait("等候选") { engine.snapshot.hint == "busy" }
+        try XCTUnwrap(x.links.first).drop()
+        wait("X 重连中") { x.links.count == 2 }
+        approve.with { $0 = true }
+        wait("不等 X 回包就接上 Y", 2) { engine.snapshot.tv?.port == y.port && engine.snapshot.phase == .streaming }
+        XCTAssertEqual(x.links.count, 2)
     }
 
     func testSwitchKeepsOldUntilNewIsReady() {

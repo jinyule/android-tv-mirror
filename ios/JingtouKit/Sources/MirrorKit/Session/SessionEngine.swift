@@ -70,7 +70,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         /// 当前电视正在握手的 socket。
         var pending: TcpSocket?
         /// 换过去的那台已握手成功：当前电视正在进行的这次尝试作废，不记失败、不排重试。
-        var superseded = false
+        var supersededBy: Switch?
         /// 还没连上时改投别的：同上。
         var retargeting = false
         var sw: Switch?
@@ -125,6 +125,8 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     /// 两种提示用的钟和网络停顿次数；测试里换成假的，不用真等。
     var tipClock: @Sendable () -> Int64 = { Proto.nowMs() }
     var stallsSeen: @Sendable (Connection) -> Int64 = { $0.stalls }
+    /// 测试可在候选握手成功和抢占旧握手之间挂起切换队列。
+    var beforeCandidateCommit: (@Sendable () -> Void)?
     /// 要投的那台不一定还在这个地址上时，按编号找它：先问这几个地址，sweep 时再问整个网段，找到就停。测试里换成假的。
     var look: @Sendable (_ hosts: [String], _ tvId: String, _ sweep: Bool, _ cancelled: () -> Bool) -> [FoundTv] = { hosts, tvId, sweep, cancelled in
         DeviceDiscovery.search(known: hosts, interfaces: LanInterface.current(), sweep: sweep, timeoutMs: sweep ? 1_500 : 800,
@@ -336,10 +338,11 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     private func hello(_ to: TvRecord, _ settings: CastSettings, _ retry: RetryPolicy) -> KeyValues {
         var kv = KeyValues()
         kv.put("proto", Proto.version)
-        kv.put("name", info.name)
-        kv.put("model", info.model)
+        kv.put("name", "")
+        kv.put("model", "")
         kv.put("sdk", ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
         kv.put("id", phoneId)
+        kv.put(Proto.keyWaitId, retry.waitId)
         kv.put("mode", settings.mode.rawValue)
         kv.put("fit", settings.fit.rawValue)
         let since = store.sign(&kv, host: to.host, port: to.port, tvId: to.tvId)
@@ -347,6 +350,17 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         // 电视按这个决定确认框亮多久
         let waited = retry.waitedMs(Proto.nowMs())
         ProtocolFields.putWait(&kv, waitMs: waited, waitLeftMs: retry.budgetMs - waited)
+        // 先给协议、等待和信任字段留出空间。只有超过 4 KiB 才按完整 UTF-8 码点截短显示信息。
+        func label(_ text: String, limit: Int) -> String {
+            guard text.utf8.count > limit else { return text }
+            var end = text.utf8.index(text.startIndex, offsetBy: limit)
+            while end.samePosition(in: text.unicodeScalars) == nil { end = text.utf8.index(before: end) }
+            return String(text.unicodeScalars[..<end])
+        }
+        let room = max(0, Proto.maxHandshakePayload - kv.encode().count)
+        let name = label(info.name, limit: max(room / 2, room - info.model.utf8.count))
+        kv.put("name", name)
+        kv.put("model", label(info.model, limit: room - name.utf8.count))
         return kv
     }
 
@@ -421,12 +435,13 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
             if let id = to.tvId { s.with { $0.looks[id] = nil } }
             return c
         } catch let r as Rejected {
+            let waiting = r.reason == Proto.reasonNeedConfirm || r.reason == Proto.reasonBusy
             if isAnother(r.tvId, nil, to) {
-                if r.reason == Proto.reasonNeedConfirm { sendWithdrawal(to) }
+                if waiting { sendWithdrawal(to, retry.waitId) }
                 throw SocketError.unreachable(EHOSTUNREACH)
             }
             store.rejected(host: to.host, port: to.port, tvId: r.tvId, firstVisit: r.firstVisit, since: since(to.host, to.port))
-            if r.reason == Proto.reasonNeedConfirm && retry.sawConfirmationRequest() { sendWithdrawal(to) }
+            if waiting { retry.sawConfirmationRequest { sendWithdrawal(to, $0) } }
             throw r
         }
     }
@@ -435,7 +450,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         retryItem = nil
         let sock = TcpSocket()
         let (go, tv, settings, retry): (Bool, TvRecord, CastSettings, RetryPolicy) = s.with {
-            let go = !$0.stopped && gen == linkGen && $0.current == nil && !$0.superseded && !$0.retargeting
+            let go = !$0.stopped && gen == linkGen && $0.current == nil && $0.supersededBy == nil && !$0.retargeting
             if go { $0.pending = sock }
             return (go, $0.tv, $0.settings, $0.retry)
         }
@@ -451,7 +466,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
             }
             onConnected(c, hello: settings)
         } catch {
-            if s.with({ $0.stopped || $0.superseded || $0.retargeting }) { return }
+            if s.with({ $0.stopped || $0.supersededBy != nil || $0.retargeting }) { return }
             guard let f = ConnectFailure.classify(error) else {
                 currentGone(Self.ending(error))
                 return
@@ -754,6 +769,8 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
 
     /// 切换队列：连一次新电视。
     private func attempt(_ sw: Switch) {
+        closing.enter()
+        defer { closing.leave() }
         let sock = TcpSocket()
         let go: Bool = sw.s.with {
             if !$0.cancelled { $0.socket = sock }
@@ -763,15 +780,25 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         sw.retry.onAttemptStart(Proto.nowMs())
         let settings = s.settings
         do {
-            defer { sw.s.socket = nil }
             let c = try open(sock, sw.to, settings, sw.retry)
-            // 旧电视要是正在重连，让那次握手马上返回，好提交
-            s.with {
-                $0.superseded = true
-                $0.pending?.cancel()
+            sw.s.socket = nil // 已握手，取消时由连接发 BYE
+            beforeCandidateCommit?()
+            // 与发布 X 握手、取消和换代互斥。只允许还有效的候选打断此刻的 X。
+            let (valid, pending): (Bool, TcpSocket?) = s.with { state in
+                sw.s.with { live in
+                    guard !state.stopped, state.sw === sw, !live.cancelled else { return (false, nil) }
+                    state.supersededBy = sw
+                    return (true, state.pending)
+                }
             }
+            guard valid else {
+                c.closeAsync(bye: Proto.byeUser, waitMs: 300)
+                return
+            }
+            pending?.cancel()
             ctl.async { [self] in accepted(sw, c, settings) }
         } catch {
+            sw.s.socket = nil
             if s.stopped || sw.s.cancelled { return }
             if let f = ConnectFailure.classify(error) {
                 failed(sw, f)
@@ -796,12 +823,12 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     private func accepted(_ sw: Switch, _ c: Connection, _ sent: CastSettings) {
         if s.stopped || sw.s.cancelled || s.sw !== sw {
             c.closeAsync(bye: Proto.byeUser, waitMs: 300)
-            afterNoCommit()
+            afterNoCommit(sw)
             return
         }
         if c.isClosed {
             // 断开的回调比这里先到，已经被丢掉了，在这里补处理
-            afterNoCommit()
+            afterNoCommit(sw)
             if c.remoteBye != nil {
                 endSwitch(sw, "switch_denied")
             } else {
@@ -820,7 +847,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
             withdraw(old, retry) // 重连旧电视时它可能正弹着确认框
         }
         s.with {
-            $0.superseded = false
+            $0.supersededBy = nil
             $0.tv = sw.to
             $0.retry = sw.retry
             $0.sw = nil
@@ -829,15 +856,16 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         onConnected(c, hello: sent)
     }
 
-    private func afterNoCommit() {
-        s.superseded = false
+    private func afterNoCommit(_ sw: Switch) {
+        // 迟到的提交不能清掉新候选对旧握手的抢占。
+        s.with { if $0.supersededBy === sw { $0.supersededBy = nil } }
         resumeOldIfIdle()
     }
 
     /// 旧电视没连着、也没在等重试：接着重连，等满了就算没了。
     private func resumeOldIfIdle(failedSwitch: Bool = false) {
         let (busy, retry, failure) = s.with {
-            ($0.stopped || $0.current != nil || $0.superseded || $0.retargeting || $0.sw?.s.oldGone != nil, $0.retry, $0.failure)
+            ($0.stopped || $0.current != nil || $0.supersededBy != nil || $0.retargeting || $0.sw?.s.oldGone != nil, $0.retry, $0.failure)
         }
         if busy || retryItem != nil { return }
         if retry.waitedMs(Proto.nowMs()) < retry.budgetMs {
@@ -862,21 +890,21 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         }
         s.switchCode = (code, Proto.nowMs())
         Log.info("没换成：\(code) \(candidate?.code ?? "")")
-        afterNoCommit()
+        afterNoCommit(sw)
         changed()
     }
 
     // MARK: - 撤回确认请求
 
     private func withdraw(_ tv: TvRecord, _ retry: RetryPolicy, firstOnly: Bool = false) {
-        if retry.withdrawConfirmationRequest(firstOnly: firstOnly) { sendWithdrawal(store.located(tv)) }
+        retry.withdrawConfirmationRequest(firstOnly: firstOnly) { sendWithdrawal(store.located(tv), $0) }
     }
 
     /// 电视上正问「要不要接」，本端不投了：让它马上收起。
-    private func sendWithdrawal(_ tv: TvRecord) {
+    private func sendWithdrawal(_ tv: TvRecord, _ waitId: String) {
         DispatchQueue.global(qos: .userInitiated).async(group: closing) { [phoneId] in
             do {
-                try Connection.withdrawConfirmation(host: tv.host, port: tv.port, phoneId: phoneId)
+                try Connection.withdrawConfirmation(host: tv.host, port: tv.port, phoneId: phoneId, waitId: waitId)
             } catch {
                 Log.info("撤回确认请求没送到：\(error)")
             }

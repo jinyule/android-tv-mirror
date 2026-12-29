@@ -229,6 +229,56 @@ final class SessionScenarioTests: XCTestCase {
         tv.stop()
     }
 
+    /// iOS 锁屏结束旧会话。模拟用户解锁后重开，旧 P8 在电视批准新一轮后才被处理。
+    func testLateScreenOffWithdrawalAfterNewApproval() throws {
+        let received = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0), processed = DispatchSemaphore(value: 0)
+        let approved = Locked<KeyValues?>(nil)
+        let tv = ScriptedTv { n, c, first in
+            defer { c.close() }
+            if first.type == MsgType.bye {
+                received.signal()
+                _ = release.wait(timeout: .now() + 5)
+                approved.with { current in
+                    if current?.get("id") == first.kv.get("id"), current?.get("waitId") == first.kv.get("waitId") { current = nil }
+                }
+                processed.signal()
+                return
+            }
+            if n == 2 {
+                approved.with { $0 = first.kv }
+                release.signal()
+                XCTAssertEqual(processed.wait(timeout: .now() + 2), .success)
+            }
+            if n >= 3, approved.with({ $0?.get("waitId") == first.kv.get("waitId") && $0 != nil }) {
+                c.send(MsgType.helloAck, ScriptedTv.caps) // 无 waitId 回显
+                ScriptedTv.serve(c)
+            } else {
+                c.send(MsgType.helloAck, [("accepted", "0"), ("reason", "need_confirm")])
+            }
+        }
+        defer { release.signal(); tv.stop() }
+        let old = engine(tv, ScriptedMedia(), Snaps())
+        old.start()
+        wait("首轮待确认") { old.snapshot.phase == .waitingConfirm }
+        old.captureStopped(reason: "screen_off")
+        XCTAssertTrue(old.waitUntilEnded(timeout: 2))
+        XCTAssertEqual(old.snapshot.endCode, "screen_off")
+        XCTAssertEqual(received.wait(timeout: .now() + 2), .success)
+        let fresh = engine(tv, ScriptedMedia(), Snaps())
+        fresh.start()
+        defer { fresh.stop(); XCTAssertTrue(fresh.waitUntilEnded(timeout: 2)) }
+        wait("再次批准后接通", 2.5) { fresh.snapshot.phase == .streaming }
+        let packets = tv.firsts
+        XCTAssertEqual(packets.map(\.type), [MsgType.hello, MsgType.bye, MsgType.hello, MsgType.hello])
+        guard packets.count == 4 else { return }
+        XCTAssertTrue(packets.allSatisfy { $0.kv.get("id") == packets[0].kv.get("id") })
+        let rounds = try packets.map { try XCTUnwrap($0.kv.get("waitId")) }
+        XCTAssertEqual(rounds[0], rounds[1])
+        XCTAssertNotEqual(rounds[1], rounds[2])
+        XCTAssertEqual(rounds[2], rounds[3])
+        XCTAssertNotNil(approved.with { $0 })
+    }
+
     func testWithdrawWhileWaiting() {
         let tv = ScriptedTv { _, c, first in
             if first.type == MsgType.hello {
