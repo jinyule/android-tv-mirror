@@ -248,7 +248,7 @@ final class TestExtras {
 
         TestLink(Context context) { this.context = context; }
 
-        @Override public boolean onAccepted(Connection c) {
+        @Override public Connection.Acceptance onAccepted(Connection c) {
             return TvTrust.accepted(context, c.host, c.port, c.helloAck, since);
         }
         @Override public void onKeyFrameRequest(Connection c) {}

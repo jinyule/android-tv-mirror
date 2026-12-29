@@ -338,16 +338,17 @@ final class TvTrust {
     }
 
     /** @param since 这次连接开始时的 {@link TvDelete#seq}：之后用户删了这台，晚到的结果就不记 */
-    static synchronized boolean accepted(Context c, String host, int port, KeyValues ack, int since) {
+    static synchronized Connection.Acceptance accepted(Context c, String host, int port, KeyValues ack, int since) {
         String id = ProtocolFields.tvId(ack);
-        if (TvDelete.deletedSince(since, host, port, id)) return false;
+        if (TvDelete.deletedSince(since, host, port, id)) return Connection.Acceptance.DELETED;
         boolean newKey = TrustProof.key(ack) != null;
-        if (newKey && id == null) return false;
+        if (newKey && id == null) return Connection.Acceptance.INVALID_ACK;
         try {
-            return change(c, newKey, t -> t.accepted(host, port, ack));
+            return change(c, newKey, t -> t.accepted(host, port, ack))
+                    ? Connection.Acceptance.ACCEPTED : Connection.Acceptance.SAVE_FAILED;
         } catch (RuntimeException e) {
             // 不把存储异常内容传到握手日志。老电视或没有新授权时仍可连接。
-            return !newKey;
+            return newKey ? Connection.Acceptance.SAVE_FAILED : Connection.Acceptance.ACCEPTED;
         }
     }
 

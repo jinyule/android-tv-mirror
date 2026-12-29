@@ -185,6 +185,9 @@ public class SessionUiTest {
         EndReason bye = EndReason.bye(Protocol.BYE_USER, X, 3);
         assertTrue(bye == MirrorSession.onlyCandidateFailedReason(bye, X, z, null));
         assertTrue(xLost == MirrorSession.onlyCandidateFailedReason(null, X, z, xLost));
+        // 旧电视重连超时后，新电视的本机授权保存失败仍要提示用户处理手机存储。
+        EndReason save = EndReason.of(EndReason.Kind.TRUST_SAVE_FAILED, z, 8);
+        assertEquals(save, MirrorSession.onlyCandidateFailedReason(xLost, X, z, save));
 
         SessionStatus.Switching lost = new SessionStatus.Switching(Y, SessionStatus.Phase.CONNECTING, 5_000, 120_000,
                 null, SessionStatus.Old.GONE, false);

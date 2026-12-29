@@ -18,6 +18,10 @@ final class EndReason {
         DENIED,
         /** 其他终止性拒绝（协议版本不一致、未知拒绝原因；code 是原始 reason）。 */
         REJECTED,
+        /** 收到电视授权，但未能在手机上保存。 */
+        TRUST_SAVE_FAILED,
+        /** 用户已删除这次连接所用的电视记录，不再重试。 */
+        TARGET_DELETED,
         /** 首次连接等满预算（120 秒）仍没连上（failure 是最后一次的分类）。 */
         FIRST_TIMEOUT,
         /** 断线后重连预算（30 秒）用完。 */
@@ -77,6 +81,11 @@ final class EndReason {
 
     static EndReason of(Kind kind, Target target, long atMs) {
         return new EndReason(kind, target, null, null, null, 0, null, atMs, null);
+    }
+
+    static EndReason trustFailure(Connection.TrustException failure, Target target, long atMs) {
+        return of(failure.result == Connection.Acceptance.DELETED ? Kind.TARGET_DELETED : Kind.TRUST_SAVE_FAILED,
+                target, atMs);
     }
 
     static EndReason localStop(Target target, long atMs, String detail) {

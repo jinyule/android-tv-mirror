@@ -99,4 +99,9 @@ public class ConnectFailureTest {
         assertTrue(ConnectFailure.NEED_CONFIRM.retryEverySecond());
         assertFalse(ConnectFailure.RECEIVER_NOT_RUNNING.retryEverySecond());
     }
+
+    @Test public void localTrustFailuresAreNotRetryableHandshakeErrors() {
+        assertNull(ConnectFailure.classify(new Connection.TrustException(Connection.Acceptance.SAVE_FAILED)));
+        assertNull(ConnectFailure.classify(new Connection.TrustException(Connection.Acceptance.DELETED)));
+    }
 }

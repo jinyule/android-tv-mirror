@@ -82,6 +82,7 @@ enum ConnectFailure {
      * 用 {@link #rejectedText} 显示。
      */
     static ConnectFailure classify(Throwable e) {
+        if (e instanceof Connection.TrustException) return null; // 本机终止，见 EndReason.trustFailure
         if (e instanceof Connection.RejectedException) {
             String reason = ((Connection.RejectedException) e).reason;
             boolean first = ((Connection.RejectedException) e).firstVisit;

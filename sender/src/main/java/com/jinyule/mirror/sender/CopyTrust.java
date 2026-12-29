@@ -30,6 +30,13 @@ final class CopyTrust {
     static final String TR_SCANONLY_N = "请扫一下电视上的码 · 已等 %1$s";
 
     // ---- 没投成 ----
+    static final String TR_SAVE_T = "手机没能保存投屏授权";
+    static final String TR_SAVE_B = "请检查手机的可用存储空间，腾出空间后再试。";
+    static final String TR_SAVE_N = "手机没能保存投屏授权，请检查存储空间后再试。";
+    /** %1$s 是仍在投的电视名。 */
+    static final String TR_SAVE_SW = "手机没能保存授权，请检查存储空间。仍在投 %1$s";
+    static final String TR_REMOVED_T = "这台电视的记录已删除";
+    static final String TR_REMOVED_B = "要再投到这台电视，请重新搜索或扫码添加。";
     static final String TR_DENIED_EB = "电视上没有同意";
     static final String TR_DENIED_T = "电视上没有同意这次投屏";
     static final String TR_DENIED_B = "有人按了「返回」，或者离开了那个画面。扫一下电视上的码就能直接投，不用再问。";

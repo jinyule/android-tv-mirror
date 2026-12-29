@@ -116,7 +116,10 @@ public class FirstVisitUiTest {
                 col.setBackgroundColor(ui.c.bg);
                 int pad = ui.dp(16);
                 col.setPadding(pad, pad, pad, pad);
-                for (SessionUi.Card c : cards()) {
+                List<SessionUi.Card> all = cards();
+                all.add(SessionUi.resultCard(EndReason.of(EndReason.Kind.TRUST_SAVE_FAILED, X, 0), 1080, 0));
+                all.add(SessionUi.resultCard(EndReason.of(EndReason.Kind.TARGET_DELETED, X, 0), 1080, 0));
+                for (SessionUi.Card c : all) {
                     TextView[] extra = new TextView[1];
                     View v = ui.notice(c, extra, null, action -> { });
                     if (extra[0] != null && c.extra != null) PhoneUi.updateText(extra[0], c.extra);
