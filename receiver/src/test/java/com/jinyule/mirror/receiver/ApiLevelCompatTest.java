@@ -8,7 +8,10 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
+import android.content.res.Configuration;
 import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
@@ -23,7 +26,10 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 
@@ -426,27 +432,62 @@ public class ApiLevelCompatTest {
 
     /** 酷开 hdpi 桌面和升一档取图的启动器都要拿到 192px 版，不能只按图片内容去重。 */
     @Test
-    public void launcherAndBannerSelectOriginalDensities() {
-        int[] dpi = {160, 240, 320, 480, 640};
-        int[] launcher = {48, 192, 192, 144, 192};
-        for (int i = 0; i < dpi.length; i++) {
-            checkDensity(R.drawable.ic_launcher, dpi[i], dpi[i], launcher[i], launcher[i]);
-            int selected = Math.min(dpi[i], 480);
-            checkDensity(R.drawable.banner, dpi[i], selected, selected * 2, selected * 9 / 8);
-            checkDensity(R.drawable.ic_notify, dpi[i], selected, selected * 3 / 20, selected * 3 / 20);
-        }
+    @Config(sdk = {19, 21, 34})
+    @GraphicsMode(GraphicsMode.Mode.NATIVE) // 34 用原生解码，19、21 由 Robolectric 回退到旧图形实现
+    public void launcherAndBannerSelectOriginalDensities() throws IOException {
+        checkDensity(160, 48);
+        checkDensity(240, 192);
+        checkDensity(320, 192);
+        checkDensity(480, 144);
+        checkDensity(640, 192);
     }
 
-    private static void checkDensity(int id, int dpi, int selected, int width, int height) {
-        Resources r = ctx().getResources();
+    private static void checkDensity(int dpi, int launcher) throws IOException {
+        // 19、21 的 Drawable 缓存键不含请求密度。480 和 640 共用同一张横幅，必须各用自己的显示配置。
+        Configuration config = new Configuration();
+        config.densityDpi = dpi;
+        Resources r = ctx().createConfigurationContext(config).getResources();
+        assertEquals(dpi, r.getDisplayMetrics().densityDpi);
+        checkImage(r, R.drawable.ic_launcher, dpi, dpi, launcher, launcher);
+        int selected = Math.min(dpi, 480);
+        checkImage(r, R.drawable.banner, dpi, selected, selected * 2, selected * 9 / 8);
+        checkImage(r, R.drawable.ic_notify, dpi, selected, selected * 3 / 20, selected * 3 / 20);
+    }
+
+    private static void checkImage(Resources r, int id, int dpi, int selected, int width, int height) throws IOException {
+        String name = r.getResourceEntryName(id);
+        String label = name + "@" + dpi;
         TypedValue value = new TypedValue();
-        r.getValueForDensity(id, dpi, value, true);
-        String label = r.getResourceEntryName(id) + "@" + dpi;
+        ctx().getResources().getValueForDensity(id, dpi, value, true);
         assertEquals(label, selected, value.density);
-        assertTrue(label, value.string.toString().endsWith(".png"));
-        BitmapDrawable d = (BitmapDrawable) r.getDrawableForDensity(id, dpi);
-        assertEquals(label, width, d.getBitmap().getWidth());
-        assertEquals(label, height, d.getBitmap().getHeight());
-    }
+        assertTrue(label, value.string.toString().endsWith("/" + name + ".png"));
 
+        // 先核对请求选中的原文件，再单独检查解码到目标屏幕后的图。640dpi 的横幅原图为 960×540，显示为 1280×720。
+        TypedValue source = new TypedValue();
+        Bitmap raw;
+        try (InputStream in = r.openRawResource(id, source)) {
+            assertEquals(label, selected, source.density);
+            assertEquals(label, value.string.toString(), source.string.toString());
+            raw = BitmapFactory.decodeStream(in);
+        }
+        assertNotNull(label, raw);
+        assertEquals(label, width, raw.getWidth());
+        assertEquals(label, height, raw.getHeight());
+
+        BitmapDrawable drawable = (BitmapDrawable) r.getDrawableForDensity(id, dpi);
+        Bitmap bitmap = drawable.getBitmap();
+        assertEquals(label, dpi, bitmap.getDensity());
+        assertEquals(label, width * dpi / selected, bitmap.getWidth());
+        assertEquals(label, height * dpi / selected, bitmap.getHeight());
+        assertEquals(label, bitmap.getWidth(), drawable.getIntrinsicWidth());
+        assertEquals(label, bitmap.getHeight(), drawable.getIntrinsicHeight());
+        // 直接从流解码一份像素参照，不经过 Drawable 缓存。
+        Bitmap expected = raw;
+        if (selected != dpi) {
+            try (InputStream in = r.openRawResource(id, source)) {
+                expected = BitmapFactory.decodeResourceStream(r, source, in, null, null);
+            }
+        }
+        assertTrue(label + " 显示像素", bitmap.sameAs(expected));
+    }
 }
