@@ -4,7 +4,7 @@
  * 删去/改动：删去 root 降权重起（relaunchAsShell，POC 遇到 root 直接退出）、无障碍恢复与「拉起 App」策略（HelperRestorePolicy/RestoreWish）、
  * 静音恢复和 releaseAll（镜投的收尾由 VdShellService 自己做）；特权服务换成镜投的 VdShellService，
  * 它的 Context 改用 system context 的 createPackageContext 得到的镜投包 Context；自建 ActivityThread 时不再预填
- * mBoundApplication（由 ShellEnv 填）；日志改中文、每一步都打。
+ * mBoundApplication（由 ShellEnv 填）；日志改中文、每一步都打，文件队列仅在 debug 构建启用。
  *
  * Mika
  * Copyright 2026 wangzan101
@@ -45,6 +45,7 @@ import android.os.Looper;
 import android.os.Process;
 import android.os.UserHandle;
 
+import com.jinyule.mirror.sender.BuildConfig;
 import com.jinyule.mirror.sender.LogFile;
 
 
@@ -95,7 +96,7 @@ public final class VdHelperMain {
     public static void main(String[] args) {
         VdHelperHandoff.Args a = VdHelperHandoff.parseArgs(args);
         // 先排队、拿到包信息再决定写不写（只 debug 构建写）；logcat 照常
-        LogFile logFile = a == null ? null
+        LogFile logFile = !BuildConfig.DEBUG || a == null ? null
                 : HelperLogFile.begin(HelperLogFile.DIR, a.packageName, Process.myPid(), System.currentTimeMillis(),
                 ZoneId.systemDefault());
         Log.i(TAG, "助手进程起来了：pid " + Process.myPid() + " uid " + Process.myUid() + " SDK " + Build.VERSION.SDK_INT);
@@ -143,7 +144,7 @@ public final class VdHelperMain {
             return;
         }
         Log.i(TAG, "镜投包 Context 就绪：" + a.packageName + " uid " + ctxUid);
-        if (HelperLogFile.decide(logFile,
+        if (BuildConfig.DEBUG && HelperLogFile.decide(logFile,
                 (appContext.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0)) {
             Log.i(TAG, "助手日志另写一份到 " + logFile.file());
         }

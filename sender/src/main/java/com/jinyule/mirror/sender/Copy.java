@@ -195,7 +195,6 @@ final class Copy {
     static final String VD_PAIR_LEAD = "配对要在「设置」和 Shizuku 之间来回切，都从**最近任务**切（从屏幕底部上滑停一下，或按多任务键）。**最好 3 分钟内一口气做完**（Shizuku 点「配对」后可能只等 3 分钟）。先把下面 5 步看一遍再开始；有的步骤可能要等十几秒，不是坏了。";
     static final String VD_PAIR1_TITLE = "打开「无线调试」页，先放着";
     static final String VD_PAIR1_BODY = "打开「无线调试」开关（手机要连着 Wi‑Fi），停在这一页，先别点别的。然后从最近任务切回「镜投」，接着看第 2 步。";
-    static final String VD_PAIR1_PATH = "设置 › 系统管理 › 开发者选项 › 无线调试";
     static final String VD_PAIR1_NOTE = "有的手机按钮只能打开开发者选项或设置首页，这时按上面的路径找到「无线调试」。";
     static final String VD_PAIR1_BTN = "打开无线调试";
     static final String VD_PAIR2_TITLE = "打开 Shizuku，点「配对」";
@@ -343,9 +342,6 @@ final class Copy {
     static final String P_FIT_STRETCH_DESC = "铺满，但画面变形";
     static final String P_TIP_HOME = "部分视频 App 的受保护画面投出去是黑屏；禁止录音的 App 投出去没有声音。";
     static final String P_TIP_CASTING = "锁屏会停止投屏；切到别的 App 不会断。手机上弹出的通知，电视上也看得到。";
-    /** 虚拟屏投屏预留的入口（WP-S 第 2 轮：只在 debug 开关打开时显示）。 */
-    static final String P_CAST_METHOD = "投屏方式";
-    static final String P_CAST_METHOD_SUB = "整个屏幕（录屏授权）";
 
     // ---- 6.2 银幕卡 ----
     static final String P_SCREEN_SEARCHING_EB = "寻找电视";
@@ -415,7 +411,6 @@ final class Copy {
     static final String P_DEV_MISSING = "没找到";
     static final String P_DEV_MANUAL = "手动添加";
     static final String P_DEV_RECENT = "最近使用";
-    static final String P_SEARCH = "重新搜索";
     static final String P_SEARCHING = "正在搜索…";
     static final String P_LIST_SEARCHING = "正在搜索同一网络里的电视…";
     /** 检视 PH-M5。 */

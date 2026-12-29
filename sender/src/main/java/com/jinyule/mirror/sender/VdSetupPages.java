@@ -385,15 +385,7 @@ final class VdSetupPages {
         boolean complete = phase > 0;
         VdBuiltinUi.State s = c.s;
         boolean error = active && stepError(st, c);
-        LinearLayout row = ui.hbox();
-        row.setGravity(Gravity.TOP);
-        row.setPadding(0, ui.dp(14), 0, ui.dp(14));
-        TextView number = ui.text(complete ? "✓" : Integer.toString(index), PhoneType.ROW_ADDR,
-                complete ? ui.c.amberText : active ? error ? ui.c.red : ui.c.ink : ui.c.text2);
-        number.setGravity(Gravity.CENTER);
-        number.setBackground(ui.rect(complete ? ui.c.surface2 : active && !error ? ui.c.amber : 0, 13,
-                active && error ? ui.c.red : ui.c.line2, active && !error || complete ? 0 : 1.5f));
-        row.addView(number, PhoneUi.lp(ui.dp(26), ui.dp(26)));
+        LinearLayout row = host.stepRow(index, active, complete, error);
 
         LinearLayout words = ui.vbox();
         String title = VdSetupFlow.stepTitle(flow, st);
@@ -533,14 +525,7 @@ final class VdSetupPages {
 
     /** 小序号行：14 sp text2 行高 1.6，行首「①」用 text1 600；**…** 加粗。 */
     private TextView numbered(String value) {
-        VdUi.Marked marked = VdUi.marked(value);
-        SpannableString text = new SpannableString(marked.text);
-        for (int i = 0; i + 1 < marked.bold.length; i += 2) {
-            text.setSpan(new TypefaceSpan(PhoneType.SEMIBOLD), marked.bold[i], marked.bold[i + 1],
-                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-            text.setSpan(new ForegroundColorSpan(ui.c.text1), marked.bold[i], marked.bold[i + 1],
-                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
+        SpannableString text = SpannableString.valueOf(host.marked(value, ui.c.text1));
         if (text.length() > 0) {
             text.setSpan(new TypefaceSpan(PhoneType.SEMIBOLD), 0, 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
             text.setSpan(new ForegroundColorSpan(ui.c.text1), 0, 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -784,65 +769,11 @@ final class VdSetupPages {
 
     /** 镜投通知示意图（§12.10.3：沿用 V34 的示意图，只换字和小图标）。 */
     private View sketch() {
-        LinearLayout box = ui.vbox();
-        box.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(12));
-        box.setBackground(ui.rect(ui.c.bg, 14, ui.c.line2, 1));
-        LinearLayout head = ui.hbox();
-        View handle = new View(activity);
-        handle.setBackground(ui.rect(ui.c.line2, 2));
-        head.addView(ui.text(Copy.VD_SKETCH_HEAD, PhoneType.VD_STEP_NOTE, ui.c.text3), PhoneUi.weight1());
-        head.addView(handle, PhoneUi.lp(ui.dp(28), ui.dp(4)));
-        box.addView(head, PhoneUi.fillW());
-
-        LinearLayout card = ui.vbox();
-        card.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(12));
-        card.setBackground(ui.rect(ui.c.surface2, 12));
-        LinearLayout app = ui.hbox();
-        FrameLayout dot = new FrameLayout(activity);
-        dot.setBackground(ui.rect(ui.c.amberSoft, 9));
         android.widget.ImageView mark = new android.widget.ImageView(activity);
         mark.setImageResource(R.drawable.ic_notify);
         mark.setImageTintList(ColorStateList.valueOf(ui.c.amberText));
-        dot.addView(mark, new FrameLayout.LayoutParams(ui.dp(12), ui.dp(12), Gravity.CENTER));
-        app.addView(dot, PhoneUi.lp(ui.dp(18), ui.dp(18)));
-        LinearLayout.LayoutParams an = PhoneUi.wrap();
-        an.leftMargin = ui.dp(6);
-        app.addView(ui.text(CopyVdSetup.VD_HP_SKETCH_APP, PhoneType.VD_STEP_NOTE, ui.c.text2), an);
-        card.addView(app, PhoneUi.fillW());
-        card.addView(ui.text(CopyVdSetup.VD_HP_SKETCH_TITLE, PhoneType.ROW_TITLE, ui.c.text1),
-                ui.topMargin(PhoneUi.fillW(), 6));
-
-        LinearLayout actions = ui.hbox();
-        TextView input = ui.text(CopyVdSetup.VD_HP_SKETCH_BTN, PhoneType.VD_STEP_NOTE, ui.c.amberText);
-        input.setGravity(Gravity.CENTER);
-        input.setPadding(ui.dp(10), 0, ui.dp(10), 0);
-        input.setMinHeight(ui.dp(28));
-        input.setBackground(ui.rect(ui.c.amberSoft, 14, ui.c.amber, 1.5f));
-        actions.addView(input, PhoneUi.wrap());
-        actions.addView(host.marker(1), host.markerLp());
-        card.addView(actions, ui.topMargin(PhoneUi.fillW(), 8));
-
-        LinearLayout field = ui.hbox();
-        field.setPadding(ui.dp(10), 0, ui.dp(6), 0);
-        field.setMinimumHeight(ui.dp(32));
-        field.setBackground(ui.rect(ui.c.bg, 10, ui.c.amberLine, 1.5f));
-        field.addView(ui.text(CopyVdSetup.VD_HP_SKETCH_FIELD, PhoneType.VD_STEP_NOTE, ui.c.text3), PhoneUi.weight1());
-        field.addView(ui.icon("chev", 16, ui.c.amberText), PhoneUi.lp(ui.dp(16), ui.dp(16)));
-        LinearLayout fieldRow = ui.hbox();
-        fieldRow.addView(field, PhoneUi.weight1());
-        fieldRow.addView(host.marker(2), host.markerLp());
-        card.addView(fieldRow, ui.topMargin(PhoneUi.fillW(), 8));
-        box.addView(card, ui.topMargin(PhoneUi.fillW(), 8));
-
-        box.addView(ui.text(CopyVdSetup.VD_HP_SKETCH_CAP, PhoneType.VD_STEP_NOTE, ui.c.text2),
-                ui.topMargin(PhoneUi.fillW(), 8));
-        box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-        for (int i = 0; i < box.getChildCount(); i++) {
-            box.getChildAt(i).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        }
-        box.setScreenReaderFocusable(true);
-        box.setContentDescription(CopyVdSetup.VD_HP_SKETCH_CAP);
-        return box;
+        return host.notificationSketch(mark, CopyVdSetup.VD_HP_SKETCH_APP, CopyVdSetup.VD_HP_SKETCH_TITLE,
+                CopyVdSetup.VD_HP_SKETCH_BTN, CopyVdSetup.VD_HP_SKETCH_FIELD, CopyVdSetup.VD_HP_SKETCH_CAP);
     }
 
     /** 「遇到问题？」折叠（§12.10.3）：一行 48 dp；展开后每条前加粗短标题，条间 10 dp。 */

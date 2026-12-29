@@ -14,9 +14,9 @@ import java.util.regex.Pattern;
 
 import org.junit.Test;
 
-/** IMPL-SPEC §12.10.12 文案规则（P1 新加的文案类：CopyVdSetup，以及合并后的 CopyVdHelper / CopyPairNotif / CopyVdEngine）。 */
+/** IMPL-SPEC §12.10.12 文案规则（P1 新加的文案类：CopyVdSetup，以及合并后的 CopyVdHelper / CopyPairNotif）。 */
 public class CopyVdSetupTest {
-    private static List<CopyClasses.Entry> added() { return CopyClasses.entries(CopyClasses.added()); }
+    private static List<CopyClasses.Entry> added() { return CopyClasses.entries(CopyClasses.ADDED); }
 
     /** 主路径里不提 Shizuku：VD_HS_*、VD_HP_*、VD_HR_*、N_PAIR_*，两条例外。 */
     @Test public void mainPathNeverMentionsShizuku() {

@@ -6,9 +6,6 @@ import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.os.Build;
 import android.os.Bundle;
-import android.text.Spannable;
-import android.text.SpannableString;
-import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -57,6 +54,7 @@ final class VdHelperPages {
 
     private final MainActivity activity;
     private final PhoneUi ui;
+    private final VdPages host;
     private final ShizukuClient shizuku;
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
     private final VdBuiltinActions.Listener listener = s -> changed();
@@ -92,7 +90,8 @@ final class VdHelperPages {
     private Dialog privacy;
     private Dialog ask;
 
-    VdHelperPages(MainActivity activity, PhoneUi ui) {
+    VdHelperPages(VdPages host, MainActivity activity, PhoneUi ui) {
+        this.host = host;
         this.activity = activity;
         this.ui = ui;
         this.shizuku = ShizukuClient.get(activity);
@@ -370,7 +369,7 @@ final class VdHelperPages {
         switch (page) {
             case MANAGE: renderManage(fresh); break;
             case SHIZUKU: renderShizuku(fresh); break;
-            case NOTIF: renderNotif(fresh); break;
+            case NOTIF: if (BuildConfig.DEBUG) renderNotif(fresh); break;
         }
     }
 
@@ -757,9 +756,10 @@ final class VdHelperPages {
             String body1 = z.phase == ShizukuStartWatch.Phase.WAITING ? Copy.VD_START_WAITING
                     : z.phase == ShizukuStartWatch.Phase.CONFIRMING ? Copy.VD_START_CONFIRMING : CopyVdHelper.VD_HZ1_BODY;
             String button1 = z.phase == ShizukuStartWatch.Phase.CONFIRMING ? null : Copy.VD_REACT2_BTN;
-            steps.addView(step(1, current, false, CopyVdHelper.VD_HZ1_TITLE, body1, button1, this::startShizuku));
-            steps.addView(step(2, current, denied, Copy.VD_STEP5_TITLE, denied ? Copy.VD_STEP5_DENIED : Copy.VD_STEP5_BODY,
-                    denied ? Copy.VD_STEP5_RETRY : Copy.VD_STEP5_BTN, this::grantShizuku));
+            steps.addView(host.step(1, current, false, CopyVdHelper.VD_HZ1_TITLE, body1, null, null,
+                    button1, this::startShizuku));
+            steps.addView(host.step(2, current, denied, Copy.VD_STEP5_TITLE, denied ? Copy.VD_STEP5_DENIED : Copy.VD_STEP5_BODY,
+                    null, null, denied ? Copy.VD_STEP5_RETRY : Copy.VD_STEP5_BTN, this::grantShizuku));
             content.addView(steps, ui.topMargin(PhoneUi.fillW(), 16));
         }
         content.addView(ui.tip("info", CopyVdHelper.VD_HZ_NOTE), ui.topMargin(PhoneUi.fillW(), 12));
@@ -814,38 +814,6 @@ final class VdHelperPages {
 
     private void grantShizuku() {
         if (fixture == null) shizuku.requestPermission(REQ_SHIZUKU);
-    }
-
-    /** 步骤行（同首次设置页 §12.2 样式：序号圈、当前步展开说明和按钮，已完成打勾）。 */
-    private View step(int index, int current, boolean error, String title, String body, String label, Runnable action) {
-        boolean active = index == current;
-        boolean complete = index < current;
-        LinearLayout row = ui.hbox();
-        row.setGravity(Gravity.TOP);
-        row.setPadding(0, ui.dp(14), 0, ui.dp(14));
-        TextView number = ui.text(complete ? "✓" : Integer.toString(index), PhoneType.ROW_ADDR,
-                complete ? ui.c.amberText : active ? error ? ui.c.red : ui.c.ink : ui.c.text2);
-        number.setGravity(Gravity.CENTER);
-        number.setBackground(ui.rect(complete ? ui.c.surface2 : active && !error ? ui.c.amber : 0, 13,
-                active && error ? ui.c.red : ui.c.line2, active && !error || complete ? 0 : 1.5f));
-        row.addView(number, PhoneUi.lp(ui.dp(26), ui.dp(26)));
-        LinearLayout words = ui.vbox();
-        words.addView(ui.text(title, active ? PhoneType.VD_STEP_TITLE : PhoneType.VD_STEP_TITLE_DIM,
-                active ? ui.c.text1 : ui.c.text2));
-        if (active) {
-            words.addView(ui.text(marked(body, error ? ui.c.red : ui.c.text1), PhoneType.VD_STEP_BODY,
-                    error ? ui.c.red : ui.c.text2), ui.topMargin(PhoneUi.fillW(), 3));
-            if (label != null) {
-                TextView button = ui.nbtn(label, v -> action.run());
-                button.setTextColor(ui.c.ink);
-                ui.clickable(button, ui.rect(ui.c.amber, 22), 22, v -> action.run());
-                words.addView(button, ui.topMargin(PhoneUi.wrap(), 10));
-            }
-        }
-        LinearLayout.LayoutParams p = PhoneUi.weight1();
-        p.leftMargin = ui.dp(12);
-        row.addView(words, p);
-        return row;
     }
 
     // ---------------- V60 配对通知示意（只给夹具） ----------------
@@ -967,20 +935,7 @@ final class VdHelperPages {
     }
 
     private CharSequence marked(String value) {
-        return marked(value, ui.c.text1);
-    }
-
-    /** 文案里 **…** 的部分加粗（同首次设置页的标记）。 */
-    private CharSequence marked(String value, int boldColor) {
-        VdUi.Marked m = VdUi.marked(value);
-        if (m.bold.length == 0) return m.text;
-        SpannableString text = new SpannableString(m.text);
-        for (int i = 0; i + 1 < m.bold.length; i += 2) {
-            text.setSpan(new android.text.style.TypefaceSpan(PhoneType.SEMIBOLD), m.bold[i], m.bold[i + 1],
-                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-            text.setSpan(new ForegroundColorSpan(boldColor), m.bold[i], m.bold[i + 1], Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
-        return text;
+        return host.marked(value, ui.c.text1);
     }
 
     private FrameLayout.LayoutParams centered(float sizeDp) {

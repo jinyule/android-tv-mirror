@@ -22,6 +22,27 @@ def releaseKeyPassword = signingValue('keyPassword', 'JINGTOU_KEY_PASSWORD')
 def releaseSigningReady = [releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword]
     .every { it != null && !it.trim().isEmpty() }
 
+// 单独分发 APK 也带上仓库中的版权声明和许可原文。
+abstract class SenderNotices extends Sync {
+    @OutputDirectory abstract DirectoryProperty getAssetsDir()
+}
+
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    if (variant.buildType == 'release') {
+        // 让 ART 可直接映射 DEX，尤其是另起 app_process 的助手。显式 -PcompressDex=true 才压缩。
+        variant.packaging.dex.useLegacyPackaging.set(
+                providers.gradleProperty('compressDex').map { it.toBoolean() }.orElse(false))
+    }
+    def notices = tasks.register("copy${variant.name.capitalize()}Notices", SenderNotices) {
+        from(rootProject.projectDir) {
+            include 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses/Apache-2.0.txt',
+                    'sender/third_party/Shizuku-API-LICENSE.txt'
+        }
+        into assetsDir
+    }
+    variant.sources.assets.addGeneratedSourceDirectory(notices) { it.assetsDir }
+}
+
 android {
     // 纯 Java 模块：关掉 AGP 9 内置 Kotlin，否则会自动把 kotlin-stdlib 和 org.jetbrains:annotations 打进 APK
     enableKotlin = false
@@ -50,8 +71,9 @@ android {
 
     buildTypes {
         release {
-            minifyEnabled false
-            shrinkResources false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (releaseSigningReady) {
                 signingConfig signingConfigs.getByName('release')
             }
@@ -61,6 +83,7 @@ android {
     // WP-V：虚拟屏模式的跨进程接口（IVdService）和照搬的 Shizuku AIDL
     buildFeatures {
         aidl = true
+        buildConfig = true
     }
 
     compileOptions {

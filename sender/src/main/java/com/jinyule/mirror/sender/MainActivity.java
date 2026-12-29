@@ -281,7 +281,7 @@ public class MainActivity extends Activity {
     @Override
     protected void attachBaseContext(Context newBase) {
         super.attachBaseContext(newBase);
-        if (debugThemeOverride != 0 && TestExtras.enabled(newBase.getApplicationInfo().flags)) {
+        if (BuildConfig.DEBUG && debugThemeOverride != 0 && TestExtras.enabled(newBase.getApplicationInfo().flags)) {
             applyOverrideConfiguration(TestExtras.themeOverrideConfig(debugThemeOverride));
             appliedThemeOverride = debugThemeOverride;
         }
@@ -289,8 +289,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        // 补检视 m1：release 构建先判 debug 再读 extra（函数里判），不解包外部 Intent
-        int parsedTheme = TestExtras.parseThemeOverride(getApplicationInfo().flags, getIntent());
+        // 补检视 m1：release 构建先判 debug 再读 extra，不解包外部 Intent
+        int parsedTheme = debugTheme(getIntent());
         if (parsedTheme >= 0) {
             debugThemeOverride = parsedTheme;
         } else if (savedInstanceState == null && pendingReplay == null) {
@@ -314,7 +314,7 @@ public class MainActivity extends Activity {
         dialogNamePaint = ui.text("", PhoneType.DIALOG_TITLE, ui.c.text1).getPaint();
         switchNamePaint = ui.text("", PhoneType.SW_SUB, ui.c.text1).getPaint();
         vdPages = new VdPages(this, ui);
-        vdHelper = new VdHelperPages(this, ui);
+        vdHelper = new VdHelperPages(vdPages, this, ui);
         manage = new TvManage(this, ui);
         if (savedInstanceState != null) manage.restore(savedInstanceState);
         else showDeletedAgain(TvDelete.showAgain()); // 重新打开镜投：刚删掉的又可以搜到
@@ -330,19 +330,9 @@ public class MainActivity extends Activity {
             pendingTvId = savedInstanceState.getString(STATE_PENDING_TV_ID);
             String pkg = savedInstanceState.getString("vdPendingApp");
             if (pkg != null) pendingVdApp = new VdUi.App(pkg, savedInstanceState.getString("vdPendingLabel"));
-            if (!replayIntent) {
-                String fixture = savedInstanceState.getString("vdFixture");
-                vdReason = savedInstanceState.getString("vdReason");
-                VdHelperFixture helperFixture = VdHelperFixture.fromKey(getApplicationInfo().flags,
-                        VdHelperPages.savedFixture(savedInstanceState));
-                if (helperFixture != null) {
-                    applyHelperFixture(helperFixture, null);
-                } else if (fixture == null) {
-                    vdPages.restore(savedInstanceState);
-                    vdHelper.restore(savedInstanceState);
-                } else {
-                    applyVdFixture(TestExtras.vdCase(getApplicationInfo().flags, fixture), null);
-                }
+            if (!replayIntent && (!BuildConfig.DEBUG || !restoreFixture(savedInstanceState))) {
+                vdPages.restore(savedInstanceState);
+                vdHelper.restore(savedInstanceState);
             }
             expanded = savedInstanceState.getBoolean("tvExpanded");
             detailsExpanded = savedInstanceState.getBoolean("detailsExpanded");
@@ -460,11 +450,11 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        int parsedTheme = TestExtras.parseThemeOverride(getApplicationInfo().flags, intent);
+        int parsedTheme = debugTheme(intent);
         if (ui == null) {
             // 换主题的过渡实例：重建已经排上了，界面还没建，联调指令留给新实例（只在 debug 构建出现）
             if (parsedTheme >= 0) debugThemeOverride = parsedTheme;
-            if (TestExtras.enabled(getApplicationInfo().flags)) pendingReplay = intent;
+            if (BuildConfig.DEBUG && TestExtras.enabled(getApplicationInfo().flags)) pendingReplay = intent;
             return;
         }
         if (parsedTheme >= 0 && parsedTheme != debugThemeOverride) {
@@ -2314,6 +2304,25 @@ public class MainActivity extends Activity {
         return super.dispatchTouchEvent(event);
     }
 
+    private int debugTheme(Intent intent) {
+        return BuildConfig.DEBUG ? TestExtras.parseThemeOverride(getApplicationInfo().flags, intent) : -1;
+    }
+
+    private boolean restoreFixture(Bundle state) {
+        int flags = getApplicationInfo().flags;
+        if (!TestExtras.enabled(flags)) return false;
+        vdReason = state.getString("vdReason");
+        VdHelperFixture helper = VdHelperFixture.fromKey(flags, VdHelperPages.savedFixture(state));
+        if (helper != null) {
+            applyHelperFixture(helper, null);
+        } else {
+            String key = state.getString("vdFixture");
+            if (key == null) return false;
+            applyVdFixture(TestExtras.vdCase(flags, key), null);
+        }
+        return true;
+    }
+
     private void applyVdFixture(TestExtras.VdCase sample, Intent intent) {
         // dev-verify-4 D6：不论之前是哪个状态都撤掉测试通知。换主题时 Activity 会重建，新实例不知道上一个实例
         // 发过 V20 / V22 的通知，只看 vdTest 会漏撤
@@ -2370,7 +2379,7 @@ public class MainActivity extends Activity {
         if (intent == null) return;
         if (openPairingFromNotif(intent)) return;
         // 本页是导出的启动页：联调用的 extra 只在 debug 构建里处理，防止其他应用停止投屏或拉起授权流程
-        if (!TestExtras.enabled(getApplicationInfo().flags)) return;
+        if (!BuildConfig.DEBUG || !TestExtras.enabled(getApplicationInfo().flags)) return;
         if (intent.getBooleanExtra("break_scan", false)) {
             // dev-verify-4 R3-4：断行核对，结果在 logcat「断行核对」；--ef break_scale 1.5 按 1.5 倍字号排
             BreakScan.run(ui, intent.getFloatExtra("break_scale", 1f));
@@ -2522,6 +2531,23 @@ public class MainActivity extends Activity {
         afterStartPermissions();
     }
 
+    private Target takePendingTarget() {
+        Target target = pendingHost == null ? null : pendingTarget();
+        pendingHost = null;
+        pendingName = null;
+        pendingPort = 0;
+        pendingTvId = null;
+        return target;
+    }
+
+    /** A19/A22：授权通过才写历史，下一次开始后清掉手动选择。 */
+    private void rememberStart(Target target) {
+        DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port,
+                target.tvId);
+        clearManualChoice();
+        renderedListKey = null;
+    }
+
     private void afterStartPermissions() {
         if (pendingVdApp == null) {
             requestCapture();
@@ -2529,16 +2555,9 @@ public class MainActivity extends Activity {
         }
         VdUi.App app = pendingVdApp;
         pendingVdApp = null;
-        Target target = pendingHost == null ? null : pendingTarget();
-        pendingHost = null;
-        pendingName = null;
-        pendingPort = 0;
-        pendingTvId = null;
+        Target target = takePendingTarget();
         if (target != null) {
-            DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port,
-                    target.tvId);
-            clearManualChoice();
-            renderedListKey = null;
+            rememberStart(target);
             MirrorService.startVd(this, target, selectedMode(), app);
         }
         refreshStatus();
@@ -2584,21 +2603,13 @@ public class MainActivity extends Activity {
 
     private void activityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode != REQ_CAPTURE) return;
-        Target target = pendingHost == null ? null : pendingTarget();
-        pendingHost = null;
-        pendingName = null;
-        pendingPort = 0;
-        pendingTvId = null;
+        Target target = takePendingTarget();
         if (resultCode != RESULT_OK || data == null) {
             MirrorService.showStartResult(EndReason.Kind.AUTH_CANCELLED, target);
         } else if (target == null) {
             MirrorService.showStartResult(EndReason.Kind.TARGET_LOST, null);
         } else {
-            // A19/A22：授权通过才写历史，下一次开始后清掉手动选择。
-            DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port,
-                    target.tvId);
-            clearManualChoice();
-            renderedListKey = null;
+            rememberStart(target);
             MirrorService.start(this, target, selectedMode(), resultCode, data);
         }
         refreshStatus();

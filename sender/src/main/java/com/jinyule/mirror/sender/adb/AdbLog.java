@@ -1,5 +1,7 @@
 package com.jinyule.mirror.sender.adb;
 
+import com.jinyule.mirror.sender.BuildConfig;
+
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -17,9 +19,12 @@ public final class AdbLog {
         void onLine(String line);
     }
 
-    private static final int MAX_LINES = 400;
-    private static final ArrayDeque<String> LINES = new ArrayDeque<>();
-    private static final CopyOnWriteArrayList<Listener> LISTENERS = new CopyOnWriteArrayList<>();
+    // 只在 debug 页收集。独立初始化，Release 连队列和监听器都不用分配。
+    private static final class History {
+        static final int MAX_LINES = 400;
+        static final ArrayDeque<String> LINES = new ArrayDeque<>();
+        static final CopyOnWriteArrayList<Listener> LISTENERS = new CopyOnWriteArrayList<>();
+    }
 
     private AdbLog() {
     }
@@ -46,26 +51,27 @@ public final class AdbLog {
 
     /** 最近的日志行（旧的在前）。 */
     public static List<String> lines() {
-        synchronized (LINES) {
-            return new ArrayList<>(LINES);
+        synchronized (History.LINES) {
+            return new ArrayList<>(History.LINES);
         }
     }
 
     public static void addListener(Listener l) {
-        LISTENERS.add(l);
+        History.LISTENERS.add(l);
     }
 
     public static void removeListener(Listener l) {
-        LISTENERS.remove(l);
+        History.LISTENERS.remove(l);
     }
 
     private static void add(char level, String tag, String msg, Throwable t) {
+        if (!BuildConfig.DEBUG) return;
         String time = new SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT).format(new Date());
         String line = time + " " + level + " " + tag + ": " + msg + (t == null ? "" : "（" + t + "）");
-        synchronized (LINES) {
-            LINES.addLast(line);
-            while (LINES.size() > MAX_LINES) LINES.removeFirst();
+        synchronized (History.LINES) {
+            History.LINES.addLast(line);
+            while (History.LINES.size() > History.MAX_LINES) History.LINES.removeFirst();
         }
-        for (Listener l : LISTENERS) l.onLine(line);
+        for (Listener l : History.LISTENERS) l.onLine(line);
     }
 }

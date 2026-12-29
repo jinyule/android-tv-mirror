@@ -1537,10 +1537,8 @@ final class VdPages {
         pageRoot.addView(cta, p);
     }
 
-    private View step(int index, int current, boolean error, String title, String body, String path, String note,
-            String label, Runnable action) {
-        boolean active = index == current;
-        boolean complete = index < current;
+    /** 两条设置路径和助手管理页共用同一套序号、完成标志和错误样式。 */
+    LinearLayout stepRow(int index, boolean active, boolean complete, boolean error) {
         LinearLayout row = ui.hbox();
         row.setGravity(Gravity.TOP);
         row.setPadding(0, ui.dp(14), 0, ui.dp(14));
@@ -1550,6 +1548,14 @@ final class VdPages {
         number.setBackground(ui.rect(complete ? ui.c.surface2 : active && !error ? ui.c.amber : 0, 13,
                 active && error ? ui.c.red : ui.c.line2, active && !error || complete ? 0 : 1.5f));
         row.addView(number, PhoneUi.lp(ui.dp(26), ui.dp(26)));
+        return row;
+    }
+
+    View step(int index, int current, boolean error, String title, String body, String path, String note,
+            String label, Runnable action) {
+        boolean active = index == current;
+        boolean complete = index < current;
+        LinearLayout row = stepRow(index, active, complete, error);
         LinearLayout words = ui.vbox();
         words.addView(ui.text(title, active ? PhoneType.VD_STEP_TITLE : PhoneType.VD_STEP_TITLE_DIM,
                 active ? ui.c.text1 : ui.c.text2));
@@ -1670,7 +1676,9 @@ final class VdPages {
         steps.addView(guide(2, Copy.VD_PAIR2_TITLE, Copy.VD_PAIR2_BODY, null, null, Copy.VD_PAIR2_BTN,
                 this::openShizukuForPairing, null));
         steps.addView(guide(3, Copy.VD_PAIR3_TITLE, Copy.VD_PAIR3_BODY, null, null, null, null, null));
-        steps.addView(guide(4, Copy.VD_PAIR4_TITLE, Copy.VD_PAIR4_BODY, null, null, null, null, sketch()));
+        steps.addView(guide(4, Copy.VD_PAIR4_TITLE, Copy.VD_PAIR4_BODY, null, null, null, null,
+                notificationSketch(ui.icon("bell", 12, ui.c.amberText), Copy.VD_SKETCH_APP, Copy.VD_SKETCH_TITLE,
+                        Copy.VD_SKETCH_INPUT, Copy.VD_SKETCH_FIELD, Copy.VD_SKETCH_CAP)));
         steps.addView(guide(5, Copy.VD_PAIR5_TITLE, Copy.VD_PAIR5_BODY, null, null, null, null, null));
         content.addView(steps, ui.topMargin(PhoneUi.fillW(), 16));
         content.addView(stuckCard(), ui.topMargin(PhoneUi.fillW(), 12));
@@ -1738,12 +1746,8 @@ final class VdPages {
         return card;
     }
 
-    /**
-     * 通知栏示意图（B7 改进方案 B 第 4 步）：自己用 View 画的简化通知——Shizuku 的通知变成「已找到配对服务」，
-     * ①「输入配对码」按钮、② 填数字的框。不是系统截图，也不用 Shizuku 的图标（用通用的铃铛）。
-     * 整块读屏只读一遍说明文字。
-     */
-    private View sketch() {
+    /** Shizuku 配对第 4 步与内置配对共用的通知示意图。整块读屏只读一遍说明文字。 */
+    View notificationSketch(View icon, String appName, String title, String button, String hint, String caption) {
         LinearLayout box = ui.vbox();
         box.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(12));
         box.setBackground(ui.rect(ui.c.bg, 14, ui.c.line2, 1));
@@ -1760,16 +1764,16 @@ final class VdPages {
         LinearLayout app = ui.hbox();
         FrameLayout dot = new FrameLayout(activity);
         dot.setBackground(ui.rect(ui.c.amberSoft, 9));
-        dot.addView(ui.icon("bell", 12, ui.c.amberText), new FrameLayout.LayoutParams(ui.dp(12), ui.dp(12), Gravity.CENTER));
+        dot.addView(icon, new FrameLayout.LayoutParams(ui.dp(12), ui.dp(12), Gravity.CENTER));
         app.addView(dot, PhoneUi.lp(ui.dp(18), ui.dp(18)));
         LinearLayout.LayoutParams an = PhoneUi.wrap();
         an.leftMargin = ui.dp(6);
-        app.addView(ui.text(Copy.VD_SKETCH_APP, PhoneType.VD_STEP_NOTE, ui.c.text2), an);
+        app.addView(ui.text(appName, PhoneType.VD_STEP_NOTE, ui.c.text2), an);
         card.addView(app, PhoneUi.fillW());
-        card.addView(ui.text(Copy.VD_SKETCH_TITLE, PhoneType.ROW_TITLE, ui.c.text1), ui.topMargin(PhoneUi.fillW(), 6));
+        card.addView(ui.text(title, PhoneType.ROW_TITLE, ui.c.text1), ui.topMargin(PhoneUi.fillW(), 6));
 
         LinearLayout actions = ui.hbox();
-        TextView input = ui.text(Copy.VD_SKETCH_INPUT, PhoneType.VD_STEP_NOTE, ui.c.amberText);
+        TextView input = ui.text(button, PhoneType.VD_STEP_NOTE, ui.c.amberText);
         input.setGravity(Gravity.CENTER);
         input.setPadding(ui.dp(10), 0, ui.dp(10), 0);
         input.setMinHeight(ui.dp(28));
@@ -1783,7 +1787,7 @@ final class VdPages {
         field.setPadding(ui.dp(10), 0, ui.dp(6), 0);
         field.setMinimumHeight(ui.dp(32));
         field.setBackground(ui.rect(ui.c.bg, 10, ui.c.amberLine, 1.5f));
-        field.addView(ui.text(Copy.VD_SKETCH_FIELD, PhoneType.VD_STEP_NOTE, ui.c.text3), PhoneUi.weight1());
+        field.addView(ui.text(hint, PhoneType.VD_STEP_NOTE, ui.c.text3), PhoneUi.weight1());
         field.addView(ui.icon("chev", 16, ui.c.amberText), PhoneUi.lp(ui.dp(16), ui.dp(16)));
         LinearLayout fieldRow = ui.hbox();
         fieldRow.addView(field, PhoneUi.weight1());
@@ -1791,18 +1795,18 @@ final class VdPages {
         card.addView(fieldRow, ui.topMargin(PhoneUi.fillW(), 8));
         box.addView(card, ui.topMargin(PhoneUi.fillW(), 8));
 
-        box.addView(ui.text(Copy.VD_SKETCH_CAP, PhoneType.VD_STEP_NOTE, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 8));
+        box.addView(ui.text(caption, PhoneType.VD_STEP_NOTE, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 8));
         box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         for (int i = 0; i < box.getChildCount(); i++) {
             box.getChildAt(i).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         }
         box.setScreenReaderFocusable(true);
-        box.setContentDescription(Copy.VD_SKETCH_CAP);
+        box.setContentDescription(caption);
         return box;
     }
 
     /** 示意图上的序号标记：18 dp 实心琥珀圆 + 深色数字。 */
-    View marker(int n) {
+    private View marker(int n) {
         TextView t = ui.text(Integer.toString(n), PhoneType.VD_STEP_NOTE, ui.c.ink);
         t.setGravity(Gravity.CENTER);
         t.setIncludeFontPadding(false);
@@ -1810,7 +1814,7 @@ final class VdPages {
         return t;
     }
 
-    LinearLayout.LayoutParams markerLp() {
+    private LinearLayout.LayoutParams markerLp() {
         LinearLayout.LayoutParams p = PhoneUi.lp(ui.dp(18), ui.dp(18));
         p.leftMargin = ui.dp(6);
         p.gravity = Gravity.CENTER_VERTICAL;

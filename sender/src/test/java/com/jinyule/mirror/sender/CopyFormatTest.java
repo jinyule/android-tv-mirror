@@ -45,7 +45,7 @@ public class CopyFormatTest {
         assertTrue(checked > 50);
     }
 
-    /** 集成后：同一个常量名只在一个 Copy* 类里定义（各包各写一份会对不上，例如 V59 的原因句）；五个文案类都在。 */
+    /** 集成后：同一个常量名只在一个 Copy* 类里定义（各包各写一份会对不上，例如 V59 的原因句）；全部文案类都在。 */
     @Test public void noDuplicateNamesAcrossCopyClasses() {
         java.util.Map<String, String> seen = new java.util.HashMap<>();
         for (CopyClasses.Entry e : CopyClasses.entries(CopyClasses.all())) {
@@ -55,7 +55,12 @@ public class CopyFormatTest {
             }
         }
         java.util.Set<String> loaded = new java.util.HashSet<>();
-        for (Class<?> c : CopyClasses.all()) loaded.add(c.getSimpleName());
+        for (Class<?> c : CopyClasses.all()) assertTrue(c.getName(), loaded.add(c.getSimpleName()));
+        java.io.File dir = new java.io.File("src/main/java/com/jinyule/mirror/sender");
+        if (!dir.isDirectory()) dir = new java.io.File("sender", dir.getPath());
+        String[] files = dir.list((d, n) -> n.startsWith("Copy") && n.endsWith(".java") && !n.equals("CopyClasses.java"));
+        assertNotNull(dir.getAbsolutePath(), files);
+        for (String file : files) assertTrue(file, loaded.contains(file.substring(0, file.length() - 5)));
         for (String name : new String[] {"Copy", "CopyVdSetup", "CopyVdHelper", "CopyPairNotif"}) {
             org.junit.Assert.assertTrue(name + " 要纳入文案和断行扫描", loaded.contains(name));
         }

@@ -238,6 +238,29 @@ public class VdSetupPagesTest {
         assertFalse(shown.contains(CopyVdSetup.VD_HS2_TIME));
     }
 
+    @Test public void notificationSketchKeepsEachRoutesCopyAndOneAccessibilityTarget() {
+        MainActivity a = launch(fixture("V41", null));
+        checkSketch(a, CopyVdSetup.VD_HP_SKETCH_CAP, CopyVdSetup.VD_HP_SKETCH_APP,
+                CopyVdSetup.VD_HP_SKETCH_TITLE, CopyVdSetup.VD_HP_SKETCH_BTN, CopyVdSetup.VD_HP_SKETCH_FIELD);
+        controller.newIntent(fixture("V34", null));
+        ShadowLooper.idleMainLooper();
+        checkSketch(a, Copy.VD_SKETCH_CAP, Copy.VD_SKETCH_APP,
+                Copy.VD_SKETCH_TITLE, Copy.VD_SKETCH_INPUT, Copy.VD_SKETCH_FIELD);
+    }
+
+    private static void checkSketch(MainActivity a, String caption, String... labels) {
+        View text = find(a.getWindow().getDecorView(), caption);
+        assertNotNull(caption, text);
+        ViewGroup box = (ViewGroup) text.getParent();
+        assertTrue(box.isScreenReaderFocusable());
+        assertEquals(caption, box.getContentDescription().toString());
+        for (int i = 0; i < box.getChildCount(); i++) {
+            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
+                    box.getChildAt(i).getImportantForAccessibility());
+        }
+        for (String label : labels) assertNotNull(label, find(box, label));
+    }
+
     // ---------------- 正式流程（假引擎）----------------
 
     private VdBuiltinUi.Fake engine;
