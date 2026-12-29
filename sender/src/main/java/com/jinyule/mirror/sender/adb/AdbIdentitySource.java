@@ -19,6 +19,8 @@
  */
 package com.jinyule.mirror.sender.adb;
 
+import com.jinyule.mirror.sender.adb.AdbKeyStore.ClearResult;
+
 import java.io.IOException;
 
 /**
@@ -156,27 +158,33 @@ public final class AdbIdentitySource {
         return true;
     }
 
-    /** 解除配对：钥匙和缓存一起删掉，代次加一，下次配对用新钥匙。 */
-    public void forget() {
-        forget(null);
+    /** 解除配对：代次加一、清除缓存，返回钥匙的清除结果。 */
+    public ClearResult forget() {
+        return forget(null);
     }
 
     /**
      * 同上，在清钥匙之前、同一把锁里先跑 {@code clearMark}（清已配对标记；O40）。顺序是：代次加一（之后解除前取的钥匙
-     * 提交不了）→ 清标记 → 清钥匙。两步之间别的线程读到的是「没配对、钥匙还在」（和配对前一样），不会是「已配对、没钥匙」；
+     * 提交不了）→ 清标记 → 清钥匙。标记提交成功时，两步之间别的线程读到的是「没配对、钥匙还在」（和配对前一样），不会是「已配对、没钥匙」；
      * {@link #commitPairing} 和它互斥，插不进两步之间把标记写回来。{@code clearMark} 抛出也照样清钥匙。
      */
-    public synchronized void forget(Runnable clearMark) {
+    public synchronized ClearResult forget(java.util.function.BooleanSupplier clearMark) {
         epoch++;
         cached = null;
         pending = null;
+        ClearResult marker = ClearResult.ABSENT;
+        ClearResult keys;
         try {
-            if (clearMark != null) clearMark.run();
+            if (clearMark != null) marker = clearMark.getAsBoolean() ? ClearResult.CLEARED : ClearResult.FAILED;
         } finally {
-            store.clear();
-            state = State.NOT_LOADED;
-            problem = null;
+            try {
+                keys = store.clear();
+            } finally {
+                state = State.NOT_LOADED;
+                problem = null;
+            }
         }
+        return ClearResult.combine(marker, keys);
     }
 
     /** 读存着的那把；没有返回 null。 */

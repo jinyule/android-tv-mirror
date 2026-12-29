@@ -8,6 +8,8 @@ import static org.junit.Assert.assertTrue;
 import android.content.Context;
 
 import com.jinyule.mirror.sender.adb.AdbIdentitySource;
+import com.jinyule.mirror.sender.adb.AdbKeyStore.ClearResult;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
 import com.jinyule.mirror.sender.adb.AdbPairingCoordinator;
 import com.jinyule.mirror.sender.adb.AdbPairingSession;
 import com.jinyule.mirror.sender.adb.AdbSeamAccess;
@@ -20,6 +22,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
@@ -93,6 +96,38 @@ public class VdBuiltinUnpairSeamTest {
             AdbSeamAccess.idleAll();
             assertFalse(AndroidAdb.paired(app));
             assertEquals(AdbPairingSession.Phase.IDLE, c.session().phase);
+        } finally {
+            restore.run();
+            AdbSeamAccess.dropCoordinator();
+            AdbSeamAccess.idleAll();
+        }
+    }
+
+    @Test public void failedMemoryClearReachesUnpairCallbackAndStillClearsEngineRecords() throws Exception {
+        VdBuiltin.get(RuntimeEnvironment.getApplication());
+        AdbPairingCoordinator c = AdbSeamAccess.freshCoordinator(RuntimeEnvironment.getApplication());
+        Context app = AdbSeamAccess.appOf(c);
+        AdbSeamAccess.MemKeys keys = new AdbSeamAccess.MemKeys();
+        Runnable restore = AdbSeamAccess.useMemoryKeys(keys);
+        try {
+            keys.write(new byte[]{1});
+            keys.clearResult = ClearResult.FAILED;
+            List<String> order = new ArrayList<>();
+            EnumSet<UnpairIssue> issues = EnumSet.of(UnpairIssue.EXPIRY);
+            VdBuiltinEngine.UnpairSteps steps = VdBuiltinEngine.realUnpairSteps(app, () -> true,
+                    () -> order.add("stop"), () -> order.add("clear"));
+            Thread work = new Thread(() -> VdBuiltinEngine.unpairSteps(steps, issues));
+            work.start();
+            work.join(10_000);
+            assertFalse(work.isAlive());
+            assertEquals(List.of("stop", "clear"), order);
+            assertFalse(keys.empty());
+            assertFalse(c.unpairing());
+            assertEquals(EnumSet.of(UnpairIssue.EXPIRY, UnpairIssue.LOCAL_FAILED), issues);
+            AtomicReference<VdBuiltinActions.Result> result = new AtomicReference<>();
+            VdBuiltinActions.Done done = result::set;
+            done.onUnpaired(issues);
+            assertEquals(VdBuiltinActions.Result.PARTIAL, result.get());
         } finally {
             restore.run();
             AdbSeamAccess.dropCoordinator();

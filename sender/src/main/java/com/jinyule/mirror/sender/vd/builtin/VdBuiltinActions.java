@@ -29,7 +29,7 @@ public interface VdBuiltinActions {
         }
     }
 
-    enum UnpairIssue { EXPIRY, SECURE_SETTINGS, BATTERY, ACCESSIBILITY, STORAGE }
+    enum UnpairIssue { EXPIRY, SECURE_SETTINGS, BATTERY, ACCESSIBILITY, STORAGE, STOP, LOCAL_FAILED, LOCAL_UNKNOWN }
 
     enum Result {
         /** 做成了。 */
@@ -42,7 +42,7 @@ public interface VdBuiltinActions {
         UNVERIFIED,
         READ_FAILED,
         SAVE_FAILED,
-        /** 只做成一部分（解除配对：钥匙删了，但有几项没收回 → vd_hm_unpair_partial）。 */
+        /** 只做成一部分（解除配对：有项目没收回或清除结果不确定 → vd_hm_unpair_partial）。 */
         PARTIAL,
         /** 镜投助手没准备好，没改（vd_hc_fail）。 */
         NOT_READY,
@@ -122,7 +122,7 @@ public interface VdBuiltinActions {
     /**
      * 停投屏由界面先做；这里按顺序：助手不在就准备一次（最多 15 秒）→ 恢复授权超时（是镜投改的话）→ 收回两项授权 →
      * 停助手 → 删钥匙和 Keystore 条目 → 清掉 revoked、launchFailed、BSSID 记录（BSSID 由 ENG-B 那边清）。
-     * 钥匙一定删；有没收回的 → PARTIAL。
+     * 始终尝试清除本机配对信息。有项目没收回或无法确认清除时返回 PARTIAL。
      */
     void unpair(Done done);
 

@@ -42,9 +42,10 @@ public class AdbIdentitySourceTest {
         }
 
         @Override
-        public void clear() {
+        public ClearResult clear() {
             clears++;
             bytes = null;
+            return ClearResult.CLEARED;
         }
     }
 
@@ -185,6 +186,7 @@ public class AdbIdentitySourceTest {
         src.forget(() -> {
             keyAtMark[0] = m.bytes != null;
             epochAtMark[0] = src.epoch(); // 同一线程重入锁
+            return true;
         });
         assertTrue("清标记时钥匙还在（先标记后清钥匙）", keyAtMark[0]);
         assertEquals("清标记前代次已加一", e0 + 1, epochAtMark[0]);
@@ -219,6 +221,7 @@ public class AdbIdentitySourceTest {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+            return true;
         }));
         f.start();
         assertTrue(inMark.await(5, java.util.concurrent.TimeUnit.SECONDS));
@@ -251,8 +254,8 @@ public class AdbIdentitySourceTest {
             }
 
             @Override
-            public void clear() {
-                m.clear();
+            public ClearResult clear() {
+                return m.clear();
             }
         };
         AdbIdentitySource src = new AdbIdentitySource(failing, "jingtou@x");

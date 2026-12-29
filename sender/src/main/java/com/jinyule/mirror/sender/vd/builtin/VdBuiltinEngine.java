@@ -16,6 +16,7 @@ import android.os.SystemClock;
 import android.provider.Settings;
 
 import com.jinyule.mirror.sender.VdBuiltinBridge;
+import com.jinyule.mirror.sender.adb.AdbKeyStore.ClearResult;
 import com.jinyule.mirror.sender.adb.AdbLog;
 import com.jinyule.mirror.sender.adb.AdbPairingCleanup;
 import com.jinyule.mirror.sender.adb.AdbPairingCoordinator;
@@ -938,12 +939,16 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             }
             return !issues.isEmpty();
         }, connector::stop, () -> {
-            if (!prefs.clearAfterUnpair(comp.noExpiryPending(), comp.autoPending())) issues.add(UnpairIssue.STORAGE);
+            try {
+                if (!prefs.clearAfterUnpair(comp.noExpiryPending(), comp.autoPending())) issues.add(UnpairIssue.STORAGE);
+            } catch (RuntimeException e) {
+                issues.add(UnpairIssue.STORAGE);
+            }
             connector.round().clearFailed();
             synchronized (VdBuiltinEngine.this) {
                 envCause = FailCause.NONE;
             }
-        }));
+        }), issues);
         AdbLog.i(TAG, "解除配对：" + (issues.isEmpty() && !partial ? "全部收回" : "部分项目没收回"));
         publish();
         if (partial && issues.isEmpty()) reply(done, Result.PARTIAL);
@@ -963,7 +968,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
         void stop();
 
-        void forget();
+        ClearResult forget();
     }
 
     /**
@@ -1003,9 +1008,12 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             }
 
             @Override
-            public void forget() {
-                AndroidAdb.forget(app);
-                clearRecords.run();
+            public ClearResult forget() {
+                try {
+                    return AndroidAdb.forget(app);
+                } finally {
+                    clearRecords.run();
+                }
             }
         };
     }
@@ -1023,6 +1031,10 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     /** 按 A6 的顺序做；返回是否有没收回的项目。 */
     static boolean unpairSteps(UnpairSteps s) {
+        return unpairSteps(s, EnumSet.noneOf(UnpairIssue.class));
+    }
+
+    static boolean unpairSteps(UnpairSteps s, EnumSet<UnpairIssue> issues) {
         s.seal();
         try {
             boolean partial;
@@ -1031,9 +1043,21 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             } catch (RuntimeException e) {
                 partial = true;
             }
-            s.stop();
-            s.forget();
-            return partial;
+            try {
+                s.stop();
+            } catch (RuntimeException e) {
+                issues.add(UnpairIssue.STOP);
+            }
+            ClearResult local;
+            try {
+                local = s.forget();
+            } catch (RuntimeException e) {
+                local = ClearResult.UNKNOWN;
+            }
+            if (local == null || !local.complete()) {
+                issues.add(local == ClearResult.FAILED ? UnpairIssue.LOCAL_FAILED : UnpairIssue.LOCAL_UNKNOWN);
+            }
+            return partial || !issues.isEmpty();
         } finally {
             // ENG-B 建议：显式结束「解除中」，stop / forget 抛出来也不会一直挂着
             s.release();

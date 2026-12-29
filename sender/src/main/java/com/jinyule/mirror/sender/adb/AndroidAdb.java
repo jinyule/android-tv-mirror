@@ -27,6 +27,8 @@ import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 
+import com.jinyule.mirror.sender.adb.AdbKeyStore.ClearResult;
+
 import java.io.File;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
@@ -191,7 +193,7 @@ public final class AndroidAdb {
     }
 
     /** 删除钥匙、已配对标记和端口缓存（「忘记配对」用）；设备那边的授权记录要由用户在系统设置里撤销。 */
-    public static void forget(Context context) {
+    public static ClearResult forget(Context context) {
         // 复检 m1：和连 adbd 的握手串行。连接器整轮候选遍历都拿着这把锁（取锁时查过已配对），解除插不进候选之间，
         // 清掉钥匙之后不会再用先前装入的身份去握手；正在进行的那次握手做完才清
         java.util.concurrent.locks.ReentrantLock lock = handshakeLock;
@@ -207,11 +209,14 @@ public final class AndroidAdb {
             // O40：先清已配对标记、再清钥匙，两步在钥匙来源的同一把锁里（代次先加一，配对提交插不进来写回标记）。
             // 两步之间别的线程（握手前复核、引擎读配对状态）看到的是「没配对」，不会是「已配对、钥匙没了」。
             // 同步写：之后马上会结束配对会话、收回授权，标记不能晚于钥匙落盘（检视 A6）
-            identities(context).forget(() -> {
-                if (!prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PAIRED_SESSION).remove(KEY_PORT).commit()) {
-                    AdbLog.w(TAG, "已配对标记没清掉");
-                }
+            return identities(context).forget(() -> {
+                boolean ok = prefs(context).edit().remove(KEY_PAIRED).remove(KEY_PAIRED_SESSION).remove(KEY_PORT).commit();
+                if (!ok) AdbLog.w(TAG, "已配对标记没清掉");
+                return ok;
             });
+        } catch (RuntimeException e) {
+            AdbLog.w(TAG, "未能确认清除本机配对信息", e);
+            return ClearResult.UNKNOWN;
         } finally {
             if (locked) lock.unlock();
         }
@@ -369,17 +374,36 @@ public final class AndroidAdb {
             }
 
             @Override
-            public void clear() {
-                file.clear();
-                try {
+            public ClearResult clear() {
+                return clearKeys(file, () -> {
                     KeyStore ks = KeyStore.getInstance(KEYSTORE);
                     ks.load(null);
                     ks.deleteEntry(WRAP_ALIAS);
-                } catch (GeneralSecurityException | IOException e) {
-                    AdbLog.w(TAG, "删除 Keystore 包装密钥失败", e);
-                }
+                    return ks.containsAlias(WRAP_ALIAS) ? ClearResult.FAILED : ClearResult.CLEARED;
+                });
             }
         };
+    }
+
+    interface ClearAlias {
+        ClearResult run() throws GeneralSecurityException, IOException;
+    }
+
+    static ClearResult clearKeys(AdbKeyStore file, ClearAlias alias) {
+        ClearResult key;
+        try {
+            key = file.clear();
+        } catch (RuntimeException e) {
+            key = ClearResult.UNKNOWN;
+        }
+        ClearResult wrap;
+        try {
+            wrap = alias.run();
+        } catch (GeneralSecurityException | IOException | RuntimeException e) {
+            AdbLog.w(TAG, "未能确认删除 Keystore 包装密钥", e);
+            wrap = ClearResult.UNKNOWN;
+        }
+        return ClearResult.combine(key, wrap);
     }
 
     private static SecretKey wrappingKey() throws GeneralSecurityException, IOException {

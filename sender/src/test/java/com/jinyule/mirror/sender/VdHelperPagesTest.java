@@ -441,6 +441,21 @@ public class VdHelperPagesTest {
         assertFalse(snapshot().noExpiryOn());
     }
 
+    @Test public void unpairAnnouncesLocalFailureAlongsideUnconfirmedExpiry() {
+        launch("V55", "unverified");
+        ((VdHelperFake) helper().actions()).unpairIssues.add(VdBuiltinActions.UnpairIssue.LOCAL_FAILED);
+        click(activityRoot(), CopyVdHelper.VD_HM_UNPAIR_SUB);
+        click(dialogWith(CopyVdHelper.VD_HM_UNPAIR_TITLE).getWindow().getDecorView(), CopyVdHelper.VD_HM_UNPAIR_OK);
+        idle(600);
+        TextView label = find(activityRoot(), CopyVdHelper.VD_HM_UNPAIR_LOCAL_FAILED);
+        assertNotNull(label);
+        assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, ((View) label.getParent()).getAccessibilityLiveRegion());
+        assertTrue(label.getText().toString().contains("已配对的设备"));
+        assertTrue(label.getText().toString().contains(CopyVdHelper.VD_HM_UNPAIR_EXPIRY));
+        assertFalse(shows(CopyVdHelper.VD_HM_UNPAIR_SNACK));
+        assertFalse(shows(CopyVdHelper.VD_HM_UNPAIR_CLEARED));
+    }
+
     @Test public void unverifiedUnpairAnnouncesOnlyTheOutstandingItem() {
         launch("V55", "unverified");
         click(activityRoot(), CopyVdHelper.VD_HM_UNPAIR_SUB);

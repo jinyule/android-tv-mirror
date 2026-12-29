@@ -45,17 +45,18 @@ public class AdbForgetOrderTest {
         }
 
         @Override
-        public void clear() {
+        public ClearResult clear() {
             bytes = null;
             CountDownLatch c = cleared;
             CountDownLatch r = release;
-            if (c == null || r == null) return;
+            if (c == null || r == null) return ClearResult.CLEARED;
             c.countDown();
             try {
                 r.await(10, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+            return ClearResult.CLEARED;
         }
     }
 

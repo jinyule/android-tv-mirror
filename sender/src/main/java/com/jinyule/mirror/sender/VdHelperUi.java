@@ -195,14 +195,22 @@ final class VdHelperUi {
         return Copy.f(CopyVdHelper.VD_HM_STOP_ASK_BODY, castingApp);
     }
 
-    /** 解除配对后的轻提示：钥匙一定删了；有没收回的（PARTIAL / 其他失败）照实说哪几项要自己关。 */
+    /** 解除配对后的轻提示：只有总结果时，不推断哪一步已经完成。 */
     static String unpairSnack(VdBuiltinActions.Result r) {
         return r == VdBuiltinActions.Result.OK ? CopyVdHelper.VD_HM_UNPAIR_SNACK : CopyVdHelper.VD_HM_UNPAIR_PARTIAL;
     }
 
     static String unpairSnack(java.util.Set<UnpairIssue> issues) {
         if (issues.isEmpty()) return CopyVdHelper.VD_HM_UNPAIR_SNACK;
-        StringBuilder message = new StringBuilder(CopyVdHelper.VD_HM_UNPAIR_CLEARED);
+        StringBuilder message = new StringBuilder();
+        if (issues.contains(UnpairIssue.LOCAL_FAILED) || issues.contains(UnpairIssue.LOCAL_UNKNOWN)) {
+            message.append(issues.contains(UnpairIssue.LOCAL_FAILED)
+                    ? CopyVdHelper.VD_HM_UNPAIR_LOCAL_FAILED : CopyVdHelper.VD_HM_UNPAIR_LOCAL_UNKNOWN);
+            message.append(CopyVdHelper.VD_HM_UNPAIR_LOCAL_CHECK);
+        } else if (!issues.contains(UnpairIssue.STORAGE)) {
+            message.append(CopyVdHelper.VD_HM_UNPAIR_CLEARED);
+        }
+        if (issues.contains(UnpairIssue.STOP)) message.append(CopyVdHelper.VD_HM_UNPAIR_STOP);
         if (issues.contains(UnpairIssue.EXPIRY)) message.append(CopyVdHelper.VD_HM_UNPAIR_EXPIRY);
         if (issues.contains(UnpairIssue.SECURE_SETTINGS)) message.append(CopyVdHelper.VD_HM_UNPAIR_SECURE);
         if (issues.contains(UnpairIssue.BATTERY)) message.append(CopyVdHelper.VD_HM_UNPAIR_BATTERY);
