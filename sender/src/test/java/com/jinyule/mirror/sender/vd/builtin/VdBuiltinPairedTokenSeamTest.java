@@ -139,4 +139,49 @@ public class VdBuiltinPairedTokenSeamTest {
         assertNull(gate.startIfCurrent(gate.ticket(), false, VdBuiltinEngine.originOf(tokens, t), () -> started.add("ok")));
         assertEquals(Collections.singletonList("ok"), started);
     }
+
+    /** bacb9817 / 16fdceb8：真实凭据跨会话失效，领票后停止、嵌套解除、再次领票独立生效。 */
+    @Test public void queuedPrepareProperty() throws Exception {
+        long previous = succeed();
+        endOffMain();
+        long current = succeed();
+        com.jinyule.mirror.proto.testing.Prop.forAll("prepare token", 100, r -> {
+            PrepareGate local = new PrepareGate();
+            long ticket = local.ticket();
+            boolean stale = false;
+            int unpair = 0;
+            for (int i = 0; i < 60; ++i) {
+                switch (r.nextInt(6)) {
+                    case 0:
+                        local.stop(() -> {});
+                        stale = true;
+                        break;
+                    case 1:
+                        local.beginUnpair();
+                        unpair++;
+                        stale = true;
+                        break;
+                    case 2:
+                        if (unpair > 0) {
+                            local.endUnpair();
+                            unpair--;
+                        }
+                        break;
+                    case 3:
+                        ticket = local.ticket();
+                        stale = false;
+                        break;
+                    default:
+                        boolean forUnpair = r.nextBoolean();
+                        long token = r.nextBoolean() ? previous : current;
+                        boolean[] ran = {false};
+                        String rejection = local.startIfCurrent(ticket, forUnpair,
+                                VdBuiltinEngine.originOf(tokens, token), () -> ran[0] = true);
+                        boolean allowed = !stale && token == current && (forUnpair || unpair == 0);
+                        assertEquals(allowed, rejection == null);
+                        assertEquals(allowed, ran[0]);
+                }
+            }
+        });
+    }
 }

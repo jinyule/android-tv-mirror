@@ -99,4 +99,28 @@ public class AdbQrPayloadTest {
         assertFalse("配对码弹框的 adb- 服务不算陌生", AdbQrPayload.isForeign("adb-1234ABCD-xyz", "studio-k3j9x2m7qa"));
         assertFalse(AdbQrPayload.isForeign("", "studio-k3j9x2m7qa"));
     }
+
+    /** baac8c74 / c942781c：传输长度、重名后缀和可清除内容。断言不输出凭据。 */
+    @Test public void payloadProperty() {
+        com.jinyule.mirror.proto.testing.Prop.forAll("qr payload", 200, r -> {
+            Random rng = new Random(r.nextLong());
+            String name = AdbQrPayload.newServiceName(rng);
+            char[] pwd = AdbQrPayload.newPassword(rng);
+            char[] payload = AdbQrPayload.content(name, pwd);
+            try {
+                assertTrue(AdbQrPayload.validName(name));
+                assertEquals(12, pwd.length);
+                assertEquals(42, payload.length);
+                assertTrue(PairQr.isValidQr(payload));
+                assertTrue(AdbQrPayload.matches(name + " (" + r.nextInt(2, 999) + ")", name));
+                assertFalse(AdbQrPayload.matches(name + " (x)", name));
+                assertTrue(AdbQrPayload.isForeign(name + "z", name));
+            } finally {
+                AdbQrPayload.wipe(pwd);
+                AdbQrPayload.wipe(payload);
+            }
+            for (char c : pwd) assertTrue(c == 0);
+            for (char c : payload) assertTrue(c == 0);
+        });
+    }
 }

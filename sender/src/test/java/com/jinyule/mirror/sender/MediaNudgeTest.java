@@ -329,4 +329,17 @@ public class MediaNudgeTest {
         assertEquals(MediaNudge.MAX_PER_SESSION, n.used());
         assertEquals(List.of(Copy.P_AUDIO_SILENT_PAUSE_PLAY), env.hints);
     }
+
+    /** ee726126：自然结束不能当作自己暂停成功，尤其媒体键收件人已经变了。 */
+    @Test public void lateStopProperty() {
+        com.jinyule.mirror.proto.testing.Prop.forAll("media nudge", 200, r -> {
+            FakeEnv env = new FakeEnv(VIDEO);
+            env.target = OTHER;
+            env.at(r.nextInt(301, 2000), () -> env.playing.remove(VIDEO));
+            MediaNudge nudge = run(env);
+            assertEquals(List.of(PAUSE), env.keys);
+            assertEquals(0, nudge.playsSent());
+            assertFalse(env.playing.contains(OTHER));
+        });
+    }
 }
