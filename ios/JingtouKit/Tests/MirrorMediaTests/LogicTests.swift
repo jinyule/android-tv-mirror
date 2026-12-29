@@ -151,6 +151,21 @@ final class ClockTests: XCTestCase {
         return (at, pts)
     }
 
+    func testFutureFrameDoesNotShiftTheStream() {
+        for delta in [-201, -200, 10, 200, 201, 10_000] {
+            var c = FrameClock()
+            let now = 1000 * ms
+            c.configure(fps: 60, nowNs: now)
+            c.arrived(now)
+            let pts = c.drawn(now, sourcePtsNs: now + Int64(delta) * ms)
+            XCTAssertEqual(pts, abs(delta) <= 200 ? now + Int64(delta) * ms : now)
+            c.arrived(now + 17 * ms)
+            let next = c.drawn(now + 17 * ms, sourcePtsNs: now + 17 * ms)
+            XCTAssertGreaterThan(next, pts)
+            XCTAssertLessThanOrEqual(next, now + 217 * ms)
+        }
+    }
+
     func testFollowsSource() {
         let src = (0..<30).map { Int64($0) * 33 }
         XCTAssertEqual(run(60, to: 1000, frames: src).at.filter { $0 < 990 }, src)

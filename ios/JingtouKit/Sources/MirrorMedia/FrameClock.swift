@@ -64,8 +64,13 @@ struct FrameClock {
 
     /// 记一帧，返回它的时间戳：刚采到的帧用采集时刻，重复的、放久了的用当前时刻，间隔不小于 I − 容差。
     mutating func drawn(_ nowNs: Int64, sourcePtsNs: Int64) -> Int64 {
-        var pts = newFrame && sourcePtsNs > 0 && nowNs - sourcePtsNs <= Self.staleNs ? sourcePtsNs : nowNs
-        if lastPtsNs > 0 { pts = max(pts, lastPtsNs + intervalNs - toleranceNs) }
+        // 采集时钟偶尔也会超前。过远的未来值一旦采用，后续正常帧会被最小间隔一直推着走。
+        let (age, overflow) = nowNs.subtractingReportingOverflow(sourcePtsNs)
+        var pts = newFrame && sourcePtsNs > 0 && !overflow && (-Self.staleNs...Self.staleNs).contains(age) ? sourcePtsNs : nowNs
+        if lastPtsNs > 0 {
+            let (next, overflow) = lastPtsNs.addingReportingOverflow(intervalNs - toleranceNs)
+            pts = max(pts, overflow ? .max : next)
+        }
         lastPtsNs = pts
         lastDrawNs = nowNs
         creditNs = max(0, creditNs - intervalNs)
