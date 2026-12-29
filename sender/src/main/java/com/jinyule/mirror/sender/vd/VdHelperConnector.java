@@ -55,8 +55,12 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -156,7 +160,10 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
 
         void unlink();
 
-        void destroy();
+        void destroy() throws RemoteException;
+
+        /** 只在停止线程核对被摘下的这个助手，不能回查连接器里的新一代。 */
+        default boolean exited() { return !ping(); }
 
         IVdService service();
     }
@@ -244,6 +251,8 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     private int castLeases;
     private String detail = "";
     private boolean userStopped;
+    /** 控制线程先停、解除线程随后停时，共用同一批助手的结果。 */
+    private StopResult lastStop;
     /** 正在跑的尝试的代次（没有时 -1）。 */
     private int attemptGen = -1;
     private java.util.concurrent.Future<?> pending;
@@ -485,26 +494,68 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
      * 记「用户停了」，让手里的助手退出。停了以后非用户触发不会再起。
      */
     public void stop() {
-        Peer target;
-        Peer extra;
-        synchronized (this) {
-            userStopped = true;
-            deferred = false;
-            round.stop();
-            cancelPending();
-            target = peer;
-            extra = pendingResume != null ? pendingResume.peer : launchHandoff != null ? launchHandoff.peer : null;
-            dropPeerLocked();
-            pendingResume = null;
-            launchHandoff = null;
-            launchGen = -1;
-            // 集成检视 A6：在锁里作废口令，和尝试在锁里签发口令互斥
-            env.forgetNonces();
-            changed(target != null ? "已让助手退出" : "已停止（手里没有助手）");
-            notifyAll();
+        stopAsync();
+    }
+
+    /** 仅记录本批目标的退出情况，不持有助手、引擎或界面的引用。迟到结果不回调引擎。 */
+    public static final class StopResult {
+        private final CountDownLatch remaining;
+        private volatile boolean failed;
+
+        private StopResult(int count) {
+            remaining = new CountDownLatch(count);
         }
-        if (target != null) destroyAsync(target, "stop()");
-        if (extra != null && extra != target) destroyAsync(extra, "stop()：待认领的助手");
+
+        private void finish(boolean exited) {
+            if (!exited) failed = true;
+            remaining.countDown();
+        }
+
+        /** 仅后台线程在所有锁外调用。所有目标共享一次预算，涵盖正常收尾的两次 300ms 暂停。 */
+        public boolean awaitConfirmed() {
+            try {
+                return remaining.await(1_500, TimeUnit.MILLISECONDS) && !failed;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+    }
+
+    /** 立即作废本轮，异步销毁。摘下时就发布结果句柄，避免并发 stop 看到空槽误报完成。 */
+    public StopResult stopAsync() {
+        Set<Peer> targets = Collections.newSetFromMap(new IdentityHashMap<>());
+        StopResult result = null;
+        try {
+            synchronized (this) {
+                if (peer != null) targets.add(peer);
+                if (pendingResume != null) targets.add(pendingResume.peer);
+                if (launchHandoff != null) targets.add(launchHandoff.peer);
+                if (!userStopped || lastStop == null || !targets.isEmpty()) lastStop = new StopResult(targets.size());
+                result = lastStop;
+                userStopped = true;
+                deferred = false;
+                round.stop();
+                cancelPending();
+                dropPeerLocked();
+                pendingResume = null;
+                launchHandoff = null;
+                launchGen = -1;
+                // 集成检视 A6：在锁里作废口令，和尝试在锁里签发口令互斥
+                try {
+                    env.forgetNonces();
+                } catch (RuntimeException e) {
+                    result.failed = true;
+                    AdbLog.w(TAG, "作废交接口令失败，仍尝试让助手退出", e);
+                }
+                notifyAll();
+                changed(targets.isEmpty() ? "已停止（手里没有助手）" : "正在让助手退出");
+                return result;
+            }
+        } finally {
+            // 监听器抛出也不能跳过销毁。锁外只用这次摘下的对象。
+            if (result != null) for (Peer p : targets) destroyAsync(p, "stop()", result);
+        }
     }
 
     /**
@@ -1532,9 +1583,26 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     }
 
     private void destroyAsync(Peer p, String why) {
+        destroyAsync(p, why, null);
+    }
+
+    private void destroyAsync(Peer p, String why, StopResult result) {
         new Thread(() -> {
-            p.destroy();
-            AdbLog.i(TAG, "已让助手退出（" + why + "）");
+            boolean exited = false;
+            try {
+                try {
+                    p.destroy();
+                } catch (RemoteException e) {
+                    // 助手在 destroy 内 System.exit，正常退出也可能收不到应答。异常本身不能证明退出。
+                    AdbLog.d(TAG, "助手退出未收到应答（" + why + "）");
+                }
+                exited = p.exited();
+                if (!exited) AdbLog.w(TAG, "未确认助手退出（" + why + "）");
+            } catch (RuntimeException e) {
+                AdbLog.w(TAG, "停止助手失败（" + why + "）", e);
+            } finally {
+                if (result != null) result.finish(exited);
+            }
         }, "镜投-助手停止").start();
     }
 
@@ -1800,12 +1868,14 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         }
 
         @Override
-        public void destroy() {
-            try {
-                service.destroy();
-            } catch (RemoteException | RuntimeException e) {
-                // destroy 里助手 System.exit，调用方多半收到 DeadObjectException，属正常
-            }
+        public void destroy() throws RemoteException {
+            service.destroy();
+        }
+
+        @Override
+        public boolean exited() {
+            // ping() 也会把调用异常折成 false。停止需要明确的死亡状态，核对本地 Binder 标志。
+            return !service.asBinder().isBinderAlive();
         }
 
         @Override
