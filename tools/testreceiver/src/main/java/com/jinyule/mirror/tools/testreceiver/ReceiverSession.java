@@ -7,6 +7,7 @@ import com.jinyule.mirror.proto.MessageReader;
 import com.jinyule.mirror.proto.MessageWriter;
 import com.jinyule.mirror.proto.Protocol;
 import com.jinyule.mirror.proto.ProtocolFields;
+import com.jinyule.mirror.proto.TrustProof;
 import com.jinyule.mirror.proto.TvTip;
 
 import java.io.BufferedInputStream;
@@ -107,7 +108,7 @@ final class ReceiverSession implements Runnable {
                 throw new IOException("第一条消息不是 HELLO: " + hello);
             }
             KeyValues hk = hello.kv();
-            log("HELLO " + hk);
+            log("HELLO " + TrustProof.redact(hk));
             long waitMs = ProtocolFields.waitMs(hk);
             long waitLeftMs = ProtocolFields.waitLeftMs(hk);
             if (waitMs != ProtocolFields.ABSENT || waitLeftMs != ProtocolFields.ABSENT) {
@@ -128,13 +129,13 @@ final class ReceiverSession implements Runnable {
                     ack.put(Protocol.KEY_DENY_SCOPE, opt.denyScope).put(Protocol.KEY_RETRY_AFTER_MS, opt.retryAfterMs);
                 }
                 writer.write(Message.kv(Protocol.HELLO_ACK, ack));
-                log("已拒绝连接: " + ack);
+                log("已拒绝连接: " + TrustProof.redact(ack));
                 Thread.sleep(500);
                 return;
             }
             ack.put("accepted", 1);
             writer.write(Message.kv(Protocol.HELLO_ACK, ack));
-            log("HELLO_ACK " + ack);
+            log("HELLO_ACK " + TrustProof.redact(ack));
             senderMode = hello.kv().get("mode", "?");
             scheduleTimers();
             readLoop(reader);
