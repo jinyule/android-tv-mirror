@@ -56,12 +56,13 @@ public class VdBuiltinUnpairQrSeamTest {
         AdbSeamAccess.idleAll();
     }
 
-    @After public void tearDown() {
-        if (c != null) c.end();
-        AdbSeamAccess.idleAll();
-        restoreKeys.run();
-        restoreFakes.run();
-        AdbSeamAccess.dropCoordinator();
+    @After public void tearDown() throws InterruptedException {
+        try {
+            AdbSeamAccess.finishCoordinator(c);
+        } finally {
+            restoreKeys.run();
+            restoreFakes.run();
+        }
     }
 
     private static VdBuiltinActions.QrTarget target() {

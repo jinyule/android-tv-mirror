@@ -94,9 +94,7 @@ public class VdBuiltinUnpairSeamTest {
             assertFalse(AndroidAdb.paired(app));
             assertEquals(AdbPairingSession.Phase.IDLE, c.session().phase);
         } finally {
-            restore.run();
-            AdbSeamAccess.dropCoordinator();
-            AdbSeamAccess.idleAll();
+            finish(c, restore);
         }
     }
 
@@ -123,9 +121,7 @@ public class VdBuiltinUnpairSeamTest {
             assertEquals(-1, AndroidAdb.pairedSession(app));
             assertTrue(keys.empty());
         } finally {
-            restore.run();
-            AdbSeamAccess.dropCoordinator();
-            AdbSeamAccess.idleAll();
+            finish(c, restore);
         }
     }
 
@@ -157,9 +153,15 @@ public class VdBuiltinUnpairSeamTest {
             assertFalse("清完记录后结束解除中", c.unpairing());
             assertFalse(AndroidAdb.paired(app));
         } finally {
+            finish(c, restore);
+        }
+    }
+
+    private static void finish(AdbPairingCoordinator c, Runnable restore) throws InterruptedException {
+        try {
+            AdbSeamAccess.finishCoordinator(c);
+        } finally {
             restore.run();
-            AdbSeamAccess.dropCoordinator();
-            AdbSeamAccess.idleAll();
         }
     }
 }
