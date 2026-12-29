@@ -641,12 +641,13 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     public void stopHelper(Done done) {
         control.post(() -> {
             // 复检 F9：代次加一，排着的准备轮到时作废；和准备的「复核 → request」互斥
+            VdHelperConnector.StopResult[] stop = new VdHelperConnector.StopResult[1];
             prepGate.stop(() -> {
                 prefs.setUserStopped(true);
-                connector.stop();
+                stop[0] = connector.stopAsync();
             });
             publish();
-            reply(done, Result.OK);
+            reply(done, stop[0].awaitConfirmed() ? Result.OK : Result.PARTIAL);
         });
     }
 
@@ -944,7 +945,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 }
             }
             return !issues.isEmpty();
-        }, connector::stop, () -> {
+        }, () -> {
+            if (!connector.stopAsync().awaitConfirmed()) issues.add(UnpairIssue.STOP);
+        }, () -> {
             try {
                 if (!prefs.clearAfterUnpair(comp.noExpiryPending(), comp.autoPending())) issues.add(UnpairIssue.STORAGE);
             } catch (RuntimeException e) {
