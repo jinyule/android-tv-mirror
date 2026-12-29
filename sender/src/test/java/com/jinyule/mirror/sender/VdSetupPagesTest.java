@@ -1,5 +1,7 @@
 package com.jinyule.mirror.sender;
 
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.NoExpiry;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -850,16 +852,18 @@ public class VdSetupPagesTest {
         set(paired().helper(Helper.READY).build());
         assertEquals("BUILTIN", page(a));
         assertTrue(texts(a).contains(CopyVdSetup.VD_HC_CARD_TITLE));
-        set(paired().helper(Helper.READY).expireOff(true).build());
+        set(paired().helper(Helper.READY).expiry(NoExpiry.ON_BY_MIRROR, false).build());
         assertTrue(texts(a).contains(CopyVdSetup.VD_HC_CARD_TITLE));
         // 进成功页时已经不过期：不显示
         tearDown();
         VdBuiltinUi.override = true;
         a = real(new VdBuiltinUi.Builder().build(), GOOD, true);
         pages(a).openBuiltinSetup(false);
-        set(paired().helper(Helper.READY).expireOff(true).build());
+        set(paired().helper(Helper.READY).expiry(NoExpiry.ON_BY_MIRROR, false).build());
         assertEquals("BUILTIN", page(a));
         assertFalse(texts(a).contains(CopyVdSetup.VD_HC_CARD_TITLE));
+        set(paired().helper(Helper.READY).expiry(NoExpiry.OFF, false).build());
+        assertTrue(texts(a).contains(CopyVdSetup.VD_HC_CARD_TITLE));
     }
 
     @Test public void homeChoiceUsesRouteTexts() {

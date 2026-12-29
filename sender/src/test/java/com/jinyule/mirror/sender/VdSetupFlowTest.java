@@ -1,5 +1,7 @@
 package com.jinyule.mirror.sender;
 
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.NoExpiry;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -227,17 +229,17 @@ public class VdSetupFlowTest {
         assertEquals(CopyVdSetup.VD_HS_OK_AUTO, VdSetupFlow.doneAuto(paired().build()));
         assertEquals(CopyVdSetup.VD_HS_OK_AUTO_REFUSED, VdSetupFlow.doneAuto(paired().autoRefused(true).build()));
         assertTrue(VdSetupFlow.showExpireCard(paired().build()));
-        assertFalse(VdSetupFlow.showExpireCard(paired().expireOff(true).build()));
+        assertFalse(VdSetupFlow.showExpireCard(paired().expiry(NoExpiry.ON_BY_MIRROR, false).build()));
         assertEquals(CopyVdSetup.VD_HC_CARD_BODY_REPAIR, VdSetupFlow.expireBody(Flow.REPAIR));
         assertEquals(CopyVdSetup.VD_HC_CARD_BODY, VdSetupFlow.expireBody(Flow.SETUP));
         // 走查 #7（第 25 轮）：开关显示开时副文和 V55 同一句，按是谁改的
-        assertEquals(CopyVdHelper.VD_HM_EXPIRE_SUB_SYSTEM, VdSetupFlow.expireBody(Flow.SETUP, false,
-                paired().expireOff(true).expireBySystem(true).build(), false));
+        assertEquals(CopyVdSetup.VD_HC_CARD_SYSTEM, VdSetupFlow.expireBody(Flow.SETUP, false,
+                paired().expiry(NoExpiry.ON_BY_SYSTEM, false).build()));
         assertEquals(CopyVdHelper.VD_HM_EXPIRE_SUB_ON, VdSetupFlow.expireBody(Flow.REPAIR, false,
-                paired().expireOff(true).build(), false));
-        assertEquals("这一页刚打开过、快照还没跟上", CopyVdHelper.VD_HM_EXPIRE_SUB_ON,
-                VdSetupFlow.expireBody(Flow.SETUP, false, paired().build(), true));
-        assertEquals(CopyVdSetup.VD_HC_CARD_BODY_REPAIR, VdSetupFlow.expireBody(Flow.REPAIR, false, paired().build(), false));
+                paired().expiry(NoExpiry.ON_BY_MIRROR, false).build()));
+        assertEquals(CopyVdSetup.VD_HC_CARD_UNVERIFIED, VdSetupFlow.expireBody(Flow.SETUP, false,
+                paired().expiry(NoExpiry.ON_UNVERIFIED, false).build()));
+        assertEquals(CopyVdSetup.VD_HC_CARD_BODY_REPAIR, VdSetupFlow.expireBody(Flow.REPAIR, false, paired().build()));
         assertEquals(CopyVdSetup.VD_HS_OK_CTA_START, VdSetupFlow.doneCta(true, null));
         assertEquals(Copy.VD_OK_CTA_PICK, VdSetupFlow.doneCta(false, null));
         assertEquals(Copy.VD_OK_CTA_DONE, VdSetupFlow.doneCta(false, TestExtras.APP));

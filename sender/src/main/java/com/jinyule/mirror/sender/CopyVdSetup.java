@@ -232,8 +232,10 @@ final class CopyVdSetup {
     // ---------------- 设置好了页上的「不让配对过期」卡（vd_hc_card_*；同意面板 V54 归 UI-B）----------------
 
     static final String VD_HC_CARD_TITLE = "不让配对过期（可选）";
-    static final String VD_HC_CARD_BODY = "安卓会收回连续 7 天没用过的配对，到时要重新配对一次。打开这一项就不会再过期。";
-    static final String VD_HC_CARD_BODY_REPAIR = "刚才要重新配对，就是因为配对连续 7 天没用，被系统收回了。打开这一项，以后就不会再这样。";
+    static final String VD_HC_CARD_SYSTEM = "系统里已设置，配对不会过期。可以在镜投助手设置里关掉";
+    static final String VD_HC_CARD_UNVERIFIED = "配对不会过期，无法确认是谁设置的。请到镜投助手设置里核对";
+    static final String VD_HC_CARD_BODY = "安卓会按系统设置收回一段时间没用过的配对，到时要重新配对一次。打开这一项就不会再过期。";
+    static final String VD_HC_CARD_BODY_REPAIR = "一段时间不用，配对可能会被系统收回。打开这一项，配对就不会过期。";
 
     // ---------------- 本包页面上指向 UI-B 页面的文字链接 ----------------
     // 集成时去重：「镜投助手设置」「它是什么、安全吗」「已经在用 Shizuku」和 V59 的 vd_hr_end_* 只在 CopyVdHelper 里定义一份

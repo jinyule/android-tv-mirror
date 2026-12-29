@@ -320,6 +320,108 @@ public class VdHelperPagesTest {
         assertEquals(List.of(false), got);
     }
 
+    private View expiryCard() {
+        return (View) find(activityRoot(), CopyVdSetup.VD_HC_CARD_TITLE, true).getParent().getParent();
+    }
+
+    private VdHelperFake setupDone() {
+        VdUi.setSingle(org.robolectric.RuntimeEnvironment.getApplication(), true);
+        controller = Robolectric.buildActivity(MainActivity.class, new Intent());
+        MainActivity a = controller.get();
+        a.getApplicationInfo().flags |= ApplicationInfo.FLAG_DEBUGGABLE;
+        controller.create();
+        VdBuiltinUi.Fake engine = new VdBuiltinUi.Fake(new VdBuiltinUi.Builder().build());
+        pages(a).useEngine(engine, new VdBuiltinUi.Sys(true, true, com.jinyule.mirror.sender.vd.VdRoute.Wd.ON));
+        controller.start().resume().visible();
+        idle(150);
+        helper().test(VdHelperFixture.of(ApplicationInfo.FLAG_DEBUGGABLE, "V55", null));
+        helper().back();
+        VdHelperFake fake = (VdHelperFake) helper().actions();
+        pages(a).openBuiltinSetup(false);
+        fake.addListener(s -> engine.set(VdBuiltinUi.from(s, null)));
+        idle(300);
+        return fake;
+    }
+
+    private void openFromSetup() {
+        click(activityRoot(), CopyVdSetup.VD_HC_CARD_TITLE);
+        View root = dialogWith(CopyVdHelper.VD_HC_CHECK).getWindow().getDecorView();
+        click(root, CopyVdHelper.VD_HC_CHECK);
+        click(root, CopyVdHelper.VD_HC_OK);
+        idle(800);
+    }
+
+    @Test @Config(qualifiers = "w384dp-h832dp-xxhdpi")
+    public void setupReflectsExplicitOffAndOffersConsentAgain() throws Exception {
+        VdBuiltinUi.override = true;
+        try {
+            VdHelperFake fake = setupDone();
+            openFromSetup();
+            assertTrue(expiryCard().createAccessibilityNodeInfo().isChecked());
+            assertFalse(expiryCard().isClickable());
+            click(activityRoot(), CopyVdHelper.VD_HM_ENTRY);
+            idle(300);
+            click(activityRoot(), CopyVdHelper.VD_HM_EXPIRE_TITLE);
+            idle(800);
+            assertEquals(VdBuiltinSnapshot.NoExpiry.OFF, snapshot().noExpiry);
+            helper().back();
+            idle(500);
+            var node = expiryCard().createAccessibilityNodeInfo();
+            assertFalse(node.isChecked());
+            assertTrue(node.isClickable() && node.isEnabled());
+            assertEquals("已关闭", node.getStateDescription());
+            assertTrue(shows(CopyVdSetup.VD_HC_CARD_BODY));
+            assertFalse(shows(CopyVdHelper.VD_HM_EXPIRE_SUB_ON));
+            saveSetupShot("after-off");
+            click(activityRoot(), CopyVdSetup.VD_HC_CARD_TITLE);
+            View root = dialogWith(CopyVdHelper.VD_HC_CHECK).getWindow().getDecorView();
+            assertFalse(button(root, CopyVdHelper.VD_HC_OK).isEnabled());
+            assertEquals(1, java.util.Collections.frequency(fake.log, "expiry0"));
+        } finally {
+            VdBuiltinUi.override = null;
+        }
+    }
+
+    @Test @Config(qualifiers = "w384dp-h832dp-night-xxhdpi")
+    public void setupLabelsUnverifiedStaleAndUnknownWithoutKeepingTheOldResult() throws Exception {
+        VdBuiltinUi.override = true;
+        try {
+            VdHelperFake fake = setupDone();
+            fake.expiryResult = VdBuiltinActions.Result.UNVERIFIED;
+            openFromSetup();
+            var node = expiryCard().createAccessibilityNodeInfo();
+            assertTrue(node.isChecked());
+            assertFalse(node.isClickable());
+            assertTrue(node.getContentDescription().toString().contains("无法确认"));
+            assertEquals("已开启，来源未确认", node.getStateDescription());
+            fake.set(snapshot().toBuilder().noExpiryReadFailed(true).build());
+            idle(400);
+            node = expiryCard().createAccessibilityNodeInfo();
+            assertEquals("上次为开启", node.getStateDescription());
+            assertTrue(node.getContentDescription().toString().contains("读取失败"));
+            saveSetupShot("unverified-stale");
+            fake.set(snapshot().toBuilder().noExpiry(VdBuiltinSnapshot.NoExpiry.UNKNOWN, 0).build());
+            idle(400);
+            assertEquals("状态未知", expiryCard().createAccessibilityNodeInfo().getStateDescription());
+            fake.set(snapshot().toBuilder().noExpiry(VdBuiltinSnapshot.NoExpiry.OFF, 2).noExpiryReadFailed(false).build());
+            idle(400);
+            assertTrue(expiryCard().isClickable());
+            assertFalse(shows(CopyVdHelper.VD_HM_EXPIRE_STALE));
+            assertFalse(expiryCard().createAccessibilityNodeInfo().isChecked());
+        } finally {
+            VdBuiltinUi.override = null;
+        }
+    }
+
+    private void saveSetupShot(String suffix) throws java.io.IOException {
+        String dir = System.getenv("VD_SHOTS_DIR");
+        if (dir == null || dir.isEmpty()) return;
+        java.io.File out = new java.io.File(dir);
+        if (!out.isDirectory()) assertTrue(out.mkdirs());
+        VdSetupShotsTest.write(VdSetupShotsTest.render(controller.get(), 0),
+                new java.io.File(out, "vd-setup-" + suffix + ".png"));
+    }
+
     @Test public void unverifiedOffExplainsDefaultBeforeClickAndInSwitchNode() {
         launch("V55", "unverified");
         TextView label = find(activityRoot(), CopyVdHelper.VD_HM_EXPIRE_SUB_UNVERIFIED);
