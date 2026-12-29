@@ -221,6 +221,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     /** A13：电视在这条连接中途改用了兼容播放（新连接清除）。 */
     private volatile boolean compatPlayback;
     private boolean vdDisplayOff;
+    /** 关屏撤回仍在交接。只在控制线程读写，网络在撤回线程上。 */
+    private Socket sleepWithdrawal;
     /** 检视 m2：首次连上之前收到的虚拟屏电源状态（true = 关），连上后按它处理。只在控制线程访问。 */
     private boolean vdOffBeforeCast;
     private volatile AudioSlot audio = new AudioSlot(null);
@@ -436,14 +438,14 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
                 active.close(null, 0);
             }
             if (connectFuture != null) connectFuture.cancel(false);
-            // 控制线程串行处理关屏、唤醒。旧撤回发完才允许新 HELLO，两轮共用同一手机 id。
-            if (retry.withdrawConfirmationRequest()) sendWithdrawalNow(target);
+            String waitId = retry.withdrawWaitId(false);
+            if (waitId != null) withdrawOnSleep(target, retry, waitId);
             retry.onLost(now);
             retry.pause(now);
             lastFailure = null;
         } else if (current == null) {
             retry.onLost(now);
-            scheduleConnect(0);
+            if (sleepWithdrawal == null) scheduleConnect(0);
         }
         changed();
     }
@@ -560,14 +562,16 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             // 与 onConnected/onLost 串行复核。调用线程可能已挂起一整轮，不能撤掉重连或关错 socket。
             Socket interrupted = null;
             Target withdraw = null;
+            String waitId = null;
             synchronized (rp) {
                 if (rp == retry && rp.firstConnection() && current == null && !to.sameAddress(target)) {
                     xRetargeting = true;
-                    if (rp.withdrawFirstConfirmationRequest()) withdraw = target;
+                    waitId = rp.withdrawWaitId(true);
+                    withdraw = target;
                     interrupted = pendingSocket;
                 }
             }
-            if (withdraw != null) sendConfirmationWithdrawal(withdraw);
+            if (waitId != null) sendConfirmationWithdrawal(withdraw, waitId);
             closeQuietly(interrupted);
         }
         post(() -> doSwitchTo(to));
@@ -593,7 +597,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             if (!activeCandidate(s)) return false;
             s.cancelled = true;
         }
-        if (s.retry.withdrawFirstConfirmationRequest()) sendConfirmationWithdrawal(s.to);
+        String waitId = s.retry.withdrawWaitId(true);
+        if (waitId != null) sendConfirmationWithdrawal(s.to, waitId);
         closeQuietly(s.socket);
         return true;
     }
@@ -709,25 +714,61 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         KeyValues kv = env.helloBase().put("mode", m).put("fit", f);
         env.signHello(kv, to);
         // A6 / P1：本轮等待已过去多久、预算还剩多久（相对时长，电视换算成本地时钟；切换从开始切换算）
-        return ProtocolFields.putWait(kv, waited, rp.budgetMs() - waited);
+        ProtocolFields.putWait(kv, waited, rp.budgetMs() - waited);
+        kv.put(Protocol.KEY_WAIT_ID, rp.waitId());
+        // 4 KiB 按 UTF-8 字节算。只缩短可显示的名称和型号，保留 id、证明、令牌和轮次。
+        int excess = kv.encode().length - Protocol.MAX_HANDSHAKE_PAYLOAD;
+        if (excess > 0) excess = trimHelloField(kv, "name", excess);
+        if (excess > 0) excess = trimHelloField(kv, "model", excess);
+        if (excess > 0) throw new IllegalArgumentException("握手负载过长");
+        return kv;
+    }
+
+    private static int trimHelloField(KeyValues kv, String key, int excess) {
+        byte[] bytes = kv.get(key, "").getBytes(Protocol.UTF8);
+        if (bytes.length == 0) return excess;
+        int end = Math.max(0, bytes.length - excess);
+        while (end > 0 && (bytes[end] & 0xc0) == 0x80) end--;
+        kv.put(key, new String(bytes, 0, end, Protocol.UTF8));
+        return excess - (bytes.length - end);
     }
 
     private void withdrawConfirmation(Target to, RetryPolicy rp) {
-        if (rp.withdrawConfirmationRequest()) sendConfirmationWithdrawal(to);
+        String waitId = rp.withdrawWaitId(false);
+        if (waitId != null) sendConfirmationWithdrawal(to, waitId);
     }
 
-    private void sendWithdrawalNow(Target to) {
-        try {
-            Connection.withdrawConfirmation(to, env.helloBase().get("id", ""));
-        } catch (IOException | RuntimeException e) {
-            Log.i(TAG, "撤回等确认请求未送达：" + e);
-        }
+    private void sendConfirmationWithdrawal(Target to, String waitId) {
+        sendWithdrawal(to, waitId, new Socket(), null);
     }
 
-    private void sendConfirmationWithdrawal(Target to) {
-        Thread sender = new Thread(() -> sendWithdrawalNow(to), "镜投-撤回请求");
+    private void sendWithdrawal(Target to, String waitId, Socket socket, Runnable done) {
+        Thread sender = new Thread(() -> {
+            try {
+                Connection.withdrawConfirmation(socket, to, env.helloBase().get("id", ""), waitId, done != null);
+            } catch (IOException | RuntimeException e) {
+                Log.i(TAG, "撤回连接结束：" + e);
+            } finally {
+                closeQuietly(socket);
+                if (done != null) post(done);
+            }
+        }, "镜投-撤回请求");
         sender.setDaemon(true);
         sender.start();
+    }
+
+    /** 新电视按 waitId 区分两轮。旧电视只按手机 id 匹配，唤醒给旧连接至多一秒完成处理。 */
+    private void withdrawOnSleep(Target to, RetryPolicy rp, String waitId) {
+        Socket socket = new Socket();
+        sleepWithdrawal = socket;
+        Runnable finish = () -> {
+            closeQuietly(socket);
+            if (sleepWithdrawal != socket) return;
+            sleepWithdrawal = null;
+            if (retry == rp && !vdDisplayOff) resumeOldIfIdle(null);
+        };
+        ctl.schedule(finish, Connection.WITHDRAW_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        sendWithdrawal(to, waitId, socket, finish);
     }
 
     /** 握手时才知道连到的是记录里的另一台（路由器重启后地址对调，记录还没更新）：不能投，断开，下次按编号找。 */
@@ -773,12 +814,12 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             c = Connection.open(sock, t.host, t.port, hello(hm, hf, rp, t), hm, resolution, audio.available(), acts, this);
         } catch (Connection.RejectedException e) {
             if (another(t, null, e.tvId)) {
-                if (RetryPolicy.isConfirmationRequest(e.reason)) sendConfirmationWithdrawal(t);
+                if (RetryPolicy.isConfirmationRequest(e.reason)) sendConfirmationWithdrawal(t, rp.waitId());
                 if (!stopped && !xSuperseded() && !xRetargeting && gen == linkGen) onConnectFailed(ConnectFailure.UNREACHABLE);
                 return;
             }
             env.tvRejected(t, e);
-            if (rp.sawRejection(e.reason)) sendConfirmationWithdrawal(t);
+            if (rp.sawRejection(e.reason)) sendConfirmationWithdrawal(t, rp.waitId());
             if (stopped || xSuperseded() || xRetargeting || gen != linkGen) return;
             ConnectFailure f = ConnectFailure.classify(e);
             if (f != null) {
@@ -1327,12 +1368,12 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
                     acts, this);
         } catch (Connection.RejectedException e) {
             if (another(s.to, null, e.tvId)) {
-                if (RetryPolicy.isConfirmationRequest(e.reason)) sendConfirmationWithdrawal(s.to);
+                if (RetryPolicy.isConfirmationRequest(e.reason)) sendConfirmationWithdrawal(s.to, s.retry.waitId());
                 candidateFailed(s, ConnectFailure.UNREACHABLE);
                 return;
             }
             env.tvRejected(s.to, e);
-            if (s.retry.sawRejection(e.reason)) sendConfirmationWithdrawal(s.to);
+            if (s.retry.sawRejection(e.reason)) sendConfirmationWithdrawal(s.to, s.retry.waitId());
             if (stopped || s.cancelled) return;
             ConnectFailure f = ConnectFailure.classify(e);
             if (f != null) {
@@ -1441,7 +1482,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
     private void resumeOldIfIdle(Switch ending) {
         Switch s = sw;
         if (stopped || current != null || vdDisplayOff || xSuperseded() || xRetargeting || (s != null && s.oldGone)) return;
-        if (connectFuture != null && !connectFuture.isDone()) return;
+        if (sleepWithdrawal != null || connectFuture != null && !connectFuture.isDone()) return;
         RetryPolicy rp = retry;
         long now = env.nowMs();
         if (rp.waitedMs(now) < rp.budgetMs()) {
@@ -1474,6 +1515,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         Target old = target;
         if (x == null && !old.sameAddress(s.to)) withdrawConfirmation(old, retry);
         target = s.to;
+        sleepWithdrawal = null;
         retry = s.retry;
         s.candidateConn = null;
         synchronized (switchLock) {

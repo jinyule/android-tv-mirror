@@ -107,6 +107,7 @@ public class SwitchLoopbackTest {
         final AtomicInteger hellos = new AtomicInteger();
         final List<Long> helloTimes = Collections.synchronizedList(new ArrayList<>());
         volatile CountDownLatch hold = new CountDownLatch(1);
+        volatile CountDownLatch holdWithdrawal;
         volatile boolean closed;
         /** HELLO_ACK 里的 P6 tvId（null = 老电视）。 */
         volatile String tvId;
@@ -159,7 +160,13 @@ public class SwitchLoopbackTest {
                 r.readPreamble();
                 Message hello = r.read();
                 if (hello == null || hello.type != Protocol.HELLO) {
-                    if (hello != null && hello.type == Protocol.BYE) withdrawals.add(hello);
+                    if (hello != null && hello.type == Protocol.BYE) {
+                        // 旧电视不看 waitId，先发前导，处理完撤回再关连接。
+                        withdrawals.add(hello);
+                        w.writePreamble();
+                        CountDownLatch gate = holdWithdrawal;
+                        if (gate != null) gate.await(5, TimeUnit.SECONDS);
+                    }
                     s.close();
                     return;
                 }
@@ -272,6 +279,7 @@ public class SwitchLoopbackTest {
         public void close() throws IOException {
             closed = true;
             hold.countDown();
+            if (holdWithdrawal != null) holdWithdrawal.countDown();
             server.close();
             for (TvConn c : conns) c.close();
         }
@@ -1268,6 +1276,8 @@ public class SwitchLoopbackTest {
         KeyValues bye = tv.withdrawals.get(0).kv();
         assertEquals(Protocol.BYE_USER, bye.get("reason", ""));
         assertEquals(tv.conns.get(0).hello.kv().get("id", ""), bye.get("id", ""));
+        assertNotNull(ProtocolFields.waitId(bye));
+        assertEquals(ProtocolFields.waitId(tv.conns.get(tv.conns.size() - 1).hello.kv()), ProtocolFields.waitId(bye));
     }
 
     /** 检视 P1 / m1：切换中（Y 握手挂起）点停止 → X 收到 BYE user，Y 上不留活连接，之后不再请求 Y。 */
@@ -2047,6 +2057,8 @@ public class SwitchLoopbackTest {
         session.switchTo(y.target());
         await("改投完成", 4000, () -> z.accepted() != null && z.accepted().count(Protocol.VIDEO_DATA) > 0);
         assertEquals(2, y.hellos.get());
+        assertEquals(waitId(y, 0), waitId(y, 1));
+        assertFalse(waitId(x, 0).equals(waitId(y, 0)));
         assertWithdrawal(y);
         assertTrue(x.withdrawals.isEmpty());
     }
@@ -2189,5 +2201,61 @@ public class SwitchLoopbackTest {
                 && x.accepted().count(Protocol.VIDEO_DATA) > 0);
         assertEquals(2, x.hellos.get());
         assertEquals(1, env.createVideoCalls.get());
+    }
+
+    private static String waitId(FakeTv tv, int attempt) {
+        String id = ProtocolFields.waitId(tv.conns.get(attempt).hello.kv());
+        assertNotNull(id);
+        return id;
+    }
+
+    /** 控制队列在旧端尚未处理撤回时仍能响应；只让唤醒重连等 EOF，最长一秒。 */
+    private void sleepHandoff(boolean timeout) throws Exception {
+        FakeTv x = new FakeTv("X");
+        castVdOn(x);
+        x.policy = Policy.BUSY;
+        x.accepted().close();
+        await("重连排队", 4000, () -> session.status().failure == ConnectFailure.BUSY);
+        assertFalse(waitId(x, 0).equals(waitId(x, 1)));
+        x.holdWithdrawal = new CountDownLatch(1);
+        session.onVdDisplayPowerChanged(false);
+        assertWithdrawal(x);
+        int before = x.hellos.get();
+        x.policy = Policy.NEED_CONFIRM;
+        session.onVdDisplayPowerChanged(true);
+        session.captureNotice("控制队列可用", false);
+        await("撤回中仍响应", 700, () -> session.notice() != null && "控制队列可用".equals(session.notice().text));
+        assertEquals("旧端未关连接，暂缓唤醒 HELLO", before, x.hellos.get());
+        if (!timeout) x.holdWithdrawal.countDown();
+        await("有界交接后重连", timeout ? 2500 : 700,
+                () -> session.status().failure == ConnectFailure.NEED_CONFIRM);
+        assertFalse(waitId(x, 1).equals(waitId(x, before)));
+        x.holdWithdrawal.countDown();
+        session.stopByUser("测试");
+        await("新一轮仍可撤回", 2000, () -> x.withdrawals.size() == 2);
+        assertEquals(waitId(x, before), ProtocolFields.waitId(x.withdrawals.get(1).kv()));
+    }
+
+    @Test public void sleepHandoffWaitsForLegacyClose() throws Exception { sleepHandoff(false); }
+
+    @Test public void sleepHandoffTimesOutWithoutBlockingControl() throws Exception { sleepHandoff(true); }
+
+    @Test public void waitIdFitsHandshakeLimitWithoutCuttingUnicodeOrIdentity() throws Exception {
+        FakeTv x = new FakeTv("X");
+        x.policy = Policy.BUSY;
+        startOn(x, new FakeEnv() {
+            @Override public KeyValues helloBase() {
+                return super.helloBase().put("name", "客厅📺".repeat(700)).put("model", "测试机");
+            }
+        });
+        await("长名称仍可握手", 3000, () -> session.phase() == SessionStatus.Phase.BUSY);
+        Message hello = x.conns.get(0).hello;
+        assertTrue(hello.length <= Protocol.MAX_HANDSHAKE_PAYLOAD);
+        assertTrue(hello.length > Protocol.MAX_HANDSHAKE_PAYLOAD - 4);
+        assertFalse(hello.kv().get("name", "").contains("�"));
+        assertEquals("测试机", hello.kv().get("model", ""));
+        assertEquals(env.helloBase().get("id", ""), hello.kv().get("id", ""));
+        session.stopByUser("测试");
+        assertWithdrawal(x);
     }
 }

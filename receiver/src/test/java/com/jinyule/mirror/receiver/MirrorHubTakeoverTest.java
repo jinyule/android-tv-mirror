@@ -419,4 +419,74 @@ public class MirrorHubTakeoverTest {
         long deadline = System.currentTimeMillis() + 3000;
         while (MirrorHub.current() != null && System.currentTimeMillis() < deadline) Thread.sleep(10);
     }
+
+    private static final String BEFORE_SLEEP = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private static final String AFTER_WAKE = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    private void request(String waitId) throws IOException {
+        MessageReader phone = phone("B", "手机B", new KeyValues().put("waitId", waitId));
+        assertNull(tvAccept());
+        assertEquals(Protocol.REASON_NEED_CONFIRM, next(phone, Protocol.HELLO_ACK).kv().get("reason", ""));
+    }
+
+    /** 让握手线程停在读完 P8 的位置。调用方控制 MirrorHub.cancelRequest 和其他连接的先后。 */
+    private Session pendingCancel(String waitId) throws IOException {
+        Socket c = new Socket("127.0.0.1", server.getLocalPort());
+        clients.add(c);
+        MessageWriter w = new MessageWriter(c.getOutputStream());
+        w.writePreamble();
+        KeyValues bye = new KeyValues().put("reason", Protocol.BYE_USER).put("id", "B");
+        if (waitId != null) bye.put("waitId", waitId);
+        w.write(Message.kv(Protocol.BYE, bye));
+        Session s = new Session(server.accept());
+        sessions.add(s);
+        s.readHello();
+        assertTrue(s.isCancelRequest());
+        return s;
+    }
+
+    @Test(timeout = 10000)
+    public void delayedSleepCancellationCannotEraseWakeApproval() throws Exception {
+        phone("A", "手机A");
+        assertNotNull(tvAccept());
+        request(BEFORE_SLEEP);
+        Session delayed = pendingCancel(BEFORE_SLEEP);
+        request(AFTER_WAKE);
+        assertTrue(MirrorHub.approveTakeover());
+        MirrorHub.cancelRequest(delayed);
+        MirrorHub.cancelRequest(pendingCancel(null));
+        MirrorHub.cancelRequest(pendingCancel("bad"));
+        phone("B", "手机B", new KeyValues().put("waitId", AFTER_WAKE));
+        assertNotNull("旧撤回不得抹掉亮屏后刚给的批准", tvAccept());
+    }
+
+    @Test(timeout = 10000)
+    public void currentCancellationStillWorksAfterStaleOrMalformedBye() throws Exception {
+        phone("A", "手机A");
+        assertNotNull(tvAccept());
+        request(AFTER_WAKE);
+        for (String stale : new String[]{BEFORE_SLEEP, null, "", "bad", AFTER_WAKE.toUpperCase(java.util.Locale.ROOT)}) {
+            MirrorHub.cancelRequest(pendingCancel(stale));
+            assertTrue(MirrorHub.takeoverPromptVisible());
+        }
+        MirrorHub.cancelRequest(pendingCancel(AFTER_WAKE));
+        assertFalse(MirrorHub.takeoverPromptVisible());
+        request(AFTER_WAKE);
+        assertTrue(MirrorHub.approveTakeover());
+        MirrorHub.cancelRequest(pendingCancel(AFTER_WAKE));
+        request(AFTER_WAKE);
+    }
+
+    @Test(timeout = 10000)
+    public void legacyHelloAndByeStillMatchEachOther() throws Exception {
+        phone("A", "手机A");
+        assertNotNull(tvAccept());
+        phone("B", "手机B");
+        assertNull(tvAccept());
+        MirrorHub.cancelRequest(pendingCancel(BEFORE_SLEEP));
+        MirrorHub.cancelRequest(pendingCancel("bad"));
+        assertTrue(MirrorHub.takeoverPromptVisible());
+        MirrorHub.cancelRequest(pendingCancel(null));
+        assertFalse(MirrorHub.takeoverPromptVisible());
+    }
 }

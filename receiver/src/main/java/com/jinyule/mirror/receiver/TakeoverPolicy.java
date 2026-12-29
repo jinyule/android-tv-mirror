@@ -8,6 +8,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -78,7 +79,15 @@ final class TakeoverPolicy {
         /** 现在不方便问（正在显示配对码）：先排队。 */
         private boolean hold;
 
+        /** 只标记撤回的归属，绝不参与 key、信任、限频或批准判定。 */
+        final String waitId;
+
         Request(String id, String name, String remoteIp, long waitMs, long waitLeftMs) {
+            this(id, name, remoteIp, waitMs, waitLeftMs, null);
+        }
+
+        Request(String id, String name, String remoteIp, long waitMs, long waitLeftMs, String waitId) {
+            this.waitId = waitId;
             this.id = id == null ? "" : id;
             this.name = name;
             this.remoteIp = remoteIp == null ? "" : remoteIp;
@@ -203,14 +212,18 @@ final class TakeoverPolicy {
         final String id;
         final long untilUs;
 
-        Approval(String id, long untilUs) {
+        final String waitId;
+
+        Approval(String id, long untilUs, String waitId) {
             this.id = id;
+            this.waitId = waitId;
             this.untilUs = untilUs;
         }
     }
 
     /** 一台手机在当前请求周期里的请求记录（A6 本地计时、A15 busy 对象）。 */
     private static final class Seen {
+        String waitId;
         long firstUs;
         long lastUs;
         long lastBusyUs = -1;
@@ -234,6 +247,7 @@ final class TakeoverPolicy {
     /** 第一次来访：最近几次弹提示的时刻（同意一次就清空）。 */
     private final ArrayDeque<Long> firstPrompts = new ArrayDeque<Long>();
     private String promptKey;
+    private String promptWaitId;
     /** 提示所属设备自报的 id（冒名的 key 不是 id，撤回请求时靠它对上）。 */
     private String promptId = "";
     private boolean promptFirst;
@@ -304,6 +318,7 @@ final class TakeoverPolicy {
     /** 要在电视上同意的两种情况：换手机（first=false）、第一次来访（first=true）。 */
     private Decision ask(Request r, String key, boolean first, long nowUs) {
         Seen sn = touch(key, r.waitLeftMs, nowUs);
+        sn.waitId = r.waitId;
         if (deniedUntil.containsKey(key)) return deny(key, Protocol.DENY_SCOPE_BUSY, remainingMs(deniedUntil, key, nowUs));
         Approval ok = approved.get(key);
         if (ok != null && ok.id.equals(r.id)) {
@@ -373,6 +388,8 @@ final class TakeoverPolicy {
     }
 
     private void updatePromptTimes(Request r, Seen sn, long nowUs, boolean fresh) {
+        // 同一提示可能跨过息屏和唤醒。批准属于最后一次刷新此提示的请求，不能沿用旧撤回的轮次。
+        promptWaitId = r.waitId;
         if (r.waitMs >= 0) {
             long start = nowUs - r.waitMs * 1000L;
             if (fresh || Math.abs(start - promptStartUs) >= START_CORRECT_US) promptStartUs = start;
@@ -503,7 +520,7 @@ final class TakeoverPolicy {
     /** 确认键：批准提示里的设备 60 秒。没有提示时返回 false（按键不归提示处理）。 */
     synchronized boolean approve(long nowUs) {
         if (!promptVisible(nowUs)) return false;
-        approved.put(promptKey, new Approval(promptId, nowUs + APPROVE_US));
+        approved.put(promptKey, new Approval(promptId, nowUs + APPROVE_US, promptWaitId));
         seen.remove(promptKey);
         firstPrompts.clear();
         clearIpLimit();
@@ -548,23 +565,38 @@ final class TakeoverPolicy {
      *
      * @return 是否有状态变了（提示收起、或清掉了它的请求记录）
      */
-    synchronized boolean cancel(String id, String remoteIp, long nowUs) {
+    boolean cancel(String id, String remoteIp, long nowUs) {
+        return cancel(id, remoteIp, null, nowUs);
+    }
+
+    synchronized boolean cancel(String id, String remoteIp, String waitId, long nowUs) {
         expire(nowUs);
         String key = key(id, remoteIp);
         if (promptKey != null && !key.equals(promptKey) && promptId.equals(id) && remoteIp != null
                 && remoteIp.equals(promptIp)) {
             key = promptKey; // 冒名的（或证明对不上的）手机按来源 IP 记，它自己的撤回也要能对上
         }
+        // 分别核对提示、排队和未用的批准。两端都没带轮次时才兼容旧式撤回。
         boolean changed = false;
-        if (key.equals(promptKey)) {
+        if (key.equals(promptKey) && Objects.equals(waitId, promptWaitId)) {
             // 请求方自己撤了：这个来源 IP 的限频也一并清掉，同一 IP 后面的另一台手机可以立即弹自己的提示（同 §1.3）
             clearIpLimit();
             endPrompt();
             changed = true;
         }
-        changed |= seen.remove(key) != null;
-        changed |= approved.remove(key) != null;
-        lastWaitLeftMs.remove(key);
+        Seen sn = seen.get(key);
+        if (sn != null && Objects.equals(waitId, sn.waitId)) {
+            seen.remove(key);
+            changed = true;
+        }
+        Approval a = approved.get(key);
+        if (a != null && Objects.equals(waitId, a.waitId)) {
+            approved.remove(key);
+            changed = true;
+        }
+        if (changed && !seen.containsKey(key) && !approved.containsKey(key) && !consumed.containsKey(key)) {
+            lastWaitLeftMs.remove(key);
+        }
         return changed;
     }
 
@@ -709,6 +741,7 @@ final class TakeoverPolicy {
     /** 结束当前请求周期（提示消失 / 允许 / 拒绝 / 预算将尽）。promptName 保留，界面拿来拼字符串时不会是 null。 */
     private void endPrompt() {
         promptKey = null;
+        promptWaitId = null;
         promptDeadlineUs = -1;
     }
 

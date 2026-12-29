@@ -103,6 +103,8 @@ public final class Protocol {
     public static final String KEY_WAIT_MS = "waitMs";
     /** HELLO（S→R）：本轮等待预算还剩多少毫秒（相对时长），范围 [0, {@link #MAX_WAIT_LEFT_MS}]。P1。 */
     public static final String KEY_WAIT_LEFT_MS = "waitLeftMs";
+    /** P8：HELLO 和独立撤回 BYE 的可选轮次标识，不能用于授权。 */
+    public static final String KEY_WAIT_ID = "waitId";
     public static final long MAX_WAIT_MS = 600_000L;
     public static final long MAX_WAIT_LEFT_MS = 120_000L;
     /** waitLeftMs ≤ 这个值表示手机这一轮的等待预算即将用完：R 照常回 need_confirm，但不弹 / 立即收起换手机提示（A6）。 */

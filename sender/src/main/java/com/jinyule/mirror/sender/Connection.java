@@ -121,7 +121,7 @@ final class Connection {
     }
 
     private static final int CONNECT_TIMEOUT_MS = 3000;
-    private static final int WITHDRAW_TIMEOUT_MS = 1000;
+    static final int WITHDRAW_TIMEOUT_MS = 1000;
     private static final int READ_TIMEOUT_MS = 5000;
     private static final long LL_QUEUE_LIMIT_BYTES = 1L << 20;
     private static final long Q_QUEUE_LIMIT_BYTES = 8L << 20;
@@ -292,14 +292,22 @@ final class Connection {
         }
     }
 
-    /** P8：need_confirm 回包后原连接已断开。另开短连接，第一条消息直接撤回请求。 */
-    static void withdrawConfirmation(Target target, String senderId) throws IOException {
-        if (senderId == null || senderId.isEmpty()) return;
-        try (Socket s = new Socket()) {
+    /** P8：另开短连接，第一条消息直接撤回。关屏时兼容只按 id 撤回的旧电视，等它处理后关连接。 */
+    static void withdrawConfirmation(Socket socket, Target target, String senderId, String waitId, boolean awaitClose)
+            throws IOException {
+        try (Socket s = socket) {
+            if (senderId == null || senderId.isEmpty()) return;
             s.connect(new InetSocketAddress(target.host, target.port), WITHDRAW_TIMEOUT_MS);
             MessageWriter writer = new MessageWriter(new BufferedOutputStream(s.getOutputStream()));
             writer.writePreamble();
-            writer.write(Message.kv(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_USER).put("id", senderId)));
+            writer.write(Message.kv(Protocol.BYE, new KeyValues().put("reason", Protocol.BYE_USER)
+                    .put("id", senderId).put(Protocol.KEY_WAIT_ID, waitId)));
+            if (awaitClose) {
+                // 旧 MirrorService 先发前导，再处理撤回并关闭。EOF 不是协议回执，超时由调用方放行。
+                s.setSoTimeout(WITHDRAW_TIMEOUT_MS);
+                new MessageReader(s.getInputStream()).readPreamble();
+                if (s.getInputStream().read() != -1) throw new IOException("撤回连接返回了额外数据");
+            }
         }
     }
 

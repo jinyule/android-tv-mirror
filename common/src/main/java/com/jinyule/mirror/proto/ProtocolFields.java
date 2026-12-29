@@ -38,6 +38,17 @@ public final class ProtocolFields {
         return hello;
     }
 
+    /** P8：只接受 32 个小写十六进制字符。无效的撤回不能降级成旧式按 id 取消。 */
+    public static String waitId(KeyValues kv) {
+        String id = kv.get(Protocol.KEY_WAIT_ID, "");
+        if (id.length() != 32) return null;
+        for (int i = 0; i < id.length(); i++) {
+            char c = id.charAt(i);
+            if (!(c >= '0' && c <= '9' || c >= 'a' && c <= 'f')) return null;
+        }
+        return id;
+    }
+
     /** 本轮已等毫秒数，钳到 [0, 600000]；没带（老手机）或解析失败返回 {@link #ABSENT}。 */
     public static long waitMs(KeyValues hello) {
         return readMs(hello, Protocol.KEY_WAIT_MS, Protocol.MAX_WAIT_MS);

@@ -522,4 +522,15 @@ public class ProtocolTest {
         assertFalse(ProtocolFields.isMediaStuck(kv("reason=x\n")));
         assertFalse(ProtocolFields.isMediaStuck(kv("rejectCode=later\n")));
     }
+
+    @Test public void optionalWaitIdIsStrictAndBounded() {
+        String valid = "0123456789abcdef0123456789abcdef";
+        KeyValues kv = new KeyValues();
+        assertNull(ProtocolFields.waitId(kv));
+        assertEquals(valid, ProtocolFields.waitId(kv.put("waitId", valid)));
+        for (String bad : new String[]{"", " " + valid, valid.substring(1), valid + "0",
+                valid.replace('a', 'A'), valid.replace('0', '０'), valid.replace('f', 'g')}) {
+            assertNull(ProtocolFields.waitId(kv.put("waitId", bad)));
+        }
+    }
 }
