@@ -98,9 +98,10 @@ final class SessionEngineTests: XCTestCase {
         XCTAssertFalse(store.records().contains { $0.tvId == "tv-c" })
     }
 
-    private func unwritableTv() -> FakeTv {
+    private func unwritableTv(beforeAck: @escaping () -> Void = {}) -> FakeTv {
         let file = dir.appendingPathComponent("tvs.json")
         return tv { _, _ in
+            beforeAck()
             // HELLO 已发出后让文件不可写，模拟拿不到共享组文件。
             try? FileManager.default.removeItem(at: file)
             try? FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
@@ -173,6 +174,101 @@ final class SessionEngineTests: XCTestCase {
         XCTAssertNil(engine.snapshot.hint)
         XCTAssertEqual(engine.snapshot.tv?.port, x.port)
         XCTAssertFalse(x.links[0].closed)
+        // 反过来，Y 已经失败才收到 X 的 BYE，结束原因仍属于 X。
+        x.links[0].send(MsgType.bye, ["reason": "tv_exit"])
+        XCTAssertTrue(engine.waitUntilEnded(timeout: 2))
+        XCTAssertEqual(engine.snapshot.endCode, "tv_exit")
+    }
+
+    /// Y 收到 HELLO 后挂起 ACK，让 X 先退出或掉线。
+    private func waitingForCandidate(_ y: FakeTv, drop: Bool = false) throws -> FakeTv.Link {
+        let x = tv()
+        cast(x)
+        streaming(x)
+        engine.switchTv(to: y.record())
+        wait("Y 收到 HELLO") { !y.links.isEmpty }
+        let old = try XCTUnwrap(x.links.first)
+        if drop { old.drop() } else { old.send(MsgType.bye, ["reason": "tv_exit"]) }
+        wait("X 已离开，Y 仍在握手") {
+            shots.with { $0.last?.phase == .reconnecting && $0.last?.switchingTo?.port == y.port }
+        }
+        return try XCTUnwrap(y.links.first)
+    }
+
+    func testOnlyCandidateSaveFailureAfterTvExit() throws {
+        let gate = DispatchSemaphore(value: 0)
+        let y = unwritableTv { _ = gate.wait(timeout: .now() + 5) }
+        let link = try waitingForCandidate(y)
+        gate.signal()
+        XCTAssertTrue(engine.waitUntilEnded(timeout: 2))
+        wait("Y 关闭") { link.closed }
+        XCTAssertTrue(link.types().isEmpty)
+        XCTAssertEqual(y.links.count, 1)
+        XCTAssertTrue(y.withdrawals.isEmpty)
+        XCTAssertEqual(media.now { $0.starts }, 1)
+        XCTAssertEqual(media.now { $0.stops }, 1)
+        engine.stop() // 迟到的重复停止不能覆盖已发布的结果
+        let result = engine.snapshot
+        XCTAssertEqual(result.phase, .ended)
+        XCTAssertEqual(result.endCode, "trust_save_failed")
+        XCTAssertNil(result.switchingTo)
+        XCTAssertNil(result.waitLeftMs)
+        XCTAssertNil(result.retryAfterMs)
+        XCTAssertNil(result.hint)
+        XCTAssertEqual(shots.with { $0.filter { $0.phase == .ended }.map(\.endCode) }, ["trust_save_failed"])
+        XCTAssertEqual(CastNote.ended(result)?.body, "本机没能保存投屏授权，请检查可用存储空间后重试")
+    }
+
+    func testOnlyCandidateRejectionOrDeletionKeepsTvExit() throws {
+        for reason in ["denied", "trust_save_failed", "delete"] {
+            let gate = DispatchSemaphore(value: 0)
+            let y = tv { _, _ in
+                _ = gate.wait(timeout: .now() + 5)
+                // 对端返回同名 reason 不能冒充本机保存错误。
+                return reason == "delete" ? ["tvId": "tv-y"] : ["accepted": "0", "reason": reason]
+            }
+            store.remember(y.record())
+            let link = try waitingForCandidate(y)
+            if reason == "delete" {
+                _ = store.delete([.init(host: "127.0.0.1", port: y.port, tvId: nil)])
+            }
+            gate.signal()
+            XCTAssertTrue(engine.waitUntilEnded(timeout: 2), reason)
+            wait("候选关闭") { link.closed }
+            XCTAssertEqual(engine.snapshot.endCode, "tv_exit", reason)
+            XCTAssertTrue(link.types().isEmpty)
+            XCTAssertEqual(y.links.count, 1)
+        }
+    }
+
+    func testStopDuringOnlyCandidateSaveKeepsTvExit() throws {
+        let secrets = DelayedSecrets()
+        store = TvStore(directory: dir, secrets: secrets)
+        let gate = DispatchSemaphore(value: 0)
+        let y = unwritableTv { _ = gate.wait(timeout: .now() + 5) }
+        let link = try waitingForCandidate(y)
+        gate.signal()
+        XCTAssertEqual(secrets.saving.wait(timeout: .now() + 2), .success)
+        engine.stop()
+        engine.stop("cancelled")
+        secrets.resume.signal()
+        XCTAssertTrue(engine.waitUntilEnded(timeout: 2))
+        wait("取消时不确认新授权") { link.closed }
+        XCTAssertTrue(link.types().isEmpty)
+        XCTAssertEqual(engine.snapshot.endCode, "tv_exit")
+        XCTAssertEqual(shots.with { $0.filter { $0.phase == .ended }.count }, 1)
+    }
+
+    func testCandidateSaveFailureDuringReconnectKeepsRetryingX() throws {
+        let gate = DispatchSemaphore(value: 0)
+        let y = unwritableTv { _ = gate.wait(timeout: .now() + 5) }
+        let link = try waitingForCandidate(y, drop: true)
+        gate.signal()
+        wait("只结束切换") { engine.snapshot.endCode == "switch_trust_save_failed" }
+        wait("X 重新接通") { engine.snapshot.phase == .streaming }
+        XCTAssertNotEqual(engine.snapshot.tv?.port, y.port)
+        XCTAssertTrue(link.closed && link.types().isEmpty)
+        XCTAssertEqual(y.links.count, 1)
     }
 
     func testExistingTrustSurvivesStorageOutage() {

@@ -40,7 +40,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
             var cancelled = false
             var socket: TcpSocket?
             var failure: ConnectFailure?
-            /// 旧电视已经没了，它结束的原因；换过去的也失败时会话按这个结束。
+            /// 旧电视已经没了。候选也失败时沿用这个原因，唯独本机保存新授权失败要单独提示。
             var oldGone: Ending?
         }
 
@@ -803,8 +803,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
             if let f = ConnectFailure.classify(error) {
                 failed(sw, f)
             } else {
-                let code = (error as? TvStore.AcceptanceFailure).map { "switch_" + $0.rawValue } ?? "switch_denied"
-                ctl.async { [self] in endSwitch(sw, code, candidate: Self.ending(error)) }
+                ctl.async { [self] in endSwitch(sw, "switch_denied", failure: error) }
             }
         }
     }
@@ -881,15 +880,19 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     }
 
     /// 没换成。旧电视还在就接着投、弹个提示；旧电视也没了会话就结束。
-    private func endSwitch(_ sw: Switch, _ code: String, candidate: Ending? = nil) {
-        guard s.sw === sw else { return }
+    private func endSwitch(_ sw: Switch, _ fallback: String, failure: Error? = nil) {
+        guard s.sw === sw, !s.stopped else { return }
         abandon(sw)
+        let local = failure as? TvStore.AcceptanceFailure
         if let gone = sw.s.oldGone {
-            shutdown(gone, bye: nil)
+            // 只认本机写入失败，电视返回的同名 reason 仍是普通拒绝。
+            let reason = local == .saveFailed ? Ending(code: TvStore.AcceptanceFailure.saveFailed.rawValue) : gone
+            shutdown(reason, bye: nil)
             return
         }
+        let code = local.map { "switch_" + $0.rawValue } ?? fallback
         s.switchCode = (code, Proto.nowMs())
-        Log.info("没换成：\(code) \(candidate?.code ?? "")")
+        Log.info("没换成：\(code) \(failure.map(Self.ending)?.code ?? "")")
         afterNoCommit(sw)
         changed()
     }

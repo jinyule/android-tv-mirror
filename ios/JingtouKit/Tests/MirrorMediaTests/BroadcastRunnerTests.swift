@@ -162,6 +162,19 @@ final class BroadcastRunnerTests: XCTestCase {
         XCTAssertEqual(messages.count, 0)
     }
 
+    func testOnlyCandidateSaveFailureReachesAppAndAlertOnce() throws {
+        try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
+        runner.start()
+        wait("开始") { app.readSnapshot()?.phase == .streaming }
+        session.end("trust_save_failed")
+        session.end("tv_exit")
+        wait("结束提示") { !messages.isEmpty }
+        runner.systemFinished()
+        XCTAssertEqual(app.readSnapshot()?.endCode, "trust_save_failed")
+        XCTAssertEqual(notes.last, ["结束 trust_save_failed", "送完"])
+        XCTAssertEqual(messages, ["本机没能保存投屏授权。请解锁设备，检查可用存储空间，然后回到「镜投」重试。"])
+    }
+
     func testTvEndsWithReason() throws {
         try app.writeRequest(CastRequest(tv: tv, settings: CastSettings()))
         runner.start()
