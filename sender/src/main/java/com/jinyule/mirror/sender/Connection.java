@@ -42,9 +42,19 @@ import java.util.ArrayDeque;
 final class Connection {
     private static final String TAG = "镜投.连接";
 
+    /** HELLO_ACK 的本地处理结果。只有有效新授权确实未保存时才提示检查手机存储。 */
+    enum Acceptance {
+        ACCEPTED, SAVE_FAILED, DELETED, INVALID_ACK;
+
+        static Acceptance withoutStore(KeyValues ack) {
+            if (TrustProof.key(ack) == null) return ACCEPTED;
+            return ProtocolFields.tvId(ack) == null ? INVALID_ACK : SAVE_FAILED;
+        }
+    }
+
     interface Listener {
         /** 电视接受了（HELLO_ACK 在 {@link #helloAck}），读写线程还没启动：电视发的密钥要在发出下一条消息之前存好。 */
-        default boolean onAccepted(Connection c) { return TrustProof.key(c.helloAck) == null; }
+        default Acceptance onAccepted(Connection c) { return Acceptance.withoutStore(c.helloAck); }
 
         void onKeyFrameRequest(Connection c);
 
@@ -114,9 +124,19 @@ final class Connection {
     }
 
     /** TCP 已连上、但握手阶段失败（cause 是原始异常）。 */
-    static final class HandshakeException extends IOException {
+    static class HandshakeException extends IOException {
         HandshakeException(Throwable cause) {
             super("握手失败: " + cause, cause);
+        }
+    }
+
+    /** 本机终止了握手，不进网络重试。 */
+    static final class TrustException extends HandshakeException {
+        final Acceptance result;
+
+        TrustException(Acceptance result) {
+            super(new IOException(result == Acceptance.DELETED ? "电视记录已删除" : "未能保存电视授权"));
+            this.result = result;
         }
     }
 
@@ -274,11 +294,13 @@ final class Connection {
                     audioOn, w.bytesWritten(), Protocol.nowUs());
             Connection c = new Connection(host, port, s, r, w, kv, cc, listener);
             // 握手后的任意消息（包括 PING、BYE）都会让电视确认授权。失败只能断开。
-            if (!listener.onAccepted(c)) throw new IOException("未能保存电视授权");
+            Acceptance result = listener.onAccepted(c);
             if (s.isClosed()) throw new IOException("握手已取消");
+            if (result == Acceptance.INVALID_ACK) throw new IOException("电视授权缺少有效电视编号");
+            if (result != Acceptance.ACCEPTED) throw new TrustException(result);
             c.start();
             return c;
-        } catch (RejectedException e) {
+        } catch (RejectedException | TrustException e) {
             closeQuietly(s);
             throw e;
         } catch (IOException | RuntimeException e) {

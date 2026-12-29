@@ -109,7 +109,9 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         default void signHello(KeyValues hello, Target t) {}
 
         /** 第 51 节：电视接受了 / 回绝了，更新「哪些电视认得这台手机」。 */
-        default boolean tvAccepted(String host, int port, KeyValues ack) { return TrustProof.key(ack) == null; }
+        default Connection.Acceptance tvAccepted(String host, int port, KeyValues ack) {
+            return Connection.Acceptance.withoutStore(ack);
+        }
 
         default void tvRejected(Target t, Connection.RejectedException e) {}
     }
@@ -638,7 +640,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
                     : p == SessionStatus.Phase.CONNECTED ? SessionStatus.Old.CASTING : SessionStatus.Old.RECONNECTING;
             EndReason gone = s.oldGoneReason;
             boolean endedByTv = gone != null && gone.kind != EndReason.Kind.SWITCH_FAILED_OLD_LOST
-                    && gone.kind != EndReason.Kind.RECONNECT_FAILED;
+                    && gone.kind != EndReason.Kind.RECONNECT_FAILED && gone.kind != EndReason.Kind.TRUST_SAVE_FAILED
+                    && gone.kind != EndReason.Kind.TARGET_DELETED;
             sws = new SessionStatus.Switching(s.to, waitPhase(s.lastFailure), s.retry.waitedMs(now),
                     s.retry.budgetMs(), s.lastFailure, old, s.oldGone && endedByTv);
         }
@@ -835,6 +838,10 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             if (stopped || gen != linkGen) return;
             if (xSuperseded() || xRetargeting) {
                 Log.i(TAG, "当前电视的这次连接被切换取代，不记失败: " + e);
+                return;
+            }
+            if (e instanceof Connection.TrustException failure) {
+                onCurrentEnded(EndReason.trustFailure(failure, t, env.nowMs()));
                 return;
             }
             // 异常原文只进日志，界面用分类后的中文提示
@@ -1117,7 +1124,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
 
     /** 握手线程，读写线程启动之前。 */
     @Override
-    public boolean onAccepted(Connection c) {
+    public Connection.Acceptance onAccepted(Connection c) {
         return env.tvAccepted(c.host, c.port, c.helloAck);
     }
 
@@ -1386,6 +1393,21 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             return;
         } catch (Exception e) {
             if (stopped || s.cancelled) return;
+            if (e instanceof Connection.TrustException failure) {
+                EndReason r = EndReason.trustFailure(failure, s.to, env.nowMs());
+                post(() -> {
+                    synchronized (switchLock) {
+                        if (!activeCandidate(s)) return;
+                        s.cancelled = true; // 同取消切换互斥，只有先结束这一代的一方发提示。
+                    }
+                    String text = CopyTrust.TR_REMOVED_T;
+                    if (r.kind == EndReason.Kind.TRUST_SAVE_FAILED) {
+                        text = current == null ? CopyTrust.TR_SAVE_N : Copy.f(CopyTrust.TR_SAVE_SW, Copy.q(target));
+                    }
+                    endSwitch(s, r, Notice.Kind.FAIL, text);
+                });
+                return;
+            }
             ConnectFailure f = ConnectFailure.classify(e);
             Log.w(TAG, "切换：连接 " + s.to + " 失败（" + f + "）: " + e);
             candidateFailed(s, f);
@@ -1557,7 +1579,10 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
      */
     static EndReason onlyCandidateFailedReason(EndReason oldGone, Target oldTv, Target candidate,
             EndReason candidateReason) {
-        if (oldGone == null) return candidateReason;
+        // 新电视的授权没存成时，保留能让用户解决本机问题的提示。
+        if (oldGone == null || candidateReason != null && candidateReason.kind == EndReason.Kind.TRUST_SAVE_FAILED) {
+            return candidateReason;
+        }
         if (oldGone.kind == EndReason.Kind.RECONNECT_FAILED) {
             return EndReason.switchFailedOldLost(oldTv, candidate, oldGone.failure, oldGone.atMs);
         }

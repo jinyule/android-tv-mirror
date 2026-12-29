@@ -468,6 +468,12 @@ final class SessionUi {
     static Card resultCard(EndReason r, int currentResolution, long nowMs, int sdk) {
         if (r == null || r.byLocalUser()) return null;
         switch (r.kind) {
+            case TRUST_SAVE_FAILED:
+                return new Card(Copy.P_SCREEN_EB_FAIL, CardTone.FAIL, CardKind.ERR, "alert",
+                        CopyTrust.TR_SAVE_T, CopyTrust.TR_SAVE_B, null, null, new ArrayList<>(), true);
+            case TARGET_DELETED:
+                return card(Copy.P_SCREEN_EB_END, CardTone.END, CardKind.NEUTRAL, "info",
+                        CopyTrust.TR_REMOVED_T, CopyTrust.TR_REMOVED_B);
             case AUTH_CANCELLED:
                 return card(Copy.P_END_NONE_EB, CardTone.NONE, CardKind.NEUTRAL, "info", Copy.P_END_NONE_EB,
                         Copy.P_END_CANCELLED_AUTH_B);
@@ -1108,7 +1114,7 @@ final class SessionUi {
     static String[] resultNotification(EndReason r) {
         Card c = resultCard(r, 1080, 0, android.os.Build.VERSION.SDK_INT);
         if (c == null) return null;
-        String body = c.title;
+        String body = r.kind == EndReason.Kind.TRUST_SAVE_FAILED ? CopyTrust.TR_SAVE_N : c.title;
         if (r.kind == EndReason.Kind.TV_ENDED && r.target != null) {
             if (r.code == null || r.code.isEmpty() || Protocol.BYE_USER.equals(r.code)) {
                 body = Copy.f(Copy.N_END_TV_USER, Copy.q(r.target));
