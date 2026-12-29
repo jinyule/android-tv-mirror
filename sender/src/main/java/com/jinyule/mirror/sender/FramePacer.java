@@ -532,7 +532,10 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
         // VirtualDisplay 有时给的是预计上屏时间，允许正常超前；异时钟的值不能抬高后续每帧的下限。
         if (pts <= 0 || pts - now > 100_000_000L) pts = now;
         // 采集可能早于上次补帧，仍要保持 I-容差 的最小间隔。
-        return lastPtsNs > 0 ? Math.max(pts, lastPtsNs + minGap) : pts;
+        if (lastPtsNs <= 0) return pts;
+        // 间隔加不下时饱和；上一帧已到上限时只能持平，不能回绕倒退。
+        if (minGap > Long.MAX_VALUE - lastPtsNs) return Long.MAX_VALUE;
+        return Math.max(pts, lastPtsNs + minGap);
     }
 
     private void draw(long now) {
