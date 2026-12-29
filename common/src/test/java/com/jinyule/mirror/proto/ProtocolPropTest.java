@@ -128,8 +128,13 @@ public class ProtocolPropTest {
         byte[] wire = "??a=旧\r\n=b\nb=值=2\r\r\nbad\na=新\rc\nempty=\r!!".getBytes(Protocol.UTF8);
         KeyValues kv = KeyValues.decode(wire, 2, wire.length - 4);
         assertEquals("新\rc", kv.get("a", null));
-        assertEquals("值=2\r", kv.get("b", null));
-        assertArrayEquals("a=新\rc\nb=值=2\r\nempty=\n".getBytes(Protocol.UTF8), kv.encode());
+        assertEquals("值=2", kv.get("b", null));
+        assertArrayEquals("a=新\rc\nb=值=2\nempty=\n".getBytes(Protocol.UTF8), kv.encode());
+        byte[] longLine = new byte[65536];
+        java.util.Arrays.fill(longLine, (byte) '\r');
+        longLine[0] = 'k';
+        longLine[1] = '=';
+        assertEquals("", KeyValues.decode(longLine).get("k", null));
         assertArrayEquals("a=   \n".getBytes(Protocol.UTF8), new KeyValues().put("a", "\r\n\r").encode());
     }
 
@@ -138,14 +143,14 @@ public class ProtocolPropTest {
         Prop.forAll("keyValuesIdempotence", 300, rng -> {
             byte[] raw = rng.noisyString(rng.nextInt(0, 120)).getBytes(Protocol.UTF8);
             KeyValues parsed = KeyValues.decode(raw, 0, raw.length);
-            // 任意输入按旧版和 Swift 的规则只去一个行尾 CR；只有规范输出要求幂等。
+            // 多个行尾 CR 也只需一次规范化，行内 CR 不动。
             java.util.Map<String, String> expected = new java.util.LinkedHashMap<>();
             for (String line : new String(raw, Protocol.UTF8).split("\n")) {
                 int eq = line.indexOf('=');
-                if (eq > 0) expected.put(line.substring(0, eq),
-                        line.substring(eq + 1, line.length() - (line.endsWith("\r") ? 1 : 0)));
+                if (eq > 0) expected.put(line.substring(0, eq), line.substring(eq + 1).replaceFirst("\\r+\\z", ""));
             }
             assertEquals(expected, parsed.asMap());
+            assertEquals(parsed.asMap(), KeyValues.decode(parsed.encode()).asMap());
 
             KeyValues clean = new KeyValues();
             int n = rng.nextInt(0, 8);

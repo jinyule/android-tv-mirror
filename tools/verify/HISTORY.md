@@ -18,8 +18,8 @@ git show 76d8dff7 -- common/src/main
 | --- | --- | --- |
 | 6d855973、f6cf9471 | 帧头大端，截断不能拼出整帧，分阶段限长且大视频头不触发整块预分配 | ProtocolTest、MessageReaderLimitsTest、ProtocolPropTest 的随机分片与 over-limit。仍缺慢读超时和真实内存上限 |
 | 30f41503、ff9d3f76、51ec818f | 新增等待、拒绝、管线及结束原因仍可被旧解析器读取，异常数值按约定归一 | ProtocolTest 的 helloWaitFields、denial、pipeline、newAck 与 TvTipTest。字段组合与多版本协商未穷举 |
-| 4819d4dc、3c2ab616、76d8dff7 | UTF-8 KV 在重复键、CRLF、内嵌等号和无尾 LF 上一致 | 旧 Java 与 Swift 只去单个 CR。本次固定线向量及随机逐行对照，未重跑 GoldenTests |
-| e5bc202e、76d8dff7 | 过滤排队偏差而能适应新路径，时间差无回绕污染 | W1a、ProtocolTest、ClockSyncBoundaryTest。历史中点和阈值修复保留。未覆盖 Swift 同步器及接收端独立映射 |
+| 4819d4dc、3c2ab616、76d8dff7 | UTF-8 KV 在重复键、CRLF、内嵌等号和无尾 LF 上一致 | 旧 Java 与 Swift 只去单个 CR。新版 Java 和 7a3bc446 一致去全部尾 CR，跨端对跑 12 组，未重跑 GoldenTests |
+| e5bc202e、76d8dff7 | 过滤排队偏差而能适应新路径，时间差无回绕污染 | W1a、ProtocolTest、ClockSyncBoundaryTest。历史中点和阈值修复保留。另与 7a3bc446 对跑 Swift 同步器，未覆盖接收端独立映射 |
 | 6ad20ec1、84991d8e、f632a4b0、0377d7a8 | 旧发现码和紧凑码可读，地址、端口、编号及短号保持 | DiscoveryQrTest、TvLabelTest、ProtocolPropTest。摄像头、显示距离和测光未覆盖 |
 | 53106a7d、c942781c | 两种配对码输入产生相同负载，解析、时限与日志脱敏按约定 | PairQrTest、pairQrCharArrayMatchesStringWireFormat。调用者清零、进程内副本生命周期不在等价检查内 |
 | 4d2c68a2、8d440a98 | 首访字段可互通，正常证明通过，身份或字段改变时拒绝 | TrustProofTest、ProtocolPropTest 的临时测试数据。持久化和用户确认时序仅有下方局部模型 |
@@ -42,7 +42,7 @@ git show 76d8dff7 -- common/src/main
 
 | 历史依据 | 需保持的行为 | 证据与缺口 |
 | --- | --- | --- |
-| ef0fbe16、a35427e3、56c9c209 | 新帧、静止补帧与重建后的时间戳间隔有界 | S4 有未来源时间反例。未验证实际显示调度、令牌桶与编码器重建 |
+| ef0fbe16、a35427e3、56c9c209 | 新帧、静止补帧与重建后的时间戳间隔有界 | S4 基线有未来源时间反例，新版分平台核验，Android 极端时间仍可回绕。未验证实际显示调度、令牌桶与编码器重建 |
 | 3af106fa、095035af、19ef0532、75e70e8d | 停顿按次计，静音头不掩盖迟到，短块处理有进展 | S2 只查 cut。AudioLateArrivalTest、AudioSilentHeadTest、PhaseResamplerTest 的真实波形及采样连续性未纳入模型 |
 | 6c8c4722、04e6451d、5568a5a5、202b9dcd | 收回、停滞、换模式时目标受限，视频跟随有上限 | S3 揭示 RELEASING 换档缺口。AudioCushionReplayTest、AvFollowCapTest 需联合重放 |
 | 7037c25d、2280664e、2816d5e8、3dfe09d0、a524c37c | 旋转不拉伸，积压能追帧，窗口损坏可回退，接管后适配新画面 | VideoPipelineRotateTest、VideoPipelineBacklogTest、VideoLayerBadWindowTest、FitAfterNewPlayerTest。未验证硬件管线 |

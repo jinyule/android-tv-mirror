@@ -80,9 +80,10 @@ public final class KeyValues {
         while (start < s.length()) {
             int end = s.indexOf('\n', start);
             if (end < 0) end = s.length();
-            String line = s.substring(start, end);
-            // 和旧版及 Swift 一致，只按行尾处理一个 CR，保留前面的数据。
-            if (line.endsWith("\r")) line = line.substring(0, line.length() - 1);
+            // 与 Swift 一致，去掉全部行尾 CR，保留行内 CR。只截取一次，避免长串 CR 反复复制。
+            int stop = end;
+            while (stop > start && s.charAt(stop - 1) == '\r') stop--;
+            String line = s.substring(start, stop);
             int eq = line.indexOf('=');
             if (eq > 0) {
                 kv.map.put(line.substring(0, eq), line.substring(eq + 1));

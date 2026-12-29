@@ -70,6 +70,12 @@ def clocks():
     mid = z.If(z.And(q > 0, r == -1), q - 1,
                z.If(z.And(q < 0, r == 1), q + 1, q + r / 2))
     check("W1a base+common: midpoint (two i64 deltas)", [], wide(mid) != exact)
+    # Swift takes the quotient/remainder branch only for same-sign overflow.
+    overflow = wide(a + b) != wide(a) + wide(b)
+    swift_mid = z.If(overflow, q + r / 2, (a + b) / 2)
+    check("W1a 7a3bc446: Swift midpoint and fallback intermediate fit", [],
+          z.Or(wide(swift_mid) != exact,
+               z.And(overflow, wide(q) != wide(a / 2) + wide(b / 2))))
 
     t1, t2, t3, t4 = z.BitVecs("t1 t2 t3 t4", 64)
     elapsed, processing = t4 - t1, t3 - t2
@@ -85,6 +91,9 @@ def clocks():
     guard = z.And(t4 >= t1, t3 >= t2, elapsed >= 0, processing >= 0, processing <= elapsed,
                   z.Not(sub_overflow(t2, t1)), z.Not(sub_overflow(t3, t4)))
     check("W1a common: sample guard iff wide spec (four i64 times)", [], guard != valid)
+    swift_guard = z.And(wide(elapsed) == local, wide(processing) == peer, wide(t2 - t1) == da,
+                        wide(t3 - t4) == db, elapsed >= processing, processing >= 0)
+    check("W1a 7a3bc446 vs common: identical invalid samples", [], guard != swift_guard)
     check("W1a common: accepted RTT and midpoint inputs exact", [guard],
           z.Or(wide(rtt) != local - peer, wide(t2 - t1) != da, wide(t3 - t4) != db))
 
@@ -96,6 +105,12 @@ def clocks():
     limit3 = z.If(best > HI // 3, HI, 3 * best)
     margin = z.If(best > HI - 10_000, HI, best + 10_000)
     limit = maximum(limit3, margin)
+    rejects = z.Int("rejects")
+    swift_test = z.And(best <= HI // 3, sample > old, rejects < 8)
+    check("W1a 7a3bc446 vs common: same outlier decision and safe evaluated operands",
+          [best >= 0, sample >= 0, rejects >= 0, rejects <= 8],
+          z.Or(swift_test != z.And(sample > limit, rejects < 8),
+               z.And(best <= HI // 3, z.Or(wide(best) * 3 > HI, wide(best) + 10000 > HI))))
     check("W1a base+common: exact saturated limits and strict rejection", [best >= 0, sample >= 0],
           z.Or(wide(limit3) != minimum(wide(best) * 3, HI),
                wide(margin) != minimum(wide(best) + 10_000, HI),
@@ -147,9 +162,9 @@ def media():
     frames, pending = z.Ints("frames pending")
     domain = [frames >= 1, frames <= 2**31 - 1, pending >= 1, pending <= HI]
     old = minimum(pending, maximum(0, frames - 240))
-    cut = minimum(pending, frames - minimum(240, frames / 2))
+    cut = minimum(pending, z.If(frames > 240, frames - 240, frames - frames / 2))
     check("S2 base: cut can stall on one block", [*domain, frames == 240], old == 0, witness=True)
-    check("S2 candidate: one-step decrease, dynamic fade", domain,
+    check("S2 12fd3451: one-step decrease, half only for frames <= 240", domain,
           z.Or(cut < 1, cut > frames, cut > pending, pending - cut >= pending))
     # AudioCushion.late: two distinct stalls in 25s, initially STEADY, no slow extra.
     worst, out, extra = z.Ints("worst out extra")
@@ -159,7 +174,7 @@ def media():
         check(f"S3 base {mode}: second stall can enter HOLDING with zero extra", inputs,
               maximum(0, want) == 0, witness=True)
         held = z.If(want > 0, want, 0)
-        check(f"S3 candidate {mode}: positive entry iff demand exceeds base", inputs,
+        check(f"S3 12fd3451 {mode}: positive entry iff demand exceeds base", inputs,
               z.Or((held > 0) != (worst + out + 20000 > base), held + base > cap))
     # Quality -> low latency: tick drops to min(extra, max(slow, need)).
     # need > 150ms is allowed if there is >10ms to release.
@@ -169,23 +184,44 @@ def media():
                  z.Not(z.And(need > 150000, release > extra - 10000))]
     check("S3 base RELEASING: unchanged extra exceeds new cap", releasing,
           200000 + release > 500000, witness=True)
-    check("S3 candidate RELEASING: clamp extra to new headroom", releasing,
-          200000 + minimum(release, 300000) > 500000)
+    # rawNeed >= 10ms here, hence no noise filter before or after rebasing.
+    floor = minimum(need + 20000, release + 20000)
+    after = minimum(maximum(release, floor), 300000)
+    check("S3 12fd3451 RELEASING: rebase need and respect new cap", [*releasing, need >= 10000],
+          z.Or(200000 + after > 500000, after < minimum(release, 300000)))
 
+
+def frames():
     now, prev, last, src = z.Ints("now prev lastPts src")
-    for fps in (30, 60):
-        interval = 1_000_000_000 // fps
-        gap = interval - min(2_000_000, interval // 12)
-        bound = 200_000_000
-        # One bogus source, one normal frame at one interval. Both ports accept future PTS.
-        check(f"S4 base both {fps}fps: next PTS >1s ahead",
-              [prev == 10**9, now == prev + interval, src == prev + 10**10],
-              maximum(now, src + gap) - now > 10**9, witness=True)
-        chosen = z.If(z.And(src > 0, src >= now - bound, src <= now + bound), src, now)
-        check(f"S4 candidate {fps}fps: initial upper bound", [now > 0], chosen > now + bound)
-        check(f"S4 candidate {fps}fps: inductive upper bound given draw gap (Int)",
-              [prev > 0, now >= prev + gap, last > 0, last <= prev + bound],
-              maximum(chosen, last + gap) > now + bound)
+    gap = z.Int("gap")
+    fresh = z.Bool("newFrame")
+    gaps = []
+    for fps in (24, 30, 60, 120):
+        interval = 10**9 // fps
+        gaps.append(interval - min(2_000_000, interval // 12))
+    check("S4 base both 60fps: next PTS >1s ahead",
+          [prev == 10**9, now == prev + 10**9 // 60, src == prev + 10**10, gap == gaps[2]],
+          maximum(now, src + gap) - now > 10**9, witness=True)
+    inputs = [now > 0, now <= HI, src >= LO, src <= HI, z.Or(*(gap == g for g in gaps))]
+    for port, bound in (("Android 35a0763c", 100_000_000), ("Swift 7a3bc446", 200_000_000)):
+        # Positive now and positive src make Android's subtraction representable.
+        # Swift's reporting subtraction rejects overflow even on unused input.
+        keep = z.And(fresh, src > 0, src - now <= bound)
+        if port.startswith("Swift"):
+            keep = z.And(keep, now - src <= bound)
+        chosen = z.If(keep, src, now)
+        check(f"S4 {port}: initial upper bound {bound}ns", inputs, chosen > now + bound)
+        step = [*inputs, prev > 0, now >= prev + gap, last > 0, last <= prev + bound, last <= HI - gap]
+        pts = maximum(chosen, last + gap)
+        check(f"S4 {port}: gap and inductive upper bound", step,
+              z.Or(pts > now + bound, pts - last < gap, pts > HI))
+        check(f"S4 {port}: draw gap is necessary for this bound",
+              [*inputs, now == prev, last == prev + bound, last <= HI - gap],
+              pts > now + bound, witness=True)
+    # Arithmetic edge only. Android does not saturate the last+gap addition.
+    check("S4 Android 35a0763c: i64 endpoint permits a backward step",
+          [*inputs, gap == gaps[2], prev == HI - 100_000_000, last == HI, now == prev + gap],
+          maximum(now, last + gap - 2**64) < last, witness=True)
 
 
 def enumeration(name, cases, fails, *, witness=False):
@@ -390,7 +426,7 @@ def main():
     args = parser.parse_args()
     print(f"Z3 {z.get_version_string()} | handwritten models | base=76d8dff7 | candidates hypothetical")
     print("SAT = expected witness, UNSAT = no violation in stated domain. See README for assumptions.")
-    for group in (clocks, network, media, discovery, trust, retry, approval, compensation, nonce_slots):
+    for group in (clocks, network, media, frames, discovery, trust, retry, approval, compensation, nonce_slots):
         group()
     print("Completed model checks:", dict(counts))
     if args.java:
