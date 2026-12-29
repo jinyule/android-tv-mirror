@@ -7,6 +7,7 @@ from collections import Counter, deque
 from itertools import permutations, product
 from pathlib import Path
 import subprocess
+from typing import NamedTuple, Optional
 
 import z3 as z
 
@@ -328,25 +329,111 @@ def trust():
 
 
 def retry():
-    # One switch decision split at firstConnection(), one connect/loss,
-    # one reconnect request. No assumption that loss resets confirmation.
-    for guarded in (False, True):
-        def step(phase, switch, conf, sent):
-            if phase == 0 and switch == 0:
-                yield "observe first", (phase, 1, conf, sent)
-            if phase == 0:
-                yield "connected", (1, switch, "NONE", sent)
-            if phase == 1:
-                yield "lost", (2, switch, conf, sent)
-            if switch == 1:
-                new = conf if guarded and phase > 0 else {"NONE": "WITHDRAWN", "WAITING": "SENT"}.get(conf, conf)
-                yield "withdraw", (phase, 2, new, sent or new == "SENT")
-            if phase == 2:
-                new = {"NONE": "WAITING", "WITHDRAWN": "SENT"}.get(conf, conf)
-                yield "need_confirm", (3, switch, new, sent or new == "SENT")
-        bfs("S1 " + ("candidate recheck under lock" if guarded else "base RetryPolicy"),
-            (0, 0, "NONE", False), step, lambda s: s[3],
-            lambda s: s[0] == 3 and s[1] == 2 and s[2] == "WAITING", witness=not guarded)
+    # Original five-event projection. The baseline does not reset on loss/start.
+    def step(phase, switch, conf):
+        if phase == 0 and switch == 0:
+            yield "observe first", (phase, 1, conf)
+        if phase == 0:
+            yield "connected", (1, switch, "NONE")
+        if phase == 1:
+            yield "lost", (2, switch, conf)
+        if switch == 1:
+            yield "withdraw", (phase, 2, confirmation(conf, "cancel")[0])
+        if phase == 2:
+            yield "need_confirm", (3, switch, confirmation(conf, "need")[0])
+    bfs("S1 base RetryPolicy", (0, 0, "NONE"), step, lambda s: s[2] == "SENT",
+        lambda s: s == (3, 2, "WAITING"), witness=True)
+
+    # Insert one delayed first-only decision after observing the first attempt.
+    # A switch captures pendingSocket, a candidate cancellation only calls the
+    # policy here. Keep the socket identity even when close is delayed.
+    def schedules():
+        optional_retry = ((), ("need", "start"))
+        for kind, prior, again in product(("switch", "candidate"), optional_retry, optional_retry):
+            prefix = prior + ("connected", "lost", "start") + again
+            for tail in (("need",), ("active", "need", "active"), ("need", "active", "active")):
+                events = prefix + tail
+                for pos in range(len(prior), len(events) + 1):
+                    yield events[:pos] + (kind,) + events[pos:]
+
+    def replay(events, fixed):
+        ever = False
+        conf = "NONE"
+        socket, captured = "first", None
+        sent = 0
+        for event in events:
+            if event in ("connected", "lost"):
+                if event == "connected":
+                    ever = True
+                conf, socket, sent = "NONE", None, 0
+                continue
+            if event == "start":
+                if conf != "WAITING":
+                    conf = "NONE"
+                socket = "reconnect" if ever else "first"
+                continue
+            if event == "switch":
+                # Same policy, different target. After onConnected the locked
+                # recheck fails even if current is null again after onLost.
+                if fixed and ever:
+                    continue
+                captured = socket
+            if event in ("candidate", "switch") and fixed and ever:
+                continue  # withdrawFirstConfirmationRequest
+            if event == "need":
+                socket = None
+            conf, send = confirmation(conf, event)
+            sent += int(send)
+        return conf, sent, captured
+
+    def mismatch(events, fixed):
+        # Check every prefix after connection. A late cancellation must
+        # not pre-empt a later active one even if the final count is one.
+        start = events.index("connected") + 1
+        for end in range(start, len(events) + 1):
+            current = events[start:end]
+            need, active = "need" in current, "active" in current
+            expected = {(False, False): "NONE", (True, False): "WAITING",
+                        (False, True): "WITHDRAWN", (True, True): "SENT"}
+            conf, sent, captured = replay(events[:end], fixed)
+            if (conf, sent) != (expected[need, active], int(need and active)) or captured == "reconnect":
+                return True
+        return False
+
+    traces = list(schedules())
+    require(len(set(traces)) == 176 and max(map(len, traces)) == 11, "S1 schedule domain changed")
+    for fixed in (False, True):
+        enumeration("S1 " + ("e440c223" if fixed else "80ba4b66") + " reconnect",
+                    traces, lambda events: mismatch(events, fixed), witness=not fixed)
+
+    late = ("connected", "lost", "start", "switch", "need")
+    require(replay(late, False) == ("SENT", 1, "reconnect"), "S1 missing pre-fix late switch")
+    require(replay(late, True) == ("WAITING", 0, None), "S1 late switch changed reconnect")
+    # Positive controls: a guard rejecting every cancellation would fail.
+    for kind in ("switch", "candidate"):
+        for pair in ((kind, "need"), ("need", kind)):
+            require(replay(pair, True)[:2] == ("SENT", 1), f"S1 first pair {pair}")
+        for tail, expected in [(("need",), ("WAITING", 0)), (("active", "need"), ("SENT", 1)),
+                               (("need", "active"), ("SENT", 1))]:
+            events = ("connected", "lost", "start", kind) + tail
+            require(replay(events, True) == (*expected, None), f"S1 reconnect {events}")
+    require(replay(("connected", "lost", "start", "need", "start", "active"), True)[:2]
+            == ("SENT", 1), "S1 WAITING must survive retry")
+    for prior in (("active",), ("active", "need")):
+        require(replay(("connected", "lost", "start") + prior + ("start", "need"), True)[:2]
+                == ("WAITING", 0 if len(prior) == 1 else 1), "S1 stale cancellation across attempts")
+    print("  S1 reachable: first cancellation, reconnect WAITING, active before/after NEED, retry WAITING")
+
+
+def confirmation(conf, event):
+    # RetryPolicy.sawConfirmationRequest vs withdrawConfirmationRequest.
+    if event == "need":
+        if conf == "WITHDRAWN":
+            return "SENT", True
+        return ("WAITING" if conf == "NONE" else conf), False
+    if conf == "WAITING":
+        return "SENT", True
+    return ("WITHDRAWN" if conf == "NONE" else conf), False
 
 
 def approval():
@@ -414,6 +501,149 @@ def compensation():
             lambda s: s[0] == "restored" and s[4] == "app", witness=True)
 
 
+    expiry_checks()
+
+
+class Expiry(NamedTuple):
+    # Observable timeout and durable Prefs projection. None means system default.
+    actual: Optional[str]
+    original: Optional[str] = None
+    confirmed: bool = False
+    pending: Optional[str] = None
+
+    @classmethod
+    def reload(cls, actual, prefs):
+        # VdBuiltinEngine.Prefs ignores legacy ownership and pending steps.
+        key = "no_expiry_confirmed"
+        return cls(actual, prefs.get("no_expiry_original"), prefs.get(key, False),
+                   prefs.get("no_expiry_pending") if key in prefs else None)
+
+
+def unpair(s):
+    if s.pending == "ON":
+        return Expiry(s.actual)
+    if s.confirmed:
+        return s._replace(pending="OFF")
+    return s  # preserve an explicit OFF
+
+
+def resume(s):
+    """Yield crash boundaries. Successful helper write includes readback."""
+    if s.pending == "ON":
+        yield "CHECK", s
+        if s.actual == "0" or s.actual != s.original:
+            yield "DISCARD", Expiry(s.actual)
+            return
+        s = s._replace(actual="0")
+        yield "WRITE_ZERO", s
+        yield "CONFIRM", s._replace(confirmed=True, pending=None)
+    elif s.pending == "OFF":
+        yield "PLAN_RESTORE", s
+        yield "READ_RESTORE", s
+        if s.actual == "0":
+            # RecoveryPolicy.restoreValue on canonical nonzero or absent keys.
+            s = s._replace(actual=s.original if s.confirmed else None)
+            yield "RESTORE", s
+        yield "CLEAR", Expiry(s.actual)
+
+
+def expiry_prefix(original):
+    # VdExpiryCrashTest.Cut, no external changes until the interruption.
+    yield "READ", Expiry(original)
+    s = Expiry(original, original, False, "ON")
+    yield "PLAN", s
+    for cut, s in resume(s):
+        yield cut, s
+    s = unpair(s)
+    yield "PLAN_UNPAIR", s
+    yield "REVOKE_AUTO", s  # independent auto setting omitted
+    yield from resume(s)
+
+
+def recover(s, reopen):
+    writes = []
+    for action in (("resume",) if reopen else ()) + ("unpair", "resume", "resume"):
+        if action == "unpair":
+            s = unpair(s)
+        else:
+            for cut, s in resume(s):
+                if cut in ("WRITE_ZERO", "RESTORE"):
+                    writes.append(cut)
+    return s, writes
+
+
+def expiry_checks():
+    originals = (None, "604800000")
+    unconfirmed = ("READ", "PLAN", "CHECK", "WRITE_ZERO")
+    before_restore = ("CONFIRM", "PLAN_UNPAIR", "REVOKE_AUTO", "PLAN_RESTORE", "READ_RESTORE")
+    cuts = unconfirmed + before_restore + ("RESTORE", "CLEAR")
+    prefixes = {v: dict(expiry_prefix(v)) for v in originals}
+    for original, states in prefixes.items():
+        require(tuple(states) == cuts, "V1 missing interruption boundary")
+        require(states["WRITE_ZERO"] == Expiry("0", original, False, "ON")
+                and states["CONFIRM"] == Expiry("0", original, True)
+                and states["RESTORE"] == Expiry(original, original, True, "OFF"),
+                "V1 write, confirmation and clearing must remain distinct")
+
+    def mismatch(case):
+        original, cut, change, reopen = case
+        saved = prefixes[original][cut]
+        s = Expiry.reload(saved.actual, {"no_expiry_original": saved.original,
+                                         "no_expiry_confirmed": saved.confirmed,
+                                         "no_expiry_pending": saved.pending})
+        require(s == saved, f"V1 new-format reload changed state at {cut}")
+        if change != "unchanged":
+            s = s._replace(actual=change)
+        end, writes = recover(s, reopen)
+        if change != "unchanged":
+            return bool(writes) or end != Expiry(change)
+        expected = "0" if cut == "WRITE_ZERO" else original
+        if cut in ("PLAN", "CHECK") and reopen:
+            return writes != ["WRITE_ZERO", "RESTORE"] or end != Expiry(expected)
+        restore = cut in before_restore
+        return writes != (["RESTORE"] if restore else []) or end != Expiry(expected)
+
+    def cases(changes, boundaries=cuts):
+        return product(originals, boundaries, changes, (False, True))
+
+    enumeration("V1 e440c223 no change / different nonzero",
+                cases(("unchanged", "900000000")), mismatch)
+    enumeration("V1 e440c223 user zero before confirmation or after clear",
+                cases(("0",), unconfirmed + ("CLEAR",)), mismatch)
+
+    # Compare histories with the same *observations*, not just equal outputs.
+    # With ON but no confirmation the app's zero remains; once confirmed,
+    # a user's zero looks like the app's and gets overwritten, even if a
+    # previous restore succeeded but crashed before clearing OFF.
+    for original in originals:
+        states = prefixes[original]
+        require(states["PLAN"]._replace(actual="0") == states["WRITE_ZERO"],
+                "V1 pending histories differ")
+        require(states["RESTORE"]._replace(actual="0") == states["READ_RESTORE"],
+                "V1 OFF histories differ")
+    ambiguous = list(cases(("0",), before_restore + ("RESTORE",)))
+    for original, cut, change, reopen in ambiguous:
+        s = prefixes[original][cut]._replace(actual=change)
+        require(recover(s, reopen) == (Expiry(original), ["RESTORE"]),
+                f"V1 missing same-value CE at {cut}")
+    enumeration("V1 e440c223 preserve user zero after confirmation before clear",
+                ambiguous, mismatch, witness=True)
+
+    def legacy_mismatch(case):
+        actual, by_us, pending, reopen = case
+        s = Expiry.reload(actual, {"no_expiry_by_us": by_us, "no_expiry_original": "604800000",
+                                   "no_expiry_pending": pending})
+        end, writes = recover(s, reopen)
+        return s.confirmed or s.pending is not None or bool(writes) or end != s
+
+    enumeration("V1 e440c223 legacy without confirmed",
+                product((None, "0", "900000000"), (False, True), (None, "ON", "OFF"), (False, True)),
+                legacy_mismatch)
+    # An explicit user OFF, unlike unpair, may reset an unowned zero.
+    off = prefixes["604800000"]["WRITE_ZERO"]._replace(pending="OFF")
+    require(recover(off, False) == (Expiry(None), ["RESTORE"]), "V1 explicit OFF")
+
+
 def nonce_slots():
     # Abstract distinct symbols only. One issue, one accept attempt, inspect slots.
     # Test both prior slots, TTL boundaries and boot changes with a reliable store.
@@ -434,7 +664,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--java", action="store_true", help="also run V3 against checked-out Java sources")
     args = parser.parse_args()
-    print(f"Z3 {z.get_version_string()} | handwritten models | base=76d8dff7 | candidates hypothetical")
+    print(f"Z3 {z.get_version_string()} | handwritten models | base=76d8dff7 | S1/V1=e440c223 | candidates hypothetical")
     print("SAT = expected witness, UNSAT = no violation in stated domain. See README for assumptions.")
     for group in (clocks, network, media, frames, discovery, trust, retry, approval, compensation, nonce_slots):
         group()
