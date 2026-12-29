@@ -134,6 +134,18 @@ public class ProtocolPropTest {
     }
 
     @Test
+    public void keyValuesPreservesAllButOneTrailingCr() {
+        byte[] two = "b=值=2\r\r\n".getBytes(Protocol.UTF8);
+        assertEquals("值=2\r", KeyValues.decode(two).get("b", null));
+        for (String terminator : new String[] {"", "\n"}) {
+            char[] tail = new char[65536];
+            java.util.Arrays.fill(tail, '\r');
+            byte[] wire = ("k=" + new String(tail) + terminator).getBytes(Protocol.UTF8);
+            assertEquals(new String(tail, 0, tail.length - 1), KeyValues.decode(wire).get("k", null));
+        }
+    }
+
+    @Test
     public void keyValuesSanitizationAndIdempotence() {
         Prop.forAll("keyValuesIdempotence", 300, rng -> {
             byte[] raw = rng.noisyString(rng.nextInt(0, 120)).getBytes(Protocol.UTF8);
