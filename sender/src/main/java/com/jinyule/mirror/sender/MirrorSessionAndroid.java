@@ -77,7 +77,9 @@ final class MirrorSessionAndroid implements MirrorSession.Env {
     }
 
     @Override
-    public void tvAccepted(String host, int port, KeyValues ack) { TvTrust.accepted(context, host, port, ack, since(host, port)); }
+    public boolean tvAccepted(String host, int port, KeyValues ack) {
+        return TvTrust.accepted(context, host, port, ack, since(host, port));
+    }
 
     @Override
     public void tvRejected(Target t, Connection.RejectedException e) {

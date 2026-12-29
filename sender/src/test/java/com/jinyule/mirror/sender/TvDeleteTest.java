@@ -217,7 +217,7 @@ public class TvDeleteTest {
         env.signHello(new KeyValues(), a);
         delete(0);
         Map<String, Object> after = stored();
-        env.tvAccepted(a.host, a.port, ack(ID_A));
+        assertFalse(env.tvAccepted(a.host, a.port, ack(ID_A)));
         env.tvRejected(a, new Connection.RejectedException("x", 0, null, true, ID_A));
         env.remember(a, ID_A);
         env.learnTvId(a, ID_A);
@@ -226,7 +226,7 @@ public class TvDeleteTest {
         assertEquals(after, stored());
 
         env.signHello(new KeyValues(), a);
-        env.tvAccepted(a.host, a.port, ack(ID_A));
+        assertTrue(env.tvAccepted(a.host, a.port, ack(ID_A)));
         env.remember(a, ID_A);
         assertEquals("10.0.0.11", DeviceHistory.load(app).get(0).host);
         assertTrue("电视只发一次的密钥要存下", stored().get("tv_trust/tvs").toString().contains(ID_A));

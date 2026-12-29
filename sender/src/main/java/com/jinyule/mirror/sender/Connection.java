@@ -44,7 +44,7 @@ final class Connection {
 
     interface Listener {
         /** 电视接受了（HELLO_ACK 在 {@link #helloAck}），读写线程还没启动：电视发的密钥要在发出下一条消息之前存好。 */
-        default void onAccepted(Connection c) {}
+        default boolean onAccepted(Connection c) { return TrustProof.key(c.helloAck) == null; }
 
         void onKeyFrameRequest(Connection c);
 
@@ -273,7 +273,9 @@ final class Connection {
             CongestionController cc = new CongestionController(actions, mode, maxBitrate, bps[0], bps[1],
                     audioOn, w.bytesWritten(), Protocol.nowUs());
             Connection c = new Connection(host, port, s, r, w, kv, cc, listener);
-            listener.onAccepted(c);
+            // 握手后的任意消息（包括 PING、BYE）都会让电视确认授权。失败只能断开。
+            if (!listener.onAccepted(c)) throw new IOException("未能保存电视授权");
+            if (s.isClosed()) throw new IOException("握手已取消");
             c.start();
             return c;
         } catch (RejectedException e) {

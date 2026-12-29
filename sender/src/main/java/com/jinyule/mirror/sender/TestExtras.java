@@ -217,13 +217,13 @@ final class TestExtras {
         KeyValues base = MirrorSessionAndroid.helloBase(context).put("mode", Protocol.MODE_QUALITY)
                 .put("fit", Protocol.FIT_CONTAIN);
         Thread once = new Thread(() -> {
-            TestLink link = new TestLink();
             long start = android.os.SystemClock.elapsedRealtime();
             long until = start + 30_000;
             do {
                 try {
                     long waited = android.os.SystemClock.elapsedRealtime() - start;
                     KeyValues hello = ProtocolFields.putWait(base, waited, 30_000 - waited);
+                    TestLink link = new TestLink(context);
                     TvTrust.sign(context, hello, target.host, target.port);
                     Connection c = Connection.open(new Socket(), target.host, target.port, hello,
                             Protocol.MODE_QUALITY, 1080, false, link, link);
@@ -243,6 +243,14 @@ final class TestExtras {
     }
 
     private static final class TestLink implements Connection.Listener, CongestionController.Actions {
+        private final Context context;
+        private final int since = TvDelete.seq();
+
+        TestLink(Context context) { this.context = context; }
+
+        @Override public boolean onAccepted(Connection c) {
+            return TvTrust.accepted(context, c.host, c.port, c.helloAck, since);
+        }
         @Override public void onKeyFrameRequest(Connection c) {}
         @Override public void onModeRequest(Connection c, String mode) {}
         @Override public void onViewRequest(Connection c, String fit) {}

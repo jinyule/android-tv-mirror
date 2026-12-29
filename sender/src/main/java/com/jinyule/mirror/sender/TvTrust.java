@@ -267,17 +267,24 @@ final class TvTrust {
 
     /** 连接在两条线程上（当前电视、切换的候选），计数不能重：读、改、存一起锁。 */
     @SuppressLint("ApplySharedPref")
-    private static synchronized void change(Context c, boolean now, Change change) {
+    private static synchronized boolean change(Context c, boolean newKey, Change change) {
         SharedPreferences p = c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String before = p.getString(PREFS_KEY, "");
         TvTrust t = new TvTrust(before);
         change.on(t);
         String after = t.save();
-        if (after.equals(before)) return;
-        SharedPreferences.Editor e = p.edit().putString(PREFS_KEY, after);
-        // 密钥电视只发一次：确定存好了再往下走
-        if (now) e.commit();
-        else e.apply();
+        if (!newKey) {
+            if (!after.equals(before)) p.edit().putString(PREFS_KEY, after).apply();
+            return true;
+        }
+        // commit 失败也可能先改了内存。不能用同值短路，也不能让下次签名读到未确认的新密钥。
+        boolean saved = false;
+        try {
+            saved = p.edit().putString(PREFS_KEY, after).commit();
+            return saved;
+        } finally {
+            if (!saved) p.edit().putString(PREFS_KEY, before).commit();
+        }
     }
 
     /**
@@ -331,10 +338,17 @@ final class TvTrust {
     }
 
     /** @param since 这次连接开始时的 {@link TvDelete#seq}：之后用户删了这台，晚到的结果就不记 */
-    static void accepted(Context c, String host, int port, KeyValues ack, int since) {
-        change(c, true, t -> {
-            if (!TvDelete.deletedSince(since, host, port, ProtocolFields.tvId(ack))) t.accepted(host, port, ack);
-        });
+    static synchronized boolean accepted(Context c, String host, int port, KeyValues ack, int since) {
+        String id = ProtocolFields.tvId(ack);
+        if (TvDelete.deletedSince(since, host, port, id)) return false;
+        boolean newKey = TrustProof.key(ack) != null;
+        if (newKey && id == null) return false;
+        try {
+            return change(c, newKey, t -> t.accepted(host, port, ack));
+        } catch (RuntimeException e) {
+            // 不把存储异常内容传到握手日志。老电视或没有新授权时仍可连接。
+            return !newKey;
+        }
     }
 
     /** @param since 同 {@link #accepted(Context, String, int, KeyValues, int)} */

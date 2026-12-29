@@ -109,7 +109,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         default void signHello(KeyValues hello, Target t) {}
 
         /** 第 51 节：电视接受了 / 回绝了，更新「哪些电视认得这台手机」。 */
-        default void tvAccepted(String host, int port, KeyValues ack) {}
+        default boolean tvAccepted(String host, int port, KeyValues ack) { return TrustProof.key(ack) == null; }
 
         default void tvRejected(Target t, Connection.RejectedException e) {}
     }
@@ -1053,8 +1053,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
 
     /** 握手线程，读写线程启动之前。 */
     @Override
-    public void onAccepted(Connection c) {
-        env.tvAccepted(c.host, c.port, c.helloAck);
+    public boolean onAccepted(Connection c) {
+        return env.tvAccepted(c.host, c.port, c.helloAck);
     }
 
     static long keyFrameIntervalUs(String mode) {
