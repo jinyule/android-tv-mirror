@@ -494,6 +494,7 @@ def retry():
                 require(replay(trace, True)[:2] == ("SENT", 1), f"S1 cancel exactly once: {trace}")
     withdrawal_rounds()
     withdrawal_orderings()
+    withdrawal_settlement()
 
 
 def confirmation(conf, event):
@@ -505,6 +506,51 @@ def confirmation(conf, event):
     if conf == "WAITING":
         return "SENT", True
     return ("WITHDRAWN" if conf == "NONE" else conf), False
+
+
+def withdrawal_settlement():
+    # One approval, already admitted. The same phone may use that approval in
+    # a different round. Compare the right to refund, not whether the TV is idle.
+    paths = [(), ("fail",), ("ack",), ("ack", "lost"), ("ack", "heard", "lost")]
+    cases = []
+    for grant, attempt in (("A", "A"), ("A", "B"), (None, None)):
+        for path, valid in product(paths, (True, False)):
+            cases.append((grant, attempt, path, valid, "absent"))
+            byes = ("match", "other-phone", "mixed") + (("other-round",) if attempt else ())
+            for pos, bye in product(range(len(path) + 1), byes):
+                cases.append((grant, attempt, path[:pos] + ("bye",) + path[pos:], valid, bye))
+
+    def mismatch(case, policy):
+        grant, attempt, events, valid, bye = case
+        other = "B" if attempt == "A" else "A"
+        tag = {"match": attempt, "other-round": other, "other-phone": attempt,
+               "mixed": None if attempt else "A", "absent": None}[bye]
+        owner = grant if policy == "ac4023b9" else attempt
+        held = "pending"
+        for event in events:
+            if event == "bye":
+                if bye == "other-phone" or tag != owner:
+                    continue
+                if (held == "approved" or policy == "settlement"
+                        or policy == "pending-only" and held == "pending"):
+                    held = None
+            elif event == "ack" and held == "pending":
+                held = "unheard"
+            elif event == "heard":
+                held = None
+            elif event in ("fail", "lost") and held:
+                held = "approved"
+        # Two observations on separate runs: immediately retry, or leave the TV.
+        # Expired grants are cleared before either observation.
+        actual = (valid and held == "approved", valid and held in ("pending", "approved"))
+        eligible = valid and bye != "match" and "heard" not in events
+        restored = eligible and ("fail" in events or "lost" in events)
+        expected = (restored, restored or (eligible and "ack" not in events))
+        return actual != expected
+
+    for policy in ("ac4023b9", "pending-only", "settlement"):
+        enumeration("P8 approval refund and silent loss, " + policy, cases,
+                    lambda case: mismatch(case, policy), witness=policy != "settlement")
 
 
 def withdrawal_orderings():
@@ -959,7 +1005,7 @@ def main():
     parser.add_argument("--java", action="store_true", help="also run V3 against checked-out Java sources")
     args = parser.parse_args()
     print(f"Z3 {z.get_version_string()} | handwritten models | base=76d8dff7 | S1=e440c223 "
-          "P8=9c9f45a2/a2fc72a7+c73b4542/0f2158ef V1=9430f57c+efcfdaab | candidates hypothetical")
+          "P8=9c9f45a2/a2fc72a7+c73b4542/0f2158ef+ac4023b9/868a17b4 V1=9430f57c+efcfdaab | candidates hypothetical")
     print("SAT = expected witness, UNSAT = no violation in stated domain. See README for assumptions.")
     for group in (clocks, network, media, frames, discovery, trust, retry, approval, compensation, nonce_slots):
         group()
