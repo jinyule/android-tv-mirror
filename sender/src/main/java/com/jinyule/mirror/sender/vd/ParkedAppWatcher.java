@@ -116,10 +116,11 @@ final class ParkedAppWatcher {
         if (old != null) scheduler.remove(old);
         if (probe.frontOnPhone(pkg)) {
             Log.i(TAG, "停止投屏：" + pkg + " 已在手机主屏前台，当用户在看，不盯、不再暂停");
-            if (old != null) releaseHeldLocked(old.uid, "用户在手机上打开了它");
+            if (old != null) releaseIfIdleLocked(old.uid, "用户在手机上打开了它");
             return;
         }
         int uid = probe.resolveUid(pkg);
+        if (old != null && old.uid != uid) releaseIfIdleLocked(old.uid, "应用 uid 改变");
         Watch w = new Watch(pkg, uid, new ParkedPlaybackGuard(clock.getAsLong()));
         watches.put(pkg, w);
         Log.i(TAG, "停止投屏：盯着 " + pkg + "（uid " + uid + "）最多 " + ParkedPlaybackGuard.MAX_MS
@@ -133,7 +134,7 @@ final class ParkedAppWatcher {
         if (w == null) return;
         scheduler.remove(w);
         Log.i(TAG, "停止后盯 " + pkg + " 提前结束：" + why + "（补发暂停 " + w.guard.pauses() + " 次）");
-        releaseHeldLocked(w.uid, why);
+        releaseIfIdleLocked(w.uid, why);
     }
 
     /** 持 lock：撤采音；这个 uid 还在停止后的盯梢里就先留着回环（不写管道），等盯完再撤。 */
@@ -151,7 +152,12 @@ final class ParkedAppWatcher {
         Log.i(TAG, "停止投屏：uid " + uid + " 的回环先留着（这时再出声也不会外放），等确认 App 停稳再撤");
     }
 
-    /** 持 lock：撤掉停止时留着的 uid 回环。 */
+    private void releaseIfIdleLocked(int uid, String why) {
+        for (Watch w : watches.values()) if (w.uid == uid) return;
+        releaseHeldLocked(uid, why);
+    }
+
+    /** 同一 uid 重新采集时必须先强制撤掉旧回环。持 lock。 */
     void releaseHeldLocked(int uid, String why) {
         Held h = held.remove(uid);
         if (h == null) return;
@@ -206,7 +212,7 @@ final class ParkedAppWatcher {
                     } else {
                         Log.i(TAG, "停止后盯 " + w.pkg + " 结束：" + w.guard.reason());
                     }
-                    releaseHeldLocked(w.uid, w.guard.reason());
+                    releaseIfIdleLocked(w.uid, w.guard.reason());
                     break;
             }
         }

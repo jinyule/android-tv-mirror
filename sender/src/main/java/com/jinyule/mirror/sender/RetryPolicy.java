@@ -94,7 +94,9 @@ final class RetryPolicy {
         return attempts;
     }
 
-    void onAttemptStart(long nowMs) {
+    synchronized void onAttemptStart(long nowMs) {
+        // 取消只与当时在途的回复配对；未撤回的 WAITING 则要跨重试保留。
+        if (confirmation != Confirmation.WAITING) confirmation = Confirmation.NONE;
         attemptStartMs = nowMs;
     }
 
@@ -109,7 +111,8 @@ final class RetryPolicy {
     }
 
     /** 投屏中断线：开始新一轮（重连）等待，返回第一次重连前要等的毫秒数。 */
-    long onLost(long nowMs) {
+    synchronized long onLost(long nowMs) {
+        confirmation = Confirmation.NONE;
         pausedAtMs = 0;
         waitStartMs = nowMs;
         attemptStartMs = nowMs;

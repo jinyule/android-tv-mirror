@@ -424,4 +424,25 @@ public class VdCompensationTest {
         assertFalse(store.refused);
         assertEquals(Boolean.TRUE, store.auto);
     }
+
+    @Test public void userChangedTimeoutAfterCrashProperty() {
+        com.jinyule.mirror.proto.testing.Prop.forAll("pending ON", 100, r -> {
+            Mem mem = new Mem();
+            FakeSystem system = new FakeSystem();
+            system.putFails = true;
+            try {
+                assertEquals(Result.FAILED, new VdCompensation(mem).noExpiryOn(system));
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+            system.putFails = false;
+            String changed = r.nextBoolean() ? null : Integer.toString(r.nextInt(1, 604799999));
+            system.timeout = changed;
+            VdCompensation recovered = new VdCompensation(mem);
+            assertTrue(recovered.resumeNoExpiry(system));
+            assertTrue(recovered.resumeNoExpiry(system));
+            assertEquals(changed, system.timeout);
+            assertFalse(mem.byUs);
+        });
+    }
 }

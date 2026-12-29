@@ -215,4 +215,38 @@ public class RetryPolicyTest {
         assertFalse(p.paused());
         assertEquals(1000, p.waitedMs(101_000));
     }
+
+    @Test public void confirmationRoundProperty() {
+        class Round {
+            final RetryPolicy policy = new RetryPolicy(0);
+            boolean seen, cancelled;
+            void apply(int event) {
+                boolean alreadySent = seen && cancelled;
+                if (event == 0) {
+                    seen = true;
+                    assertEquals(cancelled && !alreadySent, policy.sawConfirmationRequest());
+                } else if (event == 1) {
+                    cancelled = true;
+                    assertEquals(seen && !alreadySent, policy.withdrawConfirmationRequest());
+                } else {
+                    if (event == 2) policy.onConnected(1);
+                    else policy.onLost(2);
+                    seen = cancelled = false;
+                }
+            }
+        }
+        com.jinyule.mirror.proto.testing.Prop.stateMachine("confirmation", 200, 100,
+                Round::new, r -> r.nextInt(4), Round::apply);
+    }
+
+    @Test public void staleCancellationBeforeNextAttempt() {
+        RetryPolicy policy = new RetryPolicy(0);
+        policy.onConnected(1);
+        policy.onLost(2);
+        assertFalse(policy.withdrawConfirmationRequest());
+        policy.onAttemptStart(3);
+        assertFalse(policy.sawConfirmationRequest());
+        policy.onAttemptStart(4);
+        assertTrue(policy.withdrawConfirmationRequest());
+    }
 }

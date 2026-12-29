@@ -425,6 +425,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
                 active.close(null, 0);
             }
             if (connectFuture != null) connectFuture.cancel(false);
+            // 控制线程串行处理关屏、唤醒。旧撤回发完才允许新 HELLO，两轮共用同一手机 id。
+            if (retry.withdrawConfirmationRequest()) sendWithdrawalNow(target);
             retry.onLost(now);
             retry.pause(now);
             lastFailure = null;
@@ -687,14 +689,16 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         if (rp.withdrawConfirmationRequest()) sendConfirmationWithdrawal(to);
     }
 
+    private void sendWithdrawalNow(Target to) {
+        try {
+            Connection.withdrawConfirmation(to, env.helloBase().get("id", ""));
+        } catch (IOException | RuntimeException e) {
+            Log.i(TAG, "撤回等确认请求未送达：" + e);
+        }
+    }
+
     private void sendConfirmationWithdrawal(Target to) {
-        Thread sender = new Thread(() -> {
-            try {
-                Connection.withdrawConfirmation(to, env.helloBase().get("id", ""));
-            } catch (IOException | RuntimeException e) {
-                Log.i(TAG, "撤回等确认请求未送达：" + e);
-            }
-        }, "镜投-撤回请求");
+        Thread sender = new Thread(() -> sendWithdrawalNow(to), "镜投-撤回请求");
         sender.setDaemon(true);
         sender.start();
     }

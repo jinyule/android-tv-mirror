@@ -183,7 +183,12 @@ final class VdCompensation {
             String actual = h.getConnectionTimeout();
             boolean zero = RecoveryPolicy.isZero(actual);
             if (ON.equals(step)) {
-                if (zero || h.putConnectionTimeout("0")) store.setNoExpiryPending(null);
+                // 崩溃期间用户改过值，不能把旧的开启意图重放到新设置上。
+                if (!zero && !java.util.Objects.equals(actual, store.noExpiryOriginal())) {
+                    if (store.setNoExpiryByUs(false)) store.setNoExpiryPending(null);
+                } else if (zero || h.putConnectionTimeout("0")) {
+                    store.setNoExpiryPending(null);
+                }
             } else if (!zero) {
                 // 已经不是 0：恢复其实做成了（或别人改了），不再动
                 store.setNoExpiryByUs(false);

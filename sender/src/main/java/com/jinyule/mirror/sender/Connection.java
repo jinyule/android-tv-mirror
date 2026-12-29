@@ -140,9 +140,12 @@ final class Connection {
      * @param rttUs 实测的路径 RTT（窗口内最小值）；&lt;= 0 表示还没测出来，按 {@link #ASSUMED_RTT_US}
      */
     static int sendBufferBytes(long videoBps, long rttUs) {
+        // 仅视频的 50ms 就已到顶时直接返回；乘 RTT 前先按上限反算，避免极值绕回。
+        if (videoBps >= SEND_BUFFER_MAX * 8000L / SEND_BUFFER_MS) return SEND_BUFFER_MAX;
         long bytesPerSec = (Math.max(0, videoBps) + CongestionController.AUDIO_BPS) / 8;
         long rtt = rttUs > 0 ? rttUs : ASSUMED_RTT_US;
-        long b = Math.max(bytesPerSec * SEND_BUFFER_MS / 1000, bytesPerSec * rtt * 2 / 1_000_000);
+        if (rtt > SEND_BUFFER_MAX * 500_000L / bytesPerSec) return SEND_BUFFER_MAX;
+        long b = Math.max(bytesPerSec * SEND_BUFFER_MS / 1000, bytesPerSec * rtt / 500_000);
         return (int) Math.max(SEND_BUFFER_MIN, Math.min(SEND_BUFFER_MAX, b));
     }
 
@@ -255,7 +258,7 @@ final class Connection {
             w.writePreamble();
             w.write(Message.kv(Protocol.HELLO, hello));
             r.readPreamble();
-            Message ack = r.read();
+            Message ack = r.read(Protocol.MAX_HANDSHAKE_PAYLOAD);
             if (ack == null) throw new IOException("握手时对端关闭连接");
             if (ack.type == Protocol.BYE) throw new RejectedException(ack.kv().get("reason", "对端结束"));
             if (ack.type != Protocol.HELLO_ACK) throw new IOException("期望 HELLO_ACK，收到 " + ack);
