@@ -76,6 +76,7 @@ final class CopyVdHelper {
     static final String VD_HM_UNPAIR_BODY2 = "系统「无线调试 › 已配对的设备」里名字以 jingtou 开头的那一条（jingtou 是「镜投」的拼音），"
             + "也可以自己删掉。";
     static final String VD_HM_UNPAIR_OK = "解除配对";
+    static final String VD_HM_UNPAIR_RESULT = "解除配对结果（%1$s 项）";
     static final String VD_HM_UNPAIR_SNACK = "已解除配对";
     static final String VD_HM_UNPAIR_PARTIAL = "未能确认全部解除。请核对开发者选项里的无线调试、授权超时和镜投的电池优化设置。";
     static final String VD_HM_UNPAIR_LOCAL_FAILED = "本机配对信息清除失败。";

@@ -9,11 +9,15 @@ import static org.junit.Assert.assertTrue;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
+import android.graphics.Rect;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot;
 
 import java.util.ArrayList;
@@ -25,6 +29,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
@@ -561,6 +566,147 @@ public class VdHelperPagesTest {
         idle(600);
         assertEquals(VdBuiltinSnapshot.Pairing.UNPAIRED, snapshot().pairing);
         assertTrue(shows(CopyVdHelper.VD_HM_UNPAIR_PARTIAL));
+    }
+
+    @Test public void unpairSmallDay() throws Exception { checkUnpairResults(true, false); }
+    @Test public void unpairSmallNight() throws Exception { checkUnpairResults(true, true); }
+    @Test public void unpairRegularDay() throws Exception { checkUnpairResults(false, false); }
+    @Test public void unpairRegularNight() throws Exception { checkUnpairResults(false, true); }
+
+    private void checkUnpairResults(boolean small, boolean night) throws Exception {
+        RuntimeEnvironment.setQualifiers("+" + (small ? "w320dp-h640dp" : "w384dp-h832dp")
+                + (night ? "-night" : "-notnight") + "-xxhdpi");
+        RuntimeEnvironment.setFontScale(small ? 1.5f : 1f);
+        launch("V55", "unverified");
+        assertEquals(small ? 960 : 1152, activityRoot().getWidth());
+        assertEquals(small ? 1920 : 2496, activityRoot().getHeight());
+        assertEquals(night, activityRoot().getResources().getConfiguration().isNightModeActive());
+        String prefix = (small ? "small" : "normal") + (night ? "-night-" : "-day-");
+        for (int n : new int[]{1, 2, 3, 4, 7}) {
+            if (n > 1) helper().test(VdHelperFixture.of(ApplicationInfo.FLAG_DEBUGGABLE, "V55", "unverified"));
+            idle(400);
+            VdHelperFake fake = (VdHelperFake) helper().actions();
+            // 未确认来源的夹具会自动报告 EXPIRY。
+            if (n >= 2) fake.unpairIssues.add(UnpairIssue.LOCAL_UNKNOWN);
+            if (n >= 3) fake.unpairIssues.add(UnpairIssue.SECURE_SETTINGS);
+            if (n >= 4) fake.unpairIssues.add(UnpairIssue.BATTERY);
+            if (n == 7) fake.unpairIssues.addAll(List.of(UnpairIssue.STOP, UnpairIssue.ACCESSIBILITY, UnpairIssue.STORAGE));
+            pressVisible(find(activityRoot(), CopyVdHelper.VD_HM_UNPAIR_SUB, true));
+            View confirm = dialogWith(CopyVdHelper.VD_HM_UNPAIR_TITLE).getWindow().getDecorView();
+            pressVisible(find(confirm, CopyVdHelper.VD_HM_UNPAIR_OK, true));
+            idle(600);
+            assertEquals(VdBuiltinSnapshot.Pairing.UNPAIRED, snapshot().pairing);
+            assertFalse(shows(CopyVdHelper.VD_HM_UNPAIR_SNACK));
+            String name = prefix + n;
+            if (n <= 2) {
+                assertTrue(dialogs().isEmpty());
+                String lead = n == 1 ? CopyVdHelper.VD_HM_UNPAIR_CLEARED
+                        : CopyVdHelper.VD_HM_UNPAIR_LOCAL_UNKNOWN + CopyVdHelper.VD_HM_UNPAIR_LOCAL_CHECK;
+                TextView text = find(activityRoot(), lead + CopyVdHelper.VD_HM_UNPAIR_EXPIRY, true);
+                checkText(text);
+                assertFullyVisible(text);
+                saveUnpairShot(name);
+                idle(60_000);
+            } else {
+                checkResultSheet(name, n, small);
+            }
+            assertEquals(1, java.util.Collections.frequency(fake.log, "unpair"));
+            assertTrue(dialogs().isEmpty());
+            assertTrue(helper().open());
+            assertTrue(shows(CopyVdHelper.VD_HM_STATE_UNPAIRED));
+        }
+    }
+
+    private void checkResultSheet(String name, int n, boolean small) throws Exception {
+        String heading = Copy.f(CopyVdHelper.VD_HM_UNPAIR_RESULT, n);
+        Dialog result = dialogWith(heading);
+        assertNotNull(result);
+        idle(60_000);
+        assertTrue(result.isShowing());
+        View root = result.getWindow().getDecorView();
+        TextView title = find(root, heading, true);
+        assertTrue(title.createAccessibilityNodeInfo().isHeading());
+        assertFullyVisible(title);
+        assertNull(find(root, CopyVdHelper.VD_HM_UNPAIR_CLEARED));
+        assertNull(find(root, CopyVdHelper.VD_HM_UNPAIR_SNACK));
+        List<String> expected = new ArrayList<>();
+        expected.add(CopyVdHelper.VD_HM_UNPAIR_LOCAL_UNKNOWN + CopyVdHelper.VD_HM_UNPAIR_LOCAL_CHECK);
+        if (n == 7) expected.add(CopyVdHelper.VD_HM_UNPAIR_STOP);
+        expected.add(CopyVdHelper.VD_HM_UNPAIR_EXPIRY);
+        expected.add(CopyVdHelper.VD_HM_UNPAIR_SECURE);
+        if (n >= 4) expected.add(CopyVdHelper.VD_HM_UNPAIR_BATTERY);
+        if (n == 7) {
+            expected.add(CopyVdHelper.VD_HM_UNPAIR_ACCESS);
+            expected.add(CopyVdHelper.VD_HM_UNPAIR_STORAGE);
+        }
+        for (String line : expected) checkText(find(root, line, true));
+        TextView last = find(root, expected.get(n - 1), true);
+        View ancestor = last;
+        while (!(ancestor instanceof ScrollView)) ancestor = (View) ancestor.getParent();
+        ScrollView scroll = (ScrollView) ancestor;
+        if (small && n >= 4) assertTrue(scroll.canScrollVertically(1));
+        saveUnpairShot(name + "-top");
+        while (scroll.canScrollVertically(1)) {
+            int before = scroll.getScrollY();
+            var scrollNode = scroll.createAccessibilityNodeInfo();
+            assertTrue(scrollNode.isScrollable());
+            assertTrue(scrollNode.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD));
+            assertTrue(scroll.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null));
+            // Robolectric 无自动绘制帧，推进框架发起的平滑滚动，不直接改 scrollY。
+            idle(800);
+            scroll.computeScroll();
+            assertTrue("scrollY=" + scroll.getScrollY() + " before=" + before, scroll.getScrollY() > before);
+        }
+        assertFullyVisible(last);
+        assertTrue(last.createAccessibilityNodeInfo().isVisibleToUser());
+        System.out.println(name + " scrollY=" + scroll.getScrollY() + " viewport=" + scroll.getHeight()
+                + " last=" + last.getText() + " height=" + last.getHeight() + " layout=" + last.getLayout().getHeight());
+        TextView close = find(root, Copy.P_CLOSE, true);
+        assertFullyVisible(close);
+        var node = close.createAccessibilityNodeInfo();
+        assertTrue(node.isClickable() && node.isEnabled() && node.isFocusable() && node.isVisibleToUser());
+        saveUnpairShot(name + "-end");
+        if (n == 4) assertTrue(close.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null));
+        else result.onBackPressed();
+        idle(500);
+        assertFalse(result.isShowing());
+    }
+
+    private static void checkText(TextView text) {
+        assertNotNull(text);
+        assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, ((View) text.getParent()).getAccessibilityLiveRegion());
+        assertEquals(text.getText().toString(), text.createAccessibilityNodeInfo().getText().toString());
+        assertEquals(android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 14,
+                text.getResources().getDisplayMetrics()), text.getTextSize(), 0.1f);
+        android.text.Layout layout = text.getLayout();
+        int area = text.getHeight() - text.getCompoundPaddingTop() - text.getCompoundPaddingBottom();
+        assertTrue("layout=" + layout.getHeight() + " area=" + area, layout.getHeight() <= area);
+        assertEquals(text.length(), layout.getLineEnd(layout.getLineCount() - 1));
+        for (int i = 0; i < layout.getLineCount(); i++) assertEquals(0, layout.getEllipsisCount(i));
+    }
+
+    private static void assertFullyVisible(View v) {
+        Rect visible = new Rect();
+        assertTrue(v.getGlobalVisibleRect(visible));
+        assertEquals(v.getWidth(), visible.width());
+        assertEquals(v.getHeight(), visible.height());
+    }
+
+    private void pressVisible(View view) {
+        while (!view.isClickable()) view = (View) view.getParent();
+        view.requestRectangleOnScreen(new Rect(0, 0, view.getWidth(), view.getHeight()), true);
+        idle(100);
+        assertFullyVisible(view);
+        assertTrue(view.isEnabled() && view.performClick());
+        idle(400);
+    }
+
+    private void saveUnpairShot(String name) throws java.io.IOException {
+        String dir = System.getenv("VD_V57_SHOTS_DIR");
+        if (dir == null || dir.isEmpty()) return;
+        java.io.File out = new java.io.File(dir);
+        if (!out.isDirectory()) assertTrue(out.mkdirs());
+        VdSetupShotsTest.write(VdSetupShotsTest.render(controller.get(), 0), new java.io.File(out, name + ".png"));
     }
 
     // ---------------- V58 / V61 / V60 / V59 ----------------
