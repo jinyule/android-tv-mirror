@@ -49,10 +49,13 @@ final class CopyVdHelper {
     static final String VD_HM_AUTO_HINT_XIAOMI = "可以在开发者选项里打开「USB 调试（安全设置）」，再回来打开这一项。";
     static final String VD_HM_AUTO_HINT_OPPO = "可以在开发者选项里打开「禁止权限监控」，再回来打开这一项。";
     static final String VD_HM_EXPIRE_TITLE = "不让配对过期";
-    static final String VD_HM_EXPIRE_SUB_OFF = "关着：连续 7 天没用，配对会被系统收回";
+    static final String VD_HM_EXPIRE_SUB_OFF = "关着，配对会按系统设置过期";
     static final String VD_HM_EXPIRE_SUB_ON = "开着：配对不会过期（这是整台手机的设置）";
     /** POC 修订 2：系统里本来就是不过期（有的手机出厂就是这样），不说「是你在开发者选项里打开的」。 */
-    static final String VD_HM_EXPIRE_SUB_SYSTEM = "系统里已设置：配对不会过期（不是镜投改的）";
+    static final String VD_HM_EXPIRE_SUB_SYSTEM = "系统里已设置，配对不会过期。关掉将恢复系统默认";
+    static final String VD_HM_EXPIRE_SUB_UNVERIFIED = "配对不会过期，无法确认是谁设置的。关掉将恢复系统默认";
+    static final String VD_HM_EXPIRE_UNKNOWN = "还没读到授权超时设置";
+    static final String VD_HM_EXPIRE_STALE = "读取失败，显示的是上次的状态";
     static final String VD_HM_STOP = "停止镜投助手";
     /** 检视 M6：开着「重启后自动准备」时开机也会再启动。 */
     static final String VD_HM_STOP_SUB = "停了以后，下次单独投时会自动再启动；开着「重启后自动准备」时，手机重启后也会。";
@@ -68,38 +71,48 @@ final class CopyVdHelper {
     static final String VD_HM_UNPAIR_SUB = "收回配对和给过的授权，以后要重新设置";
     static final String VD_HM_UNPAIR_TITLE = "解除配对？";
     static final String VD_HM_UNPAIR_BODY = "将停止镜投助手、删掉配对信息，收回「自动打开无线调试」和「不被省电清理」；"
-            + "打开过「不让配对过期」的，也会改回系统原样。以后单独投要重新设置一次，约 3 分钟。";
+            + "如果能确认是镜投改的，会尝试恢复原来的授权超时设置。以后单独投要重新设置一次，约 3 分钟。";
     /** 协调者裁定：系统列表里镜投那一条显示为 jingtou@型号（钥匙设备名），不是「镜投」。 */
     static final String VD_HM_UNPAIR_BODY2 = "系统「无线调试 › 已配对的设备」里名字以 jingtou 开头的那一条（jingtou 是「镜投」的拼音），"
             + "也可以自己删掉。";
     static final String VD_HM_UNPAIR_OK = "解除配对";
     static final String VD_HM_UNPAIR_SNACK = "已解除配对";
-    static final String VD_HM_UNPAIR_PARTIAL = "已删掉配对信息。镜投助手没准备好，有几项没能改回：可以在开发者选项里关掉"
-            + "「无线调试」，并检查「授权超时」那一项。";
+    static final String VD_HM_UNPAIR_PARTIAL = "已删掉配对信息。请核对开发者选项里的无线调试和镜投的电池优化设置。";
+    static final String VD_HM_UNPAIR_CLEARED = "已删掉配对信息。";
+    static final String VD_HM_UNPAIR_EXPIRY = "未能确认恢复授权超时，请核对开发者选项里带「授权超时」的设置。";
+    static final String VD_HM_UNPAIR_SECURE = "未确认收回自动打开无线调试的授权，请核对开发者选项里的「无线调试」。";
+    static final String VD_HM_UNPAIR_BATTERY = "未确认移出省电白名单，请核对镜投的电池优化设置。";
+    static final String VD_HM_UNPAIR_ACCESS = "请在无障碍设置里核对镜投是否已关闭。";
+    static final String VD_HM_UNPAIR_STORAGE = "未能保存全部撤销记录。";
 
     // ---------------- 不让配对过期（vd_hc_*，§12.10.8） ----------------
 
     static final String VD_HC_TITLE = "不让配对过期？";
-    static final String VD_HC_LEAD = "安卓有一项保护：配对过的设备**连续 7 天没连过**，系统就会收回配对，到时要重新配对一次"
+    static final String VD_HC_LEAD = "安卓有一项保护：配对过的设备**一段时间没连过**，系统就会收回配对，到时要重新配对一次"
             + "（约 1 分钟）。这一项可以把这个保护关掉。";
     static final String VD_HC_GOOD_TITLE = "好处";
     static final String VD_HC_GOOD = "配对一直有效，隔多久不用都不用重新配对。";
     static final String VD_HC_COST_TITLE = "代价";
     /** 文案单测里唯一允许出现「电脑」的一条（Q9：讲的是代价，不是叫用户用电脑）。 */
     static final String VD_HC_COST = "这是整台手机的设置，不只管镜投：**以前点过「允许 USB 调试」的设备（比如电脑），也会一直被信任**，"
-            + "不会过 7 天自动失效。如果你没把手机插到别人的设备上点过「允许」，影响不大。";
-    static final String VD_HC_UNDO_TITLE = "随时能改回";
-    static final String VD_HC_UNDO = "在「镜投助手设置」里关掉这一项，就恢复成系统原来的样子；开发者选项里名字带「授权超时」的那一项也是它。"
+            + "不会自动过期。如果你没把手机插到别人的设备上点过「允许」，影响不大。";
+    static final String VD_HC_UNDO_TITLE = "怎么改回";
+    static final String VD_HC_UNDO = "在「镜投助手设置」里关掉这一项。能确认是镜投改的就恢复原值，来源不明时恢复系统默认。也可以在开发者选项里核对「授权超时」。"
             + "**卸载镜投前请先关掉**，不然这项设置会留在手机上。";
     static final String VD_HC_CHECK = "我知道了：以前允许过调试的设备，也会一直有效";
     static final String VD_HC_OK = "不让配对过期";
     static final String VD_HC_CANCEL = "先不用";
     static final String VD_HC_WORKING = "正在设置…";
     static final String VD_HC_SNACK_ON = "已设置：配对不会再过期";
-    static final String VD_HC_SNACK_OFF = "已改回系统原样：连续 7 天没用的配对会被收回";
+    static final String VD_HC_SNACK_OFF = "已恢复原来的授权超时设置";
+    static final String VD_HC_DEFAULTED = "授权超时已恢复系统默认";
+    static final String VD_HC_ALREADY_OFF = "「不让配对过期」已经关着，未改动";
+    static final String VD_HC_UNVERIFIED = "未能确认更改，请核对开发者选项里的「授权超时」";
+    static final String VD_HC_READ_FAILED = "读取失败，请核对开发者选项里的「授权超时」";
+    static final String VD_HC_SAVE_FAILED = "未能保存设置记录，请核对开发者选项里的「授权超时」";
     static final String VD_HC_FAIL = "没改成：镜投助手没准备好，等它准备好了再试一次";
     /** POC 修订 2：面板打开时读到系统里已经是不过期，不用再改（替换复选框和主按钮）。 */
-    static final String VD_HC_SYSTEM = "系统里已设置：这台手机的配对本来就不会过期，不用再改。";
+    static final String VD_HC_SYSTEM = "这台手机的配对已设为不过期，无需再打开。";
     static final String VD_HC_SYSTEM_OK = "知道了";
 
     // ---------------- 借用 Shizuku（vd_hz_*，§12.10.9 V58） ----------------
@@ -129,7 +142,7 @@ final class CopyVdHelper {
             + "· 投屏时：开后台屏幕，打开你选的 App，把它的声音转到电视，把你在预览上的点按传过去。\n"
             + "· 开着「重启后自动准备」时：给镜投「修改安全设置」的权限，好让镜投需要时自己打开「无线调试」；"
             + "再把镜投加进省电白名单，不被省电清理。\n"
-            + "· **只有你同意了「不让配对过期」**，才会改系统的「授权超时」；关掉这一项就改回原样。";
+            + "· **只有你同意了「不让配对过期」**，才会改系统的「授权超时」；关掉时，能确认是镜投改的就恢复原值，否则恢复系统默认。";
     static final String VD_HX_SAFE_TITLE = "为什么放心";
     static final String VD_HX_SAFE = "助手的权限比普通 App 大（和「调试」身份一样），所以镜投把它锁得很紧：**它只听镜投的**，"
             + "别的 App 找它一概不理；每次启动都要对上镜投给的一次性暗号；它还会核对镜投的签名，镜投被换成别的 App，"

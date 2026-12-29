@@ -65,6 +65,7 @@ final class VdHelperFixture {
         VdBuiltinSnapshot.Builder b = new VdBuiltinSnapshot.Builder().pairing(Pairing.PAIRED)
                 .helper(Helper.READY, 0, false, false, FailCause.NONE).secureSettings(Grant.GRANTED)
                 .idleWhitelisted(true).noExpiry(NoExpiry.OFF, 1);
+        if ((kind == Case.V54 || kind == Case.V55) && reason.equals("unverified")) b.noExpiry(NoExpiry.ON_UNVERIFIED, 1);
         if (kind == Case.V56) b.inCast(true).castViaHelper(true);
         if (kind == Case.V54 && reason.equals("system")) b.noExpiry(NoExpiry.ON_BY_SYSTEM, 1);
         if (kind == Case.V54 && reason.equals("working") || kind == Case.V58) idle(b);

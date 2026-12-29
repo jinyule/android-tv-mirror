@@ -320,6 +320,67 @@ public class VdHelperPagesTest {
         assertEquals(List.of(false), got);
     }
 
+    @Test public void unverifiedOffExplainsDefaultBeforeClickAndInSwitchNode() {
+        launch("V55", "unverified");
+        TextView label = find(activityRoot(), CopyVdHelper.VD_HM_EXPIRE_SUB_UNVERIFIED);
+        assertNotNull(label);
+        View row = (View) label.getParent().getParent();
+        android.view.accessibility.AccessibilityNodeInfo node = row.createAccessibilityNodeInfo();
+        assertEquals(android.widget.Switch.class.getName(), node.getClassName());
+        assertTrue(node.isCheckable() && node.isChecked() && node.isEnabled() && node.isClickable());
+        assertTrue(node.getContentDescription().toString().contains("无法确认"));
+        assertTrue(node.getContentDescription().toString().contains("恢复系统默认"));
+        ((VdHelperFake) helper().actions()).expiryResult = VdBuiltinActions.Result.DEFAULTED;
+        click(activityRoot(), CopyVdHelper.VD_HM_EXPIRE_TITLE);
+        assertTrue(dialogs().isEmpty());
+        idle(500);
+        assertTrue(shows(CopyVdHelper.VD_HC_DEFAULTED));
+        assertFalse(shows(CopyVdHelper.VD_HC_SNACK_OFF));
+        assertFalse(snapshot().noExpiryOn());
+    }
+
+    @Test public void unverifiedUnpairAnnouncesOnlyTheOutstandingItem() {
+        launch("V55", "unverified");
+        click(activityRoot(), CopyVdHelper.VD_HM_UNPAIR_SUB);
+        click(dialogWith(CopyVdHelper.VD_HM_UNPAIR_TITLE).getWindow().getDecorView(), CopyVdHelper.VD_HM_UNPAIR_OK);
+        idle(600);
+        assertEquals(VdBuiltinSnapshot.Pairing.UNPAIRED, snapshot().pairing);
+        TextView label = find(activityRoot(), CopyVdHelper.VD_HM_UNPAIR_EXPIRY);
+        assertNotNull(label);
+        assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, ((View) label.getParent()).getAccessibilityLiveRegion());
+        assertTrue(label.getText().toString().contains("开发者选项"));
+        assertFalse(label.getText().toString().contains("没准备好"));
+        assertFalse(label.getText().toString().contains("省电"));
+        assertFalse(shows(CopyVdHelper.VD_HM_UNPAIR_SNACK));
+    }
+
+    @Test public void failedReadbackDoesNotClaimSuccessOrSystemSource() {
+        launch("V55", null);
+        ((VdHelperFake) helper().actions()).expiryResult = VdBuiltinActions.Result.UNVERIFIED;
+        click(activityRoot(), CopyVdHelper.VD_HM_EXPIRE_TITLE);
+        View root = dialogWith(CopyVdHelper.VD_HC_CHECK).getWindow().getDecorView();
+        click(root, CopyVdHelper.VD_HC_CHECK);
+        click(root, CopyVdHelper.VD_HC_OK);
+        idle(800);
+        assertTrue(shows(CopyVdHelper.VD_HM_EXPIRE_SUB_UNVERIFIED));
+        assertTrue(shows(CopyVdHelper.VD_HC_UNVERIFIED));
+        assertFalse(shows(CopyVdHelper.VD_HM_EXPIRE_SUB_SYSTEM));
+        assertFalse(shows(CopyVdHelper.VD_HC_SNACK_ON));
+        assertFalse(shows(CopyVdHelper.VD_HC_FAIL));
+    }
+
+    @Test public void staleReadingIsAnnouncedAndConsentDoesNotOfferAnotherWrite() {
+        launch("V55", "unverified");
+        ((VdHelperFake) helper().actions()).set(snapshot().toBuilder().noExpiryReadFailed(true).build());
+        idle(200);
+        View row = (View) find(activityRoot(), CopyVdHelper.VD_HM_EXPIRE_STALE).getParent().getParent();
+        assertTrue(row.createAccessibilityNodeInfo().getContentDescription().toString().contains("上次"));
+        helper().openConsent((Runnable) null);
+        Dialog d = dialogWith(CopyVdHelper.VD_HM_EXPIRE_SUB_UNVERIFIED);
+        assertNotNull(d);
+        assertNull(find(d.getWindow().getDecorView(), CopyVdHelper.VD_HC_CHECK));
+    }
+
     @Test public void expiryOffNeedsNoConfirm() {
         launch("V55", "on");
         assertTrue(shows(CopyVdHelper.VD_HM_EXPIRE_SUB_ON));

@@ -42,7 +42,8 @@ import org.robolectric.shadows.ShadowLooper;
 public class VdHelperShotsTest {
     private static final String[][] CASES = {
             {"V54", null, "vd-in-consent"}, {"V54", "checked", "vd-in-consent"}, {"V54", "working", "vd-in-consent"},
-            {"V54", "system", "vd-in-consent"},
+            {"V54", "system", "vd-in-consent"}, {"V54", "unverified", "vd-in-consent"},
+            {"V55", "unverified", "vd-in-manage"},
             {"V55", null, "vd-in-manage"}, {"V55", "stopped", "vd-in-manage"}, {"V55", "unpaired", "vd-in-manage"},
             {"V55", "repair", "vd-in-manage"}, {"V55", "shizuku", "vd-in-manage"}, {"V55", "preparing", "vd-in-manage"},
             {"V55", "refused", "vd-in-manage"}, {"V55", "on", "vd-in-manage"}, {"V55", "system", "vd-in-manage"},

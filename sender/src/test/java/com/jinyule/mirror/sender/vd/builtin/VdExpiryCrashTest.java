@@ -75,11 +75,18 @@ public class VdExpiryCrashTest {
 
         void recover(boolean reopen) {
             VdCompensation comp = new VdCompensation(this);
-            if (reopen) assertTrue(comp.resumeNoExpiry(system));
+            // 写指令已记录但没有确认时，当前的 0 可能由任一方写入。
+            boolean unresolved = "0".equals(system.timeout) && VdCompensation.ON.equals(step);
+            String saved = original;
+            if (reopen) assertEquals(!unresolved, comp.resumeNoExpiry(system));
             assertTrue(comp.beginUnpair());
-            assertTrue(comp.resumeNoExpiry(system));
-            assertTrue(comp.resumeNoExpiry(system));
-            assertFalse(comp.noExpiryPending());
+            assertEquals(!unresolved, comp.resumeNoExpiry(system));
+            assertEquals(!unresolved, comp.resumeNoExpiry(system));
+            assertEquals(unresolved, comp.noExpiryPending());
+            if (unresolved) {
+                assertEquals(VdCompensation.VERIFY, step);
+                assertEquals(saved, original);
+            }
             assertFalse(byUs);
         }
     }
@@ -126,7 +133,7 @@ public class VdExpiryCrashTest {
     @Test public void explicitOffOfAnUnconfirmedZeroUsesTheSystemDefault() throws Exception {
         Fixture f = new Fixture(Cut.WRITE_ZERO);
         f.interrupt("604800000");
-        assertEquals(Result.OK, new VdCompensation(f).noExpiryOff(f.system));
+        assertEquals(Result.DEFAULTED, new VdCompensation(f).noExpiryOff(f.system));
         assertNull(f.system.timeout);
         assertFalse(f.byUs);
     }
@@ -142,27 +149,28 @@ public class VdExpiryCrashTest {
                 }
             };
             VdCompensation comp = new VdCompensation(disk);
-            assertEquals("0".equals(changed) ? Result.OK : Result.FAILED, comp.noExpiryOn(system));
+            assertEquals("0".equals(changed) ? Result.UNVERIFIED : Result.FAILED, comp.noExpiryOn(system));
             assertFalse(disk.byUs);
-            assertNull(disk.step);
+            assertEquals("0".equals(changed) ? VdCompensation.VERIFY : null, disk.step);
             assertEquals(changed, system.timeout);
         }
     }
 
-    @Test public void failedConfirmationCommitLeavesOnlyThePlanOnDisk() throws Exception {
+    @Test public void failedConfirmationCommitRetainsEvidenceWithoutOwnership() throws Exception {
         VdCompensationTest.Mem disk = new VdCompensationTest.Mem() {
             @Override public boolean recordNoExpiry(String original, boolean confirmed, String step) {
                 return !confirmed && super.recordNoExpiry(original, false, step);
             }
         };
         VdCompensationTest.FakeSystem system = new VdCompensationTest.FakeSystem();
-        assertEquals(Result.FAILED, new VdCompensation(disk).noExpiryOn(system));
-        assertEquals(VdCompensation.ON, disk.step);
+        assertEquals(Result.SAVE_FAILED, new VdCompensation(disk).noExpiryOn(system));
+        assertEquals(VdCompensation.VERIFY, disk.step);
+        assertEquals("604800000", disk.original);
         assertFalse(disk.byUs);
         VdCompensation restart = new VdCompensation(disk);
-        assertTrue(restart.resumeNoExpiry(system));
+        assertFalse(restart.resumeNoExpiry(system));
         assertTrue(restart.beginUnpair());
-        assertTrue(restart.resumeNoExpiry(system));
+        assertFalse(restart.resumeNoExpiry(system));
         assertEquals("0", system.timeout);
         assertFalse(disk.byUs);
     }

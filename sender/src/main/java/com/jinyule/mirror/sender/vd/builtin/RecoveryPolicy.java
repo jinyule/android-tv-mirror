@@ -95,6 +95,11 @@ public final class RecoveryPolicy {
         return changedByUs ? VdBuiltinSnapshot.NoExpiry.ON_BY_MIRROR : VdBuiltinSnapshot.NoExpiry.ON_BY_SYSTEM;
     }
 
+    /** 与助手的 settings get 解析约束一致。App 直读的 null 和非规范值都不是缺键证据。 */
+    static boolean validTimeout(String value) {
+        return value != null && value.matches("[0-9]{1,18}");
+    }
+
     public static boolean isZero(String v) {
         if (v == null) return false;
         try {

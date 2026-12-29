@@ -1,6 +1,7 @@
 package com.jinyule.mirror.sender;
 
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.Grant;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.Helper;
@@ -152,16 +153,18 @@ final class VdHelperUi {
                 null);
     }
 
-    /**
-     * 「不让配对过期」（§12.10.8 表：实际值 0 → 开；是镜投改的说「这是整台手机的设置」，不是的说「系统里已设置」
-     * ——POC 修订 2；没读到过按关着显示）。
-     */
+    /** 已知开关值和写入来源分开显示。读取失败时显式标明是上次的状态。 */
     static Toggle expire(VdBuiltinSnapshot s) {
-        if (s.noExpiry == NoExpiry.ON_BY_MIRROR) return new Toggle(true, true, CopyVdHelper.VD_HM_EXPIRE_SUB_ON, null);
-        if (s.noExpiry == NoExpiry.ON_BY_SYSTEM) {
-            return new Toggle(true, true, CopyVdHelper.VD_HM_EXPIRE_SUB_SYSTEM, null);
+        String sub;
+        switch (s.noExpiry) {
+            case ON_BY_MIRROR: sub = CopyVdHelper.VD_HM_EXPIRE_SUB_ON; break;
+            case ON_BY_SYSTEM: sub = CopyVdHelper.VD_HM_EXPIRE_SUB_SYSTEM; break;
+            case ON_UNVERIFIED: sub = CopyVdHelper.VD_HM_EXPIRE_SUB_UNVERIFIED; break;
+            case OFF: sub = CopyVdHelper.VD_HM_EXPIRE_SUB_OFF; break;
+            default: sub = CopyVdHelper.VD_HM_EXPIRE_UNKNOWN;
         }
-        return new Toggle(false, true, CopyVdHelper.VD_HM_EXPIRE_SUB_OFF, null);
+        String hint = s.noExpiry == NoExpiry.UNKNOWN ? CopyVdHelper.VD_HC_READ_FAILED : CopyVdHelper.VD_HM_EXPIRE_STALE;
+        return new Toggle(s.noExpiryOn(), true, sub, s.noExpiryReadFailed ? hint : null);
     }
 
     /**
@@ -197,10 +200,32 @@ final class VdHelperUi {
         return r == VdBuiltinActions.Result.OK ? CopyVdHelper.VD_HM_UNPAIR_SNACK : CopyVdHelper.VD_HM_UNPAIR_PARTIAL;
     }
 
-    /** 两个开关、同意面板的结果轻提示：做成了说哪句，没做成一律 {@code vd_hc_fail}（REFUSED 的说明在开关副文里）。 */
+    static String unpairSnack(java.util.Set<UnpairIssue> issues) {
+        if (issues.isEmpty()) return CopyVdHelper.VD_HM_UNPAIR_SNACK;
+        StringBuilder message = new StringBuilder(CopyVdHelper.VD_HM_UNPAIR_CLEARED);
+        if (issues.contains(UnpairIssue.EXPIRY)) message.append(CopyVdHelper.VD_HM_UNPAIR_EXPIRY);
+        if (issues.contains(UnpairIssue.SECURE_SETTINGS)) message.append(CopyVdHelper.VD_HM_UNPAIR_SECURE);
+        if (issues.contains(UnpairIssue.BATTERY)) message.append(CopyVdHelper.VD_HM_UNPAIR_BATTERY);
+        if (issues.contains(UnpairIssue.ACCESSIBILITY)) message.append(CopyVdHelper.VD_HM_UNPAIR_ACCESS);
+        if (issues.contains(UnpairIssue.STORAGE)) message.append(CopyVdHelper.VD_HM_UNPAIR_STORAGE);
+        return message.toString();
+    }
+
+    static boolean expirySuccess(VdBuiltinActions.Result r) {
+        return r == VdBuiltinActions.Result.OK || r == VdBuiltinActions.Result.DEFAULTED
+                || r == VdBuiltinActions.Result.UNCHANGED;
+    }
+
     static String expirySnack(boolean on, VdBuiltinActions.Result r) {
-        if (r == VdBuiltinActions.Result.OK) return on ? CopyVdHelper.VD_HC_SNACK_ON : CopyVdHelper.VD_HC_SNACK_OFF;
-        return CopyVdHelper.VD_HC_FAIL;
+        switch (r) {
+            case OK: return on ? CopyVdHelper.VD_HC_SNACK_ON : CopyVdHelper.VD_HC_SNACK_OFF;
+            case DEFAULTED: return CopyVdHelper.VD_HC_DEFAULTED;
+            case UNCHANGED: return on ? CopyVdHelper.VD_HC_SYSTEM : CopyVdHelper.VD_HC_ALREADY_OFF;
+            case NOT_READY: return CopyVdHelper.VD_HC_FAIL;
+            case READ_FAILED: return CopyVdHelper.VD_HC_READ_FAILED;
+            case SAVE_FAILED: return CopyVdHelper.VD_HC_SAVE_FAILED;
+            default: return CopyVdHelper.VD_HC_UNVERIFIED;
+        }
     }
 
     /** 「重启后自动准备」拨动后的轻提示：成功不提示（开关自己变）；系统拒绝不提示（副文换成拒绝说明）；其余没做成。 */
