@@ -47,6 +47,17 @@ final class MediaPropertyTests: XCTestCase {
         }
     }
 
+    func testReplayKitAllowsUpTo200msSkew() {
+        let now: Int64 = 1_000_000_000
+        for delta: Int64 in [-200_000_001, -200_000_000, 100_000_001, 200_000_000, 200_000_001] {
+            var clock = FrameClock()
+            clock.configure(fps: 30, nowNs: now)
+            clock.arrived(now)
+            XCTAssertTrue(clock.shouldDraw(now))
+            XCTAssertEqual(clock.drawn(now, sourcePtsNs: now + delta), abs(delta) <= 200_000_000 ? now + delta : now)
+        }
+    }
+
     // 56c9c209：重连前滞留、静止补帧、采集时钟在合理范围内领先或落后。
     func testFrameTiming() throws {
         try forAll(2...60, draw: { ($0.pick([24, 30, 60]), $0.int(0...3), $0.pick([Int64.min, -201_000_000, -20_000_000, 0, 10_000_000, 201_000_000, .max])) }) { trace in

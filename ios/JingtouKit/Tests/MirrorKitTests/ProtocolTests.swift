@@ -3,6 +3,14 @@ import XCTest
 
 /// 安卓端单测里的固定向量和边界；随机输入的逐条对照在 GoldenTests。
 final class ProtocolTests: XCTestCase {
+    func testKeyValuesRemovesOnlyOneTrailingCR() {
+        // 与 Java ProtocolPropTest 共用线格式。第二个 CR 是分隔符的一部分，第一个属于值。
+        let wire = Data("a=旧\r\n=b\nb=值=2\r\r\nbad\na=新\rc\nempty=\r".utf8)
+        let kv = KeyValues.decode(wire)
+        XCTAssertEqual(kv.get("b"), "值=2\r")
+        XCTAssertEqual(kv.encode(), Data("a=新\rc\nb=值=2\r\nempty=\n".utf8))
+    }
+
     private func wire(_ type: UInt8, length: UInt32, _ body: Data = Data()) -> Data {
         var h = Data([type, 0, 0, 0])
         withUnsafeBytes(of: length.bigEndian) { h.append(contentsOf: $0) }

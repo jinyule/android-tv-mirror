@@ -155,6 +155,17 @@ public class MediaSchedulerTest {
         assertTrue("视频空了不计配额", s.pickAudio(true, false, t + 104_000));
     }
 
+    @Test public void virtualDisplayAllowsUpTo100msLead() {
+        long now = 1_000_000_000L;
+        long gap = 31_333_333L;
+        org.junit.Assert.assertEquals(now + 100_000_000L,
+                FramePacer.presentationNs(now + 100_000_000L, now, 0, gap));
+        org.junit.Assert.assertEquals(now,
+                FramePacer.presentationNs(now + 100_000_001L, now, 0, gap));
+        org.junit.Assert.assertEquals(now - 200_000_001L,
+                FramePacer.presentationNs(now - 200_000_001L, now, 0, gap));
+    }
+
     @Test public void frameTimeProperty() {
         com.jinyule.mirror.proto.testing.Prop.forAll("frame time", 200, r -> {
             long interval = 1_000_000_000L / r.nextInt(24, 120);

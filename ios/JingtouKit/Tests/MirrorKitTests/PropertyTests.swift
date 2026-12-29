@@ -123,7 +123,8 @@ final class PropertyTests: XCTestCase {
                 var kv = KeyValues()
                 kv.put("name", "原名"); kv.put("port", port); kv.put("name", "客厅=\r\n\(bits)")
                 let crlf = Data("a=x\ry\(String(repeating: "\r", count: chunk))\n".utf8)
-                guard KeyValues.decode(crlf).get("a") == "x\ry" else { return "只应去掉行尾的全部回车" }
+                let value = "x\ry" + String(repeating: "\r", count: chunk - 1)
+                guard KeyValues.decode(crlf).get("a") == value else { return "每行只应去掉一个尾回车" }
                 let m = Message(type: MsgType.helloAck, flags: UInt8(truncatingIfNeeded: bits), ptsUs: pts, payload: kv.encode())
                 let pong = ClockSync.makePong(t1: pts, t2: ~pts, t3: pts)
                 var wire = Proto.preamble
