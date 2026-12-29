@@ -1,6 +1,8 @@
 package com.jinyule.mirror.sender.adb;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 
 import com.jinyule.mirror.sender.adb.AdbKeyStore.ClearResult;
 import com.jinyule.mirror.sender.adb.AdbKeyStore.WrappedKeyFile;
@@ -72,6 +74,30 @@ public class AdbLocalClearTest {
         }));
         assertEquals(List.of("marker", "file", "alias"), order);
         assertEquals(ClearResult.CLEARED, identity.forget(() -> true));
+    }
+
+    @Test public void unpairReportsStorageExceptionWithoutLosingMarkerOrChangingPublicContract() {
+        RuntimeException unavailable = new IllegalStateException("模拟存储不可用");
+        AdbIdentitySource identity = new AdbIdentitySource(store(() -> {
+            order.add("keys");
+            throw unavailable;
+        }), "mock");
+        long epoch = identity.epoch();
+        assertSame(unavailable, assertThrows(IllegalStateException.class, () -> identity.forget(() -> false)));
+        for (ClearResult marker : ClearResult.values()) {
+            assertEquals(marker == ClearResult.FAILED ? ClearResult.FAILED : ClearResult.UNKNOWN,
+                    identity.forgetForUnpair(() -> marker));
+        }
+        assertEquals(5, order.size());
+        assertEquals(epoch + 5, identity.epoch());
+        assertEquals(AdbIdentitySource.State.NOT_LOADED, identity.state());
+    }
+
+    @Test public void confirmedAbsenceDoesNotOverrideOtherMarkerResults() {
+        AdbIdentitySource identity = new AdbIdentitySource(store(() -> ClearResult.ABSENT), "mock");
+        for (ClearResult marker : ClearResult.values()) {
+            assertEquals(marker, identity.forgetForUnpair(() -> marker));
+        }
     }
 
     @Test public void aliasExceptionCannotHideAnEarlierFailure() {

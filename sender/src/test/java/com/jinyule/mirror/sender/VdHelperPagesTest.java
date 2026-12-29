@@ -19,6 +19,7 @@ import android.widget.TextView;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot;
+import com.jinyule.mirror.sender.vd.builtin.VdLocalUnpairTest;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -444,6 +445,44 @@ public class VdHelperPagesTest {
         assertTrue(shows(CopyVdHelper.VD_HC_DEFAULTED));
         assertFalse(shows(CopyVdHelper.VD_HC_SNACK_OFF));
         assertFalse(snapshot().noExpiryOn());
+    }
+
+    @Test public void markerExceptionKeepsKnownFileOrAliasFailuresInV57() throws Exception {
+        launch("V55", "on");
+        for (String scenario : List.of("marker", "file", "alias", "combo")) {
+            if (!scenario.equals("marker")) helper().test(VdHelperFixture.of(ApplicationInfo.FLAG_DEBUGGABLE, "V55", "on"));
+            boolean combo = scenario.equals("combo");
+            boolean unknown = scenario.equals("marker");
+            VdHelperFake fake = (VdHelperFake) helper().actions();
+            fake.unpairIssues.addAll(VdLocalUnpairTest.throwingMarker(combo || scenario.equals("file"),
+                    scenario.equals("alias"), combo));
+            click(activityRoot(), CopyVdHelper.VD_HM_UNPAIR_SUB);
+            click(dialogWith(CopyVdHelper.VD_HM_UNPAIR_TITLE).getWindow().getDecorView(), CopyVdHelper.VD_HM_UNPAIR_OK);
+            idle(600);
+            View root = activityRoot();
+            if (combo) {
+                Dialog sheet = dialogWith(Copy.f(CopyVdHelper.VD_HM_UNPAIR_RESULT, 4));
+                assertNotNull(sheet);
+                root = sheet.getWindow().getDecorView();
+                assertNotNull(find(root, CopyVdHelper.VD_HM_UNPAIR_STOP));
+                assertNotNull(find(root, CopyVdHelper.VD_HM_UNPAIR_EXPIRY));
+                assertNotNull(find(root, CopyVdHelper.VD_HM_UNPAIR_STORAGE));
+            } else {
+                assertTrue(dialogs().isEmpty());
+            }
+            String failed = CopyVdHelper.VD_HM_UNPAIR_LOCAL_FAILED;
+            String unsure = CopyVdHelper.VD_HM_UNPAIR_LOCAL_UNKNOWN;
+            TextView label = find(root, (unknown ? unsure : failed) + CopyVdHelper.VD_HM_UNPAIR_LOCAL_CHECK, true);
+            assertNotNull(scenario, label);
+            checkText(label);
+            assertNull(find(root, unknown ? failed : unsure));
+            assertNull(find(root, CopyVdHelper.VD_HM_UNPAIR_CLEARED));
+            assertNull(find(root, CopyVdHelper.VD_HM_UNPAIR_SNACK));
+            saveUnpairShot("marker-" + scenario);
+            if (combo) click(root, Copy.P_CLOSE);
+            idle(600);
+            assertEquals(1, java.util.Collections.frequency(fake.log, "unpair"));
+        }
     }
 
     @Test public void unpairAnnouncesLocalFailureAlongsideUnconfirmedExpiry() {

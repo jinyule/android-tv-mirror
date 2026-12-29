@@ -22,6 +22,7 @@ package com.jinyule.mirror.sender.adb;
 import com.jinyule.mirror.sender.adb.AdbKeyStore.ClearResult;
 
 import java.io.IOException;
+import java.util.function.Supplier;
 
 /**
  * 一个进程里的 adb 身份只有一份：配对和连接拿到的一定是同一把钥匙，不会因为某次读失败各用各的。
@@ -169,16 +170,37 @@ public final class AdbIdentitySource {
      * {@link #commitPairing} 和它互斥，插不进两步之间把标记写回来。{@code clearMark} 抛出也照样清钥匙。
      */
     public synchronized ClearResult forget(java.util.function.BooleanSupplier clearMark) {
+        return forgetLocked(() -> {
+            if (clearMark == null) return ClearResult.ABSENT;
+            return clearMark.getAsBoolean() ? ClearResult.CLEARED : ClearResult.FAILED;
+        }, store::clear);
+    }
+
+    /** 解除结果要同时反映两步。仅在这个入口把单步异常记为未知，原布尔接口仍向调用方抛出。 */
+    synchronized ClearResult forgetForUnpair(Supplier<ClearResult> clearMark) {
+        return forgetLocked(() -> attempt(clearMark), () -> attempt(store::clear));
+    }
+
+    private static ClearResult attempt(Supplier<ClearResult> clear) {
+        try {
+            return clear.get();
+        } catch (RuntimeException e) {
+            AdbLog.w(TAG, "未能确认本机配对信息的清除步骤", e);
+            return ClearResult.UNKNOWN;
+        }
+    }
+
+    private ClearResult forgetLocked(Supplier<ClearResult> clearMark, Supplier<ClearResult> clearKeys) {
         epoch++;
         cached = null;
         pending = null;
-        ClearResult marker = ClearResult.ABSENT;
+        ClearResult marker;
         ClearResult keys;
         try {
-            if (clearMark != null) marker = clearMark.getAsBoolean() ? ClearResult.CLEARED : ClearResult.FAILED;
+            marker = clearMark.get();
         } finally {
             try {
-                keys = store.clear();
+                keys = clearKeys.get();
             } finally {
                 state = State.NOT_LOADED;
                 problem = null;

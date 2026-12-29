@@ -969,6 +969,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         void stop();
 
         ClearResult forget();
+
+        /** 清记录失败单独报告，不能覆盖已经拿到的本机清除结果。 */
+        default void clearRecords() {}
     }
 
     /**
@@ -1009,11 +1012,12 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
             @Override
             public ClearResult forget() {
-                try {
-                    return AndroidAdb.forget(app);
-                } finally {
-                    clearRecords.run();
-                }
+                return AndroidAdb.forget(app);
+            }
+
+            @Override
+            public void clearRecords() {
+                clearRecords.run();
             }
         };
     }
@@ -1053,6 +1057,12 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 local = s.forget();
             } catch (RuntimeException e) {
                 local = ClearResult.UNKNOWN;
+            } finally {
+                try {
+                    s.clearRecords();
+                } catch (RuntimeException e) {
+                    issues.add(UnpairIssue.STORAGE);
+                }
             }
             if (local == null || !local.complete()) {
                 issues.add(local == ClearResult.FAILED ? UnpairIssue.LOCAL_FAILED : UnpairIssue.LOCAL_UNKNOWN);
