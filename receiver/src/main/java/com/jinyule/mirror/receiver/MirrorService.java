@@ -94,7 +94,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
     @Override
     public void onCreate() {
         super.onCreate();
-        MirrorHub.setFilesDir(getFilesDir());
+        if (BuildConfig.DEBUG) MirrorHub.setFilesDir(getFilesDir()); // 仅调试 PCM 录制使用
         // 二维码配对（DESIGN-qr-pairing §7）：二维码页在清单里注册了才宣称 pairQr=1、接受 PAIR_QR
         boolean pairQr = QrPairEnv.uiAvailable(this);
         if (pairQr && QrPairHub.get() == null) QrPairHub.install(new QrPairHub(new QrPairEnv(this)));

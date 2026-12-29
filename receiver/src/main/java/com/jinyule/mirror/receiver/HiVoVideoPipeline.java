@@ -213,9 +213,9 @@ final class HiVoVideoPipeline implements VideoSink {
         this.maxPipeUs = v * 1000L;
         this.targetPipeUs = lowDelay ? 90000L : 150000L;
         this.follow = new AvFollow(clock, new AvFollowCap(stats, "视频层延后", AvFollowCap.VO_MAX_US),
-                parseLong(VideoPipeline.sysProp("debug.mirror.vo_pace_ms"), 0) * 1000L, llAvAllowUs);
-        this.debugFail = VideoPipeline.sysProp("debug.mirror.vo_fail").trim();
-        if (!debugFail.isEmpty()) Log.w(TAG, "调试：模拟视频层失败 " + debugFail);
+                BuildConfig.DEBUG ? parseLong(VideoPipeline.sysProp("debug.mirror.vo_pace_ms"), 0) * 1000L : 0, llAvAllowUs);
+        this.debugFail = BuildConfig.DEBUG ? VideoPipeline.sysProp("debug.mirror.vo_fail").trim() : "";
+        if (BuildConfig.DEBUG && !debugFail.isEmpty()) Log.w(TAG, "调试：模拟视频层失败 " + debugFail);
         byte[] rnd = new byte[8];
         new java.security.SecureRandom().nextBytes(rnd);
         StringBuilder sb = new StringBuilder("/live-");
@@ -619,7 +619,7 @@ final class HiVoVideoPipeline implements VideoSink {
         mp = p;
         mpRef = p;
         playerCreatedMs = SystemClock.uptimeMillis();
-        final String url = "http://127.0.0.1:" + port + ("error".equals(debugFail) ? "/bad.ts" : streamPath);
+        final String url = "http://127.0.0.1:" + port + (BuildConfig.DEBUG && "error".equals(debugFail) ? "/bad.ts" : streamPath);
         Log.i(TAG, "创建播放器 #" + gen + "（" + why + "）" + url + " " + width + "x" + height);
         try {
             p.setSurface(s);
@@ -814,7 +814,7 @@ final class HiVoVideoPipeline implements VideoSink {
             String txt = null;
             String name = "";
             // 自己的播放器就绪以后才读：之前没有画面可看，旧播放器可能还在释放
-            if (!"proc".equals(debugFail) && mpRef != null && prepareMs >= 0) {
+            if ((!BuildConfig.DEBUG || !"proc".equals(debugFail)) && mpRef != null && prepareMs >= 0) {
                 for (File w : WinFiles.list()) {
                     if (!w.getName().startsWith("win")) continue;
                     String t = WinFiles.read(w);
