@@ -149,7 +149,7 @@ final class GoldenTests: XCTestCase {
         final class Link {}
         var c = CastTips(), tv = TvTipSender(), links: [String: Link] = [:], wasQuality: String?
         for f in try lines("session", ["tips0", "tips"]) {
-            if f[0] == "tips0" { c = CastTips(); tv = TvTipSender(); links = [:]; wasQuality = nil; continue }
+            if f[0] == "tips0" { c = CastTips(); tv = TvTipSender(); links = [:]; wasQuality = f.dropFirst().first; continue }
             let now = Int64(f[1])!, n = { (i: Int) in Int64(f[i])! }, b = { (i: Int) in f[i] == "true" }
             let act = f[16]
             switch act {

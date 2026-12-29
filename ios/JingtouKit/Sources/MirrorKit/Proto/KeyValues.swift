@@ -71,7 +71,7 @@ public struct KeyValues: Equatable, Sendable, CustomStringConvertible {
         var kv = KeyValues()
         for raw in data.split(separator: 0x0A, omittingEmptySubsequences: true) {
             var line = raw
-            if line.last == 0x0D { line = line.dropLast() }
+            while line.last == 0x0D { line = line.dropLast() }
             guard let eq = line.firstIndex(of: 0x3D), eq > line.startIndex else { continue }
             kv.set(String(decoding: line[line.startIndex..<eq], as: UTF8.self),
                    String(decoding: line[line.index(after: eq)...], as: UTF8.self))
