@@ -154,4 +154,28 @@ public class MediaSchedulerTest {
         assertFalse("连续 64KB 后让视频", s.pickAudio(true, true, t + 103_000));
         assertTrue("视频空了不计配额", s.pickAudio(true, false, t + 104_000));
     }
+
+    @Test public void frameTimeProperty() {
+        com.jinyule.mirror.proto.testing.Prop.forAll("frame time", 200, r -> {
+            long interval = 1_000_000_000L / r.nextInt(24, 120);
+            long gap = interval - Math.min(2_000_000L, interval / 12);
+            long now = r.nextLong(1_000_000_000L, 5_000_000_000_000L);
+            long previous = 0;
+            for (int i = 0; i < 120; ++i, now += interval) {
+                long capture = now - 1_000_000;
+                long audioUs = AudioPipeline.blockPtsUs(true, 480, capture + 10_000_000, 0, now);
+                long stamp = i == 40 ? Long.MAX_VALUE : capture;
+                long pts = FramePacer.presentationNs(stamp, now, previous, gap);
+                // 120fps 的容差不到 1ms，第 41 帧仍须满足最小间隔，第 42 帧完全追上。
+                long expected = i == 40 ? now : i == 41 ? Math.max(capture, now - interval + gap) : capture;
+                org.junit.Assert.assertEquals(expected, pts);
+                org.junit.Assert.assertTrue(pts - previous >= gap);
+                org.junit.Assert.assertTrue(Math.abs(pts / 1000 - audioUs) <= 1000);
+                previous = pts;
+            }
+            org.junit.Assert.assertEquals(now + 16_000_000,
+                    FramePacer.presentationNs(now + 16_000_000, now, previous, gap));
+            org.junit.Assert.assertEquals(previous + gap, FramePacer.presentationNs(1, now, previous, gap));
+        });
+    }
 }

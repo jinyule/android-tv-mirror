@@ -101,4 +101,80 @@ public class QrFrameDecoderTest {
         int mid = up[1 * 4 + 1] & 0xFF;
         assertTrue("" + mid, mid > 10 && mid < 40);
     }
+
+    /** 76d8dff7 全图采样和卷积的固定输出，独立于是否识别成功。 */
+    @Test public void originalFramePixelsAndNoiseStream() {
+        int[] frames = {-113579004, -244002703, 418504531, 173604501, -1311501854, 830462996};
+        long[] next = {-7586431534835527532L, 6825809474864388171L, 1985211868463564625L,
+                7134736597658806498L, 8513082496405343312L, -4607626811648472145L};
+        ScanRangeSim sim = new ScanRangeSim();
+        ScanRangeSim.Setup s = new ScanRangeSim.Setup();
+        for (int i = 0; i < frames.length; i++) {
+            Random noise = new Random(i + 11);
+            ScanRangeSim.Hold hold = ScanRangeSim.Hold.random(noise);
+            s.ss = 2 + i % 2;
+            double offset = i < 2 ? 0 : 720.5;
+            byte[] frame = sim.frame(s, hold, ScanRangeSim.pxPerTv(s, 4), 1 + i % 2,
+                    i % 2 == 0 ? offset : -offset, i < 4 ? offset : -offset, noise);
+            assertEquals("frame " + i, frames[i], java.util.Arrays.hashCode(frame));
+            assertEquals(next[i], noise.nextLong());
+        }
+    }
+
+    @Test public void bilinearProperty() {
+        com.jinyule.mirror.proto.testing.Prop.forAll("bilinear", 100, r -> {
+            int w = r.nextInt(1, 75), h = r.nextInt(1, 60), stride = w + 7;
+            byte[] src = r.bytes(stride * (h + 2));
+            byte[] actual = QrFrameDecoder.upscale2(src, stride, 3, 2, w, h);
+            for (int y = 0; y < h * 2; y++) {
+                for (int x = 0; x < w * 2; x++) {
+                    int i = (y / 2 + 2) * stride + x / 2 + 3;
+                    int dx = x == 0 || x == w * 2 - 1 ? 0 : (x % 2 == 0 ? -1 : 1);
+                    int dy = y == 0 || y == h * 2 - 1 ? 0 : (y % 2 == 0 ? -stride : stride);
+                    int weighted = 9 * (src[i] & 255) + 3 * (src[i + dx] & 255) + 3 * (src[i + dy] & 255)
+                            + (src[i + dx + dy] & 255);
+                    assertEquals((weighted + 8) / 16, actual[y * 2 * w + x] & 255);
+                }
+            }
+        });
+    }
+
+    @Test public void cameraBuffersAreExclusiveAcrossRestarts() {
+        QrFrameDecoder.CameraFrame old = new QrFrameDecoder.CameraFrame();
+        QrFrameDecoder.CameraFrame current = new QrFrameDecoder.CameraFrame();
+        QrFrameDecoder reference = new QrFrameDecoder();
+        int side = 1440, stride = 1936;
+        ScanRangeSim sim = new ScanRangeSim();
+        ScanRangeSim.Setup s = new ScanRangeSim.Setup();
+        Random r = new Random(42);
+        ScanRangeSim.Hold h = ScanRangeSim.Hold.random(r);
+        byte[] y = sim.frame(s, h, ScanRangeSim.pxPerTv(s, 4), 1, h.ox, h.oy, r);
+        byte[] square = new byte[side * side];
+        java.nio.ByteBuffer plane = java.nio.ByteBuffer.allocateDirect(stride * side + 5);
+        for (int i = 0; i < side; ++i) {
+            plane.position(5 + i * stride);
+            plane.put(y, i * 1920, 1920);
+            System.arraycopy(y, i * 1920 + 240, square, i * side, side);
+        }
+        plane.position(5);
+        assertTrue(old.copy(plane, stride, 1920, side));
+        assertTrue(current.copy(plane, stride, 1920, side));
+        old.decode();
+        assertTrue(!current.copy(plane, stride, 1920, side));
+        for (int i = 0; i < 4; ++i) {
+            if (i != 0) assertTrue(current.copy(plane, stride, 1920, side));
+            assertEquals(5, plane.position());
+            QrFrameDecoder.Outcome want = reference.decode(square, side, side, side);
+            QrFrameDecoder.Outcome got = current.decode();
+            assertEquals(want.pass, got.pass);
+            assertEquals(want.text, got.text);
+            assertEquals(want.finders, got.finders);
+            assertEquals(want.cx, got.cx, 0);
+            assertEquals(want.cy, got.cy, 0);
+            assertEquals(want.modulePx, got.modulePx, 0);
+        }
+        assertTrue(current.copy(plane, stride, 1920, side));
+        current.discard();
+        assertTrue(current.copy(plane, stride, 1920, side));
+    }
 }

@@ -496,4 +496,62 @@ public class ConnectionLoopbackTest {
         // 收到 BYE 后读线程退出，电视随后关闭连接也不能再报 onLost（否则 MirrorSession 会去重连）
         assertNull("BYE 之后不应再有回调", ev.q.poll(800, TimeUnit.MILLISECONDS));
     }
+
+    @Test public void oversizedHandshakeFailsBeforeBody() throws Exception {
+        fakeTv(null, (s, r, w) -> {
+            w.writePreamble();
+            byte[] header = new byte[Protocol.HEADER_SIZE];
+            header[0] = Protocol.HELLO_ACK;
+            header[6] = 16;
+            header[7] = 1; // 4097，故意不发正文
+            s.getOutputStream().write(header);
+        });
+        try {
+            conn = open(new Socket(), new Events());
+            fail();
+        } catch (Connection.HandshakeException e) {
+            assertTrue(e.toString(), e.getCause() instanceof MessageReader.ProtocolException);
+            assertTrue(e.toString(), e.getMessage().contains("4096"));
+        }
+    }
+
+    @Test public void bufferExtremesProperty() {
+        com.jinyule.mirror.proto.testing.Prop.forAll("send buffer", 100, r -> {
+            long rate = r.nextLong(0, 60_000_000);
+            assertEquals(Connection.SEND_BUFFER_MAX, Connection.sendBufferBytes(rate, Long.MAX_VALUE));
+            assertEquals(Connection.SEND_BUFFER_MAX, Connection.sendBufferBytes(Long.MAX_VALUE, 1));
+            long rtt = r.nextLong(1, 10_000_000);
+            long wanted = ((rate + CongestionController.AUDIO_BPS) / 8) * Math.max(50_000, 2 * rtt) / 1_000_000;
+            assertEquals(Math.max(65536, Math.min(1048576, wanted)), Connection.sendBufferBytes(rate, rtt));
+        });
+    }
+
+    @Test public void futureAckCannotConsumeNextWriteProperty() {
+        com.jinyule.mirror.proto.testing.Prop.forAll("ack", 100, r -> {
+            CongestionController c = new CongestionController(NO_ACTIONS, Protocol.MODE_QUALITY, 0, true, 10, 0);
+            long sent = 10, ack = 0;
+            for (int i = 1; i <= 60; i++) {
+                int n = r.nextInt(1, 200000);
+                sent += n;
+                c.onSent(n, i * 100000L);
+                long report = r.nextBoolean() ? Long.MAX_VALUE : r.nextLong(-10, sent);
+                ack = Math.max(ack, Math.min(report, sent));
+                c.onReport(report, i * 100000L);
+                assertEquals(sent - ack, c.snapshot().inflightBytes);
+            }
+        });
+    }
+
+    @Test public void largeRatesProperty() {
+        com.jinyule.mirror.proto.testing.Prop.forAll("rate", 200, r -> {
+            long n = r.nextLong(2_000_000_000_000L, Long.MAX_VALUE);
+            long dt = r.nextLong(300_000, 2_000_000);
+            CongestionController c = new CongestionController(NO_ACTIONS, Protocol.MODE_QUALITY, 0, false, n, 0);
+            c.onReport(0, 0);
+            c.onReport(n, dt);
+            java.math.BigInteger max = java.math.BigInteger.valueOf(Long.MAX_VALUE);
+            assertEquals(java.math.BigInteger.valueOf(n).multiply(java.math.BigInteger.valueOf(8000000))
+                    .divide(java.math.BigInteger.valueOf(dt)).min(max).longValue(), c.snapshot().recvBps);
+        });
+    }
 }

@@ -334,4 +334,23 @@ public class ParkedAppWatcherTest {
         assertEquals(ParkedPlaybackGuard.Playback.UNKNOWN, ParkedAppWatcher.playback(-1, PlaybackState.STATE_NONE));
         assertEquals(ParkedPlaybackGuard.Playback.UNKNOWN, ParkedAppWatcher.playback(-1, PlaybackState.STATE_BUFFERING));
     }
+
+    @Test public void sharedUidProperty() {
+        com.jinyule.mirror.proto.testing.Prop.forAll("shared uid", 100, r -> {
+            setUp();
+            queue.clear();
+            List<String> packages = new ArrayList<>();
+            int count = r.nextInt(2, 10);
+            for (int i = 0; i < count; i++) {
+                packages.add(PKG + i);
+                watcher.watchLocked(PKG + i);
+            }
+            FakeHeld held = new FakeHeld();
+            watcher.stopOrHoldLocked(held);
+            while (!packages.isEmpty()) {
+                watcher.cancelLocked(packages.remove(r.nextInt(packages.size())), "cancel");
+                assertEquals(packages.isEmpty(), held.stoppedAt >= 0);
+            }
+        });
+    }
 }

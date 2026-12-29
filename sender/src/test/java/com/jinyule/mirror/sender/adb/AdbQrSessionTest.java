@@ -189,4 +189,15 @@ public class AdbQrSessionTest {
         assertEquals(VdBuiltinSnapshot.PairMode.CODE,
                 new AdbPairingSnapshot(AdbPairingSession.NONE, T0, null, false).engineMode());
     }
+
+    @Test public void expiryStartsOnShownProperty() {
+        com.jinyule.mirror.proto.testing.Prop.forAll("qr expiry", 100, r -> {
+            int shown = r.nextInt(0, 8), ttl = r.nextInt(2, 300);
+            AdbPairingSession p = pending();
+            assertSame(p, p.qrExpired(at(shown)));
+            AdbPairingSession w = p.qrShown(at(shown), ttl * 1000L);
+            assertSame(w, w.qrExpired(at(shown + ttl - 1)));
+            assertEquals(AdbPairingFailure.TIMEOUT, w.qrExpired(at(shown + ttl)).failure);
+        });
+    }
 }

@@ -291,7 +291,7 @@ final class CongestionController {
     static int defaultVideoBps(boolean lowLatency, int fps, int boxLong, int boxShort) {
         double ratio = (double) boxLong * boxShort / (1920.0 * 1080.0) * Math.max(1, fps) / 30.0;
         double base = lowLatency ? LOW_LATENCY_DEFAULT_BPS : QUALITY_DEFAULT_BPS;
-        long bps = Math.round(base * Math.pow(ratio, 0.6) / 500_000.0) * 500_000L;
+        long bps = Math.round(Math.min(120, base * Math.pow(ratio, 0.6) / 500_000.0)) * 500_000L;
         return (int) Math.max(MIN_BPS, Math.min(60_000_000L, bps));
     }
 
@@ -321,7 +321,8 @@ final class CongestionController {
 
     /** 收到 RECV_REPORT。 */
     synchronized void onReport(long bytes, long nowUs) {
-        if (bytes > ackedBytes) ackedBytes = bytes;
+        // 写线程记账可能稍晚于对端回报。超出的量不能拿来确认下一次写入。
+        if (bytes > ackedBytes) ackedBytes = Math.min(sentBytes, bytes);
         while (!sendLog.isEmpty() && sendLog.peekFirst()[0] <= ackedBytes) sendLog.pollFirst();
         netDelayUs = sendLog.isEmpty() ? 0 : Math.max(0, nowUs - sendLog.peekFirst()[1]);
         lastReportUs = nowUs;
@@ -331,12 +332,12 @@ final class CongestionController {
             long dt = nowUs - prevAck[0];
             long delivered = ackedBytes - prevAck[1];
             long backlogAtStart = prevSent[1] - prevAck[1];
-            boolean busy = dt >= 50_000 && dt <= 500_000 && backlogAtStart > delivered + 1500;
+            boolean busy = dt >= 50_000 && dt <= 500_000 && backlogAtStart - delivered > 1500;
             if (busy) {
                 busySamples.addLast(new long[] {nowUs, delivered, dt});
             }
             long delayMs = netDelayUs / 1000;
-            boolean steady = busy && delivered * 8L * 1_000_000L / dt >= STEADY_MIN_RECV_BPS;
+            boolean steady = busy && bitsPerSecond(delivered, dt) >= STEADY_MIN_RECV_BPS;
             if (steady && prevReportDelayMs >= 0 && delayMs >= prevReportDelayMs + RISE_MIN_STEP_MS) {
                 riseSamples.addLast(new long[] {delivered, dt, delayMs - prevReportDelayMs});
                 if (riseSamples.size() > 5) riseSamples.pollFirst();
@@ -612,7 +613,7 @@ final class CongestionController {
             dt += b[2];
         }
         if (dt < 200_000) return -1;
-        return bytes * 8L * 1_000_000L / dt;
+        return bitsPerSecond(bytes, dt);
     }
 
     /**
@@ -627,7 +628,7 @@ final class CongestionController {
             bytes += r[0];
             dt += r[1];
         }
-        return dt > 0 ? bytes * 8L * 1_000_000L / dt : NO_RISING_CAPACITY;
+        return dt > 0 ? bitsPerSecond(bytes, dt) : NO_RISING_CAPACITY;
     }
 
     /**
@@ -663,7 +664,15 @@ final class CongestionController {
         long[] last = h.peekLast();
         long dt = last[0] - first[0];
         if (dt < 300_000) return -1;
-        return (last[1] - first[1]) * 8L * 1_000_000L / dt;
+        return bitsPerSecond(last[1] - first[1], dt);
+    }
+
+    private static long bitsPerSecond(long bytes, long dtUs) {
+        if (bytes <= Long.MAX_VALUE / 8_000_000) return bytes * 8_000_000 / dtUs;
+        // 只有窗口内超过 1 TB 才走慢路径。先除会损失精度，转 double 也会舍入。
+        return java.math.BigInteger.valueOf(bytes).multiply(java.math.BigInteger.valueOf(8_000_000))
+                .divide(java.math.BigInteger.valueOf(dtUs)).min(java.math.BigInteger.valueOf(Long.MAX_VALUE))
+                .longValue();
     }
 
     // ---------------- 统计 ----------------

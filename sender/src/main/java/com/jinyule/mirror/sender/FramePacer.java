@@ -528,14 +528,16 @@ final class FramePacer implements SurfaceTexture.OnFrameAvailableListener {
         return lastRealDrawNs + Math.max(2 * intervalNs, FIRST_REPEAT_AFTER_NS) - toleranceNs;
     }
 
+    static long presentationNs(long pts, long now, long lastPtsNs, long minGap) {
+        // VirtualDisplay 有时给的是预计上屏时间，允许正常超前；异时钟的值不能抬高后续每帧的下限。
+        if (pts <= 0 || pts - now > 100_000_000L) pts = now;
+        // 采集可能早于上次补帧，仍要保持 I-容差 的最小间隔。
+        return lastPtsNs > 0 ? Math.max(pts, lastPtsNs + minGap) : pts;
+    }
+
     private void draw(long now) {
         boolean repeat = !newFrame;
-        long pts = repeat ? now : newFrameTsNs;
-        if (pts <= 0) pts = now;
-        // pts 间隔也不小于 I-容差：新画面的采集时间可能早于上一个重复帧、和上一帧的采集时间挨得很近，
-        // 也可能略晚于此刻（VirtualDisplay 的缓冲时间戳有时是预计上屏时间），所以不能用 now 封顶。
-        // 往后推的量有界：每帧最多推 I-容差，而帧本身间隔 ≥ I-容差，很快就回到真实时间。
-        if (lastPtsNs > 0) pts = Math.max(pts, lastPtsNs + intervalNs - toleranceNs);
+        long pts = presentationNs(repeat ? now : newFrameTsNs, now, lastPtsNs, intervalNs - toleranceNs);
         surfaceTexture.getTransformMatrix(texMatrix);
         GLES20.glViewport(0, 0, outWidth, outHeight);
         GLES20.glUseProgram(program);

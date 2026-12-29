@@ -1862,4 +1862,19 @@ public class SwitchLoopbackTest {
         assertEquals(Collections.singletonList(TV_X + ">" + x.tvId), env.wanted);
         assertEquals(x.tvId, session.status().target.tvId);
     }
+
+    @Test public void displayOffEndsPendingConfirmationAndWakeStartsFresh() throws Exception {
+        FakeTv x = new FakeTv("X");
+        castVdOn(x);
+        x.policy = Policy.NEED_CONFIRM;
+        x.accepted().close();
+        await("重连等确认", 5000, () -> session.status().failure == ConnectFailure.NEED_CONFIRM);
+        session.onVdDisplayPowerChanged(false);
+        await("暂停重连撤回确认", 3000, () -> x.withdrawals.size() == 1);
+        session.onVdDisplayPowerChanged(true);
+        await("唤醒后等确认", 3000, () -> session.status().failure == ConnectFailure.NEED_CONFIRM);
+        assertEquals(1, x.withdrawals.size());
+        session.stopByUser("测试");
+        await("单独撤回本轮", 3000, () -> x.withdrawals.size() == 2);
+    }
 }

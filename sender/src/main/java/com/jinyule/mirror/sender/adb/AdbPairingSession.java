@@ -391,6 +391,8 @@ public final class AdbPairingSession {
      */
     public AdbPairingSession qrExpired(Clock c) {
         if (qr == null || !phase.open()) return this;
+        // 已显示之前没有扫码截止时间；连电视超时另由 tick 判断。
+        if (phase == Phase.TV_PENDING) return this;
         if (!rebooted(c) && c.elapsed < qr.deadline) return this;
         return fail(c, AdbPairingFailure.TIMEOUT, false);
     }

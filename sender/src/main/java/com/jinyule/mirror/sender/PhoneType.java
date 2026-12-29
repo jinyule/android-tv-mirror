@@ -338,34 +338,68 @@ final class PhoneType {
             "二维码", "扫码", "扫码页", "画中画", "使用二维码配对设备", "已配对的设备", "抢先",
     };
 
-    /** 在 {@code base} 的分词上去掉落在 {@link #GLOSSARY} 词内部的边界。 */
+    private static final java.util.Map<Character, java.util.List<String>> BY_FIRST = new java.util.HashMap<>();
+    static {
+        for (String word : GLOSSARY) {
+            BY_FIRST.computeIfAbsent(word.charAt(0), c -> new java.util.ArrayList<>()).add(word);
+        }
+    }
+
+    /** 从每个位置分别匹配，保留重叠词（如「镜投屏幕」）的所有内部禁断点。 */
     static Words withGlossary(Words base) {
         return s -> {
-            int[] b = base.boundaries(s);
-            boolean[] inner = new boolean[s.length() + 1];
-            for (String w : GLOSSARY) {
-                for (int at = s.indexOf(w); at >= 0; at = s.indexOf(w, at + 1)) {
-                    for (int i = at + 1; i < at + w.length(); i++) inner[i] = true;
+            int[] bounds = base.boundaries(s);
+            boolean[] inner = null;
+            for (int at = 0; at < s.length(); at++) {
+                java.util.List<String> words = BY_FIRST.get(s.charAt(at));
+                if (words == null) continue;
+                for (int j = 0; j < words.size(); j++) {
+                    String w = words.get(j);
+                    if (!s.startsWith(w, at)) continue;
+                    if (inner == null) inner = new boolean[s.length() + 1];
+                    java.util.Arrays.fill(inner, at + 1, at + w.length(), true);
                 }
             }
+            if (inner == null) return bounds;
             int n = 0;
-            int[] out = new int[b.length];
-            for (int x : b) if (x < 0 || x > s.length() || !inner[x]) out[n++] = x;
+            int[] out = new int[bounds.length];
+            for (int x : bounds) if (x < 0 || x > s.length() || !inner[x]) out[n++] = x;
             return java.util.Arrays.copyOf(out, n);
         };
     }
 
-    /** 系统 ICU 的中文词典分词（和 TextView 双击选词同一套）加上 {@link #GLOSSARY}。 */
-    static final Words ICU_WORDS = withGlossary(s -> {
-        android.icu.text.BreakIterator it =
-                android.icu.text.BreakIterator.getWordInstance(android.icu.util.ULocale.SIMPLIFIED_CHINESE);
+    // 始终显式用简体中文词典，与系统当前语言无关。可变迭代器不能跨线程共享。
+    private static final ThreadLocal<android.icu.text.BreakIterator> ITERATOR = ThreadLocal.withInitial(() ->
+            android.icu.text.BreakIterator.getWordInstance(android.icu.util.ULocale.SIMPLIFIED_CHINESE));
+    private static final Words SEGMENT = withGlossary(s -> {
+        android.icu.text.BreakIterator it = ITERATOR.get();
         it.setText(s);
-        java.util.ArrayList<Integer> out = new java.util.ArrayList<>();
-        for (int b = it.first(); b != android.icu.text.BreakIterator.DONE; b = it.next()) out.add(b);
-        int[] a = new int[out.size()];
-        for (int i = 0; i < a.length; i++) a[i] = out.get(i);
-        return a;
+        try {
+            int[] bounds = new int[s.length() + 1];
+            int n = 0;
+            for (int b = it.first(); b != android.icu.text.BreakIterator.DONE; b = it.next()) bounds[n++] = b;
+            return n == bounds.length ? bounds : java.util.Arrays.copyOf(bounds, n);
+        } finally {
+            it.setText("");
+        }
     });
+
+    // 限制条数和单条长度。只锁缓存访问，ICU 在锁外执行，调用者始终持有自己的边界数组。
+    private static final java.util.Map<String, int[]> WORD_CACHE = java.util.Collections.synchronizedMap(
+            new java.util.LinkedHashMap<String, int[]>(128, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, int[]> eldest) {
+                    return size() > 1024;
+                }
+            });
+
+    static final Words ICU_WORDS = s -> {
+        if (s.length() > 512) return SEGMENT.boundaries(s);
+        int[] cached = WORD_CACHE.get(s);
+        if (cached != null) return cached.clone();
+        int[] bounds = SEGMENT.boundaries(s);
+        WORD_CACHE.put(s, bounds.clone());
+        return bounds;
+    };
 
     /**
      * 测试和扫描用的入口：{@code shown} 里的 {@link #JOIN} 都当作显示层插入的字符，{@code lineEnds} 是显示下标。
