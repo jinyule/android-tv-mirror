@@ -247,8 +247,10 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     /** 正在跑的尝试的代次（没有时 -1）。 */
     private int attemptGen = -1;
     private java.util.concurrent.Future<?> pending;
-    /** 当前代次的助手（交接到手起就有，READY 后就是可用的那个）。 */
+    /** 交接到手就记下归属，让 stop 和登记期间的死亡通知都能找到它。 */
     private Peer peer;
+    /** 只有死亡监听登记成功且仍是当前助手，才发布给投屏。 */
+    private boolean peerLinked;
     private int peerGen = -1;
     private int helperPid = -1;
     /** 发出启动口令的那一代（没有时 -1）和它等到的交接（集成检视 A4、A6）。 */
@@ -363,7 +365,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
 
     /** READY 时非空。 */
     public synchronized IVdService service() {
-        return round.phase() == HelperRound.Phase.READY && peer != null && peerGen == round.generation() ? peer.service() : null;
+        return peerLinked && round.phase() == HelperRound.Phase.READY && peerGen == round.generation() ? peer.service() : null;
     }
 
     /** 投屏用的助手：哪一代、是不是还在确认中的暂用（见 {@link #castHelper()}）。 */
@@ -385,7 +387,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
      * 也给出，标成暂用（{@link HelperRound#provisional}），投屏那边可以先接上画面和声音，确认窗口在后台照常走。没有时 null。
      */
     public synchronized CastHelper castHelper() {
-        if (peer == null || peerGen != round.generation()) return null;
+        if (!peerLinked || peerGen != round.generation()) return null;
         if (round.phase() == HelperRound.Phase.READY) return new CastHelper(peer.service(), peerGen, false);
         if (round.provisional(peerGen)) return new CastHelper(peer.service(), peerGen, true);
         return null;
@@ -745,16 +747,11 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         int g = round.adopt(env.elapsed());
         Peer old = peer;
         setPeerLocked(h.peer, g, h.pid);
-        if (old != null && old != h.peer) {
-            old.unlink();
-            destroyAsync(old, "换成了重新交接的助手");
-        }
+        if (old != null && old != h.peer) destroyAsync(old, "换成了重新交接的助手");
         launchGen = -1;
         launchHandoff = null;
         pendingResume = null;
-        changed(why);
-        Peer p = h.peer;
-        confirmer.submit(() -> confirmAdopted(g, p));
+        confirmer.submit(() -> confirmAdopted(g, h.peer, why));
     }
 
     /** 这一代的尝试有待认领的 resume 交接就认领它（尝试的每个检查点、失败结算之前都调）。返回是否认领了。 */
@@ -917,23 +914,21 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                 Peer p = got.peer;
                 synchronized (this) {
                     if (!round.handoff(g, env.elapsed())) return;
-                    Peer old = peer;
                     setPeerLocked(p, g, got.pid);
-                    if (old != null && old != p) old.unlink();
                     launchGen = -1;
                     launchHandoff = null;
                 }
+                if (!linkDeath(g, p)) return;
                 AdbLog.i(TAG, tag + "：收到交接 pid " + got.pid + "，用时 " + (env.elapsed() - nonceAt) + " ms，流开着盯 "
                         + round.confirmMs() + " ms");
                 changed(tag + "：交接到手，确认中");
-                if (!linkDeath(g, p)) return;
                 if (!variant.verifyBeforeClose) {
                     link.close(); // debug 对照：一到手就关
                     closed = true;
                 }
                 int held = awaitPhaseWithin(g, true, tr);
                 if (held == OUT_OF_BUDGET) {
-                    abandonConfirm(g, p, tag + "：流开着盯的时候剩余时间不够了（凭据到期或被撤销），推迟到下次打开镜投");
+                    defer(g, tag + "：流开着盯的时候剩余时间不够了（凭据到期或被撤销），推迟到下次打开镜投");
                     return;
                 }
                 if (held != PHASE_DONE) return;
@@ -953,11 +948,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             changed(tag + "：已关连接，再确认一下");
             int confirmed = awaitPhaseWithin(g, false, tr);
             if (confirmed == OUT_OF_BUDGET) {
-                Peer q;
-                synchronized (this) {
-                    q = peerGen == g ? peer : null;
-                }
-                abandonConfirm(g, q, tag + "：关连接后确认时剩余时间不够了（凭据到期或被撤销），推迟到下次打开镜投");
+                defer(g, tag + "：关连接后确认时剩余时间不够了（凭据到期或被撤销），推迟到下次打开镜投");
                 return;
             }
             if (confirmed != PHASE_DONE) return;
@@ -1229,9 +1220,10 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     }
 
     /** 主动交接的助手：盯满确认时长，到点 ping 同一代 Binder。 */
-    private void confirmAdopted(int g, Peer p) {
+    private void confirmAdopted(int g, Peer p, String why) {
         try {
             if (!linkDeath(g, p)) return;
+            changed(why);
             if (!awaitPhaseDeadline(g, false)) return;
             boolean alive = p.ping();
             synchronized (this) {
@@ -1290,30 +1282,51 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         }
     }
 
-    /** 确认盯不完：这一轮推迟，已经交接的助手叫它退出（收尾不受截止时间限制）。 */
-    private void abandonConfirm(int g, Peer p, String why) {
-        defer(g, why);
-        if (p != null) destroyAsync(p, "确认没盯完");
-    }
-
+    /**
+     * 锁外登记，不能拿着连接器锁等 Peer。登记返回前就可能收到死亡通知，或被 stop 换代。
+     * 成功后在同一把锁里复核并发布；同代重试也会换助手，不能只认代次。
+     */
     private boolean linkDeath(int g, Peer p) {
-        if (p.linkToDeath(() -> onDied(g, p))) return true;
-        onDied(g, p);
+        synchronized (this) {
+            if (peer != p || peerGen != g) return false;
+        }
+        boolean linked;
+        try {
+            linked = p.linkToDeath(() -> onDied(g, p, false));
+        } catch (RuntimeException e) {
+            // 与已死返回 false 不同，登记异常时助手可能还活着，不能留着无人看管。
+            AdbLog.w(TAG, "登记助手死亡通知失败", e);
+            onDied(g, p, true);
+            return false;
+        }
+        if (!linked) {
+            onDied(g, p, false);
+            return false;
+        }
+        synchronized (this) {
+            if (peer == p && peerGen == g) {
+                peerLinked = true;
+                return true;
+            }
+        }
+        // 登记中就被撤掉了，dropPeerLocked 没接手这次登记，由登记线程自己注销。
+        p.unlink();
         return false;
     }
 
-    /** 助手 Binder 死了（binder 线程）。 */
-    private void onDied(int g, Peer p) {
+    /** 助手 Binder 死了（binder 线程），或登记失败（连接 / 确认线程）。 */
+    private void onDied(int g, Peer p, boolean registrationError) {
         HelperRound.Lost lost;
         int pid;
         int shortLives;
         int genAtLoss;
         synchronized (this) {
-            notifyAll();
             if (peer != p || peerGen != g) return;
+            notifyAll();
             pid = helperPid;
             Object r = round.died(g, env.elapsed());
             if (r == null) return;
+            if (registrationError) destroyAsync(p, "无法登记死亡通知");
             if (r instanceof HelperRound.Decision) {
                 decideLocked(g, (HelperRound.Decision) r, "确认前助手断开（pid " + pid + "）：起来又停了");
                 return;
@@ -1444,8 +1457,9 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     private void defer(int g, String why) {
         Peer stale;
         Peer launched;
+        Peer confirming;
         synchronized (this) {
-            if (!round.current(g)) return;
+            if (!round.current(g) || !round.preparing() || round.phase() == HelperRound.Phase.RETRY_WAIT) return;
             // 复检 F7：最后一个检查点之后、推迟之前到的 resume 交接已经回了成功：认领它，不推迟、不留无主的待认领
             if (pendingResume != null && pendingResumeGen == g) {
                 Handoff h = pendingResume;
@@ -1455,7 +1469,9 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             }
             // 别的代次留下的（不该有）：它已收到成功回执，叫它退出，不留无主的助手
             stale = pendingResume != null ? pendingResume.peer : null;
-            if (peerGen == g) dropPeerLocked();
+            // 与 stop、死亡通知在同一把锁里决定由谁收尾，不能拿着先前的快照再销毁一次。
+            confirming = peerGen == g ? peer : null;
+            if (confirming != null) dropPeerLocked();
             // 新起的助手已交接成功却要推迟（等交接那里拿到了会先认领，到这里说明没人认领）：同样叫它退出
             launched = launchHandoff != null ? launchHandoff.peer : null;
             pendingResume = null;
@@ -1465,6 +1481,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             launchGen = -1;
             launchHandoff = null;
         }
+        if (confirming != null) destroyAsync(confirming, "确认没盯完");
         if (stale != null) destroyAsync(stale, "推迟时还有别的代次待认领的助手");
         if (launched != null && launched != stale) destroyAsync(launched, "推迟时已交接但没认领的新助手");
         AdbLog.i(TAG, why);
@@ -1475,6 +1492,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
 
     /** 持锁调用。 */
     private void setPeerLocked(Peer p, int g, int pid) {
+        if (peer != null) dropPeerLocked();
         peer = p;
         peerGen = g;
         helperPid = pid;
@@ -1482,7 +1500,9 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
 
     /** 持锁调用。 */
     private void dropPeerLocked() {
-        if (peer != null) peer.unlink();
+        // 只注销已完成的登记。Peer 每次交接单独包装，旧回调即使迟到也过不了 onDied 的身份复核。
+        if (peerLinked) worker.execute(peer::unlink);
+        peerLinked = false;
         peer = null;
         peerGen = -1;
         helperPid = -1;
