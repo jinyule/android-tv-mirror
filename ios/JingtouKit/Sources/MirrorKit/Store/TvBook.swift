@@ -445,9 +445,15 @@ struct TvBook: Codable, Equatable {
             }
         }
         // 凭据上有 tvId 的只按 tvId 认：同一个地址先后有过两台时，宁可少删
-        for (i, t) in trust.enumerated() where known.contains(where: { v in
-            t.tvId.isEmpty ? Self.trustAddr(v.host, v.port).map(t.addrs.contains) ?? false : t.tvId == v.tvId
-        }) { u.trust.append((i, t)) }
+        let remaining = Set(history.compactMap { Self.trustAddr($0.host, $0.port) })
+        for (i, t) in trust.enumerated() {
+            if t.tvId.isEmpty {
+                // 没归属的扫码令牌，留下来的电视还有可能靠它连接。
+                guard remaining.isDisjoint(with: t.addrs),
+                      known.contains(where: { Self.trustAddr($0.host, $0.port).map(t.addrs.contains) ?? false }) else { continue }
+            } else if !known.contains(where: { $0.tvId == t.tvId }) { continue }
+            u.trust.append((i, t))
+        }
         let deadTrust = Set(u.trust.map(\.at))
         trust = trust.enumerated().filter { !deadTrust.contains($0.offset) }.map(\.element)
         return u

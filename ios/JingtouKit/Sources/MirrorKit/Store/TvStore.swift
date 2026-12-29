@@ -237,8 +237,15 @@ public final class TvStore: @unchecked Sendable {
     func applyFound(_ found: [FoundTv], settled: Bool = true) {
         change { b in
             // 记着的先认完，各自搬到新地址，剩下的才可能是换了编号
-            let known = found.filter { f in b.history.contains { $0.tvId != nil && $0.tvId == f.tvId } }
-            for f in settled ? known + found : found {
+            let known = Set(b.history.compactMap(\.tvId))
+            let familiar = { (f: FoundTv) in f.tvId.map(known.contains) == true }
+            // 同一轮中原来的电视在别处答了，手填的地址也有另一台答，不能再守着它。
+            if let pin = b.pinned, let id = b.history.first(where: { TvBook.key($0.host, $0.port) == pin })?.tvId,
+               found.contains(where: { $0.tvId == id }),
+               found.contains(where: { $0.tvId != nil && $0.tvId != id && TvBook.key($0.host, $0.port) == pin }) {
+                b.pinned = nil
+            }
+            for f in settled ? found.filter(familiar) + found.filter({ !familiar($0) }) : found {
                 b.applyDiscovery(host: f.host, port: f.port, tvId: f.tvId, name: f.name, settled: settled)
                 b.learnName(host: f.host, port: f.port, tvId: f.tvId)
             }
