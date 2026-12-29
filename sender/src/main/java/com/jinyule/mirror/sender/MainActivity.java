@@ -1687,9 +1687,24 @@ public class MainActivity extends Activity {
     }
 
     private void showSnack(String text, String icon, long duration, String button, View.OnClickListener onButton) {
-        undoShown = false;
-        handler.removeCallbacks(hideSnack);
-        snackSlot.removeAllViews();
+        showSnack(snackView(text, icon, button, onButton), duration);
+    }
+
+    /** V57 用实际轻提示的宽度测出完整高度，容不下时由调用方改用可滚动的结果面板。 */
+    boolean showUnpairSnackIfFits(String text, String icon, long duration) {
+        int width = snackSlot.getWidth() - snackSlot.getPaddingLeft() - snackSlot.getPaddingRight();
+        int bottom = ((FrameLayout.LayoutParams) snackSlot.getLayoutParams()).bottomMargin;
+        int height = root.getHeight() - vdInsets.top - Math.max(bottom, vdInsets.bottom);
+        if (width <= 0 || height <= 0) return false;
+        LinearLayout snack = snackView(text, icon, null, null);
+        snack.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        if (snack.getMeasuredHeight() > height) return false;
+        showSnack(snack, duration);
+        return true;
+    }
+
+    private LinearLayout snackView(String text, String icon, String button, View.OnClickListener onButton) {
         LinearLayout snack = ui.hbox();
         snack.setMinimumHeight(ui.dp(48));
         snack.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12));
@@ -1709,6 +1724,13 @@ public class MainActivity extends Activity {
             snack.setPadding(ui.dp(16), 0, ui.dp(4), 0);
             snack.addView(b);
         }
+        return snack;
+    }
+
+    private void showSnack(LinearLayout snack, long duration) {
+        undoShown = false;
+        handler.removeCallbacks(hideSnack);
+        snackSlot.removeAllViews();
         snackSlot.addView(snack, new FrameLayout.LayoutParams(-1, -2));
         if (PhoneUi.animationsOn()) {
             snack.setAlpha(0);

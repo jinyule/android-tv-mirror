@@ -605,16 +605,16 @@ final class VdHelperPages {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         drawnKey = null;
         changed();
-        if (issues == null || issues.size() <= 2) {
-            boolean success = result == Result.OK;
-            String text = issues == null ? VdHelperUi.unpairSnack(result) : VdHelperUi.unpairSnack(issues);
-            activity.showSnack(text, success ? "check" : "info", success ? 3000 : Math.max(6000, text.length() * 160L));
-            return;
-        }
-        // V57 多项结果在大字号下会超出轻提示。面板逐项滚动阅读，关闭只收起结果。
+        boolean success = result == Result.OK;
+        String text = issues == null ? VdHelperUi.unpairSnack(result) : VdHelperUi.unpairSnack(issues);
+        if ((issues == null || issues.size() <= 2) && activity.showUnpairSnackIfFits(text,
+                success ? "check" : "info", success ? 3000 : Math.max(6000, text.length() * 160L))) return;
+
+        // V57 多项结果或放不下的短结果，逐项滚动阅读，关闭只收起结果。
         LinearLayout body = ui.vbox();
         body.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        List<String> lines = VdHelperUi.unpairDetails(issues);
+        List<String> lines = issues == null || issues.isEmpty()
+                ? java.util.Collections.singletonList(text) : VdHelperUi.unpairDetails(issues);
         for (String line : lines) {
             body.addView(ui.text(line, PhoneType.SNACK, ui.c.text1), ui.fillW(body.getChildCount() == 0 ? 0 : 12));
         }

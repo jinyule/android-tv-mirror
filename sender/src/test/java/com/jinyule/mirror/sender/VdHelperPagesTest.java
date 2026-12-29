@@ -656,6 +656,48 @@ public class VdHelperPagesTest {
         }
     }
 
+    @Test public void unpairTallLargeType() throws Exception { checkLargeType(640, 2f, false); }
+    @Test public void unpairShortLargeType() throws Exception { checkLargeType(480, 1.5f, false); }
+    @Test public void unpairShortLargestType() throws Exception { checkLargeType(480, 2f, false); }
+    @Test public void unpairTallLargeNight() throws Exception { checkLargeType(640, 2f, true); }
+    @Test public void unpairShortLargeNight() throws Exception { checkLargeType(480, 1.5f, true); }
+    @Test public void unpairShortLargestNight() throws Exception { checkLargeType(480, 2f, true); }
+    @Test public void unpairTwoStillFit() throws Exception { checkLargeType(640, 1.8f, false); }
+
+    private void checkLargeType(int height, float scale, boolean night) throws Exception {
+        RuntimeEnvironment.setQualifiers("+w320dp-h" + height + "dp" + (night ? "-night" : "-notnight") + "-xxhdpi");
+        RuntimeEnvironment.setFontScale(scale);
+        launch("V55", "on");
+        assertEquals(960, activityRoot().getWidth());
+        assertEquals(3 * height, activityRoot().getHeight());
+        for (int n : new int[]{1, 2}) {
+            if (n == 2) helper().test(VdHelperFixture.of(ApplicationInfo.FLAG_DEBUGGABLE, "V55", "unverified"));
+            idle(400);
+            VdHelperFake fake = (VdHelperFake) helper().actions();
+            fake.unpairIssues.add(UnpairIssue.LOCAL_UNKNOWN);
+            click(activityRoot(), CopyVdHelper.VD_HM_UNPAIR_SUB);
+            click(dialogWith(CopyVdHelper.VD_HM_UNPAIR_TITLE).getWindow().getDecorView(), CopyVdHelper.VD_HM_UNPAIR_OK);
+            idle(600);
+            String name = height + "-" + scale + (night ? "-night-" : "-day-") + n;
+            String local = CopyVdHelper.VD_HM_UNPAIR_LOCAL_UNKNOWN + CopyVdHelper.VD_HM_UNPAIR_LOCAL_CHECK;
+            boolean fitsSingle = height == 640 || scale < 2;
+            boolean fitsBoth = height == 640 && scale < 2;
+            if (n == 1 ? fitsSingle : fitsBoth) {
+                assertTrue(dialogs().isEmpty());
+                TextView t = find(activityRoot(), local + (n == 2 ? CopyVdHelper.VD_HM_UNPAIR_EXPIRY : ""), true);
+                checkText(t);
+                assertFullyVisible(t);
+                saveUnpairShot(name);
+                idle(60_000);
+            } else {
+                checkResultSheet(name, n, true);
+            }
+            assertEquals(1, java.util.Collections.frequency(fake.log, "unpair"));
+            assertTrue(dialogs().isEmpty());
+            assertTrue(shows(CopyVdHelper.VD_HM_STATE_UNPAIRED));
+        }
+    }
+
     private void checkResultSheet(String name, int n, boolean small) throws Exception {
         String heading = Copy.f(CopyVdHelper.VD_HM_UNPAIR_RESULT, n);
         Dialog result = dialogWith(heading);
@@ -671,8 +713,8 @@ public class VdHelperPagesTest {
         List<String> expected = new ArrayList<>();
         expected.add(CopyVdHelper.VD_HM_UNPAIR_LOCAL_UNKNOWN + CopyVdHelper.VD_HM_UNPAIR_LOCAL_CHECK);
         if (n == 7) expected.add(CopyVdHelper.VD_HM_UNPAIR_STOP);
-        expected.add(CopyVdHelper.VD_HM_UNPAIR_EXPIRY);
-        expected.add(CopyVdHelper.VD_HM_UNPAIR_SECURE);
+        if (n >= 2) expected.add(CopyVdHelper.VD_HM_UNPAIR_EXPIRY);
+        if (n >= 3) expected.add(CopyVdHelper.VD_HM_UNPAIR_SECURE);
         if (n >= 4) expected.add(CopyVdHelper.VD_HM_UNPAIR_BATTERY);
         if (n == 7) {
             expected.add(CopyVdHelper.VD_HM_UNPAIR_ACCESS);
@@ -685,6 +727,8 @@ public class VdHelperPagesTest {
         ScrollView scroll = (ScrollView) ancestor;
         if (small && n >= 4) assertTrue(scroll.canScrollVertically(1));
         saveUnpairShot(name + "-top");
+        // 段落可能比一屏更长。连续视口要覆盖从第一段开头到最后一段末尾，不能跳行。
+        assertEquals(0, scroll.getScrollY());
         while (scroll.canScrollVertically(1)) {
             int before = scroll.getScrollY();
             var scrollNode = scroll.createAccessibilityNodeInfo();
@@ -694,6 +738,7 @@ public class VdHelperPagesTest {
             // Robolectric 无自动绘制帧，推进框架发起的平滑滚动，不直接改 scrollY。
             idle(800);
             scroll.computeScroll();
+            assertTrue(scroll.getScrollY() - before <= scroll.getHeight());
             assertTrue("scrollY=" + scroll.getScrollY() + " before=" + before, scroll.getScrollY() > before);
         }
         assertFullyVisible(last);
@@ -705,7 +750,7 @@ public class VdHelperPagesTest {
         var node = close.createAccessibilityNodeInfo();
         assertTrue(node.isClickable() && node.isEnabled() && node.isFocusable() && node.isVisibleToUser());
         saveUnpairShot(name + "-end");
-        if (n == 4) assertTrue(close.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null));
+        if (n <= 2 || n == 4) assertTrue(close.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null));
         else result.onBackPressed();
         idle(500);
         assertFalse(result.isShowing());
