@@ -15,3 +15,11 @@ tasks.withType(JavaCompile).configureEach {
 dependencies {
     testImplementation 'junit:junit:4.13.2'
 }
+
+// Gradle 的 -D 默认只进构建进程。复现时把这两个参数也传给测试 JVM。
+tasks.withType(Test).configureEach {
+    ['prop.seed', 'prop.trials'].each { key ->
+        def value = providers.systemProperty(key).orNull
+        if (value?.trim()) systemProperty key, value
+    }
+}
