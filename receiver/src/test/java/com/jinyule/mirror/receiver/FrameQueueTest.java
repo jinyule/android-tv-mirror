@@ -4,6 +4,9 @@ import static org.junit.Assert.*;
 
 import com.jinyule.mirror.proto.Message;
 import com.jinyule.mirror.proto.Protocol;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 
 public class FrameQueueTest {
@@ -37,6 +40,31 @@ public class FrameQueueTest {
         assertNull(q.poll(30));
         assertTrue((System.nanoTime() - t) / 1000000L >= 25);
         assertNull(q.poll(0));
+    }
+
+    @Test
+    public void stopWakesEmptyPollWithoutWaitingOutItsTimeout() throws Exception {
+        FrameQueue q = new FrameQueue(2);
+        CountDownLatch entered = new CountDownLatch(1);
+        FutureTask<Object> poll = new FutureTask<>(() -> {
+            synchronized (q) {
+                entered.countDown();
+                return q.poll(30000);
+            }
+        });
+        Thread worker = new Thread(poll);
+        worker.start();
+        try {
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            q.wakeAll(); // 只有 poll 真正 wait 释放锁后才能进来
+            assertNull(poll.get(2, TimeUnit.SECONDS));
+            assertTrue(q.put(MARK));
+            assertSame(MARK, q.poll(0));
+        } finally {
+            poll.cancel(true);
+            worker.join(2000);
+            assertFalse(worker.isAlive());
+        }
     }
 
     @Test

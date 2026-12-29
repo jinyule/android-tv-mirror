@@ -12,6 +12,7 @@ final class FrameQueue {
     private final Object[] items;
     private int head;
     private int size;
+    private int wakeGeneration;
 
     FrameQueue(int capacity) {
         items = new Object[capacity];
@@ -25,11 +26,12 @@ final class FrameQueue {
         return true;
     }
 
-    /** 取一个元素，最多等 timeoutMs 毫秒，超时返回 null。 */
+    /** 取一个元素，最多等 timeoutMs 毫秒，超时或被 wakeAll 唤醒且仍为空时返回 null。 */
     synchronized Object poll(long timeoutMs) throws InterruptedException {
         if (size == 0 && timeoutMs > 0) {
             long deadline = System.nanoTime() / 1000000L + timeoutMs;
-            while (size == 0) {
+            int generation = wakeGeneration;
+            while (size == 0 && generation == wakeGeneration) {
                 long left = deadline - System.nanoTime() / 1000000L;
                 if (left <= 0) break;
                 wait(left);
@@ -49,6 +51,7 @@ final class FrameQueue {
 
     /** 唤醒正在 poll 的线程（用于停止）。 */
     synchronized void wakeAll() {
+        wakeGeneration++; // 区分显式唤醒和虚假唤醒，不影响下一次 poll
         notifyAll();
     }
 
