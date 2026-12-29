@@ -249,4 +249,24 @@ public class RetryPolicyTest {
         policy.onAttemptStart(4);
         assertTrue(policy.withdrawConfirmationRequest());
     }
+
+    /** 首连改投的撤回晚到，与重连中用户主动停止有不同的归属。 */
+    @Test public void delayedFirstWithdrawalProperty() {
+        com.jinyule.mirror.proto.testing.Prop.forAll("first withdrawal", 100, r -> {
+            for (int order = 0; order < 3; order++) {
+                RetryPolicy policy = new RetryPolicy(0);
+                assertTrue(policy.firstConnection());
+                if (r.nextBoolean()) assertFalse(policy.sawConfirmationRequest());
+                policy.onConnected(100);
+                policy.onLost(101);
+                if (order == 0) assertFalse(policy.withdrawFirstConfirmationRequest());
+                policy.onAttemptStart(1101);
+                if (order == 1) assertFalse(policy.withdrawFirstConfirmationRequest());
+                assertFalse(policy.sawConfirmationRequest());
+                if (order == 2) assertFalse(policy.withdrawFirstConfirmationRequest());
+                assertTrue(policy.withdrawConfirmationRequest());
+                assertFalse(policy.withdrawConfirmationRequest());
+            }
+        });
+    }
 }
