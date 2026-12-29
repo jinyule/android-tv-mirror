@@ -254,14 +254,18 @@ final class VdCastView {
                 }
             }
 
-            demo = new View(activity) {
-                private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-                @Override protected void onDraw(Canvas c) {
-                    drawFixture(c, p, getWidth(), getHeight(), crop);
-                }
-            };
-            addView(demo, new FrameLayout.LayoutParams(-1, -1));
-            demo.setVisibility(GONE);
+            if (BuildConfig.DEBUG) {
+                demo = new View(activity) {
+                    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    @Override protected void onDraw(Canvas c) {
+                        drawFixture(c, p, getWidth(), getHeight(), crop);
+                    }
+                };
+                addView(demo, new FrameLayout.LayoutParams(-1, -1));
+                demo.setVisibility(GONE);
+            } else {
+                demo = null;
+            }
 
             mask = ui.vbox();
             mask.setBackgroundColor(Color.BLACK);
@@ -334,7 +338,7 @@ final class VdCastView {
             CharSequence text = VdUi.overlay(state);
             if (!visible && !android.text.TextUtils.equals(maskText.getText(), text)) maskText.setText(text);
             play.setVisibility(visible && state.playback == Playback.PAUSED ? VISIBLE : GONE);
-            demo.setVisibility(test != null && visible ? VISIBLE : GONE);
+            if (demo != null) demo.setVisibility(test != null && visible ? VISIBLE : GONE);
             if (card) {
                 PhoneUi.updateNumText(timer, SessionUi.castingMeta(since, System.currentTimeMillis()),
                         PhoneType.SCREEN_META, PhoneType.VD_TIMER_NUM);

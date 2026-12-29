@@ -4,6 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import com.jinyule.mirror.sender.adb.AdbLog;
+
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -14,6 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.List;
 
 public class LogFileTest {
     @Rule
@@ -36,6 +40,33 @@ public class LogFileTest {
         assertTrue(withTr, withTr.contains("java.lang.IllegalStateException: boom"));
         assertTrue(withTr, withTr.contains("\tat com.jinyule.mirror.sender.LogFileTest.formatLine"));
         assertTrue(withTr.endsWith("\n"));
+    }
+
+    @Test
+    public void appFileAndDebugPageHaveSeparateDestinations() throws IOException {
+        LogFile previous = Log.file;
+        LogFile app = new LogFile(tmp.newFolder(), "mirror.log", 4096, 2, 10, ZONE);
+        List<String> received = new ArrayList<>();
+        AdbLog.Listener listener = received::add;
+        Log.file = app;
+        AdbLog.addListener(listener);
+        try {
+            Log.w("镜投.会话", "app", new IOException("diagnostic"));
+            for (int i = 0; i <= 400; i++) AdbLog.i("镜投.配对", "line-" + i);
+        } finally {
+            AdbLog.removeListener(listener);
+            Log.file = previous;
+            app.close();
+        }
+        String text = read(app.file());
+        assertTrue(text.contains(" W/镜投.会话 ["));
+        assertTrue(text.contains("java.io.IOException: diagnostic"));
+        assertFalse(text.contains("镜投.配对"));
+        assertEquals(401, received.size());
+        assertTrue(received.get(0).endsWith(" I 镜投.配对: line-0"));
+        assertEquals(received.subList(1, 401), AdbLog.lines());
+        AdbLog.d("镜投.配对", "detached");
+        assertEquals(401, received.size());
     }
 
     @Test

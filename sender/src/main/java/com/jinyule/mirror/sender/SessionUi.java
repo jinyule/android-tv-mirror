@@ -41,10 +41,6 @@ final class SessionUi {
         return mmss(ms);
     }
 
-    static String quote(Target t) {
-        return Copy.q(t);
-    }
-
     /** B2-1：跟手 / 观影。 */
     static String modeName(String mode) {
         return Protocol.MODE_QUALITY.equals(mode) ? Copy.P_MODE_QUALITY : Copy.P_MODE_LOW;

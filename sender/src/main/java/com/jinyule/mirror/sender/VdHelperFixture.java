@@ -60,11 +60,6 @@ final class VdHelperFixture {
         }
     }
 
-    /** V54–V57、V61 都画在设置页上；V58 单独一页；V59 只有首页；V60 是通知示意。 */
-    boolean onManage() {
-        return kind != Case.V58 && kind != Case.V59 && kind != Case.V60;
-    }
-
     /** 假引擎的初始快照：默认已配对、助手在运行、两项授权都给了、授权超时没改过。 */
     VdBuiltinSnapshot state() {
         VdBuiltinSnapshot.Builder b = new VdBuiltinSnapshot.Builder().pairing(Pairing.PAIRED)

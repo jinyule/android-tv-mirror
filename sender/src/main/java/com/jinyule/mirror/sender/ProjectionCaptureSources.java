@@ -82,6 +82,12 @@ final class ProjectionCaptureSources implements CaptureSources {
 
     private void report(boolean screenOff) {
         if (stopReported) return;
+        cancelLockCheck();
+        Listener l = listener;
+        if (l != null) l.onCaptureStopped(screenOff);
+    }
+
+    private void cancelLockCheck() {
         stopReported = true;
         main.removeCallbacksAndMessages(null);
         if (screenOffReceiver != null) {
@@ -91,8 +97,6 @@ final class ProjectionCaptureSources implements CaptureSources {
             }
             screenOffReceiver = null;
         }
-        Listener l = listener;
-        if (l != null) l.onCaptureStopped(screenOff);
     }
 
     private boolean lockedOrOff() {
@@ -121,7 +125,7 @@ final class ProjectionCaptureSources implements CaptureSources {
     /** 整屏投开始和 A28 c 中途接上声音都走这里，共用一个 {@link AudioNudge}。 */
     AudioPipeline createAudio(PcmSource source) {
         AudioPipeline p = AudioPipeline.create(source, nudge);
-        if (p != null && TestExtras.enabled(context.getApplicationInfo().flags)) {
+        if (BuildConfig.DEBUG && p != null && TestExtras.enabled(context.getApplicationInfo().flags)) {
             p.setLevelLog(true);
             nudge.logStart();
         }
@@ -136,18 +140,8 @@ final class ProjectionCaptureSources implements CaptureSources {
     @Override
     public void release() {
         nudge.release();
-        main.post(() -> {
-            // 会话已经结束：不再报停止，收掉还在等的锁屏复查
-            stopReported = true;
-            main.removeCallbacksAndMessages(null);
-            if (screenOffReceiver != null) {
-                try {
-                    context.unregisterReceiver(screenOffReceiver);
-                } catch (Exception ignored) {
-                }
-                screenOffReceiver = null;
-            }
-        });
+        // 会话已经结束：不再报停止，收掉还在等的锁屏复查
+        main.post(this::cancelLockCheck);
         try {
             projection.unregisterCallback(callback);
             projection.stop();

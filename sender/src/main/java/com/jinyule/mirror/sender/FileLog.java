@@ -16,29 +16,22 @@ final class FileLog {
     static final int KEEP = 2;
     static final int QUEUE = 4096;
 
-    private static volatile LogFile instance;
-
     private FileLog() {
     }
 
     /** 在 Activity/Service 启动时调用；可重复调用。release 构建什么都不做。 */
     static void init(Context ctx) {
-        if (instance != null) return;
+        if (!BuildConfig.DEBUG || Log.file != null) return;
         Context app = ctx.getApplicationContext();
         if (!TestExtras.enabled(app.getApplicationInfo().flags)) return;
         synchronized (FileLog.class) {
-            if (instance != null) return;
+            if (Log.file != null) return;
             LogFile lf = new LogFile(new File(app.getFilesDir(), "logs"), "mirror.log", MAX_BYTES, KEEP, QUEUE,
                     ZoneId.systemDefault());
             lf.start();
-            instance = lf;
+            Log.file = lf;
             lf.offer(System.currentTimeMillis(), 'I', "镜投.日志", Thread.currentThread().getName(),
                     "日志文件启动，进程 " + android.os.Process.myPid() + "，Android " + android.os.Build.VERSION.SDK_INT, null);
         }
-    }
-
-    static void write(char level, String tag, String msg, Throwable tr) {
-        LogFile lf = instance;
-        if (lf != null) lf.offer(System.currentTimeMillis(), level, tag, Thread.currentThread().getName(), msg, tr);
     }
 }

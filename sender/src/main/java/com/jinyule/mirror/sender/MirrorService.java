@@ -214,7 +214,7 @@ public class MirrorService extends Service implements MirrorSession.Callback {
             if (session == null) stopSelf();
             return START_NOT_STICKY;
         }
-        if (ACTION_VD_TEST_NOTIFICATION.equals(action)
+        if (BuildConfig.DEBUG && ACTION_VD_TEST_NOTIFICATION.equals(action)
                 && TestExtras.enabled(getApplicationInfo().flags)) {
             NotificationManager nm = getSystemService(NotificationManager.class);
             if (intent.getBooleanExtra("show", false)) {
