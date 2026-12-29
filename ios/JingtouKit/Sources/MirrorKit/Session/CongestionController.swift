@@ -117,7 +117,7 @@ final class CongestionController: @unchecked Sendable {
         audio = audioOn
         self.maxBitrate = maxBitrate
         capBps = Self.videoCap(maxBitrate, audioOn)
-        sentBytes = initialSentBytes
+        sentBytes = max(0, initialSentBytes)
         startUs = nowUs
         bitrateValue = 0
         bitrateValue = maxBpsLocked
@@ -231,7 +231,8 @@ final class CongestionController: @unchecked Sendable {
     /// 每写出一条消息（含控制消息）后调用。
     func onSent(_ wireBytes: Int, startUs: Int64) {
         locked {
-            sentBytes += Int64(wireBytes)
+            guard wireBytes > 0 else { return }
+            sentBytes = sentBytes.addingClamped(Int64(wireBytes))
             sendLog.append((sentBytes, startUs))
         }
     }
@@ -250,16 +251,16 @@ final class CongestionController: @unchecked Sendable {
             // 对端给的数不可信：不能比发出去的还多
             ackedBytes = max(ackedBytes, min(bytes, sentBytes))
             while let f = sendLog.first, f.end <= ackedBytes { sendLog.removeFirst() }
-            netDelayUs = sendLog.first.map { max(0, nowUs - $0.at) } ?? 0
+            netDelayUs = sendLog.first.map { max(0, nowUs.subtractingClamped($0.at)) } ?? 0
             lastReportUs = nowUs
             if let prevAck = ackHistory.last, let prevSent = sendHistory.last {
-                let dt = nowUs - prevAck.at
+                let dt = nowUs.subtractingClamped(prevAck.at)
                 let delivered = ackedBytes - prevAck.bytes
                 let backlogAtStart = prevSent.bytes - prevAck.bytes
-                let busy = dt >= 50_000 && dt <= 500_000 && backlogAtStart > delivered + 1500
+                let busy = dt >= 50_000 && dt <= 500_000 && backlogAtStart - delivered > 1500
                 if busy { busySamples.append((nowUs, delivered, dt)) }
                 let delayMs = netDelayUs / 1000
-                let steady = busy && delivered * 8 * 1_000_000 / dt >= Self.steadyMinRecvBps
+                let steady = busy && Self.bitsPerSecond(delivered, dt) >= Self.steadyMinRecvBps
                 if steady && prevReportDelayMs >= 0 && delayMs >= prevReportDelayMs + Self.riseMinStepMs {
                     riseSamples.append((delivered, dt, delayMs - prevReportDelayMs))
                     if riseSamples.count > 5 { riseSamples.removeFirst() }
@@ -268,11 +269,11 @@ final class CongestionController: @unchecked Sendable {
                 }
             }
             prevReportDelayMs = netDelayUs / 1000
-            while let f = busySamples.first, nowUs - f.at > 2_000_000 { busySamples.removeFirst() }
+            while let f = busySamples.first, nowUs.subtractingClamped(f.at) > 2_000_000 { busySamples.removeFirst() }
             ackHistory.append((nowUs, ackedBytes))
-            while ackHistory.count > 2, let f = ackHistory.first, nowUs - f.at > 1_500_000 { ackHistory.removeFirst() }
+            while ackHistory.count > 2, let f = ackHistory.first, nowUs.subtractingClamped(f.at) > 1_500_000 { ackHistory.removeFirst() }
             sendHistory.append((nowUs, sentBytes))
-            while sendHistory.count > 2, let f = sendHistory.first, nowUs - f.at > 1_500_000 { sendHistory.removeFirst() }
+            while sendHistory.count > 2, let f = sendHistory.first, nowUs.subtractingClamped(f.at) > 1_500_000 { sendHistory.removeFirst() }
             evaluate(nowUs)
         }
     }
@@ -292,7 +293,7 @@ final class CongestionController: @unchecked Sendable {
                 dropVideo(nowUs)
                 return false
             }
-            if (nowUs - enqueueUs) / 1000 > (isLowLatency ? Self.llStaleMs : Self.qStaleMs) {
+            if (nowUs.subtractingClamped(enqueueUs)) / 1000 > (isLowLatency ? Self.llStaleMs : Self.qStaleMs) {
                 // 本地队列积压：旧帧没有意义，丢掉并请求新关键帧
                 dropVideo(nowUs)
                 requestKeyFrame(nowUs)
@@ -316,7 +317,7 @@ final class CongestionController: @unchecked Sendable {
 
     func shouldSendAudio(enqueueUs: Int64, nowUs: Int64) -> Bool {
         locked {
-            if netDelayUs / 1000 > Self.audioDropMs || (nowUs - enqueueUs) / 1000 > Self.audioDropMs {
+            if netDelayUs / 1000 > Self.audioDropMs || (nowUs.subtractingClamped(enqueueUs)) / 1000 > Self.audioDropMs {
                 droppedAudio += 1
                 return false
             }
@@ -346,7 +347,7 @@ final class CongestionController: @unchecked Sendable {
     private func evaluate(_ nowUs: Int64) {
         let rttMs = rttUs / 1000
         let delayMs = netDelayUs / 1000
-        let gapMs = (nowUs - (lastReportUs < 0 ? startUs : lastReportUs)) / 1000
+        let gapMs = (nowUs.subtractingClamped((lastReportUs < 0 ? startUs : lastReportUs))) / 1000
         let lowLatency = isLowLatency
 
         let bad: Bool
@@ -365,7 +366,7 @@ final class CongestionController: @unchecked Sendable {
             } else {
                 slowSinceUs = -1
             }
-            let slow = (slowSinceUs >= 0 && nowUs - slowSinceUs >= Self.qDecreaseHoldMs * 1000) || gapMs > 800
+            let slow = (slowSinceUs >= 0 && nowUs.subtractingClamped(slowSinceUs) >= Self.qDecreaseHoldMs * 1000) || gapMs > 800
             // 例外：链路容量真的降了、按上涨斜率很快会冲高时不等持续期
             let rising = risingCapacityBps(Self.riseReports)
             let rapid = rising != nil && predictedPeakMs(delayMs) > Self.qRisePeakMs + rttMs
@@ -386,7 +387,7 @@ final class CongestionController: @unchecked Sendable {
         }
 
         // 恢复后还在等关键帧：每秒补一次请求
-        if !congested && waitingForKey && nowUs - lastKeyRequestUs > 1_000_000 { requestKeyFrame(nowUs) }
+        if !congested && waitingForKey && nowUs.subtractingClamped(lastKeyRequestUs) > 1_000_000 { requestKeyFrame(nowUs) }
 
         // 码率回升
         let calm = !congested && delayMs < (lowLatency ? Self.llRecoverMs : 100) + rttMs && gapMs < 300
@@ -400,7 +401,7 @@ final class CongestionController: @unchecked Sendable {
         let current = Int64(bitrateValue)
         let fastRecovering = !lowLatency && current < fastRecoverBps
         let step: Int64 = lowLatency || fastRecovering ? 1_000_000 : 2_000_000
-        guard nowUs - calmSinceUs >= calmNeed, nowUs - lastIncreaseUs >= step, nowUs - lastDecreaseUs >= calmNeed else { return }
+        guard nowUs.subtractingClamped(calmSinceUs) >= calmNeed, nowUs.subtractingClamped(lastIncreaseUs) >= step, nowUs.subtractingClamped(lastDecreaseUs) >= calmNeed else { return }
         var top = Int64(maxBpsLocked)
         if nowUs < ceilingUntilUs { top = min(top, max(Self.minBps, ceilingBps)) }
         // 应用受限时不上调：没有流量就证明不了链路扛得住更高码率。例外：应用受限期间做的下调直接恢复
@@ -414,9 +415,10 @@ final class CongestionController: @unchecked Sendable {
             }
             provisionalRestoreBps = 0
         } else if current < top && !limited {
-            var next = current + max(250_000, Int64(Double(current) * (lowLatency ? 0.15 : 0.05)))
+            var next = current.addingClamped(max(250_000, Int64(Double(current) * (lowLatency ? 0.15 : 0.05))))
             if fastRecovering {
-                next = max(next, min(fastRecoverBps, Int64(Double(current) * 1.15)))
+                let fast = Double(current) * 1.15
+                next = max(next, fast >= Double(fastRecoverBps) ? fastRecoverBps : Int64(fast))
                 fastStepSinceDecrease = true
             }
             setBitrate(Int(min(top, next)))
@@ -427,15 +429,15 @@ final class CongestionController: @unchecked Sendable {
 
     /// 冷却期过了可以再降；积压比上次下调时又涨了 150ms 以上，400ms 后就可以再降。
     private func decreaseAllowed(_ nowUs: Int64, cooldownUs: Int64, _ delayMs: Int64) -> Bool {
-        let since = nowUs - lastDecreaseUs
+        let since = nowUs.subtractingClamped(lastDecreaseUs)
         return since > cooldownUs || (since > 400_000 && delayMs > lastDecreaseDelayMs + 150)
     }
 
     /// 实发速率明显低于目标：画面静止。本端刚丢过帧时不算。
     private func appLimited(_ nowUs: Int64) -> Bool {
-        if congested || nowUs - lastVideoDropUs < 1_500_000 { return false }
+        if congested || nowUs.subtractingClamped(lastVideoDropUs) < 1_500_000 { return false }
         let send = sendRateBps
-        return send > 0 && Double(send) < Self.appLimitedFraction * Double(Int64(bitrateValue) + (audio ? Self.audioBps : 0))
+        return send > 0 && Double(send) < Self.appLimitedFraction * Double(Int64(bitrateValue).addingClamped(audio ? Self.audioBps : 0))
     }
 
     /// - Parameter rising: 积压持续上涨期间测得的链路容量，有就直接用，不受应用受限和单次下限约束
@@ -458,7 +460,7 @@ final class CongestionController: @unchecked Sendable {
             }
             target = min(target, capTarget)
             ceilingBps = max(Self.minBps, Int64(Double(capacity) * 0.9) - reserve)
-            ceilingUntilUs = nowUs + (rising != nil && !isLowLatency ? Self.risingCeilingUs : Self.ceilingUs)
+            ceilingUntilUs = nowUs.addingClamped((rising != nil && !isLowLatency ? Self.risingCeilingUs : Self.ceilingUs))
         }
         if rising == nil {
             let maxStep = isLowLatency || (capacity ?? 0) > 0 ? Self.maxStepDownFast : Self.maxStepDown
@@ -471,13 +473,13 @@ final class CongestionController: @unchecked Sendable {
                 + "发送 \(sendRateBps / 1000)kbps，链路容量估计 \(estimate)\(rising != nil ? "（积压持续上涨）" : "")）"))
             if limited {
                 provisionalRestoreBps = max(provisionalRestoreBps, current)
-                provisionalUntilUs = nowUs + Self.provisionalValidUs
+                provisionalUntilUs = nowUs.addingClamped(Self.provisionalValidUs)
             } else {
                 provisionalRestoreBps = 0
                 // 快速回升又撞上拥塞，说明那个码率确实过高，之后只慢速试探
                 fastRecoverBps = fastStepSinceDecrease ? 0
                     : max(fastRecoverBps, Int64(Double(current) * Self.fastRecoverFraction))
-                fastRecoverUntilUs = nowUs + Self.fastRecoverValidUs
+                fastRecoverUntilUs = nowUs.addingClamped(Self.fastRecoverValidUs)
             }
             setBitrate(Int(target))
         }
@@ -488,7 +490,7 @@ final class CongestionController: @unchecked Sendable {
     }
 
     private func requestKeyFrame(_ nowUs: Int64) {
-        if nowUs - lastKeyRequestUs < 300_000 { return }
+        if nowUs.subtractingClamped(lastKeyRequestUs) < 300_000 { return }
         lastKeyRequestUs = nowUs
         pending.append(.keyFrame)
     }
@@ -501,7 +503,7 @@ final class CongestionController: @unchecked Sendable {
     private var capacityBps: Int64? {
         var bytes: Int64 = 0, dt: Int64 = 0
         busySamples.forEach { bytes += $0.bytes; dt += $0.dt }
-        return dt < 200_000 ? nil : bytes * 8 * 1_000_000 / dt
+        return dt < 200_000 ? nil : Self.bitsPerSecond(bytes, dt)
     }
 
     /// 积压持续上涨期间的接收速率，不满足条件为 nil。
@@ -509,7 +511,7 @@ final class CongestionController: @unchecked Sendable {
         if riseSamples.count < minSamples { return nil }
         var bytes: Int64 = 0, dt: Int64 = 0
         riseSamples.forEach { bytes += $0.bytes; dt += $0.dt }
-        return dt > 0 ? bytes * 8 * 1_000_000 / dt : nil
+        return dt > 0 ? Self.bitsPerSecond(bytes, dt) : nil
     }
 
     /// 如果等下一次报告再下调，积压大约会涨到多高（ms）。没有持续上涨时为 0。
@@ -523,8 +525,20 @@ final class CongestionController: @unchecked Sendable {
     }
 
     private static func rate(_ h: Fifo<(at: Int64, bytes: Int64)>) -> Int64 {
-        guard h.count >= 2, let a = h.first, let b = h.last, b.at - a.at >= 300_000 else { return -1 }
-        return (b.bytes - a.bytes) * 8 * 1_000_000 / (b.at - a.at)
+        guard h.count >= 2, let a = h.first, let b = h.last else { return -1 }
+        let dt = b.at.subtractingClamped(a.at)
+        return dt >= 300_000 ? bitsPerSecond(b.bytes - a.bytes, dt) : -1
+    }
+
+    /// 普通流量仍按整数乘除。超过约 1.15 TB 才用双宽乘积，商本身超界时饱和。
+    static func bitsPerSecond(_ bytes: Int64, _ dtUs: Int64) -> Int64 {
+        guard bytes > 0, dtUs > 0 else { return 0 }
+        let (bits, overflow) = bytes.multipliedReportingOverflow(by: 8_000_000)
+        if !overflow { return bits / dtUs }
+        let product = UInt64(bytes).multipliedFullWidth(by: 8_000_000)
+        let divisor = UInt64(dtUs)
+        guard product.high < divisor else { return .max }
+        return Int64(clamping: divisor.dividingFullWidth(product).quotient)
     }
 
     // MARK: 统计

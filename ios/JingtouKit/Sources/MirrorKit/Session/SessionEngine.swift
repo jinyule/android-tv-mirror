@@ -34,8 +34,6 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     private final class Switch {
         let to: TvRecord
         let retry: RetryPolicy
-        /// 已握手、等提交的连接；只在控制队列用。
-        var candidate: Connection?
         let s = Locked(Live())
 
         struct Live {
@@ -242,7 +240,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
     /// 换到另一台。还没连上过 → 直接改连它；已经在投 → 先接上新的再断旧的。传当前这台 = 取消正在进行的切换。
     public func switchTv(to record: TvRecord) {
         let to = store.refreshed(record)
-        let (stopped, tv, old, current, retry) = s.with { ($0.stopped, $0.tv, $0.sw, $0.current, $0.retry) }
+        let (stopped, tv, old, retry) = s.with { ($0.stopped, $0.tv, $0.sw, $0.retry) }
         if stopped { return }
         let same = Self.same(to, tv)
         if same {
@@ -254,13 +252,16 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         }
         if let old = old, !Self.same(old.to, to) {
             old.cancel()
-            withdraw(old.to, old.retry)
+            withdraw(old.to, old.retry, firstOnly: true)
         }
-        if current == nil && retry.firstConnection && !same {
-            s.retargeting = true
-            withdraw(tv, retry)
-            s.pending?.cancel()
+        // 界面读完状态后可能已经连上、甚至又断了。只打断原来的首次尝试。
+        let retarget = s.with { state in
+            guard !same, !state.stopped, state.current == nil, state.retry === retry, retry.firstConnection else { return false }
+            state.retargeting = true
+            state.pending?.cancel()
+            return true
         }
+        if retarget { withdraw(tv, retry, firstOnly: true) }
         ctl.async { [self] in doSwitch(to) }
     }
 
@@ -404,7 +405,14 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
             actions.owner = c
             // 先认清是哪台，再记凭证
             let another = isAnother(ProtocolFields.tvId(c.helloAck), c.helloAck.get("name"), to)
-            store.accepted(host: to.host, port: to.port, ack: c.helloAck, since: since(to.host, to.port), another: another)
+            // 电视收到 HELLO 后的第一条消息（哪怕是 PONG 或 BYE）就会认定我们收到了密钥。
+            // 本地没存成，直接断开，让电视下次重发。
+            guard store.accepted(host: to.host, port: to.port, ack: c.helloAck, since: since(to.host, to.port), another: another),
+                  !sock.isCancelled else {
+                sock.cancel()
+                throw SocketError.cancelled
+            }
+            c.start()
             if another {
                 c.closeAsync(bye: Proto.byeUser, waitMs: 300)
                 throw SocketError.unreachable(EHOSTUNREACH)
@@ -698,7 +706,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
 
     private func cancelSwitch(_ sw: Switch) {
         sw.cancel()
-        withdraw(sw.to, sw.retry)
+        withdraw(sw.to, sw.retry, firstOnly: true)
         ctl.async { [self] in endSwitch(sw, "switch_cancelled") }
     }
 
@@ -858,8 +866,8 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
 
     // MARK: - 撤回确认请求
 
-    private func withdraw(_ tv: TvRecord, _ retry: RetryPolicy) {
-        if retry.withdrawConfirmationRequest() { sendWithdrawal(store.located(tv)) }
+    private func withdraw(_ tv: TvRecord, _ retry: RetryPolicy, firstOnly: Bool = false) {
+        if retry.withdrawConfirmationRequest(firstOnly: firstOnly) { sendWithdrawal(store.located(tv)) }
     }
 
     /// 电视上正问「要不要接」，本端不投了：让它马上收起。

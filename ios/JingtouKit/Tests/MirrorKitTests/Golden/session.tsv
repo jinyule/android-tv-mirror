@@ -219,14 +219,14 @@ retry	start	61850	8803
 retry	NEED_CONFIRM	62097	753
 retry	start	63652	10605
 retry	BUSY	63859	793
-retry	saw	66240	true
+retry	saw	66240	false
 retry	start	66245	13198
 retry	UNREACHABLE	66517	1728
 retry	start	67192	14145
 retry	BUSY	67204	988
 retry	start	67310	14263
 retry	FIRST_VISIT	67558	752
-retry	withdraw	67931	false
+retry	withdraw	67931	true
 retry	start	70354	17307
 retry	RECEIVER_NOT_RUNNING	72469	200
 retry	start	72796	19749
@@ -279,7 +279,7 @@ retry	UNREACHABLE	139726	2000
 retry	withdraw	140689	false
 retry	start	143349	14919
 retry	BUSY	143417	932
-retry	saw	145804	true
+retry	saw	145804	false
 retry	start	148190	19760
 retry	NEED_CONFIRM	148328	862
 retry	start	150233	21803
@@ -302,7 +302,7 @@ retry	start	178046	49616
 retry	FIRST_SCAN	178116	-1
 retry	start	180097	51667
 retry	UNREACHABLE	180274	-1
-retry	withdraw	182700	false
+retry	withdraw	182700	true
 retry	start	184711	56281
 retry	NEED_CONFIRM	184850	-1
 retry	start	186618	58188
@@ -366,7 +366,7 @@ retry	HANDSHAKE	36498	3000
 retry	withdraw	39433	false
 retry	start	39762	8706
 retry	UNREACHABLE	47620	3000
-retry	saw	50484	true
+retry	saw	50484	false
 retry	ok	52885	0
 retry	saw	55539	false
 retry	start	55998	24942

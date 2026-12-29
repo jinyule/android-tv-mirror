@@ -173,8 +173,10 @@ final class RetryPolicy: @unchecked Sendable {
         }
     }
 
-    func withdrawConfirmationRequest() -> Bool {
+    func withdrawConfirmationRequest(firstOnly: Bool = false) -> Bool {
         lock.withLock {
+            // 改投决定可能晚于连接成功甚至下一次断线。只撤回最初那一轮。
+            if firstOnly && everConnected { return false }
             if confirmation == .waiting {
                 confirmation = .sent
                 return true
@@ -184,7 +186,13 @@ final class RetryPolicy: @unchecked Sendable {
         }
     }
 
-    func onAttemptStart(_ nowMs: Int64) { lock.withLock { attemptStartMs = nowMs } }
+    func onAttemptStart(_ nowMs: Int64) {
+        lock.withLock {
+            // 没撤回的确认框跨重试保留；已经撤回或只等上一次回复的，到这里为止。
+            if confirmation != .waiting { confirmation = .none }
+            attemptStartMs = nowMs
+        }
+    }
 
     func onConnected() {
         lock.withLock {
@@ -197,6 +205,7 @@ final class RetryPolicy: @unchecked Sendable {
     /// 投屏中断线：开始新一轮等待，返回第一次重连前要等的毫秒数。
     func onLost(_ nowMs: Int64) -> Int64 {
         lock.withLock {
+            confirmation = .none
             waitStartMs = nowMs
             attemptStartMs = nowMs
             attemptCount = 0
