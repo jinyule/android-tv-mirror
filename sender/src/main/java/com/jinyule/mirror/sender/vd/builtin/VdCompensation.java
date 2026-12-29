@@ -2,6 +2,12 @@ package com.jinyule.mirror.sender.vd.builtin;
 
 import com.jinyule.mirror.sender.vd.ShellOps;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.Result;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.NoExpiry;
+
+import java.util.EnumSet;
+import java.util.Objects;
+import java.util.Set;
 
 /**
  * 系统授权和授权超时的补偿（集成检视 A9）：动系统之前先把「要做成什么」和原值落盘，做完、并按实际系统状态确认之后才清掉；
@@ -33,7 +39,7 @@ final class VdCompensation {
          */
         boolean beginAuto(boolean on);
 
-        /** 「不让配对过期」待办：{@link #ON}、{@link #OFF}，没有为 null。 */
+        /** 「不让配对过期」待办或待核实记录，没有为 null。 */
         String noExpiryPending();
 
         boolean noExpiryByUs();
@@ -59,6 +65,10 @@ final class VdCompensation {
 
     static final String ON = "ON";
     static final String OFF = "OFF";
+    /** 只有用户主动关闭（含可证明的旧 OFF）才允许在无法确认归属时恢复默认。 */
+    static final String DEFAULT_OFF = "DEFAULT_OFF";
+    /** 只保留线索，不是写指令。 */
+    static final String VERIFY = "VERIFY";
 
     // 授予结果（就是助手经 IVdService.grantSecureSettings 传回的 ShellOps.GRANT_*）
     static final int GRANT_OK = ShellOps.GRANT_OK;
@@ -86,13 +96,21 @@ final class VdCompensation {
      * FAILED（复检 F11：不能把超时当成拒绝，也不能在没授予时留下已生效的白名单）。关：两项都撤，都成才清待办。
      */
     Result setAuto(Helper h, boolean on) {
+        return setAuto(h, on, null);
+    }
+
+    Result setAuto(Helper h, boolean on, Set<UnpairIssue> issues) {
         // 复检 M4：待办没落盘就不动系统（否则做到一半被杀就没有记录可补）
-        if (!store.setAutoPending(on)) return Result.FAILED;
+        if (!store.setAutoPending(on)) {
+            if (issues != null) issues.add(UnpairIssue.STORAGE);
+            return Result.FAILED;
+        }
         if (h == null) return Result.NOT_READY;
         int grant;
         boolean idleOk;
         try {
             grant = h.grantSecureSettings(on);
+            if (issues != null && grant == GRANT_OK) issues.remove(UnpairIssue.SECURE_SETTINGS);
             if (on && grant != GRANT_OK) {
                 if (grant == GRANT_REFUSED) {
                     // 复检 M4：拒绝、开关关掉和清待办一次落盘（调用方不再分两次写）；没落盘就按失败报（夜间复检 M4），
@@ -102,11 +120,15 @@ final class VdCompensation {
                 return Result.FAILED;
             }
             idleOk = h.setIdleWhitelist(on);
+            if (issues != null && idleOk) issues.remove(UnpairIssue.BATTERY);
         } catch (Exception e) {
             return Result.FAILED;
         }
         if (grant == GRANT_OK && idleOk) {
-            store.setAutoPending(null);
+            if (!store.setAutoPending(null)) {
+                if (issues != null) issues.add(UnpairIssue.STORAGE);
+                return Result.FAILED;
+            }
             return Result.OK;
         }
         return Result.PARTIAL;
@@ -117,57 +139,85 @@ final class VdCompensation {
     Result noExpiryOn(Helper h) throws Exception {
         String actual = h.getConnectionTimeout();
         if (RecoveryPolicy.isZero(actual)) {
-            // 已经是 0 不认领。用户重新拨开时，取消之前未完成的撤销。
-            return record(store.noExpiryOriginal(), store.noExpiryByUs(), null);
+            // 用户重新确认开：取消撤销，但不能把已有的 0 认作这次写入。
+            boolean ours = store.noExpiryByUs() && "0".equals(actual);
+            boolean uncertain = !ours && "0".equals(actual) && store.noExpiryPending() != null;
+            if (!store.recordNoExpiry(ours || uncertain ? store.noExpiryOriginal() : null, ours,
+                    uncertain ? VERIFY : null)) return Result.SAVE_FAILED;
+            return uncertain ? Result.UNVERIFIED : Result.UNCHANGED;
         }
         if (!store.recordNoExpiry(actual, false, ON)) {
-            // SharedPreferences 即使 commit 失败也已更新内存，不能留下可自动执行的开启意图。
+            // commit 失败时内存也可能变了，不留下可执行的开启计划。
             store.recordNoExpiry(null, false, null);
-            return Result.FAILED;
+            return Result.SAVE_FAILED;
         }
         return applyOn(h);
     }
 
     private Result applyOn(Helper h) throws Exception {
-        // 落盘期间或崩溃后，用户可能自行改动。即便已是 0，也无法据此认领。
         String original = store.noExpiryOriginal();
         String actual = h.getConnectionTimeout();
-        if (RecoveryPolicy.isZero(actual)) return record(null, false, null);
-        if (!java.util.Objects.equals(actual, original)) {
-            store.recordNoExpiry(null, false, null);
-            return Result.FAILED;
+        if (!Objects.equals(actual, original)) {
+            if (!observeChange(actual)) return Result.SAVE_FAILED;
+            return RecoveryPolicy.isZero(actual) ? Result.UNVERIFIED : Result.FAILED;
         }
-        if (!h.putConnectionTimeout("0")) return Result.FAILED;
-        return record(original, true, null);
+        if (!h.putConnectionTimeout("0")) return Result.UNVERIFIED;
+        if (store.recordNoExpiry(original, true, null)) return Result.OK;
+        // SharedPreferences 可能已经把 confirmed=true 暴露给当前进程。
+        store.recordNoExpiry(original, false, VERIFY);
+        return Result.SAVE_FAILED;
     }
 
+    /** V55 主动关闭，无需再次确认。只有这个入口可以新建恢复默认的指令。 */
     Result noExpiryOff(Helper h) throws Exception {
-        // 只有用户明确拨关才允许把非本应用设置的 0 恢复为系统默认。
+        return restore(h, true);
+    }
+
+    private Result restore(Helper h, boolean manual) throws Exception {
         boolean ours = store.noExpiryByUs();
         String original = store.noExpiryOriginal();
-        if (!store.recordNoExpiry(original, ours, OFF)) return Result.FAILED;
-        if (RecoveryPolicy.isZero(h.getConnectionTimeout())
-                && !h.putConnectionTimeout(RecoveryPolicy.restoreValue(ours, original))) return Result.FAILED;
-        return record(null, false, null);
-    }
-
-    private Result record(String original, boolean confirmed, String step) {
-        return store.recordNoExpiry(original, confirmed, step) ? Result.OK : Result.FAILED;
-    }
-
-    /** 一旦看到外部改动就放弃归属，后面即使又读到 0 也不能认领。 */
-    boolean observe(String actual) {
-        boolean zero = RecoveryPolicy.isZero(actual);
-        if (ON.equals(store.noExpiryPending())) {
-            if (zero || !java.util.Objects.equals(actual, store.noExpiryOriginal())) {
-                store.recordNoExpiry(null, false, null);
+        if (!manual && !ours && !DEFAULT_OFF.equals(store.noExpiryPending())) return Result.UNVERIFIED;
+        // 也负责窄迁移旧主动 OFF。每次重试都先同步提交，失败时绝不执行。
+        if (!store.recordNoExpiry(original, ours, ours ? OFF : DEFAULT_OFF)) return Result.SAVE_FAILED;
+        String actual = h.getConnectionTimeout();
+        Result result = Result.UNCHANGED;
+        if ("0".equals(actual) || (manual && RecoveryPolicy.isZero(actual))) {
+            // 镜投确认写入的是精确的 "0"。其他零字符串只能按当下主动拨关恢复默认。
+            boolean restoreOriginal = ours && "0".equals(actual);
+            if (!restoreOriginal && ours && !store.recordNoExpiry(null, false, DEFAULT_OFF)) {
+                return Result.SAVE_FAILED;
             }
-            return false;
+            if (!h.putConnectionTimeout(RecoveryPolicy.restoreValue(restoreOriginal, original))) {
+                return Result.UNVERIFIED;
+            }
+            result = restoreOriginal ? Result.OK : Result.DEFAULTED;
         }
-        if (!zero && (store.noExpiryByUs() || OFF.equals(store.noExpiryPending()))) {
-            store.recordNoExpiry(null, false, null);
+        return store.recordNoExpiry(null, false, null) ? result : Result.SAVE_FAILED;
+    }
+
+    /** 只在引擎 work 队列上调用。助手返回 null 表示确实缺键；直读 null 不能传入。 */
+    private boolean observeChange(String actual) {
+        String pending = store.noExpiryPending();
+        if (ON.equals(pending)) {
+            if (Objects.equals(actual, store.noExpiryOriginal())) return true;
+            if ("0".equals(actual)) return store.recordNoExpiry(store.noExpiryOriginal(), false, VERIFY);
         }
-        return store.noExpiryByUs() && zero;
+        if (!"0".equals(actual) && (store.noExpiryByUs() || pending != null)) {
+            return store.recordNoExpiry(null, false, null);
+        }
+        return true;
+    }
+
+    NoExpiry observedState(String actual) {
+        if (!observeChange(actual)) throw new IllegalStateException("授权超时记录保存失败");
+        if ("0".equals(actual) && !store.noExpiryByUs() && store.noExpiryPending() != null) {
+            return NoExpiry.ON_UNVERIFIED;
+        }
+        return RecoveryPolicy.noExpiry(actual, store.noExpiryByUs());
+    }
+
+    boolean observe(String actual) {
+        return observedState(actual) == NoExpiry.ON_BY_MIRROR;
     }
 
     // ---- 就绪时补做 ----
@@ -196,29 +246,50 @@ final class VdCompensation {
         return wantGrant.getAsBoolean() ? setAuto(h, true) : null;
     }
 
-    /** 按实际状态补做「不让配对过期」的待办；返回待办是否已经清掉（解除配对用来判断收回成没成）。 */
+    /** VERIFY 只核实，不补写。未能排除遗留的 0 或保存失败，都不能报已恢复。 */
     boolean resumeNoExpiry(Helper h) {
         String step = store.noExpiryPending();
         if (step == null) return true;
+        if (h == null) return false;
         try {
+            if (VERIFY.equals(step)) {
+                return observeChange(h.getConnectionTimeout()) && !noExpiryPending();
+            }
             if (ON.equals(step)) {
-                applyOn(h);
-            } else if (OFF.equals(step)) {
-                return noExpiryOff(h) == Result.OK;
+                Result result = applyOn(h);
+                return result != Result.SAVE_FAILED && !noExpiryPending();
+            }
+            if (OFF.equals(step) || DEFAULT_OFF.equals(step)) {
+                Result result = restore(h, false);
+                return result == Result.OK || result == Result.DEFAULTED || result == Result.UNCHANGED;
             }
         } catch (Exception ignored) {
             // 留着待办，下次就绪再试
         }
-        return store.noExpiryPending() == null;
+        return false;
     }
 
-    /** 解除时取消未确认的开启意图，只有已确认写入才新增自动恢复待办。用户明确拨关的待办保留。 */
+    /** 解除只撤销已确认的写入，保留主动关闭；未确认的开启只能转成只读核实。 */
     boolean beginUnpair() {
+        return !planUnpair().contains(UnpairIssue.STORAGE);
+    }
+
+    EnumSet<UnpairIssue> planUnpair() {
+        EnumSet<UnpairIssue> issues = EnumSet.of(UnpairIssue.SECURE_SETTINGS, UnpairIssue.BATTERY);
         boolean ok = true;
-        if (ON.equals(store.noExpiryPending())) ok = store.recordNoExpiry(null, false, null);
+        String step = store.noExpiryPending();
+        if (DEFAULT_OFF.equals(step)) ok = store.recordNoExpiry(store.noExpiryOriginal(), false, DEFAULT_OFF);
         else if (store.noExpiryByUs()) ok = store.recordNoExpiry(store.noExpiryOriginal(), true, OFF);
-        // 复检 M4：授权和电池白名单两项也在取助手之前登记撤销；按实际收回结果清（都收回才清），拿不到助手就留着
-        return store.setAutoPending(false) && ok;
+        else if (ON.equals(step)) ok = store.recordNoExpiry(store.noExpiryOriginal(), false, VERIFY);
+        if (step != null || store.noExpiryByUs()) issues.add(UnpairIssue.EXPIRY);
+        if (!store.setAutoPending(false) || !ok) issues.add(UnpairIssue.STORAGE);
+        return issues;
+    }
+
+    /** 预写失败时不能据内存里的新状态执行，尤其不能在解除时重放开启。 */
+    void revokeForUnpair(Helper h, Set<UnpairIssue> issues) {
+        if (!issues.contains(UnpairIssue.STORAGE) && resumeNoExpiry(h)) issues.remove(UnpairIssue.EXPIRY);
+        setAuto(h, false, issues);
     }
 
     /** 「重启后自动准备」有没有还没做完的待办（解除配对时决定要不要保留它）。 */

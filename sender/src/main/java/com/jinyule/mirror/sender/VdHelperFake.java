@@ -120,7 +120,9 @@ final class VdHelperFake implements VdBuiltinActions {
     @Override public void setNoExpiry(boolean on, Done done) {
         log.add(on ? "expiry0" : "expiryRestore");
         withHelper(done, () -> scheduler.later(300, () -> {
-            if (expiryResult == Result.OK) {
+            if (expiryResult == Result.UNVERIFIED && on) {
+                set(b().noExpiry(NoExpiry.ON_UNVERIFIED, System.currentTimeMillis()).build());
+            } else if (expiryResult == Result.OK || expiryResult == Result.DEFAULTED) {
                 set(b().noExpiry(on ? NoExpiry.ON_BY_MIRROR : NoExpiry.OFF, System.currentTimeMillis()).build());
             }
             if (done != null) done.onDone(expiryResult);
@@ -154,7 +156,13 @@ final class VdHelperFake implements VdBuiltinActions {
         }
         withHelper(done, () -> scheduler.later(300, () -> {
             finish.run();
-            if (done != null) done.onDone(unpairResult);
+            if (done != null) {
+                if (unpairResult == Result.OK && snapshot.noExpiry == NoExpiry.ON_UNVERIFIED) {
+                    done.onUnpaired(java.util.EnumSet.of(UnpairIssue.EXPIRY));
+                } else {
+                    done.onDone(unpairResult);
+                }
+            }
         }));
     }
 

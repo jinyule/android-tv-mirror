@@ -382,7 +382,7 @@ final class VdHelperPages {
         VdHelperUi.Toggle auto = VdHelperUi.auto(s, brand(), autoBusy ? autoTarget : null);
         VdHelperUi.Toggle expire = VdHelperUi.expire(s);
         String cardSub = VdHelperUi.cardSub(card, s);
-        Object key = Arrays.asList(Page.MANAGE, card, cardSub, auto.on, auto.enabled, auto.sub, auto.hint, expire.on, expire.sub,
+        Object key = Arrays.asList(Page.MANAGE, card, cardSub, auto.on, auto.enabled, auto.sub, auto.hint, expire.on, expire.sub, expire.hint,
                 VdHelperUi.expireVisible(s), VdHelperUi.stopVisible(s), VdHelperUi.unpairVisible(s), autoBusy,
                 expiryBusy, unpairBusy, consent != null);
         if (!fresh && Objects.equals(key, drawnKey)) return;
@@ -495,6 +495,8 @@ final class VdHelperPages {
         if (t.enabled && !busy) ui.clickable(row, bg, 14, v -> action.run());
         else row.setBackground(bg);
         row.setSelected(t.on);
+        // 在同一个开关节点读出来源、关闭后果和上次读数提示。
+        row.setContentDescription(title + "。" + t.sub + (t.hint == null ? "" : "。" + t.hint));
         PhoneUi.checkable(row, android.widget.Switch.class, () -> t.on, t.enabled && !busy);
         return row;
     }
@@ -546,8 +548,8 @@ final class VdHelperPages {
         render(false);
         actions.setNoExpiry(false, r -> {
             expiryBusy = false;
-            activity.showSnack(VdHelperUi.expirySnack(false, r), r == Result.OK ? "check" : "alert",
-                    r == Result.OK ? 3000 : 4000);
+            boolean success = VdHelperUi.expirySuccess(r);
+            activity.showSnack(VdHelperUi.expirySnack(false, r), success ? "check" : "alert", success ? 3000 : 6000);
             drawnKey = null;
             changed();
         });
@@ -580,14 +582,23 @@ final class VdHelperPages {
                 CopyVdHelper.VD_HM_CANCEL, true, () -> {
                     unpairBusy = true;
                     render(false);
-                    activity.stopCastThen(() -> actions.unpair(r -> {
-                        unpairBusy = false;
-                        activity.showSnack(VdHelperUi.unpairSnack(r), r == Result.OK ? "check" : "info",
-                                r == Result.OK ? 3000 : 6000);
-                        drawnKey = null;
-                        changed();
+                    activity.stopCastThen(() -> actions.unpair(new VdBuiltinActions.Done() {
+                        @Override public void onDone(Result r) {
+                            unpairFinished(VdHelperUi.unpairSnack(r), r == Result.OK);
+                        }
+
+                        @Override public void onUnpaired(java.util.Set<VdBuiltinActions.UnpairIssue> issues) {
+                            unpairFinished(VdHelperUi.unpairSnack(issues), issues.isEmpty());
+                        }
                     }));
                 });
+    }
+
+    private void unpairFinished(String text, boolean success) {
+        unpairBusy = false;
+        activity.showSnack(text, success ? "check" : "info", success ? 3000 : Math.max(6000, text.length() * 160L));
+        drawnKey = null;
+        changed();
     }
 
     // ---------------- V54 同意面板 ----------------
@@ -612,7 +623,10 @@ final class VdHelperPages {
             note.addView(ui.icon("check", 18, ui.c.amberText), ip);
             LinearLayout.LayoutParams tp = PhoneUi.weight1();
             tp.leftMargin = ui.dp(10);
-            note.addView(ui.text(CopyVdHelper.VD_HC_SYSTEM, PhoneType.DIALOG_BODY, ui.c.text1), tp);
+            String description = s.noExpiry == VdBuiltinSnapshot.NoExpiry.ON_UNVERIFIED || s.noExpiryReadFailed
+                    ? VdHelperUi.expire(s).sub : CopyVdHelper.VD_HC_SYSTEM;
+            if (s.noExpiryReadFailed) description = CopyVdHelper.VD_HM_EXPIRE_STALE + "。" + description;
+            note.addView(ui.text(description, PhoneType.DIALOG_BODY, ui.c.text1), tp);
             body.addView(note, ui.fillW(16));
             body.addView(ui.btn2(CopyVdHelper.VD_HC_SYSTEM_OK, false, v -> Overlays.dismissAnimated(consent)),
                     ui.fillW(12));
@@ -683,12 +697,10 @@ final class VdHelperPages {
         actions.setNoExpiry(true, r -> {
             consentWorking = false;
             consentInFlight = false;
-            consentOutcome = r == Result.OK;
-            // 成功后快照里也是「不过期」：别把面板重画成「系统里已设置」
-            if (r == Result.OK) consentBody = null;
-            activity.showSnack(VdHelperUi.expirySnack(true, r), r == Result.OK ? "check" : "alert",
-                    r == Result.OK ? 3000 : 4000);
-            // 成功或失败都关面板：失败时开关拨回关（§12.10.8 确认后第 2、3 条）
+            boolean success = VdHelperUi.expirySuccess(r);
+            consentOutcome = success || r == Result.UNVERIFIED;
+            consentBody = null;
+            activity.showSnack(VdHelperUi.expirySnack(true, r), success ? "check" : "alert", success ? 3000 : 6000);
             if (consent != null) Overlays.dismissAnimated(consent);
             else deliverConsent(); // 面板已经被关掉了，结果到了再回调
         });

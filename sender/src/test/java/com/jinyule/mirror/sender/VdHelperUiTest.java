@@ -179,7 +179,7 @@ public class VdHelperUiTest {
         assertEquals(CopyVdHelper.VD_HM_EXPIRE_SUB_OFF, off.sub);
         VdHelperUi.Toggle unknown = VdHelperUi.expire(paired().build());
         assertFalse(unknown.on);
-        assertEquals(CopyVdHelper.VD_HM_EXPIRE_SUB_OFF, unknown.sub);
+        assertEquals(CopyVdHelper.VD_HM_EXPIRE_UNKNOWN, unknown.sub);
         VdHelperUi.Toggle ours = VdHelperUi.expire(paired().noExpiry(NoExpiry.ON_BY_MIRROR, 1).build());
         assertTrue(ours.on);
         assertEquals(CopyVdHelper.VD_HM_EXPIRE_SUB_ON, ours.sub);
@@ -231,7 +231,7 @@ public class VdHelperUiTest {
         assertEquals(CopyVdHelper.VD_HC_SNACK_ON, VdHelperUi.expirySnack(true, Result.OK));
         assertEquals(CopyVdHelper.VD_HC_SNACK_OFF, VdHelperUi.expirySnack(false, Result.OK));
         assertEquals(CopyVdHelper.VD_HC_FAIL, VdHelperUi.expirySnack(true, Result.NOT_READY));
-        assertEquals(CopyVdHelper.VD_HC_FAIL, VdHelperUi.expirySnack(false, Result.FAILED));
+        assertEquals(CopyVdHelper.VD_HC_UNVERIFIED, VdHelperUi.expirySnack(false, Result.FAILED));
         assertNull(VdHelperUi.autoSnack(Result.OK));
         assertNull("拒绝的说明在开关副文里", VdHelperUi.autoSnack(Result.REFUSED));
         assertEquals(CopyVdHelper.VD_HC_FAIL, VdHelperUi.autoSnack(Result.NOT_READY));

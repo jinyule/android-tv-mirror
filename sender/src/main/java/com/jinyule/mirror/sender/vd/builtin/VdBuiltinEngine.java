@@ -32,6 +32,9 @@ import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.NoExpiry;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.Pairing;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.RenewOutcome;
 
+import java.util.EnumSet;
+import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
@@ -171,6 +174,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         HelperRound.View v = connector.round().view();
         Pairing pairing = pairing();
         helperFields(b, v, env, envAt, VdBuiltinEngine::wallOf);
+        prefs.expirySnapshot(b);
         return b.pairing(pairing)
                 .maxAttempts(HelperRound.MAX_ATTEMPTS)
                 .noWd(noWirelessDebugging())
@@ -181,7 +185,6 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 .autoPrepare(prefs.autoPrepare())
                 .secureSettings(grant())
                 .idleWhitelisted(idleWhitelisted())
-                .noExpiry(prefs.noExpiry(), prefs.noExpiryReadAt())
                 .silentRenew(prefs.silentRenew())
                 .lastConnectAt(prefs.lastConnectAt())
                 .lastRenew(prefs.lastRenew(), prefs.lastRenewAt())
@@ -678,26 +681,23 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 reply(done, Result.NOT_READY);
                 return;
             }
-            Result r;
-            try {
-                r = on ? noExpiryOn(s) : noExpiryOff(s);
-            } catch (Exception e) {
-                AdbLog.w(TAG, "经助手改授权超时失败", e);
-                r = Result.FAILED;
-            }
-            readNoExpiry(s);
+            Result r = changeExpiry(prefs, comp, helper(s), on);
             publish();
             reply(done, r);
         });
     }
 
-    /** 集成检视 A9：写 0 之前先落盘原值和待办，成功后再记归属（见 {@link VdCompensation}）。 */
-    private Result noExpiryOn(IVdService s) throws Exception {
-        return comp.noExpiryOn(helper(s));
-    }
-
-    private Result noExpiryOff(IVdService s) throws Exception {
-        return comp.noExpiryOff(helper(s));
+    /** 回调不能从异步发布的快照猜结果，按同一 work 任务内的写入、保存和刷新结果报告。 */
+    static Result changeExpiry(Prefs prefs, VdCompensation comp, VdCompensation.Helper h, boolean on) {
+        String original = prefs.noExpiryOriginal();
+        Result r;
+        try {
+            r = on ? comp.noExpiryOn(h) : comp.noExpiryOff(h);
+        } catch (Exception e) {
+            AdbLog.w(TAG, "经助手改授权超时失败", e);
+            r = Result.UNVERIFIED;
+        }
+        return refreshExpiry(prefs, comp, h, r, on, original);
     }
 
     @Override
@@ -710,13 +710,51 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     }
 
     private void readNoExpiry(IVdService s) {
+        refreshExpiry(prefs, comp, helper(s));
+    }
+
+    static Result refreshExpiry(Prefs prefs, VdCompensation comp, VdCompensation.Helper h) {
+        return refreshExpiry(prefs, comp, h, null, false, null);
+    }
+
+    private static Result refreshExpiry(Prefs prefs, VdCompensation comp, VdCompensation.Helper h, Result write,
+            boolean on, String original) {
+        String actual;
         try {
-            String actual = s.getConnectionTimeout();
-            boolean byUs = comp.observe(actual);
-            prefs.setNoExpiry(RecoveryPolicy.noExpiry(actual, byUs), System.currentTimeMillis());
+            actual = h.getConnectionTimeout();
         } catch (Exception e) {
+            prefs.markReadFailed();
             AdbLog.w(TAG, "经助手读授权超时失败", e);
+            return write == Result.SAVE_FAILED ? write : Result.READ_FAILED;
         }
+        Result read = observeExpiry(prefs, comp, actual);
+        if (write == null || read != Result.OK) return read;
+        if (write == Result.SAVE_FAILED) return write;
+        if (RecoveryPolicy.isZero(actual) != on) return Result.FAILED;
+        // 关着也可能是用户在写后又改成了另一个时长，不能报恢复原值或默认。
+        if (write == Result.OK && !Objects.equals(on ? "0" : original, actual)) return Result.UNVERIFIED;
+        if (write == Result.DEFAULTED && actual != null) return Result.UNVERIFIED;
+        return write;
+    }
+
+    private static Result observeExpiry(Prefs prefs, VdCompensation comp, String actual) {
+        try {
+            prefs.setNoExpiry(comp.observedState(actual), System.currentTimeMillis());
+            return Result.OK;
+        } catch (IllegalStateException e) {
+            // 此次读取有效，不能把持久化失败误报成读取失败。
+            prefs.setNoExpiry(RecoveryPolicy.isZero(actual) ? NoExpiry.ON_UNVERIFIED : NoExpiry.OFF,
+                    System.currentTimeMillis());
+            AdbLog.w(TAG, "保存授权超时记录失败", e);
+            return Result.SAVE_FAILED;
+        }
+    }
+
+    /** 在 work 上读完立即处理，与助手读写、解除串行。直读 null 可能只是没权限。 */
+    static boolean renewalExpiry(Prefs prefs, VdCompensation comp, String direct) {
+        if (!RecoveryPolicy.validTimeout(direct)) return prefs.noExpiry().on();
+        observeExpiry(prefs, comp, direct);
+        return RecoveryPolicy.isZero(direct);
     }
 
     // ---- #29：静默续期 ----
@@ -737,11 +775,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             AdbLog.i(TAG, "静默续期：正在准备助手，等这一轮结束再判断");
             return false;
         }
-        NoExpiry ne = prefs.noExpiry();
-        boolean zero = ne == NoExpiry.ON_BY_MIRROR || ne == NoExpiry.ON_BY_SYSTEM;
-        // 协调者裁定：实际值是 0 就不会过期，不用续。App 自己读得到就以它为准（C-IP6），读不到用上次经助手读到的
-        String own = readTimeoutDirect();
-        if (own != null || ne == NoExpiry.OFF) zero = RecoveryPolicy.isZero(own);
+        String direct = readTimeoutDirect();
+        boolean zero = renewalExpiry(prefs, comp, direct);
+        if (RecoveryPolicy.validTimeout(direct)) publish();
         RecoveryPolicy.Renew d = RecoveryPolicy.renew(prefs.silentRenew(), pairing(), zero, wireless(),
                 System.currentTimeMillis(), prefs.lastConnectAt(), prefs.lastRenewAt(),
                 prefs.lastRenew() == RenewOutcome.FAILED);
@@ -884,41 +920,33 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     }
 
     private void unpairNow(Done done, AdbPairingCoordinator.Unpairing u) {
-        {
-            // 复检 F11：先把镜投写的授权超时 0 转成「恢复原值」待办，再取助手；拿不到助手时原值和待办留着，下次就绪恢复
-            if (!comp.beginUnpair()) AdbLog.w(TAG, "解除配对：撤销待办没写进去，没收回的项目之后补不了");
-            boolean partial = unpairSteps(realUnpairSteps(app, u, () -> {
-                boolean part = false;
-                IVdService s = ensureHelper(UNPAIR_PREPARE_MS);
-                if (s == null) return true;
-                // 助手还活着时先删掉当前钥匙对应的系统记录，再做授权收回和本地钥匙清理。
-                removeCurrentPairingRecord(s);
-                try {
-                    // 待办已在 beginUnpair 里转成 OFF：按实际值恢复（已经不是 0 就不覆盖别人改的值）
-                    part |= !comp.resumeNoExpiry(helper(s));
-                    // 复检 M4：两项按实际结果清待办（都收回才清，否则留着下次配对就绪后补撤）
-                    part |= comp.setAuto(helper(s), false) != Result.OK;
-                    // DAY-a11y：镜投的无障碍还在系统列表里（首次设置用户亲手开、没等到拿掉）也一并拿掉
-                    if (com.jinyule.mirror.sender.a11y.A11ySwitch.listed(app)) {
-                        part |= s.setOwnAccessibility(false) != ShellOps.A11Y_OK;
-                    }
-                } catch (Exception e) {
-                    AdbLog.w(TAG, "解除配对：经助手收回失败", e);
-                    part = true;
+        EnumSet<UnpairIssue> issues = comp.planUnpair();
+        boolean partial = unpairSteps(realUnpairSteps(app, u, () -> {
+            IVdService s = ensureHelper(UNPAIR_PREPARE_MS);
+            if (s == null) return true;
+            removeCurrentPairingRecord(s);
+            comp.revokeForUnpair(helper(s), issues);
+            try {
+                if (com.jinyule.mirror.sender.a11y.A11ySwitch.listed(app)
+                        && s.setOwnAccessibility(false) != ShellOps.A11Y_OK) {
+                    issues.add(UnpairIssue.ACCESSIBILITY);
                 }
-                return part;
-            }, connector::stop, () -> {
-                // 集成检视 A9：授权超时没恢复成原值时留着原值和待办，下次配对就绪后补做
-                prefs.clearAfterUnpair(comp.noExpiryPending(), comp.autoPending());
-                connector.round().clearFailed();
-                synchronized (VdBuiltinEngine.this) {
-                    envCause = FailCause.NONE;
-                }
-            }));
-            AdbLog.i(TAG, "解除配对：" + (partial ? "部分项目没收回" : "全部收回"));
-            publish();
-            reply(done, partial ? Result.PARTIAL : Result.OK);
-        }
+            } catch (Exception e) {
+                AdbLog.w(TAG, "解除配对：经助手收回无障碍失败", e);
+                issues.add(UnpairIssue.ACCESSIBILITY);
+            }
+            return !issues.isEmpty();
+        }, connector::stop, () -> {
+            if (!prefs.clearAfterUnpair(comp.noExpiryPending(), comp.autoPending())) issues.add(UnpairIssue.STORAGE);
+            connector.round().clearFailed();
+            synchronized (VdBuiltinEngine.this) {
+                envCause = FailCause.NONE;
+            }
+        }));
+        AdbLog.i(TAG, "解除配对：" + (issues.isEmpty() && !partial ? "全部收回" : "部分项目没收回"));
+        publish();
+        if (partial && issues.isEmpty()) reply(done, Result.PARTIAL);
+        else if (done != null) main.post(() -> done.onUnpaired(issues));
     }
 
     /** 解除配对的几步（集成检视 A6：顺序是 先封住配对结果 → 经助手收回 → 停助手 → 清钥匙、标记和记录）。 */
@@ -1257,21 +1285,78 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         long lastRenewAt() { return p.getLong("renew_at", 0); }
         void setLastRenew(RenewOutcome o, long at) { p.edit().putString("renew", o.name()).putLong("renew_at", at).apply(); }
 
-        NoExpiry noExpiry() {
-            NoExpiry cached = enumOf(NoExpiry.class, p.getString("no_expiry", null), NoExpiry.UNKNOWN);
-            return cached == NoExpiry.ON_BY_MIRROR && !noExpiryByUs() ? NoExpiry.ON_BY_SYSTEM : cached;
-        }
-        long noExpiryReadAt() { return p.getLong("no_expiry_at", 0); }
-        void setNoExpiry(NoExpiry v, long at) { p.edit().putString("no_expiry", v.name()).putLong("no_expiry_at", at).apply(); }
-        // 旧版在调用助手前就写 by_us=true，甚至早于记 ON。没有待办也不能证明写入成功。
-        @Override public boolean noExpiryByUs() { return p.getBoolean("no_expiry_confirmed", false); }
+        /** 按同一份键快照解码。旧 by_us 在调用助手前就能为真，不能推断成功。 */
+        private static final class ExpiryRecord {
+            final String step;
+            final boolean confirmed;
+            final String original;
 
-        /** 原值：null = 键不存在（系统默认）。 */
-        @Override
-        public String noExpiryOriginal() {
-            String v = p.getString("no_expiry_original", DEFAULT);
-            return DEFAULT.equals(v) ? null : v;
+            ExpiryRecord(Map<String, ?> values) {
+                Object source = values.get("no_expiry_confirmed");
+                Object raw = values.get("no_expiry_original");
+                Object pending = values.get("no_expiry_pending");
+                boolean oldFlag = values.containsKey("no_expiry_by_us");
+                boolean suspectCache = NoExpiry.ON_BY_MIRROR.name().equals(values.get("no_expiry"))
+                        || NoExpiry.ON_UNVERIFIED.name().equals(values.get("no_expiry"));
+                boolean valid = DEFAULT.equals(raw) || (raw instanceof String
+                        && RecoveryPolicy.validTimeout((String) raw) && !RecoveryPolicy.isZero((String) raw));
+                original = valid && !DEFAULT.equals(raw) ? (String) raw : null;
+                confirmed = Boolean.TRUE.equals(source) && !oldFlag && valid
+                        && (pending == null || VdCompensation.OFF.equals(pending));
+                if (confirmed) {
+                    step = (String) pending;
+                } else if (!values.containsKey("no_expiry_confirmed") && !oldFlag
+                        && !values.containsKey("no_expiry_original") && VdCompensation.OFF.equals(pending)) {
+                    // 旧自动 OFF 一定先存过原值（缺键也存 DEFAULT）。仅此组合能证明是主动拨关。
+                    step = VdCompensation.DEFAULT_OFF;
+                } else if (Boolean.FALSE.equals(source) && !oldFlag && valid) {
+                    // 上一版 confirmed=false 的 OFF 只来自手动操作。
+                    if (VdCompensation.OFF.equals(pending) || VdCompensation.DEFAULT_OFF.equals(pending)) {
+                        step = VdCompensation.DEFAULT_OFF;
+                    } else if (VdCompensation.ON.equals(pending)) {
+                        step = VdCompensation.ON;
+                    } else {
+                        step = pending == null && DEFAULT.equals(raw) && !suspectCache ? null : VdCompensation.VERIFY;
+                    }
+                } else if (oldFlag || source != null || raw != null || pending != null || suspectCache) {
+                    // 旧 ON / 自动 OFF、混合或损坏的记录都只供核实。
+                    step = VdCompensation.VERIFY;
+                } else {
+                    step = null;
+                }
+            }
         }
+
+        NoExpiry noExpiry() { return cachedExpiry(p.getAll()); }
+
+        private static NoExpiry cachedExpiry(Map<String, ?> values) {
+            Object value = values.get("no_expiry");
+            NoExpiry cached = value instanceof String ? enumOf(NoExpiry.class, (String) value, NoExpiry.UNKNOWN)
+                    : NoExpiry.UNKNOWN;
+            if (!cached.on()) return cached;
+            ExpiryRecord record = new ExpiryRecord(values);
+            if (record.confirmed) return NoExpiry.ON_BY_MIRROR;
+            return record.step != null || cached != NoExpiry.ON_BY_SYSTEM
+                    ? NoExpiry.ON_UNVERIFIED : NoExpiry.ON_BY_SYSTEM;
+        }
+
+        /** 快照线程只读一次，时间、来源和刷新结果不能分别来自不同轮次。 */
+        void expirySnapshot(VdBuiltinSnapshot.Builder b) {
+            Map<String, ?> values = p.getAll();
+            Object at = values.get("no_expiry_at");
+            b.noExpiry(cachedExpiry(values), at instanceof Long ? (Long) at : 0)
+                    .noExpiryReadFailed(Boolean.TRUE.equals(values.get("no_expiry_read_failed")));
+        }
+
+        void markReadFailed() { p.edit().putBoolean("no_expiry_read_failed", true).apply(); }
+        void setNoExpiry(NoExpiry v, long at) {
+            p.edit().putString("no_expiry", v.name()).putLong("no_expiry_at", at)
+                    .remove("no_expiry_read_failed").apply();
+        }
+
+        @Override public boolean noExpiryByUs() { return new ExpiryRecord(p.getAll()).confirmed; }
+        @Override public String noExpiryOriginal() { return new ExpiryRecord(p.getAll()).original; }
+        @Override public String noExpiryPending() { return new ExpiryRecord(p.getAll()).step; }
 
         BootTrigger bootTrigger() { return enumOf(BootTrigger.class, p.getString("boot_trigger", null), BootTrigger.NONE); }
         BootOutcome bootOutcome() { return enumOf(BootOutcome.class, p.getString("boot_outcome", null), BootOutcome.NONE); }
@@ -1288,18 +1373,22 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
          * 解除配对后：开关回默认，配对相关的记录全清（「重启后自动准备」仍是默认开）。keepNoExpiry：授权超时还没恢复成原值，
          * 留着原值、「是镜投改的」和待办（集成检视 A9）。
          */
-        void clearAfterUnpair(boolean keepNoExpiry, boolean keepAutoPending) {
+        boolean clearAfterUnpair(boolean keepNoExpiry, boolean keepAutoPending) {
             SharedPreferences.Editor e = p.edit().remove("revoked").remove("key_bad").remove("grant_refused")
-                    .remove("no_expiry").remove("no_expiry_at").remove("user_stopped")
+                    .remove("no_expiry").remove("no_expiry_at").remove("no_expiry_read_failed").remove("user_stopped")
                     .remove("renew").remove("renew_at").remove("last_connect_at").remove("cast_via_helper")
                     .remove("auto_prepare");
             // 复检 M4：授权和白名单没收回时留着撤销待办（开关本身回默认）
             if (!keepAutoPending) e.remove("auto_pending");
+            if (keepNoExpiry && !p.contains("no_expiry_pending") && VdCompensation.VERIFY.equals(noExpiryPending())) {
+                // 旧缓存可能是唯一的来源线索。即使清掉显示缓存，也保留只读核实标记。
+                e.putString("no_expiry_pending", VdCompensation.VERIFY);
+            }
             if (!keepNoExpiry) {
                 e.remove("no_expiry_confirmed").remove("no_expiry_by_us")
                         .remove("no_expiry_original").remove("no_expiry_pending");
             }
-            commit(e);
+            return commit(e);
         }
 
         // ---- 集成检视 A9：补偿待办（VdCompensation.Store）----
@@ -1331,18 +1420,18 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         }
 
         @Override
-        public String noExpiryPending() {
-            // 旧版 OFF 甚至可能是未执行的 ON 经解除转换而来。不能用旧待办自动改系统。
-            return p.contains("no_expiry_confirmed") ? p.getString("no_expiry_pending", null) : null;
-        }
-
-        @Override
         public boolean recordNoExpiry(String original, boolean confirmed, String step) {
-            // 同 setAutoPending：不按内存里的值跳过（复检 M4，夜间）
-            return commit(p.edit().remove("no_expiry_by_us")
-                    .putString("no_expiry_original", original == null ? DEFAULT : original)
-                    .putBoolean("no_expiry_confirmed", confirmed)
-                    .putString("no_expiry_pending", step));
+            SharedPreferences.Editor e = p.edit().remove("no_expiry_by_us");
+            if (step == null && confirmed) {
+                // 助手已经成功写并读回，随后单独刷新失败时仍有这次已知读数。
+                e.putString("no_expiry", NoExpiry.ON_BY_MIRROR.name())
+                        .putLong("no_expiry_at", System.currentTimeMillis()).remove("no_expiry_read_failed");
+            } else if (step == null) {
+                // 归属和过期的来源缓存一起失效，否则下次解码可能再把旧缓存当成待核实记录。
+                e.remove("no_expiry").remove("no_expiry_at");
+            }
+            return commit(e.putString("no_expiry_original", original == null ? DEFAULT : original)
+                    .putBoolean("no_expiry_confirmed", confirmed).putString("no_expiry_pending", step));
         }
 
         @SuppressLint("ApplySharedPref")

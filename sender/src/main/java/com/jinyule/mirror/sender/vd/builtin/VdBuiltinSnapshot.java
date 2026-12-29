@@ -190,6 +190,12 @@ public final class VdBuiltinSnapshot {
         ON_BY_MIRROR,
         /** 实际值 0，不是镜投改的（用户自己在开发者选项里开的）：开关开，vd_hm_expire_sub_system。 */
         ON_BY_SYSTEM,
+        /** 已读到 0，但旧记录或未确认的写入无法证明来源。 */
+        ON_UNVERIFIED;
+
+        public boolean on() {
+            return this == ON_BY_MIRROR || this == ON_BY_SYSTEM || this == ON_UNVERIFIED;
+        }
     }
 
     // ---- 开机 / 更新后恢复（#28）----
@@ -292,8 +298,10 @@ public final class VdBuiltinSnapshot {
     public final boolean idleWhitelisted;
 
     public final NoExpiry noExpiry;
-    /** {@link #noExpiry} 最近一次经助手读到实际值的时间（0 = 没读到过，显示的是上次记下的状态）。 */
+    /** {@link #noExpiry} 最近一次可靠读到实际值的时间（0 = 没读到过，显示的是上次记下的状态）。 */
     public final long noExpiryReadAt;
+    /** 最近一次刷新失败，开关只能显示上一次的读数。 */
+    public final boolean noExpiryReadFailed;
 
     /** 静默续期开关（Q5：默认开）。 */
     public final boolean silentRenew;
@@ -345,6 +353,7 @@ public final class VdBuiltinSnapshot {
         idleWhitelisted = b.idleWhitelisted;
         noExpiry = b.noExpiry;
         noExpiryReadAt = b.noExpiryReadAt;
+        noExpiryReadFailed = b.noExpiryReadFailed;
         silentRenew = b.silentRenew;
         lastConnectAt = b.lastConnectAt;
         lastRenewAt = b.lastRenewAt;
@@ -395,7 +404,7 @@ public final class VdBuiltinSnapshot {
 
     /** 「不让配对过期」开关显示为开（实际值为 0）。 */
     public boolean noExpiryOn() {
-        return noExpiry == NoExpiry.ON_BY_MIRROR || noExpiry == NoExpiry.ON_BY_SYSTEM;
+        return noExpiry.on();
     }
 
     /** 选路里的 autoOn 的镜投这一半：有授权且开关开着。 */
@@ -459,6 +468,7 @@ public final class VdBuiltinSnapshot {
         private boolean idleWhitelisted;
         private NoExpiry noExpiry = NoExpiry.UNKNOWN;
         private long noExpiryReadAt;
+        private boolean noExpiryReadFailed;
         private boolean silentRenew = true;
         private long lastConnectAt;
         private long lastRenewAt;
@@ -505,6 +515,7 @@ public final class VdBuiltinSnapshot {
             idleWhitelisted = s.idleWhitelisted;
             noExpiry = s.noExpiry;
             noExpiryReadAt = s.noExpiryReadAt;
+            noExpiryReadFailed = s.noExpiryReadFailed;
             silentRenew = s.silentRenew;
             lastConnectAt = s.lastConnectAt;
             lastRenewAt = s.lastRenewAt;
@@ -558,6 +569,7 @@ public final class VdBuiltinSnapshot {
         public Builder autoPrepare(boolean v) { autoPrepare = v; return this; }
         public Builder secureSettings(Grant v) { secureSettings = nn(v); return this; }
         public Builder idleWhitelisted(boolean v) { idleWhitelisted = v; return this; }
+        public Builder noExpiryReadFailed(boolean v) { noExpiryReadFailed = v; return this; }
         public Builder noExpiry(NoExpiry v, long readAt) { noExpiry = nn(v); noExpiryReadAt = readAt; return this; }
         public Builder silentRenew(boolean v) { silentRenew = v; return this; }
         public Builder lastConnectAt(long v) { lastConnectAt = v; return this; }

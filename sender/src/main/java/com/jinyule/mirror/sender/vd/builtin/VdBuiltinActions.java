@@ -22,11 +22,26 @@ public interface VdBuiltinActions {
     /** 动作结果（主线程）。 */
     interface Done {
         void onDone(Result result);
+
+        /** 解除配对可逐项说明，旧调用方仍只关心是否全部完成。 */
+        default void onUnpaired(java.util.Set<UnpairIssue> issues) {
+            onDone(issues.isEmpty() ? Result.OK : Result.PARTIAL);
+        }
     }
+
+    enum UnpairIssue { EXPIRY, SECURE_SETTINGS, BATTERY, ACCESSIBILITY, STORAGE }
 
     enum Result {
         /** 做成了。 */
         OK,
+        /** 主动关闭，已验证恢复系统默认，不能据此声称恢复了历史自定义值。 */
+        DEFAULTED,
+        /** 操作时已是目标状态，没有改写。 */
+        UNCHANGED,
+        /** 有读数，但不能确认是本次写入。 */
+        UNVERIFIED,
+        READ_FAILED,
+        SAVE_FAILED,
         /** 只做成一部分（解除配对：钥匙删了，但有几项没收回 → vd_hm_unpair_partial）。 */
         PARTIAL,
         /** 镜投助手没准备好，没改（vd_hc_fail）。 */

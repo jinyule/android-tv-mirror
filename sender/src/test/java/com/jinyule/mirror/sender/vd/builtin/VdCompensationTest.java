@@ -110,11 +110,11 @@ public class VdCompensationTest {
                 h.timeout = changed;
                 VdCompensation restart = new VdCompensation(m);
                 if (reopen) {
-                    assertTrue(restart.resumeNoExpiry(h));
+                    assertEquals(!"0".equals(changed), restart.resumeNoExpiry(h));
                     assertFalse(restart.observe(changed));
                 }
                 assertTrue(restart.beginUnpair());
-                assertTrue(restart.resumeNoExpiry(h));
+                assertEquals(!"0".equals(changed), restart.resumeNoExpiry(h));
                 assertEquals(changed, h.timeout);
                 assertFalse(m.byUs);
             }
@@ -182,23 +182,24 @@ public class VdCompensationTest {
     @Test
     public void writtenButReadBackFailedCannotProveOwnership() throws Exception {
         sys.putLies = true;
-        assertEquals(Result.FAILED, new VdCompensation(store).noExpiryOn(sys));
+        assertEquals(Result.UNVERIFIED, new VdCompensation(store).noExpiryOn(sys));
         assertEquals("0", sys.timeout);
         // 未收到写入确认，与用户自行改成 0 无法区分。
         assertFalse(new VdCompensation(store).observe("0"));
         sys.putLies = false;
         new VdCompensation(store).resume(sys);
-        assertNull(store.step);
+        assertEquals(VdCompensation.VERIFY, store.step);
+        assertEquals("604800000", store.original);
         assertFalse(store.byUs);
         assertTrue(new VdCompensation(store).beginUnpair());
-        assertTrue(new VdCompensation(store).resumeNoExpiry(sys));
+        assertFalse(new VdCompensation(store).resumeNoExpiry(sys));
         assertEquals("0", sys.timeout);
     }
 
     @Test
     public void failedWriteOnlyClaimsOwnershipAfterSuccessfulRetry() throws Exception {
         sys.putFails = true;
-        assertEquals(Result.FAILED, new VdCompensation(store).noExpiryOn(sys));
+        assertEquals(Result.UNVERIFIED, new VdCompensation(store).noExpiryOn(sys));
         assertFalse(new VdCompensation(store).observe("604800000"));
         assertFalse(store.byUs);
         assertEquals(VdCompensation.ON, store.step);
@@ -212,7 +213,7 @@ public class VdCompensationTest {
     public void failedRestoreIsRetriedWhenReady() throws Exception {
         new VdCompensation(store).noExpiryOn(sys);
         sys.putFails = true;
-        assertEquals(Result.FAILED, new VdCompensation(store).noExpiryOff(sys));
+        assertEquals(Result.UNVERIFIED, new VdCompensation(store).noExpiryOff(sys));
         assertEquals(VdCompensation.OFF, store.step);
         assertTrue(new VdCompensation(store).noExpiryPending());
         sys.putFails = false;
@@ -226,7 +227,7 @@ public class VdCompensationTest {
     public void restoreThatActuallyLandedIsConfirmedWithoutRewriting() throws Exception {
         new VdCompensation(store).noExpiryOn(sys);
         sys.putLies = true;
-        assertEquals(Result.FAILED, new VdCompensation(store).noExpiryOff(sys));
+        assertEquals(Result.UNVERIFIED, new VdCompensation(store).noExpiryOff(sys));
         assertEquals("604800000", sys.timeout);
         sys.putLies = false;
         sys.putFails = true;
@@ -238,7 +239,7 @@ public class VdCompensationTest {
     @Test
     public void alreadyZeroIsNotOurs() throws Exception {
         sys.timeout = "0";
-        assertEquals(Result.OK, new VdCompensation(store).noExpiryOn(sys));
+        assertEquals(Result.UNCHANGED, new VdCompensation(store).noExpiryOn(sys));
         assertFalse(store.byUs);
         assertNull(store.step);
         assertFalse(new VdCompensation(store).observe("0"));
@@ -326,7 +327,7 @@ public class VdCompensationTest {
         assertEquals(VdCompensation.ON, store.step);
         sys.dieBeforePut = false;
         new VdCompensation(store).beginUnpair();
-        assertNull(store.step);
+        assertEquals(VdCompensation.VERIFY, store.step);
         assertFalse(store.byUs);
         // 下次就绪：实际不是 0，不再补写 0
         assertTrue(new VdCompensation(store).resumeNoExpiry(sys));
@@ -406,7 +407,7 @@ public class VdCompensationTest {
         assertEquals(Result.FAILED, new VdCompensation(store).setAuto(sys, true));
         assertFalse(sys.grant);
         assertFalse(sys.idle);
-        assertEquals(Result.FAILED, new VdCompensation(store).noExpiryOn(sys));
+        assertEquals(Result.SAVE_FAILED, new VdCompensation(store).noExpiryOn(sys));
         assertEquals("604800000", sys.timeout);
     }
 
@@ -464,7 +465,7 @@ public class VdCompensationTest {
             FakeSystem system = new FakeSystem();
             system.putFails = true;
             try {
-                assertEquals(Result.FAILED, new VdCompensation(mem).noExpiryOn(system));
+                assertEquals(Result.UNVERIFIED, new VdCompensation(mem).noExpiryOn(system));
             } catch (Exception e) {
                 throw new AssertionError(e);
             }

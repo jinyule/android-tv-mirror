@@ -31,11 +31,12 @@ public class VdBuiltinPrefsTest {
                 h.timeout = "0";
                 VdBuiltinEngine.Prefs prefs = new VdBuiltinEngine.Prefs(disk);
                 prefs.setNoExpiry(VdBuiltinSnapshot.NoExpiry.ON_BY_MIRROR, 1);
-                assertEquals(VdBuiltinSnapshot.NoExpiry.ON_BY_SYSTEM, prefs.noExpiry());
+                assertEquals(VdBuiltinSnapshot.NoExpiry.ON_UNVERIFIED, prefs.noExpiry());
                 VdCompensation comp = new VdCompensation(prefs);
-                if (reopen) assertTrue(comp.resumeNoExpiry(h));
+                if (reopen) assertFalse(comp.resumeNoExpiry(h));
                 assertTrue(comp.beginUnpair());
-                assertTrue(comp.resumeNoExpiry(h));
+                assertFalse(comp.resumeNoExpiry(h));
+                assertEquals("604800000", prefs.noExpiryOriginal());
                 assertEquals("旧版 " + step, "0", h.timeout);
             }
         }
@@ -180,7 +181,7 @@ public class VdBuiltinPrefsTest {
         VdCompensation comp = new VdCompensation(new VdBuiltinEngine.Prefs(fp));
         VdCompensationTest.FakeSystem h = new VdCompensationTest.FakeSystem();
         fp.failNext = 2;
-        assertEquals(VdBuiltinActions.Result.FAILED, comp.noExpiryOn(h));
+        assertEquals(VdBuiltinActions.Result.SAVE_FAILED, comp.noExpiryOn(h));
         assertTrue(comp.resumeNoExpiry(h));
         assertEquals("604800000", h.timeout);
     }
