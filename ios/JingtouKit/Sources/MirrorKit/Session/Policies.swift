@@ -90,9 +90,11 @@ enum ConnectFailure: String {
     var waitsForTurn: Bool { self == .busy || self == .firstBusy || self == .firstScan }
     var retryEverySecond: Bool { waitsForTv || waitsForTurn }
 
-    /// 可以重试的分类；电视明确拒绝（终止）时为 nil。
+    /// 可以重试的分类；明确拒绝或本地无法提交时为 nil。
     static func classify(_ e: Error) -> ConnectFailure? {
         switch e {
+        case let failure as TvStore.AcceptanceFailure:
+            return failure == .missingId ? .handshake : nil
         case let r as Rejected:
             if r.reason == Proto.reasonNeedConfirm { return r.firstVisit ? .firstVisit : .needConfirm }
             if r.reason == Proto.reasonBusy { return r.scanOnly ? .firstScan : r.firstVisit ? .firstBusy : .busy }
@@ -148,6 +150,13 @@ final class RetryPolicy: @unchecked Sendable {
     private var attemptStartMs: Int64
     private var attemptCount = 0
     private var confirmation = Confirmation.none
+    private var round = newWaitId()
+
+    private static func newWaitId() -> String {
+        UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    }
+
+    var waitId: String { lock.withLock { round } }
 
     init(_ nowMs: Int64) {
         waitStartMs = nowMs
@@ -161,29 +170,34 @@ final class RetryPolicy: @unchecked Sendable {
 
     func waitedMs(_ nowMs: Int64) -> Int64 { lock.withLock { max(0, nowMs - waitStartMs) } }
 
-    /// 取消可能恰好发生在收到 need_confirm 的同时，两个调用谁先谁后都只撤回一次。返回 true = 由调用方发撤回。
-    func sawConfirmationRequest() -> Bool {
-        lock.withLock {
-            if confirmation == .withdrawn {
-                confirmation = .sent
-                return true
-            }
-            if confirmation == .none { confirmation = .waiting }
-            return false
-        }
+    /// need_confirm 和 busy 都进入等待。取消和回复谁先到都只撤回一次。
+    @discardableResult
+    func sawConfirmationRequest(send: (String) -> Void = { _ in }) -> Bool {
+        updateConfirmation(.waiting, firstOnly: false, send: send)
     }
 
-    func withdrawConfirmationRequest(firstOnly: Bool = false) -> Bool {
-        lock.withLock {
+    @discardableResult
+    func withdrawConfirmationRequest(firstOnly: Bool = false, send: (String) -> Void = { _ in }) -> Bool {
+        updateConfirmation(.withdrawn, firstOnly: firstOnly, send: send)
+    }
+
+    /// 决定撤回时一起取出轮次，锁外发送。即使稍后才执行，也不能读到重连后的编号。
+    private func updateConfirmation(_ event: Confirmation, firstOnly: Bool, send: (String) -> Void) -> Bool {
+        let id: String? = lock.withLock {
             // 改投决定可能晚于连接成功甚至下一次断线。只撤回最初那一轮。
-            if firstOnly && everConnected { return false }
-            if confirmation == .waiting {
+            if firstOnly && everConnected { return nil }
+            switch (confirmation, event) {
+            case (.waiting, .withdrawn), (.withdrawn, .waiting):
                 confirmation = .sent
-                return true
+                return round
+            case (.none, _): confirmation = event
+            default: break
             }
-            if confirmation == .none { confirmation = .withdrawn }
-            return false
+            return nil
         }
+        guard let id else { return false }
+        send(id)
+        return true
     }
 
     func onAttemptStart(_ nowMs: Int64) {
@@ -206,6 +220,7 @@ final class RetryPolicy: @unchecked Sendable {
     func onLost(_ nowMs: Int64) -> Int64 {
         lock.withLock {
             confirmation = .none
+            round = Self.newWaitId()
             waitStartMs = nowMs
             attemptStartMs = nowMs
             attemptCount = 0

@@ -4,7 +4,7 @@ import Foundation
 /// 「电视记住的手机」用的信任字段（BEHAVIOR-SPEC 第 51 节）。密钥只在第一次信任时由电视传一次，之后每次只带
 /// 递增计数和 HMAC-SHA256(密钥, 前缀 | tvId | 手机 id | 计数)；电视只认比上次大的计数。
 ///
-/// 密钥、证明、扫码令牌、手机 id 都不能进日志，打 HELLO / HELLO_ACK 一律用 `redact`。
+/// 密钥、证明、扫码令牌、手机 id 和等待编号 都不能进日志，打 HELLO / HELLO_ACK 一律用 `redact`。
 enum TrustProof {
     static let keyV = "trustV"
     static let keyCtr = "trustCtr"
@@ -75,10 +75,10 @@ enum TrustProof {
         isFirstVisit(ack) && ack?.get(keyFirstWait)?.javaTrimmed == waitScan
     }
 
-    /// 写日志用：密钥、证明、扫码令牌、手机 id 只写「带了」。
+    /// 写日志用：密钥、证明、扫码令牌、手机 id 和等待编号 只写「带了」。
     static func redact(_ kv: KeyValues) -> String {
         var out = KeyValues()
-        for (k, v) in kv.pairs { out.put(k, [keyKey, keyMac, keyId, DiscoveryQr.keyQrToken].contains(k) ? "***" : v) }
+        for (k, v) in kv.pairs { out.put(k, [keyKey, keyMac, keyId, Proto.keyWaitId, DiscoveryQr.keyQrToken].contains(k) ? "***" : v) }
         return out.description
     }
 

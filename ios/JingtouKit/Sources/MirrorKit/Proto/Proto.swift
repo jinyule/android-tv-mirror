@@ -43,6 +43,8 @@ public enum Proto {
     public static let byeEncoderError = "encoder_error"
     public static let byeSwitched = "switched"
 
+    /// 可选。仅关联同一轮 HELLO 和独立撤回 BYE，不参与信任证明。
+    static let keyWaitId = "waitId"
     public static let keyWaitMs = "waitMs"
     public static let keyWaitLeftMs = "waitLeftMs"
     public static let maxWaitMs: Int64 = 600_000

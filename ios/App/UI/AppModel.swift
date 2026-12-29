@@ -202,6 +202,7 @@ final class AppModel: ObservableObject {
     private func castChanged() {
         objectWillChange.send()
         let s = cast.snapshot
+        let previousCode = lastSnap.endCode
         let moved = s.moved(from: lastSnap)
         lastSnap = s
         // 默认选中跟着投到的那台走。还没画面就改投的不经过「切换中」，等不到 switchFinished
@@ -211,10 +212,16 @@ final class AppModel: ObservableObject {
             lastPhase = s.phase
             phaseChanged(from: old, to: s)
         }
-        if s.switchingTo != lastSwitching {
-            let target = lastSwitching
-            lastSwitching = s.switchingTo
-            if s.switchingTo == nil, let target { switchFinished(target, s) }
+        // 扩展回传的快照可能跳过整个切换过程。本地失败无需知道候选名也能给出下一步。
+        let target = lastSwitching
+        lastSwitching = s.switchingTo
+        if s.switchingTo == nil {
+            if let code = s.endCode, code == "switch_trust_save_failed" || code == "switch_record_deleted",
+               target != nil || previousCode != code, let text = CastEndText.of(String(code.dropFirst("switch_".count))) {
+                show(Snack(text: "没能切换。" + text.note, icon: "exclamationmark.circle", seconds: 5))
+            } else if let target {
+                switchFinished(target, s)
+            }
         }
         if !s.blackScreen { blackHidden = false }
         if let a = slowAnswer, a.settled(s) {

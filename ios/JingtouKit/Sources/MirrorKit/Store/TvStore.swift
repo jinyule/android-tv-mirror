@@ -97,7 +97,7 @@ public final class TvStore: @unchecked Sendable {
     }
 
     /// 本地已有相同内容也算提交成功。只记在内存里的临时回退不能用来确认电视发来的新密钥。
-    private func commit<T>(_ body: (inout TvBook) -> T) -> (result: T, saved: Bool) {
+    private func commit<T>(keepUnsaved: Bool = true, _ body: (inout TvBook) -> T) -> (result: T, saved: Bool) {
         let (result, saved, wrote): (T, Bool, Bool) = locked {
             var before: TvBook?
             var canWrite = true
@@ -111,8 +111,12 @@ public final class TvStore: @unchecked Sendable {
             }
             var book = before ?? lastGood.with { $0 } ?? TvBook()
             let r = body(&book)
-            lastGood.with { $0 = book } // 没存成的也记着，免得手机标识每读一次变一次
-            if book == before { return (r, true, false) }
+            // 通常保留内存回退，免得手机标识变化。未提交的新授权不能被下次 HELLO 拿来签名。
+            var persisted = book == before
+            defer {
+                if persisted || keepUnsaved { lastGood.with { $0 = book } }
+            }
+            if persisted { return (r, true, false) }
             if !canWrite { return (r, false, false) }
             do {
                 var options: Data.WritingOptions = .atomic
@@ -124,6 +128,7 @@ public final class TvStore: @unchecked Sendable {
                 Log.warn("电视记录写不进：\(error)")
                 return (r, false, false)
             }
+            persisted = true
             return (r, true, true)
         }
         if wrote { DarwinSignal.post(changedSignal) }
@@ -205,18 +210,28 @@ public final class TvStore: @unchecked Sendable {
         }
     }
 
+    enum AcceptanceFailure: String, Error {
+        case deleted = "record_deleted"
+        case saveFailed = "trust_save_failed"
+        case missingId // 新密钥没有对应的电视编号，属于握手错误
+    }
+
     /// - Parameter another: 接的不是要投的那台，是记录里的另一台
     @discardableResult
-    func accepted(host: String, port: Int, ack: KeyValues, since: Int, another: Bool = false) -> Bool {
+    func accepted(host: String, port: Int, ack: KeyValues, since: Int, another: Bool = false) -> AcceptanceFailure? {
         let id = ProtocolFields.tvId(ack)
-        let (kept, saved) = commit { b in
+        let newKey = TrustProof.key(ack) != nil
+        let (kept, saved) = commit(keepUnsaved: !newKey) { b in
             if b.deletedSince(since, host: host, port: port, tvId: id) { return false }
             if another { b.keepKey(ack: ack, storeKey: secrets.set) }
             else { b.accepted(host: host, port: port, ack: ack, storeKey: secrets.set) }
             return true
         }
         // 老电视、没有发新密钥时仍可在存储不可用时投屏。
-        return kept && (TrustProof.key(ack) == nil || (id != nil && saved))
+        guard kept else { return .deleted }
+        guard newKey else { return nil }
+        guard id != nil else { return .missingId }
+        return saved ? nil : .saveFailed
     }
 
     func rejected(host: String, port: Int, tvId: String?, firstVisit: Bool, since: Int) {

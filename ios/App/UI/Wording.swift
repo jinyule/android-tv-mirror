@@ -134,6 +134,11 @@ struct Ending: Equatable {
             return Ending(eyebrow: "电视上没有同意", icon: "xmark.circle", title: "电视上没有同意这次投屏",
                           body: "有人按了「返回」，或者离开了那个画面。扫一下电视上的码就能直接投，不用再问。",
                           action: ("去扫码", .scan), retryAt: retryAt, retryText: { "约 \($0) 秒后再点开始，电视上会重新问。" })
+        case "trust_save_failed":
+            return Ending(eyebrow: "保存授权失败", tone: .error, icon: "exclamationmark.triangle", title: "本机没能保存投屏授权",
+                          body: "请解锁设备，检查可用存储空间，然后重新投屏。")
+        case "record_deleted":
+            return Ending(eyebrow: "投屏已停止", icon: "tv", title: "电视记录已删除", body: "请重新选择电视，再开始投屏。")
         case "version":
             return Ending(eyebrow: "电视拒绝了连接", tone: .error, icon: "exclamationmark.triangle", title: "电视上的镜投和这边对不上",
                           body: "两边的镜投新旧差得太多。请把电视上和这部手机上的镜投都更新到最新。")

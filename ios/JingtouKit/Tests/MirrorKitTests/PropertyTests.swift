@@ -62,12 +62,12 @@ final class PropertyTests: XCTestCase {
                     let undo = store.delete([.init(host: host, port: port, tvId: id)])
                     if event == .deleteThenUndo { store.restore(undo) }
                 }
-                let committed = store.accepted(host: host, port: port, ack: ack, since: since, another: event == .wrongTv)
+                let failure = store.accepted(host: host, port: port, ack: ack, since: since, another: event == .wrongTv)
                 let entry = open().book().trust.first
                 if event == .deleteBeforeAck {
-                    if committed || entry != nil { return "已删除的旧握手仍被确认" }
+                    if failure != .deleted || entry != nil { return "已删除的旧握手仍被确认" }
                 } else {
-                    guard committed, entry?.tvId == id, entry?.key == key else { return "重开后没有新凭据" }
+                    guard failure == nil, entry?.tvId == id, entry?.key == key else { return "重开后没有新凭据" }
                     if event == .wrongTv && entry?.addrs != addrs { return "误连改了目标地址" }
                 }
             }
