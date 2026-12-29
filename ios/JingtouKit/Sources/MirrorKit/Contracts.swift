@@ -158,10 +158,11 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
     /// - 自己停 `stopped`；在系统框里取消 `cancelled`；电视发来的 BYE 原样：`user`、`tv_exit`、`replaced`。
     /// - `phase == .denied`：`denied_busy`、`denied_idle`、`first_visit`，`retryAfterMs` 给剩余毫秒。
     /// - 拒绝连接：`version`、`media_stuck`，其它原样。
+    /// - 本机没能保存新授权 `trust_save_failed`，握手期间记录被删除 `record_deleted`。两者都不重试。
     /// - 等满 2 分钟：`timeout_` 加 `hint` 的值；断线没连上：`reconnect_failed`。
     /// - 用户在系统的录屏标志上点了停止、或者锁了屏（多半分不开）`projection_stopped`，停的那一刻就能确定是锁屏的 `screen_off`，系统自己停的、说不准为什么 `system_stopped`；编码出错 `encoder_error`。
     /// - 换电视失败但原来那台还在投：`phase` 仍是 `.streaming`，这里是 `switch_` 加原因
-    ///   （`switch_denied`、`switch_timeout`、`switch_unreachable`、`switch_cancelled`）。
+    ///   （`switch_denied`、`switch_timeout`、`switch_unreachable`、`switch_cancelled`、`switch_trust_save_failed`、`switch_record_deleted`）。
     public var endCode: String?
     public var settings: CastSettings
     public var pipeline: String?

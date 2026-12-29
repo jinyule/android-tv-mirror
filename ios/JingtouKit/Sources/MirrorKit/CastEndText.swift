@@ -25,6 +25,10 @@ public struct CastEndText: Equatable, Sendable {
         case "first_visit": return t("电视上没有同意这次投屏", "电视上没有同意这次投屏。打开「镜投」扫一下电视上的码，就能直接投。")
         case "media_stuck":
             return t("电视自带的播放功能卡住了，现在投不了", "电视自带的播放功能卡住了，现在投不了。把电视关机，拔掉电源等 10 秒，再开机就好。")
+        case "trust_save_failed":
+            return t("本机没能保存投屏授权，请检查可用存储空间后重试", "本机没能保存投屏授权。请解锁设备，检查可用存储空间，然后回到「镜投」重试。")
+        case "record_deleted":
+            return t("电视记录已删除，请重新选择电视", "电视记录已删除。请回到「镜投」重新选择电视，再开始投屏。")
         case "version": return t("电视上的镜投和这边对不上", "电视上的镜投和这边对不上。请把两边的镜投都更新到最新。")
         case "reconnect_failed": return t("断线后 30 秒没能重连", "断线后 30 秒没能重连。确认电视已开机，并且和这边连在同一个网络。")
         case "system_stopped":

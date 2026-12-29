@@ -336,7 +336,12 @@ final class AudioBlockerTests: XCTestCase {
 
 final class BroadcastEndMessageTests: XCTestCase {
     func testQuietWhenUserStops() {
-        for c in [nil, "stopped", "projection_stopped"] { XCTAssertNil(BroadcastEndMessage.text(c)) }
+        for c in [nil, "stopped", "cancelled", "projection_stopped"] { XCTAssertNil(BroadcastEndMessage.text(c)) }
+    }
+
+    func testLocalFailuresTellUserWhatToDo() {
+        XCTAssertEqual(BroadcastEndMessage.text("trust_save_failed"), "本机没能保存投屏授权。请解锁设备，检查可用存储空间，然后回到「镜投」重试。")
+        XCTAssertEqual(BroadcastEndMessage.text("record_deleted"), "电视记录已删除。请回到「镜投」重新选择电视，再开始投屏。")
     }
 
     func testEveryCodeHasPlainChinese() {

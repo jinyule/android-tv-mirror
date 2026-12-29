@@ -90,9 +90,11 @@ enum ConnectFailure: String {
     var waitsForTurn: Bool { self == .busy || self == .firstBusy || self == .firstScan }
     var retryEverySecond: Bool { waitsForTv || waitsForTurn }
 
-    /// 可以重试的分类；电视明确拒绝（终止）时为 nil。
+    /// 可以重试的分类；明确拒绝或本地无法提交时为 nil。
     static func classify(_ e: Error) -> ConnectFailure? {
         switch e {
+        case let failure as TvStore.AcceptanceFailure:
+            return failure == .missingId ? .handshake : nil
         case let r as Rejected:
             if r.reason == Proto.reasonNeedConfirm { return r.firstVisit ? .firstVisit : .needConfirm }
             if r.reason == Proto.reasonBusy { return r.scanOnly ? .firstScan : r.firstVisit ? .firstBusy : .busy }

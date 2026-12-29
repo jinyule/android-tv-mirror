@@ -407,10 +407,11 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
             let another = isAnother(ProtocolFields.tvId(c.helloAck), c.helloAck.get("name"), to)
             // 电视收到 HELLO 后的第一条消息（哪怕是 PONG 或 BYE）就会认定我们收到了密钥。
             // 本地没存成，直接断开，让电视下次重发。
-            guard store.accepted(host: to.host, port: to.port, ack: c.helloAck, since: since(to.host, to.port), another: another),
-                  !sock.isCancelled else {
+            let failure = store.accepted(host: to.host, port: to.port, ack: c.helloAck, since: since(to.host, to.port), another: another)
+            if sock.isCancelled { throw SocketError.cancelled }
+            if let failure {
                 sock.cancel()
-                throw SocketError.cancelled
+                throw failure
             }
             c.start()
             if another {
@@ -452,8 +453,7 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         } catch {
             if s.with({ $0.stopped || $0.superseded || $0.retargeting }) { return }
             guard let f = ConnectFailure.classify(error) else {
-                Log.info("电视拒绝：\((error as? Rejected)?.reason ?? "")")
-                currentGone(Self.ending(rejected: error))
+                currentGone(Self.ending(error))
                 return
             }
             s.failure = f
@@ -471,7 +471,8 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
         Ending(code: retry.firstConnection ? "timeout_" + f.rawValue : "reconnect_failed")
     }
 
-    private static func ending(rejected e: Error) -> Ending {
+    private static func ending(_ e: Error) -> Ending {
+        if let failure = e as? TvStore.AcceptanceFailure { return Ending(code: failure.rawValue) }
         guard let r = e as? Rejected else { return Ending(code: "timeout_handshake") }
         if let d = r.denial {
             return Ending(phase: .denied, code: r.firstVisit ? "first_visit" : d.idle ? "denied_idle" : "denied_busy",
@@ -775,7 +776,8 @@ public final class SessionEngine: MediaSink, Connection.Listener, @unchecked Sen
             if let f = ConnectFailure.classify(error) {
                 failed(sw, f)
             } else {
-                ctl.async { [self] in endSwitch(sw, "switch_denied", candidate: Self.ending(rejected: error)) }
+                let code = (error as? TvStore.AcceptanceFailure).map { "switch_" + $0.rawValue } ?? "switch_denied"
+                ctl.async { [self] in endSwitch(sw, code, candidate: Self.ending(error)) }
             }
         }
     }
