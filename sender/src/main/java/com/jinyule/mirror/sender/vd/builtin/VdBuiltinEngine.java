@@ -22,6 +22,7 @@ import com.jinyule.mirror.sender.adb.AdbPairingCoordinator;
 import com.jinyule.mirror.sender.adb.AndroidAdb;
 import com.jinyule.mirror.sender.vd.IVdService;
 import com.jinyule.mirror.sender.vd.ShellOps;
+import com.jinyule.mirror.sender.vd.TimeoutReadback;
 import com.jinyule.mirror.sender.vd.VdHelperConnector;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.BootOutcome;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.BootTrigger;
@@ -473,7 +474,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             @Override public int grantSecureSettings(boolean grant) throws Exception { return s.grantSecureSettings(grant); }
             @Override public boolean setIdleWhitelist(boolean add) throws Exception { return s.setIdleWhitelist(add); }
             @Override public String getConnectionTimeout() throws Exception { return s.getConnectionTimeout(); }
-            @Override public boolean putConnectionTimeout(String v) throws Exception { return s.putConnectionTimeout(v); }
+            @Override public String putConnectionTimeoutReadback(String v) throws Exception { return TimeoutReadback.put(s, v); }
         };
     }
 

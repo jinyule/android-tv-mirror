@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.jinyule.mirror.sender.vd.ShellOps;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.Result;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinEngine.Prefs;
@@ -317,5 +318,48 @@ public class VdExpiryReplayTest {
         assertEquals(EnumSet.of(UnpairIssue.EXPIRY), unpair(h));
         assertEquals(EnumSet.of(UnpairIssue.EXPIRY), unpair(h));
         assertEquals(0, h.attempts);
+    }
+
+    /** 写后助手已看到异值，随后用户立即重选写前值。普通刷新再也看不到中间值。 */
+    @Test public void shellReadbackInvalidatesPlansBeforeRefreshAndRestart() {
+        for (String path : new String[]{"on", "off", "unpair"}) {
+            for (String observed : new String[]{B, "00", "null"}) {
+                boolean on = "on".equals(path);
+                String before = on ? A : "0";
+                assertTrue(disk.edit().clear().commit());
+                Prefs prefs = new Prefs(disk);
+                if (!on) assertTrue(prefs.recordNoExpiry(A, true, null));
+                VdCompensation c = new VdCompensation(prefs);
+                SystemState h = new SystemState(before) {
+                    final ShellOps ops = new ShellOps(argv -> {
+                        if ("get".equals(argv.get(1))) return new ShellOps.Result(0, observed);
+                        attempts++;
+                        return new ShellOps.Result(0, "");
+                    }, "com.example.fake");
+
+                    @Override public String putConnectionTimeoutReadback(String target) {
+                        try {
+                            return ops.putConnectionTimeoutReadback(target);
+                        } catch (Exception e) {
+                            throw new AssertionError(e);
+                        }
+                    }
+
+                    @Override public String getConnectionTimeout() {
+                        if (attempts > 0) assertNull("刷新之前就应提交", new Prefs(disk).noExpiryPending());
+                        return before;
+                    }
+                };
+                if ("unpair".equals(path)) {
+                    assertEquals(EnumSet.of(UnpairIssue.EXPIRY), unpair(h));
+                } else {
+                    assertEquals(Result.FAILED, VdBuiltinEngine.changeExpiry(prefs, c, h, on));
+                }
+                assertNull(new Prefs(disk).noExpiryPending());
+                assertFalse(prefs.noExpiryByUs());
+                new VdCompensation(new Prefs(disk)).afterReady(h, () -> false);
+                assertEquals(1, h.attempts);
+            }
+        }
     }
 }

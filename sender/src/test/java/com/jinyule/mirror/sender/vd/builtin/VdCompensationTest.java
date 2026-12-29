@@ -85,7 +85,10 @@ public class VdCompensationTest {
 
         @Override public String getConnectionTimeout() { return timeout; }
 
-        @Override
+        @Override public String putConnectionTimeoutReadback(String v) {
+            return putConnectionTimeout(v) ? String.valueOf(v) : null;
+        }
+
         public boolean putConnectionTimeout(String v) {
             if (dieBeforePut) throw new IllegalStateException("进程被杀");
             if (putFails) return false;
