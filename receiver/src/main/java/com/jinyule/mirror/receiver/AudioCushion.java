@@ -71,6 +71,8 @@ final class AudioCushion {
     private long slowUs;
     /** 这台手机平时就要比基准多留多少。 */
     private long needUs;
+    /** 保留去毛刺前的测量，来回切模式能按基准差还原。 */
+    private long rawNeedUs = Long.MIN_VALUE;
     /** 收回时上次检查的时刻、那时的误差（NaN = 刚开始收）、之后删掉了多少。 */
     private long checkAtUs;
     private double checkErrUs;
@@ -139,6 +141,8 @@ final class AudioCushion {
         long want = Math.min(capUs, worst + outUs + MARGIN_US) - baseUs;
         boolean stopped = phase == RELEASING;
         if (stopped) want = Math.max(want, Math.min(capUs, measuredUs) - baseUs);
+        // 两次虽都迟到，但基准足够时不能停用慢规则、退出 quality 追回期。
+        if (want <= 0 && extraUs == 0) return null;
         worstUs = Math.max(phase == HOLDING ? worstUs : 0, worst);
         if (phase == HOLDING && want <= extraUs) return null;
         if (phase == STEADY) slowUs = extraUs;
@@ -150,7 +154,7 @@ final class AudioCushion {
 
     /**
      * 换模式：基准从 oldBaseUs 变成 newBaseUs，上限变成 newCapUs。加深着的存货总量不变，只有超过新上限才降下来；
-     * 新上限更高、原来被上限压着没盖住的，补到盖得住。平时（{@link #STEADY}）和收回时只换基准。
+     * 新上限更高、原来被上限压着没盖住的，补到盖得住。平时保留加量，收回时也守住手机平常所需的延迟，两者都受新上限约束。
      *
      * @param outUs 电视输出端最少要提前多久拿到声音
      * @return 总目标降低了多少（负数 = 升高），调用方按它换算手里的误差；平时返回 0，误差照原来的做法自己慢慢跟
@@ -158,11 +162,21 @@ final class AudioCushion {
     long switchMode(long oldBaseUs, long newBaseUs, long newCapUs, long outUs) {
         capUs = newCapUs;
         baseUs = newBaseUs;
-        if (phase == STEADY) return 0;
-        if (phase == RELEASING) return oldBaseUs - newBaseUs;
+        if (rawNeedUs != Long.MIN_VALUE) needAtLeast(rawNeedUs + oldBaseUs - newBaseUs);
         long total = oldBaseUs + extraUs;
-        long want = Math.min(capUs, Math.max(total, worstUs + outUs + MARGIN_US));
-        extraUs = Math.max(0, want - newBaseUs);
+        long limit = Math.max(0, capUs - newBaseUs);
+        slowUs = Math.min(slowUs, limit);
+        if (phase == HOLDING) {
+            long want = Math.max(total, worstUs + outUs + MARGIN_US);
+            extraUs = Math.max(0, Math.min(limit, want - newBaseUs));
+            if (extraUs == 0) reset();
+        } else {
+            // 基准降低时，已经收到手机所需深度的，不能再跟着基准往下收。
+            long floor = phase == RELEASING ? Math.min(needUs, total - newBaseUs) : 0;
+            extraUs = Math.min(Math.max(extraUs, floor), limit);
+            if (phase == STEADY) return 0;
+            checkErrUs = Double.NaN; // 两次检查必须相对同一目标
+        }
         return total - (newBaseUs + extraUs);
     }
 
@@ -174,8 +188,9 @@ final class AudioCushion {
         return Math.max(0, resumeUs - (phase == HOLDING ? capUs : targetUs));
     }
 
-    /** 这台手机平时（不算停顿）就要比基准多留这么多才不欠载；收回和慢规则往下退都不低于它。 */
+    /** 平时要比基准多留多少才不欠载（Long.MIN_VALUE 表示还不知道）；收回和慢规则都不退到它以下。 */
     void needAtLeast(long overBaseUs) {
+        rawNeedUs = overBaseUs;
         needUs = overBaseUs < NEAR_US ? 0 : overBaseUs; // 只差几毫秒是量出来的毛刺，照旧回到基准
     }
 
@@ -230,7 +245,7 @@ final class AudioCushion {
             done = errUs <= NEAR_US;
         }
         long ms = (nowUs - releaseFromUs) / 1000;
-        if (done && needUs > USUAL_MAX_US) {
+        if (done && extraUs > 0 && needUs > USUAL_MAX_US) {
             // 一直晚这么多，不是平时该有的：接着按加深算，过一阵再看能不能收
             phase = HOLDING;
             holdFromUs = nowUs;
@@ -251,12 +266,14 @@ final class AudioCushion {
         boolean cut = windowNetUs > 0;
         windowStartUs = nowUs;
         windowNetUs = 0;
-        if (net > 25000L && extraUs < STEP_MAX_US) {
-            extraUs += STEP_US;
+        long limit = Math.min(STEP_MAX_US, capUs - baseUs);
+        if (net > 25000L && extraUs < limit) {
+            extraUs = Math.min(limit, extraUs + STEP_US);
             quietWindows = 0;
             return "20 秒内净" + (cut ? "删" : "插") + " " + net / 1000 + "ms 采样（疑似欠载或网络抖动），存货加深到 "
                     + extraUs / 1000 + "ms";
         }
+        if (net > 10000L) quietWindows = 0;
         if (net <= 10000L && extraUs > 0 && Math.max(0, extraUs - 10000L) >= needUs && ++quietWindows >= STEP_QUIET_WINDOWS) {
             extraUs = Math.max(0, extraUs - 10000L);
             quietWindows = 0;

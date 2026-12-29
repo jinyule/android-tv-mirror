@@ -6,6 +6,9 @@ import static org.junit.Assert.assertTrue;
 import com.jinyule.mirror.proto.Message;
 import com.jinyule.mirror.proto.Protocol;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
 import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -30,8 +33,16 @@ public class AudioRealClockTest {
 
     /** 接近真实 AudioTrack 的假输出，见类说明。 */
     static final class HalSink implements AudioSink {
+        private final AudioPipeline.Timing time;
+
+        HalSink(AudioPipeline.Timing time) {
+            this.time = time;
+        }
+
         static final int BUFFER = 8192;
         static final int PERIOD = 4096;
+        private static final long PERIOD_NS = PERIOD * 1_000_000_000L / RATE;
+        final CountDownLatch secondPeriod = new CountDownLatch(1);
         private long written;
         private long consumed;
         private boolean playing;
@@ -65,16 +76,15 @@ public class AudioRealClockTest {
 
         private synchronized void advance() {
             if (!playing) return;
-            long now = System.nanoTime();
+            long now = time.nowUs() * 1000L;
             if (!active) {
                 if (written - consumed < BUFFER) return;
                 active = true;
                 activeNs = now;
                 periods = 0;
             }
-            long periodNs = PERIOD * 1_000_000_000L / RATE;
-            while (activeNs + periods * periodNs <= now) {
-                long at = activeNs + periods * periodNs;
+            while (activeNs + periods * PERIOD_NS <= now) {
+                long at = activeNs + periods * PERIOD_NS;
                 if (drains && starving && written - consumed >= BUFFER) consumed += PERIOD;
                 tsFrame = consumed;
                 tsNs = at + HAL_US * 1000L;
@@ -84,6 +94,7 @@ public class AudioRealClockTest {
                 missingFrames += Math.max(0, PERIOD - (written - consumed));
                 consumed += Math.min(PERIOD, written - consumed);
                 periods++;
+                if (periods == 2) secondPeriod.countDown();
             }
         }
 
@@ -109,6 +120,7 @@ public class AudioRealClockTest {
             int frames = len / 4;
             int done = 0;
             while (done < frames) {
+                long waitMs;
                 synchronized (this) {
                     if (released) return done * 4;
                     advance();
@@ -120,9 +132,12 @@ public class AudioRealClockTest {
                         continue;
                     }
                     if (!playing) return done * 4;
+                    // 满缓冲在下一次取数前不会腾出空间。合并空轮询，仍按原 2ms 网格醒来。
+                    long leftNs = activeNs + periods * PERIOD_NS - time.nowUs() * 1000L;
+                    waitMs = 2 * Math.max(1L, (leftNs + 1_999_999) / 2_000_000);
                 }
                 try {
-                    Thread.sleep(2);
+                    time.sleep(waitMs);
                 } catch (InterruptedException e) {
                     return done * 4;
                 }
@@ -152,6 +167,7 @@ public class AudioRealClockTest {
         }
     }
 
+    private final AudioTimeline time = new AudioTimeline();
     private AudioPipeline pipeline;
     private Stats stats;
     /** 下一块的序号（每块 10ms）。 */
@@ -159,7 +175,7 @@ public class AudioRealClockTest {
 
     @After
     public void tearDown() {
-        if (pipeline != null) pipeline.stop();
+        if (pipeline != null) time.stop(pipeline);
     }
 
     private PlayoutClock clock;
@@ -170,7 +186,7 @@ public class AudioRealClockTest {
 
     private void start(boolean quality, boolean audioMaster) {
         clock = new PlayoutClock();
-        long now = Protocol.nowUs();
+        long now = time.nowUs();
         clock.addPong(now, now, now, now);
         stats = new Stats();
         AudioPipeline.Host host = new AudioPipeline.Host() {
@@ -178,8 +194,8 @@ public class AudioRealClockTest {
             @Override public boolean audioIsMasterClock() { return audioMaster; }
             @Override public void onAudioPlaying() {}
         };
-        pipeline = new AudioPipeline(host, stats, clock, null, (rate, ch) -> new HalSink());
-        pipeline.start();
+        pipeline = new AudioPipeline(host, stats, clock, null, (rate, ch) -> new HalSink(time), time);
+        time.start(pipeline);
     }
 
     private static Message chunk(long ptsUs) {
@@ -217,8 +233,7 @@ public class AudioRealClockTest {
                 }
                 if (deliverMs < 0) deliverMs = Math.max(ptsMs, stallEnd + bursts[bursts.length - 1][0]);
             }
-            long wait = t0 + deliverMs * 1000L - Protocol.nowUs();
-            if (wait > 0) Thread.sleep(wait / 1000, (int) (wait % 1000) * 1000);
+            time.until(t0 + deliverMs * 1000L);
             pipeline.enqueue(chunk(t0 + ptsMs * 1000L));
             next++;
         }
@@ -230,12 +245,12 @@ public class AudioRealClockTest {
     @Test
     public void qualityLateResyncWithRealClockDoesNotDropBacklog() throws Exception {
         start(true);
-        long t0 = Protocol.nowUs();
+        long t0 = time.nowUs();
         run(t0, 1500, Long.MAX_VALUE, 0, new long[][] {{0, 0}});
-        Thread.sleep(20);
+        time.sleep(20);
         long jumpsBefore = stats.audioJumps.get();
         run(t0, 4500, 1500, 570, S3_BURSTS);
-        Thread.sleep(50);
+        time.sleep(50);
         assertEquals("到达断开超过 500ms 照旧重建输出", 1, stats.audioResyncs.get());
         assertEquals("追回期里不整段丢积压（真机 s3 按旧门槛丢了 2 次）", 0, stats.audioBacklogDrops.get());
         assertEquals("晚到超出不多时不另切一刀", jumpsBefore, stats.audioJumps.get());
@@ -245,12 +260,12 @@ public class AudioRealClockTest {
     @Test
     public void qualityVeryLateResyncWithRealClockSkipsOnlyOnce() throws Exception {
         start(true);
-        long t0 = Protocol.nowUs();
+        long t0 = time.nowUs();
         run(t0, 1500, Long.MAX_VALUE, 0, new long[][] {{0, 0}});
-        Thread.sleep(20);
+        time.sleep(20);
         long jumpsBefore = stats.audioJumps.get();
         run(t0, 4500, 1500, 900, new long[][] {{0, 3}, {40, 1}, {90, 30}, {110, 20}, {120, 60}});
-        Thread.sleep(50);
+        time.sleep(50);
         assertEquals(1, stats.audioResyncs.get());
         assertEquals("追回期里不整段丢积压", 0, stats.audioBacklogDrops.get());
         assertTrue("最多再切一刀，实际 " + (stats.audioJumps.get() - jumpsBefore),
@@ -264,14 +279,13 @@ public class AudioRealClockTest {
     @Test
     public void mediaCodecAudioMasterFollowIsCappedAndRecovers() throws Exception {
         start(true, true);
-        long t0 = Protocol.nowUs();
+        long t0 = time.nowUs();
         run(t0, 1500, Long.MAX_VALUE, 0, new long[][] {{0, 0}});
         final long[] maxFollow = {0};
         final long[] last = {0};
-        final boolean[] stop = {false};
         Thread probe = new Thread(() -> {
-            while (!stop[0]) {
-                long now = Protocol.nowUs();
+            while (true) {
+                long now = time.nowUs();
                 if (clock.audioMasterActive(now)) {
                     long follow = clock.videoPlayoutLocalUs(0, now) - clock.senderToLocal(0);
                     synchronized (maxFollow) {
@@ -280,16 +294,16 @@ public class AudioRealClockTest {
                     }
                 }
                 try {
-                    Thread.sleep(2);
+                    time.sleep(2);
                 } catch (InterruptedException e) {
                     return;
                 }
             }
         });
-        probe.start();
+        time.start(probe);
         // 晚到 480ms（不到 500ms，不重建输出），卡顿后的声音又分三批、隔 120ms 送到：track 欠载两回，音频延迟高到 700ms 以上
         run(t0, 9000, 1500, 480, new long[][] {{0, 2}, {120, 2}, {240, 60}});
-        stop[0] = true;
+        probe.interrupt();
         probe.join();
         long base = 220_000L;
         assertTrue("视频跟音频延后不超过正常目标 + 400ms，实际最多 " + (maxFollow[0] - base) / 1000 + "ms",
@@ -298,5 +312,52 @@ public class AudioRealClockTest {
         assertTrue("追回后退出上限", !stats.avCapped);
         // 有声音时最多 2% 变速（全部 400ms 要约 20 秒）：离开上限后在往回追
         assertTrue("在追回：视频延后降到 370ms 以下，实际 " + (last[0] - base) / 1000 + "ms", last[0] - base < 370_000L);
+    }
+
+    /** 整批到达时，缓冲写满就阻塞在 write，直到 4096 帧的下个取数周期。 */
+    @Test
+    public void filledBufferBlocksPlaybackWhileArrivalsContinue() throws Exception {
+        // 此处只测写满的背压；没有 PONG 时播放器不会为对齐时间戳插入额外采样。
+        stats = new Stats();
+        pipeline = new AudioPipeline(lowLatencyHost(), stats, new PlayoutClock(), null,
+                (rate, ch) -> new HalSink(time), time);
+        time.start(pipeline);
+        long t = time.nowUs();
+        for (int i = 0; i < 30; i++) pipeline.enqueue(chunk(t + i * 10000));
+        time.sleep(1);
+        // 初次取走 4096，剩余空间总共只能容纳 25 块半，第 26 块写到一半。
+        assertEquals(4, pipeline.queueSize());
+        pipeline.enqueue(chunk(t + 300000));
+        time.sleep(84);
+        assertEquals(5, pipeline.queueSize());
+        time.sleep(2);
+        assertEquals(0, pipeline.queueSize());
+        assertEquals(8192L, stats.audioHeadFrames);
+    }
+
+    /** 保留一个真实时钟接缝：默认管线、队列和阻塞式 write，实际跨过一次 HAL 周期。 */
+    @Test(timeout = 5000)
+    public void productionClockCrossesHalPeriod() throws Exception {
+        HalSink sink = new HalSink(new AudioPipeline.Timing());
+        AudioPipeline real = new AudioPipeline(lowLatencyHost(), new Stats(), new PlayoutClock(), null, (rate, ch) -> sink);
+        long start = Protocol.nowUs();
+        try {
+            real.start();
+            for (int i = 0; i < 30; i++) real.enqueue(chunk(start + i * 10000));
+            assertTrue(sink.secondPeriod.await(3, TimeUnit.SECONDS));
+            assertTrue(Protocol.nowUs() - start >= 85333);
+            assertTrue(sink.headFrames() >= 8192);
+        } finally {
+            real.stop();
+        }
+        assertTrue(sink.released);
+    }
+
+    private static AudioPipeline.Host lowLatencyHost() {
+        return new AudioPipeline.Host() {
+            @Override public boolean isQualityMode() { return false; }
+            @Override public boolean audioIsMasterClock() { return false; }
+            @Override public void onAudioPlaying() {}
+        };
     }
 }

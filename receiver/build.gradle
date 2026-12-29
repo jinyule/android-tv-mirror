@@ -29,6 +29,10 @@ android {
     namespace = 'com.jinyule.mirror.receiver'
     compileSdk = 36
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
         applicationId = 'com.jinyule.mirror.receiver'
         minSdk = 19
@@ -50,8 +54,9 @@ android {
 
     buildTypes {
         release {
-            minifyEnabled false
-            shrinkResources false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (releaseSigningReady) {
                 signingConfig signingConfigs.getByName('release')
             }
@@ -66,6 +71,13 @@ android {
     testOptions {
         // JVM 单测只测纯逻辑；android.util.Log 等桩方法返回默认值，不抛 "Method ... not mocked"
         unitTests.returnDefaultValues = true
+        unitTests.all { test ->
+            // 把 Prop 报告的种子传给单测 JVM，支持 -Dprop.seed=... 单例复现。
+            ['prop.seed', 'prop.trials'].each { key ->
+                def value = providers.systemProperty(key).orNull
+                if (value != null) test.systemProperty key, value
+            }
+        }
         // ApiLevelCompatTest 用 Robolectric 在 sdk 19 和 21 上各跑一遍，要读应用资源（主题、图标）
         unitTests.includeAndroidResources = true
     }
@@ -73,6 +85,7 @@ android {
 
 dependencies {
     implementation project(':common')
+    testImplementation testFixtures(project(':common'))
     testImplementation 'junit:junit:4.13.2'
     // 只用于单测，不进 APK。4.12.x 是最后一个支持 sdk 19 的版本（4.13 起最低 21），所以故意不升级
     //noinspection NewerVersionAvailable

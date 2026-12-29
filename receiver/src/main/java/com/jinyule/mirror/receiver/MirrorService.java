@@ -136,6 +136,7 @@ public class MirrorService extends Service implements MirrorHub.Listener {
         MediaCheck.get().start(new MediaCheck.Source() {
             @Override
             public String read() throws Exception {
+                if (!BuildConfig.DEBUG) return DeviceInfo.decoders();
                 long delay = DebugExtras.mediaDelayMs(flags, VideoPipeline.sysProp(DebugExtras.PROP_MEDIA));
                 if (delay != 0) Log.w(TAG, "调试：假装读不到解码器清单 " + (delay < 0 ? "（一直）" : delay + "ms"));
                 if (delay > 0) Thread.sleep(delay);

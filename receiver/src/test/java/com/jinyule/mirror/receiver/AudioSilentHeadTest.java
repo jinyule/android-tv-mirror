@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.junit.After;
-import org.junit.Assume;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -19,11 +18,12 @@ import org.robolectric.annotation.Config;
 
 /**
  * 停顿之后头几块正好是静音：后面跟着带声音、也晚到了的，要算晚到一次；整段都是静音的（没放东西、暂停、苹果端自己补的静音）
- * 不算，不能白白加深。按实时跑整条声音管线，假输出和 {@link AudioLowLatencyStallTest} 用同一个。
+ * 不算，不能白白加深。按虚拟时钟跑整条声音管线，假输出和 {@link AudioLowLatencyStallTest} 用同一个。
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 21)
 public class AudioSilentHeadTest {
+    private final AudioTimeline time = new AudioTimeline();
     private AudioPipeline pipeline;
     private Stats stats;
     private final List<AudioLowLatencyStallTest.CountingSink> sinks = new CopyOnWriteArrayList<>();
@@ -36,12 +36,12 @@ public class AudioSilentHeadTest {
 
     @After
     public void tearDown() {
-        if (pipeline != null) pipeline.stop();
+        if (pipeline != null) time.stop(pipeline);
     }
 
     private void start() {
         PlayoutClock clock = new PlayoutClock();
-        long now = Protocol.nowUs();
+        long now = time.nowUs();
         clock.addPong(now, now, now, now);
         stats = new Stats();
         AudioPipeline.Host host = new AudioPipeline.Host() {
@@ -50,20 +50,19 @@ public class AudioSilentHeadTest {
             @Override public void onAudioPlaying() {}
         };
         pipeline = new AudioPipeline(host, stats, clock, null, (rate, ch) -> {
-            AudioLowLatencyStallTest.CountingSink s = new AudioLowLatencyStallTest.CountingSink();
+            AudioLowLatencyStallTest.CountingSink s = new AudioLowLatencyStallTest.CountingSink(time);
             sinks.add(s);
             return s;
-        });
-        pipeline.start();
-        t0 = Protocol.nowUs();
+        }, time);
+        time.start(pipeline);
+        t0 = time.nowUs();
     }
 
     /** 送下一块，比采集晚 lateMs 到。 */
     private void send(long lateMs, boolean silent) throws InterruptedException {
         long pts = next++ * 10L;
-        long wait = t0 + (pts + lateMs) * 1000L - Protocol.nowUs();
-        if (wait > 0) Thread.sleep(wait / 1000, (int) (wait % 1000) * 1000);
-        overslept = Math.max(overslept, (Protocol.nowUs() - t0) / 1000 - pts - lateMs);
+        time.until(t0 + (pts + lateMs) * 1000L);
+        overslept = Math.max(overslept, (time.nowUs() - t0) / 1000 - pts - lateMs);
         byte[] pcm = new byte[480 * 4];
         for (int i = 0; !silent && i < 480; i++) {
             short v = (short) (5000 * Math.sin(2 * Math.PI * 440 * (pts / 1e3 + i / 48000.0)));
@@ -93,8 +92,8 @@ public class AudioSilentHeadTest {
         while (next * 10L < back) send(back + usual - next * 10L, true);
     }
 
-    private void notTooBusy() {
-        Assume.assumeTrue("机器太忙，声音比设定的还晚 " + overslept + "ms", overslept <= 15);
+    private void checkSchedule() {
+        assertTrue("投递超过预定时刻，声音比设定的还晚 " + overslept + "ms", overslept <= 15);
     }
 
     private long missingMs() {
@@ -106,7 +105,7 @@ public class AudioSilentHeadTest {
     /**
      * 停 6 次，每次头 headBlocks 块是静音：和头一块就带声音的一样，第二次就加深，而且按整段停顿的长短加深，不能少算静音头那一截。
      *
-     * <p>机器忙的时候声音只会到得更晚，目标只会更深，所以深度直接按最少该有多少比。断没断不数次数：机器卡一下也会断十几毫秒，
+     * <p>核对最少需要的目标深度，并按缺失帧数衡量断声，
      * 数断了多少毫秒——没加深时 4 次停顿至少断 600，少算 40 毫秒的静音头也要断 150 以上。
      */
     private void silentHeads(long stallMs, int headBlocks, long wantTargetMs) throws Exception {
@@ -122,7 +121,7 @@ public class AudioSilentHeadTest {
                 missing = missingMs();
             }
         }
-        notTooBusy();
+        checkSchedule();
         missing = missingMs() - missing;
         assertTrue("加深以后同样的停顿不再断，实际又断了 " + missing + "ms", missing < 100);
         assertEquals("不重建输出", 1, sinks.size());
@@ -156,7 +155,7 @@ public class AudioSilentHeadTest {
             for (int k = 3; k < 46; k++) send(usual + 460 - k * 10L, k < 6);
             play(2500);
         }
-        notTooBusy();
+        checkSchedule();
         assertTrue("两截里最晚的是 430，要顶到封顶 500，实际 " + stats.audioTargetMs, stats.audioTargetMs >= 500);
     }
 
@@ -179,7 +178,7 @@ public class AudioSilentHeadTest {
         assertEquals("到这里只算一次", 0, stats.audioDeepMs);
         stall(250, 1);
         play(1000);
-        notTooBusy();
+        checkSchedule();
         assertTrue("25 秒内第二次，要加深", stats.audioDeepMs > 0);
         assertTrue("封顶 620，实际 " + stats.audioTargetMs, stats.audioTargetMs <= 620);
     }
@@ -200,7 +199,7 @@ public class AudioSilentHeadTest {
             for (int k = 0; k < 260; k++) send(Math.max(usual, usual + 1300 - k * 5L), k < 110);
             play(4000);
         }
-        notTooBusy();
+        checkSchedule();
         assertTrue("要加深", stats.audioDeepMs > 0);
         assertEquals("每次停顿重建一次输出", 3, sinks.size());
         inserted = (stats.audioFramesInserted.get() - inserted) / 48;
@@ -229,7 +228,7 @@ public class AudioSilentHeadTest {
             for (int k = 0; k < 100; k++) send(usual, true);
         }
         play(1000);
-        notTooBusy();
+        checkSchedule();
         assertEquals("没有加深", 0, stats.audioDeepMs);
     }
 
@@ -253,7 +252,7 @@ public class AudioSilentHeadTest {
             play(1000);
             assertEquals("第 " + (i + 1) + " 次暂停以后没有加深", 0, stats.audioDeepMs);
         }
-        notTooBusy();
+        checkSchedule();
     }
 
     @Test
@@ -287,7 +286,7 @@ public class AudioSilentHeadTest {
             play(1500);
             assertEquals("空 " + gap + " 毫秒以后没有加深", 0, stats.audioDeepMs);
         }
-        notTooBusy();
+        checkSchedule();
     }
 
     /** 刚连上：先是一阵静音，声音从中间冒出来，都准时，不算。 */
@@ -298,7 +297,7 @@ public class AudioSilentHeadTest {
         play(300);
         applePadding(630);
         play(3500);
-        notTooBusy();
+        checkSchedule();
         assertEquals(0, stats.audioDeepMs);
     }
 
@@ -323,6 +322,6 @@ public class AudioSilentHeadTest {
             play(1500);
             assertEquals("第 " + (i + 1) + " 次", 0, stats.audioDeepMs);
         }
-        notTooBusy();
+        checkSchedule();
     }
 }

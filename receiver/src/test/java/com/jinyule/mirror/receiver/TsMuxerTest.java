@@ -2,6 +2,7 @@ package com.jinyule.mirror.receiver;
 
 import static org.junit.Assert.*;
 
+import com.jinyule.mirror.proto.testing.Prop;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -200,4 +201,37 @@ public class TsMuxerTest {
         assertEquals(12345, r.pes.pts);
         assertEquals(12345, r.pes.pcr);
     }
+
+    /** 5e0a5d29：多帧复用同一 muxer，连续计数、PTS 回绕、适配域差一字节和非零输入偏移。 */
+    @Test
+    public void generatedFramesRoundTrip() {
+        Prop.forAll("TS", 40, rng -> {
+            lastCc.clear();
+            boolean hevc = rng.nextBoolean();
+            TsMuxer m = new TsMuxer(hevc);
+            long pts = (1L << 33) - rng.nextInt(1, 10000);
+            byte[] csd = rng.bytes(rng.nextInt(1, 80));
+            for (int i = 0; i < 24; i++) {
+                boolean key = i == 0 || rng.nextBoolean();
+                int prefix = 14 + (hevc ? 7 : 6) + (key ? csd.length : 0);
+                int size = 176 - prefix + 184 * rng.nextInt(0, 18) + rng.nextInt(-2, 2);
+                int off = rng.nextInt(1, 13);
+                byte[] frame = rng.bytes(off + size + 7);
+                m.muxFrame(frame, off, size, pts, key, csd);
+                Parsed parsed = parse(m.buffer(), m.length());
+                assertEquals(key, parsed.hasPat);
+                assertEquals(key, parsed.hasPmt);
+                if (key) assertEquals(hevc ? 0x24 : 0x1b, parsed.pmtStreamType);
+                assertEquals(key, parsed.pes.randomAccess);
+                assertEquals(pts & 0x1ffffffffL, parsed.pes.pts);
+                assertEquals(parsed.pes.pts, parsed.pes.pcr);
+                byte[] pes = parsed.pes.body.toByteArray();
+                assertEquals(prefix + size, pes.length);
+                if (key) assertArrayEquals(csd, java.util.Arrays.copyOfRange(pes, prefix - csd.length, prefix));
+                assertArrayEquals(java.util.Arrays.copyOfRange(frame, off, off + size), tail(pes, size));
+                pts += rng.nextInt(1, 3000);
+            }
+        });
+    }
+
 }

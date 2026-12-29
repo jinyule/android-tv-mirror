@@ -172,10 +172,13 @@ final class MirrorHub {
                 }
             }
             Session cur = current;
-            String curId = cur == null || cur.isClosed() ? null : cur.deviceId;
+            boolean closing = cur != null && cur.isClosed();
+            String curId = cur == null || closing || takeover.exited(cur.admission) ? null : cur.deviceId;
+            // close 到清理回调之间可能隔几秒：同样按已经断开判定，仍由清理线程收尾和通知界面。
+            if (closing) finishApproval(cur, cur.endReason(), null);
             // 读完 HELLO、等槽位的这段时间里电视上可能按了「忘掉记住的手机」：在锁里再看一眼
             if (v == TrustStore.Verdict.KNOWN && !trust.has(s.deviceId)) v = TrustStore.Verdict.UNKNOWN;
-            boolean known = v == TrustStore.Verdict.KNOWN || s.scannedCodeStillValid() || resumesWithoutId(s, Protocol.nowUs());
+            boolean known = v == TrustStore.Verdict.KNOWN || s.scannedCodeStillValid() || resumesWithoutId(s, closing ? cur : null, Protocol.nowUs());
             d = takeover.decide(s.takeoverRequest().trusted(known).disputed(v == TrustStore.Verdict.DISPUTED).hold(hold),
                     curId, Protocol.nowUs());
             if (d.accepted()) {
@@ -204,8 +207,14 @@ final class MirrorHub {
     }
 
     /** 不带 id 的设备（如 testsender）记不住：同一个 IP 断线 30 秒内接回来的不再问。 */
-    private static boolean resumesWithoutId(Session s, long nowUs) {
-        return !TrustStore.usableId(s.deviceId) && lastEndIp != null && s.deviceId.equals(lastEndId)
+    private static boolean resumesWithoutId(Session s, Session closing, long nowUs) {
+        if (TrustStore.usableId(s.deviceId)) return false;
+        if (closing != null) {
+            EndReason reason = closing.endReason();
+            return !forgotten(closing) && !takeover.exited(closing.admission) && reason != null && reason.isDisconnect()
+                    && s.deviceId.equals(closing.deviceId) && s.remoteIp().equals(closing.remoteIp());
+        }
+        return lastEndIp != null && s.deviceId.equals(lastEndId)
                 && lastEnd != null && lastEnd.isDisconnect() && nowUs - lastEndUs < EndReason.RECONNECT_WINDOW_US
                 && lastEndIp.equals(s.remoteIp());
     }
@@ -330,12 +339,12 @@ final class MirrorHub {
         synchronized (MirrorHub.class) {
             if (pending != s) return;
             old = s.replacing;
+            takeover.refund(s.admission.key, Protocol.nowUs());
             s.replacing = null;
             pending = null;
             MirrorHub.class.notifyAll();
             oldEndedSilently = old != null && current == null;
         }
-        takeover.refund(s.admission.key, Protocol.nowUs());
         if (oldEndedSilently) {
             // 旧会话在这期间自己结束了，它的结束通知因为正在被接管而没发给界面，这里补上
             notifyEnded(old, old.endReason());
@@ -351,7 +360,7 @@ final class MirrorHub {
         boolean started = false;
         try {
             // A15 / n7：新会话在接管前已被关掉（主页键离开）就不再动旧会话，旧会话按离开自己结束
-            if (old != null && !s.isClosed()) {
+            if (old != null && !s.isClosed() && !takeover.exited(s.admission)) {
                 Log.i(TAG, "新连接 #" + s.id + " 替换旧连接 #" + old.id);
                 old.close(Protocol.BYE_REPLACED, true);
                 if (!old.awaitStopped(REPLACE_WAIT_MS)) {
@@ -359,16 +368,17 @@ final class MirrorHub {
                 }
             }
             synchronized (MirrorHub.class) {
-                if (s.isClosed()) {
+                if (s.isClosed() || takeover.exited(s.admission)) {
                     Log.i(TAG, "新连接 #" + s.id + " 在启动前已断开");
                 } else {
                     s.reconnect = isReconnect(s, old, Protocol.nowUs());
+                    if (old != null) finishApproval(old, old.endReason(), s);
                     current = s;
                     started = s.start(surface);
-                    if (!started && current == s) current = null;
+                    if (started) takeover.settle(s.admission.key);
+                    else if (current == s) current = null;
                 }
             }
-            if (started) takeover.settle(s.admission.key);
         } finally {
             boolean oldEndedSilently;
             synchronized (MirrorHub.class) {
@@ -415,20 +425,22 @@ final class MirrorHub {
     static void onTvExit() {
         long now = Protocol.nowUs();
         Session p;
-        Session cur;
+        java.util.Set<String> keys;
         synchronized (MirrorHub.class) {
             p = pending;
-            cur = current;
+            Session cur = current;
+            TakeoverPolicy.Current c = null;
+            if (cur != null && !cur.isClosed()) {
+                // 观察 1：链路看起来断着（手机每秒发 PING，2 秒没收到任何消息）时 BYE tv_exit 大概率送不到，
+                // 手机会在重连预算内连回来——把它也记一次「空闲时也拒绝」。链路正常时 BYE 一定送到，不记（否则
+                // 用户回到手机上马上重新投会被拒一次）
+                boolean stalled = now - cur.lastRecvUs() >= CURRENT_STALL_MARK_US;
+                String key = cur.admission != null ? cur.admission.key : TakeoverPolicy.key(cur.deviceId, cur.remoteIp());
+                c = new TakeoverPolicy.Current(key, cur.hasWaitFields(), stalled);
+            }
+            keys = takeover.onTvExit(now, c);
+            lastEndIp = null;
         }
-        TakeoverPolicy.Current c = null;
-        if (cur != null && !cur.isClosed()) {
-            // 观察 1：链路看起来断着（手机每秒发 PING，2 秒没收到任何消息）时 BYE tv_exit 大概率送不到，
-            // 手机会在重连预算内连回来——把它也记一次「空闲时也拒绝」。链路正常时 BYE 一定送到，不记（否则
-            // 用户回到手机上马上重新投会被拒一次）
-            boolean stalled = now - cur.lastRecvUs() >= CURRENT_STALL_MARK_US;
-            c = new TakeoverPolicy.Current(TakeoverPolicy.key(cur.deviceId, cur.remoteIp()), cur.hasWaitFields(), stalled);
-        }
-        java.util.Set<String> keys = takeover.onTvExit(now, c);
         // keys 里是手机 id，不进日志
         if (!keys.isEmpty()) Log.i(TAG, "离开播放页：记为拒绝 " + keys.size() + " 台");
         if (p != null) {
@@ -521,17 +533,24 @@ final class MirrorHub {
         return ok;
     }
 
+    /** 只在 Hub 锁内调用。旧 ACK 未确认的同机重连仍要等新握手成功才能用掉批准。 */
+    private static void finishApproval(Session s, EndReason reason, Session next) {
+        if (s.admission == null || s.phoneHeard || reason == null || !reason.isDisconnect() || forgotten(s)) return;
+        if (next != null && next.admission != null && s.deviceId.equals(next.deviceId) && s.admission.key.equals(next.admission.key)) {
+            takeover.transferApproval(s.admission, next.admission, Protocol.nowUs());
+        } else {
+            takeover.restoreApproval(s.admission, Protocol.nowUs());
+        }
+    }
+
     static void onSessionEnded(final Session s, final EndReason reason) {
         synchronized (MirrorHub.class) {
+            if (current != s) return; // 已被替换，不通知界面也不再退批准
             boolean forgotten = forgotten(s);
-            // 一条手机消息都没等到就断了：多半没收到 HELLO_ACK，刚按过的确认还给它
-            if (!forgotten && !s.phoneHeard && reason != null && reason.isDisconnect()) {
-                takeover.restoreApproval(s.admission, Protocol.nowUs());
-            }
-            if (current != s) return; // 已被替换，不通知界面
+            finishApproval(s, reason, pending);
             current = null;
             lastEndId = s.deviceId;
-            lastEndIp = forgotten ? null : s.remoteIp();
+            lastEndIp = forgotten || takeover.exited(s.admission) ? null : s.remoteIp();
             lastEndUs = Protocol.nowUs();
             lastEnd = reason;
             // 正在被新连接接管：不通知界面（避免播放页闪回等待页再回来），由 activate/cancelAdmit 收尾

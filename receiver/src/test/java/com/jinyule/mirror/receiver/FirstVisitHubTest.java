@@ -767,4 +767,80 @@ public class FirstVisitHubTest {
         MirrorHub.cancelAdmit(p.session);
         assertNull(connect(ID, fresh()).tv);
     }
+
+    @Test(timeout = 20000)
+    public void exitBetweenLostAckAndCleanupCancelsApproval() throws Exception {
+        assertNull(connect(ID, fresh()).tv);
+        approve();
+        Phone old = connect(ID, fresh());
+        synchronized (MirrorHub.class) {
+            old.tv.close(EndReason.connectionError("ACK 丢失"), false);
+            MirrorHub.onTvExit(); // 清理回调还在等锁
+        }
+        hangUp(old);
+        assertNull("退出后不能再退回先前的同意", connect(ID, fresh()).tv);
+    }
+
+    @Test(timeout = 20000)
+    public void lostAckMayRetryBeforeCleanupWithoutLeavingAnotherApproval() throws Exception {
+        assertNull(connect(ID, fresh()).tv);
+        approve();
+        Phone old = connect(ID, fresh());
+        Phone retry = hello(ID, fresh());
+        synchronized (MirrorHub.class) {
+            old.tv.close(EndReason.connectionError("ACK 丢失"), false);
+            assertTrue("清理还没回调也该认这次同意", MirrorHub.admit(retry.session).accepted());
+        }
+        retry.session.acceptHello(TV, 1000000);
+        MirrorHub.activate(retry.session);
+        retry.tv = retry.session;
+        speak(retry);
+        hangUp(retry);
+        MirrorHub.useTrustStore(new TrustStore(new TextStorage.Memory(), TV_ID));
+        assertNull("旧清理回调不能重复退回", connect(ID, fresh()).tv);
+    }
+
+    @Test(timeout = 20000)
+    public void replacementSpendsOriginalApprovalEvenIfOldEndsWhileAdmitted() throws Exception {
+        assertNull(connect(ID, fresh()).tv);
+        approve();
+        Phone old = connect(ID, fresh());
+        Phone retry = hello(ID, fresh());
+        assertTrue(MirrorHub.admit(retry.session).accepted());
+        hangUp(old);
+        retry.session.acceptHello(TV, 1000000);
+        MirrorHub.activate(retry.session);
+        retry.tv = retry.session;
+        speak(retry);
+        hangUp(retry);
+        MirrorHub.useTrustStore(new TrustStore(new TextStorage.Memory(), TV_ID));
+        assertNull(connect(ID, fresh()).tv);
+    }
+
+    @Test(timeout = 20000)
+    public void exitDoesNotRestoreAnonymousReconnectGraceDuringCleanup() throws Exception {
+        assertNull(connect(null, fresh()).tv);
+        approve();
+        Phone old = connect(null, fresh());
+        ping(old);
+        synchronized (MirrorHub.class) {
+            old.tv.close(EndReason.connectionError("离开时断线"), false);
+            MirrorHub.onTvExit();
+        }
+        hangUp(old);
+        assertNull(connect(null, fresh()).tv);
+    }
+
+    @Test(timeout = 20000)
+    public void overlappingRetryCanLoseItsOwnAck() throws Exception {
+        assertNull(connect(ID, fresh()).tv);
+        approve();
+        Phone first = connect(ID, fresh());
+        Phone next = connect(ID, fresh());
+        assertNotNull(first.tv);
+        assertTrue(next.tv.reconnect);
+        hangUp(next);
+        assertNotNull("两个 ACK 都丢失也只需同意一次", connect(ID, fresh()).tv);
+    }
+
 }

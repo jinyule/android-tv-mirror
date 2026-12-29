@@ -22,17 +22,18 @@ import org.robolectric.annotation.Config;
 public class AudioLateArrivalTest {
     private static final int RATE = 48000;
 
+    private final AudioTimeline time = new AudioTimeline();
     private AudioPipeline pipeline;
     private Stats stats;
 
     @After
     public void tearDown() {
-        if (pipeline != null) pipeline.stop();
+        if (pipeline != null) time.stop(pipeline);
     }
 
     private void start(boolean quality) {
         PlayoutClock clock = new PlayoutClock();
-        long now = Protocol.nowUs();
+        long now = time.nowUs();
         clock.addPong(now, now, now, now);
         stats = new Stats();
         AudioPipeline.Host host = new AudioPipeline.Host() {
@@ -40,8 +41,8 @@ public class AudioLateArrivalTest {
             @Override public boolean audioIsMasterClock() { return false; }
             @Override public void onAudioPlaying() {}
         };
-        pipeline = new AudioPipeline(host, stats, clock, null, (rate, ch) -> new AudioResyncTest.RealtimeSink());
-        pipeline.start();
+        pipeline = new AudioPipeline(host, stats, clock, null, (rate, ch) -> new AudioResyncTest.RealtimeSink(time), time);
+        time.start(pipeline);
     }
 
     private static Message chunk(long ptsUs, boolean sound) {
@@ -54,7 +55,7 @@ public class AudioLateArrivalTest {
 
     /** 手机按实时每 10ms 采一块（采集时刻连续）；采集时刻落在卡顿里的块等卡顿结束才一口气送到。 */
     private final class Phone {
-        final long t0 = Protocol.nowUs();
+        final long t0 = time.nowUs();
         int next;
 
         /** 按实时送到 untilMs（相对 t0）；stallFromMs～stallToMs 之间采的块卡住，到 stallToMs 才送。 */
@@ -62,8 +63,7 @@ public class AudioLateArrivalTest {
             for (; next * 10L < untilMs; next++) {
                 long ptsMs = next * 10L;
                 long deliverMs = ptsMs >= stallFromMs && ptsMs < stallToMs ? stallToMs : ptsMs;
-                long wait = t0 + deliverMs * 1000L - Protocol.nowUs();
-                if (wait > 0) Thread.sleep(wait / 1000, (int) (wait % 1000) * 1000);
+                time.until(t0 + deliverMs * 1000L);
                 boolean sound = ptsMs < stallFromMs || soundAfterStall;
                 pipeline.enqueue(chunk(t0 + ptsMs * 1000L, sound));
             }
@@ -82,7 +82,7 @@ public class AudioLateArrivalTest {
         p.run(1500, -1, -1, true);
         long droppedBefore = droppedMs();
         p.run(2600, 1500, 2030, true);
-        Thread.sleep(50);
+        time.sleep(50);
         assertEquals("到达断开超过 500ms 照旧重建输出", 1, stats.audioResyncs.get());
         long dropped = droppedMs() - droppedBefore;
         assertTrue("晚到 530ms 只该跳过一点（修前约 520ms），实际 " + dropped + "ms", dropped < 100);
@@ -96,7 +96,7 @@ public class AudioLateArrivalTest {
         p.run(1500, -1, -1, true);
         long droppedBefore = droppedMs();
         p.run(3000, 1500, 2300, true);
-        Thread.sleep(50);
+        time.sleep(50);
         assertEquals(1, stats.audioResyncs.get());
         assertEquals("追回期里不整段丢", 0, stats.audioBacklogDrops.get());
         long dropped = droppedMs() - droppedBefore;
@@ -112,7 +112,7 @@ public class AudioLateArrivalTest {
         p.run(1500, -1, -1, true);
         long droppedBefore = droppedMs();
         p.run(2600, 1500, 2030, true);
-        Thread.sleep(50);
+        time.sleep(50);
         assertEquals(1, stats.audioResyncs.get());
         long dropped = droppedMs() - droppedBefore;
         assertTrue("low_latency 照旧跳过晚到的部分，实际 " + dropped + "ms", dropped > 300);
@@ -127,7 +127,7 @@ public class AudioLateArrivalTest {
         long jumpsBefore = stats.audioJumps.get();
         long droppedBefore = droppedMs();
         p.run(4000, 1500, 1800, true);
-        Thread.sleep(50);
+        time.sleep(50);
         assertEquals("不算断流", 0, stats.audioResyncs.get());
         assertEquals("不交叉淡化切", jumpsBefore, stats.audioJumps.get());
         long dropped = droppedMs() - droppedBefore;
@@ -143,7 +143,7 @@ public class AudioLateArrivalTest {
         p.run(1500, -1, -1, true);
         long jumpsBefore = stats.audioJumps.get();
         p.run(4500, 1500, 1800, false);
-        Thread.sleep(50);
+        time.sleep(50);
         assertEquals("不交叉淡化切", jumpsBefore, stats.audioJumps.get());
         assertTrue("静音时整块跳过，3 秒内追回：偏差 " + stats.audioErrMs + "ms", Math.abs(stats.audioErrMs) < 15);
     }
