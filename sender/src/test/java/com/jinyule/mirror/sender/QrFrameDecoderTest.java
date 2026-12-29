@@ -101,4 +101,41 @@ public class QrFrameDecoderTest {
         int mid = up[1 * 4 + 1] & 0xFF;
         assertTrue("" + mid, mid > 10 && mid < 40);
     }
+
+    /** 76d8dff7 全图采样和卷积的固定输出，独立于是否识别成功。 */
+    @Test public void originalFramePixelsAndNoiseStream() {
+        int[] frames = {-113579004, -244002703, 418504531, 173604501, -1311501854, 830462996};
+        long[] next = {-7586431534835527532L, 6825809474864388171L, 1985211868463564625L,
+                7134736597658806498L, 8513082496405343312L, -4607626811648472145L};
+        ScanRangeSim sim = new ScanRangeSim();
+        ScanRangeSim.Setup s = new ScanRangeSim.Setup();
+        for (int i = 0; i < frames.length; i++) {
+            Random noise = new Random(i + 11);
+            ScanRangeSim.Hold hold = ScanRangeSim.Hold.random(noise);
+            s.ss = 2 + i % 2;
+            double offset = i < 2 ? 0 : 720.5;
+            byte[] frame = sim.frame(s, hold, ScanRangeSim.pxPerTv(s, 4), 1 + i % 2,
+                    i % 2 == 0 ? offset : -offset, i < 4 ? offset : -offset, noise);
+            assertEquals("frame " + i, frames[i], java.util.Arrays.hashCode(frame));
+            assertEquals(next[i], noise.nextLong());
+        }
+    }
+
+    @Test public void bilinearProperty() {
+        com.jinyule.mirror.proto.testing.Prop.forAll("bilinear", 100, r -> {
+            int w = r.nextInt(1, 75), h = r.nextInt(1, 60), stride = w + 7;
+            byte[] src = r.bytes(stride * (h + 2));
+            byte[] actual = QrFrameDecoder.upscale2(src, stride, 3, 2, w, h);
+            for (int y = 0; y < h * 2; y++) {
+                for (int x = 0; x < w * 2; x++) {
+                    int i = (y / 2 + 2) * stride + x / 2 + 3;
+                    int dx = x == 0 || x == w * 2 - 1 ? 0 : (x % 2 == 0 ? -1 : 1);
+                    int dy = y == 0 || y == h * 2 - 1 ? 0 : (y % 2 == 0 ? -stride : stride);
+                    int weighted = 9 * (src[i] & 255) + 3 * (src[i + dx] & 255) + 3 * (src[i + dy] & 255)
+                            + (src[i + dx + dy] & 255);
+                    assertEquals((weighted + 8) / 16, actual[y * 2 * w + x] & 255);
+                }
+            }
+        });
+    }
 }

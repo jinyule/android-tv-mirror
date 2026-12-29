@@ -115,10 +115,25 @@ class ScanRangeSim {
         double tcx = tileX + tileSide() / 2.0, tcy = tileY + tileSide() / 2.0;
         double cos = Math.cos(h.rot), sin = Math.sin(h.rot);
         int x0 = (W - H) / 2;
-        float[] img = new float[H * H];
+        double opt = zoom / s.nativePerPx;
+        double shake = (0.2 + r.nextDouble() * 0.4) * zoom;
+        double sigma = Math.sqrt(opt * opt + shake * shake);
+        // 若采样落在码卡内，d=max(|u|,|v|) ≤ R·|k| ≤ R·(1+a·d)。
+        // 解出保守包围盒，再留卷积半径与一个整像素。透视太强就退回全幅。
+        double radius = tileSide() * scale * (Math.abs(cos) + Math.abs(sin)) / 2;
+        double a = (Math.abs(h.keyX) + Math.abs(h.keyY)) * 4 / H;
+        double pad = a * radius < 1 ? radius / (1 - a * radius) + Math.ceil(3 * sigma) + 1
+                : Double.POSITIVE_INFINITY;
+        int left = Math.max(0, (int) Math.floor(fcx - x0 - pad));
+        int right = Math.min(H, (int) Math.ceil(fcx - x0 + pad));
+        int top = Math.max(0, (int) Math.floor(fcy - pad));
+        int bottom = Math.min(H, (int) Math.ceil(fcy + pad));
+        int width = Math.max(0, right - left);
+        int height = Math.max(0, bottom - top);
+        float[] img = new float[width * height];
         final int ss = s.ss;
-        for (int y = 0; y < H; y++) {
-            for (int x = 0; x < H; x++) {
+        for (int y = top; y < bottom; y++) {
+            for (int x = left; x < right; x++) {
                 double acc = 0;
                 for (int sy = 0; sy < ss; sy++) {
                     for (int sx = 0; sx < ss; sx++) {
@@ -131,24 +146,25 @@ class ScanRangeSim {
                         acc += tv(tcx + ru / scale, tcy + rv / scale);
                     }
                 }
-                img[y * H + x] = (float) (acc / (ss * ss));
+                img[(y - top) * width + x - left] = (float) (acc / (ss * ss));
             }
         }
-        double opt = zoom / s.nativePerPx;           // 镜头模糊 σ=1 传感器像素，换成分析像素
-        double shake = (0.2 + r.nextDouble() * 0.4) * zoom;
-        blur(img, H, H, Math.sqrt(opt * opt + shake * shake));
+        float background = blur(img, width, height, sigma);
         byte[] out = new byte[W * H];
         for (int y = 0; y < H; y++) {
             for (int x = 0; x < H; x++) {
-                double vv = img[y * H + x] * h.gain + 6 + r.nextGaussian() * 3;
+                // 随机流和全图版逐像素一致，不能跳过背景的高斯噪声。
+                float sample = y >= top && y < bottom && x >= left && x < right
+                        ? img[(y - top) * width + x - left] : background;
+                double vv = sample * h.gain + 6 + r.nextGaussian() * 3;
                 out[y * W + x0 + x] = (byte) Math.max(0, Math.min(255, (int) Math.round(vv)));
             }
         }
         return out;
     }
 
-    static void blur(float[] a, int w, int hgt, double sigma) {
-        if (sigma < 0.05) return;
+    private float blur(float[] a, int w, int hgt, double sigma) {
+        if (sigma < 0.05) return pageLum;
         int rad = (int) Math.ceil(sigma * 3);
         float[] k = new float[rad * 2 + 1];
         float sum = 0;
@@ -167,6 +183,11 @@ class ScanRangeSim {
                 for (int i = -rad; i <= rad; i++) v += t[Math.max(0, Math.min(hgt - 1, y + i)) * w + x] * k[i + rad];
                 a[y * w + x] = v;
             }
+        // 常量背景也要按原浮点顺序做两次卷积，否则叠加曝光噪声后偶尔差一个灰阶。
+        float horizontal = 0, background = 0;
+        for (float weight : k) horizontal += pageLum * weight;
+        for (float weight : k) background += horizontal * weight;
+        return background;
     }
 
     /** 1 倍时一个电视像素占几个分析像素：电视宽 / 1920 × 分析帧短边每米像素。 */
