@@ -42,6 +42,9 @@ final class InvariantTests: XCTestCase {
     }
 
     func testSendBufferBounds() {
+        XCTAssertEqual(Connection.sendBufferBytes(videoBps: .max, rttUs: .max), 1 << 20)
+        XCTAssertEqual(CongestionController.bitsPerSecond(.max, .max), 8_000_000)
+        XCTAssertEqual(CongestionController.bitsPerSecond(.max, 1), .max)
         XCTAssertEqual(Connection.sendBufferBytes(videoBps: 8_000_000, rttUs: .max), 1 << 20)
         XCTAssertEqual(Connection.sendBufferBytes(videoBps: 8_000_000, rttUs: .min), 238_720)
     }
