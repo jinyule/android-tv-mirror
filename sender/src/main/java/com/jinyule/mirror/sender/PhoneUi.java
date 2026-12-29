@@ -17,6 +17,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -84,6 +85,20 @@ final class PhoneUi {
         v.setDefaultFocusHighlightEnabled(false);
         v.setOnFocusChangeListener((view, has) -> view.setForeground(has
                 ? rect(0, radiusDp, c.night ? c.amber : c.amberText, 2) : null));
+    }
+
+    /** 每次读屏查询时再取勾选状态。没有覆盖 enabled 的行沿用 View 本身的状态。 */
+    static void checkable(View row, Class<? extends View> role, java.util.function.BooleanSupplier checked, Boolean enabled) {
+        row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @SuppressWarnings("deprecation") // 新的写法要 API 36
+            @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(role.getName());
+                info.setCheckable(true);
+                info.setChecked(checked.getAsBoolean());
+                if (enabled != null) info.setEnabled(enabled);
+            }
+        });
     }
 
     // ---------------- 文字 ----------------
@@ -318,9 +333,17 @@ final class PhoneUi {
     }
 
     LinearLayout hbox() {
+        return hbox(Gravity.CENTER_VERTICAL);
+    }
+
+    LinearLayout topRow() {
+        return hbox(Gravity.TOP);
+    }
+
+    private LinearLayout hbox(int gravity) {
         LinearLayout l = new LinearLayout(ctx);
         l.setOrientation(LinearLayout.HORIZONTAL);
-        l.setGravity(Gravity.CENTER_VERTICAL);
+        l.setGravity(gravity);
         return l;
     }
 
@@ -338,6 +361,21 @@ final class PhoneUi {
 
     static LinearLayout.LayoutParams weight1() {
         return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+    }
+
+    LinearLayout.LayoutParams weight1(float leftDp, float rightDp) {
+        LinearLayout.LayoutParams p = weight1();
+        if (leftDp != 0) p.leftMargin = dp(leftDp);
+        if (rightDp != 0) p.rightMargin = dp(rightDp);
+        return p;
+    }
+
+    LinearLayout.LayoutParams fillW(float topDp) {
+        return topMargin(fillW(), topDp);
+    }
+
+    LinearLayout.LayoutParams wrap(float topDp) {
+        return topMargin(wrap(), topDp);
     }
 
     LinearLayout.LayoutParams topMargin(LinearLayout.LayoutParams p, float dpTop) {
@@ -460,12 +498,9 @@ final class PhoneUi {
         if (sub != null) {
             TextView s = text(sub, PhoneType.ROW_SUB, c.text2);
             if (!wrapSub) PhoneType.singleLine(s);
-            texts.addView(s, topMargin(fillW(), 1));
+            texts.addView(s, fillW(1));
         }
-        LinearLayout.LayoutParams tp = weight1();
-        tp.leftMargin = dp(14);
-        tp.rightMargin = dp(8);
-        r.addView(texts, tp);
+        r.addView(texts, weight1(14, 8));
         if (right != null) r.addView(right);
         if (l != null) clickable(r, rect(0, 0), 0, l);
         return r;
@@ -501,11 +536,15 @@ final class PhoneUi {
 
     /** 文字按钮 nbtn：高 44、圆角 22、surface2 底、amberText 字。 */
     TextView nbtn(String label, View.OnClickListener l) {
-        TextView b = text(label, PhoneType.BTN, c.amberText);
+        return nbtn(label, false, l);
+    }
+
+    TextView nbtn(String label, boolean primary, View.OnClickListener l) {
+        TextView b = text(label, PhoneType.BTN, primary ? c.ink : c.amberText);
         b.setGravity(Gravity.CENTER);
         b.setMinHeight(dp(44));
         b.setPadding(dp(16), 0, dp(16), 0);
-        clickable(b, rect(c.surface2, 22), 22, l);
+        clickable(b, rect(primary ? c.amber : c.surface2, 22), 22, l);
         return b;
     }
 
@@ -540,16 +579,16 @@ final class PhoneUi {
         b.setPadding(0, 0, onClose != null ? dp(30) : 0, 0);
         TextView t = text(card.title, PhoneType.NOTICE_TITLE, c.text1);
         b.addView(t);
-        b.addView(text(card.body, PhoneType.NOTICE_BODY, c.text2), topMargin(fillW(), 3));
+        b.addView(text(card.body, PhoneType.NOTICE_BODY, c.text2), fillW(3));
         if (extraOut != null) {
             TextView extra = text(card.extra, PhoneType.NOTICE_BODY, c.text2);
             extra.setVisibility(card.extra == null ? View.GONE : View.VISIBLE);
-            b.addView(extra, topMargin(fillW(), 6));
+            b.addView(extra, fillW(6));
             extraOut[0] = extra;
         }
         if (card.code != null) {
             TextView code = text(card.code, PhoneType.CODE, c.text3);
-            b.addView(code, topMargin(fillW(), 6));
+            b.addView(code, fillW(6));
         }
         if (!card.buttons.isEmpty() && onButton != null) {
             // dev-verify-4 A2：按钮按内容定宽、放不下就换行（原型 .n-acts flex-wrap, gap 8），不再均分宽度把字挤折行
@@ -557,11 +596,9 @@ final class PhoneUi {
             for (SessionUi.CardButton cb : card.buttons) {
                 acts.addView(nbtn(cb.label, v -> onButton.onButton(cb.action)));
             }
-            b.addView(acts, topMargin(fillW(), 10));
+            b.addView(acts, fillW(10));
         }
-        LinearLayout.LayoutParams bp = weight1();
-        bp.leftMargin = dp(12);
-        h.addView(b, bp);
+        h.addView(b, weight1(12, 0));
         outer.addView(h);
         if (onClose != null) {
             FrameLayout x = new FrameLayout(ctx);
@@ -570,7 +607,7 @@ final class PhoneUi {
             clickable(x, rect(0, 24), 24, onClose);
             outer.addView(x, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END | Gravity.TOP));
         }
-        outer.setLayoutParams(topMargin(fillW(), 12));
+        outer.setLayoutParams(fillW(12));
         return outer;
     }
 
@@ -669,7 +706,7 @@ final class PhoneUi {
         tp.bottomMargin = dp(12);
         h.addView(t, tp);
         if (r.link != null) h.addView(link(r.link, null, true, false, onLink));
-        h.setLayoutParams(topMargin(fillW(), 10));
+        h.setLayoutParams(fillW(10));
         return h;
     }
 
@@ -683,9 +720,7 @@ final class PhoneUi {
         dot.setBackground(rect(c.amberText, 3.5f));
         top.addView(dot, lp(dp(7), dp(7)));
         TextView eb = text(sc.eyebrow, PhoneType.SW_EYEBROW, c.amberText);
-        LinearLayout.LayoutParams ep = weight1();
-        ep.leftMargin = dp(7);
-        top.addView(eb, ep);
+        top.addView(eb, weight1(7, 0));
         TextView meta = text("", PhoneType.SCREEN_META, c.amberText);
         meta.setFontFeatureSettings("tnum");
         updateNumText(meta, sc.meta, PhoneType.SCREEN_META, PhoneType.META_NUM);
@@ -695,22 +730,21 @@ final class PhoneUi {
         TextView t = text(sc.title, PhoneType.SW_TITLE, c.text1);
         t.setMaxLines(2);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        v.addView(t, topMargin(fillW(), 8));
+        v.addView(t, fillW(8));
         TextView s = text(sc.sub, PhoneType.SW_SUB, c.text2);
         s.setMaxLines(2);
         s.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        v.addView(s, topMargin(fillW(), 3));
+        v.addView(s, fillW(3));
         LinearLayout acts = hbox();
         acts.addView(nbtn(sc.button, onButton));
-        v.addView(acts, topMargin(fillW(), 10));
-        v.setLayoutParams(topMargin(fillW(), 12));
+        v.addView(acts, fillW(10));
+        v.setLayoutParams(fillW(12));
         return v;
     }
 
     /** 模式卡（两列，IMPL-SPEC §3.1.5）。 */
     View modeCards(String current, ModeHandler h) {
-        LinearLayout row = hbox();
-        row.setGravity(Gravity.TOP);
+        LinearLayout row = topRow();
         String[] modes = {com.jinyule.mirror.proto.Protocol.MODE_LOW_LATENCY, com.jinyule.mirror.proto.Protocol.MODE_QUALITY};
         for (int i = 0; i < 2; i++) {
             String m = modes[i];
@@ -720,9 +754,9 @@ final class PhoneUi {
             v.setPadding(dp(14), dp(14), dp(14), dp(13));
             v.addView(icon(i == 0 ? "bolt" : "film", 22, on ? c.amberText : c.text2));
             v.addView(text(i == 0 ? Copy.P_MODE_LOW : Copy.P_MODE_QUALITY, PhoneType.MODE_TITLE, c.text1),
-                    topMargin(fillW(), 6));
+                    fillW(6));
             v.addView(text(i == 0 ? Copy.P_MODE_LOW_DESC : Copy.P_MODE_QUALITY_DESC, PhoneType.MODE_SUB, c.text2),
-                    topMargin(fillW(), 6));
+                    fillW(6));
             card.addView(v);
             GradientDrawable bg;
             if (on) {
@@ -786,15 +820,14 @@ final class PhoneUi {
         LinearLayout v = vbox();
         v.setPadding(dp(16), dp(14), dp(16), dp(14));
         for (int i = 0; i < rows.size(); i++) {
-            LinearLayout h = hbox();
-            h.setGravity(Gravity.TOP);
+            LinearLayout h = topRow();
             h.addView(text(rows.get(i)[0], PhoneType.KV, c.text2), lp(dp(80), ViewGroup.LayoutParams.WRAP_CONTENT));
             TextView val = text("", PhoneType.KV, c.text1);
             val.setFontFeatureSettings("tnum");
             updateNumText(val, rows.get(i)[1], PhoneType.KV, PhoneType.KV_NUM);
             h.addView(val, weight1());
             if (valuesOut != null && i < valuesOut.length) valuesOut[i] = val;
-            v.addView(h, topMargin(fillW(), i == 0 ? 0 : 8));
+            v.addView(h, fillW(i == 0 ? 0 : 8));
         }
         return v;
     }

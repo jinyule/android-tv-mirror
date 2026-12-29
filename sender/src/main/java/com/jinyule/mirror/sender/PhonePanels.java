@@ -16,7 +16,6 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
-import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -80,7 +79,7 @@ final class PhonePanels {
 
             TextView hint = ui.text(Copy.P_MANUAL_HELP, PhoneType.HELP, ui.c.text2);
             hint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            view.addView(hint, ui.topMargin(PhoneUi.fillW(), 8));
+            view.addView(hint, ui.fillW(8));
             Runnable updateBorder = () -> {
                 int color = invalid ? ui.c.red : field.hasFocus() ? ui.c.amberLine : ui.c.text3;
                 field.setBackground(ui.rect(ui.c.bg, 14, color, 1.5f));
@@ -162,18 +161,10 @@ final class PhonePanels {
             }
             addOptions(fills);
             view.addView(ui.text(Copy.P_SETTINGS_FIT_HELP, PhoneType.HELP, ui.c.text2),
-                    ui.topMargin(PhoneUi.fillW(), 8));
+                    ui.fillW(8));
             crop = toggleRow(Copy.P_SETTINGS_CROP, Copy.P_SETTINGS_CROP_DESC, onCrop);
-            crop.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-                @Override
-                public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
-                    super.onInitializeAccessibilityNodeInfo(host, info);
-                    info.setClassName("android.widget.Switch");
-                    info.setCheckable(true);
-                    info.setChecked(Boolean.TRUE.equals(lastCrop));
-                }
-            });
-            view.addView(crop, ui.topMargin(PhoneUi.fillW(), 14));
+            PhoneUi.checkable(crop, android.widget.Switch.class, () -> Boolean.TRUE.equals(lastCrop), null);
+            view.addView(crop, ui.fillW(14));
             view.addView(ui.btn2(Copy.P_SETTINGS_DONE, true, v -> onDone.run()));
         }
 
@@ -199,7 +190,7 @@ final class PhonePanels {
         private void addHeading(String title) {
             TextView heading = ui.text(title, PhoneType.SUB_HEAD, ui.c.text1);
             heading.setAccessibilityHeading(true);
-            view.addView(heading, ui.topMargin(PhoneUi.fillW(), 14));
+            view.addView(heading, ui.fillW(14));
         }
 
         private LinearLayout option(String title, String subtitle, Runnable onClick) {
@@ -207,14 +198,13 @@ final class PhonePanels {
             item.setMinimumHeight(ui.dp(62));
             item.setPadding(ui.dp(8), ui.dp(9), ui.dp(8), ui.dp(9));
             item.addView(ui.text(title, PhoneType.SEG_TITLE, ui.c.text1));
-            item.addView(ui.text(subtitle, PhoneType.SEG_SUB, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 4));
+            item.addView(ui.text(subtitle, PhoneType.SEG_SUB, ui.c.text2), ui.fillW(4));
             ui.clickable(item, ui.rect(ui.c.bg, 12, ui.c.line2, 1), 12, v -> onClick.run());
             return item;
         }
 
         private void addOptions(LinearLayout[] choices) {
-            LinearLayout row = ui.hbox();
-            row.setGravity(Gravity.TOP);
+            LinearLayout row = ui.topRow();
             if (ui.ctx.getResources().getConfiguration().fontScale >= 1.5f
                     || ui.ctx.getResources().getConfiguration().screenWidthDp < 340) {
                 row.setOrientation(LinearLayout.VERTICAL);
@@ -222,7 +212,7 @@ final class PhonePanels {
             for (int i = 0; i < choices.length; i++) {
                 LinearLayout.LayoutParams bounds;
                 if (row.getOrientation() == LinearLayout.VERTICAL) {
-                    bounds = ui.topMargin(PhoneUi.fillW(), i == 0 ? 0 : 8);
+                    bounds = ui.fillW(i == 0 ? 0 : 8);
                 } else {
                     bounds = PhoneUi.weight1();
                     bounds.height = android.view.ViewGroup.LayoutParams.MATCH_PARENT;
@@ -230,7 +220,7 @@ final class PhonePanels {
                 }
                 row.addView(choices[i], bounds);
             }
-            view.addView(row, ui.topMargin(PhoneUi.fillW(), 8));
+            view.addView(row, ui.fillW(8));
         }
 
         private void select(View item, boolean selected) {
@@ -278,10 +268,8 @@ final class PhonePanels {
             row.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
             LinearLayout labels = ui.vbox();
             labels.addView(ui.text(title, PhoneType.SEG_TITLE, ui.c.text1));
-            labels.addView(ui.text(desc, PhoneType.SEG_SUB, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 3));
-            LinearLayout.LayoutParams bounds = PhoneUi.weight1();
-            bounds.rightMargin = ui.dp(10);
-            row.addView(labels, bounds);
+            labels.addView(ui.text(desc, PhoneType.SEG_SUB, ui.c.text2), ui.fillW(3));
+            row.addView(labels, ui.weight1(0, 10));
             ui.clickable(row, ui.rect(ui.c.bg, 12, ui.c.line2, 1), 12, v -> action.run());
             return row;
         }
@@ -306,16 +294,13 @@ final class PhonePanels {
     }
 
     private static View helpItem(PhoneUi ui, LinearLayout parent, String icon, String title, String body) {
-        LinearLayout row = ui.hbox();
-        row.setGravity(Gravity.TOP);
+        LinearLayout row = ui.topRow();
         row.addView(ui.icon(icon, 18, ui.c.amberText));
         LinearLayout labels = ui.vbox();
         labels.addView(ui.text(title, PhoneType.NOTICE_TITLE, ui.c.text1));
-        labels.addView(ui.text(body, PhoneType.TIPS_ITEM, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 2));
-        LinearLayout.LayoutParams bounds = PhoneUi.weight1();
-        bounds.leftMargin = ui.dp(10);
-        row.addView(labels, bounds);
-        parent.addView(row, ui.topMargin(PhoneUi.fillW(), 10));
+        labels.addView(ui.text(body, PhoneType.TIPS_ITEM, ui.c.text2), ui.fillW(2));
+        row.addView(labels, ui.weight1(10, 0));
+        parent.addView(row, ui.fillW(10));
         return row;
     }
 }

@@ -8,7 +8,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
-import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -144,7 +143,7 @@ final class VdHelperPages {
         section(body, CopyVdHelper.VD_HX_SAFE_TITLE, CopyVdHelper.VD_HX_SAFE, 14);
         section(body, CopyVdHelper.VD_HX_OFF_TITLE, CopyVdHelper.VD_HX_OFF, 14);
         body.addView(ui.btn2(CopyVdHelper.VD_HX_CLOSE, false, v -> Overlays.dismissAnimated(privacy)),
-                ui.topMargin(PhoneUi.fillW(), 12));
+                ui.fillW(12));
         Dialog d = Overlays.sheet(activity, ui, CopyVdHelper.VD_HX_TITLE, "shield", null, body);
         privacy = d;
         d.setOnDismissListener(x -> {
@@ -392,13 +391,13 @@ final class VdHelperPages {
         LinearLayout content = page(CopyVdHelper.VD_HM_TITLE, fresh);
         content.addView(stateCard(card, cardSub), PhoneUi.fillW());
         content.addView(switchCard(CopyVdHelper.VD_HM_AUTO_TITLE, auto, autoBusy, this::toggleAuto, false),
-                ui.topMargin(PhoneUi.fillW(), 12));
+                ui.fillW(12));
         if (VdHelperUi.expireVisible(s)) {
             // 面板开着时开关先显示为「要开」，面板关掉（没确认）就拨回关（§12.10.8）
             VdHelperUi.Toggle shown = consent != null && !expire.on
                     ? new VdHelperUi.Toggle(true, true, expire.sub, null) : expire;
             content.addView(switchCard(CopyVdHelper.VD_HM_EXPIRE_TITLE, shown, expiryBusy, this::toggleExpire, false),
-                    ui.topMargin(PhoneUi.fillW(), 10));
+                    ui.fillW(10));
         }
         LinearLayout group = ui.group();
         if (VdHelperUi.stopVisible(s)) {
@@ -409,14 +408,13 @@ final class VdHelperPages {
                 CopyVdHelper.VD_HM_SHIZUKU_SUB, ui.chevron(false), false, true, v -> push(Page.SHIZUKU)));
         group.addView(ui.row(ui.iconBox("shield", false, false), CopyVdHelper.VD_HX_LINK, null, ui.chevron(false),
                 false, true, v -> openPrivacy()));
-        content.addView(group, ui.topMargin(PhoneUi.fillW(), 16));
-        if (VdHelperUi.unpairVisible(s)) content.addView(dangerRow(), ui.topMargin(PhoneUi.fillW(), 24));
+        content.addView(group, ui.fillW(16));
+        if (VdHelperUi.unpairVisible(s)) content.addView(dangerRow(), ui.fillW(24));
     }
 
     /** 状态卡（§12.10.3）：同设置成功卡尺寸，左侧圆按状态换，标题 16 sp 600，副文 13 sp text2，可带卡内按钮。 */
     private View stateCard(VdHelperUi.StateCard card, String sub) {
-        LinearLayout box = ui.hbox();
-        box.setGravity(Gravity.TOP);
+        LinearLayout box = ui.topRow();
         box.setPadding(ui.dp(16), ui.dp(18), ui.dp(16), ui.dp(18));
         boolean ok = card.badge == VdHelperUi.Badge.OK;
         box.setBackground(ui.rect(ui.c.surface1, 14, ok ? ui.c.amberLine : ui.c.line, 1));
@@ -446,19 +444,14 @@ final class VdHelperPages {
         if (sub != null) {
             boolean failed = card == VdHelperUi.StateCard.FAILED;
             words.addView(ui.text(sub, PhoneType.NOTICE_BODY, failed ? ui.c.amberText : ui.c.text2),
-                    ui.topMargin(PhoneUi.fillW(), 2));
+                    ui.fillW(2));
         }
         if (card.button != null) {
-            TextView button = ui.nbtn(card.button, v -> stateAction(card.action));
-            if (card.action != VdHelperUi.CardAction.PREPARE) {
-                button.setTextColor(ui.c.ink);
-                ui.clickable(button, ui.rect(ui.c.amber, 22), 22, v -> stateAction(card.action));
-            }
-            words.addView(button, ui.topMargin(PhoneUi.wrap(), 10));
+            TextView button = ui.nbtn(card.button, card.action != VdHelperUi.CardAction.PREPARE,
+                    v -> stateAction(card.action));
+            words.addView(button, ui.wrap(10));
         }
-        LinearLayout.LayoutParams wp = PhoneUi.weight1();
-        wp.leftMargin = ui.dp(12);
-        box.addView(words, wp);
+        box.addView(words, ui.weight1(12, 0));
         box.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         return box;
     }
@@ -483,12 +476,10 @@ final class VdHelperPages {
         row.setMinimumHeight(ui.dp(64));
         LinearLayout labels = ui.vbox();
         labels.addView(ui.text(title, SWITCH_TITLE, ui.c.text1));
-        labels.addView(ui.text(t.sub, PhoneType.HELP, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 3));
+        labels.addView(ui.text(t.sub, PhoneType.HELP, ui.c.text2), ui.fillW(3));
         if (t.hint != null) labels.addView(ui.text(t.hint, PhoneType.HELP, ui.c.amberText),
-                ui.topMargin(PhoneUi.fillW(), 4));
-        LinearLayout.LayoutParams bounds = PhoneUi.weight1();
-        bounds.rightMargin = ui.dp(12);
-        row.addView(labels, bounds);
+                ui.fillW(4));
+        row.addView(labels, ui.weight1(0, 12));
         View right;
         if (busy) {
             FrameLayout f = new FrameLayout(activity);
@@ -504,17 +495,7 @@ final class VdHelperPages {
         if (t.enabled && !busy) ui.clickable(row, bg, 14, v -> action.run());
         else row.setBackground(bg);
         row.setSelected(t.on);
-        boolean enabled = t.enabled && !busy;
-        row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @Override
-            public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                info.setClassName("android.widget.Switch");
-                info.setCheckable(true);
-                info.setChecked(t.on);
-                info.setEnabled(enabled);
-            }
-        });
+        PhoneUi.checkable(row, android.widget.Switch.class, () -> t.on, t.enabled && !busy);
         return row;
     }
 
@@ -527,7 +508,7 @@ final class VdHelperPages {
         LinearLayout words = ui.vbox();
         words.addView(ui.text(CopyVdHelper.VD_HM_UNPAIR, PhoneType.ROW_TITLE, ui.c.red));
         words.addView(ui.text(CopyVdHelper.VD_HM_UNPAIR_SUB, PhoneType.ROW_SUB, ui.c.text2),
-                ui.topMargin(PhoneUi.fillW(), 2));
+                ui.fillW(2));
         row.addView(words, PhoneUi.weight1());
         if (unpairBusy) {
             row.addView(spinner(20, ui.c.red), PhoneUi.lp(ui.dp(20), ui.dp(20)));
@@ -623,8 +604,7 @@ final class VdHelperPages {
         section(body, CopyVdHelper.VD_HC_UNDO_TITLE, CopyVdHelper.VD_HC_UNDO, 12);
         if (already) {
             // POC 修订 2：系统里本来就是不过期，不用再确认
-            LinearLayout note = ui.hbox();
-            note.setGravity(Gravity.TOP);
+            LinearLayout note = ui.topRow();
             note.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
             note.setBackground(ui.rect(ui.c.amberSoft, 12));
             LinearLayout.LayoutParams ip = PhoneUi.lp(ui.dp(18), ui.dp(18));
@@ -633,20 +613,19 @@ final class VdHelperPages {
             LinearLayout.LayoutParams tp = PhoneUi.weight1();
             tp.leftMargin = ui.dp(10);
             note.addView(ui.text(CopyVdHelper.VD_HC_SYSTEM, PhoneType.DIALOG_BODY, ui.c.text1), tp);
-            body.addView(note, ui.topMargin(PhoneUi.fillW(), 16));
+            body.addView(note, ui.fillW(16));
             body.addView(ui.btn2(CopyVdHelper.VD_HC_SYSTEM_OK, false, v -> Overlays.dismissAnimated(consent)),
-                    ui.topMargin(PhoneUi.fillW(), 12));
+                    ui.fillW(12));
             return;
         }
-        body.addView(checkRow(), ui.topMargin(PhoneUi.fillW(), 14));
-        body.addView(consentOk(), ui.topMargin(PhoneUi.fillW(), 12));
+        body.addView(checkRow(), ui.fillW(14));
+        body.addView(consentOk(), ui.fillW(12));
         body.addView(ui.btn2(CopyVdHelper.VD_HC_CANCEL, false, v -> Overlays.dismissAnimated(consent)));
     }
 
     /** 复选框行（§12.10.3）：左 22 dp 方框，选中 amber 底 + ink 对勾；整行可点，最小高 48。 */
     private View checkRow() {
-        LinearLayout row = ui.hbox();
-        row.setGravity(Gravity.TOP);
+        LinearLayout row = ui.topRow();
         row.setMinimumHeight(ui.dp(48));
         row.setPadding(ui.dp(4), ui.dp(12), ui.dp(4), ui.dp(12));
         FrameLayout box = new FrameLayout(activity);
@@ -670,15 +649,7 @@ final class VdHelperPages {
                 renderConsent();
             });
         }
-        row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @Override
-            public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                info.setClassName("android.widget.CheckBox");
-                info.setCheckable(true);
-                info.setChecked(consentChecked);
-            }
-        });
+        PhoneUi.checkable(row, android.widget.CheckBox.class, () -> consentChecked, null);
         return row;
     }
 
@@ -743,15 +714,12 @@ final class VdHelperPages {
             card.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16));
             card.setBackground(ui.rect(ui.c.surface1, 14, ui.c.line, 1));
             card.addView(ui.text(CopyVdHelper.VD_HZ_NONE, PhoneType.NOTICE_BODY, ui.c.text1), PhoneUi.fillW());
-            TextView button = ui.nbtn(CopyVdHelper.VD_HZ_BACK, v -> useBuiltin());
-            button.setTextColor(ui.c.ink);
-            ui.clickable(button, ui.rect(ui.c.amber, 22), 22, v -> useBuiltin());
-            card.addView(button, ui.topMargin(PhoneUi.wrap(), 12));
-            content.addView(card, ui.topMargin(PhoneUi.fillW(), 16));
+            TextView button = ui.nbtn(CopyVdHelper.VD_HZ_BACK, true, v -> useBuiltin());
+            card.addView(button, ui.wrap(12));
+            content.addView(card, ui.fillW(16));
         } else {
             int current = z.status.ready() ? 3 : z.status == ShizukuStatus.NEED_PERMISSION || denied ? 2 : 1;
-            LinearLayout steps = ui.group();
-            steps.setPadding(ui.dp(14), ui.dp(2), ui.dp(14), ui.dp(2));
+            LinearLayout steps = host.steps();
             // 启动判定只用「等待中 / 确认中」两档，不出 V32 / V33 的重新配对卡（§12.10.9）
             String body1 = z.phase == ShizukuStartWatch.Phase.WAITING ? Copy.VD_START_WAITING
                     : z.phase == ShizukuStartWatch.Phase.CONFIRMING ? Copy.VD_START_CONFIRMING : CopyVdHelper.VD_HZ1_BODY;
@@ -760,9 +728,9 @@ final class VdHelperPages {
                     button1, this::startShizuku));
             steps.addView(host.step(2, current, denied, Copy.VD_STEP5_TITLE, denied ? Copy.VD_STEP5_DENIED : Copy.VD_STEP5_BODY,
                     null, null, denied ? Copy.VD_STEP5_RETRY : Copy.VD_STEP5_BTN, this::grantShizuku));
-            content.addView(steps, ui.topMargin(PhoneUi.fillW(), 16));
+            content.addView(steps, ui.fillW(16));
         }
-        content.addView(ui.tip("info", CopyVdHelper.VD_HZ_NOTE), ui.topMargin(PhoneUi.fillW(), 12));
+        content.addView(ui.tip("info", CopyVdHelper.VD_HZ_NOTE), ui.fillW(12));
     }
 
     /**
@@ -849,8 +817,8 @@ final class VdHelperPages {
         app.addView(ui.text(VdHelperFixture.NOTIF_APP + " · " + VdHelperFixture.NOTIF_NOW, PhoneType.VD_STEP_NOTE,
                 ui.c.text2), an);
         card.addView(app, PhoneUi.fillW());
-        card.addView(ui.text(n.title, PhoneType.ROW_TITLE, ui.c.text1), ui.topMargin(PhoneUi.fillW(), 6));
-        if (n.text != null) card.addView(ui.text(n.text, PhoneType.HELP, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 2));
+        card.addView(ui.text(n.title, PhoneType.ROW_TITLE, ui.c.text1), ui.fillW(6));
+        if (n.text != null) card.addView(ui.text(n.text, PhoneType.HELP, ui.c.text2), ui.fillW(2));
         if (n.buttons != VdHelperFixture.Buttons.NONE) {
             boolean code = n.buttons == VdHelperFixture.Buttons.CODE;
             LinearLayout actionsRow = ui.hbox();
@@ -860,7 +828,7 @@ final class VdHelperPages {
             LinearLayout.LayoutParams cp = PhoneUi.wrap();
             cp.leftMargin = ui.dp(8);
             actionsRow.addView(chip(VdHelperFixture.NOTIF_CANCEL, false), cp);
-            card.addView(actionsRow, ui.topMargin(PhoneUi.fillW(), 10));
+            card.addView(actionsRow, ui.fillW(10));
         }
         if (n.buttons == VdHelperFixture.Buttons.CODE) {
             LinearLayout field = ui.hbox();
@@ -869,11 +837,11 @@ final class VdHelperPages {
             field.setBackground(ui.rect(ui.c.bg, 10, ui.c.amberLine, 1.5f));
             field.addView(ui.text(VdHelperFixture.NOTIF_INPUT, PhoneType.VD_STEP_NOTE, ui.c.text3), PhoneUi.weight1());
             field.addView(ui.icon("chev", 16, ui.c.amberText), PhoneUi.lp(ui.dp(16), ui.dp(16)));
-            card.addView(field, ui.topMargin(PhoneUi.fillW(), 8));
+            card.addView(field, ui.fillW(8));
         }
-        shade.addView(card, ui.topMargin(PhoneUi.fillW(), 8));
+        shade.addView(card, ui.fillW(8));
         content.addView(shade, PhoneUi.fillW());
-        content.addView(ui.tip("bell", n.id + " · " + n.behavior), ui.topMargin(PhoneUi.fillW(), 12));
+        content.addView(ui.tip("bell", n.id + " · " + n.behavior), ui.fillW(12));
     }
 
     private TextView chip(String label, boolean primary) {
@@ -924,8 +892,8 @@ final class VdHelperPages {
     private void section(LinearLayout parent, String title, String body, float top) {
         TextView t = ui.text(title, SUBSEC, ui.c.text1);
         t.setAccessibilityHeading(true);
-        parent.addView(t, ui.topMargin(PhoneUi.fillW(), top));
-        parent.addView(ui.text(marked(body), PhoneType.DIALOG_BODY, ui.c.text2), ui.topMargin(PhoneUi.fillW(), 4));
+        parent.addView(t, ui.fillW(top));
+        parent.addView(ui.text(marked(body), PhoneType.DIALOG_BODY, ui.c.text2), ui.fillW(4));
     }
 
     private TextView lead(String value) {
