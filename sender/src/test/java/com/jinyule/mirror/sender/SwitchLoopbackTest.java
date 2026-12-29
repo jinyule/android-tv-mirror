@@ -1877,4 +1877,48 @@ public class SwitchLoopbackTest {
         session.stopByUser("测试");
         await("单独撤回本轮", 3000, () -> x.withdrawals.size() == 2);
     }
+
+    /** 调用线程在首连判断后挂起，控制线程完成首连、掉线，重新发出 HELLO。 */
+    private void delayedRetarget(FakeTv x, FakeTv y, Policy reconnect) throws Exception {
+        x.policy = Policy.HOLD;
+        y.policy = Policy.NEED_CONFIRM;
+        startOn(x);
+        await("首次握手", 3000, () -> x.hellos.get() == 1);
+        session.testBeforeFirstRetarget = () -> {
+            try {
+                x.hold.countDown();
+                await("首连完成", 3000, () -> session.phase() == SessionStatus.Phase.CONNECTED);
+                x.hold = new CountDownLatch(1);
+                x.policy = reconnect;
+                x.accepted().close();
+                await("新一轮已发 HELLO", 4000, () -> x.hellos.get() == 2);
+                if (reconnect == Policy.NEED_CONFIRM) {
+                    await("新一轮在等确认", 3000, () -> session.status().failure == ConnectFailure.NEED_CONFIRM);
+                }
+            } catch (IOException | InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        };
+        session.switchTo(y.target());
+    }
+
+    @Test public void delayedFirstRetargetDoesNotCloseReconnectSocket() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        delayedRetarget(x, y, Policy.HOLD);
+        x.hold.countDown();
+        await("X 的第二次握手仍能成功", 3000, () -> session.phase() == SessionStatus.Phase.CONNECTED);
+        assertEquals(2, x.hellos.get());
+    }
+
+    @Test public void delayedFirstRetargetDoesNotWithdrawReconnectConfirmation() throws Exception {
+        FakeTv x = new FakeTv("X");
+        FakeTv y = new FakeTv("Y");
+        delayedRetarget(x, y, Policy.NEED_CONFIRM);
+        await("切换候选与旧电视都在等确认", 4000, () -> y.hellos.get() > 0 && x.hellos.get() >= 3);
+        assertTrue("首连的撤回不能清掉重连的请求", x.withdrawals.isEmpty());
+        session.stopByUser("测试");
+        assertWithdrawal(x);
+        assertWithdrawal(y);
+    }
 }

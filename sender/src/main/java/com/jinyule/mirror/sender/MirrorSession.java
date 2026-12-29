@@ -274,6 +274,8 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
 
     /** 单测钩子：候选握手成功、post 提交之前在「镜投-切换」线程上调用。 */
     volatile Consumer<Connection> testBeforeCandidateAccepted;
+    /** 单测屏障：调用线程观察到首次连接，尚未开始撤回。 */
+    volatile Runnable testBeforeFirstRetarget;
 
     MirrorSession(Env env, Target target, String mode, String fit, int resolution, boolean autoCrop, Callback callback) {
         this.env = env;
@@ -541,15 +543,25 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
         if (old != null && !old.to.sameAddress(to)) {
             // 改投 Z：在调用线程上直接关 Y 的握手（控制线程可能阻塞在 X 的 open 里，n2）
             old.cancelled = true;
-            withdrawConfirmation(old.to, old.retry);
+            if (old.retry.withdrawFirstConfirmationRequest()) sendConfirmationWithdrawal(old.to);
             closeQuietly(old.socket);
         }
         RetryPolicy rp = retry;
         if (current == null && rp != null && rp.firstConnection() && !to.sameAddress(target)) {
-            // X 还在首次连接：放弃 X 正在进行的握手（返回后按「已被取代」处理，不记失败、不排重试）
-            xRetargeting = true;
-            withdrawConfirmation(target, rp);
-            closeQuietly(pendingSocket);
+            Runnable hook = testBeforeFirstRetarget;
+            if (hook != null) hook.run();
+            // 与 onConnected/onLost 串行复核。调用线程可能已挂起一整轮，不能撤掉重连或关错 socket。
+            Socket interrupted = null;
+            Target withdraw = null;
+            synchronized (rp) {
+                if (rp == retry && rp.firstConnection() && current == null && !to.sameAddress(target)) {
+                    xRetargeting = true;
+                    if (rp.withdrawFirstConfirmationRequest()) withdraw = target;
+                    interrupted = pendingSocket;
+                }
+            }
+            if (withdraw != null) sendConfirmationWithdrawal(withdraw);
+            closeQuietly(interrupted);
         }
         post(() -> doSwitchTo(to));
     }
@@ -566,7 +578,7 @@ final class MirrorSession implements Connection.Listener, VideoPipeline.ErrorLis
             return;
         }
         s.cancelled = true;
-        withdrawConfirmation(s.to, s.retry);
+        if (s.retry.withdrawFirstConfirmationRequest()) sendConfirmationWithdrawal(s.to);
         closeQuietly(s.socket);
         post(() -> endSwitch(s, null, Notice.Kind.INFO, Copy.f(Copy.P_SNACK_SW_CANCEL, Copy.q(target))));
     }

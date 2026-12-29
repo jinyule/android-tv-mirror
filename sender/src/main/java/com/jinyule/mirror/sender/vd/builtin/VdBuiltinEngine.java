@@ -691,7 +691,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         });
     }
 
-    /** 集成检视 A9：写 0 之前先落盘原值、「是镜投改的」和待办（见 {@link VdCompensation}）。 */
+    /** 集成检视 A9：写 0 之前先落盘原值和待办，成功后再记归属（见 {@link VdCompensation}）。 */
     private Result noExpiryOn(IVdService s) throws Exception {
         return comp.noExpiryOn(helper(s));
     }
@@ -1257,22 +1257,20 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         long lastRenewAt() { return p.getLong("renew_at", 0); }
         void setLastRenew(RenewOutcome o, long at) { p.edit().putString("renew", o.name()).putLong("renew_at", at).apply(); }
 
-        NoExpiry noExpiry() { return enumOf(NoExpiry.class, p.getString("no_expiry", null), NoExpiry.UNKNOWN); }
+        NoExpiry noExpiry() {
+            NoExpiry cached = enumOf(NoExpiry.class, p.getString("no_expiry", null), NoExpiry.UNKNOWN);
+            return cached == NoExpiry.ON_BY_MIRROR && !noExpiryByUs() ? NoExpiry.ON_BY_SYSTEM : cached;
+        }
         long noExpiryReadAt() { return p.getLong("no_expiry_at", 0); }
         void setNoExpiry(NoExpiry v, long at) { p.edit().putString("no_expiry", v.name()).putLong("no_expiry_at", at).apply(); }
-        @Override public boolean noExpiryByUs() { return p.getBoolean("no_expiry_by_us", false); }
-        @Override public boolean setNoExpiryByUs(boolean v) { return commit(p.edit().putBoolean("no_expiry_by_us", v)); }
+        // 旧版在调用助手前就写 by_us=true，甚至早于记 ON。没有待办也不能证明写入成功。
+        @Override public boolean noExpiryByUs() { return p.getBoolean("no_expiry_confirmed", false); }
 
         /** 原值：null = 键不存在（系统默认）。 */
         @Override
         public String noExpiryOriginal() {
             String v = p.getString("no_expiry_original", DEFAULT);
             return DEFAULT.equals(v) ? null : v;
-        }
-
-        @Override
-        public boolean saveNoExpiryOriginal(String v) {
-            return commit(p.edit().putString("no_expiry_original", v == null ? DEFAULT : v));
         }
 
         BootTrigger bootTrigger() { return enumOf(BootTrigger.class, p.getString("boot_trigger", null), BootTrigger.NONE); }
@@ -1297,7 +1295,10 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                     .remove("auto_prepare");
             // 复检 M4：授权和白名单没收回时留着撤销待办（开关本身回默认）
             if (!keepAutoPending) e.remove("auto_pending");
-            if (!keepNoExpiry) e.remove("no_expiry_by_us").remove("no_expiry_original").remove("no_expiry_pending");
+            if (!keepNoExpiry) {
+                e.remove("no_expiry_confirmed").remove("no_expiry_by_us")
+                        .remove("no_expiry_original").remove("no_expiry_pending");
+            }
             commit(e);
         }
 
@@ -1331,14 +1332,17 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
         @Override
         public String noExpiryPending() {
-            return p.getString("no_expiry_pending", null);
+            // 旧版 OFF 甚至可能是未执行的 ON 经解除转换而来。不能用旧待办自动改系统。
+            return p.contains("no_expiry_confirmed") ? p.getString("no_expiry_pending", null) : null;
         }
 
         @Override
-        public boolean setNoExpiryPending(String step) {
+        public boolean recordNoExpiry(String original, boolean confirmed, String step) {
             // 同 setAutoPending：不按内存里的值跳过（复检 M4，夜间）
-            if (step == null) return commit(p.edit().remove("no_expiry_pending"));
-            return commit(p.edit().putString("no_expiry_pending", step));
+            return commit(p.edit().remove("no_expiry_by_us")
+                    .putString("no_expiry_original", original == null ? DEFAULT : original)
+                    .putBoolean("no_expiry_confirmed", confirmed)
+                    .putString("no_expiry_pending", step));
         }
 
         @SuppressLint("ApplySharedPref")

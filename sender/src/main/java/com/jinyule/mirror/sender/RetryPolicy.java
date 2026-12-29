@@ -57,6 +57,12 @@ final class RetryPolicy {
         return false;
     }
 
+    /** 首连改投或取消候选。候选提交后这份策略归当前电视，旧取消不能再碰它的重连。 */
+    synchronized boolean withdrawFirstConfirmationRequest() {
+        return !everConnected && withdrawConfirmationRequest();
+    }
+
+    /** 停止、关屏或切换已提交：撤回当前这轮，包括重连。 */
     synchronized boolean withdrawConfirmationRequest() {
         if (confirmation == Confirmation.WAITING) {
             confirmation = Confirmation.SENT;
@@ -100,14 +106,12 @@ final class RetryPolicy {
         attemptStartMs = nowMs;
     }
 
-    void onConnected(long nowMs) {
+    synchronized void onConnected(long nowMs) {
         everConnected = true;
         pausedAtMs = 0;
         attempts = 0;
         // P8：连上后电视上的确认提示已经没了，下一轮（断线重连）的等确认从头算（检视 m7）
-        synchronized (this) {
-            confirmation = Confirmation.NONE;
-        }
+        confirmation = Confirmation.NONE;
     }
 
     /** 投屏中断线：开始新一轮（重连）等待，返回第一次重连前要等的毫秒数。 */

@@ -11,7 +11,7 @@ import org.junit.Test;
 
 /** 集成检视 A9：跨失败、跨进程重启的补偿。「进程被杀」= 丢掉 VdCompensation 对象，只留存储，下次新建一个接着做。 */
 public class VdCompensationTest {
-    static final class Mem implements VdCompensation.Store {
+    static class Mem implements VdCompensation.Store {
         Boolean auto;
         /** 开关的目标值（正式是 auto_prepare）。 */
         Boolean target;
@@ -43,15 +43,19 @@ public class VdCompensationTest {
         }
 
         @Override public String noExpiryPending() { return step; }
-        @Override public boolean setNoExpiryPending(String s) { if (failWrites) return false; step = s; return true; }
         @Override public boolean noExpiryByUs() { return byUs; }
-        @Override public boolean setNoExpiryByUs(boolean v) { if (failWrites) return false; byUs = v; return true; }
         @Override public String noExpiryOriginal() { return "\u0000none".equals(original) ? null : original; }
-        @Override public boolean saveNoExpiryOriginal(String v) { if (failWrites) return false; original = v; return true; }
+        @Override public boolean recordNoExpiry(String v, boolean confirmed, String s) {
+            if (failWrites) return false;
+            original = v;
+            byUs = confirmed;
+            step = s;
+            return true;
+        }
     }
 
     /** 假助手：系统里的实际值；可以让某一步失败或「写进去了但读回失败」。 */
-    static final class FakeSystem implements VdCompensation.Helper {
+    static class FakeSystem implements VdCompensation.Helper {
         boolean grant;
         boolean idle;
         String timeout = "604800000";
@@ -92,6 +96,30 @@ public class VdCompensationTest {
 
     private final Mem store = new Mem();
     private final FakeSystem sys = new FakeSystem();
+
+    /** 用户能在进程不在时自行改设置。直接解除和先就绪再解除，都不能替用户撤销。 */
+    @Test public void userZeroBetweenIntentAndHelperSurvivesUnpair() throws Exception {
+        for (boolean reopen : new boolean[]{false, true}) {
+            for (String changed : new String[]{"0", "123456"}) {
+                Mem m = new Mem();
+                FakeSystem h = new FakeSystem();
+                h.dieBeforePut = true;
+                org.junit.Assert.assertThrows(IllegalStateException.class,
+                        () -> new VdCompensation(m).noExpiryOn(h));
+                h.dieBeforePut = false;
+                h.timeout = changed;
+                VdCompensation restart = new VdCompensation(m);
+                if (reopen) {
+                    assertTrue(restart.resumeNoExpiry(h));
+                    assertFalse(restart.observe(changed));
+                }
+                assertTrue(restart.beginUnpair());
+                assertTrue(restart.resumeNoExpiry(h));
+                assertEquals(changed, h.timeout);
+                assertFalse(m.byUs);
+            }
+        }
+    }
 
     @Test
     public void autoOffWithoutHelperIsRevokedWhenReady() {
@@ -136,14 +164,15 @@ public class VdCompensationTest {
             new VdCompensation(store).noExpiryOn(sys);
         } catch (Exception expected) {
         }
-        // 写 0 之前就已经落盘：原值、是镜投改的、待办 ON
+        // 写 0 之前只记录原值和待办 ON
         assertEquals("604800000", store.original);
-        assertTrue(store.byUs);
+        assertFalse(store.byUs);
         assertEquals(VdCompensation.ON, store.step);
         sys.dieBeforePut = false;
         new VdCompensation(store).resume(sys);
         assertEquals("0", sys.timeout);
         assertNull(store.step);
+        assertTrue(store.byUs);
         // 关掉时恢复原值，而不是把 0 当系统设置
         assertEquals(Result.OK, new VdCompensation(store).noExpiryOff(sys));
         assertEquals("604800000", sys.timeout);
@@ -151,25 +180,28 @@ public class VdCompensationTest {
     }
 
     @Test
-    public void writtenButReadBackFailedIsConfirmedByActualState() throws Exception {
+    public void writtenButReadBackFailedCannotProveOwnership() throws Exception {
         sys.putLies = true;
         assertEquals(Result.FAILED, new VdCompensation(store).noExpiryOn(sys));
         assertEquals("0", sys.timeout);
-        // 读到实际值时有待办：不清「是镜投改的」
-        assertTrue(new VdCompensation(store).observe("0"));
+        // 未收到写入确认，与用户自行改成 0 无法区分。
+        assertFalse(new VdCompensation(store).observe("0"));
         sys.putLies = false;
         new VdCompensation(store).resume(sys);
         assertNull(store.step);
-        assertTrue(store.byUs);
+        assertFalse(store.byUs);
+        assertTrue(new VdCompensation(store).beginUnpair());
+        assertTrue(new VdCompensation(store).resumeNoExpiry(sys));
+        assertEquals("0", sys.timeout);
     }
 
     @Test
-    public void failedWriteKeepsByUsWhileRetrying() throws Exception {
+    public void failedWriteOnlyClaimsOwnershipAfterSuccessfulRetry() throws Exception {
         sys.putFails = true;
         assertEquals(Result.FAILED, new VdCompensation(store).noExpiryOn(sys));
-        // 实际还不是 0，但待办没完：observe 不清 byUs（否则之后写成 0 会被当成系统设置）
         assertFalse(new VdCompensation(store).observe("604800000"));
-        assertTrue(store.byUs);
+        assertFalse(store.byUs);
+        assertEquals(VdCompensation.ON, store.step);
         sys.putFails = false;
         new VdCompensation(store).resume(sys);
         assertEquals("0", sys.timeout);
@@ -285,7 +317,7 @@ public class VdCompensationTest {
     }
 
     @Test
-    public void unfinishedOnAtUnpairBecomesRestoreNotAnotherZero() {
+    public void unfinishedOnAtUnpairIsCancelled() {
         sys.dieBeforePut = true;
         try {
             new VdCompensation(store).noExpiryOn(sys);
@@ -294,7 +326,8 @@ public class VdCompensationTest {
         assertEquals(VdCompensation.ON, store.step);
         sys.dieBeforePut = false;
         new VdCompensation(store).beginUnpair();
-        assertEquals(VdCompensation.OFF, store.step);
+        assertNull(store.step);
+        assertFalse(store.byUs);
         // 下次就绪：实际不是 0，不再补写 0
         assertTrue(new VdCompensation(store).resumeNoExpiry(sys));
         assertEquals("604800000", sys.timeout);

@@ -9,7 +9,7 @@ import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.Result;
  *
  * <ul>
  *   <li>「重启后自动准备」：待办 = 目标开 / 关。授权和电池白名单两项都成（或授予被系统拒绝）才清。</li>
- *   <li>「不让配对过期」开：先记原值、记「是镜投改的」、记待办 ON，再写 0；就绪时实际已是 0 就算完成，否则再写一次。</li>
+ *   <li>「不让配对过期」开：原值和待办 ON 一次落盘，助手写入并读回成功后才能确认归属。</li>
  *   <li>「不让配对过期」关：先记待办 OFF，再写回原值；就绪时实际已不是 0 就算完成，否则再写一次。</li>
  * </ul>
  */
@@ -36,16 +36,13 @@ final class VdCompensation {
         /** 「不让配对过期」待办：{@link #ON}、{@link #OFF}，没有为 null。 */
         String noExpiryPending();
 
-        boolean setNoExpiryPending(String step);
-
         boolean noExpiryByUs();
-
-        boolean setNoExpiryByUs(boolean v);
 
         /** 原值：null = 键不存在（系统默认）。 */
         String noExpiryOriginal();
 
-        boolean saveNoExpiryOriginal(String v);
+        /** 一次提交，避免崩溃后读到跨两次操作的原值、归属和待办。 */
+        boolean recordNoExpiry(String original, boolean confirmed, String step);
     }
 
     /** 经助手做的几件事（正式是 IVdService）。 */
@@ -120,32 +117,56 @@ final class VdCompensation {
     Result noExpiryOn(Helper h) throws Exception {
         String actual = h.getConnectionTimeout();
         if (RecoveryPolicy.isZero(actual)) {
-            // 已经是 0（不管是谁改的）：不动，按实际值显示（设计决策 8）
-            store.setNoExpiryPending(null);
-            return Result.OK;
+            // 已经是 0 不认领。用户重新拨开时，取消之前未完成的撤销。
+            return record(store.noExpiryOriginal(), store.noExpiryByUs(), null);
         }
-        // 先落盘原值、「是镜投改的」和待办，再动系统：写完之前被杀也能恢复原值
-        if (!store.saveNoExpiryOriginal(actual) || !store.setNoExpiryByUs(true) || !store.setNoExpiryPending(ON)) {
+        if (!store.recordNoExpiry(actual, false, ON)) {
+            // SharedPreferences 即使 commit 失败也已更新内存，不能留下可自动执行的开启意图。
+            store.recordNoExpiry(null, false, null);
+            return Result.FAILED;
+        }
+        return applyOn(h);
+    }
+
+    private Result applyOn(Helper h) throws Exception {
+        // 落盘期间或崩溃后，用户可能自行改动。即便已是 0，也无法据此认领。
+        String original = store.noExpiryOriginal();
+        String actual = h.getConnectionTimeout();
+        if (RecoveryPolicy.isZero(actual)) return record(null, false, null);
+        if (!java.util.Objects.equals(actual, original)) {
+            store.recordNoExpiry(null, false, null);
             return Result.FAILED;
         }
         if (!h.putConnectionTimeout("0")) return Result.FAILED;
-        store.setNoExpiryPending(null);
-        return Result.OK;
+        return record(original, true, null);
     }
 
     Result noExpiryOff(Helper h) throws Exception {
-        if (!store.setNoExpiryPending(OFF)) return Result.FAILED;
-        String restore = RecoveryPolicy.restoreValue(store.noExpiryByUs(), store.noExpiryOriginal());
-        if (!h.putConnectionTimeout(restore)) return Result.FAILED;
-        store.setNoExpiryByUs(false);
-        store.setNoExpiryPending(null);
-        return Result.OK;
+        // 只有用户明确拨关才允许把非本应用设置的 0 恢复为系统默认。
+        boolean ours = store.noExpiryByUs();
+        String original = store.noExpiryOriginal();
+        if (!store.recordNoExpiry(original, ours, OFF)) return Result.FAILED;
+        if (RecoveryPolicy.isZero(h.getConnectionTimeout())
+                && !h.putConnectionTimeout(RecoveryPolicy.restoreValue(ours, original))) return Result.FAILED;
+        return record(null, false, null);
     }
 
-    /** 读到实际值后更新「是镜投改的」：有待办时不动（还没确认完）；实际不是 0 就不是镜投改的了。返回显示用的 byUs。 */
+    private Result record(String original, boolean confirmed, String step) {
+        return store.recordNoExpiry(original, confirmed, step) ? Result.OK : Result.FAILED;
+    }
+
+    /** 一旦看到外部改动就放弃归属，后面即使又读到 0 也不能认领。 */
     boolean observe(String actual) {
         boolean zero = RecoveryPolicy.isZero(actual);
-        if (store.noExpiryPending() == null && !zero && store.noExpiryByUs()) store.setNoExpiryByUs(false);
+        if (ON.equals(store.noExpiryPending())) {
+            if (zero || !java.util.Objects.equals(actual, store.noExpiryOriginal())) {
+                store.recordNoExpiry(null, false, null);
+            }
+            return false;
+        }
+        if (!zero && (store.noExpiryByUs() || OFF.equals(store.noExpiryPending()))) {
+            store.recordNoExpiry(null, false, null);
+        }
         return store.noExpiryByUs() && zero;
     }
 
@@ -180,21 +201,10 @@ final class VdCompensation {
         String step = store.noExpiryPending();
         if (step == null) return true;
         try {
-            String actual = h.getConnectionTimeout();
-            boolean zero = RecoveryPolicy.isZero(actual);
             if (ON.equals(step)) {
-                // 崩溃期间用户改过值，不能把旧的开启意图重放到新设置上。
-                if (!zero && !java.util.Objects.equals(actual, store.noExpiryOriginal())) {
-                    if (store.setNoExpiryByUs(false)) store.setNoExpiryPending(null);
-                } else if (zero || h.putConnectionTimeout("0")) {
-                    store.setNoExpiryPending(null);
-                }
-            } else if (!zero) {
-                // 已经不是 0：恢复其实做成了（或别人改了），不再动
-                store.setNoExpiryByUs(false);
-                store.setNoExpiryPending(null);
-            } else {
-                noExpiryOff(h);
+                applyOn(h);
+            } else if (OFF.equals(step)) {
+                return noExpiryOff(h) == Result.OK;
             }
         } catch (Exception ignored) {
             // 留着待办，下次就绪再试
@@ -202,13 +212,11 @@ final class VdCompensation {
         return store.noExpiryPending() == null;
     }
 
-    /**
-     * 复检 F11 / M4：解除配对开始时（取助手之前）把属于镜投的授权超时状态转成「恢复原值」待办，并登记撤销授权和白名单：是镜投写的 0（不论写完没有），
-     * 待办改成 OFF，原值留着。这样拿不到助手、收回中途失败或被杀，下次配对就绪后都会恢复原值，而不是丢掉原值或补写 0。
-     */
+    /** 解除时取消未确认的开启意图，只有已确认写入才新增自动恢复待办。用户明确拨关的待办保留。 */
     boolean beginUnpair() {
         boolean ok = true;
-        if (store.noExpiryByUs() || ON.equals(store.noExpiryPending())) ok = store.setNoExpiryPending(OFF);
+        if (ON.equals(store.noExpiryPending())) ok = store.recordNoExpiry(null, false, null);
+        else if (store.noExpiryByUs()) ok = store.recordNoExpiry(store.noExpiryOriginal(), true, OFF);
         // 复检 M4：授权和电池白名单两项也在取助手之前登记撤销；按实际收回结果清（都收回才清），拿不到助手就留着
         return store.setAutoPending(false) && ok;
     }
