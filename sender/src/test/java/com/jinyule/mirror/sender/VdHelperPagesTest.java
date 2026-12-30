@@ -924,6 +924,32 @@ public class VdHelperPagesTest {
     @Test public void stopSavedStateOnlyKeepsPartial() { restoreStopWithoutCallback(0); }
     @Test public void stopSavedStateOnlyDoesNotWaitForever() { restoreStopWithoutCallback(1500); }
 
+    @Test public void adjacentBundledMissedRestart() {
+        restoreStopWithoutCallback(0);
+        VdHelperFake fake = (VdHelperFake) helper().actions();
+        assertStopUnknown();
+        assertTrue(snapshot().stoppedByUser);
+        assertNull(snapshot().manualStop);
+
+        controller.pause();
+        fake.prepare(VdBuiltinActions.Trigger.USER_RETRY);
+        assertEquals(VdBuiltinSnapshot.Helper.PREPARING, snapshot().helper);
+        idle(fake.prepareMs);
+        assertTrue(snapshot().ready());
+        fake.set(snapshot().toBuilder().helper(VdBuiltinSnapshot.Helper.IDLE, 0, false, false,
+                VdBuiltinSnapshot.FailCause.NONE).build());
+        assertFalse(snapshot().stoppedByUser);
+        assertNull(snapshot().manualStop);
+        controller.resume();
+        idle(500);
+
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN));
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOPPED));
+        assertFalse(shows(CopyVdHelper.VD_HM_STOP_RETRY));
+        assertFalse(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+        assertFalse(fake.log.contains("stop"));
+    }
+
     @Test public void stopSavedStateIgnoresColdStartPlaceholderButClearsOnRealUnpair() {
         restoreStopWithoutCallback(0);
         VdHelperFake fake = (VdHelperFake) helper().actions();
