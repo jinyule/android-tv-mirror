@@ -551,6 +551,73 @@ def withdrawal_settlement():
     for policy in ("ac4023b9", "pending-only", "settlement"):
         enumeration("P8 approval refund and silent loss, " + policy, cases,
                     lambda case: mismatch(case, policy), witness=policy != "settlement")
+    successor_settlement()
+
+
+def successor_settlement():
+    # A is active, approved and unheard. B (same source, new waitId) has
+    # already been admitted. closeA publishes the disconnect before cleanupA
+    # takes the Hub lock. Include failB while A is still live as a control.
+    cases = []
+    for bye in (("byeB",), ()):
+        for events in permutations(("closeA", "cleanupA", "failB") + bye):
+            if events.index("cleanupA") < events.index("closeA"):
+                continue
+            cases.append(events)
+            cases.append(events + ("exit",))
+            # Also leave after the failed handoff but before delayed cleanup.
+            if events[-1] == "cleanupA" and events.index("closeA") < events.index("failB"):
+                cases.append(events[:-1] + ("exit", "cleanupA"))
+
+    def mismatch(events, fixed):
+        awaiting = pending = successor = True
+        closed = exit_denied = False
+        consumed = approved = None
+
+        def finish_approval():
+            nonlocal awaiting, consumed, approved
+            if not awaiting:
+                return
+            awaiting = False
+            if not pending:
+                approved = "A"
+            elif successor:
+                consumed = "B"
+
+        for event in events:
+            if event == "closeA":
+                closed = True
+            elif event == "cleanupA":
+                finish_approval()
+            elif event == "byeB":
+                successor = False
+                if consumed == "B":
+                    consumed = None
+                if approved == "B":
+                    approved = None
+            elif event == "failB":
+                if fixed and closed:
+                    finish_approval()
+                if consumed:
+                    approved, consumed = consumed, None
+                successor = pending = False
+            elif event == "exit":
+                exit_denied = bool(consumed or approved)
+                awaiting = False
+                approved = consumed = None
+
+        # Specification depends on when A disconnected, never on cleanup.
+        # Only a failed handoff of a closed A moves the refund right to B.
+        owner = "B" if events.index("closeA") < events.index("failB") else "A"
+        if owner == "B" and "byeB" in events:
+            owner = None
+        expected = (None, bool(owner)) if "exit" in events else (owner, False)
+        return (approved, exit_denied) != expected
+
+    enumeration("P8 M1 delayed cleanup before fix", cases,
+                lambda events: mismatch(events, False), witness=True)
+    enumeration("P8 M1 settle closed A before refunding B", cases,
+                lambda events: mismatch(events, True))
 
 
 def withdrawal_orderings():

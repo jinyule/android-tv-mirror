@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -42,6 +43,7 @@ public class FirstVisitHubTest {
         MessageWriter w;
         MessageReader r;
         Socket socket;
+        Socket tvSocket;
         Session session;
         KeyValues ack;
         /** 电视接受了的会话；没接受为 null。 */
@@ -105,7 +107,8 @@ public class FirstVisitHubTest {
         if (id != null) kv.put("id", id);
         for (java.util.Map.Entry<String, String> e : extra.asMap().entrySet()) kv.put(e.getKey(), e.getValue());
         p.w.write(Message.kv(Protocol.HELLO, kv));
-        p.session = new Session(server.accept());
+        p.tvSocket = server.accept();
+        p.session = new Session(p.tvSocket);
         sessions.add(p.session);
         p.session.readHello();
         return p;
@@ -846,6 +849,7 @@ public class FirstVisitHubTest {
 
     private static final String ROUND_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private static final String ROUND_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    private static final String ROUND_C = "cccccccccccccccccccccccccccccccc";
 
     private static KeyValues round(String tag) {
         return fresh().put(Protocol.KEY_WAIT_ID, tag);
@@ -934,6 +938,99 @@ public class FirstVisitHubTest {
         assertSame("撤回不关已有连接", p.tv, MirrorHub.current());
         hangUp(p);
         MirrorHub.cancelAdmit(next.session);
-        assertNull(connect(ID, round("cccccccccccccccccccccccccccccccc")).tv);
+        assertNull(connect(ID, round(ROUND_C)).tv);
+    }
+
+    private static void failAck(Phone next) throws IOException {
+        next.tvSocket.shutdownOutput();
+        assertThrows(SocketException.class, () -> next.session.acceptHello(TV, 0));
+        MirrorHub.cancelAdmit(next.session);
+    }
+
+    /** 先断开 A，再让 B 写 ACK 失败。只用 Hub 锁改变 A 的清理回调与 B 结算的先后。 */
+    private void auditAckLoss(boolean delayCleanup, boolean withdrawEarly, boolean exit) throws Exception {
+        Phone old = approvedPhone();
+        Phone next = hello(ID, round(ROUND_B));
+        assertTrue(MirrorHub.admit(next.session).accepted());
+        if (withdrawEarly) withdraw(ROUND_B);
+        if (!delayCleanup) {
+            old.tv.close(EndReason.connectionError("A 断线"), false);
+            hangUp(old);
+        }
+        synchronized (MirrorHub.class) {
+            if (delayCleanup) old.tv.close(EndReason.connectionError("A 断线"), false);
+            assertTrue(old.tv.isClosed());
+            failAck(next);
+            assertNull("等清理回调之前就应结算 A", old.tv.admission.approval);
+            if (delayCleanup) assertSame(old.tv, MirrorHub.current());
+        }
+        if (delayCleanup) hangUp(old);
+        if (!withdrawEarly) withdraw(ROUND_B);
+        assertEquals(0, MirrorHub.rememberedPhones());
+        if (exit) {
+            MirrorHub.onTvExit();
+            assertFalse(MirrorHub.hasExitDeniedForTest(ID, old.tv.remoteIp()));
+        } else {
+            Phone retry = connect(ID, round(ROUND_C));
+            assertNull("迟到的清理不能再退一次批准", retry.tv);
+            assertEquals(Protocol.REASON_NEED_CONFIRM, retry.ack.get("reason", ""));
+        }
+    }
+
+    @Test(timeout = 15000) public void auditControlEarly() throws Exception {
+        auditAckLoss(false, true, false);
+    }
+
+    @Test(timeout = 15000) public void auditControlLate() throws Exception {
+        auditAckLoss(false, false, false);
+    }
+
+    @Test(timeout = 15000) public void auditBlockedEarly() throws Exception {
+        auditAckLoss(true, true, false);
+    }
+
+    @Test(timeout = 15000) public void auditBlockedLate() throws Exception {
+        auditAckLoss(true, false, false);
+    }
+
+    @Test(timeout = 15000) public void auditBlockedExit() throws Exception {
+        auditAckLoss(true, true, true);
+    }
+
+    @Test(timeout = 15000) public void failedSuccessorRefundsOnceUnderItsOwnRoundBeforeCleanup() throws Exception {
+        Phone old = approvedPhone();
+        long deadline = old.tv.admission.approval.untilUs;
+        Phone next = hello(ID, round(ROUND_B));
+        assertTrue(MirrorHub.admit(next.session).accepted());
+        synchronized (MirrorHub.class) {
+            old.tv.close(EndReason.connectionError("A 断线"), false);
+            failAck(next);
+            assertNull(old.tv.admission.approval);
+            assertEquals(ROUND_B, next.session.admission.approval.waitId);
+            withdraw(ROUND_A); // 旧轮的撤回不能拿走已交给 B 的批准
+        }
+        hangUp(old);
+        Phone retry = connect(ID, round(ROUND_C));
+        assertNotNull(retry.tv);
+        assertEquals(deadline, retry.tv.admission.approval.untilUs);
+        MirrorHub.cancelAdmit(next.session); // 重复取消也不能多退一份
+        withdraw(ROUND_C);
+        hangUp(retry);
+        assertEquals(0, MirrorHub.rememberedPhones());
+        assertNull(connect(ID, round("dddddddddddddddddddddddddddddddd")).tv);
+    }
+
+    @Test(timeout = 15000) public void failedSuccessorLeavesLivePhoneAndItsApprovalAlone() throws Exception {
+        Phone old = approvedPhone();
+        TakeoverPolicy.Approval approval = old.tv.admission.approval;
+        Phone next = hello(ID, round(ROUND_B));
+        assertTrue(MirrorHub.admit(next.session).accepted());
+        withdraw(ROUND_B);
+        failAck(next);
+        assertSame(old.tv, MirrorHub.current());
+        assertFalse(old.tv.isClosed());
+        assertSame(approval, old.tv.admission.approval);
+        hangUp(old);
+        assertNotNull(connect(ID, round(ROUND_C)).tv);
     }
 }

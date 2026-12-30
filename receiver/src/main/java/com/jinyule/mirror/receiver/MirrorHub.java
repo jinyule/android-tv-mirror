@@ -343,6 +343,9 @@ final class MirrorHub {
         synchronized (MirrorHub.class) {
             if (pending != s) return;
             old = s.replacing;
+            // 旧会话已断开但清理回调还在等锁：趁 refund 还没清掉接管关系，先按本次握手结算。
+            // transferApproval 即使发现接管已撤回也会摘掉旧批准，迟到的回调不能再退一次。
+            if (old != null && current == old && old.isClosed()) finishApproval(old, old.endReason(), s);
             takeover.refund(s.admission.key, Protocol.nowUs());
             s.replacing = null;
             pending = null;
