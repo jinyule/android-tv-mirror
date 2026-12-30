@@ -73,8 +73,6 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private final PrepareGate prepGate = new PrepareGate();
     /** 配对侧那一次成功的凭据（夜间复检 Major 3）。 */
     private final PairedTokens tokens;
-    /** 当前 work 任务绑定的那一次配对成功（0 = 没绑定；只在 work 线程读写）。 */
-    private long taskPairedToken;
     /** 当前 work 任务排队时领的代次（只在 work 线程读写）。 */
     private long taskTicket;
     /** 当前 work 任务就是解除配对本身（只在 work 线程读写）。 */
@@ -343,7 +341,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             }
             // 夜间复检 Major 3：本方法由配对侧线程同步调——当场取那次成功的凭据和 PrepareGate 的票，一起交给 work 线程
             long token = pairedTokenForReport(tokens, qrPaired);
-            postWork(prepGate.ticket(), token, () -> onPaired(qrPaired));
+            postWork(() -> onPaired(qrPaired, token));
         }
         publish();
     }
@@ -352,7 +350,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
      * 配对成功：清掉旧失败。刚完成扫码或镜投在前台时直接准备；后台填码由 ENG-B 的 prepareWithin 处理。
      * 在 work 线程。
      */
-    private void onPaired(boolean qrPaired) {
+    private void onPaired(boolean qrPaired, long pairedToken) {
         prefs.clearPairingProblems();
         pairedClearing = false;
         connector.round().clearFailed();
@@ -360,7 +358,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             envCause = FailCause.NONE;
         }
         AdbLog.i(TAG, "配对成功");
-        if (qrPaired || foreground()) prepareNow(Trigger.SETUP, false, qrPaired);
+        if (qrPaired || foreground()) prepareNow(Trigger.SETUP, false, qrPaired, pairedToken);
         publish();
     }
 
@@ -510,10 +508,11 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     /** 在 work 线程。返回是否真的开始了（或已在准备 / 已就绪）。 */
     private boolean prepareNow(Trigger why, boolean forBoot) {
-        return prepareNow(why, forBoot, false);
+        // 解除配对等独立请求只受自己的准备票约束，不能继承上一项 work 任务的配对凭据。
+        return prepareNow(why, forBoot, false, 0);
     }
 
-    private boolean prepareNow(Trigger why, boolean forBoot, boolean qrPaired) {
+    private boolean prepareNow(Trigger why, boolean forBoot, boolean qrPaired, long pairedToken) {
         Pairing p = pairing();
         String no = startBlocked(AndroidAdb.supported(), p, romBlocked());
         if (no != null) {
@@ -521,7 +520,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             publish();
             return false;
         }
-        java.util.function.BooleanSupplier origin = taskOrigin();
+        java.util.function.BooleanSupplier origin = originOf(tokens, pairedToken);
         String early = prepGate.stale(taskTicket, taskForUnpair, origin);
         if (early != null) {
             AdbLog.i(TAG, "prepare(" + why + ")：" + early + "，不启动");
@@ -609,12 +608,12 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     @Override
     public VdBuiltin.Window prepareWithin(long untilElapsedRealtime, long pairedToken) {
         AdbdGate.Ticket t = connector.openWindow("填码广播", untilElapsedRealtime);
-        postWork(prepGate.ticket(), pairedToken, () -> {
+        postWork(() -> {
             if (!t.valid(SystemClock.elapsedRealtime()) && !foreground()) {
                 AdbLog.i(TAG, "prepareWithin：轮到时窗口已过（" + t + "），等回到镜投");
                 return;
             }
-            prepareNow(Trigger.SETUP, false);
+            prepareNow(Trigger.SETUP, false, false, pairedToken);
         });
         return () -> connector.closeWindow(t);
     }
@@ -1243,26 +1242,14 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         if (done != null) main.post(() -> done.onDone(r));
     }
 
-    /** 在 work 线程上跑并等它跑完（最多 timeoutMs）。调用方不能就在 work 线程上。 */
     /** 排进 work 线程，带上排队时的代次（复检 F9：执行时起助手之前按它复核）。 */
     private void postWork(Runnable r) {
-        postWork(prepGate.ticket(), 0, r);
-    }
-
-    /** 同上，票和配对凭据由调用方当场取好（配对成功的回报，夜间复检 Major 3）。 */
-    private void postWork(long ticket, long pairedToken, Runnable r) {
+        long ticket = prepGate.ticket();
         work.post(() -> {
             taskTicket = ticket;
             taskForUnpair = false;
-            taskPairedToken = pairedToken;
             r.run();
         });
-    }
-
-    /** 这个 work 任务绑定的那一次配对成功还算不算数（没绑定为 null，不核对）。在 PrepareGate 锁里调。 */
-    private java.util.function.BooleanSupplier taskOrigin() {
-        long t = taskPairedToken;
-        return originOf(tokens, t);
     }
 
     /** 二维码配好的回报却已没有算数的成功（回报之前就停止、换会话了）：用这个凭据，核对时一定不算数。 */
@@ -1281,6 +1268,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         return token == 0 ? null : () -> tokens.pairedStillCurrent(token);
     }
 
+    /** 在 work 线程上跑并等它跑完（最多 timeoutMs）。调用方不能就在 work 线程上。 */
     private void runOnWork(Runnable r, long timeoutMs) {
         if (Looper.myLooper() == work.getLooper()) {
             r.run();
