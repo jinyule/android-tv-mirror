@@ -4,12 +4,19 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Dialog;
+import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Rect;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -18,15 +25,21 @@ import android.widget.TextView;
 
 import com.jinyule.mirror.sender.adb.AdbSeamAccess;
 import com.jinyule.mirror.sender.adb.AndroidAdb;
+import com.jinyule.mirror.sender.vd.VdHelperConnector;
 import com.jinyule.mirror.sender.vd.VdUnpairStopTest;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltin;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.Result;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinEngine;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot;
 import com.jinyule.mirror.sender.vd.builtin.VdLocalUnpairTest;
 
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.After;
@@ -676,26 +689,36 @@ public class VdHelperPagesTest {
         assertEquals(List.of("stop", "stop"), fake.log);
     }
 
+    private static Looper engineLooper(VdBuiltinActions engine, String field) {
+        Handler handler = ReflectionHelpers.getField(engine, field);
+        return handler.getLooper();
+    }
+
+    private void stopLiveHelper(VdUnpairStopTest.LiveHelper live) {
+        VdBuiltinActions engine = helper().actions();
+        AdbSeamAccess.snapshotLooper().idle();
+        idle(400);
+        helper().openManage();
+        idle(400);
+        assertTrue(snapshot().ready());
+        click(activityRoot(), CopyVdHelper.VD_HM_STOP);
+        Shadows.shadowOf(engineLooper(engine, "control")).idle();
+        AdbSeamAccess.snapshotLooper().idle();
+        idle(400);
+        assertTrue(live.alive());
+        assertEquals(1, live.destroyCalls());
+        assertTrue(snapshot().toString(), snapshot().paired());
+        assertEquals(Result.PARTIAL, snapshot().manualStop.result());
+        assertStopUnknown();
+    }
+
     @Test public void auditFreshRealEngine() {
         MainActivity app = launch(null, null);
         VdBuiltinActions engine = helper().actions();
-        android.os.Handler control = ReflectionHelpers.getField(engine, "control");
-        android.os.Handler work = ReflectionHelpers.getField(engine, "work");
-        Shadows.shadowOf(work.getLooper()).idle();
+        Shadows.shadowOf(engineLooper(engine, "work")).idle();
         assertTrue(AndroidAdb.setPairedFor(ReflectionHelpers.getField(engine, "app"), 123));
         try (var live = new VdUnpairStopTest.LiveHelper(app)) {
-            AdbSeamAccess.snapshotLooper().idle();
-            idle(400);
-            helper().openManage();
-            idle(400);
-            assertTrue(snapshot().ready());
-            click(activityRoot(), CopyVdHelper.VD_HM_STOP);
-            Shadows.shadowOf(control.getLooper()).idle();
-            AdbSeamAccess.snapshotLooper().idle();
-            idle(400);
-            assertTrue(live.alive());
-            assertTrue(snapshot().toString(), snapshot().paired());
-            assertStopUnknown();
+            stopLiveHelper(live);
             controller.recreate();
             idle(500);
             assertStopUnknown();
@@ -710,6 +733,106 @@ public class VdHelperPagesTest {
             assertStopUnknown();
             assertTrue(shows(CopyVdHelper.VD_HM_STOP_RETRY));
             assertFalse(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+        }
+    }
+
+    @Test public void extraColdRace() throws Exception { coldStopRestore(true); }
+    @Test public void extraColdControl() throws Exception { coldStopRestore(false); }
+
+    /** 只推迟 work 线程读停止意图，让独立的快照线程照常读同一份偏好。 */
+    private static Context delayedStopPrefs(Context base, CountDownLatch entered, CountDownLatch release) {
+        SharedPreferences disk = base.getSharedPreferences("vd_builtin", Context.MODE_PRIVATE);
+        assertTrue(disk.getBoolean("user_stopped", false));
+        SharedPreferences prefs = (SharedPreferences) Proxy.newProxyInstance(SharedPreferences.class.getClassLoader(),
+                new Class<?>[]{SharedPreferences.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("getBoolean") && "user_stopped".equals(args[0])) {
+                        entered.countDown();
+                        assertTrue(release.await(10, TimeUnit.SECONDS));
+                    }
+                    return method.invoke(disk, args);
+                });
+        return new ContextWrapper(base) {
+            @Override public Context getApplicationContext() { return this; }
+            @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+                return "vd_builtin".equals(name) ? prefs : super.getSharedPreferences(name, mode);
+            }
+        };
+    }
+
+    private void coldStopRestore(boolean snapshotFirst) throws Exception {
+        MainActivity first = launch(null, null);
+        VdBuiltinActions original = helper().actions();
+        Context base = ReflectionHelpers.getField(original, "app");
+        Shadows.shadowOf(engineLooper(original, "work")).idle();
+        assertTrue(AndroidAdb.setPairedFor(base, 123));
+        try (var live = new VdUnpairStopTest.LiveHelper(first)) {
+            stopLiveHelper(live);
+            Bundle saved = new Bundle();
+            controller.pause().saveInstanceState(saved).stop().destroy();
+            controller = null;
+            assertTrue(saved.getBoolean("vdStopUnknown"));
+            assertTrue(saved.getBoolean("vdStopSent"));
+
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(snapshotFirst ? 1 : 0);
+            Context context = delayedStopPrefs(base, entered, release);
+            VdHelperConnector previous = VdHelperConnector.get(base);
+            var existing = new HashSet<>(ShadowLooper.getAllLoopers());
+            ReflectionHelpers.setStaticField(VdHelperConnector.class, "instance", null);
+            try {
+                // 重建助手和引擎，沿用已有的配对协调器，不重复安装它的会话监听。
+                VdBuiltinEngine cold = ReflectionHelpers.callConstructor(VdBuiltinEngine.class,
+                        ReflectionHelpers.ClassParameter.from(Context.class, context));
+                ReflectionHelpers.setStaticField(VdBuiltinEngine.class, "instance", cold);
+                ReflectionHelpers.setStaticField(VdBuiltin.class, "instance", cold);
+                Looper work = engineLooper(cold, "work");
+                Looper control = engineLooper(cold, "control");
+                Looper snapshots = ShadowLooper.getAllLoopers().stream().filter(l -> !existing.contains(l)
+                        && l.getThread().getName().equals("镜投-引擎快照")).findFirst().orElseThrow();
+                assertTrue(entered.await(3, TimeUnit.SECONDS));
+                if (!snapshotFirst) Shadows.shadowOf(work).idle();
+                Shadows.shadowOf(snapshots).idle();
+                assertFalse(cold.snapshot().isInitial());
+                assertTrue(cold.snapshot().paired());
+                assertEquals(VdBuiltinSnapshot.Helper.IDLE, cold.snapshot().helper);
+                assertEquals(!snapshotFirst, cold.snapshot().stoppedByUser);
+                assertNull(cold.snapshot().manualStop);
+
+                controller = Robolectric.buildActivity(MainActivity.class, new Intent());
+                controller.create(saved).start().resume().visible();
+                idle(400);
+                assertSame(cold, helper().actions());
+                assertStopUnknown();
+                release.countDown();
+                Shadows.shadowOf(work).idle();
+                Shadows.shadowOf(control).idle();
+                Shadows.shadowOf(snapshots).idle();
+                idle(500);
+                assertTrue(snapshot().paired() && snapshot().stoppedByUser);
+                assertStopUnknown();
+                assertFalse(shows(CopyVdHelper.VD_HM_STOP_RETRY));
+                assertFalse(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+                assertTrue(live.alive());
+                assertEquals(1, live.destroyCalls());
+                assertNull(snapshot().manualStop);
+                assertNull(ReflectionHelpers.getField(VdHelperConnector.get(context), "lastStop"));
+                finishManage();
+            } finally {
+                release.countDown();
+                ReflectionHelpers.setStaticField(VdBuiltin.class, "instance", original);
+                ReflectionHelpers.setStaticField(VdBuiltinEngine.class, "instance", original);
+                ReflectionHelpers.setStaticField(VdHelperConnector.class, "instance", previous);
+                // Robolectric 跨用例共用进程。只收掉本次冷启动引擎创建的线程。
+                for (Looper l : new ArrayList<>(ShadowLooper.getAllLoopers())) {
+                    if (existing.contains(l)) continue;
+                    String name = l.getThread().getName();
+                    if (name.startsWith("镜投-引擎") || name.equals("镜投-配对会话")) {
+                        l.quitSafely();
+                        l.getThread().join(3_000);
+                        assertFalse(l.getThread().isAlive());
+                    }
+                }
+            }
         }
     }
 
