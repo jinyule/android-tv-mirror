@@ -643,6 +643,7 @@ final class VdHelperPages {
         boolean detached;
         boolean announced;
         boolean restored;
+        boolean sawStoppedByUser;
         Result result;
 
         StopFeedback(long round, long previousGeneration) {
@@ -672,9 +673,11 @@ final class VdHelperPages {
         }
         // 回调可能比 IDLE 早：同一轮的旧 READY 不能当成重连。页面关着时也要清掉已过期的结果。
         boolean reconnected = s.ready() && (stop.detached || s.roundStartedAt != stop.round);
-        // 同进程暂停可能错过整个重启和死亡。仅从 Bundle 恢复时，首份 IDLE 可能早于停止偏好读回，
-        // 不能凭此时的 stoppedByUser=false 推断助手重启过。
-        boolean superseded = !stop.restored && stop.detached && !s.stoppedByUser && s.manualStop == null;
+        // 暂停可能错过整个重启和死亡。Bundle 恢复时首份 IDLE 可能早于偏好读回，
+        // 必须先见过停止意图，再用它的消失判断重启。恢复的反馈仍没有可重试的句柄。
+        if (s.stoppedByUser) stop.sawStoppedByUser = true;
+        boolean superseded = stop.detached && (!stop.restored || stop.sawStoppedByUser)
+                && !s.stoppedByUser && s.manualStop == null;
         if (reconnected || superseded || s.launching() || !s.paired()) {
             clearStop();
             return;
