@@ -122,6 +122,11 @@ final class MirrorHub {
         return current;
     }
 
+    /** 旧会话清理时若有接管者，会先清空 current 并暂缓通知页面。离开时仍要管这次接管。 */
+    static synchronized boolean hasSessionForExit(Session shown) {
+        return current != null || (shown != null && pending != null && pending.replacing == shown);
+    }
+
     /** 应用的 files/ 目录（服务创建时设置），调试录制等用。 */
     static void setFilesDir(java.io.File dir) {
         filesDir = dir;
@@ -406,6 +411,8 @@ final class MirrorHub {
         main.post(new Runnable() {
             @Override
             public void run() {
+                // activate 先拿到锁、启动通知却排在主页退出之后时，也不能再拉起播放页。
+                if (takeover.exited(s.admission)) return;
                 for (Listener l : new ArrayList<Listener>(listeners)) l.onSessionStarted(s);
             }
         });
@@ -430,10 +437,10 @@ final class MirrorHub {
      * BYE tv_exit 关掉，不再 activate（复检 n7）。主线程调用。
      */
     static void onTvExit() {
-        long now = Protocol.nowUs();
         Session p;
         java.util.Set<String> keys;
         synchronized (MirrorHub.class) {
+            long now = Protocol.nowUs();
             p = pending;
             Session cur = current;
             TakeoverPolicy.Current c = null;
@@ -444,6 +451,9 @@ final class MirrorHub {
                 boolean stalled = now - cur.lastRecvUs() >= CURRENT_STALL_MARK_US;
                 String key = cur.admission != null ? cur.admission.key : TakeoverPolicy.key(cur.deviceId, cur.remoteIp());
                 c = new TakeoverPolicy.Current(key, cur.hasWaitFields(), stalled);
+            } else if (cur != null && p != null && p.replacing == cur) {
+                // 清理回调还在等锁：退出会清掉等待首包的批准，先把仍有效的那份交给接管中的握手。
+                finishApproval(cur, cur.endReason(), p);
             }
             keys = takeover.onTvExit(now, c);
             lastEndIp = null;

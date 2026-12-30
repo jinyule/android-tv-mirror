@@ -941,9 +941,13 @@ public class FirstVisitHubTest {
         assertNull(connect(ID, round(ROUND_C)).tv);
     }
 
-    private static void failAck(Phone next) throws IOException {
+    private static void failAckWrite(Phone next) throws IOException {
         next.tvSocket.shutdownOutput();
         assertThrows(SocketException.class, () -> next.session.acceptHello(TV, 0));
+    }
+
+    private static void failAck(Phone next) throws IOException {
+        failAckWrite(next);
         MirrorHub.cancelAdmit(next.session);
     }
 
@@ -1032,5 +1036,147 @@ public class FirstVisitHubTest {
         assertSame(approval, old.tv.admission.approval);
         hangUp(old);
         assertNotNull(connect(ID, round(ROUND_C)).tv);
+    }
+
+    /** A 已启动，B 还未 activate。真页面与纯 JVM 测试共享同一套回环握手。 */
+    final class Handoff {
+        private final Phone a;
+        private Phone b;
+
+        Handoff() throws IOException {
+            a = approvedPhone();
+        }
+
+        void admit() throws IOException {
+            b = hello(ID, round(ROUND_B));
+            assertTrue(MirrorHub.admit(b.session).accepted());
+        }
+
+        void ack() throws IOException {
+            b.session.acceptHello(TV, 0);
+        }
+
+        void loseAck() throws IOException {
+            failAckWrite(b); // 握手线程尚未执行 cancelAdmit
+        }
+
+        void withdrawRetry() throws IOException {
+            withdraw(ROUND_B);
+        }
+
+        void disconnect() {
+            a.tv.close(EndReason.connectionError("A 断线"), false);
+        }
+
+        void awaitCleanup() throws Exception {
+            hangUp(a);
+        }
+
+        void activate() {
+            MirrorHub.activate(b.session);
+            assertSame(b.session, MirrorHub.current());
+        }
+
+        void assertExitStopsActivation() {
+            assertTrue(b.session.isClosed());
+            assertEquals(EndReason.Kind.TV_EXIT, b.session.endReason().kind);
+            assertTrue(b.session.byeWritten());
+            assertFalse(MirrorHub.hasExitDeniedForTest(ID, a.tv.remoteIp()));
+            MirrorHub.activate(b.session);
+            assertNotSame(b.session, MirrorHub.current());
+        }
+
+        void assertRetryAfterExit(boolean withdrawn) throws Exception {
+            awaitCleanup();
+            assertFalse(b.session.byeWritten());
+            assertEquals(0, MirrorHub.rememberedPhones());
+            assertEquals(!withdrawn, MirrorHub.hasExitDeniedForTest(ID, a.tv.remoteIp()));
+            Phone retry = connect(ID, round(withdrawn ? ROUND_C : ROUND_B));
+            assertEquals(withdrawn ? Protocol.REASON_NEED_CONFIRM : Protocol.REASON_DENIED,
+                    retry.ack.get("reason", ""));
+            assertEquals(withdrawn, MirrorHub.firstVisitPrompt().visible);
+            assertFalse("送达一次即清除", MirrorHub.hasExitDeniedForTest(ID, a.tv.remoteIp()));
+        }
+
+        void cancel() {
+            MirrorHub.cancelAdmit(b.session);
+        }
+
+        void home() {
+            boolean hasSession = MirrorHub.hasSessionForExit(a.tv);
+            assertEquals(LeavePolicy.Action.EXIT, LeavePolicy.onStop(false, false, false, hasSession, null));
+            MirrorHub.onTvExit();
+            MirrorHub.disconnectCurrent(Protocol.BYE_TV_EXIT);
+        }
+    }
+
+    private void homeWithPending(boolean cleaned) throws Exception {
+        Handoff h = new Handoff();
+        h.admit();
+        h.ack();
+        if (cleaned) {
+            h.awaitCleanup();
+            assertFalse(MirrorHub.hasSessionForExit(null));
+            assertFalse(MirrorHub.hasSessionForExit(h.b.session));
+        }
+        h.home();
+        h.assertExitStopsActivation();
+        h.awaitCleanup();
+    }
+
+    @Test(timeout = 15000) public void r2HomeEarlyCleanup() throws Exception {
+        homeWithPending(true);
+    }
+
+    @Test(timeout = 15000) public void r2HomeLateCleanup() throws Exception {
+        homeWithPending(false);
+    }
+
+    private void retryAfterExit(boolean delayed, boolean withdrawn) throws Exception {
+        Handoff h = new Handoff();
+        h.admit();
+        if (!delayed) h.awaitCleanup();
+        synchronized (MirrorHub.class) {
+            if (delayed) h.disconnect();
+            h.loseAck();
+            if (withdrawn) h.withdrawRetry();
+            h.home();
+            h.cancel();
+        }
+        h.assertRetryAfterExit(withdrawn);
+    }
+
+    @Test(timeout = 15000) public void r2RetryBeforeCleanup() throws Exception {
+        retryAfterExit(true, false);
+    }
+
+    @Test(timeout = 15000) public void r2RetryAfterCleanup() throws Exception {
+        retryAfterExit(false, false);
+    }
+
+    @Test(timeout = 15000) public void r2WithdrawBeforeCleanup() throws Exception {
+        retryAfterExit(true, true);
+    }
+
+    @Test(timeout = 15000) public void r2WithdrawAfterCleanup() throws Exception {
+        retryAfterExit(false, true);
+    }
+
+    @Test(timeout = 15000) public void r2HeardBeforeExitWhileReaderWaitsForHub() throws Exception {
+        Handoff h = new Handoff();
+        h.admit();
+        synchronized (MirrorHub.class) {
+            ping(h.a); // 读线程已发布 phoneHeard，仍在等 Hub 锁写入信任
+            h.disconnect();
+            h.loseAck();
+            h.home();
+            assertNull(h.b.session.admission.approval);
+            h.cancel();
+        }
+        h.awaitCleanup();
+        assertFalse(MirrorHub.hasExitDeniedForTest(ID, h.a.tv.remoteIp()));
+        long end = System.currentTimeMillis() + 3000;
+        while (MirrorHub.rememberedPhones() == 0 && System.currentTimeMillis() < end) Thread.sleep(5);
+        assertEquals(1, MirrorHub.rememberedPhones());
     }
 }
