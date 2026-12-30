@@ -2,20 +2,28 @@ package com.jinyule.mirror.sender.vd;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
 import android.os.DeadObjectException;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.RemoteException;
+import android.provider.Settings;
 
 import com.jinyule.mirror.sender.adb.AdbKeyStore.ClearResult;
+import com.jinyule.mirror.sender.adb.AdbKeyUnreadableException;
+import com.jinyule.mirror.sender.adb.AndroidAdb;
 import com.jinyule.mirror.sender.adb.AdbPairingCoordinator;
 import com.jinyule.mirror.sender.adb.AdbSeamAccess;
 import com.jinyule.mirror.sender.vd.builtin.HelperRound;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.FailCause;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltin;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
@@ -27,6 +35,8 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowNetworkCapabilities;
+import org.robolectric.shadows.ShadowNetworkInfo;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.lang.reflect.Proxy;
@@ -36,8 +46,9 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
-/** 从解除入口走到主线程回调。只在内存装入已就绪的假服务，不启动连接或发现。 */
+/** 从解除入口走到主线程回调。假服务、配对钥匙和 adbd 都在内存，不启动真实连接或发现。 */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 36)
 public class VdUnpairStopTest {
@@ -213,5 +224,234 @@ public class VdUnpairStopTest {
 
     @Test(timeout = 8_000) public void blockedDestroyReportsOnceAndStillClears() throws Exception {
         check(Exit.BLOCKED, EnumSet.of(UnpairIssue.STOP));
+    }
+
+    /** UI 测试跨 Activity 保留真实引擎与 Binder，结束后撤掉本例的停止记录。 */
+    public static final class LiveHelper implements AutoCloseable {
+        private final Service service;
+        private final VdHelperConnector connector;
+        private final Object previous;
+        private final boolean stopped;
+
+        public LiveHelper(Context app) {
+            this(app, Exit.STILL_ALIVE);
+        }
+
+        private LiveHelper(Context app, Exit exit) {
+            service = new Service(exit);
+            connector = VdHelperConnector.get(app);
+            previous = ReflectionHelpers.getField(connector, "lastStop");
+            stopped = connector.userStopped();
+            ready(connector, service);
+            ReflectionHelpers.callInstanceMethod(VdBuiltin.get(app), "publish");
+        }
+
+        public boolean alive() { return service.alive; }
+
+        @Override public void close() {
+            service.release.countDown();
+            service.alive = false;
+            synchronized (connector) {
+                ReflectionHelpers.setField(connector, "lastStop", previous);
+                ReflectionHelpers.setField(connector, "manualStopGeneration", -1);
+                ReflectionHelpers.setField(connector, "userStopped", stopped);
+            }
+        }
+    }
+
+    @Test(timeout = 10_000) public void lateManualExitUpdatesSnapshotWithoutSecondReply() throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        VdBuiltinActions engine = VdBuiltin.get(app);
+        Handler control = ReflectionHelpers.getField(engine, "control");
+        Handler work = ReflectionHelpers.getField(engine, "work");
+        Shadows.shadowOf(work.getLooper()).idle();
+        AdbPairingCoordinator pairing = AdbSeamAccess.freshCoordinator(app);
+        try (LiveHelper old = new LiveHelper(app, Exit.BLOCKED)) {
+            List<VdBuiltinActions.Result> replies = new ArrayList<>();
+            engine.stopHelper(replies::add);
+            old.service.awaitDestroy();
+            Shadows.shadowOf(control.getLooper()).idle();
+            AdbSeamAccess.snapshotLooper().idle();
+            ShadowLooper.idleMainLooper();
+            assertEquals(List.of(VdBuiltinActions.Result.PARTIAL), replies);
+            var pending = engine.snapshot().manualStop;
+            assertEquals(VdBuiltinActions.Result.PARTIAL, pending.result());
+            old.service.release.countDown();
+            for (int i = 0; i < 200 && engine.snapshot().manualStop.result() != VdBuiltinActions.Result.OK; i++) {
+                Thread.sleep(5);
+                AdbSeamAccess.snapshotLooper().idle();
+            }
+            ShadowLooper.idleMainLooper();
+            assertEquals(pending.generation(), engine.snapshot().manualStop.generation());
+            assertEquals(VdBuiltinActions.Result.OK, engine.snapshot().manualStop.result());
+            assertEquals(List.of(VdBuiltinActions.Result.PARTIAL), replies);
+        } finally {
+            AdbSeamAccess.finishCoordinator(pairing);
+        }
+    }
+
+    // Robolectric 会换 Application，配对和网络必须装在进程级引擎实际使用的上下文里。
+    @SuppressWarnings("deprecation")
+    private static void enableWifi(Context app) {
+        assertTrue(AndroidAdb.setPairedFor(app, 123));
+        ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
+        var networks = Shadows.shadowOf(cm);
+        networks.clearAllNetworks();
+        networks.setActiveNetworkInfo(ShadowNetworkInfo.newInstance(NetworkInfo.DetailedState.CONNECTED,
+                ConnectivityManager.TYPE_WIFI, 0, true, true));
+        var caps = ShadowNetworkCapabilities.newInstance();
+        Shadows.shadowOf(caps).addTransportType(NetworkCapabilities.TRANSPORT_WIFI);
+        networks.setNetworkCapabilities(cm.getActiveNetwork(), caps);
+        Settings.Global.putInt(app.getContentResolver(), "adb_wifi_enabled", 1);
+    }
+
+    @Test(timeout = 20_000) public void auditLiveHelperUnpair() throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        VdBuiltinActions engine = VdBuiltin.get(app);
+        VdHelperConnector connector = VdHelperConnector.get(app);
+        Handler work = ReflectionHelpers.getField(engine, "work");
+        Handler control = ReflectionHelpers.getField(engine, "control");
+        AdbPairingCoordinator pairing = AdbSeamAccess.freshCoordinator(app);
+        AdbSeamAccess.MemKeys keys = new AdbSeamAccess.MemKeys();
+        Runnable restore = AdbSeamAccess.useMemoryKeys(keys);
+        VdHelperConnector.Adbd prior = ReflectionHelpers.getField(connector, "adbd");
+        Shadows.shadowOf(work.getLooper()).idle();
+        try (LiveHelper old = new LiveHelper(app)) {
+            keys.write(new byte[]{1});
+            enableWifi(ReflectionHelpers.getField(engine, "app"));
+            List<VdBuiltinActions.Result> first = new ArrayList<>();
+            engine.stopHelper(first::add);
+            old.service.awaitDestroy();
+            Shadows.shadowOf(control.getLooper()).idle();
+            ShadowLooper.idleMainLooper();
+            assertEquals(List.of(VdBuiltinActions.Result.PARTIAL), first);
+            AtomicInteger tries = new AtomicInteger();
+            ReflectionHelpers.setField(connector, "adbd", (VdHelperConnector.Adbd) guard -> {
+                tries.incrementAndGet();
+                throw new AdbKeyUnreadableException("test");
+            });
+            List<Set<UnpairIssue>> notes = new ArrayList<>();
+            engine.unpair(new VdBuiltinActions.Done() {
+                @Override public void onDone(VdBuiltinActions.Result r) { throw new AssertionError(r); }
+                @Override public void onUnpaired(Set<UnpairIssue> items) { notes.add(items); }
+            });
+            Shadows.shadowOf(work.getLooper()).idle();
+            AdbSeamAccess.snapshotLooper().idle();
+            ShadowLooper.idleMainLooper();
+            assertEquals(notes.toString() + " " + engine.snapshot(), 1, tries.get());
+            assertTrue(old.alive());
+            assertTrue(keys.empty());
+            assertEquals(1, notes.size());
+            assertTrue(notes.toString(), notes.get(0).contains(UnpairIssue.STOP));
+            assertNull(engine.snapshot().manualStop);
+        } finally {
+            ReflectionHelpers.setField(connector, "adbd", prior);
+            restore.run();
+            AdbSeamAccess.finishCoordinator(pairing);
+        }
+    }
+
+    @Test(timeout = 10_000) public void auditLockEdges() throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        VdBuiltinActions engine = VdBuiltin.get(app);
+        VdHelperConnector connector = VdHelperConnector.get(app);
+        Handler work = ReflectionHelpers.getField(engine, "work");
+        Shadows.shadowOf(work.getLooper()).idle();
+        Object gate = ReflectionHelpers.getField(engine, "prepGate");
+        int gen = connector.round().begin(true, 20L);
+        assertTrue(gen >= 0);
+        assertFalse((Boolean) ReflectionHelpers.callInstanceMethod(engine, "maybeRenew"));
+        CountDownLatch returned = new CountDownLatch(1);
+        Thread fail = new Thread(() -> {
+            ReflectionHelpers.callInstanceMethod(connector, "fail",
+                    ReflectionHelpers.ClassParameter.from(int.class, gen),
+                    ReflectionHelpers.ClassParameter.from(FailCause.class, FailCause.KEY_BAD),
+                    ReflectionHelpers.ClassParameter.from(String.class, "test"));
+            returned.countDown();
+        });
+        try {
+            synchronized (gate) {
+                fail.start();
+                assertTrue("结算不能等准备锁", returned.await(2, TimeUnit.SECONDS));
+            }
+            assertEquals(HelperRound.Phase.FAILED, connector.round().phase());
+        } finally {
+            fail.join(2_000);
+            Shadows.shadowOf(work.getLooper()).idle();
+            connector.round().stop();
+            ReflectionHelpers.callInstanceMethod(ReflectionHelpers.getField(engine, "prefs"), "clearPairingProblems");
+        }
+    }
+
+    @Test(timeout = 20_000) public void auditCycle() throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        VdBuiltinActions engine = VdBuiltin.get(app);
+        VdHelperConnector connector = VdHelperConnector.get(app);
+        Handler work = ReflectionHelpers.getField(engine, "work");
+        Handler control = ReflectionHelpers.getField(engine, "control");
+        Shadows.shadowOf(work.getLooper()).idle();
+        enableWifi(ReflectionHelpers.getField(engine, "app"));
+        VdHelperConnector.Adbd prior = ReflectionHelpers.getField(connector, "adbd");
+        VdHelperConnector.Events events = ReflectionHelpers.getField(connector, "events");
+        boolean stopped = connector.userStopped();
+        Object previous = ReflectionHelpers.getField(connector, "lastStop");
+        ReflectionHelpers.setField(connector, "userStopped", false);
+        CountDownLatch run = new CountDownLatch(1), arrived = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1), returned = new CountDownLatch(1);
+        ReflectionHelpers.setField(connector, "adbd", (VdHelperConnector.Adbd) guard -> {
+            if (!run.await(5, TimeUnit.SECONDS)) throw new AssertionError();
+            throw new AdbKeyUnreadableException("test");
+        });
+        connector.setEvents(new VdHelperConnector.Events() {
+            @Override public void onChanged() {
+                boolean terminal = connector.round().phase() == HelperRound.Phase.FAILED;
+                if (terminal) {
+                    arrived.countDown();
+                    try {
+                        if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError();
+                    } catch (InterruptedException e) {
+                        throw new AssertionError(e);
+                    }
+                }
+                events.onChanged();
+                if (terminal) returned.countDown();
+            }
+            @Override public void onAdbdConnected(long at) { events.onAdbdConnected(at); }
+            @Override public HelperRound.AfterLost onLost(long up, int n) { return events.onLost(up, n); }
+        });
+        try {
+            engine.prepare(VdBuiltinActions.Trigger.FOREGROUND);
+            Shadows.shadowOf(work.getLooper()).idle();
+            Object renewWait = ReflectionHelpers.getField(engine, "renewWait");
+            assertTrue((Boolean) ReflectionHelpers.callInstanceMethod(renewWait, "waiting"));
+            run.countDown();
+            boolean failed = arrived.await(5, TimeUnit.SECONDS);
+            assertTrue(engine.snapshot() + " " + connector.round(), failed);
+            List<VdBuiltinActions.Result> replies = new ArrayList<>();
+            engine.stopHelper(replies::add);
+            Thread ctl = control.getLooper().getThread();
+            for (int i = 0; i < 300 && ctl.getState() != Thread.State.BLOCKED; i++) Thread.sleep(5);
+            assertEquals(Thread.State.BLOCKED, ctl.getState());
+            release.countDown();
+            assertTrue("助手连接线程死锁", returned.await(2, TimeUnit.SECONDS));
+            Shadows.shadowOf(control.getLooper()).idle();
+            Shadows.shadowOf(work.getLooper()).idle();
+            ShadowLooper.idleMainLooper();
+            assertEquals(List.of(VdBuiltinActions.Result.OK), replies);
+            assertFalse((Boolean) ReflectionHelpers.callInstanceMethod(renewWait, "waiting"));
+            Object gate = ReflectionHelpers.getField(engine, "prepGate");
+            long ticket = ReflectionHelpers.callInstanceMethod(gate, "beginUnpair");
+            assertTrue(ticket > 0);
+            ReflectionHelpers.callInstanceMethod(gate, "endUnpair");
+        } finally {
+            run.countDown();
+            release.countDown();
+            connector.setEvents(events);
+            ReflectionHelpers.setField(connector, "adbd", prior);
+            ReflectionHelpers.setField(connector, "lastStop", previous);
+            ReflectionHelpers.setField(connector, "manualStopGeneration", -1);
+            ReflectionHelpers.setField(connector, "userStopped", stopped);
+            ReflectionHelpers.callInstanceMethod(ReflectionHelpers.getField(engine, "prefs"), "clearPairingProblems");
+        }
     }
 }

@@ -253,13 +253,14 @@ final class VdHelperPages {
 
     void save(Bundle out) {
         if (pendingUnpair() != null && !unpairBusy()) unpair.save(out);
-        if (stop != null && stop.result != Result.OK) {
+        VdBuiltinSnapshot s = snapshot();
+        if (hasStop(s) && stopResult(s) != Result.OK) {
             out.putBoolean("vdStopUnknown", true);
-            out.putBoolean("vdStopSent", stop.result == Result.PARTIAL);
+            out.putBoolean("vdStopSent", stopResult(s) == Result.PARTIAL);
         }
         if (fixture != null) {
             // 假引擎随页面重建，保留已摘下助手的状态，不重新弹 V56。
-            out.putString("vdHelperFixture", stop != null && snapshot().stoppedByUser ? "V55:stopped" : fixture.key());
+            out.putString("vdHelperFixture", hasStop(s) && s.stoppedByUser ? "V55:stopped" : fixture.key());
         }
         if (stack.isEmpty()) return;
         String[] pages = new String[stack.size()];
@@ -411,8 +412,9 @@ final class VdHelperPages {
         ShizukuClient.Snapshot z = shizukuSnapshot();
         boolean zReady = shizukuReady(z);
         VdHelperUi.StateCard card = VdHelperUi.stateCard(s, zReady);
-        if (stop != null) card = VdHelperUi.stopCard(card, stop.result);
-        String stopLabel = unpairBusy() ? null : VdHelperUi.stopLabel(card, stop != null && !stop.restored && s.stoppedByUser);
+        if (hasStop(s)) card = VdHelperUi.stopCard(card, stopResult(s));
+        boolean canRetry = s.stoppedByUser && (s.manualStop != null || stop != null && !stop.restored);
+        String stopLabel = unpairBusy() ? null : VdHelperUi.stopLabel(card, canRetry);
         VdHelperUi.Toggle auto = VdHelperUi.auto(s, brand(), autoBusy ? autoTarget : null);
         VdHelperUi.Toggle expire = VdHelperUi.expire(s);
         String cardSub = VdHelperUi.cardSub(card, s);
@@ -607,10 +609,24 @@ final class VdHelperPages {
         stopHelper(false);
     }
 
+    private boolean hasStop(VdBuiltinSnapshot s) {
+        return s.manualStop != null || stop != null;
+    }
+
+    /** 正式结论跟随引擎。新请求还没发布快照、重建夹具或只有保存状态时才用页面的临时值。 */
+    private Result stopResult(VdBuiltinSnapshot s) {
+        if (s.manualStop != null && (stop == null || s.manualStop.generation() != stop.previousGeneration)) {
+            return s.manualStop.result();
+        }
+        return stop.result;
+    }
+
     private void stopHelper(boolean endCast) {
-        if (unpairBusy() || stop != null && stop.result == null) return;
+        VdBuiltinSnapshot s = snapshot();
+        if (unpairBusy() || stop != null && stop.result == null
+                || s.manualStop != null && s.manualStop.result() == null) return;
         clearStop();
-        StopFeedback feedback = new StopFeedback(snapshot().roundStartedAt);
+        StopFeedback feedback = new StopFeedback(s.roundStartedAt, s.manualStop == null ? -1 : s.manualStop.generation());
         feedback.page = new WeakReference<>(this);
         stop = feedback;
         changed();
@@ -622,14 +638,16 @@ final class VdHelperPages {
     /** IDLE 只说明连接已摘下。确认退出的回调和快照各自异步，先到的可能是任意一个。 */
     private static final class StopFeedback implements VdBuiltinActions.Done {
         final long round;
+        final long previousGeneration;
         WeakReference<VdHelperPages> page = new WeakReference<>(null);
         boolean detached;
         boolean announced;
         boolean restored;
         Result result;
 
-        StopFeedback(long round) {
+        StopFeedback(long round, long previousGeneration) {
             this.round = round;
+            this.previousGeneration = previousGeneration;
         }
 
         @Override public void onDone(Result value) {
@@ -648,9 +666,15 @@ final class VdHelperPages {
 
     private void updateStop(VdBuiltinSnapshot s) {
         if (stop.restored && s.isInitial()) return;
+        if (s.manualStop != null && (stop.restored || stop.result == Result.PARTIAL && stopResult(s) == Result.OK)) {
+            clearStop();
+            return;
+        }
         // 回调可能比 IDLE 早：同一轮的旧 READY 不能当成重连。页面关着时也要清掉已过期的结果。
         boolean reconnected = s.ready() && (stop.detached || s.roundStartedAt != stop.round);
-        if (reconnected || s.launching() || !s.paired()) {
+        // 页面暂停时可能错过整个新一轮，恢复只看到它回到 IDLE。
+        boolean superseded = stop.detached && !s.stoppedByUser && s.manualStop == null;
+        if (reconnected || superseded || s.launching() || !s.paired()) {
             clearStop();
             return;
         }
@@ -720,7 +744,7 @@ final class VdHelperPages {
         unpair = UnpairFeedback.restore(state);
         if (state != null && state.getBoolean("vdStopUnknown")) {
             // 进程重启后已无回调，也没有可复查的停止句柄。只恢复说明，不重发请求或一直转圈。
-            stop = new StopFeedback(0);
+            stop = new StopFeedback(0, -1);
             stop.result = state.getBoolean("vdStopSent") ? Result.PARTIAL : Result.UNVERIFIED;
             stop.restored = stop.detached = stop.announced = true;
         }

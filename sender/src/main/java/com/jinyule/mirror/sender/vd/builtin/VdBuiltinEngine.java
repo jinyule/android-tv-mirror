@@ -173,7 +173,13 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             inCast = castLeases > 0;
         }
         // 夜间复检 Major 6：阶段、开始时刻、原因在同一次加锁里读，不会拼出两轮的数据（A 的 FAILED 带 B 的时刻）
-        HelperRound.View v = connector.round().view();
+        VdHelperConnector.Status status = connector.status();
+        HelperRound.View v = status.round();
+        VdHelperConnector.StopResult stop = status.manualStop();
+        if (stop != null) {
+            Result result = stop.verifying() ? null : stop.confirmed() ? Result.OK : Result.PARTIAL;
+            b.manualStop(new VdBuiltinSnapshot.ManualStop(v.generation, result));
+        }
         Pairing pairing = pairing();
         helperFields(b, v, env, envAt, VdBuiltinEngine::wallOf);
         prefs.expirySnapshot(b);
@@ -181,7 +187,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 .maxAttempts(HelperRound.MAX_ATTEMPTS)
                 .noWd(noWirelessDebugging())
                 .romBlocked(romBlocked())
-                .stoppedByUser(connector.userStopped())
+                .stoppedByUser(status.userStopped())
                 .inCast(inCast)
                 .castViaHelper(prefs.castViaHelper())
                 .autoPrepare(prefs.autoPrepare())
@@ -365,7 +371,8 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         HelperRound r = connector.round();
         HelperRound.Phase ph = r.phase();
         // 复检 F12：和 maybeRenew 用同一个原子标志认领，结算落在两步之间也不漏
-        if (renewWait.settled(r.preparing())) postWork(this::maybeRenew);
+        // changed 可能仍持有连接器锁。以下任务都不会起助手，直接入队，绝不能反向拿 PrepareGate 的票。
+        if (renewWait.settled(r.preparing())) work.post(this::maybeRenew);
         if (ph == HelperRound.Phase.FAILED) {
             FailCause c = r.cause();
             if (c == FailCause.REVOKED) prefs.setRevoked();
@@ -379,8 +386,8 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             }
             if (first) {
                 EngBHooks.setHelperWriter(connector::service, true);
-                postWork(this::afterReady);
-                postWork(() -> EngBHooks.afterReadyA11y(app));
+                work.post(this::afterReady);
+                work.post(() -> EngBHooks.afterReadyA11y(app));
             }
         } else {
             boolean was;
@@ -647,7 +654,11 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 stop[0] = connector.stopAsync();
             });
             publish();
-            reply(done, stop[0].awaitConfirmed() ? Result.OK : Result.PARTIAL);
+            boolean confirmed = stop[0].awaitConfirmed();
+            publish();
+            // 超时后仍可能收到明确的退出证据。只刷新当前代的快照，不重复回调。
+            if (!confirmed) stop[0].refreshAfterTimeout(this::publish);
+            reply(done, confirmed ? Result.OK : Result.PARTIAL);
         });
     }
 
@@ -946,7 +957,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             }
             return !issues.isEmpty();
         }, () -> {
-            if (!connector.stopAsync().awaitConfirmed()) issues.add(UnpairIssue.STOP);
+            if (!connector.stopForUnpair().awaitConfirmed()) issues.add(UnpairIssue.STOP);
         }, () -> {
             try {
                 if (!prefs.clearAfterUnpair(comp.noExpiryPending(), comp.autoPending())) issues.add(UnpairIssue.STORAGE);
