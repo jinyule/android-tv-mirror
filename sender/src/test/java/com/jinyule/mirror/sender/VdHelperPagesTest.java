@@ -16,6 +16,9 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.jinyule.mirror.sender.adb.AdbSeamAccess;
+import com.jinyule.mirror.sender.adb.AndroidAdb;
+import com.jinyule.mirror.sender.vd.VdUnpairStopTest;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.Result;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
@@ -32,11 +35,13 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowDialog;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.util.ReflectionHelpers;
 
 /**
  * 镜投助手设置页、同意面板、隐私说明、V59 结果卡的界面级测试（Robolectric，真 MainActivity + debug 夹具 + 假引擎；
@@ -626,6 +631,86 @@ public class VdHelperPagesTest {
         assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN));
         assertFalse(shows(CopyVdHelper.VD_HM_STOP_RETRY));
         assertEquals(List.of("stop", "stop"), fake.log);
+    }
+
+    private void finishManage() {
+        helper().back();
+        controller.get().finish();
+        controller.pause().stop().destroy();
+        controller = null;
+    }
+
+    @Test public void stopWarningExpiresEvenIfRestartAndDeathBothHappenWhilePaused() {
+        VdHelperFake fake = manualStop(Result.PARTIAL, 0);
+        assertStopUnknown();
+        controller.pause();
+        fake.set(VdHelperFixture.of(ApplicationInfo.FLAG_DEBUGGABLE, "V55", null).state());
+        fake.set(snapshot().toBuilder().helper(VdBuiltinSnapshot.Helper.IDLE, 0, false, false,
+                VdBuiltinSnapshot.FailCause.NONE).build());
+        controller.resume();
+        idle(300);
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOPPED));
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN));
+        assertFalse(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+    }
+
+    @Test public void auditFreshActivitySameEngine() {
+        VdHelperFake fake = manualStop(Result.PARTIAL, 0);
+        assertStopUnknown();
+        long generation = snapshot().manualStop.generation();
+        idle(7_500);
+        finishManage();
+        launch("V55", "stopped");
+        helper().pause();
+        ReflectionHelpers.setField(helper(), "actions", fake);
+        helper().resume();
+        idle(200);
+        assertStopUnknown();
+        assertTrue(shows(CopyVdHelper.VD_HM_STOP_RETRY));
+        assertFalse(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+        assertEquals(generation, snapshot().manualStop.generation());
+        fake.stopResult = Result.OK;
+        click(activityRoot(), CopyVdHelper.VD_HM_STOP_RETRY);
+        assertTrue(snapshot().manualStop.generation() > generation);
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOPPED));
+        assertEquals(List.of("stop", "stop"), fake.log);
+    }
+
+    @Test public void auditFreshRealEngine() {
+        MainActivity app = launch(null, null);
+        VdBuiltinActions engine = helper().actions();
+        android.os.Handler control = ReflectionHelpers.getField(engine, "control");
+        android.os.Handler work = ReflectionHelpers.getField(engine, "work");
+        Shadows.shadowOf(work.getLooper()).idle();
+        assertTrue(AndroidAdb.setPairedFor(ReflectionHelpers.getField(engine, "app"), 123));
+        try (var live = new VdUnpairStopTest.LiveHelper(app)) {
+            AdbSeamAccess.snapshotLooper().idle();
+            idle(400);
+            helper().openManage();
+            idle(400);
+            assertTrue(snapshot().ready());
+            click(activityRoot(), CopyVdHelper.VD_HM_STOP);
+            Shadows.shadowOf(control.getLooper()).idle();
+            AdbSeamAccess.snapshotLooper().idle();
+            idle(400);
+            assertTrue(live.alive());
+            assertTrue(snapshot().toString(), snapshot().paired());
+            assertStopUnknown();
+            controller.recreate();
+            idle(500);
+            assertStopUnknown();
+            finishManage();
+            launch(null, null);
+            helper().openManage();
+            idle(500);
+            assertTrue(engine == helper().actions());
+            assertTrue(live.alive());
+            assertTrue(snapshot().stoppedByUser);
+            assertEquals(Result.PARTIAL, snapshot().manualStop.result());
+            assertStopUnknown();
+            assertTrue(shows(CopyVdHelper.VD_HM_STOP_RETRY));
+            assertFalse(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+        }
     }
 
     @Test public void stopFailedKeepsRunningCardAndAllowsRetry() {

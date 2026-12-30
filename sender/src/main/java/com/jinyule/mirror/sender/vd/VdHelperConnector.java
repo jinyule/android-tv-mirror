@@ -59,12 +59,14 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -251,8 +253,9 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     private int castLeases;
     private String detail = "";
     private boolean userStopped;
-    /** 控制线程先停、解除线程随后停时，共用同一批助手的结果。 */
+    /** 未确认的目标跨准备轮次保留，与是否允许再准备无关。只有手动停止的当代向 V55 展示。 */
     private StopResult lastStop;
+    private int manualStopGeneration = -1;
     /** 正在跑的尝试的代次（没有时 -1）。 */
     private int attemptGen = -1;
     private java.util.concurrent.Future<?> pending;
@@ -497,45 +500,98 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         stopAsync();
     }
 
-    /** 仅记录本批目标的退出情况，不持有助手、引擎或界面的引用。迟到结果不回调引擎。 */
-    public static final class StopResult {
-        private final CountDownLatch remaining;
-        private volatile boolean failed;
+    private enum ExitAction { DESTROY, RETRY, RECHECK }
 
-        private StopResult(int count) {
-            remaining = new CountDownLatch(count);
+    /** 一次对单个已摘下助手的核对。确认死亡立即释放引用，未确认才保留供下次复查。 */
+    private static final class ExitCheck {
+        volatile Peer target;
+        final ExitAction action;
+        final CompletableFuture<Void> finished = new CompletableFuture<>();
+
+        ExitCheck(Peer target, ExitAction action) {
+            this.target = target;
+            this.action = action;
         }
 
-        private void finish(boolean exited) {
-            if (!exited) failed = true;
-            remaining.countDown();
-        }
-
-        /** 仅后台线程在所有锁外调用。所有目标共享一次预算，涵盖正常收尾的两次 300ms 暂停。 */
-        public boolean awaitConfirmed() {
-            try {
-                return remaining.await(1_500, TimeUnit.MILLISECONDS) && !failed;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
+        void finish(boolean exited) {
+            if (exited) target = null;
+            finished.complete(null);
         }
     }
 
-    /** 立即作废本轮，异步销毁。摘下时就发布结果句柄，避免并发 stop 看到空槽误报完成。 */
+    public static final class StopResult {
+        private final List<ExitCheck> checks;
+        private final CompletableFuture<Void> finished;
+        private volatile boolean nonceFailed;
+        private volatile boolean timedOut;
+        private final AtomicBoolean refreshPending = new AtomicBoolean();
+
+        private StopResult(List<ExitCheck> checks) {
+            this.checks = checks;
+            finished = CompletableFuture.allOf(checks.stream().map(c -> c.finished).toArray(CompletableFuture[]::new));
+        }
+
+        public boolean confirmed() {
+            if (!finished.isDone() || nonceFailed) return false;
+            for (ExitCheck check : checks) if (check.target != null) return false;
+            return true;
+        }
+
+        public boolean verifying() {
+            return !finished.isDone() && !timedOut;
+        }
+
+        /** 一个阻塞中的批次即使多次等待超时，也只挂一次迟到刷新。 */
+        public void refreshAfterTimeout(Runnable refresh) {
+            if (timedOut && refreshPending.compareAndSet(false, true)) finished.thenRun(refresh);
+        }
+
+        /** 仅后台线程在所有锁外调用。新旧目标共享一次预算，涵盖正常收尾的两次 300ms 暂停。 */
+        public boolean awaitConfirmed() {
+            try {
+                finished.get(1_500, TimeUnit.MILLISECONDS);
+                return confirmed();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (ExecutionException | TimeoutException ignored) {
+            }
+            timedOut = true;
+            return false;
+        }
+    }
+
+    /** 同一代的运行状态、停止意图与退出核对。新一轮准备只取代展示，不丢掉待核对目标。 */
+    public record Status(HelperRound.View round, boolean userStopped, StopResult manualStop) {}
+
+    public synchronized Status status() {
+        HelperRound.View view = round.view();
+        return new Status(view, userStopped, view.generation == manualStopGeneration ? lastStop : null);
+    }
+
     public StopResult stopAsync() {
+        return stopAsync(false);
+    }
+
+    /** 解除与手动停止可能同时发生。已发过销毁的只复查死亡，不重复发命令。 */
+    public StopResult stopForUnpair() {
+        return stopAsync(true);
+    }
+
+    /** 立即作废本轮，异步销毁。摘下时就发布结果句柄，避免并发 stop 看到空槽误报完成。 */
+    private StopResult stopAsync(boolean unpair) {
         Set<Peer> targets = Collections.newSetFromMap(new IdentityHashMap<>());
-        StopResult result = null;
+        List<ExitCheck> start = new ArrayList<>();
         try {
             synchronized (this) {
                 if (peer != null) targets.add(peer);
                 if (pendingResume != null) targets.add(pendingResume.peer);
                 if (launchHandoff != null) targets.add(launchHandoff.peer);
-                if (!userStopped || lastStop == null || !targets.isEmpty()) lastStop = new StopResult(targets.size());
-                result = lastStop;
+                StopResult result = stopBatchLocked(targets, start, unpair);
+                lastStop = result;
                 userStopped = true;
                 deferred = false;
                 round.stop();
+                manualStopGeneration = unpair ? -1 : round.generation();
                 cancelPending();
                 dropPeerLocked();
                 pendingResume = null;
@@ -545,17 +601,41 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                 try {
                     env.forgetNonces();
                 } catch (RuntimeException e) {
-                    result.failed = true;
+                    result.nonceFailed = true;
                     AdbLog.w(TAG, "作废交接口令失败，仍尝试让助手退出", e);
                 }
                 notifyAll();
-                changed(targets.isEmpty() ? "已停止（手里没有助手）" : "正在让助手退出");
+                changed(result.checks.isEmpty() ? "已停止（手里没有助手）" : "正在核对助手退出");
                 return result;
             }
         } finally {
-            // 监听器抛出也不能跳过销毁。锁外只用这次摘下的对象。
-            if (result != null) for (Peer p : targets) destroyAsync(p, "stop()", result);
+            // 监听器抛出也不能跳过销毁。锁外只用已摘下的对象。
+            for (ExitCheck check : start) destroyAsync(check.target, "stop()", check);
         }
+    }
+
+    /** 进行中的一批由所有调用方共享。只有已结束且仍未确认的目标才发起复查。 */
+    private StopResult stopBatchLocked(Set<Peer> targets, List<ExitCheck> start, boolean unpair) {
+        List<ExitCheck> checks = new ArrayList<>();
+        if (lastStop != null) {
+            boolean running = !lastStop.finished.isDone();
+            if (running && targets.isEmpty()) return lastStop;
+            for (ExitCheck old : lastStop.checks) {
+                Peer p = old.target;
+                if (p == null) continue;
+                if (running) {
+                    checks.add(old);
+                    targets.remove(p);
+                } else if (!targets.contains(p)) {
+                    start.add(new ExitCheck(p, unpair ? ExitAction.RECHECK : ExitAction.RETRY));
+                }
+            }
+        }
+        for (Peer p : targets) start.add(new ExitCheck(p, ExitAction.DESTROY));
+        checks.addAll(start);
+        StopResult result = new StopResult(checks);
+        if (lastStop != null && userStopped) result.nonceFailed = lastStop.nonceFailed;
+        return result;
     }
 
     /**
@@ -1586,10 +1666,14 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         destroyAsync(p, why, null);
     }
 
-    private void destroyAsync(Peer p, String why, StopResult result) {
+    private void destroyAsync(Peer p, String why, ExitCheck result) {
         new Thread(() -> {
             boolean exited = false;
             try {
+                if (result != null && result.action != ExitAction.DESTROY) {
+                    exited = p.exited();
+                    if (exited || result.action == ExitAction.RECHECK) return;
+                }
                 try {
                     p.destroy();
                 } catch (RemoteException e) {

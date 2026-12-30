@@ -24,6 +24,7 @@ final class VdHelperFake implements VdBuiltinActions {
     private final Scheduler scheduler;
     private final List<Listener> listeners = new ArrayList<>();
     private VdBuiltinSnapshot snapshot;
+    private long generation;
 
     /** 准备要多久（毫秒）、能不能成。 */
     long prepareMs = 1200;
@@ -41,6 +42,7 @@ final class VdHelperFake implements VdBuiltinActions {
     VdHelperFake(Scheduler scheduler, VdBuiltinSnapshot initial) {
         this.scheduler = scheduler;
         this.snapshot = initial;
+        if (initial.manualStop != null) generation = initial.manualStop.generation();
     }
 
     /** 夹具用：主线程延时。 */
@@ -50,6 +52,12 @@ final class VdHelperFake implements VdBuiltinActions {
     }
 
     void set(VdBuiltinSnapshot s) {
+        // 和真实引擎一样，重连、再准备、解除配对都会换代；迟到的回调和旧快照不能恢复上一代提示。
+        if (s.manualStop != null && (s.manualStop.generation() != generation || s.launching()
+                || s.ready() && !snapshot.ready() || !s.paired())) {
+            s = s.toBuilder().manualStop(null).build();
+        }
+        if (s.manualStop == null && snapshot.manualStop != null) generation++;
         snapshot = s;
         for (Listener l : new ArrayList<>(listeners)) l.onSnapshot(s);
     }
@@ -72,7 +80,8 @@ final class VdHelperFake implements VdBuiltinActions {
             reply(done, Result.NOT_READY, 0);
             return;
         }
-        set(b().helper(Helper.PREPARING, 1, false, false, VdBuiltinSnapshot.FailCause.NONE).stoppedByUser(false).build());
+        set(b().manualStop(null).helper(Helper.PREPARING, 1, false, false, VdBuiltinSnapshot.FailCause.NONE)
+                .stoppedByUser(false).build());
         scheduler.later(prepareMs, () -> {
             if (!prepareSucceeds) {
                 set(b().helper(Helper.FAILED, 0, false, false, VdBuiltinSnapshot.FailCause.NO_HANDOFF).build());
@@ -102,10 +111,17 @@ final class VdHelperFake implements VdBuiltinActions {
 
     @Override public void stopHelper(Done done) {
         log.add("stop");
-        if (stopResult != Result.FAILED) {
-            set(b().helper(Helper.IDLE, 0, false, false, VdBuiltinSnapshot.FailCause.NONE).stoppedByUser(true).build());
+        long mine = ++generation;
+        Result result = stopResult;
+        VdBuiltinSnapshot.Builder next = b().manualStop(new VdBuiltinSnapshot.ManualStop(mine, null));
+        if (result != Result.FAILED) {
+            next.helper(Helper.IDLE, 0, false, false, VdBuiltinSnapshot.FailCause.NONE).stoppedByUser(true);
         }
-        reply(done, stopResult, stopMs);
+        set(next.build());
+        scheduler.later(stopMs, () -> {
+            if (mine == generation) set(b().manualStop(new VdBuiltinSnapshot.ManualStop(mine, result)).build());
+            if (done != null) done.onDone(result);
+        });
     }
 
     @Override public void setAutoPrepare(boolean on, Done done) {
@@ -146,7 +162,7 @@ final class VdHelperFake implements VdBuiltinActions {
         log.add("unpair");
         Runnable finish = () -> {
             // 模拟清掉配对标记；「重启后自动准备」这个选择回到默认（开）
-            VdBuiltinSnapshot.Builder n = b().pairing(Pairing.UNPAIRED)
+            VdBuiltinSnapshot.Builder n = b().manualStop(null).pairing(Pairing.UNPAIRED)
                     .helper(Helper.IDLE, 0, false, false, VdBuiltinSnapshot.FailCause.NONE).autoPrepare(true);
             if (unpairResult == Result.OK) {
                 n.secureSettings(Grant.NOT_GRANTED).idleWhitelisted(false);

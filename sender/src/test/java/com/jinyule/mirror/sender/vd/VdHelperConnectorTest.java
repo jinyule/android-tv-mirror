@@ -903,8 +903,64 @@ public class VdHelperConnectorTest {
             assertFalse(p.linked);
             assertFalse(connector().stopAsync().awaitConfirmed());
             assertFalse(connector().stopAsync().awaitConfirmed());
-            assertEquals(1, p.destroys.get());
+            assertEquals(2, p.destroys.get()); // 上一次已经回了未确认，再点要重试
         }
+    }
+
+    private Peer stopButStillAlive() throws Exception {
+        Peer old = queuePeer();
+        old.ignoresDestroy = true;
+        assertTrue(connector().onHandoff(null, 777, 2000, true));
+        assertTrue(phaseIs(Phase.READY, 1_000));
+        assertFalse(connector().stopAsync().awaitConfirmed());
+        assertTrue(old.alive);
+        return old;
+    }
+
+    @Test public void auditRetryAfterLiveReply() throws Exception {
+        Peer old = stopButStillAlive();
+        old.kill();
+        assertTrue(connector().stopAsync().awaitConfirmed());
+        assertEquals(1, old.destroys.get());
+    }
+
+    @Test public void retryCanDestroyAndDuplicateWhileRetryingSharesCheck() throws Exception {
+        Peer old = stopButStillAlive();
+        try (Barrier retry = new Barrier()) {
+            old.ignoresDestroy = false;
+            old.beforeDestroy = retry;
+            VdHelperConnector.StopResult batch = connector().stopAsync();
+            retry.awaitEntry();
+            assertEquals(batch, connector().stopAsync());
+            retry.close();
+            assertTrue(batch.awaitConfirmed());
+            assertEquals(2, old.destroys.get());
+        }
+    }
+
+    @Test public void auditEmptyPreparation() throws Exception {
+        Peer old = stopButStillAlive();
+        connectScript.add(new AdbKeyUnreadableException("test"));
+        connector().request(true, true);
+        assertTrue(phaseIs(Phase.FAILED, 5_000));
+        assertFalse(connector().userStopped());
+        assertFalse(connector().stopAsync().awaitConfirmed());
+        assertTrue(old.alive);
+    }
+
+    @Test public void unpairChecksBothOldAndNewAndDropsOnlyConfirmedTargets() throws Exception {
+        Peer old = stopButStillAlive();
+        handoffOnLaunch();
+        connector().request(true, true);
+        assertTrue(phaseIs(Phase.READY, 3_000));
+        Peer replacement = (Peer) peerOf(connector());
+        assertFalse(connector().stopForUnpair().awaitConfirmed());
+        assertTrue(old.alive);
+        assertFalse(replacement.alive);
+        old.kill();
+        assertTrue(connector().stopForUnpair().awaitConfirmed());
+        assertEquals(1, old.destroys.get());
+        assertEquals(1, replacement.destroys.get());
     }
 
     @Test
