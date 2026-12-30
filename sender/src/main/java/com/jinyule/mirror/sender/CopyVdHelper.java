@@ -20,6 +20,10 @@ final class CopyVdHelper {
     static final String VD_HM_STATE_RUNNING = "镜投助手在运行";
     static final String VD_HM_STATE_RUNNING_SUB = "镜投自带 · 已配对 · 单独投随时能用";
     static final String VD_HM_STATE_PREPARING = "正在准备镜投助手…";
+    static final String VD_HM_STATE_STOPPING = "正在停止镜投助手…";
+    static final String VD_HM_STATE_STOP_UNKNOWN = "停止结果未确认";
+    static final String VD_HM_STATE_STOP_UNKNOWN_SUB = "已发出停止请求，镜投助手可能还在运行。";
+    static final String VD_HM_STATE_STOP_FAILED_SUB = "暂时无法确认镜投助手是否已停止。";
     static final String VD_HM_STATE_STOPPED = "镜投助手没在运行";
     static final String VD_HM_STATE_STOPPED_SUB = "已配对 · 下次单独投时会自动准备";
     /** 检视 m5：这一轮没准备好时，状态卡按失败原因说清楚（无线调试、Wi‑Fi 沿用首页 vd_hr_row_*）。 */
@@ -64,6 +68,9 @@ final class CopyVdHelper {
     static final String VD_HM_STOP_ASK_OK = "停止并结束投屏";
     static final String VD_HM_CANCEL = "取消";
     static final String VD_HM_SNACK_STOPPED = "镜投助手已停止";
+    static final String VD_HM_SNACK_STOP_PARTIAL = "已发出停止请求，还没确认助手是否退出";
+    static final String VD_HM_SNACK_STOP_FAILED = "没能停止镜投助手，请再试一次";
+    static final String VD_HM_STOP_RETRY = "再次停止镜投助手";
     /** 走查 #32（第 25 轮）：是入口不是状态，用问句；Shizuku 没允许镜投、没装时也不会读成「镜投已经在用」。 */
     static final String VD_HM_SHIZUKU = "已经在用 Shizuku？";
     static final String VD_HM_SHIZUKU_SUB = "Shizuku 在运行并允许镜投时，镜投会优先用它";

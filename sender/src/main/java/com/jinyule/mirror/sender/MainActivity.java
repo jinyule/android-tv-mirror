@@ -370,13 +370,13 @@ public class MainActivity extends Activity {
         if (savedInstanceState == null || replayIntent) {
             handleIntent(getIntent());
         }
-        vdHelper.restoreUnpair(savedInstanceState, getLastNonConfigurationInstance());
+        vdHelper.restoreFeedback(savedInstanceState, getLastNonConfigurationInstance());
         refreshStatus();
     }
 
     @Override public Object onRetainNonConfigurationInstance() {
         // 过渡实例没有建界面，继续传递正在等待的回调。
-        return vdHelper == null ? getLastNonConfigurationInstance() : vdHelper.pendingUnpair();
+        return vdHelper == null ? getLastNonConfigurationInstance() : vdHelper.pendingFeedback();
     }
 
     @Override
@@ -1692,12 +1692,23 @@ public class MainActivity extends Activity {
         }
     }
 
-    void showSnack(String text, String icon, long duration) {
-        showSnack(text, icon, duration, null, null);
+    View showSnack(String text, String icon, long duration) {
+        return showSnack(text, icon, duration, null, null);
     }
 
-    private void showSnack(String text, String icon, long duration, String button, View.OnClickListener onButton) {
-        showSnack(snackView(text, icon, button, onButton), duration);
+    /** 结果过期时只撤回对应的轻提示，不影响后来替换它的提示。 */
+    void dismissSnack(View snack) {
+        if (snack != null && snack.getParent() == snackSlot) {
+            handler.removeCallbacks(hideSnack);
+            snackSlot.removeView(snack);
+            showUndo();
+        }
+    }
+
+    private View showSnack(String text, String icon, long duration, String button, View.OnClickListener onButton) {
+        LinearLayout snack = snackView(text, icon, button, onButton);
+        showSnack(snack, duration);
+        return snack;
     }
 
     /** V57 用实际轻提示的宽度测出完整高度，容不下时由调用方改用可滚动的结果面板。 */

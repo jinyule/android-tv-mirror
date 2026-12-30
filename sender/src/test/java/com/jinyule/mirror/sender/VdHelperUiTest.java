@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.jinyule.mirror.sender.VdHelperUi.StateCard;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.Result;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot;
@@ -198,9 +199,26 @@ public class VdHelperUiTest {
         assertFalse(VdHelperUi.unpairVisible(none));
         assertTrue(VdHelperUi.unpairVisible(paired().pairing(Pairing.REVOKED).build()));
         assertTrue(VdHelperUi.unpairVisible(paired().pairing(Pairing.KEY_BAD).build()));
-        assertTrue(VdHelperUi.stopVisible(helper(paired(), Helper.READY)));
-        assertFalse(VdHelperUi.stopVisible(helper(paired(), Helper.PREPARING)));
-        assertFalse(VdHelperUi.stopVisible(helper(paired(), Helper.IDLE)));
+        assertEquals(CopyVdHelper.VD_HM_STOP, VdHelperUi.stopLabel(StateCard.RUNNING, false));
+        assertNull(VdHelperUi.stopLabel(StateCard.PREPARING, false));
+        assertNull(VdHelperUi.stopLabel(StateCard.STOPPED, false));
+    }
+
+    @Test public void stopResultOverridesOnlyTheOldReadyOrDetachedCard() {
+        for (StateCard previous : new StateCard[]{StateCard.RUNNING, StateCard.STOPPED}) {
+            assertEquals(StateCard.STOPPING, VdHelperUi.stopCard(previous, null));
+            assertEquals(StateCard.STOP_UNKNOWN, VdHelperUi.stopCard(previous, Result.PARTIAL));
+            assertEquals(StateCard.STOPPED, VdHelperUi.stopCard(previous, Result.OK));
+        }
+        assertEquals(StateCard.RUNNING, VdHelperUi.stopCard(StateCard.RUNNING, Result.FAILED));
+        assertEquals(StateCard.STOP_FAILED, VdHelperUi.stopCard(StateCard.STOPPED, Result.FAILED));
+        for (StateCard other : new StateCard[]{StateCard.UNPAIRED, StateCard.REPAIR, StateCard.SHIZUKU,
+                StateCard.PREPARING, StateCard.FAILED}) {
+            assertEquals(other, VdHelperUi.stopCard(other, Result.PARTIAL));
+        }
+        assertNull(VdHelperUi.stopLabel(StateCard.STOPPING, true));
+        assertNull(VdHelperUi.stopLabel(StateCard.STOP_UNKNOWN, false));
+        assertEquals(CopyVdHelper.VD_HM_STOP_RETRY, VdHelperUi.stopLabel(StateCard.STOP_UNKNOWN, true));
     }
 
     @Test public void entryOnlyOnAndroid12AndNotBlocked() {

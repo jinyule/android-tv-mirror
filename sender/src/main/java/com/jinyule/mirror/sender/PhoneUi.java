@@ -487,13 +487,23 @@ final class PhoneUi {
     /** @param wrapSub 副文可以折行（不截断）。 */
     LinearLayout row(View iconBox, CharSequence title, CharSequence sub, View right, boolean small, boolean wrapSub,
                      View.OnClickListener l) {
+        return row(iconBox, title, sub, right, small, wrapSub, false, l);
+    }
+
+    /** 设置页固定文案在窄屏、大字号下标题和副文都要完整显示。 */
+    LinearLayout wrappingRow(View iconBox, CharSequence title, CharSequence sub, View right, View.OnClickListener l) {
+        return row(iconBox, title, sub, right, false, true, true, l);
+    }
+
+    private LinearLayout row(View iconBox, CharSequence title, CharSequence sub, View right, boolean small,
+                             boolean wrapSub, boolean wrapTitle, View.OnClickListener l) {
         LinearLayout r = hbox();
         r.setMinimumHeight(dp(small ? 56 : 64));
         r.setPadding(dp(14), dp(10), dp(12), dp(10));
         r.addView(iconBox);
         LinearLayout texts = vbox();
         TextView t = text(title, small ? PhoneType.ROW_TITLE_SMALL : PhoneType.ROW_TITLE, c.text1);
-        PhoneType.singleLine(t);
+        if (!wrapTitle) PhoneType.singleLine(t);
         texts.addView(t);
         if (sub != null) {
             TextView s = text(sub, PhoneType.ROW_SUB, c.text2);

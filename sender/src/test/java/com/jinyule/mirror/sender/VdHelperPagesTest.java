@@ -17,6 +17,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.Result;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot;
 import com.jinyule.mirror.sender.vd.builtin.VdLocalUnpairTest;
@@ -573,6 +574,236 @@ public class VdHelperPagesTest {
         assertEquals(VdBuiltinSnapshot.Helper.IDLE, snapshot().helper);
         assertTrue(shows(CopyVdHelper.VD_HM_SNACK_STOPPED));
         assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOPPED));
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOPPED_SUB));
+        assertFalse(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN));
+    }
+
+    private VdHelperFake manualStop(Result result, long delay) {
+        launch("V55", null);
+        VdHelperFake fake = (VdHelperFake) helper().actions();
+        fake.stopResult = result;
+        fake.stopMs = delay;
+        click(activityRoot(), CopyVdHelper.VD_HM_STOP);
+        return fake;
+    }
+
+    private void assertNotStopped() {
+        assertFalse(shows(CopyVdHelper.VD_HM_SNACK_STOPPED));
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOPPED));
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOPPED_SUB));
+    }
+
+    private void assertStopUnknown() {
+        assertNotStopped();
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN));
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN_SUB));
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOPPING));
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_RUNNING));
+    }
+
+    @Test public void stopPartialSurvivesReopenAndRetryCanConfirm() {
+        VdHelperFake fake = manualStop(Result.PARTIAL, 300);
+        assertEquals(VdBuiltinSnapshot.Helper.IDLE, snapshot().helper);
+        assertNotStopped();
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOPPING));
+        assertFalse(shows(CopyVdHelper.VD_HM_STOP_SUB));
+        idle(500);
+        assertStopUnknown();
+        assertTrue(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+        helper().back();
+        idle(7000);
+        helper().openManage();
+        assertStopUnknown();
+        assertFalse(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+        fake.stopResult = Result.OK;
+        click(activityRoot(), CopyVdHelper.VD_HM_STOP_RETRY);
+        assertNotStopped();
+        idle(500);
+        assertTrue(shows(CopyVdHelper.VD_HM_SNACK_STOPPED));
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOPPED));
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOPPED_SUB));
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN));
+        assertFalse(shows(CopyVdHelper.VD_HM_STOP_RETRY));
+        assertEquals(List.of("stop", "stop"), fake.log);
+    }
+
+    @Test public void stopFailedKeepsRunningCardAndAllowsRetry() {
+        VdHelperFake fake = manualStop(Result.FAILED, 0);
+        assertNotStopped();
+        assertTrue(shows(CopyVdHelper.VD_HM_SNACK_STOP_FAILED));
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_RUNNING));
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_RUNNING_SUB));
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN));
+        assertFalse(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+        fake.stopResult = Result.PARTIAL;
+        click(activityRoot(), CopyVdHelper.VD_HM_STOP);
+        assertStopUnknown();
+        fake.stopResult = Result.FAILED;
+        click(activityRoot(), CopyVdHelper.VD_HM_STOP_RETRY);
+        assertNotStopped();
+        assertTrue(shows(CopyVdHelper.VD_HM_SNACK_STOP_FAILED));
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN));
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOP_FAILED_SUB));
+        assertFalse(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+    }
+
+    @Test public void stopRecreatesDuringAndAfterConfirmationWithoutRepeating() {
+        VdHelperFake original = manualStop(Result.PARTIAL, 1500);
+        controller.recreate();
+        assertNotStopped();
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOPPING));
+        idle(1600);
+        assertStopUnknown();
+        assertTrue(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+        controller.recreate();
+        idle(300);
+        assertStopUnknown();
+        assertEquals(List.of("stop"), original.log);
+        assertFalse(((VdHelperFake) helper().actions()).log.contains("stop"));
+        click(activityRoot(), CopyVdHelper.VD_HM_START);
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_PREPARING));
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN));
+        idle(1500);
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_RUNNING));
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_RUNNING_SUB));
+    }
+
+    @Test public void stopReturnsWhilePausedAndReconcilesOnReconnect() {
+        VdHelperFake fake = manualStop(Result.PARTIAL, 300);
+        controller.pause();
+        idle(500);
+        assertFalse(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+        controller.resume();
+        idle(300);
+        assertStopUnknown();
+        assertTrue(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+        VdBuiltinSnapshot idle = snapshot();
+        fake.set(VdHelperFixture.of(ApplicationInfo.FLAG_DEBUGGABLE, "V55", null).state());
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_RUNNING));
+        assertFalse(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+        fake.set(idle);
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOPPED));
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN));
+    }
+
+    @Test public void stopLateCallbackCannotReplaceNewRoundOrUnpairResult() {
+        VdHelperFake fake = manualStop(Result.PARTIAL, 2500);
+        fake.set(VdHelperFixture.of(ApplicationInfo.FLAG_DEBUGGABLE, "V55", null).state());
+        idle(3000);
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_RUNNING));
+        assertFalse(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+        click(activityRoot(), CopyVdHelper.VD_HM_STOP);
+        confirmUnpair(UnpairIssue.STOP);
+        idle(3000);
+        assertTrue(shows(CopyVdHelper.VD_HM_UNPAIR_STOP));
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_UNPAIRED));
+        assertFalse(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN));
+    }
+
+    @Test public void stopPartialThenUnpairClearsWarning() {
+        manualStop(Result.PARTIAL, 0);
+        assertStopUnknown();
+        confirmUnpair();
+        idle(2000);
+        assertTrue(shows(CopyVdHelper.VD_HM_UNPAIR_SNACK));
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_UNPAIRED));
+        assertFalse(shows(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL));
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN));
+    }
+
+    @Test public void stopSavedStateOnlyKeepsPartial() { restoreStopWithoutCallback(0); }
+    @Test public void stopSavedStateOnlyDoesNotWaitForever() { restoreStopWithoutCallback(1500); }
+
+    @Test public void stopSavedStateIgnoresColdStartPlaceholderButClearsOnRealUnpair() {
+        restoreStopWithoutCallback(0);
+        VdHelperFake fake = (VdHelperFake) helper().actions();
+        VdBuiltinSnapshot detached = snapshot();
+        fake.set(VdBuiltinSnapshot.initial());
+        fake.set(detached);
+        assertStopUnknown();
+        fake.set(new VdBuiltinSnapshot.Builder().build());
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_UNPAIRED));
+        fake.set(detached);
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN));
+    }
+
+    private void restoreStopWithoutCallback(long delay) {
+        VdHelperFake original = manualStop(Result.PARTIAL, delay);
+        android.os.Bundle state = new android.os.Bundle();
+        controller.pause().saveInstanceState(state).stop().destroy();
+        controller = Robolectric.buildActivity(MainActivity.class, new Intent());
+        controller.create(state).start().resume().visible();
+        idle(2000);
+        assertNotStopped();
+        assertTrue(shows(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN));
+        assertTrue(shows(delay == 0 ? CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN_SUB : CopyVdHelper.VD_HM_STATE_STOP_FAILED_SUB));
+        assertFalse(shows(CopyVdHelper.VD_HM_STATE_STOPPING));
+        assertFalse(shows(CopyVdHelper.VD_HM_STOP_RETRY));
+        assertTrue(shows(CopyVdHelper.VD_HM_START));
+        assertEquals(List.of("stop"), original.log);
+        assertFalse(((VdHelperFake) helper().actions()).log.contains("stop"));
+    }
+
+    @Test public void stopSmallDay() throws Exception { checkStopLayout(false); }
+    @Test public void stopSmallNight() throws Exception { checkStopLayout(true); }
+
+    private void checkStopLayout(boolean night) throws java.io.IOException {
+        RuntimeEnvironment.setQualifiers("+w320dp-h640dp-" + (night ? "night" : "notnight") + "-xxhdpi");
+        RuntimeEnvironment.setFontScale(1.5f);
+        launch("V55", null);
+        assertEquals(960, activityRoot().getWidth());
+        assertEquals(1920, activityRoot().getHeight());
+        assertEquals(night, activityRoot().getResources().getConfiguration().isNightModeActive());
+        assertEquals(1.5f, activityRoot().getResources().getConfiguration().fontScale, .001f);
+        VdHelperFake fake = (VdHelperFake) helper().actions();
+        fake.stopResult = Result.PARTIAL;
+        pressVisible(find(activityRoot(), CopyVdHelper.VD_HM_STOP, true));
+        assertStopUnknown();
+        TextView snack = find(activityRoot(), CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL, true);
+        checkText(snack);
+        checkStopText(snack);
+        assertFullyVisible(snack);
+        TextView title = find(activityRoot(), CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN, true);
+        View labels = (View) title.getParent();
+        View card = (View) labels.getParent().getParent();
+        card.requestRectangleOnScreen(new Rect(0, 0, card.getWidth(), card.getHeight()), true);
+        idle(300);
+        assertFullyVisible(card);
+        saveSetupShot("stop-partial-small-" + (night ? "night" : "day"));
+        assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, card.getAccessibilityLiveRegion());
+        var node = labels.createAccessibilityNodeInfo();
+        assertTrue(node.isScreenReaderFocusable() && node.isVisibleToUser());
+        assertEquals(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN + "。" + CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN_SUB,
+                node.getContentDescription().toString());
+        assertTrue(find(card, CopyVdHelper.VD_HM_START, true).createAccessibilityNodeInfo().isClickable());
+        View ancestor = card;
+        while (!(ancestor instanceof ScrollView)) ancestor = (View) ancestor.getParent();
+        checkStopText(ancestor);
+        idle(7000);
+        TextView retry = find(activityRoot(), CopyVdHelper.VD_HM_STOP_RETRY, true);
+        View row = (View) retry.getParent().getParent();
+        assertTrue(row.createAccessibilityNodeInfo().getContentDescription().toString().contains(CopyVdHelper.VD_HM_STOP_RETRY));
+        fake.stopResult = Result.OK;
+        pressVisible(retry);
+        assertTrue(shows(CopyVdHelper.VD_HM_SNACK_STOPPED));
+    }
+
+    private static void checkStopText(View v) {
+        if (v.getVisibility() != View.VISIBLE) return;
+        if (v instanceof ViewGroup g) {
+            for (int i = 0; i < g.getChildCount(); i++) checkStopText(g.getChildAt(i));
+        } else if (v instanceof TextView t) {
+            String label = t.getText().toString();
+            android.text.Layout layout = t.getLayout();
+            assertTrue(label, layout.getHeight() <= t.getHeight() - t.getCompoundPaddingTop() - t.getCompoundPaddingBottom());
+            assertEquals(label, t.length(), layout.getLineEnd(layout.getLineCount() - 1));
+            for (int i = 0; i < layout.getLineCount(); i++) {
+                assertEquals(label, 0, layout.getEllipsisCount(i));
+                assertTrue(label, layout.getLineMax(i) <= t.getWidth() - t.getCompoundPaddingLeft() - t.getCompoundPaddingRight() + 1);
+            }
+        }
     }
 
     @Test public void stopWhileCastingAsks() {

@@ -31,6 +31,8 @@ final class VdHelperFake implements VdBuiltinActions {
     /** 经助手执行的几项结果（单测用来模拟失败）。 */
     Result expiryResult = Result.OK;
     Result grantResult = Result.OK;
+    Result stopResult = Result.OK;
+    long stopMs;
     Result unpairResult = Result.OK;
     final java.util.EnumSet<UnpairIssue> unpairIssues = java.util.EnumSet.noneOf(UnpairIssue.class);
     /** 动作记录（单测核对顺序）。 */
@@ -70,7 +72,7 @@ final class VdHelperFake implements VdBuiltinActions {
             reply(done, Result.NOT_READY, 0);
             return;
         }
-        set(b().helper(Helper.PREPARING, 1, false, false, VdBuiltinSnapshot.FailCause.NONE).build());
+        set(b().helper(Helper.PREPARING, 1, false, false, VdBuiltinSnapshot.FailCause.NONE).stoppedByUser(false).build());
         scheduler.later(prepareMs, () -> {
             if (!prepareSucceeds) {
                 set(b().helper(Helper.FAILED, 0, false, false, VdBuiltinSnapshot.FailCause.NO_HANDOFF).build());
@@ -100,8 +102,10 @@ final class VdHelperFake implements VdBuiltinActions {
 
     @Override public void stopHelper(Done done) {
         log.add("stop");
-        set(b().helper(Helper.IDLE, 0, false, false, VdBuiltinSnapshot.FailCause.NONE).stoppedByUser(true).build());
-        reply(done, Result.OK, 0);
+        if (stopResult != Result.FAILED) {
+            set(b().helper(Helper.IDLE, 0, false, false, VdBuiltinSnapshot.FailCause.NONE).stoppedByUser(true).build());
+        }
+        reply(done, stopResult, stopMs);
     }
 
     @Override public void setAutoPrepare(boolean on, Done done) {

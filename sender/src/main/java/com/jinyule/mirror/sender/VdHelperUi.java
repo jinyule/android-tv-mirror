@@ -53,10 +53,15 @@ final class VdHelperUi {
     /** 状态卡卡内按钮做什么。 */
     enum CardAction { NONE, PREPARE, REPAIR, SETUP }
 
-    /** 状态卡（§12.10.9 第 1 项的六行）。 */
+    /** 状态卡（§12.10.9 第 1 项）。 */
     enum StateCard {
         RUNNING(CopyVdHelper.VD_HM_STATE_RUNNING, CopyVdHelper.VD_HM_STATE_RUNNING_SUB, null, CardAction.NONE, Badge.OK),
         PREPARING(CopyVdHelper.VD_HM_STATE_PREPARING, null, null, CardAction.NONE, Badge.BUSY),
+        STOPPING(CopyVdHelper.VD_HM_STATE_STOPPING, null, null, CardAction.NONE, Badge.BUSY),
+        STOP_UNKNOWN(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN, CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN_SUB,
+                CopyVdHelper.VD_HM_START, CardAction.PREPARE, Badge.ATTENTION),
+        STOP_FAILED(CopyVdHelper.VD_HM_STATE_STOP_UNKNOWN, CopyVdHelper.VD_HM_STATE_STOP_FAILED_SUB,
+                CopyVdHelper.VD_HM_START, CardAction.PREPARE, Badge.ATTENTION),
         STOPPED(CopyVdHelper.VD_HM_STATE_STOPPED, CopyVdHelper.VD_HM_STATE_STOPPED_SUB, CopyVdHelper.VD_HM_START,
                 CardAction.PREPARE, Badge.IDLE),
         /** 这一轮没准备好（检视 m5）：副文按失败原因换，见 {@link #cardSub}。 */
@@ -177,9 +182,22 @@ final class VdHelperUi {
         return s.paired() || s.noExpiryOn();
     }
 
-    /** 「停止镜投助手」只在运行中显示。 */
-    static boolean stopVisible(VdBuiltinSnapshot s) {
-        return s.ready();
+    /** 本次手动停止尚未被新一轮准备或解除配对取代。null 表示仍在等结果。 */
+    static StateCard stopCard(StateCard normal, VdBuiltinActions.Result result) {
+        if (normal != StateCard.STOPPED && normal != StateCard.RUNNING) return normal;
+        if (result == null) return StateCard.STOPPING;
+        if (result == VdBuiltinActions.Result.PARTIAL) return StateCard.STOP_UNKNOWN;
+        if (result == VdBuiltinActions.Result.OK) return StateCard.STOPPED;
+        return normal == StateCard.RUNNING ? normal : StateCard.STOP_FAILED;
+    }
+
+    /** 正常情况只在运行中显示；同进程停止未确认时可以再次调用，复查上次的退出结果。 */
+    static String stopLabel(StateCard card, boolean canRetry) {
+        if (card == StateCard.RUNNING) return CopyVdHelper.VD_HM_STOP;
+        if (canRetry && (card == StateCard.STOP_UNKNOWN || card == StateCard.STOP_FAILED)) {
+            return CopyVdHelper.VD_HM_STOP_RETRY;
+        }
+        return null;
     }
 
     /** 「解除配对」只在已配对（含配对失效、钥匙读不出）时显示。 */

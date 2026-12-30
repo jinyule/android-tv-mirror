@@ -416,9 +416,15 @@ public final class VdBuiltinSnapshot {
         return new Builder(this);
     }
 
-    /** 未配对、助手没运行、开关都是默认值。界面的假实现（fake）可以从它改起。 */
+    private static final VdBuiltinSnapshot INITIAL = new Builder().build();
+
+    /** 引擎第一次发布前的只读占位值。不能据此断定上次的配对已经解除。 */
     public static VdBuiltinSnapshot initial() {
-        return new Builder().build();
+        return INITIAL;
+    }
+
+    public boolean isInitial() {
+        return this == INITIAL;
     }
 
     @Override

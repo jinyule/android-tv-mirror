@@ -79,6 +79,8 @@ final class VdHelperPages {
     /** autoBusy 时正在拨向的值。 */
     private boolean autoTarget;
     private boolean expiryBusy;
+    private StopFeedback stop;
+    private View stopSnack;
     private UnpairFeedback unpair;
     private View unpairSnack;
 
@@ -227,6 +229,7 @@ final class VdHelperPages {
 
     void resume() {
         resumed = true;
+        if (stop != null) stop.page = new WeakReference<>(this);
         if (unpair != null) {
             unpair.page = new WeakReference<>(this);
             // 恢复轻提示时等新窗口完成布局，用新尺寸重测。
@@ -241,6 +244,7 @@ final class VdHelperPages {
 
     void pause() {
         resumed = false;
+        if (stop != null) stop.page.clear();
         if (unpair != null) unpair.page.clear();
         actions.removeListener(listener);
         shizuku.removeListener(shizukuListener);
@@ -249,7 +253,14 @@ final class VdHelperPages {
 
     void save(Bundle out) {
         if (pendingUnpair() != null && !unpairBusy()) unpair.save(out);
-        if (fixture != null) out.putString("vdHelperFixture", fixture.key());
+        if (stop != null && stop.result != Result.OK) {
+            out.putBoolean("vdStopUnknown", true);
+            out.putBoolean("vdStopSent", stop.result == Result.PARTIAL);
+        }
+        if (fixture != null) {
+            // 假引擎随页面重建，保留已摘下助手的状态，不重新弹 V56。
+            out.putString("vdHelperFixture", stop != null && snapshot().stoppedByUser ? "V55:stopped" : fixture.key());
+        }
         if (stack.isEmpty()) return;
         String[] pages = new String[stack.size()];
         for (int i = 0; i < pages.length; i++) pages[i] = stack.get(i).name();
@@ -306,6 +317,7 @@ final class VdHelperPages {
         actions = sample == null ? VdBuiltin.get(activity) : VdHelperFake.onMain(sample.state());
         if (resumed) actions.addListener(listener);
         autoBusy = expiryBusy = false;
+        clearStop();
         unpair = null;
         unpairSnack = null;
         if (sample == null) return;
@@ -355,6 +367,7 @@ final class VdHelperPages {
     }
 
     private void changed() {
+        if (resumed && stop != null) updateStop(snapshot());
         if (consentBody != null) renderConsent();
         if (!resumed || stack.isEmpty()) return;
         render(false);
@@ -398,11 +411,13 @@ final class VdHelperPages {
         ShizukuClient.Snapshot z = shizukuSnapshot();
         boolean zReady = shizukuReady(z);
         VdHelperUi.StateCard card = VdHelperUi.stateCard(s, zReady);
+        if (stop != null) card = VdHelperUi.stopCard(card, stop.result);
+        String stopLabel = unpairBusy() ? null : VdHelperUi.stopLabel(card, stop != null && !stop.restored && s.stoppedByUser);
         VdHelperUi.Toggle auto = VdHelperUi.auto(s, brand(), autoBusy ? autoTarget : null);
         VdHelperUi.Toggle expire = VdHelperUi.expire(s);
         String cardSub = VdHelperUi.cardSub(card, s);
         Object key = Arrays.asList(Page.MANAGE, card, cardSub, auto.on, auto.enabled, auto.sub, auto.hint, expire.on, expire.sub, expire.hint,
-                VdHelperUi.expireVisible(s), VdHelperUi.stopVisible(s), VdHelperUi.unpairVisible(s), autoBusy,
+                VdHelperUi.expireVisible(s), stopLabel, VdHelperUi.unpairVisible(s), autoBusy,
                 expiryBusy, unpairBusy(), consent != null);
         if (!fresh && Objects.equals(key, drawnKey)) return;
         drawnKey = key;
@@ -419,14 +434,16 @@ final class VdHelperPages {
                     ui.fillW(10));
         }
         LinearLayout group = ui.group();
-        if (VdHelperUi.stopVisible(s)) {
-            group.addView(ui.row(ui.iconBox("stop", false, false), CopyVdHelper.VD_HM_STOP, CopyVdHelper.VD_HM_STOP_SUB,
-                    null, false, true, v -> stop()));
+        if (stopLabel != null) {
+            View row = ui.wrappingRow(ui.iconBox("stop", false, false), stopLabel, CopyVdHelper.VD_HM_STOP_SUB,
+                    null, v -> stop());
+            row.setContentDescription(stopLabel + "。" + CopyVdHelper.VD_HM_STOP_SUB);
+            group.addView(row);
         }
-        group.addView(ui.row(ui.iconBox("bolt", false, false), CopyVdHelper.VD_HM_SHIZUKU,
-                CopyVdHelper.VD_HM_SHIZUKU_SUB, ui.chevron(false), false, true, v -> push(Page.SHIZUKU)));
-        group.addView(ui.row(ui.iconBox("shield", false, false), CopyVdHelper.VD_HX_LINK, null, ui.chevron(false),
-                false, true, v -> openPrivacy()));
+        group.addView(ui.wrappingRow(ui.iconBox("bolt", false, false), CopyVdHelper.VD_HM_SHIZUKU,
+                CopyVdHelper.VD_HM_SHIZUKU_SUB, ui.chevron(false), v -> push(Page.SHIZUKU)));
+        group.addView(ui.wrappingRow(ui.iconBox("shield", false, false), CopyVdHelper.VD_HX_LINK, null,
+                ui.chevron(false), v -> openPrivacy()));
         content.addView(group, ui.fillW(16));
         if (VdHelperUi.unpairVisible(s)) content.addView(dangerRow(), ui.fillW(24));
     }
@@ -458,13 +475,16 @@ final class VdHelperPages {
         }
         box.addView(badge, PhoneUi.lp(ui.dp(32), ui.dp(32)));
         LinearLayout words = ui.vbox();
-        TextView title = ui.text(card.title, PhoneType.VD_OK_TITLE, ui.c.text1);
-        words.addView(title);
+        LinearLayout labels = ui.vbox();
+        labels.setScreenReaderFocusable(true);
+        labels.setContentDescription(sub == null ? card.title : card.title + "。" + sub);
+        labels.addView(ui.text(card.title, PhoneType.VD_OK_TITLE, ui.c.text1));
         if (sub != null) {
             boolean failed = card == VdHelperUi.StateCard.FAILED;
-            words.addView(ui.text(sub, PhoneType.NOTICE_BODY, failed ? ui.c.amberText : ui.c.text2),
+            labels.addView(ui.text(sub, PhoneType.NOTICE_BODY, failed ? ui.c.amberText : ui.c.text2),
                     ui.fillW(2));
         }
+        words.addView(labels, PhoneUi.fillW());
         if (card.button != null) {
             TextView button = ui.nbtn(card.button, card.action != VdHelperUi.CardAction.PREPARE,
                     v -> stateAction(card.action));
@@ -581,16 +601,70 @@ final class VdHelperPages {
             Overlays.dismissNow(ask);
             ask = Overlays.confirm(activity, ui, CopyVdHelper.VD_HM_STOP_ASK_TITLE, VdHelperUi.stopAskBody(app),
                     CopyVdHelper.VD_HM_STOP_ASK_OK, CopyVdHelper.VD_HM_CANCEL, true,
-                    () -> activity.stopCastThen(this::stopHelper));
+                    () -> stopHelper(true));
             return;
         }
-        stopHelper();
+        stopHelper(false);
     }
 
-    private void stopHelper() {
-        actions.stopHelper(r -> {
-            if (r == Result.OK) activity.showSnack(CopyVdHelper.VD_HM_SNACK_STOPPED, "check", 3000);
-        });
+    private void stopHelper(boolean endCast) {
+        if (unpairBusy() || stop != null && stop.result == null) return;
+        clearStop();
+        StopFeedback feedback = new StopFeedback(snapshot().roundStartedAt);
+        feedback.page = new WeakReference<>(this);
+        stop = feedback;
+        changed();
+        VdBuiltinActions engine = actions;
+        if (endCast) activity.stopCastThen(() -> engine.stopHelper(feedback));
+        else engine.stopHelper(feedback);
+    }
+
+    /** IDLE 只说明连接已摘下。确认退出的回调和快照各自异步，先到的可能是任意一个。 */
+    private static final class StopFeedback implements VdBuiltinActions.Done {
+        final long round;
+        WeakReference<VdHelperPages> page = new WeakReference<>(null);
+        boolean detached;
+        boolean announced;
+        boolean restored;
+        Result result;
+
+        StopFeedback(long round) {
+            this.round = round;
+        }
+
+        @Override public void onDone(Result value) {
+            result = value;
+            VdHelperPages current = page.get();
+            if (current != null && current.stop == this) current.changed();
+        }
+    }
+
+    private void clearStop() {
+        if (stop != null) stop.page.clear();
+        stop = null;
+        activity.dismissSnack(stopSnack);
+        stopSnack = null;
+    }
+
+    private void updateStop(VdBuiltinSnapshot s) {
+        if (stop.restored && s.isInitial()) return;
+        // 回调可能比 IDLE 早：同一轮的旧 READY 不能当成重连。页面关着时也要清掉已过期的结果。
+        boolean reconnected = s.ready() && (stop.detached || s.roundStartedAt != stop.round);
+        if (reconnected || s.launching() || !s.paired()) {
+            clearStop();
+            return;
+        }
+        if (!s.ready()) stop.detached = true;
+        if (stop.result == null || stop.announced || activity.isFinishing() || activity.isDestroyed()) return;
+        stop.announced = true;
+        if (unpairBusy()) return;
+        if (stop.result == Result.OK) {
+            stopSnack = activity.showSnack(CopyVdHelper.VD_HM_SNACK_STOPPED, "check", 3000);
+        } else if (stop.result == Result.PARTIAL) {
+            stopSnack = activity.showSnack(CopyVdHelper.VD_HM_SNACK_STOP_PARTIAL, "info", 6000);
+        } else {
+            stopSnack = activity.showSnack(CopyVdHelper.VD_HM_SNACK_STOP_FAILED, "alert", 6000);
+        }
     }
 
     /** 每次确认各有一个主线程回调。跨重建保留它，不保留窗口、引擎或页面强引用。 */
@@ -634,12 +708,29 @@ final class VdHelperPages {
         }
     }
 
-    void restoreUnpair(Bundle state, Object retained) {
-        // 同进程回调可能比保存页面状态更晚，优先使用它。进程重启只恢复已有结果。
-        unpair = retained instanceof UnpairFeedback ? (UnpairFeedback) retained : UnpairFeedback.restore(state);
+    private record Feedback(StopFeedback stop, UnpairFeedback unpair) {}
+
+    void restoreFeedback(Bundle state, Object retained) {
+        // 同进程回调可能比保存页面状态更晚，优先使用它。
+        if (retained instanceof Feedback feedback) {
+            stop = feedback.stop;
+            unpair = feedback.unpair;
+            return;
+        }
+        unpair = UnpairFeedback.restore(state);
+        if (state != null && state.getBoolean("vdStopUnknown")) {
+            // 进程重启后已无回调，也没有可复查的停止句柄。只恢复说明，不重发请求或一直转圈。
+            stop = new StopFeedback(0);
+            stop.result = state.getBoolean("vdStopSent") ? Result.PARTIAL : Result.UNVERIFIED;
+            stop.restored = stop.detached = stop.announced = true;
+        }
     }
 
-    Object pendingUnpair() {
+    Object pendingFeedback() {
+        return new Feedback(stop, pendingUnpair());
+    }
+
+    private UnpairFeedback pendingUnpair() {
         // 关闭动画、异步 dismiss 尚未结束，或轻提示已过期 / 已被其他提示替换。
         if (unpairResult != null && (!unpairResult.isShowing() || Overlays.isDismissing(unpairResult))) return null;
         if (unpairSnack != null && (unpairSnack.getParent() == null
