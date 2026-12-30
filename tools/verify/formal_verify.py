@@ -569,9 +569,13 @@ def successor_settlement():
             if events[-1] == "cleanupA" and events.index("closeA") < events.index("failB"):
                 cases.append(events[:-1] + ("exit", "cleanupA"))
 
-    def mismatch(events, fixed):
-        awaiting = pending = successor = True
-        closed = exit_denied = False
+    def trace(events, *, settle_failure=True, include_pending=True, settle_exit=True,
+              heard=False, bye_written=False):
+        pending = successor = True
+        awaiting = not heard
+        closed = exit_denied = exited = acked = False
+        current = "A"
+        leave = True  # M1 calls onTvExit directly. R2 first checks the page.
         consumed = approved = None
 
         def finish_approval():
@@ -587,37 +591,96 @@ def successor_settlement():
         for event in events:
             if event == "closeA":
                 closed = True
-            elif event == "cleanupA":
+            elif event == "cleanupA" and current == "A":
                 finish_approval()
+                current = None
             elif event == "byeB":
                 successor = False
                 if consumed == "B":
                     consumed = None
                 if approved == "B":
                     approved = None
-            elif event == "failB":
-                if fixed and closed:
+            elif event == "ackB":
+                acked = True
+            elif event == "activate":
+                if acked and not exited:
+                    finish_approval()
+                    consumed = None
+                    current = "B"
+                pending = False
+            elif event == "failB":  # cancelAdmit, separate from the failed write
+                if settle_failure and closed and current == "A":
                     finish_approval()
                 if consumed:
                     approved, consumed = consumed, None
                 successor = pending = False
-            elif event == "exit":
+            elif event == "stop":
+                leave = current is not None or (include_pending and pending)
+            elif event == "exit" and leave:
+                if settle_exit and closed and current == "A" and pending:
+                    finish_approval()
+                exited = True  # exit generation, even before the socket closes
                 exit_denied = bool(consumed or approved)
+                if pending and bye_written:
+                    exit_denied = False
                 awaiting = False
-                approved = consumed = None
+                approved = consumed = current = None
+        return approved, exit_denied, exited, current == "B"
 
+    def mismatch(events, fixed):
         # Specification depends on when A disconnected, never on cleanup.
         # Only a failed handoff of a closed A moves the refund right to B.
         owner = "B" if events.index("closeA") < events.index("failB") else "A"
         if owner == "B" and "byeB" in events:
             owner = None
         expected = (None, bool(owner)) if "exit" in events else (owner, False)
-        return (approved, exit_denied) != expected
+        return trace(events, settle_failure=fixed)[:2] != expected
 
     enumeration("P8 M1 delayed cleanup before fix", cases,
                 lambda events: mismatch(events, False), witness=True)
     enumeration("P8 M1 settle closed A before refunding B", cases,
                 lambda events: mismatch(events, True))
+
+    # R2: separate the page decision (ordinary Home, no end card, saver or
+    # newer page) from the Hub exit. Interleave both with every handshake
+    # phase. closeA can be spontaneous or initiated by activate itself.
+    homes = []
+    for ack, completion in (("ackB", "activate"), ("writeFailed", "failB")):
+        for bye in ((), ("byeB",)):
+            for events in permutations(("closeA", "cleanupA", ack, completion, "stop", "exit") + bye):
+                at = events.index
+                if at("closeA") > at("cleanupA") or at(ack) > at(completion) or at("stop") > at("exit"):
+                    continue
+                if completion == "activate" and at("activate") < min(at("closeA"), at("exit")):
+                    continue  # activation commits only after closing A, or aborts on exit
+                # Exit can win even before the ACK write. When it does, the
+                # pending socket may successfully send tv_exit instead.
+                can_deliver = at("exit") < at(completion) and (ack == "ackB" or at("exit") < at(ack))
+                for heard, delivered in product((False, True), (False, True) if can_deliver else (False,)):
+                    homes.append((events, heard, delivered))
+
+    def home_mismatch(case, **policy):
+        events, heard, delivered = case
+        stop = events[:events.index("stop")]
+        before = events[:events.index("exit")]
+        # A page without an end card is idle only after both A's cleanup
+        # and B's cancellation. A successful B must never survive Home.
+        leave = not ("cleanupA" in stop and "failB" in stop)
+        # Healthy current phones are excluded. A disconnected while B was
+        # pending transfers its right to B regardless of cleanup timing.
+        eligible = leave and not heard and "closeA" in before and "activate" not in before
+        if "failB" in events[:events.index("closeA")]:
+            eligible &= "cleanupA" in before  # B failed while A was live, only A may have been refunded
+        else:
+            eligible &= "byeB" not in before
+        _, denied, exited, active = trace(events, heard=heard, bye_written=delivered, **policy)
+        return active or exited != leave or denied != (eligible and not delivered)
+
+    enumeration("P8 R2-1 page checks current only", homes,
+                lambda case: home_mismatch(case, include_pending=False), witness=True)
+    enumeration("P8 R2-2 exit skips pending transfer", homes,
+                lambda case: home_mismatch(case, settle_exit=False), witness=True)
+    enumeration("P8 R2 Home, ACK, activation and exit delivery", homes, home_mismatch)
 
 
 def withdrawal_orderings():

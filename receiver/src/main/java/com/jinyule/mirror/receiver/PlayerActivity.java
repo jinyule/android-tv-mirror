@@ -59,7 +59,7 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
                 return;
             }
             String saver = ScreenSaverCheck.foregroundScreenSaver(PlayerActivity.this);
-            LeavePolicy.Action a = LeavePolicy.onWatchTick(started, MirrorHub.current() != null, saver);
+            LeavePolicy.Action a = LeavePolicy.onWatchTick(started, MirrorHub.hasSessionForExit(shown), saver);
             if (a == LeavePolicy.Action.WATCH) {
                 handler.postDelayed(this, LeavePolicy.WATCH_INTERVAL_MS);
             } else if (a == LeavePolicy.Action.EXIT) {
@@ -160,7 +160,7 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
             closeReplaced();
             return;
         }
-        boolean hasSession = MirrorHub.current() != null;
+        boolean hasSession = MirrorHub.hasSessionForExit(shown);
         boolean endCard = model.endCard();
         String saver = leaving || !hasSession || endCard ? null : ScreenSaverCheck.foregroundScreenSaver(this);
         LeavePolicy.Action a = LeavePolicy.onStop(leaving, isChangingConfigurations(), endCard, hasSession, saver);

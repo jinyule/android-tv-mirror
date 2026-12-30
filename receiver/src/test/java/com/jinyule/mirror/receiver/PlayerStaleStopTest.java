@@ -139,7 +139,7 @@ public class PlayerStaleStopTest {
         assertTrue("界面收到投屏结束的通知", endTold);
     }
 
-    private static void screenSaver(boolean on) {
+    static void screenSaver(boolean on) {
         ActivityManager am = (ActivityManager) RuntimeEnvironment.getApplication().getSystemService(Context.ACTIVITY_SERVICE);
         ActivityManager.RunningAppProcessInfo p = new ActivityManager.RunningAppProcessInfo(
                 ScreenSaverCheck.COOCAA_SCREENSAVER, 4321, new String[] {ScreenSaverCheck.COOCAA_SCREENSAVER});
