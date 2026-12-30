@@ -42,6 +42,7 @@ import org.robolectric.shadows.ShadowNetworkCapabilities;
 import org.robolectric.shadows.ShadowNetworkInfo;
 import org.robolectric.util.ReflectionHelpers;
 
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -50,6 +51,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** 从解除入口走到主线程回调。假服务、配对钥匙和 adbd 都在内存，不启动真实连接或发现。 */
 @RunWith(RobolectricTestRunner.class)
@@ -406,6 +408,29 @@ public class VdUnpairStopTest {
         }
     }
 
+    // 控制线程唤醒时也可能短暂阻塞。用同一份 JVM 快照核对状态、目标锁和持锁的失败回调线程。
+    private static void assertBlockedOnConnector(Thread control, VdHelperConnector connector, long owner)
+            throws Exception {
+        // Android 的编译类库不含 java.lang.management，宿主 JVM 上通过公开接口取 ThreadInfo。
+        Object threads = Class.forName("java.lang.management.ManagementFactory")
+                .getMethod("getThreadMXBean").invoke(null);
+        Method sample = Class.forName("java.lang.management.ThreadMXBean")
+                .getMethod("getThreadInfo", long.class, int.class);
+        Class<?> type = Class.forName("java.lang.management.ThreadInfo");
+        String lock = connector.getClass().getName() + "@" + Integer.toHexString(System.identityHashCode(connector));
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1500);
+        Object info;
+        do {
+            info = sample.invoke(threads, control.getId(), 8);
+            if (info == null) break;
+            if (type.getMethod("getThreadState").invoke(info) == Thread.State.BLOCKED
+                    && lock.equals(type.getMethod("getLockName").invoke(info))
+                    && (long) type.getMethod("getLockOwnerId").invoke(info) == owner) return;
+            Thread.sleep(5);
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("控制线程未阻塞在失败回调持有的连接器锁上：" + info);
+    }
+
     @Test(timeout = 20_000) public void auditCycle() throws Exception {
         Context app = RuntimeEnvironment.getApplication();
         VdBuiltinActions engine = VdBuiltin.get(app);
@@ -421,6 +446,7 @@ public class VdUnpairStopTest {
         ReflectionHelpers.setField(connector, "userStopped", false);
         CountDownLatch run = new CountDownLatch(1), arrived = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1), returned = new CountDownLatch(1);
+        AtomicLong callbackThread = new AtomicLong();
         ReflectionHelpers.setField(connector, "adbd", (VdHelperConnector.Adbd) guard -> {
             if (!run.await(5, TimeUnit.SECONDS)) throw new AssertionError();
             throw new AdbKeyUnreadableException("test");
@@ -429,6 +455,7 @@ public class VdUnpairStopTest {
             @Override public void onChanged() {
                 boolean terminal = connector.round().phase() == HelperRound.Phase.FAILED;
                 if (terminal) {
+                    callbackThread.set(Thread.currentThread().getId());
                     arrived.countDown();
                     try {
                         if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError();
@@ -452,9 +479,7 @@ public class VdUnpairStopTest {
             assertTrue(engine.snapshot() + " " + connector.round(), failed);
             List<VdBuiltinActions.Result> replies = new ArrayList<>();
             engine.stopHelper(replies::add);
-            Thread ctl = control.getLooper().getThread();
-            for (int i = 0; i < 300 && ctl.getState() != Thread.State.BLOCKED; i++) Thread.sleep(5);
-            assertEquals(Thread.State.BLOCKED, ctl.getState());
+            assertBlockedOnConnector(control.getLooper().getThread(), connector, callbackThread.get());
             release.countDown();
             assertTrue("助手连接线程死锁", returned.await(2, TimeUnit.SECONDS));
             Shadows.shadowOf(control.getLooper()).idle();
