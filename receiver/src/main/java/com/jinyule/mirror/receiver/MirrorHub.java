@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 
 /**
@@ -82,8 +83,8 @@ final class MirrorHub {
     /** 记住的手机（第 51 节）。服务启动时换成存盘的。 */
     private static volatile TrustStore trust = new TrustStore(new TextStorage.Memory(), "");
     private static final SecureRandom random = new SecureRandom();
-    /** 可见的播放页（onStart 到 onStop，主线程）→ 第几个出来的。背靠背的两个会话会有新旧两个，两页的 onStop 谁先到不一定。 */
-    private static final HashMap<Object, Long> visiblePlayers = new HashMap<Object, Long>();
+    /** 可见的播放页（onStart 到 onStop，主线程），背靠背的会话可能有新旧两页。 */
+    private static final HashSet<Object> visiblePlayers = new HashSet<Object>();
     /** 最后出来的那个播放页是第几个（主线程）。 */
     private static long lastPlayer;
     private static volatile java.io.File filesDir;
@@ -92,20 +93,12 @@ final class MirrorHub {
 
     /** 播放页可见了，返回它是第几个出来的（每次 onStart 都往后排）。 */
     static long onPlayerStarted(Object page) {
-        visiblePlayers.put(page, ++lastPlayer);
-        return lastPlayer;
+        visiblePlayers.add(page);
+        return ++lastPlayer;
     }
 
     static void onPlayerStopped(Object page) {
         visiblePlayers.remove(page);
-    }
-
-    /** 有没有比第 order 个更晚出来、现在可见的播放页：有就说明第 order 个是被换下来的。更早的不算，它可能只是还没来得及停下。 */
-    static boolean newerPlayerVisible(long order) {
-        for (Long o : visiblePlayers.values()) {
-            if (o > order) return true;
-        }
-        return false;
     }
 
     /** 是不是最后出来的那个播放页（它停下了也算）：画面在它上面，投屏结束以后回不回等待页也由它管。 */
@@ -122,9 +115,12 @@ final class MirrorHub {
         return current;
     }
 
-    /** 旧会话清理时若有接管者，会先清空 current 并暂缓通知页面。离开时仍要管这次接管。 */
+    /**
+     * 最后一个播放页按它已显示的会话认退出代次。主线程收到交接或结束通知前，后台可能已清理、
+     * 退还批准，甚至又接管了几次；current 和 pending 都不能代表页面是否仍负责这次退出。
+     */
     static synchronized boolean hasSessionForExit(Session shown) {
-        return current != null || (shown != null && pending != null && pending.replacing == shown);
+        return shown != null && shown.activated && !takeover.exited(shown.admission);
     }
 
     /** 应用的 files/ 目录（服务创建时设置），调试录制等用。 */
@@ -387,8 +383,10 @@ final class MirrorHub {
                     if (old != null) finishApproval(old, old.endReason(), s);
                     current = s;
                     started = s.start(surface);
-                    if (started) takeover.settle(s.admission.key);
-                    else if (current == s) current = null;
+                    if (started) {
+                        s.activated = true;
+                        takeover.settle(s.admission.key);
+                    } else if (current == s) current = null;
                 }
             }
         } finally {
@@ -411,8 +409,10 @@ final class MirrorHub {
         main.post(new Runnable() {
             @Override
             public void run() {
-                // activate 先拿到锁、启动通知却排在主页退出之后时，也不能再拉起播放页。
-                if (takeover.exited(s.admission)) return;
+                // 启动通知排队时可能已经退出、断开或被接管。复核后在锁外通知，避免持锁拉起页面。
+                synchronized (MirrorHub.class) {
+                    if (current != s || s.isClosed() || takeover.exited(s.admission)) return;
+                }
                 for (Listener l : new ArrayList<Listener>(listeners)) l.onSessionStarted(s);
             }
         });
@@ -432,17 +432,17 @@ final class MirrorHub {
     }
 
     /**
-     * A15：播放页因离开而结束（所有 tv_exit）。必须在 {@link #disconnectCurrent} 之前调用（先记拒绝，再断开）：
+     * A15：播放页因离开而结束（所有 tv_exit）。返回退出时的会话供调用者在锁外断开，避免误断下一代：
      * 正在提示的、排队中（busy）的、已批准还没连上的手机都记为拒绝；正在接管中的会话（pending）当场按
      * BYE tv_exit 关掉，不再 activate（复检 n7）。主线程调用。
      */
-    static void onTvExit() {
-        Session p;
+    static Session onTvExit() {
+        Session p, cur;
         java.util.Set<String> keys;
         synchronized (MirrorHub.class) {
             long now = Protocol.nowUs();
             p = pending;
-            Session cur = current;
+            cur = current;
             TakeoverPolicy.Current c = null;
             if (cur != null && !cur.isClosed()) {
                 // 观察 1：链路看起来断着（手机每秒发 PING，2 秒没收到任何消息）时 BYE tv_exit 大概率送不到，
@@ -467,6 +467,7 @@ final class MirrorHub {
             // （60 秒拒绝照留）
             if (p.byeWritten()) takeover.onDenyDelivered(p.admission.key);
         }
+        return cur;
     }
 
     /** 观察 1：主页键离开时当前会话多久没收到消息就认为链路断着。 */

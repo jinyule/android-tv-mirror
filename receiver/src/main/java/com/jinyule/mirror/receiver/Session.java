@@ -88,6 +88,8 @@ final class Session implements VideoPipeline.Host, AudioPipeline.Host {
     private String scannedToken;
     /** 接受它的那次判定（{@link MirrorHub#admit}），没接受过时为 null。 */
     volatile TakeoverPolicy.Decision admission;
+    /** 曾在 Hub 中成功启动。清理以后仍由显示它的播放页负责本代退出；只在 Hub 锁内读写。 */
+    boolean activated;
     /** 接受它时电视上忘过几次手机（{@link MirrorHub#forgetPhone}、{@link MirrorHub#forgetPhones}）；之后又把它忘了，这次就什么都不记。 */
     int forgetGen;
     /** 要记住这台手机（第一次，或老手机升级后补密钥）；false = 已经记着，只更新时间。 */

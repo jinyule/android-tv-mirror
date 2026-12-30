@@ -53,8 +53,8 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
     private final Runnable leaveWatcher = new Runnable() {
         @Override
         public void run() {
-            // 盯着的这段时间里开了新的播放页：投屏在它上面放着，由它管
-            if (!started && MirrorHub.newerPlayerVisible(order)) {
+            // 新页即使也已被屏保盖住，依然由它管。旧页不能再接手退出。
+            if (!started && !MirrorHub.lastPlayer(order)) {
                 closeReplaced();
                 return;
             }
@@ -146,7 +146,7 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
      * 按返回键的方式断开（BYE reason=tv_exit）。Activity 重建、自己回等待页时不断开；
      * 酷开屏保盖上来时先不断开，每 5 秒检查一次，屏保退出而播放页没回来再断开（{@link LeavePolicy}）。
      * 结束卡显示期间离开（复检 n5）：取消结束卡，直接 finish()，不拉起等待页。
-     * 这时有比它晚出来的播放页可见，说明这一页是被换下来的，不是用户离开（{@link #closeReplaced}）。
+     * 这时已经有比它晚出来的播放页，说明这一页是被换下来的，不是用户离开（{@link #closeReplaced}）。
      * 只剩更早的旧页可见不算：旧页的 onStop 晚到 2 秒多，这期间按主页键，停下的是正在放的新页，要当场断开。
      */
     @Override
@@ -156,21 +156,19 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
         MirrorHub.onPlayerStopped(this);
         MirrorHub.removeListener(this);
         handler.removeCallbacks(ticker);
-        if (MirrorHub.newerPlayerVisible(order) && !isChangingConfigurations()) {
+        if (!MirrorHub.lastPlayer(order) && !isChangingConfigurations()) {
             closeReplaced();
             return;
         }
         boolean hasSession = MirrorHub.hasSessionForExit(shown);
-        boolean endCard = model.endCard();
+        boolean endCard = hasSession && model.endCard();
         String saver = leaving || !hasSession || endCard ? null : ScreenSaverCheck.foregroundScreenSaver(this);
         LeavePolicy.Action a = LeavePolicy.onStop(leaving, isChangingConfigurations(), endCard, hasSession, saver);
         if (a == LeavePolicy.Action.CLOSE_END_CARD) {
             // n5：直接关闭、不回等待页；m3：等待中的手机照样按 A15 记为拒绝，否则它约 1 秒后被接受，播放页盖回桌面
             Log.i(TAG, "结束卡显示期间离开播放页：直接关闭，不回等待页");
-            MirrorHub.onTvExit();
             model.cancelEndCard();
-            leaving = true;
-            finish();
+            exitPlayer(); // 新会话可能已启动，撤卡通知还在排队
             return;
         }
         if (a == LeavePolicy.Action.WATCH) {
@@ -214,8 +212,8 @@ public class PlayerActivity extends Activity implements MirrorHub.Listener, Surf
      * 再断开——断开会在主线程上等最多 300ms 发 BYE，期间电视已算空闲，顺序反了等待中的手机会被直接接受。
      */
     private void exitPlayer() {
-        MirrorHub.onTvExit();
-        MirrorHub.disconnectCurrent(Protocol.BYE_TV_EXIT);
+        Session s = MirrorHub.onTvExit();
+        if (s != null) s.close(Protocol.BYE_TV_EXIT, true);
         leaving = true;
         finish();
     }

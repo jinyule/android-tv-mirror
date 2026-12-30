@@ -569,7 +569,7 @@ def successor_settlement():
             if events[-1] == "cleanupA" and events.index("closeA") < events.index("failB"):
                 cases.append(events[:-1] + ("exit", "cleanupA"))
 
-    def trace(events, *, settle_failure=True, include_pending=True, settle_exit=True,
+    def trace(events, *, settle_failure=True, page="owner", settle_exit=True,
               heard=False, bye_written=False):
         pending = successor = True
         awaiting = not heard
@@ -615,7 +615,7 @@ def successor_settlement():
                     approved, consumed = consumed, None
                 successor = pending = False
             elif event == "stop":
-                leave = current is not None or (include_pending and pending)
+                leave = page == "owner" or current is not None or (page == "replacement" and pending)
             elif event == "exit" and leave:
                 if settle_exit and closed and current == "A" and pending:
                     finish_approval()
@@ -661,26 +661,148 @@ def successor_settlement():
 
     def home_mismatch(case, **policy):
         events, heard, delivered = case
-        stop = events[:events.index("stop")]
         before = events[:events.index("exit")]
-        # A page without an end card is idle only after both A's cleanup
-        # and B's cancellation. A successful B must never survive Home.
-        leave = not ("cleanupA" in stop and "failB" in stop)
+        # The last page is still showing A. Even if B already failed and
+        # refunded the approval, the page must settle it on Home.
         # Healthy current phones are excluded. A disconnected while B was
         # pending transfers its right to B regardless of cleanup timing.
-        eligible = leave and not heard and "closeA" in before and "activate" not in before
+        eligible = not heard and "closeA" in before and "activate" not in before
         if "failB" in events[:events.index("closeA")]:
             eligible &= "cleanupA" in before  # B failed while A was live, only A may have been refunded
         else:
             eligible &= "byeB" not in before
         _, denied, exited, active = trace(events, heard=heard, bye_written=delivered, **policy)
-        return active or exited != leave or denied != (eligible and not delivered)
+        return active or not exited or denied != (eligible and not delivered)
 
     enumeration("P8 R2-1 page checks current only", homes,
-                lambda case: home_mismatch(case, include_pending=False), witness=True)
+                lambda case: home_mismatch(case, page="current"), witness=True)
     enumeration("P8 R2-2 exit skips pending transfer", homes,
                 lambda case: home_mismatch(case, settle_exit=False), witness=True)
+    enumeration("P8 R3 page checks current or pending replacement", homes,
+                lambda case: home_mismatch(case, page="replacement"), witness=True)
     enumeration("P8 R2 Home, ACK, activation and exit delivery", homes, home_mismatch)
+    player_notifications()
+
+
+def player_notifications():
+    # A is shown, with one valid approval and no first message. The same
+    # phone can retry before or after cleanup, including a second handoff
+    # while the UI still shows A. Drain the main queue at each boundary.
+    paths = [("cleanupA",)]
+    for prefix in (("cleanupA", "admitB"), ("admitB", "cleanupA")):
+        for tail in ((), ("refundB",), ("activateB",), ("activateB", "closeB"),
+                     ("activateB", "closeB", "cleanupB"),
+                     ("activateB", "admitC", "closeB", "cleanupB")):
+            paths.append(prefix + tail)
+    cases = set()
+    for path in paths:
+        for drains in product((False, True), repeat=len(path)):
+            steps = ()
+            for event, drain in zip(path, drains):
+                steps += (event,)
+                if drain and event.startswith(("cleanup", "refund", "activate", "close")):
+                    steps += ("drain",)
+            for mode in ("home", "saver", "stay"):
+                events = (("cover",) if mode == "saver" else ()) + steps
+                if mode != "stay":
+                    events += ("home" if mode == "home" else "watchTick",)
+                if "admitC" in path:
+                    events += ("activateC",)
+                elif "admitB" in path and "activateB" not in path and "refundB" not in path:
+                    events += ("activateB",)
+                elif path[-1] in ("cleanupA", "refundB") and mode != "stay":
+                    events += ("retry",)
+                events += ("drain",)
+                if mode != "stay":
+                    events += ("freshCast", "drain")
+                cases.add(events)
+
+    def mismatch(events, *, owned=True, check_live=True):
+        current = shown = "A"
+        pending = replacing = None
+        approval = "live"
+        generation = 0
+        admitted = {"A": generation}
+        closed = set()
+        queue = deque()
+        watching = end_card = left = denied = False
+        launches = []
+        for event in events:
+            if event.startswith("admit"):
+                pending, replacing = event[-1], current
+                admitted[pending] = generation
+                if approval == "refunded":
+                    approval = "consumed"
+            elif event == "closeB":
+                closed.add("B")
+            elif event.startswith("cleanup"):
+                closed.add(current)
+                current = None
+                approval = "consumed" if pending else "refunded"
+                if not pending:
+                    queue.append("end")
+            elif event == "refundB":
+                if replacing:
+                    queue.append("end")
+                pending = replacing = None
+                approval = "refunded"
+            elif event.startswith("activate"):
+                if admitted[pending] == generation and pending not in closed:
+                    current = pending
+                    approval = "live"
+                    queue.append(current)
+                pending = replacing = None
+            elif event == "cover":
+                watching = True  # screen saver covers A, listener detached
+            elif event in ("home", "watchTick"):
+                left = True
+                responsible = admitted[shown] == generation if owned else current is not None or replacing == shown
+                if end_card or responsible:
+                    generation += 1
+                    denied = approval in ("refunded", "consumed")
+                    approval = None
+                    if pending:
+                        closed.add(pending)
+                        denied = False  # writable ACK path, tv_exit delivered
+                    if current:
+                        closed.add(current)
+                        current = None
+            elif event == "retry":
+                # Same waitId, before the queued end card. An accepted retry
+                # or another prompt both violate the one-shot idle denial.
+                if not denied:
+                    return True
+                denied = False
+            elif event == "freshCast":
+                if current:
+                    return True
+                current = "new"  # separately authorized after Home
+                admitted[current] = generation
+                queue.append(current)
+            elif event == "drain":
+                while queue:
+                    session = queue.popleft()
+                    if session == "end":
+                        if not watching and not left:
+                            end_card = True
+                    elif admitted[session] == generation:
+                        if check_live and (session != current or session in closed):
+                            continue
+                        launches.append(session)
+                        if session in closed or (left and session != "new"):
+                            return True
+                        if not watching and not left:
+                            shown, end_card = session, False
+        if left:
+            return generation != 1 or launches.count("new") != 1
+        return current is not None and current not in closed and launches.count(current) != 1
+
+    histories = sorted(cases)
+    enumeration("P8 R3 cleanup before page delivery, old ownership", histories,
+                lambda events: mismatch(events, owned=False), witness=True)
+    enumeration("P8 R3 queued launch with generation check only", histories,
+                lambda events: mismatch(events, check_live=False), witness=True)
+    enumeration("P8 R3 page ownership, refund retry and live launch", histories, mismatch)
 
 
 def withdrawal_orderings():
