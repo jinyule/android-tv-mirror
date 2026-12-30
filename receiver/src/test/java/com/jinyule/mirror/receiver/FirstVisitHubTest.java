@@ -847,9 +847,9 @@ public class FirstVisitHubTest {
     }
 
 
-    private static final String ROUND_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    private static final String ROUND_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    private static final String ROUND_C = "cccccccccccccccccccccccccccccccc";
+    static final String ROUND_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    static final String ROUND_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    static final String ROUND_C = "cccccccccccccccccccccccccccccccc";
 
     private static KeyValues round(String tag) {
         return fresh().put(Protocol.KEY_WAIT_ID, tag);
@@ -1048,7 +1048,11 @@ public class FirstVisitHubTest {
         }
 
         void admit() throws IOException {
-            b = hello(ID, round(ROUND_B));
+            admit(ROUND_B);
+        }
+
+        void admit(String tag) throws IOException {
+            b = hello(ID, round(tag));
             assertTrue(MirrorHub.admit(b.session).accepted());
         }
 
@@ -1075,6 +1079,28 @@ public class FirstVisitHubTest {
         void activate() {
             MirrorHub.activate(b.session);
             assertSame(b.session, MirrorHub.current());
+            b.tv = b.session;
+        }
+
+        void endRetry(boolean admitNext) throws Exception {
+            Phone old = b;
+            if (admitNext) {
+                admit(ROUND_C);
+                ack();
+            }
+            hangUp(old);
+        }
+
+        void assertDeniedOnce(String tag) throws IOException {
+            assertTrue(MirrorHub.hasExitDeniedForTest(ID, a.tv.remoteIp()));
+            Phone retry = connect(ID, round(tag));
+            assertEquals(Protocol.REASON_DENIED, retry.ack.get("reason", ""));
+            assertFalse(MirrorHub.hasExitDeniedForTest(ID, a.tv.remoteIp()));
+            assertFalse(MirrorHub.firstVisitPrompt().visible);
+        }
+
+        Session scanAgain() throws IOException {
+            return connect(ID, round(ROUND_C).put(DiscoveryQr.KEY_QR_TOKEN, issue(93))).tv;
         }
 
         void assertExitStopsActivation() {
