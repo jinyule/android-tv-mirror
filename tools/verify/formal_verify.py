@@ -569,8 +569,8 @@ def successor_settlement():
             if events[-1] == "cleanupA" and events.index("closeA") < events.index("failB"):
                 cases.append(events[:-1] + ("exit", "cleanupA"))
 
-    def trace(events, *, settle_failure=True, page="owner", settle_exit=True,
-              heard=False, bye_written=False):
+    def trace(events, *, settle_failure=True, page="owner", settle_pending=True,
+              settle_single=True, heard=False, bye_written=False):
         pending = successor = True
         awaiting = not heard
         closed = exit_denied = exited = acked = False
@@ -617,7 +617,7 @@ def successor_settlement():
             elif event == "stop":
                 leave = page == "owner" or current is not None or (page == "replacement" and pending)
             elif event == "exit" and leave:
-                if settle_exit and closed and current == "A" and pending:
+                if closed and current == "A" and (settle_pending if pending else settle_single):
                     finish_approval()
                 exited = True  # exit generation, even before the socket closes
                 exit_denied = bool(consumed or approved)
@@ -634,7 +634,8 @@ def successor_settlement():
         if owner == "B" and "byeB" in events:
             owner = None
         expected = (None, bool(owner)) if "exit" in events else (owner, False)
-        return trace(events, settle_failure=fixed)[:2] != expected
+        # The historical M1 branch also predates settlement at exit.
+        return trace(events, settle_failure=fixed, settle_single=fixed)[:2] != expected
 
     enumeration("P8 M1 delayed cleanup before fix", cases,
                 lambda events: mismatch(events, False), witness=True)
@@ -667,9 +668,9 @@ def successor_settlement():
         # Healthy current phones are excluded. A disconnected while B was
         # pending transfers its right to B regardless of cleanup timing.
         eligible = not heard and "closeA" in before and "activate" not in before
-        if "failB" in events[:events.index("closeA")]:
-            eligible &= "cleanupA" in before  # B failed while A was live, only A may have been refunded
-        else:
+        # If B already failed before A disconnected, A owns the refund.
+        # Its eligibility never depends on when cleanup obtains the lock.
+        if "failB" not in events[:events.index("closeA")]:
             eligible &= "byeB" not in before
         _, denied, exited, active = trace(events, heard=heard, bye_written=delivered, **policy)
         return active or not exited or denied != (eligible and not delivered)
@@ -677,9 +678,11 @@ def successor_settlement():
     enumeration("P8 R2-1 page checks current only", homes,
                 lambda case: home_mismatch(case, page="current"), witness=True)
     enumeration("P8 R2-2 exit skips pending transfer", homes,
-                lambda case: home_mismatch(case, settle_exit=False), witness=True)
+                lambda case: home_mismatch(case, settle_pending=False), witness=True)
     enumeration("P8 R3 page checks current or pending replacement", homes,
                 lambda case: home_mismatch(case, page="replacement"), witness=True)
+    enumeration("P8 R4 exit skips closed A after B already failed", homes,
+                lambda case: home_mismatch(case, settle_single=False), witness=True)
     enumeration("P8 R2 Home, ACK, activation and exit delivery", homes, home_mismatch)
     player_notifications()
 
@@ -717,7 +720,17 @@ def player_notifications():
                     events += ("freshCast", "drain")
                 cases.add(events)
 
-    def mismatch(events, *, owned=True, check_live=True):
+    # No B. A closes first, but cleanup can run before exit, between exit
+    # and retry, or after the retry. Include a first message or withdrawal
+    # before disconnect as controls (neither leaves a refundable approval).
+    single = []
+    for prior in ((), ("heardA",), ("withdrawA",)):
+        for cover, leave in (((), "home"), (("cover",), "watchTick")):
+            for steps in (("cleanupA", leave, "retry"), (leave, "cleanupA", "retry"),
+                          (leave, "retry", "cleanupA")):
+                single.append(cover + prior + ("closeA",) + steps + ("drain", "freshCast", "drain"))
+
+    def mismatch(events, *, owned=True, check_live=True, settle_single=True):
         current = shown = "A"
         pending = replacing = None
         approval = "live"
@@ -733,12 +746,16 @@ def player_notifications():
                 admitted[pending] = generation
                 if approval == "refunded":
                     approval = "consumed"
-            elif event == "closeB":
-                closed.add("B")
+            elif event in ("heardA", "withdrawA"):
+                approval = None
+            elif event in ("closeA", "closeB"):
+                closed.add(event[-1])
             elif event.startswith("cleanup"):
-                closed.add(current)
+                session = event[-1]
+                closed.add(session)
                 current = None
-                approval = "consumed" if pending else "refunded"
+                if approval == "live" and admitted[session] == generation:
+                    approval = "consumed" if pending else "refunded"
                 if not pending:
                     queue.append("end")
             elif event == "refundB":
@@ -758,6 +775,8 @@ def player_notifications():
                 left = True
                 responsible = admitted[shown] == generation if owned else current is not None or replacing == shown
                 if end_card or responsible:
+                    if current in closed and approval == "live" and (pending or settle_single):
+                        approval = "consumed" if pending else "refunded"
                     generation += 1
                     denied = approval in ("refunded", "consumed")
                     approval = None
@@ -768,9 +787,9 @@ def player_notifications():
                         closed.add(current)
                         current = None
             elif event == "retry":
-                # Same waitId, before the queued end card. An accepted retry
-                # or another prompt both violate the one-shot idle denial.
-                if not denied:
+                # Only silent, unwithdrawn loss should receive an idle denial.
+                # For withdrawal the next request belongs to a fresh round.
+                if denied != ("heardA" not in events and "withdrawA" not in events):
                     return True
                 denied = False
             elif event == "freshCast":
@@ -803,6 +822,9 @@ def player_notifications():
     enumeration("P8 R3 queued launch with generation check only", histories,
                 lambda events: mismatch(events, check_live=False), witness=True)
     enumeration("P8 R3 page ownership, refund retry and live launch", histories, mismatch)
+    enumeration("P8 R4 single A, exit skips settlement", single,
+                lambda events: mismatch(events, settle_single=False), witness=True)
+    enumeration("P8 R4 single A, close, exit, cleanup and retry", single, mismatch)
 
 
 def withdrawal_orderings():

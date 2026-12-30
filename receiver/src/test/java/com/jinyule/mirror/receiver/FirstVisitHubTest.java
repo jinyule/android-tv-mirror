@@ -785,6 +785,32 @@ public class FirstVisitHubTest {
     }
 
     @Test(timeout = 20000)
+    public void silentRetryGetsIdleDenialBeforeCleanupAndCleanupCannotRestoreIt() throws Exception {
+        Handoff visit = startWithUnreadAck();
+        Session old = MirrorHub.current();
+        synchronized (MirrorHub.class) {
+            visit.disconnect();
+            MirrorHub.onTvExit();
+            visit.assertDeniedOnce(ROUND_A);
+        }
+        visit.awaitCleanup();
+        assertFalse(MirrorHub.hasExitDeniedForTest(ID, old.remoteIp()));
+        assertNull(old.admission.approval);
+    }
+
+    @Test(timeout = 20000)
+    public void heardPhoneDoesNotGetIdleDenialWhileCleanupWaits() throws Exception {
+        Phone old = approvedPhone();
+        heard(old);
+        synchronized (MirrorHub.class) {
+            old.tv.close(EndReason.connectionError("首包后断线"), false);
+            MirrorHub.onTvExit();
+        }
+        hangUp(old);
+        assertFalse(MirrorHub.hasExitDeniedForTest(ID, old.tv.remoteIp()));
+    }
+
+    @Test(timeout = 20000)
     public void lostAckMayRetryBeforeCleanupWithoutLeavingAnotherApproval() throws Exception {
         assertNull(connect(ID, fresh()).tv);
         approve();
@@ -855,7 +881,7 @@ public class FirstVisitHubTest {
         return fresh().put(Protocol.KEY_WAIT_ID, tag);
     }
 
-    private void withdraw(String tag) throws IOException {
+    void withdraw(String tag) throws IOException {
         Socket socket = new Socket("127.0.0.1", server.getLocalPort());
         clients.add(socket);
         MessageWriter w = new MessageWriter(socket.getOutputStream());
@@ -1038,6 +1064,23 @@ public class FirstVisitHubTest {
         assertNotNull(connect(ID, round(ROUND_C)).tv);
     }
 
+    private static KeyValues waiting(String tag, int elapsedMs) {
+        return round(tag).put("waitMs", elapsedMs).put("waitLeftMs", 30000 - elapsedMs);
+    }
+
+    /** 不在手机端读取批准后的 ACK，保留同一轮首次来访的重试预算。 */
+    Handoff startWithUnreadAck() throws IOException {
+        assertNull(connect(ID, waiting(ROUND_A, 0)).tv);
+        approve();
+        Phone a = hello(ID, waiting(ROUND_A, 2000));
+        assertTrue(MirrorHub.admit(a.session).accepted());
+        a.session.acceptHello(TV, 1000000);
+        MirrorHub.activate(a.session);
+        a.tv = a.session;
+        assertSame(a.tv, MirrorHub.current());
+        return new Handoff(a);
+    }
+
     /** A 已启动，B 还未 activate。真页面与纯 JVM 测试共享同一套回环握手。 */
     final class Handoff {
         private final Phone a;
@@ -1045,6 +1088,25 @@ public class FirstVisitHubTest {
 
         Handoff() throws IOException {
             a = approvedPhone();
+        }
+
+        private Handoff(Phone started) {
+            a = started;
+        }
+
+        void failSameRoundBeforeDisconnect() throws IOException {
+            b = hello(ID, waiting(ROUND_A, 3000));
+            assertTrue(MirrorHub.admit(b.session).accepted());
+            failAck(b);
+            assertFalse(a.tv.isClosed());
+        }
+
+        void dropSocket() throws IOException {
+            a.socket.close();
+        }
+
+        KeyValues retry(String tag) throws IOException {
+            return connect(ID, waiting(tag, 4000)).ack;
         }
 
         void admit() throws IOException {

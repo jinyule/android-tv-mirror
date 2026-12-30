@@ -451,9 +451,9 @@ final class MirrorHub {
                 boolean stalled = now - cur.lastRecvUs() >= CURRENT_STALL_MARK_US;
                 String key = cur.admission != null ? cur.admission.key : TakeoverPolicy.key(cur.deviceId, cur.remoteIp());
                 c = new TakeoverPolicy.Current(key, cur.hasWaitFields(), stalled);
-            } else if (cur != null && p != null && p.replacing == cur) {
-                // 清理回调还在等锁：退出会清掉等待首包的批准，先把仍有效的那份交给接管中的握手。
-                finishApproval(cur, cur.endReason(), p);
+            } else if (cur != null) {
+                // 断线已发布，清理可能还没完成。退出清空首包状态前，先交接或退还仍有效的批准。
+                finishApproval(cur, cur.endReason(), p != null && p.replacing == cur ? p : null);
             }
             keys = takeover.onTvExit(now, c);
             lastEndIp = null;
