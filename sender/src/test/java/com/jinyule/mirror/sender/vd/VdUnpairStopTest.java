@@ -250,6 +250,7 @@ public class VdUnpairStopTest {
         }
 
         public boolean alive() { return service.alive; }
+        public int destroyCalls() { return service.destroys; }
 
         @Override public void close() {
             service.release.countDown();
