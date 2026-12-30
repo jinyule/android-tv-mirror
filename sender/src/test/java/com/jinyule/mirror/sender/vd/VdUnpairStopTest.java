@@ -24,6 +24,9 @@ import com.jinyule.mirror.sender.adb.AdbPairingCoordinator;
 import com.jinyule.mirror.sender.adb.AdbSeamAccess;
 import com.jinyule.mirror.sender.vd.builtin.HelperRound;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.FailCause;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.PairError;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.PairMode;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.PairSession;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltin;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinActions.UnpairIssue;
@@ -306,6 +309,14 @@ public class VdUnpairStopTest {
     }
 
     @Test(timeout = 20_000) public void auditLiveHelperUnpair() throws Exception {
+        checkLiveHelperUnpair(false);
+    }
+
+    @Test(timeout = 20_000) public void staleQrSuccessCannotVetoUnpairPreparation() throws Exception {
+        checkLiveHelperUnpair(true);
+    }
+
+    private static void checkLiveHelperUnpair(boolean lateQrReport) throws Exception {
         Context app = RuntimeEnvironment.getApplication();
         VdBuiltinActions engine = VdBuiltin.get(app);
         VdHelperConnector connector = VdHelperConnector.get(app);
@@ -330,6 +341,15 @@ public class VdUnpairStopTest {
                 tries.incrementAndGet();
                 throw new AdbKeyUnreadableException("test");
             });
+            if (lateQrReport) {
+                // 旧会话已结束，二维码成功回报才到。它本身不能重启助手，随后的解除仍要独立准备。
+                assertEquals(0, pairing.pairedToken());
+                VdBuiltin.reportPairing(app, PairSession.PAIRED, PairError.NONE, PairMode.QR,
+                        "", 0, 0, false, false, false, true);
+                Shadows.shadowOf(work.getLooper()).idle();
+                assertTrue(connector.userStopped());
+                assertEquals(0, tries.get());
+            }
             List<Set<UnpairIssue>> notes = new ArrayList<>();
             engine.unpair(new VdBuiltinActions.Done() {
                 @Override public void onDone(VdBuiltinActions.Result r) { throw new AssertionError(r); }
@@ -345,6 +365,8 @@ public class VdUnpairStopTest {
             assertTrue(notes.toString(), notes.get(0).contains(UnpairIssue.STOP));
             assertNull(engine.snapshot().manualStop);
         } finally {
+            if (lateQrReport) VdBuiltin.reportPairing(app, PairSession.NONE, PairError.NONE, PairMode.CODE,
+                    "", 0, 0, false, false, false);
             ReflectionHelpers.setField(connector, "adbd", prior);
             restore.run();
             AdbSeamAccess.finishCoordinator(pairing);
