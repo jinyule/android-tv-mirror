@@ -12,7 +12,6 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
 import android.os.PowerManager;
-import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -20,6 +19,9 @@ import android.view.animation.AccelerateDecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import java.util.Arrays;
+import java.util.Objects;
 
 /**
  * 银幕卡（IMPL-SPEC §3.1.3）：16:9 是最小高度，内容放不下时按内容长高（检视 PH-M3）。
@@ -41,7 +43,6 @@ final class ScreenCardView extends FrameLayout {
     private final RectF rect = new RectF();
 
     private SessionUi.Screen model;
-    private String boundKey;
     private TextView metaView;
     /** 上行（眉题 + 计时）与下行（标签 / 步骤）：遥控器示意夹在两者之间（检视 M2）。 */
     private View topRow;
@@ -69,7 +70,7 @@ final class ScreenCardView extends FrameLayout {
             setOutlineSpotShadowColor(c.screenShadow);
         }
         content = ui.vbox();
-        content.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(16));
+        ui.pad(content, 18, 16);
         addView(content, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         remotePaint.setStyle(Paint.Style.STROKE);
     }
@@ -94,19 +95,16 @@ final class ScreenCardView extends FrameLayout {
     /** 每次刷新都可以调：结构没变时只更新右上的计时和进度。 */
     void bind(SessionUi.Screen s) {
         SessionUi.Screen old = model;
-        SessionUi.Glow oldGlow = old == null ? null : old.glow;
         // 检视 m4：只在卡片自己画的东西（地光、扫光、进度条、遥控器）变了时重绘，首页静止时不每 500 ms 重画
         boolean redraw = needsRedraw(old, s);
         model = s;
-        String key = key(s);
-        if (!key.equals(boundKey)) {
-            boundKey = key;
+        if (!sameContent(old, s)) {
             rebuild(s);
             redraw = true;
         } else if (metaView != null && s.meta != null) {
             setMeta(s);
         }
-        if (oldGlow != s.glow) {
+        if (old == null || old.glow != s.glow) {
             background.setStroke(Math.max(1, ui.dp(1)), s.glow == SessionUi.Glow.CAST ? c.screenBorderCast : c.screenBorder);
             updateGlow();
         }
@@ -127,16 +125,18 @@ final class ScreenCardView extends FrameLayout {
         else PhoneUi.updateText(metaView, s.meta);
     }
 
-    private static String key(SessionUi.Screen s) {
-        StringBuilder b = new StringBuilder();
-        b.append(s.eyebrow).append('|').append(s.tone).append(s.dot).append('|').append(s.meta != null)
-                .append('|').append(s.title).append('|').append(s.sub).append('|').append(s.foot).append('|')
-                .append(s.remote).append(s.metaNum).append(s.titleIsName).append('|');
-        for (SessionUi.Chip ch : s.chips) b.append(ch.text).append(ch.warn).append(',');
-        if (s.steps != null) {
-            for (int i = 0; i < s.steps.length; i++) b.append(s.steps[i]).append(s.stepLabels[i]);
+    /** 首页每次提交新模型，逐项比较避免拼接整张卡。计时值单独更新，绘制状态交给 needsRedraw。 */
+    private static boolean sameContent(SessionUi.Screen a, SessionUi.Screen b) {
+        if (a == null || a == b || a.tone != b.tone || a.dot != b.dot || a.remote != b.remote
+                || (a.meta == null) != (b.meta == null) || a.metaNum != b.metaNum || a.titleIsName != b.titleIsName
+                || a.subNum != b.subNum || !Objects.equals(a.eyebrow, b.eyebrow) || !Objects.equals(a.title, b.title)
+                || !Objects.equals(a.sub, b.sub) || !Objects.equals(a.foot, b.foot) || a.chips.size() != b.chips.size()
+                || !Arrays.equals(a.steps, b.steps) || !Arrays.equals(a.stepLabels, b.stepLabels)) return false;
+        for (int i = 0; i < a.chips.size(); i++) {
+            SessionUi.Chip x = a.chips.get(i), y = b.chips.get(i);
+            if (x.warn != y.warn || !Objects.equals(x.text, y.text)) return false;
         }
-        return b.toString();
+        return true;
     }
 
     private void rebuild(SessionUi.Screen s) {
@@ -152,20 +152,15 @@ final class ScreenCardView extends FrameLayout {
             dp.rightMargin = ui.dp(7);
             top.addView(dot, dp);
         }
-        TextView eb = ui.text(s.eyebrow, PhoneType.SCREEN_EYEBROW, ebColor);
-        if (s.meta != null) {
-            eb.setMaxLines(2);
-            eb.setEllipsize(TextUtils.TruncateAt.END);
-        }
+        TextView eb = s.meta == null ? ui.text(s.eyebrow, PhoneType.SCREEN_EYEBROW, ebColor)
+                : ui.twoLines(s.eyebrow, PhoneType.SCREEN_EYEBROW, ebColor);
         top.addView(eb, PhoneUi.weight1());
         metaView = ui.text("", PhoneType.SCREEN_META, c.screenText2);
         if (s.metaNum) metaView.setFontFeatureSettings("tnum");
         setMeta(s);
         metaView.setVisibility(s.meta == null ? GONE : VISIBLE);
-        LinearLayout.LayoutParams mp = PhoneUi.wrap();
-        mp.leftMargin = ui.dp(8);
         metaView.setMaxWidth(ui.dp(160));
-        top.addView(metaView, mp);
+        top.addView(metaView, ui.after(8));
         content.addView(top, PhoneUi.fillW());
         topRow = top;
         content.addView(new View(getContext()), new LinearLayout.LayoutParams(1, 0, 1));
@@ -179,11 +174,9 @@ final class ScreenCardView extends FrameLayout {
             sub.setMinHeight(ui.dp(20));
             sub.setGravity(Gravity.CENTER_VERTICAL);
             if (s.remote != SessionUi.Remote.NONE) sub.setPadding(0, 0, ui.dp(70), 0);
-            mid.addView(sub, ui.topMargin(PhoneUi.fillW(), 3));
+            mid.addView(sub, ui.fillW(3));
         }
-        LinearLayout.LayoutParams midP = PhoneUi.fillW();
-        midP.topMargin = ui.dp(10);
-        content.addView(mid, midP);
+        ui.add(content, mid, 10);
         content.addView(new View(getContext()), new LinearLayout.LayoutParams(1, 0, 1));
         // 下：标签 / 步骤 / 说明
         LinearLayout bot = ui.hbox();
@@ -196,16 +189,9 @@ final class ScreenCardView extends FrameLayout {
             }
             for (int i = 0; i < s.chips.size(); i++) {
                 SessionUi.Chip ch = s.chips.get(i);
-                TextView t = ui.text(ch.text, PhoneType.CHIP, ch.warn ? c.screenAmber : c.screenChip);
-                t.setBackground(ui.rect(0, 6, ch.warn ? PhoneColors.withAlpha(c.glow, 0.6f) : c.screenLine, 1));
-                t.setPadding(ui.dp(7), 0, ui.dp(7), 0);
-                t.setMinHeight(ui.dp(20));
-                t.setGravity(Gravity.CENTER);
-                LinearLayout.LayoutParams p = PhoneUi.wrap();
-                if (i > 0) {
-                    if (stack) p.topMargin = ui.dp(4);
-                    else p.leftMargin = ui.dp(6);
-                }
+                TextView t = ui.chip(ch.text, PhoneType.CHIP, ch.warn ? c.screenAmber : c.screenChip,
+                        ch.warn ? PhoneColors.withAlpha(c.glow, 0.6f) : c.screenLine);
+                LinearLayout.LayoutParams p = stack ? ui.wrap(i == 0 ? 0 : 4) : ui.after(i == 0 ? 0 : 6);
                 bot.addView(t, p);
             }
         } else if (s.steps != null) {
@@ -223,9 +209,7 @@ final class ScreenCardView extends FrameLayout {
         } else if (s.foot != null) {
             bot.addView(ui.text(s.foot, PhoneType.SCREEN_META, c.screenText2));
         }
-        LinearLayout.LayoutParams botP = PhoneUi.fillW();
-        botP.topMargin = ui.dp(10);
-        content.addView(bot, botP);
+        ui.add(content, bot, 10);
         botRow = bot;
         // 文案里不再放不可见的断行字符（REVIEW-textbreak），名字原样保留
         setContentDescription(s.eyebrow + "，" + s.title + (s.sub == null ? "" : "，" + s.sub));
@@ -242,10 +226,7 @@ final class ScreenCardView extends FrameLayout {
         if (st != SessionUi.Step.NONE) g.setColor(color);
         dot.setBackground(g);
         h.addView(dot, PhoneUi.lp(ui.dp(6), ui.dp(6)));
-        TextView t = ui.text(label, PhoneType.STEP, color);
-        LinearLayout.LayoutParams p = PhoneUi.wrap();
-        p.leftMargin = ui.dp(5);
-        h.addView(t, p);
+        h.addView(ui.text(label, PhoneType.STEP, color), ui.after(5));
         return h;
     }
 

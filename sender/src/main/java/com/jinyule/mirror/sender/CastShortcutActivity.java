@@ -6,8 +6,6 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.media.projection.MediaProjectionConfig;
-import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -27,19 +25,9 @@ import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
-/**
- * 点了「投到 电视名」（长按图标的菜单或桌面图标）以后的入口（day4-shortcut，BEHAVIOR-SPEC §54）。自己没有页面：
- * 先找到那台电视 → 弹系统的录屏询问（整个屏幕）→ 开始投，打开投屏页。一共点两下。
- * <ul>
- *   <li>第一次投整个屏幕，弹录屏询问之前和首页一样先提醒消息也会上电视（{@link ScreenCastReminder}）。</li>
- *   <li>先找电视再问录屏：电视没开时不让用户白点一次。找的时候按 tvId 认，换了地址也找得到，同一个地址换成了
- *       别的电视也不会投错。</li>
- *   <li>已经在投（包括连接中）：直接打开投屏页，不投第二遍。</li>
- *   <li>投不了：打开首页，原因和「再试一次」由 {@link HomeShortcut} 显示。</li>
- * </ul>
- *
- * <p>安全：清单里不导出，只有镜投自己和系统替桌面打开快捷方式时进得来。Intent 里只有「是哪台电视」，不收地址去连：
- * 一律回历史里查（{@link CastShortcuts.Ref}）。真正开始投屏还要用户在系统的录屏询问里点同意。
+/** 快捷入口（BEHAVIOR-SPEC §54），不导出。只按 Intent 中的标识查历史，不用外部地址连接。
+ * 已在投屏时直接回首页；否则先按 tvId 找电视，再走首次提醒和系统录屏授权。
+ * 找不到时由 HomeShortcut 显示失败原因和可用操作。
  */
 public final class CastShortcutActivity extends Activity {
     private static final String TAG = "镜投.快捷入口";
@@ -148,16 +136,14 @@ public final class CastShortcutActivity extends Activity {
         });
     }
 
-    private static boolean casting() {
-        MirrorSession s = MirrorService.session();
-        return s != null && s.status().running();
+    private boolean returnIfCasting() {
+        if (!MainActivity.isRunning()) return false;
+        openMain();
+        return true;
     }
 
     private void find() {
-        if (casting()) {
-            openMain();
-            return;
-        }
+        if (returnIfCasting()) return;
         List<DeviceHistory.Entry> history = DeviceHistory.load(this);
         CastShortcuts.Ref asked = CastShortcuts.Ref.of(getIntent());
         int index = asked != null ? asked.indexIn(history) : history.isEmpty() ? -1 : 0;
@@ -176,11 +162,7 @@ public final class CastShortcutActivity extends Activity {
         // 能不能只投一个 App 是后台读的，第一次问只是让它先读：等会儿弹提醒时就有准数了
         if (ScreenCastReminder.needed(this)) VdPages.canSingle(this);
         handler.postDelayed(() -> showFinding(name), FINDING_SHOW_MS);
-        List<String> hosts = new ArrayList<>();
-        // 要找的那台排最前；别的也问一声，和首页一样顺便更新它们的地址
-        hosts.add(tv.host);
-        for (DeviceHistory.Entry e : history) if (!hosts.contains(e.host)) hosts.add(e.host);
-        for (String h : TvTrust.vacated(this, history)) if (!hosts.contains(h)) hosts.add(h);
+        List<String> hosts = MainActivity.historyHosts(this, history, tv.host);
         String pinnedKey = DeviceHistory.manualKey(this);
         Context app = getApplicationContext();
         // 没应答的话，同时看看它的端口（第 65 节）；连上了就接着投，不等搜完
@@ -228,10 +210,7 @@ public final class CastShortcutActivity extends Activity {
             finish();
             return;
         }
-        if (casting()) {
-            openMain();
-            return;
-        }
+        if (returnIfCasting()) return;
         setContentView(new View(this));
         if (t == null) {
             fail(HomeShortcut.Kind.NOT_FOUND, ref, name);
@@ -252,7 +231,7 @@ public final class CastShortcutActivity extends Activity {
     private void askPermissions() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 || DeviceHistory.audioPermissionAsked(this)) {
-            askCapture();
+            MainActivity.requestCapture(this, REQ_CAPTURE);
             return;
         }
         DeviceHistory.setAudioPermissionAsked(this);
@@ -268,14 +247,7 @@ public final class CastShortcutActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQ_PERMISSIONS) askCapture();
-    }
-
-    private void askCapture() {
-        MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
-        startActivityForResult(Build.VERSION.SDK_INT >= 34
-                ? mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-                : mpm.createScreenCaptureIntent(), REQ_CAPTURE);
+        if (requestCode == REQ_PERMISSIONS) MainActivity.requestCapture(this, REQ_CAPTURE);
     }
 
     @Override
@@ -287,11 +259,7 @@ public final class CastShortcutActivity extends Activity {
             notStarted();
             return;
         }
-        if (casting()) {
-            // 询问开着的时候别处已经投上了
-            openMain();
-            return;
-        }
+        if (returnIfCasting()) return; // 系统询问期间可能已从别处投上
         List<DeviceHistory.Entry> history = DeviceHistory.load(this);
         // 地址也看一眼：只记着地址的，刚才搜的时候可能已经换成新端口
         if (targetRef != null && targetRef.indexIn(history) < 0 && !TvDelete.anySame(history, target, targetRef.tvId)) {
@@ -299,9 +267,7 @@ public final class CastShortcutActivity extends Activity {
             fail(HomeShortcut.Kind.REMOVED, null, null);
             return;
         }
-        DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port,
-                target.tvId);
-        MainActivity.clearManualChoice();
+        MainActivity.rememberStart(this, target);
         MirrorService.start(this, target, DeviceHistory.loadMode(this, Protocol.MODE_LOW_LATENCY), resultCode, data);
         openMainWhenStarted(SystemClock.elapsedRealtime() + SESSION_WAIT_MS);
     }
@@ -314,7 +280,7 @@ public final class CastShortcutActivity extends Activity {
 
     private void openMainWhenStarted(long until) {
         // 没建起来（系统没给录屏）时 lastEnd 会留下结果卡，首页照常显示
-        if (casting() || SystemClock.elapsedRealtime() >= until) openMain();
+        if (MainActivity.isRunning() || SystemClock.elapsedRealtime() >= until) openMain();
         else handler.postDelayed(() -> openMainWhenStarted(until), 50);
     }
 
@@ -331,10 +297,9 @@ public final class CastShortcutActivity extends Activity {
 
     private void showFinding(String name) {
         PhoneUi ui = new PhoneUi(this, PhoneColors.of(this));
-        TextView t = ui.text(Copy.f(CopyShortcut.SH_FINDING, name), PhoneType.SNACK, ui.c.snackText);
+        TextView t = ui.liveText(Copy.f(CopyShortcut.SH_FINDING, name), PhoneType.SNACK, ui.c.snackText);
         t.setBackground(ui.rect(ui.c.snackBg, 12));
-        t.setPadding(ui.dp(20), ui.dp(14), ui.dp(20), ui.dp(14));
-        t.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.pad(t, 20, 14);
         FrameLayout root = new FrameLayout(this);
         FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
         p.setMargins(ui.dp(24), 0, ui.dp(24), 0);

@@ -1,10 +1,11 @@
 package com.jinyule.mirror.sender;
 
-import android.content.pm.ApplicationInfo;
-import android.content.Intent;
-import android.content.res.Configuration;
+import static com.jinyule.mirror.sender.vd.ShizukuStatus.NOT_RUNNING;
 
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.res.Configuration;
 
 import com.jinyule.mirror.proto.KeyValues;
 import com.jinyule.mirror.proto.Protocol;
@@ -28,22 +29,14 @@ final class TestExtras {
     /** 启动覆盖主题的 extra 键：{@code --es theme day|night|system}（仅 debug 生效，不改系统设置）。 */
     static final String EXTRA_THEME = "theme";
 
-    private TestExtras() {
-    }
+    private TestExtras() {}
 
     /** @param appInfoFlags {@code getApplicationInfo().flags} */
     static boolean enabled(int appInfoFlags) {
         return (appInfoFlags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
     }
 
-    /**
-     * 解析 {@link #EXTRA_THEME}：debug 构建里 {@code "night"} 返回 {@link Configuration#UI_MODE_NIGHT_YES}，
-     * {@code "day"} 返回 {@link Configuration#UI_MODE_NIGHT_NO}，{@code "system"} / {@code "default"} 返回 {@code 0}
-     * （恢复跟随系统）；其余取值或 release 构建一律返回 {@code -1}（忽略）。
-     *
-     * <p>补检视 m1：release 构建先判 debug 再读 extra，不碰外部 Intent 里的任何内容（外部应用塞的
-     * Parcelable 在 getStringExtra 时就会被反序列化）。
-     */
+    /** 先判断 debug 再读 extra，避免反序列化外部 Parcelable。-1 忽略，0 恢复跟随系统。 */
     static int parseThemeOverride(int appInfoFlags, Intent intent) {
         if (!enabled(appInfoFlags) || intent == null) return -1;
         return parseThemeValue(intent.getStringExtra(EXTRA_THEME));
@@ -52,23 +45,18 @@ final class TestExtras {
     /** {@link #parseThemeOverride} 的取值解析部分，只在 debug 构建里调用。 */
     static int parseThemeValue(String value) {
         if (value == null) return -1;
-        switch (value.trim().toLowerCase(Locale.ROOT)) {
-            case "night":
-                return Configuration.UI_MODE_NIGHT_YES;
-            case "day":
-                return Configuration.UI_MODE_NIGHT_NO;
-            case "system":
-            case "default":
-                return 0;
-            default:
-                return -1;
-        }
+        return switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "night" -> Configuration.UI_MODE_NIGHT_YES;
+            case "day" -> Configuration.UI_MODE_NIGHT_NO;
+            case "system", "default" -> 0;
+            default -> -1;
+        };
     }
 
     /** 仅替换 {@link Configuration#uiMode} 中的夜间位，保留其他位（例如 {@code UI_MODE_TYPE_*}）。 */
     static int applyNightMode(int baseUiMode, int nightMode) {
-        return (baseUiMode & ~Configuration.UI_MODE_NIGHT_MASK)
-                | (nightMode & Configuration.UI_MODE_NIGHT_MASK);
+        int mask = Configuration.UI_MODE_NIGHT_MASK;
+        return (baseUiMode & ~mask) | (nightMode & mask);
     }
 
     /** 构造只覆盖 uiMode 夜间位的 delta {@link Configuration}，不冻住字号缩放、屏幕尺寸等其他系统配置。 */
@@ -121,35 +109,37 @@ final class TestExtras {
     }
 
     enum VdCase {
-        V01, V02, V03, V04, V05, V06, V07, V08, V09, V10, V11, V12, V13, V14, V15, V16, V17,
-        V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31,
-        // dev-verify-5-user B7：重新激活 · 没启动起来 / 刚启动又停了 / 配对页 / 正在确认；第一次设置 · 没启动起来
-        V32, V33, V34, V35, V36, T50, T51,
-        // IMPL-SPEC §12.10.11（P1-UI-A）：Android 12+ 内置路径的首页、首次设置、恢复各页；内置状态见 VdSetupFixtures
-        V37, V38, V39, V40, V41, V42, V43, V44, V45, V46, V47, V48, V49, V50, V51, V52, V53,
-        // DESIGN-qr-pairing §3.9（Q3）：第 3 步二维码版、画中画小窗、选电视面板
-        V62, V63, V64, V65, V66, V67, V68;
+        V01(ShizukuStatus.NOT_INSTALLED), V02(ShizukuStatus.UNSUPPORTED_ANDROID), V03, V04(NOT_RUNNING),
+        V05(1, ShizukuStatus.NOT_INSTALLED), V06(3, NOT_RUNNING),
+        V07(5, ShizukuStatus.NEED_PERMISSION), V08(5, ShizukuStatus.NEED_PERMISSION),
+        V09(5, ShizukuStatus.PERMISSION_DENIED), V10(6, ShizukuStatus.READY), V11(1, NOT_RUNNING),
+        V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24(NOT_RUNNING),
+        V25, V26, V27, V28, V29, V30, V31(ShizukuStatus.SERVER_TOO_OLD),
+        // 重新激活：未启动、再次停止、配对、确认中。V36 是首次设置时未启动。
+        V32(2, NOT_RUNNING), V33(2, NOT_RUNNING), V34(2, NOT_RUNNING),
+        V35(2, ShizukuStatus.READY), V36(4, NOT_RUNNING), T50(NOT_RUNNING), T51,
+        // 内置路径和二维码配对：须停用 Shizuku，否则会静默选它。
+        V37(NOT_RUNNING), V38(NOT_RUNNING), V39(NOT_RUNNING), V40(NOT_RUNNING), V41(NOT_RUNNING), V42(NOT_RUNNING),
+        V43(NOT_RUNNING), V44(NOT_RUNNING), V45(NOT_RUNNING), V46(NOT_RUNNING), V47(NOT_RUNNING), V48(NOT_RUNNING),
+        V49(NOT_RUNNING), V50(NOT_RUNNING), V51(NOT_RUNNING), V52(NOT_RUNNING), V53(NOT_RUNNING),
+        V62(NOT_RUNNING), V63(NOT_RUNNING), V64(NOT_RUNNING), V65(NOT_RUNNING), V66(NOT_RUNNING), V67(NOT_RUNNING),
+        V68(NOT_RUNNING);
+
+        private final int step;
+        private final ShizukuStatus status;
+
+        VdCase() { this(ShizukuStatus.READY); }
+        VdCase(ShizukuStatus status) { this(0, status); }
+
+        VdCase(int step, ShizukuStatus status) {
+            this.step = step;
+            this.status = status;
+        }
 
         int sdk() { return this == V02 ? 29 : this == V29 ? 33 : this == V30 ? 31 : 34; }
+        int setupStep() { return step; }
 
-        ShizukuStatus shizuku() {
-            switch (this) {
-                case V01: case V05: return ShizukuStatus.NOT_INSTALLED;
-                case V02: return ShizukuStatus.UNSUPPORTED_ANDROID;
-                // T50 和 V24 是同一张结果卡（dev-verify-4 D2）
-                case V04: case V06: case V11: case V24: case T50:
-                case V32: case V33: case V34: case V36: return ShizukuStatus.NOT_RUNNING;
-                case V07: case V08: return ShizukuStatus.NEED_PERMISSION;
-                case V09: return ShizukuStatus.PERMISSION_DENIED;
-                case V31: return ShizukuStatus.SERVER_TOO_OLD;
-                // 内置路径的夹具：Shizuku 没在运行（否则选路会静默用 Shizuku）
-                case V37: case V38: case V39: case V40: case V41: case V42: case V43: case V44: case V45:
-                case V46: case V47: case V48: case V49: case V50: case V51: case V52: case V53:
-                case V62: case V63: case V64: case V65: case V66: case V67: case V68:
-                    return ShizukuStatus.NOT_RUNNING;
-                default: return ShizukuStatus.READY;
-            }
-        }
+        ShizukuStatus shizuku() { return status; }
 
         /** Shizuku 曾经就绪过（V24 / T50 是用到一半停掉的，坞说明应是「要先重新激活」，dev-verify-4 D2）。 */
         boolean wasReady() {
@@ -164,43 +154,36 @@ final class TestExtras {
 
         /** 启动判定的阶段（B7；只有启动那一步用得到）。 */
         ShizukuStartWatch.Phase startPhase() {
-            switch (this) {
-                case V32: case V36: return ShizukuStartWatch.Phase.NOT_STARTED;
-                case V33: return ShizukuStartWatch.Phase.STOPPED_AGAIN;
-                case V35: return ShizukuStartWatch.Phase.CONFIRMING;
-                default: return ShizukuStartWatch.Phase.NONE;
-            }
+            return switch (this) {
+                case V32, V36 -> ShizukuStartWatch.Phase.NOT_STARTED;
+                case V33 -> ShizukuStartWatch.Phase.STOPPED_AGAIN;
+                case V35 -> ShizukuStartWatch.Phase.CONFIRMING;
+                default -> ShizukuStartWatch.Phase.NONE;
+            };
         }
 
         boolean single() {
-            return this == V37 || this == V38 || this == V03 || this == V04 || this == V12 || this == V13 || this == V14
-                    || status() != null || this == V23 || this == V24 || this == T50;
-        }
-
-        int setupStep() {
-            switch (this) {
-                case V05: case V11: return 1;
-                case V06: return 3;
-                case V36: return 4;
-                case V32: case V33: case V34: case V35: return 2;
-                case V07: case V08: case V09: return 5;
-                case V10: return 6;
-                default: return 0;
-            }
+            return switch (this) {
+                case V03, V04, V12, V13, V14, V15, V23, V24, V37, V38, T50 -> true;
+                default -> connected();
+            };
         }
 
         VdUi.Live live() {
-            if (status() == null || this == T51) return null;
-            TouchMapper mapper = this == V19 ? new TouchMapper(1920, 1080, 1080, 1920)
-                    : new TouchMapper(1920, 1080, 1920, 1080);
+            if (this == T51 || this != V15 && !connected()) return null;
+            TouchMapper mapper = new TouchMapper(1920, 1080, this == V19 ? 1080 : 1920, this == V19 ? 1920 : 1080);
             Location location = this == V26 ? Location.EXITED : this == V27 ? Location.PHONE : Location.DISPLAY;
             return new VdUi.Live(APP, mapper, location, this == V16 ? Playback.UNKNOWN : Playback.PLAYING,
                     this == V25, this == V28, this == V16 || this == V19, false, sdk());
         }
 
-        SessionStatus status() {
-            boolean connected = ordinal() >= V16.ordinal() && ordinal() <= V22.ordinal()
+        private boolean connected() {
+            return ordinal() >= V16.ordinal() && ordinal() <= V22.ordinal()
                     || ordinal() >= V25.ordinal() && ordinal() <= V30.ordinal() || this == T51;
+        }
+
+        SessionStatus status() {
+            boolean connected = connected();
             if (this != V15 && !connected) return null;
             SessionStatus.Switching switching = this == V21
                     ? new SessionStatus.Switching(TV2, SessionStatus.Phase.CONNECTING, 3000,

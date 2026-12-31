@@ -16,8 +16,7 @@ final class FileLog {
     static final int KEEP = 2;
     static final int QUEUE = 4096;
 
-    private FileLog() {
-    }
+    private FileLog() {}
 
     /** 在 Activity/Service 启动时调用；可重复调用。release 构建什么都不做。 */
     static void init(Context ctx) {
@@ -30,8 +29,8 @@ final class FileLog {
                     ZoneId.systemDefault());
             lf.start();
             Log.file = lf;
-            lf.offer(System.currentTimeMillis(), 'I', "镜投.日志", Thread.currentThread().getName(),
-                    "日志文件启动，进程 " + android.os.Process.myPid() + "，Android " + android.os.Build.VERSION.SDK_INT, null);
+            Log.write('I', "镜投.日志", "日志文件启动，进程 " + android.os.Process.myPid()
+                    + "，Android " + android.os.Build.VERSION.SDK_INT, null);
         }
     }
 }

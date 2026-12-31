@@ -1,6 +1,5 @@
 package com.jinyule.mirror.sender;
 
-import android.graphics.drawable.Drawable;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -22,19 +21,15 @@ final class ScanToggle {
     static View header(PhoneUi ui, boolean searching, boolean canSearch, View.OnClickListener onSearch,
             View.OnClickListener onScan) {
         LinearLayout box = ui.hbox();
-        box.setGravity(Gravity.CENTER_VERTICAL);
-        box.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3));
+        ui.pad(box, 3, 3);
         box.setBackground(ui.rect(ui.c.surface2, 19));
         box.setContentDescription(CopyScan.SC_TOGGLE_DESC);
         TextView search = segment(ui, searching ? Copy.P_SEARCHING : CopyScan.SC_TOGGLE_SEARCH, "refresh", true,
                 canSearch && !searching, searching, onSearch);
         TextView scan = segment(ui, CopyScan.SC_TOGGLE_SCAN, "scan", false, true, false, onScan);
         box.addView(search);
-        LinearLayout.LayoutParams p = PhoneUi.wrap();
-        p.leftMargin = ui.dp(2);
-        box.addView(scan, p);
+        box.addView(scan, ui.after(2));
         LinearLayout outer = ui.hbox();
-        outer.setGravity(Gravity.CENTER_VERTICAL);
         outer.setMinimumHeight(ui.dp(48));
         outer.addView(box);
         return outer;
@@ -46,16 +41,13 @@ final class ScanToggle {
         if (spinning) {
             // 转圈的图标沿用「重新搜索」链接的做法
             tv = ui.link(label, icon, false, true, null);
-            tv.setMinHeight(ui.dp(32));
         } else {
-            int color = selected ? ui.c.amberText : ui.c.text2;
-            tv = ui.text(label, PhoneType.LINK, enabled ? color : ui.c.text3);
+            int color = !enabled ? ui.c.text3 : selected ? ui.c.amberText : ui.c.text2;
+            tv = ui.text(label, PhoneType.LINK, color);
             tv.setGravity(Gravity.CENTER_VERTICAL);
-            tv.setMinHeight(ui.dp(32));
-            Drawable d = ui.iconDrawable(icon, 15, enabled ? color : ui.c.text3);
-            tv.setCompoundDrawables(d, null, null, null);
-            tv.setCompoundDrawablePadding(ui.dp(4));
+            ui.leadingIcon(tv, icon, 15, color, 4);
         }
+        tv.setMinHeight(ui.dp(32));
         tv.setPadding(ui.dp(10), 0, ui.dp(12), 0);
         tv.setSelected(selected);
         android.graphics.drawable.GradientDrawable bg = ui.rect(selected ? ui.c.surface1 : 0, 16,

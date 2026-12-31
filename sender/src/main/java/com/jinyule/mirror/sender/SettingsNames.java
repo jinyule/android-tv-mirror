@@ -12,18 +12,8 @@ import com.jinyule.mirror.sender.a11y.MirrorA11yService;
  * 荣耀 MagicOS 上是「设置 › 系统和更新 › 开发人员选项 › 无线调试」，「关于手机」直接在设置首页、那一项叫「版本号」
  * （荣耀 70 真机核对）。不按机型名判断：系统设置里有「系统和更新」这个资源，就用它自己的各项原文，读不全就用默认。
  */
-final class SettingsNames {
+record SettingsNames(String system, String developer, String wireless, String about, String build) {
     static final SettingsNames DEFAULT = new SettingsNames(null, null, null, null, null);
-
-    private final String system, developer, wireless, about, build;
-
-    SettingsNames(String system, String developer, String wireless, String about, String build) {
-        this.system = system;
-        this.developer = developer;
-        this.wireless = wireless;
-        this.about = about;
-        this.build = build;
-    }
 
     /** 要加载系统设置的资源表，在后台线程调。包名和「让镜投帮你点」的服务用同一种办法找。 */
     static SettingsNames read(Context c) {

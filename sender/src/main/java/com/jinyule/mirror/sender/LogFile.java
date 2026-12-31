@@ -39,9 +39,7 @@ public final class LogFile {
     private long droppedReported;
     private OutputStream out;
     private long size;
-    /** 新建的文件改成只有属主能读写（0600）。 */
     private volatile boolean ownerOnly;
-    /** 每次滚动之后在写线程上调用（助手用来清理别的进程留下的旧文件）。 */
     private volatile Runnable onRotate;
     private volatile boolean closed;
     private Thread thread;
@@ -62,23 +60,15 @@ public final class LogFile {
     }
 
     /** 新建的文件改成 0600（只有属主能读写）。启动前设置。 */
-    public void setOwnerOnly(boolean ownerOnly) {
-        this.ownerOnly = ownerOnly;
-    }
+    public void setOwnerOnly(boolean ownerOnly) { this.ownerOnly = ownerOnly; }
 
-    /** 每次滚动之后调用 r（写线程上）。启动前设置。 */
-    public void setOnRotate(Runnable r) {
-        onRotate = r;
-    }
+    /** 启动前设置，滚动后由写线程调用，供助手清理其他进程的旧文件。 */
+    public void setOnRotate(Runnable r) { onRotate = r; }
 
-    public Runnable onRotate() {
-        return onRotate;
-    }
+    public Runnable onRotate() { return onRotate; }
 
     /** 当前文件（name）。 */
-    public File file() {
-        return new File(dir, name);
-    }
+    public File file() { return new File(dir, name); }
 
     /** 启动后台写线程。{@link #discard} 之后不再启动。 */
     public synchronized void start() {
@@ -99,9 +89,7 @@ public final class LogFile {
     }
 
     /** 累计丢弃的行数。 */
-    long dropped() {
-        return dropped.get();
-    }
+    long dropped() { return dropped.get(); }
 
     static String format(long timeMs, char level, String tag, String threadName, String msg, Throwable tr,
                          ZoneId zone) {
@@ -126,10 +114,7 @@ public final class LogFile {
             try {
                 String first = queue.poll(500, TimeUnit.MILLISECONDS);
                 if (first == null) continue;
-                List<String> batch = new ArrayList<>();
-                batch.add(first);
-                queue.drainTo(batch, 255);
-                write(batch);
+                drain(first, 255);
             } catch (InterruptedException e) {
                 break;
             }
@@ -146,8 +131,13 @@ public final class LogFile {
 
     /** 把队列里的行全部写出（写线程调用；单测在没启动线程时直接调用）。 */
     public void writePending() {
+        drain(null, Integer.MAX_VALUE);
+    }
+
+    private void drain(String first, int limit) {
         List<String> batch = new ArrayList<>();
-        queue.drainTo(batch);
+        if (first != null) batch.add(first);
+        queue.drainTo(batch, limit);
         if (!batch.isEmpty()) write(batch);
     }
 
@@ -178,7 +168,7 @@ public final class LogFile {
 
     private void open() throws IOException {
         if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) throw new IOException("无法创建 " + dir);
-        File f = new File(dir, name);
+        File f = file();
         size = f.length();
         if (size >= maxBytes) {
             rotateFiles();
@@ -202,23 +192,24 @@ public final class LogFile {
         rotateFiles();
         size = 0;
         Runnable r = onRotate;
-        if (r != null) {
-            try {
-                r.run();
-            } catch (RuntimeException ignored) {
-                // 清理失败不影响写日志
-            }
+        if (r == null) return;
+        try {
+            r.run();
+        } catch (RuntimeException ignored) {
+            // 清理失败不影响写日志
         }
     }
 
     /** name → name.1 → name.2 …，超出 keep 个的删掉。 */
     private void rotateFiles() {
-        File last = new File(dir, name + "." + (keep - 1));
-        if (keep == 1) last = new File(dir, name);
-        if (last.exists()) last.delete();
-        for (int i = keep - 2; i >= 0; i--) {
-            File from = new File(dir, i == 0 ? name : name + "." + i);
-            if (from.exists()) from.renameTo(new File(dir, name + "." + (i + 1)));
+        File next = null;
+        for (int i = keep - 1; i >= 0; i--) {
+            File current = i == 0 ? file() : new File(dir, name + "." + i);
+            if (current.exists()) {
+                if (next == null) current.delete();
+                else current.renameTo(next);
+            }
+            next = current;
         }
     }
 

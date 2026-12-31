@@ -24,6 +24,8 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.jinyule.mirror.proto.Protocol;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
@@ -47,9 +49,7 @@ final class PhoneUi {
     static final PathInterpolator EASE_IN = new PathInterpolator(0.4f, 0f, 1f, 1f);
 
     /** 系统关了动画（开发者选项 / 无障碍）时不做动效（IMPL-SPEC §2.6）。 */
-    static boolean animationsOn() {
-        return ValueAnimator.areAnimatorsEnabled();
-    }
+    static boolean animationsOn() { return ValueAnimator.areAnimatorsEnabled(); }
 
     int dp(float v) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
@@ -137,9 +137,7 @@ final class PhoneUi {
     }
 
     /** 宽度连大字号下的一行都紧张（窄屏加大字号）：去掉装饰、让文字折行。 */
-    boolean tight() {
-        return textWidthDp() < 270;
-    }
+    boolean tight() { return textWidthDp() < 270; }
 
     /** 屏幕宽度按字号折算：1.5 倍字的 384 dp 屏只相当于 256 dp。 */
     float textWidthDp() {
@@ -147,10 +145,7 @@ final class PhoneUi {
         return cfg.screenWidthDp / cfg.fontScale;
     }
 
-    /**
-     * 装一个电视名：最多 {@code lines} 行，放不下时按 {@link #ellipsizeName} 的规矩截（末尾的短号留住）。
-     * 可用宽度要排版时才知道，所以在测量时定。
-     */
+    /** 测量时按实际宽度将电视名限制在 lines 行以内，并保留短号。 */
     @android.annotation.SuppressLint("ViewConstructor") // 只在代码里建，不从布局文件加载
     static final class NameBox extends FrameLayout {
         private final TextView view;
@@ -201,31 +196,25 @@ final class PhoneUi {
         if (!android.text.TextUtils.equals(view.getText(), text)) view.setText(text);
     }
 
-    /**
-     * 中文里夹数字（地址等）：数字用 NUM 字体（IMPL-SPEC §2.2），字号按 {@code numStyle} 相对 {@code baseStyle}
-     * 放大（列表地址 ROW_ADDR 13.5 对 ROW_SUB 12.5，检视 m10）。
-     */
+    /** 混排时地址用 NUM，字号按 numStyle / baseStyle 缩放，后缀单独着色。 */
     static CharSequence numSpan(String prefix, String num, String suffix, int suffixColor,
             PhoneType.Style baseStyle, PhoneType.Style numStyle) {
         SpannableStringBuilder sb = new SpannableStringBuilder();
         if (prefix != null) sb.append(prefix);
         int a = sb.length();
         sb.append(num);
-        if (!num.isEmpty()) {
-            sb.setSpan(new TypefaceSpan(PhoneType.NUM), a, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            if (numStyle.sp != baseStyle.sp) {
-                sb.setSpan(new RelativeSizeSpan(numStyle.sp / baseStyle.sp), a, sb.length(),
-                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            }
-        }
-        if (suffix != null) {
-            int b = sb.length();
-            sb.append(suffix);
-            if (suffixColor != 0) {
-                sb.setSpan(new ForegroundColorSpan(suffixColor), b, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            }
-        }
+        if (!num.isEmpty()) styleNumber(sb, a, sb.length(), PhoneType.NUM,
+                numStyle.sp == baseStyle.sp ? 1f : numStyle.sp / baseStyle.sp);
+        if (suffix != null && suffixColor != 0) {
+            sb.append(suffix, new ForegroundColorSpan(suffixColor), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        } else if (suffix != null) sb.append(suffix);
         return sb;
+    }
+
+    private static void styleNumber(SpannableStringBuilder text, int start, int end, android.graphics.Typeface face,
+                                    float scale) {
+        text.setSpan(new TypefaceSpan(face), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (scale != 1f) text.setSpan(new RelativeSizeSpan(scale), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
     }
 
     private static final Pattern NUMBER = Pattern.compile("\\d(?:[\\d:.,×]*\\d)?");
@@ -239,18 +228,13 @@ final class PhoneUi {
         return out;
     }
 
-    /**
-     * 混排文字里的数字段用 NUM 字体、按 {@code numStyle} 相对 {@code baseStyle} 放大（IMPL-SPEC §2.3.1：
-     * 银幕卡计时、连接详情值里的数字 NUM 15；§11.1 用 TypefaceSpan，检视 m10）。
-     */
+    /** 银幕计时和连接详情中的数字用 numStyle 的字体和字号（IMPL-SPEC §2.3.1）。 */
     static CharSequence numRuns(String s, PhoneType.Style baseStyle, PhoneType.Style numStyle) {
         String text = s == null ? "" : s;
         SpannableStringBuilder sb = new SpannableStringBuilder(text);
         float scale = numStyle.sp / baseStyle.sp;
-        for (int[] r : numberRanges(text)) {
-            sb.setSpan(new TypefaceSpan(numStyle.face), r[0], r[1], Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            if (scale != 1f) sb.setSpan(new RelativeSizeSpan(scale), r[0], r[1], Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
+        Matcher m = NUMBER.matcher(text);
+        while (m.find()) styleNumber(sb, m.start(), m.end(), numStyle.face, scale);
         return sb;
     }
 
@@ -263,49 +247,49 @@ final class PhoneUi {
     // ---------------- 图标 ----------------
 
     static int iconRes(String name) {
-        switch (name) {
-            case "alert": return R.drawable.ic_ui_alert;
-            case "back": return R.drawable.ic_ui_back;
-            case "bell": return R.drawable.ic_ui_bell;
-            case "bolt": return R.drawable.ic_ui_bolt;
-            case "cast": return R.drawable.ic_ui_cast;
-            case "check": return R.drawable.ic_ui_check;
-            case "chev": return R.drawable.ic_ui_chev;
-            case "chevd": return R.drawable.ic_ui_chevd;
-            case "film": return R.drawable.ic_ui_film;
-            case "gear": return R.drawable.ic_ui_gear;
-            case "help": return R.drawable.ic_ui_help;
-            case "link": return R.drawable.ic_ui_link;
-            case "lock": return R.drawable.ic_ui_lock;
-            case "lr": return R.drawable.ic_ui_lr;
-            case "micoff": return R.drawable.ic_ui_micoff;
-            case "phone": return R.drawable.ic_ui_phone;
-            case "play": return R.drawable.ic_ui_play;
-            case "plus": return R.drawable.ic_ui_plus;
-            case "refresh": return R.drawable.ic_ui_refresh;
-            case "remote": return R.drawable.ic_ui_remote;
-            case "shield": return R.drawable.ic_ui_shield;
-            case "sliders": return R.drawable.ic_ui_sliders;
-            case "stop": return R.drawable.ic_ui_stop;
-            case "tv": return R.drawable.ic_ui_tv;
-            case "up": return R.drawable.ic_ui_up;
-            case "wifi": return R.drawable.ic_ui_wifi;
-            case "x": return R.drawable.ic_ui_x;
-            case "vd": return R.drawable.ic_ui_vd;
-            case "arrowl": return R.drawable.ic_ui_arrowl;
-            case "pp": return R.drawable.ic_ui_pp;
-            case "expand": return R.drawable.ic_ui_expand;
-            case "shrink": return R.drawable.ic_ui_shrink;
-            case "tophone": return R.drawable.ic_ui_tophone;
-            case "apps": return R.drawable.ic_ui_apps;
-            case "search": return R.drawable.ic_ui_search;
-            case "power": return R.drawable.ic_ui_power;
-            case "scan": return R.drawable.ic_ui_scan;
-            case "del": return R.drawable.ic_ui_del;
-            case "pen": return R.drawable.ic_ui_pen;
-            case "trash": return R.drawable.ic_ui_trash;
-            default: return R.drawable.ic_ui_info;
-        }
+        return switch (name) {
+            case "alert" -> R.drawable.ic_ui_alert;
+            case "back" -> R.drawable.ic_ui_back;
+            case "bell" -> R.drawable.ic_ui_bell;
+            case "bolt" -> R.drawable.ic_ui_bolt;
+            case "cast" -> R.drawable.ic_ui_cast;
+            case "check" -> R.drawable.ic_ui_check;
+            case "chev" -> R.drawable.ic_ui_chev;
+            case "chevd" -> R.drawable.ic_ui_chevd;
+            case "film" -> R.drawable.ic_ui_film;
+            case "gear" -> R.drawable.ic_ui_gear;
+            case "help" -> R.drawable.ic_ui_help;
+            case "link" -> R.drawable.ic_ui_link;
+            case "lock" -> R.drawable.ic_ui_lock;
+            case "lr" -> R.drawable.ic_ui_lr;
+            case "micoff" -> R.drawable.ic_ui_micoff;
+            case "phone" -> R.drawable.ic_ui_phone;
+            case "play" -> R.drawable.ic_ui_play;
+            case "plus" -> R.drawable.ic_ui_plus;
+            case "refresh" -> R.drawable.ic_ui_refresh;
+            case "remote" -> R.drawable.ic_ui_remote;
+            case "shield" -> R.drawable.ic_ui_shield;
+            case "sliders" -> R.drawable.ic_ui_sliders;
+            case "stop" -> R.drawable.ic_ui_stop;
+            case "tv" -> R.drawable.ic_ui_tv;
+            case "up" -> R.drawable.ic_ui_up;
+            case "wifi" -> R.drawable.ic_ui_wifi;
+            case "x" -> R.drawable.ic_ui_x;
+            case "vd" -> R.drawable.ic_ui_vd;
+            case "arrowl" -> R.drawable.ic_ui_arrowl;
+            case "pp" -> R.drawable.ic_ui_pp;
+            case "expand" -> R.drawable.ic_ui_expand;
+            case "shrink" -> R.drawable.ic_ui_shrink;
+            case "tophone" -> R.drawable.ic_ui_tophone;
+            case "apps" -> R.drawable.ic_ui_apps;
+            case "search" -> R.drawable.ic_ui_search;
+            case "power" -> R.drawable.ic_ui_power;
+            case "scan" -> R.drawable.ic_ui_scan;
+            case "del" -> R.drawable.ic_ui_del;
+            case "pen" -> R.drawable.ic_ui_pen;
+            case "trash" -> R.drawable.ic_ui_trash;
+            default -> R.drawable.ic_ui_info;
+        };
     }
 
     ImageView icon(String name, float sizeDp, int color) {
@@ -324,6 +308,55 @@ final class PhoneUi {
         return d;
     }
 
+    void leadingIcon(TextView view, String name, int size, int color, int gap) {
+        view.setCompoundDrawables(iconDrawable(name, size, color), null, null, null);
+        view.setCompoundDrawablePadding(dp(gap));
+    }
+
+    /** 图标大小和点击区域独立，读屏只读外框的说明。 */
+    FrameLayout iconFrame(String name, int size, int color) {
+        FrameLayout box = new FrameLayout(ctx);
+        box.addView(icon(name, size, color), new FrameLayout.LayoutParams(dp(size), dp(size), Gravity.CENTER));
+        return box;
+    }
+
+    FrameLayout iconButton(String name, int size, int color, String description, int radius, View.OnClickListener click) {
+        FrameLayout box = iconFrame(name, size, color);
+        box.setContentDescription(description);
+        clickable(box, rect(0, radius), radius, click);
+        return box;
+    }
+
+    TextView heading(String label, PhoneType.Style style, int color) {
+        TextView t = text(label, style, color);
+        t.setAccessibilityHeading(true);
+        return t;
+    }
+
+    TextView centered(CharSequence label, PhoneType.Style style, int color) {
+        TextView t = text(label, style, color);
+        t.setGravity(Gravity.CENTER);
+        return t;
+    }
+
+    /** 独立提示和面板校验共用礼貌播报，读屏不打断当前内容。 */
+    TextView liveText(String label, PhoneType.Style style, int color) {
+        TextView text = text(label, style, color);
+        text.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        return text;
+    }
+
+    /** 已知父容器时直接挂载，返回原控件供后续更新。 */
+    <T extends View> T add(LinearLayout parent, T child, int topDp) {
+        parent.addView(child, fillW(topDp));
+        return child;
+    }
+
+    void pad(View v, int horizontal, int vertical) {
+        int x = dp(horizontal), y = dp(vertical);
+        v.setPadding(x, y, x, y);
+    }
+
     // ---------------- 布局小工具 ----------------
 
     LinearLayout vbox() {
@@ -332,15 +365,11 @@ final class PhoneUi {
         return l;
     }
 
-    LinearLayout hbox() {
-        return hbox(Gravity.CENTER_VERTICAL);
-    }
+    LinearLayout hbox() { return hbox(Gravity.CENTER_VERTICAL); }
 
-    LinearLayout topRow() {
-        return hbox(Gravity.TOP);
-    }
+    LinearLayout topRow() { return hbox(Gravity.TOP); }
 
-    private LinearLayout hbox(int gravity) {
+    LinearLayout hbox(int gravity) {
         LinearLayout l = new LinearLayout(ctx);
         l.setOrientation(LinearLayout.HORIZONTAL);
         l.setGravity(gravity);
@@ -370,13 +399,15 @@ final class PhoneUi {
         return p;
     }
 
-    LinearLayout.LayoutParams fillW(float topDp) {
-        return topMargin(fillW(), topDp);
+    LinearLayout.LayoutParams fillW(float topDp) { return topMargin(fillW(), topDp); }
+
+    LinearLayout.LayoutParams after(int leftDp) {
+        LinearLayout.LayoutParams p = wrap();
+        p.leftMargin = dp(leftDp);
+        return p;
     }
 
-    LinearLayout.LayoutParams wrap(float topDp) {
-        return topMargin(wrap(), topDp);
-    }
+    LinearLayout.LayoutParams wrap(float topDp) { return topMargin(wrap(), topDp); }
 
     LinearLayout.LayoutParams topMargin(LinearLayout.LayoutParams p, float dpTop) {
         p.topMargin = dp(dpTop);
@@ -391,15 +422,11 @@ final class PhoneUi {
         boolean stack = right instanceof TextView && tight();
         LinearLayout h = stack ? vbox() : hbox();
         h.setMinimumHeight(dp(28));
-        LinearLayout.LayoutParams p = fillW();
-        p.topMargin = dp(14);
+        LinearLayout.LayoutParams p = fillW(14);
         p.bottomMargin = dp(10);
-        p.leftMargin = dp(4);
-        p.rightMargin = dp(4);
+        p.leftMargin = p.rightMargin = dp(4);
         h.setLayoutParams(p);
-        TextView t = text(title, PhoneType.SECTION, c.text2);
-        t.setAccessibilityHeading(true);
-        h.addView(t, stack ? fillW() : weight1());
+        h.addView(heading(title, PhoneType.SECTION, c.text2), stack ? fillW() : weight1());
         if (right != null) h.addView(right);
         return h;
     }
@@ -410,12 +437,13 @@ final class PhoneUi {
 
     /** 文字链接（重新搜索 / 正在搜索…），触摸区 48 高。 */
     TextView link(String label, String iconName, boolean enabled, boolean spinning, View.OnClickListener l) {
-        TextView tv = text(label, PhoneType.LINK, enabled ? c.amberText : c.text3);
+        int color = enabled ? c.amberText : c.text3;
+        TextView tv = text(label, PhoneType.LINK, color);
         tv.setGravity(Gravity.CENTER_VERTICAL);
         tv.setMinHeight(dp(48));
-        tv.setPadding(dp(8), 0, dp(8), 0);
+        pad(tv, 8, 0);
         if (iconName != null) {
-            Drawable d = iconDrawable(iconName, 16, enabled ? c.amberText : c.text3);
+            Drawable d = iconDrawable(iconName, 16, color);
             tv.setCompoundDrawables(d, null, null, null);
             tv.setCompoundDrawablePadding(dp(5));
             if (spinning && animationsOn()) {
@@ -431,15 +459,8 @@ final class PhoneUi {
                 tv.setCompoundDrawables(rd, null, null, null);
                 a.addUpdateListener(v -> rd.setLevel((int) v.getAnimatedValue()));
                 tv.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-                    @Override
-                    public void onViewAttachedToWindow(View v) {
-                        a.start();
-                    }
-
-                    @Override
-                    public void onViewDetachedFromWindow(View v) {
-                        a.cancel();
-                    }
+                    @Override public void onViewAttachedToWindow(View v) { a.start(); }
+                    @Override public void onViewDetachedFromWindow(View v) { a.cancel(); }
                 });
             }
         }
@@ -462,7 +483,7 @@ final class PhoneUi {
 
     /** 行左侧 38×38 图标框。 */
     FrameLayout iconBox(String name, boolean selected, boolean dashed) {
-        FrameLayout box = new FrameLayout(ctx);
+        FrameLayout box = iconFrame(name, dashed ? 18 : 20, selected ? c.amberText : c.text2);
         if (dashed) {
             GradientDrawable g = new GradientDrawable();
             g.setCornerRadius(dp(10));
@@ -471,11 +492,13 @@ final class PhoneUi {
         } else {
             box.setBackground(rect(selected ? c.amberSoft : c.surface2, 10));
         }
-        ImageView iv = icon(name, dashed ? 18 : 20, selected ? c.amberText : c.text2);
-        box.addView(iv, new FrameLayout.LayoutParams(dp(dashed ? 18 : 20), dp(dashed ? 18 : 20), Gravity.CENTER));
-        LinearLayout.LayoutParams p = lp(dp(38), dp(38));
-        box.setLayoutParams(p);
+        box.setLayoutParams(lp(dp(38), dp(38)));
         return box;
+    }
+
+    /** 搜索帮助、手动输入两行在窄屏才放开副文折行。 */
+    void addShortcut(LinearLayout parent, String icon, String title, String sub, View.OnClickListener click) {
+        parent.addView(row(iconBox(icon, false, true), title, sub, chevron(false), true, tight(), click));
     }
 
     /** 列表行骨架：图标框 + 标题 / 副文 + 右侧（可为 null）。 */
@@ -497,10 +520,6 @@ final class PhoneUi {
 
     private LinearLayout row(View iconBox, CharSequence title, CharSequence sub, View right, boolean small,
                              boolean wrapSub, boolean wrapTitle, View.OnClickListener l) {
-        LinearLayout r = hbox();
-        r.setMinimumHeight(dp(small ? 56 : 64));
-        r.setPadding(dp(14), dp(10), dp(12), dp(10));
-        r.addView(iconBox);
         LinearLayout texts = vbox();
         TextView t = text(title, small ? PhoneType.ROW_TITLE_SMALL : PhoneType.ROW_TITLE, c.text1);
         if (!wrapTitle) PhoneType.singleLine(t);
@@ -510,24 +529,33 @@ final class PhoneUi {
             if (!wrapSub) PhoneType.singleLine(s);
             texts.addView(s, fillW(1));
         }
+        return row(iconBox, texts, right, small, l);
+    }
+
+    /** 电视行可直接传入带 NameBox 的文本列，省去先挂上标题再拆换的步骤。 */
+    LinearLayout row(View iconBox, LinearLayout texts, View right, boolean small, View.OnClickListener l) {
+        LinearLayout r = hbox();
+        r.setMinimumHeight(dp(small ? 56 : 64));
+        r.setPadding(dp(14), dp(10), dp(12), dp(10));
+        r.addView(iconBox);
         r.addView(texts, weight1(14, 8));
         if (right != null) r.addView(right);
         if (l != null) clickable(r, rect(0, 0), 0, l);
         return r;
     }
 
-    /** 单选圈 22dp；选中实心 amber + ink 勾。 */
+    /** 单选圈 22dp，多选方框 26dp；选中实心 amber + ink 勾。 */
+    View selectionMark(boolean on, boolean square) {
+        int radius = square ? 7 : 11;
+        FrameLayout mark = on ? iconFrame("check", square ? 17 : 13, c.ink) : new FrameLayout(ctx);
+        mark.setBackground(on ? rect(c.amber, radius) : rect(0, radius, square ? c.text3 : c.line2, 1.5f));
+        return mark;
+    }
+
     View radio(boolean on) {
-        FrameLayout f = new FrameLayout(ctx);
-        if (on) {
-            f.setBackground(rect(c.amber, 11));
-            ImageView iv = icon("check", 13, c.ink);
-            f.addView(iv, new FrameLayout.LayoutParams(dp(13), dp(13), Gravity.CENTER));
-        } else {
-            f.setBackground(rect(0, 11, c.line2, 1.5f));
-        }
-        f.setLayoutParams(lp(dp(22), dp(22)));
-        return f;
+        View mark = selectionMark(on, false);
+        mark.setLayoutParams(lp(dp(22), dp(22)));
+        return mark;
     }
 
     View chevron(boolean down) {
@@ -536,12 +564,24 @@ final class PhoneUi {
 
     /** 行右侧的小标签（正在投 / 切换中 / 已断开）。 */
     TextView tag(String s) {
-        TextView tv = text(s, PhoneType.TAG, c.amberText);
-        tv.setBackground(rect(0, 6, c.amberLine, 1));
-        tv.setPadding(dp(7), 0, dp(7), 0);
+        return chip(s, PhoneType.TAG, c.amberText, c.amberLine);
+    }
+
+    TextView chip(String label, PhoneType.Style style, int color, int stroke) {
+        TextView tv = centered(label, style, color);
+        tv.setBackground(rect(0, 6, stroke, 1));
+        pad(tv, 7, 0);
         tv.setMinHeight(dp(20));
-        tv.setGravity(Gravity.CENTER);
         return tv;
+    }
+
+    TextView dockButton(int color, boolean singleLine) {
+        TextView b = centered("", PhoneType.CTA, color);
+        // setSingleLine 会覆盖最小高度，必须先设。
+        if (singleLine) PhoneType.singleLine(b);
+        b.setMinHeight(dp(56));
+        pad(b, 16, 6);
+        return b;
     }
 
     /** 文字按钮 nbtn：高 44、圆角 22、surface2 底、amberText 字。 */
@@ -550,56 +590,59 @@ final class PhoneUi {
     }
 
     TextView nbtn(String label, boolean primary, View.OnClickListener l) {
-        TextView b = text(label, PhoneType.BTN, primary ? c.ink : c.amberText);
-        b.setGravity(Gravity.CENTER);
+        return smallButton(label, PhoneType.BTN, primary ? c.ink : c.amberText, primary ? c.amber : c.surface2, l);
+    }
+
+    TextView smallButton(String label, PhoneType.Style style, int color, int fill, View.OnClickListener l) {
+        return pill(label, style, color, rect(fill, 22), 16, l);
+    }
+
+    TextView pill(String label, PhoneType.Style style, int color, Drawable bg, int inset, View.OnClickListener l) {
+        TextView b = centered(label, style, color);
         b.setMinHeight(dp(44));
-        b.setPadding(dp(16), 0, dp(16), 0);
-        clickable(b, rect(primary ? c.amber : c.surface2, 22), 22, l);
+        pad(b, inset, 0);
+        clickable(b, bg, 22, l);
         return b;
     }
 
     /** 面板底部整宽按钮 btn2（高 48、圆角 24）。 */
     TextView btn2(String label, boolean primary, View.OnClickListener l) {
-        TextView b = text(label, PhoneType.DIALOG_BTN, primary ? c.ink : c.text1);
-        b.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams p = fillW();
+        TextView b = centered(label, PhoneType.DIALOG_BTN, primary ? c.ink : c.text1);
         b.setMinHeight(dp(48));
-        p.topMargin = dp(10);
-        b.setLayoutParams(p);
+        b.setLayoutParams(fillW(10));
         clickable(b, rect(primary ? c.amber : c.surface2, 24), 24, l);
         return b;
+    }
+
+    /** 提示面板可只有次操作，也可在上面加一个主操作。 */
+    void actions(LinearLayout parent, String primary, View.OnClickListener accept,
+                 String secondary, View.OnClickListener dismiss) {
+        if (primary != null) parent.addView(btn2(primary, true, accept));
+        parent.addView(btn2(secondary, false, dismiss));
     }
 
     /** 提示卡 notice（IMPL-SPEC §3.1.6）。onClose 为 null 时没有关闭按钮（过程提示卡）。 */
     View notice(SessionUi.Card card, TextView[] extraOut, View.OnClickListener onClose, ButtonHandler onButton) {
         FrameLayout outer = new FrameLayout(ctx);
         outer.setBackground(rect(c.surface1, 14, c.line, 1));
-        LinearLayout h = new LinearLayout(ctx);
-        h.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout h = topRow();
         h.setPadding(dp(14), dp(14), dp(14), dp(12));
-        FrameLayout ic = new FrameLayout(ctx);
         int icBg = card.kind == SessionUi.CardKind.ERR ? c.redSoft
                 : card.kind == SessionUi.CardKind.WARN ? c.amberSoft : c.surface2;
         int icFg = card.kind == SessionUi.CardKind.ERR ? c.red
                 : card.kind == SessionUi.CardKind.WARN ? c.amberText : c.text2;
+        FrameLayout ic = iconFrame(card.icon, 18, icFg);
         ic.setBackground(rect(icBg, 16));
-        ic.addView(icon(card.icon, 18, icFg), new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
         h.addView(ic, lp(dp(32), dp(32)));
         LinearLayout b = vbox();
         b.setPadding(0, 0, onClose != null ? dp(30) : 0, 0);
-        TextView t = text(card.title, PhoneType.NOTICE_TITLE, c.text1);
-        b.addView(t);
-        b.addView(text(card.body, PhoneType.NOTICE_BODY, c.text2), fillW(3));
+        b.addView(text(card.title, PhoneType.NOTICE_TITLE, c.text1));
+        add(b, text(card.body, PhoneType.NOTICE_BODY, c.text2), 3);
         if (extraOut != null) {
-            TextView extra = text(card.extra, PhoneType.NOTICE_BODY, c.text2);
-            extra.setVisibility(card.extra == null ? View.GONE : View.VISIBLE);
-            b.addView(extra, fillW(6));
-            extraOut[0] = extra;
+            extraOut[0] = add(b, text(card.extra, PhoneType.NOTICE_BODY, c.text2), 6);
+            extraOut[0].setVisibility(card.extra == null ? View.GONE : View.VISIBLE);
         }
-        if (card.code != null) {
-            TextView code = text(card.code, PhoneType.CODE, c.text3);
-            b.addView(code, fillW(6));
-        }
+        if (card.code != null) add(b, text(card.code, PhoneType.CODE, c.text3), 6);
         if (!card.buttons.isEmpty() && onButton != null) {
             // dev-verify-4 A2：按钮按内容定宽、放不下就换行（原型 .n-acts flex-wrap, gap 8），不再均分宽度把字挤折行
             Flow acts = new Flow(ctx, dp(8), dp(8));
@@ -611,24 +654,17 @@ final class PhoneUi {
         h.addView(b, weight1(12, 0));
         outer.addView(h);
         if (onClose != null) {
-            FrameLayout x = new FrameLayout(ctx);
-            x.addView(icon("x", 18, c.text3), new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
-            x.setContentDescription(Copy.P_CLOSE);
-            clickable(x, rect(0, 24), 24, onClose);
+            FrameLayout x = iconButton("x", 18, c.text3, Copy.P_CLOSE, 24, onClose);
             outer.addView(x, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END | Gravity.TOP));
         }
         outer.setLayoutParams(fillW(12));
         return outer;
     }
 
-    /**
-     * 自动换行的横排容器（原型的 {@code display:flex; flex-wrap:wrap; gap}）：子项按内容定宽，一行放不下就换到下一行，
-     * 同一行里的子项垂直居中。用于提示卡按钮行、路径小标签。
-     */
+    /** 按内容定宽，超宽换行，同行垂直居中。提示卡按钮和路径标签共用。 */
     @SuppressLint("ViewConstructor") // 只在代码里创建
     static final class Flow extends ViewGroup {
-        private final int hGap;
-        private final int vGap;
+        private final int hGap, vGap;
 
         Flow(Context ctx, int hGap, int vGap) {
             super(ctx);
@@ -636,61 +672,50 @@ final class PhoneUi {
             this.vGap = vGap;
         }
 
-        @Override
-        protected void onMeasure(int widthSpec, int heightSpec) {
-            int mode = MeasureSpec.getMode(widthSpec);
-            int max = mode == MeasureSpec.UNSPECIFIED ? Integer.MAX_VALUE
-                    : MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
-            int childSpec = mode == MeasureSpec.UNSPECIFIED ? MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
-                    : MeasureSpec.makeMeasureSpec(Math.max(0, max), MeasureSpec.AT_MOST);
-            int x = 0, y = 0, rowH = 0, used = 0;
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            flow(widthSpec, heightSpec, false);
+        }
+
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            flow(MeasureSpec.makeMeasureSpec(r - l, MeasureSpec.EXACTLY), 0, true);
+        }
+
+        /** 两次遍历共用断行规则，布局时按最终宽度重排，不缓存行或重复测量。 */
+        private void flow(int widthSpec, int heightSpec, boolean layout) {
+            int padding = getPaddingLeft() + getPaddingRight();
+            boolean free = MeasureSpec.getMode(widthSpec) == MeasureSpec.UNSPECIFIED;
+            int max = free ? Integer.MAX_VALUE : MeasureSpec.getSize(widthSpec) - padding;
+            int unspecified = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+            int childSpec = free ? unspecified : MeasureSpec.makeMeasureSpec(Math.max(0, max), MeasureSpec.AT_MOST);
+            int start = 0, x = 0, y = getPaddingTop(), rowH = 0, used = 0;
             for (int i = 0; i < getChildCount(); i++) {
                 View child = getChildAt(i);
                 if (child.getVisibility() == GONE) continue;
-                child.measure(childSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+                if (!layout) child.measure(childSpec, unspecified);
                 int w = child.getMeasuredWidth();
                 if (x > 0 && x + hGap + w > max) {
+                    if (layout) place(start, i, y, rowH);
+                    start = i;
                     y += rowH + vGap;
-                    x = 0;
-                    rowH = 0;
+                    x = rowH = 0;
                 }
                 x += (x > 0 ? hGap : 0) + w;
                 rowH = Math.max(rowH, child.getMeasuredHeight());
                 used = Math.max(used, x);
             }
-            int width = mode == MeasureSpec.EXACTLY ? MeasureSpec.getSize(widthSpec)
-                    : used + getPaddingLeft() + getPaddingRight();
-            if (mode == MeasureSpec.AT_MOST) width = Math.min(width, MeasureSpec.getSize(widthSpec));
-            setMeasuredDimension(width, resolveSize(y + rowH + getPaddingTop() + getPaddingBottom(), heightSpec));
+            if (layout) place(start, getChildCount(), y, rowH);
+            else setMeasuredDimension(resolveSize(used + padding, widthSpec),
+                    resolveSize(y + rowH + getPaddingBottom(), heightSpec));
         }
 
-        @Override
-        protected void onLayout(boolean changed, int l, int t, int r, int b) {
-            int max = r - l - getPaddingLeft() - getPaddingRight();
-            int start = 0;
-            int y = getPaddingTop();
-            while (start < getChildCount()) {
-                // 先找出这一行有哪些子项和行高，再按行高垂直居中摆放
-                int end = start, x = 0, rowH = 0;
-                for (; end < getChildCount(); end++) {
-                    View child = getChildAt(end);
-                    if (child.getVisibility() == GONE) continue;
-                    int w = child.getMeasuredWidth();
-                    if (x > 0 && x + hGap + w > max) break;
-                    x += (x > 0 ? hGap : 0) + w;
-                    rowH = Math.max(rowH, child.getMeasuredHeight());
-                }
-                x = getPaddingLeft();
-                for (int i = start; i < end; i++) {
-                    View child = getChildAt(i);
-                    if (child.getVisibility() == GONE) continue;
-                    int top = y + (rowH - child.getMeasuredHeight()) / 2;
-                    child.layout(x, top, x + child.getMeasuredWidth(), top + child.getMeasuredHeight());
-                    x += child.getMeasuredWidth() + hGap;
-                }
-                if (end == start) end++; // 防御：单个子项比整行还宽时也要前进
-                y += rowH + vGap;
-                start = end;
+        private void place(int start, int end, int y, int height) {
+            int x = getPaddingLeft();
+            for (int i = start; i < end; i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) continue;
+                int top = y + (height - child.getMeasuredHeight()) / 2;
+                child.layout(x, top, x + child.getMeasuredWidth(), top + child.getMeasuredHeight());
+                x += child.getMeasuredWidth() + hGap;
             }
         }
     }
@@ -710,10 +735,8 @@ final class PhoneUi {
         TextView t = text(r.text, PhoneType.AROW, c.text1);
         // dev-verify-4 C7：两行时按平衡断行排，避免最后一个字单独占一行（360 dp 宽放不下一行时）
         t.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_BALANCED);
-        LinearLayout.LayoutParams tp = weight1();
-        tp.leftMargin = dp(10);
-        tp.topMargin = dp(12);
-        tp.bottomMargin = dp(12);
+        LinearLayout.LayoutParams tp = weight1(10, 0);
+        tp.topMargin = tp.bottomMargin = dp(12);
         h.addView(t, tp);
         if (r.link != null) h.addView(link(r.link, null, true, false, onLink));
         h.setLayoutParams(fillW(10));
@@ -729,22 +752,15 @@ final class PhoneUi {
         View dot = new View(ctx);
         dot.setBackground(rect(c.amberText, 3.5f));
         top.addView(dot, lp(dp(7), dp(7)));
-        TextView eb = text(sc.eyebrow, PhoneType.SW_EYEBROW, c.amberText);
-        top.addView(eb, weight1(7, 0));
+        top.addView(text(sc.eyebrow, PhoneType.SW_EYEBROW, c.amberText), weight1(7, 0));
         TextView meta = text("", PhoneType.SCREEN_META, c.amberText);
         meta.setFontFeatureSettings("tnum");
         updateNumText(meta, sc.meta, PhoneType.SCREEN_META, PhoneType.META_NUM);
         top.addView(meta);
         if (metaOut != null) metaOut[0] = meta;
         v.addView(top);
-        TextView t = text(sc.title, PhoneType.SW_TITLE, c.text1);
-        t.setMaxLines(2);
-        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        v.addView(t, fillW(8));
-        TextView s = text(sc.sub, PhoneType.SW_SUB, c.text2);
-        s.setMaxLines(2);
-        s.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        v.addView(s, fillW(3));
+        add(v, twoLines(sc.title, PhoneType.SW_TITLE, c.text1), 8);
+        add(v, twoLines(sc.sub, PhoneType.SW_SUB, c.text2), 3);
         LinearLayout acts = hbox();
         acts.addView(nbtn(sc.button, onButton));
         v.addView(acts, fillW(10));
@@ -752,21 +768,27 @@ final class PhoneUi {
         return v;
     }
 
+    TextView twoLines(String label, PhoneType.Style style, int color) {
+        TextView t = text(label, style, color);
+        t.setMaxLines(2);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        return t;
+    }
+
     /** 模式卡（两列，IMPL-SPEC §3.1.5）。 */
     View modeCards(String current, ModeHandler h) {
         LinearLayout row = topRow();
-        String[] modes = {com.jinyule.mirror.proto.Protocol.MODE_LOW_LATENCY, com.jinyule.mirror.proto.Protocol.MODE_QUALITY};
         for (int i = 0; i < 2; i++) {
-            String m = modes[i];
+            boolean low = i == 0;
+            String m = low ? Protocol.MODE_LOW_LATENCY : Protocol.MODE_QUALITY;
+            String label = SessionUi.modeName(m);
             boolean on = m.equals(current);
             FrameLayout card = new FrameLayout(ctx);
             LinearLayout v = vbox();
             v.setPadding(dp(14), dp(14), dp(14), dp(13));
-            v.addView(icon(i == 0 ? "bolt" : "film", 22, on ? c.amberText : c.text2));
-            v.addView(text(i == 0 ? Copy.P_MODE_LOW : Copy.P_MODE_QUALITY, PhoneType.MODE_TITLE, c.text1),
-                    fillW(6));
-            v.addView(text(i == 0 ? Copy.P_MODE_LOW_DESC : Copy.P_MODE_QUALITY_DESC, PhoneType.MODE_SUB, c.text2),
-                    fillW(6));
+            v.addView(icon(low ? "bolt" : "film", 22, on ? c.amberText : c.text2));
+            add(v, text(label, PhoneType.MODE_TITLE, c.text1), 6);
+            add(v, text(low ? Copy.P_MODE_LOW_DESC : Copy.P_MODE_QUALITY_DESC, PhoneType.MODE_SUB, c.text2), 6);
             card.addView(v);
             GradientDrawable bg;
             if (on) {
@@ -774,9 +796,8 @@ final class PhoneUi {
                         new int[] {c.amberSoft, PhoneColors.alpha(c.amberSoft, 0.15f)});
                 bg.setCornerRadius(dp(14));
                 bg.setStroke(Math.max(1, dp(1)), c.amberLine);
-                FrameLayout ck = new FrameLayout(ctx);
+                FrameLayout ck = iconFrame("check", 14, c.ink);
                 ck.setBackground(rect(c.amber, 10));
-                ck.addView(icon("check", 14, c.ink), new FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER));
                 FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.END | Gravity.TOP);
                 cp.topMargin = dp(12);
                 cp.rightMargin = dp(12);
@@ -786,10 +807,9 @@ final class PhoneUi {
             }
             clickable(card, bg, 14, v2 -> h.onMode(m));
             card.setSelected(on);
-            card.setContentDescription((i == 0 ? Copy.P_MODE_LOW : Copy.P_MODE_QUALITY) + (on ? "，已选中" : ""));
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            card.setContentDescription(label + (on ? "，已选中" : ""));
+            LinearLayout.LayoutParams p = weight1(low ? 0 : 10, 0);
             p.height = ViewGroup.LayoutParams.MATCH_PARENT;
-            if (i == 1) p.leftMargin = dp(10);
             row.addView(card, p);
         }
         return row;
@@ -801,19 +821,11 @@ final class PhoneUi {
 
     /** 页面底部提示（图标 16 + 12.5sp）。 */
     View tip(String iconName, String s) {
-        LinearLayout h = new LinearLayout(ctx);
-        h.setOrientation(LinearLayout.HORIZONTAL);
-        ImageView iv = icon(iconName, 16, c.text3);
-        LinearLayout.LayoutParams ip = lp(dp(16), dp(16));
-        ip.topMargin = dp(2);
-        h.addView(iv, ip);
-        LinearLayout.LayoutParams tp = weight1();
-        tp.leftMargin = dp(10);
-        h.addView(text(s, PhoneType.TIP, c.text2), tp);
-        LinearLayout.LayoutParams p = fillW();
-        p.topMargin = dp(18);
-        p.leftMargin = dp(4);
-        p.rightMargin = dp(4);
+        LinearLayout h = topRow();
+        h.addView(icon(iconName, 16, c.text3), topMargin(lp(dp(16), dp(16)), 2));
+        h.addView(text(s, PhoneType.TIP, c.text2), weight1(10, 0));
+        LinearLayout.LayoutParams p = fillW(18);
+        p.leftMargin = p.rightMargin = dp(4);
         h.setLayoutParams(p);
         return h;
     }
@@ -821,14 +833,14 @@ final class PhoneUi {
     /** 列表空态文字。 */
     TextView empty(String s) {
         TextView t = text(s, PhoneType.EMPTY, c.text2);
-        t.setPadding(dp(16), dp(18), dp(16), dp(18));
+        pad(t, 16, 18);
         return t;
     }
 
     /** 连接详情键值表（2 列）；返回值 TextView 由调用方每秒刷新。 */
     LinearLayout kvTable(List<String[]> rows, TextView[] valuesOut) {
         LinearLayout v = vbox();
-        v.setPadding(dp(16), dp(14), dp(16), dp(14));
+        pad(v, 16, 14);
         for (int i = 0; i < rows.size(); i++) {
             LinearLayout h = topRow();
             h.addView(text(rows.get(i)[0], PhoneType.KV, c.text2), lp(dp(80), ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -856,16 +868,8 @@ final class PhoneUi {
     }
 
     /**
-     * 底部主按钮的文字：「[图标] 标签 · 电视名」，电视名放不下就截短加「…」。
-     *
-     * <p>按整行最终文字量宽（图标、放宽的空格、字距、省略号都在里面），超了再截短名字。主按钮是单行横向滚动的，
-     * 系统不会替它再截一次：文字比按钮内容区宽就从左边排起，右边被内边距裁掉（dev-verify-4 §8.3，「Example TV T··」）。
-     * 以前按「标签」「名字」分开量再相加，比整行实际宽度少几 dp，所以会超。
-     *
-     * @param name 电视名，null 表示只显示标签
-     * @param icon 已设好大小的图标，null 表示没有
-     * @param maxWidth 按钮内容区宽度（已减去内边距和安全余量）
-     * @param nameCap 电视名最多占多宽
+     * 单行主按钮不会自动截尾。按图标、标签、分隔、名字和字距一起量宽，分别量再相加会低估宽度。
+     * name 和已设大小的 icon 可空；maxWidth 已扣内边距与安全余量，nameCap 限制名字宽度。
      */
     static CharSequence dockText(android.text.TextPaint paint, String label, String name, int separatorColor,
             Drawable icon, float maxWidth, float nameCap) {
