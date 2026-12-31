@@ -6,22 +6,12 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.SystemClock;
 import android.view.KeyEvent;
-import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.widget.FrameLayout;
 
 /**
- * 二维码配对页（DESIGN-qr-pairing §4.1）：半透明 Activity（{@code TvTheme.Translucent}），盖在等待页或播放页上；
- * 投屏中只让播放页 onPause，不触发「离开播放页就结束投屏」。版面分不在投屏版（T52 整页大码，不透明底；没在投屏、或要配对的
- * 就是正在投屏的这台手机）和投屏版（T53 右侧卡片，透明底；别的手机在投屏），见 {@link QrPairHub.View#casting}。内容从 {@link QrPairHub} 取（二维码不经 Intent 传），
- * 界面在 {@link QrPairView}。
- * <ul>
- *   <li>onResume 告诉 hub「真的显示出来了」（hub 这时才回 shown）；onStop = 被切走（hidden left）；</li>
- *   <li>返回键 = 关掉二维码（hidden user）；音量、主页、信源、设置交给系统（{@link #passToSystem}）；其余键吞掉不做事，T54 / T55 时立即关；</li>
- *   <li>每秒刷新倒计时；投屏版页面下面的投屏会话结束、连续不在投屏 2 秒，换成不在投屏版（{@link QrPairHub#uiTick}）；</li>
- *   <li>下面作为任务根的播放页结束过时，关页前先拉起等待页（{@link QrPairHub.View#thenWaiting}）；</li>
- *   <li>页面在时 FLAG_KEEP_SCREEN_ON，挡屏保；不进最近任务；没有可聚焦控件。</li>
- * </ul>
+ * 半透明配对页让播放页只 onPause。矩阵取自 hub，绝不经 Intent。
+ * onResume 才确认 shown，onStop 报 hidden left。页面常亮且不进最近任务。
+ * T52 不透明全屏，T53 在视频上叠右侧卡片，由 hub 决定切换。返回撤码，其他应用键可关 T54/T55。
  */
 public class QrPairActivity extends Activity implements QrPairHub.UiListener {
     private final Handler handler = new Handler();
@@ -31,8 +21,7 @@ public class QrPairActivity extends Activity implements QrPairHub.UiListener {
     private QrPairHub.View current = QrPairHub.View.NONE;
 
     private final Runnable ticker = new Runnable() {
-        @Override
-        public void run() {
+        @Override public void run() {
             // 第 32 轮：投屏中叠码时会话结束了，连续不在投屏 2 秒就换成不在投屏版（hub 换了内容会回 onQrView）
             if (hub != null) hub.uiTick();
             render();
@@ -40,8 +29,7 @@ public class QrPairActivity extends Activity implements QrPairHub.UiListener {
         }
     };
 
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {
+    @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         hub = QrPairHub.get();
         if (hub == null) {
@@ -50,21 +38,17 @@ public class QrPairActivity extends Activity implements QrPairHub.UiListener {
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         view = new QrPairView(this);
-        stage = new TvViews.Stage(this);
-        stage.addView(view.content, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        stage = new TvViews.Stage(view.content, false);
         setContentView(stage);
         hub.setUiListener(this);
     }
 
-    @Override
-    protected void onNewIntent(Intent intent) {
+    @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
     }
 
-    @Override
-    protected void onResume() {
+    @Override protected void onResume() {
         super.onResume();
         if (hub == null) return;
         hub.setUiListener(this);
@@ -72,21 +56,18 @@ public class QrPairActivity extends Activity implements QrPairHub.UiListener {
         handler.post(ticker);
     }
 
-    @Override
-    protected void onPause() {
+    @Override protected void onPause() {
         super.onPause();
         handler.removeCallbacks(ticker);
         if (hub != null) hub.uiPaused(this);
     }
 
-    @Override
-    protected void onStop() {
+    @Override protected void onStop() {
         super.onStop();
         if (hub != null) hub.uiStopped(this);
     }
 
-    @Override
-    protected void onDestroy() {
+    @Override protected void onDestroy() {
         super.onDestroy();
         handler.removeCallbacksAndMessages(null);
         if (hub != null) hub.clearUiListener(this);
@@ -94,18 +75,14 @@ public class QrPairActivity extends Activity implements QrPairHub.UiListener {
     }
 
     /** hub 换了内容（主线程）。NONE = 关页；{@link QrPairHub.View#thenWaiting} = 先拉起等待页再关（第 34 轮）。 */
-    @Override
-    public void onQrView(QrPairHub.View v) {
+    @Override public void onQrView(QrPairHub.View v) {
         current = v;
         if (v.phase == QrPairHub.View.Phase.NONE) {
             if (view != null) view.bind(v, 0);
             if (!isFinishing()) {
                 if (v.thenWaiting()) {
-                    // 下面的播放页是任务的根、已经关了：不拉起等待页的话任务就空了、回到系统桌面。
-                    // 和没码时投屏结束一样落到等待页（PlayerActivity.goWaiting 的老做法）
-                    Intent i = new Intent(this, MainActivity.class);
-                    i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                    startActivity(i);
+                    // 播放页是任务根且已关闭，先拉起等待页，避免落到桌面。
+                    startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP));
                 }
                 finish();
             }
@@ -128,41 +105,25 @@ public class QrPairActivity extends Activity implements QrPairHub.UiListener {
 
     private int stageBg = android.graphics.Color.TRANSPARENT;
 
-    @Override
-    public boolean dispatchKeyEvent(KeyEvent event) {
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
         if (passToSystem(code)) return super.dispatchKeyEvent(event);
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && hub != null) {
-            if (PlayerKeys.classify(code) == PlayerKeys.Key.BACK) {
-                hub.uiBack(this);
-            } else {
-                hub.uiOtherKey(this);
-            }
+            if (PlayerKeys.classify(code) == PlayerKeys.Key.BACK) hub.uiBack(this);
+            else hub.uiOtherKey(this);
         }
         return true;
     }
 
-    /**
-     * 不消费、原样交给系统的键：音量；主页、信源、设置（第 36 轮）。酷开 / 创维 Android 5.0 的按键策略先把主页键交给前台应用，
-     * 应用不处理才回主页，二维码页吃掉它就回不了桌面。播放页、等待页都不处理这几个键，二维码页和它们一致：
-     * 按主页键回桌面，二维码页随之 onStop，照原有规则撤码（why=left）。也不当成「其余键」关 T54 / T55。
-     * 数字、频道、媒体键和创维自定义键码（长按主页、语音等）仍然吞掉：二维码显示期间不让误触把页面切走、撤掉码（第 37 轮维持）。
-     */
+    /** 音量及系统离页键始终放行，不能因它们关掉结果页。数字、频道、媒体和厂商自定义键仍由本页消费。 */
     static boolean passToSystem(int keyCode) {
-        switch (keyCode) {
-            case KeyEvent.KEYCODE_VOLUME_UP:
-            case KeyEvent.KEYCODE_VOLUME_DOWN:
-            case KeyEvent.KEYCODE_VOLUME_MUTE:
-                return true;
-            default:
-                return PlayerKeys.leavesPage(keyCode);
-        }
+        return keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+                || keyCode == KeyEvent.KEYCODE_VOLUME_MUTE || PlayerKeys.leavesPage(keyCode);
     }
 
     @android.annotation.SuppressLint("GestureBackNavigation")
     @SuppressWarnings("deprecation")
-    @Override
-    public void onBackPressed() {
+    @Override public void onBackPressed() {
         // 返回键已在 dispatchKeyEvent 里处理（hub.uiBack），这里不让系统直接关页
     }
 }

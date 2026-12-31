@@ -9,37 +9,31 @@ import com.jinyule.mirror.proto.Protocol;
  * - {@link #detail}：给日志看的原文（旧版 closeReason 的字符串）。
  */
 final class EndReason {
+    /** A18 的稳定存储码、重连分类和 A14 结束文案一一对应。 */
     enum Kind {
-        /** 电视上按返回断开（BYE user 由电视发出），含首帧前取消。 */
-        TV_USER("tv_user"),
-        /** 离开播放页（BYE tv_exit）：不显示结束卡。 */
-        TV_EXIT("tv_exit"),
-        /** 电视端其他原因主动结束（服务停止、启动失败等）。 */
-        TV_OTHER("tv_other"),
-        /** 被新连接替换（MirrorHub.activate 发 BYE replaced）；同 id 时属于断线类。 */
-        REPLACED("replaced"),
-        PEER_USER("peer_user"),
-        PEER_PROJECTION_STOPPED("peer_projection_stopped"),
-        PEER_ENCODER_ERROR("peer_encoder_error"),
-        PEER_SWITCHED("peer_switched"),
-        /** 对端 BYE vd_lost：虚拟屏模式的后台投屏服务停止了（IMPL-SPEC §12，T50）。 */
-        PEER_VD_LOST("peer_vd_lost"),
-        /** 对端 BYE 的其他 / 未知 reason（含老手机将来的新取值）。 */
-        PEER_OTHER("peer_other"),
-        /** 10 秒没有收到数据（读超时）。 */
-        TIMEOUT("timeout"),
-        /** 连接出错、对端直接断开（没有 BYE）、发送失败。 */
-        CONNECTION_ERROR("connection_error"),
-        /** 电视端内部错误（读线程异常、内存不足）。 */
-        INTERNAL("internal"),
-        /** 换手机时旧连接已断开、新手机却没能连上。 */
-        SWITCH_FAILED("switch_failed");
+        TV_USER("tv_user", Category.TV_END, TvText.TV_REASON_TVBACK),
+        TV_EXIT("tv_exit", Category.TV_END, TvText.TV_REASON_TV_EXIT),
+        TV_OTHER("tv_other", Category.TV_END, TvText.TV_REASON_TV_OTHER),
+        REPLACED("replaced", Category.DISCONNECT, TvText.TV_REASON_REPLACED),
+        PEER_USER("peer_user", Category.PEER_END, TvText.TV_REASON_USER),
+        PEER_PROJECTION_STOPPED("peer_projection_stopped", Category.PEER_END, TvText.TV_REASON_PROJECTION_STOPPED),
+        PEER_ENCODER_ERROR("peer_encoder_error", Category.PEER_END, TvText.TV_REASON_ENCODER_ERROR),
+        PEER_SWITCHED("peer_switched", Category.PEER_END, TvText.TV_REASON_SWITCHED),
+        PEER_VD_LOST("peer_vd_lost", Category.PEER_END, TvText.TV_REASON_VD_LOST),
+        PEER_OTHER("peer_other", Category.PEER_END, TvText.TV_REASON_OTHER),
+        TIMEOUT("timeout", Category.DISCONNECT, TvText.TV_REASON_LOST),
+        CONNECTION_ERROR("connection_error", Category.DISCONNECT, TvText.TV_REASON_LOST),
+        INTERNAL("internal", Category.TV_END, TvText.TV_REASON_INTERNAL),
+        SWITCH_FAILED("switch_failed", Category.TV_END, TvText.TV_REASON_SWITCH_FAILED);
 
-        /** 持久化用的稳定代码（A18 存到 SharedPreferences）。 */
         final String code;
+        private final Category category;
+        private final String text;
 
-        Kind(String code) {
+        Kind(String code, Category category, String text) {
             this.code = code;
+            this.category = category;
+            this.text = text;
         }
 
         static Kind fromCode(String code) {
@@ -93,21 +87,14 @@ final class EndReason {
         return new EndReason(k, "对端结束：" + r, null);
     }
 
-    static EndReason timeout(int seconds) {
-        return new EndReason(Kind.TIMEOUT, seconds + " 秒没有收到数据", null);
-    }
+    static EndReason timeout(int seconds) { return new EndReason(Kind.TIMEOUT, seconds + " 秒没有收到数据", null); }
 
     static EndReason connectionError(String detail) {
         return new EndReason(Kind.CONNECTION_ERROR, detail, null);
     }
 
-    static EndReason internal(String detail) {
-        return new EndReason(Kind.INTERNAL, detail, null);
-    }
-
-    static EndReason switchFailed() {
-        return new EndReason(Kind.SWITCH_FAILED, "切换到另一台手机时连接中断", null);
-    }
+    static EndReason internal(String detail) { return new EndReason(Kind.INTERNAL, detail, null); }
+    static EndReason switchFailed() { return new EndReason(Kind.SWITCH_FAILED, "切换到另一台手机时连接中断", null); }
 
     /** 从持久化代码还原（A18「上次」）；未知代码返回 null。 */
     static EndReason fromCode(String code) {
@@ -115,74 +102,14 @@ final class EndReason {
         return k == null ? null : new EndReason(k, code, null);
     }
 
-    Category category() {
-        return categoryOf(kind);
-    }
-
-    static Category categoryOf(Kind k) {
-        switch (k) {
-            case TIMEOUT:
-            case CONNECTION_ERROR:
-            case REPLACED:
-                return Category.DISCONNECT;
-            case PEER_USER:
-            case PEER_PROJECTION_STOPPED:
-            case PEER_ENCODER_ERROR:
-            case PEER_SWITCHED:
-            case PEER_VD_LOST:
-            case PEER_OTHER:
-                return Category.PEER_END;
-            default:
-                return Category.TV_END;
-        }
-    }
-
-    boolean isDisconnect() {
-        return category() == Category.DISCONNECT;
-    }
+    Category category() { return kind.category; }
+    static Category categoryOf(Kind k) { return k.category; }
+    boolean isDisconnect() { return category() == Category.DISCONNECT; }
 
     /** 结束卡要不要显示（A14）：离开播放页不显示；被接管不走结束流程（MirrorHub 不通知界面）。 */
-    boolean showsEndCard() {
-        return kind != Kind.TV_EXIT;
-    }
-
-    /** 人话原因（A14 原因对照表，文案见 IMPL-SPEC §6.12 {@link TvText}）。 */
-    String text() {
-        return textOf(kind);
-    }
-
-    static String textOf(Kind k) {
-        switch (k) {
-            case TV_USER:
-                return TvText.TV_REASON_TVBACK;
-            case TV_EXIT:
-                return TvText.TV_REASON_TV_EXIT;
-            case TV_OTHER:
-                return TvText.TV_REASON_TV_OTHER;
-            case REPLACED:
-                return TvText.TV_REASON_REPLACED;
-            case PEER_USER:
-                return TvText.TV_REASON_USER;
-            case PEER_PROJECTION_STOPPED:
-                return TvText.TV_REASON_PROJECTION_STOPPED;
-            case PEER_ENCODER_ERROR:
-                return TvText.TV_REASON_ENCODER_ERROR;
-            case PEER_SWITCHED:
-                return TvText.TV_REASON_SWITCHED;
-            case PEER_VD_LOST:
-                return TvText.TV_REASON_VD_LOST;
-            case TIMEOUT:
-            case CONNECTION_ERROR:
-                return TvText.TV_REASON_LOST;
-            case INTERNAL:
-                return TvText.TV_REASON_INTERNAL;
-            case SWITCH_FAILED:
-                return TvText.TV_REASON_SWITCH_FAILED;
-            case PEER_OTHER:
-            default:
-                return TvText.TV_REASON_OTHER;
-        }
-    }
+    boolean showsEndCard() { return kind != Kind.TV_EXIT; }
+    String text() { return kind.text; }
+    static String textOf(Kind k) { return k.text; }
 
     /** 断线重连的时间窗口（A10 / A11 / A14 共用）。 */
     static final long RECONNECT_WINDOW_US = 30000000L;
@@ -200,8 +127,5 @@ final class EndReason {
         return nowUs - prevEndUs < RECONNECT_WINDOW_US;
     }
 
-    @Override
-    public String toString() {
-        return kind.code + "（" + detail + "）";
-    }
+    @Override public String toString() { return kind.code + "（" + detail + "）"; }
 }

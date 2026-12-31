@@ -22,6 +22,7 @@ import android.view.ViewGroup;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -33,23 +34,16 @@ import static com.jinyule.mirror.receiver.TvTokens.Motion;
 import static com.jinyule.mirror.receiver.TvTokens.Size;
 import static com.jinyule.mirror.receiver.TvTokens.Space;
 
-/**
- * 电视端界面组件（IMPL-SPEC §3.2）：文字、圆角底、圆点、键帽、带键帽的一行说明、名字截断、数字字体、
- * 浮层显隐动效、填充示意图、1920 × 1080 舞台。全部按 px 排（{@link TvTokens}）。
- */
+/** 电视端舞台与组件（IMPL-SPEC §3.2）。全部按 px 排版。 */
 final class TvViews {
     private TvViews() {}
 
-    private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+    static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
+    static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
 
-    // ---------------- 文字与底 ----------------
-
-    /** 默认行高（检视 TV-m6：原型取值，没单列的都是 1.3）。 */
     static final float LINE_HEIGHT = 1.3f;
 
-    /**
-     * 电视文字：px 字号、去掉字体上下留白（§11.1）后按行高自己补上下内边距；一律单行、末尾省略（检视 TV-m6）。
-     */
+    /** 固定 px，单行末尾省略，行高用上下内边距补足。 */
     static TextView text(Context c, int sizePx, Typeface tf, int color, float letterSpacingEm) {
         TextView t = new TextView(c);
         t.setTextSize(TypedValue.COMPLEX_UNIT_PX, sizePx);
@@ -76,11 +70,6 @@ final class TvViews {
         return text(c, sizePx, tf, color, 0f);
     }
 
-    /** 单行、末尾省略（{@link #text} 已经是单行，这里只是读起来更明确）。 */
-    static TextView line(Context c, int sizePx, Typeface tf, int color, float letterSpacingEm) {
-        return text(c, sizePx, tf, color, letterSpacingEm);
-    }
-
     /** 时钟、计时、统计值：等宽数字（§2.2 tnum）。 */
     static void tabular(TextView t) {
         // API 19 没有 OpenType 特性开关；4.4 的 Roboto / Droid Sans 数字本来就是等宽的，不设也不会跳动
@@ -96,13 +85,6 @@ final class TvViews {
         return d;
     }
 
-    /** 14 px 圆点：实心，或 3 px 空心环（等手机确认）。 */
-    static View dot(Context c, int color, boolean hollow) {
-        View v = new View(c);
-        setDot(v, color, hollow);
-        return v;
-    }
-
     /** 样式没变时不重建 drawable（检视 m6：断流条每 250 ms 刷新一次）。 */
     static void setDot(View v, int color, boolean hollow) {
         Long style = ((long) color << 1) | (hollow ? 1L : 0L);
@@ -110,19 +92,12 @@ final class TvViews {
         v.setTag(R.id.tv_dot, style);
         GradientDrawable d = new GradientDrawable();
         d.setShape(GradientDrawable.OVAL);
-        if (hollow) {
-            d.setColor(0);
-            d.setStroke(Space.DOT_HOLLOW_STROKE, color);
-        } else {
-            d.setColor(color);
-        }
+        d.setColor(hollow ? 0 : color);
+        if (hollow) d.setStroke(Space.DOT_HOLLOW_STROKE, color);
         v.setBackground(d);
     }
 
-    /**
-     * 矢量图标，按 px 定尺寸并染色；tint 为 0 时保留原色。
-     * API 21+ 是原生 VectorDrawable；4.4 上是构建时由矢量生成的 PNG（没有 setTint，用同样的 SRC_IN 颜色滤镜染色）。
-     */
+    /** 4.4 的 PNG 用 SRC_IN 代替 tint，0 保留原色。 */
     @SuppressWarnings("deprecation")
     static Drawable icon(Context c, int resId, int sizePx, int tint) {
         Drawable d = c.getResources().getDrawable(resId).mutate();
@@ -147,13 +122,8 @@ final class TvViews {
         return l;
     }
 
-    static LinearLayout.LayoutParams lp(int w, int h) {
-        return new LinearLayout.LayoutParams(w, h);
-    }
-
-    static LinearLayout.LayoutParams lpWrap() {
-        return new LinearLayout.LayoutParams(WRAP, WRAP);
-    }
+    static LinearLayout.LayoutParams lp(int w, int h) { return new LinearLayout.LayoutParams(w, h); }
+    static LinearLayout.LayoutParams lpWrap() { return lp(WRAP, WRAP); }
 
     static LinearLayout.LayoutParams margins(int l, int t, int r, int b) {
         LinearLayout.LayoutParams p = lpWrap();
@@ -168,45 +138,88 @@ final class TvViews {
         return p;
     }
 
-    // ---------------- 键帽（§3.2.1） ----------------
+    /** 直接按调用顺序挂到父容器，不增加层级。间距为舞台 px。 */
+    static <T extends View> T add(LinearLayout parent, T child, int left, int top) {
+        parent.addView(child, margins(left, top, 0, 0));
+        return child;
+    }
+
+    static TextView label(LinearLayout parent, String value, int size, Typeface font, int color, int left, int top) {
+        TextView t = text(parent.getContext(), size, font, color);
+        if (value != null) t.setText(value);
+        return add(parent, t, left, top);
+    }
+
+    static TextView body(LinearLayout parent, String value, int size, int color, int top) {
+        return label(parent, value, size, Fonts.REGULAR, color, 0, top);
+    }
+
+    static TextView heading(LinearLayout parent, String value, int size, int top) {
+        return label(parent, value, size, Fonts.BOLD, Colors.TEXT1, 0, top);
+    }
+
+    static LinearLayout column(Context c, int gravity) {
+        LinearLayout col = column(c);
+        col.setGravity(gravity);
+        return col;
+    }
+
+    static void visible(View v, boolean on) {
+        v.setVisibility(on ? View.VISIBLE : View.GONE);
+    }
+
+    /** null 时收起，保留原文字供下次复用。 */
+    static void optional(TextView line, CharSequence value) {
+        visible(line, value != null);
+        if (value != null) setText(line, value);
+    }
+
+    static View addDot(LinearLayout row, int color) {
+        View dot = new View(row.getContext());
+        setDot(dot, color, false);
+        row.addView(dot, lp(Space.DOT, Space.DOT));
+        return dot;
+    }
+
+    static ImageView image(Context c, int res, int size, int tint) {
+        ImageView v = new ImageView(c);
+        v.setImageDrawable(icon(c, res, size, tint));
+        return v;
+    }
+
+    static LinearLayout iconRow(Context c, int res, int size, int tint) {
+        LinearLayout row = row(c);
+        row.addView(image(c, res, size, tint), lp(size, size));
+        return row;
+    }
+
+    static void phoneBadge(LinearLayout parent, int boxSize, int radius, int size) {
+        Context c = parent.getContext();
+        FrameLayout box = new FrameLayout(c);
+        box.setBackground(round(Colors.PROMPT_ICON_BG, radius, 0, 0));
+        box.addView(image(c, R.drawable.ic_tv_phone, size, Colors.AMBER),
+                new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
+        parent.addView(box, lp(boxSize, boxSize));
+    }
+
+    /** 一组遥控器提示。首项可独立置灰，按键处理仍由各页负责。 */
+    static View keyGroup(LinearLayout row, int size, int color, int gap, String first, String... rest) {
+        Context c = row.getContext();
+        View start = add(row, keyLine(c, first, size, color), 0, 0);
+        for (String item : rest) add(row, keyLine(c, item, size, color), gap, 0);
+        return start;
+    }
 
     /** 键帽：标记里的字（确认 / 返回 / 菜单 / 左右 / 上 / 下 / 主页）。 */
     static TextView keycap(Context c, String key) {
         TextView t = text(c, Size.KEYCAP, Fonts.BOLD, Colors.TEXT1);
         t.setGravity(Gravity.CENTER);
-        t.setSingleLine(true);
         t.setBackground(round(0, Space.KEYCAP_RADIUS, Space.KEYCAP_STROKE, Colors.KEYCAP_LINE));
         t.setMinWidth(Space.KEYCAP_MIN_W);
         t.setMinimumWidth(Space.KEYCAP_MIN_W);
-        int iconRes = 0;
-        String label = key;
-        switch (key) {
-            case "返回":
-                iconRes = R.drawable.ic_key_back;
-                break;
-            case "菜单":
-                iconRes = R.drawable.ic_key_gear;
-                break;
-            case "左右":
-                iconRes = R.drawable.ic_key_lr;
-                label = "";
-                break;
-            case "上":
-                iconRes = R.drawable.ic_key_up;
-                label = "";
-                break;
-            case "下":
-                iconRes = R.drawable.ic_key_down;
-                label = "";
-                break;
-            case "齿轮":
-                // 只画齿轮不写字（按键提示条里紧跟「确认」，检视 TV-M3）
-                iconRes = R.drawable.ic_key_gear;
-                label = "";
-                break;
-            default:
-                break;
-        }
+        int iconRes = keyIcon(key);
+        boolean iconOnly = iconRes != 0 && !"菜单".equals(key) && !"返回".equals(key);
+        String label = iconOnly ? "" : key;
         t.setText(label);
         if (iconRes != 0) {
             t.setCompoundDrawables(icon(c, iconRes, Space.KEYCAP_ICON, Colors.TEXT1), null, null, null);
@@ -218,13 +231,21 @@ final class TvViews {
         return t;
     }
 
-    /** 固定宽度的键帽（说明面板 T06 与等待页底栏图例）：描边框铺满宽度，图标和字作为一组居中。 */
-    static FrameLayout wideKeycap(Context c, String key, int widthPx) {
-        return wrapWideKeycap(c, keycap(c, key), widthPx);
+    private static int keyIcon(String key) {
+        switch (key) {
+            case "返回": return R.drawable.ic_key_back;
+            case "菜单":
+            case "齿轮": return R.drawable.ic_key_gear;
+            case "左右": return R.drawable.ic_key_lr;
+            case "上": return R.drawable.ic_key_up;
+            case "下": return R.drawable.ic_key_down;
+            default: return 0;
+        }
     }
 
-    /** 把已建好的键帽文字视图包进固定宽描边框，使无字图标键帽被拉宽时图标仍居中（dev-verify-3 问题 7）。 */
-    static FrameLayout wrapWideKeycap(Context c, TextView k, int widthPx) {
+    /** T06 固定宽描边，图标和字作为一组居中。 */
+    static FrameLayout wideKeycap(Context c, String key, int widthPx) {
+        TextView k = keycap(c, key);
         k.setBackground(null);
         FrameLayout f = new FrameLayout(c);
         f.setBackground(round(0, Space.KEYCAP_RADIUS, Space.KEYCAP_STROKE, Colors.KEYCAP_LINE));
@@ -233,30 +254,19 @@ final class TvViews {
         return f;
     }
 
-    static LinearLayout.LayoutParams keycapLp() {
-        return new LinearLayout.LayoutParams(WRAP, Space.KEYCAP_H);
-    }
+    static LinearLayout.LayoutParams keycapLp() { return lp(WRAP, Space.KEYCAP_H); }
 
     /**
      * 一行带键帽的说明（文案里的 {@code [确认]} 等标记换成键帽，§6 约定）：拆成「文字、键帽、文字…」横排，
      * 键帽和文字之间 12 px。内容没变不重建。
      */
     static LinearLayout keyLine(Context c, String text, int sizePx, int color) {
-        return keyLine(c, text, sizePx, color, 0f);
-    }
-
-    /** 文字段带字距（em，例如底栏标题 LABEL 0.08，检视 m7）。 */
-    static LinearLayout keyLine(Context c, String text, int sizePx, int color, float spacingEm) {
         LinearLayout l = row(c);
-        setKeyLine(l, text, sizePx, color, spacingEm);
+        setKeyLine(l, text, sizePx, color);
         return l;
     }
 
     static void setKeyLine(LinearLayout l, String text, int sizePx, int color) {
-        setKeyLine(l, text, sizePx, color, 0f);
-    }
-
-    static void setKeyLine(LinearLayout l, String text, int sizePx, int color, float spacingEm) {
         if (text.equals(l.getTag())) return;
         l.setTag(text);
         l.removeAllViews();
@@ -270,10 +280,7 @@ final class TvViews {
             String plain = close < 0 ? text.substring(i) : text.substring(i, open);
             String trimmed = plain.trim();
             if (!trimmed.isEmpty()) {
-                TextView t = text(c, sizePx, Fonts.REGULAR, color, spacingEm);
-                t.setSingleLine(true);
-                t.setText(trimmed);
-                l.addView(t, first ? lpWrap() : margins(gapBefore(trimmed), 0, 0, 0));
+                label(l, trimmed, sizePx, Fonts.REGULAR, color, first ? 0 : gapBefore(trimmed), 0);
                 first = false;
                 prev = trimmed;
             }
@@ -295,14 +302,7 @@ final class TvViews {
                 ? Space.KEYCAP_ICON_GAP : Space.KEYCAP_TEXT_GAP;
     }
 
-    // ---------------- 名字截断（§4.5） ----------------
-
-    /**
-     * 名字是唯一可以被截断的部分：模板里的 {@code {phone}} 换成按宽度省略过的名字，动词和引号保持完整。
-     *
-     * @param totalMaxPx 整句最多多宽（0 = 不限）
-     * @param nameMaxPx  名字本身最多多宽（0 = 不限）
-     */
+    /** 仅截断 {phone}，动词和引号保留。整句和名字的上限各自为 0 时不限。 */
     static String fitName(TextPaint paint, String template, String name, float totalMaxPx, float nameMaxPx) {
         if (name == null || name.isEmpty() || !template.contains("{phone}")) return TvText.fill(template, name);
         float avail = Float.MAX_VALUE;
@@ -321,8 +321,6 @@ final class TvViews {
     static void setText(TextView t, CharSequence s) {
         if (!TextUtils.equals(s, t.getText())) t.setText(s);
     }
-
-    // ---------------- 数字字体（§2.2：API 21 没有 TypefaceSpan(Typeface)） ----------------
 
     /** 把一段文字里的数字（含小数点、冒号、×、+、/）换成窄体数字，可选换字号。 */
     static CharSequence nums(CharSequence s, int numSizePx) {
@@ -346,27 +344,15 @@ final class TvViews {
     static final class NumSpan extends MetricAffectingSpan {
         private final int sizePx;
 
-        NumSpan(int sizePx) {
-            this.sizePx = sizePx;
-        }
-
-        @Override
-        public void updateMeasureState(TextPaint p) {
-            apply(p);
-        }
-
-        @Override
-        public void updateDrawState(TextPaint p) {
-            apply(p);
-        }
+        NumSpan(int sizePx) { this.sizePx = sizePx; }
+        @Override public void updateMeasureState(TextPaint p) { apply(p); }
+        @Override public void updateDrawState(TextPaint p) { apply(p); }
 
         private void apply(TextPaint p) {
             p.setTypeface(Fonts.NUM);
             if (sizePx > 0) p.setTextSize(sizePx);
         }
     }
-
-    // ---------------- 浮层显隐（§2.6） ----------------
 
     /** 立即收起，不播淡出（会话结束 / 换会话 / 过时的换手机提示，检视 M2）。 */
     static void hideNow(View v) {
@@ -377,6 +363,11 @@ final class TvViews {
         v.setTranslationY(0f);
     }
 
+    static boolean hideIf(View v, boolean hide) {
+        if (hide) showOverlay(v, false);
+        return hide;
+    }
+
     private static final Object LEAVING = new Object();
 
     /** 浮层出现 200 ms（淡入 + 上移 16 px）/ 消失 150 ms（只淡出）；动画期间走硬件层。已在目标状态时不动。 */
@@ -385,24 +376,15 @@ final class TvViews {
         boolean leaving = v.getTag(R.id.tv_anim) == LEAVING;
         if (on) {
             if (visible && !leaving) return;
-            v.animate().cancel();
-            v.setTag(R.id.tv_anim, null);
-            v.setVisibility(View.VISIBLE);
-            v.setAlpha(0f);
-            v.setTranslationY(Motion.OVERLAY_IN_DY);
-            v.animate().alpha(1f).translationY(0f).setDuration(Motion.OVERLAY_IN_MS)
-                    .setInterpolator(new DecelerateInterpolator()).withLayer().withEndAction(null);
+            replayIn(v);
         } else {
             if (!visible || leaving) return;
             v.animate().cancel();
             v.setTag(R.id.tv_anim, LEAVING);
             v.animate().alpha(0f).translationY(0f).setDuration(Motion.OVERLAY_OUT_MS)
-                    .setInterpolator(new AccelerateInterpolator()).withLayer().withEndAction(new Runnable() {
-                        @Override
-                        public void run() {
-                            v.setVisibility(View.GONE);
-                            v.setTag(R.id.tv_anim, null);
-                        }
+                    .setInterpolator(new AccelerateInterpolator()).withLayer().withEndAction(() -> {
+                        v.setVisibility(View.GONE);
+                        v.setTag(R.id.tv_anim, null);
                     });
         }
     }
@@ -418,8 +400,6 @@ final class TvViews {
                 .setInterpolator(new DecelerateInterpolator()).withLayer().withEndAction(null);
     }
 
-    // ---------------- 填充示意图（§3.2.3，原型 fitSvg） ----------------
-
     /** 16:9 画框里画 2.39:1 的内容和一个圆（看得出裁切 / 变形）；竖屏内容画成一条竖条。 */
     static final class FitIllustration extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -428,9 +408,7 @@ final class TvViews {
         private String fit = Protocol.FIT_CONTAIN;
         private boolean portrait;
 
-        FitIllustration(Context c) {
-            this(c, TvTokens.Space.FIT_ILL_SCALE);
-        }
+        FitIllustration(Context c) { this(c, Space.FIT_ILL_SCALE); }
 
         FitIllustration(Context c, float scale) {
             super(c);
@@ -444,13 +422,11 @@ final class TvViews {
             invalidate();
         }
 
-        @Override
-        protected void onMeasure(int w, int h) {
+        @Override protected void onMeasure(int w, int h) {
             setMeasuredDimension(Math.round(64 * scale), Math.round(36 * scale));
         }
 
-        @Override
-        protected void onDraw(Canvas canvas) {
+        @Override protected void onDraw(Canvas canvas) {
             float w = getWidth();
             float h = getHeight();
             float s = scale;
@@ -516,8 +492,7 @@ final class TvViews {
             invalidateSelf();
         }
 
-        @Override
-        public void draw(Canvas c) {
+        @Override public void draw(Canvas c) {
             float half = Space.FILL_OPT_STROKE / 2f;
             r.set(getBounds());
             r.inset(half, half);
@@ -525,33 +500,34 @@ final class TvViews {
             c.drawRoundRect(r, Space.FILL_OPT_RADIUS, Space.FILL_OPT_RADIUS, stroke);
         }
 
-        @Override
-        public void setAlpha(int a) {
-        }
+        @Override public void setAlpha(int a) {}
 
-        @Override
-        public void setColorFilter(android.graphics.ColorFilter cf) {
-        }
+        @Override public void setColorFilter(android.graphics.ColorFilter cf) {}
 
-        @Override
-        public int getOpacity() {
-            return android.graphics.PixelFormat.TRANSLUCENT;
-        }
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
     }
 
-    // ---------------- 舞台（§1.2） ----------------
+    static FrameLayout.LayoutParams match() { return new FrameLayout.LayoutParams(MATCH, MATCH); }
 
-    /**
-     * 1920 × 1080 的舞台：唯一的子 View 按设计尺寸排版，屏幕不是 1080p 时整体按「屏宽 / 1920」等比缩放并居中。
-     * 1080p 电视上缩放系数是 1，没有额外开销。
-     */
+    static FrameLayout.LayoutParams rightCenter() {
+        return at(WRAP, WRAP, Gravity.END | Gravity.CENTER_VERTICAL, 0, 0, Space.SAFE_X, 0);
+    }
+
+    static FrameLayout.LayoutParams bottomLeft() {
+        return at(WRAP, WRAP, Gravity.BOTTOM | Gravity.START, Space.SAFE_X, 0, 0, Space.OVERLAY_BOTTOM);
+    }
+
+    /** 子 View 始终按 1920 × 1080 排版，以宽高缩放比的较小值等比居中。 */
     static final class Stage extends FrameLayout {
-        Stage(Context c) {
-            super(c);
+        Stage(View content, boolean opaque) {
+            this(content.getContext());
+            if (opaque) setBackgroundColor(Colors.PAGE_BG);
+            addView(content, match());
         }
 
-        @Override
-        protected void onMeasure(int wSpec, int hSpec) {
+        Stage(Context c) { super(c); }
+
+        @Override protected void onMeasure(int wSpec, int hSpec) {
             int w = MeasureSpec.getSize(wSpec);
             int h = MeasureSpec.getSize(hSpec);
             setMeasuredDimension(w, h);
@@ -560,8 +536,7 @@ final class TvViews {
             for (int i = 0; i < getChildCount(); i++) getChildAt(i).measure(ew, eh);
         }
 
-        @Override
-        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
             int w = r - l;
             int h = b - t;
             float s = Math.min(w / (float) TvTokens.STAGE_W, h / (float) TvTokens.STAGE_H);
