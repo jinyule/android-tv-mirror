@@ -1,7 +1,6 @@
 package com.jinyule.mirror.sender;
 
 import android.app.Activity;
-import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -49,24 +48,15 @@ public final class QrPairSettingsActivity extends Activity {
             return;
         }
         for (Intent intent : VdPages.wirelessDebuggingIntents()) {
-            if (!tryOpen(intent.setPackage("com.android.settings"))) continue;
+            if (!VdPages.tryOpen(this, intent.setPackage("com.android.settings"))) continue;
             followPairing();
             return;
         }
-        if (!tryOpen(new Intent(Settings.ACTION_SETTINGS)
+        if (!VdPages.tryOpen(this, new Intent(Settings.ACTION_SETTINGS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK))) {
             Toast.makeText(this, Copy.VD_SNACK_NO_SETTINGS, Toast.LENGTH_SHORT).show();
         }
         finishAndRemoveTask();
-    }
-
-    private boolean tryOpen(Intent intent) {
-        try {
-            startActivity(intent);
-            return true;
-        } catch (ActivityNotFoundException | SecurityException e) {
-            return false;
-        }
     }
 
     private void followPairing() {

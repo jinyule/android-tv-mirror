@@ -11,10 +11,7 @@ import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.Pairing;
 
 import java.util.Locale;
 
-/**
- * debug 夹具：{@code --es vd_state V54…V61 [--es vd_reason <变体>]}（IMPL-SPEC §12.10.11、§12.10.13 #30；WP-P1-UI-B）。
- * 只在可调试构建里生效（同 {@link TestExtras}）。首页背景沿用 {@link TestExtras.VdCase} 的一个现有状态（{@link #base}）。
- */
+/** 仅 debug 可用：--es vd_state V54…V61 [--es vd_reason <变体>]，首页背景由 base() 决定。 */
 final class VdHelperFixture {
     /** 变体参数（和 UI-A 共用同一个 extra 名）。 */
     static final String EXTRA_REASON = "vd_reason";
@@ -65,27 +62,27 @@ final class VdHelperFixture {
         VdBuiltinSnapshot.Builder b = new VdBuiltinSnapshot.Builder().pairing(Pairing.PAIRED)
                 .helper(Helper.READY, 0, false, false, FailCause.NONE).secureSettings(Grant.GRANTED)
                 .idleWhitelisted(true).noExpiry(NoExpiry.OFF, 1);
-        if ((kind == Case.V54 || kind == Case.V55) && reason.equals("unverified")) b.noExpiry(NoExpiry.ON_UNVERIFIED, 1);
+        if (kind == Case.V54 || kind == Case.V55) {
+            if (reason.equals("unverified")) b.noExpiry(NoExpiry.ON_UNVERIFIED, 1);
+            if (reason.equals("system")) b.noExpiry(NoExpiry.ON_BY_SYSTEM, 1);
+        }
         if (kind == Case.V56) b.inCast(true).castViaHelper(true);
-        if (kind == Case.V54 && reason.equals("system")) b.noExpiry(NoExpiry.ON_BY_SYSTEM, 1);
-        if (kind == Case.V54 && reason.equals("working") || kind == Case.V58) idle(b);
+        if (consentWorking() || kind == Case.V58) idle(b);
         if (kind != Case.V55) return b.build();
         switch (reason) {
-            case "stopped": idle(b).stoppedByUser(true); break;
-            case "unpaired": return VdBuiltinSnapshot.initial();
-            case "repair": idle(b).pairing(Pairing.REVOKED); break;
-            case "shizuku": idle(b); break;
-            case "preparing": b.helper(Helper.PREPARING, 1, false, false, FailCause.NONE); break;
-            case "refused": b.secureSettings(Grant.REFUSED); break;
+            case "stopped" -> idle(b).stoppedByUser(true);
+            case "unpaired" -> { return VdBuiltinSnapshot.initial(); }
+            case "repair" -> idle(b).pairing(Pairing.REVOKED);
+            case "shizuku" -> idle(b);
+            case "preparing" -> b.helper(Helper.PREPARING, 1, false, false, FailCause.NONE);
+            case "refused" -> b.secureSettings(Grant.REFUSED);
             // 检视 m5：这一轮没准备好，原因是无线调试关着
-            case "failed": b.helper(Helper.FAILED, 0, false, false, FailCause.WIRELESS_OFF); break;
+            case "failed" -> b.helper(Helper.FAILED, 0, false, false, FailCause.WIRELESS_OFF);
             // 检视 m4：拨关时助手没准备好，权限还在
-            case "revoke-pending": b.autoPrepare(false); break;
+            case "revoke-pending" -> b.autoPrepare(false);
             // 检视 m4：想开，权限还没给上
-            case "grant-pending": idle(b).secureSettings(Grant.NOT_GRANTED).idleWhitelisted(false); break;
-            case "on": b.noExpiry(NoExpiry.ON_BY_MIRROR, 1); break;
-            case "system": b.noExpiry(NoExpiry.ON_BY_SYSTEM, 1); break;
-            default: break;
+            case "grant-pending" -> idle(b).secureSettings(Grant.NOT_GRANTED).idleWhitelisted(false);
+            case "on" -> b.noExpiry(NoExpiry.ON_BY_MIRROR, 1);
         }
         return b.build();
     }
@@ -139,10 +136,7 @@ final class VdHelperFixture {
         return Notif.QUIET;
     }
 
-    /**
-     * V60 配对通知示意（§12.10.5 N1–N9；二维码 N11、N12 见 DESIGN-qr-pairing §3.5）。只给走查看，系统通知由系统画。
-     * 文字直接引用 P1-ENG-B 的 {@link CopyPairNotif}（§12.10.12 {@code n_pair_*}，集成时改成引用，免得两份对不上）。
-     */
+    /** V60 仅示意系统通知，标题与正文直接复用实际文案。 */
     enum Notif {
         QUIET("N1", CopyPairNotif.N_PAIR_QUIET_TITLE, CopyPairNotif.N_PAIR_QUIET_TEXT, Buttons.CODE, "静静放进通知栏：不响、不弹"),
         FOUND("N2", CopyPairNotif.N_PAIR_FOUND_TITLE, CopyPairNotif.N_PAIR_FOUND_TEXT, Buttons.CODE, "响、弹横幅；没人填就在 8、20、40 秒后再提醒"),
@@ -163,13 +157,8 @@ final class VdHelperFixture {
         QR_HIJACK("N12 hijack", CopyPairNotif.N_PAIR_QR_HIJACK_TITLE, CopyPairNotif.N_PAIR_QR_HIJACK_TEXT, Buttons.NONE,
                 "响一次；点了回到镜投第 3 步，10 分钟后自动撤掉");
 
-        final String id;
-        final String title;
-        final String text;
-        /** 通知上的按钮。 */
+        final String id, title, text, behavior;
         final Buttons buttons;
-        /** 夹具底下的说明：这条通知响不响、弹不弹。 */
-        final String behavior;
 
         Notif(String id, String title, String text, Buttons buttons, String behavior) {
             this.id = id;
@@ -180,14 +169,8 @@ final class VdHelperFixture {
         }
     }
 
-    /** V60 通知上的按钮组。 */
-    enum Buttons {
-        /** 「填配对码」（RemoteInput，带输入框）和「不配了」。 */
-        CODE,
-        /** 二维码 N11：「改用配对码」和「不配了」，没有输入框。 */
-        QR,
-        NONE
-    }
+    /** CODE 有 RemoteInput 输入框，QR 仅有切换配对码和取消。 */
+    enum Buttons { CODE, QR, NONE }
 
     /** V60 示意页里的固定字（只在 debug 夹具里出现，不进 Copy）。 */
     static final String NOTIF_PAGE_TITLE = "配对通知（示意）";

@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 
+import com.jinyule.mirror.sender.vd.ShizukuClient;
 import com.jinyule.mirror.sender.vd.ShizukuStartWatch.Phase;
 import com.jinyule.mirror.sender.vd.ShizukuStatus;
 import com.jinyule.mirror.sender.vd.TouchMapper;
@@ -43,8 +44,7 @@ final class VdUi {
     enum Mask { NONE, NO_PREVIEW, PROTECTED, EXITED, PHONE }
 
     static final class App {
-        final String pkg;
-        final String label;
+        final String pkg, label;
 
         App(String pkg, String label) {
             this.pkg = pkg;
@@ -55,9 +55,7 @@ final class VdUi {
 
         /** 包名和名字都相同就算同一个（后台重新读的 App 列表和缓存的比，没变就不重画）。 */
         @Override public boolean equals(Object o) {
-            if (!(o instanceof App)) return false;
-            App other = (App) o;
-            return pkg.equals(other.pkg) && label.equals(other.label);
+            return o instanceof App other && pkg.equals(other.pkg) && label.equals(other.label);
         }
 
         @Override public int hashCode() { return pkg.hashCode() * 31 + label.hashCode(); }
@@ -109,11 +107,7 @@ final class VdUi {
         return start(single, sdk, status, wasReady, hasApp, Phase.STABLE);
     }
 
-    /**
-     * 点「开始投屏」/ 在「投什么」里选单独投时去哪（检视 M3）：Shizuku 刚收到 binder、还在确认（{@link Phase#CONFIRMING}）
-     * 时不直接开始，进重新激活页（曾经就绪过）或设置页，由那一页暂存目标、稳定后自动继续、又停了给重试。
-     * 已经稳定且已授权的照旧直接开始。
-     */
+    /** M3：确认期间先暂存目标，稳定后自动继续。用过的进重新激活，新用户进设置，过旧版本除外。 */
     static Start start(boolean single, int sdk, ShizukuStatus status, boolean wasReady, boolean hasApp, Phase phase) {
         if (!single) return Start.SCREEN;
         if (!supported(sdk)) return Start.SETUP;
@@ -125,36 +119,26 @@ final class VdUi {
     }
 
     static int setupStep(ShizukuStatus status, boolean developer, boolean paired) {
-        switch (status) {
-            case READY: return 6;
-            case PERMISSION_DENIED:
-            case NEED_PERMISSION: return 5;
-            case SERVER_TOO_OLD: return 0;
-            case NOT_INSTALLED: return 1;
-            case NOT_RUNNING:
-            case CONNECTING:
-                return !developer ? 2 : !paired ? 3 : 4;
-            default: return 0;
-        }
+        return setupStep(status, developer, paired, Phase.STABLE);
     }
 
-    /**
-     * 第一次设置当前在第几步，带上启动判定（dev-verify-5-user B7）：刚收到 Shizuku binder、还在确认它没有马上断开时
-     * 停在第 4 步「启动 Shizuku」，确认稳定后才往下走（授权 / 设置好了）。
-     */
+    /** 确认期间停在启动步骤；本轮收到过 Binder 又停了也证明配对已通，只需重试启动（B7、M5）。 */
     static int setupStep(ShizukuStatus status, boolean developer, boolean paired, Phase phase) {
-        if (phase == Phase.CONFIRMING && status != ShizukuStatus.SERVER_TOO_OLD) return 4;
-        // 检视 M5：这一轮收到过 binder 又马上停了 = 配对是通的，停在第 4 步给重试，不退回「看配对步骤」
-        if (phase == Phase.STOPPED_AGAIN && developer
-                && (status == ShizukuStatus.NOT_RUNNING || status == ShizukuStatus.CONNECTING)) return 4;
-        return setupStep(status, developer, paired);
+        if (confirming(status, phase)) return 4;
+        return switch (status) {
+            case READY -> 6;
+            case PERMISSION_DENIED, NEED_PERMISSION -> 5;
+            case NOT_INSTALLED -> 1;
+            case NOT_RUNNING, CONNECTING -> !developer ? 2 : paired || phase == Phase.STOPPED_AGAIN ? 4 : 3;
+            default -> 0;
+        };
     }
 
-    /**
-     * 重新激活页走到哪一阶段（B7；检视 m2）：{@link #REACT_DEVELOPER} 先打开开发者选项（用过以后又关掉了）、
-     * {@link #REACT_WIRELESS} 打开无线调试、{@link #REACT_START} 在 Shizuku 里点启动、{@link #REACT_GRANT} 允许镜投使用
-     * （授权被撤销过时才出现）、{@link #REACT_DONE} 激活好了（页面随即关掉）；0 = Shizuku 版本太旧。
-     */
+    private static boolean confirming(ShizukuStatus status, Phase phase) {
+        return phase == Phase.CONFIRMING && status != ShizukuStatus.SERVER_TOO_OLD;
+    }
+
+    /** 重新激活顺序，0 表示版本过旧；撤销过授权才显示 GRANT。 */
     static final int REACT_DEVELOPER = 1, REACT_WIRELESS = 2, REACT_START = 3, REACT_GRANT = 4, REACT_DONE = 5;
 
     static int reactStep(ShizukuStatus status, boolean developer, boolean wireless, Phase phase) {
@@ -162,8 +146,7 @@ final class VdUi {
         if (phase == Phase.CONFIRMING) return REACT_START;
         switch (status) {
             case READY: return REACT_DONE;
-            case NEED_PERMISSION:
-            case PERMISSION_DENIED: return REACT_GRANT;
+            case NEED_PERMISSION, PERMISSION_DENIED: return REACT_GRANT;
             case CONNECTING: return REACT_START;
             default: return !developer ? REACT_DEVELOPER : wireless ? REACT_START : REACT_WIRELESS;
         }
@@ -178,6 +161,10 @@ final class VdUi {
     /** Shizuku 真的激活好了：就绪，而且收到 binder 后稳定了 {@link com.jinyule.mirror.sender.vd.ShizukuStartWatch#CONFIRM_MS}。 */
     static boolean activated(ShizukuStatus status, Phase phase) {
         return status.ready() && phase == Phase.STABLE;
+    }
+
+    static boolean settled(ShizukuClient.Snapshot s) {
+        return s.status.ready() && s.phase != Phase.CONFIRMING;
     }
 
     /** 「启动 Shizuku」那一步的说明（第一次设置第 4 步、重新激活第 2 步共用，B7 改进方案 C）。 */
@@ -202,10 +189,7 @@ final class VdUi {
         return phase == Phase.STOPPED_AGAIN ? Copy.VD_START_STOPPED_BTN : Copy.VD_STEP4_BTN;
     }
 
-    /**
-     * 「重新配对」卡要不要强调（检视 M6）：先重试启动，从镜投去点了两次以上还没收到启动成功的消息才强调；
-     * 没有 binder 本身说明不了是配对失效。
-     */
+    /** 没收到 Binder 不足以判定失效，至少两次主动启动都没成功才强调重新配对。 */
     static boolean repairEmphasized(Phase phase, int tries) {
         return phase == Phase.NOT_STARTED && tries >= 2;
     }
@@ -270,25 +254,20 @@ final class VdUi {
     }
 
     static Marked marked(String value) {
-        StringBuilder sb = new StringBuilder();
-        List<Integer> ranges = new ArrayList<>();
-        int i = 0;
-        while (true) {
-            int open = value.indexOf("**", i);
-            int close = open < 0 ? -1 : value.indexOf("**", open + 2);
-            if (close < 0) {
-                sb.append(value, i, value.length());
-                break;
-            }
-            sb.append(value, i, open);
-            ranges.add(sb.length());
-            sb.append(value, open + 2, close);
-            ranges.add(sb.length());
-            i = close + 2;
+        int open = value.indexOf("**");
+        if (open < 0) return new Marked(value, new int[0]);
+        StringBuilder text = new StringBuilder(value.length());
+        int[] ranges = new int[value.length() / 2];
+        int start = 0, count = 0;
+        while (open >= 0) {
+            int close = value.indexOf("**", open + 2);
+            if (close < 0) break; // 未闭合的标记照原文显示
+            ranges[count++] = text.append(value, start, open).length();
+            ranges[count++] = text.append(value, open + 2, close).length();
+            start = close + 2;
+            open = value.indexOf("**", start);
         }
-        int[] bold = new int[ranges.size()];
-        for (int k = 0; k < bold.length; k++) bold[k] = ranges.get(k);
-        return new Marked(sb.toString(), bold);
+        return new Marked(text.append(value, start, value.length()).toString(), Arrays.copyOf(ranges, count));
     }
 
     static String optionState(int sdk, ShizukuStatus status, boolean wasReady, App app) {
@@ -298,28 +277,27 @@ final class VdUi {
     /** 复检 M3：收到 binder 还在确认（{@link Phase#CONFIRMING}）时说「正在确认」，不说「已设置好」。 */
     static String optionState(int sdk, ShizukuStatus status, Phase phase, boolean wasReady, App app) {
         if (!supported(sdk)) return Copy.f(Copy.VD_STATE_OLD, androidVersion(sdk));
-        if (phase == Phase.CONFIRMING && status != ShizukuStatus.SERVER_TOO_OLD) return Copy.VD_STATE_CONFIRMING;
+        if (confirming(status, phase)) return Copy.VD_STATE_CONFIRMING;
         switch (status) {
-            case READY: return app == null ? Copy.VD_STATE_READY_SHORT : Copy.f(Copy.VD_STATE_READY, app.label);
+            case READY: return readyLabel(app);
             case NOT_RUNNING: return wasReady ? Copy.VD_STATE_REACT : Copy.VD_STATE_SETUP;
             case SERVER_TOO_OLD: return Copy.VD_STATE_OLDSHIZUKU;
-            case NEED_PERMISSION:
-            case PERMISSION_DENIED: return Copy.VD_STATE_UNAUTH;
+            case NEED_PERMISSION, PERMISSION_DENIED: return Copy.VD_STATE_UNAUTH;
             default: return Copy.VD_STATE_SETUP;
         }
     }
 
-    /**
-     * 「投什么」面板里单独投选项下面要不要给「换一个 App」：选过 App、这台手机能单独投（{@code r} 不是置灰的那两种）。
-     * 没选过 App 时点单独投本来就进选 App 页，不用给（用户 12-19 夜：选过一次后面板里换不了 App）。
-     */
+    static String readyLabel(App app) {
+        return app == null ? Copy.VD_STATE_READY_SHORT : Copy.f(Copy.VD_STATE_READY, app.label);
+    }
+
+    /** 首次选 App 直接点单独投，有选择且可用时才另给更换入口。 */
     static boolean changeAppLink(Route r, App app) {
         return app != null && !r.disabled();
     }
 
     static List<SessionUi.InfoRow> infoRows(Live live, boolean compat) {
         List<SessionUi.InfoRow> rows = new ArrayList<>();
-        // dev-verify-4 C5：原型用 info 图标
         if (live.portrait()) rows.add(new SessionUi.InfoRow(SessionUi.RowKind.PLAIN, "info",
                 Copy.f(Copy.VD_PORT, live.app.label), null));
         if (lockMayStop(live.sdk)) rows.add(new SessionUi.InfoRow(SessionUi.RowKind.PLAIN, "lock",
@@ -330,10 +308,7 @@ final class VdUi {
         return rows;
     }
 
-    /**
-     * 预览卡底部的小提示（IMPL-SPEC §12.3 投屏页第 1 条）；用户第一次点按后不再显示。「在这里点一个视频」只对
-     * 视频 App 显示（真机走查 §6.3 第 6 条：Gmail 也显示了）；竖屏提示对所有 App 都适用。
-     */
+    /** 首次点按后隐藏提示。竖屏提示适用于全部 App，「点视频」仅适用于视频 App。 */
     static String previewHint(Live live) {
         if (!live.hint) return null;
         if (live.portrait()) return Copy.VD_PREV_HINT_PORT;
@@ -351,30 +326,21 @@ final class VdUi {
         return out;
     }
 
-    /**
-     * dev-verify-4 R3-1：要换上的覆盖层不是全屏层本身、而全屏层还开着时，先走关闭全屏（恢复系统栏），
-     * 不能只把全屏层的 View 拿掉。
-     */
+    /** 移除全屏层前须走关闭流程恢复系统栏。 */
     static boolean closesFull(boolean fullOpen, boolean incomingIsFull) {
         return fullOpen && !incomingIsFull;
     }
 
     enum Back { HIDE_IME, CLOSE_FULL, CLOSE_PAGE, NONE }
 
-    /**
-     * 返回键 / 返回手势先关哪一层（WP-V-verify §7.3 第 1 条）：选 App 页输入法弹着时，第一次只收起输入法，
-     * 再按才关页；然后是全屏操作层、二级页。什么都没开时交给系统（{@link Back#NONE}）。
-     */
+    /** 返回依次收起输入法、全屏、二级页；无覆盖层交给系统。 */
     static Back back(boolean imeShown, boolean full, boolean pageOpen) {
         if (!full && !pageOpen) return Back.NONE;
         if (imeShown) return Back.HIDE_IME;
         return full ? Back.CLOSE_FULL : Back.CLOSE_PAGE;
     }
 
-    /**
-     * 「电视上：X」行的副文（WP-V-verify §7.3 第 3 条）：App 在手机上时声音已回到手机，声音转不到电视时从手机外放，
-     * 这两种都不能再写「声音只从电视出」。
-     */
+    /** App 回到手机或音频转移失败时，不能再说声音只从电视出。 */
     static String appRowSub(Live live) {
         if (live != null && live.location == Location.PHONE) return Copy.VD_APP_ROW_SUB_ONPHONE;
         if (live != null && live.audioFailed) return Copy.VD_APP_ROW_SUB_AUDIO_PHONE;
@@ -390,37 +356,16 @@ final class VdUi {
         }
     }
 
-    /**
-     * 预览卡和全屏操作层的颜色（dev-verify-4 A1）。这两块的底永远是黑的，所以日间也用夜间 / 固定的值，
-     * 不能用日间的银幕令牌（日间 screenAmber、screenText 是给浅色纸面用的深色）。只有卡片描边在日间用
-     * 日间琥珀描边（原型日间 rgba(176,116,20,.55)，描边外面是浅色页面）。
-     */
+    /** 预览和全屏始终黑底，只有日间卡片描边要适应外面的浅色页面。 */
     static final class PreviewColors {
-        /** 左上「● 正在投屏」的点和字：#F3B54A。 */
-        final int eyebrow;
-        /** 右上计时：#EFEAE2。 */
-        final int timer;
-        /** 卡片 1 dp 描边：琥珀 55%。 */
+        private static final PhoneColors DARK = PhoneColors.NIGHT;
+        final int eyebrow = DARK.amber, timer = DARK.text1;
+        final int maskText = DARK.text2, maskIcon = DARK.text3;
+        final int fullLabel = DARK.text3, fullIcon = DARK.text1, fullButton = DARK.surface2;
+        final int ripple = PhoneColors.alpha(DARK.amber, .55f);
         final int border;
-        /** 遮罩两行字 #A8A29A、图标 #8C877E。 */
-        final int maskText, maskIcon;
-        /** 全屏层按钮下的说明、竖屏标题：#8C877E；按钮图标 #EFEAE2、按钮底 #1E1D21。 */
-        final int fullLabel, fullIcon, fullButton;
-        /** 触点涟漪：琥珀 55%（再乘动画透明度）。 */
-        final int ripple;
 
-        PreviewColors(PhoneColors c) {
-            PhoneColors n = PhoneColors.NIGHT;
-            eyebrow = n.amber;
-            timer = n.text1;
-            border = c.night ? PhoneColors.alpha(n.amber, .55f) : c.amberLine;
-            maskText = n.text2;
-            maskIcon = n.text3;
-            fullLabel = n.text3;
-            fullIcon = n.text1;
-            fullButton = n.surface2;
-            ripple = PhoneColors.alpha(n.amber, .55f);
-        }
+        PreviewColors(PhoneColors c) { border = c.night ? ripple : c.amberLine; }
     }
 
     static CharSequence overlay(Live live) {

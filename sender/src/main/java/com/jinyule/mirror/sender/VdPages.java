@@ -3,6 +3,7 @@ package com.jinyule.mirror.sender;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,6 +22,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -44,14 +46,9 @@ import java.util.Objects;
 final class VdPages {
     private static final int REQ_SHIZUKU = 42;
     private static final String SHIZUKU_SITE = "https://shizuku.rikka.app/download/";
-    /**
-     * 检视 m6：新版「配对页点了『配对好了』」的记录。旧版的 {@code visited_pairing}（从设置回来就写）语义不同，不再读。
-     */
+    /** 只认新版「配对好了」，不再读语义不同的 visited_pairing（m6）。 */
     private static final String PAIRED = "pair_done_v2";
-    /**
-     * 本进程的标识（复检 R2）：配对页保存时带上，恢复时据此判断「进页时的 binder 计数」还算不算数——
-     * 同一进程沿用，换了进程（计数从 0 重新开始）就当进页时一次都没收到过。
-     */
+    /** 进程标识决定恢复时能否沿用进页时的 Binder 计数，新进程从 0 比（R2）。 */
     private static final String PROCESS = java.util.UUID.randomUUID().toString();
     private enum Page { NONE, SETUP, REACTIVATE, PAIR, APPS, LIVE_APPS, BUILTIN }
     /** AOSP 设置里「无线调试」页（非公开入口，打不开就回退，见 {@link #wirelessDebugging}）。 */
@@ -74,8 +71,7 @@ final class VdPages {
     /** 启动判定的阶段到点会变（确认 2.5 秒、超时 10 秒），到点重画一次。 */
     private final Runnable tick = this::statusChanged;
     private Target next;
-    private boolean fromOptions;
-    private boolean resumed;
+    private boolean fromOptions, resumed;
     private Object drawnState;
     private TestExtras.VdCase test;
     private EditText search;
@@ -121,10 +117,7 @@ final class VdPages {
     private SettingsNames names = SettingsNames.DEFAULT;
     private boolean namesAsked;
 
-    /**
-     * 这台手机系统设置里的叫法（debug 夹具固定用默认的，截图才稳定）。要加载系统设置的资源表，第一次用到时在后台线程读，
-     * 读到之前用默认的；读到了、和默认不一样就重画当前页。
-     */
+    /** 系统叫法首次在后台读资源表，有差异时重画。读取前和 debug 截图总用默认值。 */
     SettingsNames names() {
         if (testing()) return SettingsNames.DEFAULT;
         if (!namesAsked) {
@@ -183,18 +176,32 @@ final class VdPages {
         }
     }
 
-    /** 现在走哪条路（§12.10.2）。 */
-    Route route() {
-        ShizukuClient.Snapshot s = snapshot();
-        VdBuiltinUi.Engine e = engine();
-        return VdRoute.of(VdBuiltinUi.input(sdk(), e.available(), e.state(), sys(), s.status, s.phase));
+    /** 一次渲染的输入。路由、准备文案与当前步骤看同一次发布，不能各自重读系统开关或跨过确认边界。 */
+    private final class Inputs {
+        final ShizukuClient.Snapshot z;
+        final VdBuiltinUi.State state;
+        final VdBuiltinUi.Sys system;
+        final Route route;
+
+        Inputs(ShizukuClient.Snapshot z) {
+            this.z = z;
+            VdBuiltinUi.Engine e = engine();
+            boolean available = e.available();
+            state = e.state();
+            system = sys();
+            route = VdRoute.of(VdBuiltinUi.input(sdk(), available, state, system, z.status, z.phase));
+        }
+
+        VdSetupPages.Model setupModel() {
+            return new VdSetupPages.Model(state, system, route, fixture != null ? fixture.shizukuWasReady : wasReady(),
+                    fixture != null ? fixture.shizukuInstalled : test == null && shizukuInstalled(), qrTvs(),
+                    fixture != null ? TestExtras.PHONE_NAME : test != null ? "" : MirrorSessionAndroid.deviceName(activity));
+        }
     }
 
-    VdSetupPages.Model builtinModel() {
-        return new VdSetupPages.Model(engine().state(), sys(), route(), fixture != null ? fixture.shizukuWasReady
-                : wasReady(), fixture != null ? fixture.shizukuInstalled : test == null && shizukuInstalled(), qrTvs(),
-                fixture != null ? TestExtras.PHONE_NAME : test != null ? "" : MirrorSessionAndroid.deviceName(activity));
-    }
+    Route route() { return new Inputs(snapshot()).route; }
+
+    VdSetupPages.Model builtinModel() { return new Inputs(snapshot()).setupModel(); }
 
     // ---------------- 第 3 步 · 二维码版要的东西（DESIGN-qr-pairing §2.1、§3.1、§3.3、§3.4）----------------
 
@@ -209,10 +216,10 @@ final class VdPages {
     /** 倒计时用的时钟（{@code elapsedRealtime}）；夹具用固定时刻，渲染图里的倒计时不随运行快慢变。 */
     long clock() { return fixture != null ? fixture.clock : android.os.SystemClock.elapsedRealtime(); }
 
-    /** 「找电视」：立即发一轮发现（不受 10 秒节流），结束后回报找没找到能显示二维码的电视。 */
     /** 单测用：固定「能显示二维码的电视」名单（null = 按发现结果）。 */
     List<VdBuiltinUi.QrTv> qrTvsOverride;
 
+    /** 「找电视」：立即发一轮发现（不受 10 秒节流），结束后回报找没找到能显示二维码的电视。 */
     void findQrTv(java.util.function.Consumer<Boolean> done) {
         if (test != null || qrTvsOverride != null) {
             done.accept(!qrTvs().isEmpty());
@@ -231,22 +238,14 @@ final class VdPages {
     private long pipLaunchedAt = Long.MIN_VALUE / 2;
     static final long PIP_SETTLE_MS = 2500;
 
-    /**
-     * 进画中画小窗（V67）、0.5 秒后打开无线调试（§3.1 第 3 条；进不成小窗也照常打开，走第 ② 层）。
-     * {@code reopen}：V64「回去扫码」，不换新码。
-     */
+    /** V67 进入小窗，失败也要在 0.5 秒后打开无线调试。V64 reopen 回去扫码不换码。 */
     void openQrPip(boolean reopen) {
         if (test != null) return;
         pipLaunchedAt = android.os.SystemClock.elapsedRealtime();
         QrPairPipActivity.launch(activity);
         main.postDelayed(() -> {
             if (activity.isFinishing() || activity.isDestroyed() || !QrPairSettingsActivity.waiting(engine().state())) return;
-            try {
-                activity.startActivity(new Intent(activity, QrPairSettingsActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            } catch (ActivityNotFoundException | SecurityException e) {
-                wirelessDebugging();
-            }
+            if (!launch(new Intent(activity, QrPairSettingsActivity.class), 0)) wirelessDebugging();
         }, 500);
     }
 
@@ -256,7 +255,7 @@ final class VdPages {
         VdSetupPages.Model m = builtinModel();
         VdSetupFlow.Step st = builtin.currentStep(m);
         return st == VdSetupFlow.Step.DEV || st == VdSetupFlow.Step.WD
-                || st == VdSetupFlow.Step.PAIR && m.s.pair == VdBuiltinUi.Pair.NONE;
+                || st == VdSetupFlow.Step.PAIR && m.s().pair == VdBuiltinUi.Pair.NONE;
     }
 
     void qrDiscoveryFinished() {
@@ -288,6 +287,10 @@ final class VdPages {
 
     /** 打开内置路径的整页（首次设置 / 恢复页）。 */
     private void openBuiltin(VdSetupFlow.Flow flow, boolean fromOptions, Target continuation) {
+        openBuiltin(flow, fromOptions, continuation, null);
+    }
+
+    private void openBuiltin(VdSetupFlow.Flow flow, boolean fromOptions, Target continuation, VdSetupPages.Model model) {
         if (activity.vdSheetOpen()) activity.closeVdOptionsNow();
         page = Page.BUILTIN;
         this.fromOptions = fromOptions;
@@ -295,20 +298,21 @@ final class VdPages {
         prepTarget = null;
         builtin.open(flow);
         drawnState = null;
-        builtin.render(builtinModel());
+        builtin.render(model == null ? builtinModel() : model);
     }
 
-    /**
-     * 「镜投助手设置」页（UI-B）上「去设置」「重新配对」的入口：合并时 MainActivity.openBuiltinSetup(repair) 转调这里。
-     * 重新配对 = 钥匙还在也当作要再配一次（同 V49 的「重新配对」），配好后回到原来的页。
-     */
+    /** V55「去设置」和「重新配对」入口。后者即使还有钥匙也再配一次。 */
     void openBuiltinSetup(boolean repair) {
-        Route r = route();
+        openBuiltinSetup(repair, new Inputs(snapshot()));
+    }
+
+    private void openBuiltinSetup(boolean repair, Inputs inputs) {
+        Route r = inputs.route;
         VdSetupFlow.Flow byRoute = VdSetupFlow.flowFor(r);
         VdSetupFlow.Flow flow = repair ? VdSetupFlow.Flow.REPAIR : byRoute != null ? byRoute : VdSetupFlow.Flow.SETUP;
         // 集成检视 m10：从 V10 / V52 等内置页进 V55 再点过来时，保留「接着投屏」（从「开始投屏」进来的做完接着连电视）
         boolean keep = page == Page.BUILTIN;
-        openBuiltin(flow, keep && fromOptions, keep ? next : null);
+        openBuiltin(flow, keep && fromOptions, keep ? next : null, inputs.setupModel());
         if (repair && r != Route.REPAIR) {
             builtin.repairByUser();
             refreshBuiltin();
@@ -326,23 +330,21 @@ final class VdPages {
     }
 
     private void openFromPairingNotifNow() {
-        Route r = route();
+        Inputs inputs = new Inputs(snapshot());
+        Route r = inputs.route;
         if (!builtinUi(r)) return;
         if (page == Page.BUILTIN && builtin.flow != null && builtin.flow.endsWithDone()) {
             refreshBuiltin();
             return;
         }
-        VdBuiltinUi.Pair pair = engine().state().pair;
-        if (pair.live() || pair.error()) {
-            openBuiltinSetup(r != Route.SETUP);
-            return;
-        }
-        if (r == Route.READY_HELPER) {
+        VdBuiltinUi.Pair pair = inputs.state.pair;
+        boolean pairing = pair.live() || pair.error();
+        if (!pairing && r == Route.READY_HELPER) {
             activity.showSnack(CopyVdSetup.VD_HR_SNACK_READY, "check", 3000);
             activity.refreshStatus();
             return;
         }
-        openBuiltinSetup(false);
+        openBuiltinSetup(pairing && r != Route.SETUP, inputs);
     }
 
     /** V47 手动填码面板。 */
@@ -362,62 +364,50 @@ final class VdPages {
     }
 
     /** 首次设置 / 恢复页开着（UI-B 的 V58 授权 Shizuku 成功后用来收掉它；检视 m8）。 */
-    boolean builtinOpen() {
-        return page == Page.BUILTIN;
-    }
+    boolean builtinOpen() { return page == Page.BUILTIN; }
 
     /** 内置页做完（V10 主按钮 / 恢复页全部做完）：关页，从「开始投屏」进来的接着开始。 */
     void builtinDone() {
-        Target continuation = next;
-        boolean pick = fromOptions && selected() == null;
-        boolean recovered = page == Page.BUILTIN && builtin.flow != null && !builtin.flow.endsWithDone();
-        if (test == null && fromOptions && selected() != null) VdUi.setSingle(activity, true);
-        close();
-        if (test != null) {
-            activity.refreshStatus();
-            return;
-        }
-        if (recovered) activity.showSnack(CopyVdSetup.VD_HR_SNACK_READY, "check", 3000);
-        if (continuation != null) {
-            VdUi.App app = selected();
-            if (app == null) openApps(false, continuation, "");
-            else startApp(continuation, app);
-        } else if (pick || !recovered && selected() == null) {
-            openApps(false, null, "");
-        } else if (!recovered) {
-            VdUi.setSingle(activity, true);
-            activity.showSnack(Copy.f(Copy.VD_SNACK_PICKED, selected().label), "check", 3000);
-        }
+        boolean recovered = builtinOpen() && builtin.flow != null && !builtin.flow.endsWithDone();
+        finishGuide(recovered ? CopyVdSetup.VD_HR_SNACK_READY : null, !recovered);
         activity.refreshStatus();
     }
 
-    /**
-     * 选路要求镜投自己动手时（启动助手、写开无线调试）调一次「准备」（§12.10.2「什么时候自动启动」：回到前台、
-     * 选单独投、点开始时，且已配对）。同一条路线只调一次，路线变了再调；实现本身是幂等的。
-     */
-    private void autoPrepare(Route r, VdBuiltinActions.Trigger why) {
+    /** M3：两种引导都先摘下待续接目标，关页后只续投一次。V10 另需确认选中的 App。 */
+    private void finishGuide(String message, boolean confirmApp) {
+        Target continuation = next;
+        boolean pick = fromOptions && selected() == null;
+        if (test == null && fromOptions && !pick) VdUi.setSingle(activity, true);
+        close();
         if (test != null) return;
+        if (message != null) activity.showSnack(message, "check", 3000);
+        if (continuation != null) continueCast(continuation);
+        else if (pick || confirmApp && selected() == null) openApps(false, null, "");
+        else if (confirmApp) confirmSelection(selected(), null, false);
+    }
+
+    /** 回前台、选 App 或开始投屏时按路线准备。同一路线只触发一次，引擎仍须幂等（§12.10.2）。 */
+    private boolean autoPrepare(Route r, VdBuiltinActions.Trigger why) {
+        if (test != null) return false;
         if (r != Route.LAUNCH && r != Route.AUTO_ENABLE) {
             if (!r.preparing()) autoPrepared = null;
-            return;
+            return false;
         }
-        if (r == autoPrepared) return;
+        if (r == autoPrepared) return false;
         autoPrepared = r;
         engine().prepare(why);
+        return true;
     }
 
     /** 上一轮因为不在 Wi‑Fi / 无线调试关着失败，现在条件有了：自动再准备一次（每次失败只一次；集成检视 M5）。 */
     private boolean causeRetried;
 
-    private void retryWhenCauseGone() {
-        VdBuiltinUi.State s = engine().state();
-        if (!s.helper.failed()) {
-            causeRetried = false;
-            return;
-        }
-        if (causeRetried || !VdSetupFlow.prepareCauseGone(s, sys())) return;
+    private boolean retryWhenCauseGone(Inputs inputs) {
+        if (!inputs.state.helper.failed()) causeRetried = false;
+        if (causeRetried || !VdSetupFlow.prepareCauseGone(inputs.state, inputs.system)) return false;
         causeRetried = true;
         engine().prepare(VdBuiltinActions.Trigger.ENVIRONMENT_CHANGED);
+        return true;
     }
 
     int sdk() {
@@ -429,15 +419,20 @@ final class VdPages {
     int sdkOverride;
     ShizukuStatus status() { return snapshot().status; }
     boolean wasReady() { return test == null ? VdUi.wasReady(activity) : test.wasReady(); }
-    /**
-     * 一次读出的 Shizuku 状态和启动判定（检视 M1、M2：渲染、成功判定、下次唤醒都用同一份）。夹具用固定值。
-     */
+    /** M1、M2：渲染、成功判定、下次唤醒使用同一次 snapshot(now)。夹具使用固定值。 */
     ShizukuClient.Snapshot snapshot() {
         if (test != null) return new ShizukuClient.Snapshot(0, test.shizuku(), test.startPhase(), -1, test.startTries(), 0);
         return shizuku.snapshot(shizuku.now());
     }
     /** 这次要投的是一个 App：选的就是它，或者正为它准备（从提醒里「改用」的，准备好了才记下投法）。 */
     boolean wantsSingle() { return single() || prepTarget != null; }
+
+    /** 调用方先清掉待续接的目标，再读取当前应用。这样页面回调重入时不会重复开始（M3）。 */
+    private void continueCast(Target target) {
+        VdUi.App app = selected();
+        if (app == null) openApps(false, target, "");
+        else startApp(target, app);
+    }
 
     /** 真的开始投这个 App：到这一步才算选了「只投一个 App」。 */
     private void startApp(Target target, VdUi.App app) {
@@ -446,10 +441,7 @@ final class VdPages {
     }
 
     boolean single() { return test == null ? VdUi.single(activity) : test.single(); }
-    /**
-     * 检视 m6：已选 App 的名字缓存起来（首页每 500 ms 刷新一次，不能每次都查 PackageManager）；
-     * 选择变了或回到前台（可能卸载 / 改名过）时重新读。
-     */
+    /** 首页每 500 ms 刷新，缓存 App 名避免反复查包。换选择或回前台（卸载、改名）时重读。 */
     VdUi.App selected() {
         if (test != null) return test.single() ? TestExtras.APP : null;
         String pkg = VdUi.selectedPackage(activity);
@@ -464,11 +456,7 @@ final class VdPages {
     private String selectedPkg;
     private VdUi.App selectedApp;
     private boolean selectedLoaded;
-    /**
-     * 检视 m6：App 图标按包名缓存（选 App 页每输入一个字就重画整个列表），回到前台时清空。
-     * WP-V-verify §7.3 第 2 条：选 App 页里的图标在后台线程读（{@link #ICON_LOADER}），读到后再填进行里；
-     * 缓存是进程级的，两个线程都会读写。
-     */
+    /** 按包名缓存图标，避免每次输入都重读。进程内 UI 和后台加载线程共享，回前台时清空（§7.3）。 */
     private static final java.util.Map<String, android.graphics.drawable.Drawable.ConstantState> ICONS =
             new java.util.concurrent.ConcurrentHashMap<>();
     /** 后台读 App 列表（名字）。和读图标分两个线程，免得刷新列表挡住图标。 */
@@ -479,16 +467,11 @@ final class VdPages {
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
     /** 每次画选 App 页 / 关页加一，后台结果回来时用它判断页面还是不是同一个。 */
     private int appsGen;
-    /**
-     * 补检视 m3：正在后台读图标的包名（进程级），同一个包名只排一个任务；读完（成功或失败）才移除。
-     */
+    /** 同一包名只排一次后台读取，成功或失败后才从进程级集合移除（m3）。 */
     private static final java.util.Set<String> ICON_LOADING = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** 图标读完后交给哪个页面（弱引用，排队的任务不持有 Activity）。 */
     private static volatile java.lang.ref.WeakReference<VdPages> iconTarget = new java.lang.ref.WeakReference<>(null);
-    /**
-     * 当前选 App 页里还在等图标的框，按包名记（只在主线程读写）。每次重画列表、关页时清空，
-     * 所以回调只会填到当前页面里的行，不会去碰已经移除的框（补检视 m3）。
-     */
+    /** 仅主线程访问。重画列表和关页清空等待者，迟到的图标只填到当前页面（m3）。 */
     private final java.util.Map<String, List<FrameLayout>> iconWaiters = new java.util.HashMap<>();
 
     private static java.util.concurrent.ExecutorService loader(String name) {
@@ -518,10 +501,7 @@ final class VdPages {
         }
     }
 
-    /**
-     * 图标缓存清理代次（REVIEW-textbreak m5）：后台任务开始时记下，写缓存时代次变了（期间清过缓存）就不写，
-     * 免得已经清掉的图标又被旧任务填回去。和 {@link #ICONS} 用同一把锁。
-     */
+    /** 与 ICONS 同锁。后台任务开始时记下代次，写回时若缓存已清理就丢弃旧结果（m5）。 */
     private static int iconGen;
 
     void resume() {
@@ -583,27 +563,29 @@ final class VdPages {
             out.putBoolean("vdCodeChosen", builtin.codeChosen);
             out.putBoolean("vdPairingInteracted", builtin.pairingInteracted);
         }
-        if (prepTarget != null) {
-            out.putString("vdPrepHost", prepTarget.host);
-            out.putString("vdPrepName", prepTarget.name);
-            out.putInt("vdPrepPort", prepTarget.port);
-            out.putString("vdPrepTvId", prepTarget.tvId);
-            out.putBoolean("vdPrepRetried", prepRetried);
-        }
-        if (next != null) {
-            out.putString("vdHost", next.host);
-            out.putString("vdName", next.name);
-            out.putInt("vdPort", next.port);
-            out.putString("vdTvId", next.tvId);
-        }
+        saveTarget(out, "vdPrep", prepTarget);
+        if (prepTarget != null) out.putBoolean("vdPrepRetried", prepRetried);
+        saveTarget(out, "vd", next);
         if (search != null) out.putString("vdSearch", search.getText().toString());
     }
 
+    private static void saveTarget(Bundle out, String prefix, Target target) {
+        if (target == null) return;
+        out.putString(prefix + "Host", target.host);
+        out.putString(prefix + "Name", target.name);
+        out.putInt(prefix + "Port", target.port);
+        out.putString(prefix + "TvId", target.tvId);
+    }
+
+    private static Target readTarget(Bundle state, String prefix) {
+        String host = state.getString(prefix + "Host");
+        return host == null ? null : Target.of(state.getString(prefix + "Name"), host, state.getInt(prefix + "Port"))
+                .withId(state.getString(prefix + "TvId"));
+    }
+
     void restore(Bundle state) {
-        String host = state.getString("vdHost");
-        if (host != null) {
-            next = Target.of(state.getString("vdName"), host, state.getInt("vdPort")).withId(state.getString("vdTvId"));
-        }
+        Target saved = readTarget(state, "vd");
+        if (saved != null) next = saved;
         fromOptions = state.getBoolean("vdFromOptions");
         page = Page.valueOf(state.getString("vdPage", Page.NONE.name()));
         pairParent = Page.valueOf(state.getString("vdPairParent", Page.NONE.name()));
@@ -613,10 +595,9 @@ final class VdPages {
             // binder 都是保存以后的事，从 0 比（收到过活的 → 回原页按启动判定显示；没收到过 → 留在配对页）
             pairMark = PROCESS.equals(state.getString("vdProcess")) ? state.getInt("vdPairMark", 0) : 0;
         }
-        String prep = state.getString("vdPrepHost");
+        Target prep = readTarget(state, "vdPrep");
         if (prep != null) {
-            prepTarget = Target.of(state.getString("vdPrepName"), prep, state.getInt("vdPrepPort"))
-                    .withId(state.getString("vdPrepTvId"));
+            prepTarget = prep;
             prepRetried = state.getBoolean("vdPrepRetried");
             main.removeCallbacks(prepGiveUp);
             main.postDelayed(prepGiveUp, PREP_WAIT_MS);
@@ -643,15 +624,14 @@ final class VdPages {
     }
 
     /** 当前开着的是 Shizuku 引导（第一次设置、重新激活、配对页）。 */
-    private boolean guide() {
-        return page == Page.SETUP || page == Page.REACTIVATE || page == Page.PAIR;
-    }
+    private boolean guide() { return page == Page.SETUP || page == Page.REACTIVATE || page == Page.PAIR; }
 
     /** 关掉整个覆盖层（不管开了几层）；夹具切换用（检视 m5），用户按返回仍只退一层。 */
     void closeAll() {
-        if (page == Page.NONE) return;
-        close();
-        activity.refreshStatus();
+        if (open()) {
+            close();
+            activity.refreshStatus();
+        }
     }
 
     void test(TestExtras.VdCase sample) {
@@ -675,12 +655,10 @@ final class VdPages {
                 builtin.render(builtinModel());
             }
             if (fixture.prepTarget) prepTarget = TestExtras.TV;
-            if (fixture.manual) activity.root().post(() -> {
-                if (test == sample) openManual();
-            });
-            if (fixture.qrPick) activity.root().post(() -> {
-                if (test == sample) pickQrTv();
-            });
+            if (fixture.manual || fixture.qrPick) {
+                Runnable panel = fixture.manual ? this::openManual : this::pickQrTv;
+                activity.root().post(() -> { if (test == sample) panel.run(); });
+            }
             if (fixture.pip) {
                 // V67：小窗读这个夹具的假引擎（只在 debug 夹具里）
                 QrPairPipActivity.testEngine = fixture.engine;
@@ -690,32 +668,22 @@ final class VdPages {
             return;
         }
         switch (sample) {
-            case V01:
-            case V02:
-                activity.showVdOptions();
-                break;
-            case V05: case V06: case V07: case V08: case V09: case V10: case V31: case V36:
-                setup(false, false, null);
+            case V01, V02 -> activity.showVdOptions();
+            case V05, V06, V07, V08, V09, V10, V31, V36 -> {
+                setup(false, false, null, snapshot());
                 if (sample == TestExtras.VdCase.V08) {
                     testDialog = new AlertDialog.Builder(activity).setTitle(Copy.VD_TEST_GRANT_TITLE)
                             .setMessage(Copy.VD_TEST_GRANT_BODY)
                             .setPositiveButton(Copy.VD_TEST_ALLOW, null)
                             .setNegativeButton(Copy.VD_TEST_DENY, null).show();
                 }
-                break;
-            case V11: case V32: case V33: case V35:
-                setup(true, false, null);
-                break;
-            case V34:
-                setup(true, false, null);
-                openPair();
-                break;
-            case V12: case V13: case V14:
-                openApps(false, null, sample == TestExtras.VdCase.V13 ? Copy.VD_TEST_QUERY
-                        : sample == TestExtras.VdCase.V14 ? Copy.VD_TEST_NO_QUERY : "");
-                break;
-            default:
-                break;
+            }
+            case V11, V32, V33, V34, V35 -> {
+                setup(true, false, null, snapshot());
+                if (sample == TestExtras.VdCase.V34) openPair();
+            }
+            case V12, V13, V14 -> openApps(false, null, sample == TestExtras.VdCase.V13 ? Copy.VD_TEST_QUERY
+                    : sample == TestExtras.VdCase.V14 ? Copy.VD_TEST_NO_QUERY : "");
         }
     }
 
@@ -730,17 +698,19 @@ final class VdPages {
                 QrPairPipActivity.closeIfOpen();
             }
         }
-        if (page == Page.PAIR && (pairParent == Page.SETUP || pairParent == Page.REACTIVATE)) {
-            // 配对页返回 = 回到进来的那一页（第一次设置 / 重新激活），不是回首页
+        if (page == Page.PAIR) leavePairPage();
+        else close();
+        activity.refreshStatus();
+        return true;
+    }
+
+    /** 配对页回到进来的那一页（第一次设置 / 重新激活）；没有上级才回首页。 */
+    private void leavePairPage() {
+        if (pairParent == Page.SETUP || pairParent == Page.REACTIVATE) {
             page = pairParent;
             drawnState = null;
             renderSetup(snapshot());
-            activity.refreshStatus();
-            return true;
-        }
-        close();
-        activity.refreshStatus();
-        return true;
+        } else close();
     }
 
     void close() {
@@ -767,39 +737,52 @@ final class VdPages {
         activity.showVdOverlay(null);
     }
 
-    void start(Target target) {
-        if (wantsSingle() && VdUi.supported(sdk())) {
-            Route r = route();
-            if (r == Route.NO_WIRELESS) {
-                // 这台手机没有无线调试：单独投用不了，带用户去「投什么」看原因、改投整个屏幕。那一块可能本来就在眼前，再说一句
-                activity.showVdOptions();
-                activity.showSnack(CopyHome.HM_APP_CANT, "info", 4000);
-                return;
-            }
-            if (r != Route.SHIZUKU_LEGACY) {
-                startBuiltin(target, r);
-                return;
-            }
-        }
-        VdUi.App app = selected();
-        // 检视 M3：收到 binder 还在确认时也进引导页，暂存目标，稳定后自动继续；又停了就在页面上给重试
+    void start(Target target) { start(target, false); }
+
+    /** 提醒中改投单个 App，中途退出仍投整个屏幕。 */
+    void startSingle(Target target) { start(target, true); }
+
+    private void start(Target target, boolean fromReminder) {
         ShizukuClient.Snapshot s = snapshot();
-        switch (VdUi.start(single(), sdk(), s.status, wasReady(), app != null, s.phase)) {
-            case SCREEN: activity.beginStart(target, null); break;
-            case APP: activity.beginStart(target, app); break;
-            case PICK_APP: openApps(false, target, ""); break;
-            case REACTIVATE: setup(true, false, target); break;
-            case SETUP: setup(false, false, target); break;
+        if (!fromReminder && (!wantsSingle() || !VdUi.supported(sdk()))) {
+            startLegacy(target, false, s);
+            return;
+        }
+        Inputs inputs = VdUi.supported(sdk()) ? new Inputs(s) : null;
+        Route r = inputs == null ? Route.UNSUPPORTED : inputs.route;
+        if (r.disabled()) {
+            // 冷启动时才发现单独投不可用：不计提醒次数。首页则让用户改投整个屏幕。
+            if (fromReminder) ScreenCastReminder.forget(activity);
+            else activity.showVdOptions();
+            activity.showSnack(CopyHome.HM_APP_CANT, "info", 4000);
+        } else if (r == Route.SHIZUKU_LEGACY) {
+            startLegacy(target, fromReminder, s);
+        } else {
+            startBuiltin(target, inputs, fromReminder);
+        }
+    }
+
+    /** M3：确认期间暂存目标，稳定后自动继续，又停了留在引导页重试。提醒里改投时到真正开始才记下投法。 */
+    private void startLegacy(Target target, boolean fromReminder, ShizukuClient.Snapshot s) {
+        VdUi.App app = selected();
+        switch (VdUi.start(fromReminder || single(), sdk(), s.status, wasReady(), app != null, s.phase)) {
+            case SCREEN -> activity.beginStart(target, null);
+            case APP -> {
+                if (fromReminder) startApp(target, app);
+                else activity.beginStart(target, app);
+            }
+            case PICK_APP -> openApps(false, target, "");
+            case REACTIVATE -> setup(true, fromReminder, target, s);
+            case SETUP -> setup(false, fromReminder, target, s);
         }
     }
 
     /** §12.10.2「路线 → 界面」里点「开始投屏」那一列；§12.5「开始」第 1 条：选路不是 READY 时不直接开始。 */
-    private void startBuiltin(Target target, Route r) {
-        VdUi.App app = selected();
+    private void startBuiltin(Target target, Inputs inputs, boolean fromReminder) {
+        Route r = inputs.route;
         if (r.ready()) {
             prepTarget = null;
-            if (app == null) openApps(false, target, "");
-            else startApp(target, app);
+            continueCast(target);
             return;
         }
         if (r.preparing() || r == Route.LAUNCH_FAILED && !prepRetried) {
@@ -809,19 +792,15 @@ final class VdPages {
             prepTarget = target;
             main.removeCallbacks(prepGiveUp);
             if (test == null) main.postDelayed(prepGiveUp, PREP_WAIT_MS);
-            if (test == null) {
-                if (r == Route.PREPARING) {
-                    // 已经在准备，等结果
-                } else {
-                    autoPrepared = r;
-                    engine().prepare(VdBuiltinActions.Trigger.START_CAST);
-                }
+            if (test == null && r != Route.PREPARING) {
+                autoPrepared = r;
+                engine().prepare(VdBuiltinActions.Trigger.START_CAST);
             }
             activity.refreshStatus();
             return;
         }
         VdSetupFlow.Flow flow = VdSetupFlow.flowFor(r);
-        if (flow != null) openBuiltin(flow, false, target);
+        if (flow != null) openBuiltin(flow, fromReminder && r != Route.LAUNCH_FAILED, target, inputs.setupModel());
     }
 
     /** 点了开始在等准备：就绪就接着开始；这一轮又失败了进 V49 一步页；要用户做一步时进对应的页。 */
@@ -838,19 +817,14 @@ final class VdPages {
             giveUpPreparing(target, VdSetupFlow.Flow.FAILED);
             return;
         }
-        if (r.ready()) {
-            prepTarget = null;
-            prepRetried = false;
-            VdUi.App app = selected();
-            if (app == null) openApps(false, target, "");
-            else startApp(target, app);
-            return;
-        }
         if (r == Route.LAUNCH_FAILED && !prepSawLaunching) return; // 再试的那一轮还没开始
         prepTarget = null;
         prepRetried = false;
-        VdSetupFlow.Flow flow = VdSetupFlow.flowFor(r);
-        if (flow != null) openBuiltin(flow, false, target);
+        if (r.ready()) continueCast(target);
+        else {
+            VdSetupFlow.Flow flow = VdSetupFlow.flowFor(r);
+            if (flow != null) openBuiltin(flow, false, target);
+        }
     }
 
     private void prepTimedOut() {
@@ -866,93 +840,69 @@ final class VdPages {
     }
 
     private void giveUpPreparing(Target target, VdSetupFlow.Flow flow) {
-        prepTarget = null;
-        prepRetried = false;
-        main.removeCallbacks(prepGiveUp);
+        cancelPreparation();
         openBuiltin(flow, false, target);
         activity.refreshStatus();
     }
 
     void reactivate() {
         ShizukuClient.Snapshot s = snapshot();
-        setup(VdUi.start(true, sdk(), s.status, true, true, s.phase) == VdUi.Start.REACTIVATE, false, null);
+        setup(VdUi.start(true, sdk(), s.status, true, true, s.phase) == VdUi.Start.REACTIVATE, false, null, s);
+    }
+
+    private void cancelPreparation() {
+        prepTarget = null;
+        prepRetried = false;
+        main.removeCallbacks(prepGiveUp);
     }
 
     void selectScreen() {
         // 正等着助手准备好接着投 App 时改成了整个屏幕：不等了
-        prepTarget = null;
-        prepRetried = false;
-        main.removeCallbacks(prepGiveUp);
+        cancelPreparation();
         if (test == null) VdUi.setSingle(activity, false);
         activity.refreshStatus();
     }
 
-    /** @param again 已经选着「只投一个 App」、又没别的要做时再点一次：做什么 */
+    /** 两条路径都先处理未完成的引导。已有选择时再点一次，首页不动，投屏中换 App。 */
     private void selectSingle(Runnable again) {
         if (test != null || !VdUi.supported(sdk())) return;
-        Route r = route();
-        if (r == Route.NO_WIRELESS) return;
-        if (r != Route.SHIZUKU_LEGACY) {
-            selectBuiltin(r, again);
-            return;
-        }
-        VdUi.App app = selected();
         ShizukuClient.Snapshot s = snapshot();
-        VdUi.Start start = VdUi.start(true, sdk(), s.status, wasReady(), app != null, s.phase);
-        switch (start) {
-            case APP:
-                if (VdUi.single(activity)) {
-                    again.run();
-                    break;
-                }
-                VdUi.setSingle(activity, true);
-                activity.refreshStatus();
-                break;
-            case PICK_APP:
+        Route r = new Inputs(s).route;
+        if (r.disabled()) return;
+        VdUi.App app;
+        if (r == Route.SHIZUKU_LEGACY) {
+            app = selected();
+            VdUi.Start start = VdUi.start(true, sdk(), s.status, wasReady(), app != null, s.phase);
+            if (start == VdUi.Start.SETUP || start == VdUi.Start.REACTIVATE) {
                 activity.closeVdOptionsNow();
-                openApps(false, null, "");
-                break;
-            case SETUP:
-            case REACTIVATE:
+                setup(start == VdUi.Start.REACTIVATE, true, null, s);
+                return;
+            }
+        } else {
+            // §12.10.2：已配对时自动准备；LAUNCH_FAILED 等点开始再重试。
+            if (r != Route.SETUP) {
+                autoPrepared = null;
+                autoPrepare(r, VdBuiltinActions.Trigger.PICK_APP);
+            }
+            VdSetupFlow.Flow flow = r == Route.LAUNCH_FAILED ? null : VdSetupFlow.flowFor(r);
+            if (flow != null) {
                 activity.closeVdOptionsNow();
-                setup(start == VdUi.Start.REACTIVATE, true, null);
-                break;
-            default: break;
+                openBuiltin(flow, true, null);
+                return;
+            }
+            app = selected();
         }
-    }
-
-    /**
-     * 12+ 内置路径 / 已就绪时在面板里选单独投（§12.10.2「什么时候自动启动」：选单独投时已配对就自动准备）：
-     * 没设置过 → 首次设置页；要用户做一步 → 对应的一步页（做完回首页）；其余记下选择，没选过 App 就去选。
-     */
-    private void selectBuiltin(Route r, Runnable again) {
-        if (r == Route.SETUP) {
-            activity.closeVdOptionsNow();
-            openBuiltin(VdSetupFlow.Flow.SETUP, true, null);
-            return;
-        }
-        autoPrepared = null;
-        autoPrepare(r, VdBuiltinActions.Trigger.PICK_APP);
-        VdSetupFlow.Flow flow = r == Route.LAUNCH_FAILED ? null : VdSetupFlow.flowFor(r);
-        if (flow != null) {
-            activity.closeVdOptionsNow();
-            openBuiltin(flow, true, null);
-            return;
-        }
-        if (selected() == null) {
+        if (app == null) {
             activity.closeVdOptionsNow();
             openApps(false, null, "");
-            return;
-        }
-        if (VdUi.single(activity)) {
+        } else if (VdUi.single(activity)) {
             again.run();
-            return;
+        } else {
+            VdUi.setSingle(activity, true);
+            activity.refreshStatus();
         }
-        VdUi.setSingle(activity, true);
-        activity.refreshStatus();
     }
 
-    /** 这台手机能不能只投一个 App（Android 10 及以下、没有无线调试的不能）。 */
     /** 同 {@link #canSingle()}，给没有首页的入口（快捷图标）用。 */
     static boolean canSingle(android.content.Context ctx) {
         int sdk = Build.VERSION.SDK_INT;
@@ -966,43 +916,9 @@ final class VdPages {
                 new VdBuiltinUi.Sys(true, true, VdRoute.Wd.ON), s.status, s.phase)).disabled();
     }
 
+    /** 这台手机能不能只投一个 App（Android 10 及以下、没有无线调试的不能）。 */
     boolean canSingle() {
         return VdUi.supported(sdk()) && !route().disabled();
-    }
-
-    /**
-     * 第一次投整个屏幕的提醒里选了「改用只投一个 App」：换成单独投，接着投这台电视。还要设置 / 选 App 的先去做，
-     * 做完接着投；中途退出来的，投法还是原来的整个屏幕（和首页点「只投一个 App」一样，做完才记下）。
-     */
-    void startSingle(Target target) {
-        if (!canSingle()) {
-            // 刚冷启动时提醒里读到的还是没拼好的状态，这时才知道做不到：说一声，也不算提醒过，下次投整个屏幕照样提醒
-            ScreenCastReminder.forget(activity);
-            activity.showSnack(CopyHome.HM_APP_CANT, "info", 4000);
-            return;
-        }
-        Route r = route();
-        if (r != Route.SHIZUKU_LEGACY) {
-            VdSetupFlow.Flow flow = r == Route.LAUNCH_FAILED ? null : VdSetupFlow.flowFor(r);
-            if (flow != null) {
-                openBuiltin(flow, true, target);
-                return;
-            }
-            startBuiltin(target, r);
-            return;
-        }
-        VdUi.App app = selected();
-        ShizukuClient.Snapshot s = snapshot();
-        VdUi.Start start = VdUi.start(true, sdk(), s.status, wasReady(), app != null, s.phase);
-        switch (start) {
-            case APP:
-                startApp(target, app);
-                break;
-            case PICK_APP: openApps(false, target, ""); break;
-            case SETUP:
-            case REACTIVATE: setup(start == VdUi.Start.REACTIVATE, true, target); break;
-            default: break;
-        }
     }
 
     /** 首页「投什么」两张卡要不要重画。 */
@@ -1013,10 +929,7 @@ final class VdPages {
         return key;
     }
 
-    /**
-     * 首页「投什么」：两种投法直接摆出来，点哪张就用哪种；和投屏中的「投什么」面板（{@link #options}）用同一套动作。
-     * 「只投一个 App」的好处只写这台手机做得到的；做不到单独投的手机只写原因。
-     */
+    /** 首页两张卡与投屏中面板共用动作。只展示当前手机支持的能力，不支持时写原因。 */
     View homeChoices(Runnable refresh) {
         boolean single = single();
         LinearLayout body = ui.vbox();
@@ -1031,11 +944,12 @@ final class VdPages {
         }), PhoneUi.fillW());
 
         VdUi.App app = selected();
-        Route r = VdUi.supported(sdk()) ? route() : Route.UNSUPPORTED;
+        Inputs inputs = VdUi.supported(sdk()) ? new Inputs(snapshot()) : null;
+        Route r = inputs == null ? Route.UNSUPPORTED : inputs.route;
         HomePanels.Choice one = new HomePanels.Choice();
         one.title = Copy.VD_OPT_APP;
         one.selected = single;
-        one.disabled = !canSingle();
+        one.disabled = r.disabled();
         one.icon = app != null && !one.disabled ? icon(app, single) : ui.iconBox("vd", single && !one.disabled, false);
         if (one.disabled) {
             one.state = r == Route.UNSUPPORTED ? VdUi.optionState(sdk(), status(), wasReady(), app)
@@ -1044,7 +958,7 @@ final class VdPages {
             one.good = VdUi.lockMayStop(sdk()) ? new String[] {CopyHome.HM_APP_FREE, CopyHome.HM_APP_PRIVATE}
                     : new String[] {CopyHome.HM_APP_FREE, CopyHome.HM_APP_LOCK, CopyHome.HM_APP_PRIVATE};
             if (app != null) one.picked = Copy.f(single ? CopyHome.HM_APP_PICKED : CopyHome.HM_APP_LAST, app.label);
-            homeState(one, r, app);
+            homeState(one, inputs, app);
         }
         body.addView(HomePanels.choice(ui, one, v -> {
             // 卡大、容易误点，下面又有「换一个 App」：已经选着就不动
@@ -1053,12 +967,7 @@ final class VdPages {
         }), ui.fillW(10));
 
         PhoneUi.Flow links = new PhoneUi.Flow(activity, ui.dp(8), 0);
-        if (VdUi.changeAppLink(r, app)) {
-            links.addView(ui.link(Copy.VD_OPT_CHANGE_APP, "apps", true, false, v -> changeApp()));
-        }
-        if (VdHelperUi.entryVisible(sdk(), activity.vdHelper().actions().snapshot().romBlocked)) {
-            links.addView(activity.vdHelper().entryLink());
-        }
+        optionLinks(links, r, app);
         if (links.getChildCount() > 0) {
             // 链接的触摸区有 48 dp 高，下面的留白收一点，和别的区块间距一致
             LinearLayout.LayoutParams p = PhoneUi.fillW();
@@ -1069,11 +978,12 @@ final class VdPages {
     }
 
     /** 状态行：选着单独投时写还差什么；没选它时只写「第一次要设置」（其余的点了自然会带过去，不占地方）。 */
-    private void homeState(HomePanels.Choice one, Route r, VdUi.App app) {
-        ShizukuClient.Snapshot s = snapshot();
+    private void homeState(HomePanels.Choice one, Inputs inputs, VdUi.App app) {
+        Route r = inputs.route;
+        ShizukuClient.Snapshot s = inputs.z;
         if (builtinUi(r)) {
             if (!r.ready() && (one.selected || r == Route.SETUP)) {
-                one.state = VdSetupFlow.rowSub(r, sdk(), helperBusy());
+                one.state = VdSetupFlow.rowSub(r, sdk(), inputs.state.helper.launching());
                 one.stateAmber = VdSetupFlow.rowAmber(r);
                 return;
             }
@@ -1094,45 +1004,49 @@ final class VdPages {
     /** 「投什么」面板要不要重画（和 {@link #options} 用同样的输入，一份快照）。 */
     List<Object> optionKey() {
         VdUi.App app = selected();
-        ShizukuClient.Snapshot s = snapshot();
+        Inputs inputs = new Inputs(snapshot());
+        ShizukuClient.Snapshot s = inputs.z;
         return java.util.Arrays.asList(single(), sdk(), s.status, s.phase == ShizukuStartWatch.Phase.CONFIRMING,
-                wasReady(), app == null ? null : app.pkg, route(), helperBusy());
+                wasReady(), app == null ? null : app.pkg, inputs.route, inputs.state.helper.launching());
     }
 
     View options(Runnable refresh, Runnable done) {
         LinearLayout body = ui.vbox();
         boolean single = single();
-        body.addView(option(false, !single, null, false, () -> { selectScreen(); refresh.run(); }), PhoneUi.fillW());
+        body.addView(option(false, !single, null, () -> { selectScreen(); refresh.run(); },
+                true, Copy.VD_OPT_SCREEN_DESC, null, ui.c.amberText), PhoneUi.fillW());
         VdUi.App app = selected();
         // 复检 M3：副文按同一份快照，收到 binder 还在确认时不说「已设置好」
         ShizukuClient.Snapshot s = snapshot();
-        Route r = VdUi.supported(sdk()) ? route() : Route.UNSUPPORTED;
-        if (builtinUi(r)) {
-            body.addView(builtinOption(r, single, app, () -> { selectSingle(this::changeApp); refresh.run(); }),
-                    ui.fillW(10));
-        } else {
-            String state = VdUi.optionState(sdk(), s.status, s.phase, wasReady(), app);
-            boolean settled = s.status.ready() && s.phase != ShizukuStartWatch.Phase.CONFIRMING;
-            body.addView(option(true, single, state, settled, () -> { selectSingle(this::changeApp); refresh.run(); }),
-                    ui.fillW(10));
-        }
-        // 投屏中的面板里，已经选着时再点一次 = 换 App（协调者 12-19 夜）
-        // 用户 12-19 夜：选过一次 App 之后，再点单独投只会选上它，面板里再也换不了别的 App——在选项卡下面给「换一个 App」
-        if (VdUi.changeAppLink(r, app)) {
-            body.addView(ui.link(Copy.VD_OPT_CHANGE_APP, "apps", true, false, v -> changeApp()), PhoneUi.wrap());
-        }
-        // WP-P1-UI-B（Q7；IMPL-SPEC §12.10.9）：单独投选项卡下面的「镜投助手设置」文字链接
-        if (VdHelperUi.entryVisible(sdk(), activity.vdHelper().actions().snapshot().romBlocked)) {
-            body.addView(activity.vdHelper().entryLink(), PhoneUi.wrap());
-        }
+        Inputs inputs = VdUi.supported(sdk()) ? new Inputs(s) : null;
+        Route r = inputs == null ? Route.UNSUPPORTED : inputs.route;
+        // 投屏中的面板里，已经选着时再点一次 = 换 App
+        Runnable pick = () -> {
+            selectSingle(this::changeApp);
+            refresh.run();
+        };
+        body.addView(appOption(inputs, s, single, app, pick), ui.fillW(10));
+        optionLinks(body, r, app);
         body.addView(ui.btn2(Copy.VD_DONE, false, v -> done.run()), ui.fillW(14));
         return body;
     }
 
-    /**
-     * 面板里的「换一个 App」：关面板、进选 App 页。正在单独投时进投屏中的换 App 页（电视上马上换），
-     * 否则记下新的选择、设为单独投、回首页（同第一次选 App）。
-     */
+    /** 选过 App 后仍能直接换一个，首页 Flow 使用自己的布局参数，面板链接按内容宽度排列。 */
+    private void optionLinks(android.view.ViewGroup out, Route r, VdUi.App app) {
+        if (VdUi.changeAppLink(r, app)) {
+            addLink(out, ui.link(Copy.VD_OPT_CHANGE_APP, "apps", true, false, v -> changeApp()));
+        }
+        if (VdHelperUi.entryVisible(sdk(), activity.vdHelper().actions().snapshot().romBlocked)) {
+            addLink(out, activity.vdHelper().entryLink());
+        }
+    }
+
+    private void addLink(android.view.ViewGroup out, View link) {
+        if (out instanceof LinearLayout) out.addView(link, PhoneUi.wrap());
+        else out.addView(link);
+    }
+
+    /** 关面板再换 App。投屏中立即切换，否则只设为单独投并回首页。 */
     private void changeApp() {
         activity.closeVdOptionsNow();
         openApps(activity.vdLive() != null, null, "");
@@ -1144,23 +1058,21 @@ final class VdPages {
                 && r != Route.UNSUPPORTED;
     }
 
-    /** 12+ 内置路径上的单独投选项（§12.10.2：状态行按路线换；没有无线调试时置灰）。 */
-    private View builtinOption(Route r, boolean selected, VdUi.App app, Runnable click) {
-        boolean busy = helperBusy();
-        return option(true, selected, VdSetupFlow.optionState(r, app, busy), r.ready(), click, !r.disabled(),
-                VdSetupFlow.optionDesc(sdk()), VdSetupFlow.optionIcon(r, busy), r.preparing() ? ui.c.text2 : ui.c.amberText);
+    private View appOption(Inputs inputs, ShizukuClient.Snapshot s, boolean selected, VdUi.App app, Runnable click) {
+        Route r = inputs == null ? Route.UNSUPPORTED : inputs.route;
+        if (builtinUi(r)) {
+            boolean busy = inputs.state.helper.launching();
+            return option(true, selected, VdSetupFlow.optionState(r, app, busy), click, !r.disabled(),
+                    VdSetupFlow.optionDesc(sdk()), VdSetupFlow.optionIcon(r, busy), r.preparing() ? ui.c.text2 : ui.c.amberText);
+        }
+        String state = VdUi.optionState(sdk(), s.status, s.phase, wasReady(), app);
+        String icon = VdUi.settled(s) ? "check" : Copy.VD_STATE_REACT.equals(state) ? "power" : "info";
+        return option(true, selected, state, click, VdUi.supported(sdk()),
+                VdUi.lockMayStop(sdk()) ? Copy.VD_OPT_APP_DESC_A12 : Copy.VD_OPT_APP_DESC, icon, ui.c.amberText);
     }
 
-    private View option(boolean app, boolean selected, String state, boolean done, Runnable click) {
-        boolean enabled = !app || VdUi.supported(sdk());
-        String desc = app ? VdUi.lockMayStop(sdk()) ? Copy.VD_OPT_APP_DESC_A12 : Copy.VD_OPT_APP_DESC
-                : Copy.VD_OPT_SCREEN_DESC;
-        String icon = done ? "check" : Copy.VD_STATE_REACT.equals(state) ? "power" : "info";
-        return option(app, selected, state, done, click, enabled, desc, icon, ui.c.amberText);
-    }
-
-    private View option(boolean app, boolean selected, String state, boolean done, Runnable click, boolean enabled,
-            String desc, String icon, int stateColor) {
+    private View option(boolean app, boolean selected, String state, Runnable click, boolean enabled,
+                        String desc, String icon, int stateColor) {
         LinearLayout row = ui.topRow();
         row.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
         row.addView(ui.iconBox(app ? "vd" : "phone", selected, false));
@@ -1169,16 +1081,9 @@ final class VdPages {
         texts.addView(ui.text(desc, PhoneType.HELP, ui.c.text2), ui.fillW(2));
         if (state != null) {
             // dev-verify-4 D1：Android 10 置灰时（.st.mute）不带图标、字重 500；有图标时图标对齐首行
-            LinearLayout line = ui.topRow();
             TextView label = ui.text(state, enabled ? PhoneType.VD_STATE : PhoneType.VD_STATE_MUTE,
                     enabled ? stateColor : ui.c.text3);
-            if (enabled) {
-                LinearLayout.LayoutParams ip = PhoneUi.lp(ui.dp(14), ui.dp(14));
-                ip.topMargin = Math.max(0, Math.round((label.getLineHeight() - ui.dp(14)) / 2f));
-                ip.rightMargin = ui.dp(5);
-                line.addView(ui.icon(icon, 14, stateColor), ip);
-            }
-            line.addView(label, PhoneUi.weight1());
+            LinearLayout line = statusLine(label, enabled ? ui.icon(icon, 14, stateColor) : null, 5);
             texts.addView(line, ui.fillW(8));
         }
         row.addView(texts, ui.weight1(12, 8));
@@ -1190,6 +1095,19 @@ final class VdPages {
                 selected ? ui.c.amber : ui.c.line2, selected ? 2 : 1), 14, v -> click.run());
         else row.setBackground(ui.rect(ui.c.bg, 14, ui.c.line2, 1));
         return row;
+    }
+
+    /** 14 dp 图标对齐首行，长状态自然换行。 */
+    LinearLayout statusLine(TextView label, View icon, int gap) {
+        LinearLayout line = ui.topRow();
+        if (icon != null) {
+            LinearLayout.LayoutParams ip = square(14);
+            ip.topMargin = Math.max(0, Math.round((label.getLineHeight() - ui.dp(14)) / 2f));
+            ip.rightMargin = ui.dp(gap);
+            line.addView(icon, ip);
+        }
+        line.addView(label, PhoneUi.weight1());
+        return line;
     }
 
     View icon(VdUi.App app, boolean selected) { return icon(app, selected, false); }
@@ -1293,19 +1211,20 @@ final class VdPages {
             shizuku.requestProbe(s.gen);
         }
         scheduleTick(s);
-        Route r = VdUi.supported(sdk()) ? route() : Route.UNSUPPORTED;
-        if (test == null && (single() || page == Page.BUILTIN || prepTarget != null)) {
-            autoPrepare(r, VdBuiltinActions.Trigger.ENVIRONMENT_CHANGED);
-            retryWhenCauseGone();
+        boolean prepare = test == null && (single() || page == Page.BUILTIN || prepTarget != null);
+        Inputs inputs = VdUi.supported(sdk()) || prepare || page == Page.BUILTIN ? new Inputs(s) : null;
+        Route r = inputs == null ? Route.UNSUPPORTED : inputs.route;
+        if (prepare) {
+            // prepare 可能同步发布新状态。只在实际发出动作后重取输入，沿用本轮排定唤醒的 Shizuku 快照。
+            if (autoPrepare(r, VdBuiltinActions.Trigger.ENVIRONMENT_CHANGED)) inputs = new Inputs(s);
+            if (retryWhenCauseGone(inputs) && page == Page.BUILTIN) inputs = new Inputs(s);
         }
         followPreparing(r);
         if (page == Page.BUILTIN) {
-            VdSetupPages.Model m = builtinModel();
-            VdSetupFlow.Flow follow = VdSetupFlow.follow(builtin.flow, m.route);
+            VdSetupPages.Model m = inputs.setupModel();
+            VdSetupFlow.Flow follow = VdSetupFlow.follow(builtin.flow, m.route());
             if (follow != builtin.flow) {
-                Target keep = next;
-                boolean opts = fromOptions;
-                openBuiltin(follow, opts, keep);
+                openBuiltin(follow, fromOptions, next, m);
             } else if (builtin.finished(m) && test == null) {
                 builtinDone();
                 return;
@@ -1326,17 +1245,7 @@ final class VdPages {
         if (page == Page.SETUP || page == Page.REACTIVATE) {
             if (test == null && VdUi.activated(s.status, s.phase) && s.verified
                     && (next != null || page == Page.REACTIVATE)) {
-                Target continuation = next;
-                boolean react = page == Page.REACTIVATE;
-                boolean pick = fromOptions && selected() == null;
-                if (fromOptions && selected() != null) VdUi.setSingle(activity, true);
-                close();
-                if (react) activity.showSnack(Copy.VD_SNACK_REACTIVATED, "check", 3000);
-                if (continuation != null) {
-                    VdUi.App app = selected();
-                    if (app == null) openApps(false, continuation, "");
-                    else startApp(continuation, app);
-                } else if (pick) openApps(false, null, "");
+                finishGuide(page == Page.REACTIVATE ? Copy.VD_SNACK_REACTIVATED : null, false);
             } else {
                 renderSetup(s);
             }
@@ -1344,22 +1253,22 @@ final class VdPages {
         activity.refreshStatus();
     }
 
-    /**
-     * 按快照里的「多久后阶段会变」安排下一次更新（只在前台）。快照算出的间隔至少 1 ms：到点醒来时阶段还没变
-     * 就按新快照再排一次，不会丢掉唯一一次唤醒（检视 M2）。
-     */
+    /** M2：前台按快照排唤醒，至少 1 ms。边界上阶段未变则按新快照再排，不能漏掉唯一一次唤醒。 */
     private void scheduleTick(ShizukuClient.Snapshot s) {
-        main.removeCallbacks(tick);
-        if (test != null || !resumed || s.recheckIn < 0) return;
-        main.postDelayed(tick, s.recheckIn);
+        scheduleTick(main, tick, s, test == null && resumed);
     }
 
-    private void setup(boolean react, boolean fromOptions, Target continuation) {
+    static void scheduleTick(android.os.Handler main, Runnable tick, ShizukuClient.Snapshot s, boolean active) {
+        main.removeCallbacks(tick);
+        if (active && s.recheckIn >= 0) main.postDelayed(tick, Math.max(1, s.recheckIn));
+    }
+
+    private void setup(boolean react, boolean fromOptions, Target continuation, ShizukuClient.Snapshot s) {
         page = react ? Page.REACTIVATE : Page.SETUP;
         this.fromOptions = fromOptions;
         next = continuation;
         drawnState = null;
-        renderSetup(snapshot());
+        renderSetup(s);
     }
 
     private boolean flag(String name) { return Settings.Global.getInt(activity.getContentResolver(), name, 0) == 1; }
@@ -1389,54 +1298,39 @@ final class VdPages {
                     : VdUi.optionState(sdk(), status, false, null)), PhoneUi.fillW());
             if (VdUi.supported(sdk())) {
                 LinearLayout group = steps();
-                group.addView(step(1, 1, false, Copy.VD_OLD_STEP_TITLE, Copy.VD_OLD_STEP_BODY,
-                        null, null, Copy.VD_OLD_STEP_BTN, this::download));
+                step(group, 1, 1, false, Copy.VD_OLD_STEP_TITLE, Copy.VD_OLD_STEP_BODY, Copy.VD_OLD_STEP_BTN, this::download);
                 content.addView(group, ui.fillW(16));
             }
             return;
         }
-        if (react) {
-            // B7：先试「在 Shizuku 里点启动」；报错或 10 秒还没起来就走下面的「重新配对」（不再写「配对不用再做」）
-            content.addView(lead(Copy.VD_REACT_LEAD), PhoneUi.fillW());
-            LinearLayout steps = steps();
-            int at = developer ? 0 : 1;
-            if (!developer) steps.addView(step(1, current, false, names().text(Copy.VD_STEP2_TITLE), names().text(Copy.VD_STEP2_BODY),
-                    names().buildPath(), buildNote(), Copy.VD_STEP2_BTN,
-                    () -> settings(new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))));
-            steps.addView(step(1 + at, current, false, Copy.VD_REACT1_TITLE, Copy.VD_REACT1_BODY, names().wirelessPath(),
-                    null, Copy.VD_REACT1_BTN, this::wirelessDebugging));
-            steps.addView(startStep(2 + at, current, phase, Copy.VD_REACT2_TITLE));
-            if (current == 3 + at) steps.addView(grantStep(3 + at, current, denied));
-            content.addView(steps, ui.fillW(16));
-            if (VdUi.showRepair(phase) && current <= 2 + at) content.addView(
-                    repairCard(current == 2 + at && VdUi.repairEmphasized(phase, s.tries)),
-                    ui.fillW(12));
-            content.addView(ui.tip("info", Copy.VD_REACT_TIP), ui.fillW(12));
-            return;
-        }
-        if (current == 6) {
+        if (!react && current == 6) {
             content.addView(okCard(Copy.VD_OK_TITLE, Copy.VD_OK_BODY), ui.fillW(8));
             content.addView(ui.tip("shield", Copy.VD_OK_SCOPE), ui.fillW(12));
-            VdUi.App app = selected();
-            dockButton(app == null ? Copy.VD_OK_CTA_PICK : Copy.VD_OK_CTA_DONE, this::setupDoneAction);
+            dockButton(VdSetupFlow.doneCta(false, selected()), this::setupDoneAction);
             return;
         }
-        content.addView(lead(Copy.VD_SETUP_LEAD), PhoneUi.fillW());
-        LinearLayout steps = steps();
-        steps.addView(step(1, current, false, Copy.VD_STEP1_TITLE, Copy.VD_STEP1_BODY,
-                null, null, Copy.VD_STEP1_BTN, this::download));
-        steps.addView(step(2, current, false, names().text(Copy.VD_STEP2_TITLE), names().text(Copy.VD_STEP2_BODY), names().buildPath(),
-                buildNote(), Copy.VD_STEP2_BTN, () -> settings(new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))));
-        // B7：配对改成单独一页（按真机机制写的 5 步 + 通知示意图），第 3 步只负责把人带过去
-        steps.addView(step(3, current, false, Copy.VD_STEP3_TITLE, Copy.VD_STEP3_BODY,
-                null, null, Copy.VD_STEP3_BTN, this::openPair));
-        steps.addView(startStep(4, current, phase, Copy.VD_STEP4_TITLE));
-        steps.addView(grantStep(5, current, denied));
-        content.addView(steps, ui.fillW(16));
-        if (current == 4 && VdUi.showRepair(phase)) content.addView(repairCard(VdUi.repairEmphasized(phase, s.tries)),
-                ui.fillW(12));
-        content.addView(ui.tip("info", Copy.VD_SETUP_WHY), ui.fillW(12));
-        content.addView(ui.tip("shield", Copy.VD_SETUP_SCOPE), ui.fillW(10));
+
+        content.addView(lead(react ? Copy.VD_REACT_LEAD : Copy.VD_SETUP_LEAD), PhoneUi.fillW());
+        LinearLayout group = steps();
+        int start = react ? (developer ? 2 : 3) : 4;
+        if (react) {
+            if (!developer) settingsStep(group, 1, current, true);
+            settingsStep(group, start - 1, current, false);
+        } else {
+            step(group, 1, current, false, Copy.VD_STEP1_TITLE, Copy.VD_STEP1_BODY, Copy.VD_STEP1_BTN, this::download);
+            settingsStep(group, 2, current, true);
+            // B7：配对单独一页，第 3 步只负责把人带过去
+            step(group, 3, current, false, Copy.VD_STEP3_TITLE, Copy.VD_STEP3_BODY, Copy.VD_STEP3_BTN, this::openPair);
+        }
+        startStep(group, start, current, phase, react ? Copy.VD_REACT2_TITLE : Copy.VD_STEP4_TITLE);
+        if (!react || current == start + 1) grantStep(group, start + 1, current, denied, this::grantShizuku);
+        content.addView(group, ui.fillW(16));
+        // B7：重新激活先试启动，报错或 10 秒没起来再突出「重新配对」。
+        if (VdUi.showRepair(phase) && (current == start || react && current < start)) {
+            content.addView(repairCard(current == start && VdUi.repairEmphasized(phase, s.tries)), ui.fillW(12));
+        }
+        content.addView(ui.tip("info", react ? Copy.VD_REACT_TIP : Copy.VD_SETUP_WHY), ui.fillW(12));
+        if (!react) content.addView(ui.tip("shield", Copy.VD_SETUP_SCOPE), ui.fillW(10));
     }
 
     /** 引导段：文案里 **…** 的部分加粗、用 text1（检视 m3）。 */
@@ -1457,40 +1351,99 @@ final class VdPages {
         return steps;
     }
 
-    /** 设置成功卡（§12.2 .vok，dev-verify-4 A3）：内边距 18 / 16，左 32 实心琥珀圆 + 深色对勾，标题 16 sp 600。 */
+    LinearLayout.LayoutParams square(float dp) { return PhoneUi.lp(ui.dp(dp), ui.dp(dp)); }
+
+    FrameLayout.LayoutParams centered(float dp) {
+        return new FrameLayout.LayoutParams(ui.dp(dp), ui.dp(dp), Gravity.CENTER);
+    }
+
+    static FrameLayout badge(PhoneUi ui, View icon, int size, int diameter, int color) {
+        FrameLayout badge = new FrameLayout(icon.getContext());
+        badge.setBackground(ui.rect(color, diameter / 2f));
+        badge.addView(icon, new FrameLayout.LayoutParams(ui.dp(size), ui.dp(size), Gravity.CENTER));
+        return badge;
+    }
+
+    ProgressBar spinner(int color) {
+        ProgressBar spin = new ProgressBar(activity);
+        spin.setIndeterminate(true);
+        spin.setIndeterminateTintList(ColorStateList.valueOf(color));
+        return spin;
+    }
+
+    /** 标题和可换行副文，V10、V55 与引导提示共用。 */
+    LinearLayout labels(String title, PhoneType.Style style, String sub, PhoneType.Style detail) {
+        LinearLayout words = ui.vbox();
+        words.addView(ui.text(title, style, ui.c.text1));
+        words.addView(ui.text(sub, detail, ui.c.text2), ui.fillW(3));
+        return words;
+    }
+
+    /** 开关标题、来源和读数说明放在同一个无障碍节点。操作和禁用态由所在页决定。 */
+    LinearLayout switchRow(String title, String sub, String hint, boolean setup) {
+        LinearLayout row = ui.hbox();
+        int vertical = ui.dp(setup ? 14 : 12);
+        row.setPadding(ui.dp(14), vertical, ui.dp(14), vertical);
+        LinearLayout words = labels(title, setup ? PhoneType.ROW_TITLE_SMALL : PhoneType.SEG_TITLE,
+                sub, setup ? PhoneType.ROW_SUB : PhoneType.HELP);
+        if (hint != null) words.addView(ui.text(hint, PhoneType.HELP, ui.c.amberText), ui.fillW(4));
+        row.addView(words, ui.weight1(0, 12));
+        row.setContentDescription(title + "。" + sub + (hint == null ? "" : "。" + hint));
+        return row;
+    }
+
+    View noticeCard(String icon, LinearLayout words) {
+        LinearLayout card = ui.topRow();
+        card.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
+        card.setBackground(ui.rect(ui.c.surface1, 14, ui.c.amberLine, 1));
+        card.addView(badge(ui, ui.icon(icon, 16, ui.c.amberText), 16, 28, ui.c.amberSoft), square(28));
+        card.addView(words, ui.weight1(10, 0));
+        return card;
+    }
+
+    /** V10 设置成功和 V55 助手状态同尺寸；V55 单独分组标题和副文，以免读屏吞掉卡内按钮。 */
     View okCard(String title, String body) {
+        return stateCard(title, body, null, null);
+    }
+
+    View stateCard(String title, String sub, VdHelperUi.StateCard state, Runnable action) {
         LinearLayout card = ui.topRow();
         card.setPadding(ui.dp(16), ui.dp(18), ui.dp(16), ui.dp(18));
-        card.setBackground(ui.rect(ui.c.surface1, 14, ui.c.amberLine, 1));
-        FrameLayout ok = new FrameLayout(activity);
-        ok.setBackground(ui.rect(ui.c.amber, 16));
-        ok.addView(ui.icon("check", 18, ui.c.ink), new FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.CENTER));
-        card.addView(ok, PhoneUi.lp(ui.dp(32), ui.dp(32)));
-        LinearLayout words = ui.vbox();
-        words.addView(ui.text(title, PhoneType.VD_OK_TITLE, ui.c.text1));
-        words.addView(ui.text(body, PhoneType.NOTICE_BODY, ui.c.text2), ui.fillW(2));
+        VdHelperUi.Badge kind = state == null ? VdHelperUi.Badge.OK : state.badge;
+        card.setBackground(ui.rect(ui.c.surface1, 14, kind == VdHelperUi.Badge.OK ? ui.c.amberLine : ui.c.line, 1));
+        FrameLayout icon = switch (kind) {
+            case OK -> badge(ui, ui.icon("check", 18, ui.c.ink), 18, 32, ui.c.amber);
+            case ATTENTION -> badge(ui, ui.icon("info", 18, ui.c.amberText), 18, 32, ui.c.amberSoft);
+            case IDLE -> badge(ui, ui.icon("power", 18, ui.c.text2), 18, 32, ui.c.surface2);
+            case BUSY -> {
+                ProgressBar spin = spinner(ui.c.amber);
+                spin.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                yield badge(ui, spin, 18, 32, ui.c.surface2);
+            }
+        };
+        card.addView(icon, square(32));
+        LinearLayout labels = ui.vbox();
+        labels.addView(ui.text(title, PhoneType.VD_OK_TITLE, ui.c.text1));
+        int color = state == VdHelperUi.StateCard.FAILED ? ui.c.amberText : ui.c.text2;
+        if (sub != null) labels.addView(ui.text(sub, PhoneType.NOTICE_BODY, color), ui.fillW(2));
+        LinearLayout words = labels;
+        if (state != null) {
+            labels.setScreenReaderFocusable(true);
+            labels.setContentDescription(sub == null ? title : title + "。" + sub);
+            words = ui.vbox();
+            words.addView(labels, PhoneUi.fillW());
+            button(words, state.button, state.action != VdHelperUi.CardAction.PREPARE, action);
+            card.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        }
         card.addView(words, ui.weight1(12, 0));
         return card;
     }
 
-    /**
-     * V10 底部主按钮（原型 vdsetupdone）：选过 App → 「完成」，改成单独投、回首页并轻提示；
-     * 没选过 → 「选择要投的 App」，进选 App 页。
-     */
+    /** V10 已选 App 就改为单独投并回首页，未选则进入选择页。 */
     private void setupDoneAction() {
         VdUi.App app = selected();
-        Target continuation = next;
-        if (app == null) {
-            openApps(false, continuation, "");
-            return;
-        }
-        close();
-        if (test == null) {
-            VdUi.setSingle(activity, true);
-            activity.showSnack(Copy.f(Copy.VD_SNACK_PICKED, app.label), "check", 3000);
-            if (continuation != null) activity.beginStart(continuation, app);
-        }
-        activity.refreshStatus();
+        if (app == null) openApps(false, next, "");
+        else finishSelection(app, false);
     }
 
     /** 二级页底部操作坞里的主按钮（§3.1.1 CTA：高 56、圆角 28、amber 底、ink 字）。 */
@@ -1503,79 +1456,104 @@ final class VdPages {
         ui.clickable(cta, ui.rect(ui.c.amber, 28), 28, v -> action.run());
         PhoneUi.pressScale(cta);
         LinearLayout.LayoutParams p = PhoneUi.lp(-1, ui.dp(56));
-        p.leftMargin = ui.dp(20);
-        p.rightMargin = ui.dp(20);
-        p.topMargin = ui.dp(10);
-        p.bottomMargin = ui.dp(26);
+        p.setMargins(ui.dp(20), ui.dp(10), ui.dp(20), ui.dp(26));
         pageRoot.addView(cta, p);
     }
 
-    /** 两条设置路径和助手管理页共用同一套序号、完成标志和错误样式。 */
-    LinearLayout stepRow(int index, boolean active, boolean complete, boolean error) {
+    /** 两条设置路径和助手页共用序号、标题、正文和按钮。V34 一次展开全部步骤，序号用中性样式。 */
+    enum Stage {
+        ACTIVE, DONE, NEXT, GUIDE;
+
+        static Stage at(int index, int current) {
+            return index == current ? ACTIVE : index < current ? DONE : NEXT;
+        }
+    }
+
+    LinearLayout stepWords(LinearLayout group, int index, Stage stage, boolean error, String title) {
+        boolean active = stage == Stage.ACTIVE;
+        boolean complete = stage == Stage.DONE;
+        boolean guide = stage == Stage.GUIDE;
         LinearLayout row = ui.topRow();
         row.setPadding(0, ui.dp(14), 0, ui.dp(14));
         TextView number = ui.text(complete ? "✓" : Integer.toString(index), PhoneType.ROW_ADDR,
-                complete ? ui.c.amberText : active ? error ? ui.c.red : ui.c.ink : ui.c.text2);
+                guide ? ui.c.text1 : complete ? ui.c.amberText : active ? error ? ui.c.red : ui.c.ink : ui.c.text2);
         number.setGravity(Gravity.CENTER);
-        number.setBackground(ui.rect(complete ? ui.c.surface2 : active && !error ? ui.c.amber : 0, 13,
+        number.setBackground(guide ? ui.rect(ui.c.surface2, 13)
+                : ui.rect(complete ? ui.c.surface2 : active && !error ? ui.c.amber : 0, 13,
                 active && error ? ui.c.red : ui.c.line2, active && !error || complete ? 0 : 1.5f));
-        row.addView(number, PhoneUi.lp(ui.dp(26), ui.dp(26)));
-        return row;
-    }
-
-    View step(int index, int current, boolean error, String title, String body, String path, String note,
-            String label, Runnable action) {
-        boolean active = index == current;
-        boolean complete = index < current;
-        LinearLayout row = stepRow(index, active, complete, error);
+        row.addView(number, square(26));
         LinearLayout words = ui.vbox();
-        words.addView(ui.text(title, active ? PhoneType.VD_STEP_TITLE : PhoneType.VD_STEP_TITLE_DIM,
-                active ? ui.c.text1 : ui.c.text2));
-        // 原型顺序：说明 → 路径小标签 → 补充说明 → 按钮（dev-verify-4 C2）。已完成 / 未到只收起说明，
-        // 路径小标签照常显示（C1）
-        if (active) words.addView(ui.text(marked(body, error ? ui.c.red : ui.c.text1), PhoneType.VD_STEP_BODY,
-                error ? ui.c.red : ui.c.text2), ui.fillW(3));
-        if (path != null) words.addView(breadcrumb(path), ui.fillW(6));
-        if (active) {
-            if (note != null) words.addView(ui.text(note, PhoneType.VD_STEP_NOTE, ui.c.text3),
-                    ui.fillW(2));
-            if (label != null) {
-                TextView button = ui.nbtn(label, true, v -> action.run());
-                words.addView(button, ui.wrap(10));
-            }
-        }
+        if (title != null) words.addView(stepTitle(title, active || guide));
         row.addView(words, ui.weight1(12, 0));
-        return row;
+        group.addView(row);
+        return words;
     }
 
-    /**
-     * 「启动 Shizuku」那一步（第一次设置第 4 步、重新激活第 2 步）：说明和按钮按镜投自己的启动判定换
-     * （dev-verify-5-user B7 改进方案 C）。点按钮 = 记下「去点启动了」再打开 Shizuku。
-     */
-    private View startStep(int index, int current, ShizukuStartWatch.Phase phase, String title) {
-        boolean failed = index == current && VdUi.startFailed(phase);
-        return step(index, current, failed, title, VdUi.startBody(phase), null, null, VdUi.startButton(phase),
-                this::tryStart);
+    TextView stepTitle(String title, boolean active) {
+        return ui.text(title, active ? PhoneType.VD_STEP_TITLE : PhoneType.VD_STEP_TITLE_DIM,
+                active ? ui.c.text1 : ui.c.text2);
     }
 
-    private View grantStep(int index, int current, boolean denied) {
-        return step(index, current, denied, Copy.VD_STEP5_TITLE, denied ? Copy.VD_STEP5_DENIED : Copy.VD_STEP5_BODY,
-                null, null, denied ? Copy.VD_STEP5_RETRY : Copy.VD_STEP5_BTN,
-                () -> { if (test == null) shizuku.requestPermission(REQ_SHIZUKU); });
+    /** 说明 → 路径 → 补充说明 → 按钮。已完成 / 未到也要显示路径（C1、C2）。 */
+    void instructions(LinearLayout words, String body, String path, String note, boolean error) {
+        if (body != null) words.addView(ui.text(marked(body, error ? ui.c.red : ui.c.text1),
+                PhoneType.VD_STEP_BODY, error ? ui.c.red : ui.c.text2), ui.fillW(3));
+        if (path != null) words.addView(breadcrumb(path), ui.fillW(6));
+        if (note != null) words.addView(ui.text(note, PhoneType.VD_STEP_NOTE, ui.c.text3), ui.fillW(2));
     }
 
-    /**
-     * 去 Shizuku 点启动：跳转成功发出后才登记一次尝试并马上刷新（检视 m1：打不开 Shizuku 不记尝试，给可执行提示）。
-     * 10 秒从这里起算，所以文案只说「还没收到启动成功的消息」，不说用户点没点。
-     */
+    void button(LinearLayout out, String label, boolean primary, Runnable action) {
+        if (label != null) out.addView(ui.nbtn(label, primary, v -> action.run()), ui.wrap(10));
+    }
+
+    void step(LinearLayout group, int index, int current, boolean error, String title, String body,
+              String label, Runnable action) {
+        LinearLayout words = stepWords(group, index, Stage.at(index, current), error, title);
+        if (index != current) return;
+        instructions(words, body, null, null, error);
+        button(words, label, true, action);
+    }
+
+    private void settingsStep(LinearLayout group, int index, int current, boolean developer) {
+        boolean active = index == current;
+        String title = developer ? names().text(Copy.VD_STEP2_TITLE) : Copy.VD_REACT1_TITLE;
+        String body = developer ? names().text(Copy.VD_STEP2_BODY) : Copy.VD_REACT1_BODY;
+        LinearLayout words = stepWords(group, index, Stage.at(index, current), false, title);
+        instructions(words, active ? body : null, developer ? names().buildPath() : names().wirelessPath(),
+                active && developer ? buildNote() : null, false);
+        if (active) button(words, developer ? Copy.VD_STEP2_BTN : Copy.VD_REACT1_BTN, true,
+                developer ? this::deviceInfo : this::wirelessDebugging);
+    }
+
+    void deviceInfo() { settings(new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)); }
+
+    /** 首次设置与重新激活共用启动判定，点按钮登记「去点启动了」（B7）。 */
+    private void startStep(LinearLayout group, int index, int current, ShizukuStartWatch.Phase phase, String title) {
+        step(group, index, current, index == current && VdUi.startFailed(phase), title,
+                VdUi.startBody(phase), VdUi.startButton(phase), this::tryStart);
+    }
+
+    void grantStep(LinearLayout group, int index, int current, boolean denied, Runnable request) {
+        step(group, index, current, denied, Copy.VD_STEP5_TITLE, denied ? Copy.VD_STEP5_DENIED : Copy.VD_STEP5_BODY,
+                denied ? Copy.VD_STEP5_RETRY : Copy.VD_STEP5_BTN, request);
+    }
+
+    private void grantShizuku() {
+        if (test == null) shizuku.requestPermission(REQ_SHIZUKU);
+    }
+
+    /** 跳转成功才登记尝试并开始计 10 秒。超时只表示没收到成功消息，不能推断用户没点启动。 */
     private void tryStart() {
-        if (test != null) return;
+        if (test == null) tryStart(this::statusChanged);
+    }
+
+    void tryStart(Runnable changed) {
         if (!openShizuku()) {
             activity.showSnack(Copy.VD_SNACK_NO_SHIZUKU, "alert", 4000);
             return;
         }
         shizuku.watch().tryStart(shizuku.now());
-        statusChanged();
+        changed.run();
     }
 
     /** 文案里 **…** 的部分加粗（检视 m3 的标记），加粗部分用 {@code boldColor}。 */
@@ -1592,16 +1570,10 @@ final class VdPages {
         return text;
     }
 
-    /**
-     * 「重新配对」卡（B7 改进方案 A）：重新激活页和第一次设置第 4 步下面都有；点了启动 10 秒还没起来时强调
-     * （琥珀描边 + 实心按钮）。
-     */
+    /** 两条 Shizuku 引导共用。启动 10 秒还没起来时按重试次数强调描边和按钮（B7）。 */
     private View repairCard(boolean emphasized) {
-        LinearLayout words = ui.vbox();
-        words.addView(ui.text(Copy.VD_REPAIR_TITLE, PhoneType.ROW_TITLE, ui.c.text1));
-        words.addView(ui.text(Copy.VD_REPAIR_BODY, PhoneType.HELP, ui.c.text2), ui.fillW(3));
-        TextView button = ui.nbtn(Copy.VD_REPAIR_BTN, emphasized, v -> openPair());
-        words.addView(button, ui.wrap(10));
+        LinearLayout words = labels(Copy.VD_REPAIR_TITLE, PhoneType.ROW_TITLE, Copy.VD_REPAIR_BODY, PhoneType.HELP);
+        button(words, Copy.VD_REPAIR_BTN, emphasized, this::openPair);
         return helpCard("refresh", emphasized, words);
     }
 
@@ -1609,9 +1581,7 @@ final class VdPages {
         LinearLayout card = ui.topRow();
         card.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
         card.setBackground(ui.rect(ui.c.surface1, 14, emphasized ? ui.c.amberLine : ui.c.line, 1));
-        LinearLayout.LayoutParams ip = PhoneUi.lp(ui.dp(18), ui.dp(18));
-        ip.topMargin = ui.dp(2);
-        card.addView(ui.icon(icon, 18, emphasized ? ui.c.amberText : ui.c.text2), ip);
+        card.addView(ui.icon(icon, 18, emphasized ? ui.c.amberText : ui.c.text2), ui.topMargin(square(18), 2));
         card.addView(words, ui.weight1(12, 0));
         return card;
     }
@@ -1625,25 +1595,22 @@ final class VdPages {
         renderPair();
     }
 
-    /**
-     * 配对页（dev-verify-5-user B7 改进方案 B，V34）。所有步骤一次展开（镜投判断不了配对进行到哪一步，用户要先看一遍
-     * 再一口气做完），附通知栏示意图和「一直在搜索」的办法；底部主按钮 = 配对好了，去 Shizuku 点启动。
-     */
+    /** V34 无法判定配对进度，五步全部展开，附通知示意图和搜索卡住时的处理办法。底部按钮去点启动。 */
     private void renderPair() {
         if (page != Page.PAIR) return;
         drawnState = Page.PAIR;
         LinearLayout content = page(pairParent == Page.REACTIVATE ? Copy.VD_PAIR_TITLE_AGAIN : Copy.VD_PAIR_TITLE);
         content.addView(lead(Copy.VD_PAIR_LEAD), PhoneUi.fillW());
         LinearLayout steps = steps();
-        steps.addView(guide(1, Copy.VD_PAIR1_TITLE, Copy.VD_PAIR1_BODY, names().wirelessPath(), names().text(Copy.VD_PAIR1_NOTE),
-                Copy.VD_PAIR1_BTN, this::wirelessDebugging, null));
-        steps.addView(guide(2, Copy.VD_PAIR2_TITLE, Copy.VD_PAIR2_BODY, null, null, Copy.VD_PAIR2_BTN,
-                this::openShizukuForPairing, null));
-        steps.addView(guide(3, Copy.VD_PAIR3_TITLE, Copy.VD_PAIR3_BODY, null, null, null, null, null));
-        steps.addView(guide(4, Copy.VD_PAIR4_TITLE, Copy.VD_PAIR4_BODY, null, null, null, null,
-                notificationSketch(ui.icon("bell", 12, ui.c.amberText), Copy.VD_SKETCH_APP, Copy.VD_SKETCH_TITLE,
-                        Copy.VD_SKETCH_INPUT, Copy.VD_SKETCH_FIELD, Copy.VD_SKETCH_CAP)));
-        steps.addView(guide(5, Copy.VD_PAIR5_TITLE, Copy.VD_PAIR5_BODY, null, null, null, null, null));
+        LinearLayout first = stepWords(steps, 1, Stage.GUIDE, false, Copy.VD_PAIR1_TITLE);
+        instructions(first, Copy.VD_PAIR1_BODY, names().wirelessPath(), names().text(Copy.VD_PAIR1_NOTE), false);
+        button(first, Copy.VD_PAIR1_BTN, false, this::wirelessDebugging);
+        button(guide(steps, 2, Copy.VD_PAIR2_TITLE, Copy.VD_PAIR2_BODY), Copy.VD_PAIR2_BTN, false, this::openShizukuForPairing);
+        guide(steps, 3, Copy.VD_PAIR3_TITLE, Copy.VD_PAIR3_BODY);
+        LinearLayout fourth = guide(steps, 4, Copy.VD_PAIR4_TITLE, Copy.VD_PAIR4_BODY);
+        fourth.addView(notificationSketch(ui.icon("bell", 12, ui.c.amberText), Copy.VD_SKETCH_APP, Copy.VD_SKETCH_TITLE,
+                Copy.VD_SKETCH_INPUT, Copy.VD_SKETCH_FIELD, Copy.VD_SKETCH_CAP), ui.fillW(10));
+        guide(steps, 5, Copy.VD_PAIR5_TITLE, Copy.VD_PAIR5_BODY);
         content.addView(steps, ui.fillW(16));
         content.addView(stuckCard(), ui.fillW(12));
         dockButton(Copy.VD_PAIR_CTA, this::pairDone);
@@ -1652,36 +1619,14 @@ final class VdPages {
     /** 配对页底部主按钮：记下配对过了，回到原页，再去 Shizuku 点启动（回来时原页按启动判定显示）。 */
     private void pairDone() {
         if (test == null) activity.getPreferences(0).edit().putBoolean(PAIRED, true).apply();
-        if (pairParent == Page.SETUP || pairParent == Page.REACTIVATE) {
-            page = pairParent;
-            drawnState = null;
-            renderSetup(snapshot());
-        } else {
-            close();
-        }
+        leavePairPage();
         tryStart();
     }
 
-    /** 配对页的一步：所有内容都展开；序号圈用中性样式（这页没有「当前步」）。 */
-    private View guide(int index, String title, String body, String path, String note, String label,
-                       Runnable action, View extra) {
-        LinearLayout row = ui.topRow();
-        row.setPadding(0, ui.dp(14), 0, ui.dp(14));
-        TextView number = ui.text(Integer.toString(index), PhoneType.ROW_ADDR, ui.c.text1);
-        number.setGravity(Gravity.CENTER);
-        number.setBackground(ui.rect(ui.c.surface2, 13));
-        row.addView(number, PhoneUi.lp(ui.dp(26), ui.dp(26)));
-        LinearLayout words = ui.vbox();
-        words.addView(ui.text(title, PhoneType.VD_STEP_TITLE, ui.c.text1));
-        words.addView(ui.text(marked(body, ui.c.text1), PhoneType.VD_STEP_BODY, ui.c.text2),
-                ui.fillW(3));
-        if (path != null) words.addView(breadcrumb(path), ui.fillW(6));
-        if (note != null) words.addView(ui.text(note, PhoneType.VD_STEP_NOTE, ui.c.text3),
-                ui.fillW(2));
-        if (extra != null) words.addView(extra, ui.fillW(10));
-        if (label != null) words.addView(ui.nbtn(label, v -> action.run()), ui.wrap(10));
-        row.addView(words, ui.weight1(12, 0));
-        return row;
+    private LinearLayout guide(LinearLayout group, int index, String title, String body) {
+        LinearLayout words = stepWords(group, index, Stage.GUIDE, false, title);
+        instructions(words, body, null, null, false);
+        return words;
     }
 
     /** 「通知一直是正在搜索」卡：10 秒没变点通知解冻；超过 3 分钟停止搜索重来（B7 真机事实 3）。 */
@@ -1694,8 +1639,31 @@ final class VdPages {
         return helpCard("bell", true, words);
     }
 
-    /** Shizuku 配对第 4 步与内置配对共用的通知示意图。整块读屏只读一遍说明文字。 */
+    /** Shizuku、镜投配对和 V60 预览共用通知栏、操作和输入框。仅教学图有序号及整块读屏说明。 */
     View notificationSketch(View icon, String appName, String title, String button, String hint, String caption) {
+        LinearLayout box = notificationShade();
+        LinearLayout card = notificationCard(icon, appName, title);
+        LinearLayout actions = ui.hbox();
+        actions.addView(chip(button, true), PhoneUi.wrap());
+        actions.addView(marker(1), markerLp());
+        // 「停止搜索」只在搜索阶段出现，找到服务后的通知里只有「输入配对码」
+        card.addView(actions, ui.fillW(8));
+        LinearLayout field = ui.hbox();
+        field.addView(notificationInput(hint), PhoneUi.weight1());
+        field.addView(marker(2), markerLp());
+        card.addView(field, ui.fillW(8));
+        box.addView(card, ui.fillW(8));
+        return caption(box, caption);
+    }
+
+    ImageView notificationIcon() {
+        ImageView icon = new ImageView(activity);
+        icon.setImageResource(R.drawable.ic_notify);
+        icon.setImageTintList(ColorStateList.valueOf(ui.c.amberText));
+        return icon;
+    }
+
+    LinearLayout notificationShade() {
         LinearLayout box = ui.vbox();
         box.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(12));
         box.setBackground(ui.rect(ui.c.bg, 14, ui.c.line2, 1));
@@ -1705,44 +1673,45 @@ final class VdPages {
         head.addView(ui.text(Copy.VD_SKETCH_HEAD, PhoneType.VD_STEP_NOTE, ui.c.text3), PhoneUi.weight1());
         head.addView(handle, PhoneUi.lp(ui.dp(28), ui.dp(4)));
         box.addView(head, PhoneUi.fillW());
+        return box;
+    }
 
+    LinearLayout notificationCard(View icon, String appName, String title) {
         LinearLayout card = ui.vbox();
         card.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(12));
         card.setBackground(ui.rect(ui.c.surface2, 12));
         LinearLayout app = ui.hbox();
-        FrameLayout dot = new FrameLayout(activity);
-        dot.setBackground(ui.rect(ui.c.amberSoft, 9));
-        dot.addView(icon, new FrameLayout.LayoutParams(ui.dp(12), ui.dp(12), Gravity.CENTER));
-        app.addView(dot, PhoneUi.lp(ui.dp(18), ui.dp(18)));
+        app.addView(badge(ui, icon, 12, 18, ui.c.amberSoft), square(18));
         LinearLayout.LayoutParams an = PhoneUi.wrap();
         an.leftMargin = ui.dp(6);
         app.addView(ui.text(appName, PhoneType.VD_STEP_NOTE, ui.c.text2), an);
         card.addView(app, PhoneUi.fillW());
         card.addView(ui.text(title, PhoneType.ROW_TITLE, ui.c.text1), ui.fillW(6));
 
-        LinearLayout actions = ui.hbox();
-        TextView input = ui.text(button, PhoneType.VD_STEP_NOTE, ui.c.amberText);
-        input.setGravity(Gravity.CENTER);
-        input.setPadding(ui.dp(10), 0, ui.dp(10), 0);
-        input.setMinHeight(ui.dp(28));
-        input.setBackground(ui.rect(ui.c.amberSoft, 14, ui.c.amber, 1.5f));
-        actions.addView(input, PhoneUi.wrap());
-        actions.addView(marker(1), markerLp());
-        // 检视 m3：「停止搜索」只在搜索阶段出现，找到服务后的通知里只有「输入配对码」，示意图不画它
-        card.addView(actions, ui.fillW(8));
+        return card;
+    }
 
+    TextView chip(String label, boolean primary) {
+        TextView t = ui.text(label, PhoneType.VD_STEP_NOTE, primary ? ui.c.amberText : ui.c.text2);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(ui.dp(10), 0, ui.dp(10), 0);
+        t.setMinHeight(ui.dp(28));
+        t.setBackground(primary ? ui.rect(ui.c.amberSoft, 14, ui.c.amber, 1.5f) : ui.rect(0, 14, ui.c.line2, 1));
+        return t;
+    }
+
+    LinearLayout notificationInput(String hint) {
         LinearLayout field = ui.hbox();
         field.setPadding(ui.dp(10), 0, ui.dp(6), 0);
         field.setMinimumHeight(ui.dp(32));
         field.setBackground(ui.rect(ui.c.bg, 10, ui.c.amberLine, 1.5f));
         field.addView(ui.text(hint, PhoneType.VD_STEP_NOTE, ui.c.text3), PhoneUi.weight1());
-        field.addView(ui.icon("chev", 16, ui.c.amberText), PhoneUi.lp(ui.dp(16), ui.dp(16)));
-        LinearLayout fieldRow = ui.hbox();
-        fieldRow.addView(field, PhoneUi.weight1());
-        fieldRow.addView(marker(2), markerLp());
-        card.addView(fieldRow, ui.fillW(8));
-        box.addView(card, ui.fillW(8));
+        field.addView(ui.icon("chev", 16, ui.c.amberText), square(16));
+        return field;
+    }
 
+    /** 示意图的内容都由说明概括，TalkBack 不再逐个读里面的装饰控件。 */
+    View caption(LinearLayout box, String caption) {
         box.addView(ui.text(caption, PhoneType.VD_STEP_NOTE, ui.c.text2), ui.fillW(8));
         box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         for (int i = 0; i < box.getChildCount(); i++) {
@@ -1763,7 +1732,7 @@ final class VdPages {
     }
 
     private LinearLayout.LayoutParams markerLp() {
-        LinearLayout.LayoutParams p = PhoneUi.lp(ui.dp(18), ui.dp(18));
+        LinearLayout.LayoutParams p = square(18);
         p.leftMargin = ui.dp(6);
         p.gravity = Gravity.CENTER_VERTICAL;
         return p;
@@ -1774,10 +1743,7 @@ final class VdPages {
         return names().known() ? null : Copy.VD_STEP2_NOTE;
     }
 
-    /**
-     * 路径小标签（§12.2 .crumb，dev-verify-4 A4）：每段是一枚独立的小胶囊（surface2 底、圆角 6、左右 7、高 22），
-     * 段间「›」用 text3，整条放不下时换行（横向间距 4、行距 2）。
-     */
+    /** 路径每段单独一枚胶囊，段间用 ›，整条放不下时换行（§12.2，A4）。 */
     View breadcrumb(String value) {
         PhoneUi.Flow flow = new PhoneUi.Flow(activity, ui.dp(4), ui.dp(2));
         List<String> parts = VdUi.crumbs(value);
@@ -1809,13 +1775,7 @@ final class VdPages {
         return flow;
     }
 
-    /**
-     * 打开「无线调试」页（B7 改进方案 B 第 1 步）。回退链：厂商可能提供的无线调试页
-     * {@code Settings$WirelessDebuggingActivity}（AOSP 11 / 16 的清单里都没有导出它，只是机型可选入口；没有 / 不导出
-     * 就抛异常）→ 开发者选项（带 AOSP 的高亮参数，指向「无线调试」那一行；不认这个参数的系统照常打开）→ 系统设置首页。
-     * 开发者选项关着时 AOSP 的开发者选项页会提示后自己关掉、startActivity 仍返回成功，所以调用方在开发者选项关着时
-     * 先引导打开它（检视 m2）。页面上一直写着 OriginOS 的路径，跳不到的时候按路径找。
-     */
+    /** 厂商无线调试页 → 高亮无线调试的开发者选项 → 设置首页。开发者选项关闭时可能启动成功就退出，须先引导开启。 */
     void wirelessDebugging() {
         // 设置已有任务时也要重新打开目标页，不能沿用任务栈上次停留的位置。
         settings(Intent.FLAG_ACTIVITY_CLEAR_TASK, wirelessDebuggingIntents());
@@ -1829,11 +1789,7 @@ final class VdPages {
         };
     }
 
-    /**
-     * 打开设置里的某一页：依次试 {@code chain}，最后回退到设置首页；全都打不开时轻提示去桌面打开「设置」（检视 m2）。
-     * 设置都放在<b>自己的任务</b>里（{@link Intent#FLAG_ACTIVITY_NEW_TASK}，检视 M4）：不叠在镜投的任务上，
-     * 用户回镜投、从桌面再打开镜投都不会把它弹掉，引导里写的「从最近任务切回『设置』」才找得到。
-     */
+    /** M4：设置单独开任务，最近任务可切回；指定页都打不开时退到设置首页，再失败才提示。 */
     void settings(Intent... chain) {
         settings(0, chain);
     }
@@ -1845,13 +1801,8 @@ final class VdPages {
         activity.showSnack(Copy.VD_SNACK_NO_SETTINGS, "alert", 4000);
     }
 
-    private boolean launch(Intent intent, int flags) {
-        try {
-            activity.startActivity(new Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | flags));
-            return true;
-        } catch (ActivityNotFoundException | SecurityException e) {
-            return false;
-        }
+    boolean launch(Intent intent, int flags) {
+        return tryOpen(activity, new Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | flags));
     }
 
     private void download() {
@@ -1867,13 +1818,15 @@ final class VdPages {
 
     /** 打开 Shizuku；没装 / 被停用 / 打不开时返回 false。 */
     private boolean openShizuku() {
-        if (test != null) return false;
         Intent intent = activity.getPackageManager().getLaunchIntentForPackage(ShizukuClient.MANAGER_PACKAGE);
         return intent != null && launch(intent, 0);
     }
 
     private boolean open(Intent intent) {
-        if (test != null) return false;
+        return test == null && tryOpen(activity, intent);
+    }
+
+    static boolean tryOpen(android.app.Activity activity, Intent intent) {
         try {
             activity.startActivity(intent);
             return true;
@@ -1888,48 +1841,35 @@ final class VdPages {
         renderApps(query);
     }
 
-    /** 当前二级页的根（底部操作坞加在这里）。 */
+    /** 二级页和助手上层各持一份滚动位置，返回上层时不能覆盖下面的状态。 */
     private LinearLayout pageRoot;
-
-    LinearLayout page(String title) {
-        return page(title, null);
-    }
-
-    /** 上一次 {@link #page} 的滚动区和它的「同一页」标识（{@code keepKey}）。 */
     private ScrollView pageScroll;
     private Object pageScrollKey;
 
-    /**
-     * @param keepKey 同一页按新状态重画时传同一个标识：和上一页相同、上一页还在屏幕上时保留滚动位置（走查 #11，第 25 轮：
-     *                点「遇到问题？」展开后整页重建，原来会跳回顶部）；null = 新页面，从顶部开始
-     */
+    LinearLayout page(String title) { return page(title, null); }
+
+    /** 同一流程、同一步仍挂在窗口上才恢复滚动位置（例如展开「遇到问题？」）；新页从顶部开始。 */
     LinearLayout page(String title, Object keepKey) {
         int keepY = keepKey != null && keepKey.equals(pageScrollKey) && pageScroll != null
                 && pageScroll.isAttachedToWindow() ? pageScroll.getScrollY() : 0;
-        LinearLayout root = ui.vbox();
-        ScrollView scroll = new ScrollView(activity);
-        LinearLayout content = pageContent(root, scroll, title, false, v -> back());
-        pageScroll = scroll;
+        pageScroll = new ScrollView(activity);
         pageScrollKey = keepKey;
-        if (keepY > 0) keepScroll(scroll, keepY);
-        pageRoot = root;
-        activity.showVdOverlay(root);
-        root.requestFocus();
-        return content;
+        return pageContent(title, pageScroll, keepY, true, false, v -> back());
     }
 
-    /** 设置页和上层助手页共用顶栏与滚动区；焦点、滚动恢复时机由各自的页面管理。 */
-    LinearLayout pageContent(LinearLayout root, ScrollView scroll, String title, boolean helper,
+    /** 共用顶栏、滚动区和焦点策略。上层保留原有异步恢复时机，二级页在首次布局后恢复。 */
+    LinearLayout pageContent(String title, ScrollView scroll, int keepY, boolean focus, boolean helper,
                              View.OnClickListener onBack) {
+        LinearLayout root = ui.vbox();
         root.setFocusableInTouchMode(true);
         root.setBackgroundColor(ui.c.bg);
         if (helper) root.setClickable(true);
         LinearLayout top = ui.hbox();
         FrameLayout back = new FrameLayout(activity);
         back.setContentDescription(Copy.VD_PAGE_BACK);
-        back.addView(ui.icon("arrowl", 22, ui.c.text1), new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
+        back.addView(ui.icon("arrowl", 22, ui.c.text1), centered(22));
         ui.clickable(back, ui.rect(0, 24), 24, onBack);
-        top.addView(back, PhoneUi.lp(ui.dp(48), ui.dp(48)));
+        top.addView(back, square(48));
         TextView name = ui.text(title, PhoneType.DIALOG_TITLE, ui.c.text1);
         if (helper) name.setAccessibilityHeading(true);
         PhoneType.singleLine(name);
@@ -1942,6 +1882,15 @@ final class VdPages {
         content.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), ui.dp(helper ? 32 : 24));
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (helper) {
+            activity.showVdTop(root);
+            if (keepY > 0) scroll.post(() -> scroll.scrollTo(0, keepY));
+        } else {
+            if (keepY > 0) keepScroll(scroll, keepY);
+            pageRoot = root;
+            activity.showVdOverlay(root);
+        }
+        if (focus) root.requestFocus();
         return content;
     }
 
@@ -1953,6 +1902,14 @@ final class VdPages {
                 v.removeOnLayoutChangeListener(this);
                 scroll.scrollTo(0, y);
             }
+        });
+    }
+
+    static void watch(EditText field, Runnable draw) {
+        field.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { draw.run(); }
+            @Override public void afterTextChanged(Editable s) {}
         });
     }
 
@@ -1975,9 +1932,9 @@ final class VdPages {
         field.addView(search, new LinearLayout.LayoutParams(0, -1, 1));
         FrameLayout clear = new FrameLayout(activity);
         clear.setContentDescription(Copy.VD_APPS_CLEAR);
-        clear.addView(ui.icon("x", 18, ui.c.text2), new FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.CENTER));
+        clear.addView(ui.icon("x", 18, ui.c.text2), centered(18));
         ui.clickable(clear, ui.rect(0, 20), 20, v -> search.setText(""));
-        field.addView(clear, PhoneUi.lp(ui.dp(40), ui.dp(40)));
+        field.addView(clear, square(40));
         search.setOnFocusChangeListener((v, focused) -> field.setBackground(ui.rect(ui.c.surface1, 24,
                 focused ? ui.c.amberLine : ui.c.text3, 1.5f)));
         search.setOnEditorActionListener((v, action, event) -> {
@@ -1988,32 +1945,27 @@ final class VdPages {
         content.addView(field, PhoneUi.lp(-1, ui.dp(48)));
         LinearLayout result = ui.vbox();
         content.addView(result, PhoneUi.fillW());
-        // WP-V-verify §7.3 第 2 条：不在主线程读全部 App 的名字。先用上次读到的列表画（第一次没有就画骨架），
-        // 后台重新读一遍，有变化再重画；图标也在后台读（见 icon(..., true)）
+        // 名字和图标在后台读。用缓存先画一次（首次画骨架），用代次隔离已关闭页面的迟到结果。
         int gen = ++appsGen;
-        @SuppressWarnings("unchecked")
-        List<VdUi.App>[] apps = new List[] {test == null ? catalog : TestExtras.apps()};
-        boolean[] expanded = {false};
-        Runnable[] redraw = new Runnable[1];
-        Runnable draw = () -> {
-            String needle = search.getText().toString().trim();
-            clear.setVisibility(search.length() == 0 ? View.INVISIBLE : View.VISIBLE);
-            result.removeAllViews();
-            iconWaiters.clear();
-            if (apps[0] == null) {
-                result.addView(skeleton(), ui.fillW(16));
-                return;
+        class Results implements Runnable {
+            List<VdUi.App> apps = test == null ? catalog : TestExtras.apps();
+            boolean expanded;
+
+            @Override public void run() {
+                String needle = search.getText().toString().trim();
+                clear.setVisibility(search.length() == 0 ? View.INVISIBLE : View.VISIBLE);
+                result.removeAllViews();
+                iconWaiters.clear();
+                if (apps == null) result.addView(skeleton(), ui.fillW(16));
+                else drawApps(result, apps, needle, live, expanded, () -> {
+                    expanded = !expanded;
+                    run(); // 空查询时 replace 不会触发 TextWatcher
+                });
             }
-            // 真机走查 §6.3 第 4 条：展开 / 收起直接重画（搜索框为空时 replace(0, 0, "") 不会触发 TextWatcher）
-            drawApps(result, apps[0], needle, live, expanded, () -> redraw[0].run());
-        };
-        redraw[0] = draw;
+        }
+        Results draw = new Results();
         search.setText(query);
-        search.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { draw.run(); }
-            @Override public void afterTextChanged(Editable s) {}
-        });
+        watch(search, draw);
         draw.run();
         if (test == null) {
             android.content.Context app = activity.getApplicationContext();
@@ -2021,8 +1973,8 @@ final class VdPages {
                 List<VdUi.App> fresh = VdUi.apps(app);
                 catalog = fresh;
                 main.post(() -> {
-                    if (gen != appsGen || fresh.equals(apps[0])) return;
-                    apps[0] = fresh;
+                    if (gen != appsGen || fresh.equals(draw.apps)) return;
+                    draw.apps = fresh;
                     draw.run();
                 });
             });
@@ -2041,7 +1993,7 @@ final class VdPages {
             row.setPadding(ui.dp(14), ui.dp(10), ui.dp(12), ui.dp(10));
             View box = new View(activity);
             box.setBackground(ui.rect(ui.c.surface2, 10));
-            row.addView(box, PhoneUi.lp(ui.dp(38), ui.dp(38)));
+            row.addView(box, square(38));
             LinearLayout bars = ui.vbox();
             View title = new View(activity);
             title.setBackground(ui.rect(ui.c.surface2, 6));
@@ -2056,7 +2008,7 @@ final class VdPages {
     }
 
     private void drawApps(LinearLayout out, List<VdUi.App> apps, String needle, boolean live,
-            boolean[] expanded, Runnable redraw) {
+            boolean expanded, Runnable toggle) {
         VdUi.Live active = activity.vdLive();
         VdUi.App selected = live && active != null ? active.app : selected();
         if (!needle.isEmpty()) {
@@ -2085,10 +2037,10 @@ final class VdPages {
             // dev-verify-4 C3：收起时也有「其他 App」分组标题；副文不截断，放不下就折行
             out.addView(ui.sectionHeader(Copy.VD_APPS_OTHER, null));
             LinearLayout group = ui.group();
-            group.addView(ui.row(ui.iconBox("apps", false, false), expanded[0] ? Copy.VD_APPS_LESS : Copy.VD_APPS_MORE,
-                    expanded[0] ? null : Copy.f(Copy.VD_APPS_MORE_SUB, other.size()), ui.chevron(!expanded[0]),
-                    false, true, v -> { expanded[0] = !expanded[0]; redraw.run(); }));
-            if (expanded[0]) for (VdUi.App app : other) group.addView(appRow(app, selected, "", false));
+            group.addView(ui.row(ui.iconBox("apps", false, false), expanded ? Copy.VD_APPS_LESS : Copy.VD_APPS_MORE,
+                    expanded ? null : Copy.f(Copy.VD_APPS_MORE_SUB, other.size()), ui.chevron(!expanded),
+                    false, true, v -> toggle.run()));
+            if (expanded) for (VdUi.App app : other) group.addView(appRow(app, selected, "", false));
             out.addView(group, PhoneUi.fillW());
         }
     }
@@ -2137,20 +2089,26 @@ final class VdPages {
         return -1;
     }
 
-    private void pick(VdUi.App app) {
+    private void pick(VdUi.App app) { finishSelection(app, true); }
+
+    private void finishSelection(VdUi.App app, boolean changed) {
         Target continuation = next;
         boolean live = page == Page.LIVE_APPS;
         close();
         if (test == null) {
-            VdCaptureSources source = activity.vdSource();
-            if (live) {
+            if (!live) confirmSelection(app, continuation, changed);
+            else {
+                VdCaptureSources source = activity.vdSource();
                 if (source != null) source.select(app, false);
-            } else {
-                VdUi.chooseApp(activity, app);
-                activity.showSnack(Copy.f(Copy.VD_SNACK_PICKED, app.label), "check", 3000);
-                if (continuation != null) activity.beginStart(continuation, app);
             }
         }
         activity.refreshStatus();
+    }
+
+    private void confirmSelection(VdUi.App app, Target continuation, boolean changed) {
+        if (changed) VdUi.chooseApp(activity, app);
+        else VdUi.setSingle(activity, true);
+        activity.showSnack(Copy.f(Copy.VD_SNACK_PICKED, app.label), "check", 3000);
+        if (continuation != null) activity.beginStart(continuation, app);
     }
 }
