@@ -1,6 +1,5 @@
 package com.jinyule.mirror.sender.vd;
 
-import android.os.DeadObjectException;
 import android.os.RemoteException;
 
 import java.lang.reflect.InvocationTargetException;
@@ -42,22 +41,20 @@ public enum VdError {
     }
 
     public static VdError fromCode(int code) {
-        for (VdError e : values()) {
-            if (e.code == code) return e;
-        }
+        for (VdError e : values()) if (e.code == code) return e;
         return UNKNOWN;
     }
 
     /** 把异常归类：跨进程异常按消息里的错误码，反射失败归 HIDDEN_API，binder 断了归 SERVICE_DIED。 */
     public static VdError classify(Throwable t) {
         for (int depth = 0; t != null && depth < 8; depth++) {
-            if (t instanceof VdException) return ((VdException) t).error;
+            if (t instanceof VdException e) return e.error;
             if (t instanceof IllegalStateException) {
                 VdError d = decode(t.getMessage());
                 if (d != null) return d;
             }
-            if (t instanceof InvocationTargetException) {
-                t = ((InvocationTargetException) t).getTargetException();
+            if (t instanceof InvocationTargetException e) {
+                t = e.getTargetException();
                 continue;
             }
             if (t instanceof ClassNotFoundException || t instanceof NoSuchMethodException
@@ -66,7 +63,7 @@ public enum VdError {
                 return HIDDEN_API;
             }
             if (t instanceof SecurityException) return SECURITY;
-            if (t instanceof DeadObjectException || t instanceof RemoteException) return SERVICE_DIED;
+            if (t instanceof RemoteException) return SERVICE_DIED;
             if (t.getCause() == null || t.getCause() == t) break;
             t = t.getCause();
         }

@@ -71,155 +71,82 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * 经本机无线调试（adbd）起镜投助手、等它交接 Binder、确认它站住了；就绪后它死了按看门狗规则处理。每个进程一份，
- * 是「当前助手」唯一的真相（检视 M2）。状态机在 {@link HelperRound}，这里只做 I/O 和调度。
- *
- * <p>一次尝试：（镜投刚起来、可能有活着的助手时先等 {@link #RESUME_GRACE_MS}）→ 过闸门（{@link AdbdGate}）→ 连本机 adbd
- * （握手锁内，单飞）→ 已有新交接就直接认领、不再起 → exec 启动命令、写一行口令 → 最多等 {@link #HANDOFF_WAIT_MS} 交接 →
- * 流开着盯 2.5 秒、到点 ping → 关连接 → 再盯 1 秒、到点 ping → READY。
+ * 进程内唯一的助手连接器，状态机见 {@link HelperRound}。先给重新交接留宽限，再过闸门、串行握手、启动。
+ * 交接后保留流 2.5 秒，关闭后再等 1 秒，两次到点均 ping 同代 Binder，均通过才 READY。
  */
 public final class VdHelperConnector implements VdHelperHub.Sink {
     private static final String TAG = "镜投.助手连接";
-    /** 写完口令后等交接的上限（Mika 同为 15 秒）。 */
     public static final long HANDOFF_WAIT_MS = 15_000;
-    /** 镜投进程刚起来时，给还活着的助手主动来重新交接留的时间（检视 M2）。 */
     public static final long RESUME_GRACE_MS = 2_000;
     static final int CONNECT_TIMEOUT_MS = 5_000;
-    /** 开启动流并写口令最多用多久（再受截止时间限制，复检 M1）。 */
     static final long LAUNCH_IO_MS = 5_000;
 
-    /** 给调试页看的粗状态（界面用 VdBuiltinSnapshot，不用它）。 */
+    // 调试页状态，正式界面只读 VdBuiltinSnapshot。
     public enum State { IDLE, CONNECTING, LAUNCHING, WAITING_HANDOFF, VERIFYING, READY, RETRY_WAIT, FAILED, STOPPED }
+    public interface Listener { void onHelperState(State state, String detail); } // 主线程
 
-    /** 状态变化（主线程）。 */
-    public interface Listener {
-        void onHelperState(State state, String detail);
-    }
-
-    /** 引擎关心的事件（任何线程，实现自己切线程）。 */
+    /** 任意线程。onChanged 可能持有连接器锁，不能反向获取 PrepareGate。 */
     public interface Events {
-        /** 状态变了（phase、第几次、确认中、原因都从 {@link #round()} 读）。 */
         void onChanged();
-
-        /** 成功连上本机无线调试（墙上时间，静默续期用）。 */
         void onAdbdConnected(long wallNow);
-
-        /** 就绪后的助手丢了（不是这一轮的失败）；返回看门狗该怎么办。 */
         HelperRound.AfterLost onLost(long upMs, int shortLives);
     }
 
-    // ---- I/O 接缝（单测换成假的）----
-
-    /** 连 adbd。 */
+    /** 各候选 TCP 连接后、握手前问 Guard，失败立即回报。确认身份后才缓存端口并返回，全部受 deadline 约束。 */
     interface Adbd {
-        /**
-         * 按候选依次连（复检 F2、F4、F5）：每个候选 TCP 连上后、握手前问 guard；失败马上回报；连上后让 guard 确认对端，
-         * 确认通过才返回（并写端口缓存），没通过就接着试后面的候选。每一步的超时都不超过 guard 给的截止时间。
-         */
         Link connect(Guard guard) throws AdbConnectionException, AdbKeyUnreadableException, InterruptedException;
     }
 
-    /** 一次连接遍历的把关（连接器实现）。 */
     interface Guard {
-        /** 这次连接的绝对截止时间（elapsedRealtime）；前台、投屏中为 {@link Long#MAX_VALUE}。 */
-        long deadline();
-
-        /** 最近握手失败过的端口：排到最后试（复检 F4：候选进度和退避一起记）。 */
-        boolean later(int port);
-
+        long deadline(); // elapsedRealtime，前台或投屏时为 Long.MAX_VALUE
+        boolean later(int port); // 最近握手失败的端口放到最后
         void beforeHandshake(int port, AdbConnectPort.Source source) throws AdbConnectionException;
-
         void onFailure(int port, AdbConnectPort.Source source, AdbConnectionException e);
-
-        /** 确认对端；返回 false 时 link 已关掉。剩余时间不够确认时抛 ABORTED。 */
+        /** false 时 link 已关闭，预算不足则抛 ABORTED。 */
         boolean accept(Link link) throws AdbConnectionException, InterruptedException;
     }
 
-    /** 一条 adb 连接。 */
     interface Link {
-        /** 跑一条短命令，读到关流为止。 */
         String run(String command, long timeoutMs) throws IOException, InterruptedException;
-
-        /** 打开启动流（exec:），写一行口令；timeoutMs 到了还没写完就关连接（复检 M1：启动流也受同一个截止时间约束）。 */
+        /** exec 启动、写一行口令，超时关闭连接。 */
         void launch(String command, byte[] stdinLine, long timeoutMs) throws IOException;
-
         void close();
-
-        /** 端口从哪来的（集成检视 A1）。 */
         AdbConnectPort.Source source();
-
-        /** 对端 TLS 证书的 SHA-256；拿不到时 null（集成检视 A1）。 */
-        String peerKey();
+        String peerKey(); // TLS 证书 SHA-256，拿不到为 null
     }
 
-    /** 助手的 Binder。 */
     interface Peer {
-        /** 真的发一次事务（不读缓存的存活标志）。 */
-        boolean ping();
-
-        /** 登记死亡通知；对方已经死了返回 false。 */
-        boolean linkToDeath(Runnable onDeath);
-
+        boolean ping(); // 实际发事务
+        boolean linkToDeath(Runnable onDeath); // 对方已死返回 false
         void unlink();
-
         void destroy() throws RemoteException;
-
-        /** 只在停止线程核对被摘下的这个助手，不能回查连接器里的新一代。 */
+        /** 只核对已摘下的对象，不能回查新一代。真实实现需要明确死亡证据。 */
         default boolean exited() { return !ping(); }
-
         IVdService service();
     }
 
-    interface Peers {
-        Peer wrap(IVdService service);
-    }
+    interface Peers { Peer wrap(IVdService service); }
 
-    /** 环境（单测可换）。 */
     interface Env {
         boolean supported();
-
         boolean paired();
-
-        /** 镜投在前台（可见）。 */
         boolean foreground();
-
         long elapsed();
-
         long wall();
-
-        /** 本进程起来到现在多久（毫秒）。 */
-        long processAge();
-
+        long processAge(); // 毫秒
         String launchCommand();
-
         String issueNonce();
-
         boolean mayResume();
-
         void forgetNonces();
-
-        /** 已确认过的 adbd 证书指纹（集成检视 A1）；没有为 null。 */
         String pinnedPeer();
-
         void pinPeer(String sha256);
-
-        /** 发一枚对端确认口令；发不了返回 null。 */
-        String issueChallenge();
-
-        /** 在 adb 连接上执行的确认命令。 */
+        String issueChallenge(); // 发不出时为 null
         String challengeCommand(String token);
-
-        /** 这枚口令有没有被 shell 身份答上（查一次就用掉）。 */
-        boolean challengeAnswered(String token);
-
-        /** 不等了（超时、中断、放弃）：作废这枚口令，答没答上都清掉（复检 F3）。 */
-        void cancelChallenge(String token);
-
-        /** release 构建里忽略变体切换。 */
+        boolean challengeAnswered(String token); // 查到即消费
+        void cancelChallenge(String token); // 放弃时清掉待答和已答记录
         boolean debuggable();
     }
 
-    /** 只存 Application Context，不会泄漏 Activity。 */
     @SuppressLint("StaticFieldLeak")
     private static VdHelperConnector instance;
 
@@ -229,8 +156,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     }
 
     private final Handler main;
-    private final ScheduledExecutorService worker;
-    private final ScheduledExecutorService confirmer;
+    private final ScheduledExecutorService worker, confirmer;
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
     private final HelperRound round;
     private final AdbdGate gate;
@@ -246,25 +172,19 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     private volatile boolean inCast;
 
     // 以下字段由 this 的锁保护
-    /**
-     * 单独投会话租约个数（DAY2 检视 Major 2）：引擎结束投屏时先在这里减、再减自己的，看门狗立刻重启前在锁里复核它，
-     * 所以停止投屏与助手死亡交错时不会按「投屏中」开乐观的一轮。
-     */
+    /** 停止投屏先减这里的租约。看门狗立即重启前在锁内复核，防止误开乐观恢复。 */
     private int castLeases;
     private String detail = "";
     private boolean userStopped;
     /** 未确认的目标跨准备轮次保留，与是否允许再准备无关。只有手动停止的当代向 V55 展示。 */
     private StopResult lastStop;
     private int manualStopGeneration = -1;
-    /** 正在跑的尝试的代次（没有时 -1）。 */
-    private int attemptGen = -1;
     private java.util.concurrent.Future<?> pending;
     /** 交接到手就记下归属，让 stop 和登记期间的死亡通知都能找到它。 */
     private Peer peer;
     /** 只有死亡监听登记成功且仍是当前助手，才发布给投屏。 */
     private boolean peerLinked;
-    private int peerGen = -1;
-    private int helperPid = -1;
+    private int peerGen = -1, helperPid = -1;
     /** 发出启动口令的那一代（没有时 -1）和它等到的交接（集成检视 A4、A6）。 */
     private int launchGen = -1;
     /** 发出启动口令那一代的遍历（收不收启动口令来的交接按它的剩余时间，二维码刚配好的那一轮不限；夜间复检 Major 2）。 */
@@ -279,7 +199,6 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     private int pendingResumeGen = -1;
     /** 这一代签发的启动口令（复检 M2：启动口令来的交接只收这一枚）。 */
     private String launchNonce;
-    /** 这个进程里 adbd 是不是 root 已经核过（只核一次）。 */
     private boolean rootChecked;
     /** 窗口不够时推迟的启动：下次 {@link #request} 补做。 */
     private boolean deferred;
@@ -313,25 +232,11 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         return t;
     }
 
-    public void addListener(Listener l) {
-        listeners.add(l);
-    }
-
-    public void removeListener(Listener l) {
-        listeners.remove(l);
-    }
-
-    public void setEvents(Events e) {
-        events = e;
-    }
-
-    public HelperRound round() {
-        return round;
-    }
-
-    public AdbdGate gate() {
-        return gate;
-    }
+    public void addListener(Listener l) { listeners.add(l); }
+    public void removeListener(Listener l) { listeners.remove(l); }
+    public void setEvents(Events e) { events = e; }
+    public HelperRound round() { return round; }
+    public AdbdGate gate() { return gate; }
 
     /** 投屏那边告诉连接器：有单独投会话在用助手（看门狗、闸门都要知道）。on 为假时清掉所有租约（单测、兜底）。 */
     public synchronized void setInCast(boolean on) {
@@ -351,28 +256,23 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         inCast = castLeases > 0;
     }
 
-    public synchronized boolean userStopped() {
-        return userStopped;
-    }
+    public synchronized boolean userStopped() { return userStopped; }
 
     /** 进程重启后恢复「用户停了助手」（持久化在引擎的 prefs 里，检视 M3）。 */
-    public synchronized void restoreUserStopped() {
-        userStopped = true;
-    }
+    public synchronized void restoreUserStopped() { userStopped = true; }
 
     public synchronized State state() {
         if (userStopped && round.phase() == HelperRound.Phase.IDLE) return State.STOPPED;
-        switch (round.phase()) {
-            case CONNECTING: return State.CONNECTING;
-            case LAUNCHING: return State.LAUNCHING;
-            case WAITING_HANDOFF: return State.WAITING_HANDOFF;
-            case HOLDING:
-            case CONFIRMING: return State.VERIFYING;
-            case RETRY_WAIT: return State.RETRY_WAIT;
-            case READY: return State.READY;
-            case FAILED: return State.FAILED;
-            default: return State.IDLE;
-        }
+        return switch (round.phase()) {
+            case CONNECTING -> State.CONNECTING;
+            case LAUNCHING -> State.LAUNCHING;
+            case WAITING_HANDOFF -> State.WAITING_HANDOFF;
+            case HOLDING, CONFIRMING -> State.VERIFYING;
+            case RETRY_WAIT -> State.RETRY_WAIT;
+            case READY -> State.READY;
+            case FAILED -> State.FAILED;
+            case IDLE -> State.IDLE;
+        };
     }
 
     /** READY 时非空。 */
@@ -394,44 +294,28 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         }
     }
 
-    /**
-     * 投屏拿助手用：READY 时同 {@link #service()}；投屏中就绪后丢了、立刻重启的那一轮（乐观恢复）在收到交接、还在确认时
-     * 也给出，标成暂用（{@link HelperRound#provisional}），投屏那边可以先接上画面和声音，确认窗口在后台照常走。没有时 null。
-     */
+    /** 投屏中丢失后乐观恢复，可在交接后暂用，确认仍在后台进行。其余情况只返回 READY。 */
     public synchronized CastHelper castHelper() {
         if (!peerLinked || peerGen != round.generation()) return null;
-        if (round.phase() == HelperRound.Phase.READY) return new CastHelper(peer.service(), peerGen, false);
-        if (round.provisional(peerGen)) return new CastHelper(peer.service(), peerGen, true);
-        return null;
+        boolean provisional = round.phase() != HelperRound.Phase.READY;
+        if (provisional && !round.provisional(peerGen)) return null;
+        return new CastHelper(peer.service(), peerGen, provisional);
     }
 
     /** 这一代助手确认过（走到过 READY）。暂用的 Binder 断开时用来判断是不是「确认前又死了」。 */
-    public boolean confirmed(int generation) {
-        return round.reachedReady(generation);
-    }
+    public boolean confirmed(int generation) { return round.reachedReady(generation); }
+    public synchronized int helperPid() { return round.phase() == HelperRound.Phase.READY ? helperPid : -1; }
 
-    public synchronized int helperPid() {
-        return round.phase() == HelperRound.Phase.READY ? helperPid : -1;
-    }
-
-    /** 有推迟着没做的启动（窗口不够时）。 */
-    public synchronized boolean deferred() {
-        return deferred;
-    }
-
-    /** 到目前为止推迟过几次（只增不减；填码广播据此知道这次已经推迟，见 {@code VdBuiltinSnapshot#deferrals}）。 */
-    public synchronized int deferCount() {
-        return deferCount;
-    }
+    public synchronized boolean deferred() { return deferred; }
+    /** 只增不减，填码广播据此判断是否推迟。 */
+    public synchronized int deferCount() { return deferCount; }
 
     public void setManualPort(Integer port) {
         manualPort = port;
         AdbLog.i(TAG, "手填端口：" + (port == null ? "无" : port));
     }
 
-    Integer manualPort() {
-        return manualPort;
-    }
+    Integer manualPort() { return manualPort; }
 
     /** 换启动命令变体（下一次启动起生效）。只在 debug 构建里生效（检视 m11）。 */
     public void setVariant(VdHelperHandoff.Variant v) {
@@ -440,26 +324,16 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         AdbLog.i(TAG, "启动命令变体改为 " + v);
     }
 
-    public VdHelperHandoff.Variant variant() {
-        return variant;
-    }
+    public VdHelperHandoff.Variant variant() { return variant; }
 
     /** 兼容入口（配对成功后 ENG-B 的协调器调）：等同用户要求准备，清掉这一轮失败。 */
-    public void start() {
-        request(true, true);
-    }
+    public void start() { request(true, true); }
 
-    /**
-     * 要求准备助手（幂等）。clearFailed：这一轮已失败时是否清掉重来；user：用户主动（清掉看门狗的短命计数和「用户停了」）。
-     */
-    public void request(boolean clearFailed, boolean user) {
-        request(clearFailed, user, false);
-    }
+    /** 幂等。clearFailed 允许重试失败轮次；user 清短命计数和停止意图。 */
+    public void request(boolean clearFailed, boolean user) { request(clearFailed, user, false); }
 
     /** 二维码配对刚成功：用户正在设置，第一次尝试按前台预算处理。 */
-    public void requestAfterQrPairing() {
-        request(true, true, true);
-    }
+    public void requestAfterQrPairing() { request(true, true, true); }
 
     private void request(boolean clearFailed, boolean user, boolean qrPaired) {
         if (!env.supported()) {
@@ -492,13 +366,8 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         }
     }
 
-    /**
-     * 停止（设置页「停止镜投助手」、解除配对）：作废交接口令（检视 M3：手里没有 Binder 时，助手下次来交接也会被拒绝、自己退出），
-     * 记「用户停了」，让手里的助手退出。停了以后非用户触发不会再起。
-     */
-    public void stop() {
-        stopAsync();
-    }
+    /** 停止时持锁作废交接口令并记下用户意图，异步销毁已接手的助手，非用户触发不再启动。 */
+    public void stop() { stopAsync(); }
 
     private enum ExitAction { DESTROY, RETRY, RECHECK }
 
@@ -537,9 +406,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             return true;
         }
 
-        public boolean verifying() {
-            return !finished.isDone() && !timedOut;
-        }
+        public boolean verifying() { return !finished.isDone() && !timedOut; }
 
         /** 一个阻塞中的批次即使多次等待超时，也只挂一次迟到刷新。 */
         public void refreshAfterTimeout(Runnable refresh) {
@@ -568,14 +435,10 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         return new Status(view, userStopped, view.generation == manualStopGeneration ? lastStop : null);
     }
 
-    public StopResult stopAsync() {
-        return stopAsync(false);
-    }
+    public StopResult stopAsync() { return stopAsync(false); }
 
     /** 解除与手动停止可能同时发生。已发过销毁的只复查死亡，不重复发命令。 */
-    public StopResult stopForUnpair() {
-        return stopAsync(true);
-    }
+    public StopResult stopForUnpair() { return stopAsync(true); }
 
     /** 立即作废本轮，异步销毁。摘下时就发布结果句柄，避免并发 stop 看到空槽误报完成。 */
     private StopResult stopAsync(boolean unpair) {
@@ -595,8 +458,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                 cancelPending();
                 dropPeerLocked();
                 pendingResume = null;
-                launchHandoff = null;
-                launchGen = -1;
+                clearLaunchLocked();
                 // 集成检视 A6：在锁里作废口令，和尝试在锁里签发口令互斥
                 try {
                     env.forgetNonces();
@@ -638,21 +500,15 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         return result;
     }
 
-    /**
-     * 引擎在唤醒入口（开机广播、定时任务、填码广播）调：拿一份带绝对截止时间的凭据，until 之前镜投确定不会被冻
-     * （集成检视 A3：每次唤醒各自一份，互不覆盖，可单独撤销）。
-     */
-    public AdbdGate.Ticket openWindow(String who, long untilElapsed) {
-        return gate.open(who, untilElapsed);
-    }
+    /** 每次广播或定时任务各有一份凭据，按绝对时间截止，可独立撤销。 */
+    public AdbdGate.Ticket openWindow(String who, long untilElapsed) { return gate.open(who, untilElapsed); }
 
     /** 撤销这一份凭据（广播结束、onStopJob）：排着的等待和后续候选不再开始，已开始的握手让它做完。 */
     public void closeWindow(AdbdGate.Ticket t) {
         Link l;
         Traversal tr;
         synchronized (this) {
-            // 夜间复检 Major 2：撤票在本对象的锁里做，和锁里「收不收交接」「等交接还够不够」的判定互斥（不会按撤票前的
-            // 剩余时间收下撤票后到的交接）
+            // 撤票、接收交接和等待在同一把锁内判定，不能用旧预算。
             gate.close(t);
             notifyAll();
             l = launchLink;
@@ -669,53 +525,32 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     }
 
     /** 剩余可用时间（前台、投屏中不限）。 */
-    long budget() {
-        return gate.budget(env.elapsed(), env.foreground(), inCast);
-    }
+    long budget() { return gate.budget(env.elapsed(), env.foreground(), inCast); }
 
     /** 多行状态文本（调试页）。 */
     public synchronized String describe() {
-        StringBuilder sb = new StringBuilder();
-        sb.append("状态：").append(state()).append(detail.isEmpty() ? "" : "（" + detail + "）").append('\n');
-        sb.append(round).append('\n');
-        sb.append("助手 pid：").append(helperPid()).append('\n');
-        sb.append("闸门：握手连续失败 ").append(gate.handshakeFailures()).append(" 次，退避还剩 ")
-                .append(gate.backoffLeft(env.elapsed())).append(" ms\n");
-        sb.append("投屏中：").append(inCast).append("；用户停了：").append(userStopped).append("；推迟中：").append(deferred)
-                .append('\n');
-        sb.append("手填端口：").append(manualPort == null ? "无" : manualPort).append("；命令变体：").append(variant);
-        return sb.toString();
+        return "状态：" + state() + (detail.isEmpty() ? "" : "（" + detail + "）") + "\n"
+                + round + "\n助手 pid：" + helperPid() + "\n闸门：握手连续失败 " + gate.handshakeFailures()
+                + " 次，退避还剩 " + gate.backoffLeft(env.elapsed()) + " ms\n投屏中：" + inCast
+                + "；用户停了：" + userStopped + "；推迟中：" + deferred + "\n手填端口："
+                + (manualPort == null ? "无" : manualPort) + "；命令变体：" + variant;
     }
 
-    /** 静默续期那一下的结果（集成检视 a2：推迟、退避和真的连不上分开记）。 */
-    public enum Touch {
-        CONNECTED,
-        /** 真的去连了，没连上。 */
-        FAILED,
-        /** 没去连：没配对、窗口不够、退避中。 */
-        SKIPPED,
-        /** 没去连：正在起助手（那一次连接就算续期；复检 m3：调用方要等这一轮结算再判断）。 */
-        PREPARING,
-    }
+    /** SKIPPED 未连接，不按失败节流。PREPARING 由引擎等本轮结算再判断。 */
+    public enum Touch { CONNECTED, FAILED, SKIPPED, PREPARING }
 
-    /**
-     * 连一下本机 adbd 就断开（静默续期，#29）。阻塞，不要在主线程调。走同一个闸门和握手锁。
-     * 没配对、窗口不够、退避中、正在准备助手都不握手，返回 SKIPPED。
-     */
+    /** 续期共用闸门和握手锁，阻塞调用。 */
     public Touch touchAdbd() throws InterruptedException {
         if (!env.supported() || !env.paired()) return Touch.SKIPPED;
         if (round.preparing()) return Touch.PREPARING;
         Link link;
         try {
             link = connectLocked(AdbdGate.TOUCH_NEED_MS);
-        } catch (AdbConnectionException e) {
-            if (e.reason == AdbConnectionException.Reason.ABORTED) {
+        } catch (AdbConnectionException | AdbKeyUnreadableException e) {
+            if (e instanceof AdbConnectionException c && c.reason == AdbConnectionException.Reason.ABORTED) {
                 AdbLog.i(TAG, "静默续期没去连：" + e.getMessage());
                 return Touch.SKIPPED;
             }
-            AdbLog.w(TAG, "静默续期没连上：" + e.getMessage());
-            return Touch.FAILED;
-        } catch (AdbKeyUnreadableException e) {
             AdbLog.w(TAG, "静默续期没连上：" + e.getMessage());
             return Touch.FAILED;
         }
@@ -724,17 +559,14 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         return Touch.CONNECTED;
     }
 
-    /**
-     * debug 页的一次性只读命令（检视 M1：正式版不开放任意命令；这里只认写死的白名单）。阻塞。
-     */
+    /** 仅 debug 的固定只读命令，阻塞调用。 */
     public String debugRead(String which, long timeoutMs) throws IOException, InterruptedException {
-        String cmd;
-        switch (which) {
-            case "read_timeout": cmd = "settings get global adb_allowed_connection_time"; break;
-            case "dumpsys_adb": cmd = "dumpsys adb"; break;
-            case "id": cmd = "id"; break;
-            default: throw new IOException("不认识的命令：" + which);
-        }
+        String cmd = switch (which) {
+            case "read_timeout" -> "settings get global adb_allowed_connection_time";
+            case "dumpsys_adb" -> "dumpsys adb";
+            case "id" -> "id";
+            default -> throw new IOException("不认识的命令：" + which);
+        };
         if (!env.debuggable()) throw new IOException("只在 debug 构建可用");
         if (!env.paired()) throw new IOException("还没配对");
         Link link;
@@ -753,27 +585,11 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
 
     // ---- hub 回调 ----
 
-    /** 一次交接：哪个助手、从哪来（集成检视 A4：启动口令 / resume 口令分开认）。 */
-    private static final class Handoff {
-        final Peer peer;
-        final int pid;
-
-        Handoff(Peer peer, int pid) {
-            this.peer = peer;
-            this.pid = pid;
-        }
-    }
+    private record Handoff(Peer peer, int pid) {}
 
     /**
-     * hub 核对通过的一次交接（provider 的 binder 线程）。返回 false = 不收：hub 回「拒绝」，助手收到后自己退出
-     * （集成检视 A6：只有连接器仍接受这一代时才回成功）。
-     *
-     * <ul>
-     *   <li>用户停了：不收。</li>
-     *   <li>启动口令（resumed = false）：只收给「正在等这枚口令的那次尝试」的；代次变了（停止、换代、超时放弃）不收。</li>
-     *   <li>resume 口令：正在准备（连接 / 启动 / 等交接，含尝试还没开始跑的那一下）时记成待认领，由尝试在下一个检查点
-     *       认领（A4：不再靠序号比较）；空闲、退避、失败时立刻认领；已有助手在确认或就绪时不收（两个助手只留一个）。</li>
-     * </ul>
+     * provider 的 Binder 线程。启动口令仅限本轮等待中的尝试；resume 在准备中暂存，空闲、退避或失败时立即认领。
+     * 确认中或就绪时只允许同一助手续领口令。返回 false 时 hub 拒绝交接，助手自行退出。
      */
     @Override
     public boolean onHandoff(IVdService service, int pid, int uid, boolean resumed, String nonce,
@@ -786,10 +602,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         return handoff(service, pid, resumed, null, false, () -> "test-next");
     }
 
-    /**
-     * 复检 M2：决定收下时先在本锁里 commit.consume()（用掉口令、换发 resume），拿到才改状态、回 true；启动口令要等于这一代
-     * 签发的那枚（launchNonce），旧一代用掉口令后迟到的交接不会被新一代收下。
-     */
+    /** 持锁核对本轮 launchNonce，commit 消费并换发 resume 成功后才改状态。 */
     private boolean handoff(IVdService service, int pid, boolean resumed, String nonce, boolean checkNonce,
             VdHelperHub.Commit commit) {
         Peer p = peers.wrap(service);
@@ -819,8 +632,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                     AdbLog.i(TAG, "启动口令不是这一代签发的那枚（pid " + pid + "），不收");
                     return false;
                 }
-                // 夜间复检 Major 2：撤票后剩下的不够盯完确认就不收——不回成功、不用掉口令、不换发 resume，助手收到拒绝自己退出；
-                // 按这一轮的预算判断（二维码刚配好的那一轮不限，晚到的同代交接照样接住）
+                // 剩余预算不够确认就拒绝，不消费口令。扫码成功的第一轮不限。
                 if (launchTr != null && launchTr.budgetAt(fg) < confirmNeedMs()) {
                     AdbLog.i(TAG, "剩余时间不够盯完确认（凭据到期或被撤销），启动口令来的交接（pid " + pid + "）不收");
                     return false;
@@ -830,9 +642,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                 return true;
             }
             switch (ph) {
-                case CONNECTING:
-                case LAUNCHING:
-                case WAITING_HANDOFF:
+                case CONNECTING, LAUNCHING, WAITING_HANDOFF:
                     if (round.adoptedGeneration(round.generation())) break;
                     if (launchHandoff != null && launchGen >= 0 && round.current(launchGen)) {
                         // 复检 F7：这一代新起的助手已经交接成功，旧助手的 resume 不收，免得两次交接都回成功
@@ -844,9 +654,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                     pendingResume = new Handoff(p, pid);
                     pendingResumeGen = round.generation();
                     return true;
-                case HOLDING:
-                case CONFIRMING:
-                case READY:
+                case HOLDING, CONFIRMING, READY:
                     if (peer != null && pid == helperPid) {
                         // 同一个助手又来一次（它以为镜投重启了）：回成功让它拿到新 resume 口令，别的不动
                         AdbLog.i(TAG, "当前助手又来交接（pid " + pid + "），照旧");
@@ -879,43 +687,39 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         Peer old = peer;
         setPeerLocked(h.peer, g, h.pid);
         if (old != null && old != h.peer) destroyAsync(old, "换成了重新交接的助手");
-        launchGen = -1;
-        launchHandoff = null;
+        clearLaunchLocked();
         pendingResume = null;
         confirmer.submit(() -> confirmAdopted(g, h.peer, why));
     }
 
-    /** 这一代的尝试有待认领的 resume 交接就认领它（尝试的每个检查点、失败结算之前都调）。返回是否认领了。 */
-    private boolean claimPending(int g, String why) {
-        synchronized (this) {
-            if (pendingResume == null || !round.current(g) || pendingResumeGen != g) return false;
-            Handoff h = pendingResume;
-            pendingResume = null;
-            adoptLocked(h, why + "（pid " + h.pid + "），确认中");
-            return true;
-        }
+    /** 各检查点和失败结算时都先认领本轮已接受的 resume，不能留下无主的助手。 */
+    private synchronized boolean claimPending(int g, String why) {
+        return pendingResume != null && round.current(g) && claimResumeLocked(g, why, false);
+    }
+
+    /** 调用方已复核轮次。放弃本次尝试前也要认领同代交接。 */
+    private boolean claimResumeLocked(int g, String why, boolean discarding) {
+        if (pendingResume == null || pendingResumeGen != g) return false;
+        Handoff h = pendingResume;
+        pendingResume = null;
+        String pid = "（pid " + h.pid + "）";
+        adoptLocked(h, discarding ? why + "；但已收到助手的重新交接" + pid + "，认领它" : why + pid + "，确认中");
+        return true;
     }
 
     // ---- 后台线程 ----
 
-    private void runAttempt(int g) {
-        runAttempt(g, false);
-    }
+    private void runAttempt(int g) { runAttempt(g, false); }
 
     private void runAttempt(int g, boolean qrPaired) {
         synchronized (this) {
             if (!round.current(g)) return;
-            attemptGen = g;
         }
         try {
             attemptOnce(g, qrPaired);
         } finally {
             synchronized (this) {
-                if (attemptGen == g) attemptGen = -1;
-                if (launchGen == g) {
-                    launchGen = -1;
-                    launchHandoff = null;
-                }
+                if (launchGen == g) clearLaunchLocked();
             }
         }
     }
@@ -1029,8 +833,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                     launchHandoffUntil = handoffUntil;
                 }
                 changed(tag + "：等交接（最多 " + handoffWaitMs / 1000 + " 秒）");
-                // 交接资格到交接截止时间才结束（晚到的同代有效交接也接住）；不是二维码刚配好的那一轮还受截止时间约束：
-                // 凭据到期或被撤销、剩下的不够盯完确认就不再等、不收（复检 F5、M1）
+                // 在交接截止前接收同代交接，普通轮次还受凭据截止时间约束。
                 Handoff got = waitFor(g, Math.min(handoffUntil, tr.deadline()), tr);
                 if (claimPending(g, tag + "：等交接时先收到了旧助手的重新交接")) return;
                 if (got == null) {
@@ -1046,8 +849,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                 synchronized (this) {
                     if (!round.handoff(g, env.elapsed())) return;
                     setPeerLocked(p, g, got.pid);
-                    launchGen = -1;
-                    launchHandoff = null;
+                    clearLaunchLocked();
                 }
                 if (!linkDeath(g, p)) return;
                 AdbLog.i(TAG, tag + "：收到交接 pid " + got.pid + "，用时 " + (env.elapsed() - nonceAt) + " ms，流开着盯 "
@@ -1063,15 +865,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                     return;
                 }
                 if (held != PHASE_DONE) return;
-                boolean alive = p.ping();
-                synchronized (this) {
-                    HelperRound.Decision d = round.hold(g, env.elapsed(), alive);
-                    if (d != null) {
-                        decideLocked(g, d, tag + "：流开着时助手就停了");
-                        return;
-                    }
-                }
-                if (!round.heldOk(g)) return;
+                if (!checkPhase(g, p, true, tag)) return;
             } finally {
                 if (!closed) link.close();
             }
@@ -1087,26 +881,14 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             synchronized (this) {
                 p = peerGen == g ? peer : null;
             }
-            if (p == null) return;
-            boolean alive = p.ping();
-            synchronized (this) {
-                HelperRound.Decision d = round.confirm(g, env.elapsed(), alive);
-                if (d != null) {
-                    decideLocked(g, d, tag + "：关连接后助手停了");
-                    return;
-                }
-            }
-            if (round.phase() == HelperRound.Phase.READY && round.current(g)) {
+            if (p != null && checkPhase(g, p, false, tag)) {
                 changed(tag + "：就绪（总用时 " + (env.elapsed() - t0) + " ms）");
             }
         } catch (AdbConnectionException e) {
-            switch (e.reason) {
-                case NOT_LOCAL:
-                    fail(g, FailCause.UNSUPPORTED, tag + "：adbd 地址不是本机");
-                    break;
-                default:
-                    fail(g, FailCause.CONNECT_FAILED, tag + "：连不上 adbd（" + e.reason + "）");
-                    break;
+            if (e.reason == AdbConnectionException.Reason.NOT_LOCAL) {
+                fail(g, FailCause.UNSUPPORTED, tag + "：adbd 地址不是本机");
+            } else {
+                fail(g, FailCause.CONNECT_FAILED, tag + "：连不上 adbd（" + e.reason + "）");
             }
         } catch (AdbKeyUnreadableException e) {
             if (e.temporary) fail(g, FailCause.CONNECT_FAILED, tag + "：钥匙暂时读不出（Keystore 还没就绪？）");
@@ -1140,13 +922,8 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             return gate.check(env.elapsed(), qrPaired || env.foreground(), inCast, needMs);
         }
 
-        /**
-         * 这一轮剩下的时间：二维码刚配好的那一轮（用户正在设置，今晚热修 M1）按前台算、不限；其余按凭据和前台状态
-         * （复检 M1 的截止时间约束：启动流、等交接、确认都看它）。
-         */
-        long budget() {
-            return qrPaired ? Long.MAX_VALUE : VdHelperConnector.this.budget();
-        }
+        /** 启动流、交接、确认共用预算。扫码成功的第一轮按前台算。 */
+        long budget() { return qrPaired ? Long.MAX_VALUE : VdHelperConnector.this.budget(); }
 
         /** 同 {@link #budget()}，前台状态由调用方先取好（在本对象的锁里用，不在锁里跨进程问前台）。 */
         long budgetAt(boolean foreground) {
@@ -1154,9 +931,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         }
 
         /** 这一步最多用多久：不超过 capMs，也不超过到截止时间剩下的（不为负）。 */
-        long stepTimeout(long capMs) {
-            return Math.max(0, Math.min(capMs, budget()));
-        }
+        long stepTimeout(long capMs) { return Math.max(0, Math.min(capMs, budget())); }
 
         @Override
         public long deadline() {
@@ -1164,15 +939,9 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             return b == Long.MAX_VALUE ? Long.MAX_VALUE : env.elapsed() + b;
         }
 
-        @Override
-        public boolean later(int port) {
-            return gate.recentlyFailed(port);
-        }
+        @Override public boolean later(int port) { return gate.recentlyFailed(port); }
 
-        /**
-         * 复检 F4：只看剩余时间，不看这次遍历自己记下的退避。一次遍历里每个端口最多握一次、只有一个是真的 adbd，
-         * 后面的候选不会让 adbd 连续握手；别的线程这时拿不到握手锁，退避只可能是这次遍历记的。
-         */
+        /** 每端口只握一次。锁内本次遍历产生的退避不拦后续候选，仍检查剩余预算和配对。 */
         @Override
         public void beforeHandshake(int port, AdbConnectPort.Source source) throws AdbConnectionException {
             // 夜间复检 minor 2：清钥匙等握手锁超时或被打断时照样清，已装入旧身份的这次遍历不再拿它去握后面的候选
@@ -1206,12 +975,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         return connectLocked(new Traversal(needMs, "", false));
     }
 
-    /**
-     * 共用入口（集成检视 A2）：握手锁内连 adbd（单飞）。取得锁之后先复核配对和闸门（退避、剩余时间），每个候选 TCP
-     * 连上后、握手前再看剩余时间；每次实际开始的握手失败都马上记账（连同端口，复检 F4）。拦下时抛
-     * {@link AdbConnectionException.Reason#ABORTED}。只返回确认过身份的对端；确认通过之后才清零握手计数、记「最近连上」
-     * （复检 F2）。
-     */
+    /** 握手单飞，取锁后复核闸门，再由 Guard 逐候选把关。仅身份确认后才清失败计数并更新连接时间。 */
     private Link connectLocked(Traversal tr)
             throws AdbConnectionException, AdbKeyUnreadableException, InterruptedException {
         // 夜间复检 Major 1：排锁时也按剩余时间复核（撤票只唤醒本对象的 monitor，叫不醒排锁的线程），不够就不再等
@@ -1247,12 +1011,8 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     static final long CHALLENGE_NEED_MS = 1_500;
 
     /**
-     * 对端可不可信（复检 F1）：只有证书指纹等于之前确认过的那个才直接认。端口来源（系统属性、缓存、mDNS、手填）只用来
-     * 找端口，第一次和证书变了时都要确认：在这条连接上让对方执行一条 {@code content call}，回调镜投的 provider 交回一枚
-     * 一次性确认口令；provider 只认 shell 身份（uid 2000）的调用方。答上了说明对面确实能以 shell 身份跑命令，这时固定它的
-     * 证书指纹。没答上就关掉这条连接，由候选遍历接着试后面的端口（复检 F2）。
-     *
-     * <p>确认口令只是一个挑战值，泄露给假冒的对端也没有用（它没法以 uid 2000 调 provider）。
+     * 端口来源不能证明身份。只直接信任已固定的指纹；首次或证书变化时必须由对端以 shell uid 2000
+     * 经 provider 回答一次性挑战。通过才固定指纹，否则关闭该连接，继续下一候选。
      */
     private boolean verifyPeer(Link link, Traversal tr) throws AdbConnectionException, InterruptedException {
         String key = link.peerKey();
@@ -1321,16 +1081,10 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         return true;
     }
 
-    /**
-     * 等这一代的交接（最多到 deadline）：返回启动口令来的那次交接；有待认领的 resume 交接、代次变了、超时都返回 null
-     * （调用方接着 {@link #claimPending} 看）。watch 是这一轮的遍历时（等交接）还看剩余时间：不够盯完确认（凭据到期或被撤销，
-     * 集成检视 A3、复检 M1）也提前返回、到了的交接也不收；二维码刚配好的那一轮 watch 按前台算，只等到交接截止时间
-     * （今晚热修 M1：晚到的同代有效交接照样接住）。watch 为 null（宽限、退避）只等到 deadline。
-     */
+    /** 只返回本代启动交接。换代、resume 待认领、超时或预算不足返回 null。宽限和退避只看 deadline。 */
     private Handoff waitFor(int g, long deadline, Traversal watch) throws InterruptedException {
         while (true) {
-            // 前台状态是跨进程问的，不拿着本对象的锁问；凭据的剩余时间在锁里算，和收下交接的判定、撤票的唤醒用同一把锁
-            // （夜间复检 Major 2：锁外读的旧预算不会再把撤票之后到的交接放进确认）。二维码刚配好的那一轮按前台算（不限）
+            // 前台状态锁外查，预算锁内算，与撤票和收下交接互斥。
             boolean fg = env.foreground();
             synchronized (this) {
                 long b = watch == null ? Long.MAX_VALUE : watch.budgetAt(fg);
@@ -1339,8 +1093,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                 if (!round.current(g) || pendingResume != null) return null;
                 if (launchHandoff != null && launchGen == g) {
                     // 复检 M1：交接到了也要盯得完确认才收；盯不完就不收，由推迟叫它退出（已收的助手单独收尾）
-                    if (noConfirmBudget) return null;
-                    return launchHandoff;
+                    return noConfirmBudget ? null : launchHandoff;
                 }
                 if (noBudget) return null;
                 long left = deadline - env.elapsed();
@@ -1355,31 +1108,30 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         try {
             if (!linkDeath(g, p)) return;
             changed(why);
-            if (!awaitPhaseDeadline(g, false)) return;
-            boolean alive = p.ping();
-            synchronized (this) {
-                HelperRound.Decision d = round.confirm(g, env.elapsed(), alive);
-                if (d != null) {
-                    decideLocked(g, d, "主动交接的助手没站住");
-                    return;
-                }
-            }
-            if (round.phase() == HelperRound.Phase.READY && round.current(g)) changed("助手主动重新交接，就绪");
+            if (awaitAdopted(g) && checkPhase(g, p, false, null)) changed("助手主动重新交接，就绪");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
     }
 
-    /** 盯到这一段到点（hold = HOLDING 段，否则 CONFIRMING 段）；期间死了或换代返回 false。 */
-    private boolean awaitPhaseDeadline(int g, boolean hold) throws InterruptedException {
+    private synchronized boolean awaitAdopted(int g) throws InterruptedException {
+        long left;
+        while ((left = round.confirmWait(g, env.elapsed())) > 0) wait(left);
+        return left == 0;
+    }
+
+    /** 锁外 ping 同一助手，锁内按代次结算。主动交接没有尝试标签，只走确认段。 */
+    private boolean checkPhase(int g, Peer p, boolean hold, String tag) {
+        boolean alive = p.ping();
         synchronized (this) {
-            while (true) {
-                long left = hold ? round.holdWait(g, env.elapsed()) : round.confirmWait(g, env.elapsed());
-                if (left < 0) return false;
-                if (left == 0) return true;
-                wait(left);
+            HelperRound.Decision d = hold ? round.hold(g, env.elapsed(), alive) : round.confirm(g, env.elapsed(), alive);
+            if (d != null) {
+                String failure = tag == null ? "主动交接的助手没站住" : tag + (hold ? "：流开着时助手就停了" : "：关连接后助手停了");
+                decideLocked(g, d, failure);
+                return false;
             }
         }
+        return hold ? round.heldOk(g) : round.phase() == HelperRound.Phase.READY && round.current(g);
     }
 
     static final int PHASE_DONE = 1;
@@ -1391,14 +1143,9 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     static final long LOCK_POLL_MS = 100;
 
     /** 收下一次启动口令来的交接至少要剩多少时间：盯完确认的两段加余量。 */
-    private long confirmNeedMs() {
-        return round.confirmMs() + round.postCloseMs() + CONFIRM_SLACK_MS;
-    }
+    private long confirmNeedMs() { return round.confirmMs() + round.postCloseMs() + CONFIRM_SLACK_MS; }
 
-    /**
-     * 复检 M1：起助手那一轮的确认段也受截止时间约束（二维码刚配好的那一轮按前台算，见 {@link Traversal#budget()}）：每次醒来（最多 250 ms，撤凭据时立刻）看剩余时间，剩下的不够盯完这一段
-     * 就返回 OUT_OF_BUDGET。剩余时间要问前台状态（跨进程），不拿着本对象的锁问。
-     */
+    /** 每次唤醒在锁外复核预算（问前台需 IPC）。最多等 250 ms，撤票时立即唤醒。 */
     private int awaitPhaseWithin(int g, boolean hold, Traversal tr) throws InterruptedException {
         while (true) {
             long b = tr.budget();
@@ -1413,13 +1160,15 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         }
     }
 
+    private boolean samePeerLocked(int g, Peer p) { return peer == p && peerGen == g; }
+
     /**
      * 锁外登记，不能拿着连接器锁等 Peer。登记返回前就可能收到死亡通知，或被 stop 换代。
      * 成功后在同一把锁里复核并发布；同代重试也会换助手，不能只认代次。
      */
     private boolean linkDeath(int g, Peer p) {
         synchronized (this) {
-            if (peer != p || peerGen != g) return false;
+            if (!samePeerLocked(g, p)) return false;
         }
         boolean linked;
         try {
@@ -1435,7 +1184,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             return false;
         }
         synchronized (this) {
-            if (peer == p && peerGen == g) {
+            if (samePeerLocked(g, p)) {
                 peerLinked = true;
                 return true;
             }
@@ -1452,14 +1201,14 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         int shortLives;
         int genAtLoss;
         synchronized (this) {
-            if (peer != p || peerGen != g) return;
+            if (!samePeerLocked(g, p)) return;
             notifyAll();
             pid = helperPid;
             Object r = round.died(g, env.elapsed());
             if (r == null) return;
             if (registrationError) destroyAsync(p, "无法登记死亡通知");
-            if (r instanceof HelperRound.Decision) {
-                decideLocked(g, (HelperRound.Decision) r, "确认前助手断开（pid " + pid + "）：起来又停了");
+            if (r instanceof HelperRound.Decision decision) {
+                decideLocked(g, decision, "确认前助手断开（pid " + pid + "）：起来又停了");
                 return;
             }
             dropPeerLocked();
@@ -1478,15 +1227,13 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         }
     }
 
-    /**
-     * 持锁调用：看门狗的三种决定（集成检视 a1）。延时重启到点时复核：代次没变（期间没人开过新一轮、没停）、没被用户停，
-     * 并按那一刻的前台 / 投屏状态重算一次（切到后台了就不起）。afterReady：就绪后丢了（不是主动交接的助手没站住），
-     * 这时投屏中的立刻重启走乐观恢复。
-     */
+    private boolean idleLocked(int g) { return round.current(g) && round.phase() == HelperRound.Phase.IDLE; }
+
+    /** 延时到点复核代次、停止意图和前台状态。只有就绪后丢失且仍在投屏才立刻乐观恢复。 */
     private void watchdogLocked(HelperRound.AfterLost what, int genAtLoss, int shortLives, String why,
             boolean afterReady) {
         if (userStopped) return;
-        if (round.generation() != genAtLoss || round.phase() != HelperRound.Phase.IDLE) {
+        if (!idleLocked(genAtLoss)) {
             AdbLog.i(TAG, why + "：期间已经开了新一轮（" + round.phase() + "），旧事件不动它");
             return;
         }
@@ -1496,19 +1243,17 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             AdbLog.i(TAG, why + "：复核时已不在投屏（停止投屏和助手死亡交错），不立刻重启，按不在投屏处理 → " + what);
         }
         switch (what) {
-            case RESTART_NOW:
+            case RESTART_NOW -> {
                 changed(why + "，投屏中，立刻重启" + (afterReady ? "（交接后先接上投屏，确认照常）" : ""));
                 beginLocked(true, afterReady);
-                break;
-            case RESTART_LATER:
+            }
+            case RESTART_LATER -> {
                 changed(why + "，" + HelperRound.WATCHDOG_DELAY_MS / 1000 + " 秒后重启");
                 cancelPending();
                 pending = worker.schedule(() -> {
                     boolean fg = env.foreground();
                     synchronized (VdHelperConnector.this) {
-                        if (userStopped || round.generation() != genAtLoss || round.phase() != HelperRound.Phase.IDLE) {
-                            return;
-                        }
+                        if (userStopped || !idleLocked(genAtLoss)) return;
                         HelperRound.AfterLost now = HelperRound.afterLost(inCast, fg, shortLives);
                         if (now == HelperRound.AfterLost.WAIT) {
                             changed(why + "：到点时镜投已在后台，等下次要用时再起");
@@ -1517,14 +1262,11 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
                         beginLocked(false, false);
                     }
                 }, HelperRound.WATCHDOG_DELAY_MS, TimeUnit.MILLISECONDS);
-                break;
-            default:
-                changed(why + "，不在投屏、镜投在后台：等下次要用时再起");
-                break;
+            }
+            case WAIT -> changed(why + "，不在投屏、镜投在后台：等下次要用时再起");
         }
     }
 
-    /** 持锁调用。 */
     private void beginLocked(boolean clearFailed, boolean optimistic) {
         int g = round.begin(clearFailed, env.elapsed(), optimistic);
         if (g < 0) return;
@@ -1533,22 +1275,11 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         pending = worker.submit(() -> runAttempt(g));
     }
 
-    /**
-     * 这一次失败：在本对象的锁里结算（集成检视 A4：旧一代的失败不能在换代后取消新一轮的任务）。有待认领的 resume 交接时先
-     * 认领它，不记失败。
-     */
-    private void fail(int g, FailCause cause, String why) {
-        synchronized (this) {
-            if (pendingResume != null && round.current(g) && pendingResumeGen == g) {
-                Handoff h = pendingResume;
-                pendingResume = null;
-                adoptLocked(h, why + "；但已收到助手的重新交接（pid " + h.pid + "），认领它");
-                return;
-            }
-            HelperRound.Decision d = round.fail(g, cause);
-            if (d == null) return;
-            decideLocked(g, d, why);
-        }
+    /** 同锁结算，旧失败不能取消新一轮；已有本代 resume 就优先认领。 */
+    private synchronized void fail(int g, FailCause cause, String why) {
+        if (pendingResume != null && round.current(g) && claimResumeLocked(g, why, true)) return;
+        HelperRound.Decision d = round.fail(g, cause);
+        if (d != null) decideLocked(g, d, why);
     }
 
     /** 持锁调用：执行一个失败决定。代次不对什么都不动。 */
@@ -1560,27 +1291,23 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             // 夜间复检 Major 2：已经回了成功、还没认领的新助手（比如启动流随后出错）叫它退出，不只是丢掉引用
             Peer orphan = launchHandoff != null ? launchHandoff.peer : null;
             if (orphan != null && orphan != kept) destroyAsync(orphan, "这一次失败了，已交接但没认领的新助手");
-            launchGen = -1;
-            launchHandoff = null;
+            clearLaunchLocked();
         }
         switch (d.phase) {
-            case RETRY_WAIT:
+            case RETRY_WAIT -> {
                 changed(why + "；" + d.delayMs / 1000 + " 秒后第 " + d.nextAttempt + " 次");
                 cancelPending();
                 pending = worker.schedule(() -> {
                     if (round.retryNow(g)) runAttempt(g);
                 }, d.delayMs, TimeUnit.MILLISECONDS);
-                break;
-            case IDLE: {
+            }
+            case IDLE -> {
                 // 主动交接的助手没站住：按看门狗规则决定要不要自己起一个（a1：延时就是延时）
                 changed(why);
                 HelperRound.AfterLost what = HelperRound.afterLost(inCast, env.foreground(), 0);
                 watchdogLocked(what, round.generation(), 0, why, false);
-                break;
             }
-            default:
-                changed(why);
-                break;
+            default -> changed(why);
         }
     }
 
@@ -1592,12 +1319,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         synchronized (this) {
             if (!round.current(g) || !round.preparing() || round.phase() == HelperRound.Phase.RETRY_WAIT) return;
             // 复检 F7：最后一个检查点之后、推迟之前到的 resume 交接已经回了成功：认领它，不推迟、不留无主的待认领
-            if (pendingResume != null && pendingResumeGen == g) {
-                Handoff h = pendingResume;
-                pendingResume = null;
-                adoptLocked(h, why + "；但已收到助手的重新交接（pid " + h.pid + "），认领它");
-                return;
-            }
+            if (claimResumeLocked(g, why, true)) return;
             // 别的代次留下的（不该有）：它已收到成功回执，叫它退出，不留无主的助手
             stale = pendingResume != null ? pendingResume.peer : null;
             // 与 stop、死亡通知在同一把锁里决定由谁收尾，不能拿着先前的快照再销毁一次。
@@ -1609,8 +1331,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             round.stop();
             deferred = true;
             deferCount++;
-            launchGen = -1;
-            launchHandoff = null;
+            clearLaunchLocked();
         }
         if (confirming != null) destroyAsync(confirming, "确认没盯完");
         if (stale != null) destroyAsync(stale, "推迟时还有别的代次待认领的助手");
@@ -1621,7 +1342,11 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
 
     // ---- 工具 ----
 
-    /** 持锁调用。 */
+    private void clearLaunchLocked() {
+        launchGen = -1;
+        launchHandoff = null;
+    }
+
     private void setPeerLocked(Peer p, int g, int pid) {
         if (peer != null) dropPeerLocked();
         peer = p;
@@ -1629,7 +1354,6 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         helperPid = pid;
     }
 
-    /** 持锁调用。 */
     private void dropPeerLocked() {
         // 只注销已完成的登记。Peer 每次交接单独包装，旧回调即使迟到也过不了 onDied 的身份复核。
         if (peerLinked) worker.execute(peer::unlink);
@@ -1648,46 +1372,48 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
         AdbLog.i(TAG, "状态 → " + s + "：" + d);
         Events ev = events;
         if (ev != null) ev.onChanged();
-        String dd = d;
         Runnable r = () -> {
-            for (Listener l : listeners) l.onHelperState(s, dd);
+            for (Listener l : listeners) l.onHelperState(s, d);
         };
         if (main != null) main.post(r);
         else r.run();
     }
 
-    /** 持锁调用。 */
     private void cancelPending() {
         if (pending != null) pending.cancel(false);
         pending = null;
     }
 
-    private void destroyAsync(Peer p, String why) {
-        destroyAsync(p, why, null);
-    }
+    private void destroyAsync(Peer p, String why) { destroyAsync(p, why, null); }
 
     private void destroyAsync(Peer p, String why, ExitCheck result) {
         new Thread(() -> {
             boolean exited = false;
             try {
-                if (result != null && result.action != ExitAction.DESTROY) {
-                    exited = p.exited();
-                    if (exited || result.action == ExitAction.RECHECK) return;
-                }
-                try {
-                    p.destroy();
-                } catch (RemoteException e) {
-                    // 助手在 destroy 内 System.exit，正常退出也可能收不到应答。异常本身不能证明退出。
-                    AdbLog.d(TAG, "助手退出未收到应答（" + why + "）");
-                }
-                exited = p.exited();
-                if (!exited) AdbLog.w(TAG, "未确认助手退出（" + why + "）");
+                ExitAction action = result == null ? ExitAction.DESTROY : result.action;
+                exited = switch (action) {
+                    case DESTROY -> destroyAndCheck(p, why);
+                    case RETRY -> p.exited() || destroyAndCheck(p, why);
+                    case RECHECK -> p.exited();
+                };
             } catch (RuntimeException e) {
                 AdbLog.w(TAG, "停止助手失败（" + why + "）", e);
             } finally {
                 if (result != null) result.finish(exited);
             }
         }, "镜投-助手停止").start();
+    }
+
+    /** 正常退出也可能收不到应答。无论 destroy 如何返回，都要单独核对死亡。 */
+    private static boolean destroyAndCheck(Peer p, String why) {
+        try {
+            p.destroy();
+        } catch (RemoteException e) {
+            AdbLog.d(TAG, "助手退出未收到应答（" + why + "）");
+        }
+        boolean exited = p.exited();
+        if (!exited) AdbLog.w(TAG, "未确认助手退出（" + why + "）");
+        return exited;
     }
 
     // ---- 真实实现 ----
@@ -1783,10 +1509,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             return finder;
         }
 
-        /**
-         * 复检 F2、F4、F5：自己拼 AdbConnectPort（端口来源和缓存仍用 AndroidAdb 的），每个候选连上后先确认对端，确认通过才
-         * 写缓存；TCP、TLS 和首包读取都不超过截止时间。
-         */
+        /** 沿用 AndroidAdb 端口来源。TCP、TLS 和首包都受截止时间限制，确认后才写缓存。 */
         @Override
         public Link connect(Guard guard) throws AdbConnectionException, AdbKeyUnreadableException, InterruptedException {
             AdbTls tls = AndroidAdb.tls(AndroidAdb.identity(app));
@@ -1821,9 +1544,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
     /** 找 mDNS 最多用多久（再按调用那一刻的剩余时间收紧）。 */
     static final long MDNS_MAX_MS = 3_000;
 
-    /**
-     * 复检 M1：包一层发现器，每次找的时长取 min(给的时长, 调用那一刻的剩余时间)；剩余不到 200 ms 直接返回空，不开始找。
-     */
+    /** 发现时长以实际调用时剩余时间为上限，不足 200ms 不再开始。 */
     static com.jinyule.mirror.sender.adb.AdbServiceFinder clampedFinder(com.jinyule.mirror.sender.adb.AdbServiceFinder f,
             java.util.function.LongSupplier left) {
         return new com.jinyule.mirror.sender.adb.AdbServiceFinder() {
@@ -1855,15 +1576,9 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             this.source = source;
         }
 
-        @Override
-        public AdbConnectPort.Source source() {
-            return source;
-        }
+        @Override public AdbConnectPort.Source source() { return source; }
 
-        @Override
-        public String peerKey() {
-            return conn.peerCertSha256();
-        }
+        @Override public String peerKey() { return conn.peerCertSha256(); }
 
         @Override
         public String run(String command, long timeoutMs) throws IOException, InterruptedException {
@@ -1904,10 +1619,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             }
         }
 
-        @Override
-        public void close() {
-            conn.close();
-        }
+        @Override public void close() { conn.close(); }
     }
 
     private static final class RealPeer implements Peer {
@@ -1951,10 +1663,7 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             recipient = null;
         }
 
-        @Override
-        public void destroy() throws RemoteException {
-            service.destroy();
-        }
+        @Override public void destroy() throws RemoteException { service.destroy(); }
 
         @Override
         public boolean exited() {
@@ -1962,9 +1671,6 @@ public final class VdHelperConnector implements VdHelperHub.Sink {
             return !service.asBinder().isBinderAlive();
         }
 
-        @Override
-        public IVdService service() {
-            return service;
-        }
+        @Override public IVdService service() { return service; }
     }
 }

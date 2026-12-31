@@ -25,6 +25,8 @@ import com.jinyule.mirror.sender.vd.IVdService;
 import com.jinyule.mirror.sender.vd.ShellOps;
 import com.jinyule.mirror.sender.vd.TimeoutReadback;
 import com.jinyule.mirror.sender.vd.VdHelperConnector;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltin.PairingSessions;
+import com.jinyule.mirror.sender.vd.builtin.VdBuiltin.WirelessAutoOn.Outcome;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.BootOutcome;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.BootTrigger;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.FailCause;
@@ -38,13 +40,11 @@ import java.util.EnumSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
-/**
- * 内置配对 + 镜投助手的引擎（IMPL-SPEC §12.10.13 #23、#25、#28、#29）：{@link VdBuiltinActions} 的正式实现。
- * 启动 / 确认 / 看门狗的 I/O 在 {@link VdHelperConnector}，状态机在 {@link HelperRound}，判定在 {@link RecoveryPolicy}；
- * 这里把它们和持久化的开关、外部回报拼成 {@link VdBuiltinSnapshot}，并把要等助手的动作排在自己的线程上。
- */
+/** 内置配对和助手引擎。连接器负责 I/O，HelperRound 管轮次，RecoveryPolicy 决定恢复策略。 */
 public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Reports, VdBuiltin.WindowedStart,
         VdHelperConnector.Events {
     private static final String TAG = "镜投.引擎";
@@ -56,7 +56,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     static final long AUTO_ON_WATCH_MS = 3_000;
     static final int UNPAIR_CONFIRM_ATTEMPTS = 5;
     static final long UNPAIR_CONFIRM_INTERVAL_MS = 200;
-    private static final String WIRELESS_KEY = "adb_wifi_enabled";
+    private static final String WIRELESS_KEY = EngBHooks.WIFI_KEY;
 
     @SuppressLint("StaticFieldLeak") // 只存 Application Context
     private static VdBuiltinEngine instance;
@@ -68,33 +68,24 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Handler work;
-    /** 复检 F9：停止 / 解除配对的代次边界。 */
+    // 停止不能排在等待助手的 work 后面。配对会话另行串行，快照后台构建、主线程合并递送。
+    private final Handler work, control, pairingCalls;
+    private final SnapshotPublisher<VdBuiltinSnapshot> publisher;
+    private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
     private final PrepareGate prepGate = new PrepareGate();
-    /** 配对侧那一次成功的凭据（夜间复检 Major 3）。 */
     private final PairedTokens tokens;
-    /** 当前 work 任务排队时领的代次（只在 work 线程读写）。 */
-    private long taskTicket;
-    /** 当前 work 任务就是解除配对本身（只在 work 线程读写）。 */
-    private boolean taskForUnpair;
-    /** 不能排队等 work 的动作（停止）。 */
-    private final Handler control;
     private final VdHelperConnector connector;
     private final Prefs prefs;
-    /** 集成检视 A9：授权和授权超时的待办，跨失败、重启补做。 */
     private final VdCompensation comp;
-    private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
 
-    // 外部回报（ENG-B）和引擎自己的临时状态，由 this 的锁保护
+    // 仅 work 线程。配对凭据单独随请求传递，不能跨任务。
+    private long taskTicket;
+    private boolean taskForUnpair;
+
+    // 以下由 this 锁保护。预检失败也算新一轮，用 elapsedRealtime 记时。
     private VdBuiltinSnapshot.Builder reported = new VdBuiltinSnapshot.Builder();
-    /** prepare 的预检拦下来的原因（无线调试关着、不在 Wi‑Fi）；下次 prepare 清掉。 */
     private FailCause envCause = FailCause.NONE;
-    /** {@link #envCause} 那次预检失败的 elapsedRealtime（预检就失败也算新开的一轮，今晚复检 M7）。 */
     private long envCauseAt;
-    /** 集成检视 A7：快照在「镜投-引擎快照」线程上拼（读系统设置、权限、电池优化），主线程只拿已发布的。 */
-    private final SnapshotPublisher<VdBuiltinSnapshot> publisher;
-    /** 配对会话的调用（ENG-B 那边会落盘、发通知）排在单独一条线程上，不占主线程也不排在 work 后面。 */
-    private final Handler pairingCalls;
     private int castLeases;
     private boolean postReadyDone;
 
@@ -103,25 +94,16 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         prefs = new Prefs(app);
         tokens = EngBHooks.pairedTokens(app);
         comp = new VdCompensation(prefs);
-        HandlerThread t = new HandlerThread("镜投-引擎");
-        t.start();
-        work = new Handler(t.getLooper());
-        HandlerThread c = new HandlerThread("镜投-引擎控制");
-        c.start();
-        control = new Handler(c.getLooper());
-        HandlerThread sn = new HandlerThread("镜投-引擎快照");
-        sn.start();
-        Handler snap = new Handler(sn.getLooper());
-        HandlerThread pc = new HandlerThread("镜投-配对会话");
-        pc.start();
-        pairingCalls = new Handler(pc.getLooper());
+        work = background("镜投-引擎");
+        control = background("镜投-引擎控制");
+        Handler snap = background("镜投-引擎快照");
+        pairingCalls = background("镜投-配对会话");
         publisher = new SnapshotPublisher<>(VdBuiltinSnapshot.initial(), snap::post, main::post, this::build, now -> {
             for (Listener l : listeners) l.onSnapshot(now);
         });
         connector = VdHelperConnector.get(app);
         connector.setEvents(this);
-        // 集成检视 A7：读开关（可能等磁盘）和查排程（跨进程）不在构造它的主线程上做；排在 work 最前面，
-        // 之后的 prepare 都在它后面，「用户停了」先恢复再谈启动
+        // 在首个 prepare 之前恢复停止意图，不在主线程等磁盘或查排程。
         postWork(() -> {
             if (prefs.userStopped()) connector.restoreUserStopped();
             VdRenewJob.schedule(app);
@@ -130,34 +112,31 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         publish();
     }
 
+    private static Handler background(String name) {
+        HandlerThread thread = new HandlerThread(name);
+        thread.start();
+        return new Handler(thread.getLooper());
+    }
+
     // ---- 快照 ----
 
-    @Override
-    public VdBuiltinSnapshot snapshot() {
-        return publisher.latest();
-    }
+    @Override public VdBuiltinSnapshot snapshot() { return publisher.latest(); }
 
     /** 冷启动时第一次快照还没拼好就最多等 ms（选路要用真实值）。 */
     VdBuiltinSnapshot snapshotAwaitingFirst(long ms) {
         return publisher.built() ? publisher.latest() : publisher.awaitFirst(ms);
     }
 
-    @Override
-    public void addListener(Listener l) {
+    @Override public void addListener(Listener l) {
         listeners.add(l);
         VdBuiltinSnapshot s = publisher.latest();
         main.post(() -> l.onSnapshot(s));
     }
 
-    @Override
-    public void removeListener(Listener l) {
-        listeners.remove(l);
-    }
+    @Override public void removeListener(Listener l) { listeners.remove(l); }
 
     /** 重新拼快照并（合并后）通知。任何线程；拼装在快照线程上（集成检视 A7）。 */
-    private void publish() {
-        publisher.publish();
-    }
+    private void publish() { publisher.publish(); }
 
     private VdBuiltinSnapshot build() {
         VdBuiltinSnapshot.Builder b;
@@ -175,24 +154,17 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         HelperRound.View v = status.round();
         VdHelperConnector.StopResult stop = status.manualStop();
         if (stop != null) {
-            Result result = stop.verifying() ? null : stop.confirmed() ? Result.OK : Result.PARTIAL;
+            Result result = stop.verifying() ? null : stopOutcome(stop.confirmed());
             b.manualStop(new VdBuiltinSnapshot.ManualStop(v.generation, result));
         }
         Pairing pairing = pairing();
         helperFields(b, v, env, envAt, VdBuiltinEngine::wallOf);
         prefs.expirySnapshot(b);
-        return b.pairing(pairing)
-                .maxAttempts(HelperRound.MAX_ATTEMPTS)
-                .noWd(noWirelessDebugging())
-                .romBlocked(romBlocked())
-                .stoppedByUser(status.userStopped())
-                .inCast(inCast)
-                .castViaHelper(prefs.castViaHelper())
-                .autoPrepare(prefs.autoPrepare())
-                .secureSettings(grant())
-                .idleWhitelisted(idleWhitelisted())
-                .silentRenew(prefs.silentRenew())
-                .lastConnectAt(prefs.lastConnectAt())
+        return b.pairing(pairing).maxAttempts(HelperRound.MAX_ATTEMPTS)
+                .noWd(noWirelessDebugging()).romBlocked(romBlocked()).stoppedByUser(status.userStopped())
+                .inCast(inCast).castViaHelper(prefs.castViaHelper())
+                .autoPrepare(prefs.autoPrepare()).secureSettings(grant()).idleWhitelisted(idleWhitelisted())
+                .silentRenew(prefs.silentRenew()).lastConnectAt(prefs.lastConnectAt())
                 .lastRenew(prefs.lastRenew(), prefs.lastRenewAt())
                 .boot(prefs.bootTrigger(), prefs.bootOutcome(), prefs.bootAt(), prefs.bootSkip())
                 .deferrals(connector.deferCount())
@@ -200,17 +172,15 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
                 .build();
     }
 
-    /**
-     * 流程检视 M1：读 adb_wifi_enabled 抛异常记为「不知道」（不算没有）；能解析到无线调试设置页也算有。在快照线程。
-     */
+    /** 读取异常表示未知。能解析设置页也算支持。 */
     private boolean noWirelessDebugging() {
         return noWirelessDebugging(AndroidAdb.supported(),
                 () -> Settings.Global.getString(app.getContentResolver(), WIRELESS_KEY), this::canResolveWdPage);
     }
 
     /** 同上，读法可换（单测）：read 抛 RuntimeException 记为读取失败，交给 RecoveryPolicy 的三参数判定。 */
-    static boolean noWirelessDebugging(boolean supported, java.util.function.Supplier<String> read,
-            java.util.function.BooleanSupplier canResolveWdPage) {
+    static boolean noWirelessDebugging(boolean supported, Supplier<String> read,
+            BooleanSupplier canResolveWdPage) {
         if (!supported) return false;
         String wd = null;
         boolean readFailed = false;
@@ -227,11 +197,11 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     /** PackageManager 能不能解析到无线调试设置页（或开发者选项）。系统设置不会变，算一次就缓存。 */
     private boolean canResolveWdPage() {
-        Boolean c = canResolveWdPage;
-        if (c != null) return c;
-        boolean r = resolvesWdPage(app.getPackageManager());
-        canResolveWdPage = r;
-        return r;
+        Boolean cached = canResolveWdPage;
+        if (cached != null) return cached;
+        boolean resolved = resolvesWdPage(app.getPackageManager());
+        canResolveWdPage = resolved;
+        return resolved;
     }
 
     static boolean resolvesWdPage(PackageManager pm) {
@@ -252,16 +222,12 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         return pairingOf(AndroidAdb.paired(app), prefs.keyBad(), prefs.revoked(), pairedClearing);
     }
 
-    /**
-     * clearing：刚收到配对成功、work 线程还没把「配对失效」「钥匙坏了」从磁盘清掉（ENG-B 建议，WP-P1-eng-b §12）：这段时间
-     * 不再按旧记录显示，界面不会闪一下「配对失效」。
-     */
+    /** 刚配对成功、旧记录尚未清盘时优先显示已配对。 */
     static Pairing pairingOf(boolean paired, boolean keyBad, boolean revoked, boolean clearing) {
         if (!paired) return Pairing.UNPAIRED;
         if (clearing) return Pairing.PAIRED;
         if (keyBad) return Pairing.KEY_BAD;
-        if (revoked) return Pairing.REVOKED;
-        return Pairing.PAIRED;
+        return revoked ? Pairing.REVOKED : Pairing.PAIRED;
     }
 
     /** 收到配对成功、磁盘上的旧失败记录还没清完。 */
@@ -271,29 +237,17 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     static void helperFields(VdBuiltinSnapshot.Builder b, HelperRound.View v, FailCause env, long envAt,
             java.util.function.LongUnaryOperator wallOf) {
         switch (v.phase) {
-            case READY:
-                b.helper(Helper.READY, 0, false, false, FailCause.NONE).readySince(wallOf.applyAsLong(v.readyAt));
-                break;
-            case FAILED:
-                b.helper(Helper.FAILED, 0, false, false, v.cause);
-                break;
-            case IDLE:
-                if (env != FailCause.NONE) b.helper(Helper.FAILED, 0, false, false, env);
-                else b.helper(Helper.IDLE, 0, false, false, FailCause.NONE);
-                break;
-            default:
-                b.helper(Helper.PREPARING, Math.max(1, v.attempt), v.confirming, v.phase == HelperRound.Phase.RETRY_WAIT,
-                        v.cause);
-                break;
+            case READY -> b.helper(Helper.READY, 0, false, false, FailCause.NONE)
+                    .readySince(wallOf.applyAsLong(v.readyAt));
+            case FAILED -> b.helper(Helper.FAILED, 0, false, false, v.cause);
+            case IDLE -> b.helper(env == FailCause.NONE ? Helper.IDLE : Helper.FAILED, 0, false, false, env);
+            default -> b.helper(Helper.PREPARING, Math.max(1, v.attempt), v.confirming,
+                    v.phase == HelperRound.Phase.RETRY_WAIT, v.cause);
         }
         b.roundStartedAt(roundStartedAt(v.phase, v.startedAt, env, envAt));
     }
 
-    /**
-     * 快照里 helper / failCause 说的那一轮的开始时刻（今晚复检 M7）：空闲且预检失败时是那次预检的时刻
-     * （预检就失败也是新的一轮）；空闲没失败为 0；其余是 HelperRound 这一轮的开始时刻。每次都按当前状态现算，
-     * 不沿用上一份快照里的值。
-     */
+    /** 每次现算轮次。空闲时只有预检失败算一轮，不能沿用旧时间。 */
     static long roundStartedAt(HelperRound.Phase ph, long roundStartedAt, FailCause env, long envAt) {
         if (ph == HelperRound.Phase.IDLE) return env != FailCause.NONE ? envAt : 0;
         return roundStartedAt;
@@ -316,12 +270,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     // ---- 外部回报 ----
 
-    public void update(Consumer<VdBuiltinSnapshot.Builder> change) {
-        update(change, false);
-    }
+    public void update(Consumer<VdBuiltinSnapshot.Builder> change) { update(change, false); }
 
-    @Override
-    public void update(Consumer<VdBuiltinSnapshot.Builder> change, boolean qrPaired) {
+    @Override public void update(Consumer<VdBuiltinSnapshot.Builder> change, boolean qrPaired) {
         boolean paired;
         synchronized (this) {
             VdBuiltinSnapshot before = reported.build();
@@ -335,10 +286,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         if (paired || qrPaired) {
             // ENG-B 建议：内存里的旧失败先同步清掉再发布快照（界面不闪「配对失效」）；写盘仍在 work 线程（集成检视 A7）
             pairedClearing = true;
-            connector.round().clearFailed();
-            synchronized (this) {
-                envCause = FailCause.NONE;
-            }
+            clearFailure();
             // 夜间复检 Major 3：本方法由配对侧线程同步调——当场取那次成功的凭据和 PrepareGate 的票，一起交给 work 线程
             long token = pairedTokenForReport(tokens, qrPaired);
             postWork(() -> onPaired(qrPaired, token));
@@ -346,26 +294,26 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         publish();
     }
 
-    /**
-     * 配对成功：清掉旧失败。刚完成扫码或镜投在前台时直接准备；后台填码由 ENG-B 的 prepareWithin 处理。
-     * 在 work 线程。
-     */
+    /** work 线程处理配对成功。后台填码交给 prepareWithin。 */
     private void onPaired(boolean qrPaired, long pairedToken) {
         prefs.clearPairingProblems();
         pairedClearing = false;
-        connector.round().clearFailed();
-        synchronized (this) {
-            envCause = FailCause.NONE;
-        }
+        clearFailure();
         AdbLog.i(TAG, "配对成功");
         if (qrPaired || foreground()) prepareNow(Trigger.SETUP, false, qrPaired, pairedToken);
         publish();
     }
 
+    private void clearFailure() {
+        connector.round().clearFailed();
+        synchronized (this) {
+            envCause = FailCause.NONE;
+        }
+    }
+
     // ---- 连接器事件 ----
 
-    @Override
-    public void onChanged() {
+    @Override public void onChanged() {
         HelperRound r = connector.round();
         HelperRound.Phase ph = r.phase();
         // 复检 F12：和 maybeRenew 用同一个原子标志认领，结算落在两步之间也不漏
@@ -376,36 +324,30 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             if (c == FailCause.REVOKED) prefs.setRevoked();
             if (c == FailCause.KEY_BAD) prefs.setKeyBad();
         }
-        if (ph == HelperRound.Phase.READY) {
-            boolean first;
-            synchronized (this) {
-                first = !postReadyDone;
-                postReadyDone = true;
-            }
-            if (first) {
-                EngBHooks.setHelperWriter(connector::service, true);
+        boolean ready = ph == HelperRound.Phase.READY;
+        if (readyChanged(ready)) {
+            EngBHooks.setHelperWriter(ready ? connector::service : null, ready);
+            if (ready) {
                 work.post(this::afterReady);
                 work.post(() -> EngBHooks.afterReadyA11y(app));
             }
-        } else {
-            boolean was;
-            synchronized (this) {
-                was = postReadyDone;
-                postReadyDone = false;
-            }
-            if (was) EngBHooks.setHelperWriter(null, false);
         }
         publish();
     }
 
-    @Override
-    public void onAdbdConnected(long wallNow) {
+    // 只在锁内认领状态变化，外部调用留在锁外。
+    private synchronized boolean readyChanged(boolean ready) {
+        boolean changed = postReadyDone != ready;
+        postReadyDone = ready;
+        return changed;
+    }
+
+    @Override public void onAdbdConnected(long wallNow) {
         prefs.setLastConnectAt(wallNow);
         // 连上了就说明钥匙还被认：粘住的「配对失效」只有重新配对才清，这里不动
     }
 
-    @Override
-    public HelperRound.AfterLost onLost(long upMs, int shortLives) {
+    @Override public HelperRound.AfterLost onLost(long upMs, int shortLives) {
         boolean inCast;
         synchronized (this) {
             inCast = castLeases > 0;
@@ -417,59 +359,47 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private void afterReady() {
         IVdService s = connector.service();
         if (s == null) return;
-        // 集成检视 A9：先按实际状态补做上次没做完的（拨关没撤完、写 0 / 恢复原值中途失败或被杀）
-        // 复检 M4：补做的是「撤销」（拨关没撤完，或解除配对时没收回）时，之后仍按当前开关决定要不要授予
-        // 复检 M4（夜间）：撤销补做后仍没撤完（比如权限撤了、白名单没移掉）就不授予，免得覆盖还没做完的撤销待办
+        // 先补偿再决定是否授予。未完成的撤销不能被新授权覆盖。
         comp.afterReady(helper(s), () -> prefs.autoPrepare() && !prefs.grantRefused() && grant() != Grant.GRANTED);
         readNoExpiry(s);
-        cleanupOldPairingRecords(s);
+        cleanupPairingRecords(s, false);
         publish();
     }
 
-    /** 助手就绪后只移除镜投历史里、且系统列表中名称一致的旧记录，失败静默放过。 */
-    private void cleanupOldPairingRecords(IVdService s) {
+    /** 就绪时只清历史，解除时只清当前；两者都必须与系统列表和镜投记录核对。 */
+    private void cleanupPairingRecords(IVdService s, boolean onlyCurrent) {
         try {
-            String current = AndroidAdb.currentFingerprint(app);
-            unpairOwned(s, current, false);
+            if (onlyCurrent) AndroidAdb.rememberCurrentFingerprint(app);
+            String fp = AndroidAdb.currentFingerprint(app);
+            if (!onlyCurrent || fp != null) unpairOwned(s, fp, onlyCurrent);
         } catch (Exception ignored) {
-            // 没有钥匙或系统接口不可用时安静跳过。
+            // 无法读取本机钥匙或系统列表时跳过，不影响助手就绪、解除和投屏。
         }
     }
 
-    /**
-     * 删除前后都经系统 getPairedDevices 核对。读不到列表（接口不可用）就一条也不删。
-     * onlyCurrent=true 时只删 key 这一条，否则删历史里除 key 之外的条目。
-     */
     private void unpairOwned(IVdService s, String key, boolean onlyCurrent) throws android.os.RemoteException {
-        java.util.Map<String, String> before = AdbPairingCleanup.pairedDevices(s.getAdbPairedDevices());
+        Map<String, String> before = AdbPairingCleanup.pairedDevices(s.getAdbPairedDevices());
         if (before == null) return;
         java.util.Set<String> history = AndroidAdb.pairingFingerprints(app);
         String name = AndroidAdb.pairingNameForCleanup();
-        java.util.List<String> targets;
         if (onlyCurrent) {
-            targets = new java.util.ArrayList<>();
-            if (AdbPairingCleanup.removable(before, history, key, name)) targets.add(key);
+            if (AdbPairingCleanup.removable(before, history, key, name)) unpairDevice(s, key);
         } else {
-            targets = AdbPairingCleanup.toRemove(before, history, key, name);
+            for (String fp : AdbPairingCleanup.toRemove(before, history, key, name)) unpairDevice(s, fp);
         }
-        for (String fp : targets) {
-            try {
-                boolean ok = s.unpairAdbDevice(fp);
-                if (ok) {
-                    boolean gone = false;
-                    for (int attempt = 0; attempt < UNPAIR_CONFIRM_ATTEMPTS; attempt++) {
-                        java.util.Map<String, String> after = AdbPairingCleanup.pairedDevices(s.getAdbPairedDevices());
-                        gone = AdbPairingCleanup.confirmedGone(after, fp);
-                        if (gone || attempt == UNPAIR_CONFIRM_ATTEMPTS - 1) break;
-                        android.os.SystemClock.sleep(UNPAIR_CONFIRM_INTERVAL_MS);
-                    }
-                    if (!gone) {
-                        AdbLog.d(TAG, "系统接口已返回成功，短时间内仍未读到记录移除确认");
-                    }
-                }
-            } catch (RuntimeException | android.os.RemoteException ignored) {
-                // 清理失败不能影响助手就绪、解除配对和投屏流程。
+    }
+
+    private static void unpairDevice(IVdService s, String fp) {
+        try {
+            if (!s.unpairAdbDevice(fp)) return;
+            for (int i = 0; i < UNPAIR_CONFIRM_ATTEMPTS; i++) {
+                Map<String, String> after = AdbPairingCleanup.pairedDevices(s.getAdbPairedDevices());
+                if (AdbPairingCleanup.confirmedGone(after, fp)) return;
+                if (i + 1 < UNPAIR_CONFIRM_ATTEMPTS) SystemClock.sleep(UNPAIR_CONFIRM_INTERVAL_MS);
             }
+            AdbLog.d(TAG, "系统接口已返回成功，短时间内仍未读到记录移除确认");
+        } catch (RuntimeException | android.os.RemoteException ignored) {
+            // 单条失败不影响后续记录。
         }
     }
 
@@ -490,21 +420,14 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         return RecoveryPolicy.romBlocked(Build.MANUFACTURER, Build.MODEL, Build.VERSION.SDK_INT);
     }
 
-    /**
-     * 能不能起助手：不能时返回原因（日志用），能返回 null。流程检视 m7：ROM 名单里的机型不光选路时不用，引擎自己的
-     * 启动路径（回前台、开机恢复、填码广播、改设置时要助手）也不起。
-     */
+    /** 所有准备入口共用 ROM 和配对判定，返回 null 才允许继续。 */
     static String startBlocked(boolean supported, Pairing pairing, boolean romBlocked) {
         if (!supported) return "系统不支持";
         if (romBlocked) return "这台机型在不可用名单里";
-        if (pairing != Pairing.PAIRED) return pairing.toString();
-        return null;
+        return pairing == Pairing.PAIRED ? null : pairing.toString();
     }
 
-    @Override
-    public void prepare(Trigger why) {
-        postWork(() -> prepareNow(why, false));
-    }
+    @Override public void prepare(Trigger why) { postWork(() -> prepareNow(why, false)); }
 
     /** 在 work 线程。返回是否真的开始了（或已在准备 / 已就绪）。 */
     private boolean prepareNow(Trigger why, boolean forBoot) {
@@ -512,25 +435,22 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         return prepareNow(why, forBoot, false, 0);
     }
 
+    private boolean skipPrepare(Trigger why, String reason) {
+        AdbLog.i(TAG, "prepare(" + why + ")：" + reason + "，不启动");
+        publish();
+        return false;
+    }
+
     private boolean prepareNow(Trigger why, boolean forBoot, boolean qrPaired, long pairedToken) {
         Pairing p = pairing();
         String no = startBlocked(AndroidAdb.supported(), p, romBlocked());
-        if (no != null) {
-            AdbLog.i(TAG, "prepare(" + why + ")：" + no + "，不启动");
-            publish();
-            return false;
-        }
-        java.util.function.BooleanSupplier origin = originOf(tokens, pairedToken);
+        if (no != null) return skipPrepare(why, no);
+        BooleanSupplier origin = originOf(tokens, pairedToken);
         String early = prepGate.stale(taskTicket, taskForUnpair, origin);
-        if (early != null) {
-            AdbLog.i(TAG, "prepare(" + why + ")：" + early + "，不启动");
-            publish();
-            return false;
-        }
-        boolean clearFailed = why == Trigger.USER_RETRY || why == Trigger.ENVIRONMENT_CHANGED || why == Trigger.SETUP
-                || why == Trigger.START_CAST || forBoot;
-        boolean user = why == Trigger.USER_RETRY || why == Trigger.SETUP || why == Trigger.START_CAST
-                || why == Trigger.PICK_APP || forBoot;
+        if (early != null) return skipPrepare(why, early);
+        boolean restart = forBoot || why == Trigger.USER_RETRY || why == Trigger.SETUP || why == Trigger.START_CAST;
+        boolean clearFailed = restart || why == Trigger.ENVIRONMENT_CHANGED;
+        boolean user = restart || why == Trigger.PICK_APP;
         synchronized (this) {
             envCause = FailCause.NONE;
         }
@@ -555,20 +475,13 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             else connector.request(clearFailed, user);
             if (user) prefs.setUserStopped(false);
         });
-        if (stale != null) {
-            AdbLog.i(TAG, "prepare(" + why + ")：" + stale + "，不启动");
-            publish();
-            return false;
-        }
+        if (stale != null) return skipPrepare(why, stale);
         // 集成检视 a2：正在起助手时那次连接就算续期，等这一轮有结论再判断（onChanged 里补做）
         if (why == Trigger.FOREGROUND) maybeRenew();
         return true;
     }
 
-    /**
-     * 连 adbd 之前的预检（省得白握手，R1b）：不在 Wi‑Fi → NO_WIFI；无线调试读到关着 → 能自动打开就打开（ENG-B #24），
-     * 打不开 → WIRELESS_OFF。读不到无线调试状态时按开着处理（§12.10.2）。
-     */
+    /** 无线调试读不到按开着处理。明确关着时先尝试自动开启。 */
     private FailCause preflight() {
         if (!onWifi()) return FailCause.NO_WIFI;
         Boolean wd = wireless();
@@ -576,9 +489,9 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         if (!prefs.autoPrepare() || grant() != Grant.GRANTED) return FailCause.WIRELESS_OFF;
         VdBuiltin.WirelessAutoOn auto = VdBuiltin.wirelessAutoOn();
         try {
-            VdBuiltin.WirelessAutoOn.Outcome o = auto != null ? auto.enable(AUTO_ON_WATCH_MS) : defaultAutoOn();
+            Outcome o = auto != null ? auto.enable(AUTO_ON_WATCH_MS) : defaultAutoOn();
             AdbLog.i(TAG, "自动打开无线调试：" + o);
-            return o == VdBuiltin.WirelessAutoOn.Outcome.ON ? FailCause.NONE : FailCause.WIRELESS_OFF;
+            return o == Outcome.ON ? FailCause.NONE : FailCause.WIRELESS_OFF;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return FailCause.WIRELESS_OFF;
@@ -586,27 +499,22 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     }
 
     /** ENG-B 没注册 #24 时的最简实现：有授权就写 1，看 3 秒有没有被拨回（不记 BSSID、不限频）。 */
-    private VdBuiltin.WirelessAutoOn.Outcome defaultAutoOn() throws InterruptedException {
+    private Outcome defaultAutoOn() throws InterruptedException {
         try {
             Settings.Global.putInt(app.getContentResolver(), WIRELESS_KEY, 1);
         } catch (SecurityException e) {
-            return VdBuiltin.WirelessAutoOn.Outcome.SKIPPED;
+            return Outcome.SKIPPED;
         }
         long end = SystemClock.elapsedRealtime() + AUTO_ON_WATCH_MS;
         while (SystemClock.elapsedRealtime() < end) {
             Thread.sleep(250);
-            if (Boolean.FALSE.equals(wireless())) return VdBuiltin.WirelessAutoOn.Outcome.NOT_ALLOWED;
+            if (Boolean.FALSE.equals(wireless())) return Outcome.NOT_ALLOWED;
         }
-        return Boolean.TRUE.equals(wireless()) ? VdBuiltin.WirelessAutoOn.Outcome.ON
-                : VdBuiltin.WirelessAutoOn.Outcome.NOT_ALLOWED;
+        return Boolean.TRUE.equals(wireless()) ? Outcome.ON : Outcome.NOT_ALLOWED;
     }
 
-    /**
-     * M7（协调者决定）：配对接收器里调；剩余时间不够时连接器会推迟到回到前台。集成检视 A3：这次唤醒单独一份凭据，
-     * 绝对截止时间就是 until；排着的准备轮到时凭据已失效就不再开始。
-     */
-    @Override
-    public VdBuiltin.Window prepareWithin(long untilElapsedRealtime, long pairedToken) {
+    /** 填码广播独立凭据，到期且仍在后台时不再启动。 */
+    @Override public VdBuiltin.Window prepareWithin(long untilElapsedRealtime, long pairedToken) {
         AdbdGate.Ticket t = connector.openWindow("填码广播", untilElapsedRealtime);
         postWork(() -> {
             if (!t.valid(SystemClock.elapsedRealtime()) && !foreground()) {
@@ -624,8 +532,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         while (SystemClock.elapsedRealtime() < end) {
             IVdService s = connector.service();
             if (s != null) return s;
-            HelperRound r = connector.round();
-            if (!r.preparing()) return null;
+            if (!connector.round().preparing()) return null;
             SystemClock.sleep(200);
         }
         return connector.service();
@@ -635,16 +542,11 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     private IVdService ensureHelper(long timeoutMs) {
         IVdService s = connector.service();
         if (s != null) return s;
-        if (!prepareNow(Trigger.USER_RETRY, false)) return null;
-        return awaitReady(timeoutMs);
+        return prepareNow(Trigger.USER_RETRY, false) ? awaitReady(timeoutMs) : null;
     }
 
-    /**
-     * 停止不排在 work 线程后面（集成检视 A10）：work 上可能正等着一次经助手的调用或一轮准备，停止要立刻生效。
-     * 连接器的 stop 线程安全；正在等就绪的 awaitReady 看到这一轮停了就返回。
-     */
-    @Override
-    public void stopHelper(Done done) {
+    /** 独立控制线程停止，work 中的 awaitReady 看到本轮已停止就返回。 */
+    @Override public void stopHelper(Done done) {
         control.post(() -> {
             // 复检 F9：代次加一，排着的准备轮到时作废；和准备的「复核 → request」互斥
             VdHelperConnector.StopResult[] stop = new VdHelperConnector.StopResult[1];
@@ -657,46 +559,42 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             publish();
             // 超时后仍可能收到明确的退出证据。只刷新当前代的快照，不重复回调。
             if (!confirmed) stop[0].refreshAfterTimeout(this::publish);
-            reply(done, confirmed ? Result.OK : Result.PARTIAL);
+            reply(done, stopOutcome(confirmed));
         });
+    }
+
+    private static Result stopOutcome(boolean confirmed) {
+        return confirmed ? Result.OK : Result.PARTIAL;
     }
 
     // ---- #25：自动恢复的两项授权 ----
 
-    @Override
-    public void setAutoPrepare(boolean on, Done done) {
-        postWork(() -> {
-            // 复检 F11：开关的目标值和待办一次落盘，在取助手之前；助手不在或只做成一部分时留着，下次就绪补做
+    @Override public void setAutoPrepare(boolean on, Done done) {
+        postSetting(done, () -> {
+            // 目标和待办先一次落盘。失败不动系统，未完成的操作等下次就绪再补偿。
+            String label = "重启后自动准备 → " + (on ? "开" : "关") + "：";
             if (!comp.beginAuto(on)) {
-                // 复检 M4：目标和待办没落盘就不动系统
-                AdbLog.w(TAG, "重启后自动准备 → " + (on ? "开" : "关") + "：记录没写进去，不动系统");
-                publish();
-                reply(done, Result.FAILED);
-                return;
+                AdbLog.w(TAG, label + "记录没写进去，不动系统");
+                return Result.FAILED;
             }
-            IVdService s = ensureHelper(PREPARE_WAIT_MS);
-            // 被系统拒绝时，拒绝、关开关和清待办已在补偿里一次落盘（复检 M4）
-            Result r = comp.setAuto(helper(s), on);
-            AdbLog.i(TAG, "重启后自动准备 → " + (on ? "开" : "关") + "：" + r);
-            publish();
-            reply(done, r);
+            Result result = comp.setAuto(helper(ensureHelper(PREPARE_WAIT_MS)), on);
+            AdbLog.i(TAG, label + result);
+            return result;
         });
     }
 
-    // ---- #25：不让配对过期 ----
-
-    @Override
-    public void setNoExpiry(boolean on, Done done) {
-        postWork(() -> {
+    @Override public void setNoExpiry(boolean on, Done done) {
+        postSetting(done, () -> {
             IVdService s = ensureHelper(PREPARE_WAIT_MS);
-            if (s == null) {
-                publish();
-                reply(done, Result.NOT_READY);
-                return;
-            }
-            Result r = changeExpiry(prefs, comp, helper(s), on);
+            return s == null ? Result.NOT_READY : changeExpiry(prefs, comp, helper(s), on);
+        });
+    }
+
+    private void postSetting(Done done, Supplier<Result> action) {
+        postWork(() -> {
+            Result result = action.get();
             publish();
-            reply(done, r);
+            reply(done, result);
         });
     }
 
@@ -713,8 +611,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         return refreshExpiry(prefs, comp, h, r, on, original);
     }
 
-    @Override
-    public void refreshNoExpiry() {
+    @Override public void refreshNoExpiry() {
         postWork(() -> {
             IVdService s = connector.service();
             if (s != null) readNoExpiry(s);
@@ -722,9 +619,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         });
     }
 
-    private void readNoExpiry(IVdService s) {
-        refreshExpiry(prefs, comp, helper(s));
-    }
+    private void readNoExpiry(IVdService s) { refreshExpiry(prefs, comp, helper(s)); }
 
     static Result refreshExpiry(Prefs prefs, VdCompensation comp, VdCompensation.Helper h) {
         return refreshExpiry(prefs, comp, h, null, false, null);
@@ -772,8 +667,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     // ---- #29：静默续期 ----
 
-    @Override
-    public void setSilentRenew(boolean on) {
+    @Override public void setSilentRenew(boolean on) {
         prefs.setSilentRenew(on);
         publish();
     }
@@ -805,7 +699,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             Thread.currentThread().interrupt();
             return false;
         }
-        // 复检 F12 / m3：判断之后才开始了一轮准备（touchAdbd 因此没连）：登记等结算；那一轮已经结算了就马上重判
+        // 准备中的连接本身可续期，等它结算再判断，不覆盖上次记录。推迟则不按失败节流。
         if (t == VdHelperConnector.Touch.PREPARING) {
             if (renewWait.recheckAfterPreparingSkip(() -> connector.round().preparing())) {
                 AdbLog.i(TAG, "静默续期：刚才那一轮准备已经结束，马上再判断一次");
@@ -815,18 +709,14 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             }
             return false;
         }
-        if (t == VdHelperConnector.Touch.SKIPPED) {
-            // 推迟（窗口不够、退避中）不是失败，不按失败节流 12 小时（集成检视 a2）
-            prefs.setLastRenew(RenewOutcome.DEFERRED, System.currentTimeMillis());
-            AdbLog.i(TAG, "静默续期：这次没去连（窗口不够或退避中），下次再看");
-            publish();
-            return false;
-        }
-        boolean ok = t == VdHelperConnector.Touch.CONNECTED;
-        prefs.setLastRenew(ok ? RenewOutcome.OK : RenewOutcome.FAILED, System.currentTimeMillis());
-        AdbLog.i(TAG, "静默续期：连了一次本机无线调试，" + (ok ? "成功" : "失败") + "（是否真能续期以 POC-5 为准）");
+        boolean deferred = t == VdHelperConnector.Touch.SKIPPED;
+        boolean connected = t == VdHelperConnector.Touch.CONNECTED;
+        RenewOutcome outcome = deferred ? RenewOutcome.DEFERRED : connected ? RenewOutcome.OK : RenewOutcome.FAILED;
+        prefs.setLastRenew(outcome, System.currentTimeMillis());
+        AdbLog.i(TAG, deferred ? "静默续期：这次没去连（窗口不够或退避中），下次再看"
+                : "静默续期：连了一次本机无线调试，" + (connected ? "成功" : "失败") + "（是否真能续期以 POC-5 为准）");
         publish();
-        return true;
+        return !deferred;
     }
 
     /** 定时任务开一份凭据（集成检视 A3：onStopJob 时撤销）。 */
@@ -834,9 +724,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         return connector.openWindow(who, untilElapsed);
     }
 
-    void closeWindow(AdbdGate.Ticket t) {
-        connector.closeWindow(t);
-    }
+    void closeWindow(AdbdGate.Ticket t) { connector.closeWindow(t); }
 
     /** 定时任务里调（{@link VdRenewJob}）：凭据有效期内不会被冻（尽力）。阻塞，排队轮到时凭据已失效就不做。 */
     void renewWithin(AdbdGate.Ticket t) {
@@ -851,10 +739,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     // ---- #28：开机 / 更新后恢复 ----
 
-    /**
-     * 广播里调，阻塞到 receivedAt + {@link RecoveryPolicy#BOOT_BUDGET_MS} 为止（不能在主线程）。集成检视 A3：50 秒从
-     * 广播入口算起；这次唤醒单独一份凭据，结束时撤销；排队轮到时已经过期的工作直接退出。
-     */
+    /** 后台广播的 50 秒从入口算起，独立凭据到期不再开始，结束即撤销。 */
     void recoverAfterBoot(BootTrigger trigger, long receivedAt) {
         long start = SystemClock.elapsedRealtime();
         if (trigger == BootTrigger.BOOT && RecoveryPolicy.bootReplay(bootCount(), prefs.bootCountRecorded(), receivedAt)) {
@@ -912,8 +797,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
 
     // ---- 解除配对 ----
 
-    @Override
-    public void unpair(Done done) {
+    @Override public void unpair(Done done) {
         // 今晚复检 M3：配对侧的「解除中」从调用这一刻算起（work 忙时，排队的这段里也不开新的配对会话、不收填码）
         AdbPairingCoordinator.Unpairing u = EngBHooks.beginUnpairing(app);
         // 复检 F9：调用时就进入「解除中」并让代次加一：之前排着的、解除期间新来的准备都不起，直到解除做完
@@ -939,7 +823,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             try {
                 s = ensureHelper(UNPAIR_PREPARE_MS);
                 if (s != null) {
-                    removeCurrentPairingRecord(s);
+                    cleanupPairingRecords(s, true);
                     comp.revokeForUnpair(helper(s), issues);
                 }
             } finally {
@@ -963,10 +847,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
             } catch (RuntimeException e) {
                 issues.add(UnpairIssue.STORAGE);
             }
-            connector.round().clearFailed();
-            synchronized (VdBuiltinEngine.this) {
-                envCause = FailCause.NONE;
-            }
+            clearFailure();
         }), issues);
         AdbLog.i(TAG, "解除配对：" + (issues.isEmpty() && !partial ? "全部收回" : "部分项目没收回"));
         publish();
@@ -974,88 +855,37 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         else if (done != null) main.post(() -> done.onUnpaired(issues));
     }
 
-    /** 解除配对的几步（集成检视 A6：顺序是 先封住配对结果 → 经助手收回 → 停助手 → 清钥匙、标记和记录）。 */
+    /** 严格按 seal → revoke → stop → forget → clearRecords 执行，finally 中 release。 */
     interface UnpairSteps {
         void seal();
-
-        /** 结束 ENG-B 的「解除中」（seal 时拿到的句柄，最后在 finally 里放掉；ENG-B 在 forget 时也会自己结束）。 */
-        default void release() {
-        }
-
-        /** 返回是否有没收回的项目。 */
-        boolean revoke();
-
+        boolean revoke(); // 有项目未收回时返回 true
         void stop();
-
         ClearResult forget();
-
-        /** 清记录失败单独报告，不能覆盖已经拿到的本机清除结果。 */
-        default void clearRecords() {}
+        default void clearRecords() {} // 单独报告失败，不能覆盖本机清除结果
+        default void release() {}
     }
 
-    /**
-     * 解除配对真正的几步（集成时接上）：封住 = ENG-B {@code AdbPairingCoordinator.onUnpaired}（同步：返回时会话已结束、
-     * 配对代次已加一，在途结果作废）；清钥匙 = {@link AndroidAdb#forget}（钥匙、已配对标记和写它的会话号一起清），再清引擎
-     * 自己的记录。收回、停助手由引擎给（单测换成假的，见 VdBuiltinUnpairSeamTest）。
-     */
-    static UnpairSteps realUnpairSteps(Context app, java.util.function.BooleanSupplier revoke, Runnable stop,
+    /** seal 同步作废在途结果，forget 清本机钥匙和标记，清完引擎记录才 release。 */
+    static UnpairSteps realUnpairSteps(Context app, BooleanSupplier revoke, Runnable stop,
             Runnable clearRecords) {
         return realUnpairSteps(app, EngBHooks.beginUnpairing(app), revoke, stop, clearRecords);
     }
 
     /** hold：引擎 unpair 一开头拿到的「解除中」（今晚复检 M3）。 */
     static UnpairSteps realUnpairSteps(Context app, AdbPairingCoordinator.Unpairing hold,
-            java.util.function.BooleanSupplier revoke, Runnable stop, Runnable clearRecords) {
+            BooleanSupplier revoke, Runnable stop, Runnable clearRecords) {
         return new UnpairSteps() {
-            @Override
-            public void seal() {
-                // ENG-B：同步封住配对会话和在途的配对结果（代次加一），之后晚到的成功结果不会把已配对标记写回来
-                hold.seal();
-            }
-
-            @Override
-            public void release() {
-                // 清完引擎记录之后才结束「解除中」（今晚复检 M3：AndroidAdb.forget 不再结束它）
-                hold.close();
-            }
-
-            @Override
-            public boolean revoke() {
-                return revoke.getAsBoolean();
-            }
-
-            @Override
-            public void stop() {
-                stop.run();
-            }
-
-            @Override
-            public ClearResult forget() {
-                return AndroidAdb.forget(app);
-            }
-
-            @Override
-            public void clearRecords() {
-                clearRecords.run();
-            }
+            @Override public void seal() { hold.seal(); }
+            @Override public void release() { hold.close(); }
+            @Override public boolean revoke() { return revoke.getAsBoolean(); }
+            @Override public void stop() { stop.run(); }
+            @Override public ClearResult forget() { return AndroidAdb.forget(app); }
+            @Override public void clearRecords() { clearRecords.run(); }
         };
     }
 
-    private void removeCurrentPairingRecord(IVdService s) {
-        if (s == null) return;
-        try {
-            AndroidAdb.rememberCurrentFingerprint(app);
-            String fp = AndroidAdb.currentFingerprint(app);
-            if (fp != null) unpairOwned(s, fp, true);
-        } catch (Exception ignored) {
-            // 记录删不掉时继续正常解除配对。
-        }
-    }
-
     /** 按 A6 的顺序做；返回是否有没收回的项目。 */
-    static boolean unpairSteps(UnpairSteps s) {
-        return unpairSteps(s, EnumSet.noneOf(UnpairIssue.class));
-    }
+    static boolean unpairSteps(UnpairSteps s) { return unpairSteps(s, EnumSet.noneOf(UnpairIssue.class)); }
 
     static boolean unpairSteps(UnpairSteps s, EnumSet<UnpairIssue> issues) {
         s.seal();
@@ -1093,79 +923,34 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         }
     }
 
-    // ---- 配对会话（ENG-B）----
-    // 集成检视 A7：四个调用都排到「镜投-配对会话」线程，按调用顺序执行，调用方（界面）不等
-
-    @Override
-    public void beginPairing() {
+    // 配对会话按调用顺序排队，到执行时才读取 ENG-B 注册的会话。
+    private void postPairing(Consumer<PairingSessions> action) {
         pairingCalls.post(() -> {
-            VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
-            if (s != null) s.begin();
+            PairingSessions sessions = VdBuiltin.pairingSessions();
+            if (sessions != null) action.accept(sessions);
         });
     }
 
-    @Override
-    public void endPairing() {
-        pairingCalls.post(() -> {
-            VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
-            if (s != null) s.end();
-        });
-    }
+    @Override public void beginPairing() { postPairing(PairingSessions::begin); }
+    @Override public void endPairing() { postPairing(PairingSessions::end); }
+    @Override public void touchPairing() { postPairing(PairingSessions::touch); }
+    @Override public void switchToCodePairing() { postPairing(PairingSessions::switchToCode); }
+    @Override public void kickQrPairing() { postPairing(PairingSessions::kickQr); }
 
-    @Override
-    public void submitPairingCode(String code, Integer port) {
-        pairingCalls.post(() -> {
-            VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
-            if (s != null) s.submit(code, port);
-        });
-    }
+    @Override public void submitPairingCode(String code, Integer port) { postPairing(s -> s.submit(code, port)); }
 
-    @Override
-    public void touchPairing() {
-        pairingCalls.post(() -> {
-            VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
-            if (s != null) s.touch();
-        });
-    }
-
-    // ---- 二维码配对（DESIGN-qr-pairing §12.3 C2；接口提交里先空着，实现随 Q2 后续提交接上）----
-
-    @Override
-    public void beginQrPairing(QrTarget target) {
+    @Override public void beginQrPairing(QrTarget target) {
         if (target == null) return;
         // C2 语义：快照立即是 QR / TV_PENDING（V63），不等配对线程
         update(b -> b.pairMode(VdBuiltinSnapshot.PairMode.QR)
                 .pairSession(VdBuiltinSnapshot.PairSession.TV_PENDING, VdBuiltinSnapshot.PairError.NONE)
                 .qr(target.tvName, 0, 0, false, false, false));
-        pairingCalls.post(() -> {
-            VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
-            if (s != null) s.beginQr(target);
-        });
+        postPairing(s -> s.beginQr(target));
     }
 
-    @Override
-    public void switchToCodePairing() {
-        pairingCalls.post(() -> {
-            VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
-            if (s != null) s.switchToCode();
-        });
-    }
-
-    @Override
-    public void kickQrPairing() {
-        pairingCalls.post(() -> {
-            VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
-            if (s != null) s.kickQr();
-        });
-    }
-
-    @Override
-    public void setQrPip(boolean inPip) {
+    @Override public void setQrPip(boolean inPip) {
         update(b -> b.qrPip(inPip));
-        pairingCalls.post(() -> {
-            VdBuiltin.PairingSessions s = VdBuiltin.pairingSessions();
-            if (s != null) s.setQrPip(inPip);
-        });
+        postPairing(s -> s.setQrPip(inPip));
     }
 
     // ---- 投屏（VdHelperBinding 用）----
@@ -1185,8 +970,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     }
 
     void releaseCast() {
-        // DAY2 检视 Major 2：先在连接器里撤租约、再减自己的。onLost 读到这里的计数还 > 0 时，连接器那边要么还没撤
-        // （助手确实死在停止之前），要么已经撤了、看门狗在锁里复核时能看到，不会按投屏中开乐观的一轮
+        // 先撤连接器租约。onLost 即使读到旧计数，看门狗锁内复核也不会误开乐观恢复。
         connector.castLeaseReleased();
         synchronized (this) {
             castLeases = Math.max(0, castLeases - 1);
@@ -1201,9 +985,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         publish();
     }
 
-    VdHelperConnector connector() {
-        return connector;
-    }
+    VdHelperConnector connector() { return connector; }
 
     // ---- 环境 ----
 
@@ -1216,8 +998,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     /** 无线调试：TRUE 开、FALSE 关、null 读不到。 */
     private Boolean wireless() {
         String v = Settings.Global.getString(app.getContentResolver(), WIRELESS_KEY);
-        if (v == null) return null;
-        return v.trim().equals("1");
+        return v == null ? null : v.trim().equals("1");
     }
 
     private String readTimeoutDirect() {
@@ -1238,9 +1019,7 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
         return false;
     }
 
-    private void reply(Done done, Result r) {
-        if (done != null) main.post(() -> done.onDone(r));
-    }
+    private void reply(Done done, Result r) { if (done != null) main.post(() -> done.onDone(r)); }
 
     /** 排进 work 线程，带上排队时的代次（复检 F9：执行时起助手之前按它复核）。 */
     private void postWork(Runnable r) {
@@ -1255,16 +1034,13 @@ public final class VdBuiltinEngine implements VdBuiltinActions, VdBuiltin.Report
     /** 二维码配好的回报却已没有算数的成功（回报之前就停止、换会话了）：用这个凭据，核对时一定不算数。 */
     static final long STALE_TOKEN = -1;
 
-    /**
-     * 配对成功的回报里当场取的凭据（夜间复检 Major 3）。qrPaired 的回报按约定一定带着已设好的凭据；取到 0 说明那次成功在回报
-     * 之前就不算数了（停止先于取票），给 {@link #STALE_TOKEN}，这次准备不起。
-     */
+    /** 扫码成功时 token 已设置。回报时读到 0 表示成功已失效，必须拒绝这次启动。 */
     static long pairedTokenForReport(PairedTokens tokens, boolean qrPaired) {
         long token = tokens.pairedToken();
         return token == 0 && qrPaired ? STALE_TOKEN : token;
     }
 
-    static java.util.function.BooleanSupplier originOf(PairedTokens tokens, long token) {
+    static BooleanSupplier originOf(PairedTokens tokens, long token) {
         return token == 0 ? null : () -> tokens.pairedStillCurrent(token);
     }
 

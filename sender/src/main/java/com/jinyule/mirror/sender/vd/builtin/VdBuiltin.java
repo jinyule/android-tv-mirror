@@ -5,67 +5,35 @@ import android.content.Context;
 import com.jinyule.mirror.sender.adb.AdbPairingCoordinator;
 
 import java.util.concurrent.Callable;
+import java.util.function.Consumer;
 
-/**
- * 内置配对 + 镜投助手的入口：界面用 {@link #get} 拿 {@link VdBuiltinActions}；ENG-B 的配对会话用
- * {@link #setPairingSessions} 接进来、用 {@link #reportPairing} / {@link #reportPaired} 回报。
- */
+/** 内置引擎入口。ENG-B 注册会话，任意线程均可回报环境和配对状态。 */
 public final class VdBuiltin {
-    private VdBuiltin() {
-    }
+    private VdBuiltin() {}
 
-    /** 配对会话（ENG-B 实现，#21、#22）。所有方法主线程调，立即返回。 */
+    /** 引擎按顺序在配对线程调。kickQr 可能阻塞几秒。 */
     public interface PairingSessions {
         void begin();
-
         void end();
-
         void submit(String code, Integer port);
-
-        /** 滑动窗口重新计时；没有会话时什么都不做。 */
         void touch();
-
-        // 二维码配对（DESIGN-qr-pairing §12.3 C2；ENG-B 的 AdbPairingCoordinator 实现）
-
-        default void beginQr(VdBuiltinActions.QrTarget target) {
-        }
-
-        default void switchToCode() {
-            begin();
-        }
-
-        /** 「我已扫码」；可能阻塞几秒，调用方不在主线程。 */
-        default void kickQr() {
-        }
-
-        default void setQrPip(boolean inPip) {
-        }
+        default void beginQr(VdBuiltinActions.QrTarget target) {}
+        default void switchToCode() { begin(); }
+        default void kickQr() {}
+        default void setQrPip(boolean inPip) {}
     }
 
-    /** ENG-B #24：自动打开无线调试。阻塞调用，在引擎线程上调；实现自己做写入、看 3 秒、notAllowed 按 BSSID 记、限频。 */
+    /** 自动打开无线调试。引擎线程阻塞调用，实现负责限频、观察 3 秒及按 BSSID 记录被拨回。 */
     public interface WirelessAutoOn {
-        enum Outcome {
-            /** 已经开着，或写开后 3 秒内没被拨回。 */
-            ON,
-            /** 写开后被系统拨回（这个 Wi‑Fi 没被「始终允许」）。 */
-            NOT_ALLOWED,
-            /** 没有 WRITE_SECURE_SETTINGS，或者限频中，没写。 */
-            SKIPPED,
-            FAILED,
-        }
-
+        enum Outcome { ON, NOT_ALLOWED, SKIPPED, FAILED }
         Outcome enable(long timeoutMs) throws InterruptedException;
     }
 
     private static volatile WirelessAutoOn wirelessAutoOn;
 
-    public static void setWirelessAutoOn(WirelessAutoOn w) {
-        wirelessAutoOn = w;
-    }
+    public static void setWirelessAutoOn(WirelessAutoOn w) { wirelessAutoOn = w; }
 
-    static WirelessAutoOn wirelessAutoOn() {
-        return wirelessAutoOn;
-    }
+    static WirelessAutoOn wirelessAutoOn() { return wirelessAutoOn; }
 
     /** ENG-B #24：当前 Wi‑Fi 是否没被「始终允许」（换网络时报 false）。任何线程。 */
     public static void reportNotAllowed(Context context, boolean notAllowed) {
@@ -84,16 +52,15 @@ public final class VdBuiltin {
 
     /** 引擎实现：外部回报的环境字段并进快照。 */
     interface Reports {
-        void update(java.util.function.Consumer<VdBuiltinSnapshot.Builder> change, boolean qrPaired);
+        void update(Consumer<VdBuiltinSnapshot.Builder> change, boolean qrPaired);
     }
 
-    private static void update(Context context, java.util.function.Consumer<VdBuiltinSnapshot.Builder> change) {
+    private static void update(Context context, Consumer<VdBuiltinSnapshot.Builder> change) {
         update(context, change, false);
     }
 
-    private static void update(Context context, java.util.function.Consumer<VdBuiltinSnapshot.Builder> change, boolean qrPaired) {
-        VdBuiltinActions a = get(context);
-        if (a instanceof Reports) ((Reports) a).update(change, qrPaired);
+    private static void update(Context context, Consumer<VdBuiltinSnapshot.Builder> change, boolean qrPaired) {
+        if (get(context) instanceof Reports reports) reports.update(change, qrPaired);
     }
 
     private static volatile VdBuiltinActions instance;
@@ -125,13 +92,9 @@ public final class VdBuiltin {
         AdbPairingCoordinator.install(context.getApplicationContext() != null ? context.getApplicationContext() : context);
     }
 
-    public static void setPairingSessions(PairingSessions s) {
-        sessions = s;
-    }
+    public static void setPairingSessions(PairingSessions s) { sessions = s; }
 
-    static PairingSessions pairingSessions() {
-        return sessions;
-    }
+    static PairingSessions pairingSessions() { return sessions; }
 
     /** 配对握手前等退避最多等多久；再长就这次不握手（报连接失败，由配对流程照常处理）。 */
     static final long PAIR_BACKOFF_WAIT_MS = 5_000;
@@ -173,31 +136,18 @@ public final class VdBuiltin {
                 || r == com.jinyule.mirror.sender.adb.AdbPairingException.Reason.PROTOCOL;
     }
 
-    /**
-     * ENG-B：配对成功后在接收器里调（协调者对检视 M7 的决定）。只在 {@code untilElapsedRealtime}（{@code SystemClock.elapsedRealtime()}
-     * 时基）之前确定镜投不会被冻的窗口里启动助手（连接 → 交接 → 确认，约 4～5 秒）；剩余时间不够、或者已经被冻过，
-     * 就记一个待办，等用户回到镜投（首次设置页 onResume 调 {@code prepare(SETUP)}）时再起，那是正常路径。
-     * 立即返回；结果看快照。
-     */
+    /** 填码广播唤醒，窗口不足则推迟到回前台。兼容入口不绑定凭据，新调用必须传入当次成功的 token。 */
     public static Window prepareWithin(Context context, long untilElapsedRealtime) {
-        // 仅兼容：新调用必须带配对那次成功的 token（下面的重载，夜间复检 Major 3）
         return prepareWithin(context, untilElapsedRealtime, 0);
     }
 
-    /**
-     * 同上，绑定产生这次准备的那一次配对成功（{@code pairedToken}，配对侧的 pairedToken()；夜间复检 Major 3）：排着的准备
-     * 真正起助手之前核对它还算数，A 的广播替不了 B 起。0 表示不绑定。
-     */
+    /** 启动前复核成功凭据，0 表示不绑定。截止使用 elapsedRealtime，结果看快照。 */
     public static Window prepareWithin(Context context, long untilElapsedRealtime, long pairedToken) {
-        VdBuiltinActions a = get(context);
-        if (a instanceof WindowedStart) return ((WindowedStart) a).prepareWithin(untilElapsedRealtime, pairedToken);
+        if (get(context) instanceof WindowedStart start) return start.prepareWithin(untilElapsedRealtime, pairedToken);
         return () -> { };
     }
 
-    /**
-     * 一次唤醒给的窗口（集成检视 A3）：绝对截止时间到了自动失效；调用方的广播 / 任务提前结束时调 {@link #close()} 撤销，
-     * 排着的等待和后续候选不再开始。不调也行（到点自动失效）。
-     */
+    /** 绝对截止时自动失效。广播或任务提前结束时 close，排队及后续候选不再开始。 */
     public interface Window extends AutoCloseable {
         @Override
         void close();
@@ -236,12 +186,6 @@ public final class VdBuiltin {
         reportPairing(context, VdBuiltinSnapshot.PairSession.PAIRED, VdBuiltinSnapshot.PairError.NONE);
     }
 
-    /**
-     * 当前（或刚结束的）单独投会话是不是经镜投助手（不用 Context，给 MirrorSession.onVdLost 用）：
-     * {@code EndReason.vdLost(target, now, VdBuiltin.castViaHelper())} → 真时结果卡 V59，否则 V24（WP-P1-UI-B 接口）。
-     * 进程刚起、还没开始过单独投时为 false。
-     */
-    public static boolean castViaHelper() {
-        return VdBuiltinEngine.lastCastViaHelper;
-    }
+    /** 当前或上次单独投是否经助手，决定断开结果卡 V59 / V24。进程初始为 false。 */
+    public static boolean castViaHelper() { return VdBuiltinEngine.lastCastViaHelper; }
 }

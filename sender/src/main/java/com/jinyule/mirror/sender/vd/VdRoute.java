@@ -1,43 +1,13 @@
 package com.jinyule.mirror.sender.vd;
 
-/**
- * 单独投走哪条路（IMPL-SPEC §12.10.2，开发能力 #20）。纯函数：输入全部由调用方给（系统版本、引擎状态、系统开关、
- * Shizuku 状态），每次回前台、引擎回调、网络回调、设置变化时重算。
- *
- * <p>顺序：不支持 → 镜投助手 → Shizuku（仅已授权）→ Android 11 / 内置不可用走原 Shizuku 流程 → 12+ 内置各支。
- */
+/** 单独投选路（IMPL-SPEC §12.10.2），回前台、引擎、网络或设置变化时按当前输入重算。 */
 public final class VdRoute {
     private VdRoute() {}
 
     public enum Route {
-        /** Android 10 及以下（V02）。 */
-        UNSUPPORTED,
-        /** 这台手机没有「无线调试」（V02 变体）。 */
-        NO_WIRELESS,
-        /** 镜投助手就绪（V03）。 */
-        READY_HELPER,
-        /** Shizuku 在运行、版本够、已授权镜投（V03，静默）。 */
-        READY_SHIZUKU,
-        /** Android 11 或内置不可用的 ROM：原 Shizuku 流程（§12.3）。 */
-        SHIZUKU_LEGACY,
-        /** 没配对过：首次设置（V39–V49 → V10）。 */
-        SETUP,
-        /** 配对失效 / 钥匙读不出来：重新配对（V52）。 */
-        REPAIR,
-        /** 正在启动镜投助手（V37 / V48）。 */
-        PREPARING,
-        /** 不在 Wi‑Fi（V51）。 */
-        NEED_WIFI,
-        /** 开发者选项关了（V53）。 */
-        NEED_DEV,
-        /** 无线调试关着，能自动打开：写开后 → PREPARING。 */
-        AUTO_ENABLE,
-        /** 无线调试关着，要用户亲手打开（V50）。 */
-        NEED_WIRELESS,
-        /** 这一轮 5 次都没起来（V38 failed / V49）。 */
-        LAUNCH_FAILED,
-        /** 条件都满足，启动镜投助手 → PREPARING。 */
-        LAUNCH;
+        // builtin() 依赖这个顺序，内置路径从 SETUP 开始。
+        UNSUPPORTED, NO_WIRELESS, READY_HELPER, READY_SHIZUKU, SHIZUKU_LEGACY,
+        SETUP, REPAIR, PREPARING, NEED_WIFI, NEED_DEV, AUTO_ENABLE, NEED_WIRELESS, LAUNCH_FAILED, LAUNCH;
 
         /** 能直接开始单独投。 */
         public boolean ready() { return this == READY_HELPER || this == READY_SHIZUKU; }
@@ -93,8 +63,7 @@ public final class VdRoute {
         }
 
         @Override public boolean equals(Object o) {
-            if (!(o instanceof Input)) return false;
-            Input x = (Input) o;
+            if (!(o instanceof Input x)) return false;
             return sdk == x.sdk && noWd == x.noWd && helper == x.helper && shizuku == x.shizuku && paired == x.paired
                     && keyBad == x.keyBad && revoked == x.revoked && launching == x.launching
                     && launchFailed == x.launchFailed && wifi == x.wifi && dev == x.dev && wd == x.wd

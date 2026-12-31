@@ -9,28 +9,21 @@ import com.jinyule.mirror.sender.vd.IVdService;
 
 import java.util.function.Supplier;
 
-/**
- * 引擎调 ENG-B 的两处（WP-P1-eng-b 报告 §3）：助手就绪 / 停了时 {@code WirelessDebugSwitch.setHelperWriter}，
- * 解除配对时 {@code AdbPairingCoordinator.get(ctx).onUnpaired()}（同步，在引擎 work 线程上调；顺序见
- * {@link VdBuiltinEngine#realUnpairSteps}）。都是直接调用。
- *
- * <p>经助手写设置只放行 {@code adb_wifi_enabled} 的 0 / 1（检视 M1：不开放任意命令），走 IVdService 写死的
- * {@code setWirelessDebugging}。
- */
+/** 配对侧和助手的接缝。只允许经 IVdService 写无线调试 0/1 或本应用的无障碍开关。 */
 final class EngBHooks {
     private static final String TAG = "镜投.引擎";
     static final String WIFI_KEY = "adb_wifi_enabled";
 
-    private EngBHooks() {
-    }
+    private EngBHooks() {}
 
     /** 能经助手写的设置：只有无线调试开关的 0 / 1。返回 null 表示不放行，否则是要写的开关值。 */
     static Boolean allowedWrite(String key, String value) {
         if (!WIFI_KEY.equals(key) || value == null) return null;
-        String v = value.trim();
-        if (v.equals("1")) return Boolean.TRUE;
-        if (v.equals("0")) return Boolean.FALSE;
-        return null;
+        return switch (value.trim()) {
+            case "1" -> true;
+            case "0" -> false;
+            default -> null;
+        };
     }
 
     /** on 为 false 时撤掉写入器（助手停了）。同时接上 / 拿掉无障碍的写入器（DAY-a11y-pairing「用时才打开」）。 */
@@ -44,13 +37,14 @@ final class EngBHooks {
         com.jinyule.mirror.sender.a11y.A11yAssist.helperReady(app);
     }
 
-    /** 经助手开关镜投自己的无障碍（只走 IVdService 写死的 setOwnAccessibility，组件名由助手按包名拼）。 */
+    private static boolean ready(Supplier<IVdService> service) {
+        IVdService s = service.get();
+        return s != null && s.asBinder().pingBinder();
+    }
+
     static com.jinyule.mirror.sender.a11y.A11ySwitch.HelperWriter a11yWriter(Supplier<IVdService> service) {
         return new com.jinyule.mirror.sender.a11y.A11ySwitch.HelperWriter() {
-            @Override public boolean ready() {
-                IVdService s = service.get();
-                return s != null && s.asBinder().pingBinder();
-            }
+            @Override public boolean ready() { return EngBHooks.ready(service); }
 
             @Override public int setOwnAccessibility(boolean on) throws Exception {
                 IVdService s = service.get();
@@ -59,9 +53,22 @@ final class EngBHooks {
         };
     }
 
-    /** 经助手写设置的写入器（单测用）。 */
     static WirelessDebugSwitch.HelperWriter writer(Supplier<IVdService> service) {
-        return new HelperWriterImpl(service);
+        return new WirelessDebugSwitch.HelperWriter() {
+            @Override public boolean ready() { return EngBHooks.ready(service); }
+
+            @Override public boolean putGlobal(String key, String value) throws Exception {
+                Boolean v = allowedWrite(key, value);
+                if (v == null) {
+                    AdbLog.w(TAG, "经助手写设置：不放行 " + key);
+                    return false;
+                }
+                IVdService s = service.get();
+                return s != null && s.setWirelessDebugging(v);
+            }
+
+            @Override public String toString() { return "镜投助手写入器"; }
+        };
     }
 
     /** 返回 ENG-B 的「解除中」句柄（复检 F9），解除做完时 close。 */
@@ -99,36 +106,5 @@ final class EngBHooks {
                 return token != 0 && coordinator().pairedStillCurrent(token);
             }
         };
-    }
-
-    /** 经助手写设置的那一半（ENG-B {@link WirelessDebugSwitch.HelperWriter}）：只走 IVdService 写死的 setWirelessDebugging。 */
-    private static final class HelperWriterImpl implements WirelessDebugSwitch.HelperWriter {
-        private final Supplier<IVdService> service;
-
-        HelperWriterImpl(Supplier<IVdService> service) {
-            this.service = service;
-        }
-
-        @Override
-        public boolean ready() {
-            IVdService s = service.get();
-            return s != null && s.asBinder().pingBinder();
-        }
-
-        @Override
-        public boolean putGlobal(String key, String value) throws Exception {
-            Boolean v = allowedWrite(key, value);
-            if (v == null) {
-                AdbLog.w(TAG, "经助手写设置：不放行 " + key);
-                return false;
-            }
-            IVdService s = service.get();
-            return s != null && s.setWirelessDebugging(v);
-        }
-
-        @Override
-        public String toString() {
-            return "镜投助手写入器";
-        }
     }
 }
