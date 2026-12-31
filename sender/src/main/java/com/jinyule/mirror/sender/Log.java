@@ -9,10 +9,9 @@ public abstract class Log {
     // App 由 FileLog 接上私有文件，助手只由 HelperLogFile 接上，UserService 只写 logcat。
     protected static volatile LogFile file;
 
-    protected Log() {
-    }
+    protected Log() {}
 
-    private static void write(char level, String tag, String msg, Throwable tr) {
+    static void write(char level, String tag, String msg, Throwable tr) {
         if (!BuildConfig.DEBUG) return;
         LogFile f = file;
         if (f != null) f.offer(System.currentTimeMillis(), level, tag, Thread.currentThread().getName(), msg, tr);

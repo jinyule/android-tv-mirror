@@ -15,8 +15,7 @@ import java.util.function.Predicate;
 
 /** 首页「投什么」的两张卡、给电视起名的面板、找不到电视的说明。只拼视图，状态和动作由调用方传进来。 */
 final class HomePanels {
-    private HomePanels() {
-    }
+    private HomePanels() {}
 
     // ---------------- 投什么 ----------------
 
@@ -27,14 +26,10 @@ final class HomePanels {
         boolean selected;
         /** 不能选（这台手机不支持）：置灰，只写原因，不写好处。 */
         boolean disabled;
-        /** 好处，前面打勾。 */
-        String[] good = {};
-        /** 普通说明。 */
-        String[] plain = {};
-        /** 现在选的 / 上次选的 App，可能为 null。 */
-        String picked;
-        /** 状态行（要用户做的事、不支持的原因），可能为 null。 */
-        String state;
+        /** good 前面打勾，plain 是普通说明。 */
+        String[] good = {}, plain = {};
+        /** 当前或上次选择的 App，以及下一步操作或不支持的原因。两行均可空。 */
+        String picked, state;
         boolean stateAmber;
     }
 
@@ -79,17 +74,11 @@ final class HomePanels {
         final LinearLayout view;
         final EditText field;
 
-        /**
-         * @param value     输入框里先填什么（现在起的名字，没有为空）
-         * @param restorable 起过名，给「恢复原名」
-         * @param taken     另一台电视已经用了这个名字
-         * @param onSave    存这个名字；空串 = 恢复原名
-         */
+        /** value 是原名或重建时的输入。若 restorable 可用空串恢复原名，taken 检查重名。 */
         Rename(PhoneUi ui, String value, boolean restorable, Predicate<String> taken, Consumer<String> onSave,
                 Runnable onCancel) {
             view = ui.vbox();
-            TextView message = ui.text(CopyHome.HM_NAME_HINT, PhoneType.HELP, ui.c.text2);
-            message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            TextView message = ui.liveText(CopyHome.HM_NAME_HINT, PhoneType.HELP, ui.c.text2);
             Consumer<String> save = raw -> {
                 String name = TvNames.clean(raw);
                 String error = name.isEmpty() ? CopyHome.HM_NAME_EMPTY
@@ -137,7 +126,6 @@ final class HomePanels {
             if (Character.codePointCount(add, start, end) <= room) return null;
             return add.subSequence(start, Character.offsetByCodePoints(add, start, room));
         }
-
     }
 
     // ---------------- 找不到电视 ----------------

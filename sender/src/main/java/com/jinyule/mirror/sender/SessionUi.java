@@ -5,6 +5,7 @@ import com.jinyule.mirror.proto.TvLabel;
 import com.jinyule.mirror.sender.vd.ShizukuStatus;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -15,8 +16,7 @@ import java.util.Objects;
  * 文案见 {@link Copy}（IMPL-SPEC §6），组合规则见 IMPL-SPEC §4.1、§5 和原型 index.html 的 phoneScreen / dockHtml 等。
  */
 final class SessionUi {
-    private SessionUi() {
-    }
+    private SessionUi() {}
 
     /** 首次连接前 10 秒用不确定进度（IMPL-SPEC §3.1.3）。 */
     static final long INDETERMINATE_MS = 10_000;
@@ -38,8 +38,7 @@ final class SessionUi {
     /** 已投时长：h:mm:ss 或 m:ss。 */
     static String duration(long ms) {
         long s = Math.max(0, ms) / 1000;
-        if (s >= 3600) return Copy.f("%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60);
-        return mmss(ms);
+        return s >= 3600 ? Copy.f("%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60) : mmss(ms);
     }
 
     /** B2-1：跟手 / 观影。 */
@@ -51,16 +50,13 @@ final class SessionUi {
         return Protocol.MODE_QUALITY.equals(mode) ? Protocol.MODE_LOW_LATENCY : Protocol.MODE_QUALITY;
     }
 
-    static String fitText(String fit) {
-        if (Protocol.FIT_COVER.equals(fit)) return Copy.P_FIT_COVER;
-        if (Protocol.FIT_STRETCH.equals(fit)) return Copy.P_FIT_STRETCH;
-        return Copy.P_FIT_CONTAIN;
-    }
+    static String fitText(String fit) { return fitLabel(fit, false); }
+    static String fitDesc(String fit) { return fitLabel(fit, true); }
 
-    static String fitDesc(String fit) {
-        if (Protocol.FIT_COVER.equals(fit)) return Copy.P_FIT_COVER_DESC;
-        if (Protocol.FIT_STRETCH.equals(fit)) return Copy.P_FIT_STRETCH_DESC;
-        return Copy.P_FIT_CONTAIN_DESC;
+    private static String fitLabel(String fit, boolean description) {
+        if (Protocol.FIT_COVER.equals(fit)) return description ? Copy.P_FIT_COVER_DESC : Copy.P_FIT_COVER;
+        if (Protocol.FIT_STRETCH.equals(fit)) return description ? Copy.P_FIT_STRETCH_DESC : Copy.P_FIT_STRETCH;
+        return description ? Copy.P_FIT_CONTAIN_DESC : Copy.P_FIT_CONTAIN;
     }
 
     /** 画面设置行副文：1080p · 完整显示 · 自动裁黑边。 */
@@ -91,31 +87,12 @@ final class SessionUi {
 
     // ---------------- 银幕卡（IMPL-SPEC §3.1.3、§6.2） ----------------
 
-    enum Tone {
-        /** screenText2。 */
-        NORMAL,
-        AMBER,
-        RED,
-    }
-
-    enum Glow {
-        NORMAL,
-        /** 普通地光淡一些（未选中电视时，原型 .dim）。 */
-        DIM,
-        CAST,
-        FAIL,
-    }
-
+    enum Tone { NORMAL, AMBER, RED }
+    /** DIM 是未选电视时的浅地光。 */
+    enum Glow { NORMAL, DIM, CAST, FAIL }
     enum Step { NONE, DOING, DONE, WARN }
-
-    enum Remote {
-        NONE,
-        /** 等确认：确认键实心点 glow。 */
-        CONFIRM,
-        /** 电视忙：实心点 screenLine。 */
-        BUSY,
-    }
-
+    /** 确认键实心点：等确认用 glow，电视忙用 screenLine。 */
+    enum Remote { NONE, CONFIRM, BUSY }
     enum Progress { NONE, INDETERMINATE, DETERMINATE }
 
     static final class Chip {
@@ -130,18 +107,10 @@ final class SessionUi {
 
     /** 银幕卡模型。title 为大字（电视名或两行提示），sub 可能为 null。 */
     static final class Screen {
-        String eyebrow;
+        String eyebrow, meta, title, sub;
         Tone tone = Tone.NORMAL;
-        boolean dot;
-        /** 右上小字（已等、已投、在线…），可能为 null。 */
-        String meta;
-        boolean metaNum;
-        String title;
-        /** title 是不是电视名（否则是说明性大字，可能两行）。 */
-        boolean titleIsName;
-        String sub;
-        /** sub 是地址（用数字字体）。 */
-        boolean subNum;
+        /** meta 是右上小字。Num 标记数字字体，电视名与可折行的说明分别排版。 */
+        boolean dot, metaNum, titleIsName, subNum;
         final List<Chip> chips = new ArrayList<>();
         /** 三段步骤（null 表示不画）。 */
         Step[] steps;
@@ -153,6 +122,19 @@ final class SessionUi {
         Progress progress = Progress.NONE;
         float progressValue;
         Remote remote = Remote.NONE;
+
+        private Screen message(String heading, String title, String sub) {
+            eyebrow = heading;
+            this.title = title;
+            this.sub = sub;
+            return this;
+        }
+
+        private void steps(Step network, Step receiver, Step last) {
+            steps = new Step[] {network, receiver, last};
+            stepLabels = new String[] {Copy.P_STEP_NET, Copy.P_STEP_RECEIVER,
+                    remote == Remote.NONE ? Copy.P_STEP_PICTURE : Copy.P_STEP_CONFIRM};
+        }
     }
 
     /** 首页（未投屏）输入。 */
@@ -171,32 +153,22 @@ final class SessionUi {
         Screen s = new Screen();
         Target d = h.selected;
         if (h.noNetwork && !h.auth) {
-            s.eyebrow = Copy.P_SCREEN_NONET_EB;
             s.tone = Tone.RED;
             s.dot = true;
-            s.title = Copy.P_SCREEN_NONET_TITLE;
-            s.sub = Copy.P_SCREEN_NONET_SUB;
             s.glow = Glow.FAIL;
-            return s;
+            return s.message(Copy.P_SCREEN_NONET_EB, Copy.P_SCREEN_NONET_TITLE, Copy.P_SCREEN_NONET_SUB);
         }
         if (d == null) {
             s.glow = Glow.DIM;
-            if (h.searching && h.foundCount == 0) {
-                s.eyebrow = Copy.P_SCREEN_SEARCHING_EB;
-                s.title = Copy.P_SCREEN_SEARCHING_TITLE;
-                s.sub = Copy.P_SCREEN_SEARCHING_SUB;
+            if (h.foundCount == 0 && h.searching) {
                 s.sweep = true;
-            } else if (h.searchedOnce && !h.searching && h.foundCount == 0) {
-                s.eyebrow = Copy.P_SCREEN_NONE_EB;
-                s.title = Copy.P_SCREEN_NONE_TITLE;
-                s.sub = Copy.P_SCREEN_NONE_SUB;
-                s.foot = Copy.P_SCREEN_NONE_FOOT;
-            } else {
-                s.eyebrow = Copy.P_SCREEN_PICK_EB;
-                s.title = Copy.P_SCREEN_PICK_TITLE;
-                s.sub = Copy.P_SCREEN_PICK_SUB;
+                return s.message(Copy.P_SCREEN_SEARCHING_EB, Copy.P_SCREEN_SEARCHING_TITLE, Copy.P_SCREEN_SEARCHING_SUB);
             }
-            return s;
+            if (h.foundCount == 0 && h.searchedOnce) {
+                s.foot = Copy.P_SCREEN_NONE_FOOT;
+                return s.message(Copy.P_SCREEN_NONE_EB, Copy.P_SCREEN_NONE_TITLE, Copy.P_SCREEN_NONE_SUB);
+            }
+            return s.message(Copy.P_SCREEN_PICK_EB, Copy.P_SCREEN_PICK_TITLE, Copy.P_SCREEN_PICK_SUB);
         }
         if (!h.auth && h.card != null) {
             s.eyebrow = h.card.eyebrow;
@@ -249,21 +221,15 @@ final class SessionUi {
                 s.title = scan ? CopyTrust.TR_SCANONLY_TITLE : busy ? Copy.P_SCREEN_BUSY_TITLE : Copy.P_SCREEN_CONFIRM_TITLE;
                 s.titleIsName = false;
                 s.remote = busy ? Remote.BUSY : Remote.CONFIRM;
-                s.steps = new Step[] {Step.DONE, Step.DONE, Step.DOING};
-                s.stepLabels = new String[] {Copy.P_STEP_NET, Copy.P_STEP_RECEIVER, Copy.P_STEP_CONFIRM};
+                s.steps(Step.DONE, Step.DONE, Step.DOING);
             } else {
                 s.eyebrow = Copy.P_SCREEN_CONNECTING;
                 s.meta = st.waitedMs >= WAITED_SHOW_MS ? Copy.f(Copy.P_SCREEN_WAITED, mmss(st.waitedMs)) : null;
-                s.sub = k == ConnectFailure.UNREACHABLE ? Copy.P_SCREEN_CONN_SUB_UNREACHABLE
-                        : k == ConnectFailure.RECEIVER_NOT_RUNNING ? Copy.P_SCREEN_CONN_SUB_REFUSED
-                        : k == ConnectFailure.HANDSHAKE ? Copy.P_SCREEN_CONN_SUB_HANDSHAKE
-                        : Copy.P_SCREEN_CONN_SUB_NULL;
-                Step s1 = k == ConnectFailure.UNREACHABLE ? (st.waitedMs >= 30_000 ? Step.WARN : Step.DOING)
-                        : k != null ? Step.DONE : Step.DOING;
-                Step s2 = k == ConnectFailure.HANDSHAKE ? Step.WARN
-                        : k == ConnectFailure.RECEIVER_NOT_RUNNING ? Step.DOING : Step.NONE;
-                s.steps = new Step[] {s1, s2, Step.NONE};
-                s.stepLabels = new String[] {Copy.P_STEP_NET, Copy.P_STEP_RECEIVER, Copy.P_STEP_PICTURE};
+                ConnectionHint hint = ConnectionHint.of(k);
+                s.sub = hint.screen;
+                Step network = k == ConnectFailure.UNREACHABLE ? (st.waitedMs >= 30_000 ? Step.WARN : Step.DOING)
+                        : k == null ? Step.DOING : Step.DONE;
+                s.steps(network, hint.receiver, Step.NONE);
             }
             progress(s, st.waitedMs, st.budgetMs, true);
             return s;
@@ -291,12 +257,11 @@ final class SessionUi {
             s.metaNum = false;
         } else {
             s.eyebrow = Copy.P_SCREEN_RECON_EB;
-            s.meta = Copy.f(Copy.P_SCREEN_RECON_COUNT, (int) Math.min(st.waitedMs / 1000, st.budgetMs / 1000));
+            s.meta = Copy.f(Copy.P_SCREEN_RECON_COUNT, elapsedSeconds(st));
             s.sub = Copy.P_SCREEN_RECON_SUB;
             progress(s, st.waitedMs, st.budgetMs, false);
         }
-        s.steps = new Step[] {Step.WARN, Step.NONE, Step.NONE};
-        s.stepLabels = new String[] {Copy.P_STEP_NET, Copy.P_STEP_RECEIVER, Copy.P_STEP_PICTURE};
+        s.steps(Step.WARN, Step.NONE, Step.NONE);
         return s;
     }
 
@@ -305,60 +270,45 @@ final class SessionUi {
         return Copy.f(Copy.P_SCREEN_CASTING_DUR, duration(nowWallMs - sinceWallMs));
     }
 
-    private static void progress(Screen s, long waitedMs, long budgetMs, boolean first) {
-        if (first && waitedMs < INDETERMINATE_MS) {
-            s.progress = Progress.INDETERMINATE;
-            return;
+    /** 同一类失败在银幕卡、通知和「接收端」步骤上的表现。 */
+    private record ConnectionHint(String screen, String suffix, Step receiver) {
+        static final ConnectionHint DEFAULT = new ConnectionHint(Copy.P_SCREEN_CONN_SUB_NULL, "", Step.NONE);
+        static final ConnectionHint OFFLINE = new ConnectionHint(
+                Copy.P_SCREEN_CONN_SUB_UNREACHABLE, Copy.N_CONNECTING_UNREACHABLE, Step.NONE);
+        static final ConnectionHint REFUSED = new ConnectionHint(
+                Copy.P_SCREEN_CONN_SUB_REFUSED, Copy.N_CONNECTING_REFUSED, Step.DOING);
+        static final ConnectionHint HANDSHAKE = new ConnectionHint(
+                Copy.P_SCREEN_CONN_SUB_HANDSHAKE, Copy.N_CONNECTING_HANDSHAKE, Step.WARN);
+
+        static ConnectionHint of(ConnectFailure k) {
+            if (k == ConnectFailure.UNREACHABLE) return OFFLINE;
+            if (k == ConnectFailure.RECEIVER_NOT_RUNNING) return REFUSED;
+            return k == ConnectFailure.HANDSHAKE ? HANDSHAKE : DEFAULT;
         }
-        s.progress = Progress.DETERMINATE;
-        s.progressValue = budgetMs <= 0 ? 0 : Math.min(1f, waitedMs / (float) budgetMs);
     }
 
-    // ---------------- 提示卡（结果卡、过程提示卡、通知权限卡） ----------------
-
-    enum CardTone {
-        /** 失败（可重试）：银幕卡眉题红色 + 红色地光。 */
-        FAIL,
-        /** 正常结束。 */
-        END,
-        /** 没开始。 */
-        NONE,
+    private static int elapsedSeconds(SessionStatus st) {
+        return (int) Math.min(st.waitedMs / 1000, st.budgetMs / 1000);
     }
 
-    enum CardKind {
-        /** 图标底 surface2 / text2。 */
-        NEUTRAL,
-        /** 图标底 amberSoft / amberText。 */
-        WARN,
-        /** 图标底 redSoft / red。 */
-        ERR,
+    private static void progress(Screen s, long waitedMs, long budgetMs, boolean first) {
+        s.progress = first && waitedMs < INDETERMINATE_MS ? Progress.INDETERMINATE : Progress.DETERMINATE;
+        if (s.progress == Progress.DETERMINATE && budgetMs > 0) s.progressValue = Math.min(1f, waitedMs / (float) budgetMs);
     }
+
+    /** 结果对银幕卡的影响：失败用红色眉题和地光，正常结束用 END，未开始用 NONE。 */
+    enum CardTone { FAIL, END, NONE }
+    /** 提示图标依次用 surface2/text2、amberSoft/amberText、redSoft/red。 */
+    enum CardKind { NEUTRAL, WARN, ERR }
 
     enum CardAction {
-        /** A27：保存 720p 后对同一台电视重新开始（新的一次投屏，会弹授权）。 */
-        RETRY_720,
-        /** A27：已经是 720p 时「再试一次」。 */
-        RETRY,
-        /** 被接管后「再次投屏」。 */
-        START,
-        /** 连不上时「修改电视地址」。 */
-        EDIT_ADDRESS,
-        /** P35「去开启通知」。 */
-        NOTIF_SETTINGS,
-        VD_SHOW_OPTIONS, VD_REACTIVATE, VD_USE_SCREEN,
-        VD_MOVE, VD_CHANGE, VD_RELAUNCH, VD_MOVE_BACK,
-        /** V59「重新准备」：按选路准备镜投助手（WP-P1-UI-B；IMPL-SPEC §12.10.7）。 */
-        VD_HELPER_PREPARE,
-        /** 第 53 节「网络有点慢」：改用观影 / 改用 720p，各配一个不用。 */
+        // A27：编码失败先改用 720p，已经是 720p 就直接重试。被接管后 START 重新授权。
+        RETRY_720, RETRY, START, EDIT_ADDRESS, NOTIF_SETTINGS,
+        VD_SHOW_OPTIONS, VD_REACTIVATE, VD_USE_SCREEN, VD_MOVE, VD_CHANGE, VD_RELAUNCH, VD_MOVE_BACK,
+        VD_HELPER_PREPARE, // V59 按选路重新准备镜投助手
         TIP_USE_QUALITY, TIP_NO_QUALITY, TIP_USE_720, TIP_NO_720,
-        /** 从桌面图标进来没找到电视：再走一遍同一个图标（day4-shortcut，由 {@link HomeShortcut} 处理）。 */
-        SHORTCUT_RETRY,
-        /** 图标指的电视不在列表里：扫码添加（day4-shortcut）。 */
-        SHORTCUT_SCAN,
-        /** 手机没让往桌面放图标：去打开「桌面快捷方式」（day4-shortcut2）。 */
-        SHORTCUT_ALLOW,
-        /** 第 51 节「去扫码」：打开扫码页。 */
-        SCAN,
+        // 图标入口的重试、补扫和权限设置由 HomeShortcut 处理，普通 SCAN 由首页处理。
+        SHORTCUT_RETRY, SHORTCUT_SCAN, SHORTCUT_ALLOW, SCAN
     }
 
     static final class CardButton {
@@ -376,10 +326,8 @@ final class SessionUi {
         final String eyebrow;
         final CardTone tone;
         final CardKind kind;
-        /** 图标名（ic_ui_ 后面的部分）。 */
-        final String icon;
-        final String title;
-        final String body;
+        /** icon 是资源名 ic_ui_ 后面的部分。 */
+        final String icon, title, body;
         /** A26 倒数（第二段），可能为 null。 */
         final String extra;
         /** 技术信息（CODE 字体），可能为 null。 */
@@ -436,7 +384,7 @@ final class SessionUi {
         return switch (actions.length) {
             case 0 -> Collections.emptyList();
             case 1 -> Collections.singletonList(actions[0]);
-            default -> java.util.Arrays.asList(actions);
+            default -> Arrays.asList(actions);
         };
     }
 
@@ -604,18 +552,12 @@ final class SessionUi {
 
     // ---------------- 常驻提示行（A13、A28） ----------------
 
-    enum RowKind {
-        /** 没有声音 · 去开启。 */
-        WARN,
-        /** 已接上声音（3 秒）。 */
-        OK,
-        PLAIN,
-    }
+    /** WARN 提示开启声音，OK 是接上声音后的 3 秒提示。 */
+    enum RowKind { WARN, OK, PLAIN }
 
     static final class InfoRow {
         final RowKind kind;
-        final String icon;
-        final String text;
+        final String icon, text;
         /** 右侧文字链接（「去开启」），可能为 null。 */
         final String link;
 
@@ -627,11 +569,7 @@ final class SessionUi {
         }
     }
 
-    /**
-     * 投屏中的常驻提示行。
-     *
-     * @param audioJoinedRecently 3 秒内收到过「已接上声音」
-     */
+    /** audioJoinedRecently 表示 3 秒内收到过「已接上声音」。 */
     static List<InfoRow> infoRows(SessionStatus st, boolean audioJoinedRecently) {
         List<InfoRow> rows = new ArrayList<>();
         if (st.audio == SessionStatus.Audio.NO_PERMISSION) {
@@ -647,11 +585,8 @@ final class SessionUi {
 
     // ---------------- 切换卡（A20，IMPL-SPEC §3.1.8） ----------------
 
-    enum SwitchAction {
-        CANCEL_SWITCH,
-        /** 只剩候选：停止投屏 = 取消切换，原因用旧电视那边的（n4、检视 PH-M6）。 */
-        STOP,
-    }
+    /** 只剩候选时 STOP 即取消切换，结束原因取旧电视的。 */
+    enum SwitchAction { CANCEL_SWITCH, STOP }
 
     static final class SwitchCard {
         final String eyebrow, meta, title, sub, button;
@@ -667,15 +602,12 @@ final class SessionUi {
         }
     }
 
-    static SwitchCard switchCard(SessionStatus st) {
-        return switchCard(st, Copy::q);
-    }
+    static SwitchCard switchCard(SessionStatus st) { return switchCard(st, Copy::q); }
 
     static SwitchCard switchCard(SessionStatus st, java.util.function.Function<Target, String> name) {
         SessionStatus.Switching sw = st.switching;
         if (sw == null) return null;
-        String x = name.apply(st.target);
-        String y = name.apply(sw.to);
+        String x = name.apply(st.target), y = name.apply(sw.to);
         boolean confirm = sw.phase == SessionStatus.Phase.WAIT_CONFIRM;
         String eb = confirm ? Copy.P_SW_EB_CONFIRM : Copy.P_SW_EB;
         String format;
@@ -771,23 +703,17 @@ final class SessionUi {
 
     /** 投屏中展开列表时一行右侧的东西。 */
     enum RowRole {
-        /** 当前那台：标签「正在投 / 正在重连 / 正在连接」，不可点。 */
-        CURRENT,
-        /** m7：只剩候选时的旧电视：标签「已断开」，点了 = 改选目标（重新连它）。 */
-        CURRENT_GONE,
-        /** 正在切换过去的那台：标签「切换中」，不可点。 */
-        CANDIDATE,
-        /** 其他：右箭头，点了确认切换。 */
-        OTHER,
+        CURRENT,      // 正在投、重连或连接，不可点
+        CURRENT_GONE, // 只剩候选时旧电视标已断开，点它改选回去
+        CANDIDATE,    // 切换中，不可点
+        OTHER         // 点右箭头确认切换
     }
 
     static RowRole rowRole(boolean isCurrent, boolean isCandidate, SessionStatus st) {
         if (isCandidate && !st.reconnectingGoneOld()) return RowRole.CANDIDATE;
-        if (isCurrent) {
-            if (st.reconnectingGoneOld()) return RowRole.CANDIDATE;
-            return st.onlyCandidateLeft() ? RowRole.CURRENT_GONE : RowRole.CURRENT;
-        }
-        return RowRole.OTHER;
+        if (!isCurrent) return RowRole.OTHER;
+        if (st.reconnectingGoneOld()) return RowRole.CANDIDATE;
+        return st.onlyCandidateLeft() ? RowRole.CURRENT_GONE : RowRole.CURRENT;
     }
 
     static String currentTag(SessionStatus st) {
@@ -808,13 +734,10 @@ final class SessionUi {
         }
     }
 
-    static Ask ask(SessionStatus st, Target to) {
-        return ask(st, to, SessionUi::shortName);
-    }
+    static Ask ask(SessionStatus st, Target to) { return ask(st, to, SessionUi::shortName); }
 
     static Ask ask(SessionStatus st, Target to, java.util.function.Function<Target, String> titleName) {
-        String x = titleName.apply(st.target);
-        String y = titleName.apply(to);
+        String x = titleName.apply(st.target), y = titleName.apply(to);
         if (st.firstConnection()) {
             return new Ask(Copy.f(Copy.P_ASK_RETARGET_TITLE, y), Copy.f(Copy.P_ASK_RETARGET_BODY, Copy.q(st.target)),
                     Copy.P_ASK_OK_RETARGET);
@@ -857,9 +780,7 @@ final class SessionUi {
     // ---------------- 连接详情 ----------------
 
     static String netRating(long rttMs) {
-        if (rttMs < 50) return Copy.P_NET_GOOD;
-        if (rttMs < 150) return Copy.P_NET_FAIR;
-        return Copy.P_NET_POOR;
+        return rttMs < 50 ? Copy.P_NET_GOOD : rttMs < 150 ? Copy.P_NET_FAIR : Copy.P_NET_POOR;
     }
 
     static String detailsSummary(MirrorSession.Stats s, int resolution) {
@@ -891,19 +812,17 @@ final class SessionUi {
 
     // ---------------- 投屏中通知（A29 / A30，IMPL-SPEC §3.3、§6.9） ----------------
 
-    enum NotifAction {
-        /** 连接中 / 等确认：取消 = 停止。 */
-        CANCEL,
-        STOP,
-        VD_PAUSE, VD_PLAY, VD_TOGGLE,
-        /** A30：切到另一个模式（目标模式见 {@link Notif#modeTarget}）。 */
-        MODE,
-        CANCEL_SWITCH,
-    }
+    /** 连接或等确认时 CANCEL 即停止。MODE 使用 Notif.modeTarget。 */
+    enum NotifAction { CANCEL, STOP, VD_PAUSE, VD_PLAY, VD_TOGGLE, MODE, CANCEL_SWITCH }
 
     static final class Notif {
-        final String title;
-        final String text;
+        // 按钮顺序固定；每秒刷新等待时长时复用，不重新拼列表。
+        private static final List<NotifAction> CANCEL = Collections.singletonList(NotifAction.CANCEL);
+        private static final List<NotifAction> STOP = Collections.singletonList(NotifAction.STOP);
+        private static final List<NotifAction> SWITCH = Arrays.asList(NotifAction.CANCEL_SWITCH, NotifAction.STOP);
+        private static final List<NotifAction> CAST = Arrays.asList(NotifAction.STOP, NotifAction.MODE);
+
+        final String title, text;
         /** 投屏中：setWhen + setUsesChronometer 的起点（墙钟），0 表示不计时。 */
         final long chronometerSinceWallMs;
         final List<NotifAction> actions;
@@ -911,8 +830,7 @@ final class SessionUi {
         /** 需要按秒刷新（正文里有已等时长）。 */
         final boolean ticking;
         /** 进度条（检视 PH-m2：连接中有）：max 为 0 表示没有。 */
-        final int progressMax;
-        final int progress;
+        final int progressMax, progress;
         final boolean progressIndeterminate;
 
         Notif(String title, String text, long chronometerSinceWallMs, List<NotifAction> actions,
@@ -949,7 +867,6 @@ final class SessionUi {
     static Notif notification(SessionStatus st) { return notification(st, null); }
 
     static Notif notification(SessionStatus st, VdUi.Live live) {
-        List<NotifAction> acts = new ArrayList<>(3);
         String x = Copy.q(st.target);
         SessionStatus.Switching sw = st.switching;
         if (sw != null) {
@@ -961,55 +878,40 @@ final class SessionUi {
             String text = back ? Copy.f(Copy.N_SWITCH_BODY_BACK, x)
                     : only ? Copy.f(Copy.N_SWITCH_BODY_LOST, x, y)
                     : Copy.f(sw.old == SessionStatus.Old.RECONNECTING ? Copy.N_SWITCH_BODY_RECON : Copy.N_SWITCH_BODY, x);
-            if (!only) acts.add(NotifAction.CANCEL_SWITCH);
-            acts.add(NotifAction.STOP);
-            // 检视 PH-m1：还在投 X 时通知继续显示投屏时长（A20.5），只剩 Y 时不计时
-            boolean timer = !only && st.castingSinceWallMs > 0;
-            return new Notif(title, text, timer ? st.castingSinceWallMs : 0, acts, null, true);
+            // 仍投 X 时继续计时，只剩 Y 时停止计时。
+            return new Notif(title, text, only ? 0 : Math.max(0, st.castingSinceWallMs),
+                    only ? Notif.STOP : Notif.SWITCH, null, true);
         }
-        switch (st.phase) {
-            case CONNECTING: {
-                ConnectFailure k = st.failure;
-                String suffix = k == ConnectFailure.RECEIVER_NOT_RUNNING ? Copy.N_CONNECTING_REFUSED
-                        : k == ConnectFailure.UNREACHABLE ? Copy.N_CONNECTING_UNREACHABLE
-                        : k == ConnectFailure.HANDSHAKE ? Copy.N_CONNECTING_HANDSHAKE : "";
-                acts.add(NotifAction.CANCEL);
-                boolean ind = st.waitedMs < INDETERMINATE_MS;
-                return new Notif(Copy.f(Copy.N_CONNECTING_TITLE, x),
-                        Copy.f(Copy.N_CONNECTING_BODY, mmss(st.waitedMs), suffix), 0, acts, null, true,
-                        (int) (st.budgetMs / 1000), ind ? 0 : (int) (st.waitedMs / 1000), ind);
-            }
-            case WAIT_CONFIRM:
-            case BUSY: {
-                acts.add(NotifAction.CANCEL);
-                String body = st.failure == ConnectFailure.FIRST_SCAN ? CopyTrust.TR_SCANONLY_N
-                        : st.phase == SessionStatus.Phase.BUSY ? Copy.N_CONFIRM_BODY_BUSY : Copy.N_CONFIRM_BODY;
-                return new Notif(Copy.f(Copy.N_CONFIRM_TITLE, x), Copy.f(body, mmss(st.waitedMs)),
-                        0, acts, null, true);
-            }
-            case RECONNECTING:
-                acts.add(NotifAction.STOP);
-                return new Notif(Copy.f(Copy.N_RECON_TITLE, x), Copy.f(Copy.N_RECON_BODY,
-                        (int) Math.min(st.waitedMs / 1000, st.budgetMs / 1000)), 0, acts, null, true);
-            default:
-                String title = Copy.f(Copy.N_CASTING_TITLE, x);
-                String tail = st.compatPlayback ? Copy.N_CASTING_COMPAT : "";
-                String body;
-                acts.add(NotifAction.STOP);
-                if (live == null) {
-                    if (st.audio != SessionStatus.Audio.ON) tail += Copy.N_CASTING_SILENT;
-                    body = Copy.f(Copy.N_CASTING_BODY, modeName(st.mode), tail);
-                } else {
-                    acts.add(switch (live.playback) {
-                        case PLAYING -> NotifAction.VD_PAUSE;
-                        case PAUSED -> NotifAction.VD_PLAY;
-                        default -> NotifAction.VD_TOGGLE;
-                    });
-                    body = Copy.f(Copy.N_VD_CASTING_BODY, live.app.label, modeName(st.mode)) + tail;
-                }
-                acts.add(NotifAction.MODE);
-                return new Notif(title, body, st.castingSinceWallMs, acts, otherMode(st.mode), false);
+        if (st.phase == SessionStatus.Phase.CONNECTING) {
+            boolean ind = st.waitedMs < INDETERMINATE_MS;
+            return new Notif(Copy.f(Copy.N_CONNECTING_TITLE, x),
+                    Copy.f(Copy.N_CONNECTING_BODY, mmss(st.waitedMs), ConnectionHint.of(st.failure).suffix),
+                    0, Notif.CANCEL, null, true, (int) (st.budgetMs / 1000), ind ? 0 : (int) (st.waitedMs / 1000), ind);
         }
+        if (st.phase == SessionStatus.Phase.WAIT_CONFIRM || st.phase == SessionStatus.Phase.BUSY) {
+            String body = st.failure == ConnectFailure.FIRST_SCAN ? CopyTrust.TR_SCANONLY_N
+                    : st.phase == SessionStatus.Phase.BUSY ? Copy.N_CONFIRM_BODY_BUSY : Copy.N_CONFIRM_BODY;
+            return new Notif(Copy.f(Copy.N_CONFIRM_TITLE, x), Copy.f(body, mmss(st.waitedMs)), 0, Notif.CANCEL, null, true);
+        }
+        if (st.phase == SessionStatus.Phase.RECONNECTING) {
+            return new Notif(Copy.f(Copy.N_RECON_TITLE, x), Copy.f(Copy.N_RECON_BODY, elapsedSeconds(st)),
+                    0, Notif.STOP, null, true);
+        }
+        String title = Copy.f(Copy.N_CASTING_TITLE, x), tail = st.compatPlayback ? Copy.N_CASTING_COMPAT : "";
+        List<NotifAction> actions = Notif.CAST;
+        String body;
+        if (live == null) {
+            if (st.audio != SessionStatus.Audio.ON) tail += Copy.N_CASTING_SILENT;
+            body = Copy.f(Copy.N_CASTING_BODY, modeName(st.mode), tail);
+        } else {
+            actions = Arrays.asList(NotifAction.STOP, switch (live.playback) {
+                case PLAYING -> NotifAction.VD_PAUSE;
+                case PAUSED -> NotifAction.VD_PLAY;
+                default -> NotifAction.VD_TOGGLE;
+            }, NotifAction.MODE);
+            body = Copy.f(Copy.N_VD_CASTING_BODY, live.app.label, modeName(st.mode)) + tail;
+        }
+        return new Notif(title, body, st.castingSinceWallMs, actions, otherMode(st.mode), false);
     }
 
     /** A31 结果通知：{标题, 正文}；本机停止返回 null（不发）。 */

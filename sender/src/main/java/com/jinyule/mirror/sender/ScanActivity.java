@@ -287,11 +287,7 @@ public class ScanActivity extends Activity {
     }
 
     private TextView pill(String label, View.OnClickListener l) {
-        TextView b = ui.centered(label, PhoneType.BTN, Color.WHITE);
-        b.setMinHeight(ui.dp(44));
-        ui.pad(b, 18, 0);
-        ui.clickable(b, ui.rect(0x33FFFFFF, 22, 0x55FFFFFF, 1), 22, l);
-        return b;
+        return ui.pill(label, PhoneType.BTN, Color.WHITE, ui.rect(0x33FFFFFF, 22, 0x55FFFFFF, 1), 18, l);
     }
 
     private View topBar(int color) {
@@ -340,8 +336,7 @@ public class ScanActivity extends Activity {
         panel.addView(ui.centered(body, PhoneType.DIALOG_BODY, ui.c.text2), ui.wrap(8));
         LinearLayout buttons = ui.vbox();
         buttons.setPadding(0, ui.dp(16), 0, 0);
-        if (action != null) buttons.addView(ui.btn2(action, true, click));
-        buttons.addView(ui.btn2(CopyScan.SC_USE_SEARCH, false, v -> finish()));
+        ui.actions(buttons, action, click, CopyScan.SC_USE_SEARCH, v -> finish());
         panel.addView(buttons, PhoneUi.fillW());
     }
 

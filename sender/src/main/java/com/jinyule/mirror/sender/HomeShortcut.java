@@ -24,17 +24,8 @@ import java.util.Objects;
  */
 final class HomeShortcut {
     enum Kind {
-        /** 找了一轮，电视没应答。 */
-        NOT_FOUND,
-        NO_NETWORK,
-        /** 图标指的电视已经不在历史里。 */
-        REMOVED,
-        /** 一台电视都没投过。 */
-        NO_TV,
-        /** 点了「放到桌面」，桌面没弹询问，图标也没放上去：多半是没给「桌面快捷方式」权限。 */
-        BLOCKED,
-        /** 去过设置、回来再点还是这样。 */
-        STILL_BLOCKED,
+        NOT_FOUND, NO_NETWORK, REMOVED, NO_TV,
+        BLOCKED, STILL_BLOCKED // 安静失败，去设置后再试仍失败
     }
 
     static final class Notice {
@@ -56,10 +47,7 @@ final class HomeShortcut {
     private static final String KEY_CAST_ONCE = "castOnce";
     /** 桌面收下请求以后，这么久还没弹询问、图标也没放上，就当成手机没让放。 */
     static final long PIN_SILENT_MS = 1500;
-    /**
-     * 窗口焦点离开镜投这么久才算弹了询问。没给权限时有的桌面会打开自己的确认页又马上关掉（iQOO 12 实测 43 毫秒），
-     * 用户什么都看不到；真弹了询问，看清再点取消不会这么快。
-     */
+    /** 失焦超过阈值才算真的弹过询问，忽略权限不足时桌面一闪即关的确认页（iQOO 12 为 43ms）。 */
     static final long PROMPT_MIN_MS = 500;
     /** 等用户在桌面的询问里点同意：这段时间里每 2 秒看一次放上去没有。 */
     private static final long PIN_WATCH_MS = 60_000;
@@ -81,7 +69,8 @@ final class HomeShortcut {
     private final MainActivity activity;
     private final PhoneUi ui;
     private Notice drawnNotice;
-    private String drawnRow;
+    private record PinRow(String id, String name) {}
+    private PinRow drawnRow;
     /** 第几次点「放到桌面」：前一次的判断晚到时不算数。 */
     private int pinRequest;
     /** 这次点了以后桌面弹过询问，用户已经答完了（见 {@link #PROMPT_MIN_MS}）。 */
@@ -113,9 +102,7 @@ final class HomeShortcut {
         MirrorService.dismissLastEnd();
     }
 
-    static Notice notice() {
-        return notice;
-    }
+    static Notice notice() { return notice; }
 
     static void clear() {
         notice = null;
@@ -132,9 +119,7 @@ final class HomeShortcut {
     }
 
     /** 首页回到前台后，用只投一个 App 接着投这台电视。和提示一样只在进程里传，不经 Intent。 */
-    static void castSingle(TvList.Item tv) {
-        single = tv;
-    }
+    static void castSingle(TvList.Item tv) { single = tv; }
 
     /** 取走 {@link #castSingle} 留下的电视，没有时 null。 */
     static TvList.Item takeSingle() {
@@ -143,12 +128,7 @@ final class HomeShortcut {
         return tv;
     }
 
-    /**
-     * 首页回到前台。有新的提示时滚到最上面让人看到，没找到电视的顺便再搜一轮。
-     *
-     * @param chosen 首页现在手动选中的电视
-     * @return 首页应该选中的电视：新提示指的那台，否则还是 {@code chosen}
-     */
+    /** 新提示滚到顶端；没找到电视时再搜一轮。优先选提示指向的历史项，找不到则保留手选项。 */
     TvList.Item resume(TvList.Item chosen) {
         CastShortcuts.sync(activity);
         if (notice != null && SystemClock.elapsedRealtime() - notice.atMs > NOTICE_MAX_AGE_MS) clear();
@@ -162,11 +142,8 @@ final class HomeShortcut {
             if (notice == n && !card.isShown()) activity.showSnack(model(n).title, "alert", 5000);
         });
         if (n.kind == Kind.NOT_FOUND) activity.discoverNow(() -> { });
-        List<DeviceHistory.Entry> history = DeviceHistory.load(activity);
-        int i = n.ref == null ? -1 : n.ref.indexIn(history);
-        if (i < 0) return chosen;
-        DeviceHistory.Entry e = history.get(i);
-        return new TvList.Item(e.target(), e.tvId, true, false);
+        DeviceHistory.Entry e = n.ref == null ? null : n.ref.find(DeviceHistory.load(activity));
+        return e == null ? chosen : new TvList.Item(e.target(), e.tvId, true, false);
     }
 
     private void toTop() {
@@ -178,15 +155,7 @@ final class HomeShortcut {
         }
     }
 
-    /**
-     * 首页每次刷新都调。
-     *
-     * @param status      正在进行的投屏，没有时 null
-     * @param selected    首页选中的电视，没有时 null
-     * @param lastFoundMs 首页最近一次搜完的时刻（elapsedRealtime）
-     * @param ended       首页正显示上一次投屏的结果卡
-     * @param fixture     debug 夹具：两处都不显示
-     */
+    /** 每次刷新使用最近搜完的 elapsedRealtime。debug 夹具隐藏提示和图标入口。 */
     void bind(SessionStatus status, TvList.Item selected, long lastFoundMs, boolean ended, boolean fixture) {
         watchPin();
         // 开始投了，提示就过时了。结果卡也是：放提示时已经收掉旧的，还在就说明后来又投过一次（首页一次只摆一张卡）
@@ -195,18 +164,14 @@ final class HomeShortcut {
             prefs().edit().putBoolean(KEY_CAST_ONCE, true).apply();
         }
         Notice n = notice;
-        if (n != null && n.kind == Kind.NOT_FOUND && selected != null && selected.found && lastFoundMs > n.atMs
-                && n.ref.id().equals(CastShortcuts.Ref.of(selected).id())) {
-            // 首页后来搜到它了：列表已经写着在线，再说「没找到」就矛盾
-            clear();
-            n = null;
-        }
-        if (n != null && n.kind == Kind.NO_NETWORK && !fresh && DeviceDiscovery.hasNetwork(activity)) {
-            // 网络回来了。还没让首页看过的先留着：选中图标指的那台要靠它（resume）
-            clear();
-            n = null;
-        }
-        if (fixture) n = null;
+        // 只清掉提示之后才搜到的电视。网络恢复时先让 resume 消费新提示，才能选中图标指向的电视。
+        if (n != null && switch (n.kind) {
+            case NOT_FOUND -> selected != null && selected.found && lastFoundMs > n.atMs
+                    && n.ref.id().equals(CastShortcuts.Ref.of(selected).id());
+            case NO_NETWORK -> !fresh && DeviceDiscovery.hasNetwork(activity);
+            default -> false;
+        }) clear();
+        n = fixture ? null : notice;
         if (n != drawnNotice) {
             drawnNotice = n;
             card.removeAllViews();
@@ -251,21 +216,16 @@ final class HomeShortcut {
     // ---------------- 放到桌面 ----------------
 
     private void bindPinRow(TvList.Item selected) {
-        DeviceHistory.Entry e = null;
-        if (selected != null && selected.inHistory && CastShortcuts.pinSupported() && castOnce()) {
-            List<DeviceHistory.Entry> history = DeviceHistory.load(activity);
-            int i = CastShortcuts.Ref.of(selected).indexIn(history);
-            if (i >= 0 && !CastShortcuts.isPinned(CastShortcuts.Ref.of(history.get(i)))) e = history.get(i);
-        }
-        String name = e == null ? null : CastShortcuts.tvName(e);
-        String key = e == null ? null : CastShortcuts.Ref.of(e).id() + "\n" + name;
+        DeviceHistory.Entry tv = selected != null && selected.inHistory && CastShortcuts.pinSupported() && castOnce()
+                ? CastShortcuts.Ref.of(selected).find(DeviceHistory.load(activity)) : null;
+        CastShortcuts.Ref ref = tv == null ? null : CastShortcuts.Ref.of(tv);
+        String name = ref == null || CastShortcuts.isPinned(ref) ? null : CastShortcuts.tvName(tv);
+        PinRow key = name == null ? null : new PinRow(ref.id(), name);
         if (Objects.equals(key, drawnRow)) return;
         drawnRow = key;
         pinRow.removeAllViews();
-        pinRow.setVisibility(e == null ? View.GONE : View.VISIBLE);
-        if (e == null) return;
-        DeviceHistory.Entry tv = e;
-        pinRow.addView(ui.row(ui.iconBox("cast", false, false), CopyShortcut.SH_PIN_ROW,
+        pinRow.setVisibility(key == null ? View.GONE : View.VISIBLE);
+        if (key != null) pinRow.addView(ui.row(ui.iconBox("cast", false, false), CopyShortcut.SH_PIN_ROW,
                 Copy.f(CopyShortcut.SH_PIN_ROW_SUB, name), ui.chevron(false), false, true, v -> pin(tv)));
     }
 
@@ -307,11 +267,9 @@ final class HomeShortcut {
             wentToSettings = false;
             if (blocked(notice)) clear();
             activity.showSnack(CopyShortcut.SH_PINNED, "check", 3000);
-        } else if (waitingPin == null) {
-            return;
-        } else if (now > waitingUntilMs) {
+        } else if (waitingPin != null && now > waitingUntilMs) {
             waitingPin = null;
-        } else if (now - lastPollMs >= PIN_POLL_MS) {
+        } else if (waitingPin != null && now - lastPollMs >= PIN_POLL_MS) {
             lastPollMs = now;
             CastShortcuts.sync(activity);
         }
@@ -335,9 +293,7 @@ final class HomeShortcut {
         if (n != null) notice = new Notice(n.kind, n.ref, n.tvName, SystemClock.elapsedRealtime());
     }
 
-    private boolean castOnce() {
-        return prefs().getBoolean(KEY_CAST_ONCE, false);
-    }
+    private boolean castOnce() { return prefs().getBoolean(KEY_CAST_ONCE, false); }
 
     private SharedPreferences prefs() {
         return activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE);

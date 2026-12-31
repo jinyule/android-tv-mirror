@@ -54,17 +54,13 @@ final class Overlays {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ? bars(in, false).bottom : in.getStableInsetBottom();
     }
 
-    /**
-     * 底部面板滚动区的最大高度（像素）。86% 屏高的上限（IMPL-SPEC §3.1.11）只按无键盘时算：
-     * 扣掉拖把、固定留底和手势条，不扣输入法。输入法高度已经由父容器给的 {@code room} 扣过，
-     * 再扣一次会白白浪费约 14% 屏高（检视 M3）。
-     */
+    /** 86% 上限仅扣拖把、留底和手势条。room 已扣 IME，不能重复扣键盘高度。 */
     static int sheetContentMax(int screenHeight, int room, int chrome, int navBottom) {
         return sheetContentMax(screenHeight, room, chrome, navBottom, 0.86f);
     }
 
     static int sheetContentMax(int screenHeight, int room, int chrome, int navBottom, float fraction) {
-        int cap = Math.max(0, Math.round(screenHeight * fraction) - chrome - navBottom);
+        int cap = Math.round(screenHeight * fraction) - chrome - navBottom;
         return Math.max(0, Math.min(room, cap));
     }
 
@@ -75,10 +71,7 @@ final class Overlays {
         return screenHeightDp > 0 && screenHeightDp < SHORT_WINDOW_DP;
     }
 
-    /**
-     * 底部面板最多占窗口高的比例：平时 86%（IMPL-SPEC §3.1.11）；矮窗口（分屏半屏约 380 dp）里 86% 只剩约 240 dp
-     * 能滚动的内容，V47 手动填码的输入框、数字键盘和「配对」放不下，放宽到 94%（上面仍露一条遮罩，点它照样关面板）。
-     */
+    /** 矮窗口放宽到 94%，半屏能放下 V47 数字键盘和「配对」，顶部仍能点遮罩关闭。 */
     static float sheetCapFraction(int screenHeightDp) {
         return shortWindow(screenHeightDp) ? 0.94f : 0.86f;
     }
@@ -101,9 +94,7 @@ final class Overlays {
     @SuppressLint("InlinedApi")
     @SuppressWarnings("deprecation")
     static void applyEdgeToEdge(BarTarget target, int sdkInt, boolean night) {
-        if (!target.hasDecor()) {
-            throw new IllegalStateException("DecorView must exist before applying edgeToEdge");
-        }
+        if (!target.hasDecor()) throw new IllegalStateException("DecorView must exist before applying edgeToEdge");
         target.setBarColorsTransparent();
         if (sdkInt >= Build.VERSION_CODES.R) {
             target.setDecorFitsSystemWindows(false);
@@ -118,22 +109,14 @@ final class Overlays {
         }
     }
 
-    /**
-     * 打开 edge-to-edge 并按日夜设置系统栏图标深浅（IMPL-SPEC §2.1.1、§4.1，检视 PH-B1）。
-     * 必须在 {@code setContentView} 创建 DecorView 之后调用，并显式传入 {@code w.getDecorView()}：
-     * Android 16 上 {@code PhoneWindow.getInsetsController()} 直接解引用 {@code mDecor}，早于 DecorView 创建会 NPE
-     * （dev-verify-3 问题 1）。
-     */
+    /** 必须在 setContentView 后传入 w.getDecorView()，否则 Android 16 的 getInsetsController 会解引用空 mDecor。 */
     @SuppressWarnings("deprecation")
     static void edgeToEdge(Window w, View decorView, PhoneColors c) {
         Objects.requireNonNull(w, "window");
         Objects.requireNonNull(decorView, "decorView");
         Objects.requireNonNull(c, "colors");
         applyEdgeToEdge(new BarTarget() {
-            @Override
-            public boolean hasDecor() {
-                return true;
-            }
+            @Override public boolean hasDecor() { return true; }
 
             @Override
             public void setBarColorsTransparent() {
@@ -150,20 +133,16 @@ final class Overlays {
 
             @Override
             public void setSystemBarsAppearance(int appearance, int mask) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    WindowInsetsController controller = decorView.getWindowInsetsController();
-                    if (controller == null) {
-                        w.getDecorView();
-                        controller = w.getInsetsController();
-                    }
-                    if (controller != null) controller.setSystemBarsAppearance(appearance, mask);
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
+                WindowInsetsController controller = decorView.getWindowInsetsController();
+                if (controller == null) {
+                    w.getDecorView();
+                    controller = w.getInsetsController();
                 }
+                if (controller != null) controller.setSystemBarsAppearance(appearance, mask);
             }
 
-            @Override
-            public void setSystemUiVisibility(int flags) {
-                decorView.setSystemUiVisibility(flags);
-            }
+            @Override public void setSystemUiVisibility(int flags) { decorView.setSystemUiVisibility(flags); }
         }, Build.VERSION.SDK_INT, c.night);
     }
 
@@ -179,12 +158,11 @@ final class Overlays {
             } else {
                 ctl.show(WindowInsets.Type.systemBars());
             }
-        } else if (hide) {
-            decor.setSystemUiVisibility(decor.getSystemUiVisibility() | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_FULLSCREEN);
         } else {
-            decor.setSystemUiVisibility(decor.getSystemUiVisibility() & ~(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_FULLSCREEN));
+            int mask = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN;
+            int flags = decor.getSystemUiVisibility();
+            decor.setSystemUiVisibility(hide ? flags | mask : flags & ~mask);
         }
     }
 
@@ -260,10 +238,9 @@ final class Overlays {
         if (titleIcon != null) ui.leadingIcon(heading, titleIcon, 20, c.amberText, 8);
         inner.addView(heading);
         if (desc != null) {
-            TextView subtitle = ui.text(desc, PhoneType.SHEET_DESC, c.text2);
             LinearLayout.LayoutParams spacing = ui.fillW(4);
             spacing.bottomMargin = ui.dp(14);
-            inner.addView(subtitle, spacing);
+            inner.addView(ui.text(desc, PhoneType.SHEET_DESC, c.text2), spacing);
         }
         inner.addView(body, ui.fillW(desc == null ? 10 : 0));
         scroll.addView(inner);
@@ -357,10 +334,7 @@ final class Overlays {
         return confirm(a, ui, title, body, ok, Copy.P_ASK_CANCEL, false, onOk);
     }
 
-    /**
-     * @param danger 确认按钮用红色（V56 停止镜投助手、V57 解除配对：§3.1.10 的 red 样式，redSoft 底 + red 字；
-     *               WP-P1-UI-B）
-     */
+    /** danger 用 redSoft 底加 red 字，适用于停止助手、解除配对等操作。 */
     static Dialog confirm(Activity a, PhoneUi ui, String title, String body, String ok, String cancelLabel,
             boolean danger, Runnable onOk) {
         PhoneColors c = ui.c;

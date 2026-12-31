@@ -9,8 +9,7 @@ import com.jinyule.mirror.sender.SessionUi.CardKind;
 
 /** 投屏页上的提示卡（BEHAVIOR-SPEC 第 53 节）：{@link MainActivity} 每处只调这里一个方法。 */
 final class TipsUi {
-    private TipsUi() {
-    }
+    private TipsUi() {}
 
     /** 此刻的提示卡，没有时为 null。 */
     static SessionUi.Card card(MirrorSession session) {
@@ -44,9 +43,7 @@ final class TipsUi {
         boolean use = action == CardAction.TIP_USE_QUALITY || action == CardAction.TIP_USE_720;
         if (!quality && !use && action != CardAction.TIP_NO_720) return false;
         MirrorSession session = MirrorService.session();
-        if (session != null) {
-            session.answerSlowTip(quality ? CastTips.Kind.SLOW_QUALITY : CastTips.Kind.SLOW_720, use);
-        }
+        if (session != null) session.answerSlowTip(quality ? CastTips.Kind.SLOW_QUALITY : CastTips.Kind.SLOW_720, use);
         return true;
     }
 

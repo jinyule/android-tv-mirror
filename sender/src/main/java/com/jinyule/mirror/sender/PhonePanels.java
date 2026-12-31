@@ -94,8 +94,7 @@ final class PhonePanels {
                     selectionEnd < 0 ? length : Math.min(length, selectionEnd));
             view.addView(field, PhoneUi.fillW());
 
-            TextView hint = ui.text(Copy.P_MANUAL_HELP, PhoneType.HELP, ui.c.text2);
-            hint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            TextView hint = ui.liveText(Copy.P_MANUAL_HELP, PhoneType.HELP, ui.c.text2);
             view.addView(hint, ui.fillW(8));
             Consumer<String> showMessage = error -> {
                 invalid = error != null;
@@ -118,13 +117,10 @@ final class PhonePanels {
             });
             submitOnEnter(field, EditorInfo.IME_ACTION_GO, submit);
             showMessage.accept(showError ? AddressParser.parse(value).error : null);
-            view.addView(ui.btn2(Copy.P_MANUAL_GO, true, v -> submit.run()));
-            view.addView(ui.btn2(Copy.P_MANUAL_CANCEL, false, v -> onCancel.run()));
+            ui.actions(view, Copy.P_MANUAL_GO, v -> submit.run(), Copy.P_MANUAL_CANCEL, v -> onCancel.run());
         }
 
-        boolean hasError() {
-            return invalid;
-        }
+        boolean hasError() { return invalid; }
     }
 
     static final class Picture {
@@ -132,8 +128,7 @@ final class PhonePanels {
         final LinearLayout view;
         private final PhoneUi ui;
         private final TextView description;
-        private final LinearLayout[] resolutions;
-        private final LinearLayout[] fills;
+        private final LinearLayout[] resolutions, fills;
         private final LinearLayout crop;
         private int lastResolution;
         private String lastFit;
@@ -145,18 +140,15 @@ final class PhonePanels {
             view = ui.vbox();
             description = ui.text("", PhoneType.SHEET_DESC, ui.c.text2);
             view.addView(description);
-            ui.add(view, ui.heading(Copy.P_SETTINGS_RES, PhoneType.SUB_HEAD, ui.c.text1), 14);
-            resolutions = new LinearLayout[] {
+            resolutions = options(Copy.P_SETTINGS_RES,
                     option("1080p", Copy.P_RES_1080_DESC, () -> onResolution.accept(1080), null),
-                    option("720p", Copy.P_RES_720_DESC, () -> onResolution.accept(720), null)};
-            addOptions(resolutions);
-            ui.add(view, ui.heading(Copy.P_SETTINGS_FIT, PhoneType.SUB_HEAD, ui.c.text1), 14);
+                    option("720p", Copy.P_RES_720_DESC, () -> onResolution.accept(720), null));
             fills = new LinearLayout[FITS.length];
             for (int i = 0; i < FITS.length; i++) {
                 String fit = FITS[i];
                 fills[i] = option(SessionUi.fitText(fit), SessionUi.fitDesc(fit), () -> onFit.accept(fit), fit);
             }
-            addOptions(fills);
+            options(Copy.P_SETTINGS_FIT, fills);
             ui.add(view, ui.text(Copy.P_SETTINGS_FIT_HELP, PhoneType.HELP, ui.c.text2), 8);
             crop = toggleRow(Copy.P_SETTINGS_CROP, Copy.P_SETTINGS_CROP_DESC, onCrop);
             PhoneUi.checkable(crop, android.widget.Switch.class, () -> Boolean.TRUE.equals(lastCrop), null);
@@ -203,7 +195,8 @@ final class PhonePanels {
             return item;
         }
 
-        private void addOptions(LinearLayout[] choices) {
+        private LinearLayout[] options(String title, LinearLayout... choices) {
+            ui.add(view, ui.heading(title, PhoneType.SUB_HEAD, ui.c.text1), 14);
             LinearLayout row = ui.topRow();
             android.content.res.Configuration config = ui.ctx.getResources().getConfiguration();
             boolean stack = config.fontScale >= 1.5f || config.screenWidthDp < 340;
@@ -215,6 +208,7 @@ final class PhonePanels {
                 row.addView(choices[i], bounds);
             }
             view.addView(row, ui.fillW(8));
+            return choices;
         }
 
         private void select(View item, boolean selected) {
@@ -238,8 +232,7 @@ final class PhonePanels {
                     float halfHeight = Math.min(y - inset, x * 9 / 16);
                     paint.setStyle(Paint.Style.FILL);
                     paint.setColor(ui.c.surface3);
-                    canvas.drawRoundRect(inset, y - halfHeight, getWidth() - inset, y + halfHeight,
-                            ui.dp(3), ui.dp(3), paint);
+                    screen(canvas, inset, y, halfHeight);
                     float picture = contain ? halfHeight * 0.72f : halfHeight - inset;
                     paint.setColor(ui.c.amberSoft);
                     canvas.drawRect(inset * 2, y - picture, getWidth() - inset * 2, y + picture, paint);
@@ -251,8 +244,11 @@ final class PhonePanels {
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeWidth(inset);
                     paint.setColor(ui.c.text3);
-                    canvas.drawRoundRect(inset, y - halfHeight, getWidth() - inset, y + halfHeight,
-                            ui.dp(3), ui.dp(3), paint);
+                    screen(canvas, inset, y, halfHeight);
+                }
+
+                private void screen(Canvas canvas, float inset, float y, float h) {
+                    canvas.drawRoundRect(inset, y - h, getWidth() - inset, y + h, ui.dp(3), ui.dp(3), paint);
                 }
             };
         }

@@ -8,7 +8,6 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -16,7 +15,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,8 +35,8 @@ final class TvManage implements SwipeRow.Owner {
     private final Set<String> ticks = new HashSet<>();
     private boolean asking;
     /** 现在画着的多选行（能勾的）。 */
-    private final Map<String, Runnable> redrawTick = new LinkedHashMap<>();
-    private final List<TvList.Item> tickable = new ArrayList<>();
+    private record Pick(TvList.Item item, LinearLayout row) {}
+    private final List<Pick> tickable = new ArrayList<>();
     private TextView all;
 
     /** 现在画着的能划的行。 */
@@ -54,18 +52,14 @@ final class TvManage implements SwipeRow.Owner {
         button.setVisibility(View.GONE);
     }
 
-    static String id(TvList.Item it) {
-        return CastShortcuts.Ref.of(it).id();
-    }
+    static String id(TvList.Item it) { return CastShortcuts.Ref.of(it).id(); }
 
     /** 勾的时候还不知道 tvId、后来搜到了的，按地址认。 */
     private boolean ticked(TvList.Item it) {
         return ticks.contains(id(it)) || ticks.contains("at-" + it.target.key());
     }
 
-    boolean on() {
-        return on;
-    }
+    boolean on() { return on; }
 
     // ---------------- 每次刷新 ----------------
 
@@ -91,14 +85,13 @@ final class TvManage implements SwipeRow.Owner {
     void beginList() {
         rows.clear();
         rowItems.clear();
-        redrawTick.clear();
         tickable.clear();
         all = null;
     }
 
     /** 列表画完：原来划开的那一行接着开着。 */
     void endList() {
-        SwipeRow open = openId == null ? null : rows.get(openId);
+        SwipeRow open = rows.get(openId);
         if (open != null) open.openNow();
         else openId = null;
         if (on) refreshTicks();
@@ -134,19 +127,14 @@ final class TvManage implements SwipeRow.Owner {
 
     /** 多选时：「选要删的电视　全选　完成」。 */
     View pickHeader() {
-        View h = pickTitle();
-        // 列表重画了，读屏原来念着的行没了：念一声换成了什么
-        h.setAccessibilityPaneTitle(CopyTvDelete.TD_PICK_TITLE);
-        return h;
-    }
-
-    private View pickTitle() {
         LinearLayout actions = ui.hbox();
         all = ui.link(CopyTvDelete.TD_ALL, null, true, false, v -> tickAll());
         actions.addView(all);
         actions.addView(ui.link(CopyTvDelete.TD_FINISH, null, true, false, v -> exit()));
-        if (!ui.tight()) return ui.sectionHeader(CopyTvDelete.TD_PICK_TITLE, actions);
-        return stackedHeader(ui.sectionHeader(CopyTvDelete.TD_PICK_TITLE, null), actions, 4);
+        View header = ui.tight() ? stackedHeader(ui.sectionHeader(CopyTvDelete.TD_PICK_TITLE, null), actions, 4)
+                : ui.sectionHeader(CopyTvDelete.TD_PICK_TITLE, actions);
+        header.setAccessibilityPaneTitle(CopyTvDelete.TD_PICK_TITLE); // 重画后读屏提示已切入多选
+        return header;
     }
 
     // ---------------- 平时的一行 ----------------
@@ -159,14 +147,11 @@ final class TvManage implements SwipeRow.Owner {
     View deletable(LinearLayout row, TvList.Item it, String shown, boolean casting) {
         if (!it.inHistory) return row;
         boolean busy = activity.tvBusy(it);
-        FrameLayout bin = new FrameLayout(ui.ctx);
-        ImageView icon = ui.icon("trash", 18, ui.c.text3);
+        FrameLayout bin = ui.iconButton("trash", 18, ui.c.text3,
+                Copy.f(busy ? CopyTvDelete.TD_ICON_BUSY : CopyTvDelete.TD_ICON, shown), 24, v -> deleteOne(it));
+        View icon = bin.getChildAt(0);
         if (busy) icon.setAlpha(.4f);
-        FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.CENTER);
-        ip.rightMargin = ui.dp(5);
-        bin.addView(icon, ip);
-        bin.setContentDescription(Copy.f(busy ? CopyTvDelete.TD_ICON_BUSY : CopyTvDelete.TD_ICON, shown));
-        ui.clickable(bin, ui.rect(0, 24), 24, v -> deleteOne(it));
+        ((FrameLayout.LayoutParams) icon.getLayoutParams()).rightMargin = ui.dp(5);
         row.addView(bin, 3, PhoneUi.lp(ui.dp(48), ui.dp(48))); // 图标、文字、笔后面
         // 笔、垃圾桶、圆圈看上去隔得一样远（约 20dp），可点范围挨着、不缩小；省下的宽度给名字
         FrameLayout pen = (FrameLayout) row.getChildAt(2);
@@ -237,7 +222,7 @@ final class TvManage implements SwipeRow.Owner {
 
     /** 收回划开的那一行。 */
     void closeOpen() {
-        SwipeRow open = openId == null ? null : rows.get(openId);
+        SwipeRow open = rows.get(openId);
         if (open != null && open.busy()) return;
         openId = null;
         if (open != null) open.close();
@@ -245,7 +230,7 @@ final class TvManage implements SwipeRow.Owner {
 
     /** 手指按在页面别的地方：收回去。 */
     void touchedAt(MotionEvent e) {
-        SwipeRow open = openId == null ? null : rows.get(openId);
+        SwipeRow open = rows.get(openId);
         if (open == null) return;
         int[] at = new int[2];
         open.getLocationOnScreen(at);
@@ -294,9 +279,7 @@ final class TvManage implements SwipeRow.Owner {
 
     private void draw(FrameLayout slot, boolean checked) {
         slot.removeAllViews();
-        FrameLayout f = checked ? ui.iconFrame("check", 17, ui.c.ink) : new FrameLayout(ui.ctx);
-        f.setBackground(checked ? ui.rect(ui.c.amber, 7) : ui.rect(0, 7, ui.c.text3, 1.5f));
-        slot.addView(f, new FrameLayout.LayoutParams(ui.dp(26), ui.dp(26), Gravity.CENTER));
+        slot.addView(ui.selectionMark(checked, true), new FrameLayout.LayoutParams(ui.dp(26), ui.dp(26), Gravity.CENTER));
     }
 
     /** 整行就是一个勾选框。 */
@@ -305,45 +288,45 @@ final class TvManage implements SwipeRow.Owner {
             row.setScreenReaderFocusable(true);
             return;
         }
-        FrameLayout slot = (FrameLayout) row.getChildAt(0);
-        tickable.add(it);
-        redrawTick.put(id(it), () -> {
-            draw(slot, ticked(it));
-            if (Build.VERSION.SDK_INT >= 30) {
-                row.setStateDescription(ticked(it) ? CopyTvDelete.TD_CHECKED : CopyTvDelete.TD_UNCHECKED);
-            }
-        });
+        tickable.add(new Pick(it, row));
         PhoneUi.checkable(row, android.widget.CheckBox.class, () -> ticked(it), null);
     }
 
     void toggle(TvList.Item it) {
-        if (ticked(it)) {
-            ticks.remove(id(it));
-            ticks.remove("at-" + it.target.key());
-        } else {
-            ticks.add(id(it));
-        }
+        String id = id(it);
+        // 旧地址勾选和后来学到的 tvId 可能同时在集合里，两个都要清掉。
+        boolean selected = ticks.remove(id);
+        boolean byAddress = ticks.remove("at-" + it.target.key());
+        if (!selected && !byAddress) ticks.add(id);
         refreshTicks();
     }
 
     private void tickAll() {
-        boolean every = picked().size() == tickable.size();
+        boolean every = true;
+        for (Pick p : tickable) every &= ticked(p.item);
         ticks.clear();
-        if (!every) for (TvList.Item it : tickable) ticks.add(id(it));
+        if (!every) for (Pick p : tickable) ticks.add(id(p.item));
         refreshTicks();
     }
 
     /** 勾上、而且现在能删的。 */
     private List<TvList.Item> picked() {
         List<TvList.Item> out = new ArrayList<>();
-        for (TvList.Item it : tickable) if (ticked(it)) out.add(it);
+        for (Pick p : tickable) if (ticked(p.item)) out.add(p.item);
         return out;
     }
 
     /** 只改勾、「全选」和按钮上的字，不重画列表：读屏的焦点留在原处。 */
     private void refreshTicks() {
-        for (Runnable r : redrawTick.values()) r.run();
-        int n = picked().size();
+        int n = 0;
+        for (Pick p : tickable) {
+            boolean checked = ticked(p.item);
+            if (checked) n++;
+            draw((FrameLayout) p.row.getChildAt(0), checked);
+            if (Build.VERSION.SDK_INT >= 30) {
+                p.row.setStateDescription(checked ? CopyTvDelete.TD_CHECKED : CopyTvDelete.TD_UNCHECKED);
+            }
+        }
         if (all != null) {
             PhoneUi.updateText(all, n > 0 && n == tickable.size() ? CopyTvDelete.TD_NONE : CopyTvDelete.TD_ALL);
         }

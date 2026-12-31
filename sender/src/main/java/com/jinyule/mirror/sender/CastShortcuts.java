@@ -24,17 +24,10 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
-/**
- * 长按「镜投」图标的「投到 电视名」和单独放到桌面的图标（day4-shortcut，BEHAVIOR-SPEC §54）。
- * <ul>
- *   <li>菜单里只有一项：上次的电视（历史第一条）。桌面上的图标认的是放的那台电视，名字和投的永远是同一台。</li>
- *   <li>菜单项和桌面图标是两个编号（{@link Ref#menuId}、{@link Ref#id}）：同一个编号在系统里只有一份名字，而菜单要写
- *       「投到 电视名」，桌面只放得下电视名（有的桌面在图标下面用长标签，「投到」占掉地方，看不出是哪台）。</li>
- *   <li>图标里只存「是哪台电视」（{@link Ref}），不存连接用的地址：点了以后回历史里查，查不到就不投。</li>
- *   <li>历史一变（换了地址、投了别的电视）就把名字同步过去（{@link #watch}）；起名存在别处，存完由首页调 {@link #sync}。电视从历史里没了，图标不禁用：
- *       禁用后的提示由各家桌面自己显示；只换成灰的、名字前面写「已失效」（{@link #offIcon}），照常打开入口，由镜投说清楚。加回来就变回原样。</li>
- * </ul>
- * 系统接口可能要几秒，都放在后台线程（{@link #worker}）。
+/** 快捷方式（BEHAVIOR-SPEC §54）。系统只给同一编号留一个标签，所以菜单和桌面图标分别编号。
+ * 菜单跟随历史首项，桌面图标固定指向一台电视；Intent 只用于反查历史，不提供连接地址。
+ * 历史变化自动同步，改名由首页调 sync。删掉的电视换灰色图标而不禁用，由应用提示原因，加回即恢复。
+ * 系统调用可能耗时数秒，统一在 worker 上执行。
  */
 final class CastShortcuts {
     private static final String TAG = "镜投.快捷方式";
@@ -44,8 +37,7 @@ final class CastShortcuts {
     /** 官方建议短标签不超过 10 个字。 */
     static final int SHORT_LABEL_CHARS = 10;
 
-    private CastShortcuts() {
-    }
+    private CastShortcuts() {}
 
     /** 图标指的是哪台电视：有 tvId 只认 tvId；没有（老电视）才认历史里的地址。 */
     static final class Ref {
@@ -62,9 +54,7 @@ final class CastShortcuts {
             return new Ref(e.tvId, Target.key(e.host, e.port));
         }
 
-        static Ref of(TvList.Item it) {
-            return new Ref(it.tvId, it.target.key());
-        }
+        static Ref of(TvList.Item it) { return new Ref(it.tvId, it.target.key()); }
 
         /** 没带（或带坏了）时返回 null，按「上次的电视」处理。 */
         static Ref of(Intent i) {
@@ -84,7 +74,12 @@ final class CastShortcuts {
             return -1;
         }
 
-        /** 桌面图标的编号。不能改：以前放上去的图标靠它更新，改了用户要重新放。 */
+        DeviceHistory.Entry find(List<DeviceHistory.Entry> history) {
+            int i = indexIn(history);
+            return i < 0 ? null : history.get(i);
+        }
+
+        /** 旧图标靠这个编号更新。 */
         String id() {
             return tvId != null ? "tv-" + tvId : "at-" + address;
         }
@@ -133,9 +128,7 @@ final class CastShortcuts {
         sync(app);
     }
 
-    static void sync(Context ctx) {
-        sync(ctx, null);
-    }
+    static void sync(Context ctx) { sync(ctx, null); }
 
     /** @param done 读完以后在主线程回调，这时 {@link #isPinned} 已经是新的；不需要时 null */
     static void sync(Context ctx, Runnable done) {
@@ -162,13 +155,9 @@ final class CastShortcuts {
         });
     }
 
-    static boolean isPinned(Ref ref) {
-        return pinned.contains(ref.id());
-    }
+    static boolean isPinned(Ref ref) { return pinned.contains(ref.id()); }
 
-    static boolean pinSupported() {
-        return pinSupported;
-    }
+    static boolean pinSupported() { return pinSupported; }
 
     /**
      * 图标上写的电视名，和首页显示的一样（{@link TvNames#show}：起过名用起的名字，没有就是「电视名-短号」）。
@@ -199,28 +188,19 @@ final class CastShortcuts {
         return name.substring(0, name.offsetByCodePoints(0, keep)).trim() + "…" + name.substring(code);
     }
 
-    /** 长按菜单里的那一项。 */
-    private static ShortcutInfo menuItem(Context ctx, DeviceHistory.Entry e) {
-        String name = tvName(e);
-        return build(ctx, Ref.of(e).menuId(), e, shortLabel(name), Copy.f(CopyShortcut.SH_LABEL, name));
-    }
-
-    /** 放到桌面的图标：用长标签还是短标签由桌面定，所以两个都只写电视名。 */
-    private static ShortcutInfo deskIcon(Context ctx, String id, DeviceHistory.Entry e) {
-        String label = shortLabel(tvName(e));
-        return build(ctx, id, e, label, label);
+    /** 菜单项用独立编号和「投到」长标签；桌面长短标签相同，历史补上 tvId 后仍用原编号更新。 */
+    private static ShortcutInfo shortcut(Context ctx, DeviceHistory.Entry tv, Ref ref, String desktopId) {
+        String name = tvName(tv), label = shortLabel(name);
+        return build(ctx, desktopId == null ? ref.menuId() : desktopId, ref, label,
+                desktopId == null ? Copy.f(CopyShortcut.SH_LABEL, name) : label, R.drawable.ic_shortcut_cast);
     }
 
     /** 图标指的电视不在历史里了（用户删了，或太久没投被挤掉）：灰的，名字沿用图标上原来写的。 */
     private static ShortcutInfo offIcon(Context ctx, ShortcutInfo old, Ref ref) {
         String mark = Copy.f(CopyTvDelete.TD_ICON_OFF, "");
-        String name = text(old.getShortLabel());
-        String label = name != null && name.startsWith(mark) ? name : Copy.f(CopyTvDelete.TD_ICON_OFF, name == null ? "" : name);
+        String name = Objects.toString(old.getShortLabel(), "");
+        String label = name.startsWith(mark) ? name : Copy.f(CopyTvDelete.TD_ICON_OFF, name);
         return build(ctx, old.getId(), ref, label, label, R.drawable.ic_shortcut_cast_off);
-    }
-
-    private static ShortcutInfo build(Context ctx, String id, DeviceHistory.Entry e, String shortLabel, String longLabel) {
-        return build(ctx, id, Ref.of(e), shortLabel, longLabel, R.drawable.ic_shortcut_cast);
     }
 
     private static ShortcutInfo build(Context ctx, String id, Ref ref, String shortLabel, String longLabel, int icon) {
@@ -231,16 +211,13 @@ final class CastShortcuts {
     }
 
     private static boolean same(ShortcutInfo a, ShortcutInfo b) {
-        Ref ra = Ref.of(a.getIntent());
-        Ref rb = Ref.of(b.getIntent());
+        Ref ra = Ref.of(a.getIntent()), rb = Ref.of(b.getIntent());
         return a.getId().equals(b.getId()) && Objects.equals(text(a.getShortLabel()), text(b.getShortLabel()))
                 && Objects.equals(text(a.getLongLabel()), text(b.getLongLabel()))
                 && ra != null && rb != null && ra.id().equals(rb.id());
     }
 
-    private static String text(CharSequence s) {
-        return s == null ? null : s.toString();
-    }
+    private static String text(CharSequence s) { return Objects.toString(s, null); }
 
     private static synchronized void syncNow(Context ctx) {
         ShortcutManager sm = ctx.getSystemService(ShortcutManager.class);
@@ -250,20 +227,22 @@ final class CastShortcuts {
             // 先更新桌面上的：扫码以前放的图标只记了地址，历史学到 tvId 后补上，以后电视换了地址也认得出
             List<ShortcutInfo> stale = new ArrayList<>();
             Set<String> onDesk = new HashSet<>();
-            ShortcutInfo menuItem = history.isEmpty() ? null : menuItem(ctx, history.get(0));
+            DeviceHistory.Entry last = history.isEmpty() ? null : history.get(0);
+            ShortcutInfo menuItem = last == null ? null : shortcut(ctx, last, Ref.of(last), null);
             for (ShortcutInfo p : sm.getPinnedShortcuts()) {
                 Ref ref = Ref.of(p.getIntent());
-                int i = ref == null ? -1 : ref.indexIn(history);
                 if (ref == null) continue;
-                if (i < 0) {
-                    ShortcutInfo off = offIcon(ctx, p, ref);
-                    if (!same(p, off)) stale.add(off);
-                    continue;
+                DeviceHistory.Entry tv = ref.find(history);
+                ShortcutInfo want;
+                if (tv == null) {
+                    want = offIcon(ctx, p, ref);
+                } else {
+                    Ref current = Ref.of(tv);
+                    onDesk.add(current.id());
+                    // 从菜单拖到桌面的图标沿用菜单的标签。
+                    want = menuItem != null && p.getId().equals(menuItem.getId()) ? menuItem
+                            : shortcut(ctx, tv, current, p.getId());
                 }
-                onDesk.add(Ref.of(history.get(i)).id());
-                // 有的桌面能把菜单里那一项拖出来，它和菜单是同一个编号：还在菜单里就跟菜单写一样的
-                ShortcutInfo want = menuItem != null && p.getId().equals(menuItem.getId()) ? menuItem
-                        : deskIcon(ctx, p.getId(), history.get(i));
                 if (!same(p, want)) stale.add(want);
             }
             pinned = onDesk;
@@ -294,8 +273,10 @@ final class CastShortcuts {
             boolean ok = false;
             try {
                 ShortcutManager sm = app.getSystemService(ShortcutManager.class);
-                ok = sm != null && sm.isRequestPinShortcutSupported()
-                        && sm.requestPinShortcut(deskIcon(app, Ref.of(e).id(), e), null);
+                if (sm != null && sm.isRequestPinShortcutSupported()) {
+                    Ref ref = Ref.of(e);
+                    ok = sm.requestPinShortcut(shortcut(app, e, ref, ref.id()), null);
+                }
             } catch (IllegalStateException | IllegalArgumentException ex) {
                 Log.w(TAG, "放到桌面失败", ex);
             }

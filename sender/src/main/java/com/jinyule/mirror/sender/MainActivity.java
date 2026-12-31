@@ -23,6 +23,7 @@ import android.provider.Settings;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.accessibility.AccessibilityManager;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -38,23 +39,12 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 
-/**
- * 主界面（方案 2 影院暗场）。所有状态文字来自 {@link SessionUi}。
- * <ul>
- *   <li>A19：点电视只选中，主按钮「开始投屏 · 电视名」；没手动选时默认选中上次用过的。</li>
- *   <li>A21：回前台自动搜（10 秒节流），「重新搜索」不节流；广播 + 单播历史地址。</li>
- *   <li>A22 / A23：「输入电视地址」面板，就地报错。</li>
- *   <li>A20：投屏中列表收起成「换一台电视」，点另一台确认后切换；切换中有「取消切换」。</li>
- *   <li>A25–A27：自己停止只弹轻提示；其他结束留结果卡（被拒倒数、编码出错用 720p 重试）。</li>
- *   <li>A28：没有声音时常驻「去开启」，授权后回到这里本次中途接上声音。</li>
- * </ul>
- *
- * <p>便于 adb 自动化（<b>只在 debug 构建里生效</b>，release 构建忽略这些 extra，见 {@link TestExtras}）：{@code am start -n com.jinyule.mirror.sender/.MainActivity --es host 192.0.2.1
- * --es mode low_latency --ez autostart true}；投屏中再次带 {@code --es mode quality} 启动即切换模式，
- * 带 {@code --ez stop true} 即停止，带 {@code --es res 720|1080} 选清晰度，带 {@code --es fit contain|cover|stretch} 选画面填充，带 {@code --ez autocrop false|true}
- * 切换"自动裁掉黑边"（都和界面选项同步、持久保存）；投屏中带 {@code --es switch 地址} 切换到另一台电视（A20，不弹确认）；
- * 带 {@code --es theme day|night|system} 在不修改系统深色模式的前提下覆盖本 Activity 及其面板/对话框的日夜主题。
+/** 首页（A19–A28）。SessionUi 投影状态，页面负责选台、发现、切换、授权和提示。
+ * debug 才处理 adb 联调参数（见 TestExtras）。例如 am start -n com.jinyule.mirror.sender/.MainActivity
+ * --es host 192.0.2.1 --es mode low_latency --ez autostart true。投屏中可切 mode、switch 地址或 stop。
+ * res、fit、autocrop 与界面同步持久化；theme day|night|system 只覆盖本 Activity 和弹窗。
  */
 public class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 1;
@@ -66,15 +56,12 @@ public class MainActivity extends Activity {
 
     /** 搜一轮电视：在后台搜，每听到一台先告诉 {@code heard}，搜完把结果交给 {@code done}（都在任意线程）。 */
     interface Discoverer {
-        void discover(android.content.Context app, int timeoutMs, List<String> unicastHosts,
-                      java.util.function.Consumer<DeviceDiscovery.Found> heard,
-                      java.util.function.Consumer<List<DeviceDiscovery.Found>> done);
+        void discover(Context app, int timeoutMs, List<String> unicastHosts,
+                      Consumer<DeviceDiscovery.Found> heard,
+                      Consumer<List<DeviceDiscovery.Found>> done);
     }
 
-    /**
-     * 测试接缝（test-hermetic）：产品里一直是「起一个镜投-发现线程跑 {@link DeviceDiscovery#discover}（局域网广播 + 单播）」；
-     * 单测换成假的发现源，不碰真网络。每次搜索开始时读一次。
-     */
+    /** 广播和历史地址单播在后台线程执行，每次搜索开始时取一次实现，测试可替换。 */
     static Discoverer discoverer = (app, timeoutMs, hosts, heard, done) ->
             new Thread(() -> done.accept(DeviceDiscovery.discover(app, timeoutMs, hosts, f -> {
                 heard.accept(f);
@@ -87,8 +74,8 @@ public class MainActivity extends Activity {
 
     /** 单独问这几个地址，问完（任意线程）把应答交给 {@code done}；一个包都没发出去时交 null。 */
     interface Asker {
-        void ask(android.content.Context app, int timeoutMs, List<String> hosts,
-                 java.util.function.Consumer<List<DeviceDiscovery.Found>> done);
+        void ask(Context app, int timeoutMs, List<String> hosts,
+                 Consumer<List<DeviceDiscovery.Found>> done);
     }
 
     /** 测试接缝，同 {@link #discoverer}。 */
@@ -99,10 +86,7 @@ public class MainActivity extends Activity {
     static java.util.concurrent.Executor knocks = r -> new Thread(r, "镜投-再看端口").start();
 
     // ---- 进程内保持的状态（Activity 重建不丢） ----
-    /**
-     * A19：用户手动选中的电视，保持到进程结束或下一次投屏开始。存整项而不只是 key（检视 m8）：
-     * 它这次没应答也留在列表里（标「没找到」），不会悄悄换回历史第一条。
-     */
+    /** A19：进程内保留手选整项到下次投屏开始，没应答时仍显示「没找到」，不回退到历史首项。 */
     private static TvList.Item manualItem;
     /** adb 的 host extra 选中的、不在列表里的地址。 */
     private static Target extraTarget;
@@ -113,8 +97,7 @@ public class MainActivity extends Activity {
     /** 搜索结束后要通知的（「找电视」）。 */
     private static final List<Runnable> afterDiscover = new ArrayList<>();
     /** 本进程里至少完成过一次搜索（之前显示「正在找…」而不是「没找到」）。 */
-    private static boolean searchedOnce;
-    private static boolean discovering;
+    private static boolean searchedOnce, discovering;
     private static int discoveryGen;
     private static long lastDiscoverStartMs = -AUTO_DISCOVER_THROTTLE_MS;
     /** 最近搜完的那一轮是什么时候开始的：这之后才扫到、才投着的，那一轮说了不算（{@link TvPresence}）。 */
@@ -137,27 +120,21 @@ public class MainActivity extends Activity {
     /** 投着的停了要马上搜一轮。 */
     private static boolean checkAfterCast;
     private static boolean noNetwork;
-    /** 轻提示看到哪了：放在进程级，Activity 重建不重放（检视 m6）。 */
+    /** 轻提示看到哪了：放在进程级，Activity 重建不重放。 */
     private static MirrorSession seenNoticeSession;
     private static int seenNoticeSeq;
-    /** 轻提示只显示产生后这么久以内的（检视 m6）。 */
+    /** 轻提示只显示产生后这么久以内的。 */
     private static final long NOTICE_MAX_AGE_MS = 5_000;
     private static final String TAG = "镜投.页面";
     /** debug 构建用：{@code --es theme day|night} 覆盖 uiMode 夜间位（0 = 跟随系统，不持久化）。 */
     private static int debugThemeOverride;
-    /**
-     * 因主题覆盖触发 {@code recreate()} 时，重建后补跑这条 Intent 的其余 debug extra。过渡实例（还没建界面）期间
-     * 又收到联调 Intent 时，换成最新那条（REVIEW-textbreak m4：过渡实例不执行依赖界面的指令）。
-     */
+    /** debug 主题过渡实例没有界面，重建后只重放最新 Intent 的其余 extra。 */
     private static Intent pendingReplay;
-    /**
-     * 补检视 m2：换主题的过渡实例（{@code ui == null}）收到的授权 / 权限结果，留给重建后的新实例在 onResume 里处理。
-     * 只有 debug 构建会出现过渡实例。
-     */
-    private static final List<java.util.function.Consumer<MainActivity>> deferredResults = new ArrayList<>();
-    /** 过渡实例收到的 savedInstanceState，recreate 时原样存回去，新实例才恢复得出来（补检视 m2）。 */
+    /** 过渡实例的授权结果由重建后的 onResume 处理，不能丢失或提前消费。 */
+    private static final List<Consumer<MainActivity>> deferredResults = new ArrayList<>();
+    /** 过渡实例收到的 savedInstanceState，recreate 时原样存回去，新实例才恢复得出来。 */
     private Bundle transitionalState;
-    /** A28 b：上一次在 App 内申请录音权限的时刻（检视 m10）。 */
+    /** A28 b：上一次在 App 内申请录音权限的时刻。 */
     private long audioRequestAtMs;
     private int appliedThemeOverride;
     private boolean recreatingForTheme;
@@ -165,14 +142,12 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private PhoneUi ui;
     private FrameLayout root;
-    private LinearLayout homePage;
+    private LinearLayout homePage, body, cards, vdChoice, vdApp;
     private View vdOverlay;
-    private LinearLayout vdChoice, vdApp;
-    private CardSlot vdCard;
     private VdPages vdPages;
-    /** WP-P1-UI-B：镜投助手设置页、同意面板、隐私说明（画在 {@link #vdTop}）。 */
+    /** 镜投助手设置页、同意面板、隐私说明（画在 {@link #vdTop}）。 */
     private VdHelperPages vdHelper;
-    /** WP-P1-UI-B：盖在 {@link #vdOverlay} 上面的一层（镜投助手设置页），在轻提示下面。 */
+    /** 盖在 {@link #vdOverlay} 上面的一层（镜投助手设置页），在轻提示下面。 */
     private View vdTop;
     private VdCastView vdCast;
     private VdUi.Live vdLive;
@@ -186,35 +161,29 @@ public class MainActivity extends Activity {
     private EndReason vdTestEnd;
     private Insets vdInsets = Insets.NONE;
     private Runnable removeVdBack;
-    private LinearLayout body;
     private ScreenCardView screen;
-    private LinearLayout cards;
-    /** day4-shortcut：快捷图标的提示卡和「放到桌面」那一行。 */
+    /** 快捷图标的提示卡和「放到桌面」那一行。 */
     private HomeShortcut shortcut;
     /** §61：列表里删电视的界面。 */
     private TvManage manage;
     /** 现在的轻提示是撤销条。 */
     private boolean undoShown;
-    private CardSlot resultSlot, processSlot, tipSlot, notificationSlot;
-    private LinearLayout switchSlot;
+    private CardSlot resultSlot, processSlot, tipSlot, vdCard, notificationSlot;
+    private LinearLayout switchSlot, infoSlot;
     private final TextView[] switchMeta = new TextView[1];
     private record SwitchKey(String eyebrow, String title, String sub, String button) {}
     private SwitchKey switchKey;
-    private LinearLayout infoSlot;
     private List<SessionUi.InfoRow> renderedInfo = Collections.emptyList();
-    private LinearLayout tvSection, modes, settingsSlot;
+    private LinearLayout tvSection, modes, settingsSlot, detailsSlot, pageTip;
     private String settingsSummary;
-    private LinearLayout detailsSlot;
     private TextView detailSummary;
     private FrameLayout detailIndicator;
     private View detailTable;
     private TextView[] detailValues;
-    private LinearLayout pageTip;
     private TextView dockPre, primary;
     private SessionUi.DockVariant renderedDock;
     private record DockKey(String pre, String label, String name, SessionUi.DockVariant variant, int width) {}
     private DockKey dockKey;
-    private String primaryIcon;
     private FrameLayout snackSlot;
     private final Runnable hideSnack = this::hideSnack;
     private String renderedMode;
@@ -229,10 +198,9 @@ public class MainActivity extends Activity {
     private EndReason seenEnd;
 
     private Panel openPanel;
-    private Dialog sheet;
+    private Dialog sheet, confirmation;
     private PhonePanels.Address address;
     private PhonePanels.Picture picture;
-    private Dialog confirmation;
     private Target switchTarget;
     private ScrollView scroll;
     private HomePanels.Rename rename;
@@ -249,10 +217,8 @@ public class MainActivity extends Activity {
     private static final String STATE_PENDING_PORT = "pendingPort";
     private static final String STATE_PENDING_NAME = "pendingName";
     private static final String STATE_PENDING_TV_ID = "pendingTvId";
-    private String pendingHost;
+    private String pendingHost, pendingName, pendingTvId;
     private int pendingPort;
-    private String pendingName;
-    private String pendingTvId;
 
     private Target pendingTarget() {
         return Target.of(pendingName, pendingHost, pendingPort).withId(pendingTvId);
@@ -287,7 +253,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        // 补检视 m1：release 构建先判 debug 再读 extra，不解包外部 Intent
+        // release 构建先判 debug 再读 extra，不解包外部 Intent
         int parsedTheme = debugTheme(getIntent());
         if (parsedTheme >= 0) {
             debugThemeOverride = parsedTheme;
@@ -295,7 +261,7 @@ public class MainActivity extends Activity {
             debugThemeOverride = 0;
         }
         // 主题覆盖只能在 attachBaseContext 里生效：Activity 启动时框架已经 setTheme 建好了 Resources，
-        // 到这里再 applyOverrideConfiguration 必然抛 IllegalStateException（补检视 n2），所以不一致就 recreate()
+        // 到这里再 applyOverrideConfiguration 必然抛 IllegalStateException，所以不一致就 recreate()
         if (debugThemeOverride != appliedThemeOverride) recreatingForTheme = true;
         super.onCreate(savedInstanceState);
         com.jinyule.mirror.sender.a11y.A11yAssist.get(this).recoverPendingCleanup();
@@ -374,7 +340,7 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         if (ui == null) {
-            // 换主题的过渡实例：没恢复过任何字段，把收到的状态原样交给新实例（补检视 m2）
+            // 换主题的过渡实例：没恢复过任何字段，把收到的状态原样交给新实例
             if (transitionalState != null) out.putAll(transitionalState);
             return;
         }
@@ -428,18 +394,17 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(hideSnack);
-        // R3-1：带着全屏层销毁时恢复系统栏（窗口可能被重建后的实例沿用）
+        // 带着全屏层销毁时恢复系统栏（窗口可能被重建后的实例沿用）
         if (vdCast != null && vdCast.full()) Overlays.immersive(getWindow(), getWindow().getDecorView(), false);
         if (removeVdBack != null) removeVdBack.run();
         Overlays.dismissNow(sheet);
         Overlays.dismissNow(confirmation);
         if (vdHelper != null) vdHelper.destroy();
         if (isFinishing()) {
-            // 补检视 n1：过渡实例在重建前就被 finish（例如冷启动瞬间按返回）时也要清掉，不留到下一次冷启动
+            // 过渡实例在重建前就被 finish（例如冷启动瞬间按返回）时也要清掉，不留到下一次冷启动
             debugThemeOverride = 0;
             pendingReplay = null;
             deferredResults.clear();
-            // 补检视 n6：页面没了，图标位图不必常驻
             VdPages.clearIconCache();
         }
         super.onDestroy();
@@ -490,9 +455,9 @@ public class MainActivity extends Activity {
         com.jinyule.mirror.sender.a11y.A11yAssist.setAppVisible(true);
         if (ui == null) return;
         if (!deferredResults.isEmpty()) {
-            List<java.util.function.Consumer<MainActivity>> results = new ArrayList<>(deferredResults);
+            List<Consumer<MainActivity>> results = new ArrayList<>(deferredResults);
             deferredResults.clear();
-            for (java.util.function.Consumer<MainActivity> r : results) r.accept(this);
+            for (Consumer<MainActivity> r : results) r.accept(this);
         }
         if (vdTest == null) manualItem = shortcut.resume(manualItem);
         // A21：距离上一次开始搜索超过 10 秒就自动搜一次（授权 / 权限对话框、通知栏回来都会触发 onResume）
@@ -525,11 +490,10 @@ public class MainActivity extends Activity {
     private void buildUi() {
         root = new FrameLayout(this);
         root.setBackgroundColor(ui.c.bg);
-        // 检视 m3：轻提示的 6 dp 阴影画到 snackSlot 外面，根布局不裁
+        // 轻提示的 6 dp 阴影画到 snackSlot 外面，根布局不裁
         root.setClipChildren(false);
-        LinearLayout page = ui.vbox();
-        homePage = page;
-        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        homePage = ui.vbox();
+        root.addView(homePage, new FrameLayout.LayoutParams(-1, -1));
 
         LinearLayout top = ui.hbox();
         top.setMinimumHeight(ui.dp(56));
@@ -541,9 +505,9 @@ public class MainActivity extends Activity {
         top.addView(ui.iconButton("help", 22, ui.c.text2, Copy.P_HELP, 24, v -> showHelp()),
                 PhoneUi.lp(ui.dp(48), ui.dp(48)));
         ui.pad(top, 20, 0);
-        page.addView(top, PhoneUi.fillW());
+        homePage.addView(top, PhoneUi.fillW());
 
-        // 检视 m3：左右 20 dp 边距放在滚动区自己的内边距里（不裁内边距），日间银幕卡 4 dp 阴影不被硬切
+        // 左右 20 dp 边距放在滚动区自己的内边距里（不裁内边距），日间银幕卡 4 dp 阴影不被硬切
         scroll = new ScrollView(this);
         scroll.setEdgeEffectColor(ui.c.amber);
         scroll.setVerticalScrollBarEnabled(false);
@@ -552,7 +516,7 @@ public class MainActivity extends Activity {
         body = ui.vbox();
         body.setClipChildren(false);
         scroll.addView(body);
-        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        homePage.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
             if (y != oy) manage.closeOpen();
         });
@@ -599,7 +563,7 @@ public class MainActivity extends Activity {
 
         root.setOnApplyWindowInsetsListener((v, in) -> {
             Insets b = Overlays.bars(in, false);
-            page.setPadding(b.left, b.top, b.right, 0);
+            homePage.setPadding(b.left, b.top, b.right, 0);
             vdInsets = Overlays.bars(in, true);
             applyVdInsets();
             dock.setPadding(b.left + ui.dp(20), ui.dp(26), b.right + ui.dp(20), ui.dp(26) + b.bottom);
@@ -608,7 +572,7 @@ public class MainActivity extends Activity {
         });
         int[] gradientFor = {0};
         dock.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            // 检视 m5：布局回调里不直接改背景、兄弟 View 的内边距和布局参数（会在布局过程中 requestLayout），推到下一帧
+            // 布局回调里不直接改背景、兄弟 View 的内边距和布局参数（会在布局过程中 requestLayout），推到下一帧
             v.post(() -> {
                 int measured = dock.getHeight();
                 if (measured <= 0) return;
@@ -632,9 +596,7 @@ public class MainActivity extends Activity {
         });
         setContentView(root);
         Overlays.edgeToEdge(getWindow(), getWindow().getDecorView(), ui.c);
-        // dev-verify-4 R3-1：Activity 重建（换主题 / 系统切深色）时系统会保留原来的窗口，全屏操作页
-        // 隐藏系统栏的请求也跟着留下来。新实例一开始都不在全屏层，先把系统栏显示出来；要恢复全屏层的
-        // 情况（V18 夹具）会在之后 openFull() 时再隐藏
+        // 重建可能复用隐藏了系统栏的窗口。先恢复系统栏，稍后由 openFull 恢复全屏夹具。
         Overlays.immersive(getWindow(), getWindow().getDecorView(), false);
     }
 
@@ -647,7 +609,7 @@ public class MainActivity extends Activity {
 
     /**
      * 轻提示底边距：主按钮上方至少 30 dp（原型 .snack bottom 112px），dockPre 折成多行时让到它上方
-     * （检视 m5）。{@code preHeight} 为 -1 表示 dockPre 不显示。
+     * 。{@code preHeight} 为 -1 表示 dockPre 不显示。
      */
     static int snackBottomMargin(int dockPadBottom, int primaryHeight, int preHeight, int preGap, int clearance,
             int minAbove) {
@@ -690,9 +652,7 @@ public class MainActivity extends Activity {
         return status.running() ? status : null;
     }
 
-    private static boolean isRunning() {
-        return runningStatus() != null;
-    }
+    static boolean isRunning() { return runningStatus() != null; }
 
     // ---------------- 电视列表（A19 / A20 / A21） ----------------
 
@@ -708,13 +668,12 @@ public class MainActivity extends Activity {
         if (extraTarget != null && !TvList.contains(list, extraTarget.key())) {
             list.add(new TvList.Item(extraTarget, null, false, false));
         }
-        // WP-SCAN：扫码添加、搜索没听到的电视
         ScanAdded.addTo(list);
         TvList.Item m = TvList.keepManual(list, manualItem);
         if (m != null) manualItem = m;
         // 只拿到 Target 的地方（银幕卡、主按钮、通知）靠这份登记认出是哪台，和列表写一样的名字
         List<DeviceHistory.Entry> shown = new ArrayList<>();
-        for (TvList.Item it : list) shown.add(new DeviceHistory.Entry(it.target.name, it.target.host, it.target.port, it.tvId));
+        for (TvList.Item it : list) shown.add(it.entry());
         TvNames.learn(this, shown);
         return list;
     }
@@ -780,9 +739,8 @@ public class MainActivity extends Activity {
         String one = null;
         for (int i = 0; i < go.size(); i++) if (one == null && TvDelete.anySame(u.tvs, go.get(i))) one = names.get(i);
         u.text = u.tvs.size() == 1 ? Copy.f(CopyTvDelete.TD_DONE, one) : Copy.f(CopyTvDelete.TD_DONE_N, u.tvs.size());
-        int stay = getSystemService(android.view.accessibility.AccessibilityManager.class).getRecommendedTimeoutMillis(
-                TvDelete.UNDO_MS, android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT
-                        | android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS);
+        int stay = getSystemService(AccessibilityManager.class).getRecommendedTimeoutMillis(TvDelete.UNDO_MS,
+                AccessibilityManager.FLAG_CONTENT_TEXT | AccessibilityManager.FLAG_CONTENT_CONTROLS);
         TvDelete.offerUndo(u, SystemClock.elapsedRealtime() + stay);
         showUndo();
         refreshStatus();
@@ -824,14 +782,18 @@ public class MainActivity extends Activity {
 
     /** 进出多选：列表、底部按钮和返回键跟着变。 */
     void manageChanged() {
-        dockKey = null;
-        applyDock();
-        updateBack();
+        refreshManageControls();
         redrawList();
     }
 
+    private void refreshManageControls() {
+        dockKey = null;
+        applyDock();
+        updateBack();
+    }
+
     private void applyDock() {
-        boolean covered = vdOverlay != null || vdTop != null;
+        boolean covered = hasVdLayer();
         primary.setVisibility(manage.on() ? View.GONE : covered ? View.INVISIBLE : View.VISIBLE);
         manage.button.setVisibility(manage.on() ? View.VISIBLE : View.GONE);
         if (manage.on()) dockPre.setVisibility(View.GONE);
@@ -877,7 +839,7 @@ public class MainActivity extends Activity {
         LinearLayout group = ui.group();
         group.setForeground(ui.rect(0, 14, ui.c.line, 1)); // 划开的行盖住了底下的边线，上面再描一遍
         if (status != null) {
-            // 检视 m9：收起态也保留「电视」区块标题（不带搜索）；计数不含正在投的那台（原型 others.length）
+            // 收起态也保留「电视」区块标题（不带搜索）；计数不含正在投的那台（原型 others.length）
             int others = (int) list.stream().filter(item -> !isCurrentTv(item.target, item.tvId, status)).count();
             String sub = expanded ? Copy.P_SWITCH_ROW_OPEN : Copy.f(Copy.P_SWITCH_ROW_SUB, others);
             View toggle = ui.row(ui.iconBox("cast", false, false), Copy.P_SWITCH_ROW, sub,
@@ -892,7 +854,7 @@ public class MainActivity extends Activity {
                 return;
             }
         }
-        // WP-SCAN：「搜索 / 扫码」切换（代替原来的「重新搜索」链接）；搜不到时空态把扫码放在第一条并给按钮
+        // 「搜索 / 扫码」切换（代替原来的「重新搜索」链接）；搜不到时空态把扫码放在第一条并给按钮
         View search = ScanToggle.header(ui, discovering, !noNetwork, v -> searchAgain(), v -> openScan());
         tvSection.addView(manage.on() ? manage.pickHeader()
                 : manage.header(search, status == null && vdTest == null && TvManage.anyRecord(list)));
@@ -904,21 +866,15 @@ public class MainActivity extends Activity {
         } else if (list.isEmpty() || noNetwork) {
             tvSection.addView(ui.empty(noNetwork ? Copy.P_LIST_NONET : Copy.P_LIST_SEARCHING));
         }
-        addTvRows(group, list, key, status);
+        addTvRows(group, list, key);
         manage.endList();
-        if (manage.on()) {
-            tvSection.addView(group);
-            return;
+        if (!manage.on()) {
+            // 空列表已经展开找电视说明，不重复放入口。
+            if (none) group.setLayoutParams(ui.fillW(12));
+            else ui.addShortcut(group, "help", CopyHome.HM_FIND_ROW, CopyHome.HM_FIND_ROW_SUB, v -> showFindTv());
+            ui.addShortcut(group, "plus", Copy.P_MANUAL_ROW, Copy.P_MANUAL_ROW_SUB,
+                    v -> showAddressPanel(null, -1, -1, false));
         }
-        // 一台都没有时说明已经直接摆在上面了
-        if (!none) {
-            group.addView(ui.row(ui.iconBox("help", false, true), CopyHome.HM_FIND_ROW, CopyHome.HM_FIND_ROW_SUB,
-                    ui.chevron(false), true, ui.tight(), v -> showFindTv()));
-        } else {
-            group.setLayoutParams(ui.fillW(12));
-        }
-        group.addView(ui.row(ui.iconBox("plus", false, true), Copy.P_MANUAL_ROW, Copy.P_MANUAL_ROW_SUB,
-                ui.chevron(false), true, ui.tight(), v -> showAddressPanel(null, -1, -1, false)));
         tvSection.addView(group);
     }
 
@@ -927,7 +883,7 @@ public class MainActivity extends Activity {
                 status.switching != null && status.switching.to.sameAddress(item.target), status);
     }
 
-    private void addTvRows(LinearLayout group, List<TvList.Item> list, ListKey key, SessionStatus status) {
+    private void addTvRows(LinearLayout group, List<TvList.Item> list, ListKey key) {
         for (int i = 0; i < list.size(); i++) {
             TvList.Item item = list.get(i);
             RowKey data = key.rows.get(i);
@@ -939,7 +895,7 @@ public class MainActivity extends Activity {
             if (key.managing) {
                 right = null;
                 onClick = blocked != null ? null : v -> manage.toggle(item);
-            } else if (status == null) {
+            } else if (!key.running) {
                 right = ui.radio(checked);
                 onClick = v -> {
                     manualItem = item;
@@ -947,7 +903,7 @@ public class MainActivity extends Activity {
                 };
             } else {
                 right = switch (role) {
-                    case CURRENT -> ui.tag(SessionUi.currentTag(status));
+                    case CURRENT -> ui.tag(key.tag);
                     case CANDIDATE -> ui.tag(Copy.P_TAG_SWITCHING);
                     case CURRENT_GONE -> ui.tag(Copy.P_TAG_GONE);
                     case OTHER -> ui.chevron(false);
@@ -991,7 +947,7 @@ public class MainActivity extends Activity {
             if (tagBelow) texts.addView(right, ui.wrap(4));
             row.addView(HomePanels.pen(ui, shown, v -> showRename(item, null)), 2);
             row.setSelected(checked);
-            group.addView(vdTest != null ? row : manage.deletable(row, item, shown, status != null));
+            group.addView(vdTest != null ? row : manage.deletable(row, item, shown, key.running));
         }
     }
 
@@ -1000,11 +956,9 @@ public class MainActivity extends Activity {
      * 正在投屏的那台也靠发现应答判断（投屏中电视照常应答发现）。
      */
     List<VdBuiltinUi.QrTv> qrTvs() {
-        if (vdTest != null || SystemClock.elapsedRealtime() - lastFoundAtMs > QR_FRESH_MS) {
-            return java.util.Collections.emptyList();
-        }
-        SessionStatus st = MirrorService.session() == null ? null : MirrorService.session().status();
-        Target casting = st != null && st.running() ? st.target : null;
+        if (vdTest != null || SystemClock.elapsedRealtime() - lastFoundAtMs > QR_FRESH_MS) return Collections.emptyList();
+        SessionStatus st = runningStatus();
+        Target casting = st == null ? null : st.target;
         TvList.Item sel = casting != null ? null : selected(items());
         return TvList.qrCandidates(lastFound, casting, TvList.qrSelectKey(sel), DeviceHistory.load(this));
     }
@@ -1020,7 +974,7 @@ public class MainActivity extends Activity {
         discover();
     }
 
-    /** WP-SCAN：打开扫码页。 */
+    /** 打开扫码页。 */
     void openScan() {
         try {
             startActivity(new Intent(this, ScanActivity.class));
@@ -1029,7 +983,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** WP-SCAN：扫码页（或深链）刚加了一台电视 → 选中它，提示一下。 */
+    /** 扫码页（或深链）刚加了一台电视 → 选中它，提示一下。 */
     private void takeScanned() {
         TvList.Item scanned = ScanAdded.takeSelection(items());
         if (scanned == null) return;
@@ -1049,8 +1003,8 @@ public class MainActivity extends Activity {
     private void askScanned() {
         String host = ScanAdded.unsure(DeviceHistory.load(this));
         if (host == null) return;
-        final android.content.Context app = getApplicationContext();
-        asker.ask(app, LOOK_WINDOW_MS, java.util.Collections.singletonList(host), found -> {
+        Context app = getApplicationContext();
+        asker.ask(app, LOOK_WINDOW_MS, Collections.singletonList(host), found -> {
             if (found == null) return;
             DeviceHistory.onFound(app, found);
             handler.post(() -> {
@@ -1070,11 +1024,20 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** 快捷入口先问目标电视，随后按首页相同的顺序单播历史和腾出的旧地址。 */
+    static List<String> historyHosts(Context ctx, List<DeviceHistory.Entry> history, String first) {
+        List<String> hosts = new ArrayList<>();
+        if (first != null) hosts.add(first);
+        for (DeviceHistory.Entry e : history) if (!hosts.contains(e.host)) hosts.add(e.host);
+        for (String h : TvTrust.vacated(ctx, history)) if (!hosts.contains(h)) hosts.add(h);
+        return hosts;
+    }
+
     /** A21：同一时刻最多一个搜索；代次号丢弃过期结果；开始时不清空上一次的结果。 */
     private void discover() {
         if (discovering) return;
         if (!DeviceDiscovery.hasNetwork(this)) {
-            // 检视 m11：没网时不占 10 秒节流；网络回来时由 refresher 自动再搜
+            // 没网时不占 10 秒节流；网络回来时由 refresher 自动再搜
             noNetwork = true;
             refreshStatus();
             return;
@@ -1085,17 +1048,13 @@ public class MainActivity extends Activity {
         absence.reset();
         if (DeviceDiscovery.current(this) != null) wifiLost = false;
         final int gen = ++discoveryGen;
-        List<String> hosts = new ArrayList<>();
         List<DeviceHistory.Entry> history = DeviceHistory.load(this);
-        for (DeviceHistory.Entry e : history) {
-            if (!hosts.contains(e.host)) hosts.add(e.host);
-        }
-        for (String h : TvTrust.vacated(this, history)) if (!hosts.contains(h)) hosts.add(h);
-        // WP-SCAN：扫码添加的电视也单播一次（跨网段时广播听不到）
+        List<String> hosts = historyHosts(this, history, null);
+        // 扫码添加的电视也单播一次（跨网段时广播听不到）
         for (String h : ScanAdded.hosts()) if (!hosts.contains(h)) hosts.add(h);
         // 删掉以后用户又自己搜的：原来的地址也问一声，跨网段的才找得回来
         for (String h : TvDelete.hosts()) if (!hosts.contains(h)) hosts.add(h);
-        final android.content.Context app = getApplicationContext();
+        Context app = getApplicationContext();
         // 用过的、扫过的没应答：端口还连得上也算在（第 65 节）。边搜边连，不拖长这一轮
         List<DeviceHistory.Entry> known = DeviceHistory.load(app);
         known.addAll(ScanAdded.known());
@@ -1148,7 +1107,7 @@ public class MainActivity extends Activity {
             return;
         }
         android.net.Network net = DeviceDiscovery.current(this);
-        if (!java.util.Objects.equals(net, lookNet)) absence.newNetwork();
+        if (!Objects.equals(net, lookNet)) absence.newNetwork();
         lookNet = net;
         // 只剩蜂窝数据：可能是手机开着热点给电视用，照旧问；没答的不数
         if (net == null) wifiLost = true;
@@ -1190,7 +1149,7 @@ public class MainActivity extends Activity {
         final int gen = discoveryGen;
         final int epoch = absence.epoch();
         return () -> gen != discoveryGen || epoch != absence.epoch() || !atHome()
-                || !java.util.Objects.equals(lookNet, DeviceDiscovery.current(this));
+                || !Objects.equals(lookNet, DeviceDiscovery.current(this));
     }
 
     /** 要问的：没有编号的记录认不准是不是它，留给正常搜索；没投过的，搜到过的才问。 */
@@ -1198,9 +1157,7 @@ public class MainActivity extends Activity {
         List<DeviceHistory.Entry> out = new ArrayList<>();
         for (DeviceHistory.Entry e : DeviceHistory.load(this)) if (e.tvId != null) out.add(e);
         for (TvList.Item it : items()) {
-            if (!it.inHistory && (it.found || it.tvId != null)) {
-                out.add(new DeviceHistory.Entry(it.target.name, it.target.host, it.target.port, it.tvId));
-            }
+            if (!it.inHistory && (it.found || it.tvId != null)) out.add(it.entry());
         }
         return out;
     }
@@ -1216,12 +1173,12 @@ public class MainActivity extends Activity {
         List<TvList.Item> list = items();
         List<DeviceHistory.Entry> doubt = new ArrayList<>();
         for (DeviceHistory.Entry e : asked) {
-            String key = keyOf(e);
+            String key = keyOf(e), address = Target.key(e.host, e.port);
             boolean online = false;
             int here = 0;
             for (TvList.Item it : list) {
                 online |= it.found && it.key().equals(key);
-                if (it.target.key().equals(Target.key(e.host, e.port))) here++;
+                if (it.target.key().equals(address)) here++;
             }
             // 是从别的地址搜到的（手填的地址不跟着改）：记着的那里没人答，说明不了什么
             for (DeviceDiscovery.Found f : lastFound) {
@@ -1242,7 +1199,7 @@ public class MainActivity extends Activity {
         if (doubt.isEmpty()) return;
         looking = true;
         java.util.function.BooleanSupplier stale = staleCheck();
-        final android.content.Context app = getApplicationContext();
+        Context app = getApplicationContext();
         knocks.execute(() -> {
             List<DeviceDiscovery.Found> open = TvPresence.stillOpen(app, doubt, new ArrayList<>());
             handler.post(() -> {
@@ -1272,7 +1229,7 @@ public class MainActivity extends Activity {
             if (!gone.contains(it.key()) || askingAbout(it)) continue;
             absence.clear(it.key());
             if (it == selected && !it.inHistory) manualItem = it;
-            DeviceHistory.Entry e = new DeviceHistory.Entry(it.target.name, it.target.host, it.target.port, it.tvId);
+            DeviceHistory.Entry e = it.entry();
             left.removeIf(f -> TvDelete.same(e, f.host, f.port, f.tvId));
             if (castSeen != null && TvDelete.same(e, castSeen.target.host, castSeen.target.port, castSeen.tvId)) castSeen = null;
             ScanAdded.gone(e);
@@ -1314,8 +1271,7 @@ public class MainActivity extends Activity {
         // 没投过、写着「没找到」留在列表里的，也会回来
         for (TvList.Item it : list) {
             if (it.inHistory || it.found) continue;
-            DeviceDiscovery.Found f = TvPresence.answerOf(
-                    new DeviceHistory.Entry(it.target.name, it.target.host, it.target.port, it.tvId), answers);
+            DeviceDiscovery.Found f = TvPresence.answerOf(it.entry(), answers);
             if (f != null) changed |= TvPresence.put(all, f);
         }
         if (!changed) return;
@@ -1359,11 +1315,7 @@ public class MainActivity extends Activity {
         List<TvList.Item> list = items();
         boolean picking = manage.on();
         manage.sync(list, running);
-        if (picking && !manage.on()) {
-            dockKey = null;
-            applyDock();
-            updateBack();
-        }
+        if (picking && !manage.on()) refreshManageControls();
         TvList.Item selected = running ? null : selected(list);
         int resolution = TipsUi.resolution(this, session);
         String fit = DeviceHistory.loadFit(this);
@@ -1387,15 +1339,11 @@ public class MainActivity extends Activity {
                 card.sub = Copy.f(Copy.VD_CONNECTING_SUB, vdLive.app.label);
             screen.bind(card);
             renderDock(SessionUi.sessionDock(status));
-            resultSlot.bind(null, null);
-            processSlot.bind(SessionUi.explainCard(status, MirrorSessionAndroid.deviceName(this)), null);
-            renderSwitch(SessionUi.switchCard(status, t -> quotedName(t, switchNamePaint, 110)));
         } else {
             expanded = false;
             detailsExpanded = false;
             SessionUi.Home home = new SessionUi.Home();
-            home.selected = pendingHost != null ? pendingTarget()
-                    : selected != null ? selected.target : null;
+            home.selected = pendingHost != null ? pendingTarget() : selected != null ? selected.target : null;
             home.selectedFound = selected != null && selected.found;
             home.searching = vdTest == null && discovering;
             home.searchedOnce = vdTest != null || searchedOnce;
@@ -1423,17 +1371,17 @@ public class MainActivity extends Activity {
                         dock.label, dock.name, dock.variant, dock.action);
             }
             renderDock(dock);
-            resultSlot.bind(result, v -> {
-                dismissResult();
-                refreshStatus();
-            });
-            processSlot.bind(null, null);
-            renderSwitch(null);
         }
+        resultSlot.bind(result, result == null ? null : v -> {
+            dismissResult();
+            refreshStatus();
+        });
+        processSlot.bind(running ? SessionUi.explainCard(status, MirrorSessionAndroid.deviceName(this)) : null, null);
+        renderSwitch(running ? SessionUi.switchCard(status, t -> quotedName(t, switchNamePaint, 110)) : null);
 
         boolean audioJoinedRecently = false;
         if (casting && session != null && !vdCasting) {
-            for (MirrorSession.Notice notice : session.notices(0, 3000)) {
+            for (MirrorSession.Notice notice : session.notices(0, SessionUi.AUDIO_JOINED_MS)) {
                 if (notice.kind == MirrorSession.Notice.Kind.AUDIO_JOINED) audioJoinedRecently = true;
             }
         }
@@ -1508,16 +1456,17 @@ public class MainActivity extends Activity {
             });
             ui.clickable(primary, ui.rect(start ? ui.c.amber : ui.c.surface2, 28, ui.c.redSoft, stop ? 1 : 0),
                     28, v -> onPrimary());
-            primaryIcon = start ? "play" : stop ? "stop" : null;
             primary.setEnabled(dock.action != SessionUi.DockAction.NONE);
         }
         String label = dock.label;
-        int width = primary.getWidth() > 0 ? primary.getWidth()
-                : getResources().getDisplayMetrics().widthPixels - ui.dp(40);
+        int width = key.width > 0 ? key.width : getResources().getDisplayMetrics().widthPixels - ui.dp(40);
         // 留 2dp 余量给省略号等字形的墨迹
         float maxWidth = Math.max(0, width - primary.getPaddingLeft() - primary.getPaddingRight() - ui.dp(2));
-        Drawable icon = primaryIcon == null ? null
-                : ui.iconDrawable(primaryIcon, "stop".equals(primaryIcon) ? 16 : 18, primary.getCurrentTextColor());
+        Drawable icon = switch (dock.variant) {
+            case PRIMARY -> ui.iconDrawable("play", 18, primary.getCurrentTextColor());
+            case STOP -> ui.iconDrawable("stop", 16, primary.getCurrentTextColor());
+            default -> null;
+        };
         CharSequence content = PhoneUi.dockText(primary.getPaint(), label, dock.name,
                 PhoneColors.alpha(ui.c.ink, 0.55f), icon, maxWidth, ui.dp(190));
         if (!TextUtils.equals(primary.getText(), content)) primary.setText(content);
@@ -1539,16 +1488,15 @@ public class MainActivity extends Activity {
         // 首次展开时标题和数值共用这次采样，收起后不再格式化整张表。
         List<String[]> rows = detailSummary == null || detailsExpanded ? SessionUi.detailsRows(stats, compat) : null;
         if (detailSummary == null) {
-            LinearLayout header = ui.row(ui.iconBox("wifi", false, false), Copy.P_DETAILS, "", null, false, v -> {
+            detailIndicator = new FrameLayout(this);
+            LinearLayout header = ui.row(ui.iconBox("wifi", false, false), Copy.P_DETAILS, "", detailIndicator, false, v -> {
                 detailsExpanded = !detailsExpanded;
-                // 检视 m8：展开时立即用最新统计刷新数值（不先闪一下创建时的旧值）
+                // 展开时立即用最新统计刷新数值（不先闪一下创建时的旧值）
                 refreshStatus();
             });
             // row: 图标、标题/副文容器，末尾放展开指示。
             LinearLayout labels = (LinearLayout) header.getChildAt(1);
             detailSummary = (TextView) labels.getChildAt(1);
-            detailIndicator = new FrameLayout(this);
-            header.addView(detailIndicator);
             detailsSlot.addView(header);
             detailValues = new TextView[rows.size()];
             detailTable = ui.kvTable(rows, detailValues);
@@ -1556,23 +1504,20 @@ public class MainActivity extends Activity {
         }
         PhoneUi.updateText(detailSummary, SessionUi.detailsSummary(stats, resolution));
         updateDetailsExpanded();
-        if (detailsExpanded) {
-            for (int i = 0; i < rows.size(); i++) {
-                String value = rows.get(i)[1];
-                if (i == 0 && vdLive != null && vdLive.portrait()) value += Copy.VD_SIZE_PORT;
-                PhoneUi.updateNumText(detailValues[i], value, PhoneType.KV, PhoneType.KV_NUM);
-            }
+        if (!detailsExpanded) return;
+        for (int i = 0; i < rows.size(); i++) {
+            String value = rows.get(i)[1];
+            if (i == 0 && vdLive != null && vdLive.portrait()) value += Copy.VD_SIZE_PORT;
+            PhoneUi.updateNumText(detailValues[i], value, PhoneType.KV, PhoneType.KV_NUM);
         }
     }
 
     private void updateDetailsExpanded() {
-        if (detailTable == null) return;
         int visible = detailsExpanded ? View.VISIBLE : View.GONE;
-        if (detailIndicator.getChildCount() == 0 || detailTable.getVisibility() != visible) {
-            detailIndicator.removeAllViews();
-            detailIndicator.addView(ui.chevron(detailsExpanded));
-            detailTable.setVisibility(visible);
-        }
+        if (detailIndicator.getChildCount() != 0 && detailTable.getVisibility() == visible) return;
+        detailIndicator.removeAllViews();
+        detailIndicator.addView(ui.chevron(detailsExpanded));
+        detailTable.setVisibility(visible);
     }
 
     private void renderSwitch(SessionUi.SwitchCard card) {
@@ -1594,9 +1539,7 @@ public class MainActivity extends Activity {
         }
         renderedInfo = rows;
         infoSlot.removeAllViews();
-        for (SessionUi.InfoRow row : rows) {
-            infoSlot.addView(ui.infoRow(row, v -> fixAudioPermission()));
-        }
+        for (SessionUi.InfoRow row : rows) infoSlot.addView(ui.infoRow(row, v -> fixAudioPermission()));
     }
 
     private final class CardSlot {
@@ -1653,9 +1596,7 @@ public class MainActivity extends Activity {
     }
 
     private View showSnack(String text, String icon, long duration, String button, View.OnClickListener onButton) {
-        LinearLayout snack = snackView(text, icon, button, onButton);
-        showSnack(snack, duration);
-        return snack;
+        return showSnack(snackView(text, icon, button, onButton), duration);
     }
 
     /** V57 用实际轻提示的宽度测出完整高度，容不下时由调用方改用可滚动的结果面板。 */
@@ -1669,9 +1610,7 @@ public class MainActivity extends Activity {
         LinearLayout snack = snackView(text, icon, null, null);
         snack.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-        if (snack.getMeasuredHeight() > height) return null;
-        showSnack(snack, duration);
-        return snack;
+        return snack.getMeasuredHeight() > height ? null : showSnack(snack, duration);
     }
 
     private LinearLayout snackView(String text, String icon, String button, View.OnClickListener onButton) {
@@ -1694,7 +1633,7 @@ public class MainActivity extends Activity {
         return snack;
     }
 
-    private void showSnack(LinearLayout snack, long duration) {
+    private View showSnack(LinearLayout snack, long duration) {
         undoShown = false;
         handler.removeCallbacks(hideSnack);
         snackSlot.removeAllViews();
@@ -1705,6 +1644,7 @@ public class MainActivity extends Activity {
             snack.animate().alpha(1).translationY(0).setDuration(200).setInterpolator(PhoneUi.EASE_OUT).start();
         }
         handler.postDelayed(hideSnack, duration);
+        return snack;
     }
 
     private void hideSnack() {
@@ -1764,10 +1704,10 @@ public class MainActivity extends Activity {
                 if (end == null || end.target == null) return;
                 if (action == SessionUi.CardAction.EDIT_ADDRESS) {
                     showAddressPanel(end.target.address(), -1, -1, false);
-                } else {
-                    if (action == SessionUi.CardAction.RETRY_720) chooseResolution(720);
-                    requestStart(end.target);
+                    return;
                 }
+                if (action == SessionUi.CardAction.RETRY_720) chooseResolution(720);
+                requestStart(end.target);
             }
         }
     }
@@ -1920,9 +1860,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void closeSheet() {
-        Overlays.dismissAnimated(sheet);
-    }
+    private void closeSheet() { Overlays.dismissAnimated(sheet); }
 
     private void showHelp() {
         if (sheet != null) return;
@@ -1988,10 +1926,9 @@ public class MainActivity extends Activity {
                     TvNames.show(item)), "check", 3000);
             refreshStatus();
         }, this::closeSheet);
-        HomePanels.Rename opened = rename;
         trackSheet(Panel.RENAME, Overlays.sheet(this, ui, CopyHome.HM_NAME_TITLE,
                 Copy.f(CopyHome.HM_NAME_WAS, TvNames.original(item.target, item.tvId)) + "\n" + CopyHome.HM_NAME_DESC,
-                opened.view));
+                rename.view));
         renaming = item;
     }
 
@@ -2128,13 +2065,13 @@ public class MainActivity extends Activity {
     }
 
     void showVdOverlay(View overlay) {
-        // R3-1：全屏层被别的页面顶掉或被直接拿掉时，也走 closeFull()，系统栏跟着恢复
+        // 全屏层被别的页面顶掉或被直接拿掉时，也走 closeFull()，系统栏跟着恢复
         if (VdUi.closesFull(vdCast != null && vdCast.full(), vdCast != null && vdCast.isFullView(overlay))) {
             vdCast.closeFull();
         }
         if (vdOverlay != null) root.removeView(vdOverlay);
         vdOverlay = overlay;
-        // WP-P1-UI-B：镜投助手设置页开着时，下面这一层换页也留在它下面
+        // 镜投助手设置页开着时，下面这一层换页也留在它下面
         if (overlay != null) {
             root.addView(overlay, root.indexOfChild(vdTop != null ? vdTop : snackSlot),
                     new FrameLayout.LayoutParams(-1, -1));
@@ -2142,10 +2079,7 @@ public class MainActivity extends Activity {
         vdLayersChanged();
     }
 
-    /**
-     * WP-P1-UI-B：镜投助手设置页这一层（{@link VdHelperPages}）。盖在首页和 {@link #vdOverlay} 上面、轻提示下面，
-     * 下面那一页照常刷新，关掉后原样露出来（IMPL-SPEC §12.10.9「返回 = 回进来的那一页」）。
-     */
+    /** 助手设置页盖在 vdOverlay 上、轻提示下，底层继续刷新，返回时原样露出。 */
     void showVdTop(View top) {
         if (vdTop != null) root.removeView(vdTop);
         vdTop = top;
@@ -2153,7 +2087,6 @@ public class MainActivity extends Activity {
         vdLayersChanged();
     }
 
-    /** 镜投助手设置页和二级页的入口都从这里拿（UI-A 调 {@code vdHelper().openManage()} 等，WP-P1-UI-B）。 */
     VdHelperPages vdHelper() { return vdHelper; }
 
     /** 「投什么」面板开着（镜投助手设置链接从面板里点时先关面板，返回时再打开）。 */
@@ -2161,26 +2094,15 @@ public class MainActivity extends Activity {
         return openPanel == Panel.VD_OPTIONS && sheetOpen();
     }
 
-    /**
-     * 镜投助手设置页上的「现在设置」「重新配对」（V55 状态卡）、V58「用镜投自带的方式」：打开 UI-A 的首次设置页（V39）
-     * 或重新配对页（V52）。调用方先关掉镜投助手设置页（它在上层，不关会挡住）。集成时换掉了 UI-B 的占位。
-     */
-    void openBuiltinSetup(boolean repair) {
-        vdPages.openBuiltinSetup(repair);
-    }
+    /** 调用方先关闭上层助手设置页，再打开首次设置或重新配对。 */
+    void openBuiltinSetup(boolean repair) { vdPages.openBuiltinSetup(repair); }
 
-    /**
-     * V58 授权 Shizuku 成功后（UI-B）：首次设置 / 恢复页还开着就按做完收掉（检视 m8：已经能用 Shizuku 单独投，
-     * 别留着要求「用配对码配对」的页面）。
-     */
+    /** V58：Shizuku 已授权时一并收起仍在要求配对的内置设置页。 */
     void finishBuiltinSetupIfOpen() {
         if (vdPages.builtinOpen()) vdPages.builtinDone();
     }
 
-    /**
-     * 先停止投屏再做 {@code then}（V56 停止镜投助手、V57 解除配对；IMPL-SPEC §12.10.9）：等会话真正结束（最多 3 秒）
-     * 再停助手，免得投屏中途助手先没了、结果卡变成「镜投助手停了」。没在投屏直接做。
-     */
+    /** V56、V57：先等投屏真正结束（最多 3 秒）再停助手，避免误报助手丢失。 */
     void stopCastThen(Runnable then) {
         if (vdTest != null || !isRunning()) {
             then.run();
@@ -2197,7 +2119,7 @@ public class MainActivity extends Activity {
     }
 
     private void vdLayersChanged() {
-        boolean covered = vdOverlay != null || vdTop != null;
+        boolean covered = hasVdLayer();
         homePage.setVisibility(covered ? View.INVISIBLE : View.VISIBLE);
         applyDock();
         ((View) dockPre.getParent()).setVisibility(covered ? View.INVISIBLE : View.VISIBLE);
@@ -2222,13 +2144,13 @@ public class MainActivity extends Activity {
         }
     }
 
-    private boolean ownsBack() {
-        return vdOverlay != null || vdTop != null || manage.on();
-    }
+    private boolean hasVdLayer() { return vdOverlay != null || vdTop != null; }
+
+    private boolean ownsBack() { return hasVdLayer() || manage.on(); }
 
     /** 上层页面先关；都没开着时退出多选。 */
     private boolean goBack() {
-        if (vdOverlay != null || vdTop != null) return backFromVd();
+        if (hasVdLayer()) return backFromVd();
         if (!manage.on()) return false;
         manage.exit();
         return true;
@@ -2240,11 +2162,7 @@ public class MainActivity extends Activity {
         vdOverlay.setPadding(vdInsets.left, vdInsets.top, vdInsets.right, vdInsets.bottom);
     }
 
-    /**
-     * WP-V-verify §7.3 第 1 条：按键 BACK 走的是下面的 dispatchKeyEvent，输入法收不到这一下，以前会直接关页
-     * （关页时顺带收起了输入法）。现在输入法弹着时第一次只收起输入法。手势返回时系统先交给输入法自己的回调，
-     * 到不了这里，行为不变。
-     */
+    /** 按键 BACK 须先收输入法，下一次才关页面。手势返回由系统先交输入法。 */
     private boolean backFromVd() {
         switch (VdUi.back(imeShown(), vdCast.full() && vdTop == null, vdPages.open() || vdHelper.open())) {
             case HIDE_IME:
@@ -2264,11 +2182,7 @@ public class MainActivity extends Activity {
         return in != null && in.isVisible(android.view.WindowInsets.Type.ime());
     }
 
-    /**
-     * 真机走查 §6.3 第 5 条（Android 16 上注入 BACK 让镜投退到后台）与检视 M1：全屏层、二级页、选 App 页开着时，
-     * 返回键在按键分发这一层就先关层。不论系统走 OnBackInvokedCallback 还是 onBackPressed，都只会处理一次：
-     * 这里消费了按键，后两条路径就收不到。
-     */
+    /** 消费上层页面的按键返回，避免 Android 16 退到后台，且不会再触发另两条返回回调。 */
     @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
         if (ui != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_BACK && ownsBack()) {
             if (event.getAction() == android.view.KeyEvent.ACTION_UP && !event.isCanceled()) goBack();
@@ -2308,8 +2222,7 @@ public class MainActivity extends Activity {
     }
 
     private void applyVdFixture(TestExtras.VdCase sample, Intent intent) {
-        // dev-verify-4 D6：不论之前是哪个状态都撤掉测试通知。换主题时 Activity 会重建，新实例不知道上一个实例
-        // 发过 V20 / V22 的通知，只看 vdTest 会漏撤
+        // 换主题重建后 vdTest 不含前一个实例的状态，仍须撤销旧的 V20 / V22 通知。
         MirrorService.testVdNotification(this, false);
         Overlays.dismissNow(sheet);
         vdCast.closeFull();
@@ -2332,7 +2245,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** WP-P1-UI-B：V54–V61 夹具（V59 = V24 的首页 + 结束原因换成「镜投助手停了」）。 */
+    /** V54–V61 夹具（V59 = V24 的首页 + 结束原因换成「镜投助手停了」）。 */
     private void applyHelperFixture(VdHelperFixture sample, Intent intent) {
         // V59 的首页背景按内置路径画（集成时加；不然底部提示是 Shizuku 的），其余沿用原来的首页状态
         vdReason = sample.kind == VdHelperFixture.Case.V59 ? VdSetupFixtures.HELPER_LOST : null;
@@ -2348,24 +2261,21 @@ public class MainActivity extends Activity {
 
     /** 点镜投的填码通知回来（ENG-B 带 EXTRA_OPEN_PAIRING）：打开首次设置 / 重新配对页，停在配对那一步。 */
     private boolean openPairingFromNotif(Intent intent) {
-        boolean open;
         try {
-            open = intent.getBooleanExtra(com.jinyule.mirror.sender.adb.AdbPairingNotifier.EXTRA_OPEN_PAIRING, false);
+            if (!intent.getBooleanExtra(com.jinyule.mirror.sender.adb.AdbPairingNotifier.EXTRA_OPEN_PAIRING, false)) return false;
         } catch (RuntimeException e) {
             return false; // 外部传来解不开的 extra：当普通启动
         }
-        if (!open) return false;
         vdPages.openFromPairingNotif();
         return true;
     }
 
     private void handleIntent(Intent intent) {
-        if (intent == null) return;
-        if (openPairingFromNotif(intent)) return;
+        if (intent == null || openPairingFromNotif(intent)) return;
         // 本页是导出的启动页：联调用的 extra 只在 debug 构建里处理，防止其他应用停止投屏或拉起授权流程
         if (!BuildConfig.DEBUG || !TestExtras.enabled(getApplicationInfo().flags)) return;
         if (intent.getBooleanExtra("break_scan", false)) {
-            // dev-verify-4 R3-4：断行核对，结果在 logcat「断行核对」；--ef break_scale 1.5 按 1.5 倍字号排
+            // 断行核对，结果在 logcat「断行核对」；--ef break_scale 1.5 按 1.5 倍字号排
             BreakScan.run(ui, intent.getFloatExtra("break_scale", 1f));
             return;
         }
@@ -2376,12 +2286,11 @@ public class MainActivity extends Activity {
         }
         if (intent.hasExtra(TestExtras.EXTRA_VD_STATE)) {
             String key = intent.getStringExtra(TestExtras.EXTRA_VD_STATE);
-            // WP-P1-UI-B：V54–V61 由镜投助手设置页的夹具处理，首页背景用它指定的现有状态
+            // V54–V61 由镜投助手设置页的夹具处理，首页背景用它指定的现有状态
             VdHelperFixture helperFixture = VdHelperFixture.of(getApplicationInfo().flags, key,
                     intent.getStringExtra(VdHelperFixture.EXTRA_REASON));
             if (helperFixture != null) applyHelperFixture(helperFixture, intent);
             else {
-                // WP-P1-UI-A：V37–V53 的变体（vd_reason）
                 vdReason = intent.getStringExtra(TestExtras.EXTRA_VD_REASON);
                 applyVdFixture(TestExtras.vdCase(getApplicationInfo().flags, key), intent);
                 vdHelper.test(null);
@@ -2393,29 +2302,23 @@ public class MainActivity extends Activity {
             return;
         }
         String mode = intent.getStringExtra("mode");
-        if (mode != null && (mode.equals(Protocol.MODE_LOW_LATENCY) || mode.equals(Protocol.MODE_QUALITY))) {
-            chooseMode(mode);
-        }
+        if (Protocol.MODE_LOW_LATENCY.equals(mode) || Protocol.MODE_QUALITY.equals(mode)) chooseMode(mode);
         String fit = intent.getStringExtra("fit");
         if (DeviceHistory.isFit(fit)) {
-            // adb 测试用：--es fit contain|cover|stretch（与界面选项同步）
             chooseFit(fit);
             intent.removeExtra("fit");
         }
         String res = intent.getStringExtra("res");
         if ("720".equals(res) || "1080".equals(res)) {
-            // adb 测试用：--es res 720|1080（与界面选项同步）
             chooseResolution(Integer.parseInt(res));
             intent.removeExtra("res");
         }
         if (intent.hasExtra("autocrop")) {
-            // adb 测试用：--ez autocrop true|false（与界面开关同步）
             chooseCrop(intent.getBooleanExtra("autocrop", true));
             intent.removeExtra("autocrop");
         }
         String sw = intent.getStringExtra("switch");
         if (sw != null) {
-            // adb 测试用：投屏中 --es switch 地址（A20，不弹确认）
             intent.removeExtra("switch");
             AddressParser.Result r = AddressParser.parse(sw);
             if (r.ok()) MirrorService.switchTo(Target.of(null, r.host, r.port));
@@ -2499,7 +2402,7 @@ public class MainActivity extends Activity {
             boolean granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
             boolean noDialog = SystemClock.elapsedRealtime() - audioRequestAtMs < 500;
             if (!granted && noDialog && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
-                // 检视 m10：之前版本里已经永久拒绝过，系统没弹框直接回了拒绝 → 当场跳设置页
+                // 之前版本里已经永久拒绝过，系统没弹框直接回了拒绝 → 当场跳设置页
                 openAppSettings();
             }
             return;
@@ -2559,11 +2462,8 @@ public class MainActivity extends Activity {
         else activityResult(requestCode, resultCode, data);
     }
 
-    /**
-     * 补检视 m2：过渡实例收到的回调结果先存着，新实例 onResume 时补处理（新实例这时已从状态里恢复了
-     * pendingHost 等字段）。过渡实例只在 debug 构建换主题时出现。
-     */
-    private void deferResult(String what, java.util.function.Consumer<MainActivity> r) {
+    /** 主题过渡实例暂存回调，等新实例恢复 pendingHost 等字段后在 onResume 处理。 */
+    private void deferResult(String what, Consumer<MainActivity> r) {
         Log.i(TAG, "换主题的过渡实例收到" + what + "，留给重建后的页面处理");
         deferredResults.add(r);
     }
@@ -2571,7 +2471,7 @@ public class MainActivity extends Activity {
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        // 补检视 n6：退到后台后（投屏时可能很久）不留 App 图标位图
+        // 退到后台后（投屏时可能很久）不留 App 图标位图
         if (level >= TRIM_MEMORY_UI_HIDDEN) VdPages.clearIconCache();
     }
 
