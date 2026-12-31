@@ -12,26 +12,28 @@ import android.os.HandlerThread;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltin;
 import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot;
 
-/**
- * ENG-B 读的几项环境，回填进引擎快照（ENG-A a6943ac）：「这个 Wi‑Fi 没被允许」（#24）、通知能不能用（#26）、
- * 热点（#27）；并把「自动打开无线调试」接成引擎的钩子 {@link VdBuiltin#setWirelessAutoOn}。
- *
- * <p>什么时候刷新：进程起来（{@link #install}）、网络变了（常驻的网络回调）、页面回到前台（{@code touchPairing}）、
- * 配对会话变化、自动打开无线调试做完之后。
- */
+/** 进程启动、网络变化和前台刷新时，将无线调试、热点和通知环境回报给引擎。 */
 public final class AdbPairingEnv {
     private static final String TAG = "镜投.配对环境";
     private static volatile boolean installed;
     private static Handler handler;
 
-    private AdbPairingEnv() {
+    private AdbPairingEnv() {}
+
+    static Context application(Context context) {
+        Context app = context.getApplicationContext();
+        return app == null ? context : app;
     }
 
-    /** 幂等。 */
+    static NetworkRequest wifiRequest() {
+        return new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build();
+    }
+
     public static synchronized void install(Context context) {
         if (installed) return;
         installed = true;
-        Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        Context app = application(context);
         HandlerThread t = new HandlerThread("镜投-配对环境");
         t.start();
         handler = new Handler(t.getLooper());
@@ -43,23 +45,14 @@ public final class AdbPairingEnv {
 
     private static void watchNetwork(Context app) {
         ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
-        if (cm != null) {
-            try {
-                cm.registerNetworkCallback(new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                        .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), new ConnectivityManager.NetworkCallback() {
-                            @Override
-                            public void onAvailable(Network network) {
-                                onNetwork(app);
-                            }
-
-                            @Override
-                            public void onLost(Network network) {
-                                onNetwork(app);
-                            }
-                        }, handler);
-            } catch (RuntimeException e) {
-                AdbLog.w(TAG, "监听网络变化失败", e);
-            }
+        if (cm == null) return;
+        try {
+            cm.registerNetworkCallback(wifiRequest(), new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) { onNetwork(app); }
+                @Override public void onLost(Network network) { onNetwork(app); }
+            }, handler);
+        } catch (RuntimeException e) {
+            AdbLog.w(TAG, "监听网络变化失败", e);
         }
     }
 
@@ -69,9 +62,8 @@ public final class AdbPairingEnv {
         refresh(app);
     }
 
-    /** 在后台线程上重新读并回报（任何线程调）。 */
     public static void refresh(Context context) {
-        Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        Context app = application(context);
         Handler h = handler;
         Runnable r = () -> {
             try {
@@ -88,14 +80,12 @@ public final class AdbPairingEnv {
         else r.run();
     }
 
-    /** 页面拿着 Activity 时调：能分出「被永久拒绝」（主线程调，读很快）。 */
     public static AdbPairingNotifCheck.Result refreshNotif(Activity activity) {
         AdbPairingNotifCheck.Result r = AdbPairingNotifCheck.read(activity);
         VdBuiltin.reportNotifUsable(activity, notif(r));
         return r;
     }
 
-    /** 引擎钩子（引擎线程上调，阻塞）。 */
     static VdBuiltin.WirelessAutoOn.Outcome enableWireless(Context app) throws InterruptedException {
         VdBuiltinSnapshot s = VdBuiltin.get(app).snapshot();
         WirelessDebugAutoOn.Outcome o = WirelessDebugSwitch.get(app).request(s.autoPrepare, !s.noWd);
@@ -103,44 +93,27 @@ public final class AdbPairingEnv {
         return outcome(o);
     }
 
-    /** 纯函数（单测）：ENG-B 的结果 → 引擎钩子的结果。写入被拒也按「这个 Wi‑Fi 没被允许」处理（协调者 12-19）。 */
+    /** 写入被拒按这个网络不允许处理。 */
     static VdBuiltin.WirelessAutoOn.Outcome outcome(WirelessDebugAutoOn.Outcome o) {
         if (o == null) return VdBuiltin.WirelessAutoOn.Outcome.FAILED;
-        switch (o) {
-            case ON:
-                return VdBuiltin.WirelessAutoOn.Outcome.ON;
-            case NOT_ALLOWED:
-            case REFUSED:
-                return VdBuiltin.WirelessAutoOn.Outcome.NOT_ALLOWED;
-            case WAIT:
-            case SKIPPED:
-            case NO_WIFI:
-            case UNSUPPORTED:
-            default:
-                return VdBuiltin.WirelessAutoOn.Outcome.SKIPPED;
-        }
+        return switch (o) {
+            case ON -> VdBuiltin.WirelessAutoOn.Outcome.ON;
+            case NOT_ALLOWED, REFUSED -> VdBuiltin.WirelessAutoOn.Outcome.NOT_ALLOWED;
+            default -> VdBuiltin.WirelessAutoOn.Outcome.SKIPPED;
+        };
     }
 
-    /** 纯函数（单测）。 */
     static VdBuiltinSnapshot.NotifUsable notif(AdbPairingNotifCheck.Result r) {
         if (r == null) return VdBuiltinSnapshot.NotifUsable.UNKNOWN;
-        switch (r) {
-            case OK:
-                return VdBuiltinSnapshot.NotifUsable.OK;
-            case NO_PERMISSION:
-                return VdBuiltinSnapshot.NotifUsable.NO_PERMISSION;
-            case PERMISSION_BLOCKED:
-                return VdBuiltinSnapshot.NotifUsable.PERMISSION_DENIED_FOREVER;
-            case OFF:
-                return VdBuiltinSnapshot.NotifUsable.CHANNEL_OFF;
-            case LOW:
-                return VdBuiltinSnapshot.NotifUsable.CHANNEL_LOW;
-            default:
-                return VdBuiltinSnapshot.NotifUsable.UNKNOWN;
-        }
+        return switch (r) {
+            case OK -> VdBuiltinSnapshot.NotifUsable.OK;
+            case NO_PERMISSION -> VdBuiltinSnapshot.NotifUsable.NO_PERMISSION;
+            case PERMISSION_BLOCKED -> VdBuiltinSnapshot.NotifUsable.PERMISSION_DENIED_FOREVER;
+            case OFF -> VdBuiltinSnapshot.NotifUsable.CHANNEL_OFF;
+            case LOW -> VdBuiltinSnapshot.NotifUsable.CHANNEL_LOW;
+        };
     }
 
-    /** 纯函数（单测）。 */
     static VdBuiltinSnapshot.Tri tri(HotspotProbe.State s) {
         if (s == HotspotProbe.State.ON) return VdBuiltinSnapshot.Tri.ON;
         if (s == HotspotProbe.State.OFF) return VdBuiltinSnapshot.Tri.OFF;

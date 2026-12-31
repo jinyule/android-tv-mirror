@@ -23,25 +23,16 @@ import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * 无线调试开关的安卓那边（IMPL-SPEC §12.10.13 #24）：读写 {@code Settings.Global.adb_wifi_enabled}、
- * 当前网络的标识（记「这个 Wi‑Fi 没被允许」用）、以及一份进程内的 {@link WirelessDebugAutoOn}。
- *
- * <p>写的路径（协调者 12-19）：助手在运行就经助手写（{@link HelperWriter}，由 ENG-A 的引擎接上）；
- * 助手不在、镜投自己持有 WRITE_SECURE_SETTINGS 就直接写；都没有走引导（V50）。授权每次实时查，不缓存。
- */
+/** 无线调试开关与网络标识。实时检查助手和授权，助手优先，都不可用则转引导。 */
 public final class WirelessDebugSwitch {
     private static final String TAG = "镜投.无线调试";
-    /** Settings.Global.ADB_WIFI_ENABLED 是隐藏常量，值就是这个。 */
     public static final String ADB_WIFI_ENABLED = "adb_wifi_enabled";
     private static final String PREFS = "adb_wireless_auto_on";
     private static final String KEY_BLOCKED = "blocked_networks";
     /** 读不到 BSSID 时系统给的占位值（没有定位权限时就是它）。 */
     static final String REDACTED_BSSID = "02:00:00:00:00:00";
 
-    /** 经助手写设置（ENG-A 的引擎实现；助手没在运行返回 false）。 */
     public interface HelperWriter {
-        /** 助手此刻在不在（就绪、Binder 通）。 */
         boolean ready();
 
         /** 经助手执行 {@code settings put global <key> <value>}；成功返回 true。阻塞。 */
@@ -56,28 +47,17 @@ public final class WirelessDebugSwitch {
     private final WirelessDebugAutoOn autoOn;
 
     private WirelessDebugSwitch(Context context) {
-        app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        app = AdbPairingEnv.application(context);
         SharedPreferences p = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         autoOn = new WirelessDebugAutoOn(new WirelessDebugAutoOn.Io() {
-            @Override
-            public Boolean read() {
-                return WirelessDebugSwitch.read(app);
-            }
+            @Override public Boolean read() { return WirelessDebugSwitch.read(app); }
 
-            @Override
-            public boolean write(WirelessDebugAutoOn.Writer via) throws Exception {
+            @Override public boolean write(WirelessDebugAutoOn.Writer via) throws Exception {
                 return writeOn(app, via);
             }
         }, SystemClock::elapsedRealtime, Thread::sleep, new WirelessDebugAutoOn.Store() {
-            @Override
-            public String load() {
-                return p.getString(KEY_BLOCKED, "");
-            }
-
-            @Override
-            public void save(String value) {
-                p.edit().putString(KEY_BLOCKED, value).apply();
-            }
+            @Override public String load() { return p.getString(KEY_BLOCKED, ""); }
+            @Override public void save(String value) { p.edit().putString(KEY_BLOCKED, value).apply(); }
         });
     }
 
@@ -90,21 +70,10 @@ public final class WirelessDebugSwitch {
         }
     }
 
-    /** ENG-A 的引擎在助手就绪 / 停止时接上或拿掉（null）。 */
-    public static void setHelperWriter(HelperWriter w) {
-        helperWriter = w;
-    }
+    public static void setHelperWriter(HelperWriter w) { helperWriter = w; }
+    public WirelessDebugAutoOn policy() { return autoOn; }
 
-    public WirelessDebugAutoOn policy() {
-        return autoOn;
-    }
-
-    /**
-     * 需要启动助手、无线调试关着时调（后台线程）：判定 → 该写就写 → 等 3 秒看结果。
-     *
-     * @param wants 「重启后自动准备」开着（ENG-A / UI-B 的设置）
-     * @param usable 这台手机有无线调试（选路的 {@code !noWd}）
-     */
+    /** 仅后台调用。wants 代表自动准备开关，usable 表示设备支持无线调试。 */
     public WirelessDebugAutoOn.Outcome request(boolean wants, boolean usable) throws InterruptedException {
         WirelessDebugAutoOn.Writer via = writer();
         boolean wifi = onWifi(app);
@@ -115,26 +84,14 @@ public final class WirelessDebugSwitch {
         return o;
     }
 
-    /** 此刻用哪条路写（实时查授权，不缓存）。 */
     public WirelessDebugAutoOn.Writer writer() {
         HelperWriter h = helperWriter;
         return WirelessDebugAutoOn.Writer.pick(h != null && h.ready(), hasPermission(app));
     }
 
-    /** 当前网络是不是被记成「没被允许」（选路的 {@code notAllowed}）。 */
-    public boolean notAllowedHere() {
-        return autoOn.isBlocked(currentKey());
-    }
-
-    /** 网络变了：限频从头算。 */
-    public void onNetworkChanged() {
-        autoOn.reset();
-    }
-
-    /** 看到无线调试开着（用户亲手打开、或系统自己开了）：这个网络不再记成没被允许。 */
-    public void onSawOn() {
-        autoOn.sawOn(currentKey());
-    }
+    public boolean notAllowedHere() { return autoOn.isBlocked(currentKey()); }
+    public void onNetworkChanged() { autoOn.reset(); }
+    public void onSawOn() { autoOn.sawOn(currentKey()); }
 
     // —— 系统读写 ——
 
@@ -152,22 +109,15 @@ public final class WirelessDebugSwitch {
     }
 
     static boolean writeOn(Context context, WirelessDebugAutoOn.Writer via) throws Exception {
-        switch (via) {
-            case HELPER: {
+        return switch (via) {
+            case HELPER -> {
                 HelperWriter h = helperWriter;
-                if (h == null || !h.ready()) {
-                    // 助手刚好没了：镜投自己有授权就自己写
-                    if (hasPermission(context)) return putDirect(context);
-                    return false;
-                }
-                return h.putGlobal(ADB_WIFI_ENABLED, "1");
+                if (h == null || !h.ready()) yield hasPermission(context) && putDirect(context);
+                yield h.putGlobal(ADB_WIFI_ENABLED, "1");
             }
-            case APP:
-                return putDirect(context);
-            case NONE:
-            default:
-                return false;
-        }
+            case APP -> putDirect(context);
+            case NONE -> false;
+        };
     }
 
     private static boolean putDirect(Context context) {
@@ -175,11 +125,7 @@ public final class WirelessDebugSwitch {
         return Settings.Global.putInt(context.getContentResolver(), ADB_WIFI_ENABLED, 1);
     }
 
-    /** 当前默认网络是 Wi‑Fi（不要求能上网）。 */
-    public static boolean onWifi(Context context) {
-        Network n = wifiNetwork(context);
-        return n != null;
-    }
+    public static boolean onWifi(Context context) { return wifiNetwork(context) != null; }
 
     private static Network wifiNetwork(Context context) {
         ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
@@ -195,17 +141,12 @@ public final class WirelessDebugSwitch {
         return null;
     }
 
-    /**
-     * 当前 Wi‑Fi 的标识：能读到 BSSID 就用它（系统的「始终允许」名单也是按 BSSID 记的）；
-     * 镜投没有定位权限时 BSSID 是占位值，退到「网关地址 + 网段」（同一个家里的路由器一般不变）。都读不到为 null。
-     * 网关指纹的规则见 {@link #gatewayKeys}；只读不迁移，记录的迁移在 {@link #currentKey()} 里做。
-     */
+    /** 只读。优先 BSSID，其次网关与前缀；两者均无则返回 null。 */
     public static String networkKey(Context context) {
         String[] k = networkKeys(context);
         return k == null ? null : k[0];
     }
 
-    /** {@code [新规则的标识, 旧规则的标识或 null]}；没连 Wi‑Fi 为 null。 */
     private static String[] networkKeys(Context context) {
         Network n = wifiNetwork(context);
         if (n == null) return null;
@@ -214,7 +155,7 @@ public final class WirelessDebugSwitch {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             NetworkCapabilities c = cm.getNetworkCapabilities(n);
             TransportInfo ti = c == null ? null : c.getTransportInfo();
-            if (ti instanceof WifiInfo) bssid = ((WifiInfo) ti).getBSSID();
+            if (ti instanceof WifiInfo info) bssid = info.getBSSID();
         }
         List<InetAddress> gateways = new ArrayList<>();
         List<Addr> addrs = new ArrayList<>();
@@ -228,9 +169,7 @@ public final class WirelessDebugSwitch {
         return keys(bssid, gateways, addrs);
     }
 
-    /**
-     * 此刻的网络标识，并把这个网络按旧规则记下的「没被允许」改记到新标识上（迁移只在这里做，见 {@link #keys}）。
-     */
+    /** 仅此处迁移网络。旧链路本地网关可能冲突，由首个匹配的网络认领。 */
     private String currentKey() {
         String[] k = networkKeys(app);
         if (k == null) return null;
@@ -240,7 +179,6 @@ public final class WirelessDebugSwitch {
         return k[0];
     }
 
-    /** 一个接口地址（{@code LinkAddress} 的纯数据版，单测用）。 */
     static final class Addr {
         final InetAddress ip;
         final int prefix;
@@ -251,34 +189,15 @@ public final class WirelessDebugSwitch {
         }
     }
 
-    /**
-     * 纯函数（单测）：{@code [新标识, 旧标识]}。读得到 BSSID 时两者相同，旧标识给 null；读不到时按网关指纹
-     * （{@link #gatewayKeys}）。
-     *
-     * <p><b>迁移规则</b>（P1 走查 #29）：旧规则在这台手机、这个网络上算出来的标识，就是旧版本当时记下的那一条。
-     * 所以只要「新标识没记过、旧标识记过」，就说明旧版本在这个网络上记过「没被允许」——把那条改记到新标识上
-     * （{@link WirelessDebugAutoOn#adopt}），不当成换了网络。旧记录里的 {@code fe80::} 网关本来就会在不同的家之间撞上，
-     * 迁移时第一个对得上的网络认领它，之后按新标识记，不再撞；没对上的旧记录照旧排队，满 16 条时最早的先被挤掉。
-     */
+    /** 返回新指纹和不同的旧指纹，缺失值为 null。 */
     static String[] keys(String bssid, List<InetAddress> defaultGateways, List<Addr> addrs) {
         if (usableBssid(bssid)) return new String[] {key(bssid, null, -1), null};
         String[] gw = gatewayKeys(defaultGateways, addrs);
-        String now = gw[0];
-        String legacy = gw[1];
-        if (legacy != null && legacy.equals(now)) legacy = null;
-        return now == null && legacy == null ? null : new String[] {now, legacy};
+        if (gw[1] != null && gw[1].equals(gw[0])) gw[1] = null;
+        return gw[0] == null && gw[1] == null ? null : gw;
     }
 
-    /**
-     * 网关指纹（纯函数，单测）：{@code [新规则, 旧规则]}，各自读不到为 null。
-     * <ul>
-     *   <li>新规则：优先 IPv4 默认网关，网段取第一个 IPv4 地址的前缀长度；没有 IPv4 网关才看 IPv6，
-     *       跳过 {@code fe80::/10} 链路本地网关（{@code fe80::1} 是很多路由器的通用默认值，不同的家会撞上），
-     *       网段取第一个非链路本地的 IPv6 地址。格式不变：{@code gw:<网关>/<前缀长度>}，所以第一条默认路由本来就是
-     *       IPv4、第一个地址也是 IPv4 的手机，新旧标识完全一样。</li>
-     *   <li>旧规则（P1，只用来迁移）：第一条带网关的默认路由，不分地址族；前缀取第一个接口地址的。</li>
-     * </ul>
-     */
+    /** 新规则优先 IPv4，其次非链路本地 IPv6，取同族前缀。旧规则沿用第一条网关和第一个接口前缀。 */
     static String[] gatewayKeys(List<InetAddress> defaultGateways, List<Addr> addrs) {
         String legacy = null;
         InetAddress v4 = null;
@@ -297,12 +216,8 @@ public final class WirelessDebugSwitch {
                 }
             }
         }
-        String now = null;
-        if (v4 != null) {
-            now = key(null, v4.getHostAddress(), prefixOf(addrs, true));
-        } else if (v6 != null) {
-            now = key(null, v6.getHostAddress(), prefixOf(addrs, false));
-        }
+        InetAddress gateway = v4 == null ? v6 : v4;
+        String now = gateway == null ? null : key(null, gateway.getHostAddress(), prefixOf(addrs, v4 != null));
         return new String[] {now, legacy};
     }
 
@@ -323,7 +238,6 @@ public final class WirelessDebugSwitch {
         return bssid != null && !bssid.isEmpty() && !REDACTED_BSSID.equals(bssid);
     }
 
-    /** 纯函数（单测）：BSSID 优先，读不到退网关指纹。 */
     static String key(String bssid, String gateway, int prefix) {
         if (usableBssid(bssid)) {
             return "bssid:" + bssid.toLowerCase(java.util.Locale.ROOT).replace(",", "");

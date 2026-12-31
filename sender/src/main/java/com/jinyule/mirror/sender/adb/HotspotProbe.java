@@ -24,22 +24,15 @@ public final class HotspotProbe {
     static final int AP_ENABLED = 13;
     static final int AP_FAILED = 14;
 
-    private HotspotProbe() {
-    }
+    private HotspotProbe() {}
 
     /** 广播里的状态值 → 开关（纯函数，单测）；不认识的值（含 -1 = 没有这个 extra）为 UNKNOWN。 */
     static State ofApState(int v) {
-        switch (v) {
-            case AP_ENABLED:
-            case AP_ENABLING:
-                return State.ON;
-            case AP_DISABLED:
-            case AP_DISABLING:
-            case AP_FAILED:
-                return State.OFF;
-            default:
-                return State.UNKNOWN;
-        }
+        return switch (v) {
+            case AP_ENABLED, AP_ENABLING -> State.ON;
+            case AP_DISABLED, AP_DISABLING, AP_FAILED -> State.OFF;
+            default -> State.UNKNOWN;
+        };
     }
 
     /** 两路结果合起来：粘性广播读到就用它，否则用反射的，都没有为 UNKNOWN（纯函数，单测）。 */
@@ -52,12 +45,10 @@ public final class HotspotProbe {
     public static State read(Context context) {
         State sticky = State.UNKNOWN;
         try {
-            Intent i;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                i = context.registerReceiver(null, new IntentFilter(ACTION_AP_STATE), Context.RECEIVER_NOT_EXPORTED);
-            } else {
-                i = context.registerReceiver(null, new IntentFilter(ACTION_AP_STATE));
-            }
+            IntentFilter filter = new IntentFilter(ACTION_AP_STATE);
+            Intent i = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    ? context.registerReceiver(null, filter, Context.RECEIVER_NOT_EXPORTED)
+                    : context.registerReceiver(null, filter);
             if (i != null) sticky = ofApState(i.getIntExtra(EXTRA_AP_STATE, -1));
         } catch (RuntimeException e) {
             AdbLog.w("镜投.热点", "读热点广播失败", e);
@@ -72,7 +63,7 @@ public final class HotspotProbe {
             WifiManager wm = context.getApplicationContext().getSystemService(WifiManager.class);
             if (wm == null) return null;
             Object v = WifiManager.class.getMethod("isWifiApEnabled").invoke(wm);
-            return v instanceof Boolean ? (Boolean) v : null;
+            return v instanceof Boolean enabled ? enabled : null;
         } catch (ReflectiveOperationException | RuntimeException e) {
             return null;
         }
