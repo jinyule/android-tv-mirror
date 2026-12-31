@@ -126,15 +126,7 @@ public final class VdServiceConnector implements VdServiceBinding {
     private void finish(VdError why) {
         if (finished) return;
         finished = true;
-        handler.removeCallbacks(timeout);
-        IBinder b = serviceBinder;
-        serviceBinder = null;
-        if (b != null) {
-            try {
-                b.unlinkToDeath(death, 0);
-            } catch (RuntimeException ignored) {
-            }
-        }
+        detachBinder();
         Callback cb = callback;
         if (cb != null) handler.post(() -> cb.onServiceDisconnected(why));
     }
@@ -144,6 +136,11 @@ public final class VdServiceConnector implements VdServiceBinding {
     public void unbind() {
         finished = true;
         callback = null;
+        detachBinder();
+        client.removeUserService(connection, ShizukuClient.userServiceRemoveArgs(component, SERVICE_TAG));
+    }
+
+    private void detachBinder() {
         handler.removeCallbacks(timeout);
         IBinder b = serviceBinder;
         serviceBinder = null;
@@ -153,7 +150,6 @@ public final class VdServiceConnector implements VdServiceBinding {
             } catch (RuntimeException ignored) {
             }
         }
-        client.removeUserService(connection, ShizukuClient.userServiceRemoveArgs(component, SERVICE_TAG));
     }
 
     /** Shizuku 按这个值判断要不要重启已在跑的服务：重装 APK（versionCode 不变的 debug 包）也要换新服务。 */

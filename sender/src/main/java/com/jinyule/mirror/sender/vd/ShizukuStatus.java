@@ -1,8 +1,6 @@
 package com.jinyule.mirror.sender.vd;
 
-/**
- * Shizuku 当前能不能用、不能用时该怎么引导（WP-V-design.md 第 7 节）。纯逻辑，见 {@link #classify}。
- */
+/** Shizuku 可用性和引导（WP-V-design.md 第 7 节）。 */
 public enum ShizukuStatus {
     UNSUPPORTED_ANDROID("系统低于 Android 11，不支持虚拟屏模式"),
     NOT_INSTALLED("没有安装 Shizuku：请先安装 Shizuku"),
@@ -24,23 +22,10 @@ public enum ShizukuStatus {
 
     public final String hint;
 
-    ShizukuStatus(String hint) {
-        this.hint = hint;
-    }
+    ShizukuStatus(String hint) { this.hint = hint; }
+    public boolean ready() { return this == READY; }
 
-    public boolean ready() {
-        return this == READY;
-    }
-
-    /**
-     * @param installed      手机上装了 Shizuku 管理器（moe.shizuku.privileged.api）
-     * @param binderAlive    收到了 Shizuku 服务端的 binder 且还活着
-     * @param serverVersion  服务端在 bindApplication 里报的版本，没握手成功时为 -1
-     * @param attach         attachApplication 握手：{@link #ATTACH_PENDING} 等回复，{@link #ATTACH_OK} 收到了
-     *                       bindApplication，{@link #ATTACH_FAILED} 服务端不认这个握手（老版本）
-     * @param granted        已授权
-     * @param denyForever    用户选了「拒绝且不再询问」（服务端的 shouldShowRequestPermissionRationale）
-     */
+    /** attach 为握手状态，serverVersion 来自 bindApplication（未知为 -1）。denyForever 表示拒绝且不再询问。 */
     public static ShizukuStatus classify(int sdk, boolean installed, boolean binderAlive, int attach,
                                          int serverVersion, boolean granted, boolean denyForever) {
         if (sdk < MIN_SDK) return UNSUPPORTED_ANDROID;

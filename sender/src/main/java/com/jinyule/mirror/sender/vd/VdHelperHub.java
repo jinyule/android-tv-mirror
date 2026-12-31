@@ -32,12 +32,8 @@ import android.os.SystemClock;
 import com.jinyule.mirror.sender.adb.AdbLog;
 
 /**
- * 镜投进程里镜投助手 Binder 的落点。助手经 {@link VdHelperProvider} 交来 Binder，在这里核对后收下，再转给
- * {@link VdHelperConnector}（包括镜投被杀重启后、助手用 resume 口令主动来的重新交接）。每个进程一份。
- *
- * <p>核对顺序：调用方 uid 2000、自报 uid/pid 与调用方一致、跑的是当前这份 APK、带了 Binder → 口令对（不碰对方 Binder）
- * → <b>锁外</b>调一次对方 Binder 拿版本、uid、pid（检视 m6：跨进程调用没有超时，不能拿着锁调）→ 回锁里用掉口令、换发下一枚。
- * 「当前助手」只在连接器里记一份（检视 M2）。
+ * 助手交接入口。锁内先核对调用方、APK 和口令，锁外才探测 Binder 身份（跨进程调用无超时）。
+ * 当前助手只由连接器保存，认领时再消费和轮换口令。
  */
 public final class VdHelperHub {
     private static final String TAG = "镜投.助手交接";
@@ -48,12 +44,8 @@ public final class VdHelperHub {
     /** 交接结果的去处（正式是连接器；单测换成假的）。 */
     interface Sink {
         /**
-         * 核对通过的一次交接。resumed：用的是 resume 口令（镜投重启后助手主动来）还是启动口令。返回 false = 不收
-         * （集成检视 A6：用户停了、这一代已作废、已有助手），hub 回拒绝，助手退出。
-         *
-         * <p>复检 M2：nonce 是助手带来的口令（连接器拿它核对是不是这一代签发的启动口令）。口令在 hub 这边只核对、不用掉；
-         * 连接器决定收下时，在自己的锁里调 commit.consume() 用掉口令、换发 resume 口令，拿到非 null 才算收下并返回 true。
-         * 这样认领、成功回执和口令轮换是同一次接受；不收的交接不轮换，已在跑的助手手里的 resume 口令保留。
+         * resumed 区分 resume 和启动口令。接收方在自己的锁内核对代次与 nonce，commit.consume() 非空才能回成功。
+         * 拒绝时不轮换 resume，助手自行退出。
          */
         boolean onHandoff(IVdService service, int pid, int uid, boolean resumed, String nonce, Commit commit);
     }
@@ -102,9 +94,7 @@ public final class VdHelperHub {
     }
 
     /** 单测用：换时钟。 */
-    void setClock(java.util.function.LongSupplier c) {
-        clock = c;
-    }
+    void setClock(java.util.function.LongSupplier c) { clock = c; }
 
     /** 单测用。 */
     VdHelperHub(VdHelperNonces nonces, Probe probe, Sink sink, String appApk) {
@@ -116,19 +106,13 @@ public final class VdHelperHub {
     }
 
     /** 经 adbd 起新助手前调：这个一次性口令经 exec 流的标准输入交给助手。 */
-    public String issueLaunchNonce() {
-        return nonces.issueLaunch();
-    }
+    public String issueLaunchNonce() { return nonces.issueLaunch(); }
 
     /** 有发出去的 resume 口令：可能有助手还活着、镜投刚起来时它会来重新交接（M2 的宽限）。 */
-    public boolean mayResume() {
-        return nonces.hasResume();
-    }
+    public boolean mayResume() { return nonces.hasResume(); }
 
     /** 口令全部作废：还活着的助手下次来交接会被拒绝并自己退出（检视 M3：停止和解除配对都要调）。 */
-    public void forget() {
-        nonces.clear();
-    }
+    public void forget() { nonces.clear(); }
 
     private synchronized Sink sink() {
         if (sink == null) sink = VdHelperConnector.get(app);
@@ -186,8 +170,7 @@ public final class VdHelperHub {
             return reject(callingUid, callingPid, stale ? VdHelperHandoff.Reject.BAD_NONCE
                     : VdHelperHandoff.Reject.NOT_WANTED);
         }
-        Bundle reply = new Bundle();
-        reply.putBoolean(VdHelperHandoff.KEY_ACCEPTED, true);
+        Bundle reply = response(true);
         reply.putString(VdHelperHandoff.KEY_NEXT, next);
         reply.putBinder(VdHelperHandoff.KEY_TOKEN, token);
         AdbLog.i(TAG, "收下助手：pid " + callingPid + " uid " + callingUid + (resumed ? "（重新交接）" : ""));
@@ -237,8 +220,12 @@ public final class VdHelperHub {
             }
         }
         AdbLog.i(TAG, "对端确认：uid " + callingUid + (ok ? "，通过" : "，不通过"));
+        return response(ok);
+    }
+
+    private static Bundle response(boolean accepted) {
         Bundle b = new Bundle();
-        b.putBoolean(VdHelperHandoff.KEY_ACCEPTED, ok);
+        b.putBoolean(VdHelperHandoff.KEY_ACCEPTED, accepted);
         return b;
     }
 
@@ -261,14 +248,11 @@ public final class VdHelperHub {
     }
 
     /** 单测用：还挂着几条记录。 */
-    synchronized int challengeRecords() {
-        return challenges.size() + answered.size();
-    }
+    synchronized int challengeRecords() { return challenges.size() + answered.size(); }
 
     private static Bundle reject(int callingUid, int callingPid, VdHelperHandoff.Reject why) {
         AdbLog.w(TAG, "拒绝交接：" + why.name() + "（调用方 uid " + callingUid + " pid " + callingPid + "）");
-        Bundle b = new Bundle();
-        b.putBoolean(VdHelperHandoff.KEY_ACCEPTED, false);
+        Bundle b = response(false);
         b.putString(VdHelperHandoff.KEY_REASON, why.name());
         return b;
     }

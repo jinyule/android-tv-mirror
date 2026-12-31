@@ -37,10 +37,7 @@ public final class VdParams {
     public static final int DEFAULT_LONG = 1920;
     public static final int DEFAULT_SHORT = 1080;
 
-    public final int width;
-    public final int height;
-    public final int dpi;
-    public final int flags;
+    public final int width, height, dpi, flags;
 
     public VdParams(int width, int height, int dpi, int flags) {
         this.width = width;
@@ -62,13 +59,9 @@ public final class VdParams {
 
     /** 横屏尺寸：长边、短边各向下取 16 的倍数；正好 16:9 的框（1920×1080、1280×720）原样用。 */
     static int[] size(int boxLong, int boxShort) {
-        int l = boxLong > 0 ? boxLong : DEFAULT_LONG;
-        int s = boxShort > 0 ? boxShort : DEFAULT_SHORT;
-        if (s > l) {
-            int t = l;
-            l = s;
-            s = t;
-        }
+        int w = boxLong > 0 ? boxLong : DEFAULT_LONG;
+        int h = boxShort > 0 ? boxShort : DEFAULT_SHORT;
+        int l = Math.max(w, h), s = Math.min(w, h);
         if (l * 9 == s * 16) return new int[] {l, s};
         return new int[] {Math.max(16, l / 16 * 16), Math.max(16, s / 16 * 16)};
     }
@@ -83,7 +76,7 @@ public final class VdParams {
     public static int flagsFor(int sdk) {
         int f = FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_SUPPORTS_TOUCH | FLAG_OWN_CONTENT_ONLY
                 | FLAG_DESTROY_CONTENT_ON_REMOVAL;
-        if (sdk >= TRUSTED_SDK) {
+        if (trusted(sdk)) {
             f |= FLAG_TRUSTED | FLAG_OWN_DISPLAY_GROUP | FLAG_ALWAYS_UNLOCKED | FLAG_TOUCH_FEEDBACK_DISABLED;
         }
         if (sdk >= OWN_FOCUS_SDK) f |= FLAG_OWN_FOCUS | FLAG_DEVICE_DISPLAY_GROUP;
@@ -91,9 +84,7 @@ public final class VdParams {
     }
 
     /** 这个系统上建的是不是可信屏（不是的话锁屏可能停、焦点和主屏共用）。 */
-    public static boolean trusted(int sdk) {
-        return sdk >= TRUSTED_SDK;
-    }
+    public static boolean trusted(int sdk) { return sdk >= TRUSTED_SDK; }
 
     private static final String[] FLAG_NAMES = {
             "PUBLIC", "PRESENTATION", "SECURE", "OWN_CONTENT_ONLY", "AUTO_MIRROR", "UNIQUE", "SUPPORTS_TOUCH",
