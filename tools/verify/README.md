@@ -1,6 +1,6 @@
 # 公共协议与模型复核
 
-历史基线为 `extreme-opt-base` 的 `76d8dff7`，父提交为 `f8ee4b41`。先区分三类证据。
+历史基线为 `76d8dff7`，父提交为 `f8ee4b41`。先区分三类证据。
 
 - **检出源码实测**。Gradle 运行 common 测试，`cross_check.py` 编译两端协议和帧时间例程，`--java` 编译 V3 选定类。它们覆盖下述输入和断言。
 - **手写模型**。`formal_verify.py` 中 base 指历史基线，before 指父提交，common 指 Java 时钟修复。带提交号的算式按该版源码转录。脚本不从工作树自动推导这些算式。candidate 是假设的替代算法。
@@ -19,8 +19,8 @@ python3 -m pip install z3-solver
 ```
 
 ```sh
-# 本机 Homebrew JDK 路径，其他机器按需调整
-export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
+# 使用 Homebrew 安装的 JDK 17 时，按以下方式设置环境。
+export JAVA_HOME="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
 export PATH="$JAVA_HOME/bin:$PATH"
 ./gradlew :common:test --rerun-tasks
 ./gradlew :common:test --rerun-tasks -Dprop.trials=1000
@@ -46,7 +46,7 @@ python3 tools/verify/cross_check.py --ios-ref 7549e4e4 --android-ref e440c223
 
 ## 跨端实测与历史对照
 
-默认以脚本所在仓库为根，直接读取 common、ios 和 sender 文件，包含未提交改动。只有显式传入的端才读对应 Git 对象。Java common 始终取本地文件。缺少所需源码或函数会失败，无历史版本回退。单独的 opt-common 分支尚未包含新版 FramePacer，需用上面的对照命令。Android 只提取 `presentationNs`，Swift 只提取 `FrameClock` 结构体，两端协议编译实际源文件。在临时目录内执行，无设备、编码器和平台调度。
+默认以脚本所在仓库为根，直接读取 common、ios 和 sender 文件，包含未提交改动。只有显式传入的端才读对应 Git 对象。Java common 始终取本地文件。缺少所需源码或函数会失败，无历史版本回退。复测尚未合入新版 FramePacer 的历史提交时，请用上面的对照命令。Android 只提取 `presentationNs`，Swift 只提取 `FrameClock` 结构体，两端协议编译实际源文件。在临时目录内执行，无设备、编码器和平台调度。
 
 早期跨端驱动使用 common `9435ef04`、iOS `7549e4e4`、Android `e440c223` 的临时导出树。合入 `aadd8305` 后默认从完整集成树取源码，重跑下列检查。Java 默认 Golden 三份文件与仓库逐字节相同，Swift 的 GoldenTests 另读默认集和 10 倍种子 123 数据，两次各 11 项通过。原 Golden 的确认事件不携带 waitId，轮次互通另测。
 

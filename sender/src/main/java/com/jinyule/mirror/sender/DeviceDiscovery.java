@@ -78,7 +78,7 @@ final class DeviceDiscovery {
     /**
      * @param unicastHosts 历史里的电视地址。IP 字面量直接单播；主机名放到单独的线程解析（检视 m5：解析可能卡住几秒，
      *                     不能拖住广播和收包窗口），窗口内解析出来就补发，应答按「解析结果 → 原主机名」记回历史里的 host
-     * @param enough 听到这一台就够了，不等收包窗口走完（桌面图标只找一台，day4-shortcut）
+     * @param enough 听到这一台就够了，不等收包窗口走完（桌面图标只找一台）
      */
     static List<Found> discover(Context ctx, int timeoutMs, List<String> unicastHosts, Predicate<Found> enough) {
         try (DatagramSocket socket = new DatagramSocket()) {

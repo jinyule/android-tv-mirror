@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * 首页上和快捷图标有关的两处（day4-shortcut）：从图标进来没投成时的提示卡（{@link #card}），和「放到桌面」那一行
+ * 首页上和快捷图标有关的两处：从图标进来没投成时的提示卡（{@link #card}），和「放到桌面」那一行
  * （{@link #pinRow}）。首页只管摆放和每处一行调用，内容都在这里。
  *
  * <p>提示放在进程里，不经 Intent 传：首页是对外开放的，别的 App 不能借它显示假的「没找到电视」。
