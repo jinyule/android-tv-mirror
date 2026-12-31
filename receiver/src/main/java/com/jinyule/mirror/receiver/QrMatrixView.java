@@ -7,13 +7,8 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.view.View;
 
-/**
- * 白底圆角卡上的二维码（DESIGN-qr-pairing §4.2）：卡（白色圆角底）本身就是四边 4 模块的静区；矩阵先画成一张
- * {@code n × n} 的黑白 Bitmap，再关掉过滤按整数倍放大画进静区以内（圆角只落在静区上，不用裁剪）。只用 API 1 就有的东西
- * （{@code GradientDrawable} 圆角、{@code Paint.setFilterBitmap(false)}），不用 setClipToOutline、矢量图。
- * 卡边长 = 模块边长 × (n + 8)，由 {@link QrPairLayout} 算，View 自己按这个尺寸量。
- */
-final class QrMatrixView extends View {
+/** 配对码专用。n × n 位图禁用过滤，整数倍放大到白卡的四模块静区内，圆角不碰矩阵。 */
+final class QrMatrixView extends QrTile {
     private final Paint paint = new Paint();
     private final Rect dst = new Rect();
     private QrMatrix matrix;
@@ -42,15 +37,12 @@ final class QrMatrixView extends View {
         invalidate();
     }
 
-    /** 当前模块边长（没有矩阵时按版本 4 算）。 */
-    int moduleSize() {
-        int n = matrix == null ? 33 : matrix.size;
-        return cast ? QrPairLayout.castModule(n) : QrPairLayout.idleModule(n);
-    }
+    /** 没有矩阵时按版本 4 占位。 */
+    @Override int modulesPerSide() { return matrix == null ? 33 : matrix.size; }
 
-    int side() {
-        int n = matrix == null ? 33 : matrix.size;
-        return QrPairLayout.cardSide(n, moduleSize());
+    @Override int moduleSize() {
+        int n = modulesPerSide();
+        return cast ? QrPairLayout.castModule(n) : QrPairLayout.idleModule(n);
     }
 
     /** n × n 的黑白位图（不含静区，静区由白色卡底提供）。 */
@@ -63,24 +55,35 @@ final class QrMatrixView extends View {
         return Bitmap.createBitmap(px, n, n, Bitmap.Config.ARGB_8888);
     }
 
-    @Override
-    protected void onMeasure(int wSpec, int hSpec) {
-        int s = side();
-        setMeasuredDimension(s, s);
-    }
-
-    @Override
-    protected void onDraw(Canvas canvas) {
+    @Override void drawTile(Canvas canvas, int module, int quiet, int s) {
         Bitmap b = bitmap;
         if (b == null) return;
-        int quiet = TvTokens.Space.QR_QUIET * moduleSize();
-        int s = side();
         dst.set(quiet, quiet, s - quiet, s - quiet);
         canvas.drawBitmap(b, null, dst, paint);
     }
 
     /** 撤码时丢掉位图（它编码了配对密码）。 */
-    void clear() {
-        setMatrix(null, cast);
+    void clear() { setMatrix(null, cast); }
+}
+
+/** 只共享整数像素几何。发现码和配对码各自持有、清除内容，底色和绘制方式独立。 */
+abstract class QrTile extends View {
+    QrTile(Context c) { super(c); }
+
+    abstract int modulesPerSide();
+    abstract int moduleSize();
+    abstract void drawTile(Canvas canvas, int module, int quiet, int side);
+
+    final int side() { return QrPairLayout.cardSide(modulesPerSide(), moduleSize()); }
+
+    @Override protected final void onMeasure(int wSpec, int hSpec) {
+        int size = side();
+        setMeasuredDimension(size, size);
+    }
+
+    @Override protected final void onDraw(Canvas canvas) {
+        int module = moduleSize();
+        if (module > 0) drawTile(canvas, module, TvTokens.Space.QR_QUIET * module,
+                QrPairLayout.cardSide(modulesPerSide(), module));
     }
 }

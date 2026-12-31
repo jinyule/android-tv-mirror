@@ -4,7 +4,6 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
-import android.view.View;
 
 import io.nayuki.qrcodegen.QrCode;
 import io.nayuki.qrcodegen.QrSegment;
@@ -16,13 +15,8 @@ import java.util.List;
 import static com.jinyule.mirror.receiver.TvTokens.Colors;
 import static com.jinyule.mirror.receiver.TvTokens.Space;
 
-/**
- * 等待页的发现二维码（扫码添加电视）：浅色圆角底 + 深色模块，四周留 {@link Space#QR_QUIET_MODULES} 个模块的空白。
- * 模块按整数像素画（不缩放、不插值），目标 {@link Space#QR_MODULE_PX} 像素一格，整块不超过 {@link Space#QR_TILE_MAX}
- * （码大了才缩，最小 {@link Space#QR_MIN_MODULE_PX}），坐在约 3 米外的沙发上也能扫到。
- * 只用 API 1 就有的绘图方法，4.4 和 5.0+ 画法相同。
- */
-final class DiscoveryQrView extends View {
+/** 等待页发现码。浅色圆角底，深色模块按行合并为整数像素矩形。 */
+final class DiscoveryQrView extends QrTile {
     private final Paint dark = new Paint();
     private final Paint light = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF tile = new RectF();
@@ -48,14 +42,10 @@ final class DiscoveryQrView extends View {
         invalidate();
     }
 
-    String content() {
-        return content;
-    }
+    String content() { return content; }
 
     /** 码的模块数（边长）；没有码时 0。 */
-    int modulesPerSide() {
-        return modules == null ? 0 : modules.length;
-    }
+    @Override int modulesPerSide() { return modules == null ? 0 : modules.length; }
 
     /** 低纠错（同样内容版本最小、模块最大），能放下更高纠错时 Nayuki 会自动提高。 */
     static boolean[][] matrix(String text) {
@@ -85,34 +75,17 @@ final class DiscoveryQrView extends View {
 
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
-    /**
-     * 每个模块的像素数：{@link Space#QR_MODULE_PX}，整块（含四周空白）超过 {@link Space#QR_TILE_MAX} 时取放得下的最大整数，
-     * 但不小于 {@link Space#QR_MIN_MODULE_PX}。
-     */
-    static int moduleSize(int modulesPerSide) {
-        int fit = Space.QR_TILE_MAX / Math.max(1, modulesPerSide + 2 * Space.QR_QUIET_MODULES);
-        return Math.max(Space.QR_MIN_MODULE_PX, Math.min(Space.QR_MODULE_PX, fit));
+    static int moduleSize(int n) {
+        return QrPairLayout.moduleSize(n, Space.QR_TILE_MAX, Space.QR_MIN_MODULE_PX, Space.QR_MODULE_PX);
     }
 
-    /** 整块（含空白边）的边长。 */
-    static int tileSize(int modulesPerSide) {
-        return (modulesPerSide + 2 * Space.QR_QUIET_MODULES) * moduleSize(modulesPerSide);
-    }
+    static int tileSize(int n) { return QrPairLayout.cardSide(n, moduleSize(n)); }
+    @Override int moduleSize() { return moduleSize; }
 
-    @Override
-    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        int s = modules == null ? 0 : tileSize(modules.length);
-        setMeasuredDimension(s, s);
-    }
-
-    @Override
-    protected void onDraw(Canvas canvas) {
-        if (modules == null) return;
+    @Override void drawTile(Canvas canvas, int m, int origin, int side) {
         int n = modules.length;
-        int m = moduleSize;
         tile.set(0, 0, getWidth(), getHeight());
         canvas.drawRoundRect(tile, Space.QR_RADIUS, Space.QR_RADIUS, light);
-        int origin = Space.QR_QUIET_MODULES * m;
         for (int y = 0; y < n; y++) {
             int top = origin + y * m;
             int x = 0;
