@@ -11,36 +11,22 @@ public enum CastMode: String, Codable, Sendable {
     case quality
 }
 
-public enum FitMode: String, Codable, Sendable, CaseIterable {
-    case contain, cover, stretch
-}
+public enum FitMode: String, Codable, Sendable, CaseIterable { case contain, cover, stretch }
 
-public enum CaptureScope: String, Codable, Sendable {
-    case wholeScreen, singleWindow
-}
+public enum CaptureScope: String, Codable, Sendable { case wholeScreen, singleWindow }
 
 public struct CastSettings: Codable, Equatable, Sendable {
     public var mode: CastMode
     public var fit: FitMode
     /// 1080 或 720。
     public var maxHeight: Int
-    public var cropBlackBars: Bool
-    public var sendAudio: Bool
+    public var cropBlackBars, sendAudio: Bool
 
-    public init(
-        mode: CastMode = .lowLatency,
-        fit: FitMode = .contain,
-        maxHeight: Int = 1080,
-        cropBlackBars: Bool = false,
-        sendAudio: Bool = true
-    ) {
-        self.mode = mode
-        self.fit = fit
-        self.maxHeight = maxHeight
-        self.cropBlackBars = cropBlackBars
-        self.sendAudio = sendAudio
+    public init(mode: CastMode = .lowLatency, fit: FitMode = .contain, maxHeight: Int = 1080,
+                cropBlackBars: Bool = false, sendAudio: Bool = true) {
+        (self.mode, self.fit, self.maxHeight) = (mode, fit, maxHeight)
+        (self.cropBlackBars, self.sendAudio) = (cropBlackBars, sendAudio)
     }
-
     /// 只把 `old` 到 `new` 之间改了的几项搬过来。存设置用：正在用的里面可能有「只管这次投屏」的，不能一起存。
     public func taking(changesFrom old: CastSettings, to new: CastSettings) -> CastSettings {
         var s = self
@@ -63,53 +49,28 @@ public struct TvRecord: Codable, Hashable, Identifiable, Sendable {
     public var lastUsed: Date?
     public var online: Bool?
 
-    public init(
-        id: String,
-        tvId: String? = nil,
-        name: String,
-        customName: String? = nil,
-        host: String,
-        port: Int,
-        lastUsed: Date? = nil,
-        online: Bool? = nil
-    ) {
-        self.id = id
-        self.tvId = tvId
-        self.name = name
-        self.customName = customName
-        self.host = host
-        self.port = port
-        self.lastUsed = lastUsed
-        self.online = online
+    public init(id: String, tvId: String? = nil, name: String, customName: String? = nil,
+                host: String, port: Int, lastUsed: Date? = nil, online: Bool? = nil) {
+        (self.id, self.tvId) = (id, tvId)
+        (self.name, self.customName) = (name, customName)
+        (self.host, self.port) = (host, port)
+        (self.lastUsed, self.online) = (lastUsed, online)
     }
 }
 
 /// 电视报来的能力，已按当前模式取好。
 public struct TvCaps: Equatable, Sendable {
-    public var maxBitrate: Int
-    public var maxFps: Int
-    public var maxWidth: Int
-    public var maxHeight: Int
+    public var maxBitrate, maxFps: Int
+    public var maxWidth, maxHeight: Int
     public var pipeline: String?
     public var decoders: [String]
     public var tvTip: Bool
 
-    public init(
-        maxBitrate: Int,
-        maxFps: Int,
-        maxWidth: Int,
-        maxHeight: Int,
-        pipeline: String? = nil,
-        decoders: [String] = [],
-        tvTip: Bool = false
-    ) {
-        self.maxBitrate = maxBitrate
-        self.maxFps = maxFps
-        self.maxWidth = maxWidth
-        self.maxHeight = maxHeight
-        self.pipeline = pipeline
-        self.decoders = decoders
-        self.tvTip = tvTip
+    public init(maxBitrate: Int, maxFps: Int, maxWidth: Int, maxHeight: Int,
+                pipeline: String? = nil, decoders: [String] = [], tvTip: Bool = false) {
+        (self.maxBitrate, self.maxFps) = (maxBitrate, maxFps)
+        (self.maxWidth, self.maxHeight) = (maxWidth, maxHeight)
+        (self.pipeline, self.decoders, self.tvTip) = (pipeline, decoders, tvTip)
     }
 }
 
@@ -145,8 +106,7 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
     public var scope: CaptureScope
     public var startedAt: Date?
     public var phaseSince: Date
-    public var waitLeftMs: Int?
-    public var retryAfterMs: Int?
+    public var waitLeftMs, retryAfterMs: Int?
     /// 连接中、等确认、重连中：当前卡在哪。取值：
     /// `unreachable`、`refused`（电视开着但接收端没起来）、`handshake`、
     /// `need_confirm`（正在投别人，要按确认）、`busy`、`first_visit`（第一次投，要按确认）、
@@ -166,13 +126,9 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
     public var endCode: String?
     public var settings: CastSettings
     public var pipeline: String?
-    public var videoWidth: Int?
-    public var videoHeight: Int?
-    public var fps: Int?
-    public var bitrateKbps: Int?
-    public var rttMs: Int?
-    public var latencyMs: Int?
-    public var dropped: Int?
+    public var videoWidth, videoHeight: Int?
+    public var fps, bitrateKbps: Int?
+    public var rttMs, latencyMs, dropped: Int?
     public var audioOn: Bool
     /// 此刻网络慢，连接详情用；要不要提醒看 `slowAdvice`。
     public var networkSlow: Bool
@@ -180,53 +136,24 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
     public var blackScreen: Bool
 
     public init(
-        phase: SessionPhase = .idle,
-        tv: TvRecord? = nil,
-        scope: CaptureScope = .wholeScreen,
-        startedAt: Date? = nil,
-        phaseSince: Date = Date(),
-        waitLeftMs: Int? = nil,
-        retryAfterMs: Int? = nil,
-        hint: String? = nil,
-        switchingTo: TvRecord? = nil,
-        endCode: String? = nil,
-        settings: CastSettings = CastSettings(),
-        pipeline: String? = nil,
-        videoWidth: Int? = nil,
-        videoHeight: Int? = nil,
-        fps: Int? = nil,
-        bitrateKbps: Int? = nil,
-        rttMs: Int? = nil,
-        latencyMs: Int? = nil,
-        dropped: Int? = nil,
-        audioOn: Bool = false,
-        networkSlow: Bool = false,
-        slowAdvice: SlowAdvice? = nil,
-        blackScreen: Bool = false
+        phase: SessionPhase = .idle, tv: TvRecord? = nil, scope: CaptureScope = .wholeScreen,
+        startedAt: Date? = nil, phaseSince: Date = Date(), waitLeftMs: Int? = nil, retryAfterMs: Int? = nil,
+        hint: String? = nil, switchingTo: TvRecord? = nil, endCode: String? = nil,
+        settings: CastSettings = CastSettings(), pipeline: String? = nil,
+        videoWidth: Int? = nil, videoHeight: Int? = nil, fps: Int? = nil, bitrateKbps: Int? = nil,
+        rttMs: Int? = nil, latencyMs: Int? = nil, dropped: Int? = nil, audioOn: Bool = false,
+        networkSlow: Bool = false, slowAdvice: SlowAdvice? = nil, blackScreen: Bool = false
     ) {
-        self.phase = phase
-        self.tv = tv
-        self.scope = scope
-        self.startedAt = startedAt
-        self.phaseSince = phaseSince
-        self.waitLeftMs = waitLeftMs
-        self.retryAfterMs = retryAfterMs
-        self.hint = hint
-        self.switchingTo = switchingTo
-        self.endCode = endCode
-        self.settings = settings
-        self.pipeline = pipeline
-        self.videoWidth = videoWidth
-        self.videoHeight = videoHeight
-        self.fps = fps
-        self.bitrateKbps = bitrateKbps
-        self.rttMs = rttMs
-        self.latencyMs = latencyMs
-        self.dropped = dropped
-        self.audioOn = audioOn
-        self.networkSlow = networkSlow
-        self.slowAdvice = slowAdvice
-        self.blackScreen = blackScreen
+        (self.phase, self.tv, self.scope) = (phase, tv, scope)
+        (self.startedAt, self.phaseSince) = (startedAt, phaseSince)
+        (self.waitLeftMs, self.retryAfterMs) = (waitLeftMs, retryAfterMs)
+        (self.hint, self.switchingTo, self.endCode) = (hint, switchingTo, endCode)
+        (self.settings, self.pipeline) = (settings, pipeline)
+        (self.videoWidth, self.videoHeight) = (videoWidth, videoHeight)
+        (self.fps, self.bitrateKbps) = (fps, bitrateKbps)
+        (self.rttMs, self.latencyMs, self.dropped) = (rttMs, latencyMs, dropped)
+        (self.audioOn, self.networkSlow) = (audioOn, networkSlow)
+        (self.slowAdvice, self.blackScreen) = (slowAdvice, blackScreen)
     }
 }
 
@@ -273,7 +200,6 @@ public protocol CastControlling: AnyObject, ObservableObject {
     var searching: Bool { get }
     var canSingleWindow: Bool { get }
     var settings: CastSettings { get set }
-
     /// 用户自己点的搜索。
     func search()
     /// auto 为 true：打开、回到镜投或网络恢复时自动搜，刚搜过就不再搜，刚删掉的电视也不冒出来。

@@ -14,32 +14,23 @@ struct CastCard: Widget {
         ActivityConfiguration(for: CastActivity.self) { context in
             CardView(state: context.state, stale: context.isStale)
         } dynamicIsland: { context in
-            let s = context.state
+            let s = context.state, stale = context.isStale
+            let icon = Image(systemName: "tv.fill").foregroundStyle(Tint.amber).accessibilityLabel(stale ? "投屏中断了" : s.title.text)
             // 展开后四个角很圆，靠角的都要往里让
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     Image(systemName: "tv.fill").font(.title2).foregroundStyle(Tint.amber).accessibilityHidden(true)
                         .padding([.leading, .top], 10)
                 }
-                DynamicIslandExpandedRegion(.trailing) {
-                    if !context.isStale { Clock(since: s.startedAt).padding([.trailing, .top], 10) }
-                }
-                DynamicIslandExpandedRegion(.center) { Words(state: s, stale: context.isStale, island: true) }
+                DynamicIslandExpandedRegion(.trailing) { if !stale { Clock(since: s.startedAt).padding([.trailing, .top], 10) } }
+                DynamicIslandExpandedRegion(.center) { Words(state: s, stale: stale, island: true) }
                 DynamicIslandExpandedRegion(.bottom) {
-                    if !context.isStale { Actions(state: s).padding([.horizontal, .bottom], 8).padding(.top, 4) }
+                    if !stale { Actions(state: s).padding([.horizontal, .bottom], 8).padding(.top, 4) }
                 }
-            } compactLeading: {
-                Image(systemName: "tv.fill").foregroundStyle(Tint.amber).accessibilityLabel(context.isStale ? "投屏中断了" : s.title.text)
-            } compactTrailing: {
-                if context.isStale || s.phase == .reconnecting {
-                    Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
-                } else {
-                    Clock(since: s.startedAt).frame(maxWidth: 52)
-                }
-            } minimal: {
-                Image(systemName: "tv.fill").foregroundStyle(Tint.amber).accessibilityLabel(context.isStale ? "投屏中断了" : s.title.text)
-            }
-            .keylineTint(Tint.amber)
+            } compactLeading: { icon } compactTrailing: {
+                if stale || s.phase == .reconnecting { Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true) }
+                else { Clock(since: s.startedAt).frame(maxWidth: 52) }
+            } minimal: { icon }.keylineTint(Tint.amber)
         }
     }
 }
@@ -48,7 +39,6 @@ private struct CardView: View {
     @Environment(\.dynamicTypeSize) private var size
     let state: CastCardState
     let stale: Bool
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
@@ -61,8 +51,7 @@ private struct CardView: View {
                 if !stale, !size.isAccessibilitySize { Clock(since: state.startedAt) }
             }
             if !stale { Actions(state: state) }
-        }
-        .padding(16)
+        }.padding(16)
     }
 }
 
@@ -70,9 +59,7 @@ private struct Words: View {
     @Environment(\.dynamicTypeSize) private var size
     let state: CastCardState
     let stale: Bool
-    /// 灵动岛的高度有上限，超了会切掉下面的按钮：字号比默认大时只留得下两行字。
-    var island = false
-
+    var island = false // 灵动岛的高度有上限，超了会切掉下面的按钮：字号比默认大时只留得下两行字。
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             LineText(line: stale ? .init(before: "投屏中断了") : state.title).font(.headline)
@@ -91,7 +78,6 @@ private struct LineText: View {
     @Environment(\.dynamicTypeSize) private var size
     let line: CastCardState.Line
     var canStack = true
-
     var body: some View {
         Group {
             if let tv = line.tv {
@@ -105,13 +91,9 @@ private struct LineText: View {
                             fixed(line.before)
                             row(tv, before: "")
                         }
-                    } else {
-                        row(tv, before: line.before)
-                    }
+                    } else { row(tv, before: line.before) }
                 }
-            } else {
-                Text(line.text).lineLimit(1).minimumScaleFactor(0.7)
-            }
+            } else { Text(line.text).lineLimit(1).minimumScaleFactor(0.7) }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(line.text)
@@ -133,7 +115,6 @@ private struct LineText: View {
 /// 投了多久。系统自己走表，不用一直更新卡片。
 private struct Clock: View {
     let since: Date?
-
     var body: some View {
         if let since {
             Text(since, style: .timer).monospacedDigit().multilineTextAlignment(.trailing).font(.subheadline).lineLimit(1).minimumScaleFactor(0.5)
@@ -145,15 +126,13 @@ private struct Clock: View {
 
 private struct Actions: View {
     let state: CastCardState
-
     var body: some View {
         HStack(spacing: 10) {
             if let to = state.switchTo {
                 Button(intent: SetCastModeIntent(to)) { label(to == .quality ? "切到观影" : "切到跟手") }.tint(.primary)
             }
             Button(intent: StopCastIntent()) { label(state.switchTo == nil ? "取消" : "停止投屏") }.tint(.red)
-        }
-        .buttonStyle(.bordered)
+        }.buttonStyle(.bordered)
     }
 
     private func label(_ s: String) -> some View {

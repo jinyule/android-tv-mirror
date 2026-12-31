@@ -11,16 +11,13 @@ public struct CastRequest: Codable, Equatable, Sendable {
     public var createdAt: Date
 
     public init(tv: TvRecord, settings: CastSettings, createdAt: Date = Date()) {
-        self.tv = tv
-        self.settings = settings
-        self.createdAt = createdAt
+        (self.tv, self.settings, self.createdAt) = (tv, settings, createdAt)
     }
 }
 
 /// App 发给正在投屏的扩展的指令。
 public enum CastCommand: Codable, Equatable, Sendable {
-    case stop
-    case settings(CastSettings)
+    case stop, settings(CastSettings)
     /// 传当前这台表示取消正在进行的换电视。
     case switchTv(TvRecord)
     /// 答「网络有点慢」。
@@ -28,17 +25,13 @@ public enum CastCommand: Codable, Equatable, Sendable {
 }
 
 public final class CastLink: @unchecked Sendable {
-    public enum Signal: String, Sendable {
-        case snapshot, command
-    }
-
+    public enum Signal: String, Sendable { case snapshot, command }
     /// 收到通知后回调；返回的对象释放时自动退订。
     public final class Observation: @unchecked Sendable {
         private let token: Int32
         fileprivate init(token: Int32) { self.token = token }
         deinit { notify_cancel(token) }
     }
-
     /// 扩展至少每秒写一次快照；超过这么久没更新，就当扩展已经没了（被系统杀掉时来不及写结束）。
     public static let staleAfter: TimeInterval = 5
 
@@ -51,16 +44,12 @@ public final class CastLink: @unchecked Sendable {
     private let prefix: String
     private let lock = NSLock()
     private var lastSeq: UInt64 = 0
-
-    /// - Parameters:
-    ///   - container: 共享组的目录。
-    ///   - group: 共享组名，用作通知名的前缀。
+    /// 在共享组目录 container 下建子目录，以组名 group 为通知前缀。
     public init(container: URL, group: String) throws {
         dir = container.appendingPathComponent("CastLink", isDirectory: true)
         prefix = group
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
-
     /// 用共享组名直接打开；没有这个共享组的权限时返回 nil。
     public convenience init?(group: String) {
         guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { return nil }
@@ -68,7 +57,6 @@ public final class CastLink: @unchecked Sendable {
     }
 
     // MARK: App 写、扩展读
-
     /// 开始前写好目标；顺带清掉上一次没被取走的指令。
     public func writeRequest(_ request: CastRequest) throws {
         for url in commandFiles() { try? FileManager.default.removeItem(at: url) }
@@ -76,12 +64,8 @@ public final class CastLink: @unchecked Sendable {
     }
 
     public func readRequest() -> CastRequest? { read("request.json") }
-
     /// 没有选中的电视了：扩展读不到目标，会请用户先回 App 选。
-    public func clearRequest() {
-        try? FileManager.default.removeItem(at: dir.appendingPathComponent("request.json"))
-    }
-
+    public func clearRequest() { remove("request.json") }
     public func send(_ command: CastCommand) throws {
         lock.lock()
         // 用时间打底，App 重启后序号也不会倒退。
@@ -91,7 +75,6 @@ public final class CastLink: @unchecked Sendable {
         try write(command, to: String(format: "cmd-%020llu.json", seq))
         post(.command)
     }
-
     /// 按先后取走全部指令，取走就删。
     public func takeCommands() -> [CastCommand] {
         lock.lock()
@@ -101,16 +84,11 @@ public final class CastLink: @unchecked Sendable {
             return read(url.lastPathComponent)
         }
     }
-
     /// 会话跑在 App 里时每报一次快照就写一次，停了就删：直播扩展看到就不再投第二路，控制中心按钮也看它。
     public func writeInApp(_ snapshot: SessionSnapshot?, now: Date = Date()) {
-        if let snapshot, snapshot.phase.isActive {
-            try? write(Stamped(snapshot: snapshot, writtenAt: now), to: "inapp.json")
-        } else {
-            try? FileManager.default.removeItem(at: dir.appendingPathComponent("inapp.json"))
-        }
+        guard let snapshot, snapshot.phase.isActive else { return remove("inapp.json") }
+        try? write(Stamped(snapshot: snapshot, writtenAt: now), to: "inapp.json")
     }
-
     /// App 里正在投的那次。App 被杀时来不及清，太久没报就当没有。
     private func readInApp(now: Date) -> SessionSnapshot? {
         guard let s: Stamped = read("inapp.json"), abs(now.timeIntervalSince(s.writtenAt)) <= Self.staleAfter else { return nil }
@@ -118,45 +96,33 @@ public final class CastLink: @unchecked Sendable {
     }
 
     public func isInAppCasting(now: Date = Date()) -> Bool { readInApp(now: now) != nil }
-
     /// 不管会话跑在哪个进程，正在进行的那次投屏；没有就是 nil。
     public func current(now: Date = Date()) -> SessionSnapshot? {
         readInApp(now: now) ?? readSnapshot(now: now).flatMap { $0.phase.isActive ? $0 : nil }
     }
 
     // MARK: 扩展写、App 读
-
     public func writeSnapshot(_ snapshot: SessionSnapshot, now: Date = Date()) throws {
         try write(Stamped(snapshot: snapshot, writtenAt: now), to: "snapshot.json")
         post(.snapshot)
     }
-
     /// 扩展已经没动静时，把还在进行的快照改写成「系统停了投屏」。
     public func readSnapshot(now: Date = Date()) -> SessionSnapshot? {
         guard let s: Stamped = read("snapshot.json") else { return nil }
         var snap = s.snapshot
-        switch snap.phase {
-        case .connecting, .waitingConfirm, .streaming, .reconnecting:
-            // 系统时间可能往回调过，所以看相差多少，不看先后
-            if abs(now.timeIntervalSince(s.writtenAt)) > Self.staleAfter {
-                snap.phase = .ended
-                snap.endCode = "projection_stopped"
-                snap.phaseSince = s.writtenAt
-                snap.switchingTo = nil
-            }
-        case .idle, .denied, .ended:
-            break
+        // 系统时间可能往回调过，所以看相差多少，不看先后
+        if snap.phase.isActive, abs(now.timeIntervalSince(s.writtenAt)) > Self.staleAfter {
+            snap.phase = .ended
+            snap.endCode = "projection_stopped"
+            snap.phaseSince = s.writtenAt
+            snap.switchingTo = nil
         }
         return snap
     }
-
     /// 界面看过结束页以后清掉，免得下次打开又出现。
-    public func clearSnapshot() {
-        try? FileManager.default.removeItem(at: dir.appendingPathComponent("snapshot.json"))
-    }
+    public func clearSnapshot() { remove("snapshot.json") }
 
     // MARK: 通知
-
     public func observe(_ signal: Signal, queue: DispatchQueue = .main, _ handler: @escaping @Sendable () -> Void) -> Observation? {
         var token: Int32 = 0
         let r = notify_register_dispatch(name(signal), &token, queue) { _ in handler() }
@@ -167,13 +133,13 @@ public final class CastLink: @unchecked Sendable {
     private func name(_ signal: Signal) -> String { "\(prefix).castlink.\(signal.rawValue)" }
 
     // MARK: 文件
-
     private func commandFiles() -> [URL] {
         let all = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         return all.filter { $0.lastPathComponent.hasPrefix("cmd-") }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
+    private func remove(_ file: String) { try? FileManager.default.removeItem(at: dir.appendingPathComponent(file)) }
     private func write<T: Encodable>(_ value: T, to file: String) throws {
         try JSONEncoder().encode(value).write(to: dir.appendingPathComponent(file), options: .atomic)
     }

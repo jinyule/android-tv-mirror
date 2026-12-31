@@ -16,7 +16,6 @@ final class DemoCast: CastControlling {
     private var story: Task<Void, Never>?
 
     struct NotOurs: Error {}
-
     /// `-demoName 名字`：第一台换成没起过名、叫这个名字的，看长名放不放得下
     private static let named = UserDefaults.standard.string(forKey: "demoName")
     static let living = TvRecord(id: "a", tvId: "7f3a0000-demo", name: named ?? "客厅电视", customName: named == nil ? "客厅" : nil, host: "10.0.0.11", port: 27183,
@@ -24,9 +23,7 @@ final class DemoCast: CastControlling {
     static let bedroom = TvRecord(id: "b", tvId: "21c40000-demo", name: "卧室电视", host: "10.0.0.12", port: 27183,
                                   lastUsed: Date(timeIntervalSinceNow: -90000), online: true)
     static let found = TvRecord(id: "c", tvId: "9e0b0000-demo", name: "小米电视", host: "10.0.0.13", port: 27183, online: true)
-
-    private var live: Bool { [.connecting, .waitingConfirm, .streaming, .reconnecting].contains(snapshot.phase) }
-
+    private var live: Bool { snapshot.phase.isActive }
     func search() {
         guard !frozen, !searching else { return }
         searching = true
@@ -66,7 +63,6 @@ final class DemoCast: CastControlling {
     }
 
     func undoRemove() { if let r = removed { (tvs, selectedTvId) = r } }
-
     func start(scope: CaptureScope) {
         guard !frozen, let tv = tvs.first(where: { $0.id == selectedTvId }) else { return }
         story?.cancel()
@@ -118,7 +114,6 @@ final class DemoCast: CastControlling {
         snapshot.networkSlow = true
         snapshot.slowAdvice = SlowAdvice(tip: tip, popup: tip == .quality ? 1 : 2)
     }
-
     /// 答应了以后还是慢，过两秒接着问下一条。
     func answerSlow(_ tip: SlowTip, accept: Bool) {
         // 只管这一次，不动存着的
@@ -132,14 +127,8 @@ final class DemoCast: CastControlling {
     }
 
     func go(_ phase: SessionPhase, tv: TvRecord?, scope: CaptureScope = .wholeScreen, hint: String? = nil, end: String? = nil, ago: Double = 0) {
-        var s = SessionSnapshot()
-        s.phase = phase
-        s.tv = tv
-        s.scope = scope
-        s.phaseSince = Date(timeIntervalSinceNow: -ago)
-        s.settings = settings
-        s.hint = hint
-        s.endCode = end
+        var s = SessionSnapshot(phase: phase, tv: tv, scope: scope, phaseSince: Date(timeIntervalSinceNow: -ago),
+                                hint: hint, endCode: end, settings: settings)
         if phase == .streaming {
             s.startedAt = s.phaseSince
             s.pipeline = "vo"
@@ -163,7 +152,6 @@ enum DemoScene: String, CaseIterable, Identifiable {
     case askSwitch, askDelete, reconnecting
     case endedByTv, takenOver, denied, deniedFirst, timeout, reconnectFailed, lockStopped, shareStopped, systemStopped, encoderError, tvStuck, versionMismatch
     case stoppedSnack
-
     var id: String { rawValue }
 
     @MainActor @ViewBuilder var view: some View {
@@ -217,28 +205,21 @@ enum DemoScene: String, CaseIterable, Identifiable {
         case .tvBusy: c.go(.waitingConfirm, tv: a, hint: "busy", ago: 20)
         case .scanOnly: c.go(.waitingConfirm, tv: a, hint: "first_scan", ago: 5)
         case .casting, .castingDetails, .castingSwitchList, .askSwitch: c.go(.streaming, tv: a, ago: 743)
-        case .castingSilent:
-            c.settings.sendAudio = false
-            c.go(.streaming, tv: a, ago: 63)
-            c.snapshot.audioOn = false
-        case .castingCompat:
-            c.go(.streaming, tv: a, ago: 63)
-            c.snapshot.pipeline = "codec"
-            c.snapshot.fps = 30
-        case .castingBlack:
-            c.go(.streaming, tv: a, ago: 63)
-            c.snapshot.blackScreen = true
-        case .castingSlow:
-            c.go(.streaming, tv: a, ago: 63)
-            c.slow(.quality)
-        case .castingSlow720:
-            c.settings.mode = .quality
-            c.go(.streaming, tv: a, ago: 63)
-            c.slow(.res720)
-        case .castingSwitching:
-            c.go(.streaming, tv: a, hint: "need_confirm", ago: 63)
-            c.snapshot.switchingTo = b
-        case .castingWindow: c.go(.streaming, tv: a, scope: .singleWindow, ago: 63)
+        case .castingSilent, .castingCompat, .castingBlack, .castingSlow, .castingSlow720, .castingSwitching, .castingWindow:
+            if self == .castingSilent { c.settings.sendAudio = false }
+            if self == .castingSlow720 { c.settings.mode = .quality }
+            c.go(.streaming, tv: a, scope: self == .castingWindow ? .singleWindow : .wholeScreen,
+                 hint: self == .castingSwitching ? "need_confirm" : nil, ago: 63)
+            switch self {
+            case .castingSilent: c.snapshot.audioOn = false
+            case .castingCompat:
+                c.snapshot.pipeline = "codec"
+                c.snapshot.fps = 30
+            case .castingBlack: c.snapshot.blackScreen = true
+            case .castingSlow, .castingSlow720: c.slow(self == .castingSlow ? .quality : .res720)
+            case .castingSwitching: c.snapshot.switchingTo = b
+            default: break
+            }
         case .reconnecting: c.go(.reconnecting, tv: a, ago: 6)
         case .endedByTv: c.go(.ended, tv: a, end: "user")
         case .takenOver: c.go(.ended, tv: a, end: "replaced")
@@ -295,7 +276,6 @@ struct DemoRoot: View {
     /// 没带 `-demo` 时是 nil。
     static var requested: String? { UserDefaults.standard.string(forKey: "demo") }
     var name: String
-
     var body: some View {
         if let s = DemoScene(rawValue: name) { DemoHolder(scene: s) } else { RootView(cast: DemoRoot.playing) }
     }

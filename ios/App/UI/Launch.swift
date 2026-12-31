@@ -20,9 +20,7 @@ final class LaunchInbox: ObservableObject {
 enum QuickActions {
     private static let castType = "cast"
     private static var written: [KnownTv]?
-    /// 菜单只从末尾截，先截好。
-    private static let nameWidth = 10
-
+    private static let nameWidth = 10 // 菜单只从末尾截，先截好。
     static func sync(_ tvs: [TvRecord]) {
         let used = tvs.filter { $0.lastUsed != nil }.sorted { $0.lastUsed! > $1.lastUsed! }
         let known = used.map { KnownTv(id: $0.id, name: $0.showName) }
@@ -43,8 +41,7 @@ enum QuickActions {
     }
 }
 
-/// 图标的快捷操作只送到 UIKit 的代理，SwiftUI 收不到。在 JingtouApp 里加一行：
-/// `@UIApplicationDelegateAdaptor(JingtouAppDelegate.self) private var delegate`
+/// 图标的快捷操作只送到 UIKit 的代理，SwiftUI 收不到。
 final class JingtouAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
@@ -64,13 +61,9 @@ final class JingtouSceneDelegate: NSObject, UIWindowSceneDelegate {
 
 /// 投过的电视，给快捷指令用（它可能在界面起来之前就来问）。
 struct KnownTv: Codable, Hashable {
-    var id: String
-    var name: String
-
+    var id, name: String
     private static let key = "ui.knownTvs"
-
     static func save(_ tvs: [KnownTv]) { UserDefaults.standard.set(try? JSONEncoder().encode(tvs), forKey: key) }
-
     static func load() -> [KnownTv] {
         UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode([KnownTv].self, from: $0) } ?? []
     }
@@ -89,10 +82,7 @@ struct TvEntity: AppEntity {
 
 @available(iOS 16, *)
 struct TvQuery: EntityQuery {
-    func entities(for ids: [String]) async throws -> [TvEntity] {
-        KnownTv.load().filter { ids.contains($0.id) }.map { TvEntity(id: $0.id, name: $0.name) }
-    }
-
+    func entities(for ids: [String]) async throws -> [TvEntity] { try await suggestedEntities().filter { ids.contains($0.id) } }
     func suggestedEntities() async throws -> [TvEntity] { KnownTv.load().map { TvEntity(id: $0.id, name: $0.name) } }
 }
 
@@ -103,11 +93,9 @@ struct CastToTvIntent: AppIntent {
     static let openAppWhenRun = true
 
     @Parameter(title: "电视") var tv: TvEntity?
-
     static var parameterSummary: some ParameterSummary { Summary("投到\(\.$tv)") }
 
-    @MainActor
-    func perform() async throws -> some IntentResult {
+    @MainActor func perform() async throws -> some IntentResult {
         LaunchInbox.shared.request = .init(tvId: tv?.id)
         return .result()
     }

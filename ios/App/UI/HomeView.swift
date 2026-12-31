@@ -13,10 +13,8 @@ struct HomeView: View {
         _showDetails = State(initialValue: details)
         _showSwitch = State(initialValue: switching)
     }
-
     /// iPad 窗口够宽才分两栏；竖屏、小窗口和 iPhone 都是一栏。
     private var wide: Bool { Device.isPad && width >= 900 }
-
     var body: some View {
         Group {
             if wide {
@@ -25,25 +23,13 @@ struct HomeView: View {
                         .listStyle(.insetGrouped).refreshable { await refresh() }
                         .navigationTitle("镜投").navigationBarTitleDisplayMode(.large)
                         .bottomBar { if model.managing { Dock.Bar { DeleteButton() } } }
-                } detail: {
-                    page {
-                        statusSections
-                        if model.busy { castingSections(withTvs: false) } else { setupSections }
-                    }
-                    .navigationBarTitleDisplayMode(.inline)
-                }
+                } detail: { page { setupSections }.navigationBarTitleDisplayMode(.inline) }
             } else {
                 NavContainer {
                     page {
-                        statusSections
-                        if model.busy {
-                            castingSections(withTvs: true)
-                        } else {
-                            tvSection
-                            if !model.managing { addSection; setupSections }
-                        }
-                    }
-                    .refreshable { await refresh() }
+                        tvSection
+                        if !model.managing { addSection; setupSections }
+                    }.refreshable { await refresh() }
                     .navigationTitle("镜投")
                 }
             }
@@ -54,18 +40,18 @@ struct HomeView: View {
         .modifier(SheetHost())
     }
 
-    private func page<C: View>(@ViewBuilder _ content: () -> C) -> some View {
-        List { content() }
-            .listStyle(.insetGrouped)
-            .readableWidth(wide ? width - 360 : 0)
-            .compactSections(wide)
-            .bottomBar { Dock(deletes: !wide) }
-            .toolbar {
-                ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    Button { model.sheet = .help } label: { Label("使用提示", systemImage: "questionmark.circle") }.accessibilityIdentifier(ID.help)
-                    Button { model.sheet = .settings } label: { Label("设置", systemImage: "gearshape") }.accessibilityIdentifier(ID.settings)
-                }
+    private func page<C: View>(@ViewBuilder resting: () -> C) -> some View {
+        List {
+            statusSections
+            if model.busy { castingSections(withTvs: !wide) } else { resting() }
+        }.listStyle(.insetGrouped).readableWidth(wide ? width - 360 : 0).compactSections(wide)
+        .bottomBar { Dock(deletes: !wide) }
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button { model.sheet = .help } label: { Label("使用提示", systemImage: "questionmark.circle") }.accessibilityIdentifier(ID.help)
+                Button { model.sheet = .settings } label: { Label("设置", systemImage: "gearshape") }.accessibilityIdentifier(ID.settings)
             }
+        }
     }
 
     private func refresh() async {
@@ -75,7 +61,6 @@ struct HomeView: View {
     }
 
     // MARK: 状态 + 一张说明
-
     @ViewBuilder private var statusSections: some View {
         // 字特别大时，状态那一格就占满第一屏，先说为什么停了、该怎么办
         let reasonFirst = category.isAccessibilityCategory && !model.busy
@@ -88,16 +73,17 @@ struct HomeView: View {
         }
         if model.busy { busyNotice } else if !reasonFirst { restingNotice }
         if model.snap.switchingTo != nil { Section { SwitchNotice() } }
-        if model.snap.phase == .streaming, !model.snap.settings.sendAudio || model.snap.pipeline == "codec" {
+        let snap = model.snap
+        if snap.phase == .streaming, !snap.settings.sendAudio || snap.pipeline == "codec" {
             Section {
-                if !model.snap.settings.sendAudio {
+                if !snap.settings.sendAudio {
                     HStack {
                         RowLabel(icon: "speaker.slash", title: "没有声音", note: "声音没有打开")
                         Spacer(minLength: 8)
                         Button("去打开") { model.setting { $0.sendAudio = true } }.buttonStyle(.bordered)
                     }
                 }
-                if model.snap.pipeline == "codec" { RowLabel(icon: "info.circle", title: "电视改用了兼容播放，这次最高 30 帧") }
+                if snap.pipeline == "codec" { RowLabel(icon: "info.circle", title: "电视改用了兼容播放，这次最高 30 帧") }
             }
         }
     }
@@ -106,7 +92,7 @@ struct HomeView: View {
         let s = model.snap
         if s.phase == .connecting || s.phase == .waitingConfirm, let e = s.stuck?.explain {
             Section {
-                Notice(tone: .warn, icon: e.scan ? "qrcode" : "info.circle", title: e.title, message: e.body, extra: nil, onClose: nil) {
+                Notice(tone: .warn, icon: e.scan ? "qrcode" : "info.circle", title: e.title, message: e.body) {
                     if e.scan { Button("去扫码") { model.sheet = .scan } }
                 }
             }
@@ -122,7 +108,7 @@ struct HomeView: View {
                     Notice(tone: .warn, icon: "eye.slash", title: "电视上是黑的？",
                            message: "这个 App 可能不让录屏，不是镜投坏了。声音可能还在，换个 App 试试。", onClose: { model.hideBlackTip() })
                 case .slow(let t):
-                    Notice(tone: .warn, icon: "wifi.exclamationmark", title: SlowTip.title, message: t.body, extra: nil, onClose: nil) {
+                    Notice(tone: .warn, icon: "wifi.exclamationmark", title: SlowTip.title, message: t.body) {
                         Button(t.accept) { model.answerSlow(t, accept: true) }
                         Button(SlowTip.refuse) { model.answerSlow(t, accept: false) }
                     }
@@ -135,15 +121,12 @@ struct HomeView: View {
         if permission.denied {
             Section {
                 Notice(tone: .error, icon: "wifi.slash", title: "镜投还不能找家里的电视",
-                       message: "手机没让镜投用「本地网络」。点「去打开」，把「本地网络」那一项打开，再回来。", extra: nil, onClose: nil) {
-                    Button("去打开") { SystemSettings.open() }
+                       message: "手机没让镜投用「本地网络」。点「去打开」，把「本地网络」那一项打开，再回来。") {
+                    Button("去打开", action: SystemSettings.open)
                 }
             }
-        } else if let e = model.ending {
-            Section { EndingNotice(ending: e) }
-        } else if let l = model.launchNotice {
-            Section { launchNotice(l) }
-        }
+        } else if let e = model.ending { Section { EndingNotice(ending: e) } }
+        else if let l = model.launchNotice { Section { launchNotice(l) } }
     }
 
     private func launchNotice(_ l: LaunchNotice) -> some View {
@@ -154,17 +137,13 @@ struct HomeView: View {
         case .removed: (title, body) = ("这台电视不在列表里了", "扫一下电视上的二维码加回来，再投一次，就能接着用。")
         case .noTv: (title, body) = ("还没有投过电视", "先添加电视。投过一次以后，长按图标就能直接投。")
         }
-        return Notice(tone: .warn, icon: "tv", title: title, message: body, extra: nil, onClose: { model.launchNotice = nil }) {
-            if case .notFound(let tv) = l {
-                Button("再试一次") { model.launch(tvId: tv.id) }
-            } else {
-                Button("扫码添加电视") { model.sheet = .scan }
-            }
+        return Notice(tone: .warn, icon: "tv", title: title, message: body, onClose: { model.launchNotice = nil }) {
+            if case .notFound(let tv) = l { Button("再试一次") { model.launch(tvId: tv.id) } }
+            else { Button("扫码添加电视") { model.sheet = .scan } }
         }
     }
 
     // MARK: 电视
-
     private var tvSection: some View {
         Section {
             ForEach(Array(model.tvs.enumerated()), id: \.element.id) { i, tv in
@@ -180,7 +159,6 @@ struct HomeView: View {
             if model.tvs.isEmpty { noTvRow }
         } header: { tvHeader }
     }
-
     /// 搜完一台也没有，又不是网络或权限的事。
     private var nothingFound: Bool { model.tvs.isEmpty && !model.cast.searching && model.networkUp && !permission.denied }
 
@@ -195,20 +173,15 @@ struct HomeView: View {
                 Button { model.sheet = .scan } label: { BigLabel(title: "扫码添加电视", icon: "qrcode.viewfinder") }
                     .prominentButton().accessibilityIdentifier(ID.scan)
             }
-        } else {
-            Text("还没有电视").foregroundColor(.secondary)
-        }
+        } else { Text("还没有电视").foregroundColor(.secondary) }
     }
-
     /// 和真的电视分开放，一眼分得清哪些是电视。
-    private var addSection: some View { Section { addRows } }
-
-    @ViewBuilder private var addRows: some View {
-        if !nothingFound {
-            Button { model.sheet = .scan } label: { RowLabel(icon: "qrcode.viewfinder", title: "扫码添加电视") }.accessibilityIdentifier(ID.scan)
+    private var addSection: some View {
+        Section {
+            if !nothingFound { model.row(.scan, "qrcode.viewfinder", "扫码添加电视").accessibilityIdentifier(ID.scan) }
+            model.row(.manual, "keyboard", "输入电视地址").accessibilityIdentifier(ID.manual)
+            model.row(.findTv, "questionmark.circle", "找不到电视？").accessibilityIdentifier(ID.find)
         }
-        Button { model.sheet = .manual } label: { RowLabel(icon: "keyboard", title: "输入电视地址") }.accessibilityIdentifier(ID.manual)
-        Button { model.sheet = .findTv } label: { RowLabel(icon: "questionmark.circle", title: "找不到电视？") }.accessibilityIdentifier(ID.find)
     }
 
     private var tvHeader: some View {
@@ -221,34 +194,24 @@ struct HomeView: View {
                     Button(model.picked == all ? "全不选" : "全选") { model.picked = model.picked == all ? [] : all }
                     Button("完成") { withAnimation { model.managing = false; model.picked = [] } }
                 } else {
-                    if model.cast.searching {
-                        ProgressView().accessibilityLabel("正在搜索")
-                    } else {
-                        Button("搜索") { model.cast.search() }.disabled(!model.networkUp).accessibilityIdentifier(ID.search)
-                    }
+                    if model.cast.searching { ProgressView().accessibilityLabel("正在搜索") }
+                    else { Button("搜索") { model.cast.search() }.disabled(!model.networkUp).accessibilityIdentifier(ID.search) }
                     if model.hasRecords, !model.busy { Button("编辑") { withAnimation { model.manage() } }.accessibilityIdentifier(ID.edit) }
                 }
-            }
-            .font(.subheadline)
-        }
-        .textCase(nil)
+            }.font(.subheadline)
+        }.textCase(nil)
     }
 
     // MARK: 投之前
-
     @ViewBuilder private var setupSections: some View {
         modeSection
         Section {
             if model.cast.canSingleWindow {
                 CheckRow(title: "整个屏幕", note: t("手机上看到的都投过去"), on: model.scope == .wholeScreen) { model.choose(scope: .wholeScreen) }
                 CheckRow(title: "只投一个 App", note: "弹出的消息不上电视", on: model.scope == .singleWindow) { model.choose(scope: .singleWindow) }
-            } else {
-                ValueRow(icon: Device.icon, title: "投什么", value: "整个屏幕")
-            }
+            } else { ValueRow(icon: Device.icon, title: "投什么", value: "整个屏幕") }
             pictureRow
-        } header: {
-            if model.cast.canSingleWindow { Text("投什么").textCase(nil) }
-        } footer: {
+        } header: { if model.cast.canSingleWindow { Text("投什么").textCase(nil) } } footer: {
             Text(t((model.cast.canSingleWindow ? "投整个屏幕时，弹出的消息电视上也看得到，锁屏会停。" : "弹出的消息电视上也看得到，锁屏会停。" + model.singleWindowWhyNot)
                 + "部分视频 App 不让录屏，投出去是黑屏或没有声音。"))
         }
@@ -258,24 +221,19 @@ struct HomeView: View {
         Section {
             Picker("模式", selection: Binding(get: { model.settings.mode }, set: { m in model.setting { $0.mode = m } })) {
                 ForEach([CastMode.lowLatency, .quality], id: \.self) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented).accessibilityIdentifier(ID.mode)
+            }.pickerStyle(.segmented).accessibilityIdentifier(ID.mode)
             .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-        } header: { Text("模式").textCase(nil) } footer: {
-            Text("\(model.settings.mode.note)。电视遥控器按「确认」也能切换。")
-        }
+        } header: { Text("模式").textCase(nil) } footer: { Text("\(model.settings.mode.note)。电视遥控器按「确认」也能切换。") }
     }
 
     private var pictureRow: some View {
         Button { model.sheet = .picture } label: {
             let s = model.settings
             OpenRow(icon: "slider.horizontal.3", title: "画面设置", note: "\(String(s.maxHeight))p · \(s.fit.title) · \(s.cropBlackBars ? "自动裁黑边" : "不裁黑边")")
-        }
-        .accessibilityIdentifier(ID.picture)
+        }.accessibilityIdentifier(ID.picture)
     }
 
     // MARK: 投屏中
-
     @ViewBuilder private func castingSections(withTvs: Bool) -> some View {
         modeSection
         // 这几行放一组，iPad 横屏时一屏放得下，不会压在停止按钮下面
@@ -284,9 +242,7 @@ struct HomeView: View {
             if withTvs {
                 DisclosureGroup(isExpanded: $showSwitch) {
                     ForEach(Array(model.tvs.enumerated()), id: \.element.id) { TvRow(tv: $1, index: $0) }
-                } label: {
-                    RowLabel(icon: "tv", title: "换一台电视").accessibilityIdentifier(ID.switchTv)
-                }
+                } label: { RowLabel(icon: "tv", title: "换一台电视").accessibilityIdentifier(ID.switchTv) }
             }
             if model.snap.phase == .streaming {
                 DisclosureGroup(isExpanded: $showDetails) {
@@ -340,13 +296,13 @@ private struct TvRow: View {
     var tv: TvRecord
     var index: Int
     @Environment(\.sizeCategory) private var category
-
     var body: some View {
         // 字特别大时让出装饰图标，名字先截好、不限行数：一行只有三四个字，让系统从中间截会截到短号
         let huge = category.isAccessibilityCategory
         let current = model.busy && tv.id == model.snap.tv?.id
         let target = model.busy && tv.id == model.snap.switchingTo?.id
         let on = model.managing ? model.picked.contains(tv.id) : !model.busy && tv.id == model.cast.selectedTvId
+        let note = subtitle(current: current, target: target)
         HStack(spacing: 12) {
             Button { model.tapTv(tv) } label: {
                 HStack(spacing: 12) {
@@ -357,17 +313,14 @@ private struct TvRow: View {
                     if !huge { Image(systemName: "tv").foregroundColor(on || current ? Brand.accent : .secondary).frame(minWidth: 28) }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(huge ? tv.shown.fitted(14) : tv.showName).foregroundColor(.primary).lineLimit(huge ? nil : 2).truncationMode(.middle).multilineTextAlignment(.leading)
-                        if let s = subtitle(current: current, target: target) { Text(s).font(.footnote).foregroundColor(.secondary).multilineTextAlignment(.leading) }
+                        if let note { Text(note).font(.footnote).foregroundColor(.secondary).multilineTextAlignment(.leading) }
                     }
                     Spacer(minLength: 0)
                     if on, !model.managing { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundColor(Brand.accent) }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless).disabled(current || target)
-            .accessibilityLabel([tv.showName, subtitle(current: current, target: target)].compactMap { $0 }.joined(separator: "，"))
-            .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
-            .accessibilityIdentifier(ID.tv(index))
+                }.contentShape(Rectangle())
+            }.buttonStyle(.borderless).disabled(current || target)
+            .accessibilityLabel([tv.showName, note].compactMap { $0 }.joined(separator: "，"))
+            .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton).accessibilityIdentifier(ID.tv(index))
             if !model.managing {
                 Button { model.sheet = .tvInfo(tv.id) } label: { Image(systemName: "info.circle").font(.title3) }
                     .buttonStyle(.borderless).accessibilityLabel("\(q(tv))的详情").accessibilityIdentifier(ID.info(index))
@@ -390,35 +343,30 @@ private struct TvRow: View {
     private func subtitle(current: Bool, target: Bool) -> String? {
         if model.managing, !model.recorded(tv) { return "只是搜到的，没有记录，不用删" }
         if target { return "切换中" }
-        if current {
-            switch model.snap.phase {
-            case .streaming: return "正在投"
-            case .reconnecting: return "正在重连"
-            default: return "正在连接"
-            }
+        guard current else { return model.state(of: tv)?.0 }
+        switch model.snap.phase {
+        case .streaming: return "正在投"
+        case .reconnecting: return "正在重连"
+        default: return "正在连接"
         }
-        return model.state(of: tv)?.0
     }
 }
 
 private struct SwitchNotice: View {
     @EnvironmentObject private var model: AppModel
-
     var body: some View {
         let s = model.snap
         let y = s.switchingTo.map(q) ?? "电视", x = s.tv.map(q) ?? "电视"
-        let confirm = s.stuck == .needConfirm || s.stuck == .firstVisit
-        Notice(tone: .warn, icon: "rectangle.2.swap", title: title(y, confirm: confirm, s.stuck),
-               message: s.phase == .reconnecting ? "\(x)的连接断了，正在重连；同时在切换到\(y)" : "\(x)上的画面会继续，直到\(y)接上",
-               extra: nil, onClose: nil) {
-            Button("取消切换") { model.cancelSwitch() }
+        Notice(tone: .warn, icon: "rectangle.2.swap", title: title(y, s.stuck),
+               message: s.phase == .reconnecting ? "\(x)的连接断了，正在重连；同时在切换到\(y)" : "\(x)上的画面会继续，直到\(y)接上") {
+            Button("取消切换", action: model.cancelSwitch)
             if s.stuck == .firstVisit || s.stuck == .firstScan { Button("去扫码") { model.sheet = .scan } }
         }
     }
 
-    private func title(_ y: String, confirm: Bool, _ h: Hint?) -> String {
-        if confirm { return "请在\(y)上按「确认」键" }
+    private func title(_ y: String, _ h: Hint?) -> String {
         switch h {
+        case .needConfirm, .firstVisit: return "请在\(y)上按「确认」键"
         case .busy, .firstBusy: return "\(y)正在处理别的请求"
         case .firstScan: return "请扫一下\(y)上的码"
         case .unreachable: return "暂时连不上\(y)，正在重试"
@@ -430,7 +378,6 @@ private struct SwitchNotice: View {
 private struct EndingNotice: View {
     @EnvironmentObject private var model: AppModel
     var ending: Ending
-
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { time in
             let left = ending.retryAt.map { Int(ceil($0.timeIntervalSince(time.date))) } ?? 0
@@ -458,7 +405,6 @@ struct StartButton<Label: View>: View {
     var big = true
     var before: () -> Void = {}
     @ViewBuilder var label: Label
-
     var body: some View {
         if permission.denied {
             // 直播扩展里问不了这个权限，不先开好，点了系统的框也只会白等
@@ -466,25 +412,19 @@ struct StartButton<Label: View>: View {
         } else if model.startMethod == .broadcastButton, !model.needsStartGuide, !notices.shouldAsk {
             BroadcastButton(accessibilityLabel: "开始投屏" + (model.selected.map { "到\($0.showName)" } ?? ""), identifier: ID.start,
                             willStart: { before(); model.start() }) { button {} }
-        } else {
-            button { before(); model.beginStart() }
-        }
+        } else { button { before(); model.beginStart() } }
     }
 
     @ViewBuilder private func button(_ go: @escaping () -> Void) -> some View {
-        if big {
-            Button(action: go) { label }.prominentButton().accessibilityIdentifier(ID.start)
-        } else {
-            Button(action: go) { label }.buttonStyle(.bordered)
-        }
+        let button = Button(action: go) { label }
+        if big { button.prominentButton().accessibilityIdentifier(ID.start) } else { button.buttonStyle(.bordered) }
     }
 }
 
 /// 固定在底部的主按钮，上面是刚做完的事的回话。
 struct Dock: View {
     @EnvironmentObject private var model: AppModel
-    /// 选电视删除时，这里换成删除按钮；两栏时删除按钮在左栏。
-    var deletes: Bool
+    var deletes: Bool // 选电视删除时，这里换成删除按钮；两栏时删除按钮在左栏。
 
     struct Bar<Content: View>: View {
         @ViewBuilder var content: Content
@@ -493,7 +433,6 @@ struct Dock: View {
                 .frame(maxWidth: 480).padding(.horizontal, 20).padding(.vertical, 10).frame(maxWidth: .infinity)
         }
     }
-
     var body: some View {
         Bar {
             if let s = model.snack {
@@ -504,11 +443,7 @@ struct Dock: View {
                         if !Task.isCancelled, model.snack?.id == s.id { model.snack = nil }
                     }
             }
-            if deletes, model.managing {
-                DeleteButton()
-            } else {
-                button
-            }
+            if deletes, model.managing { DeleteButton() } else { button }
         }
         .animation(.default, value: model.snack)
     }
@@ -516,17 +451,15 @@ struct Dock: View {
     @ViewBuilder private var button: some View {
         switch model.snap.phase {
         case .streaming, .reconnecting:
-            Button { model.stop() } label: { BigLabel(title: "停止投屏", icon: "stop.fill", color: .white) }
+            Button(action: model.stop) { BigLabel(title: "停止投屏", icon: "stop.fill", color: .white) }
                 .prominentButton(.red).accessibilityIdentifier(ID.stop)
         case .connecting, .waitingConfirm:
-            Button { model.stop() } label: { BigLabel(title: "取消", color: .primary) }.quietButton().accessibilityIdentifier(ID.cancel)
+            Button(action: model.stop) { BigLabel(title: "取消", color: .primary) }.quietButton().accessibilityIdentifier(ID.cancel)
         case .idle, .ended, .denied:
             if let tv = model.selected {
                 if model.awaitingSystem, model.startMethod == .contentPicker {
                     Button {} label: { BigLabel(title: model.awaitingText, color: .secondary) }.buttonStyle(WaitingButtonStyle()).disabled(true)
-                } else {
-                    StartButton { BigLabel(title: model.startTitle, name: tv.shown, icon: "play.fill") }
-                }
+                } else { StartButton { BigLabel(title: model.startTitle, name: tv.shown, icon: "play.fill") } }
             } else {
                 Button {} label: { BigLabel(title: "开始投屏", icon: "play.fill", color: .secondary) }
                     .buttonStyle(WaitingButtonStyle()).disabled(true).accessibilityHint(model.nextStep).accessibilityIdentifier(ID.start)
@@ -537,12 +470,10 @@ struct Dock: View {
 
 private struct DeleteButton: View {
     @EnvironmentObject private var model: AppModel
-
     var body: some View {
         let n = model.picked.count
         Button { model.ask = .delete(model.picked) } label: {
             BigLabel(title: n == 0 ? "先勾上要删的电视" : "删除（\(n)）", icon: n == 0 ? nil : "trash", color: n == 0 ? .secondary : .red)
-        }
-        .quietButton().disabled(n == 0).accessibilityIdentifier(ID.delete)
+        }.quietButton().disabled(n == 0).accessibilityIdentifier(ID.delete)
     }
 }
