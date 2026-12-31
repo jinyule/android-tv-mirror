@@ -2,36 +2,25 @@ import ReplayKit
 import SwiftUI
 import UIKit
 
-/// 系统的直播按钮，包成和主按钮一样的样子。
-///
-/// iOS 27 之前，投整个屏幕只能由用户的手指点系统自己的 RPSystemBroadcastPickerView 来开始，App 不能替用户点。
-/// 所以把它透明地盖在画好的按钮上：看到的是我们的样子，点到的是系统的按钮，弹出来直接就是镜投的直播扩展。
+/// iOS 27 之前必须由用户点 RPSystemBroadcastPickerView。透明覆盖主按钮，保留系统触摸与无障碍事件。
 struct BroadcastButton<Label: View>: View {
     /// 换团队签名时包名会变，所以从 Info.plist 读。
     static var extensionId: String {
         Bundle.main.object(forInfoDictionaryKey: "JingtouBroadcastBundleId") as? String ?? (Bundle.main.bundleIdentifier ?? "") + ".broadcast"
     }
 
-    var accessibilityLabel: String
-    var identifier: String
-    /// 手指点下去、系统框弹出来之前：把投到哪台电视先存好。
-    var willStart: () -> Void
+    var accessibilityLabel, identifier: String
+    var willStart: () -> Void // 手指点下去、系统框弹出来之前：把投到哪台电视先存好。
     @ViewBuilder var label: Label
-
     var body: some View {
-        label
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        label.allowsHitTesting(false).accessibilityHidden(true)
             .overlay(Picker(label: accessibilityLabel, identifier: identifier, willStart: willStart))
     }
 
     private struct Picker: UIViewRepresentable {
-        var label: String
-        var identifier: String
+        var label, identifier: String
         var willStart: () -> Void
-
         func makeUIView(context: Context) -> PickerHost { PickerHost() }
-
         func updateUIView(_ view: PickerHost, context: Context) {
             view.willStart = willStart
             view.identifier = identifier

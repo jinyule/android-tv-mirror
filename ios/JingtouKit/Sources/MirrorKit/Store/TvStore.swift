@@ -1,18 +1,13 @@
 import Foundation
 
-/// 电视记录、名字、信任凭据和画面设置，App 和直播扩展两个进程共用一个文件。
-///
-/// 读、改、写在同一把文件锁里：两边同时连电视，信任计数也不会撞。
-/// 改完发一个 Darwin 通知，另一边收到后重新读。
+/// App 与直播扩展共享电视记录。同一文件锁内读改写以保护信任计数，释放锁后发 Darwin 通知。
 public final class TvStore: @unchecked Sendable {
-    private let file: URL
-    private let lockFile: URL
+    private let file, lockFile: URL
     /// 最近一次读到或改成的内容，文件坏了时用它接着写，手机标识和凭据不丢。
     private let lastGood = Locked<TvBook?>(nil)
     let secrets: SecretStore
     /// 另一边（或自己）改过以后收到的通知名。
     public let changedSignal: String
-
     /// - Parameter directory: 共享组目录；单测用临时目录
     public init(directory: URL, secrets: SecretStore, signal: String = "com.jinyule.mirror.tvs") {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -26,7 +21,6 @@ public final class TvStore: @unchecked Sendable {
         self.secrets = secrets
         changedSignal = signal
     }
-
     /// 真机上用：共享组目录 + 钥匙串。拿不到共享组（签名没配好）时退到自己的目录，扩展就看不到 App 的记录。
     public convenience init(appGroup: String) {
         let shared = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
@@ -37,10 +31,8 @@ public final class TvStore: @unchecked Sendable {
     }
 
     // MARK: 读写
-
     /// 平时持锁只有几毫秒；等这么久还拿不到，多半是另一边拿着锁被系统挂起了。
     static let lockWaitMs: Int64 = 500
-
     /// 拿不到锁也照做：会话不能一直卡在这里，信任计数用系统时间打底，撞上的机会极小。
     private func locked<T>(_ body: () -> T) -> T {
         let fd = open(lockFile.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
@@ -57,13 +49,9 @@ public final class TvStore: @unchecked Sendable {
     }
 
     private enum Loaded {
-        case book(TvBook)
-        /// 还没有文件。
-        case none
-        /// 有文件，这会儿读不了（比如开机后还没解锁过）。
-        case unreadable(Error)
-        /// 读到了，但内容坏了。
-        case damaged(Error)
+        case book(TvBook), none
+        // 暂时读不了（例如开机尚未解锁）不能当作损坏来修复。
+        case unreadable(Error), damaged(Error)
     }
 
     private func load() -> Loaded {
@@ -77,7 +65,6 @@ public final class TvStore: @unchecked Sendable {
             return .book(b)
         } catch { return .damaged(error) }
     }
-
     /// 坏文件改名留底。留不下来时返回 false，调用方不能去覆盖它。
     private func setAside(_ why: Error) -> Bool {
         let kept = file.deletingLastPathComponent().appendingPathComponent("tvs.damaged-\(Proto.wallMs()).json")
@@ -92,10 +79,7 @@ public final class TvStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func change<T>(_ body: (inout TvBook) -> T) -> T {
-        commit(body).result
-    }
-
+    func change<T>(_ body: (inout TvBook) -> T) -> T { commit(body).result }
     /// 本地已有相同内容也算提交成功。只记在内存里的临时回退不能用来确认电视发来的新密钥。
     private func commit<T>(keepUnsaved: Bool = true, _ body: (inout TvBook) -> T) -> (result: T, saved: Bool) {
         let (result, saved, wrote): (T, Bool, Bool) = locked {
@@ -116,8 +100,7 @@ public final class TvStore: @unchecked Sendable {
             defer {
                 if persisted || keepUnsaved { lastGood.with { $0 = book } }
             }
-            if persisted { return (r, true, false) }
-            if !canWrite { return (r, false, false) }
+            guard !persisted, canWrite else { return (r, persisted, false) }
             do {
                 var options: Data.WritingOptions = .atomic
                 #if os(iOS)
@@ -134,7 +117,6 @@ public final class TvStore: @unchecked Sendable {
         if wrote { DarwinSignal.post(changedSignal) }
         return (result, saved)
     }
-
     /// 只读。写是整个文件换掉的，读不用锁。
     func book() -> TvBook {
         if case .book(let b) = load() { return b }
@@ -144,54 +126,41 @@ public final class TvStore: @unchecked Sendable {
     private func key(_ t: TvBook.Trust) -> String? { t.key ?? secrets.get(t.tvId) }
 
     // MARK: 给界面和会话用
-
     public var phoneId: String { change { $0.phoneId } }
-
     public var settings: CastSettings {
         get { book().settings ?? CastSettings() }
         set { change { $0.settings = newValue } }
     }
-
     /// 用过的电视，最近的在前；online 都是 nil。
     public func records() -> [TvRecord] {
         let b = book()
-        return b.history.map { b.record($0) }
+        return b.history.map(b.record)
     }
 
     func isKnown(_ id: String) -> Bool { book().history.contains { $0.id == id } }
-
     /// 在局域网里听到了这几台。
     func heardOnLan(_ found: [FoundTv]) {
         guard book().history.contains(where: { $0.offLan == true }) else { return }
         change { b in found.forEach { b.setOffLan(false, host: $0.host, port: $0.port, tvId: $0.tvId) } }
     }
-
     /// 补上用户起的名字和记录里的最新地址。
     func refreshed(_ tv: TvRecord) -> TvRecord {
         let b = book()
-        if let e = b.history.first(where: { $0.id == tv.id }) {
-            var r = b.record(e)
-            r.online = tv.online
-            return r
-        }
         var r = tv
-        r.customName = b.customName(host: tv.host, port: tv.port, tvId: tv.tvId)
+        if let e = b.history.first(where: { $0.id == tv.id }) {
+            r = b.record(e)
+            r.online = tv.online
+        } else { r.customName = b.customName(host: tv.host, port: tv.port, tvId: tv.tvId) }
         return r
     }
-
     /// 记录里这台现在的地址；没有编号的、没有记录的照旧。
     func located(_ tv: TvRecord) -> TvRecord {
         guard let id = tv.tvId, let e = book().history.first(where: { $0.tvId == id }) else { return tv }
         var r = tv
-        r.host = e.host
-        r.port = e.port
+        (r.host, r.port) = (e.host, e.port)
         return r
     }
-
-    /// 返回扫码以前的凭证。
-    /// - Parameters:
-    ///   - tvId: 码里没有编号、问出来的
-    ///   - before: 这张码先记到了别的电视上，现在才问出来：那次返回的，用来恢复
+    /// 返回扫码前的凭证。补查到编号时传回之前的结果，恢复误记给另一台的凭证。
     @discardableResult
     func scanned(_ info: DiscoveryQr.Info, tvId: String? = nil, before: [TvBook.Trust]? = nil) -> [TvBook.Trust] {
         change {
@@ -201,7 +170,6 @@ public final class TvStore: @unchecked Sendable {
             return old
         }
     }
-
     /// 往 HELLO 里加信任字段，返回现在删到第几次了（交给 accepted / rejected / remember）。
     func sign(_ hello: inout KeyValues, host: String, port: Int, tvId: String? = nil) -> Int {
         change {
@@ -215,7 +183,6 @@ public final class TvStore: @unchecked Sendable {
         case saveFailed = "trust_save_failed"
         case missingId // 新密钥没有对应的电视编号，属于握手错误
     }
-
     /// - Parameter another: 接的不是要投的那台，是记录里的另一台
     @discardableResult
     func accepted(host: String, port: Int, ack: KeyValues, since: Int, another: Bool = false) -> AcceptanceFailure? {
@@ -240,12 +207,8 @@ public final class TvStore: @unchecked Sendable {
             $0.rejected(host: host, port: port, tvId: tvId, firstVisit: firstVisit)
         }
     }
-
-    /// 放到「最近使用」最前。since 之后用户把这台删了就不写回来。
-    /// - Parameters:
-    ///   - used: 真的投上了；只是添加进来的传 false
-    ///   - pin: 手填的地址，以后搜到它也不改写
-    ///   - offLan: 手填的、只有默认网络连得上的传 true；扫了码的传 false；nil 照旧
+    /// 放到最近使用最前。仅添加时 used 为 false，since 之后删除的不写回。
+    /// 手填地址用 pin 防覆盖，只有默认网络可达时 offLan 为 true，扫码为 false，nil 照旧。
     func remember(_ tv: TvRecord, since: Int? = nil, used: Bool = true, pin: Bool = false, offLan: Bool? = nil) {
         change {
             if let s = since, $0.deletedSince(s, host: tv.host, port: tv.port, tvId: tv.tvId) { return }
@@ -259,7 +222,6 @@ public final class TvStore: @unchecked Sendable {
     func rename(_ tv: TvRecord, to name: String?) {
         change { $0.setCustomName(host: tv.host, port: tv.port, tvId: tv.tvId, name) }
     }
-
     /// - Parameter settled: 一轮搜完了、`found` 是这一轮的全部；一台一台边搜边写时传 false
     func applyFound(_ found: [FoundTv], settled: Bool = true) {
         change { b in
@@ -278,7 +240,6 @@ public final class TvStore: @unchecked Sendable {
             }
         }
     }
-
     /// 几秒就来一次：名字都没变时只读一遍，不去拿锁，也不写。
     func takeNames(_ found: [FoundTv]) {
         func take(_ b: inout TvBook) { for f in found { b.takeName(f.name, host: f.host, port: f.port, tvId: f.tvId) } }
@@ -329,11 +290,9 @@ extension TvBook.Undo {
 public final class DarwinSignal: @unchecked Sendable {
     private let name: String
     private let handler: @Sendable () -> Void
-
     /// 对象活着就一直收。回调在主线程。
     public init(_ name: String, _ handler: @escaping @Sendable () -> Void) {
-        self.name = name
-        self.handler = handler
+        (self.name, self.handler) = (name, handler)
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(), { _, me, _, _, _ in
             guard let me = me else { return }
             Unmanaged<DarwinSignal>.fromOpaque(me).takeUnretainedValue().handler()

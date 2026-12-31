@@ -7,10 +7,8 @@ struct StartGuidePanel: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var notices: NoticePermission
     @Environment(\.dismiss) private var dismiss
-
     private var broadcast: Bool { model.startMethod == .broadcastButton }
     private var single: Bool { !broadcast && model.scope == .singleWindow }
-
     var body: some View {
         NavContainer {
             ScrollView {
@@ -20,8 +18,7 @@ struct StartGuidePanel: View {
                         Text(broadcast ? (Device.broadcastBox.go == "开始直播" ? "苹果把投屏叫「直播」。" : "") + "放心，画面只送到你家的电视，不会发到网上。"
                                        : "这个框是系统弹的，要你同意，镜投才能拿到画面。画面只送到你家的电视，不会发到网上。")
                             .font(.subheadline).foregroundColor(.secondary)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
+                    }.fixedSize(horizontal: false, vertical: true)
                     SystemBoxArt(broadcast: broadcast, single: single)
                     ForEach(Array(steps.enumerated()), id: \.offset) { i, s in
                         Label { Text(t(s)).fixedSize(horizontal: false, vertical: true) } icon: {
@@ -32,11 +29,9 @@ struct StartGuidePanel: View {
                         Label {
                             Text(t("投整个屏幕时，手机上弹出的消息，电视上也看得到，包括微信和短信。怕别人看到，先在控制中心点「专注模式」，打开「勿扰模式」。"))
                                 .fixedSize(horizontal: false, vertical: true)
-                        } icon: { Image(systemName: "bell") }
-                            .font(.footnote).foregroundColor(.secondary)
+                        } icon: { Image(systemName: "bell") }.font(.footnote).foregroundColor(.secondary)
                     }
-                }
-                .frame(maxWidth: 520, alignment: .leading).frame(maxWidth: .infinity)
+                }.frame(maxWidth: 520, alignment: .leading).frame(maxWidth: .infinity)
                 .padding(.horizontal, 20).padding(.vertical, 12)
             }
             .bottomBar {
@@ -48,10 +43,7 @@ struct StartGuidePanel: View {
                                 Button {} label: { label }.prominentButton()
                             }
                         } else {
-                            Button {
-                                model.sheet = nil
-                                model.start()
-                            } label: { label }
+                            Button { model.sheet = nil; model.start() } label: { label }
                                 .prominentButton().accessibilityIdentifier(ID.guideStart)
                         }
                     }
@@ -69,9 +61,7 @@ struct StartGuidePanel: View {
             return ["屏幕上会弹出一个框，里面选着「镜投」，不用改。", "点「\(Device.broadcastBox.go)」。",
                     "倒数 3 秒后，点一下框外面的空白处把它收起来，电视上就有画面了。"]
         }
-        if single {
-            return ["屏幕上会弹出一个框，让你挑一个 App 的窗口。", "点你想投的那个，再点同意开始。", "电视上就只有它，别的看不到。"]
-        }
+        if single { return ["屏幕上会弹出一个框，让你挑一个 App 的窗口。", "点你想投的那个，再点同意开始。", "电视上就只有它，别的看不到。"] }
         return ["屏幕上会弹出「屏幕共享」的框。打着勾的「镜投」那一行不用点。", "点「共享整个屏幕」，点一下就开始。",
                 "再点一下框外面的空白处，把它收起来，电视上就有画面了。"]
     }
@@ -79,9 +69,7 @@ struct StartGuidePanel: View {
 
 /// 系统框的示意图：只画要点的那几样。
 private struct SystemBoxArt: View {
-    var broadcast: Bool
-    var single: Bool
-
+    var broadcast, single: Bool
     var body: some View {
         VStack(spacing: 0) {
             if broadcast || !single {
@@ -93,23 +81,19 @@ private struct SystemBoxArt: View {
                     Text("镜投").font(.system(size: 14))
                     Spacer()
                     Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold)).foregroundColor(.secondary)
-                }
-                .padding(.horizontal, 16).padding(.vertical, 9)
+                }.padding(.horizontal, 16).padding(.vertical, 9)
                 Divider()
                 Text(broadcast ? Device.broadcastBox.go : "共享整个屏幕").font(.system(size: 15, weight: .semibold)).foregroundColor(Brand.accent)
                     .padding(.horizontal, 22).padding(.vertical, 8)
                     .overlay(Capsule().strokeBorder(Brand.amber, lineWidth: 2.5))
-                    .overlay(alignment: .bottomTrailing) { finger.offset(x: 16, y: 18) }
-                    .padding(.vertical, 12)
+                    .overlay(alignment: .bottomTrailing) { finger.offset(x: 16, y: 18) }.padding(.vertical, 12)
             } else {
                 HStack(spacing: 14) {
                     option(icon: Device.icon, text: "整个屏幕", on: false)
                     option(icon: "macwindow", text: "一个 App", on: true)
-                }
-                .padding(16)
+                }.padding(16)
             }
-        }
-        .frame(maxWidth: 270)
+        }.frame(maxWidth: 270)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(.systemBackground)))
         .padding(.vertical, 18).frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(.tertiarySystemFill)))
@@ -120,9 +104,7 @@ private struct SystemBoxArt: View {
         VStack(spacing: 8) {
             Image(systemName: icon).font(.system(size: 30, weight: .light))
             Text(text).font(.system(size: 13, weight: on ? .semibold : .regular))
-        }
-        .foregroundColor(on ? Brand.accent : .secondary)
-        .frame(maxWidth: .infinity).frame(height: 92)
+        }.foregroundColor(on ? Brand.accent : .secondary).frame(maxWidth: .infinity).frame(height: 92)
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
             .strokeBorder(on ? Brand.amber : Color(.separator), lineWidth: on ? 2.5 : 1))
         .overlay(alignment: .bottomTrailing) { if on { finger.offset(x: 6, y: 12) } }
@@ -135,7 +117,6 @@ private struct SystemBoxArt: View {
 
 struct PictureForm: View {
     @EnvironmentObject private var model: AppModel
-
     var body: some View {
         Form {
             Section {
@@ -166,10 +147,21 @@ struct PicturePanel: View {
 /// 弹窗里说一句错在哪。
 struct Problem: Identifiable {
     let id = UUID()
-    var title: String
-    var message: String
-
+    var title, message: String
     var alert: Alert { Alert(title: Text(title), message: Text(message), dismissButton: .default(Text("好"))) }
+}
+
+/// 两个编辑表单的工具栏和输入错误提示保持一致。
+private extension View {
+    func editor<Confirm: View>(_ title: LocalizedStringKey, dismiss: DismissAction, problem: Binding<Problem?>,
+                               @ViewBuilder confirm: () -> Confirm) -> some View {
+        navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { confirm() }
+            }
+            .alert(item: problem) { $0.alert }
+    }
 }
 
 // MARK: 输入电视地址
@@ -198,13 +190,11 @@ struct ManualPanel: View {
     @State private var problem: Problem?
     @State private var working = false
     @FocusState private var focused: Bool
-
     var body: some View {
         NavContainer {
             Form {
                 Section {
-                    TextField("例如 10.0.0.11", text: $text)
-                        .font(.title3.monospacedDigit())
+                    TextField("例如 10.0.0.11", text: $text).font(.title3.monospacedDigit())
                         // iPad 没有数字小键盘，给它会变成全字母键盘
                         .keyboardType(Device.isPad ? .numbersAndPunctuation : .decimalPad)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
@@ -215,18 +205,11 @@ struct ManualPanel: View {
                         + (model.busy ? "正在投屏时，会先问你要不要切换。" : "")))
                 }
             }
-            .navigationTitle("输入电视地址").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    if working { ProgressView().accessibilityLabel("正在找这台电视") } else {
-                        Button("添加", action: go).disabled(text.isEmpty).accessibilityIdentifier(ID.add)
-                    }
-                }
+            .editor("输入电视地址", dismiss: dismiss, problem: $problem) {
+                if working { ProgressView().accessibilityLabel("正在找这台电视") }
+                else { Button("添加", action: go).disabled(text.isEmpty).accessibilityIdentifier(ID.add) }
             }
-            .alert(item: $problem) { $0.alert }
-        }
-        .halfSheet()
+        }.halfSheet()
         .onAppear {
             if text.isEmpty { text = last }
             focused = true
@@ -253,15 +236,8 @@ struct ManualPanel: View {
                     let tv = try await model.cast.add(host: host, port: port)
                     last = port == Proto.defaultPort ? host : "\(host):\(port)"
                     model.sheet = nil
-                    if model.busy {
-                        model.askSwitch(to: tv)
-                    } else {
-                        model.cast.selectedTvId = tv.id
-                        model.showAdded(tv)
-                    }
-                } catch {
-                    fail("没找到这台电视", "看看地址有没有填错，电视上的「镜投接收端」开着没有。")
-                }
+                    model.added(tv, scanned: false)
+                } catch { fail("没找到这台电视", "看看地址有没有填错，电视上的「镜投接收端」开着没有。") }
             }
         }
     }
@@ -277,7 +253,6 @@ struct ManualPanel: View {
 struct TvInfoPanel: View {
     @EnvironmentObject private var model: AppModel
     var tv: TvRecord
-
     var body: some View {
         SheetScreen(title: tv.showName, tv: tv.shown) {
             Form {
@@ -291,16 +266,10 @@ struct TvInfoPanel: View {
                     }
                 } footer: { Text(t("点「名称」可以改，只有这部手机看得到。")) }
                 if model.recorded(tv), !model.inUse(tv) {
-                    Section {
-                        Button("删除这台电视", role: .destructive) {
-                            model.sheet = nil
-                            model.remove([tv.id])
-                        }
-                    }
+                    Section { Button("删除这台电视", role: .destructive) { model.sheet = nil; model.remove([tv.id]) } }
                 }
             }
-        }
-        .halfSheet()
+        }.halfSheet()
     }
 }
 
@@ -310,33 +279,18 @@ struct RenamePanel: View {
     var tv: TvRecord
     @State private var name = ""
     @State private var problem: Problem?
-
     var body: some View {
         NavContainer {
             Form {
                 Section {
-                    TextField("最多 12 个字", text: $name)
-                        .submitLabel(.done).onSubmit { save(name) }
+                    TextField("最多 12 个字", text: $name).submitLabel(.done).onSubmit { save(name) }
                         .onChange(of: name) { if $0.count > TvNaming.limit + 6 { name = String($0.prefix(TvNaming.limit + 6)) } }
                 } footer: { Text(t("只有这部手机看得到，电视上还是原来的名字「\(tv.originalName)」。")) }
                 Section {
                     ForEach(TvNaming.presets, id: \.self) { p in CheckRow(title: p, on: tv.customName == p) { save(p) } }
                 } header: { Text("常用名字") }
-                if tv.renamed {
-                    Section {
-                        Button("恢复原名") {
-                            model.sheet = nil
-                            model.rename(tv, to: nil)
-                        }
-                    }
-                }
-            }
-            .navigationTitle("改名").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { save(name) } }
-            }
-            .alert(item: $problem) { $0.alert }
+                if tv.renamed { Section { Button("恢复原名") { finish(nil) } } }
+            }.editor("改名", dismiss: dismiss, problem: $problem) { Button("完成") { save(name) } }
         }
         .onAppear { name = tv.customName ?? "" }
     }
@@ -347,10 +301,12 @@ struct RenamePanel: View {
             problem = Problem(title: "还没写名字", message: "先写个名字，或者点下面的常用名字。")
         } else if model.tvs.contains(where: { $0.id != tv.id && $0.showName == clean }) {
             problem = Problem(title: "名字重复了", message: "另一台电视已经叫这个名字了，换一个好分清。")
-        } else {
-            model.sheet = nil
-            model.rename(tv, to: clean)
-        }
+        } else { finish(clean) }
+    }
+
+    private func finish(_ name: String?) {
+        model.sheet = nil
+        model.rename(tv, to: name)
     }
 }
 
@@ -358,12 +314,11 @@ struct RenamePanel: View {
 
 struct FindTvPanel: View {
     @EnvironmentObject private var model: AppModel
-
     var body: some View {
         SheetScreen(title: "找不到电视？") {
             Form {
                 Section {
-                    Button { model.sheet = .scan } label: { RowLabel(icon: "qrcode.viewfinder", title: "扫电视上的码") }
+                    model.row(.scan, "qrcode.viewfinder", "扫电视上的码")
                 } header: { Text("最快的办法") } footer: { Text("电视上打开「镜投接收端」，扫屏幕上的二维码，不用填地址。") }
                 Section {
                     step(1, "电视上打开「镜投接收端」，看左下角「电视连的网络」后面写的是什么。")
@@ -376,11 +331,9 @@ struct FindTvPanel: View {
                     tip("电视上没写名字", "在电视的网络设置里看它连的是哪个。")
                 }
                 Section {
-                    Button { SystemSettings.open() } label: { RowLabel(icon: "gearshape", title: "去打开「本地网络」") }
+                    Button(action: SystemSettings.open) { RowLabel(icon: "gearshape", title: "去打开「本地网络」") }
                 } header: { Text("网络是对的，还是搜不到") } footer: { Text(t("可能是手机没让镜投找家里的设备。点上面，把「本地网络」那一项打开。")) }
-                Section {
-                    Button { model.sheet = .manual } label: { RowLabel(icon: "keyboard", title: "输入电视地址") }
-                }
+                Section { model.row(.manual, "keyboard", "输入电视地址") }
             }
         }
     }
@@ -402,7 +355,6 @@ struct FindTvPanel: View {
 
 struct HelpList: View {
     @EnvironmentObject private var model: AppModel
-
     var body: some View {
         List {
             Section {
@@ -428,10 +380,8 @@ struct HelpList: View {
                     ? "投屏的时候打开通知中心，镜投那张卡片上能停止投屏，也能换模式。第一次会问允不允许「实时活动」，点「允许」。"
                     : "投屏的时候打开通知，长按镜投那一条，能停止投屏，也能换模式。要先允许镜投发通知，在「设置」里能打开。")
             }
-        }
-        .listStyle(.insetGrouped)
+        }.listStyle(.insetGrouped)
     }
-
     /// iOS 18 起在控制中心里直接加按钮，之前要到「设置」里加。
     private var addRecordButton: String {
         if #available(iOS 18, *) { return "没有这个按钮，先在控制中心里添加「屏幕录制」。" }
@@ -451,33 +401,28 @@ struct HelpPanel: View {
 
 struct SettingsPanel: View {
     @EnvironmentObject private var model: AppModel
-
     var body: some View {
         SheetScreen(title: "设置") {
             Form {
                 Section {
-                    NavigationLink { PictureForm().navigationTitle("画面设置").navigationBarTitleDisplayMode(.inline) } label: {
-                        RowLabel(icon: "slider.horizontal.3", title: "画面设置")
-                    }
+                    link("slider.horizontal.3", "画面设置") { PictureForm() }
                 } footer: { Text("清晰度、画面填充、裁黑边、声音。") }
                 NoticeSection()
                 Section {
-                    Button { SystemSettings.open() } label: { RowLabel(icon: "hand.raised", title: "本地网络和相机权限") }
+                    Button(action: SystemSettings.open) { RowLabel(icon: "hand.raised", title: "本地网络和相机权限") }
                 } footer: { Text("本地网络用来找电视，相机用来扫码。点这里到系统设置里开关。") }
                 Section {
-                    NavigationLink { HelpList().navigationTitle("使用提示").navigationBarTitleDisplayMode(.inline) } label: {
-                        RowLabel(icon: "questionmark.circle", title: "使用提示")
-                    }
-                    Button {
-                        model.sheet = nil
-                        model.showWelcome = true
-                    } label: { RowLabel(icon: "sparkles", title: "再看一遍介绍") }
-                    NavigationLink { AboutList().navigationTitle("关于镜投").navigationBarTitleDisplayMode(.inline) } label: {
-                        RowLabel(icon: "info.circle", title: "关于镜投")
-                    }
+                    link("questionmark.circle", "使用提示") { HelpList() }
+                    Button { model.sheet = nil; model.showWelcome = true } label: { RowLabel(icon: "sparkles", title: "再看一遍介绍") }
+                    link("info.circle", "关于镜投") { AboutList() }
                 }
             }
         }
+    }
+
+    private func link<V: View>(_ icon: String, _ title: String, @ViewBuilder to: () -> V) -> some View {
+        NavigationLink { to().navigationTitle(LocalizedStringKey(title)).navigationBarTitleDisplayMode(.inline) }
+            label: { RowLabel(icon: icon, title: title) }
     }
 }
 
@@ -497,9 +442,7 @@ struct AboutList: View {
                     Text("镜投").font(.title2.bold())
                     Text("版本 \(AppInfo.version)").font(.subheadline).foregroundColor(.secondary)
                     Text(t("把手机上的画面和声音，投到家里的电视上。")).font(.subheadline).foregroundColor(.secondary).multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity).accessibilityElement(children: .combine)
-                .listRowBackground(Color.clear)
+                }.frame(maxWidth: .infinity).accessibilityElement(children: .combine).listRowBackground(Color.clear)
             }
             Section {
                 RowLabel(icon: "gift", title: "免费", note: "没有会员，也没有试用后自动扣钱")
@@ -511,8 +454,7 @@ struct AboutList: View {
                 Link(destination: AppInfo.site) { RowLabel(icon: "safari", title: "镜投的网页", note: "图文说明、常见问题") }
                 Link(destination: AppInfo.source) { RowLabel(icon: "chevron.left.forwardslash.chevron.right", title: "源代码", note: "全部公开，谁都可以看") }
             }
-        }
-        .listStyle(.insetGrouped)
+        }.listStyle(.insetGrouped)
     }
 }
 

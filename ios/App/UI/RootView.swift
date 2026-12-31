@@ -10,37 +10,23 @@ struct RootView: View {
     @ObservedObject private var inbox = LaunchInbox.shared
     @Environment(\.scenePhase) private var scenePhase
 
-    @MainActor
-    init<C: CastControlling>(cast: C, startMethod: StartMethod = .system) {
+    @MainActor init<C: CastControlling>(cast: C, startMethod: StartMethod = .system) {
         _model = StateObject(wrappedValue: AppModel(cast, startMethod: startMethod))
         _permission = StateObject(wrappedValue: LocalNetworkPermission())
     }
 
-    @MainActor
-    init(model: AppModel, permission: LocalNetworkPermission) {
+    @MainActor init(model: AppModel, permission: LocalNetworkPermission) {
         _model = StateObject(wrappedValue: model)
         _permission = StateObject(wrappedValue: permission)
     }
-
     var body: some View {
-        ZStack {
-            if model.showWelcome {
-                WelcomeView().transition(.opacity)
-            } else {
-                HomeView().transition(.opacity)
-            }
-        }
-        .animation(.easeOut(duration: 0.25), value: model.showWelcome)
-        .environmentObject(model)
-        .environmentObject(permission)
-        .environmentObject(notices)
-        .tint(Brand.accent)
+        ZStack { if model.showWelcome { WelcomeView().transition(.opacity) } else { HomeView().transition(.opacity) } }
+        .animation(.easeOut(duration: 0.25), value: model.showWelcome).castEnvironment(model, permission, notices)
         .task { await notices.check() }
         .onAppear {
             model.beforeStart = { [notices] in await notices.askOnce() }
             model.inFront = scenePhase == .active
-            model.appeared()
-            if !model.showWelcome { permission.check() }
+            appeared()
             handleLaunch()
         }
         .onChange(of: scenePhase) { phase in
@@ -48,15 +34,18 @@ struct RootView: View {
             if phase == .background { model.dropLaunch() }
             guard phase == .active else { return }
             Task { await notices.check() }
-            model.appeared()
-            if !model.showWelcome { permission.check() }
+            appeared()
         }
         .onChange(of: model.showWelcome) { if !$0 { permission.check() } }
         .onChange(of: inbox.request) { _ in handleLaunch() }
         .onReceive(model.objectWillChange) { _ in
             DispatchQueue.main.async { QuickActions.sync(model.tvs) }
-        }
-        .onOpenURL { model.open(url: $0) }
+        }.onOpenURL { model.open(url: $0) }
+    }
+
+    private func appeared() {
+        model.appeared()
+        if !model.showWelcome { permission.check() }
     }
 
     private func handleLaunch() {
@@ -76,16 +65,13 @@ struct SheetHost: ViewModifier {
     @State private var scanUp = false
     /// 最近问过的一句
     @State private var asked: Ask?
-
     func body(content: Content) -> some View {
         content
             .sheet(item: Binding(get: { model.sheet == .scan || scanUp ? nil : model.sheet },
                                  set: { if $0 == nil, model.sheet != .scan, !scanUp { model.sheet = nil } }),
                    onDismiss: { sheetUp = false }) { sheet in
-                panel(sheet).environmentObject(model).environmentObject(permission).environmentObject(notices)
-                    .tint(Brand.accent).onAppear { sheetUp = true }
-            }
-            .fullScreenCover(isPresented: Binding(get: { model.sheet == .scan && !sheetUp },
+                panel(sheet).castEnvironment(model, permission, notices).onAppear { sheetUp = true }
+            }.fullScreenCover(isPresented: Binding(get: { model.sheet == .scan && !sheetUp },
                                                   set: { if !$0, model.sheet == .scan { model.sheet = nil } }),
                              onDismiss: { scanUp = false }) {
                 ScanView().environmentObject(model).onAppear { scanUp = true }
@@ -107,10 +93,8 @@ struct SheetHost: ViewModifier {
         var role: ButtonRole?
         var run: () -> Void
     }
-
     /// 收起的那一下还照原来的字写，不闪成空的。
     private var question: Question? { (model.ask ?? asked).map(question) }
-
     private func question(_ ask: Ask) -> Question {
         switch ask {
         case .switchTv(let tv):
@@ -151,11 +135,15 @@ struct SheetHost: ViewModifier {
         case .help: HelpPanel()
         case .settings: SettingsPanel()
         case .about: AboutPanel()
-        case .rename(let id):
-            if let tv = model.tvs.first(where: { $0.id == id }) { RenamePanel(tv: tv) }
-        case .tvInfo(let id):
-            if let tv = model.tvs.first(where: { $0.id == id }) { TvInfoPanel(tv: tv) }
+        case .rename(let id): if let tv = model.tv(id) { RenamePanel(tv: tv) }
+        case .tvInfo(let id): if let tv = model.tv(id) { TvInfoPanel(tv: tv) }
         case .scan: EmptyView()
         }
+    }
+}
+
+private extension View {
+    func castEnvironment(_ model: AppModel, _ permission: LocalNetworkPermission, _ notices: NoticePermission) -> some View {
+        environmentObject(model).environmentObject(permission).environmentObject(notices).tint(Brand.accent)
     }
 }

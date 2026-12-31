@@ -6,7 +6,6 @@ import Foundation
 /// 卡片上会变的内容，从会话快照来。
 public struct CastCardState: Codable, Hashable, Sendable {
     public enum Phase: String, Codable, Sendable { case connecting, confirming, casting, reconnecting }
-
     public var phase: Phase
     /// 完整的电视名，带短号。
     public var tv: String
@@ -17,12 +16,9 @@ public struct CastCardState: Codable, Hashable, Sendable {
     public var startedAt: Date?
 
     public init(phase: Phase, tv: String, mode: CastMode, startedAt: Date? = nil) {
-        self.phase = phase
-        self.tv = tv
-        self.mode = mode
-        self.startedAt = startedAt
+        (self.phase, self.tv) = (phase, tv)
+        (self.mode, self.startedAt) = (mode, startedAt)
     }
-
     /// 没在投就没有卡片。
     public init?(_ s: SessionSnapshot) {
         switch s.phase {
@@ -35,10 +31,8 @@ public struct CastCardState: Codable, Hashable, Sendable {
         let name = s.tv?.shown ?? TvName(name: "电视")
         tv = name.full
         tvCode = name.code.isEmpty ? nil : name.code
-        mode = s.settings.mode
-        startedAt = s.startedAt
+        (mode, startedAt) = (s.settings.mode, s.startedAt)
     }
-
     /// 一行字；里面有电视名的，名字单独一截，放不下时只截它。
     public struct Line: Equatable, Sendable {
         public var before: String
@@ -47,9 +41,7 @@ public struct CastCardState: Codable, Hashable, Sendable {
         public var text: String { before + (tv?.full ?? "") + after }
 
         public init(before: String, tv: TvName? = nil, after: String = "") {
-            self.before = before
-            self.tv = tv
-            self.after = after
+            (self.before, self.tv, self.after) = (before, tv, after)
         }
     }
 
@@ -71,15 +63,16 @@ public struct CastCardState: Codable, Hashable, Sendable {
         switch phase {
         case .connecting: return Line(before: "电视准备好就自动开始")
         case .confirming: return Line(before: "在", tv: name, after: "上按「确认」")
-        case .casting, .reconnecting: return Line(before: mode == .lowLatency ? "跟手模式" : "观影模式")
+        case .casting, .reconnecting: return Line(before: mode.modeLabel)
         }
     }
-
     /// 换模式的按钮；还没投上时没有。
-    public var switchTo: CastMode? {
-        guard phase == .casting || phase == .reconnecting else { return nil }
-        return mode == .lowLatency ? .quality : .lowLatency
-    }
+    public var switchTo: CastMode? { phase == .casting || phase == .reconnecting ? mode.alternative : nil }
+}
+
+extension CastMode {
+    var modeLabel: String { self == .lowLatency ? "跟手模式" : "观影模式" }
+    var alternative: CastMode { self == .lowLatency ? .quality : .lowLatency }
 }
 
 /// 真正放卡片的地方；单独列出来是为了测试时能换成假的。
@@ -100,67 +93,49 @@ public final class CastCardKeeper {
     /// 进程被系统杀掉时来不及收卡片：过了这个时间没人续，卡片自己改口说「中断了」。这时没有另发通知。
     static let staleAfter: TimeInterval = 60
     static let renewEvery: TimeInterval = 20
-
     private let board: CastCardBoard
     private let enabled: () -> Bool
     private let now: () -> Date
     private var active = false
     private var opened = false
-    /// 用户划掉了，这次投屏不再开。
-    private var dismissed = false
-    /// 卡片上现在的内容；没开成时是上次拿去试的。
-    private var shown: CastCardState?
+    private var dismissed = false // 用户划掉了，这次投屏不再开。
+    private var shown: CastCardState? // 卡片上现在的内容；没开成时是上次拿去试的。
     private var touched = Date.distantPast
-
     /// - Parameter enabled: 设置里的「投屏通知」开关，卡片也归它管。
     public init(board: CastCardBoard, enabled: @escaping () -> Bool = { CastNotifier.isEnabled }, now: @escaping () -> Date = { Date() }) {
-        self.board = board
-        self.enabled = enabled
-        self.now = now
+        (self.board, self.enabled, self.now) = (board, enabled, now)
         board.close()
     }
-
     /// 返回卡片现在在不在；在的话就不用再发「正在投到」那条通知了。
     @discardableResult
     public func update(_ snapshot: SessionSnapshot) -> Bool {
         guard let state = CastCardState(snapshot), enabled() else {
             if opened { board.close() }
-            active = false
-            opened = false
+            (active, opened) = (false, false)
             return false
         }
         if !active {
-            active = true
-            dismissed = false
-            touched = .distantPast
-            shown = nil
+            (active, dismissed) = (true, false)
+            (touched, shown) = (.distantPast, nil)
         }
         let t = now()
-        if opened, !board.isShowing {
-            opened = false
-            dismissed = true
-        }
-        if dismissed { return false }
-        let due = abs(t.timeIntervalSince(touched)) >= Self.renewEvery
+        if opened, !board.isShowing { (opened, dismissed) = (false, true) }
+        guard !dismissed else { return false }
+        // 开不成多半是镜投不在前台：状态变了就试，不然隔一阵再试
+        guard state != shown || abs(t.timeIntervalSince(touched)) >= Self.renewEvery else { return opened }
         let staleAt = t.addingTimeInterval(Self.staleAfter)
-        if !opened {
-            // 开不成多半是镜投不在前台：状态变了就试，不然隔一阵再试
-            guard due || state != shown else { return false }
-            touched = t
-            opened = board.open(state, staleAt: staleAt)
-            shown = state
-        } else if state != shown || due {
-            touched = t
+        touched = t
+        if opened {
             shown = state
             board.update(state, staleAt: staleAt)
+        } else {
+            opened = board.open(state, staleAt: staleAt)
+            shown = state
         }
         return opened
     }
-
     /// 镜投回到前台了，还没开成的下次 `update` 就试，不用等。
-    func retrySoon() {
-        if !opened { touched = .distantPast }
-    }
+    func retrySoon() { if !opened { touched = .distantPast } }
 }
 
 /// 投着时放在外面给用户看的：有卡片用卡片，没有就用通知。
@@ -179,7 +154,6 @@ public final class CastSigns {
         last = snapshot
         notes.update(snapshot, onCard: card.update(snapshot))
     }
-
     /// 镜投回到前台：系统只让前台的 App 开卡片，刚才没开成的现在补上。
     public func cameToFront() {
         guard let last, last.phase.isActive else { return }
