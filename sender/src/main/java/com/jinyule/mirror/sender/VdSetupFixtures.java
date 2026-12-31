@@ -13,10 +13,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * Android 12+ 内置路径的 debug 夹具（IMPL-SPEC §12.10.11、开发能力 #30）：{@code --es vd_state Vxx --es vd_reason <变体>}。
- * 只在 debug 构建里由 {@link TestExtras#vdCase} 放行。原型条件：Android 14、内置助手、选的是「哔哩哔哩」。
- */
+/** TestExtras 只在 debug 放行。默认 Android 14 内置助手并已选「哔哩哔哩」。 */
 final class VdSetupFixtures {
     private VdSetupFixtures() {}
 
@@ -31,12 +28,7 @@ final class VdSetupFixtures {
         List<VdBuiltinUi.QrTv> qrTvs = Collections.emptyList();
         /** 倒计时用的固定时刻（elapsedRealtime）。 */
         long clock = QR_CLOCK;
-        /** V68：打开选电视面板。 */
-        boolean qrPick;
-        /** V41 qr_back：用户点过「用配对码」。 */
-        boolean codeChosen;
-        /** V67：画中画小窗。 */
-        boolean pip;
+        boolean qrPick, codeChosen, pip; // V68 选电视、V41 回配对码、V67 小窗
 
         Fixture(VdBuiltinUi.State state, VdBuiltinUi.Sys sys, Flow open) {
             this.engine = new VdBuiltinUi.Fake(state);
@@ -72,7 +64,7 @@ final class VdSetupFixtures {
         }
     }
 
-    /** 二维码夹具的固定时刻和到点（还剩 2:41；显示期 5 分钟，用户 12-19 拍板）。 */
+    /** 固定时刻和剩余 2:41，首次刚显示时剩余完整 TTL。 */
     static final long QR_CLOCK = 10_000_000L;
     static final long QR_LEFT_MS = 161_000L;
 
@@ -107,7 +99,7 @@ final class VdSetupFixtures {
                 case "unread" -> new VdBuiltinUi.Sys(true, true, Wd.UNKNOWN);
                 default -> WD_OFF;
             }, Flow.SETUP);
-            case V41 -> pairing(Pair.NONE, Notif.OK);
+            case V41 -> r.equals("qr_back") ? qr(new Builder(), false) : pairing(Pair.NONE, Notif.OK);
             case V42 -> pairing(Pair.WAITING, Notif.OK);
             case V43 -> pairing(Pair.FOUND, Notif.OK);
             case V44 -> pairing(Pair.WORKING, Notif.OK);
@@ -169,10 +161,7 @@ final class VdSetupFixtures {
         switch (c) {
             case V01, V02 -> f.options = true;
             case V39 -> f.shizukuWasReady = r.equals("shizuku");
-            case V41 -> {
-                f.codeChosen = r.equals("qr_back");
-                if (f.codeChosen) f.qrTvs = Collections.singletonList(TestExtras.QR_TV);
-            }
+            case V41 -> f.codeChosen = r.equals("qr_back");
             case V47 -> f.manual = true;
             case V49 -> f.fromStart = r.equals("home");
             case V67 -> f.pip = true;
@@ -189,10 +178,7 @@ final class VdSetupFixtures {
     /** 二维码版第 3 步当前；{@code multi}：有两台能显示二维码的电视（出现「换一台」）。 */
     private static Fixture qr(Builder b, boolean multi) {
         VdBuiltinUi.Sys sys = b.pair == Pair.ERR_QR_NOWIFI ? new VdBuiltinUi.Sys(false, true, Wd.ON) : GOOD;
-        Fixture f = new Fixture(b.build(), sys, Flow.SETUP);
-        f.shizukuInstalled = true;
-        f.qrTvs = multi ? Arrays.asList(TestExtras.QR_TV, TestExtras.QR_TV2) : Collections.singletonList(TestExtras.QR_TV);
-        return f;
+        return pairFixture(b, sys, multi ? Arrays.asList(TestExtras.QR_TV, TestExtras.QR_TV2) : Collections.singletonList(TestExtras.QR_TV));
     }
 
     /** 同一个二维码夹具放进 V52 重新配对页（配对失效了）。 */
@@ -204,8 +190,13 @@ final class VdSetupFixtures {
 
     /** 第 3 步当前（开发者选项、无线调试都好、没配对）；装了 Shizuku（「遇到问题？」里多一条）。 */
     private static Fixture pairing(Pair pair, Notif notif) {
-        Fixture f = new Fixture(new Builder().pair(pair).notif(notif).build(), GOOD, Flow.SETUP);
+        return pairFixture(new Builder().pair(pair).notif(notif), GOOD, Collections.emptyList());
+    }
+
+    private static Fixture pairFixture(Builder b, VdBuiltinUi.Sys sys, List<VdBuiltinUi.QrTv> tvs) {
+        Fixture f = new Fixture(b.build(), sys, Flow.SETUP);
         f.shizukuInstalled = true;
+        f.qrTvs = tvs;
         return f;
     }
 }

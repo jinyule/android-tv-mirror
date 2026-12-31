@@ -5,12 +5,10 @@ import android.content.Intent;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.provider.Settings;
-import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.Spannable;
 import android.text.SpannableString;
-import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.TypefaceSpan;
 import android.view.Gravity;
@@ -22,7 +20,6 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
-import com.jinyule.mirror.sender.VdBuiltinUi.Helper;
 import com.jinyule.mirror.sender.VdBuiltinUi.Notif;
 import com.jinyule.mirror.sender.VdBuiltinUi.Pair;
 import com.jinyule.mirror.sender.VdPages.Stage;
@@ -101,20 +98,13 @@ final class VdSetupPages {
 
     void open(Flow f) {
         flow = f;
-        wdAck = false;
-        helpChoice = null;
-        repairAgain = false;
-        repairVoluntary = false;
-        expireCardShown = null;
-        repairSessionSeen = false;
-        startAfterPermission = false;
-        startQrAfterPermission = null;
-        codeChosen = false;
-        pairingInteracted = false;
+        wdAck = startAfterPermission = false;
+        helpChoice = expireCardShown = null;
+        repairAgain = repairVoluntary = repairSessionSeen = false;
+        codeChosen = pairingInteracted = false;
         qrPickKey = null;
-        qrFinding = false;
-        qrAwaitShown = false;
-        lastQrTv = null;
+        qrFinding = qrAwaitShown = false;
+        startQrAfterPermission = lastQrTv = null;
         drawn = null;
     }
 
@@ -136,10 +126,8 @@ final class VdSetupPages {
             if (s.pair.live() || s.pair.error()) repairSessionSeen = true;
             else if (repairSessionSeen && !s.helper.failed()) repairAgain = false;
         }
-        // 「重新配对」= 第 3 步当作没做完（钥匙还在，但要再配一次）；助手还在跑也不算第 4 步做完
-        if (repairAgain) s = s.toBuilder().revoked(true)
-                .helper(s.helper == Helper.READY ? Helper.IDLE : s.helper).build();
-        return new VdSetupFlow.Ctx(s, m.sys, wdAck);
+        // 再配一次只覆盖第 3、4 步的完成判定，保留已发布的原始快照。
+        return new VdSetupFlow.Ctx(s, m.sys, wdAck, repairAgain);
     }
 
     /** 当前流程全部做完、并且这一页不停在「设置好了」：调用方关页、轻提示、接着开始。 */
@@ -177,7 +165,7 @@ final class VdSetupPages {
         Step at = current < steps.size() ? steps.get(current) : null;
         SettingsNav.Goal assistGoal = at == null || host.testing() ? null : VdSetupFlow.assistGoal(flow, at, c);
         A11yAssist assist = assistGoal == null ? null : A11yAssist.get(activity);
-        Object state = Arrays.asList(flow, current, c.s(), c.sys(), wdAck, helpChoice, host.hasNext(),
+        Object state = Arrays.asList(flow, current, c, helpChoice, host.hasNext(),
                 m.shizukuWasReady, m.shizukuInstalled, host.selected() == null, m.qrTvs, m.phone, codeChosen,
                 qrPickKey, qrFinding, assistGoal, assist == null ? null : assist.phase(),
                 assist == null ? null : assist.mode(), host.names());
@@ -208,56 +196,41 @@ final class VdSetupPages {
             content.addView(whyTip(), ui.fillW(12));
             content.addView(ui.tip("shield", CopyVdSetup.VD_HS_SCOPE), ui.fillW(10));
         }
-        if (flow == Flow.REPAIR || flow == Flow.FAILED) {
-            content.addView(ui.link(CopyVdHelper.VD_HM_ENTRY, "gear", true, false, v -> activity.vdHelper().openManage()),
-                    ui.wrap(12));
-        }
+        if (flow == Flow.REPAIR || flow == Flow.FAILED) manageLink(content, 12);
     }
 
-    // ---------------- 让镜投帮你点（DAY-a11y-pairing） ----------------
-
-    /**
-     * 「让镜投帮你点」卡：无障碍能用（已连上或镜投能临时打开）时一键「帮我点」；首次设置只能请用户在系统里打开时，
-     * 先一句话说清只做什么，再一键直达镜投的无障碍详情页，打开后由服务自己接着点（{@link A11yAssist#armAfterEnable}）。
-     * 不开无障碍时下面的步骤照旧。
-     */
     /** 卡底 surface1 上用 text1，深色模式下 ink 与卡底几乎同色（O41）。 */
     static TextView assistTitle(PhoneUi ui) {
         return ui.text(CopyA11y.A11Y_TITLE, PhoneType.ROW_ADDR, ui.c.text1);
     }
 
+    /** 无障碍能用时直接执行，否则引导用户开启后由服务接续。手动步骤始终保留。 */
     private View assistCard(A11yAssist a, SettingsNav.Goal goal) {
         LinearLayout words = ui.vbox();
         words.addView(assistTitle(ui), PhoneUi.fillW());
-        A11yAssist.Phase p = a.phase();
-        if (p.active()) {
-            String body = p == A11yAssist.Phase.CONFIRM ? CopyA11y.A11Y_CONFIRM
-                    : p == A11yAssist.Phase.USER_SWITCH ? CopyA11y.A11Y_USER_SWITCH
-                    : p == A11yAssist.Phase.READING || p == A11yAssist.Phase.PAIRING ? CopyA11y.A11Y_READING
-                    : CopyA11y.A11Y_RUNNING;
+        A11yAssist.Phase phase = a.phase();
+        if (phase.active()) {
+            String body = switch (phase) {
+                case CONFIRM -> CopyA11y.A11Y_CONFIRM;
+                case USER_SWITCH -> CopyA11y.A11Y_USER_SWITCH;
+                case READING, PAIRING -> CopyA11y.A11Y_READING;
+                default -> CopyA11y.A11Y_RUNNING;
+            };
             words.addView(assistText(body), ui.fillW(4));
             link(words, CopyA11y.A11Y_STOP, 6, a::stop);
         } else {
-            A11yAssist.Mode mode = a.mode();
-            if (p == A11yAssist.Phase.FAILED) {
-                words.addView(assistText(CopyA11y.A11Y_FAILED), ui.fillW(4));
-            }
-            if (mode == A11yAssist.Mode.MANUAL) {
+            boolean manual = a.mode() == A11yAssist.Mode.MANUAL;
+            boolean failed = phase == A11yAssist.Phase.FAILED;
+            if (failed) words.addView(assistText(CopyA11y.A11Y_FAILED), ui.fillW(4));
+            if (manual) {
                 words.addView(assistText(CopyA11y.A11Y_BODY_NEED), ui.fillW(4));
-                words.addView(ui.text(CopyA11y.A11Y_ENABLE_HINT, PhoneType.VD_STEP_NOTE, ui.c.text3),
-                        ui.fillW(4));
-                host.button(words, CopyA11y.A11Y_BTN_ENABLE, true, () -> startAssist(a, goal, true));
-                if (Build.VERSION.SDK_INT >= 33) {
-                    words.addView(ui.text(CopyA11y.A11Y_RESTRICTED, PhoneType.VD_STEP_NOTE, ui.c.text3),
-                            ui.fillW(8));
-                    link(words, CopyA11y.A11Y_RESTRICTED_BTN, 0, this::appInfo);
-                }
-            } else {
-                if (p != A11yAssist.Phase.FAILED) {
-                    words.addView(assistText(CopyA11y.A11Y_BODY_ON), ui.fillW(4));
-                }
-                host.button(words, p == A11yAssist.Phase.FAILED ? CopyA11y.A11Y_RETRY : CopyA11y.A11Y_BTN_GO,
-                        true, () -> startAssist(a, goal, false));
+                words.addView(ui.text(CopyA11y.A11Y_ENABLE_HINT, PhoneType.VD_STEP_NOTE, ui.c.text3), ui.fillW(4));
+            } else if (!failed) words.addView(assistText(CopyA11y.A11Y_BODY_ON), ui.fillW(4));
+            String label = manual ? CopyA11y.A11Y_BTN_ENABLE : failed ? CopyA11y.A11Y_RETRY : CopyA11y.A11Y_BTN_GO;
+            host.button(words, label, true, () -> startAssist(a, goal, manual));
+            if (manual && Build.VERSION.SDK_INT >= 33) {
+                words.addView(ui.text(CopyA11y.A11Y_RESTRICTED, PhoneType.VD_STEP_NOTE, ui.c.text3), ui.fillW(8));
+                link(words, CopyA11y.A11Y_RESTRICTED_BTN, 0, this::appInfo);
             }
         }
         return host.noticeCard("bolt", words);
@@ -316,17 +289,14 @@ final class VdSetupPages {
             default -> false;
         };
         LinearLayout words = host.stepWords(group, index, stage, error, null);
-        String title = VdSetupFlow.stepTitle(flow, st);
+        boolean pair = st == Step.PAIR;
+        VdSetupFlow.PairVariant variant = pair ? variant(m, c.s()) : null;
+        String title = pair ? VdSetupFlow.pairTitle(variant) : VdSetupFlow.stepTitle(flow, st);
         String time = stage == Stage.DONE ? null : VdSetupFlow.stepTime(flow, st);
-        if (st == Step.PAIR) {
-            VdSetupFlow.PairVariant v = variant(m, c.s());
-            title = VdSetupFlow.pairTitle(v);
-            if (time != null) time = VdSetupFlow.pairTime(v);
-        }
-        if (st == Step.DEV) title = host.names().text(title);
-        words.addView(titleLine(title, time, active), PhoneUi.fillW());
-        if (active && st == Step.PAIR) {
-            pairBody(words, c, m);
+        if (pair && time != null) time = VdSetupFlow.pairTime(variant);
+        words.addView(titleLine(st == Step.DEV ? host.names().text(title) : title, time, active), PhoneUi.fillW());
+        if (active && pair) {
+            pairBody(words, c, m, variant);
             return;
         }
         String path = switch (st) {
@@ -339,18 +309,17 @@ final class VdSetupPages {
         if (active) actions(words, st, c);
     }
 
+    private static final String[] CODE_STEPS = {CopyVdSetup.VD_HS3_A, CopyVdSetup.VD_HS3_B, CopyVdSetup.VD_HS3_C};
+    private static final String[] QR_STEPS = {CopyVdSetup.VD_HQ3_A, CopyVdSetup.VD_HQ3_B, CopyVdSetup.VD_HQ3_C};
+
     /** 第 3 步两种方式都有通知提示、三行操作、锁屏提醒和示意图；后面的状态、按钮各自处理。 */
-    private void pairBody(LinearLayout words, VdSetupFlow.Ctx c, Model m) {
+    private void pairBody(LinearLayout words, VdSetupFlow.Ctx c, Model m, VdSetupFlow.PairVariant variant) {
         VdBuiltinUi.State s = c.s();
-        VdSetupFlow.PairVariant variant = variant(m, s);
         boolean qr = variant.qr();
         String notice = VdSetupFlow.notifText(s.notif, qr);
         if (notice != null) words.addView(notifCard(s.notif, notice), ui.fillW(8));
-        String[] lines = qr ? new String[] {CopyVdSetup.VD_HQ3_A, CopyVdSetup.VD_HQ3_B, CopyVdSetup.VD_HQ3_C}
-                : new String[] {CopyVdSetup.VD_HS3_A, CopyVdSetup.VD_HS3_B, CopyVdSetup.VD_HS3_C};
-        for (int i = 0; i < lines.length; i++) {
-            words.addView(numbered(lines[i]), ui.fillW(i == 0 ? 3 : 6));
-        }
+        String[] lines = qr ? QR_STEPS : CODE_STEPS;
+        for (int i = 0; i < lines.length; i++) words.addView(numbered(lines[i]), ui.fillW(i == 0 ? 3 : 6));
         String note = qr ? CopyVdSetup.VD_HQ3_NOLOCK : CopyVdSetup.VD_HS3_NOLOCK;
         words.addView(ui.text(note, PhoneType.VD_STEP_NOTE, ui.c.text3), ui.fillW(6));
         words.addView(qr ? tvSketch() : sketch(), ui.fillW(10));
@@ -603,8 +572,23 @@ final class VdSetupPages {
         if (!open) return box;
         LinearLayout items = ui.vbox();
         items.setPadding(ui.dp(32), 0, ui.dp(4), ui.dp(4));
-        if (variant.qr()) qrHelp(items, s);
-        else codeHelp(items, variant);
+        for (String text : variant.qr() ? QR_HELP : CODE_HELP) {
+            TextView item = helpItem(text);
+            if (text.equals(CopyVdSetup.VD_HQ_HELP_STUCK) && VdSetupFlow.qrStuck(s)) {
+                // 点过 3 次通知仍在等待时，突出卡住后的处理办法。
+                item.setBackground(ui.rect(ui.c.amberSoft, 10, ui.c.amberLine, 1));
+                item.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
+                item.setTextColor(ui.c.text1);
+            }
+            items.addView(item, ui.fillW(items.getChildCount() == 0 ? 0 : 10));
+        }
+        if (variant.qr()) {
+            VdSetupFlow.QrAct act = s.pair == Pair.NONE ? VdSetupFlow.QrAct.CODE_PAGE : VdSetupFlow.QrAct.TO_CODE;
+            link(items, CopyVdSetup.VD_HQ_TOCODE_LINK, 0, () -> qrDo(act, s, null));
+        } else {
+            link(items, CopyVdSetup.VD_HP_MANUAL_LINK, 0, host::openManual);
+            if (variant == VdSetupFlow.PairVariant.CODE_QR_NONE) items.addView(helpItem(CopyVdSetup.VD_HP_HELP_QR_NONE), ui.fillW(6));
+        }
         if (m.shizukuInstalled) {
             items.addView(helpItem(CopyVdSetup.VD_HP_HELP_SHIZUKU), ui.fillW(6));
             link(items, CopyVdHelper.VD_HZ_LINK, 0, () -> activity.vdHelper().openShizuku());
@@ -613,16 +597,10 @@ final class VdSetupPages {
         return box;
     }
 
-    private void codeHelp(LinearLayout items, VdSetupFlow.PairVariant variant) {
-        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_NONOTIF), PhoneUi.fillW());
-        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_NOBTN), ui.fillW(10));
-        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_LOCKED), ui.fillW(10));
-        items.addView(helpItem(CopyVdSetup.VD_HP_HELP_MANUAL), ui.fillW(10));
-        link(items, CopyVdSetup.VD_HP_MANUAL_LINK, 0, host::openManual);
-        if (variant == VdSetupFlow.PairVariant.CODE_QR_NONE) {
-            items.addView(helpItem(CopyVdSetup.VD_HP_HELP_QR_NONE), ui.fillW(6));
-        }
-    }
+    private static final String[] CODE_HELP = {CopyVdSetup.VD_HP_HELP_NONOTIF, CopyVdSetup.VD_HP_HELP_NOBTN,
+            CopyVdSetup.VD_HP_HELP_LOCKED, CopyVdSetup.VD_HP_HELP_MANUAL};
+    private static final String[] QR_HELP = {CopyVdSetup.VD_HQ_HELP_NOENTRY, CopyVdSetup.VD_HQ_HELP_NOTV,
+            CopyVdSetup.VD_HQ_HELP_STUCK, CopyVdSetup.VD_HQ_HELP_PIP, CopyVdSetup.VD_HQ_HELP_CODE};
 
     /** 「遇到问题？」的标题行（可点展开 / 收起）。 */
     private LinearLayout helpHead(boolean open) {
@@ -663,24 +641,19 @@ final class VdSetupPages {
         String warn = VdSetupFlow.qrWarn(s, m.phone);
         if (warn != null) words.addView(statusLine(warn, Mark.ERROR, s.qrForeign ? ui.c.red : ui.c.amberText),
                 ui.fillW(8));
-        String label = VdSetupFlow.qrButtonLabel(s.pair);
-        VdSetupFlow.QrAct act = VdSetupFlow.qrButton(s.pair);
-        if (label != null) {
-            boolean enabled = c.sys().wifi() || !VdSetupFlow.qrNeedsWifi(act);
-            TextView b = ui.nbtn(label, true, v -> { if (enabled) qrDo(act, s, tv); });
+        VdSetupFlow.QrControls controls = VdSetupFlow.controls(s.pair);
+        if (controls.label != null) {
+            boolean enabled = c.sys().wifi() || !VdSetupFlow.qrNeedsWifi(controls.primary);
+            TextView b = ui.nbtn(controls.label, true, v -> { if (enabled) qrDo(controls.primary, s, tv); });
             if (!enabled) b.setAlpha(.4f);
             words.addView(b, ui.wrap(10));
         }
-        String link = VdSetupFlow.qrLinkLabel(s.pair);
-        if (link != null) {
-            VdSetupFlow.QrAct la = VdSetupFlow.qrLink(s.pair);
-            boolean enabled = c.sys().wifi() || !VdSetupFlow.qrNeedsWifi(la) || la == VdSetupFlow.QrAct.CODE_PAGE;
-            TextView l = ui.link(link, null, enabled, false, v -> qrDo(la, s, tv));
-            // V62 的后备链接在主按钮正下方 10 dp、居中（§3.1）；其余跟着按钮左对齐
-            LinearLayout.LayoutParams lp = s.pair == Pair.NONE ? ui.fillW(10)
-                    : ui.wrap(label != null ? 4 : 10);
-            if (s.pair == Pair.NONE) l.setGravity(Gravity.CENTER);
-            words.addView(l, lp);
+        if (controls.linkLabel != null) {
+            boolean enabled = c.sys().wifi() || !VdSetupFlow.qrNeedsWifi(controls.link);
+            TextView link = ui.link(controls.linkLabel, null, enabled, false, v -> qrDo(controls.link, s, tv));
+            // V62 的后备链接居中，其余跟着按钮左对齐。
+            if (s.pair == Pair.NONE) link.setGravity(Gravity.CENTER);
+            words.addView(link, s.pair == Pair.NONE ? ui.fillW(10) : ui.wrap(controls.label == null ? 10 : 4));
         }
     }
 
@@ -769,25 +742,6 @@ final class VdSetupPages {
         if (s.pair == Pair.QR_WAITING && !host.testing()) host.openQrPip(false);
     }
 
-    /** 二维码版「遇到问题？」（§3.6）。 */
-    private void qrHelp(LinearLayout items, VdBuiltinUi.State s) {
-        items.addView(helpItem(CopyVdSetup.VD_HQ_HELP_NOENTRY), PhoneUi.fillW());
-        items.addView(helpItem(CopyVdSetup.VD_HQ_HELP_NOTV), ui.fillW(10));
-        TextView stuck = helpItem(CopyVdSetup.VD_HQ_HELP_STUCK);
-        if (VdSetupFlow.qrStuck(s)) {
-            // 点了 3 次通知还没配好：突出这一条（协调者 12-19 裁定 4）
-            stuck.setBackground(ui.rect(ui.c.amberSoft, 10, ui.c.amberLine, 1));
-            stuck.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
-            stuck.setTextColor(ui.c.text1);
-        }
-        items.addView(stuck, ui.fillW(10));
-        items.addView(helpItem(CopyVdSetup.VD_HQ_HELP_PIP), ui.fillW(10));
-        items.addView(helpItem(CopyVdSetup.VD_HQ_HELP_CODE), ui.fillW(10));
-        VdSetupFlow.QrAct toCode = s.pair == Pair.NONE ? VdSetupFlow.QrAct.CODE_PAGE : VdSetupFlow.QrAct.TO_CODE;
-        link(items, CopyVdSetup.VD_HQ_TOCODE_LINK, 0, () -> qrDo(toCode, s, null));
-    }
-
-    /** 120 dp 高的电视示意图，不能扫码。读屏整块只读说明（§3.7）。 */
     private View tvSketch() {
         LinearLayout box = ui.vbox();
         box.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
@@ -902,6 +856,10 @@ final class VdSetupPages {
 
     // ---------------- 设置好了（V10 改）----------------
 
+    private void manageLink(LinearLayout out, int top) {
+        out.addView(ui.link(CopyVdHelper.VD_HM_ENTRY, "gear", true, false, v -> activity.vdHelper().openManage()), ui.wrap(top));
+    }
+
     private void renderDone(VdBuiltinUi.State s) {
         LinearLayout content = host.page(VdSetupFlow.title(flow));
         content.addView(host.okCard(VdSetupFlow.doneTitle(flow), CopyVdSetup.VD_HS_OK_BODY), ui.fillW(8));
@@ -915,8 +873,7 @@ final class VdSetupPages {
         // 进页时已开会藏卡。之后在 V55 关闭，也要能回到这里重新打开。
         if (!s.expireOff) expireCardShown = true;
         if (expireCardShown) content.addView(expireCard(s), ui.fillW(12));
-        content.addView(ui.link(CopyVdHelper.VD_HM_ENTRY, "gear", true, false, v -> activity.vdHelper().openManage()),
-                ui.wrap(8));
+        manageLink(content, 8);
         content.addView(ui.tip("shield", CopyVdSetup.VD_HS_SCOPE), ui.fillW(12));
         host.dockButton(VdSetupFlow.doneCta(host.hasNext(), host.selected()), host::builtinDone);
     }
@@ -925,157 +882,100 @@ final class VdSetupPages {
     private View expireCard(VdBuiltinUi.State s) {
         boolean on = s.expireOff;
         String body = VdSetupFlow.expireBody(flow, repairVoluntary, s);
-        LinearLayout card = ui.hbox();
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
-        card.setBackground(ui.rect(ui.c.surface1, 14, flow == Flow.REPAIR ? ui.c.amberLine : ui.c.line, 1));
-        LinearLayout words = ui.vbox();
-        words.addView(ui.text(CopyVdSetup.VD_HC_CARD_TITLE, PhoneType.ROW_TITLE_SMALL, ui.c.text1));
-        words.addView(ui.text(body, PhoneType.ROW_SUB, ui.c.text2), ui.fillW(3));
-        card.addView(words, ui.weight1(0, 12));
-        View toggle = ui.toggle(on);
-        card.addView(toggle);
-        card.setContentDescription(CopyVdSetup.VD_HC_CARD_TITLE + "。" + body);
+        LinearLayout card = host.switchRow(CopyVdSetup.VD_HC_CARD_TITLE, body, null, true);
+        card.addView(ui.toggle(on));
+        android.graphics.drawable.Drawable bg = ui.rect(ui.c.surface1, 14, flow == Flow.REPAIR ? ui.c.amberLine : ui.c.line, 1);
+        // V54 回调只触发刷新，开关、正文和点击都由最新快照决定。
+        if (!on && !host.testing()) ui.clickable(card, bg, 14, v -> activity.vdHelper().openConsent((Runnable) host::refreshBuiltin));
+        else card.setBackground(bg);
         String state = on ? "已开启" : "已关闭";
         if (s.expiry == NoExpiry.UNKNOWN) state = "状态未知";
         else if (s.expiryReadFailed) state = on ? "上次为开启" : "上次为关闭";
         else if (s.expiry == NoExpiry.ON_UNVERIFIED) state = "已开启，来源未确认";
         if (Build.VERSION.SDK_INT >= 30) card.setStateDescription(state);
-        if (!on && !host.testing()) {
-            ui.clickable(card, ui.rect(ui.c.surface1, 14, flow == Flow.REPAIR ? ui.c.amberLine : ui.c.line, 1), 14,
-                    // 等 V54 返回再刷新。结果只触发重读，开关、正文和点击都使用最新快照。
-                    v -> activity.vdHelper().openConsent((Runnable) host::refreshBuiltin));
-        }
         PhoneUi.checkable(card, android.widget.Switch.class, () -> on, !on);
         return card;
     }
 
-    // ---------------- 手动填码面板（V47）----------------
-
-    /**
-     * 面板内容：6 位输入框；找不到弹框后多一个端口框；下面是自带数字键盘（产品决定 12-21：分屏时系统输入法会把另一半屏的
-     * 配对码弹框压扁或盖住，所以输入框不弹系统输入法，长按粘贴和实体键盘照常）。满 6 位不自动提交。
-     * 窗口矮（分屏半屏、小窗）时换紧凑排法，见 {@link ManualBox}。提交后由调用方关面板，第 3 步进入 V44。
-     */
+    /** V47：自带键盘避免分屏时遮住配对弹框。保留粘贴、实体键盘和显式提交，满 6 位不自动提交。 */
     View manualPanel(boolean askPort, Runnable onDone, Runnable onCancel) {
-        ManualBox view = new ManualBox();
-        view.desc = ui.text(CopyVdSetup.VD_HP_MANUAL_DESC, PhoneType.SHEET_DESC, ui.c.text2);
-        // 面板外壳给 body 留了 10 dp 上边距；说明原来离标题 4 dp、离输入框 14 dp（Overlays.sheet 带说明时的排法）
-        LinearLayout.LayoutParams descLp = ui.fillW(-6);
-        descLp.bottomMargin = ui.dp(14);
-        view.addView(view.desc, descLp);
-        view.fields = new LinearLayout(activity);
-        view.addView(view.fields, PhoneUi.fillW());
-        view.codeCol = ui.vbox();
-        view.fields.addView(view.codeCol);
-        EditText code = field(CopyVdSetup.VD_HP_MANUAL_CODE, 6);
-        view.code = code;
-        view.codeCol.addView(code, PhoneUi.fillW());
-        TextView codeErr = ui.text(CopyVdSetup.VD_HP_MANUAL_BAD, PhoneType.HELP, ui.c.red);
-        codeErr.setVisibility(View.GONE);
-        codeErr.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        view.codeCol.addView(codeErr, ui.fillW(6));
-        EditText port = null;
-        TextView portErr = null;
-        if (askPort) {
-            view.portCol = ui.vbox();
-            view.fields.addView(view.portCol);
-            view.portLabel = ui.text(CopyVdSetup.VD_HP_MANUAL_PORT, PhoneType.HELP, ui.c.text1);
-            view.portCol.addView(view.portLabel, ui.fillW(14));
-            // 标签在上面，框里不再放提示字（放不下）；读屏读标签
-            port = field(null, 5);
-            port.setContentDescription(CopyVdSetup.VD_HP_MANUAL_PORT);
-            view.port = port;
-            view.portCol.addView(port, ui.fillW(6));
-            view.portHint = ui.text(CopyVdSetup.VD_HP_MANUAL_PORT_HINT, PhoneType.HELP, ui.c.text2);
-            view.portCol.addView(view.portHint, ui.fillW(6));
-            portErr = ui.text(CopyVdSetup.VD_HP_MANUAL_BADPORT, PhoneType.HELP, ui.c.red);
-            portErr.setVisibility(View.GONE);
-            view.portCol.addView(portErr, ui.fillW(4));
-            // 紧凑排法：两个框并排，标签收成框下面一行
-            view.sideLabel = ui.text(CopyVdSetup.VD_HP_MANUAL_PORT_SIDE, PhoneType.HELP, ui.c.text1);
-            view.addView(view.sideLabel, ui.fillW(6));
-        }
-        // 键盘输进最后一个拿到焦点的框（默认 6 位码那个）
-        EditText[] typing = {code};
-        EditText portField = port;
-        for (EditText f : port == null ? new EditText[] {code} : new EditText[] {code, port}) {
-            View.OnFocusChangeListener border = f.getOnFocusChangeListener();
-            f.setOnFocusChangeListener((v, focused) -> {
-                border.onFocusChange(v, focused);
-                if (!focused) return;
-                typing[0] = f;
-                // 放不下整块时，滚到「输入框 … 配对按钮」都看得见（输入框优先）
-                v.post(view::reveal);
-            });
-        }
-        view.pad = PhoneNumPad.build(ui, () -> typing[0]);
-        view.addView(view.pad, ui.fillW(14));
-        // 面板一出来就把光标放进 6 位码框（不弹系统输入法），用户直接点键盘就行
-        code.post(code::requestFocus);
-        TextView submit = ui.btn2(CopyVdSetup.VD_HP_MANUAL_SUBMIT, true, null);
-        TextView portError = portErr;
-        Runnable refreshButton = () -> submit.setAlpha(code.length() == 6 ? 1f : .4f);
-        refreshButton.run();
-        code.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
-                if (s.length() > 0) chooseCodeForPairing();
-                codeErr.setVisibility(View.GONE);
-                refreshButton.run();
-            }
-            @Override public void afterTextChanged(Editable s) {}
-        });
-        ui.clickable(submit, ui.rect(ui.c.amber, 24), 24, v -> {
-            String c = code.getText().toString();
-            Integer p = null;
-            boolean ok = VdSetupFlow.validCode(c);
-            codeErr.setVisibility(ok ? View.GONE : View.VISIBLE);
-            if (portField != null && portField.length() > 0) {
-                p = VdSetupFlow.parsePort(portField.getText().toString());
-                portError.setVisibility(p == null ? View.VISIBLE : View.GONE);
-                if (p == null) ok = false;
-            }
-            if (!ok) return;
-            if (!host.testing()) host.engine().submitCode(c, p);
-            onDone.run();
-        });
-        // 实体键盘的回车 / 输入法的「完成」= 点「配对」
-        TextView.OnEditorActionListener done = (v, action, event) -> {
-            if (action == EditorInfo.IME_ACTION_DONE || (event != null
-                    && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
-                submit.performClick();
-                return true;
-            }
-            return false;
-        };
-        code.setOnEditorActionListener(done);
-        if (port != null) port.setOnEditorActionListener(done);
-        view.submit = submit;
-        view.cancel = ui.btn2(Copy.P_MANUAL_CANCEL, false, v -> onCancel.run());
-        view.actions = ui.vbox();
-        view.actions.addView(submit);
-        view.actions.addView(view.cancel);
-        view.addView(view.actions, PhoneUi.fillW());
-        return view;
+        return new ManualBox(askPort, onDone, onCancel);
     }
 
-    /**
-     * V47 面板 body。窗口矮时（{@link Overlays#shortWindow}，分屏半屏约 380 dp）换紧凑排法，让输入框、数字键盘和「配对」
-     * 一屏放下：收起说明（已经在分屏里了，说明讲的就是怎么分屏）；有端口框时两个框并排（6 位码 3 : 端口 2），标签和
-     * 端口说明收成框下面一行 {@code VD_HP_MANUAL_PORT_SIDE}；键高 48 → 44 dp；「取消」「配对」并排一行（配对在右）。
-     * 每次量尺寸时按当前配置判断，进出分屏不用重建面板；只改布局参数和显隐，不挪 View（挪了会丢焦点）。
-     */
+    /** 窄窗中两框按 3:2 并排、缩短键高。进出分屏只变布局，不搬输入框，以免丢焦点。 */
     private final class ManualBox extends LinearLayout {
-        TextView desc, portLabel, portHint, sideLabel;
-        LinearLayout fields, codeCol, portCol, pad, actions;
-        EditText code, port;
-        TextView submit, cancel;
+        private final LinearLayout fields = new LinearLayout(activity), codeCol = ui.vbox(), actions = ui.vbox();
+        private final LinearLayout pad;
+        private final TextView desc = ui.text(CopyVdSetup.VD_HP_MANUAL_DESC, PhoneType.SHEET_DESC, ui.c.text2);
+        private final TextView submit = ui.btn2(CopyVdSetup.VD_HP_MANUAL_SUBMIT, true, null);
+        private final TextView cancel, codeErr;
+        private final EditText code;
+        private LinearLayout portCol;
+        private TextView portLabel, portHint, sideLabel, portErr;
+        private EditText port, typing;
         private Boolean compact;
 
-        ManualBox() {
+        ManualBox(boolean askPort, Runnable onDone, Runnable onCancel) {
             super(activity);
             setOrientation(VERTICAL);
+            LinearLayout.LayoutParams lp = ui.fillW(-6); // 抵消面板上边距，说明距标题 4 dp
+            lp.bottomMargin = ui.dp(14);
+            addView(desc, lp);
+            addView(fields, PhoneUi.fillW());
+            fields.addView(codeCol);
+            code = field(this, CopyVdSetup.VD_HP_MANUAL_CODE, 6);
+            typing = code;
+            codeCol.addView(code, PhoneUi.fillW());
+            codeErr = help(codeCol, CopyVdSetup.VD_HP_MANUAL_BAD, ui.c.red, 6);
+            codeErr.setVisibility(GONE);
+            codeErr.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
+            if (askPort) {
+                portCol = ui.vbox();
+                fields.addView(portCol);
+                portLabel = help(portCol, CopyVdSetup.VD_HP_MANUAL_PORT, ui.c.text1, 14);
+                port = field(this, null, 5);
+                port.setContentDescription(CopyVdSetup.VD_HP_MANUAL_PORT);
+                portCol.addView(port, ui.fillW(6));
+                portHint = help(portCol, CopyVdSetup.VD_HP_MANUAL_PORT_HINT, ui.c.text2, 6);
+                portErr = help(portCol, CopyVdSetup.VD_HP_MANUAL_BADPORT, ui.c.red, 4);
+                portErr.setVisibility(GONE);
+                sideLabel = help(this, CopyVdSetup.VD_HP_MANUAL_PORT_SIDE, ui.c.text1, 6);
+            }
+            pad = PhoneNumPad.build(ui, () -> typing);
+            addView(pad, ui.fillW(14));
+            code.post(code::requestFocus);
+            submit.setAlpha(.4f);
+            VdPages.watch(code, () -> {
+                if (code.length() > 0) chooseCodeForPairing();
+                codeErr.setVisibility(GONE);
+                submit.setAlpha(code.length() == 6 ? 1f : .4f);
+            });
+            ui.clickable(submit, ui.rect(ui.c.amber, 24), 24, v -> submit(onDone));
+            cancel = ui.btn2(Copy.P_MANUAL_CANCEL, false, v -> onCancel.run());
+            actions.addView(submit);
+            actions.addView(cancel);
+            addView(actions, PhoneUi.fillW());
+        }
+
+        private TextView help(LinearLayout parent, String text, int color, int top) {
+            TextView label = ui.text(text, PhoneType.HELP, color);
+            parent.addView(label, ui.fillW(top));
+            return label;
+        }
+
+        private void submit(Runnable onDone) {
+            String value = code.getText().toString();
+            boolean valid = VdSetupFlow.validCode(value);
+            codeErr.setVisibility(valid ? GONE : VISIBLE);
+            Integer number = null;
+            if (port != null && port.length() > 0) {
+                number = VdSetupFlow.parsePort(port.getText().toString());
+                portErr.setVisibility(number == null ? VISIBLE : GONE);
+                if (number == null) return;
+            }
+            if (!valid) return;
+            if (!host.testing()) host.engine().submitCode(value, number);
+            onDone.run();
         }
 
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
@@ -1155,7 +1055,7 @@ final class VdSetupPages {
         return focused ? ui.rect(ui.c.amberSoft, 14, ui.c.amber, 2.5f) : ui.rect(ui.c.bg, 14, ui.c.text3, 1.5f);
     }
 
-    private EditText field(String hint, int max) {
+    private EditText field(ManualBox box, String hint, int max) {
         EditText f = new EditText(activity);
         f.setInputType(InputType.TYPE_CLASS_NUMBER);
         f.setFilters(new InputFilter[] {new InputFilter.LengthFilter(max)});
@@ -1174,7 +1074,19 @@ final class VdSetupPages {
         f.setHighlightColor(ui.c.amberSoft);
         // 正在填的框：琥珀色粗边 + 浅琥珀底（端口框也在时两个框共用一个键盘，要一眼看出在填哪个）
         f.setBackground(fieldBg(false));
-        f.setOnFocusChangeListener((v, focused) -> f.setBackground(fieldBg(focused)));
+        f.setOnFocusChangeListener((v, focused) -> {
+            f.setBackground(fieldBg(focused));
+            if (focused) {
+                box.typing = f; // 自带键盘输入到最后获得焦点的框
+                v.post(box::reveal);
+            }
+        });
+        f.setOnEditorActionListener((v, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_DONE && (event == null || event.getKeyCode() != KeyEvent.KEYCODE_ENTER
+                    || event.getAction() != KeyEvent.ACTION_DOWN)) return false;
+            box.submit.performClick();
+            return true;
+        });
         return f;
     }
 }

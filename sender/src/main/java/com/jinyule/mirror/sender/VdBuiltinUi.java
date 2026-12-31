@@ -12,42 +12,49 @@ import com.jinyule.mirror.sender.vd.builtin.VdBuiltinSnapshot.PairSession;
 
 import java.util.Objects;
 
-/**
- * 界面这一侧看到的内置配对 / 镜投助手（IMPL-SPEC §12.10.13 #21、#23、#26、#27）。
- *
- * <p>页面只认这里的 {@link State}（按页面要的样子整理过）和 {@link Engine}。正式实现 {@link Real} 把 ENG-A 的
- * {@link VdBuiltinSnapshot} / {@link VdBuiltinActions} 转过来（{@link #from}）；debug 夹具和单测用 {@link Fake}。
- */
+/** 把已发布的引擎快照投影到 VD 页面。正式实现见 Real，夹具和测试使用 Fake。 */
 final class VdBuiltinUi {
     private VdBuiltinUi() {}
 
-    /** 配对码 V41–V45 和二维码 V62–V66。枚举顺序影响 error() 和 qr() 的范围判定。 */
+    /** 配对状态和对应的文案同表。P2/P3 与锁屏仍能在原通知填码；V66 都已结束会话。 */
+    private enum Phase { IDLE, CODE, QR, RETRY_CODE, FAILED_CODE, FAILED_QR, TV_UNAVAILABLE }
+
     enum Pair {
-        NONE, // V41 / V62
-        TV_PENDING, QR_WAITING, QR_WORKING, // V63 等电视、V64 等扫码、V65 正在配对
-        WAITING, FOUND, WORKING, // V42 等弹框、V43 找到服务、V44 已填码
-        // P2 码错、P3 填码 5 秒没弹框、锁屏关掉弹框：会话和通知仍在。锁屏后要重开弹框。
-        ERR_CODE, ERR_WINDOW, ERR_LOCKED,
-        ERR_TIMEOUT, ERR_NOWIFI, ERR_UNKNOWN, // P4 超过 10 分钟、P6 断网或其他失败，会话结束
-        // V66 会话均已结束。5 分钟未扫、已扫未配上、疑似抢先（§8.2）、电视关闭、重连失败、断网。
-        ERR_QR_TIMEOUT, ERR_QR_FAILED, ERR_QR_HIJACK, ERR_QR_TVCLOSED, ERR_QR_TVLOST, ERR_QR_NOWIFI,
-        ERR_QR_TVOFF, ERR_QR_TVOLD, ERR_QR_TVBUSY; // 连不上或无回复、版本太旧、忙或限频
+        NONE(null, Phase.IDLE),
+        TV_PENDING(CopyVdSetup.VD_HQ_ASKING, Phase.QR),
+        QR_WAITING(CopyVdSetup.VD_HQ_WAITING, Phase.QR),
+        QR_WORKING(CopyVdSetup.VD_HQ_WORKING, Phase.QR),
+        WAITING(CopyVdSetup.VD_HP_WAITING, Phase.CODE),
+        FOUND(CopyVdSetup.VD_HP_FOUND, Phase.CODE),
+        WORKING(CopyVdSetup.VD_HP_WORKING, Phase.CODE),
+        ERR_CODE(CopyVdSetup.VD_HP_ERR_CODE, Phase.RETRY_CODE),
+        ERR_WINDOW(CopyVdSetup.VD_HP_ERR_WINDOW, Phase.RETRY_CODE),
+        ERR_LOCKED(CopyVdSetup.VD_HP_ERR_LOCKED, Phase.RETRY_CODE),
+        ERR_TIMEOUT(CopyVdSetup.VD_HP_ERR_TIMEOUT, Phase.FAILED_CODE),
+        ERR_NOWIFI(CopyVdSetup.VD_HP_ERR_NOWIFI, Phase.FAILED_CODE),
+        ERR_UNKNOWN(CopyVdSetup.VD_HP_ERR_UNKNOWN, Phase.FAILED_CODE),
+        ERR_QR_TIMEOUT(CopyVdSetup.VD_HQ_ERR_TIMEOUT, Phase.FAILED_QR),
+        ERR_QR_FAILED(CopyVdSetup.VD_HQ_ERR_FAILED, Phase.FAILED_QR),
+        ERR_QR_HIJACK(CopyVdSetup.VD_HQ_ERR_HIJACK, Phase.FAILED_QR),
+        ERR_QR_TVCLOSED(CopyVdSetup.VD_HQ_ERR_TVCLOSED, Phase.FAILED_QR),
+        ERR_QR_TVLOST(CopyVdSetup.VD_HQ_ERR_TVLOST, Phase.FAILED_QR),
+        ERR_QR_NOWIFI(CopyVdSetup.VD_HQ_ERR_NOWIFI, Phase.FAILED_QR),
+        ERR_QR_TVOFF(CopyVdSetup.VD_HQ_ERR_TVOFF, Phase.TV_UNAVAILABLE),
+        ERR_QR_TVOLD(CopyVdSetup.VD_HQ_ERR_TVOLD, Phase.TV_UNAVAILABLE),
+        ERR_QR_TVBUSY(CopyVdSetup.VD_HQ_ERR_TVBUSY, Phase.TV_UNAVAILABLE);
 
-        boolean error() { return ordinal() >= ERR_CODE.ordinal(); }
+        final String status;
+        private final Phase phase;
 
-        /** 会话还开着（通知还在，可以接着在原通知里填 / 电视上的码还在）。 */
-        boolean live() {
-            return switch (this) {
-                case WAITING, FOUND, WORKING, ERR_CODE, ERR_WINDOW, ERR_LOCKED, TV_PENDING, QR_WAITING, QR_WORKING -> true;
-                default -> false;
-            };
+        Pair(String status, Phase phase) {
+            this.status = status;
+            this.phase = phase;
         }
 
-        /** 二维码版的会话或结果。 */
-        boolean qr() { return this == TV_PENDING || this == QR_WAITING || this == QR_WORKING || ordinal() >= ERR_QR_TIMEOUT.ordinal(); }
-
-        /** 二维码版出错时，问题出在「电视用不了」上：主按钮是「用配对码配对」（§3.2 主次规则）。 */
-        boolean tvUnusable() { return this == ERR_QR_TVOFF || this == ERR_QR_TVOLD || this == ERR_QR_TVBUSY; }
+        boolean error() { return phase != Phase.IDLE && phase != Phase.CODE && phase != Phase.QR; }
+        boolean live() { return phase == Phase.CODE || phase == Phase.RETRY_CODE || phase == Phase.QR; }
+        boolean qr() { return phase == Phase.QR || phase == Phase.FAILED_QR || tvUnusable(); }
+        boolean tvUnusable() { return phase == Phase.TV_UNAVAILABLE; }
     }
 
     /** 能显示二维码的一台电视（发现应答带 pairQr；DESIGN-qr-pairing §2.1）。 */
@@ -89,8 +96,21 @@ final class VdBuiltinUi {
         NONE, NO_WIFI, WIRELESS_OFF, CONNECT_FAILED, OTHER
     }
 
-    /** 通知（#26，P5a 可申请 / 永久拒绝，P5b 频道或 App 关闭，P5c 重要程度低于 HIGH）。 */
-    enum Notif { OK, PERM, PERM_DENIED, OFF, LOW }
+    /** V46 的配对码、扫码说明与修复入口。N11 不要求横幅；永久拒绝后按钮指向通知设置。 */
+    enum Notif {
+        OK(null, null, null),
+        PERM(CopyVdSetup.VD_HP_NOTIF_PERM, CopyVdSetup.VD_HQ_NOTIF_PERM, CopyVdSetup.VD_HP_NOTIF_PERM_BTN),
+        PERM_DENIED(CopyVdSetup.VD_HP_NOTIF_PERM, CopyVdSetup.VD_HQ_NOTIF_PERM, CopyVdSetup.VD_HP_NOTIF_DENIED_BTN),
+        OFF(CopyVdSetup.VD_HP_NOTIF_OFF, CopyVdSetup.VD_HQ_NOTIF_OFF, CopyVdSetup.VD_HP_NOTIF_OFF_BTN),
+        LOW(CopyVdSetup.VD_HP_NOTIF_LOW, null, CopyVdSetup.VD_HP_NOTIF_LOW_BTN);
+
+        final String codeText, qrText, button;
+        Notif(String codeText, String qrText, String button) {
+            this.codeText = codeText;
+            this.qrText = qrText;
+            this.button = button;
+        }
+    }
 
     /** 引擎快照（不可变）。 */
     static final class State {
@@ -113,7 +133,7 @@ final class VdBuiltinUi {
         final int qrKicks; // 点「扫完二维码后点这里」次数
         final boolean justPaired; // 仅扫码成功时设置任务和小窗回到镜投
 
-        // 页面只投影本次发布的快照。夹具和重新配对的局部覆盖走 Builder，可独立指定各标志。
+        // 正式路径直接读快照，Builder 仅供夹具与单测独立指定各标志。
         private State(VdBuiltinSnapshot s, Notif live, Builder b) {
             boolean qrMode = s != null && s.pairMode == PairMode.QR;
             paired = s == null ? b.paired : s.paired();
@@ -456,13 +476,8 @@ final class VdBuiltinUi {
         @Override public void setQrPip(boolean on) { lastPip = on; }
     }
 
-    /**
-     * 拼选路输入。Shizuku 只认「已授权并且稳定」（§12.10.2：在运行但没授权镜投时不弹框，走内置；版本太旧当作没有）。
-     * 无线调试读不到、上一次又连不上本机无线调试时，当作关着（§12.10.2 补充规则：落到 V50）。
-     * <p>集成检视 M2：这两种情况不能再走「自动打开」——引擎读不到开关时不会去写开（读不到按开着算），
-     * 引擎报「无线调试关着」时已经试过自动打开、没开成；再交给引擎只会同样失败，首页一直「正在准备」。
-     * 所以都让用户自己去开（V50）。
-     */
+    /** M2：只认已授权且稳定的 Shizuku。读不到无线调试且连接失败、或自动开启失败时走 V50，
+     * 不能再交给引擎反复尝试，否则首页会一直显示准备中。 */
     static VdRoute.Input input(int sdk, boolean available, State s, Sys sys, ShizukuStatus shizuku,
             ShizukuStartWatch.Phase phase) {
         boolean guessedOff = sys.wd == VdRoute.Wd.UNKNOWN && s.connectFailed;

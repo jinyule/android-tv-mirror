@@ -66,7 +66,9 @@ final class VdSetupFlow {
     }
 
     /** wdAck 仅在无线调试读不到、用户点过「已经打开了，下一步」时有效。 */
-    record Ctx(VdBuiltinUi.State s, VdBuiltinUi.Sys sys, boolean wdAck) {}
+    record Ctx(VdBuiltinUi.State s, VdBuiltinUi.Sys sys, boolean wdAck, boolean repairing) {
+        Ctx(VdBuiltinUi.State s, VdBuiltinUi.Sys sys, boolean wdAck) { this(s, sys, wdAck, false); }
+    }
 
     static boolean done(Step step, Ctx c) {
         switch (step) {
@@ -76,8 +78,8 @@ final class VdSetupFlow {
             case WD: return c.sys.dev() && (c.sys.wd() == Wd.ON
                     || c.sys.wd() == Wd.UNKNOWN && (c.wdAck || c.s.pair.live()));
             case WIFI: return c.sys.wifi();
-            case PAIR: return c.s.pairOk();
-            case PREPARE: return c.s.helper == Helper.READY;
+            case PAIR: return !c.repairing && c.s.pairOk();
+            case PREPARE: return !c.repairing && c.s.helper == Helper.READY;
             default: return false;
         }
     }
@@ -172,20 +174,7 @@ final class VdSetupFlow {
     // ---------------- 第 3 步：配对 ----------------
 
     /** 状态行；没有会话时没有。 */
-    static String pairStatus(Pair p) {
-        switch (p) {
-            case WAITING: return CopyVdSetup.VD_HP_WAITING;
-            case FOUND: return CopyVdSetup.VD_HP_FOUND;
-            case WORKING: return CopyVdSetup.VD_HP_WORKING;
-            case ERR_CODE: return CopyVdSetup.VD_HP_ERR_CODE;
-            case ERR_WINDOW: return CopyVdSetup.VD_HP_ERR_WINDOW;
-            case ERR_LOCKED: return CopyVdSetup.VD_HP_ERR_LOCKED;
-            case ERR_TIMEOUT: return CopyVdSetup.VD_HP_ERR_TIMEOUT;
-            case ERR_NOWIFI: return CopyVdSetup.VD_HP_ERR_NOWIFI;
-            case ERR_UNKNOWN: return CopyVdSetup.VD_HP_ERR_UNKNOWN;
-            default: return null;
-        }
-    }
+    static String pairStatus(Pair p) { return p.qr() ? null : p.status; }
 
     /** 状态行前的图标：转圈（等弹框、正在配对）/ 铃铛（已找到）/ info（出错）。 */
     enum Mark { NONE, SPIN, BELL, ERROR }
@@ -210,36 +199,10 @@ final class VdSetupFlow {
                 || p == Pair.ERR_LOCKED;
     }
 
-    /** V46 提醒卡正文；通知能用时 null。 */
-    static String notifText(Notif n) {
-        return notifText(n, false);
-    }
-
-    /** V46 二维码版不提填码，LOW 不提醒：N11 无需横幅。 */
-    static String notifText(Notif n, boolean qr) {
-        return switch (n) {
-            case PERM, PERM_DENIED -> qr ? CopyVdSetup.VD_HQ_NOTIF_PERM : CopyVdSetup.VD_HP_NOTIF_PERM;
-            case OFF -> qr ? CopyVdSetup.VD_HQ_NOTIF_OFF : CopyVdSetup.VD_HP_NOTIF_OFF;
-            case LOW -> qr ? null : CopyVdSetup.VD_HP_NOTIF_LOW;
-            default -> null;
-        };
-    }
-
-    static String notifButton(Notif n) {
-        switch (n) {
-            case PERM: return CopyVdSetup.VD_HP_NOTIF_PERM_BTN;
-            // 永久拒绝时点了打开 App 通知设置（§12.10.6 P5a），文字也说去设置（走查 #5，第 25 轮）
-            case PERM_DENIED: return CopyVdSetup.VD_HP_NOTIF_DENIED_BTN;
-            case OFF: return CopyVdSetup.VD_HP_NOTIF_OFF_BTN;
-            case LOW: return CopyVdSetup.VD_HP_NOTIF_LOW_BTN;
-            default: return null;
-        }
-    }
-
-    /** 点「开始配对」时能不能直接开始会话：永久拒绝和频道关掉时不开始（§12.10.4「开始配对」第 1 条）。 */
-    static boolean canStartPairing(Notif n) {
-        return n == Notif.OK || n == Notif.LOW;
-    }
+    static String notifText(Notif n) { return n.codeText; }
+    static String notifText(Notif n, boolean qr) { return qr ? n.qrText : n.codeText; }
+    static String notifButton(Notif n) { return n.button; }
+    static boolean canStartPairing(Notif n) { return n == Notif.OK || n == Notif.LOW; }
 
     /** 「遇到问题？」默认收起；出现 V45 / V46 时自动展开。 */
     static boolean helpExpanded(Pair p, Notif n, Boolean userChoice) {
@@ -288,21 +251,11 @@ final class VdSetupFlow {
     /** 二维码版的状态行（V63–V66）；V62 没有。{@code left} 是倒计时（只有 V64 用）。 */
     static String qrStatus(Pair p, String tv, String left) {
         String name = tv == null || tv.isEmpty() ? CopyVdSetup.VD_HQ_SKETCH_TV : tv;
-        switch (p) {
-            case TV_PENDING: return Copy.f(CopyVdSetup.VD_HQ_ASKING, name);
-            case QR_WAITING: return Copy.f(CopyVdSetup.VD_HQ_WAITING, name, left);
-            case QR_WORKING: return CopyVdSetup.VD_HQ_WORKING;
-            case ERR_QR_TIMEOUT: return CopyVdSetup.VD_HQ_ERR_TIMEOUT;
-            case ERR_QR_FAILED: return CopyVdSetup.VD_HQ_ERR_FAILED;
-            case ERR_QR_HIJACK: return CopyVdSetup.VD_HQ_ERR_HIJACK;
-            case ERR_QR_TVCLOSED: return CopyVdSetup.VD_HQ_ERR_TVCLOSED;
-            case ERR_QR_TVLOST: return Copy.f(CopyVdSetup.VD_HQ_ERR_TVLOST, name);
-            case ERR_QR_NOWIFI: return CopyVdSetup.VD_HQ_ERR_NOWIFI;
-            case ERR_QR_TVOFF: return Copy.f(CopyVdSetup.VD_HQ_ERR_TVOFF, name);
-            case ERR_QR_TVOLD: return Copy.f(CopyVdSetup.VD_HQ_ERR_TVOLD, name);
-            case ERR_QR_TVBUSY: return Copy.f(CopyVdSetup.VD_HQ_ERR_TVBUSY, name);
-            default: return null;
-        }
+        return switch (p) {
+            case QR_WAITING -> Copy.f(p.status, name, left);
+            case TV_PENDING, ERR_QR_TVLOST, ERR_QR_TVOFF, ERR_QR_TVOLD, ERR_QR_TVBUSY -> Copy.f(p.status, name);
+            default -> p.qr() ? p.status : null;
+        };
     }
 
     /** 状态行图标：等电视、正在配对转圈；等扫码铃铛；出错 info。 */
@@ -323,47 +276,42 @@ final class VdSetupFlow {
     /** REOPEN 回小窗不换码。TO_CODE 撤码并开配对码会话，CODE_PAGE 只换页面。 */
     enum QrAct { NONE, START, REOPEN, TO_CODE, CODE_PAGE }
 
-    /** 实心按钮做什么（§3.2 表 + 主次规则：「电视用不了」时主按钮是「用配对码配对」）。 */
-    static QrAct qrButton(Pair p) {
-        if (p == Pair.NONE) return QrAct.START;
-        if (p == Pair.QR_WAITING) return QrAct.REOPEN;
-        if (p.tvUnusable()) return QrAct.TO_CODE;
-        if (p.qr() && p.error()) return QrAct.START;
-        return QrAct.NONE;
-    }
+    /** 同一行定义主次动作与各自文案。V66 老电视不能重试，其他不可用电视可以。 */
+    enum QrControls {
+        IDLE(QrAct.START, CopyVdSetup.VD_HQ_BTN, QrAct.CODE_PAGE, CopyVdSetup.VD_HQ_TOCODE),
+        ASKING(QrAct.NONE, null, QrAct.TO_CODE, CopyVdSetup.VD_HQ_TOCODE),
+        SCAN(QrAct.REOPEN, CopyVdSetup.VD_HQ_REOPEN, QrAct.TO_CODE, CopyVdSetup.VD_HQ_STOP),
+        RETRY(QrAct.START, CopyVdSetup.VD_HQ_AGAIN, QrAct.TO_CODE, CopyVdSetup.VD_HQ_TOCODE_LINK),
+        FALLBACK(QrAct.TO_CODE, CopyVdSetup.VD_HQ_TOCODE_BTN, QrAct.START, CopyVdSetup.VD_HQ_RETRY),
+        OLD(QrAct.TO_CODE, CopyVdSetup.VD_HQ_TOCODE_BTN, QrAct.NONE, null),
+        NONE(QrAct.NONE, null, QrAct.NONE, null);
 
-    static String qrButtonLabel(Pair p) {
-        switch (qrButton(p)) {
-            case START: return p == Pair.NONE ? CopyVdSetup.VD_HQ_BTN : CopyVdSetup.VD_HQ_AGAIN;
-            case REOPEN: return CopyVdSetup.VD_HQ_REOPEN;
-            case TO_CODE: return CopyVdSetup.VD_HQ_TOCODE_BTN;
-            default: return null;
+        final QrAct primary, link;
+        final String label, linkLabel;
+
+        QrControls(QrAct primary, String label, QrAct link, String linkLabel) {
+            this.primary = primary;
+            this.label = label;
+            this.link = link;
+            this.linkLabel = linkLabel;
         }
     }
 
-    /** 链接文案和动作成对选择，V66 老电视没有重试入口。 */
-    static QrAct qrLink(Pair p) {
+    static QrControls controls(Pair p) {
         return switch (p) {
-            case NONE -> QrAct.CODE_PAGE;
-            case TV_PENDING, QR_WAITING -> QrAct.TO_CODE;
-            case ERR_QR_TVOFF, ERR_QR_TVBUSY -> QrAct.START;
-            case ERR_QR_TVOLD -> QrAct.NONE;
-            default -> p.qr() && p.error() ? QrAct.TO_CODE : QrAct.NONE;
+            case NONE -> QrControls.IDLE;
+            case TV_PENDING -> QrControls.ASKING;
+            case QR_WAITING -> QrControls.SCAN;
+            case ERR_QR_TVOLD -> QrControls.OLD;
+            case ERR_QR_TVOFF, ERR_QR_TVBUSY -> QrControls.FALLBACK;
+            default -> p.qr() && p.error() ? QrControls.RETRY : QrControls.NONE;
         };
     }
 
-    static String qrLinkLabel(Pair p) {
-        return switch (qrLink(p)) {
-            case CODE_PAGE -> CopyVdSetup.VD_HQ_TOCODE;
-            case START -> CopyVdSetup.VD_HQ_RETRY;
-            case TO_CODE -> switch (p) {
-                case TV_PENDING -> CopyVdSetup.VD_HQ_TOCODE;
-                case QR_WAITING -> CopyVdSetup.VD_HQ_STOP;
-                default -> CopyVdSetup.VD_HQ_TOCODE_LINK;
-            };
-            default -> null;
-        };
-    }
+    static QrAct qrButton(Pair p) { return controls(p).primary; }
+    static String qrButtonLabel(Pair p) { return controls(p).label; }
+    static QrAct qrLink(Pair p) { return controls(p).link; }
+    static String qrLinkLabel(Pair p) { return controls(p).linkLabel; }
 
     /** 这一个动作要不要连着 Wi‑Fi（开会话、改用配对码都要；没 Wi‑Fi 时按钮不可点，连上后自动可点）。 */
     static boolean qrNeedsWifi(QrAct a) { return a == QrAct.START || a == QrAct.TO_CODE; }
@@ -512,7 +460,7 @@ final class VdSetupFlow {
         if (r == Route.SETUP) return CopyVdSetup.VD_STATE_SETUP_IN;
         String status = routeStatus(r, busy, false);
         if (status != null) return status;
-        return app == null ? Copy.VD_STATE_READY_SHORT : Copy.f(Copy.VD_STATE_READY, app.label);
+        return VdUi.readyLabel(app);
     }
 
     /** 面板状态行前的图标。 */

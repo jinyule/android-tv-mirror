@@ -57,7 +57,7 @@ final class VdCastView {
         media = addAction("pp", Copy.VD_BAR_PP, () -> key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
         addAction("expand", Copy.VD_BAR_FULL, this::openFull);
         addAction("tophone", Copy.VD_BAR_TOPHONE, activity::moveVdToPhone);
-        LinearLayout.LayoutParams p = ui.topMargin(PhoneUi.fillW(), 10);
+        LinearLayout.LayoutParams p = ui.fillW(10);
         p.height = ui.dp(64);
         inline.addView(toolbar, p);
         inline.setVisibility(View.GONE);
@@ -69,17 +69,12 @@ final class VdCastView {
             line.setBackgroundColor(ui.c.line);
             toolbar.addView(line, PhoneUi.lp(ui.dp(1), -1));
         }
-        TextView view = actionLabel(icon, label);
-        ui.clickable(view, ui.rect(0, 0), 0, v -> onClick.run());
-        toolbar.addView(view, new LinearLayout.LayoutParams(0, -1, 1));
-        return view;
-    }
-
-    private TextView actionLabel(String icon, String label) {
         TextView view = ui.text(label, PhoneType.TAG, ui.c.text2);
         view.setGravity(Gravity.CENTER);
         view.setPadding(ui.dp(3), ui.dp(9), ui.dp(3), ui.dp(5));
         view.setCompoundDrawables(null, ui.iconDrawable(icon, 20, ui.c.text1), null, null);
+        ui.clickable(view, ui.rect(0, 0), 0, v -> onClick.run());
+        toolbar.addView(view, new LinearLayout.LayoutParams(0, -1, 1));
         return view;
     }
 
@@ -187,13 +182,11 @@ final class VdCastView {
     private TextView fullAction(LinearLayout actions, String icon, String label, Runnable action) {
         LinearLayout item = ui.vbox();
         item.setGravity(Gravity.CENTER);
-        FrameLayout round = new FrameLayout(activity);
-        round.addView(ui.icon(icon, 22, pc.fullIcon), new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
-        round.setBackground(ui.rect(pc.fullButton, 28));
+        FrameLayout round = VdPages.badge(ui, ui.icon(icon, 22, pc.fullIcon), 22, 56, pc.fullButton);
         item.addView(round, PhoneUi.lp(ui.dp(56), ui.dp(56)));
         TextView text = ui.text(label, PhoneType.VD_FULL_CAP, pc.fullLabel);
         text.setGravity(Gravity.CENTER);
-        item.addView(text, ui.topMargin(PhoneUi.fillW(), 2));
+        item.addView(text, ui.fillW(2));
         ui.clickable(item, ui.rect(0, 16), 16, v -> action.run());
         boolean exit = "shrink".equals(icon);
         item.setEnabled(exit || live.controls());
@@ -275,13 +268,10 @@ final class VdCastView {
             mask.addView(maskIcon);
             maskText = ui.text("", PhoneType.VD_MASK, pc.maskText);
             maskText.setGravity(Gravity.CENTER);
-            mask.addView(maskText, ui.topMargin(PhoneUi.fillW(), 6));
+            mask.addView(maskText, ui.fillW(6));
             addView(mask, new FrameLayout.LayoutParams(-1, -1));
 
-            play = new FrameLayout(activity);
-            play.setBackground(ui.rect(0x990b0b0d, 26));
-            play.addView(ui.icon("play", 24, pc.timer),
-                    new FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER));
+            play = VdPages.badge(ui, ui.icon("play", 24, pc.timer), 24, 52, 0x990b0b0d);
             addView(play, new FrameLayout.LayoutParams(ui.dp(52), ui.dp(52), Gravity.CENTER));
             timer = ui.text("", PhoneType.SCREEN_META, pc.timer);
             timer.setFontFeatureSettings("tnum");

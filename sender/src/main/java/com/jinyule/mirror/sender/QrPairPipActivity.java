@@ -21,18 +21,9 @@ import android.widget.TextView;
 import java.lang.ref.WeakReference;
 
 /**
- * 二维码配对的画中画小窗（V67，DESIGN-qr-pairing §3.3）：用户在系统设置里扫电视上的二维码时，镜投以小窗留在屏幕上，
- * 不被系统冻住（第 ① 层）。小窗里只放一张不可交互的卡，<b>不显示二维码、密码、服务名</b>。
- *
- * <p>只读引擎快照、只调 {@link VdBuiltinUi.Engine#setQrPip}，结束后拉起 {@link MainActivity}；不碰配对协调器（§12.3 C2）。
- * <ul>
- *   <li>进不成小窗（返回 false / 抛异常）→ 记 {@code qrPip = false}、关掉；无线调试照常由设置页打开（走第 ② 层）。</li>
- *   <li>配好 → 显示「配好了」并拉起 {@link MainActivity}（落到设置页，第 4 步自动开始；用户 12-19 拍板 Q1-A）。
- *       镜投回到前台时关掉小窗；系统拦住拉起时可以展开小窗回去。</li>
- *   <li>出错、超时、电视关掉 → 显示「没配上」3 秒后关掉（页面和通知负责说明）；取消、改用配对码 → 立刻关掉。</li>
- *   <li>用户把小窗展开成全屏 → 立刻关掉并拉起 {@link MainActivity}（V64）；拖出屏幕关掉 → 只记 {@code qrPip = false}。</li>
- *   <li>{@link MainActivity} 自己回到前台 → {@link #closeIfOpen}。</li>
- * </ul>
+ * V67 只显示状态和倒计时，不能显示二维码、密码或服务名。只读引擎快照并回报 setQrPip。
+ * 小窗进不成时仍由设置任务和通知接续。成功拉回镜投，被系统拦截时可展开返回。
+ * 失败显示 3 秒，取消或切换配对码立即关闭。镜投回前台可主动 closeIfOpen。
  */
 public final class QrPairPipActivity extends Activity {
     private static final String TAG = "镜投.二维码";
@@ -94,12 +85,11 @@ public final class QrPairPipActivity extends Activity {
     /** 快照 → 小窗该怎么显示；null = 不该有小窗了（取消、改用配对码、没有二维码会话）。 */
     static Look look(VdBuiltinUi.State s) {
         if (s.justPaired) return Look.DONE;
-        switch (s.pair) {
-            case TV_PENDING:
-            case QR_WAITING: return Look.WAITING;
-            case QR_WORKING: return Look.WORKING;
-            default: return s.pair.qr() && s.pair.error() ? Look.FAILED : null;
-        }
+        return switch (s.pair) {
+            case TV_PENDING, QR_WAITING -> Look.WAITING;
+            case QR_WORKING -> Look.WORKING;
+            default -> s.pair.qr() && s.pair.error() ? Look.FAILED : null;
+        };
     }
 
     @Override protected void onCreate(Bundle savedInstanceState) {
@@ -200,30 +190,21 @@ public final class QrPairPipActivity extends Activity {
     }
 
     private void draw(VdBuiltinUi.State s) {
-        switch (look) {
-            case WORKING:
-                title.setText(CopyVdSetup.VD_HQ_PIP_WORKING);
-                sub.setVisibility(View.GONE);
-                break;
-            case DONE:
-                title.setText(CopyVdSetup.VD_HQ_PIP_DONE);
-                sub.setText(CopyVdSetup.VD_HQ_PIP_BACK);
-                sub.setVisibility(View.VISIBLE);
-                break;
-            case FAILED:
-                title.setText(CopyVdSetup.VD_HQ_PIP_FAILED);
-                sub.setText(CopyVdSetup.VD_HQ_PIP_OPEN);
-                sub.setVisibility(View.VISIBLE);
-                break;
-            default: {
-                title.setText(CopyVdSetup.VD_HQ_PIP_TITLE);
-                long left = s.qrDeadline > 0 ? s.qrDeadline - (testNow != 0 ? testNow : SystemClock.elapsedRealtime()) : 0;
-                sub.setText(Copy.f(CopyVdSetup.VD_HQ_PIP_LEFT, VdSetupFlow.countdown(left)));
-                // 还没收到电视的到点时刻（理论上进小窗时已经有了）：不显示倒计时
-                sub.setVisibility(s.qrDeadline > 0 ? View.VISIBLE : View.GONE);
-                break;
-            }
+        title.setText(switch (look) {
+            case WAITING -> CopyVdSetup.VD_HQ_PIP_TITLE;
+            case WORKING -> CopyVdSetup.VD_HQ_PIP_WORKING;
+            case DONE -> CopyVdSetup.VD_HQ_PIP_DONE;
+            case FAILED -> CopyVdSetup.VD_HQ_PIP_FAILED;
+        });
+        boolean visible = look != Look.WORKING;
+        if (look == Look.WAITING) {
+            visible = s.qrDeadline > 0; // 没收到电视的到点时刻时隐藏倒计时
+            long now = testNow != 0 ? testNow : SystemClock.elapsedRealtime();
+            sub.setText(Copy.f(CopyVdSetup.VD_HQ_PIP_LEFT, VdSetupFlow.countdown(visible ? s.qrDeadline - now : 0)));
+        } else if (visible) {
+            sub.setText(look == Look.DONE ? CopyVdSetup.VD_HQ_PIP_BACK : CopyVdSetup.VD_HQ_PIP_OPEN);
         }
+        sub.setVisibility(visible ? View.VISIBLE : View.GONE);
         sub.setTextColor(look == Look.FAILED ? ui.c.red : ui.c.text2);
     }
 
@@ -250,15 +231,9 @@ public final class QrPairPipActivity extends Activity {
 
     /** 离开画中画：先 onStop 过 = 小窗被拖出屏幕关掉；没 onStop = 用户点开成了全屏。 */
     void leftPip() {
-        if (stopped) {
-            if (look != Look.DONE) engine.setQrPip(false);
-            ending = true;
-            finish();
-            return;
-        }
-        // 展开成全屏：扫码页会进 onPause、系统关掉配对窗口；回到镜投页面 V64（「回去扫码」）
+        if (stopped && look != Look.DONE) engine.setQrPip(false);
         ending = true;
-        backToMirror();
+        if (!stopped) backToMirror(); // 展开会让扫码页暂停，回到 V64「回去扫码」
         finish();
     }
 
