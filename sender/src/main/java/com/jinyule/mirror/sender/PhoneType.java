@@ -10,6 +10,7 @@ import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.style.LineHeightSpan;
 import android.util.TypedValue;
+import android.view.ViewStructure;
 import android.widget.TextView;
 
 /**
@@ -559,6 +560,7 @@ final class PhoneType {
         private BufferType bufferType = BufferType.NORMAL;
         private boolean relayouting;
         private android.text.Layout checkedLayout;
+        private int structureDepth;
 
         Text(Context ctx) {
             super(ctx);
@@ -635,7 +637,37 @@ final class PhoneType {
 
         @Override
         public CharSequence getText() {
-            return source != null ? source : super.getText();
+            return source != null && structureDepth == 0 ? source : super.getText();
+        }
+
+        /**
+         * TextView 按 Layout 的行首、行尾下标截取 getText()。若用原文，滚动后会截错，Android 10 还会越界。
+         * 只在系统采集结构时交回与 Layout 对应的显示文字。回调可嵌套，退出后调用方和读屏仍取原文。
+         */
+        private void withDisplayText(Runnable provide) {
+            structureDepth++;
+            try {
+                provide.run();
+            } finally {
+                structureDepth--;
+            }
+        }
+
+        @Override
+        public void onProvideStructure(ViewStructure structure) {
+            withDisplayText(() -> super.onProvideStructure(structure));
+        }
+
+        @Override
+        public void onProvideAutofillStructure(ViewStructure structure, int flags) {
+            withDisplayText(() -> super.onProvideAutofillStructure(structure, flags));
+        }
+
+        @Override
+        public void onProvideContentCaptureStructure(ViewStructure structure, int flags) {
+            if (Build.VERSION.SDK_INT >= 30) {
+                withDisplayText(() -> super.onProvideContentCaptureStructure(structure, flags));
+            }
         }
 
         /** 当前显示文字上的记号（没有插入字符时也有，用来做下标映射）。 */

@@ -60,6 +60,8 @@ final class PhonePanels {
                 Consumer<AddressParser.Result> onConnect, Runnable onCancel) {
             view = ui.vbox();
             field = new EditText(ui.ctx);
+            // 电视的局域网地址由应用自己记住，无需系统自动填充。
+            field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
             field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
             field.setSingleLine(true);
             field.setImeOptions(EditorInfo.IME_ACTION_GO);
