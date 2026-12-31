@@ -1,8 +1,6 @@
 package com.jinyule.mirror.sender;
 
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 import java.util.Locale;
 
 /**
@@ -29,14 +27,15 @@ final class Copy {
      */
     static String f(String fmt, Object... args) {
         StringBuilder out = new StringBuilder(fmt.length() + 16);
-        List<Integer> ranges = new ArrayList<>();
+        int[] ranges = NONE;
+        int used = 0;
         java.util.regex.Matcher m = SPEC.matcher(fmt);
         int last = 0;
         int next = 0;
         while (m.find()) {
             out.append(fmt, last, m.start());
             last = m.end();
-            char conv = m.group(5).charAt(0);
+            char conv = fmt.charAt(last - 1);
             if (conv == '%') {
                 out.append('%');
                 continue;
@@ -45,41 +44,40 @@ final class Copy {
                 out.append(System.lineSeparator());
                 continue;
             }
-            int index = m.group(1) != null ? Integer.parseInt(m.group(1)) - 1 : next++;
-            String spec = "%" + nz(m.group(2)) + nz(m.group(3)) + nz(m.group(4)) + m.group(5);
+            // 去掉显式的参数序号，原样保留标志、宽度、精度和转换符。
+            boolean indexed = m.start(1) >= 0;
+            int index = indexed ? Integer.parseInt(m.group(1)) - 1 : next++;
+            String spec = indexed ? "%" + fmt.substring(m.end(1) + 1, last) : m.group();
             int start = out.length();
             out.append(String.format(Locale.ROOT, spec, args[index]));
             if (out.length() > start) {
-                ranges.add(start);
-                ranges.add(out.length());
+                if (used == ranges.length) ranges = Arrays.copyOf(ranges, Math.max(2, used * 2));
+                ranges[used++] = start;
+                ranges[used++] = out.length();
             }
         }
         out.append(fmt, last, fmt.length());
-        String result = out.toString();
-        remember(result, ranges);
-        return result;
+        return remember(out.toString(), used == ranges.length ? ranges : Arrays.copyOf(ranges, used));
     }
 
     /**
      * 整段都是动态内容（电视名、App 名等直接显示的名字）：登记后，手机端断行规则不往里插任何字符。返回原字符串。
      */
     static String verbatim(String value) {
-        if (value != null && !value.isEmpty()) remember(value, Arrays.asList(0, value.length()));
-        return value;
+        return value == null || value.isEmpty() ? value : remember(value, new int[] {0, value.length()});
     }
 
     /** {@link #f} / {@link #verbatim} 登记过的动态区间（[开始, 结束) 成对，升序）；没登记过返回空数组。 */
     static int[] dynamicRanges(String text) {
         if (text == null || text.isEmpty()) return NONE;
         synchronized (DYNAMIC) {
-            int[] r = DYNAMIC.get(text);
-            return r == null ? NONE : r;
+            return DYNAMIC.getOrDefault(text, NONE);
         }
     }
 
     private static final int[] NONE = new int[0];
     private static final java.util.regex.Pattern SPEC =
-            java.util.regex.Pattern.compile("%(?:(\\d+)\\$)?([-#+ 0,(]*)?(\\d+)?(\\.\\d+)?([a-zA-Z%])");
+            java.util.regex.Pattern.compile("%(?:(\\d+)\\$)?[-#+ 0,(]*\\d*(?:\\.\\d+)?[a-zA-Z%]");
     /** 最近套出来的文字 → 动态区间。按内容查（同样的文字区间也一样），只留最近 256 条；后台线程也会调 f。 */
     private static final java.util.Map<String, int[]> DYNAMIC = new java.util.LinkedHashMap<String, int[]>(64, 0.75f, true) {
         @Override
@@ -88,17 +86,13 @@ final class Copy {
         }
     };
 
-    private static void remember(String text, List<Integer> ranges) {
-        if (ranges.isEmpty()) return;
-        int[] r = new int[ranges.size()];
-        for (int i = 0; i < r.length; i++) r[i] = ranges.get(i);
-        synchronized (DYNAMIC) {
-            DYNAMIC.put(text, r);
+    private static String remember(String text, int[] ranges) {
+        if (ranges.length != 0) {
+            synchronized (DYNAMIC) {
+                DYNAMIC.put(text, ranges);
+            }
         }
-    }
-
-    private static String nz(String s) {
-        return s == null ? "" : s;
+        return text;
     }
 
     // ---- 6.1 页面与顶栏 ----

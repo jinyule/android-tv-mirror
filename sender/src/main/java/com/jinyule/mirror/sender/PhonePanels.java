@@ -1,6 +1,5 @@
 package com.jinyule.mirror.sender;
 
-import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -37,7 +36,7 @@ final class PhonePanels {
         field.setHighlightColor(ui.c.amberSoft);
         field.setHintTextColor(ui.c.text3);
         field.setMinHeight(ui.dp(56));
-        field.setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(6));
+        ui.pad(field, 14, 6);
         field.setTextCursorDrawable(tint(field.getTextCursorDrawable(), ui.c.amber));
         field.setTextSelectHandle(tint(field.getTextSelectHandle(), ui.c.amber));
         field.setTextSelectHandleLeft(tint(field.getTextSelectHandleLeft(), ui.c.amber));
@@ -49,6 +48,22 @@ final class PhonePanels {
         drawable = drawable.mutate();
         drawable.setTintList(ColorStateList.valueOf(color));
         return drawable;
+    }
+
+    /** 软键盘的完成动作和实体回车只提交一次。 */
+    static void submitOnEnter(EditText field, int imeAction, Runnable submit) {
+        field.setOnEditorActionListener((v, action, event) -> {
+            boolean enter = event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                    && event.getAction() == KeyEvent.ACTION_DOWN;
+            if (action != imeAction && !enter) return false;
+            submit.run();
+            return true;
+        });
+    }
+
+    static void border(PhoneUi ui, EditText field, boolean invalid) {
+        int color = invalid ? ui.c.red : field.hasFocus() ? ui.c.amberLine : ui.c.text3;
+        field.setBackground(ui.rect(ui.c.bg, 14, color, 1.5f));
     }
 
     static final class Address {
@@ -82,22 +97,18 @@ final class PhonePanels {
             TextView hint = ui.text(Copy.P_MANUAL_HELP, PhoneType.HELP, ui.c.text2);
             hint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             view.addView(hint, ui.fillW(8));
-            Runnable updateBorder = () -> {
-                int color = invalid ? ui.c.red : field.hasFocus() ? ui.c.amberLine : ui.c.text3;
-                field.setBackground(ui.rect(ui.c.bg, 14, color, 1.5f));
-            };
             Consumer<String> showMessage = error -> {
                 invalid = error != null;
                 hint.setText(invalid ? error : Copy.P_MANUAL_HELP);
                 hint.setTextColor(invalid ? ui.c.red : ui.c.text2);
-                updateBorder.run();
+                border(ui, field, invalid);
             };
             Runnable submit = () -> {
                 AddressParser.Result result = AddressParser.parse(field.getText().toString());
                 if (result.ok()) onConnect.accept(result);
                 else showMessage.accept(result.error);
             };
-            field.setOnFocusChangeListener((v, focused) -> updateBorder.run());
+            field.setOnFocusChangeListener((v, focused) -> border(ui, field, invalid));
             field.addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                 @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -105,15 +116,7 @@ final class PhonePanels {
                 }
                 @Override public void afterTextChanged(Editable text) {}
             });
-            field.setOnEditorActionListener((v, action, event) -> {
-                if (action == EditorInfo.IME_ACTION_GO
-                        || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
-                            && event.getAction() == KeyEvent.ACTION_DOWN)) {
-                    submit.run();
-                    return true;
-                }
-                return false;
-            });
+            submitOnEnter(field, EditorInfo.IME_ACTION_GO, submit);
             showMessage.accept(showError ? AddressParser.parse(value).error : null);
             view.addView(ui.btn2(Copy.P_MANUAL_GO, true, v -> submit.run()));
             view.addView(ui.btn2(Copy.P_MANUAL_CANCEL, false, v -> onCancel.run()));
@@ -142,28 +145,19 @@ final class PhonePanels {
             view = ui.vbox();
             description = ui.text("", PhoneType.SHEET_DESC, ui.c.text2);
             view.addView(description);
-            addHeading(Copy.P_SETTINGS_RES);
+            ui.add(view, ui.heading(Copy.P_SETTINGS_RES, PhoneType.SUB_HEAD, ui.c.text1), 14);
             resolutions = new LinearLayout[] {
-                    option("1080p", Copy.P_RES_1080_DESC, () -> onResolution.accept(1080)),
-                    option("720p", Copy.P_RES_720_DESC, () -> onResolution.accept(720))};
+                    option("1080p", Copy.P_RES_1080_DESC, () -> onResolution.accept(1080), null),
+                    option("720p", Copy.P_RES_720_DESC, () -> onResolution.accept(720), null)};
             addOptions(resolutions);
-            addHeading(Copy.P_SETTINGS_FIT);
+            ui.add(view, ui.heading(Copy.P_SETTINGS_FIT, PhoneType.SUB_HEAD, ui.c.text1), 14);
             fills = new LinearLayout[FITS.length];
             for (int i = 0; i < FITS.length; i++) {
                 String fit = FITS[i];
-                fills[i] = option(SessionUi.fitText(fit), SessionUi.fitDesc(fit), () -> onFit.accept(fit));
-                LinearLayout item = fills[i];
-                item.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-                for (int j = 0; j < item.getChildCount(); j++) {
-                    ((TextView) item.getChildAt(j)).setGravity(Gravity.CENTER);
-                }
-                LinearLayout.LayoutParams preview = PhoneUi.lp(ui.dp(64), ui.dp(42));
-                preview.bottomMargin = ui.dp(5);
-                item.addView(fitPreview(fit), 0, preview);
+                fills[i] = option(SessionUi.fitText(fit), SessionUi.fitDesc(fit), () -> onFit.accept(fit), fit);
             }
             addOptions(fills);
-            view.addView(ui.text(Copy.P_SETTINGS_FIT_HELP, PhoneType.HELP, ui.c.text2),
-                    ui.fillW(8));
+            ui.add(view, ui.text(Copy.P_SETTINGS_FIT_HELP, PhoneType.HELP, ui.c.text2), 8);
             crop = toggleRow(Copy.P_SETTINGS_CROP, Copy.P_SETTINGS_CROP_DESC, onCrop);
             PhoneUi.checkable(crop, android.widget.Switch.class, () -> Boolean.TRUE.equals(lastCrop), null);
             view.addView(crop, ui.fillW(14));
@@ -189,37 +183,35 @@ final class PhonePanels {
             }
         }
 
-        private void addHeading(String title) {
-            TextView heading = ui.text(title, PhoneType.SUB_HEAD, ui.c.text1);
-            heading.setAccessibilityHeading(true);
-            view.addView(heading, ui.fillW(14));
-        }
-
-        private LinearLayout option(String title, String subtitle, Runnable onClick) {
+        private LinearLayout option(String title, String subtitle, Runnable onClick, String fit) {
             LinearLayout item = ui.vbox();
             item.setMinimumHeight(ui.dp(62));
-            item.setPadding(ui.dp(8), ui.dp(9), ui.dp(8), ui.dp(9));
-            item.addView(ui.text(title, PhoneType.SEG_TITLE, ui.c.text1));
-            item.addView(ui.text(subtitle, PhoneType.SEG_SUB, ui.c.text2), ui.fillW(4));
+            ui.pad(item, 8, 9);
+            TextView label = ui.text(title, PhoneType.SEG_TITLE, ui.c.text1);
+            TextView detail = ui.text(subtitle, PhoneType.SEG_SUB, ui.c.text2);
+            if (fit != null) {
+                item.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+                LinearLayout.LayoutParams preview = PhoneUi.lp(ui.dp(64), ui.dp(42));
+                preview.bottomMargin = ui.dp(5);
+                item.addView(fitPreview(fit), preview);
+                label.setGravity(Gravity.CENTER);
+                detail.setGravity(Gravity.CENTER);
+            }
+            item.addView(label);
+            item.addView(detail, ui.fillW(4));
             ui.clickable(item, ui.rect(ui.c.bg, 12, ui.c.line2, 1), 12, v -> onClick.run());
             return item;
         }
 
         private void addOptions(LinearLayout[] choices) {
             LinearLayout row = ui.topRow();
-            if (ui.ctx.getResources().getConfiguration().fontScale >= 1.5f
-                    || ui.ctx.getResources().getConfiguration().screenWidthDp < 340) {
-                row.setOrientation(LinearLayout.VERTICAL);
-            }
+            android.content.res.Configuration config = ui.ctx.getResources().getConfiguration();
+            boolean stack = config.fontScale >= 1.5f || config.screenWidthDp < 340;
+            if (stack) row.setOrientation(LinearLayout.VERTICAL);
             for (int i = 0; i < choices.length; i++) {
-                LinearLayout.LayoutParams bounds;
-                if (row.getOrientation() == LinearLayout.VERTICAL) {
-                    bounds = ui.fillW(i == 0 ? 0 : 8);
-                } else {
-                    bounds = PhoneUi.weight1();
-                    bounds.height = android.view.ViewGroup.LayoutParams.MATCH_PARENT;
-                    if (i > 0) bounds.leftMargin = ui.dp(8);
-                }
+                int gap = i == 0 ? 0 : 8;
+                LinearLayout.LayoutParams bounds = stack ? ui.fillW(gap) : ui.weight1(gap, 0);
+                if (!stack) bounds.height = android.view.ViewGroup.LayoutParams.MATCH_PARENT;
                 row.addView(choices[i], bounds);
             }
             view.addView(row, ui.fillW(8));
@@ -267,7 +259,7 @@ final class PhonePanels {
 
         private LinearLayout toggleRow(String title, String desc, Runnable action) {
             LinearLayout row = ui.hbox();
-            row.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+            ui.pad(row, 12, 10);
             LinearLayout labels = ui.vbox();
             labels.addView(ui.text(title, PhoneType.SEG_TITLE, ui.c.text1));
             labels.addView(ui.text(desc, PhoneType.SEG_SUB, ui.c.text2), ui.fillW(3));

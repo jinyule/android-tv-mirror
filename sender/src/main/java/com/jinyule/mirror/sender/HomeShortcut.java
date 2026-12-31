@@ -9,7 +9,10 @@ import android.view.ViewParent;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 
-import java.util.Collections;
+import com.jinyule.mirror.sender.SessionUi.CardAction;
+import com.jinyule.mirror.sender.SessionUi.CardButton;
+import com.jinyule.mirror.sender.SessionUi.CardKind;
+
 import java.util.List;
 import java.util.Objects;
 
@@ -168,8 +171,8 @@ final class HomeShortcut {
 
     private void toTop() {
         for (ViewParent p = card.getParent(); p != null; p = p.getParent()) {
-            if (p instanceof ScrollView) {
-                ((ScrollView) p).scrollTo(0, 0);
+            if (p instanceof ScrollView scroll) {
+                scroll.scrollTo(0, 0);
                 return;
             }
         }
@@ -217,43 +220,32 @@ final class HomeShortcut {
         activity.refreshStatus();
     }
 
-    private void onButton(SessionUi.CardAction action) {
+    private void onButton(CardAction action) {
         Notice n = notice;
-        if (action == SessionUi.CardAction.SHORTCUT_ALLOW) {
+        if (action == CardAction.SHORTCUT_ALLOW) {
             openSettings(n);
             return;
         }
         clear();
-        if (action == SessionUi.CardAction.SHORTCUT_SCAN) activity.openScan();
+        if (action == CardAction.SHORTCUT_SCAN) activity.openScan();
         else activity.startActivity(CastShortcuts.intent(activity, n == null ? null : n.ref));
         activity.refreshStatus();
     }
 
     static SessionUi.Card model(Notice n) {
-        switch (n.kind) {
-            case NOT_FOUND:
-                return card("alert", SessionUi.CardKind.WARN, Copy.f(CopyShortcut.SH_NOT_FOUND_TITLE, n.tvName),
-                        CopyShortcut.SH_NOT_FOUND_BODY, CopyShortcut.SH_RETRY, SessionUi.CardAction.SHORTCUT_RETRY);
-            case NO_NETWORK:
-                return card("wifi", SessionUi.CardKind.WARN, CopyShortcut.SH_NO_NET_TITLE,
-                        CopyShortcut.SH_NO_NET_BODY, CopyShortcut.SH_RETRY, SessionUi.CardAction.SHORTCUT_RETRY);
-            case REMOVED:
-                return card("info", SessionUi.CardKind.NEUTRAL, CopyShortcut.SH_REMOVED_TITLE,
-                        CopyShortcut.SH_REMOVED_BODY, CopyShortcut.SH_SCAN, SessionUi.CardAction.SHORTCUT_SCAN);
-            case NO_TV:
-                return card("info", SessionUi.CardKind.NEUTRAL, CopyShortcut.SH_NO_TV_TITLE,
-                        CopyShortcut.SH_NO_TV_BODY, CopyShortcut.SH_SCAN, SessionUi.CardAction.SHORTCUT_SCAN);
-            default:
-                return card("info", SessionUi.CardKind.NEUTRAL, CopyShortcut.SH_BLOCKED_TITLE,
-                        n.kind == Kind.BLOCKED ? CopyShortcut.SH_BLOCKED_BODY : CopyShortcut.SH_STILL_BLOCKED_BODY,
-                        CopyShortcut.SH_ALLOW, SessionUi.CardAction.SHORTCUT_ALLOW);
-        }
-    }
-
-    private static SessionUi.Card card(String icon, SessionUi.CardKind kind, String title, String body, String button,
-            SessionUi.CardAction action) {
-        return new SessionUi.Card(null, SessionUi.CardTone.NONE, kind, icon, title, body, null, null,
-                Collections.singletonList(new SessionUi.CardButton(button, action)), false);
+        return switch (n.kind) {
+            case NOT_FOUND -> SessionUi.notice(CardKind.WARN, "alert", Copy.f(CopyShortcut.SH_NOT_FOUND_TITLE, n.tvName),
+                    CopyShortcut.SH_NOT_FOUND_BODY, new CardButton(CopyShortcut.SH_RETRY, CardAction.SHORTCUT_RETRY));
+            case NO_NETWORK -> SessionUi.notice(CardKind.WARN, "wifi", CopyShortcut.SH_NO_NET_TITLE,
+                    CopyShortcut.SH_NO_NET_BODY, new CardButton(CopyShortcut.SH_RETRY, CardAction.SHORTCUT_RETRY));
+            case REMOVED, NO_TV -> SessionUi.notice(CardKind.NEUTRAL, "info",
+                    n.kind == Kind.REMOVED ? CopyShortcut.SH_REMOVED_TITLE : CopyShortcut.SH_NO_TV_TITLE,
+                    n.kind == Kind.REMOVED ? CopyShortcut.SH_REMOVED_BODY : CopyShortcut.SH_NO_TV_BODY,
+                    new CardButton(CopyShortcut.SH_SCAN, CardAction.SHORTCUT_SCAN));
+            case BLOCKED, STILL_BLOCKED -> SessionUi.notice(CardKind.NEUTRAL, "info", CopyShortcut.SH_BLOCKED_TITLE,
+                    n.kind == Kind.BLOCKED ? CopyShortcut.SH_BLOCKED_BODY : CopyShortcut.SH_STILL_BLOCKED_BODY,
+                    new CardButton(CopyShortcut.SH_ALLOW, CardAction.SHORTCUT_ALLOW));
+        };
     }
 
     // ---------------- 放到桌面 ----------------

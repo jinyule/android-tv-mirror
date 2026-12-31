@@ -6,8 +6,6 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.media.projection.MediaProjectionConfig;
-import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -252,7 +250,7 @@ public final class CastShortcutActivity extends Activity {
     private void askPermissions() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 || DeviceHistory.audioPermissionAsked(this)) {
-            askCapture();
+            MainActivity.requestCapture(this, REQ_CAPTURE);
             return;
         }
         DeviceHistory.setAudioPermissionAsked(this);
@@ -268,14 +266,7 @@ public final class CastShortcutActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQ_PERMISSIONS) askCapture();
-    }
-
-    private void askCapture() {
-        MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
-        startActivityForResult(Build.VERSION.SDK_INT >= 34
-                ? mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-                : mpm.createScreenCaptureIntent(), REQ_CAPTURE);
+        if (requestCode == REQ_PERMISSIONS) MainActivity.requestCapture(this, REQ_CAPTURE);
     }
 
     @Override
@@ -299,9 +290,7 @@ public final class CastShortcutActivity extends Activity {
             fail(HomeShortcut.Kind.REMOVED, null, null);
             return;
         }
-        DeviceHistory.remember(this, target.nameIsAddress() ? null : target.name, target.host, target.port,
-                target.tvId);
-        MainActivity.clearManualChoice();
+        MainActivity.rememberStart(this, target);
         MirrorService.start(this, target, DeviceHistory.loadMode(this, Protocol.MODE_LOW_LATENCY), resultCode, data);
         openMainWhenStarted(SystemClock.elapsedRealtime() + SESSION_WAIT_MS);
     }
@@ -333,7 +322,7 @@ public final class CastShortcutActivity extends Activity {
         PhoneUi ui = new PhoneUi(this, PhoneColors.of(this));
         TextView t = ui.text(Copy.f(CopyShortcut.SH_FINDING, name), PhoneType.SNACK, ui.c.snackText);
         t.setBackground(ui.rect(ui.c.snackBg, 12));
-        t.setPadding(ui.dp(20), ui.dp(14), ui.dp(20), ui.dp(14));
+        ui.pad(t, 20, 14);
         t.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         FrameLayout root = new FrameLayout(this);
         FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);

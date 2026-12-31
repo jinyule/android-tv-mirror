@@ -2,8 +2,6 @@ package com.jinyule.mirror.sender;
 
 import android.text.InputFilter;
 import android.text.InputType;
-import android.view.Gravity;
-import android.view.KeyEvent;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
@@ -51,15 +49,12 @@ final class HomePanels {
             PhoneUi.Flow row = new PhoneUi.Flow(ui.ctx, ui.dp(12), ui.dp(2));
             for (String s : c.good) {
                 TextView t = ui.text(s, PhoneType.HELP, ui.c.text1);
-                t.setCompoundDrawables(ui.iconDrawable("check", 15, ui.c.amberText), null, null, null);
-                t.setCompoundDrawablePadding(ui.dp(4));
+                ui.leadingIcon(t, "check", 15, ui.c.amberText, 4);
                 row.addView(t);
             }
             texts.addView(row, ui.fillW(3));
         }
-        if (c.picked != null) {
-            texts.addView(ui.text(c.picked, PhoneType.HELP, ui.c.text2), ui.fillW(3));
-        }
+        if (c.picked != null) ui.add(texts, ui.text(c.picked, PhoneType.HELP, ui.c.text2), 3);
         if (c.state != null) {
             texts.addView(ui.text(c.state.replace("Android ", "Android\u00a0"), c.disabled ? PhoneType.VD_STATE_MUTE : PhoneType.VD_STATE,
                     c.stateAmber ? ui.c.amberText : ui.c.text2), ui.fillW(4));
@@ -106,7 +101,7 @@ final class HomePanels {
                     message.setTextColor(ui.c.red);
                 }
             };
-            heading(ui, CopyHome.HM_NAME_PRESETS, 0);
+            ui.add(view, ui.heading(CopyHome.HM_NAME_PRESETS, PhoneType.SUB_HEAD, ui.c.text1), 0);
             PhoneUi.Flow presets = new PhoneUi.Flow(ui.ctx, ui.dp(8), ui.dp(8));
             for (String p : CopyHome.HM_NAME_PRESET) {
                 TextView chip = ui.nbtn(p, v -> save.accept(p));
@@ -114,7 +109,7 @@ final class HomePanels {
                 presets.addView(chip);
             }
             view.addView(presets, ui.fillW(8));
-            heading(ui, CopyHome.HM_NAME_OWN, 16);
+            ui.add(view, ui.heading(CopyHome.HM_NAME_OWN, PhoneType.SUB_HEAD, ui.c.text1), 16);
             field = new EditText(ui.ctx);
             PhonePanels.dress(ui, field, PhoneType.ROW_TITLE);
             field.setInputType(InputType.TYPE_CLASS_TEXT);
@@ -124,18 +119,13 @@ final class HomePanels {
             field.setContentDescription(CopyHome.HM_NAME_TITLE);
             field.setText(value);
             field.setSelection(field.length());
-            field.setOnFocusChangeListener((v, focused) -> border(ui, field));
-            border(ui, field);
-            field.setOnEditorActionListener((v, action, event) -> {
-                boolean enter = event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
-                        && event.getAction() == KeyEvent.ACTION_DOWN;
-                if (action != EditorInfo.IME_ACTION_DONE && !enter) return false;
-                save.accept(field.getText().toString());
-                return true;
-            });
+            field.setOnFocusChangeListener((v, focused) -> PhonePanels.border(ui, field, false));
+            PhonePanels.border(ui, field, false);
+            Runnable submit = () -> save.accept(field.getText().toString());
+            PhonePanels.submitOnEnter(field, EditorInfo.IME_ACTION_DONE, submit);
             view.addView(field, ui.fillW(8));
             view.addView(message, ui.fillW(6));
-            view.addView(ui.btn2(CopyHome.HM_NAME_OK, true, v -> save.accept(field.getText().toString())));
+            view.addView(ui.btn2(CopyHome.HM_NAME_OK, true, v -> submit.run()));
             if (restorable) view.addView(ui.btn2(CopyHome.HM_NAME_RESTORE, false, v -> onSave.accept("")));
             view.addView(ui.btn2(CopyHome.HM_NAME_CANCEL, false, v -> onCancel.run()));
         }
@@ -148,15 +138,6 @@ final class HomePanels {
             return add.subSequence(start, Character.offsetByCodePoints(add, start, room));
         }
 
-        private void heading(PhoneUi ui, String s, int top) {
-            TextView t = ui.text(s, PhoneType.SUB_HEAD, ui.c.text1);
-            t.setAccessibilityHeading(true);
-            view.addView(t, ui.fillW(top));
-        }
-
-        private static void border(PhoneUi ui, EditText field) {
-            field.setBackground(ui.rect(ui.c.bg, 14, field.hasFocus() ? ui.c.amberLine : ui.c.text3, 1.5f));
-        }
     }
 
     // ---------------- 找不到电视 ----------------
@@ -164,12 +145,11 @@ final class HomePanels {
     /** 首推扫码；扫不了再对网络名字。首页空态直接放在列表里，平时从「找不到电视？」打开面板。 */
     static View findTv(PhoneUi ui, View.OnClickListener onScan, View.OnClickListener onWifi) {
         LinearLayout v = ui.vbox();
-        v.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
+        ui.pad(v, 14, 14);
         v.setBackground(ui.rect(ui.c.surface1, 14, ui.c.line, 1));
-        v.addView(title(ui, CopyHome.HM_FIND_SCAN_T));
+        v.addView(ui.heading(CopyHome.HM_FIND_SCAN_T, PhoneType.NOTICE_TITLE, ui.c.text1));
         v.addView(ui.text(CopyHome.HM_FIND_SCAN_B, PhoneType.NOTICE_BODY, ui.c.text2), ui.fillW(3));
-        TextView scan = ui.btn2(CopyHome.HM_FIND_SCAN_BTN, true, onScan);
-        v.addView(scan);
+        v.addView(ui.btn2(CopyHome.HM_FIND_SCAN_BTN, true, onScan));
 
         View line = new View(ui.ctx);
         line.setBackgroundColor(ui.c.line);
@@ -178,7 +158,7 @@ final class HomePanels {
         lp.bottomMargin = ui.dp(14);
         v.addView(line, lp);
 
-        v.addView(title(ui, CopyHome.HM_FIND_NET_T));
+        v.addView(ui.heading(CopyHome.HM_FIND_NET_T, PhoneType.NOTICE_TITLE, ui.c.text1));
         v.addView(step(ui, "1", CopyHome.HM_FIND_STEP1), ui.fillW(8));
         v.addView(step(ui, "2", CopyHome.HM_FIND_STEP2), ui.fillW(8));
         v.addView(ui.btn2(CopyHome.HM_FIND_WIFI_BTN, false, onWifi));
@@ -189,32 +169,20 @@ final class HomePanels {
         return v;
     }
 
-    private static TextView title(PhoneUi ui, String s) {
-        TextView t = ui.text(s, PhoneType.NOTICE_TITLE, ui.c.text1);
-        t.setAccessibilityHeading(true);
-        return t;
-    }
-
     private static View step(PhoneUi ui, String n, String s) {
         LinearLayout row = ui.topRow();
-        TextView num = ui.text(n, PhoneType.VD_TIMER_NUM, ui.c.ink);
-        num.setGravity(Gravity.CENTER);
+        TextView num = ui.centered(n, PhoneType.VD_TIMER_NUM, ui.c.ink);
         num.setBackground(ui.rect(ui.c.amber, 11));
         num.setMinWidth(ui.dp(22));
         num.setMinHeight(ui.dp(22));
         row.addView(num);
-        LinearLayout.LayoutParams tp = PhoneUi.weight1();
-        tp.leftMargin = ui.dp(10);
-        row.addView(ui.text(s, PhoneType.NOTICE_BODY, ui.c.text1), tp);
+        row.addView(ui.text(s, PhoneType.NOTICE_BODY, ui.c.text1), ui.weight1(10, 0));
         return row;
     }
 
     /** 列表行右边的笔：48 dp 高的触摸区。 */
     static View pen(PhoneUi ui, String shownName, View.OnClickListener onClick) {
-        FrameLayout pen = new FrameLayout(ui.ctx);
-        pen.addView(ui.icon("pen", 18, ui.c.amberText), new FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.CENTER));
-        pen.setContentDescription(Copy.f(CopyHome.HM_NAME_PEN, shownName));
-        ui.clickable(pen, ui.rect(0, 22), 22, onClick);
+        FrameLayout pen = ui.iconButton("pen", 18, ui.c.amberText, Copy.f(CopyHome.HM_NAME_PEN, shownName), 22, onClick);
         LinearLayout.LayoutParams p = PhoneUi.lp(ui.dp(44), ui.dp(48));
         p.rightMargin = ui.dp(4);
         pen.setLayoutParams(p);

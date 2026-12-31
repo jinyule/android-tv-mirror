@@ -52,17 +52,12 @@ final class TestExtras {
     /** {@link #parseThemeOverride} 的取值解析部分，只在 debug 构建里调用。 */
     static int parseThemeValue(String value) {
         if (value == null) return -1;
-        switch (value.trim().toLowerCase(Locale.ROOT)) {
-            case "night":
-                return Configuration.UI_MODE_NIGHT_YES;
-            case "day":
-                return Configuration.UI_MODE_NIGHT_NO;
-            case "system":
-            case "default":
-                return 0;
-            default:
-                return -1;
-        }
+        return switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "night" -> Configuration.UI_MODE_NIGHT_YES;
+            case "day" -> Configuration.UI_MODE_NIGHT_NO;
+            case "system", "default" -> 0;
+            default -> -1;
+        };
     }
 
     /** 仅替换 {@link Configuration#uiMode} 中的夜间位，保留其他位（例如 {@code UI_MODE_TYPE_*}）。 */
@@ -133,22 +128,18 @@ final class TestExtras {
         int sdk() { return this == V02 ? 29 : this == V29 ? 33 : this == V30 ? 31 : 34; }
 
         ShizukuStatus shizuku() {
-            switch (this) {
-                case V01: case V05: return ShizukuStatus.NOT_INSTALLED;
-                case V02: return ShizukuStatus.UNSUPPORTED_ANDROID;
-                // T50 和 V24 是同一张结果卡（dev-verify-4 D2）
-                case V04: case V06: case V11: case V24: case T50:
-                case V32: case V33: case V34: case V36: return ShizukuStatus.NOT_RUNNING;
-                case V07: case V08: return ShizukuStatus.NEED_PERMISSION;
-                case V09: return ShizukuStatus.PERMISSION_DENIED;
-                case V31: return ShizukuStatus.SERVER_TOO_OLD;
-                // 内置路径的夹具：Shizuku 没在运行（否则选路会静默用 Shizuku）
-                case V37: case V38: case V39: case V40: case V41: case V42: case V43: case V44: case V45:
-                case V46: case V47: case V48: case V49: case V50: case V51: case V52: case V53:
-                case V62: case V63: case V64: case V65: case V66: case V67: case V68:
-                    return ShizukuStatus.NOT_RUNNING;
-                default: return ShizukuStatus.READY;
-            }
+            return switch (this) {
+                case V01, V05 -> ShizukuStatus.NOT_INSTALLED;
+                case V02 -> ShizukuStatus.UNSUPPORTED_ANDROID;
+                case V07, V08 -> ShizukuStatus.NEED_PERMISSION;
+                case V09 -> ShizukuStatus.PERMISSION_DENIED;
+                case V31 -> ShizukuStatus.SERVER_TOO_OLD;
+                // T50 和 V24 是同一张结果卡。内置路径的夹具也需停用 Shizuku，否则会静默选它。
+                case V04, V06, V11, V24, T50, V32, V33, V34, V36,
+                        V37, V38, V39, V40, V41, V42, V43, V44, V45, V46, V47, V48, V49, V50, V51, V52, V53,
+                        V62, V63, V64, V65, V66, V67, V68 -> ShizukuStatus.NOT_RUNNING;
+                default -> ShizukuStatus.READY;
+            };
         }
 
         /** Shizuku 曾经就绪过（V24 / T50 是用到一半停掉的，坞说明应是「要先重新激活」，dev-verify-4 D2）。 */
@@ -164,33 +155,35 @@ final class TestExtras {
 
         /** 启动判定的阶段（B7；只有启动那一步用得到）。 */
         ShizukuStartWatch.Phase startPhase() {
-            switch (this) {
-                case V32: case V36: return ShizukuStartWatch.Phase.NOT_STARTED;
-                case V33: return ShizukuStartWatch.Phase.STOPPED_AGAIN;
-                case V35: return ShizukuStartWatch.Phase.CONFIRMING;
-                default: return ShizukuStartWatch.Phase.NONE;
-            }
+            return switch (this) {
+                case V32, V36 -> ShizukuStartWatch.Phase.NOT_STARTED;
+                case V33 -> ShizukuStartWatch.Phase.STOPPED_AGAIN;
+                case V35 -> ShizukuStartWatch.Phase.CONFIRMING;
+                default -> ShizukuStartWatch.Phase.NONE;
+            };
         }
 
         boolean single() {
-            return this == V37 || this == V38 || this == V03 || this == V04 || this == V12 || this == V13 || this == V14
-                    || status() != null || this == V23 || this == V24 || this == T50;
+            return switch (this) {
+                case V03, V04, V12, V13, V14, V15, V23, V24, V37, V38, T50 -> true;
+                default -> connected();
+            };
         }
 
         int setupStep() {
-            switch (this) {
-                case V05: case V11: return 1;
-                case V06: return 3;
-                case V36: return 4;
-                case V32: case V33: case V34: case V35: return 2;
-                case V07: case V08: case V09: return 5;
-                case V10: return 6;
-                default: return 0;
-            }
+            return switch (this) {
+                case V05, V11 -> 1;
+                case V32, V33, V34, V35 -> 2;
+                case V06 -> 3;
+                case V36 -> 4;
+                case V07, V08, V09 -> 5;
+                case V10 -> 6;
+                default -> 0;
+            };
         }
 
         VdUi.Live live() {
-            if (status() == null || this == T51) return null;
+            if (this == T51 || this != V15 && !connected()) return null;
             TouchMapper mapper = this == V19 ? new TouchMapper(1920, 1080, 1080, 1920)
                     : new TouchMapper(1920, 1080, 1920, 1080);
             Location location = this == V26 ? Location.EXITED : this == V27 ? Location.PHONE : Location.DISPLAY;
@@ -198,9 +191,13 @@ final class TestExtras {
                     this == V25, this == V28, this == V16 || this == V19, false, sdk());
         }
 
-        SessionStatus status() {
-            boolean connected = ordinal() >= V16.ordinal() && ordinal() <= V22.ordinal()
+        private boolean connected() {
+            return ordinal() >= V16.ordinal() && ordinal() <= V22.ordinal()
                     || ordinal() >= V25.ordinal() && ordinal() <= V30.ordinal() || this == T51;
+        }
+
+        SessionStatus status() {
+            boolean connected = connected();
             if (this != V15 && !connected) return null;
             SessionStatus.Switching switching = this == V21
                     ? new SessionStatus.Switching(TV2, SessionStatus.Phase.CONNECTING, 3000,

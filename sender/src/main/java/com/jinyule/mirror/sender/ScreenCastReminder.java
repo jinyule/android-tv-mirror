@@ -3,7 +3,6 @@ package com.jinyule.mirror.sender;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
-import android.view.Gravity;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -53,9 +52,8 @@ final class ScreenCastReminder {
         Dialog[] d = new Dialog[1];
         body.addView(u.btn2(CopyHome.HM_REMIND_GO, true, v -> choose(a, d[0], go)));
         if (canSingle) body.addView(u.btn2(CopyHome.HM_REMIND_APP, false, v -> choose(a, d[0], toSingle)));
-        TextView once = u.text(CopyHome.HM_REMIND_ONCE, PhoneType.SECTION_NOTE, u.c.text3);
-        once.setGravity(Gravity.CENTER);
-        body.addView(once, u.topMargin(PhoneUi.fillW(), 12));
+        TextView once = u.centered(CopyHome.HM_REMIND_ONCE, PhoneType.SECTION_NOTE, u.c.text3);
+        body.addView(once, u.fillW(12));
         d[0] = Overlays.sheet(a, u, CopyHome.HM_REMIND_TITLE, CopyHome.HM_REMIND_BODY, body);
         return d[0];
     }

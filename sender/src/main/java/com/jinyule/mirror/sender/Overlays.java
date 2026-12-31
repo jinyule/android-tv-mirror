@@ -51,10 +51,7 @@ final class Overlays {
     /** 不含输入法的底部安全区（API 29 的旧 inset 把 IME 算进系统栏，改用 stable inset）。 */
     @SuppressWarnings("deprecation")
     private static int navBarBottom(WindowInsets in) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).bottom;
-        }
-        return in.getStableInsetBottom();
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ? bars(in, false).bottom : in.getStableInsetBottom();
     }
 
     /**
@@ -148,9 +145,7 @@ final class Overlays {
 
             @Override
             public void setDecorFitsSystemWindows(boolean fits) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    w.setDecorFitsSystemWindows(fits);
-                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) w.setDecorFitsSystemWindows(fits);
             }
 
             @Override
@@ -161,9 +156,7 @@ final class Overlays {
                         w.getDecorView();
                         controller = w.getInsetsController();
                     }
-                    if (controller != null) {
-                        controller.setSystemBarsAppearance(appearance, mask);
-                    }
+                    if (controller != null) controller.setSystemBarsAppearance(appearance, mask);
                 }
             }
 
@@ -262,21 +255,17 @@ final class Overlays {
         scroll.setEdgeEffectColor(c.amber);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout inner = ui.vbox();
-        inner.setPadding(ui.dp(20), 0, ui.dp(20), 0);
-        TextView heading = ui.text(title, PhoneType.DIALOG_TITLE, c.text1);
-        heading.setAccessibilityHeading(true);
-        if (titleIcon != null) {
-            heading.setCompoundDrawables(ui.iconDrawable(titleIcon, 20, c.amberText), null, null, null);
-            heading.setCompoundDrawablePadding(ui.dp(8));
-        }
+        ui.pad(inner, 20, 0);
+        TextView heading = ui.heading(title, PhoneType.DIALOG_TITLE, c.text1);
+        if (titleIcon != null) ui.leadingIcon(heading, titleIcon, 20, c.amberText, 8);
         inner.addView(heading);
         if (desc != null) {
             TextView subtitle = ui.text(desc, PhoneType.SHEET_DESC, c.text2);
-            LinearLayout.LayoutParams spacing = ui.topMargin(PhoneUi.fillW(), 4);
+            LinearLayout.LayoutParams spacing = ui.fillW(4);
             spacing.bottomMargin = ui.dp(14);
             inner.addView(subtitle, spacing);
         }
-        inner.addView(body, ui.topMargin(PhoneUi.fillW(), desc == null ? 10 : 0));
+        inner.addView(body, ui.fillW(desc == null ? 10 : 0));
         scroll.addView(inner);
         panel.addView(scroll, PhoneUi.fillW());
         root.addView(panel, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
@@ -313,10 +302,7 @@ final class Overlays {
     private static View sheetPanel(Dialog d) {
         if (d == null || d.getWindow() == null) return null;
         ViewGroup content = d.getWindow().findViewById(android.R.id.content);
-        if (content == null || content.getChildCount() == 0) return null;
-        View root = content.getChildAt(0);
-        if (!(root instanceof ViewGroup) || ((ViewGroup) root).getChildCount() == 0) return null;
-        return ((ViewGroup) root).getChildAt(0);
+        return content != null && content.getChildAt(0) instanceof ViewGroup root ? root.getChildAt(0) : null;
     }
 
     /** 面板已经开始退出动画（检视 m2：保存状态时跳过，重建后不要再弹出来）。 */
@@ -346,7 +332,7 @@ final class Overlays {
         Window w = d.getWindow();
         if (w != null) {
             View decor = w.getDecorView();
-            if (decor.getTag() instanceof ValueAnimator) ((ValueAnimator) decor.getTag()).cancel();
+            if (decor.getTag() instanceof ValueAnimator previous) previous.cancel();
             decor.setTag(null);
         }
         View panel = sheetPanel(d);
@@ -357,7 +343,7 @@ final class Overlays {
     private static void animateDim(Dialog d, float to, int duration) {
         Window w = d.getWindow();
         View decor = w.getDecorView();
-        if (decor.getTag() instanceof ValueAnimator) ((ValueAnimator) decor.getTag()).cancel();
+        if (decor.getTag() instanceof ValueAnimator previous) previous.cancel();
         ValueAnimator animator = ValueAnimator.ofFloat(w.getAttributes().dimAmount, to);
         animator.setDuration(duration);
         animator.addUpdateListener(a -> {
@@ -386,33 +372,20 @@ final class Overlays {
         box.setClickable(true);
         box.setBackground(ui.rect(c.dialogBg, 22, c.line, 1));
         box.setPadding(ui.dp(20), ui.dp(22), ui.dp(20), ui.dp(14));
-        TextView t = ui.text(title, PhoneType.DIALOG_TITLE, c.text1);
+        TextView t = ui.heading(title, PhoneType.DIALOG_TITLE, c.text1);
         t.setMaxLines(3);
         t.setEllipsize(TextUtils.TruncateAt.END);
-        t.setAccessibilityHeading(true);
         box.addView(t);
-        box.addView(ui.text(body, PhoneType.DIALOG_BODY, c.text2), ui.topMargin(PhoneUi.fillW(), 8));
+        box.addView(ui.text(body, PhoneType.DIALOG_BODY, c.text2), ui.fillW(8));
 
-        LinearLayout buttons = ui.hbox();
-        buttons.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        TextView cancel = ui.nbtn(cancelLabel, v -> d.cancel());
-        ui.clickable(cancel, ui.rect(0, 22), 22, v -> d.cancel());
-        TextView confirm = ui.nbtn(ok, v -> {
-            d.dismiss();
-            onOk.run();
-        });
-        confirm.setTextColor(danger ? c.red : c.ink);
-        ui.clickable(confirm, ui.rect(danger ? c.redSoft : c.amber, 22), 22, v -> {
-            d.dismiss();
-            onOk.run();
-        });
-        PhoneType.apply(cancel, PhoneType.DIALOG_BTN);
-        PhoneType.apply(confirm, PhoneType.DIALOG_BTN);
-        buttons.addView(cancel);
-        LinearLayout.LayoutParams option = new LinearLayout.LayoutParams(PhoneUi.wrap());
-        option.leftMargin = ui.dp(8);
-        buttons.addView(confirm, option);
-        box.addView(buttons, ui.topMargin(PhoneUi.fillW(), 18));
+        LinearLayout buttons = ui.hbox(Gravity.END | Gravity.CENTER_VERTICAL);
+        buttons.addView(ui.smallButton(cancelLabel, PhoneType.DIALOG_BTN, c.amberText, 0, v -> d.cancel()));
+        buttons.addView(ui.smallButton(ok, PhoneType.DIALOG_BTN, danger ? c.red : c.ink,
+                danger ? c.redSoft : c.amber, v -> {
+                    d.dismiss();
+                    onOk.run();
+                }), ui.after(8));
+        box.addView(buttons, ui.fillW(18));
 
         ScrollView scroll = new ScrollView(a);
         scroll.setEdgeEffectColor(c.amber);

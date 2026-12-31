@@ -50,10 +50,7 @@ final class TvManage implements SwipeRow.Owner {
     TvManage(MainActivity activity, PhoneUi ui) {
         this.activity = activity;
         this.ui = ui;
-        button = ui.text("", PhoneType.CTA, ui.c.text3);
-        button.setGravity(Gravity.CENTER);
-        button.setMinHeight(ui.dp(56));
-        button.setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(6));
+        button = ui.dockButton(ui.c.text3, false);
         button.setVisibility(View.GONE);
     }
 
@@ -121,13 +118,17 @@ final class TvManage implements SwipeRow.Owner {
             h.addView(search);
             return h;
         }
+        return stackedHeader(h, search, 8);
+    }
+
+    private View stackedHeader(LinearLayout header, View actions, int gap) {
         LinearLayout box = ui.vbox();
-        ((LinearLayout.LayoutParams) h.getLayoutParams()).bottomMargin = 0;
-        box.addView(h);
+        ((LinearLayout.LayoutParams) header.getLayoutParams()).bottomMargin = 0;
+        box.addView(header);
         LinearLayout.LayoutParams p = PhoneUi.wrap();
         p.gravity = Gravity.END;
-        p.bottomMargin = ui.dp(8);
-        box.addView(search, p);
+        p.bottomMargin = ui.dp(gap);
+        box.addView(actions, p);
         return box;
     }
 
@@ -145,15 +146,7 @@ final class TvManage implements SwipeRow.Owner {
         actions.addView(all);
         actions.addView(ui.link(CopyTvDelete.TD_FINISH, null, true, false, v -> exit()));
         if (!ui.tight()) return ui.sectionHeader(CopyTvDelete.TD_PICK_TITLE, actions);
-        LinearLayout box = ui.vbox();
-        LinearLayout h = ui.sectionHeader(CopyTvDelete.TD_PICK_TITLE, null);
-        ((LinearLayout.LayoutParams) h.getLayoutParams()).bottomMargin = 0;
-        box.addView(h);
-        LinearLayout.LayoutParams p = PhoneUi.wrap();
-        p.gravity = Gravity.END;
-        p.bottomMargin = ui.dp(4);
-        box.addView(actions, p);
-        return box;
+        return stackedHeader(ui.sectionHeader(CopyTvDelete.TD_PICK_TITLE, null), actions, 4);
     }
 
     // ---------------- 平时的一行 ----------------
@@ -301,9 +294,8 @@ final class TvManage implements SwipeRow.Owner {
 
     private void draw(FrameLayout slot, boolean checked) {
         slot.removeAllViews();
-        FrameLayout f = new FrameLayout(ui.ctx);
+        FrameLayout f = checked ? ui.iconFrame("check", 17, ui.c.ink) : new FrameLayout(ui.ctx);
         f.setBackground(checked ? ui.rect(ui.c.amber, 7) : ui.rect(0, 7, ui.c.text3, 1.5f));
-        if (checked) f.addView(ui.icon("check", 17, ui.c.ink), new FrameLayout.LayoutParams(ui.dp(17), ui.dp(17), Gravity.CENTER));
         slot.addView(f, new FrameLayout.LayoutParams(ui.dp(26), ui.dp(26), Gravity.CENTER));
     }
 

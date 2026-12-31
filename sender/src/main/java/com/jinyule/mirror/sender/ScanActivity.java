@@ -260,134 +260,89 @@ public class ScanActivity extends Activity {
 
     private void buildCameraOverlay() {
         FinderView finder = new FinderView(this, ui);
-        overlay.addView(finder, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-
-        overlay.addView(topBar(Color.WHITE), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        overlay.addView(finder, new FrameLayout.LayoutParams(-1, -1));
+        overlay.addView(topBar(Color.WHITE), overlayRow(Gravity.TOP));
 
         // 取景框下面：说明 + 不对的码的提示
-        LinearLayout below = ui.vbox();
-        below.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView hint = ui.text(CopyScan.SC_HINT, PhoneType.SW_TITLE, Color.WHITE);
-        hint.setGravity(Gravity.CENTER);
-        below.addView(hint, PhoneUi.wrap());
-        TextView sub = ui.text(CopyScan.SC_HINT_SUB, PhoneType.SW_SUB, 0xCCFFFFFF);
-        sub.setGravity(Gravity.CENTER);
-        below.addView(sub, ui.topMargin(PhoneUi.wrap(), 6));
-        message = ui.text("", PhoneType.SNACK, ui.c.snackText);
-        message.setGravity(Gravity.CENTER);
-        message.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10));
+        LinearLayout below = centeredColumn();
+        below.addView(ui.centered(CopyScan.SC_HINT, PhoneType.SW_TITLE, Color.WHITE), PhoneUi.wrap());
+        below.addView(ui.centered(CopyScan.SC_HINT_SUB, PhoneType.SW_SUB, 0xCCFFFFFF), ui.wrap(6));
+        message = ui.centered("", PhoneType.SNACK, ui.c.snackText);
+        ui.pad(message, 16, 10);
         message.setBackground(ui.rect(ui.c.snackBg, 12));
         message.setVisibility(View.GONE);
         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        below.addView(message, ui.topMargin(PhoneUi.wrap(), 16));
-        below.setPadding(ui.dp(28), 0, ui.dp(28), 0);
+        below.addView(message, ui.wrap(16));
         finder.below = below;
-        overlay.addView(below, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        overlay.addView(below, overlayRow(Gravity.TOP));
 
         // 底部：拉近 + 改用搜索
-        LinearLayout bottom = ui.hbox();
-        bottom.setGravity(Gravity.CENTER);
+        LinearLayout bottom = ui.hbox(Gravity.CENTER);
         zoomBtn = pill(zoom.zoomedIn() ? CopyScan.SC_ZOOM_OUT : CopyScan.SC_ZOOM_IN, v -> toggleZoom());
         bottom.addView(zoomBtn);
-        TextView back = pill(CopyScan.SC_USE_SEARCH, v -> finish());
-        LinearLayout.LayoutParams bp = PhoneUi.wrap();
-        bp.leftMargin = ui.dp(12);
-        bottom.addView(back, bp);
-        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        bottom.addView(pill(CopyScan.SC_USE_SEARCH, v -> finish()), ui.after(12));
+        FrameLayout.LayoutParams blp = overlayRow(Gravity.BOTTOM);
         blp.bottomMargin = ui.dp(28);
         overlay.addView(bottom, blp);
     }
 
     private TextView pill(String label, View.OnClickListener l) {
-        TextView b = ui.text(label, PhoneType.BTN, Color.WHITE);
-        b.setGravity(Gravity.CENTER);
+        TextView b = ui.centered(label, PhoneType.BTN, Color.WHITE);
         b.setMinHeight(ui.dp(44));
-        b.setPadding(ui.dp(18), 0, ui.dp(18), 0);
+        ui.pad(b, 18, 0);
         ui.clickable(b, ui.rect(0x33FFFFFF, 22, 0x55FFFFFF, 1), 22, l);
         return b;
     }
 
     private View topBar(int color) {
         LinearLayout bar = ui.hbox();
-        bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(ui.dp(4), ui.dp(4), ui.dp(16), ui.dp(4));
-        FrameLayout close = new FrameLayout(this);
-        close.addView(ui.icon("x", 22, color), new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
-        close.setContentDescription(CopyScan.SC_CLOSE);
-        ui.clickable(close, ui.rect(0, 24), 24, v -> finish());
-        bar.addView(close, PhoneUi.lp(ui.dp(48), ui.dp(48)));
-        TextView title = ui.text(CopyScan.SC_TITLE, PhoneType.ROW_TITLE, color);
-        title.setAccessibilityHeading(true);
-        LinearLayout.LayoutParams tp = PhoneUi.weight1();
-        tp.leftMargin = ui.dp(4);
-        bar.addView(title, tp);
+        bar.addView(ui.iconButton("x", 22, color, CopyScan.SC_CLOSE, 24, v -> finish()), PhoneUi.lp(ui.dp(48), ui.dp(48)));
+        bar.addView(ui.heading(CopyScan.SC_TITLE, PhoneType.ROW_TITLE, color), ui.weight1(4, 0));
         return bar;
     }
 
-    /** 没有相机可用时的说明（申请中 / 被拒绝 / 没有相机 / 打不开）。 */
+    private static FrameLayout.LayoutParams overlayRow(int gravity) {
+        return new FrameLayout.LayoutParams(-1, -2, gravity);
+    }
+
+    private LinearLayout centeredColumn() {
+        LinearLayout column = ui.vbox();
+        column.setGravity(Gravity.CENTER_HORIZONTAL);
+        ui.pad(column, 28, 0);
+        return column;
+    }
+
+    /** 说明、主操作和对应状态放在一起，所有状态都能改用搜索。 */
     private void buildPanel(State s) {
-        overlay.addView(topBar(ui.c.text1), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
-        panel = ui.vbox();
-        panel.setGravity(Gravity.CENTER_HORIZONTAL);
-        panel.setPadding(ui.dp(28), 0, ui.dp(28), 0);
-        FrameLayout badge = new FrameLayout(this);
+        overlay.addView(topBar(ui.c.text1), overlayRow(Gravity.TOP));
+        panel = centeredColumn();
+        FrameLayout badge = ui.iconFrame("scan", 30, ui.c.amberText);
         badge.setBackground(ui.rect(ui.c.amberSoft, 20));
-        badge.addView(ui.icon("scan", 30, ui.c.amberText), new FrameLayout.LayoutParams(ui.dp(30), ui.dp(30), Gravity.CENTER));
         panel.addView(badge, PhoneUi.lp(ui.dp(64), ui.dp(64)));
-        String title;
-        String body;
         switch (s) {
-            case ASK:
-                title = CopyScan.SC_CAM_ASK_TITLE;
-                body = CopyScan.SC_CAM_ASK_BODY;
-                break;
-            case DENIED:
-                title = CopyScan.SC_CAM_DENIED_TITLE;
-                body = CopyScan.SC_CAM_DENIED_BODY;
-                break;
-            case NO_CAMERA:
-                title = CopyScan.SC_TITLE;
-                body = CopyScan.SC_NO_CAMERA;
-                break;
-            default:
-                title = CopyScan.SC_TITLE;
-                body = CopyScan.SC_CAM_FAIL;
-                break;
+            case ASK -> prompt(CopyScan.SC_CAM_ASK_TITLE, CopyScan.SC_CAM_ASK_BODY,
+                    CopyScan.SC_CAM_ALLOW, v -> requestCamera());
+            case DENIED -> prompt(CopyScan.SC_CAM_DENIED_TITLE, CopyScan.SC_CAM_DENIED_BODY,
+                    CopyScan.SC_OPEN_SETTINGS, v -> openAppSettings());
+            case CAMERA_FAILED -> prompt(CopyScan.SC_TITLE, CopyScan.SC_CAM_FAIL, CopyScan.SC_RETRY, v -> {
+                showState(State.CAMERA);
+                startCamera();
+            });
+            default -> prompt(CopyScan.SC_TITLE, s == State.NO_CAMERA ? CopyScan.SC_NO_CAMERA : CopyScan.SC_CAM_FAIL,
+                    null, null);
         }
-        TextView t = ui.text(title, PhoneType.DIALOG_TITLE, ui.c.text1);
-        t.setGravity(Gravity.CENTER);
-        panel.addView(t, ui.topMargin(PhoneUi.wrap(), 20));
-        TextView b = ui.text(body, PhoneType.DIALOG_BODY, ui.c.text2);
-        b.setGravity(Gravity.CENTER);
-        panel.addView(b, ui.topMargin(PhoneUi.wrap(), 8));
+        overlay.addView(panel, overlayRow(Gravity.CENTER));
+    }
+
+    private void prompt(String title, String body, String action, View.OnClickListener click) {
+        panel.addView(ui.centered(title, PhoneType.DIALOG_TITLE, ui.c.text1), ui.wrap(20));
+        panel.addView(ui.centered(body, PhoneType.DIALOG_BODY, ui.c.text2), ui.wrap(8));
         LinearLayout buttons = ui.vbox();
         buttons.setPadding(0, ui.dp(16), 0, 0);
-        switch (s) {
-            case ASK:
-                buttons.addView(ui.btn2(CopyScan.SC_CAM_ALLOW, true, v -> requestCamera()));
-                break;
-            case DENIED:
-                buttons.addView(ui.btn2(CopyScan.SC_OPEN_SETTINGS, true, v -> openAppSettings()));
-                break;
-            case CAMERA_FAILED:
-                buttons.addView(ui.btn2(CopyScan.SC_RETRY, true, v -> {
-                    showState(State.CAMERA);
-                    startCamera();
-                }));
-                break;
-            default:
-                break;
-        }
+        if (action != null) buttons.addView(ui.btn2(action, true, click));
         buttons.addView(ui.btn2(CopyScan.SC_USE_SEARCH, false, v -> finish()));
         panel.addView(buttons, PhoneUi.fillW());
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
-        overlay.addView(panel, lp);
     }
 
     private void openAppSettings() {

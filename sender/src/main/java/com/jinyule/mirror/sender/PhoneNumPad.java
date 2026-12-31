@@ -2,7 +2,6 @@ package com.jinyule.mirror.sender;
 
 import android.text.Editable;
 import android.text.Selection;
-import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.widget.EditText;
@@ -41,7 +40,7 @@ final class PhoneNumPad {
         for (char d : new char[] {'7', '8', '9', '0'}) addKey(ui, row2, digit(ui, d, target), 1, d != '7');
         addKey(ui, row2, del, 2, true);
         pad.addView(row1, PhoneUi.fillW());
-        pad.addView(row2, ui.topMargin(PhoneUi.fillW(), GAP_DP));
+        pad.addView(row2, ui.fillW(GAP_DP));
         return pad;
     }
 
@@ -73,16 +72,14 @@ final class PhoneNumPad {
     }
 
     private static TextView digit(PhoneUi ui, char d, Supplier<EditText> target) {
-        TextView key = ui.text(String.valueOf(d), PhoneType.FIELD, ui.c.text1);
-        key.setGravity(Gravity.CENTER);
+        TextView key = ui.centered(String.valueOf(d), PhoneType.FIELD, ui.c.text1);
         key.setContentDescription(String.valueOf(d));
         style(ui, key, v -> type(target.get(), d));
         return key;
     }
 
     private static View delete(PhoneUi ui, Supplier<EditText> target) {
-        FrameLayout key = new FrameLayout(ui.ctx);
-        key.addView(ui.icon("del", 22, ui.c.text2), new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
+        FrameLayout key = ui.iconFrame("del", 22, ui.c.text2);
         key.setContentDescription(CopyVdSetup.VD_HP_MANUAL_DEL);
         style(ui, key, v -> backspace(target.get()));
         // 长按删除 = 清空这个框
