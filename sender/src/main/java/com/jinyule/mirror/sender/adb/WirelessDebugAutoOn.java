@@ -28,35 +28,17 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 
-/**
- * 镜投助手要启动、无线调试却关着时，替用户把它打开（只开不关；IMPL-SPEC §12.10.13 #24，BEHAVIOR 增补稿 §5）。
- * 纯逻辑（JVM 单测见 WirelessDebugAutoOnTest），系统读写由 {@link Io} 注入（{@link WirelessDebugSwitch} 是安卓那边）。
- *
- * <p>依赖的安卓原版行为（AdbDebuggingManager 对 {@code adb_wifi_enabled} 的处理）：写成 1 后系统检查当前 Wi‑Fi，
- * 没连 Wi‑Fi、或这个网络（按 BSSID）不在「始终允许」名单里，就马上写回 0 并弹框问用户。所以写完看
- * {@link #SETTLE_MS}：这期间读到关着就当这个网络没被允许，记下它、停手（每写一次系统就弹一次框），
- * 等换网络、用户亲手打开或助手起来了（{@link #reset}）再说。
- *
- * <p>限频：两次写至少隔 10 秒，之后加倍，封顶 5 分钟；连写 {@link #MAX_WRITES} 次都没让助手起来就停手。
- */
+/** 自动打开无线调试（IMPL-SPEC §12.10.13 #24）。写后系统可能立即拨回并询问用户，按网络记住拒绝以免反复弹框。 */
 public final class WirelessDebugAutoOn {
-    /** 写完后看多久有没有被系统拨回去。 */
     public static final long SETTLE_MS = 3_000L;
     public static final long POLL_MS = 250L;
     public static final int MAX_WRITES = 3;
     public static final long BASE_GAP_MS = 10_000L;
     public static final long MAX_GAP_MS = 5 * 60_000L;
-    /** 记多少个「没被允许」的网络（多了丢最早的）。 */
     public static final int MAX_NETWORKS = 16;
 
-    /** 谁来写。 */
     public enum Writer {
-        /** 镜投助手在运行：经助手写（协调者 12-19：优先）。 */
-        HELPER,
-        /** 助手不在，但镜投自己持有 WRITE_SECURE_SETTINGS（「重启后自动准备」开着时经助手授予过）。 */
-        APP,
-        /** 都不行：走引导（V50）。 */
-        NONE;
+        HELPER, APP, NONE;
 
         /** 每次实时判断（授权会被收回，不缓存）。 */
         public static Writer pick(boolean helperReady, boolean appHasPermission) {
@@ -66,26 +48,8 @@ public final class WirelessDebugAutoOn {
         }
     }
 
-    /** 此刻要不要写。 */
     public enum Gate {
-        /** 写。 */
-        ACT,
-        /** 离上一次写太近，等 {@link Decision#waitMs} 再来。 */
-        WAIT,
-        /** 用户关了「重启后自动准备」。 */
-        DECLINED,
-        /** 没有能写的路径（助手不在、镜投没授权）：走引导。 */
-        NO_WRITER,
-        /** 这台手机没有无线调试。 */
-        UNSUPPORTED,
-        /** 没连 Wi‑Fi：写了也会被拨回。 */
-        NO_WIFI,
-        /** 这个网络记过「没被允许」或「写入被拒」。 */
-        NOT_ALLOWED_HERE,
-        /** 已经连写了 {@link #MAX_WRITES} 次。 */
-        GAVE_UP,
-        /** 无线调试本来就开着。 */
-        ALREADY_ON
+        ACT, WAIT, DECLINED, NO_WRITER, UNSUPPORTED, NO_WIFI, NOT_ALLOWED_HERE, GAVE_UP, ALREADY_ON
     }
 
     public static final class Decision {
@@ -97,36 +61,15 @@ public final class WirelessDebugAutoOn {
             this.waitMs = waitMs;
         }
 
-        @Override
-        public String toString() {
-            return gate + (gate == Gate.WAIT ? "（" + waitMs + " ms）" : "");
-        }
+        @Override public String toString() { return gate + (gate == Gate.WAIT ? "（" + waitMs + " ms）" : ""); }
     }
 
-    /** 一次写的结果。 */
-    public enum Outcome {
-        /** 写开了，3 秒内没被拨回（读不到时也算）。 */
-        ON,
-        /** 写了但 3 秒内被系统拨回：这个网络没被「始终允许」。 */
-        NOT_ALLOWED,
-        /** 系统不让写（返回失败或抛异常）。 */
-        REFUSED,
-        /** 这次没写：限频等待中。 */
-        WAIT,
-        /** 这次没写：用户关了自动准备 / 没有能写的路径 / 已停手。 */
-        SKIPPED,
-        /** 没连 Wi‑Fi。 */
-        NO_WIFI,
-        /** 这台手机没有无线调试。 */
-        UNSUPPORTED
-    }
+    public enum Outcome { ON, NOT_ALLOWED, REFUSED, WAIT, SKIPPED, NO_WIFI, UNSUPPORTED }
 
-    /** 系统那边。 */
     public interface Io {
         /** 无线调试开关；读不到为 null。 */
         Boolean read();
 
-        /** 写成打开；系统不让写时返回 false 或抛异常。 */
         boolean write(Writer via) throws Exception;
     }
 
@@ -164,13 +107,11 @@ public final class WirelessDebugAutoOn {
         if (s != null) for (String k : s.split(",")) if (!k.isEmpty()) blocked.add(k);
     }
 
-    /** 写过 {@code writes} 次之后，下一次至少隔多久：第一次不等，之后 10 秒、20 秒……封顶 5 分钟。 */
     public static long gapAfter(int writes) {
         if (writes <= 0) return 0L;
         return Math.min(BASE_GAP_MS << Math.min(writes - 1, 20), MAX_GAP_MS);
     }
 
-    /** 判定（纯函数）。顺序：用户关了 → 没有写的路径 → 没有无线调试 → 已开着 → 没 Wi‑Fi → 这个网络不行 → 写够了 → 限频。 */
     public static Decision decide(boolean wants, Writer writer, boolean usable, Boolean on, boolean wifi, boolean blockedHere,
             int writes, long sinceLastMs) {
         if (!wants) return new Decision(Gate.DECLINED, 0);
@@ -189,27 +130,18 @@ public final class WirelessDebugAutoOn {
         return decide(wants, writer, usable, io.read(), wifi, isBlocked(network), writes, clock.now() - lastWriteAt);
     }
 
-    /**
-     * 判定后该写就写，并等系统处理完（最长 {@link #SETTLE_MS}）。阻塞，别在主线程。
-     * 被拨回或写入被拒：按 {@code network} 记下，之后在这个网络上不再写。
-     */
+    /** 阻塞调用。写入被拒或被拨回才记住网络，读不到时按未拨回处理。 */
     public Outcome request(boolean wants, Writer writer, boolean usable, boolean wifi, String network) throws InterruptedException {
         Decision d = gate(wants, writer, usable, wifi, network);
-        switch (d.gate) {
-            case ACT:
-                break;
-            case ALREADY_ON:
-                return setLast(Outcome.ON);
-            case WAIT:
-                return setLast(Outcome.WAIT);
-            case NO_WIFI:
-                return setLast(Outcome.NO_WIFI);
-            case UNSUPPORTED:
-                return setLast(Outcome.UNSUPPORTED);
-            case NOT_ALLOWED_HERE:
-                return setLast(Outcome.NOT_ALLOWED);
-            default:
-                return setLast(Outcome.SKIPPED);
+        if (d.gate != Gate.ACT) {
+            return setLast(switch (d.gate) {
+                case ALREADY_ON -> Outcome.ON;
+                case WAIT -> Outcome.WAIT;
+                case NO_WIFI -> Outcome.NO_WIFI;
+                case UNSUPPORTED -> Outcome.UNSUPPORTED;
+                case NOT_ALLOWED_HERE -> Outcome.NOT_ALLOWED;
+                default -> Outcome.SKIPPED;
+            });
         }
         synchronized (this) {
             writes++;
@@ -229,39 +161,31 @@ public final class WirelessDebugAutoOn {
             block(network);
             return setLast(Outcome.REFUSED);
         }
-        if (Boolean.FALSE.equals(io.read())) {
-            block(network);
-            return setLast(Outcome.NOT_ALLOWED);
-        }
-        long waited = 0;
-        while (waited < SETTLE_MS) {
-            sleeper.sleep(POLL_MS);
-            waited += POLL_MS;
+        // 写后立即读一次，再每隔 POLL_MS 检查，包含最后一个边界。
+        for (long waited = 0; ; waited += POLL_MS) {
             if (Boolean.FALSE.equals(io.read())) {
                 block(network);
                 return setLast(Outcome.NOT_ALLOWED);
             }
+            if (waited >= SETTLE_MS) break;
+            sleeper.sleep(POLL_MS);
         }
         return setLast(Outcome.ON);
     }
 
-    /** 换了网络、用户点了重试、助手起来了：限频从头算（记下的网络不动）。 */
+    /** 只重置限频，保留网络记录。 */
     public synchronized void reset() {
         writes = 0;
         lastWriteAt = 0;
         refusal = null;
     }
 
-    /** 在这个网络上看到无线调试开着（用户亲手打开、勾了「始终允许」）：不再记它，限频也从头算。 */
     public synchronized void sawOn(String network) {
         reset();
         if (network != null && blocked.remove(network)) persist();
     }
 
-    /**
-     * 网络标识换了规则时的迁移（{@link WirelessDebugSwitch#keys}）：{@code legacy} 是旧规则在这个网络上算出的标识。
-     * 新标识没记过、旧标识记过 → 把旧的那条改记成新标识（同一个网络，不当成换了网络）。改了返回 true。
-     */
+    /** 迁移同一网络的旧指纹，不视为换网。 */
     public synchronized boolean adopt(String network, String legacy) {
         if (network == null || network.isEmpty() || legacy == null || legacy.equals(network)) return false;
         if (!blocked.remove(legacy)) return false;
@@ -270,7 +194,6 @@ public final class WirelessDebugAutoOn {
         return true;
     }
 
-    /** 解除配对：全部清掉。 */
     public synchronized void clearAll() {
         reset();
         blocked.clear();
@@ -278,27 +201,15 @@ public final class WirelessDebugAutoOn {
         persist();
     }
 
-    public synchronized boolean isBlocked(String network) {
-        return network != null && blocked.contains(network);
-    }
+    public synchronized boolean isBlocked(String network) { return network != null && blocked.contains(network); }
 
     public synchronized List<String> blockedNetworks() {
         return Collections.unmodifiableList(new ArrayList<>(blocked));
     }
 
-    public synchronized int writes() {
-        return writes;
-    }
-
-    /** 最近一次 {@link #request} 的结果；没做过为 null。 */
-    public synchronized Outcome last() {
-        return last;
-    }
-
-    /** 写入被拒时系统给的原因（日志用）。 */
-    public synchronized String refusal() {
-        return refusal;
-    }
+    public synchronized int writes() { return writes; }
+    public synchronized Outcome last() { return last; }
+    public synchronized String refusal() { return refusal; }
 
     private synchronized Outcome setLast(Outcome o) {
         last = o;
@@ -309,10 +220,7 @@ public final class WirelessDebugAutoOn {
         if (network == null || network.isEmpty()) return;
         blocked.remove(network);
         blocked.add(network);
-        while (blocked.size() > MAX_NETWORKS) {
-            String first = blocked.iterator().next();
-            blocked.remove(first);
-        }
+        while (blocked.size() > MAX_NETWORKS) blocked.remove(blocked.iterator().next());
         persist();
     }
 
